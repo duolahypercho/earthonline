@@ -78,6 +78,38 @@
   },
   {
     "features": [
+      "agent-interp",
+      "motion-interp",
+      "player-interp"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Blend between fixed local steps for each display frame. Online sessions interpolate the server snapshots instead.",
+    "test": "native/eo-app/src/switch_census/activation.rs#interpolation_overrides_follow_the_draw_clock_without_changing_the_player_step"
+  },
+  {
+    "features": [
+      "agent-occlusion"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The renderer can compact the draw list and perform occlusion tests.",
+    "reason": "Use the current view's depth pyramid to cull agents.",
+    "test": "native/eo-app/src/switch_census/activation.rs#crowd_render_choices_reach_the_shader_and_reset_between_launches"
+  },
+  {
+    "features": [
+      "agent-shaders-by-kind"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Compare separate vehicle and character shader variants where the material table supports both.",
+    "test": "native/eo-render/src/agents/by_kind/tests.rs#agent_shaders_by_kind_facts_come_from_the_drawn_materials"
+  },
+  {
+    "features": [
       "agents"
     ],
     "owner": "eo-agents",
@@ -97,6 +129,16 @@
     "condition": "Applies only to passes with matching geometry and depth attachments.",
     "reason": "The renderer selects depth and fragment tests for people, cutouts and glass.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "agents-relaxed-math"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Use the normal draw module for characters. The launch override selects the strict shader.",
+    "test": "native/eo-app/src/switch_census/activation.rs#crowd_render_choices_reach_the_shader_and_reset_between_launches"
   },
   {
     "features": [
@@ -192,6 +234,16 @@
   },
   {
     "features": [
+      "audio"
+    ],
+    "owner": "eo-audio",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Start the device for play. Honor a silent mix and a completely disabled mixer separately.",
+    "test": "native/eo-app/src/switch_census/activation.rs#launch_audio_distinguishes_a_silent_mix_from_disabled_audio"
+  },
+  {
+    "features": [
       "audio-cues"
     ],
     "owner": "eo-app",
@@ -199,6 +251,16 @@
     "condition": "",
     "reason": "Audio guidance is a player choice and has its own mixer settings.",
     "test": "native/eo-app/src/play.rs#audio_cues_are_off_in_play_and_every_tier_until_asked_for"
+  },
+  {
+    "features": [
+      "audio-null"
+    ],
+    "owner": "eo-audio",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Use a silent sink for diagnostic recordings and the standard render benchmark.",
+    "test": "native/eo-audio/src/lib.rs#a_recording_and_a_benchmark_never_open_the_device"
   },
   {
     "features": [
@@ -1055,6 +1117,16 @@
   },
   {
     "features": [
+      "car-signals"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Request additional signal rendering separately from automatic vehicle lights.",
+    "test": "native/eo-render/src/agents.rs#car_signals_flags_and_shaders_validate"
+  },
+  {
+    "features": [
       "car-sound"
     ],
     "owner": "eo-audio",
@@ -1102,6 +1174,16 @@
     "condition": "An occupied car and its residents are present.",
     "reason": "A displaced driver and witnesses respond when the player takes a car.",
     "test": "native/eo-sim/tests/npc_life.rs#car_theft_and_carjacking_ejects_driver_alerts_witnesses_and_walks_home"
+  },
+  {
+    "features": [
+      "car-traffic"
+    ],
+    "owner": "eo-app",
+    "decision": "retired",
+    "condition": "Use the seeded population in --shots. Disable the cast with --no-agents.",
+    "reason": "The old light card tool has no callers or saved preferences. Still captures already place traffic at each new camera.",
+    "test": "native/eo-app/src/switch_census.rs#retired_unwired_controls_are_rejected_in_every_launch_mode"
   },
   {
     "features": [
@@ -1460,6 +1542,26 @@
   },
   {
     "features": [
+      "corridor-life"
+    ],
+    "owner": "eo-agents",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Choose a walking gait and pace suited to the slope.",
+    "test": "native/eo-agents/src/feed.rs#feeder_corridor_life_adapts_slope_gait_and_pace_on_steep_sf_hill"
+  },
+  {
+    "features": [
+      "corridor-traffic"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "A local traffic source includes an eligible route.",
+    "reason": "Run corridor traffic on the corresponding mapped approaches.",
+    "test": "native/eo-app/src/agents/corridor.rs#bridge_traffic_rides_the_deck_at_the_counted_flow"
+  },
+  {
+    "features": [
       "coupe-lens-glass"
     ],
     "owner": "eo-agents",
@@ -1619,6 +1721,16 @@
     "condition": "",
     "reason": "The cloud deck response remains a separate lighting choice.",
     "test": "native/eo-look/src/features.rs#deck_law_is_off_unless_asked_and_the_last_switch_wins"
+  },
+  {
+    "features": [
+      "deck-walkers"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Both the route and the landmark are present.",
+    "reason": "Place people on the walking deck.",
+    "test": "native/eo-app/src/agents/corridor.rs#corridor_crowds_keep_their_footing_on_the_golden_gate_east_walk"
   },
   {
     "features": [
@@ -2608,6 +2720,16 @@
     "condition": "",
     "reason": "The player uses the registered movement system in interactive play.",
     "test": "native/eo-app/src/play/play_look_tests.rs#hero_locomotion_and_npc_hero_gait_wire_into_play_and_kill_switches"
+  },
+  {
+    "features": [
+      "hero-motions-cache"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "The selected cast has compatible motion data on disk.",
+    "reason": "Reuse previously retargeted motion clips for the cast.",
+    "test": "native/eo-app/src/switch_census/activation.rs#crowd_render_choices_reach_the_shader_and_reset_between_launches"
   },
   {
     "features": [
@@ -3723,6 +3845,16 @@
   },
   {
     "features": [
+      "npc-fade"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The launch selects daily activity or a capture using the driver camera.",
+    "reason": "Fade residents crossing a portal or entering the scene.",
+    "test": "native/eo-agents/src/feed.rs#npc_fade_ramps_live_spawns_and_portal_visibility_while_keeping_initial_frame_opaque"
+  },
+  {
+    "features": [
       "npc-hero-gait"
     ],
     "owner": "eo-app",
@@ -4164,6 +4296,16 @@
   },
   {
     "features": [
+      "people-contact"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Use soft ground contact for nearby people.",
+    "test": "native/eo-render/src/agents.rs#people_contact_and_capsules_compose_with_and_without_interior_volumes"
+  },
+  {
+    "features": [
       "people-crosswalks"
     ],
     "owner": "eo-sim",
@@ -4171,6 +4313,16 @@
     "condition": "The street has a mapped crossing.",
     "reason": "Walkers use the crossings drawn at the junction.",
     "test": "native/eo-sim/tests/crowd.rs#walkers_cross_on_the_drawn_zebras"
+  },
+  {
+    "features": [
+      "people-depth-contact"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Use the depth surface for ground contact when the selected cast has body capsules.",
+    "test": "native/eo-app/src/switch_census/activation.rs#a_saved_crowd_preset_preserves_the_depth_contact_override"
   },
   {
     "features": [
@@ -5502,6 +5654,16 @@
   },
   {
     "features": [
+      "street-life"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Place street details according to the land use and local seed.",
+    "test": "native/eo-render/tests/street_life.rs#street_life_decals_are_deterministic_seamless_and_by_land_use"
+  },
+  {
+    "features": [
       "street-pbr"
     ],
     "owner": "eo-app",
@@ -5613,6 +5775,26 @@
     "condition": "",
     "reason": "Inspect verge banks where the layout steps down to open ground.",
     "test": "native/eo-street/tests/surface.rs#streetscape_verge_banks_stay_off_the_paving_zero_pokes"
+  },
+  {
+    "features": [
+      "struck-joints"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "A local vehicle strikes a person with pedestrian impact enabled.",
+    "reason": "Use jointed bodies for the contact response.",
+    "test": "native/eo-app/src/play.rs#struck_joints_are_a_play_default_with_their_kill_switch"
+  },
+  {
+    "features": [
+      "struck-people"
+    ],
+    "owner": "eo-player",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Resolve vehicle contact with a person in the local simulation.",
+    "test": "native/eo-player/src/people_contact.rs#a_struck_person_is_thrown_as_far_as_published_and_stays_low"
   },
   {
     "features": [
@@ -5853,6 +6035,96 @@
     "condition": "Compare registered towers with unrecorded buildings at street and skyline distances.",
     "reason": "Measured tower data and the fallback skyline must retain coherent heights and silhouettes.",
     "test": "native/eo-kit/tests/tower_records.rs#the_sixty_tallest_towers_differ_and_take_a_top_form"
+  },
+  {
+    "features": [
+      "traffic-bend-braking"
+    ],
+    "owner": "eo-sim",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Use the host's preview for slowing before a bend.",
+    "test": "native/eo-sim/src/vehicles.rs#car_brakes_before_a_bend_without_a_lane_transition"
+  },
+  {
+    "features": [
+      "traffic-contact"
+    ],
+    "owner": "eo-server",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Let a local host exchange impact response between the player and the traffic fleet.",
+    "test": "native/eo-server/src/npc_contact.rs#one_traffic_impact_corrects_the_driver_and_reaches_both_clients_on_the_right_floor"
+  },
+  {
+    "features": [
+      "traffic-emergencies"
+    ],
+    "owner": "eo-sim",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Request dispatch and emergency vehicle behavior independently of ordinary traffic.",
+    "test": "native/eo-sim/src/emergency.rs#emergency_dispatch_siren_pullover_and_scene_recovery_succeed_in_rht_and_lht"
+  },
+  {
+    "features": [
+      "traffic-incidents"
+    ],
+    "owner": "eo-sim",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Enable staged incidents only when requested on the local simulation.",
+    "test": "native/eo-app/src/switch_census/activation.rs#traffic_profile_keeps_lane_rules_and_contact_with_the_host"
+  },
+  {
+    "features": [
+      "traffic-lane-openings"
+    ],
+    "owner": "eo-sim",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Connect the start of a new lane to the adjacent through lane.",
+    "test": "native/eo-server/src/traffic_options.rs#traffic_launch_preserves_implicit_plans_and_each_explicit_override"
+  },
+  {
+    "features": [
+      "traffic-model-footprints"
+    ],
+    "owner": "eo-sim",
+    "decision": "conditional",
+    "condition": "A local street plan and a verified fleet or scale report supply dimensions.",
+    "reason": "Use dimensions from the active vehicle set.",
+    "test": "native/eo-app/src/switch_census/activation.rs#traffic_profile_keeps_lane_rules_and_contact_with_the_host"
+  },
+  {
+    "features": [
+      "traffic-passing"
+    ],
+    "owner": "eo-sim",
+    "decision": "conditional",
+    "condition": "The host supplies a traffic plan and the road permits passing.",
+    "reason": "Check clearance for other vehicles and people before passing.",
+    "test": "native/eo-sim/src/vehicles/behavior_tests.rs#passing_waits_for_people_rear_traffic_paint_and_junction_clearance"
+  },
+  {
+    "features": [
+      "traffic-recycle-spread"
+    ],
+    "owner": "eo-sim",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Place returning cars across both directions of the road.",
+    "test": "native/eo-sim/src/region.rs#the_recycler_finds_both_directions_of_a_street_ending_far_away"
+  },
+  {
+    "features": [
+      "traffic-street-plan"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Use the built street cross sections when loading traffic in play.",
+    "test": "native/eo-app/src/play.rs#traffic_street_plan_is_a_play_default_with_its_kill_switch"
   },
   {
     "features": [
