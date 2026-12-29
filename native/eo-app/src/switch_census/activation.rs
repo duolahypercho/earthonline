@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 mod renderer;
 mod runtime;
+mod scenery;
 pub(crate) use runtime::{attach, record};
 
 pub(crate) type Values = BTreeMap<String, bool>;
@@ -380,6 +381,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         result.insert(name.into(), bits & mask != 0);
     }
     crate::agents::launch::traffic(args, raw, &mut result);
+    scenery::apply(args, raw, &mut result);
     result
 }
 
@@ -495,6 +497,19 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("garage-bays", &["garage-deck-finish", "garage-pillars"]);
     needs.insert("garage-enclosure", &["garage-deck-fill"]);
     needs.insert("sward-light", &["turf-sward"]);
+    needs.insert("lawn-blades", &["turf"]);
+    for name in ["hlod-districts", "hlod-lamps", "hlod-trees", "far-glass", "far-night"] {
+        needs.insert(name, &["hlod"]);
+    }
+    for name in ["far-windows", "tower-panels"] {
+        needs.insert(name, &["far-glass"]);
+    }
+    for name in ["tower-night", "tower-crowns"] {
+        needs.insert(name, &["far-night"]);
+    }
+    for name in ["far-tree-density", "landmark-far-models", "far-paint", "far-fallback", "presidio-rule"] {
+        needs.insert(name, &["gg2-far"]);
+    }
     needs.insert("bridge-wire-sky", &["bridge-wires"]);
     for name in ["paint-weathering", "concrete2", "leg-cells", "gg-matte"] {
         needs.insert(name, &["bridge-finish"]);
@@ -587,6 +602,71 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenery_controls_disable_each_tree_source_and_follow_the_far_layer() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::scenery_controls_disable_each_tree_source_and_follow_the_far_layer", || {
+            let read = |mode: &str, flags: &str| {
+                let raw: Vec<_> = mode.split_whitespace().chain(flags.split_whitespace()).map(String::from).collect();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look", "--ui"] {
+                let coast = read(mode, "--no-coastal-trees");
+                assert_eq!(coast["coastal-trees"], false, "{mode}");
+                assert_eq!(coast["ground-cover"], true, "{mode}");
+                let ground = read(mode, "--no-ground-cover");
+                assert_eq!(ground["ground-cover"], false, "{mode}");
+                assert_eq!(ground["coastal-trees"], true, "{mode}");
+                let off = read(mode, "--no-gg2-vegetation --no-gg3");
+                for name in ["coastal-trees", "ground-cover", "hill-rock", "gg3", "gg3-vegetation"] {
+                    assert_eq!(off[name], false, "{mode} {name}");
+                }
+            }
+            for mode in ["--play", "--play-look"] {
+                let start = read(mode, "");
+                let trees = ["hlod-trees", "far-tree-density", "coastal-trees", "city-canopy-trees", "lidar-trees"];
+                for name in trees {
+                    assert_eq!(start[name], true, "{mode} {name}");
+                    let changed = read(mode, &format!("--no-{name}"));
+                    for other in trees {
+                        assert_eq!(changed[other], other != name, "{mode} {name} changed {other}");
+                    }
+                }
+                let layer = ["hlod", "hlod-trees", "hlod-districts", "hlod-lamps", "far-glass", "far-windows",
+                    "far-night", "tower-panels", "tower-night", "tower-crowns"];
+                let disabled = read(mode, "--no-hlod");
+                for name in layer {
+                    assert_eq!(start[name], true, "{mode} {name}");
+                    assert_eq!(disabled[name], false, "{mode} {name}");
+                }
+                let daylight = read(mode, "--no-far-night");
+                let opaque = read(mode, "--no-far-glass");
+                for name in ["tower-night", "tower-crowns"] {
+                    assert_eq!(daylight[name], false);
+                    assert_eq!(opaque[name], true);
+                }
+                for name in ["tower-panels", "far-windows"] {
+                    assert_eq!(opaque[name], false);
+                    assert_eq!(daylight[name], true);
+                }
+                assert_eq!(read(mode, "--no-tower-glass")["tower-panels"], false);
+                let far = read(mode, "--no-gg2-far");
+                for name in ["far-tree-density", "landmark-far-models", "far-paint", "far-fallback", "presidio-rule"] {
+                    assert_eq!(far[name], false, "{mode} {name}");
+                }
+                for name in ["city-grass", "dolores-foliage", "tunnel-plant-clearance", "lawn-blades",
+                    "sward-park-map", "lawn-mask-threads"] {
+                    assert_eq!(start[name], true, "{mode} {name}");
+                    assert_eq!(read(mode, &format!("--no-{name}"))[name], false, "{mode} {name}");
+                }
+                assert_eq!(read(mode, "--no-turf")["lawn-blades"], false);
+                assert_eq!(read(mode, "--no-lawn-blades")["turf"], true);
+                assert_eq!(read(mode, "--no-turf-sward --no-clump-sward")["sward-park-map"], false);
+                assert_eq!(read(mode, "--no-lawn-mask-threads --lawn-mask-threads")["lawn-mask-threads"], true);
+                assert_eq!(read(mode, ""), start);
+            }
+        });
+    }
 
     #[test]
     fn regional_launch_needs_flight_and_a_selected_survey_for_mapped_details() {

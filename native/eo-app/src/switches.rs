@@ -1002,9 +1002,9 @@ pub const UI_REFUSES: &[&str] = &[
     "--bank-casters", "--bare-ground", "--canopy-light", "--crown-light", "--far-canopy", "--far-palms", "--fern-pinnae", "--ground-cover", "--hill-cover", "--house-street-garden", "--ivy-albedo", "--lawn-albedo",
     "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--measured-canopy", "--mown-grass", "--natural-grass", "--natural-ground",
     "--no-bank-casters", "--no-bare-ground", "--no-blade-shading", "--no-bloom-date", "--no-bluff-scrub", "--no-canopy-light", "--no-city-canopy-trees",
-    "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-coastal-trees", "--no-crown-light", "--no-far-canopy", "--no-far-palms", "--no-far-species",
-    "--no-far-tree-density", "--no-far-tree-light", "--no-fern-pinnae", "--no-flora", "--no-flora-flowers", "--no-gg2-far", "--no-gg2-vegetation", "--no-gg3",
-    "--no-gg3-vegetation", "--no-golden-gate-park-all", "--no-grass-color-variety", "--no-grass-ramp", "--no-grass2", "--no-grass3", "--no-ground-cover",
+    "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-crown-light", "--no-far-canopy", "--no-far-palms", "--no-far-species",
+    "--no-far-tree-density", "--no-far-tree-light", "--no-fern-pinnae", "--no-flora", "--no-flora-flowers", "--no-gg2-far",
+    "--no-gg3-vegetation", "--no-golden-gate-park-all", "--no-grass-color-variety", "--no-grass-ramp", "--no-grass2", "--no-grass3",
     "--no-hill-cover", "--no-hlod-trees", "--no-house-street-garden", "--no-ivy-albedo", "--no-lawn-albedo", "--no-lawn-keep", "--no-lawn-mask-threads",
     "--no-lawn-pattern", "--no-lawn-tone", "--no-leaf-shade", "--no-leaf-venation", "--no-lidar-trees", "--no-mat-free-meadow", "--no-measured-canopy", "--no-meadow-breakup", "--no-meadow-cover",
     "--no-meadow-types", "--no-mown-grass", "--no-naip-planting", "--no-natural-grass", "--no-natural-ground", "--no-palm-detail", "--no-palm-leaflets", "--no-palm-variety",
@@ -1024,36 +1024,8 @@ pub const UI_REFUSES: &[&str] = &[
 /// so the window's street trees keep their plain-run state whichever is given.
 pub const UI_DROPS: &[&str] = &["--street-trees"];
 
-/// Registered names (and rows' groups) play.rs's `parse_full` refuses today (`--play:
-/// unknown argument`), besides `UI_ONLY`'s: a kill switch a player cannot pass. The census
-/// keeps this list exact; a later slice adds the arms (parsing is out of A1's scope).
-pub const PLAY_REFUSES: &[&str] = &[
-    // the coastal vegetation's GG2 and GG3 tables (main.rs takes them by table, play.rs has no such arm)
-    "--no-gg2-vegetation",
-    "--no-coastal-trees",
-    "--no-gg3-vegetation",
-    "--no-naip-planting",
-    "--no-cliff-rock-cover",
-    "--no-far-species",
-    "--no-far-tree-light",
-    "--no-bloom-date",
-    "--no-grass-color-variety",
-    // the flora pass's table
-    "--no-flora",
-    "--no-scrub-species",
-    "--no-grass-ramp",
-    "--no-bluff-scrub",
-    "--no-flora-flowers",
-    // the cross-family roll-ups (CROSS_FAMILY_GROUPS)
-    "--no-gg3",
-    // the far layer's (eo-render far_city::SWITCHES, hlod::HlodOptions::FLAGS)
-    "--no-gg2-far",
-    "--no-far-tree-density",
-    "--no-hlod-trees",
-    // main.rs's own arm
-    "--lawn-mask-threads",
-    "--no-lawn-mask-threads",
-];
+/// Every registered vegetation row outside UI_ONLY must work in play.
+pub const PLAY_REFUSES: &[&str] = &[];
 
 /// Every registered row whose `on` or `off` form is `name`.
 pub fn rows_named(name: &str) -> impl Iterator<Item = &'static Switch> + '_ {

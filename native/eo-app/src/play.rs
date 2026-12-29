@@ -604,11 +604,33 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     }))
 }
 
+pub(crate) struct TraceScene {
+    pub wanted: bool,
+    pub canopy: bool,
+    pub underground: bool,
+    pub emissive: bool,
+}
+
+pub(crate) fn trace_scene(args: &Args, raw: &[String]) -> TraceScene {
+    let look = &args.look;
+    let light = &look.lighting;
+    let path = light.path_trace || light.pt_restir_di || light.sharc || light.restir_gi || light.pt_specular || light.pt_reference;
+    let indirect = look.radiance_cache || path;
+    let workshop = args.game.vehicle_workshop && eo_render::agents::car_rt() && look.car_materials > 0;
+    TraceScene {
+        wanted: workshop || light.rt_gi || light.rt_reflect || indirect || look.glass_rt || look.rt_shadows || look.restir_di,
+        canopy: eo_render::rt_scene::rt_canopy_last_given(raw).unwrap_or(indirect),
+        underground: eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(indirect || look.trace_authored),
+        emissive: eo_render::rt_scene::rt_emissive_bounce_resolved(raw, indirect || light.rt_gi),
+    }
+}
+
 // Offscreen pipeline checks need the same switch resolution as play before
 // constructing the World and its renderer. They stop short of the window.
 fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
     parse_full(raw).and_then(|(mut args, opts, globals)| {
         let settings_apply = !opts.bench && !raw.iter().any(|a| a == "--no-settings-apply");
+        eo_render::lawn_blades::set_lawn_mask_threads(crate::last_switch_in(raw, "lawn-mask-threads").unwrap_or(true));
         eo_render::lawn_blades::sward::set_lawn_mix_from_args(&raw);
         eo_render::lawn_blades::sward::set_lawn_kinds_from_args(&raw);
         eo_render::lawn_blades::sward::set_lawn_photoreal_from_args(&raw);
@@ -642,12 +664,11 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
         crate::props::ground_plants::apply(&args);
         eo_kit::typology::set_detail(args.kit_detail);
         eo_street::options::set_urban_curb_edges(args.urban_curb_edges);
-        let rt_pt_any = args.look.lighting.path_trace || args.look.lighting.pt_restir_di || args.look.lighting.sharc || args.look.lighting.restir_gi || args.look.lighting.pt_specular || args.look.lighting.pt_reference;
-        let workshop_rays = args.game.vehicle_workshop && eo_render::agents::car_rt() && args.look.car_materials > 0;
-        eo_render::rt_scene::set_wanted(workshop_rays || args.look.lighting.rt_gi || args.look.lighting.rt_reflect || rt_pt_any || args.look.glass_rt || args.look.rt_shadows || args.look.radiance_cache || args.look.restir_di);
-        eo_render::rt_scene::set_rt_canopy(eo_render::rt_scene::rt_canopy_last_given(&raw).unwrap_or(args.look.radiance_cache || rt_pt_any));
-        eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(&raw).unwrap_or(args.look.radiance_cache || rt_pt_any || args.look.trace_authored));
-        eo_render::rt_scene::set_rt_emissive_bounce(eo_render::rt_scene::rt_emissive_bounce_resolved(&raw, args.look.radiance_cache || args.look.lighting.rt_gi || rt_pt_any));
+        let trace = trace_scene(&args, raw);
+        eo_render::rt_scene::set_wanted(trace.wanted);
+        eo_render::rt_scene::set_rt_canopy(trace.canopy);
+        eo_render::rt_scene::set_rt_underground(trace.underground);
+        eo_render::rt_scene::set_rt_emissive_bounce(trace.emissive);
         eo_render::shade_fix::set_enabled(crate::quality::photoreal_shade_fix(&raw, args.look.photoreal)); // (`--shade-fix` / `--photoreal`) before any pipeline or the traced library
         eo_render::rt_match::set_from_args(&raw); // (`--rt-scene-match`) before the traced scene or the agents
         eo_render::hybrid_rooms::set_enabled(args.look.hybrid_rooms);
@@ -1393,6 +1414,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-shop-light-cache" => a.shop_light_cache = false,
             "--no-structures-cache" => a.no_structures_cache = true,
             "--no-lawn-blades-cache" => a.no_lawn_blades_cache = true,
+            "--no-lawn-mask-threads" | "--lawn-mask-threads" => {} // applied by prepare_play
             "--no-kit" => a.kit = false,
             "--no-models" => a.models = false,
             "--no-streets" => a.streets = false,
@@ -1466,6 +1488,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--yard-detail" | "--no-yard-detail" => g.yard_detail = Some(s == "--yard-detail"),
             "--tree-crowns" | "--no-tree-crowns" | "--species-lod" | "--no-species-lod" => {}
             s if crate::environment_options::local(s) => {}
+            s if eo_landmarks::vegetation::GG3_SWITCHES.contains(&s) || eo_landmarks::flora::FLORA_SWITCHES.contains(&s) => {}
             s if eo_landmarks::vegetation::GRASS2_SWITCHES.contains(&s) || eo_landmarks::vegetation::GRASS3_SWITCHES.contains(&s) => {} // read by its crate (the grass passes)
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
             "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)
@@ -1915,6 +1938,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             | "--streetscape-paint-over" | "--no-streetscape-paint-over" => {}
             "--facade-glass" | "--no-facade-glass" | "--far-facades" | "--no-far-facades" => {}
             "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args (and the far plane below)
+            s if eo_render::far_city::SWITCHES.contains(&s) => {}
+            s if eo_render::hlod::HlodOptions::FLAGS.contains(&(s, false)) => {}
             "--far-canopy" | "--no-far-canopy" => {} // read by eo_render::farshore::far_canopy
             "--night-light" | "--no-night-light" => {} // (the night-light track; off by default) read by eo_sky::night::night_light
             // (plan LI0, LI1; opt-in) read by eo_look::light_truth::light_truth
@@ -9632,6 +9657,30 @@ mod teleport_tests {
 #[cfg(test)]
 mod play_defaults_tests {
     use super::*;
+
+    #[test]
+    fn play_installs_the_reported_lawn_and_traced_scenery_switches() {
+        crate::switch_census::isolated_test("play::play_defaults_tests::play_installs_the_reported_lawn_and_traced_scenery_switches", || {
+            use eo_render::{lawn_blades, rt_scene};
+            let names = ["lawn-mask-threads", "rt-canopy", "rt-underground", "rt-emissive-bounce"];
+            for enabled in [true, false, true] {
+                let mut line = raw(&["--play", "--no-settings-apply"]);
+                for name in names {
+                    for on in [!enabled, enabled] {
+                        line.push(if on { format!("--{name}") } else { format!("--no-{name}") });
+                    }
+                }
+                let (args, _, _) = prepare_play(&line).unwrap();
+                let report = crate::switch_census::activation::values(&args, &line);
+                let actual = [lawn_blades::lawn_mask_threads(), rt_scene::rt_canopy(),
+                    rt_scene::rt_underground(), rt_scene::rt_emissive_bounce()];
+                for (name, value) in names.into_iter().zip(actual) {
+                    assert_eq!(value, enabled, "{name}");
+                    assert_eq!(report[name], value, "{name}");
+                }
+            }
+        });
+    }
 
     fn raw(flags: &[&str]) -> Vec<String> {
         flags.iter().map(|s| (*s).to_string()).collect()
