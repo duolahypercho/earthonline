@@ -303,6 +303,7 @@ const WORLD: &[Row] = &[
     ("wave-optics", &[]),
     ("night-sky", &[]),
     ("palace-cinematic", &[]),
+    ("palace-garden", &["palace-cinematic"]),
     ("muni-lrv4", &[]),
     ("rail-riders", &[]),
     ("rail-finish", &[]),
@@ -498,8 +499,8 @@ const WORLD: &[Row] = &[
     ("leaf-tint", &[]),
     ("leaf-venation", &[]),
     ("natural-grass", &[]),
-    ("palace-lawn-layers", &[]),
-    ("palace-turf-cover", &[]),
+    ("palace-lawn-layers", &["palace-garden"]),
+    ("palace-turf-cover", &["palace-lawn-layers"]),
     ("palm-leaf-albedo", &[]),
     ("palm-leaf-light", &[]),
     ("pane-leaf-depth", &[]),
@@ -702,6 +703,10 @@ mod tests {
         let one_off = completed(&line("--play --no-world-defaults --world-defaults --no-cc0-4k")).unwrap();
         assert!(!one_off.contains(&"--cc0-4k".to_string()));
         assert!(one_off.contains(&"--water-waves".to_string()));
+        for name in ["palace-cinematic", "palace-garden"] {
+            let without = completed(&line(&format!("--play --world-defaults --no-{name}"))).unwrap();
+            assert!(!without.iter().any(|word| matches!(word.as_str(), "--palace-lawn-layers" | "--palace-turf-cover")));
+        }
         assert_eq!(full.last().unwrap(), "--play", "the player's words stay last, where they win");
         assert!(completed(&full).is_none(), "completed once");
         for other in ["", "--bench", "--play --bench", "--play --no-play-look", "--play --no-measured-defaults", "--connect local --play"] {
