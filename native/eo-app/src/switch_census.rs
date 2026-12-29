@@ -114,6 +114,40 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+pub fn wants_launch_help(raw: &[String]) -> bool {
+    raw.iter().any(|s| skipped(s)) && raw.iter().any(|s| s == "--switch-report")
+}
+
+/// Resolve a single launch without creating a window or opening a connection.
+/// Keep unobserved switches distinct from ones the selected profile turns off.
+pub fn launch_help(raw: &[String]) -> Result<Value> {
+    let start: Vec<_> = raw.iter().filter(|s| !skipped(s) && *s != "--switch-report").cloned().collect();
+    let parser = match start.first().map(String::as_str) {
+        Some("--play") => "play",
+        Some("--connect") => "net",
+        Some("--ui") => "ui",
+        _ if start.iter().any(|s| s == "--play-look") => "main_play_look",
+        _ => "main",
+    };
+    let profile = activation::profile(&start)?;
+    let registry: Value = serde_json::from_str(REGISTRY_JSON)?;
+    let mut controls = std::collections::BTreeMap::new();
+    for row in registry["switches"].as_array().context("missing switch registry")? {
+        if row["read"] != true { continue; }
+        let feature = row["feature"].as_str().context("unnamed switch")?;
+        let form = |key: &str| row[key].as_str().filter(|flag| row["parser"][*flag][parser] == "accepted");
+        let (on, off) = (form("on"), form("off"));
+        if on.is_some() || off.is_some() {
+            controls.insert(feature, json!({"on": on, "off": off}));
+        }
+    }
+    Ok(json!({
+        "parser": parser, "quality": profile["quality"], "resolved": profile["resolved"],
+        "controls": controls, "aliases": registry["launch"]["aliases"],
+        "prerequisites": registry["launch"]["prerequisites"],
+    }))
+}
+
 /// The registry's switch names (every form it lists).
 pub fn registry_names() -> Vec<String> {
     let v: Value = serde_json::from_str(REGISTRY_JSON).unwrap_or(Value::Null);
@@ -186,6 +220,36 @@ pub fn report_line(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_help_uses_the_selected_parser_and_leaves_unknown_values_unset() {
+        isolated_test("switch_census::tests::launch_help_uses_the_selected_parser_and_leaves_unknown_values_unset", || {
+            let args = |line: &str| line.split_whitespace().map(String::from).collect::<Vec<_>>();
+            for plain in ["--play --help", "--play --switch-report", "--help"] {
+                assert!(!wants_launch_help(&args(plain)));
+            }
+            let start = args("--play --help --switch-report");
+            assert!(wants_launch_help(&start));
+            let base = launch_help(&start).unwrap();
+            assert_eq!(base["parser"], "play");
+            assert_eq!(base["resolved"]["npc-daily"], true);
+            assert_eq!(base["resolved"]["npc-interact"], true);
+            assert_eq!(base["resolved"]["npc-voice"], false);
+            assert_eq!(base["controls"]["boats"]["off"], "--no-boats");
+            assert_eq!(base["controls"]["boat-motion"]["on"], "--boat-motion");
+            assert_eq!(base["prerequisites"]["boat-motion"], json!(["boats", "water"]));
+            assert_eq!(base["aliases"]["car-door-animation"], "vehicle-entry");
+            assert!(base["resolved"].get("car-door-animation").is_none());
+            let off = launch_help(&args("--play --no-npc-interact --no-boats --no-car-door-animation --switch-report -h")).unwrap();
+            for flag in ["npc-interact", "boats", "boat-motion", "vehicle-entry"] {
+                assert_eq!(off["resolved"][flag], false, "{flag}");
+            }
+            let net = launch_help(&args("--connect local --switch-report --help")).unwrap();
+            assert_eq!(net["parser"], "net");
+            assert!(net.get("arguments").is_none());
+            assert!(launch_help(&args("--play --switch-report --help --qa-planted-no-such-switch")).is_err());
+        });
+    }
 
     #[test]
     fn retired_unwired_controls_are_rejected_in_every_launch_mode() {

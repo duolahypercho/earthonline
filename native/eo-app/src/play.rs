@@ -833,7 +833,6 @@ fn base_args() -> Args {
     }
 }
 
-/// Whether `on` is active in `raw`: the last occurrence of `on` or `off` wins; neither uses `default`.
 /// Population policy belongs to the game launch, independently of graphics
 /// tiers. Keep the plain timing harness on its reference settings. A play
 /// look benchmark uses the same people as a player or a camera capture.
@@ -864,6 +863,7 @@ fn entry_switch(word: &str) -> Option<bool> {
     }
 }
 
+/// The last explicit choice wins. Otherwise keep the mode's default.
 pub(crate) fn flag_default(raw: &[String], on: &str, off: &str, default: bool) -> bool {
     raw.iter().rev().find(|a| *a == on || *a == off).map_or(default, |a| a == on)
 }

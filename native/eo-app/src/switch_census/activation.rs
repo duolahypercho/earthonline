@@ -339,7 +339,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     result
 }
 
-fn profile(start: &[String]) -> Result<Value> {
+pub(super) fn profile(start: &[String]) -> Result<Value> {
     for &(name, on) in cold_options() {
         if let Some((_, set, read)) = crate::car_full::switches().find(|s| s.0 == name) {
             if read() != on {

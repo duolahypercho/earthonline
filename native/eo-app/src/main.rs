@@ -1793,9 +1793,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)),
             "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge",
-            // (`--npc-interact`; off by default) interactive play's bumps and car theft (play.rs); nothing here.
+            // Interactive play handles `--npc-interact` in play.rs.
             "--npc-interact" | "--no-npc-interact" | "--npc-daily" | "--no-npc-daily" => {}
-            // (`--npc-life`; off by default) resident NPC life: routines, cars, stalls, social, props.
+            // Daily life selects the resident routines, vehicles, stalls, social activity and props.
             "--vehicle-occupants" | "--no-vehicle-occupants" => a.vehicle_occupants = s == "--vehicle-occupants",
             "--npc-life" | "--no-npc-life" => a.npc = a.npc.relife(s == "--npc-life"),
             // (`--npc-life`; on with it) the residents' dogs as the skinned bulldog on a leash; off: the box dog as before.
@@ -2160,7 +2160,8 @@ Modes:\n\
   eo-app                                 Windowed free-fly camera\n\
   eo-app --sf-street-profiles --pavement-distress    SF surfaces and report-based wear preview\n\
   eo-app --shader-lab                    Orbit materials, Tab city views, 1/2/3 light, M smoke\n\
-  eo-app --play [switches]               Interactive player (on foot + driving, High tier + full AAA stack)\n\
+  eo-app --play [switches]               Start on foot with driving available. The play profile selects the settings\n\
+  eo-app --play --help --switch-report   Print launch settings and available overrides as JSON, then exit\n\
   eo-app --ui [switches]                 Interface shell (title, settings, HUD, pause, map)\n\
   eo-app --connect ADDR|local [switches] Online multiplayer client (--name, --spawn, --net-bench, --net-capture, --net-shots)\n\
   eo-app --bench [switches]              Offscreen 1920x1080 timing run (--check-budget, --check-max, --budget-ms MS)\n\
@@ -2207,37 +2208,37 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --bridge-detail      Golden Gate & Bay Bridge architectural detail preview\n\
     --aaa-buildings      AAA building & skyline shaders, facade detail & glazing (--kit-detail, --facade-clutter)\n\
     --stucco-variety     Stucco row houses vary their fronts within their style, house to house (off in all presets)\n\
-    --kit-relief         Kit roofs and copings in relief: plant as equipment on curbs, flashing, drips and bevels (off in all presets)\n\
+    --kit-relief         Add rooftop equipment, curbs, flashing and bevels to kit buildings\n\
     --wall-palette-v2    The stucco wall palette measured from the street: fewer near-white rows (off in all presets)\n\
     --stucco-storey-heights Stucco rows as tall as SF Planning's measured garage + living storey + roof zone (on; --no-stucco-storey-heights: the old stack)\n\
     --real-doors         Door leaves at least the standard 2.03 m; base plinths stop at doors, garages & shop fronts (on; --no-real-doors: as before)\n\
     --front-walk-floor   Kit floors raised to the walk beside their front; front yards paved to the facade; foundation slabs (on by default)\n\
-    --enterable-houses   In --play, walk into the kit's houses: the front door swings open as you reach it; with it --house-plans [id,id...] lays the rooms out from floor-plan templates (off in all presets; --no-enterable-houses, --no-house-plans)\n\
-    --open-windows       Some windows stand open, by weather, hour and use; needs --real-windows (off everywhere; --no-open-windows)\n\
-    --insect-screens     Insect screens over many homes' windows; needs --real-windows (off everywhere; --no-insect-screens)\n\
-    --window-joinery     Window frames, putty and mullions filtered to the pixel at any distance (off everywhere; --no-window-joinery)\n\
-    --pane-weather       Rain on window glass, and condensation inside it (off everywhere; --no-pane-weather)\n\
-    --tower-glass        A tower's glass in its own facade's storeys, panes and rooms (off everywhere; --no-tower-glass)\n\
-    --reflected-city     Mirrors show the far city's own buildings, from 400 m to 1.5 km (off everywhere; --no-reflected-city)\n\
-    --facade-sun         Sunlight that towers' glass throws on the street; needs --tower-glass and --real-windows (off everywhere; --no-facade-sun)\n\
-    --indoor-white       The camera adapts to a room's warm lamps; needs --white-balance (off everywhere; --no-indoor-white)\n\
-    --cafe-life          A cafe's guests meet, talk, look at a phone and look up (off everywhere; --no-cafe-life)\n\
-    --window-view        Keep the street behind a window visible from a room by day (off everywhere; --no-window-view)\n\
+    --enterable-houses   Open a kit house as you approach. Use --house-plans [id,id...] for room layouts (--no-enterable-houses, --no-house-plans)\n\
+    --open-windows       Open windows according to the weather, time and room use with --real-windows (--no-open-windows)\n\
+    --insect-screens     Fit screens to residential windows with --real-windows (--no-insect-screens)\n\
+    --window-joinery     Filter frames, putty and mullions at the current distance (--no-window-joinery)\n\
+    --pane-weather       Show rain on the glass and condensation indoors (--no-pane-weather)\n\
+    --tower-glass        Divide tower glass into floors, panes and rooms (--no-tower-glass)\n\
+    --reflected-city     Include distant buildings in mirrors from 400 m to 1.5 km (--no-reflected-city)\n\
+    --facade-sun         Reflect sunlight onto the street with --tower-glass and --real-windows (--no-facade-sun)\n\
+    --indoor-white       Adapt the camera to warm indoor light with --white-balance (--no-indoor-white)\n\
+    --cafe-life          Let cafe guests talk and check their phones (--no-cafe-life)\n\
+    --window-view        Keep the street visible through a window during the day (--no-window-view)\n\
     --lamp-glow          A lamp's face glows at night and shows in mirrors (on everywhere; --no-lamp-glow)\n\
-    --window-habits      Lamps, blinds and screens behind windows by the hour (off everywhere; --no-window-habits)\n\
-    --furnished-rooms    the lived-in rooms behind windows: homes at their own size, lit by their own lamps, at twice the detail (off everywhere; --no-furnished-rooms)\n\
-    --room-glass         small glass in a room with windows mirrors the room by a ray, not the open sky (off everywhere; --no-room-glass)\n\
-    --room-pixels        the rooms behind glass are filtered for this frame's pixels and lens, not for 1080 rows (off everywhere; --no-room-pixels)\n\
-    --indoor-meter       One camera meter for every interior, shop, home, garage or station, at any hour (off everywhere; --no-indoor-meter)\n\
-    --walk-in-shops      Cafes with staff and guests to walk into, where a shop's plan fits its building; with --enterable-houses --house-plans and --npc-life (off everywhere; --no-walk-in-shops)\n\
+    --window-habits      Change lamps, blinds and screens with the time of day (--no-window-habits)\n\
+    --furnished-rooms    Furnish rooms behind windows at their own scale with local lamps (--no-furnished-rooms)\n\
+    --room-glass         Trace the room reflected in small glass surfaces (--no-room-glass)\n\
+    --room-pixels        Filter rooms behind glass for the active resolution and lens (--no-room-pixels)\n\
+    --indoor-meter       Use the same exposure meter in shops, homes, garages and stations (--no-indoor-meter)\n\
+    --walk-in-shops      Enter staffed cafes where the floor plan fits, with --enterable-houses --house-plans --npc-life (--no-walk-in-shops)\n\
     --row-front-floor    Kit floors, clutter, shop lights and back yards find a stucco row's front by its own frame (on by default)\n\
     --front-yards        Front yards paved to the facade at the walk's level, dressed with driveways, entry paths, beds and lawns (on by default; needs --front-walk-floor)\n\
     --ground-level       Houses that meet their street: the frontage stops at the outline, front yards drawn from the house's planned front (the walk's concrete before doors, a lawn or bed elsewhere, nothing before shops), stucco storeys in a real band (off by default; yards need --front-walk-floor and --front-yards)\n\
-    --plan-yard-ground   A house plan's yard is drawn with the ground the plan gives it: lawn, soil, paving, deck; with --house-plans and --yard-detail (off by default; --no-plan-yard-ground: the open ground)\n\
+    --plan-yard-ground   Use the yard surface from the floor plan with --house-plans --yard-detail (--no-plan-yard-ground)\n\
     --full-bay-openings The wall behind a stucco row's bay window opens up to its glass's head (off by default; --no-full-bay-openings: 2.46 m)\n\
     --stucco-front-profile A stucco row house's bay window over the street wall ends in a moulded band instead of a plain slab, and its open front stair has no stub piers beside it (off by default; --no-stucco-front-profile: as before)\n\
-    --bevel-free-edges Only the edges of a building's boxes that nothing touches are bevelled, no grooves where two meet in one wall; with --edge-bevel (off by default; --no-bevel-free-edges: every edge)\n\
-    --smooth-doors Doors whose finish is a siding's scan are drawn in smooth paint of the same colour (off by default; --no-smooth-doors: as before)\n\
+    --bevel-free-edges   With --edge-bevel, bevel exposed edges and leave adjoining boxes flush (--no-bevel-free-edges)\n\
+    --smooth-doors       Paint doors in the siding colour without its surface texture (--no-smooth-doors)\n\
     --low-frontage-floor A building that also fronts a street a storey or more below its chosen front, where its address or the lidar ground puts it on that street, stands on the lower street: front, floor and shop ground there (off by default; --no-low-frontage-floor: as before)\n\
     --street-dress       A kerb cut and driveway apron at every kit garage or loading door facing a street; parked cars keep off them (off in all presets)\n\
     --street-pbr         Physically based street surfaces, aggregate, setts, walk relief & wear (--road-wear, --pavement-age, --grime, --street-life)\n\
@@ -2321,7 +2322,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --station-patina     Lived-in station human wear, worn multi-walk stairs, damp reflective recesses & directional lighting (auto with --subway; --no-station-patina: clean/flat)\n\
     --station-gi         Recursive temporal visibility-bitmask multi-bounce SSGI inside underground stations (auto with --station-patina; --no-station-gi: off)\n\
     --global-gi          Unified engine-wide multi-bounce SSGI across streets and interiors (opt-in; off in all presets; --no-global-gi: off)\n\
-    --hybrid-reflect     Unified hybrid reflections: textured Hi-Z SSR first with hardware RT fallback (opt-in; off in all presets; --no-hybrid-reflect: off)\n\
+    --hybrid-reflect     Use screen reflections first and hardware ray tracing where available (--no-hybrid-reflect)\n\
     --radiance-cache     Real-time world-space cascaded DDGI multi-bounce radiance cache (on in --play/--play-look; opt-in in quality tiers; --no-radiance-cache: off)\n\
     --realtime-gi        Lumen-style hybrid real-time GI: --unified-gi + half-res per-pixel 1st-bounce --rt-gi with DDGI multi-bounce (on in --play/--play-look; opt-in in quality tiers; --no-realtime-gi: off)\n\
     --realtime-pt        NVIDIA-style unified real-time path tracing: --path-trace + --pt-restir-di + --restir-gi + --sharc + --pt-specular + --rt-shadows + --rt-local-lights (opt-in everywhere; --no-realtime-pt: off)\n\
@@ -2352,8 +2353,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --embarcadero        In --play / --connect: start on Market St outside Embarcadero Station (--spawn-subway; --spawn X,Z[,YAW])\n\
   Nature & Yards:\n\
     --foliage-light      Subsurface foliage, palm detail, turf, hillside cover & relief\n\
-    --fig-visible-normals Sample camera brick normals for the paired fig (off by default, --no-fig-visible-normals)\n\
-    --fig-trace          Trace the paired fig with --rt-scene-match and a traced pass (off by default, --no-fig-trace)\n\
+    --fig-visible-normals Sample camera brick normals for the paired fig (--no-fig-visible-normals)\n\
+    --fig-trace          Include the paired fig in traced passes with --rt-scene-match (--no-fig-trace)\n\
     --fig-assembly       Use the optional close fig on TreeID 190157 (--photoreal-trees required, --no-fig-assembly restores the survey model)\n\
     --street-trees       Surveyed street trees & basins (--tree-keep, --tree-sizes, --tree-species, --tree-basins; opt-in --inventory-trees, --tree-walk-room)\n\
     --arbor              Generated hero street-tree species, their own branching and leaf cards (--leaf-pbr two-faced leaves)\n\
@@ -2362,7 +2363,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --street-tree-pack | --no-street-tree-pack  Use the local source pack on identified cypress and gum trees in play\n\
     --tree-collection | --no-tree-collection  Inspect all profiles at the Polo Fields with the play look\n\
     --tree-nursery | --no-tree-nursery  Show four temporary tree specimens in the Polo Fields (requires the local source pack)\n\
-    --photoreal-trees | --no-photoreal-trees  Generated forms only on unambiguous, placed SF street trees (off by default)\n\
+    --photoreal-trees    Generate forms for unambiguous, placed street trees (--no-photoreal-trees)\n\
     --photoreal-impostors | --no-photoreal-impostors  With --tree-impostors, use confirmed Monterey cypress and lemon-scented gum views\n\
     --geometry-impostors | --no-geometry-impostors  Bake close models for placed trees with --leaf-geometry --photoreal-impostors --tree-impostors\n\
     --leaf-geometry | --no-leaf-geometry  Use close camera meshes with --photoreal-trees --natural-leaves (on in the play look, else off)\n\
@@ -2372,7 +2373,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --measured-leaves | --no-measured-leaves  With --natural-leaves, give each surveyed species its measured leaf area and blade length at every distance (off)\n\
     --full-crowns | --no-full-crowns  With --measured-leaves, hang twigs on each other, make limbs as thick as what they carry and crowns as full as measured city trees' (off)\n\
     --species-bark | --no-species-bark  With --leaf-geometry, a welded near stem in the species' scanned bark (off)\n\
-    --natural-leaves | --no-natural-leaves  Curve leaf clusters and grow individual blades on near survey trees (off by default)\n\
+    --natural-leaves     Curve leaf clusters and grow individual blades on nearby survey trees (--no-natural-leaves)\n\
     --no-photoreal-trees-cache  Rebuild the prop library with generated forms\n\
     --yard-detail        Measured rear yards, fences, plantings & back stairs (requires EO_PARCELS_DIR)\n\
     --underpass-dressing The 7th & Harrison lots under I-80 dressed: OSM fences as Caltrans A85 chain link\n\
@@ -2397,13 +2398,13 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --people-contact     Universal soft NPC ground contact shadows (on by default across all tiers; --no-people-contact: off)\n\
     --people-capsules    Full 13-capsule + local-lamp NPC ground shadows (on in high/hyper/--crowd; --no-people-capsules: soft contact)\n\
     --no-npc-daily       Disable default map-aware residents, interactions, occupied traffic and vehicle transfers\n\
-    --npc-life           Resident NPCs: daily routines, own cars & kerb stalls, chats & conflicts, handheld props, leashed dogs (off in all presets)\n\
+    --npc-life           Enable resident routines, cars, conversations, handheld objects and leashed dogs\n\
     --no-npc-dogs        With --npc-life: the residents' dogs as the old box dog, no leash (the skinned bulldog by default)\n\
     --no-dog-physics     In --play with --npc-life: disable dynamic dog rigid-body physics (mass, collisions, taut-leash tension)\n\
     --pigeons            Rock-pigeon flocks at piers, stations, plazas, food streets and park lawns; they flush when you walk up (off in all presets)\n\
     --crows              American crow families in SF parks, meadows, golf courses and woodland edges with tall tree homes & patrol flights (off in all presets)\n\
     --no-animal-sounds   Silent dogs, pigeons and crows: no paws, barks, breath, wings, coos or caws (on whenever they are drawn)\n\
-    --npc-interact       In --play: bump and shove walkers (off in all presets)\n\
+    --npc-interact       Let players bump and shove walkers during daily life. Use --no-npc-interact to disable\n\
     --no-car-theft       In --play: disable taking parked and slow traffic cars with F (on by default)\n\
     --npc-hero           Near-field hero people: live poses (IK, car entry and exit, seated drivers with --npc-life), HD heads, facial morphs, subsurface skin, eyes, hair, street bounce probe (on in --play / --play-look; opt-in in quality tiers; --no-npc-hero or granular --no-people-* / --no-hero-probe kill switches)\n\
     --npc-living         Opt-in bundle enabling --npc-behavior, --npc-live-motion, --npc-voice, --npc-realism and --npc-stories together (off in all presets; individual --no-npc-* overrides win; --npc-raw-dialogue stays explicit opt-in)\n\
@@ -2422,15 +2423,15 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-metahuman-actor / --no-metahuman-fit / --no-metahuman-crowd  Disable individual sources.\n\
     --resident-seed N     Stable unsigned 64-bit appearance seed (default 42).\n\
     --people-motions / --no-people-motions  Use installed movement and idle clips (on by default).\n\
-    --people-portrait / --no-people-portrait  Select detail by projected head size and enable live eye and speech controls where available (off by default).\n\
+    --people-portrait    Choose detail by head size on screen and enable available eye and speech controls (--no-people-portrait)\n\
     --human-proportions / --no-human-proportions  Fit varied adult faces, builds, clothing and heights. Off by default.\n\
     --resident-variants / --no-resident-variants  Cook a second look per fitted head with a crowd, portrait rendering and proportions. Off by default.\n\
     --portrait-sculpt / --no-portrait-sculpt  Use scoped cheek and jaw contours and brow diameter on compatible --people-portrait actors. Off by default.\n\
     --portrait-tint / --no-portrait-tint    Enable a live lip stain on measured portrait actors. Off by default.\n\
     --portrait-hair-all / --no-portrait-hair-all  Mix every fitted cut, including waves and long bobs. Off by default.\n\
     --portrait-hair / --no-portrait-hair  Use varied cuts unless a scoped npc/portrait.hair or npc/portrait.actor_hair is set. Negative switch restores source.\n\
-    --supermarket        Walkable Bay Market at 2nd & Howard: UV0 PBR fixtures & goods, practicals, sliding doors (off in all presets; --interior-pbr: its interior shading)\n\
-    --gas-station        Hand-built fuel station on 19th Avenue: canopy, islands, dispensers, shop, interior, pylon, collision (off in all presets; --no-site-driveways: disable Lincoln Way curb cut)\n\
+    --supermarket        Open Bay Market at 2nd and Howard with sliding doors, goods and fixtures. Use --interior-pbr for shading\n\
+    --gas-station        Add the fuel station on 19th Avenue. Use --no-site-driveways to disable the Lincoln Way curb cut\n\
     --audio-cues         Synthesised sound cues: residents' voices & car doors (--npc-life), the market's doors, checkout & room tone (--supermarket) (off in all presets)\n\
     --car-finish         Vehicle materials, contact occlusion, reflections, panels & class-based density (--car-detail)\n\
     --cinematic-surfaces Global material, reflection and daylight lens response (--no-cinematic-surfaces restores the prior look)\n\
@@ -2456,7 +2457,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --no-cinematic-reflections Restore the standard reflection lighting (default)\n\
     --virtual-geometry   Stream detail for opaque objects (on in play, --play-look and multiplayer windows)\n\
     --shared-geometry    Reuse city vertices and faces for virtual draws (default with virtual geometry)\n\
-    --nanite-pages       Repack static shared pages at launch (off by default, --no-nanite-pages restores the original layout)\n\
+    --nanite-pages       Repack shared static geometry at launch. Use --no-nanite-pages for the original layout\n\
     --nanite-city        Admit visible kit, streamed models, city buildings and rigid landmarks with --nanite-pages --nanite-lod (default --no-nanite-city)\n\
     --nanite-groves      Stream low grove plants with --nanite-foliage and --grove-trees (default --no-nanite-groves)\n\
     --grove-ovate         Use folded ovate understory blades with --nanite-groves (default --no-grove-ovate)\n\
@@ -2515,7 +2516,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --rt-refine          With --rt-gi/--rt-reflect: near-field offsets, emissive hits, normal-aware upsample, shade sky floor\n\
     --glass-rt           True 3D hardware RT reflections on building glass (opaque + blended; activates --rt-reflect + glass optics)\n\
     --adaptive-glass     Share rays on flat, distant windows with --glass-rt (--no-adaptive-glass to disable)\n\
-    --rt-shadows         Primary hardware RT sun shadows (full-scene contact shadows & soft penumbrae; off in all presets)\n\
+    --rt-shadows         Use hardware ray tracing for sun shadows on supported devices\n\
     --rt-leaf-shadows    With --rt-shadows, trace leaf cards at the alpha cutoff (--no-rt-leaf-shadows restores proxies)\n\
     --rt-wind-leaf-shadows  Pose nearby traced cards with --rt-shadows --rt-leaf-shadows and prop wind (--no-rt-wind-leaf-shadows restores traced cards)\n\
     --foliage-velocity   Reproject swaying foliage in TAA while keeping camera-only blur (--no-foliage-velocity restores the default)\n\
@@ -2564,12 +2565,12 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-surfaces       Leather, cloth, plastic, rubber, carbon, wood and brushed metal inside and on the trim take their grain from external/vehicle-surfaces, true to size, within a few metres (on in --play/--play-look, opt-in elsewhere; with --car-materials; --no-car-surfaces: as before)\n\
     --car-full           Normal play enables --car-paint-master, --car-glass-master, --car-lamp-master, --car-wheel-master, --car-wear, --car-damage, --car-decals, --car-day-glass, --car-fleet-finish and --car-sharp-reflections. Individual choices win in either order.\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
-    --rt-scene-match     With a traced scene: trace the kit rung the raster draws and the nearest people/animals at their drawn pose (EO_RT_MATCH_PARTS 1 kit, 2 people; off in all presets)\n\
+    --rt-scene-match     Match traced buildings and nearby actors to the visible scene (EO_RT_MATCH_PARTS 1 kit, 2 people)\n\
     --photoreal          Unified photorealism lookdev pass (opt-in; bundles --light-balance, --air-lens, --camera-chroma, --cinematic-shaders, --grade-retune, --shade-fix; --no-photoreal restores baseline)\n\
     --rt-local-lights    Evaluate real per-frame lt_frame local lights inside RtScene at night (on when RT is active; --no-rt-local-lights restores legacy grid)\n\
     --restir-di          ReSTIR DI / MegaLights stochastic many-light RT shadowing (alias --megalights; on in --play/--play-look, off in medium/--bench; --no-restir-di / --no-megalights: off)\n\
-    --hybrid-rooms       Hybrid 3D interiors: Tier A instanced 3D rooms (<56 m) + Tier B dual-BC7 parallax interiors (off in all presets)\n\
-    --window-glass       Windows: coherent pane reflections, aged glass, tenant-run office floors, varied night window light (off in all presets)\n\
+    --hybrid-rooms       Use instanced rooms within 56 m and parallax interiors farther away\n\
+    --window-glass       Render pane reflections, aged glass and varied office lighting\n\
     --traced-windows     With --glass-rt: a window the traced glass reflection meets shows its own reflection over its room (off in all presets and the play look)\n\
     --far-facades        HLOD far building facades (Metal shader compiler caution with High/Hyper)\n\
     --tree-crowns        Distant tree crown hulls past 70 m\n\
@@ -5749,6 +5750,13 @@ fn palace_walk_width(sw: &eo_street::StreetWorld) -> Option<f64> {
 fn main() -> Result<()> {
     // SAFETY: saved launch preferences must precede all startup reads and workers.
     unsafe { environment::load()? };
+    let raw: Vec<_> = std::env::args().skip(1).collect();
+    if switch_census::wants_launch_help(&raw) {
+        eo_builtin::install();
+        println!("{}", serde_json::to_string_pretty(&switch_census::launch_help(&raw)?)?);
+        return Ok(());
+    }
+    drop(raw);
     // normal play's proven features, before anything reads the command line (`--no-measured-defaults`)
     measured::start_completed()?;
     eo_landmarks::features::set_true_sources(eo_render::true_sources::on());

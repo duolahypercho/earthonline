@@ -1277,6 +1277,18 @@ parser's verdict or a play-look default differs from the recorded one.
 holds, and which of them its census lists as read by nothing. It says what
 the registry records, not that a switch's code ran.
 
+Run `./target/release/eo-app --play --help --switch-report` to inspect
+the launch without loading a city. The JSON lists the resolved settings,
+the controls the parser accepts, their aliases and their prerequisites.
+An absent value means the engine has no launch reading for it. A false
+value means the selected mode turned it off. The renderer and simulation
+report what actually ran through `earth_features`.
+
+Put the mode first and include the switches you want to check. For example,
+`--play --no-boats --help --switch-report` also turns off boat motion.
+Use `--play-look`, `--ui` or `--connect local` in place of `--play`
+to inspect a capture, the title screen or the connected client.
+
 ### Modes
 
 | Switch | What |
