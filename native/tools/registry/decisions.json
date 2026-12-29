@@ -183,6 +183,30 @@
   },
   {
     "features": [
+      "baker-surf",
+      "bathymetry",
+      "beach-profiles",
+      "gg2-water",
+      "gg3-water",
+      "obstacle-foam",
+      "ppr-dash",
+      "surf-break",
+      "swash-foam",
+      "water-body2",
+      "water-current",
+      "water-exposure",
+      "water-far-calm",
+      "water-ppr-blur",
+      "water-streak-caps"
+    ],
+    "owner": "eo-water",
+    "decision": "conditional",
+    "condition": "Requires water in view. Shore effects require a shoreline and the matching coastal inputs.",
+    "reason": "The surface and coastal builders share the water mask. A disabled current also suppresses wave action.",
+    "test": "native/eo-water/src/switches.rs#the_roll_up_turns_every_part_off"
+  },
+  {
+    "features": [
       "bank-casters"
     ],
     "owner": "eo-render",
@@ -381,6 +405,40 @@
   },
   {
     "features": [
+      "bridge-air",
+      "bridge-curtain",
+      "bridge-finish",
+      "bridge-floods",
+      "bridge-members",
+      "bridges3"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a rendered bridge. The base pass controls the later details.",
+    "reason": "The next bridge pass adds materials, lights and cable details.",
+    "test": "native/eo-landmarks/tests/bridges.rs#the_second_pass_switches_turn_their_features_off"
+  },
+  {
+    "features": [
+      "bridge-arch2",
+      "bridge-bracing",
+      "bridge-collar",
+      "bridge-crest",
+      "bridge-dielectric",
+      "bridge-fender2",
+      "bridge-haunch",
+      "bridge-pylons",
+      "bridge-shade2",
+      "bridges4"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires its bridge geometry and the earlier passes.",
+    "reason": "The structural pass supplies bracing, foundations and the surface response.",
+    "test": "native/eo-landmarks/tests/bridges.rs#the_fourth_pass_switches_turn_their_features_off"
+  },
+  {
+    "features": [
       "bridge-chamfers",
       "cable-fittings"
     ],
@@ -400,6 +458,37 @@
     "condition": "Drive the deck through a flow reversal and check collision against the lane contract.",
     "reason": "Traffic direction and the movable divider must agree on the same deck.",
     "test": "native/eo-app/src/agents/corridor.rs#the_bridge_flows_keep_the_count"
+  },
+  {
+    "features": [
+      "bridge-night",
+      "bridge-paint",
+      "bridge-scale",
+      "bridge-wire-sky",
+      "bridge-wires",
+      "bridges2"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a suspension bridge in the scene. Its lamps respond to the hour.",
+    "reason": "The suspension bridge builder uses the measured structure, finish and cable geometry.",
+    "test": "native/eo-landmarks/tests/bridges.rs#every_switch_turns_its_feature_off"
+  },
+  {
+    "features": [
+      "bridges5",
+      "cable-detail",
+      "concrete2",
+      "gg3-bridge",
+      "leg-cells",
+      "paint-brdf2",
+      "paint-weathering"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the preceding bridge passes and the matching surfaces.",
+    "reason": "The finish pass supplies paint, concrete and cable treatment.",
+    "test": "native/eo-landmarks/tests/bridges.rs#the_fifth_pass_switches_turn_their_features_off"
   },
   {
     "features": [
@@ -705,6 +794,23 @@
   },
   {
     "features": [
+      "cirrus",
+      "clear-sky-state",
+      "gg2-daylight",
+      "ground-albedo",
+      "measured-aerosol",
+      "photo-date",
+      "vol-sky-state",
+      "wb-high-sun"
+    ],
+    "owner": "eo-look",
+    "decision": "conditional",
+    "condition": "The weather, sky type and sun elevation determine the applicable terms.",
+    "reason": "Daylight takes its inputs from the date, air, sun direction and sky state.",
+    "test": "native/eo-look/src/features.rs#the_roll_up_switch_turns_every_feature_off"
+  },
+  {
+    "features": [
       "city-bins",
       "city-counts",
       "city-depth-first",
@@ -844,6 +950,23 @@
     "condition": "",
     "reason": "Both choices change how the display resolves edges. Keep them selectable independently of the quality tier.",
     "test": "native/eo-app/src/quality.rs#aa2_aniso16x_cmaa2_ssaa_and_procedural_aa_switches_and_tiers"
+  },
+  {
+    "features": [
+      "coastal-flow",
+      "coastal-waves",
+      "sediment",
+      "wake-feedback",
+      "water-transport",
+      "wave-action",
+      "wave-depth",
+      "wind-history"
+    ],
+    "owner": "eo-water",
+    "decision": "conditional",
+    "condition": "Applies when native water physics runs. Disabling transport leaves the surface mask intact.",
+    "reason": "The water simulation reads the transport mask in argument order.",
+    "test": "native/eo-water/src/transport.rs#all_seven_on_and_individually_reversible"
   },
   {
     "features": [
@@ -1016,6 +1139,16 @@
     "condition": "Applies when the active camera receives daylight.",
     "reason": "The camera rolls off bright highlights in daylight.",
     "test": "native/eo-app/src/play/play_look_tests.rs#daylight_shoulder_is_opt_in_and_independent_of_shade_exposure"
+  },
+  {
+    "features": [
+      "deck-law"
+    ],
+    "owner": "eo-look",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The cloud deck response remains a separate lighting choice.",
+    "test": "native/eo-look/src/features.rs#deck_law_is_off_unless_asked_and_the_last_switch_wins"
   },
   {
     "features": [
@@ -1424,6 +1557,43 @@
     "condition": "Review moving daylight and wet night footage with the current grade.",
     "reason": "This is a separate post-processing treatment.",
     "test": "native/eo-render/tests/game_cinematic_shaders.rs#game_cinematic_all_shaders_validate_with_naga"
+  },
+  {
+    "features": [
+      "gg-aging",
+      "gg-concrete-age",
+      "gg-fade",
+      "gg-grime",
+      "gg-matte",
+      "gg-underside"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the bridge finish and an eligible material.",
+    "reason": "The material pass exposes weathering components separately.",
+    "test": "native/eo-landmarks/tests/bridges.rs#the_aging_switches_turn_their_features_off"
+  },
+  {
+    "features": [
+      "gg3"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Each subsystem still checks its own scene and individual switches.",
+    "reason": "A shared launch option can disable the bridge finish, surf and colour groups together.",
+    "test": "native/eo-app/src/switch_census/activation.rs#environment_controls_follow_the_native_passes_and_water_mask"
+  },
+  {
+    "features": [
+      "gg3-colour",
+      "meter-highlights",
+      "sun-spectrum2"
+    ],
+    "owner": "eo-look",
+    "decision": "conditional",
+    "condition": "Applies when the corresponding sky or metering path runs.",
+    "reason": "The daylight spectrum and highlight meter share a group control.",
+    "test": "native/eo-look/src/features.rs#the_colour_roll_ups_turn_every_colour_feature_off"
   },
   {
     "features": [
@@ -2635,6 +2805,26 @@
   },
   {
     "features": [
+      "overcast-measured"
+    ],
+    "owner": "eo-look",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The measured overcast response is an explicit lighting option.",
+    "test": "native/eo-look/src/features.rs#overcast_measured_is_off_unless_asked_and_the_last_switch_wins"
+  },
+  {
+    "features": [
+      "overcast-sky-light"
+    ],
+    "owner": "eo-look",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The overcast light treatment requires an explicit launch choice.",
+    "test": "native/eo-app/src/switch_census/activation.rs#environment_controls_follow_the_native_passes_and_water_mask"
+  },
+  {
+    "features": [
       "paint-weather"
     ],
     "owner": "eo-render",
@@ -3630,6 +3820,16 @@
   },
   {
     "features": [
+      "sky-fit"
+    ],
+    "owner": "eo-look",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A clear-sky fit is available as an explicit lighting choice.",
+    "test": "native/eo-look/src/features.rs#the_sky_fit_is_off_unless_asked_and_the_last_switch_wins"
+  },
+  {
+    "features": [
       "smooth-curb-step"
     ],
     "owner": "eo-player",
@@ -3649,6 +3849,16 @@
     "condition": "Requires kit mesh parts or masonry openings.",
     "reason": "Trim and joined edges use the kit's material and geometry settings.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "spectral-air"
+    ],
+    "owner": "eo-look",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The spectral treatment of clear air requires an explicit launch choice.",
+    "test": "native/eo-look/src/features.rs#spectral_air_is_off_unless_asked_and_the_last_switch_wins"
   },
   {
     "features": [
