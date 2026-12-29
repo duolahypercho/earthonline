@@ -8,7 +8,7 @@
     },
     {
       "file": "edits/eo-app.patch",
-      "sha256": "6046c51d735cdc672e013b5cc5804c6bb0c4340c8e5156cbe2d658dbb7c95eff"
+      "sha256": "5e601553cea97aa7f82abe615a5fb310b4073df55825cf4bb4d583e3fabb6c75"
     },
     {
       "file": "edits/eo-assets.patch",
@@ -821,7 +821,7 @@
     {
       "path": "native/eo-app/src/kit_doors.rs",
       "before": "da32de8c2e76eee282920f7939e28abab59bcd2672175fb26d682ff947b39da8",
-      "sha256": "9209a65739304f4ff21b4f187b5b637670c7ed92d5ce38ae5585e6bca51ee736"
+      "sha256": "64af4f7958fc01405412f8d76a4bff5535121602b38843a597f04912b1eca8f7"
     },
     {
       "path": "native/eo-app/src/kit_doors/spatial_replay.rs",

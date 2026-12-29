@@ -2071,7 +2071,7 @@ index 4307f426116d142c9bc383c14e203b3c5156501a..18bd13d74624a9b7844236cb149054f6
 +
 +    #[test]
 diff --git native/eo-app/src/kit_doors.rs native/eo-app/src/kit_doors.rs
-index 2c564eb9118fc2826fb97bff027d92812b154dfb..7d726d854e8c4cc87280d450074fdb3ec18feaab 100644
+index 2c564eb9118fc2826fb97bff027d92812b154dfb..c96a612fb38d91e1f2834c529f298dc8f44799e3 100644
 --- native/eo-app/src/kit_doors.rs
 +++ native/eo-app/src/kit_doors.rs
 @@ -44,0 +45,5 @@ struct OpenHouse {
@@ -2094,16 +2094,35 @@ index 2c564eb9118fc2826fb97bff027d92812b154dfb..7d726d854e8c4cc87280d450074fdb3e
 +
 @@ -68,0 +85 @@ pub struct KitDoors {
 +    shell_epoch: u64,
-@@ -91,0 +109,26 @@ pub struct KitDoors {
+@@ -91,0 +109,45 @@ pub struct KitDoors {
 +#[cfg(test)]
 +pub(crate) mod spatial_replay;
++
++/// The trigger at the latch can be shorter than the leaf. Keep a moving
++/// leaf open across its padded quarter turn, including the far corner.
++/// A person behind the open panel or on a different floor is clear.
++fn in_shop_sweep(hinge: [f64; 3], centre: [f64; 3], half: [f64; 3], swing: f64, sill: f64, feet: DVec3) -> bool {
++    if (feet.y - sill).abs() >= TOUCH_RISE_M {
++        return false;
++    }
++    let (x, z) = (feet.x - hinge[0], feet.z - hinge[2]);
++    let (u, v) = (centre[0] - hinge[0], centre[2] - hinge[2]);
++    let arm = u.hypot(v);
++    let pad = eo_player::tuning::capsule::RADIUS_M + 0.04;
++    let side = -(pad + half[2]) * arm;
++    arm > 0.0 && x * u + z * v >= side && (x * v - z * u) * swing >= side
++        && x.hypot(z) <= arm + half[0].hypot(half[2]) + pad
++}
 +
 +/// A shop's closer is driven by an actual player or resident request.
 +/// Nearby residents keep a moving door open until everyone is clear.
 +fn shop_open(h: &OpenHouse, player: Option<DVec3>, walkers: &[DVec3]) -> bool {
 +    let e = &h.entry;
 +    let at = |p: &DVec3| (e.leaf_mid[0] - p.x).hypot(e.leaf_mid[1] - p.z) < TOUCH_M && (p.y - e.sill).abs() < TOUCH_RISE_M;
-+    let near = walkers.iter().any(|p| at(p) && (!h.shop_shut || depth_inside(e, *p) > 0.0));
++    let crossing = h.fraction > 0.0 && walkers.iter().chain(player.iter()).any(|&p| {
++        in_shop_sweep(e.hinge, e.leaf_centre, e.leaf_half, e.swing, e.sill, p)
++    });
++    let near = crossing || walkers.iter().any(|p| at(p) && (!h.shop_shut || depth_inside(e, *p) > 0.0));
 +    let manual = if h.held_shut { Some(false) } else { h.held_open.then_some(true) };
 +    shop_target(manual, h.shop_shut, !h.locked && player.as_ref().is_some_and(at), h.resident, near, h.fraction > 0.0)
 +}
@@ -2121,7 +2140,7 @@ index 2c564eb9118fc2826fb97bff027d92812b154dfb..7d726d854e8c4cc87280d450074fdb3e
 +    (if blocked { fraction } else { next }, blocked)
 +}
 +
-@@ -263,0 +307,37 @@ impl KitDoors {
+@@ -263,0 +326,37 @@ impl KitDoors {
 +    /// Changes on shell insertion/removal, never on a leaf animation.
 +    pub(crate) fn shell_epoch(&self) -> u64 { self.shell_epoch }
 +
@@ -2159,7 +2178,7 @@ index 2c564eb9118fc2826fb97bff027d92812b154dfb..7d726d854e8c4cc87280d450074fdb3e
 +        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 +    }
 +
-@@ -350 +430,6 @@ impl KitDoors {
+@@ -350 +449,6 @@ impl KitDoors {
 -                self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false, held_open: false, locked: false, shop_shut: false, resident: None, written: None, dirty: false });
 +                self.shell_epoch = Self::next_shell_epoch();
 +                self.open.insert(e.building, OpenHouse {
@@ -2167,23 +2186,23 @@ index 2c564eb9118fc2826fb97bff027d92812b154dfb..7d726d854e8c4cc87280d450074fdb3e
 +                    leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false,
 +                    held_open: false, locked: false, shop_shut: false, resident: None, written: None, dirty: false,
 +                });
-@@ -362,0 +448 @@ impl KitDoors {
+@@ -362,0 +467 @@ impl KitDoors {
 +                self.shell_epoch = Self::next_shell_epoch();
-@@ -381,0 +468,6 @@ impl KitDoors {
+@@ -381,0 +487,6 @@ impl KitDoors {
 +            // A household request authorizes one physics step. Losing the
 +            // feed cannot keep a resident-operated leaf open indefinitely.
 +            let requested = std::mem::take(&mut h.private_request);
 +            if std::mem::take(&mut h.private_open) && !h.held_open {
 +                h.opening = false;
 +            }
-@@ -393,0 +486,6 @@ impl KitDoors {
+@@ -393,0 +505,6 @@ impl KitDoors {
 +            if !shop && requested && !h.opening && !h.held_shut && !h.locked
 +                && !self.only_by_name && !self.manual_only.contains(&e.building)
 +            {
 +                h.opening = true;
 +                h.private_open = true;
 +            }
-@@ -395,11 +493 @@ impl KitDoors {
+@@ -395,11 +512 @@ impl KitDoors {
 -                // a shop's door has a closer: open while somebody is at it, then shut
 -                let at = |p: &DVec3| (e.leaf_mid[0] - p.x).hypot(e.leaf_mid[1] - p.z) < TOUCH_M && (p.y - e.sill).abs() < TOUCH_RISE_M;
 -                // A resident must take the latch before a stationary door can
@@ -2196,7 +2215,7 @@ index 2c564eb9118fc2826fb97bff027d92812b154dfb..7d726d854e8c4cc87280d450074fdb3e
 -                    manual, h.shop_shut, !h.locked && at(&feet), h.resident, near, h.fraction > 0.0,
 -                );
 +                h.opening = shop_open(h, Some(feet), &self.walkers);
-@@ -407,10 +495,3 @@ impl KitDoors {
+@@ -407,10 +514,3 @@ impl KitDoors {
 -            let by = if h.opening { dt } else { -dt } / SWING_S;
 -            let next = (h.fraction + by).clamp(0.0, 1.0);
 -            let pose = |f: f64| {
@@ -2210,13 +2229,13 @@ index 2c564eb9118fc2826fb97bff027d92812b154dfb..7d726d854e8c4cc87280d450074fdb3e
 +            let (next, blocked) = leaf_step(e, h.fraction, h.opening, dt, Some(feet),
 +                if h.resident.is_some() || h.private_open { &self.walkers } else { &[] });
 +            h.blocked = blocked;
-@@ -418 +499 @@ impl KitDoors {
+@@ -418 +518 @@ impl KitDoors {
 -                self.give_way = Some(pose(h.fraction).away(feet));
 +                self.give_way = Some(Self::leaf_pose(e, h.fraction).0.away(feet));
-@@ -423 +504 @@ impl KitDoors {
+@@ -423 +523 @@ impl KitDoors {
 -                    let p = pose(next);
 +                    let p = Self::leaf_pose(e, next).0;
-@@ -431,0 +513,34 @@ impl KitDoors {
+@@ -431,0 +532,34 @@ impl KitDoors {
 +    /// Exchange only live residential leaves. Manual controls and the shop
 +    /// closer remain separate. The callback may return a single-use grant
 +    /// for this exact shell, never a blanket approval for its building.
@@ -2251,7 +2270,7 @@ index 2c564eb9118fc2826fb97bff027d92812b154dfb..7d726d854e8c4cc87280d450074fdb3e
 +        }
 +    }
 +
-@@ -438,11 +553 @@ impl KitDoors {
+@@ -438,11 +572 @@ impl KitDoors {
 -            let (leaf, point) = Self::leaf_pose(e, h.fraction);
 -            let (_, rest) = Self::leaf_pose(e, 0.);
 -            let normal = DQuat::from_rotation_y(leaf.yaw) * DVec3::Z;
@@ -2264,6 +2283,22 @@ index 2c564eb9118fc2826fb97bff027d92812b154dfb..7d726d854e8c4cc87280d450074fdb3e
 -                pulls_out, clearance:clearance.max(0.), locked:h.shop_shut || h.held_shut, blocked:h.blocked,
 -            });
 +            h.resident = update(&e.id, Self::door_sample(h, h.shop_shut || h.held_shut));
+@@ -1355,0 +1480,15 @@ mod tests {
++    fn shop_closer_waits_for_the_wide_leaf_sweep_only() {
++        let hinge = [482.928909, 62.628358, -1295.055178];
++        let centre = [482.793523, 63.983358, -1295.914580];
++        let in_sweep = |p, swing| super::in_shop_sweep(hinge, centre, [0.86, 1.335, 0.03], swing, hinge[1], p);
++        let crossing = DVec3::new(481.615642, hinge[1], -1295.898028);
++        let chair = DVec3::new(481.576897, hinge[1], -1294.396764);
++        assert!((centre[0] - crossing.x).hypot(centre[2] - crossing.z) > super::TOUCH_M);
++        assert!(in_sweep(crossing, 1.0));
++        assert!(!in_sweep(crossing, -1.0));
++        assert!(!in_sweep(crossing + DVec3::Y * 3.0, 1.0));
++        assert!(!in_sweep(crossing - DVec3::X, 1.0));
++        assert!(!in_sweep(chair, 1.0));
++    }
++
++    #[test]
 diff --git native/eo-app/src/main.rs native/eo-app/src/main.rs
 index ccdd6d94c7f7a7a792ff8a37fb2f711e0c9bd709..a5cbbb3e40cfbaaac48f7704094439c73c8fa33e 100644
 --- native/eo-app/src/main.rs
