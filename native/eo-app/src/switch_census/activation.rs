@@ -634,7 +634,8 @@ pub(super) fn profiles() -> Result<Value> {
             "pbr-maps": map_channels,
             "transport-fast": eo_render::transport::TRANSPORT_SWITCHES,
             "house-cycles-pbr": ["models", "kit", "beaver-house", "supermarket", "gas-station"]
-        }, "inactive": inactive_controls(),
+        }, "excluded_by": {"street-tree-pack": ["tree-forms"]},
+        "inactive": inactive_controls(),
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
 
@@ -650,6 +651,29 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_street_pack_never_replaces_species_forms_in_either_cook() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::the_street_pack_never_replaces_species_forms_in_either_cook", || {
+            for mode in ["--play", "--play-look"] {
+                for (flag, pack, forms) in [("--tree-forms", false, true), ("--no-tree-forms", true, false),
+                    ("--no-natural-leaves", false, false)] {
+                    let start = [mode, "--photoreal-trees", "--natural-leaves", "--street-tree-pack", flag].map(String::from);
+                    let report = profile(&start).unwrap();
+                    let mut raw = measured::launch_line(&start, || false).unwrap_or_else(|| start.to_vec());
+                    let args = if mode == "--play" {
+                        crate::play::census_start(&mut raw).unwrap().0
+                    } else {
+                        crate::parse_args_from(&raw).unwrap()
+                    };
+                    let cook = crate::survey_foliage(&args);
+                    assert_eq!((cook.street_tree_pack, cook.tree_forms), (pack, forms), "{mode} {flag}");
+                    assert_eq!(report["resolved"]["street-tree-pack"], pack);
+                    assert_eq!(report["resolved"]["tree-forms"], forms);
+                }
+            }
+        });
+    }
 
     #[test]
     fn launch_foliage_matches_the_installed_survey_and_impostor_settings() {

@@ -252,6 +252,8 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         let aliases: Vec<_> = launch["aliases"].as_object().into_iter().flatten()
             .filter(|(_, v)| **v == name).map(|(k, _)| k.as_str()).collect();
         let needs = launch["prerequisites"][name].as_array().cloned().unwrap_or_default();
+        let alternatives = launch["requires_any"][name].as_array().cloned().unwrap_or_default();
+        let excludes = launch["excluded_by"][name].as_array().cloned().unwrap_or_default();
         let direct = std::iter::once(name).chain(aliases.iter().copied())
             .filter_map(|n| start.explicit.get(n)).max().map(|&(i, on)| (i, "explicit", on));
         let explicit = direct.max(start.resident_request(name));
@@ -278,18 +280,26 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         };
         let blocked: Vec<_> = needs.iter().filter_map(Value::as_str)
             .filter(|&n| state(n).0 == Some(false)).collect();
+        let choices: Vec<_> = alternatives.iter().filter_map(Value::as_str).collect();
+        let shadows: Vec<_> = excludes.iter().filter_map(Value::as_str)
+            .filter(|&n| state(n).0 == Some(true)).collect();
         let reason = if source == "explicit" && launch_request == Some(false) && current != Some(true) {
             json!("explicitly disabled")
         } else if let Some(reason) = launch["inactive"][name].as_str() {
             json!(reason)
         } else if !blocked.is_empty() {
             json!(format!("requires {}", blocked.join(", ")))
+        } else if !shadows.is_empty() {
+            json!(format!("disabled by {}", shadows.join(", ")))
+        } else if !choices.is_empty() && choices.iter().all(|n| state(n).0 == Some(false)) {
+            json!(format!("requires one of {}", choices.join(", ")))
         } else if current == Some(false) {
             json!(format!("disabled by {source}"))
         } else { Value::Null };
         let decision = decisions.get(name).copied().unwrap_or(&Value::Null);
         let mut row = json!({
             "canonical":name, "aliases":aliases, "prerequisites":needs, "modes":modes,
+            "requires_any":alternatives, "excluded_by":excludes,
             "owner":decision["owner"].as_str().or_else(|| spec["crates"][0].as_str()),
             "decision":decision["decision"], "condition":decision["condition"], "reason":decision["reason"],
             "test":decision["test"], "field":field, "requires_restart":!live,
@@ -497,6 +507,36 @@ mod tests {
         let bound = report(&loaded, "verge-bark", true);
         assert_eq!(bound["last_effect"]["resident_count"], 3);
         assert!(bound["fallback"].is_null());
+    }
+
+    #[test]
+    fn the_live_report_names_alternative_sources_and_conflicting_cooks() {
+        let scene = Props { models: &Default::default(), on: true, loaded: false, regional: false, counts: HashMap::new(), revision: "scene-4" };
+        let registry = json!({
+            "launch":{"requires_any":{"pbr-maps":["pbr-sheen","pbr-coat"]},
+                "excluded_by":{"street-tree-pack":["tree-forms"]}},
+            "switches":[{"feature":"pbr-maps"},{"feature":"street-tree-pack"}]
+        });
+        let mut start = Launch::new(&["--play", "--pbr-maps", "--street-tree-pack"].map(String::from),
+            "high", Values::default(), Values::default());
+        for name in ["pbr-maps", "pbr-sheen", "pbr-coat", "street-tree-pack", "tree-forms"] {
+            start.resolved.insert(name.into(), name == "tree-forms");
+        }
+        let report = |s: &Launch| explain(s, &registry, &Value::Null, &Value::Null, &scene)["features"].take();
+        let blocked = report(&start);
+        assert_eq!(blocked["pbr-maps"]["inactive_reason"], "requires one of pbr-sheen, pbr-coat");
+        assert_eq!(blocked["street-tree-pack"]["inactive_reason"], "disabled by tree-forms");
+        assert_eq!(blocked["street-tree-pack"]["excluded_by"], json!(["tree-forms"]));
+        assert_eq!(blocked["pbr-maps"]["requires_any"], json!(["pbr-sheen", "pbr-coat"]));
+        start.resolved.insert("tree-forms".into(), false);
+        for name in ["pbr-maps", "pbr-coat", "street-tree-pack"] {
+            start.resolved.insert(name.into(), true);
+        }
+        let ready = report(&start);
+        for name in ["pbr-maps", "street-tree-pack"] {
+            assert_eq!(ready[name]["resolved"], true);
+            assert!(ready[name]["inactive_reason"].is_null());
+        }
     }
 
     #[test]

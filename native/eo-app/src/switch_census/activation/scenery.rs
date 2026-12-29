@@ -13,7 +13,6 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     let p = crate::survey_foliage(args);
     let shapes = p.leaf_shapes && p.leaf_geometry;
     let measured = p.measured_leaves && p.natural_leaves;
-    let forms = p.tree_forms && p.natural_leaves && (p.photoreal_trees || p.photoreal_impostors);
     let (canopy, underground, emissive) = if raw.iter().any(|s| s == "--play") {
         let trace = crate::play::trace_scene(args, raw);
         (trace.canopy, trace.underground, trace.emissive)
@@ -45,7 +44,7 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
         ("box-growth", p.box_growth && p.botanical_box && p.leaf_geometry),
         ("leaf-shapes", shapes),
         ("leaf-relief", p.leaf_relief && shapes),
-        ("tree-forms", forms),
+        ("tree-forms", p.tree_forms),
         ("measured-leaves", measured),
         ("full-crowns", p.full_crowns && measured),
         ("species-bark", p.species_bark),

@@ -623,13 +623,14 @@ fn survey_foliage(a: &Args) -> props::Props2Args {
     p.natural_leaves &= a.props;
     p.photoreal_trees &= surveyed;
     p.photoreal_impostors &= surveyed && p.tree_impostors;
-    p.street_tree_pack &= p.photoreal_trees && p.natural_leaves;
+    p.tree_forms &= p.natural_leaves && (p.photoreal_trees || p.photoreal_impostors);
+    // Both the close cook and the far bake use species forms in place of pack records.
+    p.street_tree_pack &= p.photoreal_trees && p.natural_leaves && !p.tree_forms;
     p.leaf_geometry = p.leaf_geometry_enabled();
     p.botanical_box &= a.props;
     p.box_growth &= a.props;
     p.leaf_shapes &= a.props;
     p.leaf_relief &= a.props;
-    p.tree_forms &= a.props;
     p.measured_leaves &= a.props;
     p.full_crowns &= a.props;
     p.species_bark &= a.props;
@@ -2360,7 +2361,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --arbor              Generated hero street-tree species, their own branching and leaf cards (--leaf-pbr two-faced leaves)\n\
     --tree-impostors     Distant trees as octahedral impostors of the near forms (--no-tree-impostor-shadow)\n\
     --tree-tone | --no-tree-tone  Recover tree shade and soften leaf highlights in daylight\n\
-    --street-tree-pack | --no-street-tree-pack  Use the local source pack on identified cypress and gum trees in play\n\
+    --street-tree-pack | --no-street-tree-pack  With --no-tree-forms, use the local pack on identified cypress and gum trees\n\
     --tree-collection | --no-tree-collection  Inspect all profiles at the Polo Fields with the play look\n\
     --tree-nursery | --no-tree-nursery  Show four temporary tree specimens in the Polo Fields (requires the local source pack)\n\
     --photoreal-trees    Generate forms for unambiguous, placed street trees (--no-photoreal-trees)\n\

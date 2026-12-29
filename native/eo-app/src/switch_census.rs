@@ -211,6 +211,7 @@ pub fn launch_help(raw: &[String]) -> Result<Value> {
         "controls": controls, "aliases": registry["launch"]["aliases"],
         "prerequisites": registry["launch"]["prerequisites"],
         "requires_any": registry["launch"]["requires_any"],
+        "excluded_by": registry["launch"]["excluded_by"],
     }))
 }
 
