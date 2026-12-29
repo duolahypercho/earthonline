@@ -84,7 +84,7 @@ jobs:
       - name: Pack
         run: bash scripts/release/package.sh ${{ matrix.label }} dist
 
-      - name: Check the vehicle install preview from the extracted archive
+      - name: Check the vehicle install preview and launch profiles from the extracted archive
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then
             py -3 scripts/release/check-package.py dist/*.zip

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Run the vehicle launcher's offline installation preview from a freshly extracted release."""
+"""Verify the vehicle installation preview and native launch profiles in an extracted release."""
 from pathlib import Path
 import os
 import subprocess
 import sys
 import tempfile
 import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'native' / 'tools'))
+from switch_registry import check_package_profiles
 
 
 def main(archive):
@@ -35,6 +38,7 @@ def main(archive):
             raise SystemExit(f'vehicle installation preview expected {sorted(expected)}, got {sorted(planned)}')
         if (bundle / 'external').exists():
             raise SystemExit('an installation preview must leave the release data untouched')
+        check_package_profiles(bundle / ('eo-app.exe' if os.name == 'nt' else 'eo-app'))
 
 
 if __name__ == '__main__':

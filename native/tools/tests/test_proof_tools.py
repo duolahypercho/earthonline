@@ -71,6 +71,44 @@ class TestReports(unittest.TestCase):
 
 
 class SwitchRegistry(unittest.TestCase):
+    def test_package_uses_the_extracted_binary_and_catches_a_changed_launch(self):
+        from unittest import mock
+        import copy
+        import subprocess
+
+        with tempfile.TemporaryDirectory(prefix="release profiles ") as tmp:
+            bundle = Path(tmp).resolve()
+            binary = bundle / "eo-app.exe"
+            expected = {"profiles": {"play": {"quality": "high", "resolved": {"boats": True}},
+                                     "medium": {"quality": "medium", "resolved": {"boats": False}}},
+                        "aliases": {"boat": "boats"}}
+            (bundle / "switches.json").write_text(json.dumps({"launch": expected}))
+
+            def run(cmd, **kwargs):
+                self.assertEqual(cmd[:2], [str(binary), "--switch-census"])
+                self.assertEqual(kwargs["cwd"], bundle)
+                self.assertFalse(Path(kwargs["env"]["EO_UI_SETTINGS"]).exists())
+                self.assertEqual(Path(cmd[2]).read_text().strip(), "")
+                Path(cmd[3]).write_text(json.dumps({"launch": actual}))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.object(registry, "OUT_DIR", bundle), \
+                 mock.patch.object(registry, "RUN_EO", bundle / "no-wrapper"), \
+                 mock.patch.object(registry.subprocess, "run", side_effect=run):
+                actual = copy.deepcopy(expected)
+                registry.check_package_profiles(binary)
+                actual["profiles"]["play"]["resolved"]["boats"] = False
+                with self.assertRaisesRegex(SystemExit, "play.*boats"):
+                    registry.check_package_profiles(binary)
+                actual = copy.deepcopy(expected)
+                del actual["profiles"]["medium"]
+                with self.assertRaisesRegex(SystemExit, "medium"):
+                    registry.check_package_profiles(binary)
+                actual = copy.deepcopy(expected)
+                actual["aliases"].clear()
+                with self.assertRaisesRegex(SystemExit, "aliases"):
+                    registry.check_package_profiles(binary)
+
     def test_release_parser_test_uses_a_private_request_and_fails_on_missing_output(self):
         from unittest import mock
         import subprocess

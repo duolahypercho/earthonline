@@ -918,7 +918,7 @@ def run_census(eo_app: CensusSource, names: list[str]) -> dict:
     return census_request(eo_app, "\n".join(names) + "\n")
 
 
-def census_request(eo_app: CensusSource, request: str) -> dict:
+def census_request(eo_app: CensusSource, request: str, *, cwd: Path | None = None) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         inp = Path(tmp) / "names.txt"
         out = Path(tmp) / "census.json"
@@ -935,10 +935,31 @@ def census_request(eo_app: CensusSource, request: str) -> dict:
             cmd = [str(eo_app), "--switch-census", str(inp), str(out)]
             if RUN_EO.exists():
                 cmd = [str(RUN_EO), *cmd]
-            r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
         if r.returncode != 0 or not out.exists():
             sys.exit(f"switch census failed ({r.returncode}): {r.stderr[-2000:]} {r.stdout[-2000:]}")
-        return json.loads(out.read_text())
+        return json.loads(out.read_text(encoding="utf-8"))
+
+
+def check_package_profiles(binary: Path) -> None:
+    """Compare each platform's extracted game with the same committed launch data."""
+    expected = json.loads((OUT_DIR / "switches.json").read_text(encoding="utf-8"))["launch"]
+    binary = binary.resolve()
+    # An empty name list asks the game to resolve every fresh profile without
+    # starting a renderer, a network connection or an optional service.
+    actual = census_request(binary, "", cwd=binary.parent)["launch"]
+
+    def check(want, got, path):
+        if isinstance(want, dict) and isinstance(got, dict):
+            for key in sorted(want.keys() | got.keys()):
+                if key not in want or key not in got:
+                    raise SystemExit(f"packaged game has {'lost' if key in want else 'added'} {path}.{key}")
+                check(want[key], got[key], f"{path}.{key}")
+        elif type(want) is not type(got) or want != got:
+            raise SystemExit(f"packaged game differs at {path}, expected {want!r}, got {got!r}")
+
+    check(expected, actual, "launch")
+    print(f"Verified {len(actual['profiles'])} launch profiles in {binary.name}")
 
 
 def doc_names() -> dict[str, list[str]]:
