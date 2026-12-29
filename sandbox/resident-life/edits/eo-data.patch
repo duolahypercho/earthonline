@@ -1,0 +1,70 @@
+diff --git native/eo-data/src/lib.rs native/eo-data/src/lib.rs
+index 1706e913ef427416f86701cda3ef20c02515e462..aa202024d4f7c75a80ba5dfdabf5a26b988f9ec9 100644
+--- native/eo-data/src/lib.rs
++++ native/eo-data/src/lib.rs
+@@ -34,0 +35 @@ pub mod pavement; // each street segment's pavement condition and last resurfaci
++pub mod district;
+@@ -274,0 +276,5 @@ pub struct CityMeta {
++    /// Persistent authored identity across additions to one map. Independent
++    /// worlds sharing a projection must not inherit each other's residents.
++    /// Absent in the original SF package, which retains the legacy save.
++    #[serde(default, rename = "residentMapId")]
++    pub resident_map_id: Option<String>,
+@@ -505 +511 @@ impl City {
+-        let mut raw: RawCity = parse_json(&paths.sf("sf-city.json.gz"))?;
++        let raw: RawCity = parse_json(&paths.sf("sf-city.json.gz"))?;
+@@ -513,0 +520,9 @@ impl City {
++        Self::decode_sources(raw, pack, supplement, s, Some(paths))
++    }
++
++    // District packages share the metric merge rules. City-specific exclusions,
++    // handcrafted buildings, bridge segments and toll lanes belong to SF only.
++    fn decode_sources(
++        mut raw: RawCity, pack: RawPack, supplement: Vec<RawBuilding>,
++        s: f64, sf: Option<&DataPaths>,
++    ) -> Result<City> {
+@@ -563 +578 @@ impl City {
+-            if b.location.as_deref() == Some("underground") || SUPERSEDED_FOOTPRINTS.contains(&key.as_str()) {
++            if b.location.as_deref() == Some("underground") || (sf.is_some() && SUPERSEDED_FOOTPRINTS.contains(&key.as_str())) {
+@@ -567 +582 @@ impl City {
+-            if LANDMARK_EXCLUDED_RECORDS.contains(&key.as_str()) {
++            if sf.is_some() && LANDMARK_EXCLUDED_RECORDS.contains(&key.as_str()) {
+@@ -594,0 +610 @@ impl City {
++            let Some(paths) = sf else { bail!("district packages must use surveyed scale") };
+@@ -627,2 +643,4 @@ impl City {
+-        movable_spans::add_to(&mut raw.roads);
+-        toll_plaza::register_roads(&mut raw.roads);
++        if sf.is_some() {
++            movable_spans::add_to(&mut raw.roads);
++            toll_plaza::register_roads(&mut raw.roads);
++        }
+diff --git native/eo-data/src/places.rs native/eo-data/src/places.rs
+index 8d9e4b925022f5f4e2fdbc4cf233e3c6efe8f33e..2ba37dcbbfedb834d959a01b14473330cd0977c5 100644
+--- native/eo-data/src/places.rs
++++ native/eo-data/src/places.rs
+@@ -12,0 +13 @@
++pub mod resident_order;
+@@ -223,0 +225,20 @@ impl PlaceIndex {
++        Ok(Self::canonical(places))
++    }
++
++    /// Start with mapped uses only. The legacy city permits a speculative
++    /// home for otherwise unlabelled footprints. A new district must supply
++    /// evidence of a residential use before it can house a resident.
++    pub(crate) fn district_buildings(city: &City) -> Self {
++        let mut places = Vec::with_capacity(city.buildings.len());
++        for b in &city.buildings {
++            let use_ = classify_building_use("", &b.tags.building, &b.tags.amenity);
++            if use_ == Some(PlaceKind::Home) && !matches!(b.tags.building.as_str(),
++                "house" | "apartments" | "residential" | "detached" | "terrace" | "semidetached_house") {
++                continue;
++            }
++            emit_building_places(b, None, 1., &mut places);
++        }
++        Self::canonical(places)
++    }
++
++    fn canonical(mut places: Vec<Place>) -> Self {
+@@ -234 +255 @@ impl PlaceIndex {
+-        Ok(Self::from_places(places))
++        Self::from_places(places)
