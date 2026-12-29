@@ -315,6 +315,10 @@ impl Cabin {
             }
             door_clear::even(&mut gives);
         }
+        // A wrist can change its nearest edge in a single simulation tick.
+        // Blend the finished corrections across that handoff before fading
+        // the endpoints. The grip still uses the current tick's handle pose.
+        door_clear::even(&mut gives);
         #[cfg(test)]
         eprintln!("STEP and gives worked out in {:.1} ms", start.elapsed().as_secs_f64() * 1e3);
         // nothing at either end, where the clip goes on without it
