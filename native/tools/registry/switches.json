@@ -295,9 +295,12 @@
      "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": false,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": false,
      "ground-plants": false,
      "ground-transport": false,
@@ -671,6 +674,11 @@
      "road-dust": false,
      "road-seams": true,
      "roof-bitumen": false,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": false,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -894,6 +902,7 @@
      "wall-coping": true,
      "wall-ivy": false,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": false,
      "wall-variance": false,
      "wall-weather": false,
@@ -935,6 +944,11 @@
      "workshop-cockpit": false,
      "workshop-instruments": false,
      "world-defaults": false,
+     "yard-lidar-trees": false,
+     "yard-objects": false,
+     "yard-plants": false,
+     "yard-stairs": false,
+     "yard-wood": false,
      "young-trees": false,
      "z-stabilize": true,
      "zip-barrier": false
@@ -1487,9 +1501,12 @@
      "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": false,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": true,
      "ground-plants": true,
      "ground-transport": false,
@@ -1890,6 +1907,11 @@
      "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": false,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -2125,6 +2147,7 @@
      "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": false,
      "wall-variance": false,
      "wall-weather": false,
@@ -2168,6 +2191,11 @@
      "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
+     "yard-lidar-trees": false,
+     "yard-objects": true,
+     "yard-plants": true,
+     "yard-stairs": true,
+     "yard-wood": true,
      "young-trees": true,
      "z-stabilize": true,
      "zip-barrier": false
@@ -2466,9 +2494,12 @@
      "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": false,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": false,
      "ground-plants": false,
      "ground-transport": false,
@@ -2842,6 +2873,11 @@
      "road-dust": false,
      "road-seams": true,
      "roof-bitumen": false,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": false,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -3065,6 +3101,7 @@
      "wall-coping": true,
      "wall-ivy": false,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": false,
      "wall-variance": false,
      "wall-weather": false,
@@ -3106,6 +3143,11 @@
      "workshop-cockpit": false,
      "workshop-instruments": false,
      "world-defaults": false,
+     "yard-lidar-trees": false,
+     "yard-objects": false,
+     "yard-plants": false,
+     "yard-stairs": false,
+     "yard-wood": false,
      "young-trees": false,
      "z-stabilize": true,
      "zip-barrier": false
@@ -3672,9 +3714,12 @@
      "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": false,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": true,
      "ground-plants": true,
      "ground-transport": false,
@@ -4082,6 +4127,11 @@
      "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": false,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -4324,6 +4374,7 @@
      "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": false,
      "wall-variance": false,
      "wall-weather": false,
@@ -4369,6 +4420,11 @@
      "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
+     "yard-lidar-trees": false,
+     "yard-objects": true,
+     "yard-plants": true,
+     "yard-stairs": true,
+     "yard-wood": true,
      "young-trees": true,
      "z-stabilize": true,
      "zip-barrier": false
@@ -4935,9 +4991,12 @@
      "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": false,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": true,
      "ground-plants": true,
      "ground-transport": false,
@@ -5345,6 +5404,11 @@
      "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": false,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -5587,6 +5651,7 @@
      "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": false,
      "wall-variance": false,
      "wall-weather": false,
@@ -5632,6 +5697,11 @@
      "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
+     "yard-lidar-trees": false,
+     "yard-objects": true,
+     "yard-plants": true,
+     "yard-stairs": true,
+     "yard-wood": true,
      "young-trees": true,
      "z-stabilize": true,
      "zip-barrier": false
@@ -6036,9 +6106,12 @@
      "grime": false,
      "ground-banks": false,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": false,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": true,
      "ground-plants": true,
      "ground-transport": false,
@@ -6446,6 +6519,11 @@
      "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": false,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -6688,6 +6766,7 @@
      "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": false,
      "wall-variance": false,
      "wall-weather": false,
@@ -6733,6 +6812,11 @@
      "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
+     "yard-lidar-trees": false,
+     "yard-objects": true,
+     "yard-plants": true,
+     "yard-stairs": true,
+     "yard-wood": true,
      "young-trees": true,
      "z-stabilize": true,
      "zip-barrier": false
@@ -7137,9 +7221,12 @@
      "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": false,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": true,
      "ground-plants": true,
      "ground-transport": false,
@@ -7547,6 +7634,11 @@
      "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": false,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -7789,6 +7881,7 @@
      "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": false,
      "wall-variance": false,
      "wall-weather": false,
@@ -7834,6 +7927,11 @@
      "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
+     "yard-lidar-trees": false,
+     "yard-objects": true,
+     "yard-plants": true,
+     "yard-stairs": true,
+     "yard-wood": true,
      "young-trees": true,
      "z-stabilize": true,
      "zip-barrier": false
@@ -8398,9 +8496,12 @@
      "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": false,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": true,
      "ground-plants": true,
      "ground-transport": false,
@@ -8808,6 +8909,11 @@
      "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": false,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -9050,6 +9156,7 @@
      "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": false,
      "wall-variance": false,
      "wall-weather": false,
@@ -9095,6 +9202,11 @@
      "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
+     "yard-lidar-trees": false,
+     "yard-objects": true,
+     "yard-plants": true,
+     "yard-stairs": true,
+     "yard-wood": true,
      "young-trees": true,
      "z-stabilize": true,
      "zip-barrier": false
@@ -9664,9 +9776,12 @@
      "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": false,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": true,
      "ground-plants": true,
      "ground-transport": false,
@@ -10074,6 +10189,11 @@
      "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": false,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -10316,6 +10436,7 @@
      "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": false,
      "wall-variance": false,
      "wall-weather": false,
@@ -10361,6 +10482,11 @@
      "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
+     "yard-lidar-trees": false,
+     "yard-objects": true,
+     "yard-plants": true,
+     "yard-stairs": true,
+     "yard-wood": true,
      "young-trees": true,
      "z-stabilize": true,
      "zip-barrier": false
@@ -10658,9 +10784,12 @@
      "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": false,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": false,
      "ground-plants": false,
      "ground-transport": false,
@@ -11034,6 +11163,11 @@
      "road-dust": false,
      "road-seams": true,
      "roof-bitumen": false,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": false,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -11257,6 +11391,7 @@
      "wall-coping": true,
      "wall-ivy": false,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": false,
      "wall-variance": false,
      "wall-weather": false,
@@ -11298,6 +11433,11 @@
      "workshop-cockpit": false,
      "workshop-instruments": false,
      "world-defaults": false,
+     "yard-lidar-trees": false,
+     "yard-objects": false,
+     "yard-plants": false,
+     "yard-stairs": false,
+     "yard-wood": false,
      "young-trees": false,
      "z-stabilize": true,
      "zip-barrier": false
@@ -12086,9 +12226,12 @@
      "grime": true,
      "ground-banks": true,
      "ground-bounce": false,
+     "ground-contact": true,
      "ground-contact-blend": false,
      "ground-cover": true,
      "ground-floors": true,
+     "ground-green": true,
+     "ground-hills": true,
      "ground-light": true,
      "ground-plants": true,
      "ground-transport": false,
@@ -12496,6 +12639,11 @@
      "road-seams": true,
      "road-wear": true,
      "roof-bitumen": true,
+     "roof-colours": true,
+     "roof-contrast": true,
+     "roof-parapet": true,
+     "roof-patches": true,
+     "roof-plant": true,
      "room-air": true,
      "room-atlas": true,
      "room-blind-runs": true,
@@ -12738,6 +12886,7 @@
      "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
+     "wall-paint": true,
      "wall-palette-v2": true,
      "wall-variance": true,
      "wall-weather": true,
@@ -12783,6 +12932,11 @@
      "workshop-instruments": false,
      "world-defaults": true,
      "yard-detail": true,
+     "yard-lidar-trees": false,
+     "yard-objects": true,
+     "yard-plants": true,
+     "yard-stairs": true,
+     "yard-wood": true,
      "young-trees": true,
      "z-stabilize": true,
      "zip-barrier": true
@@ -13226,6 +13380,18 @@
    ],
    "wire-junctions": [
     "wires"
+   ],
+   "yard-objects": [
+    "yard-plants"
+   ],
+   "yard-plants": [
+    "yard-detail"
+   ],
+   "yard-stairs": [
+    "yard-plants"
+   ],
+   "yard-wood": [
+    "yard-plants"
    ]
   },
   "aliases": {
@@ -13241,7 +13407,7 @@
   "play_look_on": 284,
   "refused": 0,
   "other_program": 25,
-  "accepted_unread": 25,
+  "accepted_unread": 11,
   "read_by_index": 0,
   "documented_refused": 23
  },
@@ -13272,29 +13438,15 @@
   "accepted_unread": [
    "aged-aggregate",
    "camera-style",
-   "ground-contact",
-   "ground-green",
-   "ground-hills",
    "haze-visibility",
    "matte-wheel-paths",
    "plaza-setts",
-   "roof-colours",
-   "roof-contrast",
-   "roof-parapet",
-   "roof-patches",
-   "roof-plant",
    "sky-calibration",
    "street-aggregate",
    "swash-line",
    "terminator-bias",
    "veg-scans",
-   "walk-relief",
-   "wall-paint",
-   "yard-lidar-trees",
-   "yard-objects",
-   "yard-plants",
-   "yard-stairs",
-   "yard-wood"
+   "walk-relief"
   ],
   "read_by_index": [],
   "documented_refused": [
@@ -33648,6 +33800,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/switches.rs",
     "native/eo-data/src/toll_plaza.rs"
    ],
    "read": true,
@@ -34105,25 +34258,23 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "aa1cf33c",
    "parser": {
     "--no-ground-contact": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "ground-contact-blend",
@@ -34253,26 +34404,24 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs",
+    "native/eo-app/src/switches.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "aa1cf33c",
    "parser": {
     "--no-ground-green": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "ground-hills",
@@ -34285,26 +34434,24 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs",
+    "native/eo-app/src/switches.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "aa1cf33c",
    "parser": {
     "--no-ground-hills": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "ground-level",
@@ -60804,25 +60951,23 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-18",
    "added_commit": "0e2aaaa9",
    "parser": {
     "--no-roof-colours": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "roof-contrast",
@@ -60835,25 +60980,23 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-18",
    "added_commit": "0e2aaaa9",
    "parser": {
     "--no-roof-contrast": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "roof-parapet",
@@ -60866,25 +61009,23 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-18",
    "added_commit": "0e2aaaa9",
    "parser": {
     "--no-roof-parapet": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "roof-patches",
@@ -60897,25 +61038,23 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-18",
    "added_commit": "0e2aaaa9",
    "parser": {
     "--no-roof-patches": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "roof-plant",
@@ -60928,25 +61067,23 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-18",
    "added_commit": "0e2aaaa9",
    "parser": {
     "--no-roof-plant": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "room-air",
@@ -67525,6 +67662,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/switches.rs",
     "native/eo-structures/src/island_section.rs"
    ],
    "read": true,
@@ -77313,25 +77451,23 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "aa1cf33c",
    "parser": {
     "--no-wall-paint": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "wall-palette-v2",
@@ -80154,33 +80290,31 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs",
+    "native/eo-app/src/switches.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "aa1cf33c",
    "parser": {
     "--yard-lidar-trees": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     },
     "--no-yard-lidar-trees": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "yard-objects",
@@ -80193,25 +80327,23 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "aa1cf33c",
    "parser": {
     "--no-yard-objects": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "yard-plants",
@@ -80224,26 +80356,24 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/switches.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs",
+    "native/eo-app/src/switches.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "aa1cf33c",
    "parser": {
     "--no-yard-plants": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "yard-stairs",
@@ -80256,25 +80386,23 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "aa1cf33c",
    "parser": {
     "--no-yard-stairs": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "yard-wood",
@@ -80287,25 +80415,23 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/site_options.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "aa1cf33c",
    "parser": {
     "--no-yard-wood": {
-     "main": "unknown",
-     "main_play_look": "unknown",
-     "play": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
      "net": "unknown",
      "ui": "accepted"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "yerba-buena-lighting",

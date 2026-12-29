@@ -1056,6 +1056,18 @@
   },
   {
     "features": [
+      "ground-contact",
+      "ground-green",
+      "ground-hills"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The renderer reads each ground layer when building the world.",
+    "test": "native/eo-app/src/switch_census/activation.rs#site_switches_reach_the_native_builders_before_they_load_content"
+  },
+  {
+    "features": [
       "ground-contact-blend"
     ],
     "owner": "eo-render",
@@ -2284,6 +2296,20 @@
   },
   {
     "features": [
+      "roof-colours",
+      "roof-contrast",
+      "roof-parapet",
+      "roof-patches",
+      "roof-plant"
+    ],
+    "owner": "eo-data",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The roof loader and building planner read the standard survey and finish switches before the first roof.",
+    "test": "native/eo-app/src/switch_census/activation.rs#site_switches_reach_the_native_builders_before_they_load_content"
+  },
+  {
+    "features": [
       "room-air"
     ],
     "owner": "eo-render",
@@ -2938,6 +2964,16 @@
   },
   {
     "features": [
+      "wall-paint"
+    ],
+    "owner": "eo-kit",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The building kit uses measured wall paint in normal play. A fixed package can supply its own finish.",
+    "test": "native/eo-app/src/switch_census/activation.rs#site_switches_reach_the_native_builders_before_they_load_content"
+  },
+  {
+    "features": [
       "water-bubbles"
     ],
     "owner": "eo-render",
@@ -3078,5 +3114,37 @@
     "condition": "Request a local play trial or a play-look capture. Low and Medium retain their own lighting and geometry.",
     "reason": "Keep the complete comparison reproducible without changing the launch policy of unreviewed features.",
     "test": "native/eo-app/src/measured.rs#launch_expands_once_for_installed_cars_and_room_prerequisites"
+  },
+  {
+    "features": [
+      "yard-lidar-trees"
+    ],
+    "owner": "eo-props",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Measured residential trees require a local lidar set. The optional input stays under explicit control.",
+    "test": "native/eo-app/src/switch_census/activation.rs#site_switches_reach_the_native_builders_before_they_load_content"
+  },
+  {
+    "features": [
+      "yard-objects",
+      "yard-stairs",
+      "yard-wood"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires yard detail and planting on a measured parcel. Each component has an independent disable.",
+    "reason": "Objects, back stairs and timber use the measured yard and plant layout.",
+    "test": "native/eo-app/src/switch_census/activation.rs#site_switches_reach_the_native_builders_before_they_load_content"
+  },
+  {
+    "features": [
+      "yard-plants"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires yard detail and measured parcel data. Missing parcels yield no yard instances.",
+    "reason": "The normal yard builder requests planting on measured parcels.",
+    "test": "native/eo-app/src/switch_census/activation.rs#site_switches_reach_the_native_builders_before_they_load_content"
   }
 ]
