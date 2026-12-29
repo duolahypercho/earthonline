@@ -2783,7 +2783,6 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["tree_basins"] = crate::quality::tree_basins_json(args); // the street trees' basins (`--tree-basins`)
     let street_pbr_on = crate::models::street_material_enabled(args);
     out["street_pbr"] = serde_json::json!(street_pbr_on); // the street's physically based surface (`--street-pbr`)
-    out["street_wear"] = serde_json::json!(street_pbr_on || crate::street_wear()); // the carriageway's distress by its causes (`--street-wear`)
     out["road_wear"] = serde_json::json!(street_pbr_on || crate::road_wear()); // the lanes' traffic wear (`--road-wear`)
     out["pavement_age"] = serde_json::json!(street_pbr_on || crate::pavement_age()); // the pavement by the city's survey (`--pavement-age`)
     out["streetscape"] = serde_json::json!(eo_street::options::streetscape()); // worldwide streetscape layout & semantics (`--streetscape`)
@@ -2850,7 +2849,6 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     for (name, mask) in crate::models::STREET_DETAILS {
         out[name.replace('-', "_")] = serde_json::json!(street_bits & mask != 0);
     }
-    out["street_glare"] = serde_json::json!(street_pbr_on || crate::street_glare()); // the polished binder's layer toward grazing (`--street-glare`)
     out["quay_fill"] = serde_json::json!(crate::quay_fill()); // the promenade paved on to the street's walk (`--quay-fill`)
     out["car_detail"] = crate::quality::car_detail_json(args); // far bodies and nearer full-detail cars (`--car-detail`)
     out["sf_patrol_sedan"] = serde_json::json!(args.sf_patrol_sedan); // the new patrol sedan (`--sf-patrol-sedan`)

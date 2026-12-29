@@ -1167,6 +1167,7 @@ impl Flags {
                 "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life
                 s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
                 s if args.transit.parse(s, &mut val)? => {}
+                s if crate::models::street_detail_switch(s) => {}
                 "--lounge" | "--no-lounge" => args.lounge_motions = s == "--lounge",
                 "--no-chinatown" => {} // eo-kit and the props setup read this once at startup
                 "--rt-interior-emitters" | "--no-rt-interior-emitters" => {}

@@ -681,6 +681,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (off by default)
             "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (off by default)
             s if a.transit.parse(s, &mut val)? => {}
+            "--street-pbr" | "--no-street-pbr" => a.look.street_pbr = s == "--street-pbr",
+            s if crate::models::street_detail_switch(s) => {}
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-thread-priority" => a.perf.thread_priority = false,
             "--no-submit-pacing" => a.perf.submit_pacing = false,

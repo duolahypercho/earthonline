@@ -969,13 +969,14 @@ mod tests {
     fn street_controls_select_the_same_shader_bits_in_play_and_capture() {
         crate::switch_census::isolated_test("switch_census::activation::tests::street_controls_select_the_same_shader_bits_in_play_and_capture", || {
             use crate::models::{STREET_DETAILS, street_detail_bits};
-            use eo_render::look::{AGED_AGGREGATE, MATTE_WHEEL_PATHS, PLAZA_SETTS, STREET_AGGREGATE, WALK_RELIEF};
-            let all = AGED_AGGREGATE | MATTE_WHEEL_PATHS | PLAZA_SETTS | STREET_AGGREGATE | WALK_RELIEF;
+            use eo_render::look::{AGED_AGGREGATE, MATTE_WHEEL_PATHS, PLAZA_SETTS, STREET_AGGREGATE, STREET_GLARE, STREET_WEAR, WALK_RELIEF};
+            let all = AGED_AGGREGATE | MATTE_WHEEL_PATHS | PLAZA_SETTS | STREET_AGGREGATE | WALK_RELIEF | STREET_GLARE | STREET_WEAR;
             assert_eq!(street_detail_bits(&[], true), all);
             assert_eq!(street_detail_bits(&[], false), 0);
-            for mode in ["--play", "--play-look"] {
+            for mode in ["--play", "--play-look", "--ui", "--connect local"] {
                 for (name, mask) in STREET_DETAILS {
-                    let mut raw = vec![mode.to_owned(), "--street-pbr".into(), format!("--no-{name}")];
+                    let mut raw: Vec<_> = mode.split_whitespace().map(String::from).collect();
+                    raw.extend(["--street-pbr".into(), format!("--no-{name}")]);
                     let off = profile(&raw).unwrap();
                     let lost = if mask == STREET_AGGREGATE { mask | AGED_AGGREGATE } else { mask };
                     assert_eq!(street_detail_bits(&raw, true), all & !lost, "{mode} {name}");

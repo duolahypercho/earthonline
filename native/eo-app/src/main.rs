@@ -2230,6 +2230,8 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --low-frontage-floor A building that also fronts a street a storey or more below its chosen front, where its address or the lidar ground puts it on that street, stands on the lower street: front, floor and shop ground there (off by default; --no-low-frontage-floor: as before)\n\
     --street-dress       A kerb cut and driveway apron at every kit garage or loading door facing a street; parked cars keep off them (off in all presets)\n\
     --street-pbr         Physically based street surfaces, aggregate, setts, walk relief & wear (--road-wear, --pavement-age, --grime, --street-life)\n\
+    --no-street-wear     Remove surface distress while keeping the other street materials\n\
+    --no-street-glare    Remove the polished asphalt sheen while keeping the other street materials\n\
     --street-survey      Surveyed street geometry: tapers, bikeways, parking & midblock crossings (--street-tapers, --bikeways, --survey-parking, --midblock-crossings)\n\
     --market-brick       Market Street's surveyed red brick herringbone footways, The Embarcadero to Octavia (on in the play look)\n\
     --one-ground         One ground height: streets on the surveyed ground (no 0.34 m fill), the carpet held under the gutter, the street ground held to the walk round buildings (no moat), seats on the drawn ground (opt-in; --no-one-ground: as before)\n\
@@ -3086,11 +3088,6 @@ fn group_switch(sub: &str, group: &str) -> Option<bool> {
         .map(|a| a == s_on || a == g_on)
 }
 
-/// Street PBR sub-features (all expanded by `--street-pbr`).
-pub fn street_wear() -> bool {
-    street_pbr()
-}
-
 pub fn road_wear() -> bool {
     group_switch("road-wear", "street-pbr").unwrap_or(false)
 }
@@ -3345,10 +3342,6 @@ pub fn market_brick_in(args: &[String]) -> bool {
 pub fn market_brick() -> bool {
     let args: Vec<String> = std::env::args().collect();
     market_brick_in(&args)
-}
-
-pub fn street_glare() -> bool {
-    street_pbr()
 }
 
 pub fn quay_fill() -> bool {
