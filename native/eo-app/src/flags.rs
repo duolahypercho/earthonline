@@ -51,6 +51,11 @@ pub(crate) fn launch_options(look: &LookOptions) -> std::collections::BTreeMap<S
             values.insert(name.rsplit('.').next().unwrap().replace('_', "-"), value);
         }
     }
+    // Launch profiles record whether a feature runs. The live report retains its
+    // numeric level (for example, the number of shadowed lights).
+    for (name, read) in LEVEL_OPTIONS {
+        values.insert(name.rsplit('.').next().unwrap().replace('_', "-"), read(look) != 0);
+    }
     for spec in SPECS {
         values.insert(spec.cli.to_string(), (spec.get)(look));
     }

@@ -31,6 +31,7 @@ fn process_options() -> Vec<(&'static str, bool)> {
         ("wire-junctions", eo_props::overhead::wire_junctions()),
     ];
     values.extend(crate::agents::street_options());
+    values.extend(crate::STREET_GEOMETRY_SWITCHES.iter().map(|&(name, _, get)| (name, get())));
     values
 }
 
@@ -63,10 +64,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
             }
         }
     }
-    for row in game_lane::SWITCHES {
-        if let Some(value) = args.game.get(row.name) {
-            result.insert(row.name.to_owned(), value);
-        }
+    for &(name, _) in game_lane::GAME_SWITCHES {
+        result.insert(name.to_owned(), args.game.get(name).expect("registered game setting"));
     }
     for row in eo_data::drive_next::SWITCHES {
         let on = crate::drive_switches::resolve(raw, row.name);
@@ -117,6 +116,14 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         result.insert(name.to_owned(), selected);
     }
     let plants = eo_landmarks::vegetation::PlantDetail::from_args(raw);
+    use eo_render::brdf::PbrFeatures as Pbr;
+    let materials = args.look.pbr;
+    for &(name, mask) in crate::quality::PBR_SWITCHES {
+        result.insert(name.to_owned(), materials.0 & mask == mask);
+    }
+    result.insert("pbr-lighting".into(), materials.has(Pbr::LIGHTING));
+    result.insert("pbr-maps".into(), materials.maps());
+    result.insert("pbr-compression".into(), materials.maps() && !materials.has(Pbr::SKIP_COMPRESSION));
     let pbr = eo_render::pbr_pipeline::mask_from_args(raw);
     for (on, _, bit) in eo_render::pbr_pipeline::SWITCH_BITS {
         result.insert(on[2..].to_owned(), pbr & bit != 0);
@@ -126,6 +133,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     }
     use eo_render::water;
     let wind = args.look.water_features & water::FEAT_WIND != 0;
+    let sky = &args.look.sky;
+    let lighting = &args.look.lighting;
     let lean = args.look.water_parts_off & eo_water::switches::LEAN == 0;
     let facade = args.play_globals.as_ref().is_some_and(|g| g.facade_defaults());
     let (layers, turf) = eo_render::landmarks::lawn_options(raw);
@@ -152,12 +161,28 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("underwater-habitats", args.underwater_habitats),
         ("canopy-shade", args.look.canopy_light),
         ("hill-relief", args.look.nature & eo_render::look::NATURE_HILL_RELIEF != 0),
+        ("camera-chroma", sky.cam_bits & eo_render::cine_post::CAM_BIT_CHROMA != 0),
+        ("anamorphic-lens", sky.cam_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC != 0),
+        ("shade-fill", args.look.aaa_buildings & eo_render::look::AAA_SHADE_FILL != 0),
+        ("walk-scoring", args.look.cc0 & eo_render::cc0::RUN_WALK_SCORING != 0),
+        ("cluster-geometry", args.geometry == crate::cluster_scene::Geometry::Clustered),
+        ("virtual-geometry", args.geometry == crate::cluster_scene::Geometry::Virtual),
+        ("ride-bicycle", args.bicycle),
+        ("ssaa", sky.render_scale > 1.0), ("taau", sky.render_scale < 1.0),
+        ("dynamic-res", sky.drs_target_fps > 0.0),
+        ("ground-transport", lighting.ground_bounce && lighting.ambient_volume != 0),
+        ("realtime-pt", lighting.path_trace && lighting.pt_restir_di && lighting.sharc
+            && lighting.restir_gi && lighting.pt_specular),
         ("gutter-pan", last_switch_in(raw, "gutter-pan") == Some(true)),
         ("vehicle-entry", args.vehicle_entry), ("vehicle-occupants", args.vehicle_occupants),
         ("people-motions", args.people_motions), ("water-life", args.water_life),
         ("npc-daily", args.npc.daily), ("npc-behavior", args.npc.behavior),
         ("npc-live-motion", args.npc.live_motion), ("npc-llm-mind", args.npc.llm_mind),
         ("npc-voice", args.npc.voice), ("npc-realism", args.npc.realism),
+        ("npc-stories", args.npc.stories), ("npc-raw-dialogue", args.npc.raw_dialogue),
+        ("npc-living", args.npc.behavior && args.npc.live_motion && args.npc.voice
+            && args.npc.realism && args.npc.stories),
+        ("portrait-dof", args.npc.portrait_dof),
         ("people-portrait", args.npc.people_portrait), ("resident-variants", args.npc.resident_variants),
         ("human-proportions", args.npc.human_proportions), ("portrait-sculpt", args.npc.portrait_sculpt),
         ("portrait-tint", args.npc.portrait_tint),
@@ -191,7 +216,7 @@ fn profile(start: &[String]) -> Result<Value> {
         match name {
             "wire-gauge" => eo_props::overhead::set_wire_gauge(on),
             "wire-junctions" => eo_props::overhead::set_wire_junctions(on),
-            _ => anyhow::ensure!(crate::kit_look_switch(&flag) || crate::agents::life_switch(&flag)
+            _ => anyhow::ensure!(crate::street_geometry_switch(&flag) || crate::kit_look_switch(&flag) || crate::agents::life_switch(&flag)
                 || eo_player::train_cab::accepts(&flag), "no reset for {name}"),
         }
     }
@@ -327,6 +352,29 @@ mod tests {
         assert_eq!(life["resolved"]["npc-voice"], false);
         assert_eq!(life["resolved"]["npc-llm-mind"], false);
         assert_eq!(life["resolved"]["npc-daily"], true);
+        assert_eq!(life["resolved"]["npc-stories"], true);
+        assert_eq!(life["resolved"]["npc-living"], false, "one member of the bundle was explicitly disabled");
+        let full = profile(&["--play", "--npc-living", "--npc-raw-dialogue", "--portrait-dof"].map(String::from)).unwrap();
+        for name in ["npc-living", "npc-stories", "npc-raw-dialogue", "npc-voice", "portrait-dof"] {
+            assert_eq!(full["resolved"][name], true, "{name}");
+        }
+        let custom = profile(&["--play", "--drive-boat", "--ride-bicycle", "--no-bicycle", "--player-focus",
+            "--play-prefetch-materials", "--clear-starter-parking", "--smooth-curb-step", "--cluster-geometry",
+            "--camera-chroma", "--anamorphic-lens", "--walk-scoring", "--shade-fill", "--realtime-pt",
+            "--ground-transport", "--ambient-volume", "1", "--dynamic-res", "--ssaa", "--taau"].map(String::from)).unwrap();
+        for name in ["drive-boat", "player-focus", "play-prefetch-materials", "clear-starter-parking",
+            "smooth-curb-step", "cluster-geometry", "camera-chroma", "anamorphic-lens",
+            "walk-scoring", "shade-fill", "realtime-pt", "ground-transport", "dynamic-res", "taau"] {
+            assert_eq!(custom["resolved"][name], true, "{name}");
+        }
+        for name in ["ride-bicycle", "ssaa", "virtual-geometry", "drive-golden-gate"] {
+            assert_eq!(custom["resolved"][name], false, "{name}");
+        }
+        // The light field replaces the volume unless its level is set explicitly.
+        let traced = profile(&["--play", "--ground-transport", "--light-field"].map(String::from)).unwrap();
+        assert_eq!(traced["resolved"]["ground-transport"], false);
+        let volume = profile(&["--play", "--no-light-field", "--ground-transport"].map(String::from)).unwrap();
+        assert_eq!(volume["resolved"]["ground-transport"], true);
         assert_eq!(p["play"]["resolved"]["metahuman-crowd"], false);
         let probe = ["--play", "--evening-shops", "--bridge-flow", "--train-boarding",
             "--no-head-bob", "--no-tower-roofs"].map(String::from);
@@ -338,6 +386,25 @@ mod tests {
         assert_eq!(other["resolved"]["head-bob"], false);
         assert_eq!(other["resolved"]["tower-roofs"], false);
         assert_eq!(first, profile(&["--play".to_string()]).unwrap(), "choices leaked between launches");
+        let selected = profile(&["--play", "--advanced-pbr", "--no-pbr-coat", "--pbr-lighting",
+            "--no-pbr-compression", "--play-hud", "--latch-taps", "--workshop-cockpit",
+            "--street-relief", "--no-street-ground"].map(String::from)).unwrap();
+        for key in ["pbr-lighting", "pbr-iridescence", "pbr-maps", "latch-taps", "play-hud",
+                    "workshop-cockpit", "street-relief"] {
+            assert_eq!(selected["resolved"][key], true, "{key}");
+        }
+        for key in ["pbr-coat", "advanced-pbr", "gltf-materials", "pbr-compression", "street-ground"] {
+            assert_eq!(selected["resolved"][key], false, "{key}");
+        }
+        assert_eq!(first, profile(&["--play".to_string()]).unwrap(), "street or material options leaked across starts");
+
+        let lit = profile(&["--play", "--car-lamps", "--car-wet", "--ambient-volume", "1", "--probe-grid", "2"].map(String::from)).unwrap();
+        let dark = profile(&["--play", "--no-car-lamps", "--no-car-wet", "--ambient-volume", "0", "--probe-grid", "0"].map(String::from)).unwrap();
+        for key in ["car-lamps", "car-wet", "ambient-volume", "probe-grid"] {
+            assert_eq!(lit["resolved"][key], true, "{key}");
+            assert_eq!(dark["resolved"][key], false, "{key}");
+        }
+
         let interior = ["--play", "--interior-light", "--no-room-sun-patch", "--no-blur-even",
             "--impact-sparks", "--tyre-smoke", "--no-tyre-smoke"].map(String::from);
         let selected = profile(&interior).unwrap();

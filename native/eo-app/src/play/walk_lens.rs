@@ -6,7 +6,7 @@ use glam::DVec3;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WalkingLens {
     pub close: bool,
-    focus: bool,
+    pub(super) focus: bool,
 }
 
 impl WalkingLens {

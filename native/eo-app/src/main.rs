@@ -2857,6 +2857,19 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
     true
 }
 
+type StreetGeometrySwitch = (&'static str, fn(bool), fn() -> bool);
+const STREET_GEOMETRY_SWITCHES: &[StreetGeometrySwitch] = &[
+    ("road-seams", eo_street::seams::set_road_seams, eo_street::seams::road_seams),
+    ("walk-yield-strict", eo_street::plan::set_walk_yield_strict, eo_street::plan::walk_yield_strict),
+    ("junction-ground", eo_street::mesh::set_junction_ground, eo_street::mesh::junction_ground),
+    ("wall-coping", eo_street::mesh::set_wall_coping, eo_street::mesh::wall_coping),
+    ("street-ground", eo_street::ground::set_street_ground, eo_street::ground::street_ground_on),
+    ("street-islands", eo_street::ground::set_street_islands, eo_street::ground::street_islands),
+    ("cut-slopes", eo_street::ground::set_cut_slopes, eo_street::ground::cut_slopes),
+    ("street-relief", eo_street::ground::set_street_relief, eo_street::ground::street_relief),
+    ("one-ground", eo_data::one_ground::set, eo_data::one_ground::on),
+];
+
 /// The street geometry switches (eo-street), each with its `--no-` form, all on by default but
 /// `--one-ground` and `--street-relief` (opt-in): `--road-seams` (eo-street
 /// `seams`: two carriageways alongside each other meet at one surface), `--walk-yield-strict`
@@ -2877,18 +2890,8 @@ pub(crate) fn street_geometry_switch(flag: &str) -> bool {
             None => return false,
         },
     };
-    match name {
-        "road-seams" => eo_street::seams::set_road_seams(on),
-        "walk-yield-strict" => eo_street::plan::set_walk_yield_strict(on),
-        "junction-ground" => eo_street::mesh::set_junction_ground(on),
-        "wall-coping" => eo_street::mesh::set_wall_coping(on),
-        "street-ground" => eo_street::ground::set_street_ground(on),
-        "street-islands" => eo_street::ground::set_street_islands(on),
-        "cut-slopes" => eo_street::ground::set_cut_slopes(on),
-        "street-relief" => eo_street::ground::set_street_relief(on),
-        "one-ground" => eo_data::one_ground::set(on),
-        _ => return false,
-    }
+    let Some((_, set, _)) = STREET_GEOMETRY_SWITCHES.iter().find(|(key, _, _)| *key == name) else { return false };
+    set(on);
     true
 }
 

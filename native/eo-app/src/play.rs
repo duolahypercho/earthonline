@@ -919,6 +919,10 @@ pub(crate) fn look_by_default(raw: &[String], interactive_play: bool) -> bool {
 fn play_options(opts: &PlayOpts) -> crate::switch_census::activation::Values {
     let swim = opts.swim;
     [
+        ("planet", opts.planet.on), ("clear-starter-parking", opts.clear_starter_parking),
+        ("drive-boat", opts.boat_drive), ("drive-golden-gate", opts.gate_drive),
+        ("smooth-curb-step", opts.smooth_curb_step), ("play-prefetch-materials", opts.prefetch_materials),
+        ("player-focus", opts.walking_lens.focus), ("close-camera", opts.walking_lens.close),
         ("real-tide", opts.real_tide), ("water-forces", swim.rigid_bodies),
         ("water-physics", opts.real_tide && swim == eo_player::swim::SwimOptions::local_play()),
         ("swim-motion", swim.motion), ("swim-waves", swim.waves),
