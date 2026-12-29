@@ -332,31 +332,61 @@ def test_module_files(src_files: list[Path]) -> set[Path]:
     return out
 
 
+# A test can quote half a shader, including its opening brace. Mask literals
+# and comments for the item boundaries, returning the original lines to scan.
+_RUST_NON_CODE = re.compile(
+    r'//[^\n]*|/\*|\b[bc]?r(?P<hash>#*)".*?"(?P=hash)|"(?:[^"\\]|\\.)*"'
+    r"|'(?:[^'\\\n]|\\.)'", re.DOTALL)
+_BLOCK_COMMENT = re.compile(r"/\*|\*/")
+
+
+def rust_structure(text: str) -> str:
+    chunks = []
+    pos = 0
+    while match := _RUST_NON_CODE.search(text, pos):
+        chunks.append(text[pos:match.start()])
+        pos = match.end()
+        if match[0] == "/*":
+            depth = 1
+            while depth:
+                token = _BLOCK_COMMENT.search(text, pos)
+                if not token:
+                    pos = len(text)
+                    break
+                depth += 1 if token[0] == "/*" else -1
+                pos = token.end()
+        chunks.append(" " + "\n" * text.count("\n", match.start(), pos))
+    return "".join(chunks) + text[pos:]
+
+
 def non_test_lines(text: str) -> list[tuple[int, str]]:
     """The file's lines outside `#[cfg(test)]` inline modules, with 1-based numbers."""
     lines = text.splitlines()
+    if "#[cfg(test)]" not in text:
+        return list(enumerate(lines, 1))
+    code = rust_structure(text).split("\n")
     keep: list[tuple[int, str]] = []
     i = 0
     n = len(lines)
     while i < n:
         line = lines[i]
-        if re.match(r"\s*#\[cfg\(test\)\]", line):
-            # the item it guards: skip to its end by brace depth (strings ignored: good enough here)
+        if re.match(r"\s*#\[cfg\(test\)\]", code[i]):
+            # The guarded item ends at a semicolon or the matching brace.
             j = i + 1
-            while j < n and re.match(r"\s*#\[", lines[j]):
+            while j < n and re.match(r"\s*#\[", code[j]):
                 j += 1
-            if j < n and re.search(r"\bmod\s+\w+\s*;", lines[j]):
+            if j < n and re.search(r"\bmod\s+\w+\s*;", code[j]):
                 i = j + 1
                 continue
             depth = 0
             opened = False
             while j < n:
-                depth += lines[j].count("{") - lines[j].count("}")
-                if "{" in lines[j]:
+                depth += code[j].count("{") - code[j].count("}")
+                if "{" in code[j]:
                     opened = True
                 if opened and depth <= 0:
                     break
-                if not opened and lines[j].rstrip().endswith(";"):
+                if not opened and code[j].rstrip().endswith(";"):
                     break
                 j += 1
             i = j + 1
@@ -1062,8 +1092,105 @@ def ratchet(old: dict, base: dict | None) -> tuple[list[str], str | None]:
     return errs, None
 
 
-def registry_at(rev: str, out_dir: Path) -> dict | None:
-    rel = (out_dir / "switches.json").resolve().relative_to(ROOT).as_posix()
+def player_feature(row):
+    """A public mode accepts a control with no additional argument."""
+    return any(verdict.get(mode) == "accepted"
+               for verdict in row["parser"].values() if verdict
+               for mode in ("play", "main_play_look", "net", "ui"))
+
+
+def launch_changes(base, current):
+    """Show what changed, including profile overrides that leave the parser intact."""
+    changed = defaultdict(set)
+    before = {r["feature"]: r for r in base["switches"] if player_feature(r)}
+    after = {r["feature"]: r for r in current["switches"] if player_feature(r)}
+    for name in before.keys() ^ after.keys():
+        changed[name].add("introduced" if name in after else "retired")
+    for name in before.keys() & after.keys():
+        for key in ("play_look_default", "off", "on", "read"):
+            if before[name][key] != after[name][key]:
+                changed[name].add(key)
+    old, new = base.get("launch"), current.get("launch")
+    if old:
+        if not new or old["profiles"].keys() - new["profiles"].keys():
+            raise ValueError("A recorded launch profile disappeared")
+        for key in ("prerequisites", "aliases"):
+            for name in old[key].keys() | new[key].keys():
+                if old[key].get(name) != new[key].get(name):
+                    changed[name].add(key)
+        for mode, a in old["profiles"].items():
+            b = new["profiles"][mode]
+            if (a["quality"], a["arguments"]) != (b["quality"], b["arguments"]):
+                changed["quality"].add(mode)
+            for name in a["resolved"].keys() | b["resolved"].keys():
+                if a["resolved"].get(name) != b["resolved"].get(name):
+                    changed[name].add(mode)
+            for flag in set(a["inserted"]) ^ set(b["inserted"]):
+                if flag.startswith("--"):
+                    changed[feature_of(flag)].add(mode)
+    return changed
+
+
+def decisions(groups):
+    """A review can cover related controls that share an owner and behavior test."""
+    rows = {}
+    for group in groups:
+        entry = {k: v for k, v in group.items() if k != "features"}
+        for name in group["features"]:
+            if name in rows:
+                raise ValueError(f"Duplicate shipping decision for {name}")
+            rows[name] = entry
+    return rows
+
+
+def review_errors(base, current, old_groups, groups, root=ROOT):
+    if not base:
+        return []
+    old, new = decisions(old_groups), decisions(groups)
+    errors = []
+    rows = {r["feature"]: r for r in current["switches"]}
+    changes = launch_changes(base, current)
+    # Recheck standing decisions too. A later patch can remove a behavior
+    # test without changing a single switch or touching this registry.
+    for name in sorted(changes.keys() | new.keys()):
+        why = ", ".join(sorted(changes.get(name, ())))
+        decision = new.get(name)
+        if not decision or (why and old.get(name) == decision):
+            errors.append(f"{name} ({why}) needs a current shipping decision and behavior test in decisions.json")
+            continue
+        status = decision.get("decision")
+        if status not in ("normal", "conditional", "optional", "experimental", "retired"):
+            errors.append(f"{name} has no shipping decision")
+        absent = name not in rows or not player_feature(rows[name])
+        if absent != (status == "retired") and name != "quality":
+            errors.append(f"{name} retirement disagrees with the parser census")
+        if status == "normal" and name != "quality":
+            play = current.get("launch", {}).get("profiles", {}).get("play", {})
+            if play.get("resolved", {}).get(name) is not True:
+                errors.append(f"{name} needs a positive resolved value in fresh play to ship as normal")
+        if status in ("experimental", "conditional", "retired") and not decision.get("condition", "").strip():
+            errors.append(f"{name} needs its enabling condition or migration")
+        owner = decision.get("owner", "")
+        if not re.fullmatch(r"eo-[a-z0-9-]+", owner) or not (root / "native" / owner / "Cargo.toml").is_file():
+            errors.append(f"{name} needs an owning crate")
+        if status in ("normal", "conditional", "optional") and not rows.get(name, {}).get("read"):
+            errors.append(f"{name} has no engine reader")
+        if not decision.get("reason", "").strip():
+            errors.append(f"{name} needs a reason for the change")
+        path, _, test = decision.get("test", "").partition("#")
+        source = (root / path).resolve()
+        if not (source.is_relative_to(root / "native") and source.suffix == ".rs" and source.is_file()
+                and re.fullmatch(r"\w+", test) and re.search(
+                    rf"#\[test\]\s*(?:#\[[^]]+\]\s*)*fn\s+{re.escape(test)}\s*\(",
+                    source.read_text())):
+            errors.append(f"{name} needs a Rust behavior test at native/...rs#function")
+    for name in old.keys() - new.keys():
+        errors.append(f"{name} lost its shipping decision")
+    return errors
+
+
+def registry_at(rev: str, out_dir: Path, file="switches.json") -> dict | None:
+    rel = (out_dir / file).resolve().relative_to(ROOT).as_posix()
     r = subprocess.run(["git", "show", f"{rev}:{rel}"], cwd=ROOT, capture_output=True, text=True)
     return json.loads(r.stdout) if r.returncode == 0 else None
 
@@ -1101,10 +1228,15 @@ def main(argv: list[str] | None = None) -> int:
             sys.exit(f"no eo-app at {a.eo_app}: build it first (cargo build --release)")
         errs = check(a.out, a.eo_app if a.census else None)
         if a.base:
-            grown, note = ratchet(json.loads((a.out / "switches.json").read_text()), registry_at(a.base, a.out))
+            current = json.loads((a.out / "switches.json").read_text())
+            baseline = registry_at(a.base, a.out)
+            grown, note = ratchet(current, baseline)
             if note:
                 print(f"census ratchet: {note}")
             errs += grown
+            prior = registry_at(a.base, a.out, "decisions.json") or []
+            reviews = a.out / "decisions.json"
+            errs += review_errors(baseline, current, prior, json.loads(reviews.read_text()) if reviews.exists() else [])
         for e in errs[:60]:
             print(e, file=sys.stderr)
         if errs:

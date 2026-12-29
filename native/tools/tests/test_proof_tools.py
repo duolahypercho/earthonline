@@ -56,6 +56,23 @@ def refused(name):
 
 
 class SwitchRegistry(unittest.TestCase):
+    def test_shader_fragments_inside_tests_cannot_hide_real_launch_controls(self):
+        rust = r'''#[cfg(test)]
+mod tests {
+    fn quoted() {
+        assert!(shader.contains("if (visible) {"));
+        let fragment = r##"{
+            "}" {
+        "##;
+        let close = '}'; // } }
+        /* } /* { */ } */
+        let flag = "--test-only";
+    }
+}
+pub const SWITCH: &'static str = "--no-underground-cull";'''
+        lines = rust.splitlines()
+        self.assertEqual(registry.non_test_lines(rust), [(len(lines), lines[-1])])
+
     def test_a_planted_inert_switch_and_a_refused_one_are_caught(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "eo-qa" / "src" / "lib.rs"
@@ -233,6 +250,40 @@ fn draw() {
             caller = self.CALLER.replace("if crate::quiet::on() {}", "")
             by = self._status(self._files(d, {"quiet.rs": self.MODULE, "lib.rs": caller}))
             self.assertEqual(by["qa-module"], (None, ["accepted_unread"]))
+
+    def test_a_new_registry_cannot_approve_a_lost_call_or_a_changed_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            def measured(source):
+                files = self._files(d, {"quiet.rs": self.MODULE, "lib.rs": source})
+                sites = registry.scan(files)
+                return registry.build(None, files=files, census={
+                    "names": [accepted(n) for n in sites], "play_look_defaults": [],
+                    "launch": {"aliases": {}, "prerequisites": {}, "profiles": {
+                        "play": {"quality": "high", "arguments": ["--play"], "inserted": [],
+                                 "resolved": {"qa-module": True}}}}})[0]
+            base = measured(self.CALLER)
+            broken = measured(self.CALLER.replace("if crate::quiet::on() {}", ""))
+            errors = registry.review_errors(base, broken, [], [])
+            self.assertTrue(any("qa-module" in e and "read" in e for e in errors), errors)
+            rebuilt = measured(self.CALLER)
+            self.assertEqual(registry.review_errors(base, rebuilt, [], []), [])
+            rebuilt["launch"]["profiles"]["play"]["resolved"]["qa-module"] = False
+            self.assertIn("play", registry.launch_changes(base, rebuilt)["qa-module"])
+            invalid = [{"features": ["qa-module"], "owner": "eo-app", "decision": "experimental"}]
+            failures = registry.review_errors(base, rebuilt, [], invalid)
+            self.assertTrue(any("condition" in e for e in failures))
+            self.assertTrue(any("behavior test" in e for e in failures))
+            review = [dict(invalid[0], condition="Exercise both paths in play",
+                           reason="Keep this opt-in pending the key test",
+                           test="native/eo-app/src/switch_census.rs#switch_census_knows_a_real_switch_and_refuses_a_made_up_one")]
+            self.assertEqual(registry.review_errors(base, rebuilt, [], review), [])
+            self.assertTrue(registry.review_errors(base, rebuilt, review, review))
+            self.assertTrue(registry.review_errors(base, broken, [], [dict(review[0], decision="normal")]))
+            normal = [dict(review[0], decision="normal")]
+            self.assertTrue(any("fresh play" in e for e in registry.review_errors(base, rebuilt, [], normal)))
+            lost = [dict(review[0], test="native/eo-app/src/switch_census.rs#removed_behavior_test")]
+            self.assertTrue(any("behavior test" in e for e in registry.review_errors(base, base, lost, lost)))
+            self.assertTrue(any("lost its shipping decision" in e for e in registry.review_errors(base, base, normal, [])))
 
     def test_a_private_wrapper_does_not_spread_to_other_fns_of_its_name(self):
         guards = 'fn launched(a: &[String], on: &str) -> bool { crate::last_switch(a, on) }\npub fn x() { launched(&[], "qa-wrapped-here"); }\n'
