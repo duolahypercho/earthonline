@@ -681,6 +681,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--wire-junctions" | "--no-wire-junctions" | "--wire-gauge" | "--no-wire-gauge" => {
                 a.props2.parse_flag(s);
             }
+            // The client cooks the tree models when its world loads.
+            "--arbor" | "--no-arbor" | "--arbor2" | "--no-arbor2" | "--arbor-fit" | "--no-arbor-fit" => {
+                a.props2.parse_flag(s);
+            }
             // the street trees' species table and size corrections, (`--inventory-trees`) the
             // inventory's trees the exported list lacks and (`--tree-walk-room`) a list tree's
             // through route over the drawn footway (render-only: the server needs none).
@@ -850,6 +854,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::natural_sky::accepts(s) => {} // read by eo-render (natural_sky.rs)
+            s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by PlantDetail
             s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
             s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
             s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)

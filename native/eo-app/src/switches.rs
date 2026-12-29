@@ -712,7 +712,7 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).bank_casters))
         .calls(&[".bank_casters"]),
-    row("--shrub-leaves", "", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (shrub_leaves)", "opt-in: the coastal shrubs' near level as leaves on twigs, not photo cards (held back 2026-12-09: drew as a dark solid mass in play)")
+    row("--shrub-leaves", "--no-shrub-leaves", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (shrub_leaves)", "opt-in: the coastal shrubs' near level as leaves on twigs, not photo cards (held back 2026-12-09: drew as a dark solid mass in play)")
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).shrub_leaves))
         .calls(&[".shrub_leaves"]),
@@ -727,7 +727,7 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).plant_cast_rule))
         .calls(&[".plant_cast_rule", "plant_casters(", "plant_cast_h0("]),
-    row("--plant-bark", "", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (plant_bark)", "opt-in: one procedural-wood path for the bank willow's limbs and wands, the verge's roots and logs and the tea-tree hedge's stems (welded limbs, bark in metres, measured bark classes)")
+    row("--plant-bark", "--no-plant-bark", C::CommandLine, L::Leaves, false, false, "eo-landmarks vegetation::plant_detail (plant_bark)", "opt-in: one procedural-wood path for the bank willow's limbs and wands, the verge's roots and logs and the tea-tree hedge's stems (welded limbs, bark in metres, measured bark classes)")
         .group("--no-plant-detail")
         .probe(|_, r| Some(eo_landmarks::vegetation::PlantDetail::from_args(r).plant_bark))
         .calls(&[".plant_bark"]),
@@ -996,33 +996,31 @@ pub const UI_ONLY: &[&str] = &[];
 
 /// Registered names (and rows' groups) the `--ui` window's parser (ui.rs `Flags::parse_with`)
 /// refuses today (`unknown argument ... with --ui`): most of the nature bits, the GG2, GG3,
-/// Grass2, Grass3, plant detail and flora tables, the park's layers, the far layer's. The
+/// Grass2, Grass3 and flora tables, the park's layers, the far layer's. The
 /// census keeps this list exact; the window's parsing is A2's (`--ui` is not the play look).
 pub const UI_REFUSES: &[&str] = &[
-    "--bank-casters", "--bare-ground", "--canopy-light", "--crown-light", "--far-canopy", "--far-palms", "--fern-pinnae", "--ground-cover", "--hill-cover", "--house-street-garden", "--ivy-albedo", "--lawn-albedo",
+    "--bare-ground", "--canopy-light", "--crown-light", "--far-canopy", "--far-palms", "--ground-cover", "--hill-cover", "--house-street-garden", "--lawn-albedo",
     "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--measured-canopy", "--mown-grass", "--natural-grass", "--natural-ground",
-    "--no-bank-casters", "--no-bare-ground", "--no-blade-shading", "--no-bloom-date", "--no-bluff-scrub", "--no-canopy-light", "--no-city-canopy-trees",
+    "--no-bare-ground", "--no-blade-shading", "--no-bloom-date", "--no-bluff-scrub", "--no-canopy-light", "--no-city-canopy-trees",
     "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-crown-light", "--no-far-canopy", "--no-far-palms", "--no-far-species",
-    "--no-far-tree-density", "--no-far-tree-light", "--no-fern-pinnae", "--no-flora", "--no-flora-flowers", "--no-gg2-far",
+    "--no-far-tree-density", "--no-far-tree-light", "--no-flora", "--no-flora-flowers", "--no-gg2-far",
     "--no-gg3-vegetation", "--no-golden-gate-park-all", "--no-grass-color-variety", "--no-grass-ramp", "--no-grass2", "--no-grass3",
-    "--no-hill-cover", "--no-hlod-trees", "--no-house-street-garden", "--no-ivy-albedo", "--no-lawn-albedo", "--no-lawn-keep", "--no-lawn-mask-threads",
+    "--no-hill-cover", "--no-hlod-trees", "--no-house-street-garden", "--no-lawn-albedo", "--no-lawn-keep", "--no-lawn-mask-threads",
     "--no-lawn-pattern", "--no-lawn-tone", "--no-leaf-shade", "--no-leaf-venation", "--no-lidar-trees", "--no-mat-free-meadow", "--no-measured-canopy", "--no-meadow-breakup", "--no-meadow-cover",
     "--no-meadow-types", "--no-mown-grass", "--no-naip-planting", "--no-natural-grass", "--no-natural-ground", "--no-palm-detail", "--no-palm-leaflets", "--no-palm-variety",
     "--no-park-aaa-assets", "--no-park-aerial-ground", "--no-park-bank-flowers", "--no-park-bed-edges", "--no-park-canopy", "--no-park-conservatory",
     "--no-park-crown-views", "--no-park-cycle-verge", "--no-park-flower-detail", "--no-park-ground-cover", "--no-park-habitat", "--no-park-margins",
-    "--no-park-materials", "--no-park-polo-hedge", "--no-park-trees", "--no-park-turf-fibres", "--no-park-verge-life", "--no-plant-cast-rule", "--no-plant-detail", "--no-scrub-bloom",
-    "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward", "--no-sward-light", "--no-one-lawn",
-    "--no-verge-bark", "--no-wet-foliage", "--palm-detail", "--palm-leaflets", "--palm-variety", "--park-aaa-assets", "--park-aerial-ground",
+    "--no-park-materials", "--no-park-polo-hedge", "--no-park-trees", "--no-park-turf-fibres", "--no-park-verge-life", "--no-scrub-bloom",
+    "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward", "--no-sward-light",
+    "--no-wet-foliage", "--palm-detail", "--palm-leaflets", "--palm-variety", "--park-aaa-assets", "--park-aerial-ground",
     "--park-bank-flowers", "--park-bed-edges", "--park-canopy", "--park-conservatory", "--park-crown-views", "--park-cycle-verge", "--park-flower-detail",
     "--park-ground-cover", "--park-habitat", "--park-margins", "--park-materials", "--park-polo-hedge", "--park-trees", "--park-turf-fibres",
-    "--park-verge-life", "--plant-bark", "--plant-cast-rule", "--shrub-leaves", "--one-lawn", "--open-scrub", "--sward-light", "--temporal-lod-fade", "--turf", "--turf-sward", "--verge-bark", "--wet-foliage",
+    "--park-verge-life", "--open-scrub", "--sward-light", "--temporal-lod-fade", "--turf", "--turf-sward", "--wet-foliage",
 ];
 
-/// Registered names the `--ui` window's parser takes and drops: the parse does not set the
-/// feature as the form says (the census keeps this list exact). `--street-trees` and
-/// `--no-street-trees` have a no-op arm there (ui.rs:863) ahead of `Props2Args::parse_flag`,
-/// so the window's street trees keep their plain-run state whichever is given.
-pub const UI_DROPS: &[&str] = &["--street-trees"];
+/// The UI parser must apply every accepted vegetation switch. The census
+/// compares the observed exceptions with this list, including when it is empty.
+pub const UI_DROPS: &[&str] = &[];
 
 /// Every registered vegetation row outside UI_ONLY must work in play.
 pub const PLAY_REFUSES: &[&str] = &[];

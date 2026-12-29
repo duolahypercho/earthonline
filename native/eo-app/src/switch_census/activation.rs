@@ -392,7 +392,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("metahuman-crowd", args.metahuman_crowd.is_some()), ("metahuman-actor", args.metahuman_actor.is_some()),
         ("metahuman-fit", args.metahuman_fit.is_some()),
         ("agents", args.agents), ("structures", args.structures.is_some()),
-        ("arbor", args.props2.arbor), ("arbor2", args.props2.arbor2),
+        ("arbor", args.props2.arbor), ("arbor2", args.props2.arbor && args.props2.arbor2),
         ("overhead", args.props2.overhead), ("wires", args.props2.wires),
         ("props2", args.props && !raw.iter().any(|s| s == "--no-props2")),
         ("signals", args.props && args.props2.signal_models && args.props2.signal_poles),
@@ -567,6 +567,7 @@ pub(super) fn profiles() -> Result<Value> {
         profiles.insert(tier.name(), profile(&start)?);
     }
     let mut needs: BTreeMap<_, _> = measured::rows().filter(|(_, needs)| !needs.is_empty()).copied().collect();
+    needs.insert("arbor2", &["arbor"]);
     needs.insert("arbor-fit", &["arbor", "arbor2"]);
     needs.insert("wire-gauge", &["wires"]);
     needs.insert("rt-screen-trace", &["rt-gi"]);
@@ -1073,6 +1074,63 @@ mod tests {
             assert_eq!(gated["npc-dogs"], false);
             assert_eq!(gated["npc-life"], true);
             assert_eq!(gated["vehicle-entry"], false);
+        });
+    }
+
+    #[test]
+    fn the_seven_trials_and_plant_disables_reach_each_client_renderer() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::the_seven_trials_and_plant_disables_reach_each_client_renderer", || {
+            let plants = [
+                "fern-pinnae", "ivy-albedo", "verge-bark", "bank-casters",
+                "plant-cast-rule", "plant-bark", "shrub-leaves",
+            ];
+            let seven = [
+                "wire-gauge", "wire-junctions", "tree-walk-room", "arbor-fit",
+                "fern-pinnae", "ivy-albedo", "verge-bark",
+            ];
+            for mode in ["--play", "--play-look", "--ui", "--connect local"] {
+                let resolve = |extra: &str| {
+                    let line = format!("{mode} {extra}");
+                    let args = line.split_whitespace().map(String::from).collect::<Vec<_>>();
+                    profile(&args).unwrap_or_else(|e| panic!("{line}: {e}"))["resolved"].clone()
+                };
+                let base = resolve("");
+                for name in seven {
+                    assert_eq!(base[name], false, "{mode} {name} is optional");
+                }
+                let choices = seven.map(|name| format!("--{name}")).join(" ");
+                let chosen = resolve(&format!("--arbor --arbor2 {choices}"));
+                for name in seven {
+                    assert_eq!(chosen[name], true, "{mode} {name}");
+                }
+                assert_eq!(chosen["plant-detail"], true);
+                assert_eq!(resolve("--arbor-fit --arbor --no-arbor2")["arbor-fit"], false);
+                let missing = resolve("--arbor-fit --arbor2 --no-arbor");
+                assert_eq!(missing["arbor-fit"], false);
+                assert_eq!(missing["arbor2"], false);
+                for part in plants {
+                    let isolated = resolve(&format!("--no-{part} --{part}"));
+                    assert_eq!(isolated["plant-detail"], true, "{mode} {part}");
+                    for name in plants {
+                        assert_eq!(isolated[name], name == part, "{mode} {part} affected {name}");
+                    }
+                    for off in [
+                        format!("--{part} --no-{part}"),
+                        format!("--{part} --no-plant-detail"),
+                        format!("--no-plant-detail --{part}"),
+                    ] {
+                        let disabled = resolve(&off);
+                        assert_eq!(disabled["plant-detail"], false, "{mode} {off}");
+                        for name in plants {
+                            assert_eq!(disabled[name], false, "{mode} {off} left {name} active");
+                        }
+                    }
+                }
+                let separate = resolve("--plant-bark --shrub-leaves --no-plant-bark");
+                assert_eq!(separate["plant-bark"], false);
+                assert_eq!(separate["shrub-leaves"], true);
+                assert_eq!(separate["plant-detail"], true);
+            }
         });
     }
 

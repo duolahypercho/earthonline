@@ -348,9 +348,11 @@ pub const PLANT_DETAIL_SWITCHES: &[&str] = &[
     "--bank-casters",
     "--no-bank-casters",
     "--shrub-leaves",
+    "--no-shrub-leaves",
     "--plant-cast-rule",
     "--no-plant-cast-rule",
     "--plant-bark",
+    "--no-plant-bark",
 ];
 
 /// The near-plant detail pass's features, each opt-in by its own switch with its `--no-` form
@@ -424,9 +426,9 @@ impl PlantDetail {
             ivy_albedo: last("--ivy-albedo", "--no-ivy-albedo"),
             verge_bark: last("--verge-bark", "--no-verge-bark"),
             bank_casters: last("--bank-casters", "--no-bank-casters"),
-            shrub_leaves: has("--shrub-leaves"),
+            shrub_leaves: last("--shrub-leaves", "--no-shrub-leaves"),
             plant_cast_rule: last("--plant-cast-rule", "--no-plant-cast-rule"),
-            plant_bark: has("--plant-bark"),
+            plant_bark: last("--plant-bark", "--no-plant-bark"),
         }
     }
 

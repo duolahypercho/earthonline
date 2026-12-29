@@ -344,7 +344,7 @@
     ],
     "owner": "eo-app",
     "decision": "conditional",
-    "condition": "Requires an assigned species and the corresponding model.",
+    "condition": "Requires an assigned species and the corresponding model. Grown trees require the arbor library. The connected client builds the models locally.",
     "reason": "Tagged street trees take the species model at the recorded size.",
     "test": "native/eo-app/src/props.rs#a_tagged_tree_takes_its_arbor_model_at_its_street_size"
   },
@@ -354,7 +354,7 @@
     ],
     "owner": "eo-props",
     "decision": "experimental",
-    "condition": "Compare the Valencia row with and without the fitted arbor models and confirm the owner’s play decision.",
+    "condition": "Compare the Valencia row with and without the fitted arbor models and confirm the owner’s play decision. Enable both --arbor and --arbor2 when the launch profile omits them.",
     "reason": "Each surveyed taxon must keep its trunk and size range.",
     "test": "native/eo-props/tests/arbor_fit.rs#the_fit_keeps_variety_histories_and_trunks_in_every_taxon"
   },
@@ -479,7 +479,7 @@
     ],
     "owner": "eo-render",
     "decision": "experimental",
-    "condition": "Check fern shadows against ground slope and the canopy in two parks.",
+    "condition": "Check fern shadows against ground slope and the canopy in two parks. The group switch --no-plant-detail overrides this setting in every renderer launch.",
     "reason": "Bank vegetation can change both shadow coverage and caster count.",
     "test": "native/eo-render/src/props_lib2/vegetation_models.rs#bank_casters_switch_the_fern_cast"
   },
@@ -3789,7 +3789,7 @@
     ],
     "owner": "eo-render",
     "decision": "experimental",
-    "condition": "Check a shaded bank at Stow Lake and confirm the owner’s play decision.",
+    "condition": "Check a shaded bank at Stow Lake and confirm the owner’s play decision. The group switch --no-plant-detail overrides this setting in every renderer launch.",
     "reason": "Small fronds need readable leaflets without filling the gaps.",
     "test": "native/eo-render/src/props_lib2/vegetation_models.rs#sword_fern_pinnae_are_the_published_size_and_count"
   },
@@ -5416,7 +5416,7 @@
     ],
     "owner": "eo-render",
     "decision": "experimental",
-    "condition": "Check sun and shade beside the lake and confirm the owner’s play decision.",
+    "condition": "Check sun and shade beside the lake and confirm the owner’s play decision. The group switch --no-plant-detail overrides this setting in every renderer launch.",
     "reason": "The ivy uses its own authored leaf colour and must remain distinct from the supporting wall.",
     "test": "native/eo-render/src/props_lib2/conservatory_models/verge_life.rs#ivy_albedo_leaves_take_the_table_row"
   },
@@ -8627,7 +8627,7 @@
     ],
     "owner": "eo-render",
     "decision": "experimental",
-    "condition": "Inspect roots and cut ends at close range and test the missing-set path.",
+    "condition": "Inspect roots and cut ends at close range and test the missing-set path. The group switch --no-plant-detail overrides this setting in every renderer launch.",
     "reason": "Root and log meshes need the corresponding surface set.",
     "test": "native/eo-render/src/props_lib2/conservatory_models/verge_life.rs#plant_bark_draws_the_roots_and_log_in_their_classes"
   },
@@ -8637,7 +8637,7 @@
     ],
     "owner": "eo-landmarks",
     "decision": "experimental",
-    "condition": "Check an open bed and an adjacent wall and path for misplaced plants.",
+    "condition": "Check an open bed and an adjacent wall and path for misplaced plants. The group switch --no-plant-detail overrides this setting in every renderer launch.",
     "reason": "Plant placement must follow species and local ground data.",
     "test": "native/eo-app/src/props/vegetation/palace.rs#trees_and_beds_stay_on_dry_ground_in_the_palace_park"
   },
@@ -8647,9 +8647,9 @@
     ],
     "owner": "eo-landmarks",
     "decision": "optional",
-    "condition": "",
-    "reason": "Request the additional close plant treatment explicitly.",
-    "test": "native/eo-landmarks/src/vegetation.rs#plant_detail_switches_parse_as_documented"
+    "condition": "Use --no-plant-detail to disable the whole group. It takes precedence over any individual request, in either order.",
+    "reason": "This reports whether any of the seven close plant settings is active. Select each part by name.",
+    "test": "native/eo-app/src/switch_census/activation.rs#the_seven_trials_and_plant_disables_reach_each_client_renderer"
   },
   {
     "features": [
@@ -10199,7 +10199,7 @@
     ],
     "owner": "eo-render",
     "decision": "experimental",
-    "condition": "Check silhouette and shade through the nearest level change.",
+    "condition": "Check silhouette and shade through the nearest level change. The group switch --no-plant-detail overrides this setting in every renderer launch.",
     "reason": "A shrub and a tree use different scales and level transitions.",
     "test": "native/eo-render/src/props_lib2/vegetation_models/shrub_leaves.rs#shrub_leaves_off_cooks_the_shrubs_as_tree_mesh_does"
   },
@@ -11976,7 +11976,7 @@
     ],
     "owner": "eo-render",
     "decision": "experimental",
-    "condition": "Inspect the near bank and the opposite shore and confirm the owner’s play decision.",
+    "condition": "Inspect the near bank and the opposite shore and confirm the owner’s play decision. The group switch --no-plant-detail overrides this setting in every renderer launch.",
     "reason": "Small trunks must sample bark through each change of detail.",
     "test": "native/eo-render/src/props_lib2/conservatory_models/verge_life.rs#verge_bark_samples_only_the_bark_cell"
   },
