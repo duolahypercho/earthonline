@@ -1159,6 +1159,9 @@ impl Ui {
     // A pin can be valid even if the road graph cannot find a path to it.
     // Keep the pause map independent of this gameplay-only visibility rule.
     fn minimap_enabled(&self) -> bool {
+        if self.context_hud && matches!(self.hud.mode, HudMode::Drive { .. }) {
+            return self.settings.player.hud_visibility != "off";
+        }
         self.settings.player.show_minimap && (!self.context_hud || self.car_destination().is_some())
     }
 
@@ -2257,20 +2260,38 @@ mod tests {
         assert_eq!(ui.hud_readout().frames_with_radar, 2);
         pause(&mut ui, true);
         assert!(ui.car_destination().is_none());
-        assert_eq!(ui.hud_readout().frames_with_radar, 2);
+        assert_eq!(ui.hud_readout().frames_with_radar, 3);
+        ui.hud_picked = true;
+        ui.settings.player.hud_visibility = "minimal".into();
+        ui.settings.player.show_minimap = false;
+        ui.hud.drive = Some(DriveHud { first_person: true, dials: true, ..Default::default() });
+        ui.set_time(45.0);
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.hud_readout().frames_with_radar, 4);
+        assert!(ui.stats.vertices > 0);
+        ui.hud.mode = HudMode::Drive { speed_kph: 65.0 };
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.hud_readout().frames_with_radar, 5);
+        ui.settings.player.hud_visibility = "off".into();
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.stats.vertices, 0);
+        ui.settings.player.hud_visibility = "full".into();
+        ui.settings.player.show_minimap = true;
         ui.hud.mode = HudMode::OnFoot;
         ui.hud.drive = None;
         ui.set_time(60.0);
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.stats.vertices, 0);
         pause(&mut ui, true);
         ui.hud.player = ui.car_destination().unwrap();
         frame(&mut ui, Input::default());
         assert!(ui.car_destination().is_none());
         assert_eq!(ui.stats.vertices, 0);
-        assert_eq!(ui.hud_readout().frames_with_radar, 3);
+        assert_eq!(ui.hud_readout().frames_with_radar, 6);
         ui.hud.prompt = Some(("F".into(), "Enter car".into()));
         frame(&mut ui, Input::default());
         assert!(ui.stats.vertices > 0);
-        assert_eq!(ui.hud_readout().frames_with_radar, 3);
+        assert_eq!(ui.hud_readout().frames_with_radar, 6);
     }
 
     #[test]
@@ -2292,6 +2313,7 @@ mod tests {
         ui.hud.drive = Some(DriveHud::default());
         frame(&mut ui);
         assert!(!ui.hud_readout().compass && ui.hud_readout().clock.is_empty());
+        assert!(!ui.needs_backdrop_blur());
         ui.set_context_hud(false);
         ui.hud.mode = HudMode::OnFoot;
         ui.hud.drive = None;

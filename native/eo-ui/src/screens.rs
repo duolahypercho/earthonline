@@ -1255,13 +1255,13 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 live: true,
             },
             SettingRow {
-                label: if c.context_hud { "Route minimap" } else { "Minimap" },
+                label: if c.context_hud { "Walking minimap" } else { "Minimap" },
                 value: if pl.show_minimap { "ON".into() } else { "OFF".into() },
                 kind: RowKind::Toggle,
                 action: Action::PlayerToggle("showMinimap"),
                 frac: None,
                 toggle_on: pl.show_minimap,
-                desc: if c.context_hud { "Show the minimap while navigating to a marked destination." } else { "Show the minimap while exploring." },
+                desc: if c.context_hud { "Show marked routes on foot. The driving minimap stays on in Full and Minimal." } else { "Show the minimap while exploring." },
                 live: true,
             },
             SettingRow {
@@ -1694,7 +1694,7 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
             iy += 20.0;
             let pl = &c.settings.player;
             let modules: [(&str, &str, bool); 6] = [
-                ("Minimap", if !pl.show_minimap { "Hidden" } else if c.context_hud { "On route" } else { "Visible" }, pl.show_minimap),
+                (if c.context_hud { "Walking map" } else { "Minimap" }, if !pl.show_minimap { "Hidden" } else if c.context_hud { "On route" } else { "Visible" }, pl.show_minimap),
                 if c.context_hud { ("Clock", "Pause", true) } else { ("Compass", if pl.show_compass { "Visible" } else { "Hidden" }, pl.show_compass) },
                 ("Speedometer", if pl.speed_mph { "MPH" } else { "KM/H" }, true),
                 ("Key Prompts", if pl.show_prompts { "Enabled" } else { "Hidden" }, pl.show_prompts),
@@ -3164,7 +3164,7 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     }
 
     // 3. Bottom-Left: the minimap and the health bar.
-    if c.minimap && !minimal {
+    if c.minimap && (!minimal || (c.context_hud && matches!(hs.mode, HudMode::Drive { .. }))) {
         c.mem.readout.frames_with_radar += 1;
         if eo_data::drive_next::on("car-hud") {
             let place = std::mem::take(&mut c.mem.street);
