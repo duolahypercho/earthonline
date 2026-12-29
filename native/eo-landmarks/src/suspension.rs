@@ -639,18 +639,8 @@ pub const FAR_STRIP_STEP_M: f64 = 20.0;
 
 /// Keep the roadway, open side trusses and approach bracing in the far bridge model.
 pub(crate) fn distant_bridge_decks() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        let mut enabled = false;
-        for arg in std::env::args() {
-            match arg.as_str() {
-                "--distant-bridge-decks" => enabled = true,
-                "--no-distant-bridge-decks" => return false,
-                _ => {}
-            }
-        }
-        enabled
-    })
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| eo_data::bridge_survey::RoadRequests(&std::env::args().collect::<Vec<_>>()).selected("--distant-bridge-decks", "--no-distant-bridge-decks"))
 }
 
 /// Keep the same member endpoints and section when the flying camera passes the detail boundary.

@@ -42,13 +42,13 @@ pub fn expansion_joints(g: &GoldenGate, site: &Site) -> [f64; 2] {
 }
 
 #[derive(Clone, Copy)]
-struct Finish {
-    finish: bool,
-    surfaces: bool,
-    pavement: bool,
-    wheels: bool,
-    aggregate: bool,
-    seals: bool,
+pub(super) struct Finish {
+    pub(super) finish: bool,
+    pub(super) surfaces: bool,
+    pub(super) pavement: bool,
+    pub(super) wheels: bool,
+    pub(super) aggregate: bool,
+    pub(super) seals: bool,
 }
 
 /// These two requests select the pavement treatment. Neither has a
@@ -60,39 +60,19 @@ pub(super) fn pavement_requests() -> (bool, bool) {
 
 fn finish_switches() -> Finish {
     static ON: OnceLock<Finish> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let mut finish = false;
-        let mut surfaces = std::env::var("EO_GOLDEN_GATE_SURFACES").is_ok_and(|v| v == "on");
-        let (mut disable_finish, mut disable_surfaces) = (false, false);
-        let (mut pavement, mut disable_pavement) = (false, false);
-        let (mut wheels, mut disable_wheels) = (false, false);
-        let (mut aggregate, mut disable_aggregate) = (false, false);
-        let (mut seals, mut disable_seals) = (false, false);
-        for arg in std::env::args() {
-            match arg.as_str() {
-                "--golden-gate-finish" => finish = true,
-                "--golden-gate-exposed-aggregate" => aggregate = true,
-                "--no-golden-gate-exposed-aggregate" => disable_aggregate = true,
-                "--golden-gate-deck-seals" => seals = true,
-                "--no-golden-gate-deck-seals" => disable_seals = true,
-                "--golden-gate-wheel-wear" => wheels = true,
-                "--no-golden-gate-wheel-wear" => disable_wheels = true,
-                "--golden-gate-pavement" => pavement = true,
-                "--no-golden-gate-pavement" => disable_pavement = true,
-                "--golden-gate-surfaces" => surfaces = true,
-                "--no-golden-gate-finish" => disable_finish = true,
-                "--no-golden-gate-surfaces" => disable_surfaces = true,
-                _ => {}
-            }
-        }
-        let surfaces = surfaces && !disable_surfaces && !disable_finish;
-        let wheels = wheels && !disable_wheels && !disable_pavement && !disable_finish;
-        let aggregate = aggregate && !disable_aggregate && !disable_pavement && !disable_finish;
-        let seals = seals && !disable_seals && !disable_pavement && !disable_finish;
-        let pavement = (pavement || wheels || seals || aggregate) && !disable_pavement && !disable_finish;
-        let finish = (finish || surfaces || pavement) && !disable_finish;
-        Finish { finish, surfaces, pavement, wheels, aggregate, seals }
-    })
+    *ON.get_or_init(|| finish_in(&std::env::args().collect::<Vec<_>>()))
+}
+
+pub(super) fn finish_in(args: &[String]) -> Finish {
+    let request = eo_data::bridge_survey::RoadRequests(args);
+    let surfaces = request.gate_surfaces();
+    let allow_pavement = !request.has("--no-golden-gate-finish") && !request.has("--no-golden-gate-pavement");
+    let wheels = allow_pavement && request.selected("--golden-gate-wheel-wear", "--no-golden-gate-wheel-wear");
+    let aggregate = allow_pavement && request.selected("--golden-gate-exposed-aggregate", "--no-golden-gate-exposed-aggregate");
+    let seals = allow_pavement && request.selected("--golden-gate-deck-seals", "--no-golden-gate-deck-seals");
+    let pavement = wheels || aggregate || seals || (allow_pavement && request.has("--golden-gate-pavement"));
+    let finish = surfaces || pavement || request.selected("--golden-gate-finish", "--no-golden-gate-finish");
+    Finish { finish, surfaces, pavement, wheels, aggregate, seals }
 }
 
 const FT: f64 = 0.3048;

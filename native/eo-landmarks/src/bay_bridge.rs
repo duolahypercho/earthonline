@@ -16,6 +16,42 @@ use crate::suspension::{self, CableSpec, DeckColours, DeckSpec, DeckStandards, F
 use crate::{Built, Collider};
 use serde_json::json;
 
+#[derive(Clone, Copy)]
+struct RoadReview {
+    opening: bool,
+    lower: bool,
+    linear: bool,
+    upper: bool,
+}
+
+impl RoadReview {
+    fn from_args(args: &[String]) -> Self {
+        let request = eo_data::bridge_survey::RoadRequests(args);
+        let lower = request.selected("--bay-lower-lighting", "--no-bay-lower-lighting");
+        Self {
+            opening: request.selected("--bay-center-anchorage-opening", "--no-bay-center-anchorage-opening"),
+            lower,
+            linear: lower && request.selected("--bay-linear-lenses", "--no-bay-linear-lenses"),
+            upper: request.selected("--bay-upper-lamp-alignment", "--no-bay-upper-lamp-alignment"),
+        }
+    }
+}
+
+fn road_review() -> RoadReview {
+    static OPTIONS: std::sync::OnceLock<RoadReview> = std::sync::OnceLock::new();
+    *OPTIONS.get_or_init(|| RoadReview::from_args(&std::env::args().collect::<Vec<_>>()))
+}
+
+pub fn road_options_in(args: &[String]) -> [(&'static str, bool); 4] {
+    let r = RoadReview::from_args(args);
+    [
+        ("bay-center-anchorage-opening", r.opening),
+        ("bay-linear-lenses", r.linear),
+        ("bay-lower-lighting", r.lower),
+        ("bay-upper-lamp-alignment", r.upper && suspension::BridgeFeatures::from_args(args).members),
+    ]
+}
+
 /// Resolved at launch by the same readers that place the deck and lamps.
 pub fn road_options() -> [(&'static str, bool); 4] {
     [
@@ -311,12 +347,7 @@ pub fn upper_lamp_stations(p: &Plan) -> impl Iterator<Item = f64> + '_ {
 }
 
 pub(crate) fn align_upper_lights() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        suspension::features().members
-            && std::env::args().any(|arg| arg == "--bay-upper-lamp-alignment")
-            && !std::env::args().any(|arg| arg == "--no-bay-upper-lamp-alignment")
-    })
+    suspension::features().members && road_review().upper
 }
 
 pub(crate) fn upper_lamp_lens(road_half: f64, side: f64, deck_y: f64) -> [f64; 2] {
@@ -376,11 +407,7 @@ fn deck_members(p: &Plan, f: &Frame, k: &Colours, h: f64, panel: f64, roadway: f
 }
 
 fn center_anchorage_opening() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args().any(|arg| arg == "--bay-center-anchorage-opening")
-            && !std::env::args().any(|arg| arg == "--no-bay-center-anchorage-opening")
-    })
+    road_review().opening
 }
 
 #[allow(clippy::too_many_arguments)]
