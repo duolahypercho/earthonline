@@ -440,6 +440,10 @@ pub fn read(arg: &str) -> bool {
             self.assertTrue(any("qa-module" in e and "read" in e for e in errors), errors)
             rebuilt = measured(self.CALLER)
             self.assertEqual(registry.review_errors(base, rebuilt, [], []), [])
+            rebuilt["launch"]["inactive"] = {"qa-module": "No active reader"}
+            self.assertIn("inactive", registry.launch_changes(base, rebuilt)["qa-module"])
+            self.assertIn("inactive", registry.launch_changes(rebuilt, base)["qa-module"])
+            del rebuilt["launch"]["inactive"]
             rebuilt["launch"]["profiles"]["play"]["resolved"]["qa-module"] = False
             self.assertIn("play", registry.launch_changes(base, rebuilt)["qa-module"])
             invalid = [{"features": ["qa-module"], "owner": "eo-app", "decision": "experimental"}]

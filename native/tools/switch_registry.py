@@ -1227,6 +1227,12 @@ def launch_changes(base, current):
             for name in old[key].keys() | new[key].keys():
                 if old[key].get(name) != new[key].get(name):
                     changed[name].add(key)
+        # Older registries predate the distinction between storing a request
+        # and having an active renderer or simulation consumer.
+        a, b = old.get("inactive", {}), new.get("inactive", {})
+        for name in a.keys() | b.keys():
+            if a.get(name) != b.get(name):
+                changed[name].add("inactive")
         for mode, a in old["profiles"].items():
             b = new["profiles"][mode]
             if (a["quality"], a["arguments"]) != (b["quality"], b["arguments"]):

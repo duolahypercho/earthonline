@@ -12,6 +12,18 @@ pub(crate) use runtime::{attach, record};
 
 pub(crate) type Values = BTreeMap<String, bool>;
 
+/// Some vegetation experiments store a preference before the cook or shader
+/// can use it. A shared off switch can still have a second, working reader.
+fn inactive_controls() -> &'static BTreeMap<&'static str, &'static str> {
+    static CONTROLS: std::sync::OnceLock<BTreeMap<&str, &str>> = std::sync::OnceLock::new();
+    CONTROLS.get_or_init(|| switches::SWITCHES.iter()
+        .filter(|row| row.status == switches::Status::Inert)
+        .filter(|row| !switches::rows_named(row.off).any(|other| other.status == switches::Status::Live))
+        .filter_map(|row| row.on.strip_prefix("--"))
+        .map(|name| (name, "No active vegetation effect in this build"))
+        .collect())
+}
+
 fn process_options() -> Vec<(&'static str, bool)> {
     let (sheds, roofs) = eo_kit::sheds_roofs::enabled();
     let mut values = vec![
@@ -382,6 +394,9 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     }
     crate::agents::launch::traffic(args, raw, &mut result);
     scenery::apply(args, raw, &mut result);
+    for &name in inactive_controls().keys() {
+        result.insert(name.to_owned(), false);
+    }
     result
 }
 
@@ -586,7 +601,7 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("planet-turf", &["planet-cover", "planet-footways", "planet-surface-detail"]);
     needs.insert("planet-ground-albedo", &["planet-surface-detail"]);
     needs.insert("planet-trace-finishes", &["planet-surface-detail", "planet-lumen"]);
-    Ok(json!({"profiles": profiles, "prerequisites": needs,
+    Ok(json!({"profiles": profiles, "prerequisites": needs, "inactive": inactive_controls(),
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
 
@@ -602,6 +617,29 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_tree_choice_requires_a_reader_to_count_as_active() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::a_stored_tree_choice_requires_a_reader_to_count_as_active", || {
+            let read = |flags: &str| {
+                let raw: Vec<_> = "--play".split_whitespace().chain(flags.split_whitespace()).map(String::from).collect();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            let disabled = ["crown-v2", "crown-bake", "leaf-cards2", "leaf-decorrelate", "leaf-near-casters",
+                "leaf-shadow-hash", "leaf-crown-terms", "trunk-base", "basin-contact", "tree-taxa", "legacy-leaf-hue", "veg-baseline"];
+            let start = read("");
+            for name in disabled {
+                assert!(inactive_controls().contains_key(name), "{name}");
+                assert_eq!(start[name], false, "{name}");
+                assert_eq!(read(&format!("--{name}"))[name], false, "{name}");
+            }
+            assert!(!inactive_controls().contains_key("tree-variety"));
+            assert_eq!(start["tree-variety"], true);
+            assert_eq!(read("--veg-baseline")["tree-variety"], true);
+            assert_eq!(read("--no-tree-variety")["tree-variety"], false);
+            assert_eq!(read("--no-tree-variety")["lidar-trees"], true);
+        });
+    }
 
     #[test]
     fn scenery_controls_disable_each_tree_source_and_follow_the_far_layer() {

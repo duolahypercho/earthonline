@@ -197,6 +197,9 @@ pub fn launch_help(raw: &[String]) -> Result<Value> {
         let takes_value = argument["modes"].as_array().is_some_and(|modes| modes.iter().any(|m| m == parser));
         if on.is_some() || off.is_some() || takes_value {
             let mut entry = json!({"on": on, "off": off});
+            if let Some(reason) = registry["launch"]["inactive"][feature].as_str() {
+                entry["inactive_reason"] = json!(reason);
+            }
             if takes_value {
                 entry["argument"] = argument.clone();
             }

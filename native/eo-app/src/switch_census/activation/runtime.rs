@@ -280,6 +280,8 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
             .filter(|&n| state(n).0 == Some(false)).collect();
         let reason = if source == "explicit" && launch_request == Some(false) && current != Some(true) {
             json!("explicitly disabled")
+        } else if let Some(reason) = launch["inactive"][name].as_str() {
+            json!(reason)
         } else if !blocked.is_empty() {
             json!(format!("requires {}", blocked.join(", ")))
         } else if current == Some(false) {

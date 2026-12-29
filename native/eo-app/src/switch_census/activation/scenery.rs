@@ -44,6 +44,7 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
         ("far-paint", far.far_paint),
         ("city-canopy-trees", enabled(crate::props::vegetation::CITY_CANOPY_TREES_SWITCH)),
         ("lidar-trees", enabled(crate::props::lidar_trees::SWITCH)),
+        ("tree-variety", enabled(crate::props::lidar_trees::VARIETY_SWITCH)),
         ("city-grass", enabled(eo_landmarks::vegetation::CITY_GRASS_SWITCH)),
         ("dolores-foliage", enabled(eo_landmarks::vegetation::DOLORES_FOLIAGE_SWITCH)),
         ("tunnel-plant-clearance", enabled("--no-tunnel-plant-clearance")),
