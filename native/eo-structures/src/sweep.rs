@@ -28,11 +28,7 @@ const COARSE_DECK_STEP: usize = 8;
 
 /// Adaptive distant deck LOD alignment (`--distant-road-surfaces` / `--no-distant-road-surfaces`).
 pub(crate) fn distant_road_surfaces() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args().any(|a| a == "--distant-road-surfaces")
-            && !std::env::args().any(|a| a == "--no-distant-road-surfaces")
-    })
+    crate::road_review().distant
 }
 
 /// Toward a shallower neighbour span the superstructure eases its depth over

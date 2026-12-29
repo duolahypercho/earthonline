@@ -6,28 +6,14 @@ use crate::section::Dims;
 use crate::sweep::Sweep;
 use crate::{Chain, Era, StructureClass};
 use eo_data::skyway_readings;
-use std::sync::OnceLock;
 
 pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let mut on = false;
-        for arg in std::env::args() {
-            match arg.as_str() {
-                "--east-span-lighting" => on = true,
-                "--no-east-span-lighting" => return false,
-                _ => {}
-            }
-        }
-        on
-    })
+    crate::road_review().lighting
 }
 
 /// Aim and shield the combined bank to the measured pavement footprint.
 pub fn optic_distribution() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| enabled() && !std::env::args().any(|s| s == "--no-east-span-optics")
-        && std::env::args().any(|s| s == "--east-span-optics"))
+    crate::road_review().optics
 }
 
 /// Source coverage ends with the registered way. The suspension system

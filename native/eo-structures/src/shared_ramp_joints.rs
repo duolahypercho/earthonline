@@ -8,14 +8,9 @@ use crate::sweep::Sweep;
 use crate::{Chain, SHARED_PAVEMENT_ALPHA, StructureClass};
 use eo_street::material::StreetMaterial;
 use eo_street::plan::{P2, arc_table, frame_at};
-use std::sync::OnceLock;
 
 pub fn enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args().any(|arg| arg == "--shared-ramp-joints")
-            && !std::env::args().any(|arg| arg == "--no-shared-ramp-joints")
-    })
+    crate::road_review().joints
 }
 
 /// True when two overlapping decks at the same logical level are actually

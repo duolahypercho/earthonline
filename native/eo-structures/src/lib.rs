@@ -552,14 +552,62 @@ pub fn freeway_clearance(highway: &str) -> bool {
 /// Filter placed surface scans against the three-dimensional space needed
 /// above a traveled highway or bridge. Disabled unless requested.
 pub fn highway_rock_clearance() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args().any(|a| a == "--highway-rock-clearance")
-            && !std::env::args().any(|a| a == "--no-highway-rock-clearance")
-    })
+    crate::road_review().rock
 }
 
-/// The same resolved values used by the structure builders at launch.
+#[derive(Clone, Copy)]
+struct RoadReview {
+    distant: bool,
+    lighting: bool,
+    optics: bool,
+    shoulders: bool,
+    rock: bool,
+    decks: bool,
+    joints: bool,
+    cover: bool,
+    edges: bool,
+}
+
+impl RoadReview {
+    fn from_args(args: &[String]) -> Self {
+        let request = eo_data::bridge_survey::RoadRequests(args);
+        let lighting = request.selected("--east-span-lighting", "--no-east-span-lighting");
+        Self {
+            distant: request.selected("--distant-road-surfaces", "--no-distant-road-surfaces"),
+            lighting,
+            optics: lighting && request.selected("--east-span-optics", "--no-east-span-optics"),
+            shoulders: request.selected("--east-span-shoulders", "--no-east-span-shoulders"),
+            rock: request.selected("--highway-rock-clearance", "--no-highway-rock-clearance"),
+            decks: request.selected("--joined-road-decks", "--no-joined-road-decks"),
+            joints: request.selected("--shared-ramp-joints", "--no-shared-ramp-joints"),
+            cover: request.selected("--stacked-portal-cover", "--no-stacked-portal-cover") && !request.has("--no-yerba-buena-section"),
+            edges: request.selected("--structure-edge-lines", "--no-structure-edge-lines"),
+        }
+    }
+}
+
+fn road_review() -> RoadReview {
+    static OPTIONS: std::sync::OnceLock<RoadReview> = std::sync::OnceLock::new();
+    *OPTIONS.get_or_init(|| RoadReview::from_args(&std::env::args().collect::<Vec<_>>()))
+}
+
+/// Road review switches in a launch query or an actual process.
+pub fn road_options_in(args: &[String]) -> [(&'static str, bool); 9] {
+    let r = RoadReview::from_args(args);
+    [
+        ("distant-road-surfaces", r.distant),
+        ("east-span-lighting", r.lighting),
+        ("east-span-optics", r.optics),
+        ("east-span-shoulders", r.shoulders),
+        ("highway-rock-clearance", r.rock),
+        ("joined-road-decks", r.decks),
+        ("shared-ramp-joints", r.joints),
+        ("stacked-portal-cover", r.cover),
+        ("structure-edge-lines", r.edges),
+    ]
+}
+
+/// Actual builder choices for comparison with offline queries.
 pub fn road_options() -> [(&'static str, bool); 9] {
     [
         ("distant-road-surfaces", sweep::distant_road_surfaces()),
