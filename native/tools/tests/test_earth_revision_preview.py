@@ -6,10 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
-from earth_perf import bootstrap, revision_preview  # noqa: E402
+from earth_perf import bootstrap, promotion, restart, revision_preview, sessions, sync_client  # noqa: E402
 
 
 class RevisionPreviewTest(unittest.TestCase):
@@ -84,6 +85,93 @@ class RevisionPreviewTest(unittest.TestCase):
             with revision_preview.admit(self.home, self.repo, self.candidate):
                 raise RuntimeError("compile failed")
         self.assert_restored()
+
+    def stage(self, fail=False):
+        (self.repo / ".gitignore").write_text("external/\nnative/target/\n")
+        script = self.repo / "native/tools/engine_build.sh"
+        script.parent.mkdir()
+        script.write_text("#!/bin/sh\n" + ("exit 1\n" if fail else
+                          "mkdir -p target/release && echo staged > target/release/eo-app\n"))
+        script.chmod(0o755)
+        self.git("add", ".")
+        self.git("commit", "-qm", "candidate builder")
+        self.candidate = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.candidate)
+        state = self.home / "sync"
+        return promotion.prepare(self.home, self.repo, self.candidate, sessions.version(state)["token"])
+
+    def test_promotion_build_failure_leaves_live_checkout_intact(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.stage(fail=True)
+        self.assert_restored()
+
+    def test_promotion_stops_if_a_save_arrived_during_build(self):
+        plan = self.stage()
+        (self.home / "sync/accepted.json").write_text('{"accepted":"new edit"}')
+        with self.assertRaisesRegex(ValueError, "Stale session"):
+            promotion.activate(self.home, self.repo, plan)
+        self.assertEqual((self.tree / "source.rs").read_text(), "accepted overlay")
+        self.assertFalse((self.home / "sync/promotion.json").exists())
+
+    def test_killed_during_promotion_recovers_even_a_partial_pin_write(self):
+        plan = self.stage()
+        promotion.activate(self.home, self.repo, plan)
+        (self.home / "sync/baseline").write_text(self.candidate)
+        (self.home / "sync/accepted.json").unlink()
+        (self.home / "hot").mkdir()
+        (self.home / "hot/preview").write_text("bad ABI")
+        self.assertTrue(promotion.recover(self.home, self.repo))
+        self.assertFalse(promotion.recover(self.home, self.repo))
+        self.assert_restored()
+
+    def run_promotion(self, fail=False, moved=False):
+        plan = self.stage()
+        (self.home / "ab/queue").mkdir(parents=True)
+        (self.home / "ab/hold").touch()
+        (self.home / "ab/queue/old.json").write_text('{"name":"preview","base":{},"new":{}}')
+        state = self.home / "sync"
+        (state / "restart.request").write_text(json.dumps(
+            dict(token="test", launch="before", reason="verified", promotion=plan)))
+        host = Mock(home=self.home, launch="before", binary=self.tree / "native/target/release/eo-app")
+        host.proc.poll.return_value = None
+        def swap(reason, snapshot, install):
+            install()
+            self.assertEqual(sync_client.live_status(self.home)["state"], "restarting")
+            self.assertEqual((state / "baseline").read_text().strip(), self.old)
+            self.assertEqual((self.tree / "source.rs").read_text(), "new commit")
+            if moved:
+                self.git("update-ref", "refs/remotes/origin/main", self.old)
+            if fail:
+                raise ValueError("bad first frame")
+            return dict(launch="after", feet_error_m=0)
+        host.swap.side_effect = swap
+        restart.serve(host)
+        result = json.loads((state / "restart.result").read_text())
+        self.assertEqual(result["token"], "test")
+        self.assertFalse((state / "promotion.json").exists())
+        if fail or moved:
+            self.assertEqual(result["state"], "recovered", result)
+            host.start.assert_called_once_with(resume=True)
+            host.restore.assert_called_once_with(host.save.return_value)
+            self.assert_restored()
+        else:
+            self.assertEqual(result["state"], "restored", result)
+            self.assertEqual((state / "baseline").read_text().strip(), self.candidate)
+            receipt = json.loads((state / "verified.json").read_text())
+            self.assertEqual(receipt["restored"]["launch"], "after")
+            self.assertEqual((Path(receipt["backup"]) / "previous/source.rs").read_text(), "accepted overlay")
+            self.assertFalse((state / "accepted.json").exists())
+            self.assertFalse((self.home / "ab/queue/old.json").exists())
+            self.assertEqual(bootstrap.managed_tree(self.home, self.repo), self.tree)
+
+    def test_promote_only_after_first_frame_and_drop_old_measurements(self):
+        self.run_promotion()
+
+    def test_failed_scene_restore_restarts_previous_build(self):
+        self.run_promotion(fail=True)
+
+    def test_promotion_cannot_land_on_a_moving_target(self):
+        self.run_promotion(moved=True)
 
     def test_requires_full_sha_and_explicit_pause(self):
         with self.assertRaises(ValueError):

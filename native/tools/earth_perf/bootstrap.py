@@ -148,6 +148,10 @@ def run_host(home, args, stack):
         if not exclusive(game):
             raise ValueError("A shared game or benchmark already owns this workspace")
         repo = primary(root)
+        if (home / "sync/promotion.json").exists():
+            from earth_perf import promotion
+            if promotion.recover(home, repo):
+                resume = True
         revision_preview.restore(home, repo)
         if revision:
             root = stack.enter_context(revision_preview.admit(home, repo, revision))

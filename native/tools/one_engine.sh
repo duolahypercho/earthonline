@@ -1,6 +1,7 @@
 #!/bin/zsh
 #   tools/one_engine.sh [--hidden] [--no-sync] [--resume] [extra eo-app switches]
 #   tools/one_engine.sh status | health | profile BRANCH | stop | log
+#   tools/one_engine.sh session [review [PATH ...] | join PATH | withdraw PATH | develop | promote SHA] [--expect TOKEN]
 # The default builds and watches one private integration worktree. --no-sync
 # runs this checkout's existing tools/engine_build.sh build without a watcher.
 #   tools/one_engine.sh bench [status | plan | pause | resume | install | update | uninstall | tick]

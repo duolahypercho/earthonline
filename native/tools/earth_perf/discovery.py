@@ -102,6 +102,7 @@ class Discovery:
     def __init__(self, repo: Path, engine: Path, baseline: str, state: Path):
         self.repo = repo.resolve()
         self.engine = engine.resolve()
+        self.state = state.resolve()
         self.baseline = baseline
         self.common = self._common(self.repo)
         state.mkdir(parents=True, exist_ok=True)
@@ -136,7 +137,7 @@ class Discovery:
     def scan(self) -> dict[str, Snapshot]:
         include, exclude, review = self._settings()
         roots = {name: info for name, info in worktrees(self.repo)
-                 if name not in exclude and self.engine.parent not in Path(name).parents
+                 if name not in exclude and Path(name) != self.engine and self.state not in Path(name).parents
                  and (review is None or name in review)
                  and eligible(Path(name))}
         active = self.active.intersection(roots) if review is None else set(roots)

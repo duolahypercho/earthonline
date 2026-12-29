@@ -35,13 +35,14 @@ def status(home, root):
     rows = discovery.git(root, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
     work = [row for row in rows.decode(errors="replace").split("\0") if row]
     sessions = report.get("sessions", {})
-    live = report["state"] not in ("offline", "revision preview")
+    live = report["state"] not in ("offline", "revision preview", "restarting")
     return dict(**info, verified=json.loads(verified)["commit"] if verified else None,
                 worktree=str(root), head=head, base=base, changes=work,
                 behind=int(git("rev-list", "--count", f"{head}..{info['pin']}")) if base else None,
                 state=report["state"], reported_at=report.get("updated"),
                 last_accepted=sorted(k for k, v in sessions.items() if v.get("live_files")),
                 active=sorted(k for k, v in sessions.items() if live and v.get("live_files")),
+                unavailable=sorted(set(info["review"] or []) - sessions.keys()) if live else [],
                 blocked={k: v["error"] for k, v in sessions.items() if v.get("error")},
                 caller=sessions.get(str(root)), preview=report["revision"] if report["state"] == "revision preview" else None)
 

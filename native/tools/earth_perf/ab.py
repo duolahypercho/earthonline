@@ -957,7 +957,7 @@ def apply_plan(home, source, plan, say=print, restart=False, on_restart=None):
     return answer
 
 
-def stale(home, shaders, code=False):
+def stale(home, shaders, code=False, *, generation=False):
     """Answer the waiting jobs whose shader folders hold one of `shaders` (their text is of the engine
     before) or, with `code`, that bring Rust code laid out for the engine before."""
     for path in (Path(home) / "ab" / "queue").glob("*.json"):
@@ -966,7 +966,7 @@ def stale(home, shaders, code=False):
             dirs = [Path(job[s]["dir"]) for s in ("base", "new") if job[s].get("dir")]
             hit = sorted(s for s in shaders if any((d / s).is_file() for d in dirs))
             hit += ["Rust code"] * (code and any(job[s].get("code") for s in ("base", "new")))
-            if job["name"].startswith("sync-"):
+            if generation or job["name"].startswith("sync-"):
                 hit.append("shared generation")
             if not hit:
                 continue

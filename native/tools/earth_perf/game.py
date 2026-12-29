@@ -559,12 +559,14 @@ class Supervisor:
         sync.save(self.home / "rendering-result.json", result)
         return result
 
-    def swap(self, reason, snap=None):
+    def swap(self, reason, snap=None, *, install=None):
         t0 = time.monotonic()
         if snap is None:
             snap = self.save()
         t1 = time.monotonic()
         self.stop()
+        if install:
+            install()
         t2 = time.monotonic()
         self.start(resume=True)
         after, changed = self.restore(snap)

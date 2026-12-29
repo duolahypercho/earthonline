@@ -26,6 +26,9 @@ def live_status(home):
 
 
 def _live_status(home):
+    state = home / "sync"
+    if (state / "promotion.json").is_file():
+        return dict(state="restarting", sessions={}, integration_paused=True)
     preview = revision_preview.status(home)
     if preview is not None:
         return preview
@@ -37,6 +40,9 @@ def _live_status(home):
         os.kill(report["watcher"], 0)
     except ProcessLookupError:
         report["state"] = "offline"
+    if (state / "baseline").is_file() and report.get("baseline") != (state / "baseline").read_text().strip():
+        return dict(state="offline" if report["state"] == "offline" else "restarting",
+                    sessions={}, integration_paused=True, updated=report.get("updated"))
     try:
         current = json.loads((home / "hot/resident/current.json").read_text())
         if current.get("pid") == report.get("game_pid") and report["state"] != "offline":

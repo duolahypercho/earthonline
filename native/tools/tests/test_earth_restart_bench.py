@@ -24,7 +24,13 @@ class RestartBench(unittest.TestCase):
         self.home = Path(tmp.name).resolve()
         for sub in ("sync/engine", "ab/queue", "hot/base"):
             (self.home / sub).mkdir(parents=True)
-        self.engine = sync.Integration(self.home, "pin")
+        tree = self.home / "sync/engine"
+        ab.git(tree, "init", "-qb", "main")
+        ab.git(tree, "-c", "user.name=test", "-c", "user.email=test@test", "-c", "commit.gpgsign=false",
+               "commit", "--allow-empty", "-qm", "base")
+        self.pin = ab.git(tree, "rev-parse", "HEAD").decode().strip()
+        (self.home / "sync/baseline").write_text(self.pin)
+        self.engine = sync.Integration(self.home, self.pin)
         self.engine.connect = lambda: False
         self.engine.restart_reason = "struct World changed"
         sync.save(self.home / "ab/status.json", dict(host="live game", pid=os.getpid(),
@@ -40,7 +46,7 @@ class RestartBench(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(new)
         self.engine.originals[path] = old
-        self.engine.layers[session] = discovery.Snapshot(session, "pin", {path: (old, new)})
+        self.engine.layers[session] = discovery.Snapshot(session, self.pin, {path: (old, new)})
         self.engine.live[path] = new
         self.watcher.schedule()
 
@@ -119,7 +125,7 @@ class RestartBench(unittest.TestCase):
     def test_known_layout_runs_only_once_for_one_session_with_no_fake_delta(self):
         self.engine.checkpoint(self.engine.layers)
         with patch.object(discovery, "originals", return_value=self.engine.originals):
-            self.engine = sync.Integration(self.home, "pin")
+            self.engine = sync.Integration(self.home, self.pin)
         self.engine.connect = lambda: False
         self.watcher = monitor.Monitor(self.engine, ["kit_street"], quiet=0)
         self.watcher.schedule()

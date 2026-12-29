@@ -257,6 +257,16 @@ def watch(home, repo, segments, rounds):
         try:
             while not stop.is_set():
                 try:
+                    if (state / "promotion.json").exists():
+                        stop.wait(1)
+                        continue
+                    pin = (state / "baseline").read_text().strip()
+                    if pin != baseline:
+                        if ab.git(engine, "rev-parse", "HEAD").decode().strip() != pin:
+                            raise ValueError("Managed tree changed without a verified pin")
+                        source = discovery.Discovery(repo, engine, pin, state)
+                        monitor = Monitor(Integration(home, pin), segments, rounds)
+                        baseline = pin
                     observed = source.scan()
                     monitor.engine.selection = source.selection
                     monitor.tick(observed)
