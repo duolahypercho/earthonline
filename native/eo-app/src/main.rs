@@ -657,6 +657,36 @@ const ROAD_REVIEW_SWITCHES: &[&str] = &[
     "--yerba-buena-section", "--no-yerba-buena-section",
     "--presidio-tunnel-finish", "--no-presidio-tunnel-finish",
     "--golden-gate-wheel-wear", "--no-golden-gate-wheel-wear",
+    "--bay-center-anchorage-opening", "--no-bay-center-anchorage-opening",
+    "--bay-linear-lenses", "--no-bay-linear-lenses",
+    "--bay-lower-lighting", "--no-bay-lower-lighting",
+    "--bay-upper-lamp-alignment", "--no-bay-upper-lamp-alignment",
+    "--distant-road-surfaces", "--no-distant-road-surfaces",
+    "--east-span-optics", "--no-east-span-optics",
+    "--east-span-shoulders", "--no-east-span-shoulders",
+    "--golden-gate-deck-seals", "--no-golden-gate-deck-seals",
+    "--golden-gate-distant-lamps", "--no-golden-gate-distant-lamps",
+    "--golden-gate-exposed-aggregate", "--no-golden-gate-exposed-aggregate",
+    "--golden-gate-lamp-arms", "--no-golden-gate-lamp-arms",
+    "--golden-gate-lamp-housings", "--no-golden-gate-lamp-housings",
+    "--golden-gate-lens-angles", "--no-golden-gate-lens-angles",
+    "--golden-gate-lens-light", "--no-golden-gate-lens-light",
+    "--golden-gate-road-landings", "--no-golden-gate-road-landings",
+    "--golden-gate-safety-railing", "--no-golden-gate-safety-railing",
+    "--golden-gate-toll-canopy", "--no-golden-gate-toll-canopy",
+    "--golden-gate-toll-cushions", "--no-golden-gate-toll-cushions",
+    "--golden-gate-toll-lanes", "--no-golden-gate-toll-lanes",
+    "--highway-rock-clearance", "--no-highway-rock-clearance",
+    "--joined-road-decks", "--no-joined-road-decks",
+    "--shared-ramp-joints", "--no-shared-ramp-joints",
+    "--stacked-portal-cover", "--no-stacked-portal-cover",
+    "--structure-edge-lines", "--no-structure-edge-lines",
+];
+
+// Read directly by RoomFixes and weathering before the first upload.
+const SURFACE_OVERRIDES: &[&str] = &[
+    "--no-area-paint", "--no-room-frames", "--no-room-dim",
+    "--no-room-blind-runs", "--no-room-lit-runs", "--no-pane-transmittance",
 ];
 
 /// `parse_args_from` for the switch census (switch_census.rs): Ok when the parser takes `raw`.
@@ -2062,6 +2092,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8 PBR & geometry pipeline)
             s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
+            s if crate::SURFACE_OVERRIDES.contains(&s) => {}
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
             // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
             "--rt-contact" | "--no-rt-contact" => a.look.rt_contact = s == "--rt-contact",
@@ -6120,6 +6151,12 @@ mod tests {
 
     #[test]
     fn the_street_render_switches_parse_in_every_mode() {
+        for &form in crate::SURFACE_OVERRIDES {
+            super::parse_args_from(&[form.to_string()]).unwrap();
+            crate::play::parse_full_for_test(&["--play".into(), form.to_string()]).unwrap();
+            crate::net::census_parse(form).unwrap();
+            crate::ui::census_parse(form).unwrap();
+        }
         // (eo-render `street_render::SWITCHES`, read by that crate) the shots, `--play` and `--connect`
         // (in two halves: one chain of them all is a type too deep for the compiler)
         let first: Vec<_> = eo_render::street_render::SWITCHES.iter().chain(eo_render::street_render::ASPHALT_DETAIL_SWITCHES)

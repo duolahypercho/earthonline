@@ -4261,7 +4261,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         HashMap::new()
     };
     for (pi, p) in props.iter().enumerate() {
-        // the walk's kinds (hydrants ... signal cabinets) are `--no-furniture`'s.
+        // The furniture pass owns the sidewalk props from hydrants through signal cabinets.
         if (p.model as u32) >= Model::Hydrant as u32 && p.model != Model::TreeBasin && !p2.furniture {
             continue;
         }
@@ -4466,7 +4466,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     // the district lights' luminaires (kept for the night lighting), and a
     // tunnel bore's lamps (`--tunnels`, eo-props `PropsWorld::tunnel_lights`;
     // none otherwise): lit round the clock in the tunnel lamps' colour
-    // (eo-render structures.rs `TUNNEL_LAMP_FLAG`), kept with `--no-furniture` too.
+    // (eo-render structures.rs `TUNNEL_LAMP_FLAG`), kept when the furniture pass is off.
     let bore = world.clear_structures().map(|s| s.tunnel_lights(key)).unwrap_or_default();
     // (`--luminaires`) a district light's post (its yaw and scale) by its foot, for its sockets.
     let posts: Vec<&eo_props::Prop> = if facts.sockets.is_empty() { vec![] } else { props.iter().filter(|p| matches!(p.model, Model::LampCobra | Model::LampBanner | Model::LampHistoric | Model::LampEmbarcadero)).collect() };

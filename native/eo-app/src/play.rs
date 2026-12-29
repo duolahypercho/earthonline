@@ -1446,6 +1446,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--low-camera" | "--default-camera" => {}
             "--close-camera" | "--no-close-camera" | "--player-focus" | "--no-player-focus" => {} // WalkingLens::from_args
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
+            s if crate::SURFACE_OVERRIDES.contains(&s) => {}
             // canonical groups 18 & 26: rear yards and distant tree crowns (applied in `roofs_flags` / `PlayGlobals`),
             // plus `--species-lod` (applied in `roofs_flags`).
             "--yard-detail" | "--no-yard-detail" => g.yard_detail = Some(s == "--yard-detail"),

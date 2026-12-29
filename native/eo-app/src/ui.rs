@@ -431,7 +431,7 @@ pub(crate) fn apply_feature_overrides_with(
         }
     }
     if let Some(v) = f.signals_furniture {
-        if !cli_has_any(raw, &["--signals", "--no-signals", "--no-props", "--no-furniture", "--surveyed-furniture", "--no-surveyed-furniture", "--stand-ins", "--no-stand-ins"]) {
+        if !cli_has_any(raw, &["--signals", "--no-signals", "--no-props", "--surveyed-furniture", "--no-surveyed-furniture", "--stand-ins", "--no-stand-ins"]) {
             args.props2.surveyed_furniture = v;
             args.props2.stand_ins = v;
             args.props2.signal_models = v;
@@ -1296,6 +1296,7 @@ impl Flags {
                 s if eo_render::people_hero::station_lamps::accepts(s) => {} // read by eo-render (people_hero/station_lamps.rs)
                 s if eo_render::people_hero::bounce_light::accepts(s) => {} // read by eo-render (people_hero/bounce_light.rs)
                 s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
+                s if crate::SURFACE_OVERRIDES.contains(&s) => {}
                 s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
                 s if eo_render::pipeline_threads::loop_switch(s) => {}
                 s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
