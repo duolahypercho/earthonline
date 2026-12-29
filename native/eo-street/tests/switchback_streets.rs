@@ -18,6 +18,25 @@ use eo_streetscape::{SurfaceKind, sem_flags};
 use std::sync::Arc;
 use std::time::Instant;
 
+fn assert_stairs_clear_terrain(world: &StreetWorld, mesh: &eo_street::TileMesh) {
+    let mut count = 0;
+    for tri in mesh.indices.chunks_exact(3) {
+        let sem = &mesh.semantics[tri[0] as usize];
+        if sem.flags & (sem_flags::STAIR_TREAD | sem_flags::STAIR_LANDING) == 0 {
+            continue;
+        }
+        let points = [0, 1, 2].map(|i| mesh.positions[tri[i] as usize].map(f64::from));
+        let [a, b, c] = points;
+        let center = [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0);
+        for [x, y, z] in [a, b, c, center] {
+            assert!((y - a[1]).abs() <= 0.001, "sloping stair surface at {points:?}");
+            assert!(y > world.carpet_y(x, z), "terrain pokes through stair at {x}, {y}, {z}");
+        }
+        count += 1;
+    }
+    assert!(count > 0, "expected stepped surfaces in the drawn tile");
+}
+
 fn count_coplanar_curb_top_overlaps(tris: &[([[f64; 2]; 3], f64)]) -> usize {
     let mut overlaps = 0usize;
     for i in 0..tris.len() {
@@ -143,6 +162,7 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
         );
 
         let drawn = w_on.drawn_mesh(key);
+        assert_stairs_clear_terrain(&w_on, &drawn);
         let mut brick_tris = 0usize;
         let mut rw_tris = 0usize;
         let mut grass_marked_tris = 0usize;
@@ -468,6 +488,7 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
             "Vermont tile {key:?} must pass fast switchback candidate pre-check"
         );
         let drawn = w_on.drawn_mesh(key);
+        assert_stairs_clear_terrain(&w_on, &drawn);
         let mut concrete_tris = 0usize;
         let mut rw_tris = 0usize;
         let mut grass_marked_tris = 0usize;
