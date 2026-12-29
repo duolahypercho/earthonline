@@ -380,6 +380,16 @@
   },
   {
     "features": [
+      "atlas2"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a facade using the atlas finish.",
+    "reason": "A second atlas sample adds variation on applicable facades.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sign_bus_and_atlas_choices_reach_the_art_builders_in_every_launch_mode"
+  },
+  {
+    "features": [
       "audio"
     ],
     "owner": "eo-audio",
@@ -1362,6 +1372,16 @@
   },
   {
     "features": [
+      "capture"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A capture is an explicit output request.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
+  },
+  {
+    "features": [
       "capture-golden-gate-park"
     ],
     "owner": "eo-app",
@@ -1369,6 +1389,16 @@
     "condition": "",
     "reason": "The park camera sequence runs on an explicit capture request.",
     "test": "native/eo-app/src/switch_census/activation.rs#launch_names_follow_the_command_line_and_transport_bits"
+  },
+  {
+    "features": [
+      "capture-lock"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A shot can wait for the requested packs before recording.",
+    "test": "native/eo-app/src/bench/shots.rs#capture_lock_is_off_unless_asked_for"
   },
   {
     "features": [
@@ -1892,6 +1922,16 @@
   },
   {
     "features": [
+      "chinatown"
+    ],
+    "owner": "eo-kit",
+    "decision": "conditional",
+    "condition": "Requires a matching building record.",
+    "reason": "Authored roof silhouettes are available to the building generator.",
+    "test": "native/eo-kit/src/chinatown.rs#chinatown_corner_roofs_keep_their_distinct_silhouettes"
+  },
+  {
+    "features": [
       "cine-camera"
     ],
     "owner": "eo-render",
@@ -2041,6 +2081,26 @@
   },
   {
     "features": [
+      "city-lithology"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires the regional lithology data.",
+    "reason": "The ground builder reads the installed rock classification.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
+  },
+  {
+    "features": [
+      "city-planting"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires both the planting layer and a regional map.",
+    "reason": "The vegetation builder can sample the regional planting map.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
+  },
+  {
+    "features": [
       "city-relief"
     ],
     "owner": "eo-render",
@@ -2071,6 +2131,26 @@
     "condition": "Inspect the exterior and entry from near and distant views.",
     "reason": "The proposed cladding and openings require their surveyed landmark.",
     "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
+      "cladding-finish"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare coated surfaces in direct and indirect light.",
+    "reason": "An alternate finish is available for the cladding shader.",
+    "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "cladding-flood"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an eligible facade and light.",
+    "reason": "Cladding can receive flood lighting.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
   },
   {
     "features": [
@@ -2272,6 +2352,16 @@
     "condition": "Requires cluster drawing, a compatible model and a supported profile.",
     "reason": "The native cluster path can include authored model geometry.",
     "test": "native/eo-app/src/switch_census/activation.rs#native_launch_values_preserve_cove_dependencies_and_independent_lighting"
+  },
+  {
+    "features": [
+      "cluster-view"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Cluster diagnostics require an explicit request.",
+    "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
   },
   {
     "features": [
@@ -2959,6 +3049,16 @@
   },
   {
     "features": [
+      "dolores-palm-records"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires matching planting records.",
+    "reason": "The vegetation cook reads surveyed palms where records exist.",
+    "test": "native/eo-render/src/props_lib2/vegetation_models.rs#the_cook_builds_the_specimens_with_the_dolores_palm_records"
+  },
+  {
+    "features": [
       "dome-env"
     ],
     "owner": "eo-render",
@@ -3204,6 +3304,16 @@
     "condition": "Requires an eligible building and a play mode with house entry enabled.",
     "reason": "Local play and play captures include houses that open and close.",
     "test": "native/eo-app/src/house_light.rs#an_open_door_opens_its_side_and_a_far_house_takes_one_volume"
+  },
+  {
+    "features": [
+      "even-sign-strokes"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires a text legend.",
+    "reason": "The sign atlas keeps the stroke weight when fitting legends to the available width.",
+    "test": "native/eo-props/tests/sign_strokes.rs#squeezed_legends_keep_even_strokes_and_their_width"
   },
   {
     "features": [
@@ -3518,6 +3628,16 @@
   },
   {
     "features": [
+      "fence-boards-vary"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Inspect repeat patterns at the fence and at a distance.",
+    "reason": "An alternate board treatment varies adjacent panels.",
+    "test": "native/eo-render/src/fence_boards.rs#fence_boards_vary_follows_the_last_switch"
+  },
+  {
+    "features": [
       "fern-pinnae"
     ],
     "owner": "eo-render",
@@ -3664,6 +3784,19 @@
     "condition": "",
     "reason": "Use the layout's mast finish, size the name blades for the available space and supply procedural art when required.",
     "test": "native/eo-app/src/switch_census/activation.rs#street_profiles_follow_the_builders_and_reset_each_inherited_choice"
+  },
+  {
+    "features": [
+      "flags",
+      "flags-off",
+      "flags-on",
+      "flags-toggle"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The command applies the selected action to the matching group in argument order.",
+    "test": "native/eo-app/src/switch_census/activation.rs#group_actions_and_look_arguments_keep_order_and_effects"
   },
   {
     "features": [
@@ -4558,6 +4691,16 @@
   },
   {
     "features": [
+      "hillside-grounding"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "Requires a sloping lot.",
+    "reason": "The ground builder fits deep lots to hillside grades.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
+  },
+  {
+    "features": [
       "history-sharp"
     ],
     "owner": "eo-render",
@@ -4611,6 +4754,17 @@
     "condition": "Compare inside and street views at the same fixed clock time.",
     "reason": "A window must keep one occupancy and lighting state as its detail level changes.",
     "test": "native/eo-render/src/far_wear.rs#the_composed_rooms_carry_the_day_and_the_calendar"
+  },
+  {
+    "features": [
+      "hot-reload",
+      "live-editor"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a configured local socket on supported systems. The play benchmark does not open an editor.",
+    "reason": "Play accepts a local editing session and can disable hot reload independently.",
+    "test": "native/eo-app/src/switch_census/activation.rs#app_entry_points_report_the_selected_window_settings_and_editor_permissions"
   },
   {
     "features": [
@@ -4809,6 +4963,16 @@
     "condition": "Check door access, path clearance and nearby street furniture.",
     "reason": "The frontage must retain its entry and walking width.",
     "test": "native/eo-app/src/play.rs#street_garden_preserves_the_entry_and_the_fitted_room_maps"
+  },
+  {
+    "features": [
+      "hud"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a connected play window.",
+    "reason": "Connected play draws the HUD unless the player hides it.",
+    "test": "native/eo-app/src/switch_census/activation.rs#app_entry_points_report_the_selected_window_settings_and_editor_permissions"
   },
   {
     "features": [
@@ -5913,6 +6077,16 @@
   },
   {
     "features": [
+      "look"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Play selects the cinematic profile. An explicit choice can restore the default camera.",
+    "test": "native/eo-app/src/switch_census/activation.rs#group_actions_and_look_arguments_keep_order_and_effects"
+  },
+  {
+    "features": [
       "lot-cars",
       "lot-oil",
       "lot-surface"
@@ -6294,6 +6468,16 @@
   },
   {
     "features": [
+      "megalights"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires ray support and the same usable light list. The last spelling supplied takes precedence.",
+    "reason": "This spelling uses the same direct lighting request as restir-di.",
+    "test": "native/eo-app/src/switch_census/activation.rs#group_actions_and_look_arguments_keep_order_and_effects"
+  },
+  {
+    "features": [
       "merge-command-buffers",
       "parallel-ray-builds"
     ],
@@ -6456,6 +6640,16 @@
   },
   {
     "features": [
+      "mountain-collision"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "Requires terrain in the active area.",
+    "reason": "The player can contact close terrain in the distant land layer.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
+  },
+  {
+    "features": [
       "mown-grass"
     ],
     "owner": "eo-app",
@@ -6473,6 +6667,16 @@
     "condition": "Check reflectance and grazing light across roughness levels.",
     "reason": "The multiple-scattering response affects energy in rough reflections.",
     "test": "native/eo-render/src/look.rs#ms_ggx_variants_validate_on_and_off"
+  },
+  {
+    "features": [
+      "muni-livery"
+    ],
+    "owner": "eo-agents",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The measured city bus paint remains an explicit visual choice.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sign_bus_and_atlas_choices_reach_the_art_builders_in_every_launch_mode"
   },
   {
     "features": [
@@ -6635,6 +6839,16 @@
     "condition": "Compare noon and moonless night at the same camera and confirm adaptation through a doorway.",
     "reason": "An exposure change can hide a bad source or flatten a bright sky.",
     "test": "native/eo-render/src/natural_sky.rs#natural_sky_leaves_the_high_sun_alone_and_is_off_by_default"
+  },
+  {
+    "features": [
+      "night-lift"
+    ],
+    "owner": "eo-sky",
+    "decision": "conditional",
+    "condition": "Requires a night scene using that camera path.",
+    "reason": "The night look can adjust dark scenes.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
   },
   {
     "features": [
@@ -6875,6 +7089,16 @@
   },
   {
     "features": [
+      "open-scrub"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Review silhouette and density at each detail level.",
+    "reason": "Scrub can retain cover through separate leaf shapes at distance.",
+    "test": "native/eo-render/src/props_lib2/vegetation_models.rs#open_scrub_keeps_the_cover_of_the_solid_core"
+  },
+  {
+    "features": [
       "optics-pbr"
     ],
     "owner": "eo-render",
@@ -6892,6 +7116,16 @@
     "condition": "Requires a device building acceleration structures.",
     "reason": "The renderer applies the chosen build order for ray geometry.",
     "test": "native/eo-app/src/switch_census/activation.rs#launch_reports_follow_geometry_room_and_light_dependencies"
+  },
+  {
+    "features": [
+      "osm-way-tags"
+    ],
+    "owner": "eo-data",
+    "decision": "conditional",
+    "condition": "Requires the source way table. Multiplayer refuses a client-only override.",
+    "reason": "The street loader uses traffic attributes from source ways.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
   },
   {
     "features": [
@@ -6922,6 +7156,16 @@
     "condition": "",
     "reason": "The overcast light treatment requires an explicit launch choice.",
     "test": "native/eo-app/src/switch_census/activation.rs#environment_controls_follow_the_native_passes_and_water_mask"
+  },
+  {
+    "features": [
+      "own-shader-archives"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Verify a supported adapter and the fallback when an archive is missing.",
+    "reason": "The renderer can manage a separate shader archive.",
+    "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
   },
   {
     "features": [
@@ -7356,6 +7600,16 @@
   },
   {
     "features": [
+      "parked-occupants"
+    ],
+    "owner": "eo-agents",
+    "decision": "experimental",
+    "condition": "Check seat alignment and the number of available people before promotion.",
+    "reason": "Parked vehicles can have seated occupants.",
+    "test": "native/eo-agents/tests/vehicle_occupants.rs#traffic_uses_eight_nearby_drivers_with_no_extra_walker_bodies"
+  },
+  {
+    "features": [
       "path-trace",
       "pt-reference",
       "pt-restir-di",
@@ -7775,6 +8029,16 @@
   },
   {
     "features": [
+      "photo-mode"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a window that accepts photo controls.",
+    "reason": "The player can enter photo mode in a supported window.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
+  },
+  {
+    "features": [
       "photo-tonemap"
     ],
     "owner": "eo-render",
@@ -8140,6 +8404,16 @@
   },
   {
     "features": [
+      "play"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The local player enters the interactive game.",
+    "test": "native/eo-app/src/switch_census/activation.rs#app_entry_points_report_the_selected_window_settings_and_editor_permissions"
+  },
+  {
+    "features": [
       "play-hud"
     ],
     "owner": "eo-app",
@@ -8150,6 +8424,16 @@
   },
   {
     "features": [
+      "play-look"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Normal play applies the gameplay look and captures can request it explicitly.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_look_in_shots_equals_interactive_play"
+  },
+  {
+    "features": [
       "play-prefetch-materials"
     ],
     "owner": "eo-app",
@@ -8157,6 +8441,16 @@
     "condition": "Verify first-frame residency and memory on a cold, equipped install.",
     "reason": "Prefetch changes the work done before play starts.",
     "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+  },
+  {
+    "features": [
+      "play-round3"
+    ],
+    "owner": "eo-app",
+    "decision": "experimental",
+    "condition": "Compare individual members before adding them to ordinary play.",
+    "reason": "This group can enable extra scenery in the gameplay look.",
+    "test": "native/eo-app/src/switch_census/activation.rs#app_entry_points_report_the_selected_window_settings_and_editor_permissions"
   },
   {
     "features": [
@@ -8177,6 +8471,16 @@
     "condition": "",
     "reason": "Walking uses the camera focus target. Leaving that view releases it.",
     "test": "native/eo-app/src/play/walk_lens.rs#walking_lens_keeps_shoulders_in_focus_and_releases_other_views"
+  },
+  {
+    "features": [
+      "player-stance"
+    ],
+    "owner": "eo-agents",
+    "decision": "experimental",
+    "condition": "Check ground contact and transitions in motion.",
+    "reason": "Additional standing poses can appear on the player.",
+    "test": "native/eo-agents/src/motion.rs#player_stances_draw_the_standing_repertoire"
   },
   {
     "features": [
@@ -8381,6 +8685,16 @@
     "condition": "Requires visible props in the far map.",
     "reason": "Street props beyond nearby shadow cascades can use the far sun map.",
     "test": "native/eo-app/src/switch_census/activation.rs#lighting_groups_preserve_overrides_and_expose_the_actual_trace_requests"
+  },
+  {
+    "features": [
+      "prop-inventory"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The capture tool can report placed prop identities.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sign_bus_and_atlas_choices_reach_the_art_builders_in_every_launch_mode"
   },
   {
     "features": [
@@ -8590,6 +8904,16 @@
   },
   {
     "features": [
+      "real-stature"
+    ],
+    "owner": "eo-data",
+    "decision": "conditional",
+    "condition": "Requires a registered body.",
+    "reason": "People use their intended heights when drawn.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
+  },
+  {
+    "features": [
       "real-sun"
     ],
     "owner": "eo-look",
@@ -8661,6 +8985,16 @@
     "condition": "Requires a traced scene with the relevant registered meshes.",
     "reason": "Characters and props share the active view's traced geometry and receiver registration.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "record-heights"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "experimental",
+    "condition": "Inspect roofs and ground contact against the supplied measurements.",
+    "reason": "The building fit can use measured elevations.",
+    "test": "native/eo-landmarks/src/skyline.rs#record_heights_fit_the_corridor_buildings_to_their_lidar_median"
   },
   {
     "features": [
@@ -8761,6 +9095,16 @@
     "condition": "Check identity across streaming and the fallback on a clean installation.",
     "reason": "Variant selection requires fitted population data.",
     "test": "native/eo-app/src/quality.rs#resident_variants_require_a_fitted_population"
+  },
+  {
+    "features": [
+      "rest-far-last"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check depth and blending through vegetation before promotion.",
+    "reason": "The renderer can draw distant opaque detail after nearby surfaces.",
+    "test": "native/eo-render/src/rest_order.rs#rest_far_last_follows_the_last_switch"
   },
   {
     "features": [
@@ -9186,6 +9530,17 @@
   },
   {
     "features": [
+      "scale-card",
+      "scene-cards"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The capture tool can draw reference cards for inspection.",
+    "test": "native/eo-app/src/bench/scale_card.rs#the_cards_switches_parse"
+  },
+  {
+    "features": [
       "scan-colour"
     ],
     "owner": "eo-render",
@@ -9296,6 +9651,26 @@
   },
   {
     "features": [
+      "sensor-noise"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Review still images and moving dark scenes.",
+    "reason": "A camera can add sensor noise to the image.",
+    "test": "native/eo-render/src/sensor_noise.rs#sensor_noise_switch_reads_the_last_form"
+  },
+  {
+    "features": [
+      "settings-apply"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Normal play and the title window apply the saved settings when present.",
+    "test": "native/eo-app/src/switch_census/activation.rs#app_entry_points_report_the_selected_window_settings_and_editor_permissions"
+  },
+  {
+    "features": [
       "settle-pace"
     ],
     "owner": "eo-app",
@@ -9303,6 +9678,16 @@
     "condition": "Only the renderer benchmark uses this settling loop.",
     "reason": "The offscreen benchmark paces settling before measuring the frame paths.",
     "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
+  },
+  {
+    "features": [
+      "settled-uniforms"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Verify transitions back to live settings before promotion.",
+    "reason": "Stable settings can be built into a shader.",
+    "test": "native/eo-render/src/settled_uniforms/tests.rs#values_built_in_give_the_same_bits"
   },
   {
     "features": [
@@ -9504,6 +9889,16 @@
     "condition": "",
     "reason": "Inspect the transition from footway to open terrain.",
     "test": "native/eo-street/tests/sidewalk_ground_blend.rs#open_ground_sidewalk_blends_smoothly_to_edge_ground_without_undercut_or_dropoff"
+  },
+  {
+    "features": [
+      "sign-legends"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "Requires a sign with a supported legend.",
+    "reason": "Parking signs can display their rule text.",
+    "test": "native/eo-app/src/switch_census/activation.rs#sign_bus_and_atlas_choices_reach_the_art_builders_in_every_launch_mode"
   },
   {
     "features": [
@@ -9829,6 +10224,16 @@
     "condition": "Requires mapped trees in the far view.",
     "reason": "Distant versions estimate the original tree's shape and light.",
     "test": "native/eo-props/tests/tree_impostor_fates.rs#steady_far_trees_estimate_the_planned_look"
+  },
+  {
+    "features": [
+      "steer-slew"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a player vehicle with steering.",
+    "reason": "The front wheels turn at a limited speed.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
   },
   {
     "features": [
@@ -10316,6 +10721,16 @@
   },
   {
     "features": [
+      "surface-lighting"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare lit surfaces and retain independently enabled architectural details.",
+    "reason": "A launch can request modeled lighting on landmark facades.",
+    "test": "native/eo-app/src/main.rs#surface_lighting_and_water_reprojection_switches_parse"
+  },
+  {
+    "features": [
       "surveyed-frontages"
     ],
     "owner": "eo-street",
@@ -10402,6 +10817,16 @@
   },
   {
     "features": [
+      "switch-report"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The report lists switches selected for a specific launch.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
+  },
+  {
+    "features": [
       "switchback-streets"
     ],
     "owner": "eo-street",
@@ -10409,6 +10834,16 @@
     "condition": "The first tile must meet its cook budget. Check handrails, level treads and seams on both roads.",
     "reason": "Retain the existing switch while checking the new layout across tiles.",
     "test": "native/eo-street/tests/switchback_streets.rs#real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end"
+  },
+  {
+    "features": [
+      "sync-capture"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A capture can explicitly request synchronous rendering. Some subjects also require it.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
   },
   {
     "features": [
@@ -10989,6 +11424,16 @@
   },
   {
     "features": [
+      "ui"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The dedicated title and settings window has its own entry point.",
+    "test": "native/eo-app/src/switch_census/activation.rs#app_entry_points_report_the_selected_window_settings_and_editor_permissions"
+  },
+  {
+    "features": [
       "umbrella-hold"
     ],
     "owner": "eo-agents",
@@ -11016,6 +11461,16 @@
     "condition": "Requires a grade-separated crossing.",
     "reason": "Street building preserves the separation at surveyed underpasses.",
     "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
+      "underpass-dressing"
+    ],
+    "owner": "eo-props",
+    "decision": "experimental",
+    "condition": "Inspect placement and clearance along the route.",
+    "reason": "Additional props can appear at underpasses.",
+    "test": "native/eo-app/src/switch_census/activation.rs#capture_and_ground_requests_follow_native_readers_and_their_parent_controls"
   },
   {
     "features": [
@@ -11067,6 +11522,16 @@
     "condition": "Requires a light inventory and a time of day with detectable artificial sky glow.",
     "reason": "Mapped lighting contributes to the urban sky glow.",
     "test": "native/eo-sky/src/night_sky.rs#the_inventorys_glow_is_in_the_atlas_band"
+  },
+  {
+    "features": [
+      "uv0-maps"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires registered UV maps on the model and material.",
+    "reason": "Eligible materials use the authored texture coordinates.",
+    "test": "native/eo-app/src/main.rs#uv0_maps_and_world_decals_switches_default_on_and_honor_kill_switches"
   },
   {
     "features": [
@@ -11189,6 +11654,16 @@
     "condition": "",
     "reason": "Row houses already install porch posts from the stoop to the hood. The launch override restores the earlier placement for inspection.",
     "test": "native/eo-kit/tests/victorian_post_fix.rs#victorian_porch_posts_move_with_the_ground"
+  },
+  {
+    "features": [
+      "view-detail"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires streamed content and a valid camera.",
+    "reason": "The renderer can select nearby detail from the current view.",
+    "test": "native/eo-render/tests/kit.rs#view_detail_loads_near_packs_only_in_view_and_the_mid_rung_stands_in_while_turning"
   },
   {
     "features": [
