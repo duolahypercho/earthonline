@@ -3544,6 +3544,18 @@ fn floating_dock_walls(structures: &[eo_landmarks::set::Structure], sea: f64) ->
 }
 
 impl World {
+    /// First house finish in the uploaded texture array. Keep this order
+    /// in sync with the map appends in load_world and the scan bindings.
+    fn house_first_layer(&self) -> usize {
+        let kit = &self.authored.materials;
+        kit.layers.len()
+            + usize::from(kit.by_name(eo_render::seabed::rock_maps::NAME).is_some())
+            + self.supermarket_layer_count as usize
+            + self.park_aaa_layer_count as usize
+            + self.hero_uv0_layer_count as usize
+            + self.gas_station_layer_count as usize
+    }
+
     /// Free the static scene's CPU vertices and indices (~0.9 GB for the city) once the
     /// renderer has them. Nothing reads them after `make_renderer`: the front door keeps
     /// its own leaf, the vegetation and the ocean floor read `terrain_grid`, and the

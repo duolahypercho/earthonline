@@ -324,7 +324,13 @@ fn contact_crashed_cars_show_no_metal_through_metal() {
                 // each car's deepest: its lasting dents (before), and with its skin (after)
                 let deepest = |r: &Run, skins: bool| -> f64 {
                     let of = |d: &&Dent| skins || d.energy_j > 0.0;
-                    r.world.damage.book.iter().map(|(_, d)| d.dents.iter().filter(of).map(drawn_depth).fold(0.0, f64::max)).sum()
+                    let book = &r.world.damage.book;
+                    book.iter().map(|(key, record)| {
+                        let drawn = book.draw_record(key).unwrap();
+                        assert_eq!(&drawn.dents[..record.dents.len()], record.dents.as_slice());
+                        assert_eq!(&drawn.dents[record.dents.len()..], book.elastic_skin(key));
+                        drawn.dents.iter().filter(of).map(drawn_depth).fold(0.0, f64::max)
+                    }).sum()
                 };
                 let (mut most, mut before, mut after, mut jitter, mut last): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0);
                 let mut first = Vec::new();
@@ -401,8 +407,10 @@ fn contact_a_wall_leaves_no_wild_skin() {
     let mut deepest = 0.0_f64;
     for tick in 0..600 {
         r.step(StepInput { throttle: if tick % 200 < 150 { 1.0 } else { 0.0 }, ..Default::default() });
-        for (_, record) in r.world.damage.book.iter() {
+        for (key, record) in r.world.damage.book.iter() {
             deepest = record.dents.iter().map(|d| d.depth_m).fold(deepest, f64::max);
+            let drawn = r.world.damage.book.draw_record(key).unwrap();
+            deepest = drawn.dents.iter().map(|d| d.depth_m).fold(deepest, f64::max);
         }
     }
     let pull = r.player.vehicles[0].crash().map_or(0.0, |c| c.pull_rad.to_degrees());

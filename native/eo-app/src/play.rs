@@ -8828,7 +8828,7 @@ mod house_tests {
             let world = load_world(&args).unwrap();
             let house = world.house.as_ref().unwrap();
             let table = &world.authored.materials;
-            let light = house.porch_light(table.layers.len());
+            let light = house.porch_light(world.house_first_layer());
             let shade = table.names.iter().position(|n| n == "21-beaver/opal-porch-lamp");
             assert_eq!(light.is_some(), enabled);
             assert_eq!(shade.is_some(), enabled);
@@ -8838,7 +8838,7 @@ mod house_tests {
                 assert!(world.scene.objects.iter().any(|o| o.material == id as u32));
                 let slot = field[1][3] as usize;
                 if let Some(wall) = house.wall_daylight_layer {
-                    assert_eq!(table.layers.len() + wall + 1, slot);
+                    assert_eq!(world.house_first_layer() + wall + 1, slot);
                 }
                 assert!(table.names.iter().zip(&table.gpu)
                     .filter(|(n,_)| n.starts_with("21-beaver-fitted/Street garden/"))
@@ -8899,7 +8899,7 @@ mod house_tests {
             }
             assert_eq!(marked>0,walls);
             if let Some(slot) = house.wall_daylight_layer {
-                let layer = (table.layers.len()+slot) as i32;
+                let layer = (world.house_first_layer() + slot) as i32;
                 assert!(table.names.iter().zip(&table.gpu).filter(|(n,_)| n.starts_with("21-beaver-fitted/Street garden/")).all(|(_,m)| m.layer>layer));
             }
         }
@@ -8943,6 +8943,17 @@ mod house_tests {
 
     #[test]
     fn street_garden_preserves_the_entry_and_the_fitted_room_maps() {
+        check_street_garden(&[]);
+    }
+
+    #[test]
+    fn fitted_maps_follow_the_house_items_and_front_fittings() {
+        crate::switch_census::isolated_test("play::house_tests::fitted_maps_follow_the_house_items_and_front_fittings", || {
+            check_street_garden(&["--enterable-houses", "--house-plans", "--front-fittings"]);
+        });
+    }
+
+    fn check_street_garden(extra: &[&str]) {
         let _world = world_lock(); // (one whole-world load at a time: see world_lock)
         let common = [
             "--house-window-linen",
@@ -8953,6 +8964,7 @@ mod house_tests {
         let mut control = None;
         for enabled in [false, true] {
             let mut flags = common.map(String::from).to_vec();
+            flags.extend(extra.iter().copied().map(String::from));
             flags.push("--house-street-garden".into());
             if !enabled {
                 flags.push("--no-house-street-garden".into());
@@ -8965,6 +8977,16 @@ mod house_tests {
             let world = load_world(&args).unwrap();
             let house = world.house.as_ref().unwrap();
             let table = &world.authored.materials;
+            if !extra.is_empty() {
+                let pack = eo_data::external::HOUSEHOLD_ITEMS;
+                if pack.installed(std::env::var_os(pack.env), Some(&world.paths.repo_root)).is_some() {
+                    assert!(world.hero_uv0_layer_count > 0, "no item texture layers installed before the house");
+                    assert!(world.house_first_layer() > table.layers.len());
+                } else {
+                    assert_eq!(world.hero_uv0_layer_count, 0, "missing models reserved texture layers");
+                    assert!(world.fittings_uv4k.is_empty());
+                }
+            }
             let name = |o: &eo_render::scene::GpuObject| table.names[o.material as usize].as_str();
             let old = world
                 .scene
@@ -8983,8 +9005,12 @@ mod house_tests {
             let maps = crate::house::Finishes::load(&world.paths.repo_root, &args)
                 .unwrap()
                 .into_maps();
+            assert_eq!(world.house_layer_count as usize, maps.len());
             let bound = |o: &eo_render::scene::GpuObject| {
-                (table.gpu[o.material as usize].layer as usize) - table.layers.len()
+                let layer = usize::try_from(table.gpu[o.material as usize].layer).unwrap();
+                let page = layer.checked_sub(world.house_first_layer()).expect("house material bound before its maps");
+                assert!(page < maps.len(), "house material bound past its maps");
+                page
             };
             let blind = world
                 .scene
@@ -9054,7 +9080,8 @@ mod house_tests {
             assert_eq!(mat.thin_absorption,if lighting {-1.} else {0.});
             if lighting {
                 let pages = crate::house::Finishes::load(&world.paths.repo_root,&args).unwrap().into_maps();
-                let i = usize::try_from(mat.layer).unwrap().checked_sub(table.layers.len()).unwrap();
+                assert_eq!(world.house_layer_count as usize, pages.len());
+                let i = usize::try_from(mat.layer).unwrap().checked_sub(world.house_first_layer()).unwrap();
                 let maps = &pages[i];
                 // Each face carries eight different light sources, and the third
                 // image is neutral-centred yarn detail. A kit layer is invalid here.

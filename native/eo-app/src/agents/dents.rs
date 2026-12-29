@@ -102,9 +102,7 @@ impl DentCars {
         self.records.retain(|k, _| book.get(*k).is_some_and(|r| marked(*k, r)));
         for (k, r) in book.iter() {
             if marked(k, r) && self.records.get(&k).is_none_or(|old| old.rev != r.rev) {
-                let mut drawn = r.clone();
-                drawn.dents.extend_from_slice(book.elastic_skin(k));
-                self.records.insert(k, drawn);
+                self.records.insert(k, book.draw_record(k).expect("record from this book"));
             }
         }
         self.blocks.retain(|k, _| self.records.contains_key(k));
