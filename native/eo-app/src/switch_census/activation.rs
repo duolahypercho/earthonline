@@ -568,8 +568,10 @@ mod tests {
             let options = crate::play::parse_args(&args("--play --bus-sign --bus-sign-route 14")).unwrap();
             assert_eq!(options.transit.route.as_deref(), Some("14"));
             for route in [None, Some("missing-route-for-test")] {
+                eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::Mixed));
                 eo_render::agents::set_bus_sign(Some([1; 20]));
                 crate::TransitOptions { route: route.map(String::from), ..Default::default() }.install(&std::env::temp_dir());
+                assert_eq!(eo_agents::bus_livery::chosen(), None);
                 assert!(eo_landmarks::features::rail_tunnel_filter());
                 assert!(eo_landmarks::features::ferry_photo_frontage());
                 assert_eq!(eo_render::agents::bus_sign(), None);

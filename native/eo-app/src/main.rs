@@ -5740,8 +5740,15 @@ impl TransitOptions {
                 self.route = Some(route);
             }
             "--no-bus-sign" => self.route = None,
-            "--bus-livery" => self.livery = Some(eo_agents::bus_livery::Choice::named(&val()?)?),
-            "--no-bus-livery" => self.livery = None,
+            "--bus-livery" | "--no-bus-livery" => {
+                self.livery = if flag == "--bus-livery" {
+                    Some(eo_agents::bus_livery::Choice::named(&val()?)?)
+                } else {
+                    None
+                };
+                // The vehicle preview may read the choice before a world exists.
+                eo_agents::bus_livery::set_chosen(self.livery);
+            }
             _ => return Ok(false),
         }
         Ok(true)
