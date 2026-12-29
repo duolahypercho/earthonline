@@ -55,6 +55,7 @@ fn post_rcas(p: vec2<i32>, c: vec3<f32>, e: f32) -> vec3<f32> {
     let o = array<vec2<i32>, 4>(vec2<i32>(0, -1), vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, 1));
     var mn4 = 1.0;
     var mx4 = 0.0;
+    var gradient = vec2f(0.);
     var sum = 0.0;
     for (var k = 0; k < 4; k = k + 1) {
         let v = max(textureLoad(hdr, clamp(p + o[k], vec2<i32>(0), dims - 1), 0).rgb, vec3<f32>(0.0));
@@ -62,6 +63,7 @@ fn post_rcas(p: vec2<i32>, c: vec3<f32>, e: f32) -> vec3<f32> {
         let l = select(l0 / (1.0 + l0), ec, l0 != l0);
         mn4 = min(mn4, l);
         mx4 = max(mx4, l);
+        gradient += vec2f(o[k]) * l;
         sum = sum + l;
     }
     let mn = min(mn4, ec);
@@ -69,7 +71,8 @@ fn post_rcas(p: vec2<i32>, c: vec3<f32>, e: f32) -> vec3<f32> {
     let hit_min = mn / max(4.0 * mx4, 1e-6);
     let hit_max = (1.0 - mx) / min(4.0 * mn4 - 4.0, -1e-6);
     let nz = 1.0 - 0.5 * clamp(abs(0.25 * sum - ec) / max(mx - mn, 1e-6), 0.0, 1.0);
-    let gate = smoothstep(0.012, 0.05, (mx - mn) / max(mx, 1e-5));
+    let gate = smoothstep(0.012, 0.05, (mx - mn) / max(mx, 1e-5))
+        * edge_sharpen_weight(gradient, mx - mn);
     let lobe = max(-0.1875, min(max(-hit_min, hit_max), 0.0)) * sharp_gain * nz * gate;
     let ls = clamp((lobe * sum + ec) / (4.0 * lobe + 1.0), 0.0, 0.999);
     let ratio = (ls / (1.0 - ls)) / max(lc0, 1e-9);

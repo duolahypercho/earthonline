@@ -338,6 +338,8 @@ impl Compiler {
             let src = fixed_layout(|| {
                 [
                     look::look_common_source(),
+                    crate::temporal_stability::sharpen_shader().to_owned(),
+                    crate::agx::shader().to_owned(),
                     live_wgsl!("photo_camera_response.wgsl").to_owned(),
                     crate::wgsl!("display_output.wgsl").to_owned(),
                     live_wgsl!("look_finish.wgsl").to_owned(),

@@ -2206,7 +2206,7 @@ pub struct LookGpu {
 
 pub(crate) const DISPLAY_SHADER: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let compose = || format!("{}\n{}\n{}\n{}", crate::agx::shader(), crate::wgsl!("photo_camera_response.wgsl"), crate::wgsl!("display_output.wgsl"), crate::wgsl!("look_finish.wgsl"));
+    let compose = || format!("{}\n{}\n{}\n{}\n{}", crate::temporal_stability::sharpen_shader(), crate::agx::shader(), crate::wgsl!("photo_camera_response.wgsl"), crate::wgsl!("display_output.wgsl"), crate::wgsl!("look_finish.wgsl"));
     // (the resident lab) composed from the sources in force each time, so a rebuild reads an edit
     if crate::lab::enabled() || cfg!(test) { crate::lab::intern(compose()) } else { S.get_or_init(compose).as_str() }
 });
@@ -4444,6 +4444,8 @@ fn sf_select_receiver(
         "INTERIOR_VOLUMES_ALL" => f.interior_volumes_active(),
         "ROOM_DIFFUSE" => f.interior_volumes_active() && crate::bounce_by_ray::room_diffuse(),
         "AGX" => crate::agx::enabled(),
+        "STABLE_EDGES" => crate::temporal_stability::edges(),
+        "STABLE_INDIRECT" => f.interior_volumes_active() && crate::temporal_stability::indirect(),
         "ROOM_AGX" => crate::cine_post::room_agx(f),
         "INTERIOR_DAYLIGHT" => f.interior_volumes_active() && crate::sun_rule::interior_daylight(),
         // (`--path-trace`, `--realtime-pt`) real-time path tracing passes

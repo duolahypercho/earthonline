@@ -469,6 +469,22 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // ---------------------------------------------------------------------------
+// sf:STABLE_INDIRECT+
+// Suppress isolated positive excursions of the proposed temporal mean.
+// The same gain in all channels retains the hue of the incoming change.
+// A luminance floor keeps a weak channel from pinning the others.
+fn rt_indirect_weight(prior: vec3f, proposed: vec3f, frames: f32) -> f32 {
+    let y = dot(prior, vec3f(.2126, .7152, .0722));
+    if (frames < 4. || y <= 1e-6) { return 1.; }
+    let scale = max(prior, vec3f(max(.125 * y, 1e-5)));
+    let rise = (proposed - prior) / scale;
+    let peak = max(rise.x, max(rise.y, rise.z));
+    // A sample that would double a settled channel can move the mean
+    // a tenth of its value. Ordinary variation and darkening pass through.
+    return max(1. - smoothstep(.10, 1., peak), .10 / max(.10, peak));
+}
+// sf:end
+
 // Stage 2: temporal. In: a this frame's sample, b this frame's normal and
 // depth, c the previous frame's, d the previous history, e its moments
 // (frame count, the guide's mean and mean square). Out: a the history, b the
@@ -495,6 +511,11 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     var old_angular = vec2f(0.);
     var angular_support = 0.;
     let finish = clamp(textureLoad(rt_gb_finish, hp * 2, 0).a, 0.5, 1.);
+// sf:end
+// sf:STABLE_INDIRECT+
+    // Keep the accepted, reprojected estimate before the neighbourhood
+    // clamp. A probe shared by all nine neighbours can fool that clamp.
+    var prior_light = vec4f(0.);
 // sf:end
     var hist = vec4<f32>(0.0);
     var mom = vec4<f32>(0.0);
@@ -578,6 +599,11 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (wsum > 0.05) {
                 hist = hist / wsum;
                 mom = mom / wsum;
+// sf:STABLE_INDIRECT&INTERIOR_DAYLIGHT+
+                if (room_history) { prior_light = vec4f(hist.rgb, mom.x); }
+// sf:STABLE_INDIRECT&!INTERIOR_DAYLIGHT+
+                if (rt_iv_eval(world + g.xyz * .01).seal_sky > .5) { prior_light = vec4f(hist.rgb, mom.x); }
+// sf:end
 // sf:SURFACE_LIGHTING+
                 old_angular /= max(angular_support, 1e-6);
                 var angles = vec2f(0.);
@@ -669,6 +695,14 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
     let sky_luma = lk_luma(rt_sh(g.xyz) * (look.ambient.w * look.env_class.x));
     textureStore(rt_out_sky, hp, vec4f(sky_luma));
+// sf:STABLE_INDIRECT+
+    if (prior_light.a >= 3. && n >= 4.) {
+        let proposed = mix(hist.rgb, cur.rgb, 1. / n);
+        let keep = rt_indirect_weight(prior_light.rgb, proposed, n);
+        hist = vec4f(mix(prior_light.rgb, hist.rgb, keep), hist.a);
+        cur = vec4f(mix(prior_light.rgb, cur.rgb, keep), cur.a);
+    }
+// sf:end
     let gs = rt_guide(cur, sky_luma);
     textureStore(rt_out_a, hp, mix(hist, cur, 1.0 / n));
     textureStore(rt_out_b, hp, vec4<f32>(n, mix(mom.yz, vec2<f32>(gs, gs * gs), 1.0 / n), empty_frames));

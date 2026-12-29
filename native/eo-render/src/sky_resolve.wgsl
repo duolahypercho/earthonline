@@ -1472,6 +1472,24 @@ fn rs_out(c: vec3<f32>, dist: f32) -> vec4<f32> {
     return vec4<f32>(c, 1.0);
 }
 
+// sf:TSR&STABLE_EDGES+
+// Reconstruct a native pixel from its jittered samples with a separable
+// quadratic B-spline. Weights sum to one and their centroid is the jitter,
+// so a constant or linear ramp doesn't pulse when the phase changes.
+fn rs_coverage_weight(ij: vec2f, phase: vec2f) -> f32 {
+    let p = .5 + ij * phase;
+    let w = select(.5 * p * p, .75 - phase * phase, ij == vec2f(0.));
+    return w.x * w.y;
+}
+
+fn rs_edge_support(direction: vec2f, low: f32, high: f32, reject: f32) -> f32 {
+    let span = high - low;
+    let coherence = length(direction) / max(3. * span, 1e-8);
+    let contrast = span / max(high, 1e-6);
+    return smoothstep(.30, .80, coherence) * smoothstep(.04, .20, contrast) * (1. - reject);
+}
+// sf:end
+
 fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: bool) -> vec4<f32> {
     *out_conf = vec2<f32>(0.0, 0.0);
     let dims = rs_active_dims(textureDimensions(rs_hdr));
@@ -2032,6 +2050,11 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         var c_min = vec3<f32>(1e6);
         var c_max = vec3<f32>(-1e6);
         var u_acc = vec3<f32>(0.0);
+// sf:TSR&STABLE_EDGES+
+        var coverage_delta = vec3f(0.);
+        var edge_direction = vec2f(0.);
+        let native_aa = !taau_on && !ssaa_on;
+// sf:TSR+
         var u_w = 0.0;
         var w_center = 0.0;
         let nb_step = select(vec2<i32>(1), max(vec2<i32>(1), vec2<i32>(round(vec2<f32>(dims) / vec2<f32>(out_dims)))), ssaa_on);
@@ -2086,6 +2109,13 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             // The disc is added after reconstruction. Include it in the sky
             // samples used to clip history, just as in the TAA paths below.
             let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt + sun_opt, dn <= 0.0)));
+// sf:TSR&STABLE_EDGES+
+            if (native_aa) {
+                let ij = vec2f(f32(ox), f32(oy));
+                edge_direction += ij * s.x;
+                coverage_delta += rs_coverage_weight(ij, jit_px) * (sn_rgb - center_scene);
+            }
+// sf:TSR+
             m1 = m1 + s;
             m2 = m2 + s * s;
             c_min = min(c_min, s);
@@ -2243,8 +2273,20 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             gamma = rs_reactive_gamma(gamma, reactive);
         }
 // sf:TSR+
-        let lo = mu - gamma * sigma;
-        let hi = mu + gamma * sigma;
+        var lo = mu - gamma * sigma;
+        var hi = mu + gamma * sigma;
+// sf:TSR&STABLE_EDGES+
+        var edge_support = 0.;
+        if (native_aa) {
+            // A moving subpixel edge can take any coverage between the two
+            // visible surfaces. Preserve that range for validated history.
+            let support = rs_edge_support(edge_direction, c_min.x, c_max.x, max(max(reactive, moving), geom_disocc));
+            edge_support = support * smoothstep(.30, .75, prev_conf) * (1. - color_disocc);
+            lo = mix(lo, min(lo, c_min), support);
+            hi = mix(hi, max(hi, c_max), support);
+            c_cur = max(c_cur + coverage_delta * support, vec3f(0.));
+        }
+// sf:TSR+
 
         let ctr = 0.5 * (lo + hi);
         let ext = max(0.5 * (hi - lo), vec3<f32>(1e-5));
@@ -2292,6 +2334,11 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         let luma_diff = abs(cur.x - h.x) / max(max(cur.x, h.x), 0.05);
         let anti_flicker = mix(1.0, 1.0 / (1.0 + 0.65 * luma_diff), still_w);
         a = a * anti_flicker;
+// sf:TSR&STABLE_EDGES+
+        // Cover a full native jitter cycle on stable edges. Keep history
+        // warmup, disocclusion and the reactive mask authoritative.
+        a = mix(a, min(a, 1. / 16.), edge_support);
+// sf:TSR+
         a = mix(a, 0.85, geom_disocc);
         a = max(a, 1.0 / (skyu.taa.y + 1.0));
         a = clamp(a, 0.02, 1.0);

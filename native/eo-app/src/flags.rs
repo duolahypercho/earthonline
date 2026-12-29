@@ -270,6 +270,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["agx"] = json!({"requested": eo_render::agx::requested(), "active": eo_render::agx::enabled(),
         "view": "AgX", "display": "sRGB", "look": "None", "grid": 57, "interpolation": "tetrahedral"});
     status["interior_daylight"] = json!(eo_render::sun_rule::interior_daylight());
+    status["stable_edges"] = json!(eo_render::temporal_stability::edges());
+    status["stable_indirect"] = json!(eo_render::temporal_stability::indirect());
     status["sun_footprint"] = json!(eo_render::sun_rule::footprint_on());
     status["sun_clipmap"] = json!(eo_render::sun_rule::clipmap_on());
     status["sun_one_answer"] = json!(eo_render::sun_rule::one_answer_on());
@@ -536,6 +538,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--far-sun-shade".into(), "--no-far-sun-shade".into()));
     registered.insert(("--room-diffuse".into(), "--no-room-diffuse".into()));
     registered.insert(("--agx".into(), "--no-agx".into()));
+    registered.insert(("--stable-edges".into(), "--no-stable-edges".into()));
+    registered.insert(("--stable-indirect".into(), "--no-stable-indirect".into()));
     registered.insert(("--interior-daylight".into(), "--no-interior-daylight".into()));
     registered.insert(("--sun-footprint".into(), "--no-sun-footprint".into()));
     registered.insert(("--sun-clipmap".into(), "--no-sun-clipmap".into()));
@@ -674,6 +678,14 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["agx"]["requires"] = json!(["verified AgX_Base_sRGB.cube in external/agx or EO_AGX_ROOT"]);
     status["launch_switches"]["agx"]["restart_required"] = json!(true);
     status["launch_switches"]["agx"]["default"] = json!(false);
+    for (key, requirements) in [
+        ("stable-edges", "native TSR for coverage, RCAS or cinematic camera for sharpening"),
+        ("stable-indirect", "traced diffuse lighting and interior volumes"),
+    ] {
+        status["launch_switches"][key]["requires"] = json!([requirements]);
+        status["launch_switches"][key]["restart_required"] = json!(true);
+        status["launch_switches"][key]["default"] = json!(false);
+    }
     status["launch_switches"]["interior-daylight"]["requires"] = json!([
         "interior volumes", "--rt-shadows and --sun-footprint for shadow edges",
         "--rt-gi for indirect light", "--light-field and --thin-cloth-light for fabric",
@@ -1435,6 +1447,9 @@ mod tests {
         let pairs = crate::switch_census::play_switch_pairs();
         assert!(pairs.contains(&("--rt-gi".into(), "--no-rt-gi".into())));
         assert!(pairs.contains(&("--interior-volumes".into(), "--no-interior-volumes".into())));
+        for [on, off] in [eo_render::temporal_stability::EDGES, eo_render::temporal_stability::INDIRECT] {
+            assert!(pairs.contains(&(on.into(), off.into())));
+        }
         let [on, off] = eo_render::sun_rule::DAYLIGHT_SWITCHES;
         assert!(pairs.contains(&(on.into(), off.into())) && !is_live("interior_daylight"));
         assert!(SHADER_OPTIONS.iter().any(|(key, _)| *key == "rt_gi"));
