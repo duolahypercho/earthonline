@@ -364,7 +364,7 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
     parse(&["--connect".to_string(), "local".to_string(), name.to_string()]).map(|_| ())
 }
 
-pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census::activation::Values)> {
+pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census::activation::Choices)> {
     let (args, opts) = parse(raw)?;
     apply_window_damage(raw, opts.mode);
     let at_station = opts.spawn.is_none() && opts.subway_spawn;
@@ -378,7 +378,16 @@ pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census
         ("remote-bodies", opts.presence.bodies),
         ("name-tags", opts.presence.tags),
     ];
-    Ok((args, launch.into_iter().map(|(name, on)| (name.to_owned(), on)).collect()))
+    let switches = launch.into_iter().map(|(name, on)| (name.to_owned(), on)).collect();
+    let link = opts.cond.send;
+    let choices = crate::switch_census::activation::Choices::new(&args, raw, switches, &[
+        ("frames", serde_json::json!(opts.frames)),
+        ("seconds", serde_json::json!(opts.seconds)),
+        ("bots", serde_json::json!(opts.bots)),
+        ("day-rate", serde_json::json!(opts.day_rate)),
+        ("net-sim", serde_json::json!([link.latency_ms * 2.0, link.jitter_ms, link.loss * 100.0])),
+    ]);
+    Ok((args, choices))
 }
 
 fn apply_window_damage(raw: &[String], mode: Mode2) {
@@ -3619,6 +3628,25 @@ mod resident_tests;
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn connected_capture_options_keep_the_session_and_selected_shots() {
+        crate::switch_census::isolated_test("net::tests::connected_capture_options_keep_the_session_and_selected_shots", || {
+            let line = "--connect local --net-shots route.json --name TestDriver --shots-only platform,stairs --pair-before baseline --day-rate 1.5 --bots 2 --net-sim 80,20,2"
+                .split_whitespace().map(String::from).collect::<Vec<_>>();
+            let (_, opts) = parse(&line).unwrap();
+            assert!(matches!(opts.mode, super::Mode2::Shots));
+            assert_eq!(opts.connect, "local");
+            assert_eq!(opts.name, "TestDriver");
+            assert_eq!(opts.shots.as_deref(), Some(std::path::Path::new("route.json")));
+            assert_eq!(opts.pair_before.as_deref(), Some(std::path::Path::new("baseline")));
+            assert_eq!(opts.only.as_deref(), Some("platform,stairs"));
+            assert_eq!((opts.day_rate, opts.bots), (1.5, 2));
+            for link in [opts.cond.send, opts.cond.recv] {
+                assert_eq!((link.latency_ms, link.jitter_ms, link.loss), (40.0, 20.0, 0.02));
+            }
+        });
+    }
 
     fn generated_library(first_model: u32) -> eo_agents::library::Library {
         use eo_agents::wardrobe::Generator;

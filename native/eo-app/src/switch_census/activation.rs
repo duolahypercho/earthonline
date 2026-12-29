@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 mod buildings;
 mod camera;
 mod frame;
+mod parameters;
+pub(crate) use parameters::{Choices, Parameters};
 mod renderer;
 mod roads;
 mod runtime;
@@ -467,11 +469,14 @@ pub(super) fn profile(start: &[String]) -> Result<Value> {
         }
     }
     let mut raw = measured::launch_line(start, || false).unwrap_or_else(|| start.to_vec());
-    let (args, play) = match start.first().map(String::as_str) {
+    let (args, choices) = match start.first().map(String::as_str) {
         Some("--play") => crate::play::census_start(&mut raw),
         Some("--ui" | "--ui-bench") => crate::ui::census_start(&raw),
         Some("--connect") => crate::net::census_start(&raw),
-        _ => crate::parse_args_from(&raw).map(|a| (a, Values::new())),
+        _ => crate::parse_args_from(&raw).map(|a| {
+            let choices = Choices::new(&a, &raw, Values::new(), &[]);
+            (a, choices)
+        }),
     }.with_context(|| format!("resolve fresh profile {start:?}"))?;
     // The real binary applies these before running the selected mode.
     // Each census profile must start with its own settings as well.
@@ -488,9 +493,13 @@ pub(super) fn profile(start: &[String]) -> Result<Value> {
         raw.iter().any(|s| s == "--yard-detail") && !raw.iter().any(|s| s == "--no-yard-detail"));
     eo_props::yards::set_enabled(yards);
     let mut resolved = values(&args, &raw);
-    resolved.extend(play);
+    resolved.extend(choices.switches);
     let added = &raw[..raw.len() - start.len()];
-    Ok(json!({"arguments": start, "quality": args.quality.name(), "inserted": added, "resolved": resolved}))
+    let mut result = json!({"arguments": start, "quality": args.quality.name(), "inserted": added, "resolved": resolved});
+    if !choices.parameters.is_empty() {
+        result["parameters"] = json!(choices.parameters);
+    }
+    Ok(result)
 }
 
 pub(super) fn profiles() -> Result<Value> {
@@ -848,6 +857,77 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn published_examples_parse_in_each_advertised_mode_without_the_users_files() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::published_examples_parse_in_each_advertised_mode_without_the_users_files", || {
+            let mut exercised = std::collections::BTreeSet::new();
+            for mode in ["", "--play", "--play-look", "--connect local", "--ui"] {
+                let prefix: Vec<_> = mode.split_whitespace().map(String::from).collect();
+                let help = crate::switch_census::launch_help(&prefix).unwrap();
+                for (feature, row) in help["controls"].as_object().unwrap() {
+                    let Some(sample) = row["argument"]["example"].as_array() else { continue };
+                    let mut words: Vec<_> = sample.iter().map(|s| s.as_str().unwrap().to_owned()).collect();
+                    assert_eq!(words.first().unwrap(), &format!("--{feature}"));
+                    if feature == "settings-layer" {
+                        words[1] = eo_data::native_dir().join(&words[1]).to_str().unwrap().to_owned();
+                    }
+                    if feature != "connect" {
+                        words.splice(..0, prefix.iter().cloned());
+                    }
+                    let result = profile(&words).unwrap();
+                    assert_eq!(result["arguments"], json!(words));
+                    exercised.insert(feature.clone());
+                }
+            }
+            for name in ["connect", "record-physics", "cc0-res", "cache", "settings-layer", "hud-geo",
+                "scale-card-pin", "clip", "one-cascade", "hlod-radius", "collision-threads", "vehicle-scale"] {
+                assert!(exercised.contains(name), "{name} has no tested launch");
+            }
+        });
+    }
+
+    #[test]
+    fn numeric_launch_readings_keep_native_limits_modes_and_user_data_separate() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::numeric_launch_readings_keep_native_limits_modes_and_user_data_separate", || {
+            let inspect = |words: &str| {
+                let line = words.split_whitespace().map(String::from).collect::<Vec<_>>();
+                crate::switch_census::launch_help(&line).unwrap()
+            };
+            let walk = inspect("--play --bench --frames 11 --capture --capture-every 0 --collision-threads 0 --width 1440 --width 1920 --time 8 --time-of-day 14.5 --out private-path");
+            let p = &walk["parameters"];
+            assert_eq!(p["frames"], 11);
+            assert_eq!(p["width"], 1920);
+            assert_eq!(p["time"], 14.5);
+            assert_eq!(p["time-of-day"], 14.5);
+            assert_eq!(p["collision-threads"], 1);
+            assert_eq!(p["capture-every"], 1);
+            assert!(p.get("height").is_none() && p.get("out").is_none());
+            assert!(!walk.to_string().contains("private-path"));
+            let flight = inspect("--play-look --hlod-radius 2800 --hlod-threads 0 --hlod-pages 480 --hlod-max-pages 192 --hlod-upload-mb 3.5 --hlod-texel 0.5 --kit-threads 0 --stream-threads 0 --shadow-map 16384");
+            let p = &flight["parameters"];
+            for k in ["hlod-threads", "kit-threads", "stream-threads"] {
+                assert_eq!(p[k], 1, "{k}");
+            }
+            assert_eq!(p["hlod-pages"], 480);
+            assert_eq!(p["hlod-max-pages"], 192);
+            assert_eq!(p["hlod-radius"], 2800.0);
+            assert_eq!(p["hlod-upload-mb"], 3.5);
+            assert_eq!(p["hlod-texel"], 0.5);
+            assert_eq!(p["shadow-map"], 8192);
+            let online = inspect("--connect local --name private-name --net-bench --seconds 7 --bots 3 --frames 80 --net-sim 80,20,2 --day-rate 3");
+            let p = &online["parameters"];
+            assert_eq!(p["bots"], 3);
+            assert_eq!(p["seconds"], 7.0);
+            assert_eq!(p["frames"], 80);
+            assert_eq!(p["day-rate"], 3.0);
+            assert_eq!(p["net-sim"], json!([80.0,20.0,2.0]));
+            assert!(!online.to_string().contains("private-name"));
+            assert!(p.get("connect").is_none());
+            assert_eq!(inspect("--ui --width 1440 --height 900")["parameters"]["height"], 900);
+            assert_eq!(inspect("--play")["parameters"].get("collision-threads"), None);
+        });
+    }
 
     #[test]
     fn streaming_and_profile_arguments_reach_the_native_builders() {

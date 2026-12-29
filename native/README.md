@@ -1310,6 +1310,10 @@ build command regenerates the registry after you commit a code change.
 For commands that need a value or another switch, copy the whole
 `argument.example` array for a mode in `argument.modes`. File arguments
 refer to example paths. Supply your own recording for a replay.
+The `parameters` object shows explicit numeric settings read back from
+the parser, including any limits applied to them. The play report keeps
+these in `launch_value` so a later edit can be distinguished from the
+initial value. Names, addresses and file paths stay out of this field.
 
 ### Modes
 

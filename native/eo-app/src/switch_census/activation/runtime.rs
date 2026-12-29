@@ -17,6 +17,7 @@ struct Launch {
     inserted: Values,
     before: Values,
     resolved: Values,
+    parameters: super::Parameters,
 }
 
 impl Launch {
@@ -55,10 +56,11 @@ impl Launch {
 
 static START: OnceLock<Launch> = OnceLock::new();
 
-pub(crate) fn record(args: &Args, raw: &[String], before: Values, play: Values) {
+pub(crate) fn record(args: &Args, raw: &[String], before: Values, play: super::Choices) {
     let mut resolved = values(args, raw);
-    resolved.extend(play);
-    let launch = Launch::new(raw, args.quality.name(), before, resolved);
+    resolved.extend(play.switches);
+    let mut launch = Launch::new(raw, args.quality.name(), before, resolved);
+    launch.parameters = play.parameters;
     if raw.iter().any(|s| s == "--switch-report") {
         eprintln!("play options, {} resolved, {} enabled, {} changed by settings",
             launch.resolved.len(), launch.resolved.values().filter(|&&on| on).count(),
@@ -313,6 +315,9 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         }
         if spec["argument"].is_object() {
             row["argument"] = spec["argument"].clone();
+            if let Some(value) = start.parameters.get(name) {
+                row["launch_value"] = value.clone();
+            }
         }
         observe_renderer(name, item, rendering, props.revision, &mut row);
         props.observe(name, &mut row);
@@ -396,6 +401,14 @@ mod tests {
                 assert_eq!(row["argument"]["example"], json!([format!("--{name}"), sample]));
                 assert_eq!(row["requested_by"], "explicit");
             }
+            let mut raw = "--play --collision-threads 0 --out private-folder".split_whitespace()
+                .map(String::from).collect::<Vec<_>>();
+            let (args, choices) = crate::play::census_start(&mut raw).unwrap();
+            record(&args, &raw, values(&args, &raw), choices);
+            let active = explain(START.get().unwrap(), &registry, &Value::Null, &Value::Null, &props);
+            assert_eq!(active["features"]["collision-threads"]["launch_value"], 1);
+            assert!(active["features"]["out"]["launch_value"].is_null());
+            assert!(!active.to_string().contains("private-folder"));
         });
     }
 

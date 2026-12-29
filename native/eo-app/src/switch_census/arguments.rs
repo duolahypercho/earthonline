@@ -69,7 +69,7 @@ pub(super) fn argument_example(flag: &str) -> Option<Value> {
         "msaa" => ("samples", "4"),
         "name" => ("player name", "Driver"),
         "net-shots" => ("shot file", "network.shots.json"),
-        "net-sim" => ("RTT ms,jitter ms,loss", "50,5,0"),
+        "net-sim" => ("RTT ms,jitter ms,loss percent", "50,5,0"),
         "one-cascade" => ("cascade", "1"),
         "out" => ("directory", "bench-out/trial"),
         "pace" => ("mode", "realtime"),

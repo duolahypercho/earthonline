@@ -178,6 +178,7 @@ pub fn launch_help(raw: &[String]) -> Result<Value> {
     }
     Ok(json!({
         "parser": parser, "quality": profile["quality"], "resolved": profile["resolved"],
+        "parameters": profile.get("parameters").cloned().unwrap_or_else(|| json!({})),
         "controls": controls, "aliases": registry["launch"]["aliases"],
         "prerequisites": registry["launch"]["prerequisites"],
         "requires_any": registry["launch"]["requires_any"],

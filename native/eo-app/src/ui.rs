@@ -857,7 +857,7 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
     Flags::parse_with(&["--ui".to_string(), name.to_string()], None).map(|_| ())
 }
 
-pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census::activation::Values)> {
+pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census::activation::Choices)> {
     let flags = Flags::parse_with(raw, Some(&Default::default()))?;
     let views = [
         ("ui-bench".into(), matches!(flags.mode, Mode::Bench)),
@@ -865,7 +865,8 @@ pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census
         ("ui".into(), matches!(flags.mode, Mode::Window)),
         ("settings-apply".into(), flags.apply),
     ];
-    Ok((flags.args, views.into_iter().collect()))
+    let choices = crate::switch_census::activation::Choices::new(&flags.args, raw, views.into_iter().collect(), &[]);
+    Ok((flags.args, choices))
 }
 
 impl Flags {

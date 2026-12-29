@@ -671,7 +671,7 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
             crate::display::apply_settings(&mut args, &raw, &Default::default());
         }
         args.lighting_launch.refresh(&raw, &mut args.look);
-        crate::switch_census::activation::record(&args, raw, before_settings, play_options(&args, &opts, raw));
+        crate::switch_census::activation::record(&args, raw, before_settings, play_choices(&args, &opts, raw));
         args.lighting_launch.lumen.apply();
         // Play intercepts before the capture parser. Resolve the same survey
         // choices here, after the quality tier and stored settings have applied.
@@ -1042,11 +1042,19 @@ fn play_options(args: &Args, opts: &PlayOpts, raw: &[String]) -> crate::switch_c
         .map(|(name, on)| (name.to_owned(), on)).collect()
 }
 
-pub(crate) fn census_start(raw: &mut Vec<String>) -> Result<(Args, crate::switch_census::activation::Values)> {
+fn play_choices(args: &Args, opts: &PlayOpts, raw: &[String]) -> crate::switch_census::activation::Choices {
+    crate::switch_census::activation::Choices::new(args, raw, play_options(args, opts, raw), &[
+        ("frames", serde_json::json!(opts.frames)),
+        ("capture-every", serde_json::json!(opts.capture_every)),
+        ("collision-threads", serde_json::json!(opts.collision_threads)),
+    ])
+}
+
+pub(crate) fn census_start(raw: &mut Vec<String>) -> Result<(Args, crate::switch_census::activation::Choices)> {
     enable_local_finishes(raw);
     apply_population_default(raw);
     let (args, opts, _) = parse_full(raw)?;
-    let choices = play_options(&args, &opts, raw);
+    let choices = play_choices(&args, &opts, raw);
     Ok((args, choices))
 }
 
