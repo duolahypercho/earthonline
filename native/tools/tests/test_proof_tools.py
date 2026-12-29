@@ -188,11 +188,13 @@ pub fn shader() -> String { wgsl(&|n| part(n)) }
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "eo-qa" / "src" / "lib.rs"
             f.parent.mkdir(parents=True)
-            f.write_text(src)
+            f.write_text(src + 'pub const ENV_SWITCHES: [&str; 2] =\n    ["bed-ripples", "fish-life"];\n')
             sites = registry.scan([f])
             self.assertNotIn("--cull", sites)
             self.assertIn("--leaf-litter", sites)
             self.assertIn("--no-leaf-litter", sites)
+            self.assertIn("--bed-ripples", sites)
+            self.assertIn("--no-fish-life", sites)
 
     MODULE = """
 pub const SWITCHES: [&str; 2] = ["--qa-module", "--no-qa-module"];
@@ -251,10 +253,37 @@ fn draw() {
             by = self._status(self._files(d, {"quiet.rs": self.MODULE, "lib.rs": caller}))
             self.assertEqual(by["qa-module"], (None, ["accepted_unread"]))
 
+    def test_grouped_pairs_require_a_live_reader_and_an_actual_choice(self):
+        definition = 'pub const QA_SWITCHES: [&str; 2] =\n    ["--qa-on", "--no-qa-on"];'
+        parser = """
+const PAIRS: [[&str; 2]; 1] = [
+    quiet::QA_SWITCHES,
+];
+pub fn read(arg: &str) -> bool {
+    if let Some(i) = PAIRS.iter().position(|p| p.contains(&arg)) {
+        return arg == PAIRS[i][0];
+    }
+    false
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            def status(body, caller):
+                return self._status(self._files(d, {
+                    "quiet.rs": definition, "group.rs": body, "main.rs": caller,
+                }))["qa-on"]
+            caller = "fn run(arg: &str) { let _ = group::read(arg); }"
+            self.assertEqual(status(parser, caller), ("module", []))
+            self.assertEqual(status(parser, ""), (None, ["accepted_unread"]))
+            self.assertEqual(status(parser.replace("arg == PAIRS[i][0]", "true"), caller),
+                             (None, ["accepted_unread"]))
+
     def test_a_new_registry_cannot_approve_a_lost_call_or_a_changed_default(self):
         with tempfile.TemporaryDirectory() as d:
             def measured(source):
-                files = self._files(d, {"quiet.rs": self.MODULE, "lib.rs": source})
+                files = self._files(d, {
+                    "quiet.rs": self.MODULE, "lib.rs": source,
+                    "switch_census/activation.rs": "fn explain() -> bool { crate::quiet::on() }",
+                })
                 sites = registry.scan(files)
                 return registry.build(None, files=files, census={
                     "names": [accepted(n) for n in sites], "play_look_defaults": [],

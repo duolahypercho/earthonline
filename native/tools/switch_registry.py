@@ -84,7 +84,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -434,6 +434,9 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
     by position (`.iter().enumerate()`) without a named carrier gives `via: "index"`
     (read by position, not proven). `detail`, when given, receives the carrier table."""
     files = rust_sources() if files is None else files
+    # A diagnostic can report an enabled feature even if its last call in
+    # the game was deleted. It must never count as the missing consumer.
+    files = [p for p in files if "switch_census" not in p.parts]
     helper_scopes = Helpers()
     helper_forms, closure_params = helper_names(files, helper_scopes)
     HELPER_CALL = helper_call_re(set(helper_forms))
@@ -506,7 +509,7 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
                     struct_flag = re.search(r'\bflag\s*:\s*"([a-z][a-z0-9-]*[a-z0-9])"', chunk) if switch_list else None
                     if struct_flag:
                         bare = [struct_flag.group(1)]
-                    elif switch_list and (tuples or re.search(r"SWITCHES\s*:\s*\[&str", code)):
+                    elif switch_list and (tuples or re.search(r"SWITCHES\s*:\s*\[&str", list_defs[(rel, in_list)])):
                         bare = [b.group(1) for b in BARE.finditer(chunk) if not b.group(1).startswith("-")]
                         if tuples:
                             bare = bare[:1] if re.match(r'\s*"[a-z]', chunk) else []
@@ -537,7 +540,8 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
                 for b in BARE.finditer(args):
                     for pre in helper_forms[m.group(1)]:
                         sites[f"{pre}{b.group(1)}"].append({"file": rel, "line": no, "crate": crate, "kind": "read"})
-            if in_list and depth <= 0:
+            # Rustfmt can put the whole array on the line after the '='.
+            if in_list and depth <= 0 and not (opened_here and not after.strip()):
                 list_name = None
         texts[f] = rows
     # a prefix reader (`a.strip_prefix("--map-palette-")`) reads every name under it
@@ -642,10 +646,31 @@ def module_reads(texts: dict, list_defs: dict) -> set[tuple[str, str]]:
                     chain.append(other)
         return False
 
+    # A grouped parser can store whole switch pairs in a second array.
+    # Count a pair only if a reachable function actually resolves the
+    # matched index. Listing the pair or accepting both forms is insufficient.
+    pair_tables = defaultdict(list)
+    for (home, table), declaration in list_defs.items():
+        if not re.search(r":\s*\[\s*\[&str;\s*2\]", declaration):
+            continue
+        for _, line, parent in texts[rels[home]]:
+            if parent == table:
+                for pair in re.findall(r"\b([A-Z][A-Z0-9_]*_SWITCHES)\b", line):
+                    pair_tables[pair].append((home, table))
+    unique = Counter(name for _, name in list_defs)
     read: set[tuple[str, str]] = set()
     for rel, name in list_defs:
         if not name.endswith("SWITCHES"):
             continue
+        if unique[name] == 1:
+            for home, table in pair_tables[name]:
+                lookup = re.compile(rf"\b{table}\.iter\(\)\.position\(")
+                value = re.compile(rf"\b{table}\[\w+\]\[0\]")
+                readers = [fn for fn in fns[home] if fn["name"] != "accepts"
+                           and lookup.search(bodies[id(fn)]) and value.search(bodies[id(fn)])]
+                if readers and reaches_out(home, readers):
+                    read.add((rel, name))
+                    break
         own = re.compile(rf"\b{name}\b")
         away = re.compile(rf"\b{re.escape(module_name(rel))}::{name}\b")
         for home, of_file in fns.items():
