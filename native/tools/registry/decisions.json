@@ -1555,6 +1555,16 @@
   },
   {
     "features": [
+      "floating-docks"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The active landmark set includes its waterfront and the map supplies open-water pier lines.",
+    "reason": "Floating docks use the waterfront planner and supply the fleet with its berths.",
+    "test": "native/eo-app/src/switch_census/activation.rs#moored_boats_follow_docks_water_and_the_landmark_set"
+  },
+  {
+    "features": [
       "foam-lace"
     ],
     "owner": "eo-render",

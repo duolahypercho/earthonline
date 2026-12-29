@@ -16339,18 +16339,15 @@
     "bridge-members"
    ],
    "boat-interiors": [
-    "boat-motion",
-    "boats",
-    "water",
-    "props"
+    "boat-motion"
    ],
    "boat-motion": [
     "boats",
-    "water",
-    "props"
+    "water"
    ],
    "boats": [
-    "props"
+    "props",
+    "floating-docks"
    ],
    "bounce-by-ray": [
     "lumen"
@@ -16390,16 +16387,17 @@
     "window-habits"
    ],
    "drive-boat": [
-    "boat-motion",
-    "boats",
-    "water",
-    "props"
+    "boat-motion"
    ],
    "east-span-optics": [
     "east-span-lighting"
    ],
    "facade-sun": [
     "tower-glass"
+   ],
+   "floating-docks": [
+    "landmarks",
+    "landmarks2"
    ],
    "front-yards": [
     "front-walk-floor"
@@ -34156,6 +34154,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/ui.rs"
    ],
@@ -34169,14 +34168,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-floating-docks": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
