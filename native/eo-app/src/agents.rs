@@ -177,6 +177,19 @@ const CAMERA_POINT_SPACING_M: f32 = 0.8;
 /// road layer keeps only its walkers, and the local pool's few cars drive it).
 static BRIDGE_FLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The choices made by the mode parser, before a street or a car is loaded.
+pub(crate) fn street_options() -> [(&'static str, bool); 6] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [
+        ("bridge-flow", BRIDGE_FLOW.load(Relaxed)),
+        ("busy-streets", BUSY_STREETS.load(Relaxed)),
+        ("people-loose", PEOPLE_LOOSE.load(Relaxed)),
+        ("wheel-travel", WHEEL_TRAVEL.load(Relaxed)),
+        ("camera-stops-cars", eo_sim::region::CAMERA_STOPS_CARS.load(Relaxed)),
+        ("car-street-mix", eo_agents::car_mix::street_mix()),
+    ]
+}
+
 /// default in every tier and the play look. Sets what it reads.
 pub fn life_switch(arg: &str) -> bool {
     match arg {

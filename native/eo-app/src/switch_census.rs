@@ -55,6 +55,7 @@ fn skipped(name: &str) -> bool {
 
 /// The census of `names` over every parser, and the play look's defaults.
 pub fn census(names: &[String]) -> Value {
+    activation::cold_options();
     // The real parsers apply both forms of each house setting, including
     // --no-house-plans. Keep these probes out of concurrent house fixtures.
     #[cfg(test)]

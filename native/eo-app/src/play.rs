@@ -253,6 +253,39 @@ pub struct PlayGlobals {
 /// The vegetation globals the play look sets, for the switch registry's probes (switches.rs:
 /// read-only, so a renamed field breaks the build there, not a test's string match).
 impl PlayGlobals {
+    /// Publish only choices the parser made. An unset global can still
+    /// inherit from another system at startup.
+    pub(crate) fn launch_options(&self, result: &mut crate::switch_census::activation::Values) {
+        macro_rules! publish {
+            ($($field:ident),+ $(,)?) => {$(
+                if let Some(on) = self.$field {
+                    result.insert(stringify!($field).replace('_', "-"), on);
+                }
+            )+}
+        }
+        publish!(
+            landmark_trim, bridge_detail, garage_structures, enterable_houses, lot_surface, lot_cars,
+            garage_lights, grove_trees, yard_detail, species_lod, road_wear, pavement_age, street_tapers,
+            bikeways, bike_lane_green, white_posts, matte_lane_paint, survey_parking, midblock_crossings,
+            streetscape, streetscape_look, aged_signs, optics_pbr, rough_mips, procedural_signs,
+            streetscape_traffic_laws, sidewalk_blend, surveyed_frontages, bike_separators, driveway_cuts,
+            real_paving, switchback_streets, market_brick, people_motions, palm_detail, mown_grass, lawn_mix,
+            lawn_kinds, lawn_photoreal, foliage_photoreal, corridor_grass, vlog_street_assets, street_props_4k,
+            frontage_paths, real_switchbacks, car_density, car_panels, car_rt, car_rt_maps, car_damage,
+            crash_crumple, car_decals, car_surfaces, car_day_glass, struck_joints, all_drivers, parked_knock,
+            traffic_street_plan, traffic_incidents, traffic_emergencies, injury_fx, crowd, people_groups,
+            people_crosswalks, people_windows, people_stagger, people_evening, people_space, people_shading,
+            people_bounce, people_contact, people_capsules, people_lamps, people_motion, people_idles,
+            people_gait, hero_locomotion, npc_hero_gait, hero_motions_cache, kit_relief, night_light,
+            window_glass, tree_crowns, subway, subway_art, ferry_architecture, ferry_interior, transit_stops,
+            transit_stop_furniture, corridor_plaza_arch, shop_depth,
+        );
+    }
+
+    pub(crate) fn facade_defaults(&self) -> bool {
+        self.play_facade_defaults
+    }
+
     pub(crate) fn yard_detail(&self) -> Option<bool> {
         self.yard_detail
     }
@@ -582,7 +615,8 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
         if args.npc.daily {eo_render::agents::set_npc_fade(true);}
         eo_water::tide::set_on(opts.real_tide);
         eo_water::tide::set_clock(eo_look::sun::day_of_year(), args.time_of_day);
-        let before_settings = crate::switch_census::activation::values(&args, raw);
+        let mut before_settings = crate::switch_census::activation::values(&args, raw);
+        before_settings.extend(play_options(&opts));
         if settings_apply {
             let stored = eo_ui::settings::default_path().map(|p| eo_ui::settings::Settings::load(&p)).unwrap_or_default();
             crate::ui::apply_play_settings(&stored, &raw, &mut args);
@@ -590,7 +624,7 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
             crate::display::apply_settings(&mut args, &raw, &Default::default());
         }
         args.lighting_launch.refresh(&raw, &mut args.look);
-        crate::switch_census::activation::record(&args, raw, before_settings);
+        crate::switch_census::activation::record(&args, raw, before_settings, play_options(&opts));
         args.lighting_launch.lumen.apply();
         // Play intercepts before the capture parser. Resolve the same survey
         // choices here, after the quality tier and stored settings have applied.
@@ -877,10 +911,30 @@ pub(crate) fn parse_args(raw: &[String]) -> Result<Args> {
 }
 
 /// Fresh installation, without a private workshop or a saved profile.
-pub(crate) fn census_start(raw: &mut Vec<String>) -> Result<Args> {
+pub(crate) fn look_by_default(raw: &[String], interactive_play: bool) -> bool {
+    (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
+        || raw.iter().any(|s| s == "--play-look")
+}
+
+fn play_options(opts: &PlayOpts) -> crate::switch_census::activation::Values {
+    let swim = opts.swim;
+    [
+        ("real-tide", opts.real_tide), ("water-forces", swim.rigid_bodies),
+        ("water-physics", opts.real_tide && swim == eo_player::swim::SwimOptions::local_play()),
+        ("swim-motion", swim.motion), ("swim-waves", swim.waves),
+        ("swim-current", swim.current), ("swim-surge", swim.surge),
+        ("swim-entry", swim.entry), ("swim-rocks", swim.rocks),
+        ("head-bob", opts.head_bob.unwrap_or_default()),
+        ("contact-physics", opts.contact_physics), ("pedestrian-physics", opts.pedestrian_physics),
+        ("dog-physics", opts.dog_physics), ("car-theft", opts.car_theft),
+        ("npc-interact", opts.npc_interact),
+    ].into_iter().map(|(name, on)| (name.to_owned(), on)).collect()
+}
+
+pub(crate) fn census_start(raw: &mut Vec<String>) -> Result<(Args, crate::switch_census::activation::Values)> {
     enable_local_finishes(raw);
     apply_population_default(raw);
-    parse_args(raw)
+    parse_full(raw).map(|(args, opts, _)| (args, play_options(&opts)))
 }
 
 /// (tests) `--play`'s `Args` for this line (quality.rs `light_switch_tests`).
@@ -900,8 +954,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     let interactive_play = raw.iter().any(|s| s == "--play") && !raw.iter().any(|s| s == "--bench");
     // The play look: interactive play always, `--play --bench` only when `--play-look` asks
     // (so the walk/drive bench can time the frame the player sees).
-    let look_defaults = (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
-        || raw.iter().any(|s| s == "--play-look");
+    let look_defaults = look_by_default(raw, interactive_play);
     let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, clear_starter_parking: false, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), head_bob: None, real_time_clock: true, prefetch_materials: false };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {

@@ -5625,25 +5625,34 @@ fn external_flag() {
 /// texture resolution before any mode runs or worker starts (default 4096;
 /// `--no-cc0-4k` / `--cc0-res 2048` restores 2048 px). Last switch wins.
 fn cc0_res_flags() -> Result<()> {
-    let a: Vec<String> = std::env::args().collect();
-    let mut i = 1;
-    while i < a.len() {
-        match a[i].as_str() {
-            "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
-            "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
-            "--rough-mips" => eo_assets::cc0::set_rough_mips(true),
-            "--no-rough-mips" => eo_assets::cc0::set_rough_mips(false),
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let Some(res) = cc0_resolution(&args)? {
+        eo_assets::cc0::set_material_res(res)?;
+    }
+    if let Some(on) = last_switch_in(&args, "rough-mips") {
+        eo_assets::cc0::set_rough_mips(on);
+    }
+    Ok(())
+}
+
+fn cc0_resolution(args: &[String]) -> Result<Option<u32>> {
+    use eo_assets::cc0::{MATERIAL_RES_2K, MATERIAL_RES_4K};
+    let mut res = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--cc0-4k" => res = Some(MATERIAL_RES_4K),
+            "--no-cc0-4k" => res = Some(MATERIAL_RES_2K),
             "--cc0-res" => {
-                i += 1;
-                let v = a.get(i).ok_or_else(|| anyhow::anyhow!("--cc0-res needs a value (2048 or 4096)"))?;
-                let res: u32 = v.parse().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;
-                eo_assets::cc0::set_material_res(res)?;
+                let v = args.next().ok_or_else(|| anyhow::anyhow!("--cc0-res needs a value (2048 or 4096)"))?;
+                let n = v.parse::<u32>().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;
+                anyhow::ensure!(matches!(n, MATERIAL_RES_2K | MATERIAL_RES_4K), "CC0 material resolution must be 2048 or 4096, got {n}");
+                res = Some(n);
             }
             _ => {}
         }
-        i += 1;
     }
-    Ok(())
+    Ok(res)
 }
 
 /// (`--bus-sign`) The route whose names the bus's destination sign shows:

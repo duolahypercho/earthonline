@@ -100,8 +100,12 @@ fn hall_args(args: impl Iterator<Item = String>) -> bool {
 
 pub fn garden() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| cinematic() && (std::env::args().any(|s| s == GARDEN) || (std::env::args().any(|s| s == VERGE) && !std::env::args().any(|s| s == NO_VERGE)))
-        && !std::env::args().any(|s| s == NO_GARDEN))
+    *ON.get_or_init(|| garden_args(&std::env::args().collect::<Vec<_>>()))
+}
+
+pub fn garden_args(args: &[String]) -> bool {
+    let has = |name| args.iter().any(|s| s == name);
+    cinematic_args(args.iter().cloned()) && (has(GARDEN) || (has(VERGE) && !has(NO_VERGE))) && !has(NO_GARDEN)
 }
 
 /// One choice for geometry, lake optics and the camera. A kill switch
@@ -111,7 +115,7 @@ pub fn cinematic() -> bool {
     *ON.get_or_init(|| cinematic_args(std::env::args()))
 }
 
-fn cinematic_args(args: impl IntoIterator<Item = String>) -> bool {
+pub fn cinematic_args(args: impl IntoIterator<Item = String>) -> bool {
     let (mut on, mut garden, mut skip_garden, mut verge, mut skip_verge) = (false, false, false, false, false);
     for arg in args {
         match arg.as_str() {

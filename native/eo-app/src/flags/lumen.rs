@@ -171,9 +171,13 @@ impl Request {
         }
     }
 
+    pub(crate) fn group_enabled(self) -> bool {
+        self.group.into_iter().all(|v| v)
+    }
+
     fn requested(self, on: &str) -> Option<bool> {
         if on == GROUP[0] {
-            return Some(self.group.into_iter().all(|v| v));
+            return Some(self.group_enabled());
         }
         if on == CACHE[0] {
             return Some(self.radiance_cache);

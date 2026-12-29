@@ -23,20 +23,33 @@ static ON: AtomicU8 = AtomicU8::new(0);
 /// `--skid-marks`, `--tyre-smoke`, `--road-dust`, `--impact-sparks`,
 /// `--glass-pieces` and their `--no-` forms. False: not one of them.
 pub fn switch(arg: &str) -> bool {
-    let (on, name) = match arg.strip_prefix("--no-") {
-        Some(n) => (false, n),
-        None => match arg.strip_prefix("--") {
-            Some(n) => (true, n),
-            None => return false,
-        },
-    };
-    let Some(&(_, bit)) = SWITCHES.iter().find(|(n, _)| *n == name) else { return false };
+    let Some((bit, on)) = parse(arg) else { return false };
     if on {
         ON.fetch_or(bit, Ordering::Relaxed);
     } else {
         ON.fetch_and(!bit, Ordering::Relaxed);
     }
     true
+}
+
+fn parse(arg: &str) -> Option<(u8, bool)> {
+    let (on, name) = match arg.strip_prefix("--no-") {
+        Some(n) => (false, n),
+        None => match arg.strip_prefix("--") {
+            Some(n) => (true, n),
+            None => return None,
+        },
+    };
+    let &(_, bit) = SWITCHES.iter().find(|(n, _)| *n == name)?;
+    Some((bit, on))
+}
+
+/// Resolve the same effect bits without mutating a running session.
+pub fn launch_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> {
+    let mask = args.iter().filter_map(|a| parse(a)).fold(0u8, |mask, (bit, on)| {
+        if on { mask | bit } else { mask & !bit }
+    });
+    SWITCHES.into_iter().map(move |(name, bit)| (name, mask & bit != 0))
 }
 
 /// Whether the physics has to report what the cars strike (`impacts`).

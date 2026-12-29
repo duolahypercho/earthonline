@@ -35,8 +35,10 @@ impl Launch {
 
 static START: OnceLock<Launch> = OnceLock::new();
 
-pub(crate) fn record(args: &Args, raw: &[String], before: Values) {
-    let launch = Launch::new(raw, args.quality.name(), before, values(args, raw));
+pub(crate) fn record(args: &Args, raw: &[String], before: Values, play: Values) {
+    let mut resolved = values(args, raw);
+    resolved.extend(play);
+    let launch = Launch::new(raw, args.quality.name(), before, resolved);
     if raw.iter().any(|s| s == "--switch-report") {
         eprintln!("play options, {} resolved, {} enabled, {} changed by settings",
             launch.resolved.len(), launch.resolved.values().filter(|&&on| on).count(),
@@ -150,7 +152,8 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         let mut row = json!({
             "canonical":name, "aliases":aliases, "prerequisites":needs, "modes":modes,
             "owner":decision["owner"].as_str().or_else(|| spec["crates"][0].as_str()),
-            "decision":decision["decision"], "field":field, "requires_restart":!live,
+            "decision":decision["decision"], "condition":decision["condition"], "reason":decision["reason"],
+            "test":decision["test"], "field":field, "requires_restart":!live,
             "requested_by":source, "requested":explicit.or(inserted),
             "resolved":current, "initialized":item["initialized"], "scene_eligible":null,
             "last_effect":null, "fallback":item["fallback"], "inactive_reason":reason
