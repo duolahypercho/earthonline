@@ -14,6 +14,16 @@
   },
   {
     "features": [
+      "adapt-glare"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires cinematic camera processing.",
+    "reason": "The camera adapts its glare response to the metered scene.",
+    "test": "native/eo-render/src/cine_post.rs#adapt_glare_validates_wgsl_and_metal_msl_across_all_permutations"
+  },
+  {
+    "features": [
       "adaptation",
       "ev100",
       "filmic",
@@ -186,14 +196,24 @@
   },
   {
     "features": [
+      "anamorphic"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires cinematic processing with lens effects.",
+    "reason": "The lens path selects the anamorphic response.",
+    "test": "native/eo-render/src/cine_post.rs#anamorphic_prime_optics_spectral_ovals_halation_and_kill_switch_hold"
+  },
+  {
+    "features": [
       "anamorphic-lens",
       "camera-chroma"
     ],
     "owner": "eo-render",
     "decision": "experimental",
-    "condition": "Check lamps and edges in daylight and night motion with each effect isolated.",
-    "reason": "The trial enables these lens effects. They change highlights and colour separation together.",
-    "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+    "condition": "Check lamp highlights and colour edges with separate day and night motion comparisons.",
+    "reason": "The trial enables the alternative lens response and colour separation only while the cinematic camera is active.",
+    "test": "native/eo-app/src/switch_census/activation.rs#camera_choices_follow_the_shader_mask_calendar_and_player_view"
   },
   {
     "features": [
@@ -988,6 +1008,85 @@
   },
   {
     "features": [
+      "camera-colour"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The calibrated colour transformation remains available for comparison.",
+    "test": "native/eo-render/src/camera_colour.rs#camera_colour_raises_chroma_at_its_lightness_and_hue"
+  },
+  {
+    "features": [
+      "camera-curve"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The alternative display curve remains available for comparison.",
+    "test": "native/eo-render/src/camera_curve.rs#camera_curve_is_monotone_and_fixes_the_ends"
+  },
+  {
+    "features": [
+      "camera-feel"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "Applies to a local drive with the chase camera.",
+    "reason": "The drive camera follows the moving car with a spring and heading lag.",
+    "test": "native/eo-app/src/play.rs#camera_feel_switches_reach_the_player_options"
+  },
+  {
+    "features": [
+      "camera-hue",
+      "photo-meter"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires cinematic camera processing.",
+    "reason": "The camera preserves hue and uses the photographic meter.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_look_draws_hue_and_photo_meter"
+  },
+  {
+    "features": [
+      "camera-look",
+      "gg2-camera",
+      "lamp-photocell",
+      "scene-meter"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Applies to lit scenes using the camera and time of day controls.",
+    "reason": "The view can use a colour table, a scene meter and automatic lamp control. A group switch disables all three.",
+    "test": "native/eo-render/src/look/camera_look.rs#the_roll_up_turns_every_switch_off"
+  },
+  {
+    "features": [
+      "camera-print",
+      "camera-resolve",
+      "camera-sharpen",
+      "camera-tone",
+      "lens-flare",
+      "lens-halation"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Applies to the cinematic camera pass.",
+    "reason": "The play look selects the camera response, bright area spread, flare, resolve and print response separately.",
+    "test": "native/eo-render/src/cine_post.rs#the_camera_models_shaders_validate"
+  },
+  {
+    "features": [
+      "camera-shake"
+    ],
+    "owner": "eo-player",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Players can add camera shake to the drive camera.",
+    "test": "native/eo-app/src/play.rs#camera_feel_switches_reach_the_player_options"
+  },
+  {
+    "features": [
       "camera-stops-cars"
     ],
     "owner": "eo-app",
@@ -1530,6 +1629,20 @@
   },
   {
     "features": [
+      "cirrus2",
+      "gg3-sky",
+      "live-calendar",
+      "photo-season",
+      "sky-day-fade"
+    ],
+    "owner": "eo-look",
+    "decision": "conditional",
+    "condition": "Applies where the sky or seasonal materials use a date.",
+    "reason": "The sky and vegetation read the calendar and can share the date across the scene.",
+    "test": "native/eo-look/src/season.rs#the_roll_up_switch_turns_every_feature_off"
+  },
+  {
+    "features": [
       "city-bins",
       "city-counts",
       "city-depth-first",
@@ -1928,6 +2041,16 @@
   },
   {
     "features": [
+      "coupe-optics"
+    ],
+    "owner": "eo-agents",
+    "decision": "conditional",
+    "condition": "Requires a compatible coupe and its vehicle profile.",
+    "reason": "The coupe preview can select its own aligned optical surfaces.",
+    "test": "native/eo-agents/src/library/local_coupe.rs#local_coupe_optics_align_when_closed_and_split_at_the_trunk"
+  },
+  {
+    "features": [
       "cove-canopy",
       "reef-canopy-light"
     ],
@@ -2146,6 +2269,16 @@
   },
   {
     "features": [
+      "default-camera"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The original camera height takes precedence over the close walking view when requested.",
+    "test": "native/eo-app/src/switch_census/activation.rs#camera_choices_follow_the_shader_mask_calendar_and_player_view"
+  },
+  {
+    "features": [
       "dented-car-rays"
     ],
     "owner": "eo-render",
@@ -2153,6 +2286,36 @@
     "condition": "Requires ray queries and compatible vehicle geometry. Material maps and dents require the corresponding vehicle data.",
     "reason": "Vehicle surfaces and their deformations participate in the traced scene.",
     "test": "native/eo-app/src/switch_census/activation.rs#driving_profiles_match_the_controller_and_keep_explicit_overrides"
+  },
+  {
+    "features": [
+      "devlogs"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The player can open the diagnostic drawer and route selected events to its log.",
+    "test": "native/eo-render/src/devlog.rs#ring_buffer_mirror_and_live_toggle"
+  },
+  {
+    "features": [
+      "devlogs-filter"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The user can select channels or exclude them from diagnostic output.",
+    "test": "native/eo-render/src/devlog.rs#channel_mask_parsing_and_exclusions"
+  },
+  {
+    "features": [
+      "devlogs-hud"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The log drawer can be hidden while diagnostics continue.",
+    "test": "native/eo-app/src/devlog.rs#drawer_switches_are_independent_and_last_wins"
   },
   {
     "features": [
@@ -2276,6 +2439,16 @@
     "condition": "Requires the associated park records.",
     "reason": "The park foliage layer follows its own switch.",
     "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
+  },
+  {
+    "features": [
+      "dolores-optics"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the matching site and camera path.",
+    "reason": "The play look requests the site lens model at its mapped park.",
+    "test": "native/eo-render/src/look.rs#dolores_optics_switch_and_shaders_validate"
   },
   {
     "features": [
@@ -3544,6 +3717,16 @@
   },
   {
     "features": [
+      "house-eye-camera"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires the player to enter an accessible room.",
+    "reason": "The local camera can use eye height inside a house.",
+    "test": "native/eo-app/src/switch_census/activation.rs#camera_choices_follow_the_shader_mask_calendar_and_player_view"
+  },
+  {
+    "features": [
       "house-fired-stoop"
     ],
     "owner": "eo-app",
@@ -4261,6 +4444,16 @@
   },
   {
     "features": [
+      "lens-streaks"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Long streaks through lights require an explicit choice with anamorphic flare.",
+    "test": "native/eo-render/src/lens_streaks.rs#lens_streaks_follow_the_last_switch"
+  },
+  {
+    "features": [
       "lf-phase-correct",
       "light-field-pose-coverage",
       "light-field-posed-receivers",
@@ -4373,6 +4566,16 @@
     "condition": "",
     "reason": "Ground poses remain available on demand and the camera clears the slope.",
     "test": "native/eo-app/src/play.rs#lounge_camera_lowers_gently_without_clipping_slopes"
+  },
+  {
+    "features": [
+      "low-camera"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Applies to third person at the player scale.",
+    "reason": "The walking camera uses the lower view unless the original height is selected.",
+    "test": "native/eo-app/src/play/walk_lens.rs#walking_lens_follows_play_and_its_capture_without_changing_plain_benches"
   },
   {
     "features": [
@@ -4818,6 +5021,18 @@
   },
   {
     "features": [
+      "net-bench",
+      "photo-bench",
+      "ui-bench"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Network, interface and photo timing runs are explicit diagnostic launch modes.",
+    "test": "native/eo-app/src/switch_census/activation.rs#diagnostic_reports_use_the_selected_mode_and_require_real_values"
+  },
+  {
+    "features": [
       "newest-cars"
     ],
     "owner": "eo-data",
@@ -4988,6 +5203,16 @@
   },
   {
     "features": [
+      "one-camera"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A single metered response is available as a separate camera experiment.",
+    "test": "native/eo-render/src/one_camera.rs#one_camera_response_is_plain_about_grey_and_clips_at_saturation"
+  },
+  {
+    "features": [
       "one-exposure-meter"
     ],
     "owner": "eo-render",
@@ -5036,6 +5261,16 @@
     "condition": "Requires Lumen and the complete set of compatible readers.",
     "reason": "Compatible readers share one light cache.",
     "test": "native/eo-render/src/one_light_cache.rs#one_light_cache_stops_only_with_every_reader_moved"
+  },
+  {
+    "features": [
+      "optics-pbr"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The alternative material response stays available for a separate visual review.",
+    "test": "native/eo-render/src/optics_pbr.rs#optics_pbr_validates_in_naga_and_strips_from_medium_and_props_agents_hlod"
   },
   {
     "features": [
@@ -5785,6 +6020,37 @@
   },
   {
     "features": [
+      "perf-hitch-ms",
+      "perf-interval-ms"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A running diagnostic log can use a chosen frame threshold and report interval.",
+    "test": "native/eo-app/src/switch_census/activation.rs#diagnostic_reports_use_the_selected_mode_and_require_real_values"
+  },
+  {
+    "features": [
+      "perf-log"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A session may write tagged timings to a chosen destination. An explicit disable suppresses inherited output.",
+    "test": "native/eo-app/src/diagnostics.rs#disabling_an_inherited_logger_leaves_the_destination_untouched"
+  },
+  {
+    "features": [
+      "perf-tags"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A user can select which performance tags to log.",
+    "test": "native/eo-render/src/perf_log.rs#tag_mask_parses_single_multiple_and_all"
+  },
+  {
+    "features": [
       "periodic-road-detail"
     ],
     "owner": "eo-render",
@@ -6237,6 +6503,16 @@
     "condition": "Requires a supported culling pipeline and pages with pose data.",
     "reason": "The culling pass uses the current pose of a page.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "post-mrt"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare the two frame outputs and device support before making this a default.",
+    "reason": "A separate comparison can write the resolve and post target in one pass.",
+    "test": "native/eo-app/src/switch_census/activation.rs#camera_choices_follow_the_shader_mask_calendar_and_player_view"
   },
   {
     "features": [
@@ -6979,6 +7255,16 @@
   },
   {
     "features": [
+      "shade-balance"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires cinematic processing.",
+    "reason": "The camera can balance shade independently from the daylight response.",
+    "test": "native/eo-app/src/switch_census/activation.rs#camera_choices_follow_the_shader_mask_calendar_and_player_view"
+  },
+  {
+    "features": [
       "shade-exposure"
     ],
     "owner": "eo-render",
@@ -7149,6 +7435,17 @@
     "condition": "",
     "reason": "Inspect sidewalk slabs with the variation across separate pours.",
     "test": "native/eo-render/src/street_pbr.rs#slab_pours_model_matches_the_measurement"
+  },
+  {
+    "features": [
+      "slow-spots",
+      "slow-spots-ms"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Local play can record the location of a sustained delay. Setting a limit alone leaves recording off.",
+    "test": "native/eo-app/src/switch_census/activation.rs#diagnostic_reports_use_the_selected_mode_and_require_real_values"
   },
   {
     "features": [
@@ -7652,6 +7949,16 @@
     "condition": "Check a moving shadow edge indoors and outdoors under a fixed sky.",
     "reason": "A receiver should sample one consistent sun visibility value.",
     "test": "native/eo-render/src/sun_rule.rs#validate_one_darkening_only"
+  },
+  {
+    "features": [
+      "sunlit-meter"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the photographic camera and direct light.",
+    "reason": "The light meter can follow sunlit surfaces.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_look_holds_the_meter_to_the_sunlit_surfaces"
   },
   {
     "features": [
@@ -8187,6 +8494,16 @@
   },
   {
     "features": [
+      "tunnel-portal-exposure"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The threshold meter is an explicit comparison for illuminated tunnel entrances.",
+    "test": "native/eo-render/src/structures.rs#the_portal_meter_follows_the_illuminated_threshold_through_dusk"
+  },
+  {
+    "features": [
       "twig-groups"
     ],
     "owner": "eo-render",
@@ -8621,6 +8938,17 @@
     "condition": "Inspect a near surface crossing with and without the kelp canopy.",
     "reason": "The wave surface changes the path of light above and below it.",
     "test": "native/eo-app/src/main.rs#wave_optics_are_independent_of_tier_and_reversible"
+  },
+  {
+    "features": [
+      "wb-luma-weight",
+      "white-balance"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the corresponding white balance path.",
+    "reason": "The camera weighs its colour balance by luminance.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_look_weighs_the_white_balance_by_luminance"
   },
   {
     "features": [
