@@ -7540,6 +7540,7 @@ mod window {
                 self.planet.as_ref().zip(self.fly.as_ref()),
                 region_readback,
                 (&g.models, &g.props),
+                &g.agents,
                 || {
                     let viewport = [g.config.width, g.config.height];
                     let mut ground = g.agents.vehicle_ground_evidence(

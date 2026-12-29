@@ -215,6 +215,7 @@ pub(super) struct Session {
     seen: VecDeque<(String, String, String, Value)>,
     started: Option<Instant>,
     test_seconds: Option<u64>,
+    test_agents_from: Option<Instant>,
     /// (`EO_LIVE_RESUME`, opt-in) on-foot pose saved by the previous live process.
     resume: Option<ResumePose>,
 }
@@ -356,6 +357,15 @@ impl Session {
             .is_some_and(|(t, seconds)| t.elapsed().as_secs() >= seconds)
     }
 
+    // A private release run needs a presented agent feed. A window, a disabled
+    // feed or a terminal loader error must never turn an ordinary live session
+    // into a waiting worker. Use the existing driver startup limit.
+    fn test_ready(ready: bool, failed: bool, elapsed: u64) -> Result<bool> {
+        ensure!(!failed, "agent startup failed");
+        ensure!(ready || elapsed < 1800, "agent startup timed out");
+        Ok(ready)
+    }
+
     pub(super) fn from_env(allow_reload: bool) -> Result<Option<Self>> {
         let enabled = match std::env::var("EO_LIVE").as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("off") => return Ok(None),
@@ -410,6 +420,8 @@ impl Session {
             roofs: editor::Roofs::default(),
             seen: VecDeque::new(),
             started: None,
+            test_agents_from: (std::env::var("EO_LIVE_WAIT_FOR_AGENTS").as_deref() == Ok("1"))
+                .then(Instant::now),
             test_seconds: std::env::var("EO_LIVE_TEST_SECONDS")
                 .ok()
                 .map(|n| n.parse())
@@ -1109,6 +1121,7 @@ impl Session {
         planet: Option<(&crate::planet::Flight, &crate::fly::FlyMode)>,
         region_readback: Option<Result<region_clusters::Readback>>,
         city_sources: (&crate::models::ModelRuntime, &crate::props::PropsRuntime),
+        agents: &crate::agents::AgentRuntime,
         vehicle_ground: impl FnOnce() -> Option<Value>,
     ) -> bool {
         self.frame = frame;
@@ -1277,6 +1290,21 @@ impl Session {
             })).is_ok();
             if let Some(w) = self.walk.as_mut() {
                 w.handoff(&p.request.command, frame, delivered && Instant::now() < p.request.deadline);
+            }
+        }
+        // The game keeps streaming and presenting normally. Start the timed
+        // observation only after the asynchronous library and first instances
+        // have made it to the game. Keep the live RPC timeout unchanged.
+        if self.started.is_none() && self.test_seconds.is_some() && offscreen && !self.enabled
+            && let Some(start) = self.test_agents_from
+        {
+            match Self::test_ready(agents.ready(), agents.startup_failed(), start.elapsed().as_secs()) {
+                Ok(false) => return false,
+                Ok(true) => {}
+                Err(error) => {
+                    eprintln!("Earth live proof failed: {error}");
+                    return true;
+                }
             }
         }
         let t = self.started.get_or_insert_with(|| {

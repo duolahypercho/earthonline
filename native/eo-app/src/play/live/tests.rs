@@ -1,6 +1,15 @@
 use super::*;
 
 #[test]
+fn timed_proof_requires_the_agent_feed_or_a_terminal_result() {
+    assert!(!Session::test_ready(false, false, 0).unwrap());
+    assert!(Session::test_ready(true, false, 8).unwrap());
+    assert!(Session::test_ready(false, true, 1).is_err());
+    assert!(Session::test_ready(true, true, 1).is_err());
+    assert!(Session::test_ready(false, false, 1800).is_err());
+}
+
+#[test]
 fn status_feature_survey_is_opt_in() {
     let mut request = json!({"op":"status","actor":"observe"});
     let decode = |input| serde_json::from_value::<Command>(input);
