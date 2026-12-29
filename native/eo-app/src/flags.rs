@@ -280,6 +280,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     look.sky = renderer.look.sky.options();
     let compiled = renderer.look.compiled_features();
     let mut registered = crate::switch_census::play_switch_pairs();
+    registered.insert(("--tree-volume".into(), "--no-tree-volume".into()));
     registered.insert(("--street-asphalt-detail".into(), "--no-street-asphalt-detail".into()));
     registered.insert(("--clear-starter-parking".into(), "--no-clear-starter-parking".into()));
     registered.insert(("--grove-ovate".into(), "--no-grove-ovate".into()));
@@ -462,6 +463,13 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["tree-volume"] = json!({
+        "control":"launch", "switches":["--tree-volume","--no-tree-volume"],
+        "default":false, "unit":"on/off", "range":[0,1], "restart_required":true,
+        "requested":crate::last_switch_in(&args,"tree-volume").unwrap_or(false),
+        "configured":eo_render::props_lib2::tree_volume::enabled(),
+        "requires":["props","street trees","Arbor or measured leaf sprays for card fitting","far tree list for distant crowns"]
+    });
     status["launch_switches"]["vt-paving-feedback"]["requires"] =
         json!(["--virtual-texturing", "a virtual paving scan", "street PBR paving taps"]);
     status["launch_switches"]["vt-paving-feedback"]["configured_for_city_shader"] =

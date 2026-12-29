@@ -9518,6 +9518,15 @@ mod play_defaults_tests {
     }
 
     #[test]
+    fn tree_volume_is_opt_in_and_reversible() {
+        let on = |flags: &[&str]| parse_full(&raw(flags)).unwrap().0.props2.tree_volume;
+        assert!(!on(&["--play"]));
+        assert!(on(&["--play", "--tree-volume"]));
+        assert!(!on(&["--play", "--tree-volume", "--no-tree-volume"]));
+        assert!(on(&["--bench", "--play-look", "--tree-volume"]));
+    }
+
+    #[test]
     fn survey_models_leaf_geometry_survives_play_defaults() {
         let flags = ["--play", "--leaf-geometry", "--photoreal-trees", "--natural-leaves", "--tree-impostors", "--geometry-impostors"];
         let args = parse_full(&raw(&flags)).unwrap().0;

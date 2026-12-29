@@ -594,6 +594,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_render::tree_impostors::plant_pictures::set_enabled(a.props && a.props2.tree_impostors && a.props2.plant_pictures);
     eo_render::tree_impostors::park_pictures::set_enabled(a.props && a.props2.eztree && a.props2.tree_impostors && a.props2.park_tree_pictures);
     eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
+    eo_render::props_lib2::tree_volume::set_enabled(a.props && a.props2.eztree && a.props2.tree_volume);
     eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
     eo_render::props_yards::set_room_light(a.props && a.props2.prop_room_light);
     eo_render::props_leaf_glint::set_leaf_glint(a.props && a.props2.leaf_glint);
