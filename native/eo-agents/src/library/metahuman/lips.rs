@@ -120,7 +120,15 @@ mod tests {
 
     #[test]
     fn registered_lip_region_is_complete_and_source_bound() {
-        let Some(root) = eo_data::external::METAHUMAN_ACTOR.root() else {
+        let actor = eo_data::external::METAHUMAN_ACTOR;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let Some(root) = actor.installed(std::env::var_os(actor.env), Some(&repo)) else {
+            // A clean install has no registered face. A missing chart must never
+            // produce a lip selection, even with the registered DNA identifier.
+            let mesh = Mesh { tier: Default::default(), extra: vec![], morphs: Default::default() };
+            assert!(identify(&mesh, "different topology").unwrap().is_empty());
+            assert!(identify(&mesh, SOURCE_DNA).is_err());
+            eprintln!("no optional actor pack installed, verified the missing chart");
             return;
         };
         let bytes = std::fs::read(root.join("1/head.eom")).unwrap();

@@ -724,6 +724,16 @@ mod loopback {
 
     #[test]
     fn installed_residents_survive_udp_resume_and_reordered_profiles() {
+        use eo_data::external::{METAHUMAN_ACTOR, METAHUMAN_CROWD, METAHUMAN_FIT};
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let packs = [METAHUMAN_ACTOR, METAHUMAN_FIT, METAHUMAN_CROWD];
+        if packs.iter().all(|set| set.installed(std::env::var_os(set.env), Some(&repo)).is_none()) {
+            let library = Library::motion_only(u64::from(RESIDENT_SEED));
+            assert_eq!(library.meta.resident_count(), 0);
+            assert_eq!(library.meta.resident_pool(0), None);
+            eprintln!("no optional cast installed, checking resident identities over UDP without meshes");
+            return resident_wardrobes_survive_udp_resume_and_reordered_records();
+        }
         let library = installed_library();
         let expected = replay_population(&library, Some(2), false);
         let mut feed = Feeder::new(library.clone(), Ground::Flat, None, RESIDENT_SEED).unwrap();
