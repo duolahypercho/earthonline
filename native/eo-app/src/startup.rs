@@ -95,6 +95,17 @@ pub fn tile_hold() -> bool {
     TILE_HOLD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+pub(crate) fn street_setup(raw: &[String]) -> (bool, bool) {
+    (crate::last_switch_in(raw, "driveway-groups").unwrap_or(true),
+     crate::last_switch_in(raw, "load-tile-hold").unwrap_or(true))
+}
+
+pub(crate) fn apply_street_setup(raw: &[String]) {
+    let (groups, hold) = street_setup(raw);
+    eo_street::set_grouped_fit(groups);
+    set_tile_hold(hold);
+}
+
 /// (with `tile_hold`) Keep the street world's tile caches loading (eo-street
 /// `set_tile_caches_loading`: larger budgets, no idle rule) until streaming
 /// first settles (`release_street_tiles`): the load's city-wide sweeps (the

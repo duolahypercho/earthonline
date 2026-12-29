@@ -9,6 +9,7 @@ mod buildings;
 mod camera;
 mod frame;
 mod renderer;
+mod roads;
 mod runtime;
 mod scenery;
 pub(crate) use runtime::{attach, record};
@@ -431,6 +432,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     camera::apply(args, raw, &mut result);
     scenery::ground(args, raw, &mut result);
     buildings::apply(args, raw, facade, &mut result);
+    roads::apply(args, raw, &mut result);
     for &name in inactive_controls().keys() {
         result.insert(name.to_owned(), false);
     }
@@ -722,6 +724,19 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("house-cycles-pbr", &["enterable-houses", "house-interior-detail", "streets"]);
     needs.insert("pbr-compression", &["pbr-maps"]);
     needs.insert("walk-scoring", &["cc0"]);
+    needs.insert("first-solve-warm", &["join-warm"]);
+    for name in ["tunnel-curb-alignment", "tunnel-relief-cuts", "tunnel-rock-clearance",
+                 "presidio-tunnel-finish", "stockton-side-lighting", "yerba-buena-section"] {
+        needs.insert(name, &["tunnels"]);
+    }
+    needs.insert("yerba-buena-lighting", &["yerba-buena-section"]);
+    needs.insert("yerba-buena-vault-finish", &["yerba-buena-lighting"]);
+    needs.insert("golden-gate-pylon-silhouette", &["golden-gate-pylons"]);
+    for flag in eo_render::street_render::SWITCHES {
+        needs.insert(flag.strip_prefix("--no-").unwrap(), &["streets"]);
+    }
+    needs.insert("street-asphalt-detail", &["street-asphalt-4k", "cc0", "asphalt-cracks", "detail-layer"]);
+    needs.insert("vt-paving-feedback", &["streets", "street-pbr", "virtual-texturing"]);
     needs.insert("hill-cover", &["farshore"]);
     needs.insert("hill-relief", &["farshore"]);
     needs.insert("far-canopy", &["hill-cover"]);
@@ -809,6 +824,72 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders", || {
+            let raw = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+            let read = |s: &str| profile(&raw(s)).unwrap()["resolved"].take();
+            for mode in ["--play", "--play-look"] {
+                let plain = read(mode);
+                for &flag in eo_render::street_render::SWITCHES {
+                    let name = flag.strip_prefix("--no-").unwrap();
+                    assert_eq!(plain[name], true, "{mode} {name}");
+                    assert_eq!(read(&format!("{mode} {flag}"))[name], false, "{mode} {name}");
+                }
+                let direct = ["golden-gate-floorbeams", "bridge-deck-markings", "bridge-wire-joints",
+                    "bay-bridge-pavement", "east-span-pavement", "civic-entrance", "coit-openings", "dome-cladding",
+                    "stockton-side-lighting", "presidio-tunnel-finish", "tunnel-rock-clearance"];
+                let all = direct.map(|s| format!("--{s}")).join(" ");
+                let none = direct.map(|s| format!("--no-{s}")).join(" ");
+                let enabled = read(&format!("{mode} {all}"));
+                let disabled = read(&format!("{mode} {none} {all}"));
+                for k in direct {
+                    assert_eq!(enabled[k], true, "{mode} {k}");
+                    assert_eq!(disabled[k], false, "{mode} {k}");
+                }
+                let vault = "--yerba-buena-section --yerba-buena-lighting --yerba-buena-vault-finish";
+                let lit = read(&format!("{mode} {vault}"));
+                assert_eq!(lit["yerba-buena-vault-finish"], true);
+                for off in ["--no-tunnels", "--no-yerba-buena-section", "--no-yerba-buena-lighting"] {
+                    let dark = read(&format!("{mode} {vault} {off}"));
+                    assert_eq!(dark["yerba-buena-vault-finish"], false);
+                }
+                let surface = "--street-pbr --virtual-texturing --vt-paving-feedback --asphalt-cracks --detail-layer --street-asphalt-detail";
+                let requested = read(&format!("{mode} {surface}"));
+                assert_eq!(requested["street-asphalt-detail"], true);
+                assert_eq!(requested["vt-paving-feedback"], true);
+                for off in ["--no-asphalt-cracks", "--no-detail-layer", "--no-cc0", "--no-street-asphalt-4k"] {
+                    assert_eq!(read(&format!("{mode} {surface} {off}"))["street-asphalt-detail"], false, "{mode} {off}");
+                }
+                for off in ["--no-street-pbr", "--no-virtual-texturing"] {
+                    assert_eq!(read(&format!("{mode} {surface} {off}"))["vt-paving-feedback"], false, "{mode} {off}");
+                }
+                let tall = read(&format!("{mode} --golden-gate-pylon-silhouette --golden-gate-surfaces"));
+                for k in ["golden-gate-pylon-silhouette", "golden-gate-pylons", "golden-gate-net"] {
+                    assert_eq!(tall[k], true, "{mode} {k}");
+                }
+                let off = read(&format!("{mode} --no-tunnels --no-join-warm --no-deck-ground --no-underpass-bridge-fix --no-surveyed-junction --no-golden-gate-pylons --golden-gate-pylon-silhouette"));
+                for k in ["tunnel-curb-alignment", "tunnel-relief-cuts", "first-solve-warm", "join-warm",
+                          "deck-ground", "underpass-bridge-fix", "surveyed-junction", "golden-gate-pylon-silhouette"] {
+                    assert_eq!(off[k], false, "{mode} {k}");
+                }
+                let first = read(&format!("{mode} --no-first-solve-warm"));
+                assert_eq!(first["first-solve-warm"], false);
+                assert_eq!(first["join-warm"], true);
+                for (line, expected) in [("--no-driveway-groups --no-load-tile-hold", false), ("--driveway-groups --load-tile-hold", true)] {
+                    let args = format!("{mode} {line}");
+                    let got = read(&args);
+                    crate::startup::apply_street_setup(&raw(&args));
+                    assert_eq!(eo_street::grouped_fit(), expected);
+                    assert_eq!(crate::startup::tile_hold(), expected);
+                    assert_eq!(got["driveway-groups"], expected);
+                    assert_eq!(got["load-tile-hold"], expected);
+                }
+                assert_eq!(read(mode), plain);
+            }
+        });
+    }
 
     #[test]
     fn sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings() {

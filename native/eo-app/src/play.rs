@@ -636,6 +636,7 @@ pub(crate) fn trace_scene(args: &Args, raw: &[String]) -> TraceScene {
 fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
     parse_full(raw).and_then(|(mut args, opts, globals)| {
         let settings_apply = !opts.bench && !raw.iter().any(|a| a == "--no-settings-apply");
+        crate::startup::apply_street_setup(raw);
         eo_render::lawn_blades::set_lawn_mask_threads(crate::last_switch_in(raw, "lawn-mask-threads").unwrap_or(true));
         eo_render::lawn_blades::sward::set_lawn_mix_from_args(&raw);
         eo_render::lawn_blades::sward::set_lawn_kinds_from_args(&raw);
@@ -1541,6 +1542,9 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--low-camera" | "--default-camera" => {}
             "--close-camera" | "--no-close-camera" | "--player-focus" | "--no-player-focus" => {} // WalkingLens::from_args
             s if crate::ROAD_REVIEW_SWITCHES.contains(&s) => {}
+            "--no-surveyed-junction" | "--no-driveway-groups" | "--driveway-groups"
+            | "--no-load-tile-hold" | "--load-tile-hold" | eo_structures::NO_JOIN_WARM_SWITCH
+            | eo_structures::NO_FIRST_SOLVE_WARM_SWITCH => {}
             s if crate::SURFACE_OVERRIDES.contains(&s) => {}
             s if crate::site_options::SWITCHES.contains(&s) => {}
             s if crate::models::street_detail_switch(s) => {}
