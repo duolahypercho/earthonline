@@ -1112,6 +1112,22 @@ fn a_worlds_material_takes_a_shared_record_by_name() {
     assert_eq!(live_surfaces::features()["count"], 1);
 }
 
+#[test]
+fn walking_hud_live_override_follows_the_launch_flag_again_after_undo() {
+    let mut scene = scene();
+    let enabled = |name| crate::game_lane::hud_setting(name, false);
+    assert!(!enabled("ui/hud.context"));
+    let patch = set("at.world", json!({"ui/hud.context": 1}));
+    let applied = scene.apply("a", &scene.revision(), &patch).unwrap();
+    settings::send(&applied);
+    let active = enabled("ui/hud.context");
+    let undone = scene.revert("a", &scene.revision(), false, None).unwrap();
+    settings::send(&undone);
+    assert!(active);
+    assert!(!enabled("ui/hud.context"));
+    assert!(crate::game_lane::hud_setting("ui/hud.context", true));
+}
+
 /// Scoped settings are scene edits like the others: merged by value, taken together, undone, read
 /// back with the scope that gave them, and refused by the settings' own rules.
 #[test]

@@ -59,7 +59,7 @@ impl PlayCounters {
             .collect();
         json!({
             "registry": registry,
-            "switches": { "latch_taps": game.latch_taps, "play_hud": game.play_hud, "jump_assist": game.jump_assist, "tap_script": game.tap_script },
+            "switches": { "latch_taps": game.latch_taps, "play_hud": game.play_hud, "context_hud": game.context_hud, "jump_assist": game.jump_assist, "tap_script": game.tap_script },
             "frames": self.frames,
             "play_frames": self.play_frames,
             "short_frames": self.short_frames,

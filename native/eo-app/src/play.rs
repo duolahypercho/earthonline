@@ -3371,6 +3371,25 @@ pub(crate) fn compute_hud_prompt(
     None
 }
 
+/// The F action remaining after bus, car-part and other more specific prompts.
+/// Use the same reach and obstruction checks as mounting and boarding.
+fn vehicle_prompt(
+    player: &Player,
+    world: &CollisionWorld,
+    traffic: impl FnOnce() -> Option<&'static str>,
+    ready: impl FnOnce(usize) -> bool,
+) -> Option<&'static str> {
+    if player.mode != Mode::OnFoot || player.lift.is_some() || player.is_swimming(world)
+        || player.aboard_boat(world).is_some() || player.nearby_boat(world).is_some()
+    {
+        return None;
+    }
+    if player.nearby_bicycle(world).is_some() {
+        return Some("Mount bicycle");
+    }
+    traffic().or_else(|| player.nearby_vehicle(world).filter(|&i| ready(i)).map(|_| "Enter car"))
+}
+
 /// The park, furnished rooms, and boat decks use the character's eye height.
 /// Underground transit stations, elevator cabs, and Bay Market default to
 /// collision-aware interior third-person (with cab/ceiling clamping), and
@@ -5172,6 +5191,8 @@ mod window {
         vehicle_toggle_requested: bool,
         /// (`--play-hud`) The HUD drawn on every frame of play, minimal unless the player chose.
         play_hud: bool,
+        context_hud: bool,
+        hud_revision: Option<u64>,
         /// The game lane's counters of this run (`play-counters.json`, play/counters.rs).
         forward_field: forward_feed::Window,
         #[cfg(unix)]
@@ -5428,6 +5449,8 @@ mod window {
             lift_floor_requested: 0,
             vehicle_toggle_requested: false,
             play_hud: args.game.play_hud,
+            context_hud: args.game.context_hud,
+            hud_revision: None,
             forward_field: forward_feed::Window::from_env(),
             #[cfg(unix)]
             moving_gold: moving_gold::Cadence::from_env(),
@@ -5604,6 +5627,7 @@ mod window {
             );
             u.play_defaults = true;
             crate::game_lane::apply_play_hud(&mut u, self.play_hud); // (`--play-hud`)
+            u.set_context_hud(self.context_hud);
             u.map_teleport = crate::fly::map_teleport_enabled(); // the pause map's pin and teleport
             u.set_map_places(crate::map_pois::places_for_run(&self.world, &self.args)); // the places built this run (`--no-map-places`)
             if u.settings.features.is_empty()
@@ -6225,6 +6249,13 @@ mod window {
 
         fn redraw(&mut self, el: &ActiveEventLoop) {
             crate::drive_switches::sync();
+            let revision = eo_assets::material_live::scoped_revision();
+            if self.hud_revision.replace(revision) != Some(revision) {
+                self.context_hud = crate::game_lane::hud_setting("ui/hud.context", self.args.game.context_hud);
+                if let Some(ui) = self.gfx.as_mut().and_then(|g| g.ui.as_mut()) {
+                    ui.set_context_hud(self.context_hud);
+                }
+            }
             // the live row `car/screen.open`: the pause map, Settings or back to play; a tool's
             // screen closes itself, the player's never
             let tab = self.gfx.as_ref().and_then(|g| g.ui.as_ref()).map(|u| u.pause_tab);
@@ -6330,7 +6361,7 @@ mod window {
             let want_hud = !self.paused
                 && !photo_on
                 && !fly_on
-                && (self.play_hud || drive_hud
+                && (self.play_hud || self.context_hud || drive_hud
                     || self.subway_life.is_some()
                     || self.player.lift_hud(&self.cw).is_some()
                     || self.player.lift_prompt(&self.cw).is_some()
@@ -7383,10 +7414,26 @@ mod window {
                 compute_hud_prompt(&self.player, &self.cw, self.subway_life.as_ref(), npc_hud.as_ref(), photo_on, fly_on)
                     .or(house_prompt)
             })
-            // (`--car-openings`) a door, trunk or bonnet in reach, when nothing else prompts
-            .or_else(|| eo_agents::occupants::openings::live().prompt.map(|p| ("F".into(), p.into())))
-            // a stopped car at hand always has its prompt
-            .or_else(|| g.agents.door_prompt(&self.player, &self.cw).map(|p| ("F".into(), p.into())));
+            .or_else(|| {
+                if self.context_hud && (photo_on || fly_on || self.car_access.is_active() || self.clipper_kiosk_open) {
+                    return None;
+                }
+                // Doors, trunk and bonnet take F before mounting or getting in.
+                let part = eo_agents::occupants::openings::live().prompt;
+                let label = part.or_else(|| {
+                    let traffic = || g.agents.door_prompt(&self.player, &self.cw);
+                    if !self.context_hud {
+                        return traffic();
+                    }
+                    vehicle_prompt(&self.player, &self.cw,
+                        || if self.car_theft { traffic() } else { None },
+                        |i| g.agents.lib.as_deref().is_none_or(|lib| {
+                            eo_agents::vehicle_rig::may_enter(lib, g.visual.vehicle_body(i, &self.player.vehicles[i]))
+                        }),
+                    )
+                })?;
+                Some(("F".into(), label.into()))
+            });
             let clipper_badge = self.subway_life.as_ref().and_then(|s| s.clipper_badge(pos));
             let mut ui_event = None;
             let mut clipper_events: [Option<eo_ui::Event>; 2] = [None, None];
@@ -7403,6 +7450,7 @@ mod window {
                     ui.hud_chrome = true;
                     ui.hud.player = [pos.x as f32, pos.z as f32];
                     ui.hud.heading = self.player.yaw as f32;
+                    ui.hud.hour = g.renderer.look.time_of_day().rem_euclid(24.0) as f32;
                     ui.hud.prompt = hud_prompt.clone();
                     ui.hud.clipper_badge = clipper_badge.clone();
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
@@ -7486,7 +7534,7 @@ mod window {
                 let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                 ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
                 ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
-            } else if !fly_on && (self.play_hud || drive_hud || hud_prompt.is_some() || self.subway_life.is_some()) {
+            } else if !fly_on && (self.play_hud || self.context_hud || drive_hud || hud_prompt.is_some() || self.subway_life.is_some()) {
                 // (`--play-hud`) on every frame of play, not only with a prompt
                 // Live gameplay HUD with unmistakable on-screen contextual prompts (elevator, faregates, TVMs, agent booths, benches)
                 // and underground Clipper balance pill.
@@ -11971,6 +12019,28 @@ mod play_defaults_tests {
             st_rider.fixed_step(&mut cw, &StepInput { move_y: 1.0, ..Default::default() });
         }
         assert!(!st_rider.in_lift_cab(&cw), "player should walk freely out onto Market Street");
+    }
+
+    #[test]
+    fn context_vehicle_prompts_follow_reach_and_mount_priority() {
+        struct Flat;
+        impl GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 }
+        }
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::new(Vec::new(), 0.0)), 1);
+        let mut player = Player::new(DVec3::ZERO, 0.0);
+        for _ in 0..10 {
+            player.fixed_step(&mut cw, &StepInput::default());
+        }
+        assert_eq!(vehicle_prompt(&player, &cw, || None, |_| true), None);
+        player.spawn_vehicle(&mut cw, -2.0, 0.0, 0.0);
+        assert_eq!(vehicle_prompt(&player, &cw, || None, |_| true), Some("Enter car"));
+        assert_eq!(vehicle_prompt(&player, &cw, || None, |_| false), None);
+        assert_eq!(vehicle_prompt(&player, &cw, || Some("Take car"), |_| true), Some("Take car"));
+        crate::bicycle::spawn_beside(&mut player, &mut cw, 0).unwrap();
+        assert_eq!(vehicle_prompt(&player, &cw, || Some("Take car"), |_| true), Some("Mount bicycle"));
+        player.character.teleport_feet(DVec3::X * 20.0);
+        assert_eq!(vehicle_prompt(&player, &cw, || None, |_| true), None);
     }
 
     #[test]

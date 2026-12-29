@@ -2313,9 +2313,9 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
         s.starts_with("title")
             || s == "loading"
             || s.starts_with("settings")
-            || (s.starts_with("hud") && !(s == "hud-play" && backdrop_given))
+            || (s.starts_with("hud") && !(matches!(s.as_str(), "hud-play" | "hud-district") && backdrop_given))
             || s.starts_with("photo")
-            || s.starts_with("pause")
+            || (s.starts_with("pause") && !(s == "pause" && backdrop_given))
             || s.starts_with("map")
             || s.starts_with("clipper")
     });
@@ -2335,6 +2335,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
     let land = eo_data::LandCover::load(&paths).ok();
     // Captures never touch the player's settings file.
     let mut ui = make_ui(&ctx, city, land.as_ref(), &paths, None, args.structures.is_some_and(|o| o.tunnels));
+    ui.set_context_hud(args.game.context_hud);
     crate::display::capture_ui(&mut ui, args.hdr);
     if let Some(s) = &street {
         ui.set_map_places(crate::map_pois::places_for_run(&s.world, args)); // the places built this run (`--no-map-places`)
@@ -2568,7 +2569,11 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     ui.hud.health = 0.82;
                     ui.hud.armour = 0.65;
                     ui.hud.wanted = 2;
-                    ui.hud.prompt = Some(("E".into(), "Enter vehicle".into()));
+                    ui.hud.prompt = Some(if args.game.context_hud {
+                        ("F".into(), "Enter car".into())
+                    } else {
+                        ("E".into(), "Enter vehicle".into())
+                    });
                     cam_kind = Some("street");
                 } else if name == "hud-clipper" {
                     ui.hud.mode = HudMode::OnFoot;
@@ -2587,7 +2592,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 }
                 ui.set_screen_age(0.0);
             }
-            "hud-play" => {
+            "hud-play" | "hud-district" => {
                 // What `--play` draws on foot with no prompt at hand, for a player who never set
                 // the interface, wired by play's own `game_lane::apply_play_hud`: off, main's HUD
                 // (it draws on every frame of play: the station life is on; visibility "full",
@@ -2597,10 +2602,6 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ui.hud = HudState { player: ui.hud.player, heading: ui.hud.heading, hour: cam_hour as f32, ..HudState::default() };
                 ui.settings.player = Default::default();
                 crate::game_lane::apply_play_hud(&mut ui, args.game.play_hud);
-                // (`--hud-route LAT,LON`, with `--car-hud`) a marked place, so the way is drawn
-                if let Some((lat, lon)) = std::env::args().skip_while(|a| a != "--hud-route").nth(1).and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))) {
-                    eo_ui::car_mark_request(Some(gf.plan_xz(lat, lon).map(|v| v as f32)));
-                }
                 if let Some(b) = &backdrop {
                     // the frame's own eye and hour; no 3D drawn here (the frame is the 3D)
                     ui.hud.player = gf.plan_xz(b.lat, b.lon).map(|v| v as f32);
@@ -2637,7 +2638,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ui.set_screen_age(0.0);
                 cam_kind = Some("street");
             }
-            other => anyhow::bail!("--capture-ui: unknown screen {other} (title, title-exit, loading, pause, pause-quit, settings, settings-graphics, settings-display, settings-audio, settings-controls, settings-interface, settings-low, settings-hyper, pause-settings, pause-settings-display, pause-settings-audio, pause-settings-controls, pause-settings-interface, hud, hud-drive, hud-prompt, hud-clipper, hud-devlogs, hud-play, clipper, clipper-tap, clipper-ready, map, map-pin, map-places, map-place, map-lines, map-no-stations, map-no-landmarks, map-no-parking, map-fuel, photo, photo-look, all)"),
+            other => anyhow::bail!("--capture-ui: unknown screen {other} (title, title-exit, loading, pause, pause-quit, settings, settings-graphics, settings-display, settings-audio, settings-controls, settings-interface, settings-low, settings-hyper, pause-settings, pause-settings-display, pause-settings-audio, pause-settings-controls, pause-settings-interface, hud, hud-drive, hud-prompt, hud-clipper, hud-devlogs, hud-play, hud-district, clipper, clipper-tap, clipper-ready, map, map-pin, map-places, map-place, map-lines, map-no-stations, map-no-landmarks, map-no-parking, map-fuel, photo, photo-look, all)"),
         }
         let mut capture_devlogs_seq = 0u64;
         if eo_render::devlog::enabled() {
@@ -2646,6 +2647,30 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
         } else {
             ui.devlogs.visible = false;
             ui.devlogs.lines.clear();
+        }
+        if name == "hud-district" {
+            // Start at the pause map's reference pose, then cross into the capture pose.
+            let at = ui.hud.player;
+            ui.hud.player = gf.plan_xz(37.7909, -122.4014).map(|v| v as f32);
+            ui_frames(&ctx, &mut ui, t0 - 2.0, 1, cw, ch);
+            ui_frames(&ctx, &mut ui, t0 - 1.5, 1, cw, ch);
+            ui.hud.player = at;
+            ui_frames(&ctx, &mut ui, t0 - 0.5, 1, cw, ch);
+        }
+        // Plan from the actual capture position, after sampling the previous district.
+        if matches!(name.as_str(), "hud-play" | "hud-district") {
+            // (`--hud-route LAT,LON`, with `--car-hud`) a marked place, so the way is drawn
+            if let Some((lat, lon)) = std::env::args().skip_while(|a| a != "--hud-route").nth(1).and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))) {
+                eo_ui::car_mark_request(Some(gf.plan_xz(lat, lon).map(|v| v as f32)));
+            }
+        }
+        if ui.screen == Screen::Pause {
+            ui.hud.hour = cam_hour as f32;
+            if name == "pause" && let Some(b) = &backdrop {
+                ui.hud.hour = b.hour as f32;
+                ui.hud.player = gf.plan_xz(b.lat, b.lon).map(|v| v as f32);
+                ui.hud.heading = b.heading_deg.to_radians() as f32;
+            }
         }
         let age_t0 = t0;
         let mut enc = ctx.device.create_command_encoder(&Default::default());
@@ -2722,7 +2747,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
             if ui.needs_backdrop_blur() {
                 ui.update_backdrop_from_texture(&ctx.device, &ctx.queue, &mut enc, &off.color, Some(&off.ui));
             }
-        } else if let (Some(b), true) = (&backdrop, name == "hud-play") {
+        } else if let (Some(b), true) = (&backdrop, matches!(name.as_str(), "hud-play" | "hud-district")) {
             b.upload(&ctx.queue, &off.color);
             // (half a second: a driven car's instruments come in)
             ui_frames(&ctx, &mut ui, age_t0, if b.drive.is_some() { 30 } else { 3 }, cw, ch);
@@ -2922,6 +2947,7 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
     let paths = eo_data::DataPaths::discover()?;
     let land = eo_data::LandCover::load(&paths).ok();
     let mut ui = make_ui(&ctx, &street.world.city, land.as_ref(), &paths, None, args.structures.is_some_and(|o| o.tunnels));
+    ui.set_context_hud(args.game.context_hud);
     crate::display::capture_ui(&mut ui, args.hdr);
     let heading = yaw_of(street.heading);
     ui.hud = demo_hud(crate::bench::spawn(), heading);
@@ -3224,6 +3250,7 @@ mod window {
                 self.settings_apply.then(eo_ui::settings::default_path).flatten(),
                 Some(eo_ui::MapInputs { city: &self.world.city, tunnels: self.args.structures.is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: crate::bench::spawn() }),
             );
+            ui.set_context_hud(self.args.game.context_hud);
             ui.set_map_places(crate::map_pois::places_for_run(&self.world, &self.args)); // the places built this run (`--no-map-places`)
             let mut snap = eo_ui::settings::StartupSnapshot::from_settings(&ui.settings, ui.play_defaults);
             let sf = eo_render::look::shader_features();

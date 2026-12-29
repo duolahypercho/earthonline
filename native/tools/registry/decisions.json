@@ -2587,6 +2587,16 @@
   },
   {
     "features": [
+      "context-hud"
+    ],
+    "owner": "eo-ui",
+    "decision": "optional",
+    "condition": "Use --context-hud or the world setting ui/hud.context in local play. Clearing the live setting restores the launch choice.",
+    "reason": "The contextual HUD shows the district on entry, keeps vehicle prompts nearby and moves the clock to pause. It is an explicit display preference.",
+    "test": "native/eo-ui/src/lib.rs#context_hud_keeps_time_and_compass_off_walk_and_drive_frames"
+  },
+  {
+    "features": [
       "continuous-surfaces"
     ],
     "owner": "eo-kit",
