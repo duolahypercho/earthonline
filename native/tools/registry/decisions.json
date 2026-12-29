@@ -37,6 +37,17 @@
   },
   {
     "features": [
+      "aged-aggregate",
+      "street-aggregate"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The road surface shows aggregate and the film on its stones. Stone ageing depends on the aggregate layer.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_controls_select_the_same_shader_bits_in_play_and_capture"
+  },
+  {
+    "features": [
       "air-lens"
     ],
     "owner": "eo-render",
@@ -1595,6 +1606,18 @@
   },
   {
     "features": [
+      "matte-wheel-paths",
+      "plaza-setts",
+      "walk-relief"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Paving joints, sidewalk detail and wheel wear use independent shader bits within the shared street material.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_controls_select_the_same_shader_bits_in_play_and_capture"
+  },
+  {
+    "features": [
       "metahuman-actor"
     ],
     "owner": "eo-app",
@@ -2619,6 +2642,16 @@
     "condition": "Compare an enclosed pond with exposed coast in the same wind.",
     "reason": "A sheltered surface should not inherit ocean waves.",
     "test": "native/eo-render/src/still_water.rs#still_water_is_off_unless_asked_and_the_last_word_wins"
+  },
+  {
+    "features": [
+      "street-pbr"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The street material pass is enabled in ordinary play. An explicit disable also turns off the detail layers.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_controls_select_the_same_shader_bits_in_play_and_capture"
   },
   {
     "features": [

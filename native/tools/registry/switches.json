@@ -15,6 +15,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": false,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -466,6 +467,7 @@
      "marine-scattering": false,
      "mat-free-meadow": true,
      "material-parallax": false,
+     "matte-wheel-paths": false,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -622,6 +624,7 @@
      "platform-riders": false,
      "play-hud": false,
      "player-contact": false,
+     "plaza-setts": false,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -789,6 +792,7 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-aggregate": false,
      "street-ground": true,
      "street-islands": true,
      "street-life": false,
@@ -897,6 +901,7 @@
      "vt-expanded-sources": false,
      "vt-split-feedback": false,
      "walk-in-vehicles": false,
+     "walk-relief": false,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -1201,6 +1206,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": true,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -1679,6 +1685,7 @@
      "market-brick": true,
      "mat-free-meadow": true,
      "material-parallax": true,
+     "matte-wheel-paths": true,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -1854,6 +1861,7 @@
      "platform-riders": false,
      "play-hud": false,
      "player-contact": false,
+     "plaza-setts": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -2025,6 +2033,7 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-aggregate": true,
      "street-ground": true,
      "street-islands": true,
      "street-life": true,
@@ -2142,6 +2151,7 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-relief": true,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -2214,6 +2224,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": false,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -2665,6 +2676,7 @@
      "marine-scattering": false,
      "mat-free-meadow": true,
      "material-parallax": false,
+     "matte-wheel-paths": false,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -2821,6 +2833,7 @@
      "platform-riders": false,
      "play-hud": false,
      "player-contact": true,
+     "plaza-setts": false,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -2988,6 +3001,7 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-aggregate": false,
      "street-ground": true,
      "street-islands": true,
      "street-life": false,
@@ -3096,6 +3110,7 @@
      "vt-expanded-sources": false,
      "vt-split-feedback": false,
      "walk-in-vehicles": false,
+     "walk-relief": false,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -3407,6 +3422,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": true,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -3893,6 +3909,7 @@
      "market-brick": true,
      "mat-free-meadow": true,
      "material-parallax": true,
+     "matte-wheel-paths": true,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -4073,6 +4090,7 @@
      "play-prefetch-materials": false,
      "player-contact": false,
      "player-focus": true,
+     "plaza-setts": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -4246,6 +4264,7 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-aggregate": true,
      "street-ground": true,
      "street-islands": true,
      "street-life": true,
@@ -4369,6 +4388,7 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-relief": true,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -4684,6 +4704,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": true,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -5170,6 +5191,7 @@
      "market-brick": true,
      "mat-free-meadow": true,
      "material-parallax": true,
+     "matte-wheel-paths": true,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -5350,6 +5372,7 @@
      "play-prefetch-materials": false,
      "player-contact": false,
      "player-focus": true,
+     "plaza-setts": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -5523,6 +5546,7 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-aggregate": true,
      "street-ground": true,
      "street-islands": true,
      "street-life": true,
@@ -5646,6 +5670,7 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-relief": true,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -5799,6 +5824,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": true,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -6285,6 +6311,7 @@
      "market-brick": true,
      "mat-free-meadow": true,
      "material-parallax": false,
+     "matte-wheel-paths": true,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -6465,6 +6492,7 @@
      "play-prefetch-materials": false,
      "player-contact": false,
      "player-focus": true,
+     "plaza-setts": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -6638,10 +6666,11 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-aggregate": true,
      "street-ground": true,
      "street-islands": true,
      "street-life": false,
-     "street-pbr": false,
+     "street-pbr": true,
      "street-props-4k": true,
      "street-relief": false,
      "street-tapers": true,
@@ -6761,6 +6790,7 @@
      "vt-expanded-sources": false,
      "vt-split-feedback": false,
      "walk-in-vehicles": true,
+     "walk-relief": true,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -6914,6 +6944,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": true,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -7400,6 +7431,7 @@
      "market-brick": true,
      "mat-free-meadow": true,
      "material-parallax": false,
+     "matte-wheel-paths": true,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -7580,6 +7612,7 @@
      "play-prefetch-materials": false,
      "player-contact": false,
      "player-focus": true,
+     "plaza-setts": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -7753,10 +7786,11 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-aggregate": true,
      "street-ground": true,
      "street-islands": true,
      "street-life": false,
-     "street-pbr": false,
+     "street-pbr": true,
      "street-props-4k": true,
      "street-relief": false,
      "street-tapers": true,
@@ -7876,6 +7910,7 @@
      "vt-expanded-sources": false,
      "vt-split-feedback": false,
      "walk-in-vehicles": true,
+     "walk-relief": true,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -8189,6 +8224,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": true,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -8675,6 +8711,7 @@
      "market-brick": true,
      "mat-free-meadow": true,
      "material-parallax": true,
+     "matte-wheel-paths": true,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -8855,6 +8892,7 @@
      "play-prefetch-materials": false,
      "player-contact": false,
      "player-focus": true,
+     "plaza-setts": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -9028,6 +9066,7 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-aggregate": true,
      "street-ground": true,
      "street-islands": true,
      "street-life": true,
@@ -9151,6 +9190,7 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-relief": true,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -9469,6 +9509,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": true,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -9955,6 +9996,7 @@
      "market-brick": true,
      "mat-free-meadow": true,
      "material-parallax": true,
+     "matte-wheel-paths": true,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -10135,6 +10177,7 @@
      "play-prefetch-materials": false,
      "player-contact": false,
      "player-focus": true,
+     "plaza-setts": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -10308,6 +10351,7 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-aggregate": true,
      "street-ground": true,
      "street-islands": true,
      "street-life": true,
@@ -10431,6 +10475,7 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-relief": true,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -10504,6 +10549,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": false,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -10955,6 +11001,7 @@
      "marine-scattering": false,
      "mat-free-meadow": true,
      "material-parallax": false,
+     "matte-wheel-paths": false,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -11111,6 +11158,7 @@
      "platform-riders": false,
      "play-hud": false,
      "player-contact": false,
+     "plaza-setts": false,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -11278,6 +11326,7 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-aggregate": false,
      "street-ground": true,
      "street-islands": true,
      "street-life": false,
@@ -11386,6 +11435,7 @@
      "vt-expanded-sources": false,
      "vt-split-feedback": false,
      "walk-in-vehicles": false,
+     "walk-relief": false,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -11919,6 +11969,7 @@
      "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
+     "aged-aggregate": true,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
@@ -12405,6 +12456,7 @@
      "market-brick": true,
      "mat-free-meadow": true,
      "material-parallax": true,
+     "matte-wheel-paths": true,
      "meadow-breakup": true,
      "meadow-cover": true,
      "meadow-types": true,
@@ -12585,6 +12637,7 @@
      "play-prefetch-materials": false,
      "player-contact": false,
      "player-focus": true,
+     "plaza-setts": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
@@ -12758,6 +12811,7 @@
      "steel-plates": true,
      "still-settle": true,
      "still-water": true,
+     "street-aggregate": true,
      "street-ground": true,
      "street-islands": true,
      "street-life": true,
@@ -12881,6 +12935,7 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-relief": true,
      "walk-scoring": false,
      "walk-yield-strict": true,
      "wall-coping": true,
@@ -12944,6 +12999,10 @@
    }
   },
   "prerequisites": {
+   "aged-aggregate": [
+    "street-pbr",
+    "street-aggregate"
+   ],
    "arbor-fit": [
     "arbor",
     "arbor2"
@@ -13134,6 +13193,9 @@
    "lumen-reflections": [
     "lumen"
    ],
+   "matte-wheel-paths": [
+    "street-pbr"
+   ],
    "measured-leaves": [
     "tree-forms"
    ],
@@ -13190,6 +13252,9 @@
    ],
    "pane-weather": [
     "real-windows"
+   ],
+   "plaza-setts": [
+    "street-pbr"
    ],
    "probe-class-turns": [
     "lumen"
@@ -13347,6 +13412,9 @@
     "rt-gi",
     "lumen"
    ],
+   "street-aggregate": [
+    "street-pbr"
+   ],
    "sward-light": [
     "turf-sward"
    ],
@@ -13361,6 +13429,9 @@
    ],
    "trains": [
     "subway"
+   ],
+   "walk-relief": [
+    "street-pbr"
    ],
    "wall-variance": [
     "wall-palette-v2"
@@ -13407,7 +13478,7 @@
   "play_look_on": 284,
   "refused": 0,
   "other_program": 25,
-  "accepted_unread": 11,
+  "accepted_unread": 6,
   "read_by_index": 0,
   "documented_refused": 23
  },
@@ -13436,17 +13507,12 @@
  "census": {
   "refused": [],
   "accepted_unread": [
-   "aged-aggregate",
    "camera-style",
    "haze-visibility",
-   "matte-wheel-paths",
-   "plaza-setts",
    "sky-calibration",
-   "street-aggregate",
    "swash-line",
    "terminator-bias",
-   "veg-scans",
-   "walk-relief"
+   "veg-scans"
   ],
   "read_by_index": [],
   "documented_refused": [
@@ -13825,32 +13891,30 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/models.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "cd5ae17d",
    "parser": {
     "--aged-aggregate": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-aged-aggregate": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "aged-signs",
@@ -45316,32 +45380,30 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/models.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "cd5ae17d",
    "parser": {
     "--matte-wheel-paths": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-matte-wheel-paths": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "meadow-breakup",
@@ -56495,32 +56557,30 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/models.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "cd5ae17d",
    "parser": {
     "--plaza-setts": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-plaza-setts": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "plaza-surveys",
@@ -68636,32 +68696,30 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/models.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "cd5ae17d",
    "parser": {
     "--street-aggregate": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-street-aggregate": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "street-asphalt-4k",
@@ -69012,6 +69070,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/models.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/props/ground_plants.rs",
     "native/eo-app/src/quality.rs",
@@ -69638,6 +69697,7 @@
    ],
    "files": [
     "native/eo-app/src/main.rs",
+    "native/eo-app/src/models.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/ui.rs"
    ],
@@ -77194,32 +77254,30 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/models.rs"
    ],
-   "read": false,
-   "read_by": null,
+   "read": true,
+   "read_by": "direct",
    "play_look_default": null,
    "added": "2026-11-28",
    "added_commit": "cd5ae17d",
    "parser": {
     "--walk-relief": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-walk-relief": {
-     "main": "unknown",
-     "main_play_look": "unknown",
+     "main": "accepted",
+     "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
    },
-   "status": [
-    "accepted_unread"
-   ]
+   "status": []
   },
   {
    "feature": "walk-scoring",
