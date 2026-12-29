@@ -2119,8 +2119,8 @@
     "owner": "eo-app",
     "decision": "optional",
     "condition": "",
-    "reason": "Start a dive at a named site.",
-    "test": "native/eo-app/src/play.rs#the_underwater_environment_parts_are_opt_in_in_play"
+    "reason": "A named site selects the local swim or fly camera start before the park view.",
+    "test": "native/eo-app/src/switch_census/activation.rs#a_named_dive_or_underwater_start_takes_precedence_over_the_park_camera"
   },
   {
     "features": [
@@ -3138,9 +3138,9 @@
     ],
     "owner": "eo-render",
     "decision": "experimental",
-    "condition": "Compare with the ambient volume enabled and disabled on both lighting paths.",
-    "reason": "The light field can replace the ambient volume and disable its ground bounce.",
-    "test": "native/eo-app/src/switch_census/activation.rs#material_and_light_requests_explain_all_alternative_sources"
+    "condition": "Compare the volume and light field separately and check explicit channel overrides.",
+    "reason": "The combined request needs both sky transport and ground bounce. An independent volume can supply the bounce alone.",
+    "test": "native/eo-app/src/switch_census/activation.rs#the_ground_transport_request_is_distinct_from_an_independent_volume"
   },
   {
     "features": [
@@ -6802,6 +6802,16 @@
   },
   {
     "features": [
+      "start-underwater"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Start the fly camera below the surface unless a specific dive site is requested.",
+    "test": "native/eo-app/src/switch_census/activation.rs#a_named_dive_or_underwater_start_takes_precedence_over_the_park_camera"
+  },
+  {
+    "features": [
       "station-patina"
     ],
     "owner": "eo-app",
@@ -6980,9 +6990,9 @@
     ],
     "owner": "eo-props",
     "decision": "experimental",
-    "condition": "Disable tree forms, enable surveyed trees and natural leaves, then compare the verified pack and the missing pack.",
-    "reason": "The species shapes take precedence over the two trees from the local pack.",
-    "test": "native/eo-app/src/switch_census/activation.rs#the_street_pack_never_replaces_species_forms_in_either_cook"
+    "condition": "Compare the fitted and built-in trees at close and far distances. Require a fallback without the pack.",
+    "reason": "The local pack supplies the primary growth and leaf frames for two verified species. The native fitter keeps their measured dimensions.",
+    "test": "native/eo-props/src/survey_models/forms.rs#the_street_pack_fits_only_two_primary_shapes_and_keeps_all_survey_slots"
   },
   {
     "features": [
