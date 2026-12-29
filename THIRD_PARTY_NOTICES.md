@@ -839,6 +839,17 @@ The sign art and sign font are pinned, with source URL, licence basis and
 digest per file, in `native/eo-props/data/sign-art-manifest.json`. No
 trademark or brand logo is drawn on any sign face.
 
+### Blender AgX Base sRGB
+
+`native/tools/import_agx.py` verifies and copies the user's local Blender
+5.3 `datafiles/colormanagement/luts/AgX_Base_sRGB.cube` to
+`external/agx/`. SHA-256
+`e707a36f3e90ee79bc342332febf91334c02ce3974cac700ece00ca9d4507491`.
+Blender's configuration credits [Troy Sobotka](https://github.com/sobotka/AgX)
+and [Zijun Eary Zhou, Mark Faderbauer and Sakari Kapanen](https://github.com/EaryChow/AgX).
+The table remains local and subject to the licence of the original
+distribution. This repository does not redistribute the table or Blender.
+
 ## Removed material
 
 - The third-party motion-capture pack of the earlier build has been

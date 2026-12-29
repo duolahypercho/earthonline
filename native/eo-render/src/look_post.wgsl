@@ -87,6 +87,9 @@ fn post_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (skyu.bloom.w > 0.) {
         c = c + skyu.bloom.w * max(textureSampleLevel(bloom_tex, bloom_samp, pos.xy / dims, 0.0).rgb, vec3<f32>(0.0)); // sky
     }
+    if (AGX_ACTIVE && look.ao_params.z <= 9.5) {
+        return finish_agx(c * look.key.w, pos.xy);
+    }
     if (SF_AAA_BRDF && look.ao_params.z <= 9.5) {
         // Photographic coastal white-balance & tonal clarity:
         // - Daytime (`sun.y > 0.16`, fading cleanly out at golden hour so `07` stays golden):

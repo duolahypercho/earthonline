@@ -1203,7 +1203,7 @@ impl Flags {
                 s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
                 s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
                 s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
-                s if eo_render::sun_rule::accepts(s) => {} // read by eo-render (sun_rule.rs)
+                s if eo_render::bounce_by_ray::ROOM_SWITCHES.contains(&s) || eo_render::agx::SWITCHES.contains(&s) || eo_render::sun_rule::accepts(s) => {} // read by eo-render (sun_rule.rs)
                 s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
                 s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
                 s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)

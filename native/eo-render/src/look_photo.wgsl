@@ -180,6 +180,7 @@ fn photo_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // the sensor, then the camera's response.
     let x = ph_noise(c * exposure, vec2<i32>(pos.xy));
+    if (AGX_ACTIVE) { return finish_agx(x, pos.xy); }
     var d = to_srgb(ph_response(x));
     // Grade: saturate, contrast (power S-curve), brightness with the soft white.
     let css = vec3<f32>(0.213, 0.715, 0.072);

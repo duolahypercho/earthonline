@@ -999,6 +999,11 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 // toe is eased): a room is as bright in the picture as its kind is printed,
                 // whatever its light
                 let day = smoothstep(-6.0, 0.0, degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))));
+// sf:AGX+
+                // Anchor the block median directly in linear light. 18% grey
+                // by day, fading to the AgX inverse of the night print level.
+                let lo = mix(log2(.104), log2(.18), day);
+// sf:AGX-
                 let want = mix(CAM_ROOM_PRINT_NIGHT, CAM_ROOM_PRINT_DAY, day);
                 let toe = mix(0.27, 0.17, patch_w);
                 var lo = -12.0;
@@ -1011,6 +1016,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                         hi = at;
                     }
                 }
+// sf:end
                 var room_ev = clamp(lo - median, -4.0, CAM_ROOM_MOST_EV);
                 // (lab toggle `room_ev_centi`, `cam10.y`: a shot's EV100 held by hand; the gain
                 // that gives it, from the hour's exposure, ISO 2720's K = 12.5)

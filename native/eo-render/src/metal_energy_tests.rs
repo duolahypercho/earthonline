@@ -1231,6 +1231,11 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 }
 
 pub(crate) fn read_grid(src: String, steps: u32, views: u32) -> Option<Vec<[f32; 8]>> {
+    read_grid_with_input(src, steps, views, None)
+}
+
+pub(crate) fn read_grid_with_input(src: String, steps: u32, views: u32, input: Option<(u32, &[u8])>) -> Option<Vec<[f32; 8]>> {
+    use wgpu::util::DeviceExt;
     let shader = wgpu::naga::front::wgsl::parse_str(&src)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     wgpu::naga::valid::Validator::new(
@@ -1273,13 +1278,17 @@ pub(crate) fn read_grid(src: String, steps: u32, views: u32) -> Option<Vec<[f32;
     };
     let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
     let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }];
+    let data = input.map(|(binding, contents)| (binding, d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("test input"), contents, usage: wgpu::BufferUsages::STORAGE,
+    })));
+    if let Some((binding, buffer)) = &data {
+        entries.push(wgpu::BindGroupEntry { binding: *binding, resource: buffer.as_entire_binding() });
+    }
     let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipe.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: out.as_entire_binding(),
-        }],
+        entries: &entries,
     });
     let mut enc = d.create_command_encoder(&Default::default());
     {

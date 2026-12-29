@@ -1343,6 +1343,10 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     c = c * vig;
 // sf:end
     var d: vec3<f32>;
+    if (AGX_ACTIVE) {
+        let gain = select(1., cam_state.gain, cam_state.init > .5 && cam_state.gain > 0.);
+        return finish_agx(c * (e0 * gain), pos);
+    }
     var exposed: vec3<f32>;
     if (SF_ONE_CAMERA) {
         // (`--one-camera`, CA1; one_camera.rs) the metered exposure alone (no local exposure, push,

@@ -266,6 +266,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
     status["far_shade_by_ray"] = json!(eo_render::far_shade_by_ray::on());
+    status["room_diffuse"] = json!(eo_render::bounce_by_ray::room_diffuse());
+    status["agx"] = json!({"requested": eo_render::agx::requested(), "active": eo_render::agx::enabled(),
+        "view": "AgX", "display": "sRGB", "look": "None", "grid": 57, "interpolation": "tetrahedral"});
     status["interior_daylight"] = json!(eo_render::sun_rule::interior_daylight());
     status["sun_footprint"] = json!(eo_render::sun_rule::footprint_on());
     status["sun_clipmap"] = json!(eo_render::sun_rule::clipmap_on());
@@ -531,6 +534,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--true-sunset".into(), "--no-true-sunset".into()));
     registered.insert(("--night-exposure".into(), "--no-night-exposure".into()));
     registered.insert(("--far-sun-shade".into(), "--no-far-sun-shade".into()));
+    registered.insert(("--room-diffuse".into(), "--no-room-diffuse".into()));
+    registered.insert(("--agx".into(), "--no-agx".into()));
     registered.insert(("--interior-daylight".into(), "--no-interior-daylight".into()));
     registered.insert(("--sun-footprint".into(), "--no-sun-footprint".into()));
     registered.insert(("--sun-clipmap".into(), "--no-sun-clipmap".into()));
@@ -663,6 +668,12 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["room-diffuse"]["requires"] = json!(["interior volumes", "--lumen-hit-cache and --bounce-by-ray"]);
+    status["launch_switches"]["room-diffuse"]["restart_required"] = json!(true);
+    status["launch_switches"]["room-diffuse"]["default"] = json!(false);
+    status["launch_switches"]["agx"]["requires"] = json!(["verified AgX_Base_sRGB.cube in external/agx or EO_AGX_ROOT"]);
+    status["launch_switches"]["agx"]["restart_required"] = json!(true);
+    status["launch_switches"]["agx"]["default"] = json!(false);
     status["launch_switches"]["interior-daylight"]["requires"] = json!([
         "interior volumes", "--rt-shadows and --sun-footprint for shadow edges",
         "--rt-gi for indirect light", "--light-field and --thin-cloth-light for fabric",

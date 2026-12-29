@@ -95,11 +95,12 @@ pub fn shader_source() -> String {
 pub struct PhotoGpu {
     pub(crate) pipeline: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
+    agx: Option<wgpu::Buffer>,
     uniform: wgpu::Buffer,
 }
 
 impl PhotoGpu {
-    pub fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat, agx: Option<wgpu::Buffer>) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_photo.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
         let fs = wgpu::ShaderStages::FRAGMENT;
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
@@ -108,7 +109,7 @@ impl PhotoGpu {
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("photo-bgl"),
             // the look, the frame (resolved or HDR), the sky, the bloom, a linear sampler, the pass's own uniform.
-            entries: &[e(0, ubuf), e(1, tex), e(2, ubuf), e(3, tex), e(4, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), e(5, ubuf)],
+            entries: &crate::agx::layout(vec![e(0, ubuf), e(1, tex), e(2, ubuf), e(3, tex), e(4, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)), e(5, ubuf)]),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("photo-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -133,7 +134,7 @@ impl PhotoGpu {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, bgl, uniform }
+        Self { pipeline, bgl, uniform, agx }
     }
 
     /// One bind group per post source (the HDR scene, the resolved history 0, 1).
@@ -147,14 +148,14 @@ impl PhotoGpu {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("photo-bg"),
             layout: &self.bgl,
-            entries: &[
+            entries: &crate::agx::bind(&self.agx, vec![
                 wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
                 wgpu::BindGroupEntry { binding: 2, resource: sky.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(bloom) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(sampler) },
                 wgpu::BindGroupEntry { binding: 5, resource: self.uniform.as_entire_binding() },
-            ],
+            ]),
         })
     }
 

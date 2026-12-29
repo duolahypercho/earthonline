@@ -353,6 +353,11 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let low = 1.0 - smoothstep(0.2, 0.35, skyu.atmo.y);
         g_exp = g_exp * exp2(-1.5 * facing * low * sun_up);
     }
+    // Keep the meter's full range in dark interiors. Its gain already
+    // adapts across the threshold so no per-surface exposure split is needed.
+    if (AGX_ACTIVE && cine.cam10.x > 0. && cam_state.init > .5 && cam_state.gain > 0.) {
+        g_exp = mix(g_exp, clamp(cam_state.gain, .015625, 16384.), clamp(cine.cam10.x, 0., 1.));
+    }
     let e_exp = e0 * g_exp;
 
     // 1. Razor-sharp edge-guarded RCAS + micro-clarity (skipped inside DoF blur).
@@ -448,17 +453,20 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 
     // 5. Single global physical exposure (no local bilateral shadow lift, no veiling floor),
     //    but for the street through a room's window (`--window-view`).
-    var x = c * (e_exp * cam_window_view(pos, c * e0, g_exp));
+    var x = c * e_exp;
+    if (!AGX_ACTIVE) {
+        x = c * (e_exp * cam_window_view(pos, c * e0, g_exp));
+    }
     // (`--room-local-exposure`) out of doors at a door, as it does in the room (`cam10.w`: the
     // wall beside it is held down), else its share (0 unless the lab asks)
     let local_out = max(cine.cam12.y, clamp(cine.cam10.w, 0.0, 1.0));
-    if (cine.cam12.x > 0.0 && local_out > 0.0 && room_w < 1.0) {
+    if (!AGX_ACTIVE && cine.cam12.x > 0.0 && local_out > 0.0 && room_w < 1.0) {
         x = x * exp2(cine.cam12.x * local_out * (1.0 - room_w) * cam_room_local(pos, c * e0, g_exp));
     }
     // (`--room-exposure`, `cam10.w`) at a door the dark seen through it is lifted, the mirror of
     // `--window-view`: by the light of the neighbourhood (four taps 6 px off), so the contrast
     // inside is kept, and only in the middle of the frame
-    if (cine.cam10.w > 0.0) {
+    if (!AGX_ACTIVE && cine.cam10.w > 0.0) {
         let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
         let p = vec2<i32>(pos);
         let most = vec2<i32>(textureDimensions(hdr)) - 1;
@@ -472,7 +480,7 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         x = x * exp2(cine.cam11.y * clamp(cine.cam10.w, 0.0, 1.0) * dark * middle);
     }
 
-    if (CAM_NIGHT_EXPOSURE > 0.0 && cam_state.init > 0.5) {
+    if (!AGX_ACTIVE && CAM_NIGHT_EXPOSURE > 0.0 && cam_state.init > 0.5) {
         x = cam_night_toe(x, clamp(1.0 - cam_state.k_shadow, 0.0, 1.0) * (1.0 - room_w));
     }
 
@@ -492,6 +500,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // 7. Physical ISO-coupled luminance sensor noise (clean in daylight, natural at night).
     let seed = u32(max(look.post2.w, 0.0)) % 4096u;
     x = cam_hyper_sensor_noise(x, pos, seed, e_exp);
+
+    // Apply AgX to the whole exposed frame, including sky and glass.
+    if (AGX_ACTIVE) { return finish_agx(x, pos); }
 
     // 8. One display transform for the resolved HDR scene and optical effects.
     let day = cam_daylight(look.sun.y);

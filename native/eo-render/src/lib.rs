@@ -119,6 +119,7 @@ pub mod facade; // facade
 pub mod far_box; // the far box's facade
 pub mod far_shadow; // the far sun shadow hook (lighting)
 mod probe_seal; // (`--true-sources`) probe reads with no floor
+pub mod agx;
 pub mod sun_rule; // (`--sun-footprint`, `--sun-one-answer`)
 pub mod far_sun_shade; // (`--far-sun-shade`) hills' and buildings' shade past the cascades
 pub mod far_city; // the far layer's fallback draw path and the built city's switches

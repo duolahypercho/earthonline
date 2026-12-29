@@ -3034,7 +3034,7 @@ impl Cut {
 }
 
 pub(crate) fn room_agx(f: crate::look::ShaderFeatures) -> bool {
-    f.camera && f.hyper_tonemap && f.interior_volumes_active()
+    !crate::agx::enabled() && f.camera && f.hyper_tonemap && f.interior_volumes_active()
         && crate::sun_rule::interior_daylight() && crate::room_air::built()
 }
 
@@ -3048,6 +3048,7 @@ pub struct CineGpu {
     /// the photo finish's uniform for this pass (zeros with the photo finish off: no lens).
     photo: wgpu::Buffer,
     rooms: Option<wgpu::Buffer>,
+    agx: Option<wgpu::Buffer>,
     lut: wgpu::Texture,
     lut_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
@@ -3291,7 +3292,7 @@ impl CameraGpu {
 }
 
 impl CineGpu {
-    pub fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat, room_air: Option<&wgpu::Buffer>) -> Self {
+    pub fn new(device: &wgpu::Device, output_format: wgpu::TextureFormat, room_air: Option<&wgpu::Buffer>, agx: Option<wgpu::Buffer>) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look_cine.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
         let fs = wgpu::ShaderStages::FRAGMENT;
         let ubuf = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None };
@@ -3318,7 +3319,7 @@ impl CineGpu {
             label: Some("cine-bgl"),
             // as the photo pass's (the look, the frame, the sky, the bloom, a linear
             // sampler, the photo uniform), then the table, its sampler, the pass's uniform.
-            entries: &entries,
+            entries: &crate::agx::layout(entries),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("cine-layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -3391,7 +3392,7 @@ impl CineGpu {
                 .collect()
         };
         let camera = camera_in.then(|| CameraGpu::new(device));
-        Self { pipeline, bgl, uniform, uniform_upstream, photo, rooms, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Cut::default(), lamp_white: Mutex::new([0.0; 2]), clip_lens: Mutex::new(None) }
+        Self { pipeline, bgl, uniform, uniform_upstream, photo, rooms, agx, lut, lut_view, sampler, keys, cam_keys, wb_keys, last: Mutex::new(None), uploads: Default::default(), camera, portrait_dof: Mutex::new(None), doorway: Mutex::new(0.0), jumped: Cut::default(), lamp_white: Mutex::new([0.0; 2]), clip_lens: Mutex::new(None) }
     }
 
     /// One bind group per post source (the HDR scene, the resolved history 0, 1).
@@ -3450,7 +3451,7 @@ impl CineGpu {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(if upstream { "cine-bg-photo-mode" } else { "cine-bg" }),
             layout: &self.bgl,
-            entries: &entries,
+            entries: &crate::agx::bind(&self.agx, entries),
         })
     }
 
