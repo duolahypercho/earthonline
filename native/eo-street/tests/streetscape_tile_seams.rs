@@ -474,7 +474,7 @@ fn streetscape_ground_tiles_draw_no_grade_separated_decks() {
 /// 2. Semantic paving tags: Market St `BrickHerringbone` + `GraniteCurb`, Embarcadero median
 ///    `GraniteSett` + `GraniteCurb`, and ZERO `BrickHerringbone` on Octavia/Fell `JunctionPad`/`Gutter`.
 /// 3. Valencia St Class IV flexible delineator posts (from `CaStandards`) + flush cast-iron
-///    manholes/catch-basin grates (`SurfaceKind::Handrail`).
+///    manholes/catch-basin grates (street overlays with the rail's metal finish).
 /// 4. Curb-ramp / tactile-dome exclusion (`streetscape_on_curb_ramp_or_crosswalk_apron_at` &
 ///    `streetscape_is_walk_surface_at`).
 #[test]
@@ -587,12 +587,26 @@ fn streetscape_round1_adapter_rincon_paving_and_class4_hardware() {
         "Valencia & 18th (-2, 14) must emit Class IV flexible delineator posts"
     );
     let m_val = w.tile_mesh((-2, 14));
-    let has_cast_iron_hw = m_val
-        .semantics
-        .iter()
-        .any(|s| s.surface_kind == SurfaceKind::Handrail as u8);
+    let mut iron_triangles = 0;
+    for (tri, &layer) in m_val.indices.chunks_exact(3).zip(&m_val.layers) {
+        let mut iron_vertices = 0;
+        for &i in tri {
+            let s = &m_val.semantics[i as usize];
+            if s.surface_kind == SurfaceKind::Handrail as u8 {
+                assert_eq!(layer, Layer::CurbFace);
+            }
+            if s.surface_kind == SurfaceKind::Marking as u8 && s.material_id == SurfaceKind::Handrail as u8 {
+                assert_eq!(layer, Layer::Marking);
+                iron_vertices += 1;
+            }
+        }
+        if iron_vertices != 0 {
+            assert_eq!(iron_vertices, 3);
+            iron_triangles += 1;
+        }
+    }
     assert!(
-        has_cast_iron_hw,
+        iron_triangles > 0,
         "Valencia & 18th (-2, 14) must emit flush cast-iron manholes / catch-basin grates"
     );
 
