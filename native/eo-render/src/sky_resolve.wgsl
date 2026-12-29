@@ -1489,7 +1489,7 @@ fn rs_edge_support(direction: vec2f, low: f32, high: f32, reject: f32, subtle: b
     // Soft shadow boundaries have a small but directional luminance
     // change. Keep the motion and disocclusion veto at either contrast.
     if (subtle) {
-        return smoothstep(.20, .65, coherence) * smoothstep(.015, .08, contrast) * (1. - reject);
+        return smoothstep(.18, .58, coherence) * smoothstep(.01, .055, contrast) * (1. - reject);
     }
     return smoothstep(.30, .80, coherence) * smoothstep(.04, .20, contrast) * (1. - reject);
 }
@@ -2294,6 +2294,16 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             edge_support = support * smoothstep(.30, .75, prev_conf) * (1. - color_disocc);
             lo = mix(lo, min(lo, c_min), support);
             hi = mix(hi, max(hi, c_max), support);
+            if (subtle) {
+                // Clipping scales all three YCoCg channels by the tightest
+                // bound. Allow chroma uncertainty proportional to the local
+                // luma range so a near-grey shadow keeps its subpixel history.
+                let width = max(c_max.x - c_min.x, 0.);
+                let faint = 1. - smoothstep(.22, .5, width / max(c_max.x, 1e-6));
+                let pad = width * support * faint * vec3f(.25, .30, .30);
+                lo -= pad;
+                hi += pad;
+            }
             c_cur = max(c_cur + coverage_delta * support, vec3f(0.));
         }
 // sf:TSR+
