@@ -8469,7 +8469,7 @@ index dfbd52014d026429965fe96a0404a404612a7550..bb3f8e18e9eb816bb0515914aea304d0
 +
 +    #[test]
 diff --git native/eo-sim/src/interaction/door.rs native/eo-sim/src/interaction/door.rs
-index a6f30a476585bc68640474ba1d45f8f50105e7cf..ab4dd00c644e185f832e1b24259a0dcc590f21be 100644
+index a6f30a476585bc68640474ba1d45f8f50105e7cf..2ef5bf5703282d535a94658d6c1f986aa3c31cac 100644
 --- native/eo-sim/src/interaction/door.rs
 +++ native/eo-sim/src/interaction/door.rs
 @@ -4 +4,4 @@
@@ -8672,7 +8672,19 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..ab4dd00c644e185f832e1b24259a0dcc
 +                if let Some(h) = self.objects.get_mut(&fixture(venue, DOOR)) { h.release(cid); }
 +                state.revoke();
 +            }
-@@ -239,0 +404,162 @@ pub(super) fn approach_grip(c: &Citizen, floor: f64, latch: &Contact, entering:
+@@ -190,4 +354,7 @@ impl Interactions {
+-        // The leading shoulder is slightly closer to the latch than the
+-        // trunk. On the pull side leave a body radius beside the arc.
+-        let lateral = edge.signum() * if pulls { 0.38 } else { -0.15 };
+-        let stand = if pulls { 0.38 } else { 0.47 };
++        // KitDoors and the spatial survey put the latch at 1.85 hinge
++        // arms. The free edge is near 2.0. On a pull, stand clear of the
++        // edge, not just the latch. Otherwise a wide leaf can pin the
++        // person opening it after only a few degrees of rotation.
++        let inset = edge.abs() * (0.15 / 0.85);
++        let lateral = edge.signum() * if pulls { 0.40 + inset } else { -0.15 };
++        let stand = 0.47;
+@@ -239,0 +407,162 @@ pub(super) fn approach_grip(c: &Citizen, floor: f64, latch: &Contact, entering:
 +impl LifeSim {
 +    /// The live interaction book is temporarily outside LifeSim during
 +    /// sync. Use the same owner and physical checks for claims and output.
@@ -8835,7 +8847,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..ab4dd00c644e185f832e1b24259a0dcc
 +    }
 +}
 +
-@@ -242,0 +569,238 @@ mod tests {
+@@ -242,0 +572,238 @@ mod tests {
 +    use crate::life::{AgeGroup, residence::LoadedResidence};
 +    use crate::property::{Access, Action, Address, Document, Node, Principal, Registry, SCHEMA, Scope, Tag};
 +    use crate::venues::{InteriorNavNode, VenueKind, VenueLayout};
@@ -9074,7 +9086,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..ab4dd00c644e185f832e1b24259a0dcc
 +        assert_eq!(life.interactions.door_request(venue).unwrap(), DoorRequest::default());
 +        assert!(life.interaction_pose(&life.citizens[1], [0.; 2]).and_then(|p| p.hand).is_none());
 +    }
-@@ -285,0 +850,138 @@ mod tests {
+@@ -285,0 +853,166 @@ mod tests {
 +    // Direct contact tests isolate the physical hand and the ownership
 +    // clock. The spatial visitor supplies the ticket before this step.
 +    fn table_approach() -> (LifeSim, Citizen, u32, DoorLeaf) {
@@ -9177,6 +9189,34 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..ab4dd00c644e185f832e1b24259a0dcc
 +        assert_eq!(book.door_request(vid).unwrap(), DoorRequest::default());
 +        book.present_door(vid, None);
 +        assert!(book.get(id).is_none());
++    }
++
++    #[test]
++    fn pull_stance_clears_the_free_corner_and_keeps_the_latch_in_reach() {
++        let (mut life, mut c, vid, mut leaf) = table_approach();
++        let v = life.venues.get(vid).unwrap();
++        let [x, y, z] = v.door_center;
++        let [nx, nz] = v.door_normal;
++        let book = &mut life.interactions;
++        for hand in [-1., 1.] {
++            for arm in [0.48_f64, 0.87] {
++                let edge = hand * arm * 0.85;
++                let latch = [x + edge * nz, y + 1., z - edge * nx];
++                leaf.latch = latch;
++                leaf.closed_latch = latch;
++                leaf.pulls_out = false;
++                book.present_door(vid, Some(leaf));
++                c.pos = [x - nx * 0.6, z - nz * 0.6];
++                let (mark, yaw) = book.waiting_mark(v, &c, v.door_center, false, false).unwrap();
++                let hinge = [x - hand * arm * nz, z + hand * arm * nx];
++                let radius = (mark[0] - hinge[0]).hypot(mark[1] - hinge[1]);
++                assert!(radius > (arm * 2.).hypot(0.03) + 0.35);
++                c.pos = mark;
++                c.yaw = yaw;
++                let h = book.get(fixture(vid, DOOR)).unwrap();
++                assert!(h.reachable(reaching_shoulder(&c, y, h).0));
++            }
++        }
 +    }
 +
 +    #[test]
