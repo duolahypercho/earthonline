@@ -497,6 +497,8 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("plane-crowns", &["photoreal-impostors"]);
     needs.insert("signals", &["props"]);
     needs.insert("floating-docks", &["landmarks", "landmarks2"]);
+    needs.insert("dive-site", &["water"]);
+    needs.insert("start-underwater", &["water"]);
     needs.insert("boats", &["props", "floating-docks"]);
     for name in ["knoll-ground", "knoll-relief", "bluff-rock", "boulder-surf"] {
         needs.insert(name, &["flora2"]);
@@ -635,7 +637,7 @@ pub(super) fn profiles() -> Result<Value> {
             "pbr-maps": map_channels,
             "transport-fast": eo_render::transport::TRANSPORT_SWITCHES,
             "house-cycles-pbr": ["models", "kit", "beaver-house", "supermarket", "gas-station"]
-        }, "excluded_by": {"street-tree-pack": ["tree-forms"]},
+        }, "excluded_by": {"street-tree-pack": ["tree-forms"], "start-underwater": ["dive-site", "bench"]},
         "inactive": inactive_controls(),
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
@@ -652,6 +654,40 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_dive_or_underwater_start_takes_precedence_over_the_park_camera() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::a_named_dive_or_underwater_start_takes_precedence_over_the_park_camera", || {
+            use crate::window::{OpeningView, opening_view};
+            let open = |flags: &[&str]| {
+                let args: Vec<_> = flags.iter().map(|s| s.to_string()).collect();
+                let resolved = profile(&args).unwrap()["resolved"].take();
+                let raw = measured::launch_line(&args, || false).unwrap_or(args);
+                let a = crate::parse_args_from(&raw).unwrap();
+                (opening_view(&a, a.golden_gate_park && a.landmarks), resolved)
+            };
+            assert_eq!(open(&[]).0, OpeningView::Street);
+            assert_eq!(open(&["--play-look"]).0, OpeningView::Lake);
+            let (camera, report) = open(&["--play-look", "--start-underwater"]);
+            assert_eq!(camera, OpeningView::Underwater);
+            assert_eq!(report["start-underwater"], true);
+            for flags in [
+                ["--play-look", "--start-underwater", "--dive-site", "bay-surface"],
+                ["--play-look", "--dive-site", "bay-surface", "--start-underwater"],
+            ] {
+                let (camera, report) = open(&flags);
+                assert_eq!(camera, OpeningView::Site(eo_render::seabed::Habitat::Eelgrass));
+                assert_eq!(report["start-underwater"], false);
+                assert_eq!(report["dive-site"], true);
+            }
+            for flag in ["--no-water", "--bench"] {
+                assert_eq!(open(&["--play-look", "--start-underwater", flag]).1["start-underwater"], false);
+            }
+            let swimmer = profile(&["--play", "--dive-site", "kelp"].map(String::from)).unwrap();
+            assert_eq!(swimmer["resolved"]["dive-site"], true);
+            assert_eq!(swimmer["resolved"]["start-underwater"], false);
+        });
+    }
 
     #[test]
     fn the_ground_transport_request_is_distinct_from_an_independent_volume() {

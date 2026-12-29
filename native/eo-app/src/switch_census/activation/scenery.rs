@@ -11,6 +11,9 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     let sward = args.look.turf_sward || args.look.clump_sward;
     let turf = args.look.nature & eo_render::look::NATURE_TURF != 0;
     let p = crate::survey_foliage(args);
+    use crate::window::{OpeningView, opening_view};
+    let camera = opening_view(args, args.golden_gate_park && args.landmarks);
+    let water_start = !args.bench && args.look.water;
     let shapes = p.leaf_shapes && p.leaf_geometry;
     let measured = p.measured_leaves && p.natural_leaves;
     let (canopy, underground, emissive) = if raw.iter().any(|s| s == "--play") {
@@ -26,6 +29,8 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     };
     values.extend([
         ("tree-impostors", p.tree_impostors),
+        ("start-underwater", water_start && camera == OpeningView::Underwater),
+        ("dive-site", water_start && matches!(camera, OpeningView::Site(_))),
         ("tree-impostor-shadow", p.tree_impostor_shadow),
         ("full-far-crowns", p.full_far_crowns),
         ("tree-screen-size", p.tree_screen_size),
