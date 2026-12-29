@@ -226,6 +226,10 @@ fn the_pane_in_front_is_drawn_last_gpu() {
         let cam = |z: f32, yaw: f32| Camera::new(Vec3::new(0.1, 1.4, z), yaw, 0.0, SIZE.0 as f32 / SIZE.1 as f32);
         for (name, cam, front) in [("through the door", cam(0.0, 0.0), true), ("from behind the shelf", cam(-7.0, std::f32::consts::PI), false)] {
             let by_hand: Vec<u32> = if front { bottles.iter().copied().chain([door]).collect() } else { [door].into_iter().chain(bottles.iter().copied()).collect() };
+            // Let the camera's probe finish once. Releasing it between comparisons advances
+            // the six-face capture even when the pane order is identical.
+            frame(&ctx, &r, &cam, 8);
+            hold(&r, true);
             let draw = |order: Option<Vec<u32>>| {
                 {
                     let mut p = g.panes.lock().unwrap();
@@ -233,10 +237,7 @@ fn the_pane_in_front_is_drawn_last_gpu() {
                     p.sorted_for = None;
                 }
                 frame(&ctx, &r, &cam, 8);
-                hold(&r, true);
-                let picture = frame(&ctx, &r, &cam, 8).swap_remove(1).0;
-                hold(&r, false);
-                picture
+                frame(&ctx, &r, &cam, 8).swap_remove(1).0
             };
             // (the light of the scene settles over the first draws: the same order twice is the control)
             let (mut own, mut settling) = (draw(None), vec![]);
@@ -272,6 +273,7 @@ fn the_pane_in_front_is_drawn_last_gpu() {
             let other = draw(Some(by_hand.iter().rev().copied().collect()));
             println!("{name}: the wrong order {:?} {:?}", off(&own, &other), place(&own, &other));
             let wrong = draw(Some(by_hand.iter().rev().copied().collect()));
+            hold(&r, false);
             assert_eq!(off(&own, &hand).0, 0, "{name}: the frame's order is not back to front");
             assert!(off(&own, &wrong).0 > 100, "{name}: the order cannot be seen, {} values differ", off(&own, &wrong).0);
         }
