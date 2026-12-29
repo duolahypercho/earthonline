@@ -48,6 +48,7 @@ mod corridor;
 mod takeover;
 mod paint;
 pub(crate) mod car_parts;
+pub(crate) mod launch;
 mod garage;
 pub(crate) mod live_paint;
 pub(crate) mod bus_livery;

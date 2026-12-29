@@ -70,6 +70,7 @@ pub(super) fn cold_options() -> &'static [(&'static str, bool)] {
 
 pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let mut result = flags::launch_options(&args.look);
+    result.extend(crate::agents::launch::values(args, raw).map(|(name, on)| (name.to_owned(), on)));
     result.extend(crate::site_options::values().map(|(name, on)| (name.to_owned(), on)));
     result.extend(crate::site_options::street::values().map(|(name, on)| (name.to_owned(), on)));
     // These builders read the process arguments once. Query them directly
@@ -552,6 +553,7 @@ pub(super) fn profiles() -> Result<Value> {
     }
     needs.insert("strand-depth-order", &["strand-hair"]);
     needs.insert("hair-break", &["people-variety"]);
+    needs.insert("people-depth-contact", &["people-capsules"]);
     Ok(json!({"profiles": profiles, "prerequisites": needs,
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
@@ -568,6 +570,64 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_crowd_preset_preserves_the_depth_contact_override() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::a_saved_crowd_preset_preserves_the_depth_contact_override", || {
+            use eo_render::agents;
+            for (preset, flag, expected) in [
+                (true, "--no-people-capsules", false),
+                (false, "--people-capsules", true),
+                (true, "", true),
+                (false, "", false),
+            ] {
+                let raw: Vec<_> = ["--play", "--people-depth-contact", flag].into_iter()
+                    .filter(|s| !s.is_empty()).map(String::from).collect();
+                let mut saved = eo_ui::settings::Settings::default();
+                saved.features.crowd_detail = Some(preset);
+                let mut args = crate::play::parse_play_for_test(&raw).unwrap();
+                crate::ui::apply_play_settings(&saved, &raw, &mut args);
+                assert_eq!(agents::people_capsules(), expected, "{preset} {flag}");
+                assert_eq!(agents::people_depth_contact(), expected);
+                let report = values(&args, &raw);
+                for key in ["people-capsules", "people-depth-contact"] {
+                    assert_eq!(report[key], expected, "{key} {preset} {flag}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn crowd_render_choices_reach_the_shader_and_reset_between_launches() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::crowd_render_choices_reach_the_shader_and_reset_between_launches", || {
+            use eo_render::agents;
+            let read = |mode: &str, flags: &str| {
+                let raw: Vec<_> = mode.split_whitespace().chain(flags.split_whitespace()).map(String::from).collect();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look", "--connect local", "--ui"] {
+                let before = read(mode, "");
+                let blocked = read(mode, "--people-depth-contact --no-people-capsules");
+                assert_eq!(blocked["people-depth-contact"], false);
+                assert!(!agents::people_depth_contact() && !agents::people_capsules());
+                let off = read(mode, "--npc-fade --no-npc-fade --no-people-contact --people-capsules --people-depth-contact --no-agent-occlusion --no-hero-motions-cache --no-agents-relaxed-math");
+                assert!(!agents::people_contact() && !agents::npc_fade() && agents::people_depth_contact());
+                assert!(!agents::relaxed_math() && !eo_agents::cmu_retarget::cache_enabled());
+                assert_eq!(agents::draw_module_label(), agents::draw_module_label_for(false, eo_render::look::shader_features().cinematic));
+                for name in ["people-contact", "npc-fade", "agent-occlusion", "hero-motions-cache", "agents-relaxed-math"] {
+                    assert_eq!(off[name], false, "{mode} {name}");
+                }
+                assert_eq!(off["people-depth-contact"], true);
+                let on = read(mode, "--no-npc-fade --npc-fade --people-contact --people-depth-contact --no-people-depth-contact");
+                assert!(agents::people_contact() && agents::npc_fade() && !agents::people_depth_contact());
+                for name in ["people-contact", "npc-fade", "agents-relaxed-math", "hero-motions-cache"] {
+                    assert_eq!(on[name], true, "{mode} {name}");
+                }
+                assert_eq!(on["people-depth-contact"], false);
+                assert_eq!(read(mode, ""), before);
+            }
+        });
+    }
 
     #[test]
     fn launch_audio_distinguishes_a_silent_mix_from_disabled_audio() {

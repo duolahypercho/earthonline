@@ -906,7 +906,6 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
     // `--scene-cards` renders at 2560 x 1440 unless a size is given.
     let (mut sized, mut scene_cards) = (false, false);
     let mut screen_gi = None::<bool>;
-    let mut npc_fade: Option<bool> = None;
     let mut it = raw.iter();
     while let Some(s) = it.next() {
         if let Some(n) = house_plans_switch(s, it.as_slice().first().map(String::as_str)) {
@@ -970,8 +969,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--motion-interp" | "--no-motion-interp" | "--agent-interp" | "--no-agent-interp" | "--player-interp" | "--no-player-interp" => crate::agents::set_motion_interp(s),
             "--no-indirect-count" => a.no_indirect_count = true,
             "--no-count-emulation" => a.no_count_emulation = true,
-            // the agents' draw shader with Metal's fast math, as before (eo-render agents.rs DRAW_MODULE_LABEL)
-            "--no-agents-relaxed-math" => eo_render::agents::set_relaxed_math(false),
+            s if agents::launch::VISUAL.contains(&s) => {}
             // (start-up only, the same aprons) the driveway aprons fitted one drive at a time, each
             // building its receiving road's paving again, as before (eo-street `set_grouped_fit`)
             "--no-driveway-groups" | "--driveway-groups" => eo_street::set_grouped_fit(s == "--driveway-groups"),
@@ -1239,7 +1237,6 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--drip-grime" | "--no-drip-grime" => {} // read by eo_render::facade::drip_grime_from_args
             "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args
             "--far-canopy" | "--no-far-canopy" => {} // read by eo_render::farshore::far_canopy
-            "--no-agent-occlusion" => a.look.facade &= !eo_render::facade::RUN_AGENT_HZB, // agents not tested against the pyramid
             "--no-probe-defer" => a.look.facade &= !eo_render::facade::RUN_PROBE_DEFER, // a probe face on any frame
             // canonical group 1: soft & distant shadows (`--soft-shadows` / `--no-soft-shadows`)
             "--soft-shadows" | "--no-soft-shadows" => a.look.soft_shadows = s == "--soft-shadows",
@@ -1796,8 +1793,6 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--crows" | "--no-crows" => a.crows = s == "--crows",
             // (on with the animals) their sounds; off: silent animals, the bank as before.
             "--animal-sounds" | "--no-animal-sounds" => a.animal_sounds = s == "--animal-sounds",
-            // (`--npc-fade` / `--no-npc-fade`; on automatically with `--npc-life`, off otherwise)
-            "--npc-fade" | "--no-npc-fade" => npc_fade = Some(s == "--npc-fade"),
             // (`--car-rt`; off by default, in every tier and the play look) traced reflections on the
             // near cars' lacquer, glass and bare metal (eo-render agents_rt.wgsl; needs the traced scene,
             // `--glass-rt` or another RT switch, and the cars' own pipelines, `--car-finish`)
@@ -1910,11 +1905,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // Universal soft NPC ground contact shadows (default on across all tiers; `--no-people-contact` restores prior output).
             // 13-capsule + local-lamp shadow pass (default on `high`/`hyper`/`--crowd`; `--no-people-capsules` falls back to soft contact).
             // Resolved from `raw` + `a.quality` via `people_ground_switches_from_args` below.
-            "--people-contact" | "--no-people-contact" | "--people-capsules" | "--no-people-capsules" => {}
-            // (`--people-depth-contact`; opt-in, off by default) the capsules' ground darkening reckoned
-            // on the surface the depth shows, after the city pass (eo-render people_contact_depth.wgsl);
-            // `--no-people-depth-contact` (or neither) draws the city pass's ground quad as before.
-            "--people-depth-contact" | "--no-people-depth-contact" => {}
+            "--people-capsules" | "--no-people-capsules" => {}
             // (`--player-stance`; opt-in, off by default) the player's body and a capture's standing
             // subject stand in the crowd's standing repertoire (eo-agents `motion::stance_loop`), a new
             // stance each time the body sets off; `--no-player-stance` (or neither) stands in `idle-a`.
@@ -1947,9 +1938,6 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             }
             "--npc-hero-gait" | "--no-npc-hero-gait" => {
                 eo_agents::npc_gait::set_enabled(s == "--npc-hero-gait");
-            }
-            "--no-hero-motions-cache" => {
-                eo_agents::cmu_retarget::set_cache_enabled(false);
             }
             // read by eo_render::hlod::HlodOptions::from_env (`--no-hlod`, etc.)
             s if eo_render::hlod::HlodOptions::FLAGS.iter().any(|(f, _)| *f == s) => {
@@ -2743,18 +2731,17 @@ Display, world, capture, streaming & hardware:\n\
     // (`--npc-fade`) smooth screen-space dither fade for live `--npc-life` spawns & building portal transitions
     // (gated on `NPC_LIFE_SIM_MASK` rather than `a.npc.any()` so `--npc-hero` in `--play-look` does not alter crowd shaders).
     // (`--car-eye-flow` fades the player's own body where the lens comes close)
-    eo_render::agents::set_npc_fade(npc_fade.unwrap_or(a.npc.mask() & quality::NPC_LIFE_SIM_MASK != 0 || eo_data::drive_next::on("car-eye-flow")));
+    let fade = a.npc.mask() & quality::NPC_LIFE_SIM_MASK != 0 || drive_switches::resolve(raw, "car-eye-flow");
     // (`--people-contact`, `--people-capsules`) universal NPC soft contact shadows default ON
     // across all tiers (`--no-people-contact` restores prior output cleanly); full 13-capsule
     // shadows on `high`/`hyper`/`--crowd` (`--no-people-capsules` falls back to soft contact).
-    let (people_contact_on, people_capsules_on) = people_ground_switches_from_args(raw, a.quality);
-    eo_render::agents::set_people_contact(people_contact_on);
-    eo_render::agents::set_people_capsules(people_capsules_on);
-    eo_render::agents::set_people_depth_contact(people_depth_contact_from_args(raw));
+    let (_, people_capsules_on) = people_ground_switches_from_args(raw, a.quality);
+    let capsules = a.play_globals.as_ref().and_then(|g| g.people_capsules).unwrap_or(people_capsules_on);
     eo_agents::motion::set_player_stance(player_stance_from_args(raw));
     if a.game.vehicle_materials { a.look.car_materials = 1; }
     bus_livery_needs(&mut a);
     flags::resolve_cli(raw, &mut a.look);
+    agents::launch::apply(&mut a, raw, fade, capsules);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any || a.look.trace_authored));
     crate::drive_switches::launch(raw);
@@ -2764,11 +2751,6 @@ Display, world, capture, streaming & hardware:\n\
 /// `--player-stance`: opt-in, the last of it and `--no-player-stance` wins.
 fn player_stance_from_args(raw: &[String]) -> bool {
     raw.iter().rev().find(|s| *s == "--player-stance" || *s == "--no-player-stance").is_some_and(|s| s == "--player-stance")
-}
-
-/// `--people-depth-contact`: opt-in, the last of it and `--no-people-depth-contact` wins.
-fn people_depth_contact_from_args(raw: &[String]) -> bool {
-    raw.iter().rev().find(|s| *s == "--people-depth-contact" || *s == "--no-people-depth-contact").is_some_and(|s| s == "--people-depth-contact")
 }
 
 /// Pure resolver for `--people-contact` / `--people-capsules` (and `--crowd` / `--no-crowd`)

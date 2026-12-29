@@ -106,11 +106,15 @@ pub fn set_relaxed_math(on: bool) {
     RELAXED_MATH.store(on, Ordering::Relaxed);
 }
 
+pub fn relaxed_math() -> bool {
+    RELAXED_MATH.load(Ordering::Relaxed)
+}
+
 /// The draw module's label for the features compiled in now: the mark only
 /// with the cinematic look, whose car-paint clearcoat is what went wrong
 /// (without it the module compiles exactly as before).
 pub fn draw_module_label() -> &'static str {
-    draw_module_label_for(RELAXED_MATH.load(Ordering::Relaxed), crate::look::shader_features().cinematic)
+    draw_module_label_for(relaxed_math(), crate::look::shader_features().cinematic)
 }
 
 pub fn draw_module_label_for(relaxed: bool, cinematic: bool) -> &'static str {

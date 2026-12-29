@@ -714,6 +714,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // Russian Hill steep streetscape detail
             "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // Filbert Street Steps 1:1
             "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life
+            s if crate::agents::launch::VISUAL.contains(&s) => {}
+            "--people-capsules" | "--no-people-capsules" => {}
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
             "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`
             s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8)
@@ -1011,6 +1013,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     }
     crate::bus_livery_needs(&mut a);
     crate::flags::resolve_cli(raw, &mut a.look);
+    crate::agents::launch::apply(&mut a, raw, false, crate::last_switch_in(raw, "people-capsules").unwrap_or(false));
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;
     crate::drive_switches::launch(raw);

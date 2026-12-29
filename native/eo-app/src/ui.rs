@@ -550,7 +550,9 @@ pub(crate) fn apply_feature_overrides_with(
             eo_agents::feed::set_personal_space(v);
             eo_render::agents::set_people_shading(v);
             eo_render::agents::set_people_bounce(v);
-            eo_render::agents::set_people_capsules(v);
+            if !cli_has_any(raw, &["--people-capsules", "--no-people-capsules"]) {
+                eo_render::agents::set_people_capsules(v);
+            }
             eo_render::agents::set_people_lamps(v);
             eo_agents::motion::set_steady_heads(v);
             eo_agents::motion::set_more_idles(v);
@@ -1137,6 +1139,8 @@ impl Flags {
                 "--low-camera" | "--default-camera" => {}
                 "--no-real-stature" => {} // read by eo-data (stature.rs)
                 s if crate::site_options::SWITCHES.contains(&s) => {}
+                s if crate::agents::launch::VISUAL.contains(&s) => {}
+                "--people-capsules" | "--no-people-capsules" => {}
                 "--yard-detail" | "--no-yard-detail" | "--tree-crowns" | "--no-tree-crowns" | "--species-lod" | "--no-species-lod" => {} // main's `roofs_flags`
                 "--lot-surface" | "--no-lot-surface" | "--lot-oil" | "--no-lot-oil" | "--lot-cars" | "--no-lot-cars" | "--garage-structures" | "--no-garage-structures" | "--garage-excavation" | "--no-garage-excavation" | "--garage-lights" | "--no-garage-lights" | "--garage-deck-fill" | "--no-garage-deck-fill" | "--garage-enclosure" | "--no-garage-enclosure" | "--garage-cinematic" | "--no-garage-cinematic" | "--garage-grime" | "--no-garage-grime" | "--ref-lookdev" | "--no-ref-lookdev" | "--garage-deck-finish" | "--no-garage-deck-finish" | "--garage-floor" | "--no-garage-floor" | "--garage-floor-decals" | "--no-garage-floor-decals" | "--garage-patina" | "--no-garage-patina" | "--garage-arrows" | "--no-garage-arrows" | "--garage-pillars" | "--no-garage-pillars" | "--garage-bays" | "--no-garage-bays" | "--garage-recorded-levels" | "--no-garage-recorded-levels" | "--garage-cores" | "--no-garage-cores" | "--garage-ceiling" | "--no-garage-ceiling" | "--kerb-stalls" | "--no-kerb-stalls" => {} // main: the car parks and garages
                 s if crate::SUBWAY_SWITCHES.contains(&s) => {} // main: underground stations (opt-in, `subway_flags`)
@@ -1351,6 +1355,7 @@ impl Flags {
             }
         }
         crate::flags::resolve_cli(raw, &mut args.look);
+        crate::agents::launch::apply(&mut args, raw, false, crate::last_switch_in(raw, "people-capsules").unwrap_or(false));
         crate::bus_livery_needs(&mut args);
         args.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut args.look);
         Ok(Flags { mode, args, raw: raw.to_vec(), apply })

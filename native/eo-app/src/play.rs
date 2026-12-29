@@ -223,15 +223,13 @@ pub struct PlayGlobals {
     people_space: Option<bool>,
     people_shading: Option<bool>,
     people_bounce: Option<bool>,
-    people_contact: Option<bool>,
-    people_capsules: Option<bool>,
+    pub(crate) people_capsules: Option<bool>,
     people_lamps: Option<bool>,
     people_motion: Option<bool>,
     people_idles: Option<bool>,
     people_gait: Option<bool>,
     hero_locomotion: Option<bool>,
     npc_hero_gait: Option<bool>,
-    hero_motions_cache: Option<bool>,
     // (the blind review of 2026-12-05) switches read by their own crates
     kit_relief: Option<bool>,
     night_light: Option<bool>,
@@ -275,8 +273,8 @@ impl PlayGlobals {
             crash_crumple, car_decals, car_surfaces, car_day_glass, struck_joints, all_drivers, parked_knock,
             traffic_street_plan, traffic_incidents, traffic_emergencies, injury_fx, crowd, people_groups,
             people_crosswalks, people_windows, people_stagger, people_evening, people_space, people_shading,
-            people_bounce, people_contact, people_capsules, people_lamps, people_motion, people_idles,
-            people_gait, hero_locomotion, npc_hero_gait, hero_motions_cache, kit_relief, night_light,
+            people_bounce, people_lamps, people_motion, people_idles,
+            people_gait, hero_locomotion, npc_hero_gait, kit_relief, night_light,
             window_glass, tree_crowns, subway, subway_art, ferry_architecture, ferry_interior, transit_stops,
             transit_stop_furniture, corridor_plaza_arch, shop_depth,
         );
@@ -440,7 +438,6 @@ impl PlayGlobals {
         if let Some(v) = self.people_space { eo_agents::feed::set_personal_space(v); }
         if let Some(v) = self.people_shading { eo_render::agents::set_people_shading(v); }
         if let Some(v) = self.people_bounce { eo_render::agents::set_people_bounce(v); }
-        if let Some(v) = self.people_contact { eo_render::agents::set_people_contact(v); }
         if let Some(v) = self.people_capsules { eo_render::agents::set_people_capsules(v); }
         if let Some(v) = self.people_lamps { eo_render::agents::set_people_lamps(v); }
         if let Some(v) = self.people_motion { eo_agents::motion::set_steady_heads(v); }
@@ -448,7 +445,6 @@ impl PlayGlobals {
         if let Some(v) = self.people_gait { eo_agents::motion::set_realistic_gait(v); }
         if let Some(v) = self.hero_locomotion { eo_agents::hero_locomotion::set_enabled(v); }
         if let Some(v) = self.npc_hero_gait { eo_agents::npc_gait::set_enabled(v); }
-        if let Some(v) = self.hero_motions_cache { eo_agents::cmu_retarget::set_cache_enabled(v); }
         if let Some(v) = self.kit_relief { eo_kit::relief::set_enabled(v); }
         if let Some(v) = self.night_light { eo_sky::night::set_night_light(v); }
         if let Some(v) = self.window_glass { eo_render::hybrid_rooms::set_window_glass(v); }
@@ -625,7 +621,6 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
         globals.apply();
         eo_agents::npc_live_motion::set_enabled(args.agents && args.npc.live_motion);
         eo_render::agents::set_npc_realism(args.agents && args.npc.realism);
-        if args.npc.daily {eo_render::agents::set_npc_fade(true);}
         eo_water::tide::set_on(opts.real_tide);
         eo_water::tide::set_clock(eo_look::sun::day_of_year(), args.time_of_day);
         let mut before_settings = crate::switch_census::activation::values(&args, raw);
@@ -1938,8 +1933,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-people-shading" => g.people_shading = Some(false),
             "--people-bounce" => g.people_bounce = Some(true),
             "--no-people-bounce" => g.people_bounce = Some(false),
-            "--people-contact" => g.people_contact = Some(true),
-            "--no-people-contact" => g.people_contact = Some(false),
+            s if crate::agents::launch::VISUAL.contains(&s) => {}
             "--people-capsules" => g.people_capsules = Some(true),
             "--no-people-capsules" => g.people_capsules = Some(false),
             "--people-lamps" => g.people_lamps = Some(true),
@@ -2024,7 +2018,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-hero-locomotion" => g.hero_locomotion = Some(false),
             "--npc-hero-gait" => g.npc_hero_gait = Some(true),
             "--no-npc-hero-gait" => g.npc_hero_gait = Some(false),
-            "--no-hero-motions-cache" => g.hero_motions_cache = Some(false),
             "--facade-weather" | "--no-facade-weather"
             | "--canyon-glass" | "--no-canyon-glass" | "--far-relief" | "--no-far-relief" | "--facade-patina" | "--no-facade-patina" | "--drip-grime" | "--no-drip-grime"
             | "--window-depth" | "--no-window-depth"
@@ -2248,6 +2241,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     crate::bus_livery_needs(&mut a);
     o.vehicle.validated()?;
     crate::flags::resolve_cli(raw, &mut a.look);
+    let fade = a.npc.daily;
+    crate::agents::launch::apply(&mut a, raw, fade, g.people_capsules.unwrap_or(false));
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     crate::drive_switches::launch(raw);
     // The play look drives with the weighted camera (the boom trails, the lens rides its
