@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1643,
-  "names": 2804,
+  "features": 1642,
+  "names": 2802,
   "kill_only": 320,
   "opt_in_only": 162,
-  "both_forms": 1161,
+  "both_forms": 1160,
   "play_look_on": 284,
   "refused": 31,
   "other_program": 24,
@@ -35,7 +35,7 @@
   "SU": 24,
   "TE": 54,
   "VG": 138,
-  "VH": 90,
+  "VH": 89,
   "WA": 80
  },
  "census": {
@@ -2248,12 +2248,14 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-data",
     "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-data/src/drive_next.rs",
     "native/eo-render/src/rt_scene/lumen_evidence.rs"
    ],
    "read": true,
@@ -5185,10 +5187,12 @@
    "stream": "GA",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-data"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-data/src/drive_next.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -5543,42 +5547,6 @@
    "status": []
   },
   {
-   "feature": "car-drive-feel",
-   "on": "--car-drive-feel",
-   "off": "--no-car-drive-feel",
-   "form": "both",
-   "stream": "VH",
-   "stream_by": "name",
-   "crates": [
-    "eo-data"
-   ],
-   "files": [
-    "native/eo-data/src/drive_next.rs"
-   ],
-   "read": true,
-   "read_by": "module",
-   "play_look_default": null,
-   "added": "2026-12-26",
-   "added_commit": "cbc6ecaa",
-   "parser": {
-    "--car-drive-feel": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
-    },
-    "--no-car-drive-feel": {
-     "main": "accepted",
-     "main_play_look": "accepted",
-     "play": "accepted",
-     "net": "accepted",
-     "ui": "accepted"
-    }
-   },
-   "status": []
-  },
-  {
    "feature": "car-eye-flow",
    "on": "--car-eye-flow",
    "off": "--no-car-eye-flow",
@@ -5740,6 +5708,7 @@
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/drive_switches.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
@@ -5964,14 +5933,10 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-data",
-    "eo-player",
-    "eo-render"
+    "eo-data"
    ],
    "files": [
-    "native/eo-data/src/drive_next.rs",
-    "native/eo-player/src/car_lights.rs",
-    "native/eo-render/src/lamp_beams.rs"
+    "native/eo-data/src/drive_next.rs"
    ],
    "read": true,
    "read_by": "module",
@@ -6192,6 +6157,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/drive_switches.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs"
@@ -9215,6 +9181,7 @@
    "stream_by": "crate",
    "crates": [
     "eo-app",
+    "eo-data",
     "eo-server"
    ],
    "files": [
@@ -9222,6 +9189,7 @@
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-data/src/drive_next.rs",
     "native/eo-server/src/main.rs"
    ],
    "read": true,
@@ -12150,14 +12118,10 @@
    "stream": "DA",
    "stream_by": "crate",
    "crates": [
-    "eo-data",
-    "eo-player",
-    "eo-render"
+    "eo-data"
    ],
    "files": [
-    "native/eo-data/src/drive_next.rs",
-    "native/eo-player/src/car_lights.rs",
-    "native/eo-render/src/lamp_beams.rs"
+    "native/eo-data/src/drive_next.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -28597,10 +28561,13 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-data"
    ],
    "files": [
-    "native/eo-app/src/measured.rs"
+    "native/eo-app/src/measured.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-data/src/drive_next.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -37601,6 +37568,7 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-data",
     "eo-landmarks",
     "eo-render"
    ],
@@ -37610,6 +37578,7 @@
     "native/eo-app/src/play.rs",
     "native/eo-app/src/props/fig_views.rs",
     "native/eo-app/src/props/inventory.rs",
+    "native/eo-data/src/drive_next.rs",
     "native/eo-landmarks/src/palace.rs",
     "native/eo-render/src/cc0.rs",
     "native/eo-render/src/look.rs",
@@ -37644,6 +37613,7 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-data",
     "eo-landmarks",
     "eo-render"
    ],
@@ -37652,6 +37622,7 @@
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/switch_census.rs",
+    "native/eo-data/src/drive_next.rs",
     "native/eo-landmarks/src/palace.rs",
     "native/eo-landmarks/src/towers.rs",
     "native/eo-landmarks/src/towers/portico.rs",
@@ -53832,10 +53803,12 @@
    "stream": "GA",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-data"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-data/src/drive_next.rs"
    ],
    "read": true,
    "read_by": "direct",
