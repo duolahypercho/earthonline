@@ -3,6 +3,7 @@
 
     python3 scripts/world-data/layer_manifest.py build   # writes public/data/sf/LAYERS.json
     python3 scripts/world-data/layer_manifest.py check   # fails on a gap or a stale manifest
+    python3 scripts/world-data/layer_manifest.py refresh-notices native/eo-agents/data/car-trim.json
 
 For each data file under public/data/<place>/ (each building-metadata pack
 counts as one layer, its index.json its notice) a row holds: its bytes and
@@ -306,8 +307,37 @@ def git_show(ref: str, path: Path) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
+def refresh_notices(paths: list[Path], native: Path = NATIVE) -> None:
+    """Update only the named outputs of reviewed crate tables. Never infer source or licence."""
+    changes = {}
+    for path in paths:
+        p = path.resolve(strict=True)
+        if not p.is_relative_to(native) or not p.match("eo-*/data/*.json"):
+            raise ValueError(f"Expected a native crate data table: {path}")
+        notice = notice_for(p)
+        if not notice or notice.is_symlink():
+            raise ValueError(f"Supply a source and licence notice first: {path}")
+        text = changes.get(notice, notice.read_text())
+        if not any(re.search(pattern, text) for _, pattern in LICENCES):
+            raise ValueError(f"No licence in {notice}")
+        row = f"Output sha256: {sha256(p)} ({p.name})"
+        match = rf"^Output (?:sha256|SHA-256): [0-9a-f]{{64}} \({re.escape(p.name)}\)$"
+        updated, count = re.subn(match, row, text, flags=re.MULTILINE)
+        if count > 1 or (not count and f"({p.name})" in text):
+            raise ValueError(f"Ambiguous output for {p.name} in {notice}")
+        changes[notice] = updated if count else text.rstrip() + "\n\n" + row + "\n"
+    for notice, text in changes.items():
+        if notice.read_text() != text:
+            notice.write_text(text)
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "build"
+    if cmd == "refresh-notices":
+        if len(argv) < 3:
+            raise SystemExit("Name each reviewed crate data file to update")
+        refresh_notices([Path(arg) for arg in argv[2:]])
+        return 0
     man = build()
     out = DATA / "sf" / "LAYERS.json"
     if cmd == "build":
