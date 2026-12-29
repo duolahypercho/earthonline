@@ -1461,7 +1461,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             // plus `--species-lod` (applied in `roofs_flags`).
             "--yard-detail" | "--no-yard-detail" => g.yard_detail = Some(s == "--yard-detail"),
             "--tree-crowns" | "--no-tree-crowns" | "--species-lod" | "--no-species-lod" => {}
-            s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
+            s if crate::environment_options::local(s) => {}
             s if eo_landmarks::vegetation::GRASS2_SWITCHES.contains(&s) || eo_landmarks::vegetation::GRASS3_SWITCHES.contains(&s) => {} // read by its crate (the grass passes)
             s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by its crate (the near-plant detail pass)
             "--open-scrub" => {} // read by eo-render (vegetation_models::open_scrub)

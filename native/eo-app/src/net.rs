@@ -691,7 +691,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
                 val()?;
             }
             "--low-camera" | "--default-camera" => {}
-            s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
+            s if crate::environment_options::visual(s) => {}
             "--no-external" => {} // main's `external_flag`
             eo_landmarks::palace::SWITCH | eo_landmarks::palace::CACHE_SWITCH | eo_landmarks::palace::CINEMATIC | eo_landmarks::palace::NO_CINEMATIC
             | eo_landmarks::palace::GARDEN | eo_landmarks::palace::NO_GARDEN

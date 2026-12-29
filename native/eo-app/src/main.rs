@@ -62,6 +62,7 @@ mod measured; // what normal play turns on because it was seen and timed (`--no-
 mod map_pois; // the map's marks: the garages (`--garage-structures`) and the underground railway (`--subway`)
 mod yards; // the measured rear-yard fences' block of the props arena (`--yard-detail`)
 mod site_options;
+mod environment_options;
 mod underpass; // the 7th & Harrison underpass's fences, in the same block (`--underpass-dressing`)
 mod dive_sites;
 mod environment;

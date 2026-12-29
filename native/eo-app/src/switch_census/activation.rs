@@ -201,7 +201,9 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let wind = args.look.water_features & water::FEAT_WIND != 0;
     let sky = &args.look.sky;
     let lighting = &args.look.lighting;
-    let lean = args.look.water_parts_off & eo_water::switches::LEAN == 0;
+    let parts = crate::environment_options::water_parts(raw, args.look.water_parts_off);
+    result.extend(crate::environment_options::options(raw, parts).map(|(k, v)| (k.to_owned(), v)));
+    let lean = parts & eo_water::switches::LEAN != 0;
     let facade = args.play_globals.as_ref().is_some_and(|g| g.facade_defaults());
     let mirrors = eo_render::rt_reflect::mirror::launched_in(raw);
     let (layers, turf) = eo_render::landmarks::lawn_options(raw);
@@ -256,7 +258,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("one-lawn", eo_render::one_lawn::asked(raw)),
         ("far-canopy", eo_render::farshore::far_canopy::from_args(raw)),
         ("measured-canopy", crate::props::lidar_trees::canopy_asked(raw)),
-        ("water-wind-texture", wind), ("water-lean", lean), ("water-detail", wind && lean),
+        ("water-wind-texture", wind), ("water-detail", wind && lean),
         ("underwater-habitats", args.underwater_habitats),
         ("canopy-shade", args.look.canopy_light),
         ("hill-relief", args.look.nature & eo_render::look::NATURE_HILL_RELIEF != 0),
@@ -398,6 +400,14 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("rail-riders", &["trains"]);
     needs.insert("muni-lrv4", &["trains"]);
     needs.insert("sward-light", &["turf-sward"]);
+    needs.insert("bridge-wire-sky", &["bridge-wires"]);
+    for name in ["paint-weathering", "concrete2", "leg-cells", "gg-matte"] {
+        needs.insert(name, &["bridge-finish"]);
+    }
+    for name in ["gg-fade", "gg-grime", "gg-underside"] {
+        needs.insert(name, &["bridge-finish", "paint-weathering"]);
+    }
+    needs.insert("gg-concrete-age", &["bridge-finish", "concrete2"]);
     needs.insert("bay-linear-lenses", &["bay-lower-lighting"]);
     needs.insert("bay-upper-lamp-alignment", &["bridge-members"]);
     needs.insert("east-span-optics", &["east-span-lighting"]);
@@ -463,6 +473,69 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_controls_follow_the_native_passes_and_water_mask() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::environment_controls_follow_the_native_passes_and_water_mask", || {
+            let read = |mode: &str, options: &str| {
+                let raw: Vec<_> = mode.split_whitespace().chain(options.split_whitespace()).map(String::from).collect();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look", "--ui", "--connect local"] {
+                let p = read(mode, "--sky-fit --overcast-measured --overcast-sky-light --deck-law --spectral-air");
+                for k in ["sky-fit", "overcast-measured", "overcast-sky-light", "deck-law", "spectral-air"] {
+                    assert_eq!(p[k], true, "{mode} {k}");
+                }
+                let p = read(mode, "--no-bridges4 --no-gg2-daylight --no-gg3-colour");
+                for k in ["bridge-wires", "bridge-curtain", "bridges3"] {
+                    assert_eq!(p[k], true, "{mode} {k}");
+                }
+                for k in ["bridges4", "bridge-crest", "gg3-bridge", "paint-brdf2", "gg-aging", "gg-fade",
+                    "ground-albedo", "cirrus", "measured-aerosol", "sun-spectrum2", "meter-highlights"] {
+                    assert_eq!(p[k], false, "{mode} {k}");
+                }
+                let p = read(mode, "--no-gg-grime --no-bridge-air --no-meter-highlights --sky-fit --no-sky-fit --overcast-sky-light --no-overcast-sky-light");
+                for k in ["bridge-air", "gg-grime", "meter-highlights", "sky-fit", "overcast-sky-light"] {
+                    assert_eq!(p[k], false, "{mode} {k}");
+                }
+                for k in ["bridge-night", "bridge-arch2", "gg-underside", "gg-aging", "cirrus", "sun-spectrum2"] {
+                    assert_eq!(p[k], true, "{mode} {k}");
+                }
+                let p = read(mode, "--no-bridge-detail");
+                assert_eq!(p["leg-cells"], false, "{mode}");
+                assert_eq!(p["bridge-finish"], true, "{mode}");
+            }
+            for mode in ["--play", "--play-look", "--ui"] {
+                let p = read(mode, "--no-gg3 --no-water-current");
+                for k in ["gg3-water", "gg3-colour", "gg3-bridge", "water-current", "wave-action", "bathymetry",
+                    "water-body2", "ppr-dash", "paint-weathering", "meter-highlights"] {
+                    assert_eq!(p[k], false, "{mode} {k}");
+                }
+                for k in ["gg2-water", "beach-profiles", "wave-depth", "coastal-waves", "sediment", "bridge-finish"] {
+                    assert_eq!(p[k], true, "{mode} {k}");
+                }
+                let p = read(mode, "--no-gg2-water --no-bridges2");
+                for (flag, _) in eo_water::switches::SWITCHES {
+                    let k = flag.trim_start_matches("--no-");
+                    if k != "gg3" { assert_eq!(p[k], false, "{mode} {k}"); }
+                }
+                assert_eq!(p["bridge-wire-sky"], false);
+                assert_eq!(p["gg3"], true);
+            }
+            for mode in ["--play", "--play-look"] {
+                let p = read(mode, "--no-water-physics --water-physics --no-wake-feedback --no-wave-depth");
+                assert_eq!(p["water-transport"], true);
+                assert_eq!(p["wave-depth"], false);
+                assert_eq!(p["wake-feedback"], false);
+                assert_eq!(p["wave-action"], true);
+                let p = read(mode, "--no-water-transport");
+                for k in ["wave-depth", "wave-action", "wind-history", "coastal-waves", "coastal-flow",
+                    "wake-feedback", "sediment", "water-transport"] {
+                    assert_eq!(p[k], false, "{mode} {k}");
+                }
+            }
+        });
+    }
 
     #[test]
     fn launch_reports_follow_geometry_room_and_light_dependencies() {
