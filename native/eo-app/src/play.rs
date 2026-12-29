@@ -282,6 +282,10 @@ impl PlayGlobals {
         );
     }
 
+    pub(crate) fn material_mask(&self) -> Option<u32> {
+        self.pbr_pipeline_mask
+    }
+
     pub(crate) fn facade_defaults(&self) -> bool {
         self.play_facade_defaults
     }
@@ -377,7 +381,7 @@ impl PlayGlobals {
         }
         let raw_env: Vec<String> = std::env::args().skip(1).collect();
         eo_render::pbr_pipeline::set_texture_pool_mb(eo_render::pbr_pipeline::pool_mb_from_args(&raw_env));
-        if let Some(m) = self.pbr_pipeline_mask {
+        if let Some(m) = self.material_mask() {
             eo_render::pbr_pipeline::set_mask(m);
         } else {
             eo_render::pbr_pipeline::set_from_args(&raw_env);

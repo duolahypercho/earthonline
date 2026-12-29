@@ -147,7 +147,10 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     result.insert("pbr-lighting".into(), materials.has(Pbr::LIGHTING));
     result.insert("pbr-maps".into(), materials.maps());
     result.insert("pbr-compression".into(), materials.maps() && !materials.has(Pbr::SKIP_COMPRESSION));
-    let pbr = eo_render::pbr_pipeline::mask_from_args(raw);
+    // The play profile builds the pipeline mask before the renderer starts.
+    // A raw-line parse alone loses every implicit material and geometry bit.
+    let pbr = args.play_globals.as_ref().and_then(|g| g.material_mask())
+        .unwrap_or_else(|| eo_render::pbr_pipeline::mask_from_args(raw));
     for (on, _, bit) in eo_render::pbr_pipeline::SWITCH_BITS {
         result.insert(on[2..].to_owned(), pbr & bit != 0);
     }
@@ -346,6 +349,36 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_profiles_match_the_applied_pipeline_in_play_and_capture() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::material_profiles_match_the_applied_pipeline_in_play_and_capture", || {
+            use eo_render::pbr_pipeline as pbr;
+            for mode in ["--play", "--play-look"] {
+                let check = |extra: &[&str]| {
+                    let start: Vec<String> = std::iter::once(mode).chain(extra.iter().copied()).map(String::from).collect();
+                    let report = profile(&start).unwrap();
+                    let mut raw = measured::launch_line(&start, || false).unwrap_or_else(|| start.clone());
+                    let args = if mode == "--play" {
+                        crate::play::census_start(&mut raw).unwrap().0
+                    } else {
+                        crate::parse_args_from(&raw).unwrap()
+                    };
+                    args.play_globals.as_ref().expect("play look").apply();
+                    for (on, _, bit) in pbr::SWITCH_BITS {
+                        assert_eq!(report["resolved"][&on[2..]], pbr::mask() & bit != 0, "{start:?} {on}");
+                    }
+                    pbr::mask()
+                };
+                assert_eq!(check(&[]) & pbr::PLAY_DEFAULT_MASK, pbr::PLAY_DEFAULT_MASK);
+                for (_, off, bit) in pbr::PLAY_DEFAULT_SWITCH_BITS {
+                    assert_eq!(check(&[off]) & pbr::PLAY_DEFAULT_MASK, pbr::PLAY_DEFAULT_MASK & !bit, "{mode} {off}");
+                }
+                assert_ne!(check(&["--scan-colour"]) & pbr::BIT_SCAN_COLOUR, 0);
+                assert_eq!(check(&[]) & pbr::BIT_SCAN_COLOUR, 0);
+            }
+        });
+    }
 
     #[test]
     fn street_controls_select_the_same_shader_bits_in_play_and_capture() {
