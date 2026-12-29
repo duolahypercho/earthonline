@@ -14,6 +14,16 @@
   },
   {
     "features": [
+      "aaa-buildings"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Play and High or Hyper select the full set unless a layer is switched off.",
+    "reason": "The building preset combines independent lighting and surface layers. Saved quality respects explicit exclusions.",
+    "test": "native/eo-app/src/ui.rs#saved_graphics_keep_explicit_building_layers_and_quality_choices"
+  },
+  {
+    "features": [
       "adapt-glare"
     ],
     "owner": "eo-render",
@@ -34,6 +44,16 @@
     "condition": "",
     "reason": "The normal camera meters its scene and adapts exposure. The generated switches now appear in the registry.",
     "test": "native/eo-app/src/flags.rs#table_has_every_live_flag_once_and_actual_parameters_map_to_it"
+  },
+  {
+    "features": [
+      "adaptive-glass"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Adaptive sampling is a separate choice for traced glass.",
+    "test": "native/eo-render/src/rt_reflect.rs#adaptive_glass_switch_is_explicit_and_last_wins"
   },
   {
     "features": [
@@ -930,6 +950,22 @@
   },
   {
     "features": [
+      "building-clouds",
+      "night-indigo",
+      "skyline-aerial",
+      "skyline-bounce",
+      "skyline-brdf",
+      "skyline-detail",
+      "skyline-field"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Applies to buildings in the play look and at High or Hyper.",
+    "reason": "Each building lighting layer keeps its own bit when the preset changes.",
+    "test": "native/eo-app/src/switch_census/activation.rs#building_layers_use_the_same_masks_and_prerequisites_as_the_renderer"
+  },
+  {
+    "features": [
       "bulb-light"
     ],
     "owner": "eo-render",
@@ -1162,6 +1198,19 @@
     "condition": "Compare a thick crown with an isolated tree and a covered walkway.",
     "reason": "Leaf transmission affects both tree light and ground shadows.",
     "test": "native/eo-render/src/crown_shade.rs#crown_shade_cuts_the_sun_through_deep_leaves_and_the_limbs"
+  },
+  {
+    "features": [
+      "canyon-glass",
+      "facade-glass",
+      "facade-patina",
+      "facade-weather"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Applies to eligible walls and windows in the play look or at High or Hyper.",
+    "reason": "Facade layers follow the building preset and keep their own launch overrides.",
+    "test": "native/eo-app/src/switch_census/activation.rs#building_layers_use_the_same_masks_and_prerequisites_as_the_renderer"
   },
   {
     "features": [
@@ -1710,6 +1759,16 @@
   },
   {
     "features": [
+      "city-classes"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires compatible draw buffers and device capabilities. Bounded draws take precedence.",
+    "reason": "The renderer can batch city draws by surface class.",
+    "test": "native/eo-render/tests/lab_rebuild.rs#rebuilt_city_classes_draw_the_same_frame"
+  },
+  {
+    "features": [
       "city-clusters"
     ],
     "owner": "eo-render",
@@ -1717,6 +1776,17 @@
     "condition": "Verify depth coverage and a continuous drive across several cells before changing policy.",
     "reason": "The cluster path changes visibility at cell boundaries.",
     "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+  },
+  {
+    "features": [
+      "city-glass",
+      "volume-classes"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires city classes and visible glass or interior volumes. Replicated cities use the shared volume path.",
+    "reason": "Eligible glass and interior surfaces keep separate draw groups.",
+    "test": "native/eo-app/src/switch_census/activation.rs#building_layers_use_the_same_masks_and_prerequisites_as_the_renderer"
   },
   {
     "features": [
@@ -2294,6 +2364,16 @@
   },
   {
     "features": [
+      "daylight-highlights"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Daytime highlight treatment remains a deliberate camera choice.",
+    "test": "native/eo-render/src/metal_energy_tests.rs#daylight_highlights_camera_pipelines_validate"
+  },
+  {
+    "features": [
       "daylight-shoulder"
     ],
     "owner": "eo-render",
@@ -2538,6 +2618,16 @@
   },
   {
     "features": [
+      "drip-grime"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires eligible exterior walls with the material layers enabled.",
+    "reason": "Facade runoff combines with the weathering and patina layers.",
+    "test": "native/eo-render/src/lighting.rs#drip_grime_composes_with_the_patina_and_the_weather"
+  },
+  {
+    "features": [
       "drive-boat"
     ],
     "owner": "eo-app",
@@ -2675,6 +2765,16 @@
   },
   {
     "features": [
+      "enclosed-light"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Verify the visible transition and leakage with the room geometry available.",
+    "reason": "The candidate room lighting needs a daylight and night doorway review.",
+    "test": "native/eo-render/src/interior_volumes.rs#enclosed_light_portal_keeps_closed_surfaces_sealed"
+  },
+  {
+    "features": [
       "enterable-houses"
     ],
     "owner": "eo-render",
@@ -2703,6 +2803,16 @@
     "condition": "Requires installed files. An explicit pack location still wins.",
     "reason": "Lookup checks the local optional pack directory when no folder was specified.",
     "test": "native/eo-data/src/external.rs#unset_or_empty_means_the_external_folder"
+  },
+  {
+    "features": [
+      "facade-clutter"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires generated buildings in the play look or a tier with clutter.",
+    "reason": "Near walls take the chosen amount of facade detail.",
+    "test": "native/eo-app/src/quality.rs#facade_clutter_comes_with_high_and_hyper_and_its_switch_wins"
   },
   {
     "features": [
@@ -2775,6 +2885,16 @@
   },
   {
     "features": [
+      "far-facades"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Keep out of normal play until the affected adapter compiles and renders the distant view.",
+    "reason": "The distant facade variant triggered a Metal compiler failure.",
+    "test": "native/eo-app/src/switch_census/activation.rs#building_layers_use_the_same_masks_and_prerequisites_as_the_renderer"
+  },
+  {
+    "features": [
       "far-fallback",
       "far-paint",
       "far-tree-density",
@@ -2834,6 +2954,16 @@
     "condition": "Requires far buildings and a night view.",
     "reason": "The distant layer lights tower floors and crowns at night.",
     "test": "native/eo-app/src/switch_census/activation.rs#scenery_controls_disable_each_tree_source_and_follow_the_far_layer"
+  },
+  {
+    "features": [
+      "far-relief"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare the distant skyline and its cost with the layer disabled.",
+    "reason": "The extra relief on distant roofs and walls has no accepted play comparison.",
+    "test": "native/eo-app/src/switch_census/activation.rs#building_layers_use_the_same_masks_and_prerequisites_as_the_renderer"
   },
   {
     "features": [
@@ -5647,10 +5777,10 @@
       "pane-grid"
     ],
     "owner": "eo-render",
-    "decision": "experimental",
-    "condition": "Inspect a fitted pane and a kit facade at multiple distances.",
-    "reason": "Fine window grids can overlap authored mullions.",
-    "test": "native/eo-render/src/hlod.rs#the_pane_grid_composes_and_is_as_before_without_it"
+    "decision": "conditional",
+    "condition": "Requires the window layout or a direct grid request.",
+    "reason": "Real windows provide the pane layout unless the grid is explicitly disabled.",
+    "test": "native/eo-app/src/switch_census/activation.rs#building_layers_use_the_same_masks_and_prerequisites_as_the_renderer"
   },
   {
     "features": [
@@ -6397,6 +6527,18 @@
     "condition": "",
     "reason": "The physical material defaults apply to play, connected play and captures. Explicit material choices still take precedence.",
     "test": "native/eo-app/src/main.rs#physical_materials_defaults_and_overrides_reach_every_viewer"
+  },
+  {
+    "features": [
+      "physical-portal-sky",
+      "tunnel-lamps",
+      "tunnel-portal-sky"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a tunnel and its lighting inputs.",
+    "reason": "The tunnel lighting uses the lamps and available sky at the entrance. Disabling portal light also disables its physical sky source.",
+    "test": "native/eo-app/src/switch_census/activation.rs#building_layers_use_the_same_masks_and_prerequisites_as_the_renderer"
   },
   {
     "features": [
@@ -8519,6 +8661,16 @@
   },
   {
     "features": [
+      "traced-windows"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires reflection support and a window in the traced scene.",
+    "reason": "Reflective windows can use the shared ray scene.",
+    "test": "native/eo-app/src/main.rs#the_traced_windows_switch_parses_in_every_mode"
+  },
+  {
+    "features": [
       "traffic-bend-braking"
     ],
     "owner": "eo-sim",
@@ -8853,6 +9005,16 @@
   },
   {
     "features": [
+      "tunnel-mouth-lighting"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The alternate entrance light is a separate choice for tunnel comparisons.",
+    "test": "native/eo-app/src/switch_census/activation.rs#building_layers_use_the_same_masks_and_prerequisites_as_the_renderer"
+  },
+  {
+    "features": [
       "tunnel-plant-clearance"
     ],
     "owner": "eo-app",
@@ -8870,6 +9032,16 @@
     "condition": "",
     "reason": "The threshold meter is an explicit comparison for illuminated tunnel entrances.",
     "test": "native/eo-render/src/structures.rs#the_portal_meter_follows_the_illuminated_threshold_through_dusk"
+  },
+  {
+    "features": [
+      "tunnels"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires structures and a surveyed tunnel.",
+    "reason": "The structures switch controls underground roads and tunnel geometry.",
+    "test": "native/eo-app/src/quality.rs#structures_and_tunnels_are_world_switches"
   },
   {
     "features": [
@@ -9419,6 +9591,16 @@
     "condition": "Verify wheel pivots during compression, steering and braking.",
     "reason": "Suspension travel must follow the physics corners on each registered vehicle.",
     "test": "native/eo-agents/src/feed.rs#wheel_travel_packs_each_corner_and_clamps"
+  },
+  {
+    "features": [
+      "whole-panes"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the pane grid and joinery or a direct request.",
+    "reason": "Window joinery keeps highlights together on each pane.",
+    "test": "native/eo-render/src/whole_panes.rs#it_comes_with_the_joinery_and_the_last_switch_wins"
   },
   {
     "features": [
