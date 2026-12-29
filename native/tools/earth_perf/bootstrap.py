@@ -180,7 +180,7 @@ def run_host(home, args, stack):
         env["EO_LIVE_RESUME_AT_START"] = "1"
         (home / "ab").mkdir(exist_ok=True)
         (home / "ab/hold").touch()
-    adapter = [sys.executable, "-I", TOOLS / "earth_perf_mcp.py", "--home", home, *offscreen,
+    adapter = [sys.executable, "-I", "-B", TOOLS / "earth_perf_mcp.py", "--home", home, *offscreen,
                "--live-restart", root, "--play", "--play-look", "--quality", quality,
                "--devlogs", "--no-audio", *args]
 
@@ -193,7 +193,7 @@ def run_host(home, args, stack):
     try:
         threading.Thread(target=finished, args=(host,), daemon=True).start()
         if sync:
-            watcher = subprocess.Popen([sys.executable, "-I", TOOLS / "earth_sync.py", "--home",
+            watcher = subprocess.Popen([sys.executable, "-I", "-B", TOOLS / "earth_sync.py", "--home",
                                         home, "--repo", repo, "watch"], cwd=root / "native")
             threading.Thread(target=finished, args=(watcher,), daemon=True).start()
         stopped.wait()
@@ -223,7 +223,7 @@ def main(args):
     if args == ["log"]:
         return subprocess.call(["tail", "-n", "40", log])
     if args == ["status"]:
-        return subprocess.call([sys.executable, "-I", TOOLS / "earth_sync.py", "--home", home, "status"])
+        return subprocess.call([sys.executable, "-I", "-B", TOOLS / "earth_sync.py", "--home", home, "status"])
     if args[:1] == ["--child"]:
         # The inherited descriptor holds the launch lock until this process exits.
         if (len(args) < 2 or not os.path.samefile(int(args[1]), home / "engine.pid")
@@ -265,6 +265,8 @@ def main(args):
 
 
 if __name__ == "__main__":
+    # Launching from a contributor checkout must leave its source tree untouched.
+    sys.dont_write_bytecode = True
     try:
         sys.exit(main(sys.argv[1:]))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
