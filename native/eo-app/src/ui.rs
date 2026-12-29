@@ -2578,7 +2578,10 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ctx.queue.submit([e.finish()]);
             }
             s.renderer.photo_mode.set(None);
-            ui_frames(&ctx, &mut ui, age_t0, 3, cw, ch);
+            // As in hud-play, let the driver's instruments finish coming in. One jump
+            // in time cannot do that because the HUD limits the fade per frame.
+            let driving = name == "hud-drive" && ui.hud.drive.is_some();
+            ui_frames(&ctx, &mut ui, age_t0, if driving { 30 } else { 3 }, cw, ch);
             if name == "clipper-tap" {
                 ui.clipper_kiosk_mut().set_preview_state(0.62, false);
             } else if name == "clipper-ready" {

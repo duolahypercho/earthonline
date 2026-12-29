@@ -460,25 +460,23 @@ impl Table {
 }
 
 /// `base`'s settings as they are now with `over` in place of its values, each checked as a live
-/// edit is. Unspecified engine values follow the same powertrain selection as the base car.
+/// edit is. A profile names its engine record explicitly, including on a body
+/// outside the closed player models. Keep that choice when those models share engines.
 pub(super) fn over(base: Car, body: &'static str, over: &Fields) -> Result<Settings> {
     let records = records();
     let (_, set) = records.sets().next().context("no vehicle records")?;
     let get = |id: &str| set.get(id).with_context(|| format!("no record {id}"));
-    let shared = Shared::read(get(ALL)?)?;
+    let mut shared = Shared::read(get(ALL)?)?;
+    shared.own_drive = true;
     let mut record = get(base.record())?.clone();
     for (name, value) in over {
         let p = record.params.get_mut(name).with_context(|| format!("{body}: no setting {name}"))?;
         p.accepts(value).with_context(|| format!("{body}: {name}"))?;
         p.value = value.clone();
     }
-    let engine = match &record.uses {
-        Some(used) if !shared.own_drive => get(used)?,
-        _ => &record,
-    };
     let mut edits = records.edits(&record.id);
     edits.extend(over.clone());
-    let reader = Reader { engine, engine_edits: records.edits(&engine.id), edits, ..Reader::new(&record) };
+    let reader = Reader { edits, ..Reader::new(&record) };
     let settings = Settings::read(base, reader, shared)?;
     Ok(Settings { profile: Some(body), ..settings })
 }
