@@ -162,22 +162,27 @@ fn seated_cloth_has_weave_and_creases_near_and_no_shimmer_far() {
     assert!(near > 0.002 && far < near / 2.0, "skin: {near} near, {far} far");
 }
 
-/// The people's module and receiver with the seat light as Metal source in `EO_MSL_DIR`, for
-/// `xcrun metal -c`: Apple's compiler has refused texts of this shader that naga takes.
+/// Validate both seated shaders on every platform. Apple builds also translate
+/// them to Metal. Set `EO_MSL_DIR` to keep the sources for `xcrun metal -c`.
 #[test]
-#[ignore = "writes files for Apple's compiler"]
 fn people_seat_light_metal_source() {
-    let dir = std::path::PathBuf::from(std::env::var("EO_MSL_DIR").expect("EO_MSL_DIR"));
     let f = profile(true, true);
     agents::with_seated_light(true, || {
         let forward = forward(f, true);
         let receiver = with_shader_features(f, || super::source(&forward)).unwrap();
         for (name, src) in [("people", &forward), ("people-receiver", &receiver)] {
             let m = wgpu::naga::front::wgsl::parse_str(src).unwrap();
-            let info = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&m).unwrap();
-            let opts = wgpu::naga::back::msl::Options { lang_version: (2, 4), ..Default::default() };
-            let msl = wgpu::naga::back::msl::write_string(&m, &info, &opts, &Default::default()).unwrap().0;
-            std::fs::write(dir.join(format!("{name}.metal")), msl).unwrap();
+            let _info = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&m).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            #[cfg(target_vendor = "apple")]
+            {
+                use wgpu::naga::back::msl;
+                let opts = msl::Options { lang_version: (2, 4), ..Default::default() };
+                let text = msl::write_string(&m, &_info, &opts, &Default::default()).unwrap().0;
+                if let Some(dir) = std::env::var_os("EO_MSL_DIR") {
+                    std::fs::write(std::path::PathBuf::from(dir).join(format!("{name}.metal")), text).unwrap();
+                }
+            }
         }
     });
 }
