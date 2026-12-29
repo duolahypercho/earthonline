@@ -408,6 +408,24 @@ pub struct Args {
 }
 
 impl Args {
+    fn set_signals(&mut self, on: bool) {
+        self.props2.set_signals(on);
+        self.look.sky.signal_spill = on;
+    }
+
+    // Install the selected models and optics once at world load. Parsing
+    // another launch profile must not change the running scene.
+    fn install_signals(&self) {
+        let signals = self.props && self.props2.signal_models;
+        eo_props::signal_models::set_signal_models(signals);
+        eo_render::props::set_signal_chroma(signals);
+        eo_render::props::set_signal_unlit(signals);
+        eo_render::props::set_signal_hold_all(signals);
+        eo_render::props::set_signal_unlit_look(signals);
+        eo_render::props::set_signal_bounce(signals);
+        eo_render::props::set_signal_light(self.props2.signal_light);
+    }
+
     fn moving_boats(&self) -> bool {
         self.props && self.look.water && self.props2.boat_motion()
     }
@@ -1346,16 +1364,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 }
             }
             // canonical group 14: traffic signals & furniture (`--signals` / `--no-signals`)
-            "--signals" | "--no-signals" => {
-                let on = s == "--signals";
-                a.props2.set_signals(on);
-                a.look.sky.signal_spill = on;
-                eo_render::props::set_signal_chroma(on);
-                eo_render::props::set_signal_unlit(on);
-                eo_render::props::set_signal_hold_all(on);
-                eo_render::props::set_signal_unlit_look(on);
-                eo_render::props::set_signal_bounce(on);
-            }
+            "--signals" | "--no-signals" => a.set_signals(s == "--signals"),
             // canonical group 16: foliage, palms & hills (`--foliage-light` / `--no-foliage-light`)
             "--foliage-light" => {
                 a.look.nature = eo_render::look::NATURE_ALL;
@@ -3689,10 +3698,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     eo_props::wall_meter::set_facade_clutter_active(args.facade_clutter > 0);
     // (`--grown-palms`, opt-in) before the corridor's palms and the props library.
     eo_props::palm_kinds::set_enabled(args.props && args.props2.grown_palms);
-    // the modelled signal heads (`--no-signal-models`): before the props manifest is read, as v2.
-    eo_props::signal_models::set_signal_models(args.props && args.props2.signal_models);
-    // the signal lenses as lights (`--no-signal-light`): before the props draw module is built.
-    eo_render::props::set_signal_light(args.props2.signal_light);
+    args.install_signals();
     // the vegetation programme's switches (`--crown-v2` .. `--legacy-leaf-hue`, `--leaf-diag`,
     // `--veg-baseline`): before the arbor cook, the furniture walk and the props modules.
     args.props2.veg.apply();

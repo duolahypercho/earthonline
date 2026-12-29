@@ -352,7 +352,9 @@ pub(crate) fn apply_feature_overrides_with(
             args.look.sky.luminaires = v;
             args.props2.luminaires = v;
             args.look.sky.rear_lamps = v;
-            args.look.sky.signal_spill = v;
+            if !cli_has_any(raw, &["--signals", "--no-signals"]) {
+                args.look.sky.signal_spill = v;
+            }
             args.look.sky.lit_rooms = v;
             args.look.sky.wire_light = v;
             if v {
@@ -431,11 +433,25 @@ pub(crate) fn apply_feature_overrides_with(
         }
     }
     if let Some(v) = f.signals_furniture {
-        if !cli_has_any(raw, &["--signals", "--no-signals", "--no-props", "--surveyed-furniture", "--no-surveyed-furniture", "--stand-ins", "--no-stand-ins"]) {
-            args.props2.surveyed_furniture = v;
-            args.props2.stand_ins = v;
-            args.props2.signal_models = v;
-            args.props2.sign_models = v;
+        if !cli_has_any(raw, &["--signals", "--no-signals", "--no-props", "--no-props2"]) {
+            // A stored group sits below individual command-line overrides.
+            let parsed = args.props2;
+            args.props2.set_signals(v);
+            if cli_has_any(raw, &["--signal-light", "--no-signal-light"]) {
+                args.props2.signal_light = parsed.signal_light;
+            }
+            if cli_has_any(raw, &["--wall-meter-model", "--no-wall-meter-model"]) {
+                args.props2.wall_meter_model = parsed.wall_meter_model;
+            }
+            if !cli_has_any(raw, &["--surveyed-furniture", "--no-surveyed-furniture"]) {
+                args.props2.surveyed_furniture = v;
+            }
+            if !cli_has_any(raw, &["--stand-ins", "--no-stand-ins"]) {
+                args.props2.stand_ins = v;
+            }
+            if !cli_has_any(raw, &["--signal-spill", "--no-signal-spill", "--night-photometry", "--no-night-photometry"]) {
+                args.look.sky.signal_spill = v;
+            }
         }
     }
     if let Some(level) = f.beaver_house.as_deref() {
@@ -1088,7 +1104,6 @@ impl Flags {
                 | "--sidewalk-blend" | "--no-sidewalk-blend"
                 | "--driveway-cuts" | "--no-driveway-cuts"
                 | "--real-paving" | "--no-real-paving"
-                | "--signals" | "--no-signals"
                 | "--street-trees" | "--no-street-trees"
                 | "--crowd" | "--no-crowd"
                 | "--people-gait" | "--no-people-gait"
@@ -1111,6 +1126,7 @@ impl Flags {
                 | "--grove-transmission" | "--no-grove-transmission"
                 | "--grove-ovate" | "--no-grove-ovate"
                 | "--nanite-city" | "--no-nanite-city" => {}
+                "--signals" | "--no-signals" => args.set_signals(s == "--signals"),
                 s if args.props2.parse_flag(s) => {}
                 s if eo_render::transport::is_switch(s) => {}
                 // read by main's `groundscale_flags`.
@@ -3725,6 +3741,58 @@ mod tests {
         let off = args(&["--ui"], Some(&stored("high", "off", "off"))).look;
         assert!(!live_look(&hi, &off).shadows);
         assert!(live_look(&off, &hi).shadows);
+    }
+
+    #[test]
+    fn signal_controls_keep_the_same_hardware_across_launchers_and_saved_settings() {
+        crate::switch_census::isolated_test(
+            "ui::tests::signal_controls_keep_the_same_hardware_across_launchers_and_saved_settings",
+            verify_signal_controls,
+        );
+    }
+
+    fn verify_signal_controls() {
+        use eo_render::props;
+        let hardware = |a: &Args, on: bool| {
+            let p = &a.props2;
+            for selected in [p.signal_models, p.signal_poles, p.arm_rise, p.arm_name_signs,
+                p.push_buttons, p.cabinet_model, p.pull_boxes, p.sign_models, p.sign_channels] {
+                assert_eq!(selected, on);
+            }
+        };
+        for (flag, on) in [("--no-signals", false), ("--signals", true)] {
+            let mut saved = Settings::default();
+            saved.features.signals_furniture = Some(!on);
+            let menu = args(&["--ui", flag], Some(&saved));
+            hardware(&menu, on);
+            assert_eq!(menu.look.sky.signal_spill, on);
+            hardware(&crate::parse_args_from(&line(&["--play-look", flag])).unwrap(), on);
+            hardware(&crate::net::parse_args_for_test(&line(&["--connect", "local", flag])).unwrap(), on);
+            let mut play = crate::play::parse_play_for_test(&line(&["--play", flag])).unwrap();
+            apply_play_settings(&saved, &line(&["--play", flag]), &mut play);
+            hardware(&play, on);
+            let saved_only = args(&["--ui"], Some(&saved));
+            hardware(&saved_only, !on);
+            assert_eq!(saved_only.look.sky.signal_spill, !on);
+            saved_only.install_signals();
+            let _other = crate::parse_args_from(&line(&["--play-look", flag])).unwrap();
+            assert_eq!(eo_props::signal_models::active().is_some(), !on);
+            for value in [props::signal_chroma(), props::signal_unlit(), props::signal_hold_all(),
+                props::signal_unlit_look(), props::signal_bounce(), props::signal_light()] {
+                assert_eq!(value, !on, "another parser changed the installed optics");
+            }
+        }
+        let mut saved = Settings::default();
+        saved.features.signals_furniture = Some(true);
+        let line_overrides = args(&["--ui", "--no-signal-light", "--no-signal-spill",
+            "--no-wall-meter-model", "--no-surveyed-furniture"], Some(&saved));
+        hardware(&line_overrides, true);
+        line_overrides.install_signals();
+        assert!(eo_props::signal_models::active().is_some() && !props::signal_light());
+        assert!(!line_overrides.props2.signal_light && !line_overrides.look.sky.signal_spill);
+        assert!(!line_overrides.props2.wall_meter_model && !line_overrides.props2.surveyed_furniture);
+        let old = args(&["--ui", "--no-props2"], Some(&saved));
+        assert!(!old.props2.signal_models && !old.props2.signal_poles && !old.props2.sign_models);
     }
 
     #[test]

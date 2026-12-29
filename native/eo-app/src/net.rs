@@ -637,11 +637,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-kit" => a.kit = false,
             "--no-models" => a.models = false,
             "--no-props" => a.props = false,
-            "--signals" | "--no-signals" => {
-                let on = s == "--signals";
-                a.props2.set_signals(on);
-                a.look.sky.signal_spill = on;
-            }
+            "--signals" | "--no-signals" => a.set_signals(s == "--signals"),
             "--street-trees" | "--no-street-trees"
             | "--boats" | "--no-boats" | "--boat-motion" | "--no-boat-motion" => {
                 a.props2.parse_flag(s);

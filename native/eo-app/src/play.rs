@@ -1431,13 +1431,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--signals" | "--no-signals" => {
                 let on = s == "--signals";
                 signals = Some(on);
-                a.props2.set_signals(on);
-                a.look.sky.signal_spill = on;
-                eo_render::props::set_signal_chroma(on);
-                eo_render::props::set_signal_unlit(on);
-                eo_render::props::set_signal_hold_all(on);
-                eo_render::props::set_signal_unlit_look(on);
-                eo_render::props::set_signal_bounce(on);
+                a.set_signals(on);
             }
             s if a.props2.parse_flag(s) => {}
             "--no-thread-priority" => a.perf.thread_priority = false, // hitch
