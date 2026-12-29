@@ -94,6 +94,17 @@ pub fn accepts(arg: &str) -> bool {
         || PAVING_FEEDBACK_SWITCHES.contains(&arg)
 }
 
+/// Shader requests before device, view and material availability are known.
+pub fn options_in(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+    SWITCHES.iter().map(|&flag| {
+        let key = flag.strip_prefix("--no-").expect("street exclusion");
+        (key, !args.iter().any(|arg| arg == flag))
+    }).chain([
+        ("street-asphalt-detail", asphalt_detail_requested(args.iter())),
+        ("vt-paving-feedback", paving_request(args.iter())),
+    ])
+}
+
 fn asphalt_detail_requested<S: AsRef<str>>(args: impl Iterator<Item = S>) -> bool {
     args.fold(false, |on, arg| match arg.as_ref() {
         "--street-asphalt-detail" => true,
