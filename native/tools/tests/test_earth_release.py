@@ -173,10 +173,15 @@ class Release(unittest.TestCase):
             ask.assert_not_called()
             self.assertEqual(run("Earth live READY\nEarth live READY"), 0)
             self.assertEqual(ask.call_count, 2)
+            actor = ask.call_args_list[0].args[1]
+            # The game's Live::touch accepts precisely 32 ASCII hex digits.
+            self.assertRegex(actor, r"^[a-f0-9]{32}\Z")
             for call, name in zip(ask.call_args_list, ("earth_features", "earth_status")):
-                self.assertEqual(call.args, (live, "release-proof", name, {}))
+                self.assertEqual(call.args, (live, actor, name, {}))
                 self.assertEqual(json.loads((self.root / f"{name}.json").read_text()),
                                  {"revision": "test", "rendering": renderer})
+            self.assertEqual(run("Earth live READY"), 0)
+            self.assertNotEqual(actor, ask.call_args.args[1])
             ask.return_value = {"rendering": {}}
             with self.assertRaisesRegex(ValueError, "did not report a renderer"):
                 run("Earth live READY")

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 
 from . import game, release
 
@@ -42,8 +43,9 @@ def mode(args):
 
 def inspect_play(live, report):
     """Record the renderer that presented the private proof's playable frame."""
+    actor = uuid.uuid4().hex
     for name in ("earth_features", "earth_status"):
-        reply = game.request(live, "release-proof", name, {})
+        reply = game.request(live, actor, name, {})
         if not isinstance(reply.get("rendering"), dict) or not reply["rendering"]:
             raise ValueError(f"{name} did not report a renderer")
         keys = ("revision", "presented_revision", "frame", "rendering")
