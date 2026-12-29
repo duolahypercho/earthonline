@@ -169,10 +169,13 @@ struct Cabin {
     gives: Vec<Give>,
 }
 
-/// The step back ([`Swing::step`]) keeps the body out of the opening door until about here.
+/// After the step back, fade the pose correction in at the same rate as
+/// the load on the shoulders. A faster fade snaps the free hand forward.
 const GIVE_FROM: f32 = 0.32;
-/// One give each 33 ms of the way in, and how often they are found and evened out again.
-const GIVES: usize = 43;
+const GIVE_FULL: f32 = GIVE_FROM + 0.08;
+/// Sample door clearance at the simulation tick interval so that the
+/// closing edge cannot travel a hand's width between two corrections.
+const GIVES: usize = ((1.0 - GIVE_FROM as f64) * CAR_ENTRY_SECONDS / eo_player::tuning::FIXED_STEP_S).ceil() as usize;
 const GIVE_ROUNDS: usize = 10;
 
 impl Cabin {
@@ -252,12 +255,16 @@ impl Cabin {
         let Some(leaf) = self.leaf else { return 0.0 };
         let people = eo_data::groundscale::people() as f32;
         let flip = Vec3::new(self.door.out.x.signum(), 1.0, 1.0);
-        (0..14).filter_map(|k| {
-            let phase = 0.2 + 0.013 * k as f32;
+        // At the fastest part of a swing the edge can travel several
+        // centimetres per tick. Check the space between end poses too.
+        let tick = (eo_player::tuning::FIXED_STEP_S / CAR_ENTRY_SECONDS / 4.0) as f32;
+        let swing = self.swing.open_from;
+        (0..=(0.245 / tick).ceil() as usize).filter_map(|k| {
+            let phase = swing + tick * k as f32;
             let (pose, turn, _, position) = self.posed(way, phase)?;
             let door = door_keep(self, way.car, way.world, position, self.swing.door(phase), phase, 1.0)?;
             [(pp::J_L_THIGH, 0.09), (pp::J_R_THIGH, 0.09), (pp::J_L_UARM, 0.07), (pp::J_R_UARM, 0.07), (pp::J_HEAD, 0.09)].into_iter()
-                .map(|(j, radius)| radius - 0.005 - leaf.gap(door.unswing.transform_point3(door.car.transform_point3(turn * pose.pos[j] * people)) * flip, 0.12)).reduce(f32::max)
+                .map(|(j, radius)| radius + door_clear::AIR - leaf.gap(door.unswing.transform_point3(door.car.transform_point3(turn * pose.pos[j] * people)) * flip, 0.12)).reduce(f32::max)
         }).fold(0.0_f32, f32::max)
     }
 
@@ -302,7 +309,7 @@ impl Cabin {
         let mut gives = vec![Give::default(); phases.len()];
         for _ in 0..GIVE_ROUNDS {
             for ((give, (pose, turn, grip, position)), &phase) in gives.iter_mut().zip(&poses).zip(&phases) {
-                let amount = occupants::smooth(GIVE_FROM, GIVE_FROM + 0.08, phase) * (1.0 - occupants::smooth(0.95, 1.0, phase));
+                let amount = occupants::smooth(GIVE_FROM, GIVE_FULL, phase) * (1.0 - occupants::smooth(0.95, 1.0, phase));
                 let Some(clear) = door_keep(self, car, world, *position, self.swing.door(phase), phase, amount) else { return };
                 *give = door_clear::more(pose.clone(), *turn, people, give.turned(back.inverse()), clear, *grip).turned(back);
             }
@@ -311,7 +318,7 @@ impl Cabin {
         #[cfg(test)]
         eprintln!("STEP and gives worked out in {:.1} ms", start.elapsed().as_secs_f64() * 1e3);
         // nothing at either end, where the clip goes on without it
-        self.gives = gives.iter().zip(phases).map(|(give, phase)| give.scaled(occupants::smooth(GIVE_FROM, GIVE_FROM + 0.06, phase) * (1.0 - occupants::smooth(0.95, 1.0, phase)))).collect();
+        self.gives = gives.iter().zip(phases).map(|(give, phase)| give.scaled(occupants::smooth(GIVE_FROM, GIVE_FULL, phase) * (1.0 - occupants::smooth(0.95, 1.0, phase)))).collect();
     }
 
     /// The inner pull, shut: the profile's, else inboard of the handle and nearer the hinge; then
@@ -476,16 +483,19 @@ fn door_grip(c: &Cabin, car: &eo_player::vehicle::Vehicle, world: &CollisionWorl
     let let_go = c.let_go();
     let inner = occupants::smooth(swing.close_from - 0.11, swing.close_from - 0.006, phase)
         * (1.0 - occupants::smooth(let_go, let_go + 0.07, phase));
-    // then that hand goes to the rim, ahead of the ribs, until the seated pose has it
-    let rim = occupants::smooth(let_go, let_go + 0.06, phase) * (1.0 - occupants::smooth(0.97, 1.0, phase));
-    if outer <= 0.0 && rim > inner && !mirrored && let Some(at) = c.rim {
-        return Some(Grip { right: false, at: (world_point(car, world, at) - position).as_vec3(), weight: rim, palm_up: false, lean: 0.0 });
-    }
     let (mark, weight) = if outer > 0.0 { (c.door.hand, outer) } else { (c.inner(), inner) };
+    let turned = c.door.opening.transform(swing.door(phase)).transform_point3(mark);
+    // Travel continuously from the inside pull to the rim. Switching targets
+    // halfway through release dropped the driver's hip lean in a single tick.
+    if phase >= let_go && !mirrored && let Some(rim) = c.rim {
+        let reach = occupants::smooth(let_go, (let_go + 0.07).min(0.99), phase);
+        let at = world_point(car, world, turned.lerp(rim, reach)) - position;
+        return Some(Grip { right: false, at: at.as_vec3(), weight: 1.0 - occupants::smooth(0.97, 1.0, phase),
+            palm_up: false, lean: swing.lean * (1.0 - reach) });
+    }
     if weight <= 0.0 {
         return None;
     }
-    let turned = c.door.opening.transform(swing.door(phase)).transform_point3(mark);
     // the lean-out comes and goes with the hand on the pull
     let lean = if outer > 0.0 { 0.0 } else { weight * swing.lean };
     Some(Grip { right: mirrored, at: (world_point(car, world, turned) - position).as_vec3(), weight, palm_up: outer > 0.0, lean })

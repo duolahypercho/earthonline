@@ -167,6 +167,12 @@ pub fn straighten(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], side: Side, 
 
 /// Aim the ball of the shoe at a footrest or pedal, bending the knee forwards.
 pub(crate) fn plant_shoe(sk: &BipSkeleton, pose: &mut crate::skeleton::Pose, side: Side, contact: Vec3, sign: f32) {
+    plant_shoe_lifted(sk, pose, side, contact, sign, 0.0);
+}
+
+/// For a foot crossing a sill, raise the knee with the foot. A fixed
+/// forward pole becomes ambiguous when the ankle reaches the hip's height.
+pub(crate) fn plant_shoe_lifted(sk: &BipSkeleton, pose: &mut crate::skeleton::Pose, side: Side, contact: Vec3, sign: f32, rise: f32) {
     let (p, q) = pose;
     let (hip, knee, foot) = (side.j("Thigh"), side.j("Calf"), side.j("Foot"));
     // Toe0 lies near the ball of the shoe, just above the platform.
@@ -179,7 +185,7 @@ pub(crate) fn plant_shoe(sk: &BipSkeleton, pose: &mut crate::skeleton::Pose, sid
         .distance(target)
         .clamp((l1 - l2).abs() + 0.001, (l1 + l2) * 0.999);
     let adj = (l1 * l1 + dist * dist - l2 * l2) / (2.0 * dist);
-    let pole = Vec3::new(sign * 0.14, 0.0, 1.0);
+    let pole = Vec3::new(sign * 0.14, rise / l1.max(0.01), 1.0);
     let bend = (pole - axis * pole.dot(axis)).normalize_or(Vec3::Z);
     let k = p[hip] + axis * adj + bend * (l1 * l1 - adj * adj).max(0.0).sqrt();
     let at = p[hip];
