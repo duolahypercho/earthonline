@@ -724,6 +724,57 @@ mod tests {
         src
     }
 
+    // Uniform sky and normal-incidence sunlight each supply unit radiance.
+    // Check the transmitted energy, blockers, untagged hits and the room boundary.
+    #[test]
+    fn interior_daylight_gpu_cloth_conserves_energy() {
+        let scene = crate::wgsl!("rt_scene.wgsl");
+        let mut src = wgsl_functions(&[
+            (scene, "rt_basis"), (scene, "rt_cosine"), (scene, "rt_cloth_daylight"),
+        ]);
+        src += r#"
+const LK_PI = 3.14159265;
+struct Camera { sun: vec3f, key_dir: vec4f, key: vec3f }
+struct Iv { seal_sky: f32, seal_sun: f32 }
+struct RtHit { n: vec3f, albedo: vec3f, cloth_ratio: f32 }
+var<private> look: Camera;
+var<private> inside: f32;
+var<private> shutter: bool;
+fn rt_iv_eval(p: vec3f) -> Iv { return Iv(inside, 0.); }
+fn rt_solar_transmission() -> f32 { return 1.; }
+fn rt_blocked(p: vec3f, d: vec3f, lo: f32, hi: f32) -> bool {
+    return shutter || d.z <= 0. || p.z <= 0.;
+}
+fn rt_sun_visible(p: vec3f, d: vec3f, hi: f32) -> f32 {
+    return select(1., 0., rt_blocked(p, d, 0., hi));
+}
+fn rt_sky_radiance(d: vec3f) -> vec3f { return vec3f(1.); }
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let i = 2u * (2u * id.y + id.x);
+    inside = f32(id.x);
+    shutter = id.y == 1u;
+    look.sun.y = 1.;
+    look.key_dir = vec4f(0., 0., 1., 1.);
+    look.key = vec3f(LK_PI);
+    var h = RtHit(vec3f(0., 0., -1.), vec3f(.37, .95, 0.), .20 / .37);
+    results[i] = vec4f(rt_cloth_daylight(h, vec3f(0.), 10.), 0.);
+    h.cloth_ratio = 0.;
+    results[i+1u] = vec4f(rt_cloth_daylight(h, vec3f(0.), 10.), 0.);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 2, 2) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            let mut expected = [0.; 8];
+            if i == 1 {
+                expected[0] = 0.40;
+                expected[1] = 0.10;
+            }
+            assert!(row.iter().zip(expected).all(|(x, y)| (*x - y).abs() < 0.0001), "{i} {row:?}");
+        }
+    }
+
     #[test]
     fn regional_shadows_use_the_supported_cut_without_changing_city_fades() {
         let base = RtShadowConfig::default();

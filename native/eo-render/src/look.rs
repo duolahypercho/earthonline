@@ -4441,6 +4441,7 @@ fn sf_select_receiver(
         "INTERIOR_VOLUMES" => f.interior_volumes_active() && iv_on,
         "INTERIOR_VOLUMES_AGENTS" => f.interior_volumes,
         "INTERIOR_VOLUMES_ALL" => f.interior_volumes_active(),
+        "INTERIOR_DAYLIGHT" => f.interior_volumes_active() && crate::sun_rule::interior_daylight(),
         // (`--path-trace`, `--realtime-pt`) real-time path tracing passes
         "PATH_TRACE" => f.path_trace,
         "PT_RESTIR_DI" => f.pt_restir_di,

@@ -501,19 +501,29 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (rt.prev_cam.w > 0.5) {
         let c = rt_pos(hp * 2);
         let world = c.xyz + rt.cam.xyz;
+// sf:INTERIOR_DAYLIGHT+
+        // The half-size trace samples full pixel 2q, whose centre is 2q+.5.
+        // Its previous texel coordinate is uv*halfSize-.25, not -.5.
+        // A quarter-texel drift each frame transports a bright curtain into
+        // an adjacent wall even when the eye and the light are stationary.
+        let room_history = rt_iv_eval(world + g.xyz * .01).seal_sky > .5;
+        let phase = select(.5, .25, room_history);
+// sf:INTERIOR_DAYLIGHT-
+        let phase = .5;
+// sf:end
         let clip = rt.prev_vp * vec4<f32>(world, 1.0);
         if (clip.w > 1e-4) {
             let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
             let dims = vec2<i32>(rt.size.xy);
 // sf:DRS-
-            let f = uv * vec2<f32>(dims) - 0.5;
+            let f = uv * vec2<f32>(dims) - phase;
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
             let expect = dot(world - rt.prev_cam.xyz, rt.prev_fwd.xyz);
 // sf:DRS+
             let packed_p = u32(max(rt.prev_fwd.w, 0.0) + 0.5);
             let pdims = select(dims, max(vec2<i32>(i32(packed_p & 4095u), i32(packed_p >> 12u)), vec2<i32>(1)), packed_p != 0u);
-            let f = uv * vec2<f32>(pdims) - 0.5;
+            let f = uv * vec2<f32>(pdims) - phase;
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
             let expect = dot(world - rt.prev_cam.xyz, rt.prev_fwd.xyz);
@@ -544,6 +554,12 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
                     continue;
                 }
+// sf:INTERIOR_DAYLIGHT+
+                // Reject parallel layers further apart than the projected
+                // half-res footprint, allowing for a grazing tangent plane.
+                if (room_history && abs(pg.w - expect) * abs(dot(g.xyz, normalize(world - rt.prev_cam.xyz)))
+                    > max(.004, 3. * expect * look.ao_params.y)) { continue; }
+// sf:end
                 let bw = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
                 hist = hist + textureLoad(rt_in_d, q, 0) * bw;
                 let prior = textureLoad(rt_in_e, q, 0);
@@ -583,6 +599,10 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                         if (ng.w >= 0.0 && abs(ng.w - g.w) < 0.06 * g.w + 0.25 && dot(ng.xyz, g.xyz) > 0.75) {
 // sf:RT_REFINE+
                         if (ng.w >= 0.0 && abs(ng.w - g.w) < n_ztol && dot(ng.xyz, g.xyz) > 0.75) {
+// sf:end
+// sf:INTERIOR_DAYLIGHT+
+                            if (room_history && abs(dot(rt_ray_rel(nq, ng.w) - c.xyz, g.xyz))
+                                > max(.004, 2. * g.w * look.ao_params.y)) { continue; }
 // sf:end
                             let s = textureLoad(rt_in_a, nq, 0);
                             m1 = m1 + s;

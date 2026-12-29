@@ -266,6 +266,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
     status["far_shade_by_ray"] = json!(eo_render::far_shade_by_ray::on());
+    status["interior_daylight"] = json!(eo_render::sun_rule::interior_daylight());
     status["sun_footprint"] = json!(eo_render::sun_rule::footprint_on());
     status["sun_clipmap"] = json!(eo_render::sun_rule::clipmap_on());
     status["sun_one_answer"] = json!(eo_render::sun_rule::one_answer_on());
@@ -530,6 +531,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--true-sunset".into(), "--no-true-sunset".into()));
     registered.insert(("--night-exposure".into(), "--no-night-exposure".into()));
     registered.insert(("--far-sun-shade".into(), "--no-far-sun-shade".into()));
+    registered.insert(("--interior-daylight".into(), "--no-interior-daylight".into()));
     registered.insert(("--sun-footprint".into(), "--no-sun-footprint".into()));
     registered.insert(("--sun-clipmap".into(), "--no-sun-clipmap".into()));
     registered.insert(("--sun-one-answer".into(), "--no-sun-one-answer".into()));
@@ -661,6 +663,12 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["interior-daylight"]["requires"] = json!([
+        "interior volumes", "--rt-shadows and --sun-footprint for shadow edges",
+        "--rt-gi for indirect light", "--light-field and --thin-cloth-light for fabric",
+    ]);
+    status["launch_switches"]["interior-daylight"]["restart_required"] = json!(true);
+    status["launch_switches"]["interior-daylight"]["default"] = json!(false);
     status["launch_switches"]["vt-paving-feedback"]["requires"] =
         json!(["--virtual-texturing", "a virtual paving scan", "street PBR paving taps"]);
     status["launch_switches"]["vt-paving-feedback"]["configured_for_city_shader"] =
@@ -1414,6 +1422,8 @@ mod tests {
         let pairs = crate::switch_census::play_switch_pairs();
         assert!(pairs.contains(&("--rt-gi".into(), "--no-rt-gi".into())));
         assert!(pairs.contains(&("--interior-volumes".into(), "--no-interior-volumes".into())));
+        let [on, off] = eo_render::sun_rule::DAYLIGHT_SWITCHES;
+        assert!(pairs.contains(&(on.into(), off.into())) && !is_live("interior_daylight"));
         assert!(SHADER_OPTIONS.iter().any(|(key, _)| *key == "rt_gi"));
         assert!(keys.contains(&"virtual_shadow_maps") && !is_live("virtual_shadow_maps"));
         assert!(pairs.contains(&("--virtual-shadow-maps".into(), "--no-virtual-shadow-maps".into())));

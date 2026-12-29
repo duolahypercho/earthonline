@@ -44,8 +44,23 @@ thread_local! {
     pub(crate) static CLIP_SCOPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+/// Interior receivers only. This changes the compiled ray-hit and history shaders.
+pub const DAYLIGHT_SWITCHES: [&str; 2] = ["--interior-daylight", "--no-interior-daylight"];
+
+pub fn interior_daylight() -> bool {
+    #[cfg(test)]
+    if DAYLIGHT_TEST.get() { return true; }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(DAYLIGHT_SWITCHES, std::env::args()))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DAYLIGHT_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn accepts(arg: &str) -> bool {
-    CLIPMAP_SWITCHES.contains(&arg) || FOOTPRINT_SWITCHES.contains(&arg) || ONE_ANSWER_SWITCHES.contains(&arg)
+    DAYLIGHT_SWITCHES.contains(&arg) || CLIPMAP_SWITCHES.contains(&arg) || FOOTPRINT_SWITCHES.contains(&arg) || ONE_ANSWER_SWITCHES.contains(&arg)
 }
 
 fn requested<S: AsRef<str>>(switches: [&str; 2], args: impl Iterator<Item = S>) -> bool {
@@ -105,6 +120,44 @@ mod tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+    }
+
+    #[test]
+    fn interior_daylight_is_opt_in_and_reversible() {
+        let [on, off] = DAYLIGHT_SWITCHES;
+        assert!(accepts(on) && accepts(off));
+        assert!(!requested(DAYLIGHT_SWITCHES, std::iter::empty::<&str>()));
+        assert!(requested(DAYLIGHT_SWITCHES, [off, on].into_iter()));
+        assert!(!requested(DAYLIGHT_SWITCHES, [on, off].into_iter()));
+    }
+
+    #[test]
+    fn interior_daylight_kernels_validate() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::{rt_gi, rt_shadow};
+        DAYLIGHT_TEST.set(true);
+        for light_field in [false, true] {
+            let f = ShaderFeatures {
+                rt_shadows: true, rt_gi: true, interior_volumes: true,
+                rt_refine: light_field, light_field, interior_pbr: true, surface_lighting: light_field,
+                dynamic_lighting: light_field, enclosed_light: light_field, radiance_cache: light_field,
+                ..ShaderFeatures::NONE
+            };
+            with_shader_features(f, || {
+                let shadow = rt_shadow::shader_source();
+                assert!(shadow.contains("let stratum = select("));
+                valid(&shadow);
+                let gi = rt_gi::shader_source();
+                assert_eq!(gi.contains("fn rt_cloth_daylight("), light_field);
+                assert!(gi.contains("let room_history"));
+                valid(&gi);
+                crate::lab::with_lab(|| {
+                    valid(&rt_gi::lumen_source(true, false));
+                    valid(&rt_gi::lumen_source(false, false));
+                });
+            });
+        }
+        DAYLIGHT_TEST.set(false);
     }
 
     /// The city shader and the far layer's, as `--aaa-buildings` with the far rings compiles them.
