@@ -7,7 +7,7 @@
 //! 2. Apple Metal simultaneous compilation & rendering of `people_hero` alongside
 //!    `agents_draw` with ALL heavy switches enabled (`--car-finish`, `--tunnels`,
 //!    `--soft-shadows`, `--look cinematic`, `--people-sss`, `--people-eyes`,
-//!    `--people-hair-hq`, `--people-morphs`, `--people-hd-head`, `--people-hero-cast`),
+//!    `--people-hair-hq`, `--people-morphs`, `--people-hd-head`),
 //!    in both single-sample TAA mode and 4x MSAA Alpha-to-Coverage mode.
 //! 3. Zero-cost bypass (`medium` default): `AgentsGpu::hero().is_none()` and 0 hero bytes.
 //! 4. GPU compute morph + 4-bone live skinning readback accuracy (fp16 deltas + orthonormal tangents).
@@ -21,7 +21,7 @@ use eo_render::agents;
 use eo_render::camera::Camera;
 use eo_render::look::{self, LookOptions, ShaderFeatures};
 use eo_render::people_hero::{
-    self, HERO_AGE_SHIFT, HERO_CLOTH_KIND_SHIFT, HERO_IFLAG_FRECKLES, HERO_IFLAG_HAS_HD_BODY, HERO_IFLAG_HERO_CAST, HERO_IFLAG_IS_MALE, HERO_IFLAG_MELANIN_SHIFT, HERO_IFLAG_MORPHS,
+    self, HERO_AGE_SHIFT, HERO_CLOTH_KIND_SHIFT, HERO_IFLAG_FRECKLES, HERO_IFLAG_HAS_HD_BODY, HERO_IFLAG_IS_MALE, HERO_IFLAG_MELANIN_SHIFT, HERO_IFLAG_MORPHS,
     HERO_IFLAG_STUBBLE, HERO_MAX_JOINTS, HERO_MORPH_WEIGHTS, HERO_NO_INDEX, HERO_ROLE_BROW_LASH, HERO_ROLE_CLOTH, HERO_ROLE_CORNEA_IRIS, HERO_ROLE_FACE_SKIN, HERO_ROLE_HAIR, HERO_ROLE_LIPS,
     HERO_ROLE_SCLERA, HERO_ROLE_SHIFT, HERO_VFLAG_CORNEA_SHELL, HERO_VFLAG_HD_BODY, HERO_VFLAG_MICRO_GROOM, HeroFrameUpload, HeroInstanceData, HeroMorphDelta, HeroMorphHeader, HeroPeopleFeatures,
     HeroSkinnedVertex, HeroStaticData, HeroVertexExtra, SSSS_OFFSETS, SSSS_WEIGHTS,
@@ -307,7 +307,7 @@ fn all_hero_shaders_validate_with_naga_in_all_feature_modes() {
 /// 2. Apple Metal compiler & GPU pipeline stress test: compiles and renders `people_hero`
 /// alongside `agents_draw` with ALL heavy switches enabled simultaneously (`--car-finish`,
 /// `--tunnels`, `--soft-shadows`, `--look cinematic`, `--people-sss`, `--people-eyes`,
-/// `--people-hair-hq`, `--people-morphs`, `--people-hd-head`, `--people-hero-cast`),
+/// `--people-hair-hq`, `--people-morphs`, `--people-hd-head`),
 /// in both single-sample TAA mode and 4x MSAA Alpha-to-Coverage mode!
 #[test]
 fn metal_compiles_people_hero_alongside_heavy_agents_draw_without_abort() {
@@ -380,7 +380,6 @@ fn metal_compiles_people_hero_alongside_heavy_agents_draw_without_abort() {
                     2,
                     HERO_NO_INDEX,
                     HERO_IFLAG_MORPHS
-                        | HERO_IFLAG_HERO_CAST
                         | HERO_IFLAG_IS_MALE
                         | HERO_IFLAG_HAS_HD_BODY
                         | HERO_IFLAG_STUBBLE
@@ -589,7 +588,11 @@ fn ssss_kernel_conserves_energy_and_matches_shader_constants() {
     assert!(on.contains("let hero_claimed = ag_hero_claimed(a, cls);") && on.contains("(hero_claimed && c == 0u)"), "the claim compiled in with it");
     let cam = include_str!("../src/look_cine_camera.wgsl");
     let off = with_shader_features(ShaderFeatures { camera: true, ..ShaderFeatures::NONE }, || sf_select(cam));
-    assert!(!off.contains("cine.bloom.z") && !off.contains("// sf:"), "the portrait focus compiled out without the hero");
+    // (a clip's own lens, eo-app --clip, has the same slots with a negative f-number)
+    assert!(
+        !off.contains("cine.bloom.w > 0.0") && !off.contains("deadzone_d") && !off.contains("// sf:"),
+        "the portrait focus compiled out without the hero"
+    );
     let on = with_shader_features(ShaderFeatures { camera: true, portrait_dof: true, ..ShaderFeatures::NONE }, || sf_select(cam));
     assert!(on.contains("cine.bloom.z > 0.0 && cine.bloom.w > 0.0"), "the portrait focus compiled in with it");
 }
@@ -643,10 +646,10 @@ fn marschner_hair_bsdf_is_finite_nonnegative_and_physically_behaved() {
     assert!(b_lum > k_lum * 5.0, "dual-scattering should keep blonde hair luminous vs black: blonde={b_lum:.4}, black={k_lum:.4}");
 }
 
-/// 8. Phase 1 Unified DNA shaders (`people_hero_probe`, `people_hero_strands`, `--portrait-dof`)
+/// 8. Phase 1 hero shaders (`people_hero_probe`, `people_hero_strands`, `--portrait-dof`)
 /// validate cleanly through Naga across both OFF and ALL feature configurations.
 #[test]
-fn phase1_dna_strand_and_probe_shaders_validate_with_naga() {
+fn phase1_hero_strand_and_probe_shaders_validate_with_naga() {
     use eo_render::{people_hero_probe, people_strands};
     let validate_wgsl = |name: &str, src: &str| {
         let module = wgpu::naga::front::wgsl::parse_str(src)
@@ -689,7 +692,7 @@ fn eohair_parser_roundtrip_and_distance_lod_thinning() {
     for v in [-0.1f32, 1.5, -0.1, 0.1, 1.8, 0.1, 0.12, 0.08, 0.05] {
         raw.extend_from_slice(&v.to_le_bytes());
     }
-    raw.extend_from_slice(&0u32.to_le_bytes()); // pad (72-byte header matching #207 / human_dna.rs)
+    raw.extend_from_slice(&0u32.to_le_bytes()); // pad (72-byte header for the strand file format)
     assert_eq!(raw.len(), 72);
 
     let s0 = EoHairStrand { tri_idx: 0, bary_u: 0.25, bary_v: 0.25, root_radius: 0.00018, tip_radius: 0.00005, stiffness: 0.35, clump_seed_mel: 0x80_42_0001, lod_priority: 0.1 };
@@ -738,8 +741,8 @@ fn eohair_parser_roundtrip_and_distance_lod_thinning() {
     assert!((irr[0] - 0.282095).abs() < 1e-4 && irr[1] > 0.0 && irr[2] > 0.0);
 }
 
-/// 10. End-to-end Apple Metal GPU test for Phase 1 Unified DNA:
-/// exercises `--human-dna`, `--strand-hair` (live GPU root triangle skinning + spring sim + 256x256 DOM +
+/// 10. End-to-end Apple Metal GPU test for Phase 1 hero:
+/// exercises `--strand-hair` (live GPU root triangle skinning + spring sim + 256x256 DOM +
 /// Marschner core & post-SSSS fringe draw), `--hero-probe` (6-face cold burst + 5 mips + SH9 readback),
 /// and `--portrait-dof` focus lock simultaneously with ZERO validation errors and finite HDR output!
 #[test]
@@ -807,7 +810,7 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
                     0,
                     2,
                     HERO_NO_INDEX,
-                    HERO_IFLAG_MORPHS | people_hero::HERO_IFLAG_HUMAN_DNA | (140 << HERO_IFLAG_MELANIN_SHIFT),
+                    HERO_IFLAG_MORPHS | (140 << HERO_IFLAG_MELANIN_SHIFT),
                 ],
                 physiology: [0.15, 0.40, 0.35, 0.25],
                 eye_target: [0.0, 1.62, 0.0, 0.0],
@@ -950,7 +953,7 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
 
 /// 11. Phase 2 pure math checks: decoupled `(skin_layer, body_layer)` bit packing (`#264`),
 /// exact BC3/BC5 mip-chain resolution inference, and two-pass fair-share strand budgeting
-/// for 16 simultaneous close-up DNA citizens (zero bald citizens!).
+/// for 16 simultaneous close-up subjects (zero bald citizens!).
 #[test]
 fn phase2_hd_layer_packing_bc_res_inference_and_fair_strand_budget() {
     use eo_render::people_strands::{
@@ -1013,7 +1016,7 @@ fn phase2_hd_layer_packing_bc_res_inference_and_fair_strand_budget() {
 
 /// 12. Phase 2 City-Wide Variety Scale-Out Apple Metal GPU test:
 /// verifies 12 skins + 26 decoupled wardrobe body layers (with 1K-proportional hair layers),
-/// 38 uploaded `.eohair` grooms (`f16x4` GPU packed), and 16 simultaneous distinct DNA citizens
+/// 38 uploaded `.eohair` grooms (`f16x4` GPU packed), and 16 simultaneous distinct subjects
 /// (64 active strand jobs across a 12 m wide showcase) with GPU compute readback confirming
 /// exact per-vertex `(skin_layer, body_layer)` decoding, zero bald heroes, zero Metal errors,
 /// and finite non-negative HDR output!
@@ -1115,7 +1118,7 @@ fn phase2_16_heroes_decoupled_hd_layers_and_38_grooms_on_metal() {
             ag.upload_strand_grooms(&grooms);
             assert_eq!(hero_gpu.strands().unwrap().groom_count(), 38);
 
-            // Stage 16 distinct Phase 2 DNA citizens across a 12 m showcase with 64 strand attachments!
+            // Stage 16 distinct subjects across a 12 m showcase with 64 strand attachments!
             let hero_mesh = lib.meshes[1];
             let hero_base_u32 = hero_mesh.base_vertex as u32;
             let mut instances = Vec::with_capacity(16);
@@ -1140,7 +1143,7 @@ fn phase2_16_heroes_decoupled_hd_layers_and_38_grooms_on_metal() {
                         slot,
                         2,
                         people_hero::pack_hd_layer(skin_l, Some(body_l)),
-                        HERO_IFLAG_MORPHS | HERO_IFLAG_HAS_HD_BODY | people_hero::HERO_IFLAG_HUMAN_DNA | (110 << HERO_IFLAG_MELANIN_SHIFT),
+                        HERO_IFLAG_MORPHS | HERO_IFLAG_HAS_HD_BODY | (110 << HERO_IFLAG_MELANIN_SHIFT),
                     ],
                     physiology: [0.1, 0.4, 0.2, 0.2],
                     eye_target: [x, 1.62, 0.0, 0.0],

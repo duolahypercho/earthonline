@@ -32,6 +32,7 @@ struct Surface { n: vec3f, rough: f32, albedo: vec3f, metal: f32, ao: f32, alpha
 struct Rig {
     cam_pos: vec4f, cam_fwd: vec4f, fog: vec4f, ao_params: vec4f,
     hemi_sky: vec4f, hemi_ground: vec4f, ambient: vec4f, sh: array<vec4f, 9>,
+    sources: vec4f,
 }
 struct Air { flags: vec4u, lights: vec4u, twi: vec4f, night: vec4f }
 struct View { copy_step: vec4f, cam_pos: vec4f }

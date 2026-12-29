@@ -159,6 +159,33 @@ pub struct CameraView {
     pub roll: f64,
 }
 
+/// What the walk's lens may not pass through.
+const LENS_MEETS: rapier3d::geometry::Group = layer::WORLD.union(layer::STREET).union(layer::VEHICLE).union(layer::BOAT);
+
+impl CameraView {
+    /// From this view, the walk's, to the body's own eye at `s` (0 to 1), as a threshold or the
+    /// first-person key moves the lens. It never leaves the head's side of a wall: the straight way
+    /// between the two went through the frame beside a door, and the picture was the wall's inside.
+    pub fn toward_eye(self, own: CameraView, s: f64, world: &CollisionWorld) -> CameraView {
+        if s >= 1.0 {
+            return own;
+        }
+        let way = self.eye.lerp(own.eye, s) - own.eye;
+        let far = way.length();
+        let clear = if far < 1e-3 {
+            0.0
+        } else {
+            world.lens_cast(own.eye, way / far, far, crate::camera::on_foot::SWEEP_RADIUS, LENS_MEETS, None).map_or(far, |(t, _)| t.min(far))
+        };
+        CameraView {
+            eye: own.eye + way.normalize_or_zero() * clear,
+            forward: self.forward.lerp(own.forward, s).normalize_or(own.forward),
+            body_visible: self.body_visible && s < 0.65 && clear > crate::camera::on_foot::MIN_VISIBLE_DISTANCE,
+            ..self
+        }
+    }
+}
+
 /// The camera probe against the collision world.
 pub struct WorldProbe<'a> {
     pub world: &'a CollisionWorld,
@@ -172,8 +199,8 @@ impl CameraProbe for WorldProbe<'_> {
             return None;
         }
         match radius {
-            Some(r) => self.world.sphere_cast(origin, direction, max_distance, r, self.filter, self.exclude).map(|(d, v)| ProbeHit { distance: d, soft: v }),
-            None => self.world.raycast(origin, direction, max_distance, self.filter, self.exclude).map(|h| ProbeHit { distance: h.distance, soft: h.vehicle }),
+            Some(r) => self.world.lens_cast(origin, direction, max_distance, r, self.filter, self.exclude).map(|(d, v)| ProbeHit { distance: d, soft: v }),
+            None => self.world.lens_ray(origin, direction, max_distance, self.filter, self.exclude).map(|h| ProbeHit { distance: h.distance, soft: h.vehicle }),
         }
     }
 }
@@ -246,6 +273,8 @@ pub struct Player {
     pub give_way: DVec3,
     /// The last step could not: a wall, furniture or a drop.
     pub give_way_stuck: bool,
+    /// A film's walker slides round someone it presses against. A player stops at them.
+    pub slides_past_people: bool,
     pub character: Character,
     pub momentum: Momentum,
     /// Camera yaw, the JS convention: forward = (sin yaw, 0, cos yaw).
@@ -274,6 +303,10 @@ pub struct Player {
     pub lift_shafts: Vec<crate::lift::ShaftState>,
     /// Interactive shaft index whose cab/threshold currently supports the player (`None` when outside).
     pub active_lift_shaft: Option<u8>,
+    /// Interactive shaft index whose cab/threshold currently supports the player (`None` when outside).
+    /// (`--train-boarding`) the train cars about, as drawn this frame, and the one the body is in.
+    train_cars: Vec<crate::train_cab::CarPose>,
+    pub aboard: Option<crate::train_cab::Aboard>,
     /// Active weather physics conditions (default dry & calm).
     pub weather: crate::weather::WeatherPhysics,
     /// The swimming switches (`--swim-*`; all off: the swim as before) and
@@ -318,6 +351,13 @@ pub struct Player {
     /// The drive camera's heading lag, lens spring and look-ahead (`DriveCamera::pose_feel`),
     /// and trauma shake on every camera, fed by the steps' hard landings and vehicle impacts.
     pub camera_feel: camera::feel::FeelSwitches,
+    /// Where the lens is between the chase view and the eye (`camera::view_blend`); the host's.
+    pub view_blend: Option<f64>,
+    /// The walking head in first person, and where the feet were for it (the host's).
+    pub head_bob: camera::HeadBob,
+    pub head_bob_feet: Option<DVec3>,
+    /// The head moves with the steps in first person (play; `--no-head-bob`).
+    pub head_bob_on: bool,
     drive_feel: camera::feel::DriveFeel,
     drive_feel_body: Option<RigidBodyHandle>,
     shake: camera::feel::Shake,
@@ -352,6 +392,12 @@ struct StepPoses {
 const BLEND_JUMP_M: f64 = 3.0;
 const BLEND_JUMP_RAD: f64 = 0.6;
 
+/// Metres to the right at which the road steps up onto a kerb (`height`: the surface that
+/// far to the right), found within 12 m.
+fn kerb_right(height: impl Fn(f64) -> f64) -> Option<f64> {
+    (6..240).map(|k| f64::from(k) * 0.05).find(|&s| (0.06..0.35).contains(&(height(s) - height(s - 0.1))))
+}
+
 impl Player {
     pub fn new(feet: DVec3, yaw: f64) -> Self {
         Self {
@@ -378,6 +424,9 @@ impl Player {
             lift: None,
             lift_shafts: Vec::new(),
             active_lift_shaft: None,
+            slides_past_people: false,
+            train_cars: Vec::new(),
+            aboard: None,
             weather: crate::weather::WeatherPhysics::default(),
             swim_options: Default::default(),
             swim_water: None,
@@ -401,6 +450,10 @@ impl Player {
             blend: StepPoses::default(),
             on_foot_trial: None,
             camera_feel: Default::default(),
+            view_blend: None,
+            head_bob: Default::default(),
+            head_bob_feet: None,
+            head_bob_on: false,
             drive_feel: Default::default(),
             drive_feel_body: None,
             shake: Default::default(),
@@ -519,8 +572,48 @@ impl Player {
         self.step_alpha().filter(|_| self.blend.feet.is_some() && self.ticks == self.blend.tick.wrapping_add(1))
     }
 
+    /// (`--train-boarding`) The cars about the body, posed as this frame draws
+    /// them. Once a frame, before the steps. A body aboard goes with its car,
+    /// and turns as it turns; a car not in the list keeps its last pose.
+    pub fn set_train_cars(&mut self, cars: Vec<crate::train_cab::CarPose>) {
+        if let Some(a) = &mut self.aboard
+            && let Some(car) = cars.iter().find(|c| c.id == a.car.id)
+        {
+            let turn = (car.heading() - a.car.heading() + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            a.car = car.clone();
+            self.yaw += turn;
+            self.facing_yaw += turn;
+            let (s, c) = turn.sin_cos();
+            (self.momentum.vx, self.momentum.vz) = (self.momentum.vx * c + self.momentum.vz * s, self.momentum.vz * c - self.momentum.vx * s);
+            let feet = a.feet();
+            self.character.teleport_feet(feet);
+        }
+        self.train_cars = cars;
+    }
+
+    /// (`--train-boarding`) The walk of a body aboard, in its car's frame.
+    fn walk_in_train(&mut self, lx: f64, lz: f64, m: f64, dx: f64, dz: f64, aim: bool, dt: f64) -> Option<crate::character::FloorStep> {
+        let a = self.aboard.as_mut()?;
+        let on = a.step(DVec3::new(dx, 0.0, dz), dt);
+        let (feet, relative) = (a.feet(), a.car.rotation * (a.local - a.before));
+        if !on {
+            self.aboard = None;
+        }
+        self.character.teleport_feet(feet);
+        self.character.vertical_velocity = 0.0;
+        self.character.support_velocity = DVec3::ZERO;
+        self.character.grounded = true;
+        self.finish_walk_locomotion(relative, feet, lx, lz, m, dx, dz, false, aim, dt);
+        None
+    }
+
     /// The feet drawn at the frame's time (`step_blend`; off: the feet).
     pub fn drawn_feet(&self) -> DVec3 {
+        // aboard, between the steps' places in the car, on the car as drawn
+        if let Some(a) = &self.aboard {
+            let t = self.step_alpha().unwrap_or(1.0);
+            return a.car.to_world(a.before.lerp(a.local, t));
+        }
         let now = self.character.feet();
         // The trial presents one exact fixed-step pose per accepted frame.
         // Keep the ordinary shared interpolation clock for the vehicles.
@@ -581,6 +674,45 @@ impl Player {
     pub fn spawn_vehicle(&mut self, world: &mut CollisionWorld, x: f64, z: f64, yaw: f64) -> usize {
         let y = world.surface_beside(self.character.feet(), x, z);
         self.spawn_vehicle_on(world, DVec3::new(x, y, z), yaw)
+    }
+
+    /// Where a car of `config` put at (x, z) heading `yaw` can stand: the first spot along that
+    /// heading, from the one asked outward to 24 m each way, whose body, tilted with the road,
+    /// meets no wall, tree or car. None: no such spot; the caller keeps the one asked.
+    /// (Parked cars of the streets stand down for the player's car and are not looked at.)
+    /// What was just loaded is met only after a physics step (`step_physics`).
+    pub fn free_car_spot(&self, world: &CollisionWorld, config: VehicleConfig, x: f64, z: f64, yaw: f64) -> Option<DVec3> {
+        let spec = config.spec();
+        let from = self.character.feet();
+        // over the kerbs and the road's own roll
+        const UNDER_M: f64 = 0.45;
+        let half_y = ((spec.height - UNDER_M) * 0.5).max(0.2);
+        let body = Cuboid::new(Vector::new((spec.width * 0.5 + 0.15) as f32, half_y as f32, (spec.length * 0.5 + 0.25) as f32));
+        let filter = QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::WORLD | layer::VEHICLE, InteractionTestMode::And));
+        // parked: the right-hand wheels a hand's width from the right-hand kerb, where there is one
+        let right = (-yaw.cos(), yaw.sin());
+        let kerb_at = |px: f64, pz: f64| kerb_right(|s| world.surface_beside(from, px + right.0 * s, pz + right.1 * s));
+        /// Tyre's outer half width past the wheel's middle, and the gap kept to the kerb, m.
+        const TYRE_M: f64 = 0.11;
+        const KERB_GAP_M: f64 = 0.22;
+        (0..=24).flat_map(|k| if k == 0 { vec![0.0] } else { vec![f64::from(k), -f64::from(k)] }).find_map(|along| {
+            let (mut px, mut pz) = (x + yaw.sin() * along, z + yaw.cos() * along);
+            if let Some(kerb) = kerb_at(px, pz) {
+                // (the step is found 0.05 to 0.1 m past the kerb's face)
+                let over = kerb - 0.07 - (spec.track_front * 0.5 + TYRE_M + KERB_GAP_M);
+                px += right.0 * over;
+                pz += right.1 * over;
+            }
+            let y = world.surface_beside(from, px, pz);
+            if !y.is_finite() || (y - from.y).abs() > 4.0 {
+                return None;
+            }
+            let datum = DVec3::new(px, y, pz);
+            let (_, rot) = spec.ground_pose(world, datum, yaw);
+            let centre = datum + rot * DVec3::new(0.0, UNDER_M + half_y, 0.0);
+            let pose = Pose::from_parts(Vector::new(centre.x as f32, centre.y as f32, centre.z as f32), rapier3d::math::Rotation::from_array(rot.as_quat().to_array()));
+            world.physics.intersect_shape(pose, &body, filter).next().is_none().then_some(datum)
+        })
     }
 
     /// Place a sedan on the surface nearest below `from` (x, reference
@@ -1172,6 +1304,13 @@ impl Player {
             lx /= m;
             lz /= m;
         }
+        // pressed against someone, a film's walk slides round them instead of sticking
+        let push = lx.hypot(lz);
+        if self.slides_past_people && push > 0.05 {
+            let people = crate::people_contact::people_about(world, self.character.feet(), 1.0);
+            let way = crate::people_contact::slide_past(glam::DVec2::new(lx, lz) / push, &people);
+            (lx, lz) = (way.x * push, way.y * push);
+        }
         let _ = self.character.set_crouched(world, input.crouch);
         let crouched = self.character.crouched;
         let sprint_forward = lx * self.yaw.sin() + lz * self.yaw.cos();
@@ -1265,6 +1404,13 @@ impl Player {
             dx = clamped.x - before.x;
             dz = clamped.z - before.z;
         }
+        // (`--train-boarding`) aboard the walk is the car's; an open doorway walked into takes a body in
+        if self.aboard.is_none() && !self.train_cars.is_empty() {
+            self.aboard = crate::train_cab::board(&self.train_cars, before, DVec3::new(dx, 0.0, dz));
+        }
+        if self.aboard.is_some() {
+            return self.walk_in_train(lx, lz, m, dx, dz, input.aim, dt);
+        }
         // a running escalator under a grounded body carries it along its belt, up or down the incline with it;
         // the walker's own stride on it is what is left
         let belt = if self.character.grounded { self.character.ride(world, world.buildings.decks.belt_velocity(before) * dt) } else { DVec3::ZERO };
@@ -1295,6 +1441,13 @@ impl Player {
             if (safe - cur).length_squared() > 1e-10 {
                 self.character.position.x += safe.x - cur.x;
                 self.character.position.z += safe.z - cur.z;
+            }
+        }
+        if !self.train_cars.is_empty() {
+            let at = self.character.feet();
+            let clear = crate::train_cab::keep_out(&self.train_cars, at, tuning::capsule::RADIUS_M);
+            if (clear - at).length_squared() > 1e-10 {
+                self.character.position += clear - at;
             }
         }
         let after = self.character.feet();
@@ -2025,7 +2178,7 @@ impl Player {
             (cy, _) => cy,
         };
         let mut probe = LiftDoorwayProbe {
-            inner: WorldProbe { world, exclude: None, filter: layer::WORLD | layer::STREET | layer::VEHICLE | layer::BOAT },
+            inner: WorldProbe { world, exclude: None, filter: LENS_MEETS },
             enclosure,
         };
         let pose: CameraPose = self.on_foot_cam.update(
@@ -2107,6 +2260,69 @@ mod tests {
         fn surface_tile(&self, _key: TileKey) -> Option<SurfaceMesh> {
             None
         }
+    }
+
+    /// Out of a room by a door 0.9 m wide, the walk's lens round the corner behind the wall: on the
+    /// whole way from the eye to it the lens stays on the head's side, with no wall within its own
+    /// size. It went straight through the frame, and the picture was the inside of the wall.
+    #[test]
+    fn the_lens_leaves_the_eye_without_a_wall_in_the_way() {
+        let mut cw = CollisionWorld::new(Arc::new(FlatGround), Arc::new(BuildingSet::empty()), 1);
+        cw.load_blocking(DVec3::ZERO, 40.0);
+        // the wall the door is in, along x at z 0, 0.2 m thick; the opening is x -0.45 to 0.45
+        for side in [-1.0, 1.0] {
+            let jamb = ColliderBuilder::cuboid(1.5, 1.5, 0.1).translation(Vector::new(side * 1.95, 1.5, 0.0)).collision_groups(InteractionGroups::new(layer::WORLD, Group::ALL, InteractionTestMode::And));
+            cw.physics.insert_collider(jamb, None);
+        }
+        cw.step_physics();
+        let own = CameraView { eye: DVec3::new(0.0, 1.62, 0.15), forward: DVec3::Z, fov_deg: 60.0, body_visible: false, roll: 0.0 };
+        let walk = CameraView { eye: DVec3::new(-1.4, 1.7, -1.0), body_visible: true, ..own };
+        let in_wall = |p: DVec3| p.z.abs() < 0.1 + 0.1 && p.x.abs() > 0.45 - 0.1;
+        assert!((0..=100).any(|k| in_wall(walk.eye.lerp(own.eye, k as f64 / 100.0))), "the straight way meets the frame");
+        let mut out = 0f64;
+        for k in 0..=100 {
+            let v = walk.toward_eye(own, k as f64 / 100.0, &cw);
+            assert!(!in_wall(v.eye), "at {k}: {}", v.eye);
+            assert!(!v.body_visible || v.eye.distance(own.eye) > camera::on_foot::MIN_VISIBLE_DISTANCE, "at {k}: inside the head");
+            out = out.max(v.eye.distance(own.eye));
+        }
+        assert!(out > 0.2, "and it does leave: {out}");
+        // with nothing in the way it goes the whole way
+        let free = CameraView { eye: DVec3::new(0.0, 1.7, 2.4), ..walk };
+        assert!((free.toward_eye(own, 0.0, &cw).eye - free.eye).length() < 1e-9);
+        assert_eq!(free.toward_eye(own, 1.0, &cw).eye, own.eye);
+    }
+
+    #[test]
+    fn a_car_is_put_along_the_right_hand_kerb() {
+        // the road at 0, the walk 15 cm up from 3.2 m to the right; a ramp is no kerb
+        let kerb = kerb_right(|s| if s >= 3.2 { 0.15 } else { 0.0 }).expect("a kerb");
+        assert!((3.2..3.31).contains(&kerb), "{kerb}");
+        assert_eq!(kerb_right(|s| s * 0.05), None);
+        assert_eq!(kerb_right(|s| if s >= 3.2 { 1.0 } else { 0.0 }), None, "a wall is no kerb");
+    }
+
+    #[test]
+    fn a_car_is_put_clear_of_a_wall_along_its_heading() {
+        use crate::world::{BuildingSet, CollisionWorld, GroundProvider};
+        struct Flat;
+        impl GroundProvider for Flat {
+            fn ground_y(&self, _: f64, _: f64) -> f64 {
+                0.0
+            }
+        }
+        let mut cw = CollisionWorld::new(std::sync::Arc::new(Flat), std::sync::Arc::new(BuildingSet::empty()), 1);
+        cw.load_blocking(DVec3::ZERO, 64.0);
+        let p = Player::new(DVec3::ZERO, 0.0);
+        let config = VehicleConfig::default();
+        let open = p.free_car_spot(&cw, config, 4.0, 0.0, 0.0).expect("open ground");
+        assert!((open - DVec3::new(4.0, 0.0, 0.0)).length() < 0.05, "kept where asked: {open}");
+        let wall = ColliderBuilder::cuboid(2.0, 2.0, 1.0).translation(Vector::new(4.0, 2.0, 0.0)).collision_groups(InteractionGroups::new(layer::WORLD, Group::ALL, InteractionTestMode::And));
+        cw.physics.insert_collider(wall, None);
+        cw.step_physics();
+        let moved = p.free_car_spot(&cw, config, 4.0, 0.0, 0.0).expect("room along the road");
+        let half = config.spec().length * 0.5;
+        assert!((moved.x - 4.0).abs() < 1e-6 && moved.z.abs() > 1.0 + half, "still on the line, off the wall: {moved}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! (`--subway`) Underground Embarcadero Station life:
 //!
-//! 1. **Underground Commuters & Station Agents**: ~36–40 rigged Rocketbox adult
+//! 1. **Underground Commuters & Station Agents**: ~36–40 rigged MetaHuman adult
 //!    characters (`eo_agents::library::Library`) active only when `--subway` is
 //!    enabled and the camera/player is within `ACTIVE_RADIUS_M` (160 m) of
 //!    Embarcadero Station (zero overhead elsewhere in San Francisco). Covers:
@@ -365,7 +365,7 @@ pub fn append_capture_commuters(
     sim_time: f64,
     out: &mut Vec<GpuAgent>,
 ) {
-    if !active_near(focus) || lib.meta.people_models.is_empty() {
+    if !active_near(focus) || lib.meta.resident_count() == 0 {
         return;
     }
     let lock = CAPTURE_ROSTER.get_or_init(|| RwLock::new(None));
@@ -383,7 +383,7 @@ pub fn append_capture_commuters(
             arc
         }
     };
-    roster.emit_agents(lib, sim_time, out);
+    roster.emit_agents_seen(lib, sim_time, Some([focus[0] as f32, focus[1] as f32]), out);
 }
 
 // ---------------------------------------------------------------------------
@@ -1324,80 +1324,18 @@ pub struct SubwayRoster {
     pub concourse: ConcourseLayout,
     lift_cores: Vec<LiftCoreMeta>,
     routes: Vec<CommuterRoute>,
+    // (`--platform-riders`) who stood in the lens where the eye started
+    start_clear: eo_agents::platform_riders::StartClear,
 }
 
-/// Diverse San Francisco BART / Muni commuter Rocketbox avatars (everyday smart-casual,
-/// office commuters, jackets, sweaters, jeans).
-const COMMUTER_AVATARS: &[&str] = &[
-    "business-female-01",
-    "male-adult-07",
-    "female-adult-08",
-    "business-male-02",
-    "female-adult-12",
-    "male-adult-09",
-    "business-female-02",
-    "male-adult-11",
-    "female-adult-04",
-    "business-male-03",
-    "female-adult-15",
-    "male-adult-13",
-    "business-female-03",
-    "male-adult-02",
-    "female-adult-07",
-    "business-male-04",
-    "female-adult-13",
-    "male-adult-16",
-    "business-female-04",
-    "male-adult-05",
-    "female-adult-05",
-    "business-male-05",
-    "female-adult-17",
-    "male-adult-20",
-    "female-adult-01",
-    "business-male-06",
-    "male-adult-10",
-    "female-adult-02",
-    "male-adult-14",
-    "business-male-07",
-    "female-adult-09",
-    "male-adult-08",
-    "female-adult-06",
-    "male-adult-12",
-    "female-adult-11",
-    "male-adult-17",
-];
-
-/// Preferred avatars for the uniformed/professional Station Agents inside booths.
-const AGENT_AVATARS: &[&str] = &[
-    "security-female-01",
-    "security-male-01",
-    "business-female-01",
-    "business-male-01",
-    "male-adult-02",
-    "female-adult-15",
-];
-
+/// The same verified resident roster serves commuters and station staff. The
+/// player's own character is not in it; empty without residents.
 pub(crate) fn commuter_pool(lib: &Library) -> Vec<(usize, u32)> {
-    resolve_pool(lib, COMMUTER_AVATARS)
-}
-
-fn resolve_pool(lib: &Library, preferred: &[&str]) -> Vec<(usize, u32)> {
-    let mut out = Vec::with_capacity(preferred.len());
-    for &wanted in preferred {
-        if let Some((pool_idx, &model_id)) = lib
-            .meta
-            .people_models
-            .iter()
-            .enumerate()
-            .find(|&(_, &m)| lib.meta.model_names.get(m as usize).map(String::as_str) == Some(wanted))
-        {
-            out.push((pool_idx, model_id));
-        }
-    }
-    if out.is_empty() {
-        out = lib.meta.people_models.iter().copied().enumerate().collect();
-    }
-    out
+    (0..lib.meta.resident_count())
+        .filter_map(|key| lib.meta.resident_pool(key))
+        .map(|pool| (pool, lib.meta.people_models[pool]))
+        .filter(|&(_, model)| model != lib.meta.player_model)
+        .collect()
 }
 
 #[inline]
@@ -1461,7 +1399,7 @@ pub fn npc_adult_scale(lib: &Library, pool_idx: usize, avatar_slot: usize) -> f3
             return ((target_h / authored) * people) as f32;
         }
     }
-    let base = lib.meta.person_scale(pool_idx);
+    let base = lib.meta.model_scale(lib.meta.people_models[pool_idx]);
     let drawn = lib.meta.drawn_height(pool_idx);
     if drawn.is_finite() && drawn > 0.5 {
         (base * (target_h / drawn).max(1.0)) as f32
@@ -1593,16 +1531,35 @@ impl SubwayRoster {
 
     /// Emit all Embarcadero Station commuters, seated station agents, and held 3D smartphone
     /// props as GPU instances.
+    #[allow(dead_code)]
     pub fn emit_agents(&self, lib: &Library, time_s: f64, out: &mut Vec<GpuAgent>) {
-        if lib.meta.people_models.is_empty() {
+        self.emit_agents_seen(lib, time_s, None, out);
+    }
+
+    /// `emit_agents` for an eye at `eye` (x, z): with `--platform-riders` nobody
+    /// on a platform who was within its reach where it started is drawn.
+    pub fn emit_agents_seen(&self, lib: &Library, time_s: f64, eye: Option<[f32; 2]>, out: &mut Vec<GpuAgent>) {
+        let hidden = eye.filter(|_| crate::trains::platform_riders()).map(|eye| {
+            self.start_clear.hidden(eye, || {
+                self.routes.iter().map(|r| {
+                    use CommuterRole::{PhoneBrowse, PlatformBench, PlatformStroll, PlatformWait, WallLean};
+                    let p = r.sample(time_s).pos;
+                    // the others keep their place: a far point is never near
+                    if matches!(r.role, PlatformStroll | PlatformWait | PlatformBench | WallLean | PhoneBrowse) { [p.x as f32, p.z as f32] } else { [f32::MAX; 2] }
+                }).collect()
+            })
+        });
+        let pool = commuter_pool(lib);
+        if pool.is_empty() {
             return;
         }
-        let commuters = commuter_pool(lib);
-        let agents = resolve_pool(lib, AGENT_AVATARS);
         let mo = &lib.meta.motion;
         out.reserve(self.routes.len() + 12);
 
         for (index, route) in self.routes.iter().enumerate() {
+            if hidden.as_ref().is_some_and(|h| h.contains(&index)) {
+                continue;
+            }
             let mut s = route.sample(time_s);
             if route.yielding {
                 s.pose = SubwayPose::Wait;
@@ -1611,7 +1568,6 @@ impl SubwayRoster {
             if s.speed_mps <= 0.1 && cannot_sit(mo, s.pose) {
                 continue; // no one is better than one standing in a bench
             }
-            let pool = if route.is_agent { &agents } else { &commuters };
             let (pool_idx, model_id) = pool[route.avatar_slot % pool.len()];
             let scale = npc_adult_scale(lib, pool_idx, route.avatar_slot);
             let phase_off = fract(route.avatar_slot as f64 * 0.3719);
@@ -3133,6 +3089,74 @@ fn waiting_places(
     places
 }
 
+/// (`--platform-riders`) Every waiting place at the peak hour; the trains'
+/// riders leave out what the hour does not fill (trains/riders.rs).
+fn peak_waiting_places(
+    built: &StationBuild,
+    levels: &BTreeMap<i32, LevelGeo>,
+    concourse: &ConcourseLayout,
+    routes: &[CommuterRoute],
+) -> Vec<(Vec3, f32)> {
+    let mut places: Vec<(Vec3, f32)> = Vec::new();
+    for level in [-3, -2] {
+        let Some(g) = levels.get(&level) else { continue };
+        let benches: Vec<_> = concourse.benches.iter().filter(|b| b.level == level).collect();
+        let (lo, hi) = g.floor_u;
+        for (edge, sign) in [(g.floor_v.0, -1.), (g.floor_v.1, 1.)] {
+            let seed = (i64::from(level) * 4 + if sign > 0. { 1 } else { 2 }) as u64;
+            let mut party = 0;
+            for w in eo_agents::platform_riders::edge_riders(lo + 4., hi - 4., eo_agents::platform_riders::WAITING_PER_EDGE_M, seed) {
+                // never in the walkway down the middle.
+                let half = 0.5 * (g.floor_v.1 - g.floor_v.0);
+                let back = w.back.min(half - eo_agents::platform_riders::WALKWAY_HALF_M);
+                if back < 1.5 {
+                    continue;
+                }
+                let p = g.to_xz([w.u, edge - sign * back]);
+                if !w.with_last {
+                    party = places.len();
+                }
+                let conflict = routes.iter().filter(|r| r.level == level).any(|route| {
+                    route.segments.iter().any(|s| match s {
+                        Segment::Walk { a, b, .. } | Segment::RideEscalator { a, b, .. } => seg_dist_2d(p, [a.x, a.z], [b.x, b.z]) < 0.6,
+                        Segment::Dwell { pos, .. } | Segment::Transition { pos, .. } => (p[0] - pos.x).hypot(p[1] - pos.z) < 0.8,
+                    })
+                }) || places.iter().enumerate().any(|(i, (q, _))| {
+                    // a party stands together; strangers keep 1.6 m.
+                    let near = if w.with_last && i >= party { 0.5 } else { 1.6 };
+                    (p[0] - f64::from(q.x)).hypot(p[1] - f64::from(q.z)) < near && (f64::from(q.y) - g.y).abs() < 1.0
+                });
+                if conflict || !platform_segment_clear(built, levels, level, p, p, &benches) {
+                    continue;
+                }
+                // square-on to the track, then turned: `off` in the (u, v) frame.
+                let (s, c) = w.off.sin_cos();
+                let (dx, dz) = (sign * g.v[0] * c + g.u[0] * s, sign * g.v[1] * c + g.u[1] * s);
+                places.push((Vec3::new(p[0] as f32, g.y as f32, p[1] as f32), yaw_toward(dx, dz)));
+            }
+        }
+        // ... and a rider or two waiting by each bench, out of the walkway.
+        let mid = 0.5 * (g.floor_v.0 + g.floor_v.1);
+        for (i, b) in benches.iter().enumerate() {
+            for end in [-1.0, 1.0] {
+                if (i + usize::from(end > 0.0) + level.unsigned_abs() as usize) % 2 == 0 {
+                    continue;
+                }
+                let reach = 0.5 * b.len_u + 0.85;
+                let p = [b.center[0] + b.u_axis[0] * end * reach, b.center[1] + b.u_axis[1] * end * reach];
+                let taken = places.iter().any(|(q, _)| (p[0] - f64::from(q.x)).hypot(p[1] - f64::from(q.z)) < 1.6 && (f64::from(q.y) - g.y).abs() < 1.0);
+                if taken || !platform_segment_clear(built, levels, level, p, p, &benches) {
+                    continue;
+                }
+                // toward the track on its own side of the middle.
+                let side = if g.to_uv(b.center)[1] + 0.01 * end >= mid { 1.0 } else { -1.0 };
+                places.push((Vec3::new(p[0] as f32, g.y as f32, p[1] as f32), yaw_toward(side * g.v[0], side * g.v[1])));
+            }
+        }
+    }
+    places
+}
+
 /// Build Embarcadero Station's complete deterministic commuter roster + concourse layout.
 pub fn build_embarcadero_roster(street_y: &dyn Fn(f64, f64) -> f64) -> Result<SubwayRoster> {
     let dims = eo_landmarks::subway::dimensions()?;
@@ -3169,12 +3193,14 @@ pub fn build_roster_from_station(
     routes.extend(build_interior_connector_routes(built, &levels, &conveyors, esc_speed, &mut next_slot));
     routes.extend(build_platform_routes(built, &levels, &concourse, &lift_cores, &mut next_slot));
 
-    let rail_waiters = if crate::trains::riders_enabled() {
+    let rail_waiters = if crate::trains::riders_enabled() && crate::trains::platform_riders() {
+        peak_waiting_places(built, &levels, &concourse, &routes)
+    } else if crate::trains::riders_enabled() {
         waiting_places(built, &levels, &concourse, &routes)
     } else {
         vec![]
     };
-    SubwayRoster { rail_datum: eo_landmarks::trains::Datum::from_deck(built), rail_wells: built.wells.clone(), rail_waiters, rail_ramps: built.ramps.clone(), center_xz, concourse, lift_cores, routes }
+    SubwayRoster { rail_datum: eo_landmarks::trains::Datum::from_deck(built), rail_wells: built.wells.clone(), rail_waiters, rail_ramps: built.ramps.clone(), center_xz, concourse, lift_cores, routes, start_clear: Default::default() }
 }
 
 // ---------------------------------------------------------------------------
@@ -3669,25 +3695,13 @@ impl GateRuntime {
     }
 }
 
-/// Compact street stairwell soffit descriptor for third-person ceiling clearance checks.
-#[derive(Clone, Copy, Debug)]
-struct WellSoffit {
-    p: [f64; 2],
-    u: [f64; 2],
-    r: [f64; 2],
-    half: f64,
-    open: f64,
-    s_end: f64,
-    head_y: f64,
-}
-
 /// Live `--play` controller owning Embarcadero commuters, Clipper balance & kiosk trigger,
 /// automatic walk-up ticketed faregates, smooth Hold-W/S bench sitting, Rapier door
 /// colliders, vertex-animated polycarbonate door leaves, and HUD prompts.
 pub struct SubwayLife {
     live: Option<Vec<GateSample>>,
     roster: SubwayRoster,
-    wells: Vec<WellSoffit>,
+    wells: Vec<eo_landmarks::subway_well::Well>,
     gates: Vec<GateRuntime>,
     sim_clock_s: f64,
     pub has_clipper_card: bool,
@@ -3744,14 +3758,7 @@ impl SubwayLife {
                 Vec::new(),
             )
         };
-        let wells: Vec<WellSoffit> = built
-            .wells
-            .iter()
-            .map(|w| WellSoffit { p: w.p, u: w.u, r: w.r, half: w.half, open: w.open, s_end: w.s_end, head_y: w.head_y })
-            .collect();
-        let mut life = Self::from_parts_with_beacons(roster, leaves, beacons, cw);
-        life.wells = wells;
-        Ok(life)
+        Ok(Self::from_parts_with_beacons(roster, leaves, beacons, cw))
     }
 
     /// Construct from prebuilt roster & door leaves (used both by `new` and unit/integration tests).
@@ -3774,7 +3781,7 @@ impl SubwayLife {
                 let yaw = (-g.across_dir[1]).atan2(g.across_dir[0]);
                 let half = DVec3::new(g.lane_w * 0.5 + 0.04, GATE_COLLIDER_HEIGHT_M * 0.5, 0.08);
                 let center = DVec3::new(g.center[0], level_y + GATE_COLLIDER_HEIGHT_M * 0.5, g.center[1]);
-                let collider = MovableBox::new(cw, half, center, yaw);
+                let collider = MovableBox::new(cw, half, center, yaw).clear(cw); // (its leaves are clear glass)
                 let mut gate_leaves = Vec::new();
                 let mut i = 0;
                 while i < leaves.len() {
@@ -3809,8 +3816,8 @@ impl SubwayLife {
             }
         }
         Self {
+            wells: roster.rail_wells.clone(),
             roster,
-            wells: Vec::new(),
             gates,
             sim_clock_s: 0.0,
             live: None,
@@ -3876,12 +3883,11 @@ impl SubwayLife {
         // Street stairwell wells: open sky over the outdoor stair run, covered soffit past `open`.
         if pos.y > c.level_y + 0.25 {
             for w in &self.wells {
-                let dx = pos.x - w.p[0];
-                let dz = pos.z - w.p[1];
-                let s = dx * w.u[0] + dz * w.u[1];
-                let across = (dx * w.r[0] + dz * w.r[1]).abs();
-                if across <= w.half + 0.85 && s >= -1.0 && s <= w.s_end + 0.75 {
-                    return (s >= w.open - 0.60).then_some(w.head_y);
+                let (s, across) = w.local([pos.x, pos.z]);
+                if across.abs() <= w.half + 0.85 && s >= -1.0 && s <= w.s_end + 0.75 {
+                    // the soffit over this step: the covered run's lowest one lies under the feet of
+                    // whoever has just come in, and the lens went down there with it
+                    return (s >= w.open - 0.60).then(|| w.head_at(s));
                 }
             }
         }
@@ -3966,11 +3972,11 @@ impl SubwayLife {
     /// Emit live animated underground commuter & station-agent `GpuAgent` instances.
     /// Returns empty Vec outside `ACTIVE_RADIUS_M` (zero GPU/CPU cost elsewhere in SF).
     pub fn commuter_agents(&self, lib: &Library, focus_xz: [f64; 2]) -> Vec<GpuAgent> {
-        if !self.is_near(focus_xz) || lib.meta.people_models.is_empty() {
+        if !self.is_near(focus_xz) || lib.meta.resident_count() == 0 {
             return Vec::new();
         }
         let mut out = Vec::with_capacity(self.roster.commuter_count() + 12);
-        self.roster.emit_agents(lib, self.sim_clock_s, &mut out);
+        self.roster.emit_agents_seen(lib, self.sim_clock_s, Some([focus_xz[0] as f32, focus_xz[1] as f32]), &mut out);
         out
     }
 

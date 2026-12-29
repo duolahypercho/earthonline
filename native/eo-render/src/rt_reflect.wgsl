@@ -1177,6 +1177,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
     let lobe = trace_rough;
 // sf:end
+    rt_mirror_rough = rough;
     if (/* lr:legacy */ lobe >= RR_MIRROR) {
         var sample_uv = rt_rand2(gid.xy, u32(rr.cam.w), 0x5bd1e995u);
 // sf:SURFACE_LIGHTING+
@@ -1220,7 +1221,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // lr:screen         let jitter = lr_noise(gid.xy, u32(rr.cam.w));
     // lr:screen         // lp:observe inspection_route(17u, gid.xy, 1u);
     // lr:screen         let screen = lumen_trace_screen(origin, l, rr.fwd.w, jitter);
-    // lr:screen         if (screen.reason == 1u) {
+    // lr:screen         if (screen.reason == 1u && !rt_lamp_glint(screen.radiance)) {
     // lr:screen             let rgb = lr_limit_ray(max(vec3f(0.), screen.radiance), max(look.key.w, 0.));
     // lr:screen             // lp:observe inspection_route(18u, gid.xy, 1u);
     // lr:screen             // INSPECTOR_REFLECT inspection_path |= 524288u; inspection_result(rgb);
@@ -1282,6 +1283,18 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
 // sf:PHYSICAL_MATERIALS&INTERIOR_VOLUMES_ALL+
             // A ray escaping the simplified interior BVH cannot establish outdoor visibility.
+            // (`--true-sources`) in a room it brings the cache's light from that way, or nothing:
+            // never the raster environment or the sky.
+            if (TRUE_SOURCES && iv_tr.seal_sky > 0.5) {
+                var inside = vec3<f32>(0.0);
+// sf:PHYSICAL_MATERIALS&INTERIOR_VOLUMES_ALL&DYNAMIC_LIGHTING+
+                let known = rc_sample_irradiance(o, l, -l);
+                if (known.a > 0.0) { inside = known.rgb / LK_PI; }
+// sf:PHYSICAL_MATERIALS&INTERIOR_VOLUMES_ALL+
+                textureStore(rr_out_a, hp, vec4<f32>(inside, rr.fwd.w));
+                textureStore(rr_out_b, hp, vec4<f32>(n, vd));
+                return;
+            }
             if (iv_tr.seal_sky > 0.5 && n.y < 0.70) {
 // sf:INTERIOR_VOLUMES_ALL&STABLE_REFLECTIONS+
                 // A missed glossy sample is still on the same receiver. Recover
@@ -1351,7 +1364,7 @@ fn rr_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cap = max(select(exp_cap * 3.0, rough_cap, rough >= RR_MIRROR), smooth_em * (24.0 * inv_exp));
 // sf:RT_REFINE&INTERIOR_PBR+
     // (`--interior-pbr`) the honed floor's coherent mirror lobe on a lit fixture: its full contrast
-    let floor_em = select(0.0, 1.0 - smoothstep(RR_MIRROR, 0.12, trace_rough), in_int_floor && em_hit);
+    let floor_em = select(0.0, 1.0 - smoothstep(RR_MIRROR, 0.12, trace_rough), in_int_floor && em_hit && !TRUE_SOURCES && fract(rt_water.lamps.y) < 0.1);
     if (floor_em > 0.001) {
         rad = rad * mix(1.0, 5.5, floor_em);
     }
@@ -1620,7 +1633,7 @@ fn rr_glass_mirror(gn: vec4f, c: vec4f, gc: vec4f, gd: vec4f, vd: f32) -> vec4f 
         // shade downward/back faces to near-black against bright sky, creating harsh binary
         // cow-spot cutouts on bay windows (`r2_08`). Real leafy canopies filter overhead sky and
         // canopy bounce softly through leaf gaps while staying dark at night (`day_fol == 0`).
-        if (!on_leaf && (hit.flags & RT_HF_FOLIAGE) != 0u) {
+        if (!TRUE_SOURCES && !on_leaf && (hit.flags & RT_HF_FOLIAGE) != 0u) {
             let day_fol = smoothstep(-0.02, 0.14, look.sun.y);
             if (day_fol > 0.001) {
                 let sky_up_f = normalize(vec3<f32>(l.x, max(l.y, 0.12), l.z) + vec3<f32>(1e-5, 0.0, 0.0));
@@ -1852,7 +1865,10 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let still = all(abs(f - vec2f(hp)) <= vec2f(0.5));
                         let delta = lk_luma(mean) - mom.y;
                         let consistent = delta * delta <= 4. * spread + 0.01 * mom.y * mom.y;
-                        let keep = select(7., rr.params.w - 1., still && consistent);
+                        // (`--still-settle`, four times the frames) on a still pixel one bright
+                        // ray does not cut the history it is to be averaged into.
+                        let held = consistent || (rr.params.w > 20. && delta > 0.);
+                        let keep = select(7., rr.params.w - 1., still && held);
                         let limit = select(keep, select(3., 0., mom.y <= 1e-6), edited);
 // sf:SURFACE_LIGHTING&!STABLE_REFLECTIONS+
                         let limit = select(7., select(3., 0., mom.y <= 1e-6), edited);

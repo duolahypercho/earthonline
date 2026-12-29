@@ -1,24 +1,13 @@
-//! Integration tests for hero character cooking (1K/2K head & hair maps, 67 ARKit + viseme
-//! morphs, MikkT tangents, local thickness, explicit material roles, Hero Close-Up Cast GLBs),
-//! unlocked MIT Rocketbox/100STYLE rich motions, handheld PBR props, fleet vehicle doors/cabins,
-//! and the 64-slot `LivePosePool` + `FacialController` feed integration.
+//! MetaHuman import, animation retargeting, handheld props and live-pose integration.
 
 use eo_agents::catalog::{AgentsJs, read_verified};
 use eo_agents::feed::{FeedContext, FeedHeroConfig, Feeder, Ground};
 use eo_agents::library::Library;
 use eo_agents::motion::{self, Family, Manifest as MotionManifest, RICH_ROLES, RICH_STYLES};
 use eo_agents::props::{ALL_PROPS, load_prop_body};
-use eo_agents::rocketbox::{self, BakeSrc, HeroCookOpts, JOINTS};
+use eo_agents::skeleton::{self, BakeSrc, BipSkeleton, JOINTS};
 use eo_agents::vehicles::{LampColours, cabin_meta_from_body, cook_body};
-use eo_agents::{
-    CLASS_PERSON, CLASS_VEHICLE, GpuMesh, GpuModel, HERO_ATTR_HAS_HD_UV,
-    HERO_ATTR_IS_CORNEA, HERO_ATTR_IS_HD_BODY, HERO_ATTR_MICRO_GROOM, HERO_FLAG_SEATED,
-    HERO_GROOM_EYEBROW, HERO_GROOM_EYELASH, HERO_GROOM_FLYAWAY, HERO_GROOM_SCALP_CARD,
-    HERO_GROOM_STUBBLE, HERO_GROOM_TEAR_MENISCUS, HERO_MAX_JOINTS, HERO_MORPH_WEIGHTS, LODS,
-    M_ATLAS, M_HERO_CAST, M_ROLE_BODY_SKIN, M_ROLE_BROW_LASH, M_ROLE_CLOTH, M_ROLE_CORNEA_IRIS,
-    M_ROLE_FACE_SKIN, M_ROLE_HAIR, M_ROLE_LIPS, M_ROLE_NONE, M_ROLE_SCLERA, M_ROLE_TEETH,
-    vertex_role,
-};
+use eo_agents::{CLASS_PERSON, CLASS_VEHICLE, GpuMesh, GpuModel, HERO_FLAG_SEATED, HERO_MAX_JOINTS, HERO_MORPH_WEIGHTS, LODS};
 use eo_sim::output::{
     AgentBuffer, AgentInstance, CarAccessPhase, ExpressionIntent, FLAG_TURN_LEFT, FLAG_TURN_RIGHT, HeldPropKind, KIND_SEDAN,
     KIND_WALKER_BASE, NpcActivityHint, NpcRichState, SocialState, VehicleRichState,
@@ -26,591 +15,117 @@ use eo_sim::output::{
 use eo_sim::world::Frame;
 use std::sync::Arc;
 
+pub(crate) fn actor_pack() -> Option<std::path::PathBuf> {
+    let root = eo_data::external::METAHUMAN_ACTOR.root().filter(|p| p.join("cast.json").is_file());
+    if root.is_none() {
+        eprintln!("no MetaHuman actor pack, skipping mesh checks");
+    }
+    root
+}
+
+pub(crate) fn attach_actor(lib: Library, root: &std::path::Path) -> Library {
+    let fit = std::env::var_os("EO_METAHUMAN_FIT").map(std::path::PathBuf::from);
+    lib.with_portrait_build(root, fit.as_deref(), true, eo_agents::PortraitHair::Source.into(), None).unwrap()
+}
+
+pub(crate) fn actor_vertices(lib: &Library) -> &[eo_agents::AgentVertex] {
+    let hero = lib.meta.hero_models.iter().find(|h| h.model == lib.meta.player_model).unwrap();
+    let start = hero.base_vertex as usize;
+    &lib.vertices[start..start + hero.vertex_count as usize]
+}
+
+pub(crate) fn motion_source(root: &std::path::Path, id: &str) -> BipSkeleton {
+    let bytes = MotionManifest::clips().unwrap().read(root, &motion::clip_file(id)).unwrap();
+    let glb = eo_agents::packed_glb::Glb::parse(&bytes).unwrap();
+    assert!(glb.meshes().is_empty() && glb.skins().is_empty() && glb.materials().is_empty());
+    BipSkeleton::from_motion_nodes(motion::rest_nodes(&glb)).unwrap()
+}
+
 #[test]
-fn rocketbox_hd_head_morphs_tangents_thickness_roles() {
-    let Some(root) = rocketbox::root_from_env() else {
-        eprintln!("hero_rig: no external/people copy; skipped");
+fn metahuman_import_keeps_surface_roles_and_joint_bindings() {
+    let Some(root) = actor_pack() else { return };
+    let lib = attach_actor(Library::default(), &root);
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    assert_eq!(lib.meta.people_models, cast.models);
+    assert_eq!(lib.meta.player_model, cast.models[0]);
+    assert_eq!(lib.meta.people_source, "metahuman");
+    assert_eq!(lib.meta.motion.group_bind.len(), 1);
+    assert_eq!(lib.meta.motion.group_bind[0].len(), JOINTS.len());
+    assert_eq!(lib.meta.motion.person_group, vec![0; cast.models.len()]);
+    for &model in &cast.models {
+        let gpu = lib.models[model as usize];
+        assert_eq!(gpu.class, CLASS_PERSON);
+        assert_eq!(gpu.joints as usize, JOINTS.len());
+        assert!(gpu.meshes.iter().all(|&mesh| lib.meshes[mesh as usize].index_count > 0));
+        let hero = lib.meta.hero_models.iter().find(|h| h.model == model).unwrap();
+        assert!(hero.has_morphs);
+        let start = hero.base_vertex as usize;
+        let end = start + hero.vertex_count as usize;
+        let mut roles = [0usize; 16];
+        let mut morphs = 0;
+        for (v, extra) in lib.vertices[start..end].iter().zip(&lib.hero_extra[start..end]) {
+            let role = eo_agents::vertex_role(v.tag) as usize;
+            roles[role] += 1;
+            assert!(v.pos.iter().all(|p| p.is_finite()));
+            assert!(v.joints.iter().all(|&j| (j as usize) < JOINTS.len()));
+            assert_eq!(v.weights.iter().map(|&w| w as u16).sum::<u16>(), 255);
+            let tangent = glam::Vec3::from_array([0, 1, 2].map(|i| extra.tangent[i] as f32 / 127.0));
+            assert!((0.85..=1.08).contains(&tangent.length()));
+            assert_eq!(extra.tangent[3].abs(), 127);
+            if extra.morph_vertex != u32::MAX {
+                let header = lib.morph_headers[extra.morph_vertex as usize];
+                assert!(header.delta_count > 0);
+                assert!((header.delta_offset + header.delta_count) as usize <= lib.morph_deltas.len());
+                morphs += 1;
+            }
+        }
+        assert!(morphs > 0);
+        for role in [eo_agents::M_ROLE_FACE_SKIN, eo_agents::M_ROLE_LIPS,
+            eo_agents::M_ROLE_SCLERA, eo_agents::M_ROLE_CORNEA_IRIS, eo_agents::M_ROLE_CLOTH] {
+            assert!(roles[role as usize] > 0, "missing role {role} on {model}");
+        }
+        let hd = &lib.hd_heads[hero.hd_head_layer as usize];
+        let bytes = (hd.res * hd.res * 4) as usize;
+        assert_eq!(hd.head_albedo_rgba0().len(), bytes);
+        assert_eq!(hd.head_normal_rgba0().len(), bytes);
+        assert!(!hd.skin_aux_bc3.is_empty());
+        if hero.default_grooms[0] != u32::MAX {
+            assert!(hero.face_tri_count > 0);
+            assert!(!lib.strand_grooms[hero.default_grooms[0] as usize].strands.is_empty());
+        }
+    }
+}
+
+#[test]
+fn metahuman_lead_keeps_its_slot_when_residents_attach() {
+    let Some(root) = actor_pack() else { return };
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD") else {
+        eprintln!("no resident pack, skipping");
         return;
     };
-    let manifest = rocketbox::Manifest::load().unwrap();
-    let female = manifest.avatars.iter().find(|a| a.id == "female-adult-01").unwrap();
+    let lib = attach_actor(Library::default(), &root);
+    let player = lib.meta.player_model;
+    let mut models = lib.meta.people_models.clone();
+    let bind = lib.meta.motion.group_bind.clone();
+    let lib = lib.with_resident_profiles(std::path::Path::new(&crowd), eo_agents::PortraitHair::Source, 37).unwrap();
+    let residents = lib.meta.metahuman_crowd.as_ref().unwrap();
+    assert!(!residents.models.is_empty());
+    models.extend(&residents.models);
+    assert_eq!(lib.meta.people_models, models);
+    assert_eq!(lib.meta.player_model, player);
+    assert_eq!(lib.meta.motion.group_bind, bind);
+    assert_eq!(lib.meta.family_heights.len(), models.len());
+    assert_eq!(lib.meta.motion.person_group.len(), models.len());
+    assert!(lib.meta.motion.person_group.iter().all(|&group| group == 0));
+}
 
-    // 1. Default cook (`medium`) stays 100% backward compatible (no hero extras, role bits == 0).
-    let av_default = rocketbox::cook_avatar(&root, &manifest, female).unwrap();
-    assert!(av_default.hd_head.is_none());
-    assert!(av_default.tiers[0].hero_extra.is_empty());
-    assert!(av_default.tiers[0].morphs.is_none());
-    assert!(av_default.tiers[0].vertices.iter().all(|v| vertex_role(v.tag) == M_ROLE_NONE));
-
-    // 2. Hero cook (`hd_head` 1K + native 1K body maps + 1-level Loop head subdivision + 67 sparse morphs).
-    let opts = HeroCookOpts { hd_head: true, hd_head_2k: false, morphs: true };
-    let av = rocketbox::cook_avatar_opts(&root, &manifest, female, opts, false).unwrap();
-    assert!(!av.is_male, "female-adult-01 should set is_male = false");
-    assert!(av.cloth_kind <= 3, "valid cloth_kind: {}", av.cloth_kind);
-    let hd = av.hd_head.as_ref().expect("1K hd_head cooked");
-    assert_eq!(hd.res, 1024);
-    assert_eq!(hd.bc_levels, 9);
-    assert_eq!(hd.head_albedo_rgba0().len(), 1024 * 1024 * 4);
-    assert_eq!(hd.head_normal_rgba0().len(), 1024 * 1024 * 4);
-    assert_eq!(hd.hair_albedo_rgba0().len(), 1024 * 1024 * 4);
-    assert_eq!(hd.hair_aux_rgba0().len(), 1024 * 1024 * 4);
-    let body_alb = hd.body_albedo_rgba0();
-    let body_nrm = hd.body_normal_rgba0();
-    assert_eq!(body_alb.len(), 1024 * 1024 * 4);
-    assert_eq!(body_nrm.len(), 1024 * 1024 * 4);
-    let skin_px = body_alb.chunks_exact(4).filter(|c| c[3] > 200).count();
-    let cloth_px = body_alb.chunks_exact(4).filter(|c| c[3] < 50).count();
-    // Regression for #98: female-adult-01's pink cotton shirt (high R with B >= G - 4) must NEVER
-    // be misclassified as exposed body skin in `body_albedo.a`!
-    let pink_cloth_total = body_alb.chunks_exact(4).filter(|c| c[0] > 140 && c[2] + 4 >= c[1]).count();
-    let pink_cloth_false_skin = body_alb
-        .chunks_exact(4)
-        .filter(|c| c[0] > 140 && c[2] + 4 >= c[1] && c[3] > 64)
-        .count();
-    eprintln!(
-        "female-adult-01 body skin mask: skin_px={skin_px} cloth_px={cloth_px} pink_cloth={pink_cloth_total} pink_false_skin={pink_cloth_false_skin}"
-    );
-    assert!(skin_px > 5_000 && cloth_px > 100_000, "body_albedo.a exposed skin/cloth mask: skin={skin_px} cloth={cloth_px}");
-    assert!(
-        pink_cloth_total > 10_000 && pink_cloth_false_skin * 1000 < pink_cloth_total,
-        "pink cotton shirt misclassified as skin: {pink_cloth_false_skin}/{pink_cloth_total}"
-    );
-
-    let t0 = &av.tiers[0];
-    let default_tris = av_default.tiers[0].indices.len() / 3;
-    let hero_tris = t0.indices.len() / 3;
-    eprintln!(
-        "rocketbox Loop-subdivided LOD0: default_tris={default_tris} hero_tris={hero_tris} verts={} cook_ms={:.1}",
-        t0.vertices.len(),
-        av.cook_ms
-    );
-    // 1-level Loop subdivision quadruples Class::Head skin/lips/ears (~3.2k -> ~12.8k tris)
-    // while leaving Rocketbox artist eyeballs, body, and hair un-subdivided.
-    assert!(hero_tris > default_tris + 8_000, "expected Loop head subdivision: default={default_tris} hero={hero_tris}");
-    assert!(t0.vertices.len() < 24_576, "subdivided + v4 micro-groom LOD0 fits HERO_VERTEX_POOL_CAP: {}", t0.vertices.len());
-    assert_eq!(t0.hero_extra.len(), t0.vertices.len());
-    // Regression for #115/#154 v4 micro-groom: eyelashes, tear meniscus/caruncle, chevron eyebrows,
-    // layered scalp hair cards, and backlit flyaways with valid ribbon/atlas UVs & inherited morphs.
-    assert_eq!(av.age_wrinkle, 1, "female-adult-01 adult fine wrinkle tier");
-    assert!(!av.has_stubble, "female avatar must not set stubble");
-    assert!(av.has_freckles, "female-adult-01 carries subtle sun-freckles");
-    assert!(av.skin_melanin < 140, "female-adult-01 fair/medium skin_melanin: {}", av.skin_melanin);
-    let mut groom_counts = [0usize; 7];
-    let mut groom_morphed = [0usize; 7];
-    let mut brow_y_min = f32::MAX;
-    let mut brow_y_max = f32::MIN;
-    let mut bad_face_hair = 0usize;
-    let eye_mid_y = 0.5 * (av.eye_left[1] + av.eye_right[1]);
-    for (v, ex) in t0.vertices.iter().zip(&t0.hero_extra) {
-        if ex.attrs[3] & HERO_ATTR_MICRO_GROOM != 0 {
-            let k = (ex.attrs[0] as usize).min(6);
-            groom_counts[k] += 1;
-            if ex.morph_vertex != u32::MAX {
-                groom_morphed[k] += 1;
-            }
-            if k == HERO_GROOM_EYEBROW as usize {
-                brow_y_min = brow_y_min.min(v.pos[1] - eye_mid_y);
-                brow_y_max = brow_y_max.max(v.pos[1] - eye_mid_y);
-            }
-            if k == HERO_GROOM_SCALP_CARD as usize {
-                let d_l = ((v.pos[0] - av.eye_left[0]).powi(2) + (v.pos[1] - av.eye_left[1]).powi(2) + (v.pos[2] - av.eye_left[2]).powi(2)).sqrt();
-                let d_r = ((v.pos[0] - av.eye_right[0]).powi(2) + (v.pos[1] - av.eye_right[1]).powi(2) + (v.pos[2] - av.eye_right[2]).powi(2)).sqrt();
-                if d_l < 0.042 || d_r < 0.042 || v.pos[1] < eye_mid_y - 0.020 {
-                    bad_face_hair += 1;
-                }
-            }
-        }
-    }
-    eprintln!(
-        "female-adult-01 v4-r2 micro-groom verts: scalp_cards={} (bad_face={}) flyaways={} brows={} (morphed={}, dy=[{:.4}..{:.4}] m) lashes={} (morphed={}) tear={} (morphed={}) stubble={} hair_rgb=({:.3},{:.3},{:.3}) melanin={} cloth_kind={}",
-        groom_counts[HERO_GROOM_SCALP_CARD as usize],
-        bad_face_hair,
-        groom_counts[HERO_GROOM_FLYAWAY as usize],
-        groom_counts[HERO_GROOM_EYEBROW as usize],
-        groom_morphed[HERO_GROOM_EYEBROW as usize],
-        brow_y_min, brow_y_max,
-        groom_counts[HERO_GROOM_EYELASH as usize],
-        groom_morphed[HERO_GROOM_EYELASH as usize],
-        groom_counts[HERO_GROOM_TEAR_MENISCUS as usize],
-        groom_morphed[HERO_GROOM_TEAR_MENISCUS as usize],
-        groom_counts[HERO_GROOM_STUBBLE as usize],
-        av.hair_rgb[0], av.hair_rgb[1], av.hair_rgb[2], av.skin_melanin, av.cloth_kind,
-    );
-    assert_eq!(bad_face_hair, 0, "regression #163: zero scalp hair cards near eyes or below jawline");
-    assert!(groom_counts[HERO_GROOM_EYELASH as usize] >= 900, "v4 3D eyelash fan verts: {groom_counts:?}");
-    assert!(groom_morphed[HERO_GROOM_EYELASH as usize] * 2 >= groom_counts[HERO_GROOM_EYELASH as usize], "3D eyelashes inherit eyelid blink morphs");
-    assert!(groom_counts[HERO_GROOM_TEAR_MENISCUS as usize] >= 50, "v4 3D tear meniscus & caruncle verts: {groom_counts:?}");
-    assert!(groom_counts[HERO_GROOM_EYEBROW as usize] >= 800, "v4 dense chevron 3D eyebrow verts: {groom_counts:?}");
-    assert!(
-        brow_y_min >= 0.012 && brow_y_max <= 0.038 && brow_y_max >= 0.020,
-        "regression #163: 3D eyebrow hairs must lock onto true painted brow arch (0.012..0.038 m above eye), got [{brow_y_min:.4}..{brow_y_max:.4}]"
-    );
-    assert!(groom_morphed[HERO_GROOM_EYEBROW as usize] * 2 >= groom_counts[HERO_GROOM_EYEBROW as usize], "3D eyebrows inherit brow furrow/raise morphs");
-    // The avatar keeps its own hair: no synthesized scalp locks or flyaways over it.
-    assert_eq!(groom_counts[HERO_GROOM_SCALP_CARD as usize], 0, "no synthesized scalp hair locks: {groom_counts:?}");
-    assert_eq!(groom_counts[HERO_GROOM_FLYAWAY as usize], 0, "no synthesized flyaways: {groom_counts:?}");
-    assert_eq!(groom_counts[HERO_GROOM_STUBBLE as usize], 0, "female avatar must emit zero stubble blades");
-    assert!(av.hair_rgb[0] > 0.34 && av.hair_rgb[0] > av.hair_rgb[2], "regression #163: female-adult-01 bright golden blonde hair_rgb: {:?}", av.hair_rgb);
-    // Regression for #101: every Rocketbox eyeball vertex (excluding v4 tear meniscus ribbon) must preserve exact original position & normal.
-    let mut leye_sum = [0.0f32; 3];
-    let mut leye_cnt = 0usize;
-    let mut eye_verts_checked = 0usize;
-    for (i, (v, ex)) in t0.vertices.iter().zip(&t0.hero_extra).enumerate() {
-        let r = vertex_role(v.tag);
-        if matches!(r, M_ROLE_CORNEA_IRIS | M_ROLE_SCLERA) && (ex.attrs[3] & HERO_ATTR_MICRO_GROOM == 0) {
-            assert!(i < av_default.tiers[0].vertices.len(), "eyeball vertices must never be subdivided");
-            let dv = av_default.tiers[0].vertices[i];
-            assert_eq!(v.pos, dv.pos, "eyeball vertex {i} position must remain verbatim Rocketbox");
-            assert_eq!(v.normal, dv.normal, "eyeball vertex {i} artist normal must remain verbatim Rocketbox");
-            eye_verts_checked += 1;
-            if v.pos[0] > 0.0 {
-                leye_sum[0] += v.pos[0];
-                leye_sum[1] += v.pos[1];
-                leye_sum[2] += v.pos[2];
-                leye_cnt += 1;
-            }
-        }
-    }
-    assert!(eye_verts_checked > 50, "checked untouched Rocketbox eyeball vertices: {eye_verts_checked}");
-    if leye_cnt > 0 {
-        let lc = [leye_sum[0] / leye_cnt as f32, leye_sum[1] / leye_cnt as f32, leye_sum[2] / leye_cnt as f32];
-        eprintln!(
-            "rocketbox untouched eyeballs: total_verts={eye_verts_checked} leye_mean=({:.4},{:.4},{:.4}) sk_eye_left=({:.4},{:.4},{:.4})",
-            lc[0], lc[1], lc[2], av.eye_left[0], av.eye_left[1], av.eye_left[2]
-        );
-    }
-    let mut role_counts = [0usize; 16];
-    let mut hd_uv_count = 0usize;
-    let mut hd_body_count = 0usize;
-    let mut cornea_count = 0usize;
-    let mut eye_hd_uv_set = 0usize;
-    let mut eye_ix_min = f32::MAX;
-    let mut eye_ix_max = f32::MIN;
-    let mut eye_iy_min = f32::MAX;
-    let mut eye_iy_max = f32::MIN;
-    let mut eye_r_min = f32::MAX;
-    let mut eye_u_min = 1.0f32;
-    let mut eye_u_max = 0.0f32;
-    let mut eye_v_min = 1.0f32;
-    let mut eye_v_max = 0.0f32;
-    let mut min_thick = 255u8;
-    let mut max_thick = 0u8;
-    let f_eye_x = 0.5 * (av.eye_left[0] + av.eye_right[0]);
-    let f_eye_y = 0.5 * (av.eye_left[1] + av.eye_right[1]);
-    let f_eye_z = 0.5 * (av.eye_left[2] + av.eye_right[2]);
-    let mut teeth_max_ax = 0.0f32;
-    let mut teeth_min_dy = f32::MAX;
-    let mut teeth_max_dy = f32::MIN;
-    let mut teeth_min_dz = f32::MAX;
-    let mut teeth_max_dz = f32::MIN;
-    let mut lips_max_ax = 0.0f32;
-    let mut lips_min_dy = f32::MAX;
-    let mut lips_max_dy = f32::MIN;
-    let mut lips_min_dz = f32::MAX;
-    let mut lips_max_dz = f32::MIN;
-    let mut jaw_non_skin_roles = [0usize; 16];
-    let mut teeth_non_oral_uv = 0usize;
-    for (v, ex) in t0.vertices.iter().zip(&t0.hero_extra) {
-        assert_eq!(v.weights.iter().map(|&w| w as u32).sum::<u32>(), 255, "subdivided weights must sum to 255");
-        let r = vertex_role(v.tag) as usize;
-        assert_eq!(r, (ex.attrs[3] & 0x0f) as usize, "vertex tag role matches hero_extra");
-        role_counts[r] += 1;
-        let adx = (v.pos[0] - f_eye_x).abs();
-        let dy = v.pos[1] - f_eye_y;
-        let dz = v.pos[2] - f_eye_z;
-        let hu = ex.hd_uv[0] as f32 / 65535.0;
-        let hv = ex.hd_uv[1] as f32 / 65535.0;
-        if r == M_ROLE_TEETH as usize {
-            teeth_max_ax = teeth_max_ax.max(adx);
-            teeth_min_dy = teeth_min_dy.min(dy);
-            teeth_max_dy = teeth_max_dy.max(dy);
-            teeth_min_dz = teeth_min_dz.min(dz);
-            teeth_max_dz = teeth_max_dz.max(dz);
-            if !(hu < 0.24 && hv > 0.52) {
-                teeth_non_oral_uv += 1;
-            }
-        }
-        if r == M_ROLE_LIPS as usize {
-            lips_max_ax = lips_max_ax.max(adx);
-            lips_min_dy = lips_min_dy.min(dy);
-            lips_max_dy = lips_max_dy.max(dy);
-            lips_min_dz = lips_min_dz.min(dz);
-            lips_max_dz = lips_max_dz.max(dz);
-        }
-        // Audit outer right/left jawline silhouette (`|x - eye_mid_x| > 0.036`, `dy in [-0.14..-0.045]`, `dz > -0.06`).
-        if adx > 0.036 && dy < -0.045 && dy > -0.14 && dz > -0.06 {
-            jaw_non_skin_roles[r] += 1;
-        }
-        if ex.attrs[3] & HERO_ATTR_HAS_HD_UV != 0 {
-            hd_uv_count += 1;
-        }
-        if ex.attrs[3] & HERO_ATTR_IS_HD_BODY != 0 {
-            hd_body_count += 1;
-        }
-        if ex.attrs[3] & HERO_ATTR_IS_CORNEA != 0 && ex.attrs[3] & HERO_ATTR_MICRO_GROOM == 0 {
-            cornea_count += 1;
-        }
-        if r == M_ROLE_CORNEA_IRIS as usize && ex.attrs[3] & HERO_ATTR_MICRO_GROOM == 0 {
-            if ex.attrs[3] & HERO_ATTR_HAS_HD_UV != 0 {
-                eye_hd_uv_set += 1;
-            }
-            let ix = (ex.attrs[1] as f32 / 255.0 * 2.0 - 1.0) * 2.0;
-            let iy = (ex.attrs[2] as f32 / 255.0 * 2.0 - 1.0) * 2.0;
-            eye_ix_min = eye_ix_min.min(ix);
-            eye_ix_max = eye_ix_max.max(ix);
-            eye_iy_min = eye_iy_min.min(iy);
-            eye_iy_max = eye_iy_max.max(iy);
-            eye_r_min = eye_r_min.min(ix.hypot(iy));
-            let u = ex.hd_uv[0] as f32 / 65535.0;
-            let vv = ex.hd_uv[1] as f32 / 65535.0;
-            eye_u_min = eye_u_min.min(u);
-            eye_u_max = eye_u_max.max(u);
-            eye_v_min = eye_v_min.min(vv);
-            eye_v_max = eye_v_max.max(vv);
-        }
-        // Tangent must be unit-length and handedness +-127.
-        let tx = ex.tangent[0] as f32 / 127.0;
-        let ty = ex.tangent[1] as f32 / 127.0;
-        let tz = ex.tangent[2] as f32 / 127.0;
-        let tlen = (tx * tx + ty * ty + tz * tz).sqrt();
-        assert!((0.85..=1.08).contains(&tlen), "invalid tangent length {tlen}");
-        assert!(ex.tangent[3] == 127 || ex.tangent[3] == -127);
-        if r == M_ROLE_FACE_SKIN as usize {
-            min_thick = min_thick.min(ex.attrs[0]);
-            max_thick = max_thick.max(ex.attrs[0]);
-        }
-    }
-    assert_eq!(cornea_count, 0, "Rocketbox single-mesh eyeballs must never set HERO_ATTR_IS_CORNEA");
-    assert!(role_counts[M_ROLE_FACE_SKIN as usize] > 3_500, "Loop-subdivided face skin verts: {role_counts:?}");
-    assert!(role_counts[M_ROLE_LIPS as usize] > 60, "lips role: {role_counts:?}");
-    assert!(role_counts[M_ROLE_SCLERA as usize] > 10, "untouched sclera role: {role_counts:?}");
-    assert!(role_counts[M_ROLE_CORNEA_IRIS as usize] > 20, "untouched cornea/iris role: {role_counts:?}");
-    assert!(hd_body_count > 1_000, "body/cloth vertices flagged HERO_ATTR_IS_HD_BODY: {hd_body_count}");
-    assert_eq!(
-        eye_hd_uv_set + groom_counts[HERO_GROOM_TEAR_MENISCUS as usize],
-        role_counts[M_ROLE_CORNEA_IRIS as usize],
-        "Rocketbox eyes carry native head_color hd_uv + v4 tear meniscus ribbon"
-    );
-    eprintln!(
-        "rocketbox native eye 2D iris (#172): count={} iris_idx={} r_min={eye_r_min:.3} ix=[{eye_ix_min:.2}..{eye_ix_max:.2}] iy=[{eye_iy_min:.2}..{eye_iy_max:.2}] lips={} (ax<={lips_max_ax:.4} dy=[{lips_min_dy:.4}..{lips_max_dy:.4}] dz=[{lips_min_dz:.4}..{lips_max_dz:.4}]) teeth={} (ax<={teeth_max_ax:.4} dy=[{teeth_min_dy:.4}..{teeth_max_dy:.4}] dz=[{teeth_min_dz:.4}..{teeth_max_dz:.4}] non_oral_uv={teeth_non_oral_uv}) outer_jaw_roles={jaw_non_skin_roles:?} u=[{eye_u_min:.3}..{eye_u_max:.3}]",
-        role_counts[M_ROLE_CORNEA_IRIS as usize],
-        av.iris_color_idx,
-        role_counts[M_ROLE_LIPS as usize],
-        role_counts[M_ROLE_TEETH as usize],
-    );
-    assert_eq!(
-        jaw_non_skin_roles[M_ROLE_TEETH as usize], 0,
-        "regression #183: ZERO outer jawline vertices may be tagged M_ROLE_TEETH on female-adult-01: max_ax={teeth_max_ax:.4} dy=[{teeth_min_dy:.4}..{teeth_max_dy:.4}]"
-    );
-    assert!(
-        eye_ix_min < -0.9 && eye_ix_max > 0.9 && eye_iy_min < -0.9 && eye_iy_max > 0.9 && eye_r_min < 0.45,
-        "regression #170: linear 2D iris coords must bracket pupil (0,0) and full limbus (+-1): r_min={eye_r_min:.3} ix=[{eye_ix_min:.2}..{eye_ix_max:.2}] iy=[{eye_iy_min:.2}..{eye_iy_max:.2}]"
-    );
-    assert!(
-        eye_u_max - eye_u_min > 0.02 && eye_v_max - eye_v_min > 0.02,
-        "Rocketbox native eye hd_uv should span painted eye region, got u=[{eye_u_min:.3}..{eye_u_max:.3}] v=[{eye_v_min:.3}..{eye_v_max:.3}]"
-    );
-    assert!(role_counts[M_ROLE_HAIR as usize] > 100, "hair role: {role_counts:?}");
-    assert!(role_counts[M_ROLE_BROW_LASH as usize] > 10, "brow/lash role: {role_counts:?}");
-    assert!(role_counts[M_ROLE_CLOTH as usize] > 500, "cloth role: {role_counts:?}");
-    assert!(role_counts[M_ROLE_BODY_SKIN as usize] > 100, "body skin role: {role_counts:?}");
-    assert!(hd_uv_count > 6_000, "HD UVs flagged on Loop-subdivided head + hair + native body");
-    assert!(min_thick < 120 && max_thick > 200, "local skin thickness contrast: min={min_thick} max={max_thick}");
-
-    // Morph targets extracted cleanly and interpolated onto Loop-subdivided face skin midpoints.
-    let morphs = t0.morphs.as_ref().expect("sparse morphs cooked");
-    assert!(morphs.headers.len() > 3_000, "Loop-subdivided morphed vertices: {}", morphs.headers.len());
-    assert!(morphs.deltas.len() > 20_000, "Loop-subdivided sparse deltas: {}", morphs.deltas.len());
-    let mut shapes_seen = [false; 67];
-    let mut max_jaw_drop = 0.0f32;
-    let mut nonzero_nrm_deltas = 0usize;
-    for d in &morphs.deltas {
-        let (shape, dp, dn) = eo_agents::morphs::unpack_morph_delta(*d);
-        assert!((shape as usize) < 67);
-        shapes_seen[shape as usize] = true;
-        if shape as usize == eo_agents::morphs::AK_JAW_OPEN {
-            max_jaw_drop = max_jaw_drop.max(-dp.y);
-        }
-        if dn.length() > 0.02 {
-            nonzero_nrm_deltas += 1;
-        }
-    }
-    let active_shapes = shapes_seen.iter().filter(|&&b| b).count();
-    assert!(active_shapes >= 60, "expected >=60 of 67 active morph shapes, got {active_shapes}");
-    assert!((0.01..=0.08).contains(&max_jaw_drop), "physical jaw drop: {max_jaw_drop:.4} m");
-    assert!(nonzero_nrm_deltas > 500, "geometric normal deltas computed: {nonzero_nrm_deltas}");
-
-    // 3. Regression for #105: hair-adjacent skull vertices stay pinned to original bind positions
-    // (zero inward Loop shrinkage underneath short-hair temple cards/lashes) AND hair_albedo dilates
-    // opaque local strand RGB into transparent texels (zero black-background BC3/mip bleed!).
-    let hair_pts: Vec<[f32; 3]> = t0
-        .vertices
-        .iter()
-        .zip(&t0.hero_extra)
-        .filter(|(v, ex)| {
-            ex.attrs[3] & HERO_ATTR_MICRO_GROOM == 0
-                && matches!(vertex_role(v.tag), M_ROLE_HAIR | M_ROLE_BROW_LASH)
-        })
-        .map(|(v, _)| v.pos)
-        .collect();
-    let mut pinned_scalp = 0usize;
-    for i in 0..av_default.tiers[0].vertices.len() {
-        let v = t0.vertices[i];
-        if vertex_role(v.tag) != M_ROLE_FACE_SKIN {
-            continue;
-        }
-        let p = v.pos;
-        let dv = av_default.tiers[0].vertices[i].pos;
-        let near_hair = hair_pts.iter().any(|h| {
-            let (dx, dy, dz) = (dv[0] - h[0], dv[1] - h[1], dv[2] - h[2]);
-            dx * dx + dy * dy + dz * dz < 0.017 * 0.017
-        });
-        if near_hair {
-            let (dx, dy, dz) = (p[0] - dv[0], p[1] - dv[1], p[2] - dv[2]);
-            assert!(
-                dx * dx + dy * dy + dz * dz < 1e-6,
-                "hair-adjacent skull vertex {i} shifted away from hair card: {p:?} vs {dv:?}"
-            );
-            pinned_scalp += 1;
-        }
-    }
-    assert!(pinned_scalp > 100, "pinned hair-adjacent skull vertices: {pinned_scalp}");
-    let hair_rgba = hd.hair_albedo_rgba0();
-    let (mut op_luma, mut op_cnt, mut tr_luma, mut tr_cnt) = (0.0f64, 0usize, 0.0f64, 0usize);
-    for c in hair_rgba.chunks_exact(4) {
-        let l = 0.299 * c[0] as f64 + 0.587 * c[1] as f64 + 0.114 * c[2] as f64;
-        if c[3] >= 180 {
-            op_luma += l;
-            op_cnt += 1;
-        } else if c[3] < 32 {
-            tr_luma += l;
-            tr_cnt += 1;
-        }
-    }
-    if op_cnt > 100 && tr_cnt > 100 {
-        let op_m = op_luma / op_cnt as f64;
-        let tr_m = tr_luma / tr_cnt as f64;
-        eprintln!("female-adult-01 hair bleed: opaque_luma={op_m:.1} transparent_luma={tr_m:.1} pinned_scalp={pinned_scalp}");
-        assert!(tr_m > op_m * 0.50, "transparent hair background must be RGB-dilated (not black): tr={tr_m:.1} op={op_m:.1}");
-    }
-
-    // 4. Verify mature silver-haired male hero (`male-adult-03`, `avatar_override: 7` in
-    // `hero-male-detail-macro` & `social-conflict-street`) sets is_male=true, age_wrinkle=3,
-    // has_stubble=true, silver-grey hair_rgb, wool tweed cloth_kind, 3D micro-groom, and `b"HER2"`
-    // Library cache round-trip!
-    let male = manifest.avatars.iter().find(|a| a.id == "male-adult-03").unwrap();
-    let av_m = rocketbox::cook_avatar_opts(&root, &manifest, male, HeroCookOpts { hd_head: true, hd_head_2k: false, morphs: true }, false).unwrap();
-    assert!(av_m.is_male, "male-adult-03 should set is_male = true");
-    let mut m_groom = [0usize; 7];
-    let mut m_stubble_morphed = 0usize;
-    let mut m_bad_face_hair = 0usize;
-    let mut m_high_cheek_stubble = 0usize;
-    let mut m_mustache_stubble = 0usize;
-    let mut m_brow_ymin = f32::MAX;
-    let mut m_brow_ymax = f32::MIN;
-    let m_eye_y = 0.5 * (av_m.eye_left[1] + av_m.eye_right[1]);
-    let m_eye_z = 0.5 * (av_m.eye_left[2] + av_m.eye_right[2]);
-    for (v, ex) in av_m.tiers[0].vertices.iter().zip(&av_m.tiers[0].hero_extra) {
-        if ex.attrs[3] & HERO_ATTR_MICRO_GROOM != 0 {
-            let k = (ex.attrs[0] as usize).min(6);
-            m_groom[k] += 1;
-            if k == HERO_GROOM_STUBBLE as usize {
-                if ex.morph_vertex != u32::MAX {
-                    m_stubble_morphed += 1;
-                }
-                let d_l = ((v.pos[0] - av_m.eye_left[0]).powi(2) + (v.pos[1] - av_m.eye_left[1]).powi(2) + (v.pos[2] - av_m.eye_left[2]).powi(2)).sqrt();
-                let d_r = ((v.pos[0] - av_m.eye_right[0]).powi(2) + (v.pos[1] - av_m.eye_right[1]).powi(2) + (v.pos[2] - av_m.eye_right[2]).powi(2)).sqrt();
-                if d_l < 0.043 || d_r < 0.043 || (v.pos[1] > m_eye_y - 0.046 && v.pos[2] > m_eye_z - 0.028 && v.pos[0].abs() > 0.036) {
-                    m_high_cheek_stubble += 1;
-                }
-                if v.pos[1] > m_eye_y - 0.058 && v.pos[1] < m_eye_y - 0.041 && v.pos[0].abs() < 0.036 && v.pos[2] > m_eye_z - 0.022 {
-                    m_mustache_stubble += 1;
-                }
-            }
-            if k == HERO_GROOM_EYEBROW as usize {
-                m_brow_ymin = m_brow_ymin.min(v.pos[1] - m_eye_y);
-                m_brow_ymax = m_brow_ymax.max(v.pos[1] - m_eye_y);
-            }
-            if k == HERO_GROOM_SCALP_CARD as usize {
-                let d_l = ((v.pos[0] - av_m.eye_left[0]).powi(2) + (v.pos[1] - av_m.eye_left[1]).powi(2) + (v.pos[2] - av_m.eye_left[2]).powi(2)).sqrt();
-                let d_r = ((v.pos[0] - av_m.eye_right[0]).powi(2) + (v.pos[1] - av_m.eye_right[1]).powi(2) + (v.pos[2] - av_m.eye_right[2]).powi(2)).sqrt();
-                if d_l < 0.042 || d_r < 0.042 || v.pos[1] < m_eye_y - 0.020 {
-                    m_bad_face_hair += 1;
-                }
-            }
-        }
-    }
-    eprintln!(
-        "male-adult-03 (avatar_override=7) v4-r4 profile: verts={} scalp_cards={} (bad_face={}) flyaways={} brows={} (dy=[{:.4}..{:.4}]) lashes={} tear={} stubble={} (morphed={}, mustache={}, high_cheek={}) iris_idx={} hair_rgb=({:.3},{:.3},{:.3}) age={} melanin={} cloth_kind={}",
-        av_m.tiers[0].vertices.len(),
-        m_groom[HERO_GROOM_SCALP_CARD as usize],
-        m_bad_face_hair,
-        m_groom[HERO_GROOM_FLYAWAY as usize],
-        m_groom[HERO_GROOM_EYEBROW as usize],
-        m_brow_ymin, m_brow_ymax,
-        m_groom[HERO_GROOM_EYELASH as usize],
-        m_groom[HERO_GROOM_TEAR_MENISCUS as usize],
-        m_groom[HERO_GROOM_STUBBLE as usize],
-        m_stubble_morphed,
-        m_mustache_stubble,
-        m_high_cheek_stubble,
-        av_m.iris_color_idx,
-        av_m.hair_rgb[0], av_m.hair_rgb[1], av_m.hair_rgb[2],
-        av_m.age_wrinkle, av_m.skin_melanin, av_m.cloth_kind,
-    );
-    assert_eq!(m_bad_face_hair, 0, "regression #163: zero hair cards on male-adult-03 eyes/forehead/jawline");
-    assert_eq!(m_high_cheek_stubble, 0, "regression #178: zero stray stubble whiskers on upper cheekbones under eyes");
-    assert!(m_mustache_stubble >= 360, "regression #178: dense mustache stubble blades (>=120x3): {m_mustache_stubble}");
-    assert_eq!(av_m.age_wrinkle, 3, "male-adult-03 silver-haired mature/elder wrinkle tier");
-    assert!(av_m.has_stubble, "male-adult-03 carries 3D facial stubble");
-    assert!(m_groom[HERO_GROOM_STUBBLE as usize] >= 6_500, "male-adult-03 dense 3D stubble blades (~2,600x3): {m_groom:?}");
-    assert!(m_stubble_morphed * 2 >= m_groom[HERO_GROOM_STUBBLE as usize], "3D stubble blades inherit jaw/lip morphs");
-    assert!(av_m.tiers[0].vertices.len() < 24_576, "male LOD0 vertex cap fits HERO_VERTEX_POOL_CAP: {}", av_m.tiers[0].vertices.len());
-    assert!(av_m.tiers[0].indices.len() / 3 > 14_000, "male Loop-subdivided LOD0 tris");
-    let m_hd = av_m.hd_head.expect("male hd_head cooked");
-    assert!(!m_hd.body_albedo_bc3.is_empty() && !m_hd.body_normal_bc5.is_empty());
-    let m_hair = m_hd.hair_albedo_rgba0();
-    let (mut mop, mut mop_n, mut mtr, mut mtr_n) = (0.0f64, 0usize, 0.0f64, 0usize);
-    for c in m_hair.chunks_exact(4) {
-        let l = 0.299 * c[0] as f64 + 0.587 * c[1] as f64 + 0.114 * c[2] as f64;
-        if c[3] >= 180 {
-            mop += l;
-            mop_n += 1;
-        } else if c[3] < 32 {
-            mtr += l;
-            mtr_n += 1;
-        }
-    }
-    if mop_n > 50 && mtr_n > 100 {
-        let op_m = mop / mop_n as f64;
-        let tr_m = mtr / mtr_n as f64;
-        eprintln!("male-adult-03 silver hair bleed: opaque_luma={op_m:.1} transparent_luma={tr_m:.1}");
-        assert!(tr_m > op_m * 0.60, "male-adult-03 silver hair transparent pixels must be dilated: tr={tr_m:.1} op={op_m:.1}");
-    }
-
-    // 5. Verify diverse skin melanin calibration, gender-exact stubble gating, and zero stray
-    //    eye/forehead/afro-spike hair cards across all Round 2 shot avatars (`male-adult-01`,
-    //    `business-female-01`, `male-adult-04`, `male-adult-05`).
-    for id in ["male-adult-01", "business-female-01", "male-adult-04", "male-adult-05"] {
-        if let Some(entry) = manifest.avatars.iter().find(|a| a.id == id) {
-            let av_d = rocketbox::cook_avatar_opts(&root, &manifest, entry, HeroCookOpts { hd_head: true, hd_head_2k: false, morphs: true }, false).unwrap();
-            let mut dg = [0usize; 7];
-            let mut d_bad_face = 0usize;
-            let mut d_brow_ymin = f32::MAX;
-            let mut d_brow_ymax = f32::MIN;
-            let d_eye_x = 0.5 * (av_d.eye_left[0] + av_d.eye_right[0]);
-            let d_eye_y = 0.5 * (av_d.eye_left[1] + av_d.eye_right[1]);
-            let d_eye_z = 0.5 * (av_d.eye_left[2] + av_d.eye_right[2]);
-            let mut d_tear_xmin = f32::MAX;
-            let mut d_teeth_cnt = 0usize;
-            let mut d_teeth_max_ax = 0.0f32;
-            let mut d_teeth_min_dy = f32::MAX;
-            let mut d_teeth_max_dz = f32::MIN;
-            let mut d_outer_jaw_teeth = 0usize;
-            for (v, ex) in av_d.tiers[0].vertices.iter().zip(&av_d.tiers[0].hero_extra) {
-                let vr = vertex_role(v.tag);
-                if vr == M_ROLE_TEETH {
-                    let adx = (v.pos[0] - d_eye_x).abs();
-                    d_teeth_cnt += 1;
-                    d_teeth_max_ax = d_teeth_max_ax.max(adx);
-                    d_teeth_min_dy = d_teeth_min_dy.min(v.pos[1] - d_eye_y);
-                    d_teeth_max_dz = d_teeth_max_dz.max(v.pos[2] - d_eye_z);
-                    if adx > 0.040 || v.pos[1] < d_eye_y - 0.092 {
-                        d_outer_jaw_teeth += 1;
-                    }
-                }
-                if ex.attrs[3] & HERO_ATTR_MICRO_GROOM != 0 {
-                    let k = (ex.attrs[0] as usize).min(6);
-                    dg[k] += 1;
-                    if k == HERO_GROOM_EYEBROW as usize {
-                        d_brow_ymin = d_brow_ymin.min(v.pos[1] - d_eye_y);
-                        d_brow_ymax = d_brow_ymax.max(v.pos[1] - d_eye_y);
-                    }
-                    if k == HERO_GROOM_TEAR_MENISCUS as usize {
-                        d_tear_xmin = d_tear_xmin.min(v.pos[0].abs());
-                    }
-                    if k == HERO_GROOM_SCALP_CARD as usize || k == HERO_GROOM_FLYAWAY as usize {
-                        let d_l = ((v.pos[0] - av_d.eye_left[0]).powi(2) + (v.pos[1] - av_d.eye_left[1]).powi(2) + (v.pos[2] - av_d.eye_left[2]).powi(2)).sqrt();
-                        let d_r = ((v.pos[0] - av_d.eye_right[0]).powi(2) + (v.pos[1] - av_d.eye_right[1]).powi(2) + (v.pos[2] - av_d.eye_right[2]).powi(2)).sqrt();
-                        if d_l < 0.042 || d_r < 0.042 || (k == HERO_GROOM_SCALP_CARD as usize && v.pos[1] < d_eye_y - 0.020) {
-                            d_bad_face += 1;
-                        }
-                    }
-                }
-            }
-            eprintln!(
-                "{id} v4-r5 profile: is_male={} verts={} scalp_cards={} (bad_face={}) flyaways={} brows={} (dy=[{:.4}..{:.4}]) lashes={} tear={} (xmin={:.4}) stubble={} teeth={} (max_ax={:.4} min_dy={:.4} max_dz={:.4} outer={}) iris_idx={} hair_rgb=({:.3},{:.3},{:.3}) age={} melanin={} cloth_kind={}",
-                av_d.is_male,
-                av_d.tiers[0].vertices.len(),
-                dg[HERO_GROOM_SCALP_CARD as usize],
-                d_bad_face,
-                dg[HERO_GROOM_FLYAWAY as usize],
-                dg[HERO_GROOM_EYEBROW as usize],
-                d_brow_ymin, d_brow_ymax,
-                dg[HERO_GROOM_EYELASH as usize],
-                dg[HERO_GROOM_TEAR_MENISCUS as usize],
-                d_tear_xmin,
-                dg[HERO_GROOM_STUBBLE as usize],
-                d_teeth_cnt, d_teeth_max_ax, d_teeth_min_dy, d_teeth_max_dz, d_outer_jaw_teeth,
-                av_d.iris_color_idx,
-                av_d.hair_rgb[0], av_d.hair_rgb[1], av_d.hair_rgb[2],
-                av_d.age_wrinkle, av_d.skin_melanin, av_d.cloth_kind,
-            );
-            assert_eq!(d_bad_face, 0, "regression #163: {id} zero hair cards/flyaways over eyes or jawline");
-            assert_eq!(d_outer_jaw_teeth, 0, "regression #183: {id} zero external jaw/chin vertices tagged M_ROLE_TEETH (max_ax={d_teeth_max_ax:.4} min_dy={d_teeth_min_dy:.4} max_dz={d_teeth_max_dz:.4})");
-            assert!(d_tear_xmin >= 0.0135, "regression #170: {id} recessed caruncle must never protrude onto nose bridge (xmin={d_tear_xmin:.4})");
-            assert!(av_d.tiers[0].vertices.len() < 24_576, "{id} fits HERO_VERTEX_POOL_CAP: {}", av_d.tiers[0].vertices.len());
-            assert!(dg[HERO_GROOM_EYELASH as usize] >= 900 && dg[HERO_GROOM_TEAR_MENISCUS as usize] >= 50);
-            if id == "business-female-01" {
-                assert!(!av_d.is_male, "business-female-01 must set is_male = false");
-                assert!(av_d.skin_melanin >= 70, "business-female-01 golden-brown melanin calibration: {}", av_d.skin_melanin);
-                assert!(matches!(av_d.iris_color_idx, 0 | 4), "business-female-01 natural dark-brown iris: {}", av_d.iris_color_idx);
-                assert_eq!(dg[HERO_GROOM_STUBBLE as usize], 0, "business-female-01 must emit zero stubble");
-                assert_eq!(dg[HERO_GROOM_SCALP_CARD as usize], 0, "regression #163: sculpted hair cap must not get punched by scalp cards");
-                // Diagnostic: inspect any vertices near lower-left jaw (viewer's right, x > 0.01, y in [eye-0.12..eye-0.06], z > 0.0)
-                let mut jaw_roles = [0usize; 16];
-                let mut jaw_hair_min_y = f32::MAX;
-                let mut jaw_cloth_max_y = f32::MIN;
-                for (v, ex) in av_d.tiers[0].vertices.iter().zip(&av_d.tiers[0].hero_extra) {
-                    let r = (ex.attrs[3] & 0x0f) as usize;
-                    if v.pos[1] < d_eye_y - 0.06 && v.pos[1] > d_eye_y - 0.16 && v.pos[0] > 0.01 && v.pos[2] > -0.02 {
-                        jaw_roles[r] += 1;
-                    }
-                    if r == M_ROLE_HAIR as usize {
-                        jaw_hair_min_y = jaw_hair_min_y.min(v.pos[1] - d_eye_y);
-                    }
-                    if r == M_ROLE_CLOTH as usize && v.pos[0] > 0.01 && v.pos[2] > -0.01 {
-                        jaw_cloth_max_y = jaw_cloth_max_y.max(v.pos[1] - d_eye_y);
-                    }
-                }
-                eprintln!("business-female-01 jaw audit: roles={jaw_roles:?} hair_min_dy={jaw_hair_min_y:.4} cloth_max_dy={jaw_cloth_max_y:.4}");
-            } else if id == "male-adult-04" {
-                assert!(av_d.is_male, "male-adult-04 must set is_male = true");
-                assert!(av_d.skin_melanin >= 165, "male-adult-04 deep melanin calibration: {}", av_d.skin_melanin);
-                assert_eq!(av_d.iris_color_idx, 4, "male-adult-04 natural dark-brown iris: {}", av_d.iris_color_idx);
-                assert_eq!(dg[HERO_GROOM_SCALP_CARD as usize], 0, "regression #163: curly afro must not get spiky scalp cards");
-            } else if id == "male-adult-01" {
-                assert!(av_d.is_male, "male-adult-01 must set is_male = true");
-                assert_eq!(dg[HERO_GROOM_SCALP_CARD as usize], 0, "regression #163: full hair cap must not get forehead/eye scalp cards");
-            } else if id == "male-adult-05" {
-                assert!(av_d.is_male, "male-adult-05 must set is_male = true");
-                assert!((15..=90).contains(&av_d.skin_melanin), "male-adult-05 fair-medium skin melanin: {}", av_d.skin_melanin);
-                assert!(dg[HERO_GROOM_STUBBLE as usize] >= 6_000, "male-adult-05 dense bearded stubble blades: {dg:?}");
-            }
-        }
-    }
-
-    let mut lib = Library::default();
-    lib.hero_extra = av.tiers[0].hero_extra.clone();
-    lib.hd_heads.push(m_hd.clone());
-    let cache_p = std::env::temp_dir().join("eo-agents-her2-roundtrip.eoal");
-    eo_agents::library::write_cache(&cache_p, &lib).unwrap();
-    let loaded = eo_agents::library::read_cache(&cache_p).unwrap();
-    let _ = std::fs::remove_file(&cache_p);
-    assert_eq!(loaded.hd_heads.len(), 1);
-    assert_eq!(loaded.hd_heads[0].body_albedo_bc3.len(), m_hd.body_albedo_bc3.len());
-    assert_eq!(loaded.hd_heads[0].body_normal_bc5.len(), m_hd.body_normal_bc5.len());
-    assert_eq!(loaded.hero_extra.len(), lib.hero_extra.len());
+#[test]
+fn absent_pack_leaves_the_rig_without_a_person_mesh() {
+    let lib = Library::default();
+    assert!(lib.meta.people_models.is_empty());
+    assert!(lib.meta.metahuman_actor.is_none());
+    assert!(lib.meta.metahuman_crowd.is_none());
+    assert!(lib.with_metahuman_actor(std::path::Path::new("missing-actor-pack")).is_err());
 }
 
 #[test]
@@ -631,30 +146,27 @@ fn rich_motions_all_verified_and_bake_cleanly() {
     assert_eq!(motion::roles(true).len(), motion::ROLES.len() + motion::MORE_IDLES.len());
     assert_eq!(motion::roles_opts(true, true).len(), motion::ROLES.len() + motion::MORE_IDLES.len() + RICH_ROLES.len());
 
-    let (Some(people), mroots) = (rocketbox::root_from_env(), motion::MotionRoots::from_env()) else {
-        return;
-    };
+    let mroots = motion::MotionRoots::from_env();
     let (Some(clips_root), Some(styles_root)) = (mroots.clips, mroots.styles) else {
         return;
     };
-    let pm = rocketbox::Manifest::load().unwrap();
-    let sk_f = rocketbox::skeleton_only(&people, &pm, pm.avatars.iter().find(|a| a.id == "female-adult-01").unwrap()).unwrap();
-    let sk_m = rocketbox::skeleton_only(&people, &pm, pm.avatars.iter().find(|a| a.id == "male-adult-01").unwrap()).unwrap();
+    let source = motion_source(&clips_root, "f-idle-neutral-01");
+    let target = eo_agents::humans::bind();
 
     // Verify 100STYLE Angry walk cycle extracts and bakes cleanly.
     let angry_style = motion::load_style(&styles_root, &sm, "Angry", false).expect("Angry_FW walk cycle");
     assert_eq!(angry_style.frames.len(), motion::WALK_FRAMES as usize + 1);
-    let bk_style = rocketbox::bake_list(&sk_m, &[BakeSrc::Style { cycle: &angry_style }], None).unwrap();
+    let bk_style = skeleton::bake_list(&target, &[BakeSrc::Style { cycle: &angry_style }], None).unwrap();
     assert!(bk_style.rows.iter().all(|r| r.iter().all(|x| x.is_finite())));
 
-    // Verify every RICH_ROLES clip loads, fits window, and bakes cleanly on female & male skeletons.
+    // Verify every RICH_ROLES clip loads, fits window, and bakes cleanly on both versions on the shared rig.
     for r in &RICH_ROLES {
         let cf = motion::load_rb_clip(&clips_root, &cm, r.female).unwrap_or_else(|e| panic!("{}: {e:#}", r.female));
         let cm_clip = motion::load_rb_clip(&clips_root, &cm, r.male).unwrap_or_else(|e| panic!("{}: {e:#}", r.male));
         let frames = (r.seconds * r.fps).round() as u32 + 1;
-        let bf = rocketbox::bake_list(&sk_f, &[BakeSrc::Clip { clip: &cf, role: r, frames, layer: None }], None)
+        let bf = skeleton::bake_list_on_bind(&target, Some(&source), &[BakeSrc::Clip { clip: &cf, role: r, frames, layer: None }], None, false, false, false, false)
             .unwrap_or_else(|e| panic!("female bake {}: {e:#}", r.name));
-        let bm = rocketbox::bake_list(&sk_m, &[BakeSrc::Clip { clip: &cm_clip, role: r, frames, layer: None }], None)
+        let bm = skeleton::bake_list_on_bind(&target, Some(&source), &[BakeSrc::Clip { clip: &cm_clip, role: r, frames, layer: None }], None, false, false, false, false)
             .unwrap_or_else(|e| panic!("male bake {}: {e:#}", r.name));
         assert!(bf.rows.iter().all(|row| row.iter().all(|x| x.is_finite())));
         assert!(bm.rows.iter().all(|row| row.iter().all(|x| x.is_finite())));
@@ -673,75 +185,6 @@ fn handheld_props_load_verified_glbs_and_fallbacks() {
             assert!(v.pos.iter().all(|x| x.is_finite()));
         }
     }
-}
-
-#[test]
-fn hero_cast_heads_load_and_fuse_onto_rocketbox_bodies() {
-    let repo = eo_data::DataPaths::discover().expect("repo root").repo_root;
-    let hero_dir = repo.join("public/assets/characters/hero");
-    if !hero_dir.is_dir() {
-        eprintln!("hero_rig: no public/assets/characters/hero/; skipped");
-        return;
-    }
-    let Some(people_root) = rocketbox::root_from_env() else { return };
-    let manifest = rocketbox::Manifest::load().unwrap();
-    let av = rocketbox::cook_avatar_opts(
-        &people_root,
-        &manifest,
-        manifest.avatars.iter().find(|a| a.id == "female-adult-01").unwrap(),
-        HeroCookOpts { hd_head: true, hd_head_2k: false, morphs: false },
-        false,
-    )
-    .unwrap();
-    let mut loaded = 0usize;
-    for name in ["hero-head-01-claire.glb", "hero-head-02-marcus.glb", "hero-head-03-elena.glb", "hero-head-04-david.glb"] {
-        let p = hero_dir.join(name);
-        if !p.is_file() {
-            continue;
-        }
-        let hc = rocketbox::load_hero_cast_head(&p, &av.tiers[0], &av.skeleton, 0)
-            .unwrap_or_else(|e| panic!("{name}: {e:#}"));
-        let tris = hc.tier0.indices.len() / 3;
-        assert!(tris > 20_000, "{name} expected >20k tris, got {tris}");
-        assert_eq!(hc.tier0.hero_extra.len(), hc.tier0.vertices.len());
-        assert!(hc.head_materials.len() >= 6, "{name} expected >=6 preserved PBR materials, got {}", hc.head_materials.len());
-        let mut distinct_nonwhite = 0usize;
-        for hm in &hc.head_materials {
-            assert_eq!(hm.flags & M_ATLAS, 0, "{name} head PBR material must not carry M_ATLAS");
-            assert_ne!(hm.flags & M_HERO_CAST, 0, "{name} head PBR material must carry M_HERO_CAST");
-            if hm.base[0] < 0.95 || hm.base[1] < 0.95 || hm.base[2] < 0.95 {
-                distinct_nonwhite += 1;
-            }
-        }
-        assert!(distinct_nonwhite >= 4, "{name} expected >=4 pigmented PBR materials, got {distinct_nonwhite}");
-        let any_hd_uv = hc.tier0.hero_extra.iter().any(|e| e.attrs[3] & HERO_ATTR_HAS_HD_UV != 0);
-        assert!(!any_hd_uv, "{name} must clear HERO_ATTR_HAS_HD_UV so head/hair never samples donor Rocketbox HD maps");
-        let has_cornea_shell = hc
-            .tier0
-            .vertices
-            .iter()
-            .zip(&hc.tier0.hero_extra)
-            .any(|(v, e)| vertex_role(v.tag) == M_ROLE_CORNEA_IRIS && (e.attrs[3] & HERO_ATTR_IS_CORNEA != 0));
-        let has_opaque_iris_sclera = hc
-            .tier0
-            .vertices
-            .iter()
-            .zip(&hc.tier0.hero_extra)
-            .any(|(v, e)| vertex_role(v.tag) == M_ROLE_CORNEA_IRIS && (e.attrs[3] & HERO_ATTR_IS_CORNEA == 0));
-        let sclera_split_verts = hc.tier0.vertices.iter().filter(|v| vertex_role(v.tag) == M_ROLE_SCLERA).count();
-        assert_eq!(sclera_split_verts, 0, "{name} hero-iris-sclera must stay M_ROLE_CORNEA_IRIS for smooth per-pixel limbus");
-        let has_hair = hc.tier0.vertices.iter().any(|v| vertex_role(v.tag) == M_ROLE_HAIR);
-        let has_skin = hc.tier0.vertices.iter().any(|v| vertex_role(v.tag) == M_ROLE_FACE_SKIN);
-        let has_donor_mat = hc.tier0.vertices.iter().any(|v| (v.tag & 0xffff) == 0);
-        let max_local_mat = hc.tier0.vertices.iter().map(|v| v.tag & 0xffff).max().unwrap_or(0);
-        assert!(has_cornea_shell && has_opaque_iris_sclera && has_hair && has_skin, "{name} missing eye/hair/skin roles");
-        assert!(has_donor_mat && max_local_mat == hc.head_materials.len() as u32, "{name} local material indices mismatch");
-        for v in &hc.tier0.vertices {
-            assert_eq!(v.weights.iter().map(|&w| w as u32).sum::<u32>(), 255);
-        }
-        loaded += 1;
-    }
-    assert!(loaded > 0, "expected at least one hero-head GLB in public/assets/characters/hero/");
 }
 
 #[test]
@@ -844,7 +287,7 @@ fn feeder_live_pose_pool_facial_props_doors_and_seated_drivers() {
     lib.meshes.push(GpuMesh { first_index: pf, index_count: 3, glass_first: pf + 3, glass_count: 0, base_vertex: person_base, pad: [0, jn as u32, 0] });
     let person_model = lib.models.len() as u32;
     lib.models.push(GpuModel { meshes: [1; LODS], center: [0.0, 0.9, 0.0], radius: 1.0, class: CLASS_PERSON, skeleton: 0, joints: jn as u32, ..Default::default() });
-    lib.meta.model_names.push("female-adult-01".into());
+    lib.meta.model_names.push("fixture".into());
     lib.meta.people_models.push(person_model);
     lib.meta.family_heights.push(1.7);
     lib.meta.motion.person_group.push(0);
@@ -949,7 +392,6 @@ fn feeder_live_pose_pool_facial_props_doors_and_seated_drivers() {
         live_pose: true,
         max_live_slots: 64,
         live_radius_m: 22.0,
-        hero_cast: false,
         seated_drivers: true,
         ..Default::default()
     };
@@ -1007,474 +449,6 @@ fn feeder_live_pose_pool_facial_props_doors_and_seated_drivers() {
         "companion dog should render with dedicated dog_model"
     );
     assert_eq!(hero.hero_output.instances.len(), 4, "dog must not enter 55-joint human LivePosePool");
-}
-
-#[test]
-fn unified_dna_player_npc_parity_and_hum1_cache_roundtrip() {
-    use eo_agents::feed::{PlayerHeroInput, player_body, player_body_with_dna};
-    use eo_agents::human_dna::{
-        DnaArchetypeRecord, DnaGroomRecord, DnaIdentityRecord, DnaOutfitRecord, DnaSkinRecord,
-        HumanDnaCatalog,
-    };
-    use eo_agents::people::{HdHeadLayer, HeroModelMeta};
-    use eo_agents::{
-        EOHAIR_KIND_EYEBROW, EOHAIR_KIND_EYELASH, EOHAIR_KIND_SCALP, EoHairStrand,
-        HERO_FLAG_HUMAN_DNA, HeroStrandGroom,
-    };
-
-    // Build a minimal synthetic Unified DNA library with 2 identities, 2 HdHeadLayers (incl. 4K aux + wrinkle),
-    // and 3 `.eohair` grooms (scalp, brow, lash), plus a valid 55-joint Bip01 bind skeleton.
-    let mut lib = Library::default();
-    lib.vertices.resize(16, eo_agents::AgentVertex::default());
-    lib.indices = vec![0, 1, 2, 2, 3, 0];
-    lib.meshes.push(GpuMesh { first_index: 0, index_count: 6, base_vertex: 0, pad: [0, JOINTS.len() as u32, 0], ..Default::default() });
-    lib.models.push(GpuModel {
-        meshes: [0; LODS],
-        class: CLASS_PERSON,
-        joints: JOINTS.len() as u32,
-        radius: 1.0,
-        ..Default::default()
-    });
-    lib.meta.model_names.push("dna:sf_f_test".into());
-    lib.meta.people_models.push(0);
-    lib.meta.player_model = 0;
-    lib.meta.people_source = "human-dna".into();
-    lib.meta.family_heights.push(1.68);
-    lib.meta.motion.person_group.push(0);
-    let mut bind = vec![[0.0f32; 3]; JOINTS.len()];
-    bind[0] = [0.0, 0.91, 0.0];
-    bind[4] = [0.0, 1.46, 0.0];
-    bind[5] = [0.0, 1.54, 0.0];
-    bind[7] = [0.032, 1.60, 0.085];
-    bind[8] = [-0.032, 1.60, 0.085];
-    bind[49] = [0.095, 0.06, 0.0];
-    bind[53] = [-0.095, 0.06, 0.0];
-    lib.meta.motion.group_bind.push(bind);
-    lib.meta.clip_frames = [1, 1, 1, 1];
-    lib.meta.clip_seconds = [1.0; 4];
-    for _ in 0..JOINTS.len() {
-        lib.bones.push([1.0, 0.0, 0.0, 0.0]);
-        lib.bones.push([0.0, 1.0, 0.0, 0.0]);
-        lib.bones.push([0.0, 0.0, 1.0, 0.0]);
-    }
-    lib.hd_heads.push(HdHeadLayer {
-        res: 2048,
-        bc_levels: 10,
-        head_albedo_bc3: vec![1, 2, 3, 4],
-        head_normal_bc5: vec![5, 6, 7, 8],
-        hair_albedo_bc3: vec![9, 10],
-        hair_aux_bc3: vec![11, 12],
-        body_albedo_bc3: vec![13, 14],
-        body_normal_bc5: vec![15, 16],
-        skin_aux_bc3: vec![17, 18, 19, 20],
-        wrinkle_normal_bc5: vec![21, 22, 23, 24],
-        body_res: 2048,
-    });
-    for (id, kind) in [("scalp_0", EOHAIR_KIND_SCALP), ("brow_0", EOHAIR_KIND_EYEBROW), ("lash_0", EOHAIR_KIND_EYELASH)] {
-        lib.strand_grooms.push(HeroStrandGroom {
-            id: id.into(),
-            kind,
-            flags: 1,
-            strand_count: 1,
-            verts_per_strand: 2,
-            attach_prim_idx: 0,
-            attach_tri_count: 2,
-            aabb_min: [-0.1, 1.5, -0.1],
-            aabb_max: [0.1, 1.8, 0.1],
-            default_color_lin: [0.03, 0.02, 0.015],
-            strands: vec![EoHairStrand {
-                tri_idx: 0,
-                bary_u: 0.3,
-                bary_v: 0.3,
-                root_radius: 4.5e-5,
-                tip_radius: 1.5e-5,
-                stiffness: 0.4,
-                clump_seed_mel: 128 << 24,
-                lod_priority: 0.0,
-            }],
-            control_verts: vec![[0.0, 0.0, 0.0, 0.0], [0.0, -0.02, 0.01, 1.0]],
-        });
-    }
-    lib.meta.hero_models.push(HeroModelMeta {
-        model: 0,
-        lod0_mesh: 0,
-        base_vertex: 0,
-        vertex_count: 16,
-        hd_head_layer: 0,
-        has_morphs: true,
-        is_male: false,
-        cloth_kind: 3,
-        age_wrinkle: 1,
-        has_freckles: true,
-        hair_rgb: [0.03, 0.02, 0.015],
-        skin_melanin: 68,
-        iris_color_idx: 1,
-        is_human_dna: true,
-        face_first_index: 0,
-        face_tri_count: 2,
-        dna_identity_idx: 0,
-        default_grooms: [0, 1, 2, u32::MAX],
-        ..Default::default()
-    });
-    lib.human_dna = Some(HumanDnaCatalog {
-        phase: 1,
-        manifest_digest: "unit-test-digest".into(),
-        identities: vec![DnaIdentityRecord {
-            id: "sf_f_test".into(),
-            is_male: false,
-            age: 26,
-            height_m: 1.68,
-            default_skin_idx: 0,
-            default_outfit_idx: 0,
-            default_grooms: [0, 1, 2, u32::MAX],
-            default_iris_idx: Some(1),
-            eye_left: [0.032, 1.60, 0.085, 0.0125],
-            eye_right: [-0.032, 1.60, 0.085, 0.0125],
-            head_center: [0.0, 1.58, 0.015, 0.22],
-        }],
-        skins: vec![DnaSkinRecord {
-            id: "skin_0".into(),
-            res: 2048,
-            melanin: 68,
-            age_tier: 1,
-            is_male: false,
-            has_freckles: true,
-            default_iris_idx: 1,
-        }],
-        outfits: vec![DnaOutfitRecord {
-            id: "outfit_0".into(),
-            cloth_kind: 3,
-            default_dye_rgb: [0.42, 0.35, 0.27],
-            upper_id: "u0".into(),
-            lower_id: "l0".into(),
-            footwear_id: "f0".into(),
-            sex_hint: eo_agents::human_dna::SEX_FEMALE,
-        }],
-        grooms: vec![
-            DnaGroomRecord { id: "scalp_0".into(), kind: EOHAIR_KIND_SCALP, strand_groom_idx: 0, default_color_lin: [0.03, 0.02, 0.015], strand_count: 1, verts_per_strand: 2, sex_hint: eo_agents::human_dna::SEX_FEMALE },
-            DnaGroomRecord { id: "brow_0".into(), kind: EOHAIR_KIND_EYEBROW, strand_groom_idx: 1, default_color_lin: [0.03, 0.02, 0.015], strand_count: 1, verts_per_strand: 2, sex_hint: eo_agents::human_dna::SEX_UNISEX },
-            DnaGroomRecord { id: "lash_0".into(), kind: EOHAIR_KIND_EYELASH, strand_groom_idx: 2, default_color_lin: [0.02, 0.015, 0.012], strand_count: 1, verts_per_strand: 2, sex_hint: eo_agents::human_dna::SEX_UNISEX },
-        ],
-        archetypes: vec![DnaArchetypeRecord {
-            identity_idx: 0,
-            outfit_idx: 0,
-            skin_idx: 0,
-            model: 0,
-            hd_head_layer: 0,
-            face_first_index: 0,
-            face_tri_count: 2,
-        }],
-    });
-
-    // 1. HUM1 dedicated cache round-trip preserves strand_grooms, human_dna catalog & 4K skin aux/wrinkle.
-    let cache_p = std::env::temp_dir().join("eo-agents-hum1-roundtrip.hum1");
-    eo_agents::library::write_hum1_cache(&cache_p, &lib).unwrap();
-    let loaded = eo_agents::library::read_hum1_cache(&cache_p).unwrap();
-    let _ = std::fs::remove_file(&cache_p);
-    assert_eq!(loaded.strand_grooms.len(), 3);
-    assert_eq!(loaded.hd_heads[0].skin_aux_bc3, vec![17, 18, 19, 20]);
-    assert_eq!(loaded.hd_heads[0].wrinkle_normal_bc5, vec![21, 22, 23, 24]);
-    assert_eq!(loaded.hd_heads[0].body_res, 2048);
-    assert_eq!(loaded.human_dna.as_ref().unwrap().identities[0].id, "sf_f_test");
-
-    // 2. Player == NPC Visual Parity: run BOTH an NPC and the Player through Feeder::build with
-    //    `human_dna: true, strand_hair: true` at equal distance from camera and assert bit-identical
-    //    DNA rendering flags, mesh slices, skin layer, and `.eohair` strand instances!
-    let lib_arc = Arc::new(loaded);
-    let dna0 = lib_arc.human_dna.as_ref().unwrap().resolve_preset(0).unwrap();
-    let pb_default = player_body(&lib_arc, [0.0, 0.0, 2.0], 0.0, 0.0, 0.0, 1.0).unwrap();
-    let pb_explicit = player_body_with_dna(&lib_arc, Some(&dna0), [0.0, 0.0, 2.0], 0.0, 0.0, 0.0, 1.0).unwrap();
-    assert_eq!(pb_default.model, pb_explicit.model);
-
-    let frame = Frame {
-        time: 1.5,
-        regions: vec![AgentBuffer {
-            origin: [0.0, 0.0],
-            walkers: vec![AgentInstance {
-                pos: [-1.0, 0.0, 2.0],
-                heading: 0.0,
-                speed: 0.0,
-                anim: 0.0,
-                kind: KIND_WALKER_BASE,
-                flags: 0,
-                id: 101,
-            }],
-            npc_rich: vec![NpcRichState {
-                walker_id: 101,
-                citizen_id: dna0.seed as u32,
-                avatar_override: 0,
-                ..Default::default()
-            }],
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let mut feeder = Feeder::new(lib_arc.clone(), Ground::Flat, None, 1).unwrap();
-    feeder.hero = FeedHeroConfig {
-        live_pose: true,
-        max_live_slots: 16,
-        live_radius_m: 22.0,
-        human_dna: true,
-        strand_hair: true,
-        ..Default::default()
-    };
-    feeder.context = FeedContext {
-        cam_pos: [0.0, 1.6, 0.0],
-        ev100: 13.0,
-        player: Some(PlayerHeroInput {
-            feet: [1.0, 0.0, 2.0],
-            yaw: 0.0,
-            speed: 0.0,
-            walk_phase: 0.0,
-            time: 1.5,
-            dna_seed: dna0.seed,
-            dna_preset: Some(0),
-            visible: true,
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let mut agents_out = vec![];
-    feeder.build(&frame, &mut agents_out);
-    assert_eq!(agents_out.len(), 2, "1 NPC + 1 Player emitted");
-    assert_eq!(feeder.hero_output.instances.len(), 2, "BOTH Player and NPC promoted into identical LivePosePool");
-    let h0 = feeder.hero_output.instances[0];
-    let h1 = feeder.hero_output.instances[1];
-    assert_ne!(h0.rig_info[3] & HERO_FLAG_HUMAN_DNA, 0, "NPC carries HERO_FLAG_HUMAN_DNA");
-    assert_ne!(h1.rig_info[3] & HERO_FLAG_HUMAN_DNA, 0, "Player carries HERO_FLAG_HUMAN_DNA");
-    // Exact Player == NPC parity on mesh base, vertex count, joint count, 4K skin layer, flags & strand grooms!
-    assert_eq!(h0.mesh_slice[0], h1.mesh_slice[0], "identical canonical mesh base_vertex");
-    assert_eq!(h0.mesh_slice[1], h1.mesh_slice[1], "identical canonical vertex_count");
-    assert_eq!(h0.rig_info[1], h1.rig_info[1], "identical 55-joint count");
-    assert_eq!(h0.rig_info[2], h1.rig_info[2], "identical 4K skin hd_layer");
-    assert_eq!(h0.hair_tint, h1.hair_tint, "identical linear hair tint");
-    // Both Player and NPC emit the exact same 3 `.eohair` strand grooms (scalp, brow, lash).
-    let s0: Vec<_> = feeder.hero_output.strand_instances.iter().filter(|s| s.hero_slot == 0).collect();
-    let s1: Vec<_> = feeder.hero_output.strand_instances.iter().filter(|s| s.hero_slot == 1).collect();
-    assert_eq!(s0.len(), 3, "slot 0 emits scalp+brow+lash strands");
-    assert_eq!(s1.len(), 3, "slot 1 emits scalp+brow+lash strands");
-    for (a, b) in s0.iter().zip(&s1) {
-        assert_eq!(a.groom_id, b.groom_id);
-        assert_eq!(a.face_first_index, b.face_first_index);
-        assert_eq!(a.flags, b.flags);
-    }
-}
-
-#[test]
-fn human_dna_live_manifest_and_bip01_compat_when_present() {
-    use eo_agents::feed::PlayerHeroInput;
-    use eo_agents::library::{CookOptions, PeopleSource};
-    use eo_agents::HERO_FLAG_HUMAN_DNA;
-    use glam::Vec3;
-
-    let Some(gen_root) = eo_agents::human_dna::generated_root() else {
-        eprintln!("human_dna_live_manifest_and_bip01_compat_when_present: manifest not yet generated, verifying graceful fallback only");
-        return;
-    };
-    let (manifest, _) = eo_agents::human_dna::HumanDnaManifest::load(&gen_root).expect("load generated manifest.json");
-    assert!(!manifest.canonical.identities.is_empty());
-    let lod0_bytes = manifest.read_verified(&gen_root, &manifest.canonical.lods[0]).expect("verified LOD0 GLB");
-    let glb = eo_agents::packed_glb::Glb::parse(&lod0_bytes).expect("parse LOD0 GLB");
-    assert!(!glb.skins().is_empty(), "canonical LOD0 carries Bip01 skin");
-    // When Rocketbox is also present, verify numerical Bip01 skeleton compatibility AND full
-    // end-to-end Unified Digital-Human DNA cook + HUM1 cache round-trip + Player/NPC Feeder parity!
-    if let Some(rb_root) = rocketbox::root_from_env() {
-        let rb_m = rocketbox::Manifest::load().unwrap();
-        let rb_sk = rocketbox::skeleton_only(&rb_root, &rb_m, &rb_m.avatars[0]).unwrap();
-        let dna_sk = eo_agents::human_dna::load_canonical_skeleton(&gen_root).expect("load canonical Bip01 skeleton");
-        let compat = eo_agents::human_dna::audit_skeleton_compatibility(&dna_sk, &rb_sk);
-        assert!(compat.compatible, "canonical Bip01 skeleton must be compatible with Rocketbox: {compat:?}");
-        let mut total_strands = 0usize;
-        for gm in &manifest.grooms {
-            let bytes = manifest.read_verified(&gen_root, &gm.eohair).expect("verified .eohair");
-            let parsed = eo_agents::human_dna::parse_eohair(&bytes, gm.id.clone()).expect("parse .eohair");
-            assert!(parsed.strand_count > 0 && parsed.verts_per_strand >= 2);
-            total_strands += parsed.strand_count as usize;
-            if manifest.canonical.face_tri_count > 0 {
-                assert!(parsed.strands.iter().all(|s| s.tri_idx < manifest.canonical.face_tri_count));
-            }
-        }
-        eprintln!(
-            "human-dna live manifest check: {} identities, {} skins, {} outfits, {} .eohair grooms ({total_strands} strands), Bip01 compat={compat:?}",
-            manifest.canonical.identities.len(),
-            manifest.skins.len(),
-            manifest.wardrobe.outfits.len(),
-            manifest.grooms.len(),
-        );
-
-        // Full end-to-end cook + HUM1 cache round-trip!
-        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let cache_dir = std::env::temp_dir().join("eo-agents-live-hum1-test");
-        let _ = std::fs::remove_dir_all(&cache_dir);
-        let opts = CookOptions {
-            steady_heads: true,
-            more_idles: true,
-            hd_head: true,
-            morphs: true,
-            rich_motions: true,
-            handheld_props: true,
-            human_dna: true,
-            ..Default::default()
-        };
-        let lib = Library::load_opts(&repo, Some(&cache_dir), &PeopleSource::Rocketbox(rb_root.clone()), opts)
-            .expect("full Unified DNA Library cook");
-        assert_eq!(lib.meta.people_source, "human-dna");
-        assert!(!lib.from_cache);
-        let cat = lib.human_dna.as_ref().expect("HumanDnaCatalog populated");
-        assert_eq!(cat.identities.len(), manifest.canonical.identities.len());
-        assert_eq!(cat.skins.len(), manifest.skins.len());
-        assert_eq!(cat.outfits.len(), manifest.wardrobe.outfits.len());
-        assert_eq!(lib.strand_grooms.len(), manifest.grooms.len());
-        assert_eq!(lib.meta.hero_models.len(), cat.archetypes.len());
-        // Verify deduplicated hd_heads: unique skin layers == skins.len(), unique body layers == outfits.len().
-        let non_empty_skins = lib.hd_heads.iter().filter(|h| !h.head_albedo_bc3.is_empty()).count();
-        let non_empty_bodies = lib.hd_heads.iter().filter(|h| !h.body_albedo_bc3.is_empty()).count();
-        assert_eq!(non_empty_skins, cat.skins.len(), "4K/2K skins must be deduplicated across archetypes");
-        assert_eq!(non_empty_bodies, cat.outfits.len(), "every manifest outfit must have its own body layer");
-        for hm in &lib.meta.hero_models {
-            assert!(hm.is_human_dna);
-            assert!(hm.has_morphs, "DNA archetype model {} must carry 67 ARKit/viseme morphs", hm.model);
-            assert!(
-                hm.vertex_count <= 24_576,
-                "DNA archetype model {} vertex_count {} exceeds 24,576 HERO_VERTEX_POOL_CAP/64!",
-                hm.model,
-                hm.vertex_count
-            );
-            assert_eq!(hm.face_tri_count, manifest.canonical.face_tri_count);
-            let (skin_l, body_l) = eo_agents::human_dna::unpack_hd_layer(hm.hd_head_layer);
-            let hd_skin = &lib.hd_heads[skin_l as usize];
-            let hd_body = &lib.hd_heads[body_l as usize];
-            assert!(!hd_skin.head_albedo_bc3.is_empty() && !hd_skin.head_normal_bc5.is_empty());
-            assert!(!hd_skin.skin_aux_bc3.is_empty() && !hd_skin.wrinkle_normal_bc5.is_empty());
-            assert!(!hd_skin.hair_albedo_bc3.is_empty());
-            assert!(!hd_body.body_albedo_bc3.is_empty() && !hd_body.body_normal_bc5.is_empty());
-
-            // Verify Round 2 eye tagging (opaque inner eyeball M_ROLE_CORNEA_IRIS without IS_CORNEA +
-            // outer transparent cornea shell WITH IS_CORNEA, zero blocking M_ROLE_SCLERA) and
-            // welded smooth normals across face+lips+body UV seams & primitive borders!
-            let b0 = hm.base_vertex as usize;
-            let b1 = b0 + hm.vertex_count as usize;
-            let mut opaque_eye = 0usize;
-            let mut cornea_shell = 0usize;
-            let mut blocking_sclera = 0usize;
-            let mut has_pupil_center = false;
-            let mut skin_normals: std::collections::HashMap<[i32; 3], Vec3> = std::collections::HashMap::new();
-            let mut seam_breaks = 0usize;
-            for vi in b0..b1 {
-                let v = &lib.vertices[vi];
-                let ex = &lib.hero_extra[vi];
-                let role = vertex_role(v.tag);
-                if role == M_ROLE_SCLERA {
-                    blocking_sclera += 1;
-                } else if role == M_ROLE_CORNEA_IRIS {
-                    if ex.attrs[3] & HERO_ATTR_IS_CORNEA != 0 {
-                        cornea_shell += 1;
-                    } else {
-                        opaque_eye += 1;
-                        if ex.attrs[0] == 255
-                            && (ex.attrs[1] as i32 - 127).abs() <= 24
-                            && (ex.attrs[2] as i32 - 127).abs() <= 24
-                        {
-                            has_pupil_center = true;
-                        }
-                    }
-                } else if role == M_ROLE_FACE_SKIN || role == M_ROLE_LIPS || role == M_ROLE_BODY_SKIN {
-                    let key = [
-                        (v.pos[0] * 20_000.0).round() as i32,
-                        (v.pos[1] * 20_000.0).round() as i32,
-                        (v.pos[2] * 20_000.0).round() as i32,
-                    ];
-                    let n = Vec3::new(v.normal[0] as f32, v.normal[1] as f32, v.normal[2] as f32).normalize_or(Vec3::Z);
-                    if let Some(&prev) = skin_normals.get(&key) {
-                        if prev.dot(n) < 0.985 {
-                            seam_breaks += 1;
-                        }
-                    } else {
-                        skin_normals.insert(key, n);
-                    }
-                }
-            }
-            assert_eq!(blocking_sclera, 0, "DNA model {} must not tag inner eyeball as M_ROLE_SCLERA", hm.model);
-            assert!(opaque_eye >= 200, "DNA model {} missing opaque inner eyeball verts ({opaque_eye})", hm.model);
-            assert!(cornea_shell >= 200, "DNA model {} missing outer cornea shell verts ({cornea_shell})", hm.model);
-            assert!(has_pupil_center, "DNA model {} inner eyeball linear (ix, iy) must cross pupil center (127, 127)", hm.model);
-            assert_eq!(seam_breaks, 0, "DNA model {} has {seam_breaks} broken UV/primitive-border skin normal seams", hm.model);
-        }
-        eprintln!(
-            "human-dna live cook OK: {:.0} ms, {} archetypes (max verts={}), {} hd_heads ({}px), {} morph_headers, {} morph_deltas, {} strand_grooms",
-            lib.load_ms,
-            cat.archetypes.len(),
-            lib.meta.hero_models.iter().map(|h| h.vertex_count).max().unwrap_or(0),
-            lib.hd_heads.len(),
-            lib.hd_heads.first().map_or(0, |h| h.res),
-            lib.morph_headers.len(),
-            lib.morph_deltas.len(),
-            lib.strand_grooms.len(),
-        );
-
-        // Warm HUM1 cache reload check.
-        let lib2 = Library::load_opts(&repo, Some(&cache_dir), &PeopleSource::Rocketbox(rb_root), opts)
-            .expect("warm HUM1 cache load");
-        assert!(lib2.from_cache, "second load should hit HUM1 cache");
-        assert_eq!(lib2.meta.people_source, "human-dna");
-        assert_eq!(lib2.strand_grooms.len(), lib.strand_grooms.len());
-        assert_eq!(lib2.vertices.len(), lib.vertices.len());
-        let _ = std::fs::remove_dir_all(&cache_dir);
-
-        // Verify Player + 3 NPCs feed identically through LivePosePool + `.eohair` strand emission.
-        let lib_arc = Arc::new(lib2);
-        let mut feeder = Feeder::new(lib_arc.clone(), Ground::Flat, None, 1).unwrap();
-        feeder.hero = FeedHeroConfig {
-            live_pose: true,
-            max_live_slots: 16,
-            live_radius_m: 22.0,
-            human_dna: true,
-            strand_hair: true,
-            ..Default::default()
-        };
-        feeder.context = FeedContext {
-            cam_pos: [0.0, 1.6, 0.0],
-            ev100: 13.5,
-            player: Some(PlayerHeroInput {
-                feet: [-1.2, 0.0, 2.4],
-                yaw: 0.0,
-                time: 1.0,
-                dna_preset: Some(0),
-                visible: true,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let frame = Frame {
-            time: 1.0,
-            regions: vec![AgentBuffer {
-                origin: [0.0, 0.0],
-                walkers: (1..=3)
-                    .map(|k| AgentInstance {
-                        pos: [k as f32 * 0.8 - 0.8, 0.0, 2.4],
-                        heading: 0.0,
-                        speed: 0.0,
-                        anim: 0.0,
-                        kind: KIND_WALKER_BASE,
-                        flags: 0,
-                        id: 200 + k,
-                    })
-                    .collect(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let mut out_agents = vec![];
-        feeder.build(&frame, &mut out_agents);
-        assert_eq!(out_agents.len(), 4, "Player + 3 NPCs");
-        assert_eq!(feeder.hero_output.instances.len(), 4, "all 4 promoted identically");
-        assert!(feeder.hero_output.instances.iter().all(|h| h.rig_info[3] & HERO_FLAG_HUMAN_DNA != 0));
-        assert!(
-            feeder.hero_output.strand_instances.len() >= 12,
-            "all 4 heroes emit scalp+brow+lash (+beard) strands: {}",
-            feeder.hero_output.strand_instances.len()
-        );
-    }
 }
 
 #[test]
@@ -1692,18 +666,17 @@ fn hand_grip_orientation_and_finger_curl_kinematics() {
         );
     }
 
-    // Live Rocketbox clip audit: bake `listen-a` & `listen-b` (the exact clips driving `daylight` #1 & `night` #1)
-    // and assert `normalize_relaxed_hand` eliminates every horizontal sideways forearm wing (`fa_out > 0.62`).
-    if let (Some(people), Some(clips_root)) = (rocketbox::root_from_env(), motion::MotionRoots::from_env().clips) {
-        let pm = rocketbox::Manifest::load().unwrap();
+    // The two listening loops must keep the forearm against the flank.
+    if let Some(clips_root) = motion::MotionRoots::from_env().clips {
         let cm = MotionManifest::clips().unwrap();
-        let sk_f = rocketbox::skeleton_only(&people, &pm, pm.avatars.iter().find(|a| a.id == "female-adult-01").unwrap()).unwrap();
+        let source = motion_source(&clips_root, "f-idle-neutral-01");
+        let sk_f = eo_agents::humans::bind();
         let f_bind: Vec<[f32; 3]> = sk_f.pos.iter().map(|p| p.to_array()).collect();
         for role_name in ["listen-a", "listen-b"] {
             let role = motion::ROLES.iter().find(|r| r.name == role_name).unwrap();
             let clip = motion::load_rb_clip(&clips_root, &cm, role.female).unwrap();
             let frames = (role.seconds * role.fps).round() as u32 + 1;
-            let bk = rocketbox::bake_list(&sk_f, &[BakeSrc::Clip { clip: &clip, role, frames, layer: None }], None).unwrap();
+            let bk = skeleton::bake_list_on_bind(&sk_f, Some(&source), &[BakeSrc::Clip { clip: &clip, role, frames, layer: None }], None, false, false, false, false).unwrap();
             let jn = f_bind.len();
             let mut worst_before = 0.0f32;
             let mut worst_after = 0.0f32;

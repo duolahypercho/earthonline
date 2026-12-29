@@ -7,11 +7,86 @@ use glam::{Vec3, Vec4};
 
 fn cook() -> Library {
     let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-    let lib = eo_agents::game_people::library(&repo, CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }).unwrap();
+    let mut lib = eo_agents::game_people::library(&repo, CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }).unwrap();
+    if lib.meta.model_names[lib.meta.player_model as usize] == "neutral motion test rig" {
+        mount_contact_fixture(&mut lib);
+    }
     // the cars the game draws, not the old fleet's: fleet-v5's sedan has over 300 000 triangles
     let mesh = &lib.meshes[lib.models[lib.meta.vehicle_models["sedan"] as usize].meshes[0] as usize];
     assert!(mesh.index_count > 900_000, "the old sedan: {} triangles", mesh.index_count / 3);
     lib
+}
+
+/// On CI the licensed mesh is absent. Exercise the same contact solver, skinning
+/// and driver-view rasterizer on a fixed anthropometric envelope in bind space.
+/// No part of this fixture is compiled into the game or derived from the car.
+fn mount_contact_fixture(lib: &mut Library) {
+    use eo_agents::{AgentVertex, pose_pool as pp};
+    let rig = lib.player_live_rig.as_ref().unwrap();
+    let bind = |j: usize| Vec3::from(rig.bind[j]);
+    let mesh = &mut lib.meshes[lib.models[rig.model as usize].meshes[0] as usize];
+    assert_eq!(mesh.index_count, 0);
+    mesh.first_index = lib.indices.len() as u32;
+    mesh.base_vertex = lib.vertices.len() as i32;
+    // Tapered, closed rings in metres. Each piece follows its own joint.
+    let mut shell = |j: usize, a: Vec3, b: Vec3, width: f32, depth: f32| {
+        let axis = (b - a).normalize();
+        let (u, v) = if axis.z.abs() < 0.9 {
+            let u = axis.cross(Vec3::Z).normalize();
+            (u, axis.cross(u))
+        } else {
+            let u = axis.cross(Vec3::Y).normalize();
+            (u, axis.cross(u))
+        };
+        let start = lib.vertices.len() as u32 - mesh.base_vertex as u32;
+        let slices = 16;
+        for (ring, (t, r)) in [(0.0, 0.0), (0.10, 0.84), (0.3, 1.0), (0.62, 1.0), (0.90, 0.82), (1.0, 0.0)].into_iter().enumerate() {
+            for i in 0..slices {
+                let (sin, cos) = (std::f32::consts::TAU * i as f32 / slices as f32).sin_cos();
+                // Taper from the wrist to the knuckles using the neutral hand
+                // measurements. The first finger joint is 94 mm from the wrist.
+                let (rx, ry) = if j == pp::J_L_HAND || j == pp::J_R_HAND {
+                    [(0., 0.), (0.021, 0.031), (0.020, 0.034), (0.017, 0.040), (0.013, 0.041), (0., 0.)][ring]
+                } else {
+                    (width * r, depth * r)
+                };
+                let pos = a.lerp(b, t) + u * rx * cos + v * ry * sin;
+                lib.vertices.push(AgentVertex { pos: pos.to_array(), joints: [j as u8, 0, 0, 0], weights: [255, 0, 0, 0], ..Default::default() });
+                if ring > 0 {
+                    let row = start + (ring as u32 - 1) * slices;
+                    let (x, y) = (row + i, row + (i + 1) % slices);
+                    if ring > 1 { lib.indices.extend([x, y, x + slices]); }
+                    if ring < 5 { lib.indices.extend([y, y + slices, x + slices]); }
+                }
+            }
+        }
+    };
+    shell(pp::J_PELVIS, bind(0) - Vec3::Y * 0.12, bind(1), 0.16, 0.115);
+    shell(pp::J_SPINE1, bind(1), bind(3), 0.143, 0.118);
+    shell(pp::J_SPINE2, bind(2), bind(4), 0.162, 0.112);
+    shell(pp::J_HEAD, bind(5), bind(5) + Vec3::Y * 0.215, 0.083, 0.106);
+    for hand in [pp::J_L_HAND, pp::J_R_HAND] {
+        shell(hand - 2, bind(hand - 2), bind(hand - 1), 0.048, 0.048);
+        shell(hand - 1, bind(hand - 1), bind(hand), 0.045, 0.045);
+        let along = (bind(hand + 7) - bind(hand)).with_z(0.0).normalize();
+        shell(hand, bind(hand), bind(hand) + along * 0.094, wg::PALM_HALF_M, 0.041);
+        // The thumb and little finger differ appreciably in both diameter
+        // and terminal segment length. Give each distal pad its own extent.
+        for (finger, (length, radius)) in [(0.025, 0.0105), (0.021, 0.009), (0.022, 0.009),
+                                           (0.021, 0.0085), (0.017, 0.0075)].into_iter().enumerate() {
+            let base = hand + 1 + 3 * finger;
+            for j in base..base + 3 {
+                let end = if j < base + 2 { bind(j + 1) } else { bind(j) + (bind(j) - bind(j - 1)).normalize() * length };
+                shell(j, bind(j), end, radius, radius);
+            }
+        }
+    }
+    for thigh in [pp::J_L_THIGH, pp::J_R_THIGH] {
+        shell(thigh, bind(thigh), bind(thigh + 1), 0.077, 0.077);
+        shell(thigh + 1, bind(thigh + 1), bind(thigh + 2), 0.055, 0.055);
+        shell(thigh + 2, bind(thigh + 2) - Vec3::Z * 0.07, bind(thigh + 3) + Vec3::Z * 0.072, 0.055, 0.06);
+    }
+    mesh.index_count = lib.indices.len() as u32 - mesh.first_index;
 }
 
 fn library() -> Option<&'static Library> {

@@ -219,6 +219,8 @@ struct LsAgMesh {
 const LS_NONE: u32 = 0xffffffffu;
 const LS_VEHICLE: u32 = 0u;
 const LS_PERSON: u32 = 1u;
+const LS_RAIL: u32 = 0x5241494cu; // eo_agents::rail::RAIL
+const LS_FLAG_LAMP_OWNERS: u32 = 1024u; // sky_lights.wgsl LT_FLAG_LAMP_OWNERS
 const LS_MODE_LAMP: u32 = 0u;
 const LS_MODE_MOVING: u32 = 1u;
 const LS_MODE_HEAD: u32 = 2u;
@@ -245,9 +247,8 @@ fn ls_key(l: LsLight) -> vec4<u32> {
     // secondary/accent local lights rank after streetlamps and headlights, nearest first among them.
     let tier1 = l.kind == SHOP_KIND || l.kind == NEON_KIND || l.kind == NT_SIGNAL_KIND || l.kind == NT_REAR_KIND || l.kind == 8u || l.kind == 2u;
     var d2 = select(dot(d, d), dot(d, d) + LS_SHOP_RANK_M2, tier1);
-// sf:GARAGE_LIGHTS+
-    d2 = select(d2, dot(d, d) + LS_SHOP_RANK_M2, l.kind == GL_KIND || l.kind == GL_DECK_KIND); // (`--garage-lights`) ranked as the shops: no lamp's map for them
-// sf:end
+    // (`--garage-lights`) a garage's luminaires and decks rank as the gather ranks them, nearest
+    // first with the street lamps (no map is theirs: `ls_is_lamp`), or a full cell keeps others
     if (LT_LAMP_BOUNCE && l.kind == LT_BOUNCE_KIND) {
         d2 = dot(d, d) + 2.0 * LS_SHOP_RANK_M2;
     }
@@ -320,6 +321,42 @@ fn ls_rank(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocat
     }
 }
 
+// sf:GARAGE_LIGHTS+
+// sky_lights.wgsl `lt_deck_meets`, `lt_garage_meets`: a deck piece by its box, a garage's
+// luminaire on its own storey near the eye.
+fn ls_deck_meets(l: LsLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    let cv = 0.5 * (lo + hi);
+    let cr = 0.5 * length(hi - lo);
+    let c = skyu.eye.xyz + skyu.cam_right.xyz * cv.x + skyu.cam_up.xyz * cv.y + skyu.cam_fwd.xyz * cv.z;
+    let q = c - l.pos;
+    let u = vec2<f32>(l.dir.x, l.dir.z);
+    let s = dot(q.xz, u);
+    let w = dot(q.xz, vec2<f32>(-u.y, u.x));
+    let hw = l.color.z;
+    let s0 = l.color.x - abs(l.cos_outer) * hw;
+    let s1 = l.color.y + abs(l.cos_inner) * hw;
+    let d = vec3<f32>(s - clamp(s, s0, s1), w - clamp(w, -hw, hw), q.y - clamp(q.y, -(l.dir.y + 0.06), l.dir.y + 0.06));
+    return dot(d, d) <= cr * cr;
+}
+
+fn ls_garage_meets(l: LsLight, lo: vec3<f32>, hi: vec3<f32>) -> bool {
+    let ay = vec3<f32>(skyu.cam_right.y, skyu.cam_up.y, skyu.cam_fwd.y);
+    let yc = skyu.eye.y + dot(ay, 0.5 * (lo + hi));
+    let yh = dot(abs(ay), 0.5 * (hi - lo));
+    let s0 = l.pos.y - l.size;
+    let s1 = l.pos.y;
+    if (yc + yh < s0 || yc - yh > s1) {
+        return false;
+    }
+    if (!GL_DECK_ON) {
+        return true;
+    }
+    let q = clamp(vec3<f32>(0.0), lo, hi);
+    let dy = max(abs(s0 - skyu.eye.y), abs(s1 - skyu.eye.y));
+    return dot(q, q) - dy * dy <= GL_HAND_FAR_M * GL_HAND_FAR_M;
+}
+// sf:end
+
 var<workgroup> lsc_hits: array<u32, 64>;
 
 /// sky_lights.wgsl `lights_cluster` with the lights taken in rank order and
@@ -334,7 +371,8 @@ fn ls_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
     let tz = c / (g.x * g.y);
     let near = skyu.cluster.x;
     let far = skyu.cluster.y;
-    let z0 = near * pow(far / near, f32(tz) / f32(g.z));
+    // (the first slice reaches back to the lens: a hand or a head nearer than `near` is lit too)
+    let z0 = select(near * pow(far / near, f32(tz) / f32(g.z)), 0.0, tz == 0u);
     let z1 = near * pow(far / near, f32(tz + 1u) / f32(g.z));
     let x0 = -1.0 + 2.0 * f32(tx) / f32(g.x);
     let x1 = -1.0 + 2.0 * f32(tx + 1u) / f32(g.x);
@@ -356,13 +394,30 @@ fn ls_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
             // Tighten headlight cluster culling to forward bounding sphere (`center = pos + dir * 0.5 * r`,
             // `radius = 0.55 * r`), matching `sky_lights.wgsl::lt_cluster_hit` and cutting behind-car overlap ~4x.
             let is_head = l.kind == 1u;
-            let center = select(l.pos, l.pos + l.dir * (0.5 * l.range), is_head);
-            let rad = select(l.range, 0.55 * l.range, is_head);
+            var center = select(l.pos, l.pos + l.dir * (0.5 * l.range), is_head);
+            var rad = select(l.range, 0.55 * l.range, is_head);
+            // the gather's own rule (`lt_cluster_hit`, without source lighting, the only case this
+            // pass lists in): a ceiling practical's sphere, or the two lists differ at its edge
+            if ((l.kind == 4u || l.kind == 11u) && l.cos_outer < 0.0 && l.dir.y < -0.7) {
+                center = l.pos + l.dir * (0.25 * l.range);
+                rad = 0.88 * l.range;
+            }
+            // (`--lamps-stay-on-their-storey`) no cell that lies wholly under the lamp's floor
+            var under = false;
+            if (l.pad < -500.0) {
+                let up = vec3<f32>(skyu.cam_right.y, skyu.cam_up.y, skyu.cam_fwd.y);
+                under = skyu.eye.y + dot(up, select(lo, hi, up >= vec3<f32>(0.0))) < l.pad + 1000.0;
+            }
             let v = ls_view(center);
             let dd = v - clamp(v, lo, hi);
             // (`--signal-spill`) a signal's lens stays out of the clusters (sky_lights.wgsl
             // `lights_cluster`: its beam has no shadow); its light shows in the wet streaks only.
-            hit = select(0u, 1u, dot(dd, dd) <= rad * rad && l.kind != NT_SIGNAL_KIND);
+            var meets = !under && dot(dd, dd) <= rad * rad && l.kind != NT_SIGNAL_KIND;
+// sf:GARAGE_LIGHTS+
+            meets = meets && (l.kind != GL_DECK_KIND || ls_deck_meets(l, lo, hi));
+            meets = meets && (l.kind != GL_KIND || ls_garage_meets(l, lo, hi));
+// sf:end
+            hit = select(0u, 1u, meets);
         }
         lsc_hits[lid] = hit;
         workgroupBarrier();
@@ -450,6 +505,11 @@ fn ls_in_clusters(p: vec3<f32>, r: f32) -> bool {
     return abs(v.x) <= hx && abs(v.y) <= hy;
 }
 
+/// sky_lights.wgsl `lt_carries_lamps`: a thing without lamps takes no car's place among the maps.
+fn ls_carries_lamps(m: LsAgModel) -> bool {
+    return (u32(max(lt.props.y, 0.0) + 0.5) & LS_FLAG_LAMP_OWNERS) == 0u || m.wheel_radius > 0.05 || (m.skeleton == LS_RAIL && m.pad.x == 1u);
+}
+
 /// The vehicles whose low beams the gather put in the frame list (lights_agents' tests).
 @compute @workgroup_size(64)
 fn ls_vehicles(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -462,7 +522,7 @@ fn ls_vehicles(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let m = ls_ag_models[a.model];
-    if (m.model_class != LS_VEHICLE || (a.flags & 16384u) != 0u || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0)) {
+    if (m.model_class != LS_VEHICLE || !ls_carries_lamps(m) || (a.flags & 16384u) != 0u || (a.flags == 2u && a.speed == 0.0 && a.anim == 0.0)) {
         return;
     }
     let d = distance(a.pos, skyu.eye.xyz);
@@ -474,6 +534,9 @@ fn ls_vehicles(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!ls_in_clusters(h[0] + h[2] * r * 0.5, r * 0.6) && !ls_in_clusters(h[1] + h[2] * r * 0.5, r * 0.6)) {
         return;
     }
+    // (light_list.rs) a beam's shadow is asked for within this of the eye: the list holds every
+    // such car, so which of them it holds does not depend on arrival
+    if (d >= LS_CAND_NEAR_M) { return; }
     let k = atomicAdd(&ls_lists[LS_CAND_WORD], 1u);
     if (k < LS_CAND_CAP) {
         ls_cand[k] = vec2<u32>(bitcast<u32>(d * d), i);
@@ -533,6 +596,8 @@ fn ls_planes(r: u32, t: u32) {
 fn ls_pair_less(a: vec2<u32>, b: vec2<u32>) -> bool {
     return a.x < b.x || (a.x == b.x && a.y < b.y);
 }
+
+const LS_CAND_NEAR_M: f32 = 150.0;
 
 @compute @workgroup_size(1)
 fn ls_select() {

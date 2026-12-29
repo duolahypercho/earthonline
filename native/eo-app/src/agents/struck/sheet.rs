@@ -4,7 +4,7 @@
 use super::*;
 use crate::agents::{Ground, apply_walker_poses, patch_hero_with_physical_walkers, walker_target};
 use eo_agents::feed::Feeder;
-use eo_agents::library::{CookOptions, PeopleSource};
+use eo_agents::library::CookOptions;
 use eo_player::people_contact::WalkingBodies;
 use eo_player::vehicle::{Cabin, VehicleConfig, VehicleModel};
 use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput};
@@ -132,11 +132,9 @@ fn the_crowds_cast_falls_as_the_physics_has_it() {
         eprintln!("skipped: EO_STRUCK_SHEET=FOLDER strikes the crowd's cast and draws it");
         return;
     };
-    let people = PeopleSource::from_env();
-    assert!(people != PeopleSource::Off, "no people folder");
     let repo = eo_data::DataPaths::discover().unwrap().repo_root;
     let cook = CookOptions { handheld_props: true, carry_grip: true, steady_heads: true, ..Default::default() };
-    let lib = Arc::new(Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &people, cook).unwrap());
+    let lib = Arc::new(crate::corridor_life::test_residents(&repo, cook).expect("missing MetaHuman residents"));
     for (id, kmh, heading, speed, held) in [
         (1u32, 20.0f32, 1.57f32, 0.0f32, HeldPropKind::None),
         (2, 40.0, 1.57, 1.2, HeldPropKind::GroceryBag),

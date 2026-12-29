@@ -101,8 +101,9 @@ pub const EAST_GOURMET_BAYS: [usize; 4] = [2, 6, 16, 20];
 /// Floor & level elevations relative to Ferry Building `base_y` (metres).
 const Y_WALK_DECK: f64 = 0.012;
 const Y_FLOOR_1F: f64 = 0.020;
-const Y_CEIL_1F: f64 = 4.92;
-const Y_FLOOR_2F: f64 = 5.20;
+/// The crossing's plaster soffit and the 2F deck over it (m above the floor's datum).
+pub const Y_CEIL_1F: f64 = 4.92;
+pub const Y_FLOOR_2F: f64 = 5.20;
 const Y_WAINSCOT_TOP: f64 = 8.35;
 const Y_VAULT_SPRING: f64 = 14.80;
 const Y_SKYLIGHT_EAVE: f64 = 17.80;
@@ -122,6 +123,17 @@ const V_SKY_WEST: f64 = -18.5;
 const V_CENTER: f64 = -21.5;
 const V_SKY_EAST: f64 = -24.5;
 const V_EAST_NAVE: f64 = -26.2;
+/// The half-round window in each end wall of the hall: its radius, its sill and where its arc springs.
+const END_FANLIGHT_R: f64 = 4.80;
+const END_FANLIGHT_SILL: f64 = 8.45;
+const END_FANLIGHT_SPRING: f64 = 10.60;
+/// It in an end wing's room: from, to across the hall from the east wall, and from, to up from the floor.
+pub fn end_fanlight() -> [f64; 4] {
+    let mid = V_CENTER - V_EAST_BACK;
+    [mid - END_FANLIGHT_R, mid + END_FANLIGHT_R, END_FANLIGHT_SILL, END_FANLIGHT_SPRING + END_FANLIGHT_R]
+}
+/// The share of the hall's roof that is the skylight, across it.
+pub const NAVE_GLASS_SHARE: f64 = (V_SKY_WEST - V_SKY_EAST) / (V_WEST_BACK - V_EAST_BACK);
 const V_EAST_PIER_OUT: f64 = -27.2;
 const V_EAST_UPPER: f64 = -28.4;
 const V_EAST_BACK: f64 = -33.0;
@@ -897,12 +909,15 @@ struct Palette {
 
 impl Palette {
     fn measured() -> Self {
+        // (`--true-sources`) a concrete floor in concrete's own range (linear 0.22), where the
+        // photo-matched near-black (0.07) left nothing to bounce
+        let real = crate::features::true_sources();
         Self {
             // 1F authentic dark charcoal-slate honed concrete (`sheet_05 #01, #02`, `sheet_07 #25-30`)
             // + flush dark charcoal walk-off entrance mats (`#232629`, `sheet_05 #10`)
-            conc_field: srgb_hex(0x464e54),
-            conc_sheen_lane: srgb_hex(0x4d565d),
-            conc_joint: srgb_hex(0x31363a),
+            conc_field: srgb_hex(if real { 0x808386 } else { 0x464e54 }),
+            conc_sheen_lane: srgb_hex(if real { 0x878b8e } else { 0x4d565d }),
+            conc_joint: srgb_hex(if real { 0x5f6265 } else { 0x31363a }),
             walk_off_mat: srgb_hex(0x232629),
             stair_marble: srgb_hex(0xc8bda8),
             stair_bullnose: srgb_hex(0xd6ccb9),
@@ -1466,9 +1481,9 @@ fn build_1f_nave_arcades(b: &mut Buckets, f: &Frame, p: &Palette) {
         let u_dado = ue + inward_u * 0.12;
         fbox(&mut b.plaster, f, [ue.min(u_dado), ue.max(u_dado)], [V_EAST_UPPER, V_WEST_UPPER], [Y_WAINSCOT_TOP - 0.12, Y_WAINSCOT_TOP + 0.06], p.fanlight_cream, true, true);
         // Upper 2F end-wall piers & arch spandrels framing the monumental semicircular glazed fanlight (`v = -26.3..-16.7, y = 8.45..15.40`)
-        let ef_r = 4.80;
-        let ef_sill = 8.45;
-        let ef_spring = 10.60;
+        let ef_r = END_FANLIGHT_R;
+        let ef_sill = END_FANLIGHT_SILL;
+        let ef_spring = END_FANLIGHT_SPRING;
         let ef_vl = V_CENTER - ef_r;
         let ef_vr = V_CENTER + ef_r;
         quad_f(&mut b.brick, f.at(ue, V_EAST_UPPER, Y_WAINSCOT_TOP), f.at(ue, ef_vl, Y_WAINSCOT_TOP), f.at(ue, ef_vl, Y_SKYLIGHT_EAVE), f.at(ue, V_EAST_UPPER, Y_SKYLIGHT_EAVE), p.brick_2f, nu);

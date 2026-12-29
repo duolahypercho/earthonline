@@ -1202,7 +1202,7 @@ fn transit_platform_riders_wait_facing_track_and_stay_inside_curb() {
 #[test]
 fn scenic_waterfront_strollers_pause_facing_view_and_civic_marketplace_boosts_footfall() {
     use eo_sim::consts::{FootActivity, WalkwayRole, footway_density_with};
-    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0, deck_height_m: 0.0 };
+    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0, deck_height_m: 0.0, hall: false };
     let wf_act = FootActivity { role: WalkwayRole::ScenicWaterfront, view_side: 1, ..std_act };
     let mk_act = FootActivity { shops: 0.9, shop_fronts: u64::MAX, role: WalkwayRole::CivicMarketplace, view_side: 1, ..std_act };
     let pf_act = FootActivity { role: WalkwayRole::TransitPlatform, view_side: 1, ..std_act };
@@ -1259,7 +1259,7 @@ fn scenic_waterfront_strollers_pause_facing_view_and_civic_marketplace_boosts_fo
 #[test]
 fn market_counter_shoppers_browse_facing_stalls_and_parties_do_not_clone_phone_calls() {
     use eo_sim::consts::{Activity, FootActivity, MARKET_COUNTER_LATERAL_LIMIT_M, WalkwayRole, footway_density_with};
-    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0, deck_height_m: 0.0 };
+    let std_act = FootActivity { shops: 0.0, night: 0.0, storeys: 0.0, place: 1.0, shop_fronts: 0, role: WalkwayRole::Standard, view_side: 0, deck_height_m: 0.0, hall: false };
     let ctr_act = FootActivity { shops: 1.0, shop_fronts: u64::MAX, role: WalkwayRole::MarketCounter, view_side: -1, ..std_act };
     assert!(footway_density_with(1.15, ctr_act, 13.0, true) > footway_density_with(1.15, std_act, 13.0, true) * 2.0);
 
@@ -1405,4 +1405,121 @@ fn mezzanine_gallery_visitors_stay_isolated_elevated_and_face_view_balustrades()
     for a in &ground_out {
         assert_eq!(a.pos[1], 0.0, "ground/1F walker must keep pos[1] == 0.0");
     }
+}
+
+/// (`--people-loose`, `RegionConfig::loose`) The crowd ten seconds after it
+/// appears: walkers spread across the walk instead of one line, partners at
+/// uneven distances, more people stopped, and no two bodies in one place.
+#[test]
+fn a_loose_crowd_is_not_in_rows() {
+    let spread = |v: &[f64]| {
+        let m = v.iter().sum::<f64>() / v.len() as f64;
+        (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+    };
+    let run = |loose: bool| {
+        let (net, _) = soma(true, false);
+        let mut cfg = RegionConfig::game_default(1);
+        cfg.hour = 13.0;
+        cfg.crowd = Some(CrowdDensity::standard(1.0));
+        (cfg.groups, cfg.stagger, cfg.loose) = (true, true, loose);
+        let mut r = Region::new(&net, 0, cfg, Focus { x: SOMA[0], z: SOMA[1], yaw: 0.0 });
+        for s in 1..=600 {
+            r.step(&net, s as f64 / 60.0, 1.0 / 60.0);
+        }
+        let w = &r.crowd.walkers;
+        let lanes: Vec<f64> = w.iter().map(|w| w.lateral).collect();
+        let at: std::collections::HashMap<u32, usize> = w.iter().enumerate().map(|(i, w)| (w.key, i)).collect();
+        let mut gaps = vec![];
+        for (i, a) in w.iter().enumerate() {
+            let Some(p) = a.party.filter(|p| p.slot == 1) else { continue };
+            let Some(&li) = at.get(&p.leader) else { continue };
+            if a.ground_speed > 0.0 {
+                gaps.push((r.crowd.x[i] - r.crowd.x[li]).hypot(r.crowd.z[i] - r.crowd.z[li]));
+            }
+        }
+        let stopped = w.iter().filter(|w| w.ground_speed == 0.0).count() as f64 / w.len() as f64;
+        let speeds: Vec<f64> = w.iter().filter(|w| w.ground_speed > 0.0).map(|w| w.ground_speed).collect();
+        let closest = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+        (spread(&lanes), spread(&gaps), closest, stopped, spread(&speeds), w.len(), gaps.len())
+    };
+    let (off, on) = (run(false), run(true));
+    println!("loose off: lane spread {:.2} m, partner gap spread {:.3} m (closest {:.2}), stopped {:.0} %, speed spread {:.2} m/s, {} walkers, {} pairs", off.0, off.1, off.2, off.3 * 100.0, off.4, off.5, off.6);
+    println!("loose on:  lane spread {:.2} m, partner gap spread {:.3} m (closest {:.2}), stopped {:.0} %, speed spread {:.2} m/s, {} walkers, {} pairs", on.0, on.1, on.2, on.3 * 100.0, on.4, on.5, on.6);
+    assert!(on.0 > 1.3 * off.0, "lanes across the walk");
+    assert!(on.1 > off.1 + 0.05, "uneven partner gaps");
+    assert!(on.2 > 0.4, "no two partners in one place: {:.2} m", on.2);
+    assert!(on.3 > off.3 + 0.08 && on.3 < 0.6, "some stopped, most walking");
+}
+
+/// (`--busy-streets`) The crooked block of Lombard Street is found on the real
+/// network and holds a queue; a straight street does not; shop streets thicken
+/// in shop hours only.
+#[test]
+fn busy_streets_know_the_crooked_block_and_the_shop_streets() {
+    use eo_sim::region::is_crooked;
+    let at = [60.0, -2676.0];
+    let source = native::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+    let mut net = Network::new(source.timing.clone());
+    net.add(source.build(&native::tiles_around(at[0], at[1], 250.0)));
+    let near: Vec<_> = net.lanes.iter().filter(|l| l.alive && l.pts.iter().any(|p| (p[0] - at[0]).hypot(p[1] - at[1]) < 80.0)).collect();
+    let crooked = near.iter().filter(|l| is_crooked(&l.highway, &l.pts)).count();
+    println!("{} lanes by the crooked block, {crooked} crooked", near.len());
+    // the walks beside it draw sightseers.
+    let region = Region::new(&net, 0, RegionConfig::game_default(1), Focus { x: at[0], z: at[1], yaw: 0.0 });
+    let plain = CrowdDensity::standard(1.0);
+    let (off, on) = (region.crowd_census(&net, plain, 13.0).people, region.crowd_census(&net, CrowdDensity { busy: true, ..plain }, 13.0).people);
+    println!("people about the crooked block at 13:00: {off:.0} without, {on:.0} with --busy-streets");
+    assert!(on > off + 20.0, "{off:.0} -> {on:.0}");
+    // the listed sights sit on real walks and draw people to them.
+    let source = native::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+    for sight in eo_sim::region::listed_sights() {
+        let mut net = Network::new(source.timing.clone());
+        net.add(source.build(&native::tiles_around(sight.at[0], sight.at[1], 250.0)));
+        let region = Region::new(&net, 0, RegionConfig::game_default(1), Focus { x: sight.at[0], z: sight.at[1], yaw: 0.0 });
+        let (off, on) = (region.crowd_census(&net, plain, 13.0).people, region.crowd_census(&net, CrowdDensity { busy: true, ..plain }, 13.0).people);
+        println!("sight at {:.0},{:.0}: {off:.0} people without, {on:.0} with", sight.at[0], sight.at[1]);
+        assert!(on > off + 4.0, "a sight no walk runs by: {off:.0} -> {on:.0}");
+    }
+    // the crooked block holds its queue.
+    let cars = |scenic: bool| {
+        let mut cfg = RegionConfig::game_default(1);
+        cfg.vehicle_pool = consts::DENSE_VEHICLE_POOL;
+        cfg.traffic = Some(eo_sim::region::TrafficDensity { scenic, ..eo_sim::region::TrafficDensity::standard(12.0) });
+        let mut r = Region::new(&net, 0, cfg, Focus { x: at[0], z: at[1], yaw: 0.0 });
+        r.step(&net, 1.0 / 60.0, 1.0 / 60.0);
+        r.fleet.cars.iter().filter(|c| is_crooked(&net.lanes[c.lane as usize].highway, &net.lanes[c.lane as usize].pts)).count()
+    };
+    let (off, on) = (cars(false), cars(true));
+    println!("cars on the crooked block: {off} without, {on} with --busy-streets");
+    assert!(on >= off + 3, "{off} -> {on}");
+    // no truck or bus may drive the crooked block.
+    for l in near.iter().filter(|l| is_crooked(&l.highway, &l.pts)) {
+        assert!(l.allows_vehicle(0, 5.89, 2.03) && !l.allows_vehicle(2, 7.62, 2.44) && !l.allows_vehicle(3, 12.5, 2.59));
+    }
+    // the bike lane by the Ferry Building has riders.
+    {
+        let at = [2266.0, -1892.3];
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let bikeways = std::sync::Arc::new(eo_data::bikeways::Bikeways::load(&paths).unwrap());
+        let source = native::load(&paths).unwrap().with_bikeways(bikeways);
+        let mut net = source.new_network();
+        net.add(source.build(&native::tiles_around(at[0], at[1], 250.0)));
+        let riders = |bikes: bool| {
+            let mut cfg = RegionConfig::game_default(1);
+            cfg.bikes = bikes;
+            let mut r = Region::new(&net, 0, cfg, Focus { x: at[0], z: at[1], yaw: 0.0 });
+            r.step(&net, 1.0 / 60.0, 1.0 / 60.0);
+            r.fleet.cars.iter().filter(|c| c.kind == 4).count()
+        };
+        let (off, on) = (riders(false), riders(true));
+        println!("riders by the Ferry Building: {off} without, {on} with");
+        assert!(off == 0 && on >= 2, "{off} -> {on}");
+    }
+    assert!(crooked >= 1 && crooked < near.len());
+    let straight = [[0.0, 0.0], [30.0, 0.0], [60.0, 0.0], [90.0, 0.0]];
+    assert!(!is_crooked("residential", &straight));
+    let shops = FootActivity { shops: 0.9, ..FootActivity::default() };
+    let homes = FootActivity { shops: 0.1, ..FootActivity::default() };
+    assert!(consts::busy_gain(shops, 18.0) > 2.0 && consts::busy_gain(shops, 4.0) < 1.3);
+    assert_eq!(consts::busy_gain(homes, 18.0), 1.0);
 }

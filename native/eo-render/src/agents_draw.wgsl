@@ -15,6 +15,7 @@ const AG_M_INDICATOR: u32 = 2048u;
 const AG_M_HEAD: u32 = 4096u;
 const AG_M_DRL: u32 = 8192u;
 const AG_M_REVERSE: u32 = 16384u;
+const AG_M_REFLEX: u32 = 128u;
 const AG_M_ATLAS: u32 = 32768u;
 // eo-agents automotive.rs `M_MARKER`: a truck's steady amber front marker.
 const AG_M_MARKER: u32 = 262144u;
@@ -120,7 +121,16 @@ fn ag_holes(mi: u32, a: AgAgent) -> bool {
         return true; // the dithered fade
     }
     if (ag_pipe_people() && (m.flags & AG_M_ATLAS) != 0u) {
-        return true; // the atlas' cut-outs
+        // A fitted model's pad.z is zero or one plus a verified opaque
+        // albedo layer. Another layer or an alpha mask still needs cut-outs.
+        let model = ag_models[a.model];
+        let role = (m.flags >> 27u) & 15u;
+        let fitted = model.model_class == AG_PERSON && model.pad.w == 0x31484f45u
+            && m.layer >= 0 && model.pad.z == u32(m.layer) + 1u
+            && (m.flags & 0x02000000u) != 0u && role >= 1u && role <= 9u
+            && (m.flags & (F_BLEND | F_GLASS | F_THIN_GLASS)) == 0u
+            && m.params.w == 0.0 && m.emissive.w >= 0.0;
+        if (!fitted) { return true; }
     }
     if (ag_pipe_cars() && m.layer != -2) {
         // the perforated trim (family 9), the material's own or the player's finish over it (`ag_vehicle_instance`)
@@ -395,7 +405,6 @@ fn agent_vs(
         nrm = ag_car_normal(normal);
     }
     var bind_pos = pos;
-    // GENERATED_EXPRESSION
     let pose = ag_pose(ag_visible[inst], bind_pos, nrm, joints, weights, tag);
     var out: AgOut;
     out.clip = zstab_project(pose.world, frame.view_proj, look.view_proj_rel, frame.cam_pos.xyz, frame.copy_step.z > 0.5, 8u, 0u);
@@ -418,7 +427,6 @@ fn agent_vs(
 // sf:CAR_WHEEL_MASTER+
     out.wheel_lod = ag_visible[inst] >> 28u;
 // sf:end
-    // WARDROBE_VERTEX
     out.material = tag & 0xffffu;
     out.uv = ag_screen_uv(out.uv, pos, tag & 0xffffu, pose.agent);
     out.agent = pose.agent;
@@ -958,9 +966,10 @@ fn ag_sig_emissive(world_n: vec3<f32>, local: vec3<f32>, agent_idx: u32) -> vec3
         let wash_w = (1.0 - smoothstep(0.15, 2.2, d_bar)) * smoothstep(-0.15, 0.45, nb.y) * (0.35 + 0.65 * night_w);
         let side_l = smoothstep(-0.4, 0.5, local.x);
         let spill_c = col_l * (pulse.x * side_l) + col_r * (pulse.y * (1.0 - side_l));
-        add = add + emit_bar + spill_c * (wash_w * 0.14 * hdr_gain);
+        // (`--true-sources`) no wash painted on the body round the bar
+        add = add + emit_bar + spill_c * (select(wash_w, 0.0, TRUE_SOURCES) * 0.14 * hdr_gain);
     }
-    return add;
+    return add * (1.0 - look.sources.x);
 }
 
 // sf:CAR_SIGNALS&CAR_LAMP_MASTER+
@@ -982,7 +991,7 @@ fn ag_lm_warn(agent_idx: u32, mflags: u32, local: vec3<f32>, v: vec3<f32>) -> ve
     let along = abs(e.z);
     let lamp = ag_lm_warning((a.flags >> AG_FLAG_STROBE_KIND_SHIFT) & 3u, right);
     let cd = lamp.w * ag_lm_cd(6u, degrees(atan2(e.x, max(along, 1e-4))), degrees(asin(clamp(e.y, -1.0, 1.0))));
-    return lamp.rgb * (cd * ag_lm_units() / (max(along, 0.2) * area));
+    return lamp.rgb * (cd * ag_lm_units() / (max(along, 0.2) * area)) * (1.0 - look.sources.x);
 }
 // sf:CAR_SIGNALS+
 
@@ -1151,6 +1160,23 @@ fn ag_ray_box(p: vec3<f32>, d: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool 
     return far >= max(near, 0.0);
 }
 
+/// (`--station-rider-light`, natural_sky.rs) A person below ground whose light is dim is
+/// raised by `extra.x` times: what already stands as bright as a lit floor (about 0.1 of the
+/// renderer's units) is left as it is.
+fn ag_station_person(c: vec3<f32>, y: f32) -> vec3<f32> {
+    let gain = skyu.extra.x;
+    // (`--true-sources`) a lift of the dim is a glow
+    if (gain <= 1.0 || y > -2.5 || TRUE_SOURCES) {
+        return c;
+    }
+    let lum = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return c * mix(gain, 1.0, smoothstep(0.02, 0.1, lum));
+}
+
+// (`--true-sources`) The rail and its riders are lit as everything else is: the
+// station's tubes, the car's lamps, headlamps, what reaches in and its bounce
+// (`look_light`), and between stations the bore's lamps (`sx_bore_light_at`).
+// Their own authored light is not used; with the lamps off they are black.
 fn ag_iv_active() -> bool {
 // sf:INTERIOR_VOLUMES_AGENTS+
     return SF_INTERIOR_VOLUMES && iv_enabled();
@@ -1300,6 +1326,34 @@ fn ag_step(d: vec3f, a: AgAgent) -> vec3f {
     return ag_rotate(a.rot, d * select(1., a.scale, ag_models[a.model].model_class == AG_VEHICLE));
 }
 
+// (`--true-sources`) Below ground, a face shows what its lamp sends, in the station's
+// units (lux's, as its lamps in lux):
+// - a saloon diffuser: 12 lamps x 1800 lm over its 6.65 m2, L = flux / (pi area);
+// - a headlamp: 20,000 cd dipped to 0.3 in a station over 0.1 m2 of lens;
+// - a destination sign or screen: its lit pixels at 300 cd/m2 (authored about 1.9 units).
+const AG_UNITS_PER_CD: f32 = 6.2e-5; // 1 / lux_per_unit: the lamps' own (room_base `units_per_nit`)
+const AG_SALOON_NITS: f32 = 1030.0;
+const AG_HEADLAMP_NITS: f32 = 60000.0;
+const AG_SIGN_NITS: f32 = 300.0;
+
+fn ag_rail_face(src: Material, m: Material) -> vec3<f32> {
+    let e = src.emissive.rgb;
+    let lum = dot(e, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let white = e.b > 0.65 * e.r && lum > 0.0;
+    if (src.params.w == 0.0 && white && !ag_fam_glass(src.flags)) {
+        return e / lum * (AG_SALOON_NITS * AG_UNITS_PER_CD);
+    }
+    // (the red of a tail lamp stays as the finish set it)
+    if (src.params.w == 6.0 && white && m.emissive.b > 0.5 * m.emissive.r) {
+        // (dark at the trailing end, as the finish left it)
+        return select(vec3<f32>(0.0), e / lum * (AG_HEADLAMP_NITS * AG_UNITS_PER_CD), any(m.emissive.rgb > vec3<f32>(0.0)));
+    }
+    if (src.params.w == 13.0) {
+        return m.emissive.rgb * (AG_SIGN_NITS * AG_UNITS_PER_CD / 1.9);
+    }
+    return m.emissive.rgb;
+}
+
 fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
     var m = materials[in.material];
     let a = ag_agents[in.agent];
@@ -1389,7 +1443,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         var alb: vec4f;
         var orm: vec4f;
         var nxy: vec2f;
-        var normal_gain = m.params.z;
+        let normal_gain = m.params.z;
         var uv_pbr = in.uv;
 // sf:MATERIAL_PARALLAX+
         if (coupe && (m.flags & (0x80000000u | F_GLASS | F_BLEND)) == 0x80000000u) {
@@ -1403,7 +1457,6 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             nxy = textureSampleGrad(ag_coupe, kit_sampler, uv_pbr, 1, duvx, duvy).xy * 2. - 1.;
             orm = textureSampleGrad(ag_coupe, kit_sampler, uv_pbr, 2, duvx, duvy);
         } else {
-        // GENERATED_ATLAS_BEGIN
         let layer = m.layer;
 // sf:MIP_BIAS-
         alb = textureSampleGrad(kit_albedo, kit_sampler, uv_pbr, layer, duvx, duvy);
@@ -1420,7 +1473,6 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         if (alb.a < 0.5) {
             ag_hole = true;
         }
-        // GENERATED_ATLAS_END
         }
         // z rebuilt from xy (the BC5 normal maps carry only xy; for the
         // RGBA8 maps it is the stored z of a unit normal).
@@ -1462,7 +1514,7 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             }
             s.n = nm;
         }
-        // WARDROBE_FRAGMENT
+        // FITTED_MATERIAL
     }
     if (AG_HAS_RAIL && ag_models[a.model].skeleton == AG_RAIL) {
         let moving = (a.clip & 255u) == 1u;
@@ -1486,6 +1538,11 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
         }
 // sf:end
         s.rough = clamp(s.rough,0.035,1.0);
+        if (TRUE_SOURCES && a.anim > 0.0) {
+            m.emissive = vec4f(ag_rail_face(materials[in.material], m), m.emissive.w);
+        }
+        // (`lights_out`) lamps, signs and screens are sources
+        m.emissive = vec4f(m.emissive.rgb * (1.0 - look.sources.x), m.emissive.w);
         return AgSurf(s,m,v,s.n,ng);
     }
 // sf:PBR_MAPS+
@@ -1573,7 +1630,16 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
             em = em * ag_lm_cover(a);
         }
 // sf:end
-        m.emissive = vec4<f32>(em, 0.0);
+        // (`--true-sources`) a reflex reflector is no lamp: a real lamp's light sent back to it
+        if (TRUE_SOURCES && (m.flags & AG_M_REFLEX) != 0u) {
+            em = vec3<f32>(0.0);
+            sky_retro = vec4<f32>(clamp(m.base.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        }
+        // (`lights_out`) real sources only: the vehicle's lamps
+        m.emissive = vec4<f32>(em * (1.0 - look.sources.x), 0.0);
+    } else {
+        // its screens and signs
+        m.emissive = vec4<f32>(m.emissive.rgb * (1.0 - look.sources.x), m.emissive.w);
     }
 // sf:BRUSHED_METAL+
     if (brushed_tag(m.thin_absorption) && (m.flags & (F_GLASS | F_BLEND | AG_M_PAINT)) == 0u) {
@@ -1594,9 +1660,44 @@ fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
 const AG_CINE_COAT_ROUGH: f32 = 0.07;
 const AG_CINE_COAT_GRIME_ROUGH: f32 = 0.35;
 
+// (`--rain-beads`) Drops standing on paint: one in most 14 mm cells, 2 to 5 mm
+// across its radius, round on the roof and bonnet and drawn into short runs
+// down the doors. Returns the normal (xyz) and the drop's coverage (w), faded
+// out before a drop is smaller than a pixel.
+const AG_BEAD_CELL_M: f32 = 0.014;
+const AG_BEAD_FADE_M: vec2<f32> = vec2<f32>(3.5, 9.0);
+fn ag_rain_bead(local: vec3<f32>, n: vec3<f32>, dist: f32, wet: f32) -> vec4<f32> {
+    let near = 1.0 - smoothstep(AG_BEAD_FADE_M.x, AG_BEAD_FADE_M.y, dist);
+    if (near <= 0.0) {
+        return vec4<f32>(n, 0.0);
+    }
+    let up = abs(n.y);
+    let side = 1.0 - smoothstep(0.35, 0.75, up);
+    var q = vec2<f32>(local.x + local.z, local.y);
+    if (up > 0.6) {
+        q = local.xz;
+    }
+    q = q / (AG_BEAD_CELL_M * vec2<f32>(1.0, mix(1.0, 2.6, side)));
+    let cell = floor(q);
+    let h = fract(sin(vec3<f32>(dot(cell, vec2<f32>(127.1, 311.7)), dot(cell, vec2<f32>(269.5, 183.3)), dot(cell, vec2<f32>(419.2, 371.9)))) * 43758.5453);
+    if (h.z > 0.35 + 0.5 * wet) {
+        return vec4<f32>(n, 0.0);
+    }
+    let radius = mix(0.14, 0.36, h.z * h.z);
+    let d = (fract(q) - (0.36 + 0.28 * h.xy)) / radius;
+    let r2 = dot(d, d);
+    if (r2 >= 1.0) {
+        return vec4<f32>(n, 0.0);
+    }
+    let cover = (1.0 - smoothstep(0.7, 1.0, r2)) * near;
+    let t = normalize(cross(select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), up > 0.9), n));
+    let b = cross(n, t);
+    return vec4<f32>(normalize(n + (t * d.x + b * d.y) * 0.75 * cover), cover);
+}
+
 // ---- the people's materials (`--people-shading`; agents.rs `SF_PEOPLE_SHADING`) ----
-// The Rocketbox atlases carry colour, a normal map and the roughness the cook
-// sets per material class (eo-agents rocketbox.rs `ROUGH_*`: skin 0.5 on the
+// The person atlases carry colour, a normal map and the roughness the cook
+// sets per material class (eo-agents skeleton.rs `ROUGH_*`: skin 0.5 on the
 // head and 0.55 on the body, hair 0.45, cloth 0.85, gear 0.6, glasses 0.15;
 // agents.rs tests that each lands in its band). The ORM atlas is BC1, 6 bits
 // of green, so a texel's class is read back from the band its roughness falls
@@ -1611,7 +1712,7 @@ const PP_SKIN_BAND: vec2<f32> = vec2<f32>(0.47, 0.58);
 const PP_CLOTH_BAND: vec2<f32> = vec2<f32>(0.75, 0.95);
 
 fn pp_class(rough: f32, uv: vec2f, bind_y: f32, flags: u32) -> u32 {
-    // GENERATED_SKIN_CLASS
+    // FITTED_SKIN_CLASS
     if (rough >= PP_SKIN_BAND.x && rough < PP_SKIN_BAND.y) {
         return PP_SKIN;
     }
@@ -2023,6 +2124,10 @@ fn pp_strand(t: vec3<f32>, n: vec3<f32>, h: vec3<f32>, shift: f32, e: f32) -> f3
 // down to -0.67).
 const PP_SKIN_WRAP_REACH: f32 = 0.67;
 
+// (`--people-city-light`, agents.rs `people_city_light`) people lit as the
+// ground and walls beside them are.
+const SF_PEOPLE_CITY_LIGHT: bool = false;
+
 fn pp_person(g: AgSurf, cls: u32) -> vec3<f32> {
     let n = g.s.n;
     let l = look.key_dir.xyz;
@@ -2067,6 +2172,7 @@ fn pp_lobes(g: AgSurf, cls: u32, l: vec3<f32>, nl: f32, key: vec3<f32>) -> vec3<
             out = out + key * nl * lk_ggx(n, v, l, vec3<f32>(0.022), 0.22) * (pp_real_wet * 0.28);
         }
     } else {
+        // FITTED_HAIR_LOBES
         let down = vec3<f32>(0.0, -1.0, 0.0);
         let t0 = down - n * dot(n, down);
         let t_len = length(t0);
@@ -2134,6 +2240,9 @@ fn pl_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> f32 {
         }
         shape = vert * side * near * near;
         // car-beam-site: shape = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist);
+        if (TRUE_SOURCES && li.size < 0.5) {
+            shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+        }
     } else if (li.kind >= 2u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
     }
@@ -2144,7 +2253,7 @@ fn pl_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> f32 {
 fn pl_cluster(world: vec3<f32>) -> vec2<u32> {
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return vec2<u32>(0u, 0u);
     }
     let vx = dot(rel, skyu.cam_right.xyz);
@@ -2371,6 +2480,70 @@ fn pb_person(g: AgSurf, world: vec3<f32>, foot: vec3<f32>) -> vec3<f32> {
     return (measured - rig) * lg.w * iv_pb_keep * diffuse / LK_PI * (vec3<f32>(1.0) - fss) * ao;
 }
 
+// An umbrella's canopy (eo-agents props.rs `UMBRELLA_CLIP`): of a rainy crowd
+// three in five black or navy, the rest red, clear, patterned, green and beige.
+fn ag_canopy(kind: u32, p: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    switch (kind) {
+        case 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u: { return vec3<f32>(0.018, 0.018, 0.02); }
+        case 8u, 9u, 10u, 11u: { return base; }
+        case 12u, 13u: { return vec3<f32>(0.3, 0.025, 0.02); }
+        case 14u, 15u: { return vec3<f32>(0.4, 0.43, 0.45); }
+        case 16u: { return select(vec3<f32>(0.05, 0.05, 0.06), vec3<f32>(0.45, 0.42, 0.35), fract(atan2(p.z, p.x) * 1.2732395) < 0.5); }
+        case 17u, 18u: { return vec3<f32>(0.03, 0.12, 0.06); }
+        default: { return vec3<f32>(0.34, 0.27, 0.17); }
+    }
+}
+
+fn ag_patch(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(floor(p), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
+// The painted bird is a blue-bar; the other forms of a city flock are made from
+// it. `code` 0: as painted.
+fn ag_plumage(base: vec3<f32>, uv: vec2<f32>, code: u32) -> vec3<f32> {
+    if (code == 0u) {
+        return base;
+    }
+    let tone = 0.85 + 0.3 * f32((code >> 4u) & 255u) / 255.0;
+    let seed = vec2<f32>(f32((code >> 4u) & 15u), f32((code >> 8u) & 15u)) * 7.0;
+    let lum = dot(base, vec3<f32>(0.2126, 0.7152, 0.0722));
+    var c = base;
+    switch (code & 15u) {
+        case 2u: { c = base * select(1.0, 0.35, ag_patch(uv * 70.0 + seed) > 0.55); }
+        case 3u: { c = base * 0.3; }
+        case 4u: { c = mix(base, lum * vec3<f32>(1.5, 0.75, 0.5), 0.85); }
+        case 5u: { c = mix(base, vec3<f32>(0.65, 0.63, 0.6), step(0.6, ag_patch(uv * 9.0 + seed))); }
+        default: {}
+    }
+    return c * tone;
+}
+
+// (`--people-surface`, people_surface.rs) Rain on the crowd: what faces the
+// sky (shoulders, hat, the top of the head) darkens and takes a gloss.
+const SF_PEOPLE_WET: bool = false;
+
+// (`--animal-coats`, animal_coats.rs) Fur and feathers: never a mirror or a
+// metal (only the eye's and nose's near-black texels keep some gloss), a warm
+// coat toward fawn (its own hue, not the sun's: linear about 0.35 0.22 0.12),
+// blue-grey feathers toward grey and no paler than 0.40, and a weak soft sheen
+// at grazing angles.
+const SF_ANIMAL_COATS: bool = false;
+fn ag_animal_coat(s: ptr<function, Surface>, nv: f32) {
+    let w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    var c = (*s).albedo;
+    let lum = dot(c, w);
+    if (c.r > c.g && c.g > c.b) {
+        c *= mix(vec3<f32>(1.0), vec3<f32>(1.0, 1.17, 1.42), smoothstep(0.01, 0.06, lum));
+    } else if (c.b > c.g && c.g > c.r) {
+        c = mix(c, lum * vec3<f32>(0.955, 1.0, 1.07), 0.7);
+        c *= min(1.0, 0.40 / max(dot(c, w), 0.001));
+    }
+    let graze = 1.0 - clamp(nv, 0.0, 1.0);
+    (*s).albedo = c * (1.0 + 0.3 * graze * graze * graze);
+    (*s).rough = max((*s).rough, mix(0.5, 0.82, smoothstep(0.004, 0.02, lum)));
+    (*s).metal = 0.0;
+}
+
 // Every agent but those in a tunnel's bore: the city's light rig (look_light.wgsl).
 // (`--soft-shadows`, look_light.wgsl `lk_sun_pre`) the sun's visibility at the
 // fragment's geometric normal (as ag_surface takes it), looked up before the shading.
@@ -2429,7 +2602,7 @@ fn ag_aaa_glass_env(r: vec3<f32>, rough: f32) -> vec3<f32> {
     let env_i = sky_w2_env(mix(look.ambient.w * look.env_class.y, 1.0, lk_phys()));
     let below = look.hemi_ground.xyz * (0.28 / LK_PI);
 // sf:ENCLOSED_LIGHT+
-    // Car and train glazing and generated eyes all sample this dome after look_light.
+    // Car and train glazing and eyes all sample this dome after look_light.
     return mix(below, sky, smoothstep(-0.04, 0.04, r.y)) * env_i * lk_outdoor_visibility;
 // sf:ENCLOSED_LIGHT-
     return mix(below, sky, smoothstep(-0.04, 0.04, r.y)) * env_i;
@@ -2465,17 +2638,24 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let aaa_dn_x = dpdx(g.n);
     let aaa_dn_y = dpdy(g.n);
     let aaa_dn = dot(aaa_dn_x, aaa_dn_x) + dot(aaa_dn_y, aaa_dn_y);
+    let ag_dx = dpdx(in.world);
+    let ag_dy = dpdy(in.world);
     var ag_npc_fw = 0.0;
     if (SF_NPC_REALISM) {
-        ag_npc_fw = max(length(dpdx(in.local)), length(dpdy(in.local)));
+        ag_npc_fw = max(length(ag_dx), length(ag_dy));
     }
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     let gp_ag_fw = max(length(dpdx(in.local)), length(dpdy(in.local)));
 // sf:end
     let rail_agent = ag_agents[in.agent];
     let rail = AG_HAS_RAIL && ag_models[rail_agent.model].skeleton == AG_RAIL;
+    // (`--true-sources`) the share of the bore's light: 1 between stations, 0 in one
+    var ts_bore = 0.0;
+    if (rail && TRUE_SOURCES && rail_agent.anim > 0.0) {
+        ts_bore = 1.0 - saturate(rail_agent.anim - 1.0);
+    }
     if (rail) {
-        if (rail_agent.anim > 0.0) {
+        if (rail_agent.anim > 0.0 && !TRUE_SOURCES) {
             if (ag_rail_lit()) {
                 return ag_rail_platform(g,rail_agent,in.local,in.world,aaa_dn);
             }
@@ -2509,8 +2689,10 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
                     // of letting full outdoor sun reach a seat through the roof.
                     return ag_rail_platform(g,rail_agent,in.local,in.world,aaa_dn);
                 }
-                g.s.albedo *= 0.54;
-                g.m.emissive = vec4f(g.m.emissive.rgb+g.s.ao*g.s.albedo*vec3f(0.18,0.17,0.15),0.);
+                if (!TRUE_SOURCES) {
+                    g.s.albedo *= 0.54;
+                    g.m.emissive = vec4f(g.m.emissive.rgb+g.s.ao*g.s.albedo*vec3f(0.18,0.17,0.15),0.);
+                }
             }
         }
     }
@@ -2550,6 +2732,13 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
             sky_coat_rough = sqrt(min(cr_base * cr_base + min(0.28 * aaa_dn, 0.06), 1.0));
             g.s.rough = sqrt(min(g.s.rough * g.s.rough + min(0.35 * aaa_dn, 0.10), 1.0));
         }
+    }
+    if (SF_RAIN_BEADS && AG_FAM_PAINT && ag_pipe_cars() && (g.m.flags & AG_M_PAINT) != 0u && sky_on(skyu.flags.x, SKY_WET) && skyu.wet.x > 0.15) {
+        let bead = ag_rain_bead(in.local, g.n, length(in.world - look.cam_pos.xyz), skyu.wet.x);
+        g.n = bead.xyz;
+        g.s.albedo *= 1.0 - 0.12 * bead.w;
+        sky_coat = max(sky_coat, bead.w);
+        sky_coat_rough = mix(sky_coat_rough, 0.03, bead.w);
     }
     // (`--car-materials`) the cars' own materials and lamps: the surface and
     // its coat set before the one look_light, the glass's reflection after.
@@ -2627,8 +2816,28 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     // Subway riders outside Embarcadero's light volume, or in a moving
     // carriage, travel under the fittings of their own bay.
-    if (AG_HAS_RAIL && is_person_model && (rail_agent.steer == -3. || rail_agent.steer == -4.)) {
-        return ag_rail_rider(g,rail_agent,in.world,person_class);
+    let subway_rider = AG_HAS_RAIL && is_person_model && (rail_agent.steer == -3. || rail_agent.steer == -4.);
+    if (subway_rider && TRUE_SOURCES && in.world.y < -2.5) {
+        ts_bore = 1.0;
+// sf:INTERIOR_VOLUMES_AGENTS+
+        if (ag_iv_active()) {
+            ts_bore = 1.0 - saturate(iv_eval(in.world).weight);
+        }
+// sf:end
+    }
+    if (subway_rider && !TRUE_SOURCES) {
+        // (`--station-rider-light`, natural_sky.rs) a rider waiting inside a station's light
+        // volume is lit by it, as anyone else standing there
+        var in_hall = false;
+// sf:INTERIOR_VOLUMES_AGENTS+
+        if (skyu.extra.x > 0.0 && rail_agent.steer == -4. && ag_iv_active()) {
+            in_hall = iv_eval(in.world).weight > 0.5;
+        }
+// sf:end
+        if (!in_hall) {
+            let rider = ag_rail_rider(g,rail_agent,in.world,person_class);
+            return vec4<f32>(ag_station_person(rider.rgb, in.world.y), rider.a);
+        }
     }
     // Universal grounded shoe-sole contact AO under unified InteriorVolume lighting.
     if (ag_iv_active() && is_person_model) {
@@ -2643,8 +2852,15 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     if (SF_NPC_REALISM && is_person_model) {
         pp_npc_realism_prepare(&g, in, ag_agents[in.agent], person_class, person_vrole, ag_npc_fw);
     }
+    if (SF_PEOPLE_WET && is_person_model && sky_on(skyu.flags.x, SKY_WET)) {
+        let soak = smoothstep(0.1, 0.5, skyu.wet.x) * smoothstep(0.15, 0.85, g.n.y);
+        g.s.albedo *= 1.0 - 0.3 * soak;
+        g.s.rough = mix(g.s.rough, 0.32, soak);
+    }
     let person = (SF_PEOPLE_SHADING || SF_NPC_REALISM) && is_person;
-    // GENERATED_SKIN_VISIBILITY
+    // FITTED_SKIN_VISIBILITY
+    var fitted_eye = false;
+    // FITTED_SURFACE
     if (person && person_class == PP_SKIN && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         lk_vis_wrap = PP_SKIN_WRAP_REACH; // the key's visibility past the terminator, for the band's tail
     }
@@ -2718,7 +2934,37 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:CAR_DAY_GLASS+
     sky_silvered = ag_silver.x > 0.0;
 // sf:end
+    // (`--people-city-light`) past the frame's lamp lights the ground takes the
+    // lamp map's pools (draw.wgsl); so does a person standing on it.
+    var far_pool = vec3<f32>(0.0);
+    if (SF_PEOPLE_CITY_LIGHT && is_person_model) {
+        far_pool = lk_far_street_light(in.world, frame.cam_pos.xyz);
+        // the city's own night weight (look_light.wgsl `night_b`); none indoors
+        lk_person_night_cap = max(clamp(look.rooms_env.x, 0.0, 1.0), smoothstep(0.25, 0.75, skyu.night.z)) * (1.0 - smoothstep(-0.01, 0.08, look.sun.y));
+// sf:INTERIOR_VOLUMES_AGENTS+
+        if (ag_iv_active()) {
+            lk_person_night_cap *= 1.0 - iv_eval(in.world).seal_sky;
+        }
+// sf:end
+    }
+    // a rock pigeon's own plumage (eo-agents feed.rs `bird_look`)
+    if (ag_models[rail_agent.model].model_class == AG_CREATURE) {
+        if (SF_ANIMAL_COATS) {
+            var coat = g.s;
+            ag_animal_coat(&coat, dot(coat.n, g.v));
+            g.s = coat;
+        }
+        g.s.albedo = ag_plumage(g.s.albedo, in.uv, ~rail_agent.color & 0x00ffffffu);
+    }
+    if ((rail_agent.clip & 0x00ff0000u) == 0x00ab0000u && in.local.y > 0.55) {
+        g.s.albedo = ag_canopy(rail_agent.clip & 31u, in.local, g.s.albedo);
+    }
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
+    if (ts_bore > 0.0) {
+        let bore = sx_bore_light_at(g.s, g.m, g.v, in.world, 0u, -1.0).rgb + g.m.emissive.rgb * (1.0 - look.sources.x);
+        c = vec4<f32>(mix(c.rgb, bore, ts_bore), c.a);
+    }
+    c = vec4<f32>(c.rgb + far_pool * g.s.albedo * (1.0 - lk_fog_out), c.a);
     // Reflected alloy is lit by the current sky and key through the
     // wheel opening. Preserve darkness in covered spaces and at night.
     if (ag_rim_weight > 0.) {
@@ -2778,7 +3024,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         let film = g.s.albedo*(0.19+0.33*day)*(1.-lk_fog_out);
         c = vec4f(sheen/max(cover,0.04)+film+fog,cover);
     }
-    // GENERATED_SKIN_LIGHT
+    // FITTED_SKIN_LIGHT
     if (car_on) {
         c = ag_car_finish(c, car, in.world, g, in.local, cd.px); // (a person comes back as it went: `ag_car_prepare` leaves them out)
     }
@@ -2807,7 +3053,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:SOURCE_LIGHTING+
         var nr_v = vec3<f32>(0.0);
 // sf:SOURCE_LIGHTING-
-        var nr_v = select(vec3<f32>(0.0), ag_aaa_night_refl(refl_v, in.world, night_w), night_w > 0.01);
+        var nr_v = select(vec3<f32>(0.0), ag_aaa_night_refl(refl_v, in.world, night_w), night_w > 0.01 && !TRUE_SOURCES);
 // sf:end
 // sf:ENCLOSED_LIGHT+
         nr_v = nr_v * lk_outdoor_visibility;
@@ -2832,11 +3078,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
 // sf:ENCLOSED_LIGHT+
                 // The dome already includes sky visibility. Keep the local reflection in the
                 // covered fraction, and add the actual lamp glint once, even in a sealed room.
-                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), 0.015 * lk_outdoor_visibility);
+                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), select(0.015 * lk_outdoor_visibility, 0.0, TRUE_SOURCES));
                 let reflected = live_env * fv_v * g.s.ao + base_spec * (1.0 - lk_outdoor_visibility);
                 let refl_col = mix(base_spec, reflected, 0.88) + tint_body * (1.0 - fv_v) + l_glint * (1.0 - fog_w);
 // sf:ENCLOSED_LIGHT-
-                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), 0.015);
+                let tint_body = vec3<f32>(0.008, 0.015, 0.014) * max(lk_luma(live_env), select(0.015, 0.0, TRUE_SOURCES));
                 let refl_col = mix(base_spec, live_env * fv_v * g.s.ao, 0.88) + tint_body * (1.0 - fv_v) + l_glint * (1.0 - fog_w);
 // sf:end
                 let a_g = select(clamp(max(c.a, 0.35), 0.35, 0.98), clamp(c.a, 0.04, 0.98), materials[in.material].thin_absorption > 0.0);
@@ -2916,20 +3162,20 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         c = vec4<f32>(c.rgb + pp_person(g, person_class), c.a);
     }
     // (`--people-lamps`) the lamps' skin, cloth and hair terms; compiled out without it.
-    if (SF_PEOPLE_LAMPS && is_person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
+    if (SF_PEOPLE_LAMPS && !SF_PEOPLE_CITY_LIGHT && is_person && !(SF_NPC_REALISM && (person_vrole == 4u || person_vrole == 5u))) {
         c = vec4<f32>(c.rgb + pl_person(g, in.world, person_class), c.a);
     }
-    if (SF_NPC_REALISM && is_person_model) {
+    if (SF_NPC_REALISM && is_person_model && !fitted_eye) {
         c = vec4<f32>(c.rgb + pp_npc_realism_post(g, in, person_class, person_vrole), c.a);
     }
     // (`--people-bounce`) the ground round the feet in place of the rig's ground lobe; compiled out without it.
-    if (SF_PEOPLE_BOUNCE && is_person) {
+    if (SF_PEOPLE_BOUNCE && !SF_PEOPLE_CITY_LIGHT && is_person) {
         c = vec4<f32>(max(c.rgb + pb_person(g, in.world, ag_agents[in.agent].pos) * (1.0 - lk_fog_out), vec3<f32>(0.0)), c.a);
     }
     // Legacy hardcoded Embarcadero Station character fill: strictly gated behind `!ag_iv_active()`
     // (`--no-interior-volumes` kill-switch). When `--interior-volumes` is active, characters shade
     // directly through unified `look_light()` + `InteriorVolume` + clustered practicals + `foot_ao`.
-    if (!ag_iv_active() && SF_LANDMARK_ACCESS && is_person_model) {
+    if (!ag_iv_active() && !TRUE_SOURCES && SF_LANDMARK_ACCESS && is_person_model) {
         let ap = ag_agents[in.agent].pos;
         if (ap.x > 1870.0 && ap.x < 2095.0 && ap.z > -1755.0 && ap.z < -1530.0 && ap.y < 1.2) {
             let sub_w = smoothstep(0.8, -1.6, ap.y);
@@ -2951,6 +3197,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
                 c = vec4<f32>(mix(c.rgb, diff_c + spec_c + g.m.emissive.rgb, sub_w), c.a);
             }
         }
+    }
+    if (is_person_model && !SF_PEOPLE_CITY_LIGHT) {
+        c = vec4<f32>(ag_station_person(c.rgb, in.world.y), c.a);
     }
 // sf:CAR_DAY_GLASS+
     // the light that bounces about inside (`ag_dg_bounce`), once, for the car's parts
@@ -3776,6 +4025,24 @@ fn ag_car_box(p: vec2<f32>, c: vec2<f32>, h: vec2<f32>, f: vec2<f32>) -> f32 {
     return clamp(min(q.x, q.y) + 0.5, 0.0, 1.0);
 }
 
+// (`--plate-blur`, plate_blur.rs) no plate reads at any distance.
+const AG_PLATE_BLUR: bool = false;
+
+// (`--plate-blur`) the ink of a character's place: two characters on top of
+// each other (glyphs a and b), each smeared by four taps more than a stroke
+// apart, the paint unevenly worn. A dark mark of a character's size and tone
+// that is no character.
+fn ag_car_plate_smear(a: u32, b: u32, gp: vec2<f32>, f: vec2<f32>, seed: f32) -> f32 {
+    let wide = max(f, vec2<f32>(0.2, 0.14));
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let at = gp + vec2<f32>(select(-0.17, 0.17, (i & 1) == 1), select(-0.11, 0.11, (i & 2) == 2));
+        sum += ag_car_font_ink(ag_car_font(a), at, wide) + ag_car_font_ink(ag_car_font(b), at, wide);
+    }
+    let worn = 0.75 + 0.25 * st_hash(floor(gp * vec2<f32>(4.0, 6.0)) + vec2<f32>(seed * 41.0, 7.0));
+    return smoothstep(0.05, 0.8, sum / 8.0) * worn * 0.85;
+}
+
 // A California plate at its own coordinates `uv` (0..1 across as read, 0..1
 // up): rgb albedo, a its roughness. `h` the car's hash, `dirt` its grime.
 fn ag_car_plate(uv: vec2<f32>, duv: vec2<f32>, h: f32, dirt: f32, rear: bool) -> vec4<f32> {
@@ -3791,7 +4058,11 @@ fn ag_car_plate(uv: vec2<f32>, duv: vec2<f32>, h: f32, dirt: f32, rear: bool) ->
         let f = vec2<f32>(duv.x / (cw * 0.76), duv.y / 0.44);
         let hk = st_hash(vec2<f32>(h * 97.0 + k * 13.1, k + 5.3));
         let letter = k >= 1.0 && k <= 3.0;
-        ink = ag_car_font_ink(ag_car_font(select(u32(hk * 9.99), 10u + u32(hk * 22.99), letter)), gp, f);
+        let glyph = select(u32(hk * 9.99), 10u + u32(hk * 22.99), letter);
+        ink = ag_car_font_ink(ag_car_font(glyph), gp, f);
+        if (AG_PLATE_BLUR) {
+            ink = ag_car_plate_smear(glyph, u32(fract(hk * 57.0) * 32.99), gp, f, hk);
+        }
         // under a few pixels a character: its mean ink (no shimmer, the same tone).
         let keep = 1.0 - smoothstep(0.12, 0.35, max(f.x, f.y) * 0.5);
         ink = mix(0.3, ink, keep);
@@ -4535,7 +4806,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (ag_bus_sign_on(a.model) && (base.flags & (F_GLASS | AG_M_PAINT)) == 0u && role != AG_ROLE_TRIM
         && local.z > 5.50 && local.y > 2.43 && local.y < 2.86 && abs(local.x) < 1.19 && nb.z > 0.5) {
         (*g).s.albedo = AG_SIGN_BOARD; // the model's own board (VehicleSign); its lettering's amber with it
-        (*g).m.emissive = vec4<f32>(ag_bus_sign(local.xy, d.px, in.agent & 1u), 0.0);
+        (*g).m.emissive = vec4<f32>(ag_bus_sign(local.xy, d.px, in.agent & 1u) * (1.0 - look.sources.x), 0.0);
         return k;
     }
     // The base coat under the lacquer: the paint's colour as its pigment
@@ -4881,7 +5152,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                     (*g).s.rough = ag_car_aa(0.35, d.dn);
                     (*g).s.alpha = absorb;
                     (*g).m.flags = (*g).m.flags | F_GLASS;
-                    (*g).m.emissive = vec4<f32>(fill * facets / absorb, 0.0);
+                    (*g).m.emissive = vec4<f32>(fill * facets / absorb * (1.0 - look.sources.x), 0.0);
                     sky_coat = 1.0;
                     sky_coat_rough = ag_car_aa(AG_CAR_GLASS_COAT_ROUGH + 0.04 * dirt * age, d.dn);
                     k.far = 1u;
@@ -5034,16 +5305,19 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             (*g).s.albedo = p.rgb;
             (*g).s.rough = p.a;
             (*g).s.metal = 0.0;
+            if (TRUE_SOURCES) {
+                sky_retro = vec4<f32>(p.rgb, 3.0); // (street_retro.rs) a plate's sheeting
+            }
             if (rear && !parked) {
                 // the plate lamp, lit with the tail lamps.
                 let tail = mix(ag.lamp_tail.x, ag.lamp_tail.y, ag_lamp_night());
-                (*g).m.emissive = vec4<f32>(p.rgb * tail * AG_CAR_PLATE_LAMP, 0.0);
+                (*g).m.emissive = vec4<f32>(p.rgb * tail * AG_CAR_PLATE_LAMP * select(1.0, ag_lamp_night(), TRUE_SOURCES) * (1.0 - look.sources.x), 0.0);
 // sf:CAR_LAMP_MASTER+
                 // (`--car-lamp-master`, item 8) the plate under its lamp's illuminance (the
                 // record's design, `AG_CAR_PLATE_LX`: twice FMVSS 108 S7.7.13.2's 8 lx), a diffuse
                 // face's luminance E rho / pi, lit with the tail lamps
-                (*g).m.emissive = vec4<f32>(p.rgb * (ag_lamp_night() * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units()), 0.0);
-                // car-beam-site: (*g).m.emissive = vec4<f32>(p.rgb * (ag_car_side_on(a.flags, ag_lamp_night()) * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units()), 0.0);
+                (*g).m.emissive = vec4<f32>(p.rgb * (ag_lamp_night() * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units() * (1.0 - look.sources.x)), 0.0);
+                // car-beam-site: (*g).m.emissive = vec4<f32>(p.rgb * (ag_car_side_on(a.flags, ag_lamp_night()) * AG_CAR_PLATE_LX / 3.14159265 * ag_lm_units() * (1.0 - look.sources.x)), 0.0);
 // sf:end
             }
         }
@@ -5084,7 +5358,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
                 let i = ag_lamp(a.flags, select(AG_M_TAIL, select(AG_M_HEAD | AG_M_DRL, AG_M_HEAD, ag_car_lamps_on()), front), local.x);
                 let col = select(AG_CAR_LED_RED, select(vec3<f32>(1.0, 0.97, 0.92), vec3<f32>(0.90, 0.97, 1.16), SF_AAA_BRDF), front);
                 let ring = 0.6 + 0.4 * sin(length(local.xy - vec2<f32>(sign(local.x) * abs(piv.x) * 0.75, piv.y + 0.28)) / AG_CAR_LED_PITCH * 3.14159);
-                (*g).m.emissive = vec4<f32>(col * i * 0.3 * mix(1.0, ring, 1.0 - smoothstep(0.004, 0.012, d.px)), 0.0);
+                (*g).m.emissive = vec4<f32>(col * i * 0.3 * mix(1.0, ring, 1.0 - smoothstep(0.004, 0.012, d.px)) * (1.0 - look.sources.x), 0.0);
             }
         }
         case 7u: {
@@ -5176,7 +5450,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             let answering = !parked && a.speed > 0.5 && h < 0.33;
             let on = answering && ((fract(ag.lamp_misc.z * 1.5) < 0.5) == (local.x > 0.0));
             (*g).s.albedo = (*g).s.albedo * 0.4;
-            (*g).m.emissive = vec4<f32>(select(vec3<f32>(0.0), base.emissive.rgb * 6.0, on), 0.0);
+            (*g).m.emissive = vec4<f32>(select(vec3<f32>(0.0), base.emissive.rgb * 6.0 * (1.0 - look.sources.x), on), 0.0);
         }
         case 14u: {
             if (!ag_fam_role(14u)) {
@@ -5493,6 +5767,9 @@ fn ag_car_far_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>
             let side = smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
             shape = max(sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
             // car-beam-site: shape = max(car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, 100.0), SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
+            if (TRUE_SOURCES && li.size < 0.5) {
+                shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+            }
         } else if (li.kind >= 4u) {
             shape = smoothstep(li.cos_outer, li.cos_inner, ca);
             if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
@@ -6629,7 +6906,8 @@ fn ag_shade_bore_all(in: AgOut) -> vec4<f32> {
     if (channel == 24) { return vec4f(c.rgb + vec3f(0., lk_luma(g.m.emissive.rgb), 0.), c.a); }
     if (channel >= 18 && channel <= 25) { return c; }
 // sf:end
-    return vec4<f32>(c.rgb + g.m.emissive.rgb, c.a);
+    // (`lights_out`) lamps and lit signs are sources
+    return vec4<f32>(c.rgb + g.m.emissive.rgb * (1.0 - look.sources.x), c.a);
 }
 
 @fragment
@@ -6675,6 +6953,26 @@ const AG_HAS_RAIL: bool = true;
 
 fn ag_rail_lit() -> bool {
     return (ag.misc.z & 128u) != 0u;
+}
+
+// (`--interior-light`) The rail path lights itself, at about 1 of the renderer's
+// units, while the station round it is lit at a fifth of that: white paint stood
+// at 0.87 beside a floor at 0.05, the track wall burnt out. Inside a station
+// (`hall`, 0 in the bore, ramping over 16 m at each platform end) what it lights
+// itself is brought to the station's level; a car's saloon, behind its own
+// lamps, stays somewhat brighter. Lamps and signs keep their own glow.
+const AG_RAIL_HALL_LEVEL: f32 = 0.2;
+const AG_RAIL_CABIN_LEVEL: f32 = 0.32;
+
+fn ag_rail_interior(flags: u32) -> bool {
+    return (flags & 131072u) != 0u;
+}
+
+fn ag_rail_covered(hall: f32, cabin: bool) -> f32 {
+    if (!ag_rail_interior(ag.misc.z)) {
+        return 1.;
+    }
+    return mix(1., select(AG_RAIL_HALL_LEVEL, AG_RAIL_CABIN_LEVEL, cabin), saturate(hall));
 }
 
 fn ag_rail_layered() -> bool {
@@ -7050,6 +7348,8 @@ fn ag_rail_finish(g: ptr<function, Surface>, m: ptr<function, Material>, a: AgAg
         // lamps with their own amber (eo_agents::rail::lrv4 `LEADING` ...).
         if (leaf == 4.) { rear = vec3f(0.); }
         if (leaf == -4.) { front = vec3f(0.); }
+        // (eo_agents::rail `LEAD`) behind the leading cab no headlamp is on
+        if ((a.clip & 8388608u) == 0u) { front = vec3f(0.); }
         if (leaf == 5.) { front = (*m).emissive.rgb; }
         (*m).emissive = vec4f(select(rear,front,lead),0.0);
     }
@@ -7521,7 +7821,10 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
                 rear = ceilingLight*ghost*smoothstep(.035,.17,r.y)*panel*lights*exposure;
             }
             let reflected = (scene+bankRad*4.35+rear*2.45)*f;
-            rgb = reflected/max(alpha,0.04)+g.s.albedo*exposure*lights+emission;
+            // (`--interior-light`) a pane has no colour of its own to speak of:
+            // its albedo lit as paint veiled the cab and the riders in milk
+            let veil = select(1., 0.05, ag_rail_interior(ag.misc.z));
+            rgb = reflected/max(alpha,0.04)+g.s.albedo*exposure*lights*veil+emission;
         } else {
             let reflected = (scene+bankRad*mix(8.2,4.7,g.s.metal))*fresnel;
             let gloss = select(0.,0.041+0.959*pow(1.-nv,5.),paint);
@@ -7529,6 +7832,8 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
             rgb = (body*(1.-gloss)+(scene+bankRad*5.3)*gloss)*ao+emission;
         }
     }
+    let covered = ag_rail_covered(hall, cabin);
+    rgb = (rgb - emission) * covered + emission;
     if (ag_rail_layered() && cabin) {
         // Both rows of seats occlude the side spill near the floor. The
         // white overhead diffusers pick up warmer bounce at their edges.
@@ -7542,7 +7847,7 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
         }
     }
     let haze = min(0.13,length(world-frame.cam_pos.xyz)*0.0012);
-    return vec4f(mix(rgb,vec3f(0.084,0.096,0.112)*lights,haze),alpha);
+    return vec4f(mix(rgb,vec3f(0.084,0.096,0.112)*lights*covered,haze),alpha);
 }
 
 fn ag_rail_rider(g: AgSurf, a: AgAgent, world: vec3f, cls: u32) -> vec4f {
@@ -7571,7 +7876,9 @@ fn ag_rail_rider(g: AgSurf, a: AgAgent, world: vec3f, cls: u32) -> vec4f {
         radiance /= 1.+max(0.,lk_luma(radiance)-0.29)*0.68;
     }
     let rgb = radiance*g.s.ao*contact;
-    return vec4f(rgb*select(1.,0.91,cabin)*ag_rail_exposure()+g.m.emissive.rgb,g.s.alpha);
+    // (riders exist in stations and between them alike: below ground, their station's level)
+    let covered = ag_rail_covered(select(0., 1., world.y < -2.5), cabin);
+    return vec4f(rgb*select(1.,0.91,cabin)*ag_rail_exposure()*covered+g.m.emissive.rgb,g.s.alpha);
 }
 
 // The original, uniform ceiling approximation for --no-rail-lighting.
@@ -7604,7 +7911,7 @@ fn ag_rail_indoor(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance: f
     let diffuse = base*(bounce+lamps*nl*0.89)*max(level,select(0.,0.68,cabin));
     let sheen = lk_ggx(n,v,light,f0,max(rough,0.20))*nl*level*0.28;
     let shade = mix(0.40,1.,smoothstep(-0.20,0.94,local.y));
-    let rgb = (diffuse+sheen+env*fresnel)*g.s.ao*shade+g.m.emissive.rgb;
+    let rgb = (diffuse+sheen+env*fresnel)*g.s.ao*shade*ag_rail_covered(hall, cabin)+g.m.emissive.rgb;
     let glass = ag_fam_glass(g.m.flags);
     let opacity = select(1.0,mix(g.s.alpha,0.92,fresnel.x),glass);
     return vec4f(rgb,opacity);

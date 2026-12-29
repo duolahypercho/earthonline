@@ -1,0 +1,3 @@
+bluff_relief.wgsl.inc: shader code of this repository (--bluff-relief), written into the city shader by eo-render bluff_relief.rs. It holds no outside data or code.
+
+Licence: Apache-2.0 (original work of Earth Online contributors).

@@ -64,7 +64,7 @@ fn pc_rows(a: AgAgent, m: AgModel, j: u32) -> mat3x4<f32> {
     let cf = fract(a.clip_phase) * f32(cn);
     let cf0 = cb + u32(floor(cf)) % cn;
     let cf1 = cb + (u32(floor(cf)) + 1u) % cn;
-    let ww = select(smoothstep(0.15, 0.60, a.speed), clamp(a.steer - 1.0, 0.0, 1.0), a.clip < 4u && a.steer >= 1.0);
+    let ww = ag_walk_weight(a.clip, a.steer, a.speed);
     let wb = ag.clip_base.x;
     return ag_joint_rows(m.skeleton, m.joints, j, wb + wf0, wb + wf1, fract(wf), cf0, cf1, fract(cf), ww, false);
 }

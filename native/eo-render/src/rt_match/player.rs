@@ -1,4 +1,4 @@
-//! The generated player uses the ordinary agent draw with a dedicated live
+//! The live player uses the ordinary agent draw with a dedicated live
 //! palette. Its LOD0 can exceed a hero slot even when that slot is empty.
 use super::{SkinCand, SkinKey, SkinLayout, SkinPick, SkinSources};
 use glam::Vec3;
@@ -25,7 +25,7 @@ pub(crate) struct Source {
 impl Source {
     pub(crate) fn new(lib: &eo_agents::library::Library) -> Option<Self> {
         let enabled = enabled();
-        if (!enabled && !witness()) || lib.generator.is_none() {
+        if !enabled && !witness() {
             return None;
         }
         let (model, palette, joints) = lib.hero_locomotion.as_ref().map(|h| (h.model, h.palette, h.joints))

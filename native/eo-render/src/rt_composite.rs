@@ -229,7 +229,7 @@ pub fn splice_look_light(src: &str, on: bool) -> String {
         return src.to_string();
     }
     assert!(src.contains(HOOK_MARKER), "look_light.wgsl lost its RT_GI_HOOK marker");
-    src.replace(HOOK_MARKER, &crate::rooms_reflect_rooms::hook(HOOK))
+    crate::coat_ledger::look_light(src.replace(HOOK_MARKER, &crate::thin_cloth::hook(crate::rooms_reflect_rooms::hook(HOOK).into_owned())))
 }
 
 /// The city shader's G-buffer values and `fs_rtg` writing those the options
@@ -347,7 +347,7 @@ pub fn ensure_rt_gbuf_wgsl(src: String, gi: bool, refl: bool, shadows: bool) -> 
     if src.contains("fn fs_rtg") {
         return src;
     }
-    let hook_sel = crate::look::sf_select(&crate::rooms_reflect_rooms::hook(HOOK));
+    let hook_sel = crate::look::sf_select(&crate::thin_cloth::hook(crate::rooms_reflect_rooms::hook(HOOK).into_owned()));
     let hooked = if src.contains(HOOK_MARKER) {
         src.replace(HOOK_MARKER, &hook_sel)
     } else {
@@ -426,6 +426,8 @@ struct State {
     /// the last composite replaced the colour with a debug view
     replacing: bool,
     kept: Option<((u32, u32), wgpu::TextureView)>,
+    /// (`--room-contact-shade`) the last frame's factor for rooms, bound in `bg`.
+    room_shade: Option<wgpu::TextureView>,
 }
 
 /// Half-resolution compute pre-pass for standalone `--radiance-cache` (`!rt_gi`): evaluates the
@@ -516,6 +518,8 @@ pub struct RtComposite {
     replace: wgpu::RenderPipeline,
     /// (`--drop-replaced-light`) `add` and `replace` with the `kept` target beside the colour.
     kept: Option<[wgpu::RenderPipeline; 2]>,
+    /// (`--room-contact-shade`) its binding is made.
+    room_shade: bool,
     /// 1 x 1 stand-ins for what an option does not make (rgba16float, r32float).
     stand_in: (wgpu::TextureView, wgpu::TextureView),
     state: std::sync::Mutex<State>,
@@ -535,6 +539,7 @@ pub fn shader_source() -> String {
         && crate::rt_gi::lumen_probe_visibility_enabled() {
         crate::rt_gi::lumen::guarded_composite(&mut s);
     }
+    crate::room_edge_light::composite(&mut s);
     if crate::rt_reflect::lumen_opaque_enabled() {
         s = s.replace("// lr:weight ", "");
         s.push_str(crate::wgsl!("lumen/reflection_weight.wgsl"));
@@ -557,10 +562,22 @@ pub fn shader_source() -> String {
         crate::rt_waves::swap(&mut s, "((!rt_gi_applied && rc_view.misc.x <= 1.5", "((rc_view.restir.z < 0.5 && !rt_gi_applied && rc_view.misc.x <= 1.5");
     }
     crate::thin_edges::mend(&mut s);
-    crate::rooms_reflect_rooms::composite(crate::rt_reflect::mirror::composite(s))
+    crate::room_contact_shade::composite(crate::rooms_reflect_rooms::composite(crate::rt_reflect::mirror::composite(s)))
 }
 
 impl RtComposite {
+    /// (`--room-contact-shade`) What the next `encode_all_full` reads; none: the light as it is.
+    pub(crate) fn set_room_shade(&self, view: Option<wgpu::TextureView>) {
+        if !self.room_shade {
+            return;
+        }
+        let mut st = self.state.lock().unwrap();
+        if st.room_shade != view {
+            st.room_shade = view;
+            st.bg = None;
+        }
+    }
+
     pub(crate) fn sample_sun(&self, enc: &mut wgpu::CommandEncoder, samples: &crate::light_samples::Samples, regional: bool) {
         if self.shadows && samples.moving_gold_diagnostics() {
             samples.composite(enc, &self.look_buf, &self.view_buf, self.shade_fix, regional);
@@ -638,6 +655,10 @@ impl RtComposite {
         if pt_restir_di {
             bgl_entries.push(f(18, tex));
             bgl_entries.push(f(19, tex));
+        }
+        let room_shade = crate::room_contact_shade::built();
+        if room_shade {
+            bgl_entries.push(f(crate::room_contact_shade::BINDING, tex));
         }
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-composite-bgl"),
@@ -769,8 +790,9 @@ impl RtComposite {
             add,
             replace,
             kept,
+            room_shade,
             stand_in,
-            state: std::sync::Mutex::new(State { gbuf: None, bg: None, rc_half: None, active_size: None, kept_on: false, replacing: false, kept: None }),
+            state: std::sync::Mutex::new(State { gbuf: None, bg: None, rc_half: None, active_size: None, kept_on: false, replacing: false, kept: None, room_shade: None }),
         }
     }
 
@@ -1232,6 +1254,9 @@ impl RtComposite {
                 let (di_r, di_z) = di_bound.as_ref().map(|r| (r.result, r.z)).unwrap_or((&self.stand_in.0, &self.stand_in.1));
                 bg_entries.push(wgpu::BindGroupEntry { binding: 18, resource: tv(di_r) });
                 bg_entries.push(wgpu::BindGroupEntry { binding: 19, resource: tv(di_z) });
+            }
+            if self.room_shade {
+                bg_entries.push(wgpu::BindGroupEntry { binding: crate::room_contact_shade::BINDING, resource: tv(st.room_shade.as_ref().unwrap_or(&self.stand_in.0)) });
             }
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt-composite-bg"),

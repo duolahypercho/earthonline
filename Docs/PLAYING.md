@@ -57,11 +57,14 @@ build from source instead, see the [README](../README.md#quick-start).
 
 Install Python 3, then open `play-vehicles.bat` on Windows, `play-vehicles.command`
 on macOS, or run `./play-vehicles.sh` on Linux from the extracted folder.
-On the first run the launcher downloads about 865 MB for people, their
-movements and two radio stations. It checks each file against its recorded
+On the first run the launcher downloads joint tracks, walking styles and
+two radio stations. It checks each file against its recorded
 size and SHA-256 and stores it in `external/` beside the game. Run the same
 launcher again to resume an interrupted installation. Verified files work
 offline. The regular `play` launcher starts the game directly.
+
+Visible drivers and riders require separately installed, verified MetaHuman
+packs. The game can still be driven without those packs.
 
 You start on foot beside a bicycle and a car. Press **F** beside the one you
 want to enter. To start at the marina, pass `--drive-boat` to the vehicle
@@ -205,7 +208,9 @@ on Windows and in `~/.config/earth-online/settings.json` on macOS and Linux.
   detail.
 - **Out of disk space on the first start**: free a few gigabytes and start
   again. The files saved so far are kept.
-- **Missing rider, empty seats or silent radio.** Open the vehicle launcher
+- **Missing rider or empty seats.** Visible occupants require the private
+  MetaHuman character packs.
+- **Silent radio.** Open the vehicle launcher
   from the extracted game folder and let it finish installing the packs.
   The final table lists any files that still need attention.
 - **Missing city sounds, scanned surfaces or far-shore relief.** The

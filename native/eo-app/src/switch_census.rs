@@ -48,7 +48,7 @@ pub fn verdict(r: Result<()>) -> Value {
 
 /// Names a parser must never be asked about: they end the process.
 fn skipped(name: &str) -> bool {
-    matches!(name, "--help" | "-h" | "--list-test-clips")
+    matches!(name, "--help" | "-h")
 }
 
 /// The census of `names` over every parser, and the play look's defaults.

@@ -152,6 +152,8 @@ struct Targets {
     trace: [wgpu::BindGroup; 2],
     temporal: [wgpu::BindGroup; 2],
     atrous: [Vec<wgpu::BindGroup>; 2],
+    /// (`--room-contact-shade`) what the next composite reads, and the spread's groups.
+    room: Option<(wgpu::TextureView, [[wgpu::BindGroup; 3]; 2])>,
     bytes: u64,
 }
 
@@ -162,6 +164,8 @@ struct State {
     /// The frame group and what it was made over (depth, occlusion target).
     frame_bg: Option<((wgpu::Texture, wgpu::Texture, wgpu::Texture), wgpu::BindGroup)>,
     stats: RtContactStats,
+    /// (`--room-contact-shade`) the last frame left its factor.
+    room_made: bool,
 }
 
 /// The near-field occlusion pass (made only with `--rt-contact` on a traced scene).
@@ -178,12 +182,14 @@ pub struct RtContact {
     trace: wgpu::ComputePipeline,
     temporal: wgpu::ComputePipeline,
     atrous: wgpu::ComputePipeline,
+    /// (`--room-contact-shade`) the spread and its steps (room_contact_shade.rs).
+    room: Option<(wgpu::ComputePipeline, [wgpu::Buffer; 3])>,
     state: Mutex<State>,
 }
 
 /// Full shader source (ray-query extension + look common + rt_scene + rt_contact).
 pub fn shader_source() -> String {
-    crate::rt_scene::module_source(crate::wgsl!("rt_contact.wgsl"))
+    crate::room_contact_shade::contact(crate::rt_scene::module_source(crate::wgsl!("rt_contact.wgsl")))
 }
 
 fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::TextureView {
@@ -207,6 +213,7 @@ impl RtContact {
         let mut st = self.state.lock().unwrap();
         st.frame = 0;
         st.made = None;
+        st.room_made = false;
     }
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene: &RtScene) -> Self {
@@ -267,6 +274,16 @@ impl RtContact {
         let trace = pipe("ct_trace", &bgl_trace);
         let temporal = pipe("ct_temporal", &bgl_temporal);
         let atrous = pipe("ct_atrous", &bgl_atrous);
+        let room = crate::room_contact_shade::built().then(|| {
+            (pipe(crate::room_contact_shade::ENTRY, &bgl_atrous), [0, 1, 2].map(|k| {
+                let step = crate::room_contact_shade::STEPS[k];
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("rt-contact-room-step"),
+                    contents: bytemuck::cast_slice(&[step, (k == 2) as u32, 1f32.to_bits(), 0]),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                })
+            }))
+        });
         Self {
             config,
             device: device.clone(),
@@ -280,12 +297,19 @@ impl RtContact {
             trace,
             temporal,
             atrous,
-            state: Mutex::new(State { frame: 0, made: None, targets: None, frame_bg: None, stats: RtContactStats::default() }),
+            room,
+            state: Mutex::new(State { frame: 0, made: None, targets: None, frame_bg: None, stats: RtContactStats::default(), room_made: false }),
         }
     }
 
     pub fn stats(&self) -> RtContactStats {
         self.state.lock().unwrap().stats
+    }
+
+    /// (`--room-contact-shade`) The last frame's factor for rooms, if that frame made it.
+    pub(crate) fn room_shade(&self) -> Option<wgpu::TextureView> {
+        let st = self.state.lock().unwrap();
+        st.targets.as_ref().filter(|_| st.room_made)?.room.as_ref().map(|(view, _)| view.clone())
     }
 
     /// Bytes of the half-resolution intermediate targets (once allocated).
@@ -301,6 +325,7 @@ impl RtContact {
         let hist = [target(d, "rt-contact-hist0", size, VIS_FORMAT, rw), target(d, "rt-contact-hist1", size, VIS_FORMAT, rw)];
         let ping = target(d, "rt-contact-ping", size, VIS_FORMAT, rw);
         let gtao = target(d, "rt-contact-gtao", size, AO_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let room_out = self.room.as_ref().map(|_| target(d, "rt-contact-room", size, VIS_FORMAT, rw));
         use wgpu::BindingResource::TextureView as T;
         let bg = |layout: &wgpu::BindGroupLayout, entries: &[wgpu::BindGroupEntry]| {
             d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rt-contact-bg"), layout, entries })
@@ -316,10 +341,18 @@ impl RtContact {
                 bg(&self.bgl_atrous, &[be(0, T(&ping)), be(1, T(&g[p])), be(4, T(&cur)), be(7, self.step_bufs[1].as_entire_binding())]),
             ]
         });
+        // the spread: ping (after step 1) -> the sample -> the history not read again -> its own
+        let room = self.room.as_ref().zip(room_out.as_ref()).map(|((_, steps), out)| {
+            let groups = [0, 1].map(|p| {
+                let chain = [(&ping, &cur), (&cur, &hist[1 - p]), (&hist[1 - p], out)];
+                [0, 1, 2].map(|k| bg(&self.bgl_atrous, &[be(0, T(chain[k].0)), be(1, T(&g[p])), be(4, T(chain[k].1)), be(7, steps[k].as_entire_binding())]))
+            });
+            (out.clone(), groups)
+        });
         let px = size.0 as u64 * size.1 as u64;
         // cur(8) + g[2](32) + hist[2](16) + ping(8) + gtao(8) = 72 B a half-res texel
-        let bytes = px * (8 + 2 * 16 + 2 * 8 + 8 + 8);
-        Targets { size, gtao, trace, temporal, atrous, bytes }
+        let bytes = px * (8 + 2 * 16 + 2 * 8 + 8 + 8 + if room.is_some() { 8 } else { 0 });
+        Targets { size, gtao, trace, temporal, atrous, room, bytes }
     }
 
     /// Fold the traced near-field occlusion into the occlusion target `encode_ao` wrote this
@@ -329,6 +362,7 @@ impl RtContact {
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
         st.stats.frames += 1;
+        st.room_made = false;
         let dt = depth.texture();
         let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT;
         let views = look.ao_target_views().filter(|_| usable && scene.live());
@@ -404,6 +438,17 @@ impl RtContact {
             for b in &t.atrous[p] {
                 pass.set_bind_group(2, b, &[]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
+            }
+            // (`--room-contact-shade`) the same near field spread as far as the probes' light
+            let share = crate::room_contact_shade::percent();
+            if let (Some((spread, steps)), Some((_, room)), true) = (&self.room, &t.room, share > 0) {
+                self.queue.write_buffer(&steps[2], 8, &(share as f32 / 100.0).to_le_bytes());
+                pass.set_pipeline(spread);
+                for b in &room[p] {
+                    pass.set_bind_group(2, b, &[]);
+                    pass.dispatch_workgroups(groups.0, groups.1, 1);
+                }
+                st.room_made = true;
             }
         }
         st.made = Some(Cam { vp, eye, fwd });

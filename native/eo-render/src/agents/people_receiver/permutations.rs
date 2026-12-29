@@ -10,7 +10,7 @@ fn profile(full: bool, restir_di: bool) -> ShaderFeatures {
         physical_materials: true,
         restir_di,
         // The full profile covers the relevant High play combinations with
-        // generated skin, layered light, mapped sun/local lights and interiors.
+        // skin, layered light, mapped sun/local lights and interiors.
         rt_shadows: full,
         surface_lighting: full,
         radiance_cache: full,
@@ -50,9 +50,9 @@ fn profile(full: bool, restir_di: bool) -> ShaderFeatures {
 
 // AgentsGpu::new's own people's module, its three optional shading constants given here instead
 // of by the process-wide switches (tests run in parallel).
-fn forward(f: ShaderFeatures, generated: bool, full: bool) -> String {
+fn forward(f: ShaderFeatures, full: bool) -> String {
     let shading = format!("const SF_PEOPLE_SHADING: bool = {full};\nconst SF_PEOPLE_BOUNCE: bool = {full};\nconst SF_PEOPLE_LAMPS: bool = {full};");
-    with_shader_features(f, || agents::people_source(f, shading, f.interior_volumes, generated, full))
+    with_shader_features(f, || agents::people_source(f, shading, f.interior_volumes, true, full))
 }
 
 /// No switch of the cars' changes the people's module or its receiver.
@@ -62,8 +62,8 @@ fn people_receiver_text_does_not_hang_on_the_cars_switches() {
     agents::with_npc_realism_test_lock(|| {
         let f = profile(true, true);
         let both = || {
-            let forward = forward(f, true, true);
-            let receiver = with_shader_features(f, || super::source(&forward, true)).unwrap();
+            let forward = forward(f, true);
+            let receiver = with_shader_features(f, || super::source(&forward)).unwrap();
             (forward, receiver)
         };
         let before = agents::car_split::with_car_switches(0, false, both);
@@ -75,20 +75,21 @@ fn people_receiver_text_does_not_hang_on_the_cars_switches() {
 }
 
 #[test]
-fn people_receiver_generated_and_plain_permutations_validate() {
+fn people_receiver_resident_wardrobe_permutations_validate() {
     for full in [false, true] {
         for restir_di in [false, true] {
             let f = profile(full, restir_di);
-            for generated in [false, true] {
-                let original = forward(f, generated, full);
+            for wardrobe in [false, true] {
+                let features = crate::people_hero::HeroPeopleFeatures { people_wardrobe: wardrobe, ..Default::default() };
+                let original = crate::people_hero::with_hero_features(features, || forward(f, full));
                 assert!(original.contains("const AG_PIPE: u32 = 2u;"));
-                assert_eq!(original.contains("fn skin_diffusion("), generated);
+                assert_eq!(original.contains("s.albedo = resident_fabric("), wardrobe);
                 assert!(!original.contains("fn fs_rtg("));
                 assert!(!original.contains("var<private> ag_trace_diffuse: bool"));
                 crate::cache_visibility_test::validate(&original);
-                let receiver = with_shader_features(f, || super::source(&original, generated))
-                    .unwrap_or_else(|e| panic!("people receiver full={full}, DI={restir_di}, generated={generated}: {e:#}"));
-                assert_eq!(receiver.contains("fn skin_diffusion("), generated);
+                let receiver = with_shader_features(f, || super::source(&original))
+                    .unwrap_or_else(|e| panic!("people receiver full={full}, DI={restir_di}, wardrobe={wardrobe}: {e:#}"));
+                assert!(receiver.contains("fn skin_diffusion("));
                 assert!(receiver.contains("fn fs_rtg(") && receiver.contains("fn ag_receiver_keep("));
                 assert_eq!(receiver.contains("var<private> ag_trace_diffuse: bool"), restir_di);
                 crate::cache_visibility_test::validate(&receiver);
@@ -106,13 +107,15 @@ fn people_module_has_the_seat_light_with_its_switch_only() {
     for full in [false, true] {
         for restir_di in [false, true] {
             let f = profile(full, restir_di);
-            for generated in [false, true] {
-                let off = agents::with_seated_light(false, || forward(f, generated, full));
+            for wardrobe in [false, true] {
+                let features = crate::people_hero::HeroPeopleFeatures { people_wardrobe: wardrobe, ..Default::default() };
+                let draw = || crate::people_hero::with_hero_features(features, || forward(f, full));
+                let off = agents::with_seated_light(false, draw);
                 assert!(!off.contains("ag_dg_") && !off.contains("in_cabin") && !off.contains("AG_CG_SEAT"));
                 let (on, receiver) = agents::with_seated_light(true, || {
-                    let on = forward(f, generated, full);
-                    let receiver = with_shader_features(f, || super::source(&on, generated))
-                        .unwrap_or_else(|e| panic!("receiver full={full}, DI={restir_di}, generated={generated}: {e:#}"));
+                    let on = draw();
+                    let receiver = with_shader_features(f, || super::source(&on))
+                        .unwrap_or_else(|e| panic!("receiver full={full}, DI={restir_di}, wardrobe={wardrobe}: {e:#}"));
                     (on, receiver)
                 });
                 assert!(marks.iter().all(|m| on.contains(m)) && receiver.contains("ag_receiver_scale(vec3<f32>(seat.x)"));
@@ -129,7 +132,7 @@ fn people_module_has_the_seat_light_with_its_switch_only() {
 #[test]
 fn seated_cloth_has_weave_and_creases_near_and_no_shimmer_far() {
     use crate::wgsl_cpu::{Shader, V};
-    let src = agents::with_seated_light(true, || forward(profile(false, false), false, false));
+    let src = agents::with_seated_light(true, || forward(profile(false, false), false));
     let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
     let put = |of: V, k: usize, v: V| {
         let V::L(mut l) = of else { unreachable!() };
@@ -167,8 +170,8 @@ fn people_seat_light_metal_source() {
     let dir = std::path::PathBuf::from(std::env::var("EO_MSL_DIR").expect("EO_MSL_DIR"));
     let f = profile(true, true);
     agents::with_seated_light(true, || {
-        let forward = forward(f, true, true);
-        let receiver = with_shader_features(f, || super::source(&forward, true)).unwrap();
+        let forward = forward(f, true);
+        let receiver = with_shader_features(f, || super::source(&forward)).unwrap();
         for (name, src) in [("people", &forward), ("people-receiver", &receiver)] {
             let m = wgpu::naga::front::wgsl::parse_str(src).unwrap();
             let info = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&m).unwrap();
@@ -186,7 +189,7 @@ fn people_seat_light_metal_source() {
 #[test]
 fn a_hand_at_the_wheel_is_lit_through_the_windows() {
     use crate::wgsl_cpu::{Shader, V};
-    let src = agents::with_seated_light(true, || forward(profile(false, false), false, false));
+    let src = agents::with_seated_light(true, || forward(profile(false, false), false));
     let mut s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
     s.stub("lk_sh", V::vec(&[0.0; 3]));
     s.stub("lk_phys", V::F(0.0));
@@ -235,11 +238,11 @@ fn people_receiver_asks_for_pages_through_its_attachment() {
     use crate::{pbr_pipeline as p, virtual_texture as vt};
     p::with_mask(p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_TAG_MATERIALS, || {
         vt::with_shared_city_test(|| vt::visible::with(true, || {
-            for (full, restir_di, generated) in [(false, false, false), (true, true, false), (true, true, true)] {
+            for (full, restir_di) in [(false, false), (true, true)] {
                 let f = profile(full, restir_di);
-                let original = forward(f, generated, full);
+                let original = forward(f, full);
                 with_shader_features(f, || {
-                    let receiver = super::source(&original, generated).unwrap();
+                    let receiver = super::source(&original).unwrap();
                     vt::visible::check(&receiver, &["fs_rtg"], receiver.contains("vt_commit();"));
                 });
             }
@@ -257,15 +260,16 @@ fn people_receiver_sampled_materials_respect_light_sample_rollback() {
 }
 
 #[test]
-fn people_receiver_sampled_materials_validate_with_and_without_generated_wardrobe() {
+fn people_receiver_sampled_materials_validate_with_and_without_resident_wardrobe() {
     agents::with_npc_realism_test_lock(|| {
         for realism in [false, true] {
             agents::with_npc_realism(realism, || {
-                for generated in [false, true] {
+                for wardrobe in [false, true] {
+                    let features = crate::people_hero::HeroPeopleFeatures { people_wardrobe: wardrobe, ..Default::default() };
                     for restir_di in [false, true] {
                         let f = profile(true, restir_di);
-                        let original = forward(f, generated, true);
-                        let mut receiver = with_shader_features(f, || super::source(&original, generated)).unwrap();
+                        let original = crate::people_hero::with_hero_features(features, || forward(f, true));
+                        let mut receiver = with_shader_features(f, || super::source(&original)).unwrap();
                         super::material_samples(&mut receiver).unwrap();
                         crate::cache_visibility_test::validate(&receiver);
                     }
@@ -276,8 +280,8 @@ fn people_receiver_sampled_materials_validate_with_and_without_generated_wardrob
 }
 
 fn ownership_probe(f: ShaderFeatures) -> String {
-    let original = forward(f, true, true);
-    let source = with_shader_features(f, || super::source(&original, true)).unwrap();
+    let original = forward(f, true);
+    let source = with_shader_features(f, || super::source(&original)).unwrap();
     let (_, after_diffuse) = source.split_once("var diffuse = pigment;").unwrap();
     let (suppress, _) = after_diffuse.split_once("if (transport_enabled(1u))").unwrap();
     let trace = with_shader_features(f, || crate::look::sf_select(crate::wgsl!("../../restir_di.wgsl")));
@@ -421,17 +425,17 @@ fn people_receiver_by_kind_leaves_out_rail_stock_and_cars_and_the_whole_shader_s
     use crate::agents::car_split::Kinds;
     let drawn = Kinds::of(&eo_agents::AgentMaterial { flags: eo_agents::M_ATLAS, ..Default::default() });
     let facts = by_kind::Facts { kinds: drawn, contact: false, pbr: false, brushed: false };
-    for (full, restir_di, generated) in [(false, false, false), (true, false, true), (true, true, false), (true, true, true)] {
+    for (full, restir_di) in [(false, false), (true, false), (true, true)] {
         let f = profile(full, restir_di);
-        let original = forward(f, generated, full);
+        let original = forward(f, full);
         let (off, on) = with_shader_features(f, || {
-            (by_kind::with_setting(false, || super::source(&original, generated).unwrap()),
-             by_kind::with_setting(true, || super::source(&original, generated).unwrap()))
+            (by_kind::with_setting(false, || super::source(&original).unwrap()),
+             by_kind::with_setting(true, || super::source(&original).unwrap()))
         });
         // the switch changes no byte of the receivers drawn without it
-        assert_eq!(off, on, "full={full} di={restir_di} generated={generated}");
+        assert_eq!(off, on, "full={full} di={restir_di}");
         let by = by_kind::people(&off, facts)
-            .unwrap_or_else(|| panic!("no receiver by kind, full={full} di={restir_di} generated={generated}"));
+            .unwrap_or_else(|| panic!("no receiver by kind, full={full} di={restir_di}"));
         crate::cache_visibility_test::validate(&by);
         agents::depth_first::check(&by);
         let (before, after) = (reached(&off, "fs_rtg"), reached(&by, "fs_rtg"));
@@ -445,7 +449,7 @@ fn people_receiver_by_kind_leaves_out_rail_stock_and_cars_and_the_whole_shader_s
         for kept in ["ag_surface", "look_light"] {
             assert!(after.contains(kept), "{kept}");
         }
-        eprintln!("people receiver full={full} di={restir_di} generated={generated}: {} functions, {} by kind; left out: {:?}",
+        eprintln!("people receiver full={full} di={restir_di}: {} functions, {} by kind; left out: {:?}",
             before.len(), after.len(), before.difference(&after).collect::<Vec<_>>());
         // anything the draws' guarantee excludes keeps the whole shader
         for flags in [eo_agents::M_PAINT, eo_agents::M_HEAD, eo_agents::F_GLASS, eo_agents::F_BLEND] {

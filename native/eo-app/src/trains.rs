@@ -41,6 +41,24 @@ pub(crate) fn riders_enabled() -> bool {
     enabled() && *ON.get_or_init(|| switch("rail-riders"))
 }
 
+/// (`--platform-riders`, off by default) More riders waiting on station
+/// platforms, at the hour's level (subway_life.rs `peak_waiting_places`).
+pub(crate) fn platform_riders() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| asked("platform-riders").unwrap_or(false))
+}
+
+static HOUR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(12.0f32.to_bits());
+
+/// The drawn hour of day, for how many riders wait.
+pub(crate) fn set_hour(hour: f64) {
+    HOUR.store((hour as f32).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn hour() -> f64 {
+    f64::from(f32::from_bits(HOUR.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
 /// A train this far over or under the player, m, is no body: a bore under the street, a deck
 /// over it. Estimate, more than a car can fall in the frames it takes to get one.
 const LEVEL_M: f64 = 10.;
@@ -261,6 +279,8 @@ impl Line {
             scale: 1.,
             // Bits 10..11 select the car's ceiling and lamp arrangement.
             clip: rail::CAR
+                // a line runs one way (the way back is another line), so car 0 leads
+                | if i == 0 { rail::LEAD } else { 0 }
                 | self.display_position(state)
                 | (u32::from(self.glazing) << 20)
                 | if self.cabin_light {
@@ -528,12 +548,23 @@ pub struct Network {
     patina: bool,
     riders: Option<riders::Roster>,
     bodies: Arc<HashMap<u32, (Vec3, Vec3)>>,
+    /// (`--train-boarding`) each car model's inside, for the body that walks in.
+    shells: Arc<HashMap<u32, Arc<eo_player::train_cab::CarShell>>>,
 }
 
 /// (`--solid-traffic`) The low and high corners over the rail of each model a train's car is
 /// drawn with, m, from its own mesh: the box a road vehicle hits.
 fn bodies(lib: &Library, models: &[Models]) -> HashMap<u32, (Vec3, Vec3)> {
     models.iter().flat_map(|m| [m.cab, m.coach]).filter_map(|m| Some((m, lib.vehicle_chassis_bounds(m)?))).collect()
+}
+
+/// (`--train-boarding`) Each car model's inside, read off its own near mesh.
+fn shells(lib: &Library, models: &[Models]) -> HashMap<u32, Arc<eo_player::train_cab::CarShell>> {
+    models
+        .iter()
+        .flat_map(|m| [m.cab, m.coach])
+        .filter_map(|m| Some((m, Arc::new(eo_player::train_cab::CarShell::from_triangles(rail::car_triangles(lib, m))?))))
+        .collect()
 }
 
 impl Network {
@@ -613,6 +644,7 @@ impl Network {
         let mut seen = HashSet::new();
         let mut labels = HashMap::new();
         let bodies = bodies(lib, &models);
+        let shells = if eo_player::train_cab::on() { shells(lib, &models) } else { HashMap::new() };
         let mut print = signs::Print::new(cache, !switch("trains-cache"));
         let destinations = switch("rail-destinations");
         let cabin_light = switch("rail-cabin");
@@ -784,6 +816,7 @@ impl Network {
             patina: switch("train-patina"),
             riders,
             bodies: Arc::new(bodies),
+            shells: Arc::new(shells),
         })
     }
 
@@ -802,6 +835,7 @@ impl Network {
             patina: self.patina,
             riders: self.riders.as_ref().map(riders::Roster::for_shot),
             bodies: self.bodies.clone(),
+            shells: self.shells.clone(),
         }
     }
 
@@ -882,6 +916,10 @@ impl Network {
     ) {
         let [x, z, _] = focus;
         self.refresh(cell(x, z));
+        if eo_render::room_base::asked() || eo_render::true_sources::on() {
+            eo_render::room_base::set_moving("trains", vec![]);
+            eo_render::room_base::set_moving_lamps("trains", vec![]);
+        }
         if !self.has_tracks {
             return;
         }
@@ -910,6 +948,8 @@ impl Network {
         if let Some(riders) = &crowd {
             riders.platforms(out);
         }
+        // (`--interior-light`) the light rail cars near the eye: rooms with lamps
+        let mut cars = Vec::new();
         for (route, line) in self.lines.iter().enumerate() {
             for (trip, s) in line.service.trips(time) {
                 let [px, pz] = line.path.xz_at(s.distance);
@@ -921,6 +961,9 @@ impl Network {
                     if near(car.pos) {
                         car.clip |= wear;
                         out.push(car);
+                        if line.lrv4 && (car.pos[0] as f64 - x).hypot(car.pos[2] as f64 - z) < CARS_LIT_M {
+                            cars.push(car);
+                        }
                         if let Some(riders) = &crowd {
                             riders.onboard(car, line.tier(), route, trip, i, out);
                             if let Some(bays) = line.exchanges.get(i) {
@@ -930,6 +973,9 @@ impl Network {
                     }
                 }
             }
+        }
+        if eo_render::room_base::asked() || eo_render::true_sources::on() {
+            publish_cars(&cars);
         }
     }
 
@@ -965,6 +1011,59 @@ impl Network {
                         })
                     })
                 })
+        })
+    }
+
+    /// (`--train-boarding`) The cars about `focus` as they are drawn at `time`,
+    /// with their insides and doors (`eo_player::train_cab`).
+    pub fn cars_about(&self, focus: DVec3, time: f64) -> Vec<eo_player::train_cab::CarPose> {
+        const REACH: f64 = 40.0;
+        let mut out = vec![];
+        for (route, line) in self.lines.iter().enumerate() {
+            let half_train = line.cars.iter().sum::<f64>() * 0.5;
+            let near = |x: f64, z: f64, reach: f64| (x - focus.x).hypot(z - focus.z) < reach;
+            for (trip, s) in line.service.trips(time) {
+                let [x, z] = line.path.xz_at(s.distance);
+                if !near(x, z, REACH + half_train) {
+                    continue;
+                }
+                for i in 0..line.cars.len() {
+                    let car = line.car(s, i);
+                    let rail = Vec3::from(car.pos);
+                    let Some(shell) = self.shells.get(&car.model) else { continue };
+                    if !near(rail.x.into(), rail.z.into(), REACH) || (f64::from(rail.y) - focus.y).abs() > LEVEL_M {
+                        continue;
+                    }
+                    out.push(eo_player::train_cab::CarPose {
+                        id: (route as u64) << 48 | (trip as u64 & 0xff_ffff_ffff) << 8 | i as u64,
+                        shell: shell.clone(),
+                        origin: rail.as_dvec3(),
+                        rotation: Quat::from_array(car.rot).as_dquat().normalize(),
+                        doors: car.clip_phase,
+                        speed: car.speed,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// The one car `id` (as `cars_about` numbers them) at `time`, wherever it then is.
+    pub fn car_by_id(&self, id: u64, time: f64) -> Option<eo_player::train_cab::CarPose> {
+        let (route, trip, i) = ((id >> 48) as usize, (id >> 8) & 0xff_ffff_ffff, (id & 0xff) as usize);
+        let line = self.lines.get(route)?;
+        let (_, s) = line.service.trips(time).find(|(t, _)| (*t as u64 & 0xff_ffff_ffff) == trip)?;
+        if i >= line.cars.len() {
+            return None;
+        }
+        let car = line.car(s, i);
+        Some(eo_player::train_cab::CarPose {
+            id,
+            shell: self.shells.get(&car.model)?.clone(),
+            origin: Vec3::from(car.pos).as_dvec3(),
+            rotation: Quat::from_array(car.rot).as_dquat().normalize(),
+            doors: car.clip_phase,
+            speed: car.speed,
         })
     }
 
@@ -1468,4 +1567,24 @@ mod tests {
             );
         }
     }
+}
+
+/// (`--interior-light`) How near a light rail car is a room with its lamps (its middle from the eye).
+const CARS_LIT_M: f64 = 45.0;
+
+/// The cars' rooms and lamps, each where the car is drawn.
+fn publish_cars(cars: &[GpuAgent]) {
+    let (mut rooms, mut lamps) = (vec![], vec![]);
+    for car in cars {
+        let (at, rot) = (DVec3::from(car.pos.map(f64::from)), Quat::from_array(car.rot));
+        let world = |p: [f64; 3]| (at + (rot * DVec3::from(p).as_vec3()).as_dvec3()).to_array();
+        rooms.extend(eo_render::room_base::rail_car_rooms(world));
+        lamps.extend(eo_render::room_base::rail_car_lamps(world));
+    }
+    eo_render::room_base::set_moving("trains", rooms);
+    // (`lights_out`) the saloon lamps are sources
+    if eo_render::true_sources::lights_out() {
+        lamps.clear();
+    }
+    eo_render::room_base::set_moving_lamps("trains", lamps);
 }

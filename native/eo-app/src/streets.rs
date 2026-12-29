@@ -137,6 +137,20 @@ pub fn cc0_survey(city: &City) {
         .unwrap_or_default();
     eprintln!("cc0: decal survey: {} shopfront points, {} storm-drain inlets", shops.len(), drains.len());
     eo_render::cc0_decals::set_points(shops, drains);
+    if eo_render::surface_wear::kerb_marks() {
+        // the buildings that ask a kerb colour, at their footprint's centre
+        let places = city
+            .buildings
+            .iter()
+            .filter_map(|b| {
+                let colour = eo_render::cc0_decals::kerb_colour_for(&b.tags.amenity, &b.tags.building)?;
+                let n = b.ring.len().max(1) as f64;
+                let c = b.ring.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] as f64 / n, a[1] + p[1] as f64 / n]);
+                Some((c, colour))
+            })
+            .collect();
+        eo_render::cc0_decals::set_kerb_places(places);
+    }
     let gdecals = eo_render::garage_stalls::floor_decals(city);
     if !gdecals.is_empty() {
         eprintln!("cc0: garage floor decals: {} records", gdecals.len());

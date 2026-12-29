@@ -465,6 +465,10 @@ fn ti_shade(in: TiOut) -> TiLit {
     if (by_leaf) {
         seen = ti_seen(layer, form);
         passes = min(ll_transmittance(measured) * info.transmission, vec3<f32>(1.0) - clamp(measured, vec3<f32>(0.0), vec3<f32>(1.0))) * leaf;
+        if (TRUE_SOURCES) { // (`--true-sources`)
+            albedo *= mix(1.0, min(1.0, 0.1 / max(dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5)), leaf);
+            passes *= min(1.0, 0.1 / max(dot(passes, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5));
+        }
     }
 // ll:end
     if ((flags & TI_FLAG_ARBOR) != 0u) {

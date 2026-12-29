@@ -63,6 +63,7 @@ pub mod signals;
 pub mod sign_models; // the SFMTA sign plates as Blender models (eo-app `--no-sign-models`)
 pub mod signs;
 pub mod stencil; // (`--garage-bays`) floor words cut as a stencil from the sign art's face
+pub mod bed_variety; // (`--bed-variety`) a planted bed as it is in life
 pub mod switchback_plants; // (`--switchback-streets`) universal trimmed border hedges & flowering terrace bushes
 pub mod survey_models;
 pub mod tree_survey; // the list trees joined to the current DataSF records (`--tree-sizes`, `--tree-species`)
@@ -3052,3 +3053,5 @@ mod streetscape_hook_tests {
         );
     }
 }
+#[cfg(test)]
+mod floor_cut_tests;

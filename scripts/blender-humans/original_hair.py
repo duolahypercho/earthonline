@@ -18,10 +18,14 @@ def _fit_points(points):
     z -= 0.31 * np.maximum(z - 100., 0.)
 
 
-def fit_cut(vertices, cast=False):
+def fit_cut(vertices, cast=False, sheets=None):
     """Recover paired guide edges from the native near-camera ribbons."""
     guides = {}
     origin = np.array((0., 1535., 20.))
+    if sheets is not None:
+        guides = _cast_guides(vertices, origin)
+        guides["sheets"] = _portrait_sheets(vertices, origin, sheets)
+        return guides
     for part in ("hair.flow", "hair.fade"):
         samples = [v[0] for v in vertices if v[2] == part]
         if samples:
@@ -53,6 +57,27 @@ def fit_cut(vertices, cast=False):
     _fit_points(points)
     for xyz, fitted in zip(hair, (points + origin) * 0.001):
         xyz[:] = fitted.tolist()
+
+
+def _portrait_sheets(vertices, origin, sheets):
+    """Read the original fitted rows in bind space, indexed within hair.portrait."""
+    xyz = np.asarray([v[0] for v in vertices if v[2] == "hair.portrait"]) * 1000. - origin
+    if not isinstance(sheets, list) or not sheets or not np.isfinite(xyz).all():
+        raise ValueError("Invalid portrait hair guides")
+    grids = []
+    end = 0
+    for row in sheets:
+        if not isinstance(row, list) or len(row) != 3 or any(type(i) is not int for i in row):
+            raise ValueError("Expected a portrait hair grid [base, across, along]")
+        base, across, along = row
+        previous = end
+        end = base + (across + 1) * (along + 1)
+        if base != previous or min(across, along) < 1 or end > len(xyz):
+            raise ValueError("Invalid portrait hair grid range")
+        grids.append(xyz[base:end].reshape(along + 1, across + 1, 3))
+    if end != len(xyz):
+        raise ValueError("Incomplete portrait hair guides")
+    return grids
 
 
 def _cast_guides(vertices, origin):
@@ -133,6 +158,21 @@ def _cast_groom(guides):
     radial = unit(points - [0., 131., -9.])
     lift = -.92 * (1. - t)**6 + (.6 + 1.75 * rand(n)) * np.sin(t * 2.34)
     add(points + radial * lift[..., None], .066 if short else .081)
+
+    for grid in guides.get("sheets", ()):
+        # Sample along each full strip, including both endpoints. Keep each
+        # strand on one side of the lock through the bend and down the tail.
+        along, across, _ = grid.shape
+        u = rand(192) * (across - 1)
+        i = u.astype(int)
+        w = (u - i)[..., None]
+        columns = grid[:, i[:, 0]].transpose(1, 0, 2)
+        adjacent = grid[:, i[:, 0] + 1].transpose(1, 0, 2)
+        path = columns * (1. - w) + adjacent * w
+        v = t * (along - 1)
+        j = np.minimum(v.astype(int), along - 2)
+        f = (v - j)[..., None]
+        add(path[:, j[0]] * (1. - f) + path[:, j[0] + 1] * f, .075)
 
     for volume in guides["volumes"]:
         # Follow the actual nape, bun or cropped curl. Smaller clusters

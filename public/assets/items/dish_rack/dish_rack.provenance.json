@@ -1,27 +1,27 @@
 {
- "version": "hard-dish_rack-v1",
+ "version": "hard-dish_rack-v3",
  "title": "dish_rack",
  "author": "this project",
  "page": "not published: original model",
  "licence": "CC0-1.0",
  "front": "+Z",
  "changes": [
-  "wire drainer with drip tray, two dinner plates, a side plate and a cup, modelled from scratch; limescale, rust freckles, wear"
+  "wire drainer on a closed drip tray with two dinner plates (one chipped), a salad plate, a bowl, a mug and a beaker of cutlery, modelled from scratch; limescale, rust freckles, wear"
  ],
  "pivotAnchor": "floor centre of footprint; front -Y in model frame, +Z in glTF",
  "assets": {
   "dish_rack": {
-   "path": "external/household-items/dish_rack/dish_rack.glb",
-   "sha256": "f6dd1591dc213641b2f1bede818269784ea2811b97de227ac1669c1523fec8c9",
-   "bytes": 951788,
-   "triangles": 11528,
+   "path": "external/household-items/dish_rack/dish_rack-e282a710.glb",
+   "sha256": "e282a7107a047fbf7b944773cdef0d487ffe49883626e23629455e5b06fff483",
+   "bytes": 1230240,
+   "triangles": 13204,
    "dimensionsM": [
     0.4475,
     0.2871,
     0.3508
    ],
-   "sourceSha256": "f6dd1591dc213641b2f1bede818269784ea2811b97de227ac1669c1523fec8c9",
-   "sourceBytes": 951788
+   "sourceSha256": "e282a7107a047fbf7b944773cdef0d487ffe49883626e23629455e5b06fff483",
+   "sourceBytes": 1230240
   }
  },
  "sourceFiles": [
@@ -120,8 +120,8 @@
  "fonts": [],
  "generator": {
   "scripts": {
-   "lib.py": "81f4e3cfeb83b1f8599ab31b57bea6579f5dd8a36ef8122a10717d64ba8c1634",
-   "extras.py": "28248162d391e593c9cf47f3e0370ccffa1e5a07565b220700238248d525bd82"
+   "lib.py": "fb9821dcb94075ff7c44631ca6f5267ea5d4e2cb9adcfd8da83ec013576150b4",
+   "dish_rack.py": "f15adaf92deb7dcec65eee25d3dd70dcc8cb9b5db45532261e8228bd93b11eae"
   }
  },
  "original": {

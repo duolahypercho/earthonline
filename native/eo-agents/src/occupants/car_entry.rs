@@ -1,6 +1,6 @@
 use super::{door_fraction, settling, smooth};
 use crate::pose_edit::{self, Side};
-use crate::rocketbox::{BipSkeleton, Pose};
+use crate::skeleton::{BipSkeleton, Pose};
 use glam::{Quat, Vec3};
 
 /// Keep the pelvis behind the sill as the driver ducks under the roof.

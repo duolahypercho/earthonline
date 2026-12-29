@@ -1,0 +1,16 @@
+[
+ {"name": "fidi-day", "eye": [1962.533, 3.509, -1833.759], "look_at": [1942.997, 4.555, -1829.607], "fov": 44.0, "time_of_day": 14.0, "weather": "clear", "sky": "fair_cumulus", "far": 60000, "world_time_s": 900.0, "water_clock": 20.0},
+ {"name": "mission-day", "eye": [-200.961, 12.948, 1792.626], "look_at": [-204.089, 12.599, 1772.875], "fov": 50.0, "time_of_day": 14.0, "weather": "clear", "sky": "fair_cumulus", "far": 60000, "world_time_s": 1180.0, "water_clock": 20.0},
+ {"weather": "clear", "sky": "fair_cumulus", "day_of_year": 355, "name": "mission-20h", "time_of_day": 20.0, "eye": [-200.961, 12.948, 1792.626], "look_at": [-204.089, 12.599, 1772.875], "fov": 50},
+ {"weather": "clear", "sky": "fair_cumulus", "day_of_year": 355, "name": "homes-row-20h", "time_of_day": 20.0, "eye": [-1236.1903, 75.2438, 218.4669], "look_at": [-1171.9976, 73.3007, 185.9964], "fov": 19.02},
+ {"name": "07_living_room_window", "eye": [-6665.8805, 44.51, 3997.6967], "yaw": 65.06, "pitch": -3.058, "fov": 42.55, "time_of_day": 16.5, "sky": "cloudless", "weather": "clear"},
+ {"time_of_day": 8.35, "weather": "clear", "sky": "fair_cumulus", "near": 0.075, "fov": 41.32, "name": "beaver-045", "eye": [-1290.148, 51.286, 1449.518], "look_at": [-1290.293, 51.137, 1455.172]},
+ {"name": "home-doelger-20h", "eye": [-6664.763, 44.156, 4007.809], "look_at": [-6661.23, 43.756, 4004.297], "fov": 60, "near": 0.075, "walker": true, "time_of_day": 20.5, "weather": "clear", "sky": "cloudless", "note": "Taraval Street, sunset-doelger-master, sf-building-ds106067"},
+ {"name": "s26-concourse", "eye": [2056.01, -1.65, -1717.0], "look_at": [2048.4, -1.86, -1711.5], "fov": 37.82, "time_of_day": 13.0, "weather": "clear", "far": 60000, "world_time_s": 1100.0, "water_clock": 22.0, "sky": "fair_cumulus"},
+ {"name": "night-tele-downtown", "eye": [-2371.0, 268.5, 2590.35], "look_at": [1520.0, 155.0, -1194.0], "fov": 5.6, "time_of_day": 20.6, "weather": "clear", "sky": "cirrus", "far": 60000, "world_time_s": 1543.66},
+ {"weather": "clear", "sky": "fair_cumulus", "day_of_year": 355, "name": "peaks-market-20h", "time_of_day": 20.6, "eye": [-2371.0, 268.5, 2590.3], "look_at": [1700.0, 90.0, -1000.0], "fov": 17},
+ {"name": "conservatory-dome", "eye": [-3591.753, 75.828, 596.891], "look_at": [-3596.718, 75.528, 597.491], "fov": 70, "near": 0.075, "time_of_day": 13.0, "weather": "clear", "sky": "cloudless", "note": "centre of the palm dome volume, looking down the west wing"},
+ {"name": "s40-ferry-water", "eye": [2420.0, 3.0, -1990.0], "look_at": [2284.6, 27.0, -1958.7], "fov": 21.34, "time_of_day": 18.2, "weather": "damp", "far": 60000, "world_time_s": 1360.0, "water_clock": 22.0, "_part": 7, "_group": "A", "_lens_mm": 40, "_note": "old spot (Ferry Building): from the water side, panned right and up so the whole tower is in", "day_of_year": 355},
+ {"name": "garage-fifth-mission", "geo_eye": {"lat": 37.78305, "lon": -122.4059, "height_m": 1.65, "heading": 135, "pitch": 0, "fov": 65}, "time_of_day": 13.0, "weather": "clear", "sky": "cloudless", "note": "APPROXIMATE stand, never drawn"},
+ {"name": "ferry-nave-north", "geo_eye": {"lat": 37.7959677, "lon": -122.3938569, "height_m": 1.65, "heading": 143.6, "pitch": 4, "fov": 62}, "time_of_day": 13.0, "weather": "clear", "sky": "cloudless"}
+]

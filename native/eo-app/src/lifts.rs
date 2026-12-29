@@ -188,6 +188,11 @@ impl LiftVisuals {
             _ => {}
         }
         // each shown car's pose and door openness for the city shader's lift finishes (eo-render lift_car.rs)
+        // (`--interior-light`) each shown car is a room, for the camera
+        if eo_render::room_base::asked() {
+            let rooms = self.cars.iter().flatten().filter_map(|c| eo_render::room_base::lift_room([c.centre.x, c.centre.y, c.centre.z], c.yaw, c.doors));
+            eo_render::room_base::set_moving("lifts", rooms.collect());
+        }
         if eo_landmarks::features::lift_interior() {
             eo_render::lift_car::set_cars_open(&self.cars.iter().map(|c| c.map(|c| ([c.centre.x, c.centre.y, c.centre.z], c.yaw, c.doors))).collect::<Vec<_>>());
         }

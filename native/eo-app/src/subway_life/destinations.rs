@@ -513,6 +513,83 @@ fn daily_walk_embarcadero_trips_cross_levels_without_jumps() {
     assert!(life.stats.friendly_encounters > 0);
 }
 
+/// The station as it stands, its people on their walks, and its gates.
+#[cfg(test)]
+fn station_net() -> (Network, [f64; 2], f64, Vec<GateLayout>) {
+    use std::sync::Arc;
+    let paths = eo_data::DataPaths::discover().unwrap();
+    let source = eo_sim::native::load(&paths).unwrap();
+    let dims = eo_landmarks::subway::dimensions().unwrap();
+    let station = eo_landmarks::subway::station(crate::station::STATION).unwrap();
+    let built = eo_landmarks::subway_deck::build(station, dims, &|_, _| 2.5).unwrap();
+    let (eye, _) = built.deck.deck_camera;
+    let focus = [eye[0], eye[2]];
+    let mut map = WalkMap::default();
+    for ring in eo_landmarks::subway_deck::all_opening_rings().unwrap() {
+        map.add_barrier(&ring, 0.95);
+    }
+    map.elevation = Some(Arc::new(|_| 2.5));
+    let mut net = source.new_network();
+    net.walk_map = Some(Arc::new(map));
+    net.add(source.build(&source.resident_tiles(focus[0], focus[1], 400.)));
+    let map = net.walk_map.as_ref().unwrap();
+    let site = station_site(&built, dims, &net, map);
+    map.activities.publish("station", vec![site]);
+    let hall = build_roster_from_station(&built, dims).concourse;
+    (net, focus, hall.level_y, hall.fare_lines.into_iter().flat_map(|f| f.gates).collect())
+}
+
+/// Whoever comes the other way through a gate backs out of the lane and stands beside it for a
+/// player who walks in: a lane has no room to pass, and both stood there for ever.
+#[test]
+fn daily_walk_nobody_holds_a_player_in_a_fare_gate() {
+    use eo_sim::{life::LifeSim, vehicles::Fleet};
+    let (net, focus, y, gates) = station_net();
+    let fleet = Fleet::default();
+    let dt = 1. / 30.;
+    let mut worst = (0f64, String::new());
+    let mut met = 0;
+    for (g, gate) in gates.iter().enumerate() {
+        for (inward, start_s) in [(1., 2.), (1., 21.), (-1., 9.), (-1., 33.)] {
+            let mut life = LifeSim::standalone_for_network(19, &net, true, false, true, false);
+            let dir = gate.paid_dir.map(|d| d * inward);
+            let mut feet = [0, 1].map(|j| gate.center[j] - dir[j] * 3.2);
+            let (mut held, mut longest) = (0f64, 0f64);
+            for tick in 0..(60. / dt) as usize {
+                let t = tick as f64 * dt;
+                let there = t >= start_s;
+                life.player_pos = there.then_some([feet[0], y, feet[1]]);
+                life.step(&net, &fleet, focus, 13., t, dt, &[]);
+                if !there {
+                    continue;
+                }
+                let next = [0, 1].map(|j| feet[j] + dir[j] * 1.1 * dt);
+                let blocked = life.citizens.iter().any(|c| {
+                    let d = |p: [f64; 2]| (p[0] - c.pos[0]).hypot(p[1] - c.pos[1]);
+                    c.materialized && (c.y - y).abs() < 0.9 && d(next) < 0.6 && d(next) < d(feet)
+                });
+                if blocked {
+                    held += dt;
+                    longest = longest.max(held);
+                } else {
+                    held = 0.;
+                    feet = next;
+                }
+                if (feet[0] - gate.center[0]) * dir[0] + (feet[1] - gate.center[1]) * dir[1] > 3.2 {
+                    break;
+                }
+            }
+            met += usize::from(longest > 0.);
+            if longest > worst.0 {
+                worst = (longest, format!("gate {g} ({}) {inward:+} from {start_s} s, at {feet:?}", gate.id));
+            }
+        }
+    }
+    eprintln!("{met} meetings in the lanes, the longest {:.1} s: {}", worst.0, worst.1);
+    assert!(met > 3, "nobody met");
+    assert!(worst.0 < 5., "held {:.1} s: {}", worst.0, worst.1);
+}
+
 #[test]
 fn daily_walk_embarcadero_queues_keep_moving() {
     use eo_sim::{

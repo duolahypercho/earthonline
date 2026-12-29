@@ -579,6 +579,15 @@ const PARTS: [PartSpec; 21] = [
     ("clock-hands", Some("painted-steel"), true, false, 0.0, 0.0),
 ];
 
+/// `--ferry-dark-doors` (off by default): the Ferry Building's ground-floor
+/// glass is dark, as doors and shop glass read by day, instead of warm tan
+/// panels. Reference: the night and dusk photographs of the frontage
+/// (Wikimedia Commons; dark metal doors and glass in the stone arches).
+pub fn ferry_dark_doors() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--ferry-dark-doors" || *a == "--no-ferry-dark-doors").is_some_and(|a| a == "--ferry-dark-doors")
+}
+
 struct B {
     f: Frame,
     m: Vec<MeshArrays>,
@@ -643,7 +652,7 @@ impl B {
             // the room behind the upper windows in daylight (INFERRED: a dim interior seen through it).
             F::Glass => [0.028, 0.032, 0.036],
             // warm inviting marketplace shopfront glazing inside the shadowed arcade loggia.
-            F::Shop => [0.165, 0.125, 0.078],
+            F::Shop => if ferry_dark_doors() { [0.040, 0.044, 0.050] } else { [0.165, 0.125, 0.078] },
             F::Skylight => [0.06, 0.068, 0.076],
             // Herb Caen Way concrete (`footway: true` -> 4K CC0 street concrete + drizzle puddles,
             // staying cool & above 0.576 luma so cc0_p_plaza stays 0.0). Under `--ferry-architecture`,
@@ -918,7 +927,7 @@ impl B {
         // (`--ferry-architecture`) Per-bay marketplace merchant color temperature & interior depth:
         // bakery gold, café espresso amber, bright market ivory, wine/specialty warm bronze — lifted
         // gently so deep shadowed arcade stalls read warmly inhabited rather than dark caves.
-        let bay_base = if self.arch_v2 {
+        let bay_base = if self.arch_v2 && !ferry_dark_doors() {
             let pick = (h01(c[0], c[2], 911) * 4.0).floor() as usize % 4;
             let palette: [Rgb; 4] = [
                 [0.360, 0.248, 0.118],
@@ -1053,7 +1062,11 @@ impl B {
             (o.sill + 1.15, door_top, [0.56, 0.46, 0.32]),
             (door_top, head_top, [0.49, 0.41, 0.30]),
         ];
-        for (zi, (y0, y1, zcol)) in zones.into_iter().enumerate() {
+        for (zi, (y0, y1, mut zcol)) in zones.into_iter().enumerate() {
+            if ferry_dark_doors() {
+                // (`--ferry-dark-doors`) by day the portals' glass is dark over a dim hall, not a painted panel
+                zcol = [zcol[0] * 0.13, zcol[1] * 0.15, zcol[2] * 0.19];
+            }
             if y1 <= y0 + 0.08 {
                 continue;
             }
@@ -4741,7 +4754,13 @@ pub fn arcade_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
             ));
         }
     }
-    out.extend(crate::ferry_interior::interior_day_lights(base_y));
+    let mut out = crate::night_balance::hold(out, crate::night_balance::Kind::Arcade);
+    let inside = crate::ferry_interior::interior_day_lights(base_y);
+    let scale = eo_data::groundscale::scale();
+    let at = |p: [f64; 2]| [p[0] * scale, p[1] * scale];
+    let r = &sp.record;
+    let walls = [(at(r.north_west), at(r.south_west)), (at(r.north_bay), at(r.south_bay))];
+    out.extend(crate::night_balance::hold(crate::night_balance::within_walls(inside, &walls), crate::night_balance::Kind::Room));
     out
 }
 
@@ -4760,7 +4779,7 @@ pub fn portal_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
     let mid_pav = 0.5 * (ap.pu0 + ap.pu1);
     let pp = PAV_V2_PITCH_M;
     let colour = crate::lights::unit_luminance(0xffbd72);
-    [mid_pav - pp, mid_pav, mid_pav + pp]
+    let lights: Vec<crate::LandmarkLight> = [mid_pav - pp, mid_pav, mid_pav + pp]
         .into_iter()
         .enumerate()
         .map(|(idx, cx)| {
@@ -4776,7 +4795,8 @@ pub fn portal_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
                 0.48,
             )
         })
-        .collect()
+        .collect();
+    crate::night_balance::hold(lights, crate::night_balance::Kind::Arcade)
 }
 
 /// (`--ferry-architecture`, Sheet A-01) Three warm `3500K` `covered_road = true` interior practical
@@ -4794,7 +4814,7 @@ pub fn pavilion_gallery_2f_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
     let mid_pav = 0.5 * (ap.pu0 + ap.pu1);
     let pp = PAV_V2_PITCH_M;
     let warm_2900k = crate::lights::unit_luminance(0xffc074);
-    [mid_pav - pp, mid_pav, mid_pav + pp]
+    let lights: Vec<crate::LandmarkLight> = [mid_pav - pp, mid_pav, mid_pav + pp]
         .into_iter()
         .map(|cx| {
             let mut l = crate::lights::light(
@@ -4809,7 +4829,8 @@ pub fn pavilion_gallery_2f_lights(base_y: f64) -> Vec<crate::LandmarkLight> {
             l.covered_road = true;
             l
         })
-        .collect()
+        .collect();
+    crate::night_balance::hold(lights, crate::night_balance::Kind::Room)
 }
 
 #[cfg(test)]

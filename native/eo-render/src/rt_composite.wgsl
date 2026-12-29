@@ -331,6 +331,13 @@ fn rc_upsample_pt(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32
 // always normal-aware (even without `--rt-refine`) so crisp contact shadows under
 // wheels, feet, hydrants, poles, and kerbs never bleed across perpendicular surfaces.
 fn rc_upsample_shadow(t: texture_2d<f32>, tz: texture_2d<f32>, p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
+    // (`--sun-footprint`) a full-resolution answer is read where it lies
+    if (textureDimensions(t).x == textureDimensions(rc_gb_n).x) {
+        if (textureLoad(tz, p, 0).r < 0.0) {
+            return rc_value(vec4<f32>(0.0), 0.0);
+        }
+        return rc_value(textureLoad(t, p, 0), 1.0);
+    }
     let fd = vec2<i32>(rc_view.size.zw);
     let hd = vec2<i32>(rc_view.size.xy);
     let z_tol = 0.03 * vd + min(0.10, 0.02 * vd + 0.008);
@@ -651,8 +658,8 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let day_out = smoothstep(0.02, 0.16, look.sun.y) * (1.0 - inside);
             let cool_sh = mix(vec3<f32>(1.0), mix(vec3<f32>(0.90, 0.97, 1.12), vec3<f32>(1.0), sky_vis), day_out);
             let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, n.y * 0.5 + 0.5);
-            let hemi_floor = hemi * cool_sh * (select(0.24, 0.0, SF_PHOTOREAL || rc_live) * (1.0 - sky_vis) * (1.0 - inside));
-            let sh_floor = select(select(0.26, 0.08, SF_PHOTOREAL), 0.06, rc_live);
+            let hemi_floor = hemi * cool_sh * (select(0.24, 0.0, SF_PHOTOREAL || rc_live || TRUE_SOURCES) * (1.0 - sky_vis) * (1.0 - inside));
+            let sh_floor = select(select(select(0.26, 0.08, SF_PHOTOREAL), 0.06, rc_live), 0.0, TRUE_SOURCES);
             let e = s.v.rgb + hemi_floor + look.ambient.xyz * amb_scale + rc_sh(n) * cool_sh * ga.a * mix(sh_floor * (1.0 - inside), 1.0, sky_vis);
 // sf:end
 // sf:!INTERIOR_PBR&!INTERIOR_VOLUMES_ALL&!LIGHT_FIELD+
@@ -719,7 +726,24 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                     } else {
                         ddgi = rc_sample_irradiance(rel + look.cam_pos.xyz, n_up, normalize(-rel + vec3<f32>(1e-6, 0.0, 0.0)));
                     }
-                    if (ddgi.a > 0.001) {
+                    // (`--true-sources`) inside the probes' volume their answer stands, black
+                    // too: the raster sky underneath would pass through walls. Only past
+                    // the coarsest cascade's edge does the raster estimate come back.
+                    var cover = 0.0;
+                    if (TRUE_SOURCES && rc.origin_spacing[2].w > 0.0) {
+                        let os = rc.origin_spacing[2];
+                        let g = (rel + look.cam_pos.xyz - os.xyz) / os.w;
+                        let top = vec3f(rc.dims_pad[2].xyz) - 1.0 - g;
+                        cover = smoothstep(0.0, 1.0, min(min(min(g.x, g.y), g.z), min(min(top.x, top.y), top.z)));
+                        // a probe not traced yet (just after a jump or a scroll) has refused nothing:
+                        // the raster estimate holds until it answers
+                        let dims = rc.dims_pad[2].xyz;
+                        let cell = clamp(vec3i(round(g)), vec3i(0), vec3i(dims) - 1);
+                        let slot = rc_toroidal_coord(cell + rc.scroll_offset[2].xyz, dims);
+                        if (rc_probe_state[rc_probe_flat_idx(2u, slot)].published.w == 0.0) { cover = 0.0; }
+                    }
+                    let held = max(ddgi.a, cover);
+                    if (held > 0.001) {
                         let ga = textureLoad(rc_gb_a, p, 0);
                         var ga_rgb = ga.rgb;
                         if (rc_view.shadow_dbg.z > 1.5) {
@@ -730,7 +754,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         // The probe integral already includes escaping sky rays. Replace
                         // the raster estimate as confidence rises, including when black.
                         let ddgi_e = ddgi.rgb;
-                        let blend_w = ddgi.a * dist_fade;
+                        let blend_w = held * dist_fade;
 // sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let inside_rc = smoothstep(0.05, 0.35, in_box);
                         var amb_scale = mix(1.0, 0.22, inside_rc);
@@ -738,13 +762,13 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
                         amb_scale = mix(1.0, 0.06, inside_rc);
 // sf:RADIANCE_CACHE&!DYNAMIC_LIGHTING+
                         let ddgi_e = ddgi.rgb + look.ambient.xyz * amb_scale;
-                        let blend_w = mix(0.65, 0.45, inside_rc) * ddgi.a * dist_fade;
+                        let blend_w = select(mix(0.65, 0.45, inside_rc) * ddgi.a, held, TRUE_SOURCES) * dist_fade;
 // sf:RADIANCE_CACHE+
                         var ddgi_e_eff = ddgi_e;
 // sf:RADIANCE_CACHE&UNDERWATER_GI_ATTEN+
                         ddgi_e_eff = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n_up, ddgi_e_eff, in_box);
 // sf:RADIANCE_CACHE&SURFACE_LIGHTING+
-                        broad = vec4f(ddgi_e_eff / LK_PI, clamp(ddgi.a * dist_fade, 0., 1.));
+                        broad = vec4f(ddgi_e_eff / LK_PI, clamp(held * dist_fade, 0., 1.));
 // sf:RADIANCE_CACHE+
                         let traced_rc = gb_rgb * ddgi_e_eff * ao_rc;
                         add = add + blend_w * (traced_rc - ga_rgb);

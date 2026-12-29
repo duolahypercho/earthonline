@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 180,
+  "sites": 181,
   "timed": 17,
-  "conditional": 131,
+  "conditional": 132,
   "untimed": 31,
   "unknown": 1
  },
@@ -402,7 +402,7 @@
   },
   "native/eo-render/src/rt_gi.rs": {
    "timed": 0,
-   "conditional": 4,
+   "conditional": 5,
    "untimed": 0,
    "unknown": 0
   },
@@ -1432,12 +1432,19 @@
    "file": "native/eo-render/src/rt_gi.rs",
    "n": 3,
    "kind": "compute",
-   "label": "Lumen probe integrate",
+   "label": "Lumen window rays",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/rt_gi.rs",
    "n": 4,
+   "kind": "compute",
+   "label": "Lumen probe integrate",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/rt_gi.rs",
+   "n": 5,
    "kind": "compute",
    "label": "rt-gi",
    "timer": "conditional"

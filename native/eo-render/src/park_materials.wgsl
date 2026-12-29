@@ -1106,7 +1106,8 @@ fn park_littoral(s: ptr<function, Surface>, world: vec3<f32>, dx: vec3<f32>, dy:
 // sf:PALACE_LAGOON+
     // The enclosed Palace lagoon has little fetch. Keep the short wind
     // ripples but suppress long swells that break up the reflected columns.
-    let palace_lagoon = (*s).albedo.b > 0.5;
+    // (`--still-water`) The Palace lagoon is shaded as every other park lake.
+    let palace_lagoon = (*s).albedo.b > 0.5 && !SF_STILL_WATER;
     var amplitudes = select(vec4<f32>(0.094, 0.067, 0.040, 0.022),
                             vec4<f32>(0.031, 0.056, 0.050, 0.036), palace_lagoon);
     let dir2 = 0.82 * along + 0.57236 * side;

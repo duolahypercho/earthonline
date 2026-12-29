@@ -1,0 +1,10 @@
+sf-night-lights.json: places, heights and colour sets of lights, compiled by
+hand for --city-lights. No image is included. Each row says its basis: seen in a
+night photograph, or inferred. Positions are from the game's own city data
+(OpenStreetMap, ODbL) and elevation.
+
+Rows with a page behind them name it (sf.gov, Wikimedia Commons, Wikipedia, the San Francisco Chronicle and one lighting maker); the others say
+"INFERRED" or "not found". Facts only: no text or picture of those pages is in this file.
+
+Licence: Apache-2.0 (original work of Earth Online contributors); the positions are derived from OpenStreetMap, (c) OpenStreetMap contributors, ODbL 1.0.
+Output sha256: cba48d893a446e1a46589fc189c67566b718178ce20eae98108d290ab1d198cb (sf-night-lights.json)

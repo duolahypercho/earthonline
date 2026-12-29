@@ -100,6 +100,9 @@ impl WalkerTarget {
     }
 }
 
+/// How a person's clothes and shoes grip what they lie or stand on.
+const GRIP: f32 = 0.32;
+
 #[derive(Clone, Copy)]
 pub struct WalkerPose {
     pub model: u32,
@@ -478,6 +481,17 @@ impl WalkingBody {
         };
         if body.soft_ccd_prediction() != foreseen {
             body.set_soft_ccd_prediction(foreseen);
+        }
+        // Legs carry who walks: the gait below is all that moves them, and a floor that dragged at
+        // the capsule's foot meanwhile bent them 21 degrees over it at any pace. The grip is there
+        // for who stands, falls or lies.
+        let walks = self.target.speed > 0.0 && self.off_feet == 0 && ground_normal.y > 0.55;
+        let (grip, rule) = if walks { (0.0, CoefficientCombineRule::Min) } else { (GRIP, CoefficientCombineRule::Average) };
+        if let Some(collider) = world.physics.colliders.get_mut(self.collider)
+            && collider.friction() != grip
+        {
+            collider.set_friction(grip);
+            collider.set_friction_combine_rule(rule);
         }
         let physics = &world.physics;
         self.walking_speed = 0.0;
@@ -862,7 +876,7 @@ impl WalkingBodies {
                 capsule::RADIUS_M as f32 * target.scale,
             )
             .mass(75.0 * target.scale.powi(3))
-            .friction(0.32)
+            .friction(GRIP)
             .restitution(0.0)
             .collision_groups(InteractionGroups::new(
                 if walkers.jointed_falls() { layer::PEDESTRIAN | layer::WALKER } else { layer::PEDESTRIAN },
@@ -902,6 +916,63 @@ impl WalkingBodies {
         });
         world.walking_bodies = walkers;
     }
+}
+
+/// The ways from `at` to the people within `reach` m, across the ground (those on this floor).
+pub fn people_about(world: &CollisionWorld, at: glam::DVec3, reach: f64) -> Vec<glam::DVec2> {
+    let filter = QueryFilter::default().groups(InteractionGroups::new(Group::ALL, layer::PEDESTRIAN, InteractionTestMode::And));
+    let middle = Vector::new(at.x as f32, at.y as f32 + 0.9, at.z as f32);
+    let bounds = Aabb::from_half_extents(middle, Vector::new(reach as f32, 0.6, reach as f32));
+    world
+        .physics
+        .intersect_aabb_conservative(bounds, filter)
+        .filter_map(|(_, c)| {
+            let p = c.translation();
+            let off = glam::DVec2::new(f64::from(p.x) - at.x, f64::from(p.z) - at.z);
+            (off.length() < reach && (f64::from(p.y) - at.y - 0.9).abs() < 1.0).then_some(off)
+        })
+        .collect()
+}
+
+/// Walking `way` (unit, across the ground) pressed against someone: the way bends round them,
+/// to the side the walker is already on (the right when dead on), so it slides past.
+pub fn slide_past(way: glam::DVec2, people: &[glam::DVec2]) -> glam::DVec2 {
+    const CLOSE_M: f64 = 1.0;
+    let Some(p) = people
+        .iter()
+        .filter(|p| p.length() < CLOSE_M && p.dot(way) > 0.5 * p.length())
+        .min_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+    else {
+        return way;
+    };
+    // across the way, turned from the person (x east, z south: right of (x, z) is (-z, x))
+    let right = glam::DVec2::new(-way.y, way.x);
+    let side = if p.dot(right) > 0.02 { -1.0 } else { 1.0 };
+    let how_near = ((CLOSE_M - p.length()) / 0.3).clamp(0.0, 1.0);
+    (way * (1.0 - 0.7 * how_near) + right * side * (0.4 + 0.6 * how_near)).normalize_or(way)
+}
+
+/// A walker looking `look` m ahead: the bend from `way` (rad, positive to the right) to the
+/// nearest free side, and the pace (1 none in the way, less the nearer they are).
+pub fn steer_round(way: glam::DVec2, people: &[glam::DVec2], look: f64) -> (f64, f64) {
+    const ROOM_M: f64 = 0.75;
+    let blocked = |d: glam::DVec2| {
+        let right = glam::DVec2::new(-d.y, d.x);
+        people.iter().filter(|p| p.dot(d) > 0.0 && p.dot(d) < look && p.dot(right).abs() < ROOM_M).map(|p| p.dot(d)).min_by(f64::total_cmp)
+    };
+    let Some(ahead) = blocked(way) else { return (0.0, 1.0) };
+    let pace = (ahead / 2.5).clamp(0.35, 1.0);
+    for k in 1..=6 {
+        for side in [1.0, -1.0] {
+            let bend = side * f64::from(k) * 0.22;
+            let (s, c) = bend.sin_cos();
+            let d = glam::DVec2::new(way.x * c - way.y * s, way.x * s + way.y * c);
+            if blocked(d).is_none() {
+                return (bend, pace.max(0.6));
+            }
+        }
+    }
+    (0.0, pace)
 }
 
 #[cfg(test)]
@@ -970,6 +1041,22 @@ mod tests {
 
     /// A car that drives on, gently or hard, after it has struck someone. They stood up before its
     /// bumper once 1.5 s had gone by, and slid along the road like that at up to 60 km/h.
+    #[test]
+    fn a_walker_goes_round_a_person_and_slides_off_one() {
+        use glam::DVec2;
+        let east = DVec2::X;
+        assert_eq!(steer_round(east, &[], 3.5), (0.0, 1.0));
+        assert_eq!(steer_round(east, &[DVec2::new(-2.0, 0.0), DVec2::new(3.0, 2.0)], 3.5), (0.0, 1.0), "behind or aside");
+        let (bend, pace) = steer_round(east, &[DVec2::new(2.0, 0.0)], 3.5);
+        assert!(bend.abs() > 0.3 && bend.abs() < 0.9 && pace >= 0.6, "{bend} {pace}");
+        // someone a little to the right (+z): round them on the left
+        assert!(steer_round(east, &[DVec2::new(2.0, 0.5)], 3.5).0 < 0.0);
+        assert_eq!(slide_past(east, &[DVec2::new(2.0, 0.0)]), east);
+        let off = slide_past(east, &[DVec2::new(0.7, 0.1)]);
+        assert!(off.y < -0.5 && off.x > 0.0, "left of one on the right: {off}");
+        assert!(slide_past(east, &[DVec2::new(0.6, 0.0)]).y > 0.5, "dead on: to the right");
+    }
+
     #[test]
     fn nobody_stands_before_a_car_that_pushes_them() {
         let mut wrong = Vec::new();
@@ -1096,6 +1183,44 @@ mod tests {
         let pushed_z = cw.walking_bodies.poses(&cw.physics).next().unwrap().1.feet[2];
         assert!(got_bump, "sprinting into the walker's body reports a bump");
         assert!(pushed_z > initial_z + 0.05, "the walker's body moves when shoved ({initial_z:.3} -> {pushed_z:.3})");
+    }
+
+    /// People who walk are carried by their legs: the floor does not drag at their feet, or they
+    /// lean into every step like someone who pushes a cart. Walked for 4 s on a street and on a
+    /// landmark's floor, which is a drawn mesh.
+    #[test]
+    fn a_person_who_walks_stands_straight() {
+        use std::sync::Arc;
+        let mesh = || {
+            let mut m = crate::solids::MeshSolids::new();
+            let (p, i): (Vec<f32>, Vec<u32>) = (vec![-20.0, 0.008, -20.0, -20.0, 0.008, 20.0, 20.0, 0.008, 20.0, 20.0, 0.008, -20.0], vec![0, 1, 2, 0, 2, 3]);
+            m.push(&p, &i);
+            m
+        };
+        let mut out = vec![];
+        for (floor, drawn) in [("street", false), ("drawn floor", true)] {
+            for speed in [0.0f32, 0.8, 1.4, 1.9, 3.0] {
+                let buildings = if drawn { BuildingSet::empty().with_solids(vec![Arc::new(mesh())]) } else { BuildingSet::empty() };
+                let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(buildings), 1);
+                world.load_blocking(DVec3::ZERO, 90.0);
+                let mut player = Player::new(DVec3::new(0.0, 0.0, -6.0), 0.0);
+                let (mut most, mut off) = (0f32, 0f32);
+                for step in 0..240 {
+                    let at = [2.0, 0.0, -4.0 + speed * step as f32 / 60.0];
+                    let target = WalkerTarget { id: 7, model: 1, feet: at, drawn: at, scale: 1.0, heading: 0.0, phase: 0.0, stride_m: 1.2, speed };
+                    WalkingBodies::sync_with_focus(&mut world, [target], Some(player.character.feet()));
+                    player.fixed_step(&mut world, &StepInput::default());
+                    let Some(w) = world.walking_bodies.bodies.get(&7) else { continue };
+                    let b = &world.physics.bodies[w.handle];
+                    if step > 60 {
+                        most = most.max((*b.rotation() * Vector::Y).y.clamp(-1.0, 1.0).acos().to_degrees());
+                        off = off.max((w.root(&world.physics).0 - Vector::from_array(at)).length());
+                    }
+                }
+                out.push((floor, speed, most, off));
+            }
+        }
+        assert!(out.iter().all(|o| o.2 < 5.0 && o.3 < 0.25), "floor, m/s, most degrees off upright, most metres off the route: {out:.2?}");
     }
 
     /// A collider removed between physics steps keeps its contact pair until the

@@ -8,17 +8,15 @@ use std::sync::Arc;
 
 use eo_kit::house_plans::HousePlan;
 use eo_render::enterable::{ExitWay, Interior, KitEntry};
+use eo_render::room_base::{self, RoomSpec};
 use eo_render::interior_volumes::{
-    IV_MICRO_AO, IV_PARALLAX_PROBE, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT, IV_SEAL_SKY,
+    IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT,
     InteriorVolume, MAX_INTERIOR_VOLUMES,
 };
 use glam::Vec3;
 
-/// The furnished house's floor, the smallest the engine authors. No source: it stands in for
-/// bounce light, which does not reach these rooms; remove it when it does.
-const FLOOR_IRRADIANCE: f32 = 0.04;
-/// The volume's side fade (the engine's least), and so how far inside a wall face it starts.
-const FADE_M: f64 = 0.05;
+/// How far inside a wall face a volume starts.
+const FADE_M: f64 = room_base::FADE_M;
 /// Panes closer than this along a wall are one window.
 const MULLION_M: f64 = 0.15;
 /// Nearest houses given volumes at once, as far as the table has room.
@@ -144,6 +142,52 @@ fn joined(mut open: Vec<Opening>) -> Vec<Opening> {
     out
 }
 
+/// The house's windows and open doors as the light's aimed rays take them (`--room-window-rays`):
+/// each where its panes stand, a bay's three sides apart, facing the room.
+fn window_openings(inner: &Interior, hp: &HousePlan, ways: &[Way]) -> Vec<eo_render::room_window_rays::Opening> {
+    let Some(pose) = inner.plan_pose.as_ref().filter(|_| hp.fixed) else { return vec![] };
+    let bs = pose.basis;
+    let (s0, s1) = (pose.shift, pose.shift + hp.front_width_m);
+    let corners = [(s0, 0.0), (s1, 0.0), (s0, -hp.depth_m), (s1, -hp.depth_m)].map(|(s, w)| {
+        let (x, z) = bs.at(s, w);
+        [x, z]
+    });
+    // (across the plan's front or along its depth, which way the room lies, its span, its plane, sill, head)
+    let mut all: Vec<(bool, f64, f64, f64, f64, f64, f64)> = vec![];
+    let across = |p: &&eo_render::enterable::BasisBox| p.s1 - p.s0 >= p.w1 - p.w0;
+    for p in &inner.panes {
+        let (s, w) = ((p.s0 + p.s1) / 2.0, (p.w0 + p.w1) / 2.0);
+        let (wide, room, a, b, plane) = if across(&p) {
+            (true, if w > -hp.depth_m / 2.0 { -1.0 } else { 1.0 }, p.s0, p.s1, w)
+        } else {
+            // a bay's cheek looks to the middle of the bay, a side window to the middle of the house
+            let bay = inner.panes.iter().filter(across).filter(|q| w > -1.0 && (q.w0 + q.w1) / 2.0 > w).map(|q| (q.s0 + q.s1) / 2.0);
+            let to = bay.min_by(|x, y| (x - s).abs().total_cmp(&(y - s).abs())).unwrap_or((s0 + s1) / 2.0);
+            (false, if to > s { 1.0 } else { -1.0 }, p.w0, p.w1, s)
+        };
+        let same = |o: &&mut (bool, f64, f64, f64, f64, f64, f64)| {
+            o.0 == wide && o.1 == room && (o.4 - plane).abs() < 0.05 && a <= o.3 + MULLION_M && b >= o.2 - MULLION_M && p.y0 < o.6 && p.y1 > o.5
+        };
+        match all.iter_mut().find(same) {
+            Some(o) => (o.2, o.3, o.5, o.6) = (o.2.min(a), o.3.max(b), o.5.min(p.y0), o.6.max(p.y1)),
+            None => all.push((wide, room, a, b, plane, p.y0, p.y1)),
+        }
+    }
+    let mut out: Vec<_> = all
+        .into_iter()
+        .map(|(wide, room, a, b, plane, y0, y1)| {
+            let mid = (a + b) / 2.0;
+            let (x, z) = if wide { bs.at(mid, plane) } else { bs.at(plane, mid) };
+            let to = if wide { bs.n } else { bs.u };
+            eo_render::room_window_rays::opening([x, (y0 + y1) / 2.0, z], (b - a) / 2.0, (y1 - y0) / 2.0, [to[0] * room, to[1] * room], &corners)
+        })
+        .collect();
+    out.extend(ways.iter().map(|x| {
+        eo_render::room_window_rays::opening([x.at[0], (x.y0 + x.y1) / 2.0, x.at[1]], x.half_w, (x.y1 - x.y0) / 2.0, [-x.out[0], -x.out[1]], &corners)
+    }));
+    out
+}
+
 /// The volumes of one house, a storey each (two or three where the entry `recess` cuts into it),
 /// or with `whole` one storey for all of them; none without a `fixed` plan. A volume holds one
 /// sized portal (on the front: the largest opening there) and opens each other side with a window
@@ -209,16 +253,33 @@ fn volumes(inner: &Interior, hp: &HousePlan, ways: &[Way], recess: Option<[f64; 
         });
         storeys = all.into_iter().collect();
     }
+    let walls: Vec<Vec<[f64; 3]>> = inner
+        .panes
+        .iter()
+        .map(box_points)
+        .chain(ways.iter().map(|x| {
+            let t = [-x.out[1] * x.half_w, x.out[0] * x.half_w];
+            [(-1.0, x.y0), (1.0, x.y0), (-1.0, x.y1), (1.0, x.y1)].map(|(a, y)| [x.at[0] + t[0] * a, y, x.at[1] + t[1] * a]).to_vec()
+        }))
+        .collect();
+    let walls = &walls;
     storeys
         .into_iter()
         .flat_map(|Storey { floor, top, open, reach, boxes }| {
-            let make = move |[a, b, w]: [f64; 3]| {
+            let spec = move |[a, b, w]: [f64; 3]| {
                 let (ox, oz) = bs.at(a, w);
-                let (across, back) = ([bs.u[0], bs.u[1]], [-bs.n[0], -bs.n[1]]);
-                InteriorVolume::from_basis([ox, oz], across, back, [b - a, depth - (w1 - w)], floor, top, IV_SEAL_SKY | IV_MICRO_AO | IV_PARALLAX_PROBE)
+                RoomSpec {
+                    origin: [ox, oz],
+                    across: [bs.u[0], bs.u[1]],
+                    back: [-bs.n[0], -bs.n[1]],
+                    size: [b - a, depth - (w1 - w)],
+                    floor,
+                    top,
+                    ..RoomSpec::default()
+                }
             };
             // every part mirrors the same storey, so no edge shows in a reflection
-            let probe = make([s0, s1, w1]);
+            let probe = spec([s0, s1, w1]).volume(None);
             boxes.into_iter().filter_map(move |part @ [a, b, _]| {
                 // the front's openings are the part's they stand in, a side's the part's at that
                 // side; the back's light every part alike
@@ -231,17 +292,26 @@ fn volumes(inner: &Interior, hp: &HousePlan, ways: &[Way], recess: Option<[f64; 
                 let sides = open.iter().filter(here).fold(0, |m, o| m | o.side);
                 let front = open.iter().filter(here).filter(|o| o.side == IV_PORTAL_FRONT).max_by(|p, q| p.area().total_cmp(&q.area()));
                 let (u0, u1) = front.map_or((0.0, 0.0), |o| ((o.a + s0 - a).max(0.0), (o.b + s0 - a).min(b - a)));
-                let ([lo_x, lo_y, lo_z, slot], [hi_x, hi_y, hi_z, _]) = probe.map(|p| (p.probe_box_min, p.probe_box_max))?;
-                Some(
-                    make(part)?
-                        .with_portal(u0 as f32, u1 as f32, sides, reach as f32)
-                        .with_portal_fade(FADE_M as f32)
-                        .with_ambient_floor([1.0; 3], FLOOR_IRRADIANCE)
-                        .with_probe_box([lo_x, lo_y, lo_z], [hi_x, hi_y, hi_z], slot),
-                )
+                let mirrored = probe.map(|p| {
+                    let ([x0, y0, z0, _], [x1, y1, z1, _]) = (p.probe_box_min, p.probe_box_max);
+                    ([x0, y0, z0], [x1, y1, z1])
+                })?;
+                // (`--room-sun-patch`) the spans from the panes and open doors themselves
+                let cut = spec(part).with_openings(&walls);
+                RoomSpec { open: sides, doorway: [u0, u1], reach, spans: cut.spans, heights: cut.heights, ..spec(part) }.volume(Some(mirrored))
             })
         })
         .collect()
+}
+
+/// A wall box's corner points in the world.
+pub(crate) fn box_points(p: &eo_render::enterable::BasisBox) -> Vec<[f64; 3]> {
+    [(p.s0, p.w0, p.y0), (p.s1, p.w0, p.y1), (p.s0, p.w1, p.y0), (p.s1, p.w1, p.y1)]
+        .map(|(s, w, y)| {
+            let (x, z) = p.basis.at(s, w);
+            [x, y, z]
+        })
+        .to_vec()
 }
 
 /// `base` and after it the `houses`' volumes, nearest first and each house whole or not at all.
@@ -267,6 +337,40 @@ fn with_houses(base: &[InteriorVolume], houses: impl Iterator<Item = Vec<Interio
     table
 }
 
+/// (`--interior-light`) An open house without a fixed plan: rooms over its walls' outline, open
+/// where its windows are.
+fn open_house(e: &KitEntry) -> Vec<InteriorVolume> {
+    let bs = e.door.basis;
+    let d = &e.door;
+    let inner = &e.interior;
+    let storeys = inner.floors.iter().zip(&inner.ceilings).map(|(f, c)| [f.0, c.0 + 0.1]).collect();
+    let floors = inner.floors.iter().map(|f| f.1.concat()).collect();
+    // (a plan that is not `fixed` lines no panes: its window openings are its windows)
+    let panes = inner
+        .panes
+        .iter()
+        .chain(&inner.windows)
+        .map(|p| {
+            let (s, w) = ((p.s0 + p.s1) / 2.0, (p.w0 + p.w1) / 2.0);
+            let (x, z) = p.basis.at(s, w);
+            let half_w = (p.s1 - p.s0).max(p.w1 - p.w0) / 2.0;
+            ([x, (p.y0 + p.y1) / 2.0, z], [half_w, (p.y1 - p.y0) / 2.0])
+        })
+        .collect();
+    room_base::footprint(&room_base::Footprint {
+        origin: bs.origin,
+        u: bs.u,
+        n: bs.n,
+        ring: e.ring.clone(),
+        recess: Some([d.recess_s0, d.recess_s1, (d.w0 + d.w1) / 2.0]).filter(|r| r[1] - r[0] > 0.5),
+        storeys,
+        floors,
+        rooms: inner.rooms.iter().filter(|r| r.kind != "patio" && r.kind != "lightwell").map(|r| (r.storey, r.rect)).collect(),
+        sill: e.sill,
+        panes,
+    })
+}
+
 /// The world's volumes with the near planned houses' after them.
 pub struct HouseVolumes {
     base: Vec<InteriorVolume>,
@@ -275,12 +379,14 @@ pub struct HouseVolumes {
     exits: Vec<(u32, String)>,
     /// The buildings whose front door stands open.
     fronts: Vec<u32>,
+    /// (`--room-window-rays`) Windows of the homes that are no floor plan's.
+    pub fixed: Vec<eo_render::room_window_rays::Opening>,
 }
 
 impl HouseVolumes {
     /// `base` is the table uploaded at load.
     pub fn new(base: Vec<InteriorVolume>) -> Self {
-        Self { last: base.clone(), base, exits: vec![], fronts: vec![] }
+        Self { last: base.clone(), base, exits: vec![], fronts: vec![], fixed: vec![] }
     }
 
     /// The doors that stand open now; `update` lets light in through them.
@@ -289,18 +395,35 @@ impl HouseVolumes {
     }
 
     /// The table to upload, when the near houses (with their distances) changed it.
-    pub fn update(&mut self, houses: &[(Arc<KitEntry>, f64)], eye: Vec3, exit_open: impl Fn(u32, usize) -> bool) -> Option<Vec<InteriorVolume>> {
+    pub fn update(&mut self, houses: &[(Arc<KitEntry>, f64)], open_houses: &[Arc<KitEntry>], eye: Vec3, exit_open: impl Fn(u32, usize) -> bool) -> Option<Vec<InteriorVolume>> {
         let mut near: Vec<&(Arc<KitEntry>, f64)> = houses.iter().collect();
         near.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.building.cmp(&b.0.building)));
         let furnished = eo_render::enterable::furnished_building();
+        let mut openings = vec![];
         let houses = near.into_iter().filter(|(e, _)| Some(e.building) != furnished).take(HOUSES).filter_map(|(e, d)| {
             let hp = eo_kit::house_plans::all().iter().find(|p| Some(p.id.as_str()) == e.interior.template)?;
             let open = |i: usize, x: &ExitWay| exit_open(e.building, i) || self.exits.iter().any(|o| o.0 == e.building && o.1 == x.part);
             let mut ways: Vec<Way> = e.interior.exits.iter().enumerate().filter(|(i, x)| open(*i, *x)).map(|(_, x)| exit_way(x)).collect();
             ways.extend(front_way(e).filter(|_| self.fronts.contains(&e.building)));
+            if *d <= NEAR_M {
+                openings.extend(window_openings(&e.interior, hp, &ways));
+            }
             Some(volumes(&e.interior, hp, &ways, recess(e), *d > NEAR_M))
         });
-        let table = with_houses(&self.base, houses, eye);
+        let table = if room_base::asked() {
+            let mut rooms = room_base::rooms_of(&self.base);
+            rooms.extend(houses);
+            rooms.extend(open_houses.iter().map(|e| open_house(e)));
+            rooms.extend(room_base::moving());
+            room_base::nearest(&rooms, eye.to_array(), &self.last)
+        } else {
+            with_houses(&self.base, houses, eye)
+        };
+        openings.extend_from_slice(&self.fixed);
+        // the table holds a few: the nearest to the eye
+        let far = |o: &eo_render::room_window_rays::Opening| Vec3::new(o[0][0], o[0][1], o[0][2]).distance_squared(eye);
+        openings.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        eo_render::room_window_rays::set(openings);
         (table != self.last).then(|| {
             self.last.clone_from(&table);
             table
@@ -312,6 +435,7 @@ impl HouseVolumes {
 mod tests {
     use super::*;
     use eo_render::enterable::{BasisBox, PlanPose};
+    use eo_render::interior_volumes::IV_SEAL_SKY;
 
     fn plan(fixed: bool) -> HousePlan {
         serde_json::from_str(&format!(
@@ -328,6 +452,33 @@ mod tests {
             panes: panes.iter().map(|&[s0, s1, w0, w1]| BasisBox { basis, s0, s1, y0: 4.0, y1: 5.2, w0, w1 }).collect(),
             ..Interior::default()
         }
+    }
+
+    /// Each opening stands where its panes do and faces the room: the front window of two panes, the
+    /// back one, a side one, and a bay's cheek that looks into the bay, not to the house's middle.
+    #[test]
+    fn window_openings_face_the_room() {
+        // plan s 1..7 and w 0..-9; world x = 10 + s, z = 20 + w
+        let panes = [[2.0, 2.6, 0.45, 0.47], [2.65, 3.3, 0.45, 0.47], [4.5, 5.0, -8.95, -8.93], [1.03, 1.05, -4.0, -3.0], [3.38, 3.4, 0.05, 0.4]];
+        let door = Way { level: 0, at: [16.0, 20.0], out: [0.0, 1.0], half_w: 0.45, y0: 3.0, y1: 5.0 };
+        let open = window_openings(&house(false, &panes), &plan(true), &[door]);
+        // (middle x, z, half width, half height, the way to the room)
+        let seen: Vec<[f32; 6]> = open.iter().map(|[a, b]| {
+            let w = b[0].hypot(b[1]);
+            [a[0], a[2], w, a[3], b[1] / w, -b[0] / w]
+        }).collect();
+        let want = [
+            [12.65, 20.46, 0.65, 0.6, 0.0, -1.0], [14.75, 11.06, 0.25, 0.6, 0.0, 1.0], [11.04, 16.5, 0.5, 0.6, 1.0, 0.0],
+            [13.39, 20.225, 0.175, 0.6, -1.0, 0.0], [16.0, 20.0, 0.45, 1.0, 0.0, -1.0],
+        ];
+        assert_eq!(seen.len(), want.len());
+        for (s, w) in seen.iter().zip(&want) {
+            assert!(s.iter().zip(w).all(|(a, b)| (a - b).abs() < 1e-4), "{s:?} {w:?}");
+        }
+        // the home reaches from its left wall to its right one about the front window
+        let [_, b] = open[0];
+        assert!((b[3] - b[2] - 6.0).abs() < 1e-4 && b[2] < 0.0 && b[3] > 0.0, "{b:?}");
+        assert!(window_openings(&house(false, &panes), &plan(false), &[]).is_empty());
     }
 
     #[test]

@@ -71,6 +71,8 @@ struct CullParams {
     // WIDE_DEG a side, and x the ring's reach, y the near sphere, z 1 to count them.
     wide: array<vec4<f32>, 6>,
     guard: vec4<f32>,
+    // x the frame's reach (lens_detail.rs): what the bands below are multiplied by, 1 without --lens-detail
+    reach: vec4<f32>,
 };
 
 // made with the pyramid (occlusion.rs): the depth target's size.
@@ -193,10 +195,12 @@ fn hlod_far(i: u32, d: f32) -> u32 {
     let f = hlod_flags[c];
     let cell = (f & 1u) != 0u;
     let district = (f & 2u) != 0u;
-    if (cell && district && d > HLOD_FAR_A && d < HLOD_FAR_B) {
-        return HLOD_CELL | HLOD_DISTRICT | hlod_share(d, HLOD_FAR_A, HLOD_FAR_B);
+    let far_a = HLOD_FAR_A * params.reach.x;
+    let far_b = HLOD_FAR_B * params.reach.x;
+    if (cell && district && d > far_a && d < far_b) {
+        return HLOD_CELL | HLOD_DISTRICT | hlod_share(d, far_a, far_b);
     }
-    if (cell && (d <= HLOD_FAR_A || !district)) {
+    if (cell && (d <= far_a || !district)) {
         return HLOD_CELL;
     }
     return select(0u, HLOD_DISTRICT, district);
@@ -217,7 +221,8 @@ fn lod(@builtin(global_invocation_id) gid: vec3<u32>) {
         let half = vec3<f32>(g.radius, bitcast<f32>(g.ready), bitcast<f32>(g.level));
         let q = max(abs(params.cam.xyz - g.center) - half, vec3<f32>(0.0));
         let nearest = length(q);
-        let near = select(nearest < LM_NEAR_M - LM_HYSTERESIS_M, nearest < LM_NEAR_M + LM_HYSTERESIS_M, g.detailed == 1u);
+        let lm_near = LM_NEAR_M * params.reach.x;
+        let near = select(nearest < lm_near - LM_HYSTERESIS_M, nearest < lm_near + LM_HYSTERESIS_M, g.detailed == 1u);
         groups[i].detailed = select(0u, 1u, near);
         return;
     }
@@ -376,6 +381,10 @@ fn lod_select(i: u32, o: Object) -> vec3<u32> {
         if (o.lod_role == LOD_LANDMARK_NEAR && o.far_first_index == 2u) {
             visible = false;
         }
+    } else if (o.lod_role == 13u) {
+        // (`--thin-fade`) thin members: 0.3 m covering a pixel of 1080 lines
+        let far = distance(params.cam.xyz, clamp(params.cam.xyz, o.min, o.max));
+        visible = groups[o.lod_group].detailed == 1u && 0.3 * abs(params.view_proj[1][1]) > 0.00185 * far;
     } else if (o.lod_role == 12u) {
         if (distance(params.cam.xyz, clamp(params.cam.xyz, o.min, o.max)) > 120.) {
             first = o.far_first_index;

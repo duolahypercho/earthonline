@@ -115,6 +115,7 @@ fn by_ray(s: &mut String) {
     };
     s.push_str(&format!("fn br_sky(o: vec3f, d: vec3f) -> vec3f {{\n    {sky}\n}}\n"));
     s.push_str(crate::wgsl!("bounce_by_ray.wgsl"));
+    crate::ray_turf::bounce(s);
 }
 
 /// The bounce's share of a lit hit, as the gather's own text adds it.
@@ -235,7 +236,13 @@ impl Rays {
         }
         if regions {
             swap(&mut s, "if (lh_wants(state)) { atomicMax", "if (lr_wants(state, p)) { atomicMax");
+        } else {
+            crate::room_bounce_mean::find(&mut s);
         }
+        // the blend writes the line anew that the turf adds its key to
+        crate::room_cell_blend::find(&mut s);
+        crate::ray_turf::find(&mut s);
+        crate::room_base::cells(&mut s, crate::room_base::asked()); // (`--interior-light`)
         #[cfg(test)]
         if test_mode() == Some(TestMode::AllInFull) {
             swap(&mut s, "    // lh:all-in-full\n", "    if (true) { return; }\n");
@@ -317,6 +324,10 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
             if ol_misses {
                 s.push_str(crate::wgsl!("one_light_cache.wgsl"));
             }
+            if !misses {
+                crate::room_bounce_mean::light(&mut s, self.at);
+                crate::room_sun_patch::light(&mut s);
+            }
             return s;
         }
         let mut s = self.module(s, &tail, &["", "gather", "light", "regions"]);
@@ -324,6 +335,9 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
         swap(&mut s, KEEP, &format!("lr_keep({KEEP})"));
         if by_ray_named {
             by_ray(&mut s);
+        }
+        if !misses {
+            crate::room_sun_patch::light(&mut s);
         }
         if ol_misses {
             s.push_str(crate::wgsl!("one_light_cache.wgsl"));

@@ -2,6 +2,7 @@ mod bikeways;
 mod foundation_support;
 mod geometry_gate;
 mod geometry_gate_ground_level;
+mod ground_banks;
 mod ground_openings;
 mod kerb_stalls;
 mod lots;

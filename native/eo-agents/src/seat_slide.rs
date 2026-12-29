@@ -9,7 +9,10 @@ use glam::Vec3;
 /// From the middle of the rim back to the back of a seated driver's shoulder blades, hands at 9
 /// and 3 and the arms eased, as measured on the person the game draws (m; wheel_grip.rs poses them,
 /// tests/wheel_grip.rs holds the back to 3 cm of the seat back). Measure again for other bodies.
-pub const BACK_TO_HUB_M: f32 = 0.77;
+pub const BACK_TO_HUB_M: f32 = 0.75;
+/// Rear extent of the seated head from the wheel centre, including its
+/// movement over the measured range of rim heights and angles (m).
+const HEAD_TO_HUB_M: f32 = 0.781;
 /// How far a seat with its own node also goes down: that person's eyes sit this much over the
 /// profiles' eye point, and a tall driver lowers the seat (m).
 pub const DROP_M: f32 = 0.06;
@@ -109,5 +112,11 @@ pub fn of(model: &Model) -> Vec3 {
     if back == f32::MIN {
         return Vec3::ZERO;
     }
-    Vec3::new(0.0, -DROP_M, (hub.z - BACK_TO_HUB_M - back).clamp(-BACK_M, TRAVEL_M))
+    let restraint = model.prims.iter().filter(|p| of_seat(model, p.node)).flat_map(|p| p.positions.iter())
+        .filter(|p| (p.x - anchor.x).abs() < HALF_M && (0.55..0.80).contains(&(p.y - anchor.y)))
+        .map(|p| p.z)
+        .fold(f32::MIN, f32::max);
+    let shoulder_limit = hub.z - BACK_TO_HUB_M - back;
+    let head_limit = hub.z - HEAD_TO_HUB_M - restraint;
+    Vec3::new(0.0, -DROP_M, shoulder_limit.min(head_limit).clamp(-BACK_M, TRAVEL_M))
 }

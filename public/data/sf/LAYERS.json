@@ -565,13 +565,13 @@
    {
     "layer": "house-plans.json",
     "files": 1,
-    "bytes": 293703,
-    "sha256": "c9cb7bedb093f24f5cfec7a83466178619f03598637e4abc16c447bb6986594b",
+    "bytes": 300961,
+    "sha256": "54ba669598cfcc94c88df9dfee1cb31e59fedad996e48ee65e870071e91556fe",
     "notice": "public/data/sf/house-plans.NOTICE.txt",
     "licences": [
      "Apache-2.0"
     ],
-    "recorded_output_sha256": "c9cb7bedb093f24f5cfec7a83466178619f03598637e4abc16c447bb6986594b",
+    "recorded_output_sha256": "54ba669598cfcc94c88df9dfee1cb31e59fedad996e48ee65e870071e91556fe",
     "digest_matches_notice": true,
     "retrieved": null,
     "builder": "scripts/house-plans/build-house-plans.py",
@@ -1141,10 +1141,10 @@
   ]
  },
  "crate_table_counts": {
-  "tables": 158,
-  "no_notice": 37,
+  "tables": 162,
+  "no_notice": 36,
   "no_licence": 3,
-  "no_reader": 14,
+  "no_reader": 15,
   "digest_differs_from_notice": 0
  },
  "crate_table_gaps": {
@@ -1155,7 +1155,6 @@
    "native/assets/polo-perimeter-lidar.json",
    "native/assets/roof-colours-v1.bin.gz",
    "native/assets/sf-decks-v1.json",
-   "native/assets/test-characters-manifest.json",
    "native/eo-agents/data/agents-js.json",
    "native/eo-agents/data/fleet-v4.json",
    "native/eo-assets/data/authored-placement.json",
@@ -1196,6 +1195,7 @@
    "native/assets/lawn-sky-poses.json",
    "native/assets/metahuman-actor-manifest.json",
    "native/assets/polo-perimeter-lidar.json",
+   "native/assets/sf-night-lights.json",
    "native/eo-agents/data/car-decals-atlas.provenance.json",
    "native/eo-agents/data/vehicle-cages.provenance.json",
    "native/eo-agents/data/vehicle-masks.provenance.json",
@@ -1454,29 +1454,8 @@
   {
    "layer": "native/assets/household-items.json",
    "files": 1,
-   "bytes": 67187,
-   "sha256": "8d4b095c688d98d86194d7f96099e7e4d6c373f4822783d5c49b586266acf52e",
-   "notice": "self",
-   "licences": [
-    "CC0-1.0"
-   ],
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
-   "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
-   "readers": [
-    "eo-data"
-   ],
-   "tier": null,
-   "coverage": null,
-   "known_errors": null
-  },
-  {
-   "layer": "native/assets/human-dna-manifest.json",
-   "files": 1,
-   "bytes": 6657,
-   "sha256": "010c1227feb55a0778aa7a9b54a7553b160503c8c31ea73087db2e91a4a5eb81",
+   "bytes": 71558,
+   "sha256": "d2a59946c38ac111c2586d68d5eac3c07e2aa01e8402f839a5315d0b23ce4778",
    "notice": "self",
    "licences": [
     "CC0-1.0"
@@ -1699,10 +1678,10 @@
    "known_errors": null
   },
   {
-   "layer": "native/assets/people-manifest.json",
+   "layer": "native/assets/people-motions-manifest.json",
    "files": 1,
-   "bytes": 583170,
-   "sha256": "b61efd153bcdb0c67059426c9ab128138ce153b1baa80d4115d1263dff28d31c",
+   "bytes": 320812,
+   "sha256": "535f550bdac2b117872cdf1d902a2ec9cec85970ac7586cdf14a50bdc5c793b4",
    "notice": "self",
    "licences": [
     "MIT"
@@ -1714,7 +1693,6 @@
    "builder_in_repo": null,
    "readers": [
     "eo-agents",
-    "eo-assets",
     "eo-data"
    ],
    "tier": null,
@@ -1760,28 +1738,6 @@
    "known_errors": null
   },
   {
-   "layer": "native/assets/rocketbox-motions-manifest.json",
-   "files": 1,
-   "bytes": 296608,
-   "sha256": "5ac3e5a418cf20b71edd461a1ba7b125bb9a536297c7c42a6e481321efe588d9",
-   "notice": "self",
-   "licences": [
-    "MIT"
-   ],
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
-   "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
-   "readers": [
-    "eo-agents",
-    "eo-data"
-   ],
-   "tier": null,
-   "coverage": null,
-   "known_errors": null
-  },
-  {
    "layer": "native/assets/roof-colours-v1.bin.gz",
    "files": 1,
    "bytes": 1399106,
@@ -1821,6 +1777,30 @@
    "known_errors": null
   },
   {
+   "layer": "native/assets/sf-lit-crowns.json",
+   "files": 1,
+   "bytes": 1459,
+   "sha256": "adbd4780137cd2a5030674b984a54cd893561664610c0f44438d379182eb519d",
+   "notice": "native/assets/sf-lit-crowns.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "adbd4780137cd2a5030674b984a54cd893561664610c0f44438d379182eb519d",
+   "digest_matches_notice": true,
+   "retrieved": [
+    "2026-12-26"
+   ],
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-app",
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
    "layer": "native/assets/sf-lithology-v1.json.gz",
    "files": 1,
    "bytes": 245898,
@@ -1839,6 +1819,70 @@
    "readers": [
     "eo-app",
     "eo-data"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/assets/sf-night-lights.json",
+   "files": 1,
+   "bytes": 15307,
+   "sha256": "cba48d893a446e1a46589fc189c67566b718178ce20eae98108d290ab1d198cb",
+   "notice": "native/assets/sf-night-lights.NOTICE.txt",
+   "licences": [
+    "ODbL-1.0",
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "cba48d893a446e1a46589fc189c67566b718178ce20eae98108d290ab1d198cb",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": null,
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/assets/sf-tower-outlines.json",
+   "files": 1,
+   "bytes": 5932,
+   "sha256": "4175a9a4eafc3841e65732f2991c0864a67d3cac59c4b6c3b476269c4f0ee6c8",
+   "notice": "native/assets/sf-tower-outlines.NOTICE.txt",
+   "licences": [
+    "ODbL-1.0"
+   ],
+   "recorded_output_sha256": "4175a9a4eafc3841e65732f2991c0864a67d3cac59c4b6c3b476269c4f0ee6c8",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": "native/tools/tower_outlines.py",
+   "builder_in_repo": true,
+   "readers": [
+    "eo-data"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/assets/sf-tower-records.json",
+   "files": 1,
+   "bytes": 45806,
+   "sha256": "d252d2d2cab273cea2c9b0bc34b7b8f3c3ad6e76d943c6d40aa5f579d4aa9119",
+   "notice": "native/assets/sf-tower-records.NOTICE.txt",
+   "licences": [
+    "ODbL-1.0",
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "d252d2d2cab273cea2c9b0bc34b7b8f3c3ad6e76d943c6d40aa5f579d4aa9119",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": "native/tools/towers_table.py",
+   "builder_in_repo": true,
+   "readers": [
+    "eo-data",
+    "eo-kit"
    ],
    "tier": null,
    "coverage": null,
@@ -1868,25 +1912,6 @@
    "known_errors": null
   },
   {
-   "layer": "native/assets/test-characters-manifest.json",
-   "files": 1,
-   "bytes": 10453,
-   "sha256": "1d5515c6a58c2cd9e6cf12fe03dea8c105b1c76848872e3b03da31f8efe8a3b9",
-   "notice": null,
-   "licences": null,
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
-   "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
-   "readers": [
-    "eo-agents"
-   ],
-   "tier": null,
-   "coverage": null,
-   "known_errors": null
-  },
-  {
    "layer": "native/assets/tree-nursery-manifest.json",
    "files": 1,
    "bytes": 1539,
@@ -1902,29 +1927,6 @@
    "builder_in_repo": true,
    "readers": [
     "eo-render"
-   ],
-   "tier": null,
-   "coverage": null,
-   "known_errors": null
-  },
-  {
-   "layer": "native/assets/window-people-manifest.json",
-   "files": 1,
-   "bytes": 14704,
-   "sha256": "e2fa0632c2dc2e015365d89955af349db3a994be62de5773da3f34438668645d",
-   "notice": "self",
-   "licences": [
-    "CC-BY-4.0",
-    "CC0-1.0",
-    "MIT"
-   ],
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
-   "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
-   "readers": [
-    "eo-assets"
    ],
    "tier": null,
    "coverage": null,
@@ -1988,6 +1990,27 @@
    "readers": [
     "eo-agents",
     "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-agents/data/car-beads.json",
+   "files": 1,
+   "bytes": 715,
+   "sha256": "0f9c2c6afdf3ea0c18d402fb4696881d6e86fdcf39e61de12ee9804bef165e37",
+   "notice": "native/eo-agents/data/car-beads.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "0f9c2c6afdf3ea0c18d402fb4696881d6e86fdcf39e61de12ee9804bef165e37",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-agents"
    ],
    "tier": null,
    "coverage": null,
@@ -2311,6 +2334,27 @@
     "Apache-2.0"
    ],
    "recorded_output_sha256": "1379f202f1102b8825636c0c4e32eb5f6b9bdb0be8b957ea2a76625fffdc596b",
+   "digest_matches_notice": true,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-agents"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-agents/data/rail-levels.json",
+   "files": 1,
+   "bytes": 1864,
+   "sha256": "396c744339c3b5b20cc4984a9e0a9e28a1cf01292db8ff3a21664c9837737e8d",
+   "notice": "native/eo-agents/data/rail-levels.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": "396c744339c3b5b20cc4984a9e0a9e28a1cf01292db8ff3a21664c9837737e8d",
    "digest_matches_notice": true,
    "retrieved": null,
    "builder": null,
@@ -2667,8 +2711,8 @@
   {
    "layer": "native/eo-assets/data/settings.json",
    "files": 1,
-   "bytes": 34798,
-   "sha256": "d03cacc45afbcea8d483f2de7e0a51316144d6bc91c1d94f24f7931c0604158a",
+   "bytes": 38939,
+   "sha256": "e4baf2b56fe48cf33460404ec5881664f7e11790dc963c8392ae823c5dc96dee",
    "notice": "native/eo-assets/data/settings.NOTICE.txt",
    "licences": [
     "Apache-2.0"
@@ -2864,8 +2908,8 @@
   {
    "layer": "native/eo-kit/data/fittings.json",
    "files": 1,
-   "bytes": 5988,
-   "sha256": "a6226ea77c93ce7be814b9e688b9b39298f89989f2ac9840e15fc2a7ba2d1048",
+   "bytes": 7284,
+   "sha256": "ca31f6d980323741cd3e44cc8ab223afd515a6c5b169a356cf58a41bd10b3639",
    "notice": "native/eo-kit/data/fittings.NOTICE.txt",
    "licences": [
     "Apache-2.0"
@@ -3993,8 +4037,8 @@
   {
    "layer": "native/eo-render/data/turf-presets.json",
    "files": 1,
-   "bytes": 9239,
-   "sha256": "0fdc97dbafa83cbb50e37bc18f8cf4edbb78d3b3baf784c947613aabfe1f20c0",
+   "bytes": 10117,
+   "sha256": "171c56848588076f50cad096f527c4d526b1b6fedde643b521c8b33f5e4a4f9d",
    "notice": null,
    "licences": null,
    "recorded_output_sha256": null,
@@ -4003,6 +4047,28 @@
    "builder": null,
    "builder_in_repo": null,
    "readers": [
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-render/src/bluff_relief.wgsl.inc",
+   "files": 1,
+   "bytes": 6558,
+   "sha256": "b2dfcd4c96133aaaa7bd5ae8ae14f7eb16128dae31eada66f4f0eab56cde3d24",
+   "notice": "native/eo-render/src/bluff_relief.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-app",
     "eo-render"
    ],
    "tier": null,
@@ -4046,6 +4112,49 @@
    "builder_in_repo": null,
    "readers": [
     "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-render/src/wild_slopes.wgsl.inc",
+   "files": 1,
+   "bytes": 4669,
+   "sha256": "f41ab7fd6880907c9424d6e83d9d10f9ea9ec92e3e0ea4a09d90b32184cef8c5",
+   "notice": "native/eo-render/src/wild_slopes.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-app",
+    "eo-render"
+   ],
+   "tier": null,
+   "coverage": null,
+   "known_errors": null
+  },
+  {
+   "layer": "native/eo-sim/data/sf-sights.json",
+   "files": 1,
+   "bytes": 849,
+   "sha256": "e0279506cbba34a274d4d989b7d47626c8910dab27ecf1a6cf7a27d76c506b52",
+   "notice": "native/eo-sim/data/sf-sights.NOTICE.txt",
+   "licences": [
+    "Apache-2.0"
+   ],
+   "recorded_output_sha256": null,
+   "digest_matches_notice": null,
+   "retrieved": null,
+   "builder": null,
+   "builder_in_repo": null,
+   "readers": [
+    "eo-sim"
    ],
    "tier": null,
    "coverage": null,
@@ -4237,27 +4346,6 @@
    "readers": [
     "eo-app",
     "eo-sim"
-   ],
-   "tier": null,
-   "coverage": null,
-   "known_errors": null
-  },
-  {
-   "layer": "public/assets/characters/rowan/skin.provenance.json",
-   "files": 1,
-   "bytes": 512,
-   "sha256": "e6a555be70b758f7dcbb41e48c504cebdfe071a9c7ebfd569e6aa6f869b4311b",
-   "notice": "self",
-   "licences": [
-    "MIT"
-   ],
-   "recorded_output_sha256": null,
-   "digest_matches_notice": null,
-   "retrieved": null,
-   "builder": null,
-   "builder_in_repo": null,
-   "readers": [
-    "eo-agents"
    ],
    "tier": null,
    "coverage": null,

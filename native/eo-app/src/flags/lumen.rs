@@ -64,6 +64,7 @@ pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
         eo_render::restir_di::penumbra::PICK_SWITCHES,
         eo_render::restir_di::penumbra::HISTORY_SWITCHES,
         eo_render::restir_di::penumbra::TUBE_SWITCHES,
+        eo_render::restir_di::penumbra::TOP_SWITCHES,
         eo_render::light_shadow::LAMP_PROP_CAPACITY_SWITCHES,
         eo_render::agents::PEOPLE_RECEIVER_SWITCHES,
     ].into_iter().chain(PAIRS)
@@ -366,6 +367,7 @@ mod tests {
             eo_render::restir_di::penumbra::PICK_SWITCHES,
             eo_render::restir_di::penumbra::HISTORY_SWITCHES,
             eo_render::restir_di::penumbra::TUBE_SWITCHES,
+            eo_render::restir_di::penumbra::TOP_SWITCHES,
             eo_render::light_shadow::LAMP_PROP_CAPACITY_SWITCHES,
             eo_render::agents::PEOPLE_RECEIVER_SWITCHES,
         ] {

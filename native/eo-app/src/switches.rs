@@ -531,6 +531,63 @@ pub const SWITCHES: &[Switch] = &[
     row("--far-canopy", "--no-far-canopy", C::CommandLine, L::Leaves, false, false, "eo-render farshore.rs far_canopy (farshore.wgsl, the fc: blocks)", "(with --hill-cover) the far trees' canopy on the far terrain past the far plane"),
     row("--canopy-light", "--no-canopy-light", C::Args, L::Leaves, false, false, "eo-render canopy.rs (ShaderFeatures::canopy_light)", "the trees' crowns over the ground in the occlusion pass (opt-in in every mode)")
         .probe(|a, _| Some(a.look.canopy_light)),
+    row("--ground-banks", "--no-ground-banks", C::CommandLine, L::Crate, false, false, "eo-street options::StreetOptions::ground_banks (ground.rs ground_banks)", "the street ground's open edges closed with a bank down to what lies below (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_street::options::accepts(a)).is_some_and(|a| a == "--ground-banks")))
+        .calls(&["options::accepts("]),
+    row("--headland-scrub", "--no-headland-scrub", C::CommandLine, L::Crate, false, false, "eo-landmarks headland (eo-app props.rs, props/hill_rock.rs; eo-render props_types.wgsl pr_reach)", "coastal headlands' scrub and outcrops seen to about 800 m (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_landmarks::headland::accepts(a)).is_some_and(|a| a == "--headland-scrub")))
+        .calls(&["headland::accepts("]),
+    row("--bed-variety", "--no-bed-variety", C::CommandLine, L::Crate, false, false, "eo-props bed_variety (eo-app props.rs; props_draw.wgsl spent heads)", "planted beds uneven: gaps, sizes, green among bloom, colour patches, spent heads (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_props::bed_variety::accepts(a)).is_some_and(|a| a == "--bed-variety")))
+        .calls(&["bed_variety::accepts("]),
+    row("--scattered-undersides", "--no-scattered-undersides", C::CommandLine, L::Crate, false, false, "eo-render scattered_undersides (props_leaf_pbr.wgsl; with --leaf-pbr)", "a rusty leaf underside shows here and there, not over whole cards (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::scattered_undersides::accepts(a)).is_some_and(|a| a == "--scattered-undersides")))
+        .calls(&["scattered_undersides::accepts("]),
+    row("--crown-rim", "--no-crown-rim", C::CommandLine, L::Crate, false, false, "eo-render crown_rim (props_lib2 vegetation_models.rs)", "park and hill trees' crowns open at the rim and between masses (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_rim::accepts(a)).is_some_and(|a| a == "--crown-rim")))
+        .calls(&["crown_rim::accepts("]),
+    row("--leaf-size", "--no-leaf-size", C::CommandLine, L::Crate, false, false, "eo-render leaf_size (props_lib2 vegetation_models.rs)", "park and hill trees' near leaf cards over half a metre drawn as four of half the size (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::leaf_size::accepts(a)).is_some_and(|a| a == "--leaf-size")))
+        .calls(&["leaf_size::accepts("]),
+    row("--leaf-glow", "--no-leaf-glow", C::CommandLine, L::Crate, false, false, "eo-render leaf_glow (leaf_light.wgsl; with --leaf-light)", "a leaf against the sun passes real leaf light, near and in the distant pictures (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::leaf_glow::accepts(a)).is_some_and(|a| a == "--leaf-glow")))
+        .calls(&["leaf_glow::accepts("]),
+    row("--lawn-patches", "--no-lawn-patches", C::CommandLine, L::Crate, false, false, "eo-render lawn_patches (one_lawn.wgsl; with --one-lawn)", "mown stripes, clover, dry patches and worn paths in the lawn's own colour, near and far (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::lawn_patches::accepts(a)).is_some_and(|a| a == "--lawn-patches")))
+        .calls(&["lawn_patches::accepts("]),
+    row("--lamp-leaves", "--no-lamp-leaves", C::CommandLine, L::Crate, false, false, "eo-render lamp_leaves (props_leaf_lit.wgsl; with --leaf-light)", "a lamp's light on a crown thinned by its own leaves, at a real leaf's spectrum (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::lamp_leaves::accepts(a)).is_some_and(|a| a == "--lamp-leaves")))
+        .calls(&["lamp_leaves::accepts("]),
+    row("--twig-groups", "--no-twig-groups", C::CommandLine, L::Crate, false, false, "eo-render twig_groups (props_lib2 vegetation_models.rs, survey_models.rs)", "near leaf cards as twigs carrying four half-size leaf groups, park and street trees (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::twig_groups::accepts(a)).is_some_and(|a| a == "--twig-groups")))
+        .calls(&["twig_groups::accepts("]),
+    row("--wild-slopes", "--no-wild-slopes", C::CommandLine, L::Crate, false, false, "eo-render wild_slopes (draw.wgsl, wild_slopes.wgsl.inc)", "wild hills from 60 m out: scrub, grass, soil and rock by slope and aspect, with the scrub's height and shade (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::wild_slopes::accepts(a)).is_some_and(|a| a == "--wild-slopes")))
+        .calls(&["wild_slopes::accepts("]),
+    row("--tree-individual", "--no-tree-individual", C::CommandLine, L::Crate, false, false, "eo-app props/surveyed.rs, props/vegetation/palace.rs; eo-render tree_individual (props_leaf_lit.wgsl)", "each street tree its own crown size, form and leaf tone; the Palace screen as Monterey cypresses (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::tree_individual::accepts(a)).is_some_and(|a| a == "--tree-individual")))
+        .calls(&["tree_individual::accepts("]),
+    row("--crown-shade", "--no-crown-shade", C::CommandLine, L::Crate, false, false, "eo-render crown_shade (props_leaf_lit.wgsl, props_draw.wgsl; with --leaf-light)", "a backlit crown dark inside and lit at the rim, its limbs in its shade (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_shade::accepts(a)).is_some_and(|a| a == "--crown-shade")))
+        .calls(&["crown_shade::accepts("]),
+    row("--bluff-relief", "--no-bluff-relief", C::CommandLine, L::Crate, false, false, "eo-render bluff_relief (draw.wgsl, bluff_relief.wgsl.inc)", "wild slopes with erosion gullies and bushes that shade and cast (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::bluff_relief::accepts(a)).is_some_and(|a| a == "--bluff-relief")))
+        .calls(&["bluff_relief::accepts("]),
+    row("--bluff-plants", "--no-bluff-plants", C::CommandLine, L::Crate, false, false, "eo-landmarks headland; eo-app props/hill_rock.rs", "the headland bushes to 1.5 km and on unmapped steep coast, with --headland-scrub (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_landmarks::headland::bluffs_accepts(a)).is_some_and(|a| a == "--bluff-plants")))
+        .calls(&["headland::bluffs_accepts("]),
+    row("--park-soil-tone", "--no-park-soil-tone", C::CommandLine, L::Crate, false, false, "eo-render park_soil_tone (draw.wgsl)", "a park's earth grey-brown with green patches, never brick red (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::park_soil_tone::accepts(a)).is_some_and(|a| a == "--park-soil-tone")))
+        .calls(&["park_soil_tone::accepts("]),
+    row("--tree-stature", "--no-tree-stature", C::CommandLine, L::Crate, false, false, "eo-app props/surveyed.rs stature", "street trees of one trunk diameter stand at different heights and widths (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| crate::props::tree_stature_accepts(a)).is_some_and(|a| a == "--tree-stature")))
+        .calls(&["tree_stature_accepts("]),
+    row("--crown-form", "--no-crown-form", C::CommandLine, L::Crate, false, false, "eo-render crown_form (props_leaf_lit.wgsl; with --leaf-light)", "a crown's lit and shaded leaf masses: shading normals out from the trunk, clumps of their own tilt and age (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_form::accepts(a)).is_some_and(|a| a == "--crown-form")))
+        .calls(&["crown_form::accepts("]),
+    row("--crown-gaps", "--no-crown-gaps", C::CommandLine, L::Crate, false, false, "eo-render crown_gaps (leaf_light.wgsl ll_passed; with --leaf-light)", "more sky reaches the leaves inside a crown of clumped leaves (opt-in in every mode)")
+        .probe(|_, r| Some(r.iter().rev().find(|a| eo_render::crown_gaps::accepts(a)).is_some_and(|a| a == "--crown-gaps")))
+        .calls(&["crown_gaps::accepts("]),
     row("--leaf-litter", "--no-leaf-litter", C::CommandLine, L::Crate, false, true, "eo-render cc0::set_a_from_args (SET_A_LEAF_LITTER)", "the ground under trees and scrub as the CC0 fallen-leaves scan")
         .probe(|_, r| Some(eo_render::cc0::set_a_from_args(r) & eo_render::cc0::SET_A_LEAF_LITTER != 0))
         .calls(&["set_a_from_args(", "SET_A_LEAF_LITTER"]),
@@ -814,6 +871,8 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-planet-cover", "as --planet-cover"),
     ("--no-chert-ground", "the flora pass's Marin chert soil and rubble (eo-landmarks flora.rs:36-41): ground"),
     ("--no-serpentinite", "the flora pass's Presidio serpentinite rock and boulders (flora.rs:42-46): ground"),
+    ("--ray-turf-tone", "a ray that lands on a lawn takes the drawn lawn's colour (eo-render ray_turf.rs): traced light"),
+    ("--no-ray-turf-tone", "as --ray-turf-tone"),
     ("--hill-relief", "the far hills' gullies and spurs (NATURE_HILL_RELIEF, farshore.wgsl fs_relief): terrain"),
     ("--no-hill-relief", "as --hill-relief"),
     ("--prop-far-shadow", "every street prop past the sun cascades takes the far sun map (NATURE_PROP_FAR): props' light"),
@@ -823,6 +882,66 @@ pub const NOT_VEGETATION: &[(&str, &str)] = &[
     ("--no-bloom", "as --bloom"),
     ("--bloom-karis", "the camera bloom's Karis average (play.rs step 10b)"),
     ("--no-bloom-karis", "as --bloom-karis"),
+    ("--far-roofs", "the far layer's flat roofs in their own colour with plant that stands up (eo-render far_wear.rs): buildings"),
+    ("--no-far-roofs", "as --far-roofs"),
+    ("--far-walls", "the far layer's windows one by one, darker stone windows and rain streaks (eo-render far_wear.rs): buildings"),
+    ("--no-far-walls", "as --far-walls"),
+    ("--window-rule", "one rule for lit windows at every distance (eo-render far_wear.rs, rooms.wgsl wl_window): buildings by night"),
+    ("--no-window-rule", "as --window-rule"),
+    ("--night-tenants", "each tenant's own lamp colour (2700 to 5000 K), dim and bright floors, blinds (eo-render rooms.wgsl nt_tenant): towers at night, with --window-rule"),
+    ("--no-night-tenants", "as --night-tenants"),
+    ("--night-occupancy", "lit windows by use and hour: offices mostly dark after 18:00, no holiday floor (eo-render rooms.wgsl wl_floor_share), with --window-rule"),
+    ("--no-night-occupancy", "as --night-occupancy"),
+    ("--night-steady", "lit bands, lines and the video crown filtered so they do not flash far off (eo-render rooms.wgsl, landmarks_surface.wgsl)"),
+    ("--no-night-steady", "as --night-steady"),
+    ("--true-crowns", "the Salesforce crown as a darker open rounded lantern, without sub-pixel metal on the shaft (eo-landmarks towers3.rs)"),
+    ("--no-true-crowns", "as --true-crowns"),
+    ("--true-layers", "tower surfaces lying on one another are moved apart, so none flickers (eo-landmarks skyline.rs close_faces)"),
+    ("--no-true-layers", "as --true-layers"),
+    ("--thin-fade", "tower members under 0.3 m are drawn only while that covers a pixel (eo-landmarks skyline.rs thin_parts, eo-render cull.wgsl)"),
+    ("--no-thin-fade", "as --thin-fade"),
+    ("--ground-floors", "tower ground floors after dark: dim stone lobbies, shops shut by the hour (eo-render landmarks_surface.wgsl lm_shopfront), with --shop-depth"),
+    ("--no-ground-floors", "as --ground-floors"),
+    ("--office-panes", "a lit tower window shows its ceiling lamps, back wall, monitors and blind; no window white, the stair column dim (eo-render landmarks_surface.wgsl lm_office_pane)"),
+    ("--no-office-panes", "as --office-panes"),
+    ("--home-evenings", "home windows by the household's evening: living rooms and kitchens lit, bedrooms mostly dark, curtains, a television (eo-render rooms.wgsl), with --window-rule"),
+    ("--no-home-evenings", "as --home-evenings"),
+    ("--one-window-rule", "one rule for which window is lit, near, far and on the CPU (eo-render window_lit.rs, rooms.wgsl ow_lit)"),
+    ("--no-one-window-rule", "as --one-window-rule"),
+    ("--porch-lamps", "a third of the porch sconces lit, each a lamp on its steps (eo-render shop_lights.rs porch_lamps), the lamp with --shop-light"),
+    ("--no-porch-lamps", "as --porch-lamps"),
+    ("--filtered-joints", "tower stone joints filtered over the pixel, no stone relief on the glass (eo-render landmarks_surface.wgsl)"),
+    ("--no-filtered-joints", "as --filtered-joints"),
+    ("--eave-lamps", "lamps under landmark eaves after dusk (eo-landmarks lights.rs eave_lamps): landmark lights"),
+    ("--no-eave-lamps", "as --eave-lamps"),
+    ("--wall-weather", "one wear rule for walls near and far (eo-render rooms.wgsl ww_wall): buildings"),
+    ("--no-wall-weather", "as --wall-weather"),
+    ("--shop-interiors", "lit shop rooms with pools and shade, at a shop's own luminance (eo-render rooms.wgsl si_shade): buildings by night"),
+    ("--no-shop-interiors", "as --shop-interiors"),
+    ("--wavy-glass", "old glass bends its reflection pane by pane (eo-render rooms.wgsl GW_ON): buildings"),
+    ("--no-wavy-glass", "as --wavy-glass"),
+    ("--shed-walls", "industrial sheds in painted ribbed cladding with bays, doors and sash windows (eo-kit sheds_roofs.rs): buildings"),
+    ("--no-shed-walls", "as --shed-walls"),
+    ("--tower-roofs", "tower roofs with cradle rails, plant screen, cooling towers and vents (eo-kit sheds_roofs.rs): buildings"),
+    ("--no-tower-roofs", "as --tower-roofs"),
+    ("--open-crown", "the Salesforce crown a darker perforated screen with storey joints (eo-landmarks towers3.rs): landmarks"),
+    ("--no-open-crown", "as --open-crown"),
+    ("--tower-records", "downtown towers in their sourced colours, the rest from a wider mix (eo-kit typology.rs): buildings"),
+    ("--no-tower-records", "as --tower-records"),
+    ("--tower-heights", "towers the table matches surely stand at their published height (eo-data): buildings, collision"),
+    ("--no-tower-heights", "as --tower-heights"),
+    ("--wall-variance", "no wall one fill: floors, bays, panels, joints, plant floors, lintel shadows (eo-render rooms.wgsl wv_wall): buildings"),
+    ("--no-wall-variance", "as --wall-variance"),
+    ("--true-glass", "far and landmark panes mirror 5-15 % not 16-36 %, so windows read dark (eo-render rooms.wgsl TG_ON): buildings, landmarks"),
+    ("--no-true-glass", "as --true-glass"),
+    ("--city-lights", "outside-lit towers and landmarks, street neon and red aviation lights by night (eo-render rooms.wgsl cl_light): buildings, landmarks"),
+    ("--no-city-lights", "as --city-lights"),
+    ("--deep-fins", "towers with fins 0.6 m or deeper keep every fin far off (eo-landmarks skyline.rs): landmarks"),
+    ("--no-deep-fins", "as --deep-fins"),
+    ("--ferry-dark-doors", "the Ferry Building ground-floor glass dark by day (eo-landmarks ferry_building.rs): landmarks"),
+    ("--no-ferry-dark-doors", "as --ferry-dark-doors"),
+    ("--real-crowns", "the far layer lights only the tower tops a source names (assets/sf-lit-crowns.json): buildings by night"),
+    ("--no-real-crowns", "as --real-crowns"),
     ("--no-tower-crowns", "a tall tower's crown floodlit at night (eo-render hlod.rs tower_crowns): buildings"),
     ("--front-yards", "the front yard paved to the facade at the walk's level (eo-street grounding, main.rs kit_look_switch): street and kit ground"),
     ("--no-front-yards", "as --front-yards"),

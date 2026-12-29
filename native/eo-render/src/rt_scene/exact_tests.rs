@@ -374,7 +374,7 @@ fn local_light_bits(table: bool) {
     };
     let params = init(bytemuck::bytes_of(&params), wgpu::BufferUsages::UNIFORM);
     let fixtures = init(bytemuck::cast_slice(&interior), storage);
-    let water = RtWaterParams { field: [0.; 4], sea: [0.; 4], lights: [1., 1., 1024., 0.], changes: [[[0.; 4]; 2]; 4], lamps: [1., 0., 0., 0.] };
+    let water = RtWaterParams { field: [0.; 4], sea: [0.; 4], lights: [1., 1., 1024., 0.], changes: [[[0.; 4]; 2]; 4], lamps: [1., 0., 0., 0.], openings_n: [0.; 4], openings: Default::default() };
     let water = init(bytemuck::bytes_of(&water), wgpu::BufferUsages::UNIFORM);
     let sky = init(bytemuck::cast_slice(&frame), storage);
     let sky_count = init(bytemuck::bytes_of(&(frame.len() as u32)), storage);
@@ -396,6 +396,8 @@ fn local_light_bits(table: bool) {
             compilation_options: Default::default(), cache: None,
         });
         let mut entries = vec![
+            // (every variant's lamps read `lights_out`)
+            wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: acc.as_binding() },
             wgpu::BindGroupEntry { binding: 15, resource: water.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 16, resource: merge.merged_lights.as_entire_binding() },
@@ -403,7 +405,6 @@ fn local_light_bits(table: bool) {
         ];
         // The layout holds only what the variant reads.
         if f.source_lighting {
-            entries.push(wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() });
             entries.push(wgpu::BindGroupEntry { binding: 7, resource: params.as_entire_binding() });
             entries.push(wgpu::BindGroupEntry { binding: 8, resource: fixtures.as_entire_binding() });
         }

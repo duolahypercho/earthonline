@@ -920,7 +920,8 @@ fn sx_bore_light_at(s: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, kin
     // the interior's roadway irradiance in the rig's units (sky.rs `Sky.twi.w`:
     // structures.rs `bore_interior_units`; 0 with the lights off).
     let on = sky_on(skyu.flags.x, SKY_LIGHTS) && skyu.lights.x != 0u && frame.copy_step.z < 0.5;
-    let e_int = select(0.0, skyu.twi.w, on);
+    // (`lights_out`, true_sources.rs) the bore's tubes, and with them all they throw back
+    let e_int = select(0.0, skyu.twi.w, on) * (1.0 - look.sources.x);
     // stage A9: by day the threshold zone's added luminaires near the portal
     // (an even light over the lamps' pools, most on the roadway), the
     // luminaire and its image in the glaze brighter with them.

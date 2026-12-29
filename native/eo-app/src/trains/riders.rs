@@ -69,6 +69,8 @@ pub(super) struct Roster {
     gestures: bool,
     lrv4: bool,
     services: Vec<StopTimes>,
+    // (`--platform-riders`) where this camera started (platform_riders.rs)
+    start_clear: eo_agents::platform_riders::StartClear,
 }
 
 // Read the scheduled calls once. Looking up the current stop from absolute
@@ -509,7 +511,7 @@ impl Roster {
         self.embarcadero.retain(free);
     }
     pub(super) fn new(lib: &Library) -> Option<Self> {
-        if !super::riders_enabled() || lib.meta.people_models.is_empty() {
+        if !super::riders_enabled() || lib.meta.resident_count() == 0 {
             return None;
         }
         let mut roster = Self::cast(lib)?;
@@ -538,6 +540,7 @@ impl Roster {
             gestures: self.gestures,
             lrv4: self.lrv4,
             services: self.services.clone(),
+            start_clear: Default::default(),
         }
     }
 
@@ -547,7 +550,6 @@ impl Roster {
         // Resolve the available styles and loop slots once per avatar.
         let cast: Vec<_> = subway_life::commuter_pool(lib)
             .into_iter()
-            .filter(|(i, _)| !lib.meta.child_pools.contains(i))
             .map(|(i, model)| {
                 let key = format!("rail-{model}");
                 let scale = subway_life::npc_adult_scale(lib, i, i);
@@ -573,6 +575,7 @@ impl Roster {
             gestures,
             lrv4: lrv4::id(lib).is_some(),
             services: vec![],
+            start_clear: Default::default(),
         })
     }
 
@@ -637,6 +640,37 @@ impl Roster {
             }
             return;
         }
+        // (`--platform-riders`) each rider's place along and off the edge and
+        // their facing drawn apart (one draw for all three put them in a
+        // slanted row), alone or a party of two to four.
+        if eo_agents::platform_riders::on() {
+            let draw = |k: u32| (mix(key ^ k) >> 8) as f32 / 16777216.;
+            let party = match mix(key ^ 0x51) % 100 {
+                0..55 => 1,
+                55..80 => 2,
+                80..92 => 3,
+                _ => 4,
+            };
+            let (cx, cz) = (min_x + draw(1) * (max_x - min_x).clamp(0., 1.6), (draw(2) - 0.5) * space);
+            for m in 0..party {
+                let own = key.wrapping_add(m * 17 + 1);
+                let (x, z, yaw) = if party == 1 {
+                    (cx, cz, -FRAC_PI_2 + (draw(3) - 0.5) * 2.6)
+                } else {
+                    // round the party's middle, facing into it
+                    let a = std::f32::consts::TAU * m as f32 / party as f32 + draw(4) * 6.;
+                    let r = 0.45 + 0.15 * draw(5 + m);
+                    ((cx + r * a.cos()).clamp(min_x, max_x), cz + r * a.sin(), (-a.cos()).atan2(-a.sin()) + (draw(9 + m) - 0.5) * 0.6)
+                };
+                let action = match mix(own ^ 0x77) % 10 {
+                    0..3 => Browse,
+                    3..6 if party > 1 => Talk,
+                    6 if party > 1 && gestures => Listen,
+                    _ => Wait,
+                };
+                place(x, z, yaw, action, 0., own);
+            }
+        } else {
         match key % 8 {
             0 | 1 if space > 2.2 => place(x, 0., 0., Wait, space.min(3.4), key),
             2 if max_x - min_x > 0.65 => {
@@ -662,6 +696,7 @@ impl Roster {
                     key,
                 );
             }
+        }
         }
         if key % 3 == 1 && fit.bits() == 0 && module.steer > 0.92 {
             place(
@@ -838,9 +873,24 @@ impl Frame<'_> {
     }
 
     pub(super) fn platforms(&self, out: &mut Vec<GpuAgent>) {
-        for &spot in self.roster.nearby.iter().chain(&self.roster.embarcadero) {
+        // (`--platform-riders`) the station's places are the peak hour's: each
+        // is taken when the hour's footfall reaches its own draw.
+        let filled = super::platform_riders().then(|| eo_sim::consts::hour_footfall(super::hour()));
+        // people wait where the doors will stop: places within 8 m of a door
+        // fill first, the rest of the platform thinly.
+        let by_door = |p: &Place| {
+            self.roster.exchanges.iter().any(|e| {
+                let d = p.pos - e.origin;
+                d.y.abs() < 2.0 && d.x * d.x + d.z * d.z < 64.0
+            })
+        };
+        let waits = |p: &&Place| filled.is_none_or(|q| f64::from(mix(p.key ^ 0x51a7)) / f64::from(u32::MAX) < q * if by_door(p) { 1.5 } else { 0.5 });
+        for &spot in self.roster.nearby.iter().chain(self.roster.embarcadero.iter().filter(waits)) {
             let mut place = spot;
             if !self.near(place.pos, RANGE) {
+                continue;
+            }
+            if filled.is_some() && self.roster.start_clear.keeps_empty(self.focus, [place.pos.x, place.pos.z]) {
                 continue;
             }
             if self.roster.gestures && place.walk == 0. {
@@ -1224,6 +1274,7 @@ mod tests {
     fn library() -> Library {
         let mut lib = Library::default();
         lib.meta.people_models.extend(0..12);
+        lib.meta.player_model = u32::MAX;
         lib.meta.family_heights = vec![1.75; 12];
         let mo = &mut lib.meta.motion;
         mo.slot_frames[1] = (POSES.len() as u32 + 1) * 11;
@@ -1283,10 +1334,10 @@ mod tests {
 
     #[test]
     fn train_phone_tasks_need_a_hand_socket_and_an_adult_pose() {
-        use eo_agents::{GpuMesh, GpuModel, pose_edit::Side, rocketbox::JOINTS};
+        use eo_agents::{GpuMesh, GpuModel, pose_edit::Side, skeleton::JOINTS};
         let mut lib = library();
         lib.meta.people_models.truncate(2);
-        lib.meta.child_pools.push(1);
+        lib.meta.player_model = 1;
         lib.meta.phone_model = Some(76);
         lib.meta.motion.person_group.push(0);
         lib.meta.clip_frames = [1; 4];
@@ -1878,6 +1929,8 @@ mod tests {
         let mut lib = Library::default();
         assert!(Roster::cast(&lib).is_none());
         lib.meta.people_models.push(0);
+        assert!(Roster::cast(&lib).is_none(), "a lead alone cannot fill passenger seats");
+        lib.meta.player_model = u32::MAX;
         let roster = Roster::cast(&lib).unwrap();
         let mut out = vec![];
         let car = GpuAgent {

@@ -4,3 +4,5 @@ Licence: Apache-2.0 (original work of Earth Online contributors; see each record
 
 Output sha256: b1c64d6cd6651d9ab506c232e81065c3f234e7b3f4ec8a16d9b63decba3bc608 (vehicle-cages.json)
 Output sha256: 82225bfd33611b07eaab6bb6a7f3c4c1d4999a0ca4b28b149922c4417d9c497b (vehicle-cages.provenance.json)
+
+Measured from or baked on the bodies' own meshes. The body shape of deliveryVan comes from an AI model (see studio-cars.NOTICE.txt): AI-generated; not to be used for training AI.

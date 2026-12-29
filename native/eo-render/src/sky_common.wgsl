@@ -93,6 +93,25 @@ struct Sky {
     cirrus: vec4<f32>,
     // (`--far-street-light`) the far streets' lamp light: rgb colour x units per lux x lamps on, w on (sky.rs)
     spare: vec4<f32>,
+    // natural_sky.rs: x the `--natural-twilight` share of this hour, y the `--fog-billows` strength,
+    // z the `--true-sky-level` share, w `--natural-twilight` whatever the hour
+    natural: vec4<f32>,
+    // natural_sky.rs: rgb the `--lamp-white-balance` gains, w their share (1, 1, 1, 0 off)
+    lamp_wb: vec4<f32>,
+    // natural_sky.rs `extra`: x `--station-rider-light`, y `--lamp-pool-gaps`, z the share off
+    // each headlamp (`--real-low-beam`), w `--lamp-lens-spill`
+    extra: vec4<f32>,
+    // natural_sky.rs `extra2`: rgb the low sun's preset gains, w their share
+    extra2: vec4<f32>,
+    // natural_sky.rs `more`: x the fog's softened sun shadow, y the bay's lamp columns, z the wet road's film,
+    // w the far lamps' pools
+    more: vec4<f32>,
+    // natural_sky.rs `more2`: x the lamps' trails on the wet road (-1 paints the wet surfaces), y `--sun-exposure`, z w `--true-sunset`
+    more2: vec4<f32>,
+    // natural_sky.rs `lamps`: x `--lamp-optics`, y the twilight's aerosol share
+    lamps: vec4<f32>,
+    // natural_sky.rs `fog2`: x the fog top's drop with the billows (m), y the morning's share, z `--night-colors`, w the camera by a lit street
+    fog2: vec4<f32>,
     // (`--sky-ground-light`) rgb the ground's albedo under the air (`at_ms_main`), w bit 1 on;
     // w bit 2 (`--sky-fit`) the clear sky held inside the CIE clear skies (`at_fit_on`)
     atmo_g: vec4<f32>,
@@ -193,6 +212,119 @@ fn sky_on(bits: u32, flag: u32) -> bool {
 /// haze thins with height (scale height 400 m, a 20 m dead band), so a ray
 /// climbing or falling |dh| metres crosses (1 - e^-u) / u of the range fog's
 /// view depth, u = (|dh| - 20) / 400.
+// The aerosol left above a marine inversion, as a share of the layer's under it: about 0.01
+// against 0.068 /km (photo.rs `SF_AEROSOL_EXT_PER_KM`) at 550 nm; an assumed round figure for
+// free-tropospheric air, not a measurement over this coast.
+const SKY_ABOVE_BANK_SHARE: f32 = 0.15;
+
+/// (`thin_fog`, a marine bank) What is left of the city's aerosol on a path from `eye_y` that climbs `dh`: all of it
+/// under the inversion, `SKY_ABOVE_BANK_SHARE` over it (sky_volume.wgsl `vol_aerial` has the same law).
+/// `lid`: the inversion (m); `on`: the switch with a bank up. (No uniform is read here: this file is in passes without the sky.)
+// (`--lamp-optics`, natural_sky.rs) The street lamps' pools at dusk, as a share of their night
+// strength: they stand in the night rig's units, hundreds of times the dusk sky's, so at full
+// strength streets were white and the walls beside them black to the meter. By eye (inferred):
+// a quarter until the sky is nearly dark.
+fn sky_dusk_lamp_share(sun_y: f32, on: f32) -> f32 {
+    return mix(1.0, mix(0.25, 1.0, smoothstep(-0.035, -0.14, sun_y)), clamp(on, 0.0, 1.0));
+}
+
+// (`--night-colors`, natural_sky.rs) The street lamps' light by district, as linear colour at
+// luminance 1: high-pressure sodium (2100 K), 3000 K LED (the city's own conversion, SFPUC: about
+// 18,500 lamps), 4000 K LED and metal halide. The city utility's lamps are about 60 % of the city's
+// (a press figure), so the sodium share is taken from the rest; the shares and the districts'
+// size (about 350 m) are INFERRED. `h` 0..1 picks the type.
+fn sky_lamp_type(h: f32) -> vec3<f32> {
+    var c = vec3<f32>(1.0, 0.64, 0.33); // 3000 K
+    if (h < 0.30) {
+        c = vec3<f32>(1.0, 0.40, 0.07); // sodium
+    } else if (h > 0.90) {
+        c = vec3<f32>(0.62, 1.0, 0.78); // metal halide, greenish
+    } else if (h > 0.76) {
+        c = vec3<f32>(0.86, 0.94, 1.0); // 4000 K and up
+    }
+    return c / dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn sky_night_hash(x: f32, y: f32) -> f32 {
+    return fract(sin(x * 127.1 + y * 311.7) * 43758.5453);
+}
+
+// The district's own lamp: one type over a neighbourhood block of the utility's circuits.
+fn sky_district_lamp(xz: vec2<f32>) -> vec3<f32> {
+    let cell = floor(xz / 350.0);
+    return sky_lamp_type(sky_night_hash(cell.x, cell.y));
+}
+
+// (`--night-colors`) the share of the night's air light kept over far land, so that it joins the
+// sky's foot (measured in the frame: 70 of 550).
+const SKY_NIGHT_AIR_SHARE: f32 = 0.13;
+// a lit city's glow on its own air and roofs: the lamp mix, a little brown toward violet, never a
+// saturated blue (by eye from the two night photographs: roofs and sky neutral to brown-violet).
+const SKY_NIGHT_GLOW_TINT: vec3<f32> = vec3<f32>(1.08, 0.96, 1.02);
+
+// `c`'s light in the glow's colour.
+fn sky_night_glow(c: vec3<f32>) -> vec3<f32> {
+    return SKY_NIGHT_GLOW_TINT * dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// 0 until the sun is 6 degrees under, 1 past 12.
+fn sky_dark_weight(sun_y: f32) -> f32 {
+    return smoothstep(-0.10, -0.22, sun_y);
+}
+
+// The sky's colour held to a clear twilight's, on the scene's linear light: the tables drew the
+// blue hour at xy 0.18-0.22, 0.14-0.20 and the film curve pushed it on to the blue primary, where a
+// real zenith is about 0.24-0.26, 0.24-0.27. A blue past 1.7 of its luminance goes over to the
+// colour that the curve brings to that. After dark under `--night-colors` the sky takes the city's
+// navy violet, and gets back the lift the camera gives up by a lit street (`fog2.w`).
+fn sky_twilight_colour(c: vec3<f32>, up: f32, natural_w: f32, sun_y: f32, night_colors: f32, lit_lift: f32) -> vec3<f32> {
+    var out = c;
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let y = dot(c, lw);
+    if (!(y > 0.0)) {
+        return c;
+    }
+    let w = natural_w * (1.0 - smoothstep(0.03, 0.10, sun_y));
+    if (w > 0.0) {
+        // (where the blue meets the rose band the colour is a soft mauve, not a violet)
+        let real = mix(vec3<f32>(0.85, 0.99, 1.54), vec3<f32>(1.14, 0.96, 1.34), smoothstep(0.80, 1.15, c.r / y));
+        let k = w * smoothstep(1.5, 2.3, c.b / y);
+        out = mix(out, real * (y / dot(real, lw)), k);
+    }
+    let night = night_colors * sky_dark_weight(sun_y);
+    if (night > 0.0) {
+        // navy violet above, warmer and brighter toward the horizon over the lit city (two night
+        // photographs: display (36,33,56) and (22,24,36), some 1.5 to 2.5 x what stood here)
+        let foot = exp(-max(up, 0.0) / 0.07);
+        let hue = mix(vec3<f32>(0.84, 0.94, 1.78), vec3<f32>(1.10, 0.95, 1.28), foot);
+        let lift = hue * (dot(out, lw) / dot(hue, lw) * mix(1.5, 2.4, foot));
+        out = mix(out, lift, night) * exp2(1.9 * lit_lift * night);
+    }
+    return out;
+}
+
+// (`--night-colors`) the night's navy violet and its lift are the clear sky's alone, so they are
+// taken where its light is made (look_sky.wgsl's dome, sky_volume.wgsl's table sky and skyglow):
+// clouds, lamp glows, air light, stars and the moon keep their colour and get no lift, and a
+// cloud's transmittance dims the graded sky behind it. Linear in `c` once the night is in.
+fn sky_night_clear(c: vec3<f32>, up: f32, natural_w: f32, sun_y: f32, night_colors: f32, lit_lift: f32) -> vec3<f32> {
+    let night = night_colors * sky_dark_weight(sun_y);
+    if (!(night > 0.0)) {
+        return c;
+    }
+    return sky_twilight_colour(c, up, natural_w * night, sun_y, night_colors, lit_lift);
+}
+
+fn sky_above_bank(eye_y: f32, dh: f32, lid: f32, on: f32) -> f32 {
+    if (!(on > 0.0)) {
+        return 1.0;
+    }
+    let lo = min(eye_y, eye_y + dh);
+    let hi = max(eye_y, eye_y + dh);
+    let under = select(clamp((lid - lo) / max(hi - lo, 1e-3), 0.0, 1.0), 1.0, hi <= lid);
+    return mix(1.0, mix(SKY_ABOVE_BANK_SHARE, 1.0, under), min(on, 1.0));
+}
+
 fn sky_path_density(dh: f32) -> f32 {
     let u = max(abs(dh) - 20.0, 0.0) / 400.0;
     return select(1.0, (1.0 - exp(-u)) / u, u > 1e-2);

@@ -2,9 +2,7 @@
 //! agents in the frustum, applies the JS tier caps nearest first, a car casts
 //! a sun shadow through the agent caster path (gone with the agents off), and
 //! a skinned person and a car put pixels on screen. Needs a GPU and the
-//! game's vehicle and character GLBs (or the agent cache); the two tests that
-//! draw people need the Rocketbox people set too (`external/people`, filled by
-//! `scripts/setup-assets.py --only people`, or `EO_PEOPLE_ROOT`).
+//! game's vehicles. The skinned draw checks supply their own small 55-joint mesh.
 
 mod metahuman_shadow;
 
@@ -26,6 +24,60 @@ fn ctx() -> GpuContext {
 fn library() -> Library {
     let paths = eo_data::DataPaths::discover().expect("repo data");
     Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).expect("agent library")
+}
+
+// A flat mesh for cull, pose and shadow tests. It exercises the imported
+// material and joint layout without requiring an optional actor pack.
+pub(super) fn add_skinned_fixture(lib: &mut Library) {
+    use eo_agents::{AgentMaterial, AgentVertex, GpuMesh, GpuModel, M_ROLE_CLOTH};
+    let res = lib.meta.atlas_res.max(4);
+    lib.meta.atlas_res = res;
+    let mut atlas = eo_agents::people::Atlas { res, ..Default::default() };
+    atlas.maps = [[200, 160, 140, 255], [128, 128, 255, 255], [255, 180, 0, 255]]
+        .map(|pixel| pixel.repeat((res * res) as usize));
+    let layer = lib.atlases.len() as i32;
+    lib.atlases.push(atlas);
+    let material = lib.materials.len() as u32;
+    lib.materials.push(AgentMaterial {
+        flags: eo_agents::M_ATLAS | (M_ROLE_CLOTH << eo_agents::M_PERSON_ROLE_SHIFT),
+        layer, base: [1.; 4], params: [0.01, 0., 1., 0.], ..Default::default()
+    });
+    let base_vertex = lib.vertices.len() as i32;
+    let first_index = lib.indices.len() as u32;
+    for (i, pos) in [[-0.4, 0., 0.], [0.4, 0., 0.], [0., 1.8, 0.], [0., 0.6, 0.]].into_iter().enumerate() {
+        let mut vertex = AgentVertex {
+            pos, uv: [41000, 11000], normal: [0, 0, 127, 0], weights: [255, 0, 0, 0],
+            tag: eo_agents::tag_with_role(material, 0, M_ROLE_CLOTH), ..Default::default()
+        };
+        vertex.joints[0] = if i == 2 { 1 } else { 0 };
+        lib.vertices.push(vertex);
+    }
+    lib.indices.extend([0, 1, 3, 1, 2, 3, 2, 0, 3, 0, 1, 2]);
+    lib.meta.clip_frames = [2; 4];
+    lib.meta.clip_base = [0; 4];
+    let skeleton = lib.bones.len() as u32 / 3;
+    for frame in 0..2 {
+        for joint in 0..55 {
+            let shift = if frame == 1 && joint == 1 { 0.1 } else { 0. };
+            lib.bones.extend([[1., 0., 0., shift], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+        }
+    }
+    let first_mesh = lib.meshes.len() as u32;
+    let near = GpuMesh { base_vertex, first_index: first_index + 9, index_count: 3, pad: [skeleton, 55, 0], ..Default::default() };
+    lib.meshes.extend([GpuMesh { first_index, index_count: 9, ..near }, near, near, near]);
+    let model = lib.models.len() as u32;
+    lib.models.push(GpuModel {
+        class: eo_agents::CLASS_PERSON, meshes: [first_mesh, first_mesh + 1, first_mesh + 2, first_mesh + 3],
+        skeleton, joints: 55, center: [0., 0.9, 0.], radius: 1.2, ..Default::default()
+    });
+    lib.meta.people_models.push(model);
+    lib.meta.model_names.push("skinned-fixture".into());
+}
+
+fn mixed_library() -> Library {
+    let mut lib = library();
+    add_skinned_fixture(&mut lib);
+    lib
 }
 
 fn slab(verts: &mut Vec<Vertex>, idx: &mut Vec<u32>, objects: &mut Vec<GpuObject>) {
@@ -55,7 +107,7 @@ fn car(lib: &Library, name: &str, pos: Vec3, heading: f32) -> GpuAgent {
 }
 
 fn person(lib: &Library, pos: Vec3, speed: f32) -> GpuAgent {
-    let model = *lib.meta.people_models.first().unwrap_or_else(|| panic!("the agent library has no people: these tests need the Rocketbox people, looked for at {}", eo_data::external::PEOPLE.looked_in()));
+    let model = lib.meta.people_models[0];
     GpuAgent { pos: pos.to_array(), model, rot: Quat::IDENTITY.to_array(), color: 0xffffffff, speed, anim: 0.3, scale: 1.0, clip: CLIP_IDLE, clip_phase: 0.2, ..Default::default() }
 }
 
@@ -236,9 +288,60 @@ fn agent_colour_pipeline_draws_a_sedan_on_the_ground() {
 }
 
 #[test]
+fn fitted_closeup_crowd_respects_the_lens_and_keeps_its_caster() {
+    use eo_render::look::{LookOptions, ShaderFeatures, with_shader_features};
+    use eo_render::people_hero::{HeroPeopleFeatures, with_hero_features};
+    let ctx = ctx();
+    let mut lib = Library::default();
+    add_skinned_fixture(&mut lib);
+    let mut crowd = eo_agents::library::metahuman::Installed::default();
+    crowd.models.push(0);
+    lib.meta.metahuman_crowd = Some(crowd);
+    let shaders = ShaderFeatures { npc_hero: true, ..ShaderFeatures::of(&LookOptions::default(), false, false, false) };
+    with_shader_features(shaders, || {
+        for enabled in [false, true] {
+            let features = HeroPeopleFeatures {
+                live_pose: true, people_portrait: enabled, ..HeroPeopleFeatures::NONE
+            };
+            with_hero_features(features, || {
+                let r = renderer(&ctx, &lib);
+                r.look.set_time_of_day(12.0);
+                let agents = r.agents.get().unwrap();
+                let mut cam = Camera::new(Vec3::Y * 1.6, 0., 0., W as f32 / H as f32);
+                let mut draw = |fov, z: f32, flags, scale| {
+                    cam.fov_y_deg = fov;
+                    let a = GpuAgent {
+                        flags, scale, pos: [0., 0., -z], rot: Quat::IDENTITY.to_array(),
+                        color: 0xffffffff, clip: CLIP_IDLE, ..Default::default()
+                    };
+                    agents.upload(&ctx.queue, &[a]);
+                    let image = render(&ctx, &r, &cam, 1);
+                    let cmds = agents.commands_readback(&ctx).unwrap();
+                    assert_eq!(cmds[0][1] + cmds[1][1], 1);
+                    (cmds[1][1], image, cmds)
+                };
+                let (near, image, cmds) = draw(50., 1.1, 0, 1.);
+                assert_eq!(near, u32::from(enabled));
+                let n = agents.mesh_count as usize;
+                let c0 = &cmds[2 * n..3 * n];
+                assert_eq!((c0[0][1], c0[1][1], c0[2][1]), (0, 0, 1));
+                assert_eq!(draw(50., 0.9, 0, 1.).0, 0);
+                assert_eq!(draw(17., 1.1, 0, 1.).0, 0);
+                assert_eq!(draw(50., 1.1, 0, 1.25).0, 0);
+                assert_eq!(draw(50., 1.1, eo_agents::AGENT_PLAYER, 1.).0, 0);
+                agents.upload(&ctx.queue, &[]);
+                cam.fov_y_deg = 50.;
+                let empty = render(&ctx, &r, &cam, 1);
+                assert!(image.iter().zip(&empty).any(|(a, b)| (a - b).abs() > 0.01));
+            });
+        }
+    });
+}
+
+#[test]
 fn gpu_cull_draws_the_frustum_and_caps_the_near_tier() {
     let ctx = ctx();
-    let lib = library();
+    let lib = mixed_library();
     let r = renderer(&ctx, &lib);
     let a = r.agents.get().unwrap();
     // Camera at the origin looking north (-z).
@@ -283,7 +386,7 @@ fn gpu_cull_draws_the_frustum_and_caps_the_near_tier() {
 fn car_detail_draws_a_far_body_and_keeps_more_near_cars_whole() {
     let ctx = ctx();
     let paths = eo_data::DataPaths::discover().expect("repo data");
-    let people = eo_agents::library::PeopleSource::from_env();
+    let people = eo_agents::library::PeopleSource::Off;
     let opts = eo_agents::library::CookOptions { far_body: true, ..Default::default() };
     let lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &people, opts).expect("agent library with far bodies");
     let boxed = library();
@@ -314,7 +417,7 @@ fn car_detail_draws_a_far_body_and_keeps_more_near_cars_whole() {
 #[test]
 fn a_car_casts_a_sun_shadow_and_people_draw() {
     let ctx = ctx();
-    let lib = library();
+    let lib = mixed_library();
     let r = renderer(&ctx, &lib);
     r.look.set_time_of_day(12.0);
     let a = r.agents.get().unwrap();
@@ -370,7 +473,7 @@ fn a_car_casts_a_sun_shadow_and_people_draw() {
 #[test]
 fn the_camera_draws_agents_on_a_frame_with_no_cascade() {
     let ctx = ctx();
-    let lib = library();
+    let lib = mixed_library();
     let r = renderer(&ctx, &lib);
     assert!(r.occlusion_on(), "the late camera cull needs the occlusion pass (the compacted lists)");
     let a = r.agents.get().unwrap();
@@ -694,14 +797,11 @@ fn car_contact_darkens_the_street_at_the_car_alone() {
 #[test]
 fn car_finish_changes_the_car_alone_and_nothing_while_off() {
     let ctx = ctx();
-    let lib = library();
     let paths = eo_data::DataPaths::discover().expect("repo data");
-    let roles = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &eo_agents::library::PeopleSource::Off, eo_agents::library::CookOptions { car_materials: true, ..Default::default() }).expect("agent library");
-    let lib = if lib.meta.people_models.is_empty() { roles } else { lib };
-    if !lib.meta.people_models.is_empty() {
-        let k = eo_render::agents::person_mesh_split(&lib).expect("the bodies' meshes come before the people's");
-        assert!(k > 0 && k < lib.meshes.len() as u32);
-    }
+    let mut lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &eo_agents::library::PeopleSource::Off, eo_agents::library::CookOptions { car_materials: true, ..Default::default() }).expect("agent library");
+    add_skinned_fixture(&mut lib);
+    let k = eo_render::agents::person_mesh_split(&lib).expect("the bodies' meshes come before the people's");
+    assert!(k > 0 && k < lib.meshes.len() as u32);
     let cam = Camera::new(Vec3::new(0.0, 1.5, 0.0), 0.0, -0.08, W as f32 / H as f32);
     let all = eo_render::look::ShaderFeatures::ALL;
     let shot = |finish: bool, level: u8| {
@@ -714,9 +814,7 @@ fn car_finish_changes_the_car_alone_and_nothing_while_off() {
             r.attach_agents(&ctx, &lib).unwrap();
             let a = r.agents.get().unwrap();
             let mut agents = vec![car(&lib, "sedan", Vec3::new(0.0, 0.0, -7.0), std::f32::consts::FRAC_PI_2)];
-            if !lib.meta.people_models.is_empty() {
-                agents.push(person(&lib, Vec3::new(-3.0, 0.0, -5.0), 0.0));
-            }
+            agents.push(person(&lib, Vec3::new(-3.0, 0.0, -5.0), 0.0));
             a.upload(&ctx.queue, &agents);
             render(&ctx, &r, &cam, 2)
         })
@@ -728,11 +826,9 @@ fn car_finish_changes_the_car_alone_and_nothing_while_off() {
     assert!(changed > 50, "level 1 changes the car ({changed} pixels)");
     let region = |img: &[f32], x0: u32, x1: u32| (0..H).flat_map(|y| (x0..x1).map(move |x| (y * W + x) as usize)).map(|k| img[k]).collect::<Vec<_>>();
     // the person, left of the car (its own pipeline): as before
-    if !lib.meta.people_models.is_empty() {
-        let (px, _) = project(&cam, Vec3::new(-3.0, 0.9, -5.0));
-        let (x0, x1) = (px.saturating_sub(12), (px + 12).min(W));
-        assert_eq!(differ(&region(&base, x0, x1), &region(&on, x0, x1)), 0, "the person is drawn as before");
-    }
+    let (px, _) = project(&cam, Vec3::new(-3.0, 0.9, -5.0));
+    let (x0, x1) = (px.saturating_sub(12), (px + 12).min(W));
+    assert_eq!(differ(&region(&base, x0, x1), &region(&on, x0, x1)), 0, "the person is drawn as before");
     let corner = |img: &[f32]| (0..20).flat_map(|y| (0..20).map(move |x| (H as usize - 1 - y) * W as usize + W as usize - 1 - x)).map(|k| img[k]).collect::<Vec<_>>();
     assert_eq!(differ(&corner(&base), &corner(&on)), 0, "nothing but the car changes");
 }
@@ -745,11 +841,7 @@ fn car_finish_changes_the_car_alone_and_nothing_while_off() {
 #[test]
 fn the_handheld_props_keep_the_person_mesh_split() {
     let paths = eo_data::DataPaths::discover().expect("repo data");
-    let mut lib = library();
-    if lib.meta.people_models.is_empty() {
-        eprintln!("no people in the library: nothing to split");
-        return;
-    }
+    let mut lib = mixed_library();
     let before = eo_render::agents::person_mesh_split(&lib).expect("the split without the props");
     lib.install_handheld_props(&paths.repo_root);
     assert!(lib.meta.handheld_prop_models.iter().any(|&m| m != eo_agents::NO_MESH), "the props installed");

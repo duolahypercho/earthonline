@@ -128,9 +128,14 @@ pub fn drive(env: &mut [f32; 4], work: &mut [f32; 4], hour: f64) {
     work[0] = ((hours::at(&hours::OFFICE_LAMPS, hour) - hours::OFFICE_NIGHT_LAMPS).max(0.0) * dusk) as f32;
 }
 
+/// Residents per home and rooms with a window per home. The U.S. Census
+/// American Community Survey gives 2.3 to 2.5 residents per household.
+const PER_HOME: f64 = 2.4;
+const WINDOW_ROOMS: f64 = 4.5;
+
 /// Window rooms with a set on.
 fn screens(hour: f64) -> f64 {
-    hours::at(&hours::TELEVISION, hour) * crate::room_people::PER_HOME / VIEWERS / crate::room_people::WINDOW_ROOMS
+    hours::at(&hours::TELEVISION, hour) * PER_HOME / VIEWERS / WINDOW_ROOMS
 }
 
 /// window_habits.wgsl with its tables (nothing without the switch).
@@ -189,7 +194,7 @@ pub fn wgsl() -> String {
 mod tests {
     use super::*;
     use crate::look::{self, ShaderFeatures};
-    use crate::{room_people, rooms};
+    use crate::rooms;
 
     #[test]
     fn the_switch_is_opt_in_and_the_last_one_wins() {
@@ -255,34 +260,29 @@ mod tests {
             .unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(src)));
     }
 
-    /// The painted and the near 3D rooms compose and validate with either switch, both and neither;
-    /// with neither, none of their text is left.
+    /// Validate both room shaders with and without coverings and lamp schedules.
     #[test]
-    fn the_rooms_validate_with_people_and_habits() {
+    fn the_rooms_validate_with_window_habits() {
         let hybrid = ShaderFeatures { hybrid_rooms: true, window_sunlight: true, ..ShaderFeatures::ALL };
         for (glass, f) in [("plain", hybrid), ("window glass", ShaderFeatures { window_glass: true, ..hybrid })] {
-            for (people, habits) in [(false, false), (true, false), (false, true), (true, true)] {
-                room_people::with(people, || {
-                    with(habits, || {
-                        look::with_shader_features(f, || {
-                            for (name, src) in [("city", look::city_shader_source()), ("near rooms", crate::hybrid_rooms::draw_source())] {
-                                let label = format!("{name}, {glass}, people {people}, habits {habits}");
-                                assert_eq!([src.contains("fn rp_meet("), src.contains("rp_over(") && name == "city"], [people, people && name == "city"], "{label}");
-                                assert_eq!(src.contains("fn wh_cover("), habits, "{label}");
-                                assert_eq!(src.contains("fn bh_r("), people || habits, "{label}");
-                                assert!(!src.contains("ROOM_PEOPLE") && !src.contains("WINDOW_HABITS"), "{label}: a block left in");
-                                if glass == "window glass" || people || habits {
-                                    validate(&label, &src);
-                                }
+            for habits in [false, true] {
+                with(habits, || {
+                    look::with_shader_features(f, || {
+                        for (name, src) in [("city", look::city_shader_source()), ("near rooms", crate::hybrid_rooms::draw_source())] {
+                            let label = format!("{name}, {glass}, habits {habits}");
+                            assert_eq!(src.contains("fn wh_cover("), habits, "{label}");
+                            assert_eq!(src.contains("fn bh_r("), habits, "{label}");
+                            assert!(!src.contains("WINDOW_HABITS"), "{label}: a block left in");
+                            if glass == "window glass" || habits {
+                                validate(&label, &src);
                             }
-                        })
+                        }
                     })
                 });
             }
         }
-        // without the hybrid rooms there is nowhere to stand
         let none = ShaderFeatures { hybrid_rooms: false, ..hybrid };
-        let src = |on: bool| room_people::with(on, || with(on, || look::with_shader_features(none, look::city_shader_source)));
+        let src = |on: bool| with(on, || look::with_shader_features(none, look::city_shader_source));
         assert!(src(true) == src(false), "no hybrid rooms, no difference");
     }
 }

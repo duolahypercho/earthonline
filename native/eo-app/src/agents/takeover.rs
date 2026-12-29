@@ -82,8 +82,10 @@ impl Choice {
         if access.as_ref().is_some_and(|a| a.boarding.is_some()) {
             return false;
         }
-        // Nobody pulls a child out of a car.
-        if self.driver.is_some_and(|d| lib.meta.child_models.contains(&d.model)) {
+        // Only a driver from the registered resident pool can be displaced.
+        // Never use a child, the lead or an unregistered model for this action.
+        if self.driver.is_some_and(|d| !(0..lib.meta.resident_count()).any(|i|
+            lib.meta.resident_pool(i).is_some_and(|slot| lib.meta.people_models[slot] == d.model))) {
             return false;
         }
         let body = &lib.meta.model_names[self.car.model as usize];

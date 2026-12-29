@@ -493,6 +493,9 @@ fn lf_light(index: u32, li: LfLight, p: vec3<f32>, to_eye: vec3<f32>, t_eye: f32
         let ha = normalize(vec2<f32>(li.dir.x, li.dir.z) + vec2<f32>(1e-6, 0.0));
         shape = vert * smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
         // car-beam-site: shape = car_beam_toward(-lt, li.dir, li.cos_outer, li.cos_inner, li.size, 100.0);
+        if (TRUE_SOURCES && li.size < 0.5) {
+            shape = sf_head_lamp_shape(-lt, li.dir); // (head_lamp.rs) the rule's beam
+        }
     } else if (li.kind == LF_SHOP_KIND) {
         // Storefront window (`cos_outer >= 0`): outward hemisphere cone projects warm mist glow
         // onto the sidewalk without bleeding 360 deg behind solid walls; finite-area softening
@@ -556,7 +559,7 @@ fn lf_light(index: u32, li: LfLight, p: vec3<f32>, to_eye: vec3<f32>, t_eye: f32
 
 /// The clustered lights at a fog point (`sky_local_lights`' lookup).
 fn lf_lights_at(p: vec3<f32>, vz: f32, ndc: vec2<f32>, to_eye: vec3<f32>, t_eye: f32, sigma: f32, rmin: f32) -> vec3<f32> {
-    if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || vz <= 0.0 || vz > skyu.cluster.y) {
         return vec3<f32>(0.0);
     }
     let g = skyu.lights.yzw;

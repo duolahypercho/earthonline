@@ -173,7 +173,7 @@ fn the_glass_shaders_are_valid_with_open_windows() {
                 assert!(on.contains(&off), "{name}: {c} is off by default");
                 on = on.replacen(&off, &format!("const {c}: bool = true;"), 1);
             }
-            assert!(on.contains(&format!("const WO_ROW: u32 = {}u;", look::LX_LEN - ROWS)));
+            assert!(on.contains(&format!("const WO_ROW: u32 = {}u;", look::LX_OPENINGS)));
             let m = naga::front::wgsl::parse_str(&on).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&on)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&m)

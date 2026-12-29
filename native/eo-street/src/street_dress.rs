@@ -50,10 +50,32 @@ pub fn set_street_dress(on: bool) {
     STREET_DRESS.store(on, Ordering::Relaxed);
 }
 
-/// Whether `--street-dress` is on.
+/// Whether `--street-dress` is on (`--garage-aprons` asks for its cuts).
 pub fn street_dress() -> bool {
-    STREET_DRESS.load(Ordering::Relaxed)
+    STREET_DRESS.load(Ordering::Relaxed) || garage_aprons()
 }
+
+/// (`--garage-aprons`, off unless asked; the last form wins) Street dress's
+/// cuts and aprons, the aprons poured a darker concrete ([`GARAGE_APRON_RGB`])
+/// that the renderer marks with tyre streaks and oil. The numbers are SF
+/// Public Works Standard Plan 87,171's, as the standards table holds them
+/// (`driveway-apron-sf`, `driveway-width-sf-bsp`): a 1 in lip over the gutter
+/// flow line, 18 in flares, the apron 36 in across the walk.
+pub fn garage_aprons() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::args().fold(false, |v, a| match a.as_str() {
+            "--garage-aprons" => true,
+            "--no-garage-aprons" => false,
+            _ => v,
+        })
+    })
+}
+
+/// A garage apron's concrete, sRGB: older and darker than the walk beside it.
+/// The street shader knows the apron by this exact colour (draw.wgsl
+/// `GARAGE_APRON_TINT`).
+pub const GARAGE_APRON_RGB: [u8; 3] = [196, 193, 188];
 
 /// What `--street-dress` adds to the kit tile key (eo-app's street tag; the far
 /// bakes derive theirs from it): empty when off, so every key is as before.

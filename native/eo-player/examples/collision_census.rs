@@ -1612,7 +1612,7 @@ fn main() -> Result<()> {
     let mut decks = Decks::default();
     let access = eo_landmarks::access::AccessSet::build(&|x: f64, z: f64| elevation.sample(x, z));
     for d in &access.decks {
-        decks.parts.push(DeckPart { name: d.id.clone(), walk: d.walk.clone(), barrier: d.barrier.clone(), ..Default::default() });
+        decks.parts.push(DeckPart { name: d.id.clone(), walk: d.walk.clone(), barrier: d.barrier.clone(), guard: d.guard.clone(), ..Default::default() });
         decks.cuts.extend(d.cuts.iter().map(|c| PrismCut { centre: c.centre, radius_m: c.radius_m, y0: c.y0, y1: c.y1 }));
         decks.openings.extend(d.openings.iter().map(|o| DeckOpening { ring: o.ring.clone(), floor_y: o.floor_y }));
     }

@@ -1,6 +1,6 @@
 //! Bake-time edits of a standing loop's poses (`motion::Edit`): what the
 //! players' emotes need that no Rocketbox take holds as it is. A pose here
-//! is every `rocketbox::JOINTS` entry's position and rotation in the cooked
+//! is every `skeleton::JOINTS` entry's position and rotation in the cooked
 //! frame (the avatar facing +Z, feet on y = 0), one frame of a loop, before
 //! it becomes skinning matrices. Every edit is a rigid turn of a joint and
 //! everything hanging from it, so a limb keeps its bone lengths and the
@@ -24,7 +24,7 @@
 //! from the eyes, about their height, off to the side).
 
 use crate::motion::Edit;
-use crate::rocketbox::{BipSkeleton, JOINTS};
+use crate::skeleton::{BipSkeleton, JOINTS};
 use glam::{Mat3, Quat, Vec3};
 
 /// A joint's index in `JOINTS` (the names are this crate's own table).
@@ -33,12 +33,12 @@ pub fn joint(name: &str) -> usize {
 }
 
 /// Interpolate each joint in its parent's frame so bent limbs keep their length.
-pub(crate) fn blend(sk: &BipSkeleton, from: &crate::rocketbox::Pose, to: &crate::rocketbox::Pose, t: f32) -> crate::rocketbox::Pose {
+pub(crate) fn blend(sk: &BipSkeleton, from: &crate::skeleton::Pose, to: &crate::skeleton::Pose, t: f32) -> crate::skeleton::Pose {
     let mut pose = from.clone();
     for (j, parent) in sk.parent.iter().enumerate() {
         if let Some(parent) = *parent {
-            let offset = |p: &crate::rocketbox::Pose| p.1[parent].inverse() * (p.0[j] - p.0[parent]);
-            let rotation = |p: &crate::rocketbox::Pose| p.1[parent].inverse() * p.1[j];
+            let offset = |p: &crate::skeleton::Pose| p.1[parent].inverse() * (p.0[j] - p.0[parent]);
+            let rotation = |p: &crate::skeleton::Pose| p.1[parent].inverse() * p.1[j];
             pose.0[j] = pose.0[parent] + pose.1[parent] * offset(from).lerp(offset(to), t);
             pose.1[j] = (pose.1[parent] * rotation(from).slerp(rotation(to), t)).normalize();
         } else {
@@ -49,7 +49,7 @@ pub(crate) fn blend(sk: &BipSkeleton, from: &crate::rocketbox::Pose, to: &crate:
     pose
 }
 
-pub(crate) fn sole(sk: &BipSkeleton, pose: &crate::rocketbox::Pose, side: Side) -> Vec3 {
+pub(crate) fn sole(sk: &BipSkeleton, pose: &crate::skeleton::Pose, side: Side) -> Vec3 {
     let toe = side.j("Toe0");
     pose.0[toe] - Vec3::Y * sk.pos[toe].y.max(0.015)
 }
@@ -166,7 +166,7 @@ pub fn straighten(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], side: Side, 
 }
 
 /// Aim the ball of the shoe at a footrest or pedal, bending the knee forwards.
-pub(crate) fn plant_shoe(sk: &BipSkeleton, pose: &mut crate::rocketbox::Pose, side: Side, contact: Vec3, sign: f32) {
+pub(crate) fn plant_shoe(sk: &BipSkeleton, pose: &mut crate::skeleton::Pose, side: Side, contact: Vec3, sign: f32) {
     let (p, q) = pose;
     let (hip, knee, foot) = (side.j("Thigh"), side.j("Calf"), side.j("Foot"));
     // Toe0 lies near the ball of the shoe, just above the platform.
@@ -1015,10 +1015,10 @@ fn anatomical_parent(sk: &BipSkeleton, k: usize) -> Option<usize> {
 /// fingertip phalanges) keeps exact bind length (`< 1e-5` drift) at all `t`.
 fn blend_anatomical(
     sk: &BipSkeleton,
-    from: &crate::rocketbox::Pose,
-    to: &crate::rocketbox::Pose,
+    from: &crate::skeleton::Pose,
+    to: &crate::skeleton::Pose,
     t: f32,
-) -> crate::rocketbox::Pose {
+) -> crate::skeleton::Pose {
     let n = JOINTS.len();
     let mut p = from.0.clone();
     let mut q = from.1.clone();
@@ -1700,7 +1700,8 @@ fn apply_faregate_tap(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) 
         * ((0.015 - sk.pos[Side::Left.j("Toe0")].y).clamp(0.0, 0.005)
             + (0.015 - sk.pos[Side::Right.j("Toe0")].y).clamp(0.0, 0.005));
     // Slight forward + right weight transfer onto the lead foot as the commuter reaches to tap.
-    let target_pelv = Vec3::new(-0.024 * tap, sk.pos[pelv].y + toe_lift - 0.012 * tap, 0.045 * tap);
+    // (and 1 cm down for the stride's stance: at the bind's height the front leg is too short)
+    let target_pelv = Vec3::new(-0.024 * tap, sk.pos[pelv].y + toe_lift - 0.010 - 0.006 * tap, 0.045 * tap);
     translate_all(p, target_pelv - p[pelv]);
     rotate_deg(sk, p, q, pelv, Vec3::Y, -4.0 * tap);
 
@@ -1875,7 +1876,7 @@ fn apply_tvm_use(sk: &BipSkeleton, p: &mut [Vec3], q: &mut [Quat], u: f32) {
 mod tests {
     use super::*;
     use crate::motion::{self, Edit, Family, TRANSIT_ROLES};
-    use crate::rocketbox::{self, BakeSrc, BipSkeleton, JOINTS};
+    use crate::skeleton::{self, BakeSrc, BipSkeleton, JOINTS};
     use glam::Vec4;
 
     /// Build a realistic 55-joint adult `BipSkeleton` at canonical T/A-pose facing `+Z`,
@@ -1907,7 +1908,7 @@ mod tests {
             let jn = |part: &str| format!("Bip01 {tag} {part}");
             set(&jn("Clavicle"), Some("Bip01 Spine2"), Vec3::new(sx * 0.06, 1.42, 0.0));
             set(&jn("UpperArm"), Some(&jn("Clavicle")), Vec3::new(sx * 0.18, 1.42, 0.0));
-            // Slight anatomical pre-bend at elbow (~15 deg forward) matching Rocketbox bind.
+            // Slight anatomical pre-bend at the elbow (~15 degrees forward).
             set(&jn("Forearm"), Some(&jn("UpperArm")), Vec3::new(sx * 0.21, 1.14, -0.02));
             set(&jn("Hand"), Some(&jn("Forearm")), Vec3::new(sx * 0.22, 0.88, 0.03));
 
@@ -1919,7 +1920,7 @@ mod tests {
                 let f2 = format!("Finger{f}2");
                 set(&jn(&f0), Some(&jn("Hand")), base);
                 set(&jn(&f1), Some(&jn(&f0)), base + Vec3::new(0.0, -0.032, 0.0));
-                // Match Rocketbox `joint_parent` (`Finger{f}2` lists `Finger{f}` as sk.parent).
+                // Use the proximal segment as the distal segment’s parent in this fixture.
                 set(&jn(&f2), Some(&jn(&f0)), base + Vec3::new(0.0, -0.058, 0.0));
             }
 
@@ -1994,7 +1995,7 @@ mod tests {
 
         for (name, edit, is_loop) in edits {
             let n = 25usize;
-            let mut frames: Vec<crate::rocketbox::Pose> = Vec::with_capacity(n);
+            let mut frames: Vec<crate::skeleton::Pose> = Vec::with_capacity(n);
             for i in 0..n {
                 let mut p = sk.pos.clone();
                 let mut q = sk.rot.clone();
@@ -2040,7 +2041,7 @@ mod tests {
                 }
                 Edit::SitDrink => {
                     // where the cup is drawn (`props::handheld_prop`): over the table, then at the lips
-                    let cup = |f: &crate::rocketbox::Pose| {
+                    let cup = |f: &crate::skeleton::Pose| {
                         let (fingers, palm, lateral) = hand_frame(&f.0, Side::Right);
                         f.0[Side::Right.j("Hand")] + fingers * 0.062 + palm * 0.044 - lateral * 0.020
                     };
@@ -2109,23 +2110,33 @@ mod tests {
         }
     }
 
-    /// Full end-to-end Rocketbox female + male baked verification of all 6 transit poses & transitions
+    /// Verify the transit poses and transitions on the shared bind with both clip sets.
     /// (exact bone lengths, shoe soles on `y = 0`, `0.455 m` seat alignment, monotonic `SitDown`/`StandUp`,
     /// finite skinning matrices, natural joint angles, and smartphone socket alignment).
     #[test]
-    fn transit_poses_rocketbox_female_and_male_baked_verification() {
-        let Some(people_root) = rocketbox::root_from_env() else {
-            eprintln!("pose_edit transit check: no Rocketbox people folder; skipped");
-            return;
-        };
+    fn transit_poses_female_and_male_baked_verification() {
         let roots = motion::MotionRoots::from_env();
         let Some(clips_root) = roots.clips else {
-            eprintln!("pose_edit transit check: no Rocketbox motions folder; skipped");
+            eprintln!("pose_edit transit check: no motion clips; skipped");
             return;
         };
 
-        let pm = rocketbox::Manifest::load().unwrap();
         let cm = motion::Manifest::clips().unwrap();
+        let bytes = cm.read(&clips_root, &motion::clip_file("f-idle-neutral-01")).unwrap();
+        let glb = crate::packed_glb::Glb::parse(&bytes).unwrap();
+        let source = BipSkeleton::from_motion_nodes(motion::rest_nodes(&glb)).unwrap();
+        let sk = &crate::humans::bind();
+        let actor = eo_data::external::METAHUMAN_ACTOR.root()
+            .filter(|p| p.join("cast.json").is_file())
+            .map(|root| crate::library::Library::default().with_metahuman_actor(&root).unwrap());
+        let verts = actor.as_ref().map(|lib| {
+            let hero = lib.meta.hero_models.iter().find(|h| h.model == lib.meta.player_model).unwrap();
+            let start = hero.base_vertex as usize;
+            &lib.vertices[start..start + hero.vertex_count as usize]
+        });
+        if verts.is_none() {
+            eprintln!("no MetaHuman actor pack, checking transit pose without skin contact");
+        }
 
         let at = |rows: &[[f32; 4]], sk: &BipSkeleton, frame: usize, k: usize| -> Vec3 {
             let n = JOINTS.len();
@@ -2189,12 +2200,8 @@ mod tests {
             (mn, mx)
         };
 
-        for av_id in ["female-adult-08", "male-adult-07"] {
-            let female = av_id.contains("female");
-            let av_def = pm.avatars.iter().find(|a| a.id == av_id).unwrap();
-            let cooked = rocketbox::cook_avatar(&people_root, &pm, av_def).unwrap();
-            let sk = &cooked.skeleton;
-            let verts = &cooked.tiers[0].vertices;
+        for av_id in ["female", "male"] {
+            let female = av_id == "female";
 
             println!(
                 "=== TRANSIT BIND {av_id}: pelv.y={:.3} thigh.y={:.3} calf.y={:.3} foot.y={:.3} toe.y={:.3} l1={:.3} l2={:.3} ===",
@@ -2219,7 +2226,7 @@ mod tests {
                 counts.push(n as usize);
             }
             // Bake with `steady = true` to verify `steady_head` does NOT flatten downward phone gaze.
-            let baked = rocketbox::bake_list_opts(sk, &srcs, None, true).unwrap();
+            let baked = skeleton::bake_list_on_bind(sk, Some(&source), &srcs, None, true, false, false, false).unwrap();
             assert!(baked.rows.iter().all(|r| r.iter().all(|x| x.is_finite())), "{av_id}: non-finite skinning matrix");
 
             let mut f0 = 0usize;
@@ -2264,7 +2271,7 @@ mod tests {
                             .fold(0.0f32, f32::max);
                         max_step = max_step.max(step);
                     }
-                    if df == 0 || df == n / 4 || df == n / 2 || df == (3 * n) / 4 || df == n - 1 {
+                    if let Some(verts) = verts.filter(|_| df == 0 || df == n / 4 || df == n / 2 || df == (3 * n) / 4 || df == n - 1) {
                         let (sy0, sy1) = skin_min_max_y(&baked.rows, verts, f);
                         min_skin_y = min_skin_y.min(sy0);
                         max_skin_y = max_skin_y.max(sy1);
@@ -2315,7 +2322,9 @@ mod tests {
 
                 assert!(max_bone_err < 1e-4, "{av_id} {}: bone drift {max_bone_err:.6} m at {worst_bone}", role.name);
                 assert!(max_sole_err < 0.012, "{av_id} {}: sole error {max_sole_err:.4} m", role.name);
-                assert!(min_skin_y >= -0.025 && min_skin_y <= 0.035, "{av_id} {}: skin_min_y={min_skin_y:+.3}", role.name);
+                if verts.is_some() {
+                    assert!(min_skin_y >= -0.025 && min_skin_y <= 0.035, "{av_id} {}: skin_min_y={min_skin_y:+.3}", role.name);
+                }
                 assert!(max_step < 0.055, "{av_id} {}: step {max_step:.4} m", role.name);
                 assert!(max_wrist_deg < 110.0, "{av_id} {}: wrist twist {max_wrist_deg:.1} deg", role.name);
 
@@ -2324,6 +2333,7 @@ mod tests {
                         assert!(seam_err < 1e-4, "{av_id} sit-bench loop seam={seam_err:.6}");
                         let hip_y = 0.5 * (lhip.y + rhip.y);
                         assert!((0.48..0.57).contains(&hip_y), "{av_id} sit-bench hip_y={hip_y:.3}");
+                        if let Some(verts) = verts {
                         // Measure actual skinned glute / proximal-thigh contact over the bench slats (`z < hip.z + 0.22`).
                         let (pel_j, lt_j, rt_j) = (joint("Bip01 Pelvis") as u8, Side::Left.j("Thigh") as u8, Side::Right.j("Thigh") as u8);
                         let mut seat_skin_min = f32::MAX;
@@ -2350,6 +2360,7 @@ mod tests {
                         }
                         println!("    {av_id} sit-bench glute/thigh underside skin_y={seat_skin_min:.3}m (bench={BENCH_SEAT_HEIGHT_M:.3}m)");
                         assert!((BENCH_SEAT_HEIGHT_M - 0.030..=BENCH_SEAT_HEIGHT_M + 0.025).contains(&seat_skin_min), "{av_id} sit-bench seat contact {seat_skin_min:.3} m vs {BENCH_SEAT_HEIGHT_M:.3} m");
+                        }
                         assert!((lknee.y - lhip.y).abs() < 0.07, "{av_id} sit-bench thigh not horizontal (hip={:.3}, knee={:.3})", lhip.y, lknee.y);
                         assert!((lfoot.z - lknee.z).abs() < 0.09, "{av_id} sit-bench shin not vertical (knee.z={:.3}, foot.z={:.3})", lknee.z, lfoot.z);
                         assert!((82.0..104.0).contains(&kb_l) && (82.0..104.0).contains(&kb_r), "{av_id} sit-bench knees ({kb_l:.1}, {kb_r:.1})");

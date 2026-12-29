@@ -117,11 +117,58 @@ fn half_depth(full: f32, fitted: f32, wall: Option<f32>) -> f32 {
 /// own placed size, with its crown width kept and its depth held to the facade;
 /// off, the row and `size`.
 pub(super) fn sized(facts: &LibFacts, p: &Prop, row: usize) -> Option<(usize, [f32; 3])> {
-    let [width, height, depth] = size(facts, p)?;
-    Some(match survey_models::forms::shape(row, place(p), [height, width]) {
+    let [width, height, depth] = stature(size(facts, p)?, place(p));
+    // (`--tree-individual`) its own crown, and its form picked as for another tree
+    let ([width, height, depth], pick) = if eo_render::tree_individual::on() {
+        individual([width, height, depth], place(p))
+    } else {
+        ([width, height, depth], [height, width])
+    };
+    Some(match survey_models::forms::shape(row, place(p), pick) {
         Some(shape) => (shape.row_ref, shape.placed(height, width, depth)),
         None => (row, [width, height, depth]),
     })
+}
+
+/// (`--tree-individual`) The tree's own drawn size, and the height and width its form is picked
+/// for: crowns 0.75 to 1.3 as wide and 0.85 to 1.15 as tall as the record gives, one in twelve
+/// young or ailing (0.65), and the form of a tree up to a third taller or wider than itself, so
+/// neighbours of one species and trunk do not share a mesh. The depth toward a wall grows less.
+fn individual([width, height, depth]: [f32; 3], place: u64) -> ([f32; 3], [f32; 2]) {
+    let unit = |salt: u64| (((place ^ salt).wrapping_mul(0xd1b5_4a32_d192_ed03) >> 40) & 0xffff) as f32 / 65535.0;
+    let thin = if unit(1) < 0.083 { 0.65 } else { 1.0 };
+    let across = (0.75 + 0.55 * unit(2)) * thin;
+    let up = (0.85 + 0.30 * unit(3)) * thin;
+    let drawn = [width * across, height * up, depth * across.min(1.1)];
+    let pick = [drawn[1] * (0.72 + 0.56 * unit(4)), drawn[0] * (0.68 + 0.64 * unit(5))];
+    (drawn, pick)
+}
+
+/// (`--tree-stature`, off by default) Each tree its own height and crown width: the city's record
+/// gives a trunk diameter and the allometry the middle size for it, and trees of one diameter
+/// stand from about four fifths to six fifths of that. A hash of the tree's place, so it is the
+/// same tree at every distance.
+fn stature([width, height, depth]: [f32; 3], place: u64) -> [f32; 3] {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::args().rev().find(|a| tree_stature_accepts(a)).is_some_and(|a| a == "--tree-stature")) {
+        return [width, height, depth];
+    }
+    let [up, across] = stature_factors(place);
+    [width * across, height * up, depth * across]
+}
+
+/// The words every parser takes for [`stature`].
+pub(crate) fn tree_stature_accepts(s: &str) -> bool {
+    s == "--tree-stature" || s == "--no-tree-stature"
+}
+
+/// Height and width factors: height 0.78 to 1.2, the middle likeliest; width follows the height
+/// in part and varies by itself.
+fn stature_factors(place: u64) -> [f32; 2] {
+    let unit = |shift: u32| (place.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> shift & 0xffff) as f32 / 65535.0;
+    let mid = 0.5 * (unit(8) + unit(24));
+    let up = 0.78 + 0.42 * mid;
+    [up, (1.0 + 0.5 * (up - 1.0)) * (0.88 + 0.24 * unit(40))]
 }
 
 // The same tree at every distance: a hash of where it stands. The low bits
@@ -154,7 +201,24 @@ pub(super) fn model(facts: &LibFacts, p: &Prop, row: usize) -> Option<(u32, [f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_of_one_diameter_stands_uneven_but_within_the_allometry_s_spread() {
+        let row: Vec<[f32; 2]> = (0..400u64).map(stature_factors).collect();
+        let (lo, hi) = row.iter().fold((2.0f32, 0.0f32), |(l, h), f| (l.min(f[0]), h.max(f[0])));
+        assert!(lo >= 0.78 && lo < 0.9 && hi <= 1.2 && hi > 1.08, "{lo} {hi}");
+        assert!(row.iter().all(|f| (0.75..1.25).contains(&f[1])));
+    }
     use crate::props::Props2Args;
+
+    #[test]
+    fn individual_trees_of_one_record_differ() {
+        let row: Vec<_> = (0..200u64).map(|k| individual([6.0, 8.0, 6.0], k * 7919 + 3)).collect();
+        let widths = row.iter().map(|r| r.0[0]).fold((f32::MAX, f32::MIN), |(l, h), w| (l.min(w), h.max(w)));
+        assert!(widths.0 < 4.0 && widths.1 > 7.4, "{widths:?}");
+        assert!(row.windows(2).filter(|p| (p[0].1[0] - p[1].1[0]).abs() > 0.4).count() > 140, "neighbours pick other forms");
+        assert!(row.iter().all(|r| r.0[2] <= 6.0 * 1.1 + 1e-3));
+    }
 
     #[test]
     fn survey_models_require_one_placed_tree_and_one_confirmed_record() {

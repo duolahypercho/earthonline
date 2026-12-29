@@ -23,6 +23,11 @@ fn selected(pair: [&str; 2], args: &[String]) -> bool {
     crate::facade::last_switch(args, pair[0], pair[1])
 }
 
+/// Whether the room light brings the hits' cells: asked for, and the cells not refused by name.
+fn brought_by_rooms(rooms: bool, args: &[String]) -> bool {
+    rooms && !args.iter().any(|a| a == HIT_CACHE_SWITCHES[1])
+}
+
 #[cfg(test)]
 thread_local! {
     static SCOPED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
@@ -154,7 +159,15 @@ impl Experiment {
         Self::new(["--reflect-waves", "--no-reflect-waves"], REFLECT_WAVES_TOGGLE)
     }
 
-    pub(crate) fn hit_cache() -> Self { Self::cells(["--lumen-hit-cache", "--no-lumen-hit-cache"], HIT_CACHE_TOGGLE) }
+    /// `--rooms-by-traced-light` takes a room's fixed light away and counts on these cells for every
+    /// bounce after the first, so it brings them (`--no-lumen-hit-cache` still refuses).
+    pub(crate) fn hit_cache() -> Self {
+        #[allow(unused_mut)]
+        let mut it = Self::cells(["--lumen-hit-cache", "--no-lumen-hit-cache"], HIT_CACHE_TOGGLE);
+        #[cfg(not(test))]
+        { it.launched |= brought_by_rooms(crate::rooms_traced_light::asked(), process_args()); }
+        it
+    }
 
     pub(crate) fn reflect_hit_cache() -> Self { Self::cells(["--reflect-hit-cache", "--no-reflect-hit-cache"], REFLECT_HIT_CACHE_TOGGLE) }
 
@@ -194,7 +207,7 @@ pub(crate) fn culled_trace(mut source: String) -> String {
         "fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lp_lane: u32) {\n    lp_cull_mask(gid.xy / 8u, lp_lane);\n");
     swap(&mut source, "    let d = lp_direction(gid.xy % 8u);\n",
         "    if (!lp_cull_read(lp_lane)) { textureStore(rt_out_a, hp, vec4f(0.)); return; }\n    let d = lp_direction(gid.xy % 8u);\n");
-    source.push_str(crate::wgsl!("probe_cull.wgsl"));
+    source.push_str(&crate::thin_cloth::cull(crate::wgsl!("probe_cull.wgsl")));
     super::probe_filter::appended(super::jitter::appended(source))
 }
 
@@ -285,6 +298,13 @@ mod tests {
                 }));
             }
         }
+    }
+
+    #[test]
+    fn the_room_light_brings_the_cells_that_carry_its_later_bounces() {
+        assert!(brought_by_rooms(true, &["--rooms-by-traced-light".into()]));
+        assert!(!brought_by_rooms(true, &["--rooms-by-traced-light".into(), "--no-lumen-hit-cache".into()]));
+        assert!(!brought_by_rooms(false, &[]));
     }
 
     #[test]

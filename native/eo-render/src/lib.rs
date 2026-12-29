@@ -75,11 +75,16 @@ pub mod one_light_cache; // (`--one-light-cache`)
 pub mod sky_visibility; // (`--one-light-cache` bit 128)
 pub mod lamp_beams; // (`--car-lights`) the headlamps' beams from their lamp records
 pub mod lamps_once; // (`--listed-lamps-once`)
+pub mod true_sources_rooms; // (`--true-sources`, the rooms' share)
 pub mod storey_lamps; // (`--lamps-stay-on-their-storey`)
+pub mod surface_wear; // (`--deck-wear`, `--steel-plates`, `--station-wear`)
 pub mod model_lods; // (`--model-lods`)
+pub mod lens_detail; // (`--lens-detail`)
+pub mod far_wear; // (`--far-roofs`, `--far-walls`)
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
 pub mod fence_boards; // (`--fence-boards-vary`) a wooden fence's boards and joints differ as in photographs
+pub mod plain_stucco; // (`--plain-stucco`) a stucco coat without a groove at every storey
 pub mod thin_edges; // (`--thin-edges-keep-light`) no open sky on a surface one pixel wide
 pub mod probe_handover; // (`--probe-handover`) no step between the scene probe and the sky at roughness 0.5
 pub mod own_detail; // (`--own-detail`) no made-up detail over a material's own normal map
@@ -91,6 +96,12 @@ pub mod indoor_finish; // (`--indoor-finish`) no weather or street dirt in a roo
 pub mod lens_streaks; // (`--lens-streaks`) the anamorphic lens's long line through each lamp
 pub mod frontage_walk_tone; // (`--frontage-walk-tone`) one concrete from the kerb to the house
 pub mod lamp_kinds; // (`--lamp-kinds`)
+pub mod natural_sky; // (`--natural-twilight`, `--fog-billows`) the low sun's sky and the marine layer's top
+pub mod edge_history; // (`--edge-history`) silhouettes keep their history under a moving camera
+pub mod history_sharp; // (`--history-sharp`) sharp while the camera moves and after it stops
+pub mod lamp_air; // (`--true-lamp-air`) the lamps light the air that is there
+pub mod cloud_form; // (`--cloud-form`) unequal cloud lobes, soft rims, night clouds
+pub mod fog_sea; // (`--fog-sea`) a fog layer seen from above as a sea of billows
 pub mod lamp_maps_rest; // (`--idle-lamp-maps-rest`)
 pub mod sealed_rooms; // (`--sealed-rooms`)
 pub mod quiet_probe_faces; // (`--quiet-probe-faces`)
@@ -108,6 +119,9 @@ pub mod drs; // (`--dynamic-res`) zero-allocation closed-loop dynamic resolution
 pub mod facade; // facade
 pub mod far_box; // the far box's facade
 pub mod far_shadow; // the far sun shadow hook (lighting)
+mod probe_seal; // (`--true-sources`) probe reads with no floor
+pub mod sun_rule; // (`--sun-footprint`, `--sun-one-answer`)
+pub mod far_sun_shade; // (`--far-sun-shade`) hills' and buildings' shade past the cascades
 pub mod far_city; // the far layer's fallback draw path and the built city's switches
 pub mod ground2; // the open ground from the measured ground-green table
 pub mod groundcover; // the ground vegetation and hill rock (hooks beside the props')
@@ -117,7 +131,21 @@ pub mod hitch; // hitch
 pub mod hlod; // hlod
 pub mod hlod_bake; // hlod
 pub mod hlod_district; // hlod
-pub mod hlod_lights; // hlod
+pub mod hlod_lights;
+mod surface_age; // the CPU sums of `--paint-weather` and `--stucco-age`
+pub mod light_list; // the frame light list's two keeping rules, mirrored for tests
+pub mod true_sources; // (`--true-sources`) nothing glows by itself; the `lights_out` test
+pub mod far_shore_lights; // (`--far-shore-lights`) lamps on the far land // hlod
+pub mod people_surface; // (`--people-surface`) cloth that reflects as cloth, wet in rain
+pub mod animal_coats; // (`--animal-coats`) matte fur and feathers
+pub mod plate_blur; // (`--plate-blur`) no plate reads
+#[cfg(test)]
+mod street_sources_tests;
+mod street_retro;
+mod head_lamp; // (`--true-sources`) the low beam as the rule shapes it // (`--true-sources`) signs, plates and lane paint send a lamp's light back to it // (`--true-sources`) the street's and the cars' own light
+pub mod carried_history; // (`--carried-history`) what moves with the camera keeps its history
+pub mod far_cars; // (`--far-car-lights`) the far city's moving car lamps
+pub mod far_traffic; // the lanes `far_cars` draws, from the world's roads
 mod cove_canopy;
 pub mod impostor_bake; // (`--tree-impostors`) the distant trees' octahedral impostors' bake
 pub mod photoreal_trees; // (`--photoreal-impostors`) the Photoreal Trees add-on's species as stored impostors
@@ -131,6 +159,8 @@ pub mod kit_weld; // (`--weld-kit-vertices`)
 pub mod shopfront_door; // (`--enterable-houses`) a shop's street door
 pub mod enterable; // (`--enterable-houses`) a kit house's door and walk-in shell
 pub mod enterable_plans; // (`--house-plans`) a walk-in house's rooms from a floor-plan template
+#[cfg(test)]
+mod house_leak_tests;
 pub mod landmarks; // landmarks
 pub mod deck_rooms; // the landmark decks' rooms: the camera meter's room and the player on a deck (look uniform)
 pub mod light_shadow; // the lamp and headlight shadow hook (lighting)
@@ -140,8 +170,11 @@ mod pass_stamps; // timestamp pairs for the passes without a slot (`gpu_frame_de
 mod lazy_command_buffers;
 #[cfg(all(test, target_vendor = "apple"))]
 mod kept_residency_tests;
+#[cfg(test)]
+mod night_hold_tests; // (`--night-exposure`) no night frame burns
 #[cfg(all(test, unix))]
 mod finish_cost;
+pub mod car_fx; // skid marks, smoke, dust, sparks and glass round a driven car
 pub mod lab_smoke;
 pub mod lit_fog; // the lit fog hook (lighting)
 pub mod lumen_haze; // (`--lumen-haze`) street haze lit by the traced light, in the lit fog
@@ -183,9 +216,9 @@ mod patina_response_tests;
 pub mod occlusion; // occlusion
 pub mod pace;
 pub mod split_finish; // (`--split-finish`, opt-in) a frame's command buffers finished on worker threads
-pub mod people_hero; // (`--npc-hero`, `--player-dna`) the near-field hero people: skin, subsurface, eyes, hair, morphs, live poses
+pub mod people_hero; // (`--npc-hero`) the near-field hero people: skin, subsurface, eyes, hair, morphs, live poses
 pub mod people_hero_probe; // (`--npc-hero`) the hero's local street reflection and SH9 bounce probe
-pub mod people_strands; // (`--player-dna`) the digital humans' strand hair and its deep opacity map
+pub mod people_strands; // (`--strand-hair`) the digital humans' strand hair and its deep opacity map
 pub mod photo; // the photographic finish's post pass (`--photo-finish`, stage W4)
 pub mod photo_mode; // photo mode: depth of field and its finish
 pub mod cine_post; // the cinematic look's post pass (`--look cinematic`, stage L1)
@@ -207,6 +240,22 @@ pub mod props; // props
 pub mod props_lib; // props
 pub mod props_lib2;
 pub mod props_leaf_vein; // (`--leaf-venation`, opt-in) the leaves' venation programs by their rows' leaf types
+pub mod crown_form; // (`--crown-form`) lit and shaded leaf masses in a crown
+pub mod scattered_undersides; // (`--scattered-undersides`) rusty leaf faces here and there
+pub mod park_soil_tone; // (`--park-soil-tone`) no brick-red park earth
+pub mod crown_rim; // (`--crown-rim`) crowns open at their edges
+pub mod leaf_size; // (`--leaf-size`) leaves at a leaf's size close up
+pub mod leaf_glow; // (`--leaf-glow`) leaves lit through against the sun
+pub mod lawn_patches; // (`--lawn-patches`) stripes, clover, dry and worn patches
+pub mod lamp_leaves; // (`--lamp-leaves`) a crown under a lamp: its own shade, a leaf's colour
+pub mod twig_groups; // (`--twig-groups`) near leaf cards carried on twigs
+pub mod wild_slopes; // (`--wild-slopes`) wild hills seen from far off
+pub mod tree_individual; // (`--tree-individual`) no two street trees alike
+pub mod crown_shade; // (`--crown-shade`) a backlit crown dark inside, its limbs in shade
+pub mod bluff_relief; // (`--bluff-relief`) gullies and bushes with shadows on wild slopes
+#[cfg(test)]
+mod true_leaves_tests; // (`--true-sources`) no leaf returns more than it gets
+pub mod crown_gaps; // (`--crown-gaps`) sky through a crown of clumped leaves
 pub mod props_leaf_glint;
 pub mod props_yards; // the rear-yard fence's model (`--yard-detail`)
 pub mod props_page_cull; // (`--posed-page-cull`) the sun pages' own prop lists
@@ -214,6 +263,26 @@ pub mod shadow_local; // (`--local-shadow-updates`) a write drops only the sun p
 pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays not worth tracing
 pub mod drawn_ground; // (`--drawn-ground-plane`) the ground here from the drawn street
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
+pub mod room_bounce_mean; // (`--room-bounce-mean`) a room's hit cells average more bounce rays
+pub mod room_contact_shade; // (`--room-contact-shade`) small things in rooms shade the floor they stand on
+pub mod coat_ledger; // (`--coat-ledger`) the glaze and sheen of things in rooms keep the traced light
+pub mod ray_turf; // (`--ray-turf-tone`) the rays see a lawn in the colour it is drawn
+pub mod room_air; // (`--room-air`) no outdoor air between the eye and its room's walls
+pub mod room_shared_weights; // (`--room-shared-weights`) the gather weighs a shared probe cell as it was shared
+pub mod room_window_rays; // (`--room-window-rays`) a room's probes send a ray at its windows
+pub mod thin_cloth; // (`--thin-cloth-light`) a curtain lets part of the light behind it through
+pub mod bulb_light; // (`--bulb-light`) a plan's lamp gives its candela, all round
+pub mod room_light_frames; // (`--room-light-frames`) surfaces in rooms average the probes' light over more frames
+pub mod room_edge_light; // (`--room-edge-light`) a room's thin things and edges take traced light too
+pub mod room_base; // (`--interior-light`) one light for every interior, made one way
+pub mod ray_true_albedo; // (`--ray-true-albedo`) a ray's street hit has the drawn albedo
+pub mod room_sun_patch; // (`--room-sun-patch`) a room's hit cells look for the sun's patch
+pub mod room_cell_memory; // (`--room-cell-memory`) a room's hit cells hold more samples, sooner
+pub mod room_cell_blend; // (`--room-cell-blend`) a room's hit cells are small and read blended
+pub mod room_lamp_body; // (`--room-lamp-body`) a room lamp's own face is dark to gathering rays
+pub mod room_lamp_limit; // (`--room-lamp-limit`) a gathering ray's one hit on a lamp in a room has a ceiling
+pub mod room_smooth; // (`--room-smooth`) a wall in a room gets one smooth light
+pub mod rooms_traced_light; // (`--rooms-by-traced-light`) a room's light is what the rays bring, with no fixed light added
 pub mod rooms_reflect_rooms; // (`--rooms-reflect-rooms`) a rough face in a room with no probe slot reflects the room
 pub mod veg_family; // the vegetation families: every props render model's family, or not a plant (VEGETATION-PLAN V0)
 pub mod yards; // the rear yards' ground classes in the terrain's shader (`--yard-detail`)
@@ -247,10 +316,10 @@ pub mod room_glass; // (`--room-glass`) a clock's glass mirrors its room, not th
 pub mod room_pixels; // (`--room-pixels`) rooms behind glass filtered for this frame's pixels
 pub mod lamp_glow; // (`--no-lamp-glow`) a lamp's face at night and in mirrors
 pub mod indoor_white; // (`--indoor-white`) the camera's white in a room
+pub mod window_lit; // (`--one-window-rule`) the one lit-window rule, mirrored for the CPU
 pub mod building_hours; // who is where and which lamps are on by the hour, from published schedules
 pub mod window_habits; // (`--window-habits`) lamps, coverings and televisions as people keep them
 pub mod furnished_rooms; // (`--furnished-rooms`) the lived-in rooms behind the windows
-pub mod room_people; // (`--room-people`) the people in the rooms behind the windows
 pub mod window_identity; // (both) one window is one window at every distance
 pub mod one_camera; // (`--one-camera`, CA1) one metered camera with a plain response
 pub mod one_lawn; // (`--one-lawn`) the clump lawn and its ground as one canopy
@@ -301,6 +370,14 @@ pub mod lift_car; // (`--subway`) the running escalators' steps along their belt
 pub mod skyline_field; // citywide 2.5D skyline heightfield + horizon sky-vis / bent normal / distant sun shadows
 mod sky_reflect; // (`--screen-reflect`) the histories' mip chain (the reflect track)
 pub mod smooth_time; // the drawn hour following the clock (`--smooth-time`)
+pub mod still_water; // (`--still-water`) ponds and lagoons reflect as still water
+pub mod lit_rain; // (`--lit-rain`) rain lit by the lamps and headlamps beside it
+#[cfg(test)]
+mod water_pose_tests;
+pub mod water_columns; // (`--long-reflections`) the columns' lamps by wedge about the eye
+pub mod true_streaks; // (`--true-wet-streaks`) the lamps' streaks on a wet road
+pub mod long_reflections; // (`--long-reflections`) every lamp over water throws its column
+pub mod rain_beads; // (`--rain-beads`) drops on wet car paint
 pub mod street;
 pub mod street_render; // the street render fixes' kill switches (`--no-rt-near-streets`, `--no-street-asphalt-4k`, ...)
 pub mod structures; // grade-separated roads (`--structures`)
@@ -321,6 +398,8 @@ pub mod seabed;
 pub mod ocean_life;
 pub mod draw_ranges; // the fixed-slot lists drawn in conservative ranges
 pub mod water; // water
+pub mod water_line; // (`--water-line`) the lens crossing the surface
+pub mod bay_water; // (`--wave-reflections`, `--bay-colour`, `--sea-patches`)
 pub mod liquid; // unified camera-local 2D liquid shallow-water solver & phase memory
 pub mod surf; // the surf strip along the beaches
 pub mod farshore; // the far terrain
@@ -821,6 +900,8 @@ struct CullParams {
     /// reach, y the near sphere, z 1 to count them (bounds.rs).
     wide: [[f32; 4]; 6],
     guard: [f32; 4],
+    /// x the frame's reach (`lens_detail`).
+    reach: [f32; 4],
 }
 
 /// The sun-shadow lists' key: what the cascades were fitted for.
@@ -1291,6 +1372,8 @@ pub struct Renderer {
     pub index_capacity: u32,
     /// Kit LOD radii (see `CullParams::kit`).
     pub kit_radii: [f32; 4],
+    /// (`--lens-detail`) what the buildings' bands are multiplied by this frame.
+    pub reach: lens_detail::Reach,
     /// Street LOD radii (see `CullParams::street`).
     pub street_radii: [f32; 4],
     /// moving things (cars, people, the player), attached once their library is loaded.
@@ -1333,6 +1416,8 @@ pub struct Renderer {
     pub hlod: std::sync::OnceLock<hlod::HlodGpu>,
     /// the far street lamps by night (stage 3) and the distant trees (stage 4).
     pub hlod_lights: std::sync::OnceLock<hlod_lights::FarLights>,
+    /// (`--far-car-lights`) none without the switch.
+    pub far_cars: std::sync::OnceLock<far_cars::FarCars>,
     pub hlod_trees: std::sync::OnceLock<hlod_trees::FarTrees>,
     /// the lighting additions' hooks (`look.options.lighting` says which are
     /// on) and their own timestamp set (`set_lighting_timestamps`).
@@ -2887,6 +2972,7 @@ impl Renderer {
             vertex_capacity,
             index_capacity,
             kit_radii: kit::DEFAULT_KIT_RADII,
+            reach: Default::default(),
             street_radii: street::DEFAULT_STREET_RADII,
             agents: std::sync::OnceLock::new(), // agents
             props: std::sync::OnceLock::new(),  // props
@@ -2909,6 +2995,7 @@ impl Renderer {
             hlod_flags_buf,                         // hlod
             hlod: std::sync::OnceLock::new(),       // hlod
             hlod_lights: std::sync::OnceLock::new(), // hlod
+            far_cars: std::sync::OnceLock::new(),
             hlod_trees: std::sync::OnceLock::new(),  // hlod
             far_shadow: far_shadow::FarShadowGpu::new(d, far_shadow::scene_heights(&objects)), // lighting
             ambient: ambient::AmbientGpu::new(d),
@@ -3409,6 +3496,18 @@ impl Renderer {
         });
         let b = l.bytes;
         let _ = self.hlod_lights.set(l);
+        b
+    }
+
+    /// (`--far-car-lights`) the far city's moving car lamps on `lanes` (once,
+    /// after `attach_far_lights`, whose pass draws them). Returns the bytes allocated.
+    pub fn attach_far_cars(&self, ctx: &GpuContext, lanes: &[far_cars::FarLane]) -> u64 {
+        if !far_cars::on() || self.far_cars.get().is_some() || self.hlod_lights.get().is_none() {
+            return 0;
+        }
+        let c = far_cars::FarCars::new(&ctx.device, &self.draw_bgl, self.look.main_bind_group_layout(), self.sample_count, self.debug_ids, lanes);
+        let b = c.bytes;
+        let _ = self.far_cars.set(c);
         b
     }
 
@@ -4037,7 +4136,7 @@ impl Renderer {
         self.look.set_portrait_dof(target);
     }
 
-    /// (`--player-dna`) Upload the cooked `.eohair` strand grooms to the hero renderer.
+    /// (`--strand-hair`) Upload the cooked `.eohair` strand grooms to the hero renderer.
     pub fn upload_strand_grooms(&self, grooms: &[eo_agents::HeroStrandGroom]) {
         if let Some(a) = self.agents.get() {
             a.upload_hero_strand_grooms(grooms);
@@ -4119,7 +4218,7 @@ impl Renderer {
         }
     }
 
-    /// build the surf strip over the beaches' strips (once, after the water; drawn with `EO_SURF=1`).
+    /// build the surf strip over the beaches' strips (once, after the water; drawn with `--surf-strip`).
     pub fn attach_surf(&self, ctx: &GpuContext, strips: &[eo_water::surf_strip::Strip]) -> u64 {
         match self.water.get() {
             Some(w) if self.surf.get().is_none() && surf::enabled() && !strips.is_empty() => {
@@ -4585,6 +4684,10 @@ impl Renderer {
         if let Some(m) = &self.model_lods && m.frame(queue, self.look.out_size().1) {
             self.shadow_write("model levels", true);
         }
+        let reach = if city_view { self.reach.frame(self.look.out_size().1, cam.fov_y_deg) } else { self.reach.now() };
+        if let Some(h) = self.hlod.get() {
+            h.set_reach(reach);
+        }
         let params = CullParams {
             planes,
             cam: [cam.eye.x, cam.eye.y, cam.eye.z, TERRAIN_LOD_DISTANCE_M],
@@ -4593,10 +4696,10 @@ impl Renderer {
             group_count: self.group_count,
             blend_base: self.object_count,
             blend_first: self.blend_first,
-            hlod_enter: self.hlod_enter_m,
-            hlod_exit: self.hlod_exit_m,
+            hlod_enter: self.hlod_enter_m * reach,
+            hlod_exit: self.hlod_exit_m * reach,
             volume_classes: u32::from(self.volume_classes),
-            kit: self.kit_radii,
+            kit: self.kit_radii.map(|r| r * reach),
             street: self.street_radii,
             view_proj: vp.to_cols_array_2d(),                           // occlusion
             occ: [
@@ -4612,6 +4715,7 @@ impl Renderer {
             // w: underground roof cutoff (0 = disabled; non-zero = reject objects with o.min.y > guard.w).
             wide: if self.bounded { frustum_planes(bounds::ViewKey::widened(cam).view_proj()).map(|p| p.to_array()) } else { [[0.0; 4]; 6] },
             guard: [cam.far + ring_margin, bounds::NEAR_M, self.bounded as u32 as f32, self.look.sky.underground_roof_cut_y()],
+            reach: [reach, 0.0, 0.0, 0.0],
         };
         if let Some(b) = &self.shadow_casters {
             b.lock().unwrap().begin_frame();
@@ -4621,10 +4725,10 @@ impl Renderer {
             let rules = &eo_landmarks::LandmarksJs::get().rules;
             b.lock().unwrap().set_view(shadow_bounds::keep::View {
                 eye: [cam.eye.x, cam.eye.y, cam.eye.z],
-                kit: self.kit_radii,
+                kit: self.kit_radii.map(|r| r * reach),
                 street: self.street_radii,
-                hlod: [self.hlod_enter_m, self.hlod_exit_m],
-                landmark: [rules.near_m as f32, rules.hysteresis_m as f32],
+                hlod: [self.hlod_enter_m * reach, self.hlod_exit_m * reach],
+                landmark: [rules.near_m as f32 * reach, rules.hysteresis_m as f32],
             });
         }
         // (no multi-draw-indirect-count) the blocks of slots this frame's cull can fill.
@@ -4648,6 +4752,9 @@ impl Renderer {
             && let Some(l) = self.hlod_lights.get()
         {
             l.update(queue, cam.fov_y_deg, self.look.render_size().1, true); // stage 3
+        }
+        if let Some(c) = self.far_cars.get() {
+            c.update(queue, cam.fov_y_deg, self.look.render_size().1, self.look.sky.world_time(), self.look.time_of_day());
         }
         if let Some(t) = self.hlod_trees.get() {
             t.set_counted_active(!ug.no_sky_portal);
@@ -4811,7 +4918,8 @@ impl Renderer {
             } else {
                 motion_blur::TAPS_HIGH
             };
-            mb.update(queue, cam, out_size, motion_blur::MotionBlurParams { enabled, taps, ..Default::default() });
+            let shutter_scale = motion_blur::shutter_scale();
+            mb.update(queue, cam, out_size, motion_blur::MotionBlurParams { enabled, taps, shutter_scale, ..Default::default() });
             if let Some(t) = self.agents.get().and_then(|a| a.turning.as_ref()).filter(|_| enabled) {
                 mb.set_wheels(queue, &t.wheels(cam, out_size));
             }
@@ -5984,6 +6092,9 @@ impl Renderer {
                         // stage 3, the far lamps over the sky and the city (with water: after the water pass).
                         self.look.bind_main(&mut pass);
                         l.draw(&mut pass, active_depth);
+                        if let Some(c) = self.far_cars.get() {
+                            c.draw(&mut pass);
+                        }
                     }
                 }
                 if use_blend_rt && std::ptr::eq(pipeline, active_blend) {
@@ -6490,7 +6601,10 @@ impl Renderer {
                     }
                     comp.encode_path_trace_full(enc, active_depth, &hdr, pt_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts);
                 }
-                _ => comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts),
+                _ => {
+                    comp.set_room_shade(self.rt_contact.as_ref().and_then(|c| c.room_shade()));
+                    comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts)
+                }
             }
             // (`--drop-replaced-light`) the old light the composite kept, where a near shader left it out
             if let Some((b, _, frame)) = &bins {
@@ -6607,6 +6721,9 @@ impl Renderer {
                     pass.set_bind_group(0, &draw_bg, &[]);
                     self.look.bind_main(pass);
                     l.draw(pass, active_depth);
+                    if let Some(c) = self.far_cars.get() {
+                        c.draw(pass);
+                    }
                 }
                 if fold_wires && rest_meas & 32 == 0 {
                     if let Some(p) = self.props.get() {

@@ -42,16 +42,8 @@ fn bodies_are_kept_apart_and_out_of_vehicles() {
 /// height, the left limbs on the left), each a body part's size.
 #[test]
 fn contact_anchors_stand_where_the_body_is() {
-    if std::env::var_os(eo_agents::rocketbox::ROOT_ENV).is_none() {
-        eprintln!("no copy at {}; skipped", eo_agents::rocketbox::ROOT_ENV);
-        return;
-    }
-    let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-    let people = eo_agents::library::PeopleSource::from_env();
-    // the shared cache when there is one (a cook from the GLBs takes minutes), with the hyper tier's far bodies
-    let cache = eo_assets::default_cache_dir();
-    let opts = eo_agents::library::CookOptions { far_body: true, ..Default::default() };
-    let mut lib = eo_agents::library::Library::load_opts(&repo, Some(&cache), &people, opts).unwrap();
+    let Some(root) = crate::hero_rig::actor_pack() else { return };
+    let mut lib = crate::hero_rig::attach_actor(eo_agents::library::Library::default(), &root);
     let bones = lib.bones.len();
     let pads: Vec<[u32; 4]> = lib.models.iter().map(|m| m.pad).collect();
     assert!(pads.iter().all(|p| *p == [0; 4]), "nothing before");
@@ -159,15 +151,8 @@ fn capsules_fit_a_limbs_surface() {
 /// either side), each its part's size, appended after the matrices.
 #[test]
 fn body_capsules_stand_where_the_body_is() {
-    if std::env::var_os(eo_agents::rocketbox::ROOT_ENV).is_none() {
-        eprintln!("no copy at {}; skipped", eo_agents::rocketbox::ROOT_ENV);
-        return;
-    }
-    let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-    let people = eo_agents::library::PeopleSource::from_env();
-    let cache = eo_assets::default_cache_dir();
-    let opts = eo_agents::library::CookOptions { far_body: true, ..Default::default() };
-    let mut lib = eo_agents::library::Library::load_opts(&repo, Some(&cache), &people, opts).unwrap();
+    let Some(root) = crate::hero_rig::actor_pack() else { return };
+    let mut lib = crate::hero_rig::attach_actor(eo_agents::library::Library::default(), &root);
     let bones = lib.bones.len();
     eo_agents::people::add_capsule_anchors(&mut lib);
     let n = eo_agents::people::CAPSULE_JOINTS.len();

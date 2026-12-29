@@ -504,6 +504,9 @@ struct State {
     copy: bool,
     fft_ever: bool,
     near_waterline: bool,
+    /// (`--water-line`) the sheet draining off the port, and its age this frame (s)
+    drain: crate::water_line::Drain,
+    drain_age: f64,
     /// All water is past the fog's far end this frame: nothing drawn.
     fogged: bool,
     /// The reach's extra run south (m; 0, or `CINEMATIC_SOUTH_REACH_M` under the cinematic look).
@@ -721,6 +724,15 @@ pub fn set_spray_on(on: bool) {
 
 fn spray_on() -> bool {
     SPRAY_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static BAY_WIND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The wind the bay's sea is drawn with: speed (m/s) and the direction the air
+/// moves (radians, x toward z). Calm until a sea state is in force.
+pub(crate) fn bay_wind() -> [f32; 2] {
+    let v = BAY_WIND.load(std::sync::atomic::Ordering::Relaxed);
+    [f32::from_bits((v >> 32) as u32), f32::from_bits(v as u32)]
 }
 
 fn sea_override() -> Option<eo_water::waves::SeaState> {
@@ -966,7 +978,7 @@ impl WaterGpu {
 /// underwater medium (even in default `--quality medium` / `!o.water_optics`)
 /// and layers full `--water-optics` / `--dive-*` features on top when enabled.
 pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String {
-    let draw_src = format!("{common}\n{}\n{}\n{}\n{}\n{}", crate::look::look_common_source(), crate::wgsl!("sky_light_core.wgsl"), crate::look::LOOK_EXT_WGSL, crate::look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl")) + crate::wgsl!("water_spray.wgsl") + "\n" + &crate::far_shadow::WGSL + "\n" + &crate::probe_grid::wgsl(true); // + the spray, the cloud shadow and the fog depth; + group 1 bindings 12-18; + the far sun shadow map's lookup and the probe grid's (lighting)
+    let draw_src = format!("{common}\n{}\n{}\n{}\n{}\n{}", crate::look::look_common_source(), &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")), crate::look::LOOK_EXT_WGSL, crate::look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl")) + crate::wgsl!("water_spray.wgsl") + "\n" + &crate::far_shadow::WGSL + "\n" + &crate::probe_grid::wgsl(true); // + the spray, the cloud shadow and the fog depth; + group 1 bindings 12-18; + the far sun shadow map's lookup and the probe grid's (lighting)
     let opt = o.water_optics;
     let response = if crate::look::shader_features().scene_tonemap {
         crate::hyper_tonemap::wgsl(true)
@@ -978,6 +990,7 @@ pub(crate) fn draw_source(common: &str, o: &crate::look::LookOptions) -> String 
     // + baseline vs full underwater optics constants, display transforms (look.rs `DISPLAY_SHADER`, camera look at group 0 bindings 16, 17)
     draw_src + &format!("\nconst UW_CLEAR_WATER: bool = {};\nconst UW_WAVE_OPTICS: bool = {};\n", o.clear_water, o.wave_optics)
         + &format!("const UW_OPTICS: bool = {};\nconst UW_DEPTH_EXPOSURE: bool = {};\nconst UW_DIVE_DETAIL: bool = {};\nconst UW_COASTAL_HABITAT: bool = {};\nconst UW_DIVE_DAYLIGHT: bool = {};\n", opt, opt && o.dive_exposure, opt && o.dive_detail, opt && o.coastal_habitat, opt && o.dive_daylight)
+        + &format!("const UW_WATER_LINE: bool = {};\n", crate::water_line::on())
         + &format!("const UW_SHADE: bool = {};\nconst UW_CLOUD_SHADOW: bool = {};\nconst UW_SILT_PATCHES: bool = {};\nconst UW_MENISCUS: bool = {};\nconst UW_DEBUG: u32 = {}u;\n", opt && uw_fx_on(UW_FX_SHADE), opt && uw_fx_on(UW_FX_CLOUD_SHADOW), opt && uw_fx_on(UW_FX_SILT_PATCHES), uw_fx_on(UW_FX_MENISCUS), uw_debug())
         // (water-look) the in-water light field, the dive's meter, the motes and the shafts, and the bay's water (eo-water `dive`)
         + &format!("const UW_RADIANCE: bool = {};\nconst UW_METER: bool = {};\nconst UW_MOTES: bool = {};\nconst UW_SHAFTS: bool = {};\nconst UW_KELP_FOREST: bool = {};\n", opt && uw_fx_on(UW_FX_RADIANCE), opt && uw_fx_on(UW_FX_METER), opt && uw_fx_on(UW_FX_MOTES), opt && uw_fx_on(UW_FX_SHAFTS), opt && (o.habitat_env & crate::ocean_life::ENV_KELP_FOREST != 0)) + &eo_water::dive::wgsl_constants()
@@ -995,7 +1008,7 @@ pub(crate) fn velocity_source(common: &str) -> String {
     format!(
         "{common}\n{}\n{}\n{}\n{}",
         crate::look::look_common_source(),
-        crate::wgsl!("sky_light_core.wgsl"),
+        &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
         crate::look::LOOK_EXT_WGSL,
         crate::look::sf_select(crate::wgsl!("water_velocity.wgsl")),
     )
@@ -1033,7 +1046,11 @@ fn common_source_with_reprojection(cove_detail: bool, bits: ShaderBits, reprojec
         uw_fx_on(UW_FX_CAUSTIC_DETILE),
         crate::look::shader_features().liquid_physics
     ) + &format!("const W_PROFILES: bool = {};\nconst W_REPROJECT: bool = {reproject};\n", bits.features & FEAT_PROFILES != 0)
+        + &format!("const W_FAR_LAMP_WATER: bool = {};\n", crate::far_shore_lights::on())
+        // (the far lamps' columns are drawn by position: sky_fx.wgsl `far_column_vs`)
+        + &format!("const W_LAMP_COLUMNS: bool = {};\n", crate::far_shore_lights::on() && crate::long_reflections::on())
         + &eo_water::profiles::wgsl_constants()
+        + &crate::bay_water::wgsl_constants()
         + &format!("\nconst WC_FILTER: bool = {};\nconst WC_SHORTEST_M: f32 = {:.8};\n", uw_fx_on(UW_FX_CAPILLARY_FILTER), eo_water::waves::CUT_M[eo_water::waves::CASCADES])
         + crate::wgsl!("water_capillary.wgsl")
         + "\n" + crate::wgsl!("water_foam.wgsl")
@@ -1479,6 +1496,8 @@ impl WaterGpu {
                 // (`FEAT_FOAM_LACE`, `--no-water-foam-lace`) mipmapped procedural ocean foam atlas
                 entry(22, fs, tex(filt, wgpu::TextureViewDimension::D2Array)),
                 // (dry hulls) the floating hulls near the camera (water.wgsl `w_hulls`)
+                // (`--long-reflections`) the lamps in the sea (water.wgsl `w_lamp_light`)
+                entry(25, fs, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }),
                 entry(30, fs, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
         ];
         // (submerged camera) always bind the camera look's table and sampler (look_camera.wgsl),
@@ -1603,6 +1622,8 @@ impl WaterGpu {
                 copy: false,
                 fft_ever: false,
                 near_waterline: false,
+                drain: Default::default(),
+                drain_age: 0.0,
                 fogged: false,
                 south_m: 0.0,
                 active: false,
@@ -1843,6 +1864,8 @@ impl WaterGpu {
         st.h0_behind = true;
         st.sea_key = Some(key);
         st.plan_gpu = Some(PlanGpu::of(&plan));
+        let bay = &plan.state.bay;
+        BAY_WIND.store(u64::from((bay.u10 as f32).to_bits()) << 32 | u64::from((bay.dir as f32).to_bits()), std::sync::atomic::Ordering::Relaxed);
         st.plan = Some(plan);
         st.init = true;
         st.plan_moved = true;
@@ -2051,6 +2074,16 @@ impl WaterGpu {
                 && mapped_ocean.map(|v| v.wet).unwrap_or_else(||field.signed_at(cam.eye.x as f64, cam.eye.z as f64) > 0.0)
         });
         st.near_waterline = near_sea || inland.is_some();
+        // (`--water-line`) still and mean levels: a passing crest moves the
+        // moment a little, and the sheet is drawn on dry pixels alone
+        if crate::water_line::on() {
+            let under = match inland {
+                Some(lake) => lake.submerged(cam),
+                None => near_sea && cam.eye.y < sea + crate::water_line::PORT_M,
+            };
+            st.drain_age = st.drain.age(under, cam.eye, time);
+            crate::water_line::set_age(st.drain_age as f32);
+        }
         let recent = st.always || near_sea
             || match st.seen {
                 Some(s) => frame.saturating_sub(s) <= SEEN_HOLD_FRAMES,
@@ -2192,7 +2225,8 @@ impl WaterGpu {
                 tr[3] = (eo_water::transport::enabled() & eo_water::transport::ACTION != 0) as u32 as f32;
                 tr
             },
-            particles: st.particles,
+            // (`--water-line`) z: the sheet's age (s), 0 none
+            particles: [st.particles[0], st.particles[1], st.drain_age as f32, crate::bay_water::foam_lace()],
             near_water: st.near_water.as_ref().map_or([[0.; 4]; eo_water::near_water::COUNT], |w| w.cells),
             inland: inland.map_or([0.0; 4], |v| [v.level, v.bank, v.openness, v.floor]),
             inland_bed: inland.map_or([0.0; 4], |v| [v.albedo[0], v.albedo[1], v.albedo[2], InlandView::lens_fraction(cam)]),
@@ -2431,6 +2465,7 @@ impl WaterGpu {
                         wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(look.sky.atmo_tables().1) },
                         wgpu::BindGroupEntry { binding: 13, resource: self.draw_buf.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 14, resource: ppr_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 25, resource: look.sky.column_buffer().as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&self.expo_view) },
                         wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&self.extra_view) },
                         wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::Sampler(&self.clamp) },
@@ -3240,7 +3275,7 @@ fn check_mirror() {
             ("aaa_high", ShaderFeatures { aaa_buildings: u32::MAX, ..ShaderFeatures::ALL }, true),
         ] {
             let src = look::with_shader_features(features, || {
-                format!("{common}\n{}\n{}\n{}\n{}\n{}", look::look_common_source(), crate::wgsl!("sky_light_core.wgsl"), look::LOOK_EXT_WGSL, look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl"))
+                format!("{common}\n{}\n{}\n{}\n{}\n{}", look::look_common_source(), &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")), look::LOOK_EXT_WGSL, look::sf_select(crate::wgsl!("water.wgsl")), crate::wgsl!("water_surf.wgsl"))
                     + crate::wgsl!("water_spray.wgsl") + "\n" + &crate::far_shadow::WGSL + "\n" + &crate::probe_grid::wgsl(true)
             });
             assert_eq!(src.contains("fn w_rip2"), expect_aaa, "{label}: AAA water block presence mismatch");
@@ -3322,6 +3357,29 @@ fn check_mirror() {
     }
 
     #[test]
+    fn the_cloud_dome_stays_off_the_low_mirror_and_its_layout_has_no_seam() {
+        let water = crate::wgsl!("water.wgsl");
+        assert!(water.contains("const W_DOME_UP: vec2<f32> = vec2<f32>(0.15, 0.35);"));
+        // water.wgsl `w_hemi_oct_encode` then sky_clouds.wgsl `vc_hemi_oct_decode`
+        let round = |d: glam::Vec3| {
+            let du = glam::Vec3::new(d.x, d.y.max(0.004), d.z).normalize();
+            let k = (du.x.abs() + du.y.abs() + du.z.abs()).max(1e-5);
+            let (px, pz) = (du.x / k, du.z / k);
+            let uv = (((px + pz) * 0.5 + 0.5), ((px - pz) * 0.5 + 0.5));
+            let (ox, oy) = (uv.0 * 2.0 - 1.0, uv.1 * 2.0 - 1.0);
+            let (x, z) = (0.5 * (ox + oy), 0.5 * (ox - oy));
+            glam::Vec3::new(x, (1.0 - x.abs() - z.abs()).max(0.004), z).normalize()
+        };
+        for el in [0.02_f32, 0.15, 0.35, 0.8] {
+            for step in 0..720 {
+                let a = (step as f32 * 0.5).to_radians();
+                let d = glam::Vec3::new(a.sin() * (1.0 - el * el).sqrt(), el, -a.cos() * (1.0 - el * el).sqrt());
+                assert!(round(d).dot(d) > 0.9999, "az {step} el {el}: {:?} != {d:?}", round(d));
+            }
+        }
+    }
+
+    #[test]
     fn foam_lace_shaders_and_atlas_validate_on_and_off() {
         use wgpu::naga;
         // Validate both water.wgsl and surf.wgsl with FEAT_FOAM_LACE and FEAT_AERIAL_OCEAN on and off.
@@ -3330,10 +3388,18 @@ fn check_mirror() {
             ("foam_bubbles_on", FEAT_ALL | FEAT_BUBBLES),
             ("foam_lace_off", FEAT_ALL & !FEAT_FOAM_LACE),
             ("aerial_ocean_off", FEAT_ALL & !FEAT_AERIAL_OCEAN),
+            ("far_lamps_lit", FEAT_ALL), // --far-shore-lights on
+            ("true_sources", FEAT_ALL),  // --true-sources on
         ] {
+            let true_on = |src: String| if label == "true_sources" { src.replace("const TRUE_SOURCES: bool = false;", "const TRUE_SOURCES: bool = true;") } else { src };
             let bits = ShaderBits { features, parts: eo_water::switches::ALL, debug: 0.0, optics: false };
-            let common = common_source(false, bits);
-            let water_src = draw_source(&common, &look::LookOptions::default());
+            let mut common = common_source(false, bits);
+            if label == "far_lamps_lit" {
+                let off = "const W_FAR_LAMP_WATER: bool = false;";
+                assert!(common.contains(off), "the switch is off by default");
+                common = common.replacen(off, "const W_FAR_LAMP_WATER: bool = true;", 1);
+            }
+            let water_src = true_on(draw_source(&common, &look::LookOptions::default()));
             let wm = naga::front::wgsl::parse_str(&water_src).unwrap_or_else(|e| panic!("water {label}: {}", e.emit_to_string(&water_src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&wm)
@@ -3341,7 +3407,7 @@ fn check_mirror() {
             let surf_src = format!(
                 "{common}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
                 look::look_common_source(),
-                crate::wgsl!("sky_light_core.wgsl"),
+                &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
                 look::LOOK_EXT_WGSL,
                 look::sf_select(crate::wgsl!("water.wgsl")),
                 crate::wgsl!("water_surf.wgsl"),
@@ -3349,6 +3415,8 @@ fn check_mirror() {
                 crate::far_shadow::WGSL,
                 crate::probe_grid::wgsl(true),
             );
+            let surf_src = true_on(surf_src);
+            assert_eq!(surf_src.contains("const TRUE_SOURCES: bool = true;"), label == "true_sources");
             let sm = naga::front::wgsl::parse_str(&surf_src).unwrap_or_else(|e| panic!("surf {label}: {}", e.emit_to_string(&surf_src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                 .validate(&sm)

@@ -24,6 +24,7 @@ pub mod retail_strip;
 pub mod soma_warehouse;
 pub mod stucco_row;
 pub mod victorian_row;
+pub mod victorian_ornament;
 
 /// The spec for an archetype id, its window module drawn per building
 /// (typology.rs; `EO_FACADE_TYPOLOGY=off`: as the port writes it).

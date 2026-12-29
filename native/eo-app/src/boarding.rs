@@ -685,7 +685,15 @@ impl Transfer {
             } else {
                 (edge + side * 0.46, if side * seat.x < 0.0 { f64::from(hinge[2]) * scale - 0.4 } else { seat.z + 0.10 })
             };
-            car.datum(world) + car.pose(world).1 * DVec3::new(x, 0.0, z)
+            let at = |x| car.datum(world) + car.pose(world).1 * DVec3::new(x, 0.0, z);
+            // Only widen the stance if the capsule cannot stand by the handle.
+            // A box or mirror can project beyond an inset door.
+            let clear = car.spec.width * 0.5 + eo_player::tuning::capsule::RADIUS_M + 0.03;
+            if (0.0..clear).contains(&(x * side)) && player.vehicle_footing(world, index, at(x)).is_none() {
+                at(side * clear)
+            } else {
+                at(x)
+            }
         };
         // (`--car-openings`) in by the side the walker stands on; out by the driver's, or across
         // when something stands against it
@@ -1152,9 +1160,10 @@ mod tests {
         let scale = eo_data::groundscale::people();
         let climb = Climb { edge, outward, brace: edge + outward * (f64::from(occupants::climb::BOARDING_GRIP_DEPTH) * scale) };
         let from = (gate + outward * 1.20).with_y(-0.40);
-        let lib = eo_agents::game_people::library(&repo, CookOptions::default()).unwrap();
+        let Some(lib) = crate::corridor_life::test_residents(&repo,
+            CookOptions { vehicle_poses: true, ..Default::default() }) else { return };
         let yaw = yaw_of(-outward, 0.0);
-        let mut person = GpuAgent { model: lib.meta.player_model, rot: glam::Quat::from_rotation_y(yaw as f32).to_array(), scale: scale as f32, ..Default::default() };
+        let mut person = GpuAgent { model: lib.meta.player_model, rot: glam::Quat::from_rotation_y(yaw as f32).to_array(), scale: lib.meta.model_scale(lib.meta.player_model) as f32, ..Default::default() };
         let mut lowest_crossing = (f64::INFINITY, 0, "");
         let (mut supported, mut longest_support) = (0, 0);
         for tick in 0..=103 {

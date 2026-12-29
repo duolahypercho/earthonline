@@ -331,7 +331,7 @@ impl Haze {
         let on = |b: bool| if b && source.is_some() { 1.0 } else { 0.0 };
         let part = |toggle| on(crate::lab::toggle_bool(toggle, true));
         // LhzParams: whether it is drawn and its extinctions, then its parts
-        let parts = [on(beams), part("lumen_haze_far"), part("lumen_haze_walls"), 0.0];
+        let parts = [on(beams), part("lumen_haze_far"), part("lumen_haze_walls"), crate::natural_sky::far_haze_cut()];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[[on(true), clear, mist, thick], parts]));
     }
 

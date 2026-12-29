@@ -1,0 +1,47 @@
+{
+ "note": "San Francisco towers with a sourced lit top (read by eo-render far_wear.rs under --real-crowns). A tower with no source is left dark. x, z: world metres, from public/data/sf/sf-city.json's footprint; INFERRED: colour values read as typical LED tones.",
+ "towers": [
+  {
+   "name": "Salesforce Tower",
+   "x": null,
+   "z": null,
+   "colour_srgb": null,
+   "top_m": 40.0,
+   "when": "every evening",
+   "drawn_by": "its landmark model (the LED sculpture)",
+   "floors": "a nine-storey light sculpture on the top floors",
+   "source": "https://en.wikipedia.org/wiki/Salesforce_Tower"
+  },
+  {
+   "name": "Transamerica Pyramid",
+   "x": null,
+   "z": null,
+   "colour_srgb": [
+    235,
+    235,
+    225
+   ],
+   "top_m": 65.0,
+   "when": "every night; the brighter top beacon only in the winter holidays, on 4 July and on 11 September",
+   "floors": "the cap above the occupied floors, lit from within",
+   "drawn_by": "its model",
+   "source": "https://en.wikipedia.org/wiki/Transamerica_Pyramid"
+  },
+  {
+   "name": "One Rincon Hill South Tower",
+   "x": 2391.0,
+   "z": -888.0,
+   "radius_m": 60.0,
+   "colour_srgb": [
+    255,
+    176,
+    64
+   ],
+   "top_m": 6.0,
+   "when": "all night; amber for unchanged weather (red warmer, blue colder, green rain)",
+   "floors": "a band of 25 floodlights on the crown",
+   "drawn_by": "this table, where the far layer draws the tower",
+   "source": "https://en.wikipedia.org/wiki/One_Rincon_Hill"
+  }
+ ]
+}

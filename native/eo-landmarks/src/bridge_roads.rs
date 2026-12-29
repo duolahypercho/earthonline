@@ -65,6 +65,21 @@ pub(crate) fn median(
     median_profile(mesh, ends, ca, colour, ring);
 }
 
+/// (`--zip-barrier`, off unless asked; the last form wins) The Golden Gate's
+/// movable median as installed in January 2015: the District's profile (the
+/// standards table `golden-gate-moveable-median`), which the renderer draws as
+/// separate hinged units of the table's length.
+pub fn zip_barrier() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::args().fold(false, |v, a| match a.as_str() {
+            "--zip-barrier" => true,
+            "--no-zip-barrier" => false,
+            _ => v,
+        })
+    })
+}
+
 pub(crate) fn median_profile(
     mesh: &mut MeshArrays,
     ends: [bool; 2],
@@ -73,7 +88,7 @@ pub(crate) fn median_profile(
     ring: impl Fn(f64, f64) -> [V3; 4],
 ) {
     let body = ca.k_width;
-    if !crate::golden_gate::approach_finish() {
+    if !(crate::golden_gate::approach_finish() || zip_barrier()) {
         mesh.hexahedron(ring(0., body), ring(1., body), colour, NO_BOTTOM);
         return;
     }

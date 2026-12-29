@@ -529,7 +529,7 @@ pub(super) fn run(
                 rt.parked = p.parked_agents(rt.lib.as_deref(), cam.eye).to_vec();
             }
             if let Some(rt) = agents_rt.as_mut() {
-                rt.set_player_with_car_access(visual, &player, &cw, true, dt, None);
+                rt.set_player(visual, &player, &cw, true, dt);
                 let d = cam.forward();
                 rt.pump(ctx, renderer, [feet.x, feet.z, f64::from(d.x.atan2(d.z))], dt);
             }

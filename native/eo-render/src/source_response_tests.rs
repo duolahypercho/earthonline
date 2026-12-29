@@ -31,6 +31,7 @@ fn source_response_gpu_passive_surfaces_respond_to_incident_light_only() {
         }
         // the sign's fill reads the aged-signs switch (`--aged-signs`), a feature constant.
         src += f.wgsl().lines().find(|line| line.starts_with("const SF_AGED_SIGNS:")).unwrap();
+        src += "\nconst TRUE_SOURCES = false;\n";
         src += "\n";
         src += prop_types.lines().find(|line| line.starts_with("const PR_SIGN_PLATE:")).unwrap();
         src += "\nfn pr_rot(";
@@ -275,6 +276,7 @@ fn source_response_gpu_unlit_vehicle_has_no_night_stripe_emission() {
         assert!(agent.contains("c = ag_car_finish("));
         assert!(agent.contains("var c = look_light("));
         let mut src = String::from(r#"
+const TRUE_SOURCES = false;
 struct Rig { night: vec4f, key: vec4f, world: vec3f }
 var<private> look: Rig;
 var<private> skyu: Rig;
@@ -336,7 +338,7 @@ fn night_fixture_source(source_lighting: bool) -> String {
         for (text, names) in [
             (&city, &["LK_DEG", "LK_PI", "SF_SOURCE_LIGHTING", "SF_UNIFIED_REFLECT", "SF_PHYS_SKY",
                 "SF_AAA_CLOUD_REFL", "SF_GLASS_RT", "SF_AAA_SKYLINE_FIELD", "SF_CINEMATIC_SHADERS", "SF_TRUE_DARK",
-                "SKY_CLOUDS", "SKY_CINEMATIC"][..]),
+                "SKY_CLOUDS", "SKY_CINEMATIC", "TRUE_SOURCES"][..]),
             (&rays, &["RT_F_GLASS", "RT_HF_FACADE", "WG_HIT_NEAR", "WG_HIT_FAR", "WG_STOREY_M",
                 "WG_ROOM_M", "WG_NIGHT_ROOM", "WG_NIGHT_SHOP"][..]),
         ] {
@@ -370,6 +372,7 @@ var<private> rr: Refl;
 var<private> skyline: vec3f;
 var<private> sea: vec4f;
 var<private> lut_reads: f32;
+var<private> lk_grey_city: f32; // look_light.wgsl's: aaa_building_env reads it
 const SKY_CINE_FULL = false;
 const rr_atmo_view = 0u;
 const rr_cloud_refl = 0u;
@@ -821,16 +824,40 @@ const LK_LAMP_MAP_TEXEL_M = 8.;
 const LK_LAMP_MAP_SIZE = 3072.;
 const EO_LIGHT_ENV_ACTIVE = false;
 const EO_LIGHT_LOCAL_GAIN = 1.;
-struct Sky { flags: vec4u, eye: vec4f, cam_fwd: vec4f, cluster: vec4f, spare: vec4f }
+// (zero, a private's default, is neutral: `more.w` 0 reads as a gain of 1, no deck lamps)
+struct Sky { flags: vec4u, eye: vec4f, cam_fwd: vec4f, cluster: vec4f, spare: vec4f, more: vec4f, lamps: vec4f, cloud3: vec4f, fog2: vec4f }
 struct Frame { copy_step: vec4f }
 struct Material { albedo: vec3f }
 struct ReceiverLight { kind: u32, pad: f32 }
 var<private> skyu: Sky;
+struct Look { sun: vec4f }
+var<private> look: Look; // zero, and lamps.x 0: the dusk share is 1
 var<private> frame: Frame;
 var<private> sky_street_pool: vec4f;
 fn lk_lamp_texel(uv: vec2f) -> f32 { return lk_lamp_channel(vec2f(1.,0.), skyu.flags.x); }
 "#;
-    for name in ["lk_pool_share", "lk_lamp_channel", "lk_far_street_light"] {
+    for name in ["sky_dusk_lamp_share", "sky_lamp_type", "sky_night_hash", "sky_district_lamp"] {
+        src.push_str(light_function(crate::wgsl!("sky_common.wgsl"), name));
+        src.push(char::from(10));
+    }
+    // (`--city-lights`, off as a run without it) what `lk_far_street_light` names
+    // beside its functions: the switch, the streets' lux and the arterials.
+    let constant = |name: &str| {
+        let start = city.find(&format!("const {name}")).unwrap();
+        &city[start..start + city[start..].find(";\n").unwrap() + 2]
+    };
+    for name in ["CL_ON", "CL_LUX_STREET", "CL_LUX_ARTERIAL", "CL_ART_N", "CL_ART ="] {
+        src.push_str(constant(name));
+    }
+    // (the switch of the painted light is look_common.wgsl's)
+    let common = crate::wgsl!("look_common.wgsl");
+    src.push_str(common.lines().find(|l| l.starts_with("const TRUE_SOURCES:")).unwrap());
+    src.push(char::from(10));
+    src.push_str(light_function(&city, "cl_arterial"));
+    src.push('\n');
+    src.push_str("var<private> lk_far_street_done: bool = false;\n");
+    src.push_str("fn lk_list_reach() -> f32 { return 0.0; }\n");
+    for name in ["lk_pool_share", "lk_lamp_channel", "lk_far_lamp", "lk_far_street_light"] {
         src.push_str(light_function(&city, name));
         src.push('\n');
     }
@@ -982,6 +1009,18 @@ fn source_response_gpu_dedicated_room_miss_needs_a_source() {
             let up = if enclosed { [0., 0., 0., 80.] } else { [1., 1., 1., -1.] };
             assert_eq!(&rows[0][4..], &up, "upward ray requires enclosure visibility");
         }
+    }
+}
+
+/// The fixture composes on its own (no adapter): a new name in `aaa_building_env` shows here.
+#[test]
+fn source_response_night_fixture_validates() {
+    for source_lighting in [false, true] {
+        let src = night_fixture_source(source_lighting);
+        let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{e:?}"));
     }
 }
 

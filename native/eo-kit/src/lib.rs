@@ -31,10 +31,14 @@ pub mod doors; // a planned building's front door: leaf, hinge, recess, steps (`
 pub mod clutter; // facade clutter (`--facade-clutter`): fire escapes, awnings, signs, services, roof clutter
 pub mod condition; // one building's condition record and its tunables (`--wall-condition`)
 pub mod elevation;
+pub mod facade_orders; // (`--facade-orders`)
+pub mod tower_top; // (`--tower-records`) tower top forms
+pub mod sheds_roofs; // (`--shed-walls`, `--tower-roofs`)
 pub mod far_facade; // the far box's facade from the archetype's own spec
 pub mod fillmore_geary_buildings; // Fillmore St Bridge & Geary Blvd R1-R7 real-world buildings (`--no-fillmore-geary-detail`)
 pub mod frame;
 pub mod grammar;
+pub mod front_profile; // (`--stucco-front-profile`) a stucco front's bay foot and stair mouth as photographed
 pub mod frontage_fit; // the street-to-house planner's datum and per-opening levels (eo-frontage)
 pub mod fittings; // library items in the box parts' place on a front (`--front-fittings`)
 pub mod free_edges; // (`--bevel-free-edges`) only a box's edges that nothing touches are bevelled
@@ -48,7 +52,8 @@ pub mod pipeline;
 pub mod presidio; // the Presidio and GGNRA rule (off-white walls, red tile roofs)
 pub mod relief; // kit building relief (`--kit-relief`): roof plant as equipment, flashing, copings with drips and bevels
 pub mod rng;
-pub mod roof_measured; // roof finishes tinted to the measured aerial colour
+pub mod roof_measured;
+pub mod side_walls; // (`--side-walls`) // roof finishes tinted to the measured aerial colour
 pub mod roof_plant;
 pub mod row_house;
 pub mod shop_ground;
@@ -79,9 +84,16 @@ pub fn rules_cache_tag() -> String {
         pipeline::low_frontage_cache_tag(),
         relief::cache_tag(),
         mesh::edge_bevel_cache_tag().to_string(),
+        front_profile::cache_tag().to_string(),
         garages::cache_tag(),
         archetypes::victorian_row::post_fix_cache_tag().to_string(),
         archetypes::victorian_row::clad_basement_cache_tag().to_string(),
+        archetypes::victorian_ornament::cache_tag().to_string(),
+        archetypes::victorian_row::fronts_cache_tag().to_string(),
+        archetypes::downtown_tower::variety_cache_tag().to_string(),
+        facade_orders::cache_tag().to_string(),
+        sheds_roofs::cache_tag(),
+        eo_data::tower_heights_tag().to_string(),
         if chinatown_enabled() { "chinatown".into() } else { String::new() },
         fillmore_geary_buildings::cache_tag(),
         pcg::city_infill::cache_tag().to_string(),

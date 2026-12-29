@@ -409,7 +409,10 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
     let dial_y_rel = shaft_top - inf.dial_centre_below_shaft_top_m;
 
     let mut rows: Vec<[f32; 12]> = Vec::with_capacity(81);
+    // each row's aim point and face (`level_floods`)
+    let faces = std::cell::RefCell::new(Vec::new());
     let make_proj = |at: [f64; 3], target: [f64; 3], surf_n: [f64; 3], lux: f64, inner_deg: f64, outer_deg: f64, spill: f64, two_sided: f32, cct_mode: f32| -> [f32; 12] {
+        faces.borrow_mut().push((two_sided < 0.5).then_some((target, surf_n)));
         let dv = [target[0] - at[0], target[1] - at[1], target[2] - at[2]];
         let d2 = (dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]).max(0.25);
         let d = d2.sqrt();
@@ -448,7 +451,7 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
     //     `cct = 1.0`, `lux = 36.0`, `inner = 10 deg, outer = 24 deg`, `Y ~ 162, Y95 ~ 254`).
     for off in FERRY_PAV_V2_COL_OFFSETS_M {
         let cu = mid_pav + off * s;
-        rows.push(make_proj(at_frame(cu, pd + 2.1, 2.0), at_frame(cu, pd + 0.45, 12.2), west_n, 36.0, 10.0, 24.0, 0.02, 0.0, CCT_5000K_COOL));
+        rows.push(make_proj(at_frame(cu, pd + 2.1, 2.0), at_frame(cu, pd + 0.45, 12.2), west_n, eo_landmarks::night_balance::stone_lux(36.0), 10.0, 24.0, 0.02, 0.0, CCT_5000K_COOL));
     }
     // 2. Ten continuous overlapping North & South West Wing 5000K subtle wall-wash uplights
     //    (`cct = 1.0`, `lux = 3.8`) restrained so the 6-column pavilion pops as the centerpiece.
@@ -483,14 +486,17 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
     //     (all 4 faces, `cct = 3.0`, `lux = 11.5`, `src y = 41.0 -> tgt y = 55.0`, also grazing
     //     the upper shaft cornice around the 5 recessed dark clerestory vents at `y = 41.2..42.2 m`).
     for (nd, wn) in face_ns {
-        let src = at_frame(tc[0] + nd[0] * (h0 + 13.0), tc[1] + nd[1] * (h0 + 13.0), 41.0);
+        // (`--true-sources`) every exterior flood of the tower stands on the roof round its foot
+        let foot = crate::true_sources::on();
+        let src = at_frame(tc[0] + nd[0] * (h0 + 13.0), tc[1] + nd[1] * (h0 + 13.0), if foot { 21.5 } else { 41.0 });
         let tgt = at_frame(tc[0] + nd[0] * (h0 * 0.65), tc[1] + nd[1] * (h0 * 0.65), 55.0);
         rows.push(make_proj(src, tgt, wn, 11.5, 28.0, 58.0, 0.02, 0.0, CCT_5200K_WHITE));
     }
     // 6b. Four 5200K upper round tholos cupola & dome crown floodlights (all 4 faces,
     //     `cct = 3.0`, `lux = 14.5`, `src y = 58.5 -> tgt y = 67.5`, `Y95 ~ 254` pure white crown).
     for (nd, wn) in face_ns {
-        let src = at_frame(tc[0] + nd[0] * (drum_r + 10.5), tc[1] + nd[1] * (drum_r + 10.5), 58.5);
+        let r = if crate::true_sources::on() { (h0 + 12.0, 21.5) } else { (drum_r + 10.5, 58.5) };
+        let src = at_frame(tc[0] + nd[0] * r.0, tc[1] + nd[1] * r.0, r.1);
         let tgt = at_frame(tc[0] + nd[0] * drum_r, tc[1] + nd[1] * drum_r, 67.5);
         rows.push(make_proj(src, tgt, wn, 14.5, 24.0, 48.0, 0.01, 0.0, CCT_5200K_WHITE));
     }
@@ -533,6 +539,14 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
         rows.push(make_proj(src, tgt, wn, 2_600.0, 52.0, 72.0, 0.05, 1.0, CCT_5200K_WHITE));
     }
     let belfry_count = rows.len() as u32 - body_count - dial_count;
+    // (`--night-balance`) the front's floodlights, together; the tower, dials and signs keep theirs
+    // the long west front's only (their beams run toward the wall from the city side): the bay
+    // side's are softer as built
+    for row in rows.iter_mut().take(body_count as usize) {
+        if f64::from(row[4]) * n[0] + f64::from(row[6]) * n[1] < 0.0 {
+            row[3] *= eo_landmarks::night_balance::facade_flood_scale() as f32;
+        }
+    }
 
     // 9. Five continuous 5200K pavilion cornice horizontal LED cove linear projectors
     //    (`cct = 3.0`, `two_sided = 1.0`, `lux = 1350.0`, `inner = 48 deg, outer = 74 deg`),
@@ -578,6 +592,11 @@ fn ferry_building_projector_rows() -> (Vec<[f32; 12]>, u32, u32, u32, u32, u32) 
         rows.push(make_proj(at_frame(nu, sign_v + 18.0, neon_y_mid), at_frame(nu, sign_v + 0.22, neon_y_mid), west_n, lux_w, 38.0, 68.0, 0.03, 1.0, CCT_NEUTRAL_RGB));
     }
     let neon_count = rows.len() as u32 - body_count - dial_count - belfry_count - cove_count;
+    // (`--true-floods`) the stone's floods by the one rule; clock dials, lit glass and lamps as built
+    if true_floods() {
+        let body = body_count as usize;
+        level_floods(&mut rows[..body], &faces.borrow()[..body]);
+    }
     (rows, body_count, dial_count, belfry_count, cove_count, neon_count)
 }
 
@@ -674,7 +693,9 @@ pub fn material(m: &eo_landmarks::data::Material, anchor: [f64; 2], landmark: bo
     }
     if let Some(f) = o.and_then(|o| o["flood"].as_array()).filter(|f| f.len() == 3) {
         let v = |i: usize| f[i].as_f64().unwrap_or(0.0) as f32;
-        g.base = [v(0), v(1), v(2), 1.0];
+        // (`--true-floods`) a lit band's lux at its foot, by the same level
+        let lux = if true_floods() { flood_lux() as f32 } else { v(0) };
+        g.base = [lux, v(1), v(2), 1.0];
         g.flags |= F_LM_FLOOD;
     }
     // the third pass's projector rig (eo-landmarks towers3.rs `with_rig`):
@@ -740,11 +761,14 @@ pub fn authored_constants_wgsl() -> String {
     };
     s.push_str(&format!("const LM_TOWER_FLOOD_RGB: vec3<f32> = vec3<f32>({:.6}, {:.6}, {:.6});\n", c[0], c[1], c[2]));
     let (mut proj, _) = eo_landmarks::towers3::projector_rows();
+    if true_floods() {
+        level_floods(&mut proj, &eo_landmarks::towers3::faces());
+    }
     if v3 && eo_landmarks::features::ferry_architecture() {
         let (fb_rows, _, _, _, _, _) = ferry_building_projector_rows();
         proj.extend(fb_rows);
     }
-    s.push_str(&format!("const LM_V3: bool = {v3};\nconst LM_PROJ_COUNT: u32 = {}u;\nconst LM_PROJ: array<vec4<f32>, {}> = array<vec4<f32>, {}>(\n", proj.len(), proj.len().max(1) * 3, proj.len().max(1) * 3));
+    s.push_str(&format!("const LM_V3: bool = {v3};\nconst LM_CUTOFF: bool = {};\nconst LM_PROJ_COUNT: u32 = {}u;\nconst LM_PROJ: array<vec4<f32>, {}> = array<vec4<f32>, {}>(\n", eo_landmarks::night_balance::on(), proj.len(), proj.len().max(1) * 3, proj.len().max(1) * 3));
     let mut body: Vec<String> = Vec::new();
     for r in &proj {
         for k in 0..3 {
@@ -917,6 +941,8 @@ pub fn append_with_water_profiles(
                 continue;
             }
             let (kind, role) = match d.role {
+                // (`--thin-fade`) thin members: drawn while their width covers a pixel
+                Role::Near if d.key.ends_with("-fine") => (ObjectKind::Landmark, crate::scene::LOD_LANDMARK_FINE),
                 Role::Near if d.key != "skirt" => (ObjectKind::Landmark, crate::scene::LOD_LANDMARK_NEAR),
                 Role::Near => (ObjectKind::LandmarkNoShadow, crate::scene::LOD_LANDMARK_NEAR),
                 Role::Far => (ObjectKind::LandmarkNoShadow, crate::scene::LOD_LANDMARK_FAR),
@@ -982,6 +1008,22 @@ pub fn append_with_water_profiles(
         set.structures.iter().find(|s| s.name == "palace-of-fine-arts:plaza")
             .and_then(|s| s.mesh.positions.get(1).copied())
     }).flatten();
+    // (`--true-sources`) the Ferry's facade and tower floods get their fittings, on the
+    // stone (whose material runs their rig and draws their lens)
+    let fitted = (crate::true_sources::on() && ferry_projector_layout().is_some()).then(|| {
+        let flag = eo_landmarks::ferry_building::spec().tower.flagstaff_top_m;
+        let stone = set.structures.iter().find(|s| s.name == "ferry-building:stone")?;
+        let top = set.structures.iter().filter(|s| s.name.starts_with("ferry-building:")).map(|s| s.mesh.max_y).fold(f64::NEG_INFINITY, |a, b| a.max(b as f64));
+        let base = top - flag;
+        let (rows, body, ..) = ferry_building_projector_rows();
+        let mut m = eo_landmarks::MeshArrays::new("flood-fitting");
+        for r in rows.iter().take(body as usize) {
+            eo_landmarks::set::fitting(&mut m, [r[0] as f64, base + r[1] as f64, r[2] as f64], [r[4] as f64, r[5] as f64, r[6] as f64]);
+        }
+        let mut s = stone.clone();
+        s.mesh = eo_landmarks::set::merge(&s.mesh.name.clone(), &[&s.mesh, &m.freeze()]);
+        Some(s)
+    }).flatten();
     let ordered: Vec<&eo_landmarks::set::Structure> = set
         .structures
         .iter()
@@ -989,6 +1031,10 @@ pub fn append_with_water_profiles(
         .filter(|s| !is_blended(s))
         .chain(set.structures.iter().filter(|s| !s.mesh.is_empty()).filter(is_blended))
         .chain(toll_glass.as_ref().filter(|s| !s.mesh.is_empty()))
+        .map(|s| match &fitted {
+            Some(f) if f.name == s.name => f,
+            _ => s,
+        })
         .collect();
     let ferry_flood_rig = ferry_projector_layout();
     let ferry_base_y = ordered
@@ -1888,7 +1934,23 @@ fn bridges_wgsl(js: &eo_landmarks::LandmarksJs) -> String {
     s.push_str(&format!("const LM_GG_WHEELS: bool = {};\nconst LM_GG_ROAD_HALF: f32 = {half:.6};\nconst LM_GG_MEDIAN_EDGE: f32 = {median_edge:.6};\nconst LM_GG_LANE: f32 = {lane:.6};\n", eo_landmarks::golden_gate::wheel_wear()));
     s.push_str(&format!("const LM_GG_APPROACH: bool = {approach};\nconst LM_GG_MEDIAN_PITCH: f32 = {unit_length:.6};\nconst LM_GG_MEDIAN_HEIGHT: f32 = {unit_height:.6};\n"));
     // Landmark object kinds 9 and 10 use exact sRGB decoding in the vertex stage.
-    for (name, key) in [("PAVEMENT", "asphaltSrgb"), ("MEDIAN", "barrierSrgb"), ("STRIPE", "yellowSrgb")] {
+    // (`--deck-wear`) the lanes the wear follows: the cited median and lane count.
+    // (`--zip-barrier`) the movable median's units, their length from the standards table.
+    let zip_pitch = if eo_landmarks::bridge_roads::zip_barrier() {
+        let paths = eo_data::DataPaths::discover().expect("bridge standards data path");
+        let standards = eo_data::CaStandards::load(&paths).expect("bridge standards");
+        standards.metric_key("golden-gate-moveable-median", "length").expect("barrier unit length")
+    } else { 0.0 };
+    s.push_str(&format!("const LM_ZIP_PITCH: f32 = {zip_pitch:.6};\n"));
+    let (dw_edge, dw_lane) = if crate::surface_wear::deck_wear() {
+        let paths = eo_data::DataPaths::discover().expect("bridge standards data path");
+        let standards = eo_data::CaStandards::load(&paths).expect("bridge standards");
+        let ca = eo_landmarks::suspension::DeckStandards::load(&standards).expect("bridge deck standards");
+        let edge = ca.median_edge();
+        (edge, (half - edge) / eo_landmarks::data::num(&g.dimensions, "lanesPerDirection"))
+    } else { (0.0, 1.0) };
+    s.push_str(&format!("const LM_DECK_WEAR: bool = {};\nconst LM_DW_EDGE: f32 = {dw_edge:.6};\nconst LM_DW_LANE: f32 = {dw_lane:.6};\nconst LM_STEEL_PLATES: bool = {};\nconst LM_BEACH_MARKS: bool = {};\nconst LM_PAINT_WEATHER: bool = {};\n", crate::surface_wear::deck_wear(), crate::surface_wear::steel_plates(), crate::surface_wear::beach_marks(), crate::surface_wear::paint_weather()));
+    for (name, key) in [("PAVEMENT", "asphaltSrgb"), ("MEDIAN", "barrierSrgb"), ("STRIPE", "yellowSrgb"), ("WHITE", "whiteSrgb"), ("WALK", "sidewalkSrgb")] {
         let [r,g,b] = eo_landmarks::geometry::srgb_hex(eo_landmarks::data::hex(&g.dimensions, key));
         s.push_str(&format!("const LM_GG_{name}: vec3<f32> = vec3<f32>({r:.8}, {g:.8}, {b:.8});\n"));
     }
@@ -2129,7 +2191,10 @@ pub fn sky_lamps(lights: &[eo_landmarks::LandmarkLight]) -> Vec<eo_sky::lights::
                 candela: l.intensity as f64 / eo_sky::night::lamp_units_per_lux(),
                 color: l.colour_linear.map(|c| c as f64),
                 range: l.range_m as f64,
-                dir: [0.0, -1.0, 0.0],
+                // a point light hung under its mount (`base` above it) is marked by an upward axis,
+                // which a point light's cone never reads: sky_fx.wgsl draws no lens or halo for it.
+                // (a flashing beacon's phase rides in `dir.x`: a negative penumbra, lights.rs)
+                dir: [(-l.penumbra as f64).max(0.0), if angle >= std::f64::consts::PI - 1e-6 && l.base[1] > l.pos[1] { 1.0 } else { -1.0 }, 0.0],
                 cos_outer: angle.cos(),
                 cos_inner: (angle * (1.0 - l.penumbra as f64)).cos(),
                 kind: if angle >= std::f64::consts::FRAC_PI_2 - 1e-6 { LampKind::Point } else { LampKind::Street },
@@ -2213,9 +2278,71 @@ fn palace_edge_wgsl(enabled: bool) -> String {
 /// The landmarks' WGSL appended to the city shader (look.rs `city_shader_source`):
 /// the landmark surfaces, then the shore's ground and wall surfaces
 /// (`shore_surface.wgsl`, which uses the former's helpers).
+/// `--true-floods` (off; `--no-true-floods`; lab toggle `true_floods` at start-up): floodlit stone
+/// powered for its measured level (`level_floods`).
+pub const FLOOD_SWITCHES: [&str; 2] = ["--true-floods", "--no-true-floods"];
+
+pub fn accepts_flood(arg: &str) -> bool {
+    FLOOD_SWITCHES.contains(&arg)
+}
+
+pub fn true_floods() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let launched = *ON.get_or_init(|| std::env::args().filter(|a| accepts_flood(a)).last().is_some_and(|a| a == FLOOD_SWITCHES[0]));
+    crate::lab::toggle_bool("true_floods", launched)
+}
+
+/// What floodlit pale stone is lit to (cd/m2; photographs and measurements put it at 5 to 12, and
+/// ASCE J. Archit. Eng. 10.1061/(ASCE)AE.1943-5568.0000559 finds 4.4 enough against a sky of 0.5)
+/// and the reflectance it is reckoned with. At 8 the Ferry's front was the one thing too bright on
+/// the night film (`look-check.py night`).
+const FLOOD_STONE_NITS: f64 = 6.0;
+const FLOOD_STONE_RHO: f64 = 0.7;
+
+/// The lux that puts the stone at its level (L = E rho / pi).
+fn flood_lux() -> f64 {
+    FLOOD_STONE_NITS * std::f64::consts::PI / FLOOD_STONE_RHO
+}
+
+/// `lm_flood3`'s light (lux) from a projector row on a face at `p` with normal `n`.
+fn flood_row_lux(r: &[f32; 12], p: [f64; 3], n: [f64; 3]) -> f64 {
+    let d: [f64; 3] = std::array::from_fn(|k| f64::from(r[k]) - p[k]);
+    let d2 = d.iter().map(|v| v * v).sum::<f64>().max(0.25);
+    let l = d.map(|v| v / d2.sqrt());
+    let ct = -(0..3).map(|k| l[k] * f64::from(r[4 + k])).sum::<f64>();
+    let (co, ci) = (f64::from(r[7]), f64::from(r[8]));
+    let t = ((ct - co) / (ci - co).max(1e-6)).clamp(0.0, 1.0);
+    let beam = t * t * (3.0 - 2.0 * t) + if ct >= 0.0 { f64::from(r[9]) } else { 0.0 };
+    let nl = (0..3).map(|k| n[k] * l[k]).sum::<f64>().max(0.0);
+    f64::from(r[3]) * beam * nl / d2.max(25.0)
+}
+
+/// (`--true-floods`) One rule for every floodlit landmark: each flood's candela (INFERRED, from
+/// the level wanted, its distance and its beam) is such that the stone where it aims takes
+/// `flood_lux` from all the floods of that face together. Off the aim the geometry says: the
+/// inverse square makes the fall-off.
+fn level_floods(rows: &mut [[f32; 12]], faces: &[Option<([f64; 3], [f64; 3])>]) {
+    let want = flood_lux();
+    for _ in 0..40 {
+        let gain: Vec<f64> = faces
+            .iter()
+            .map(|f| {
+                let Some((p, n)) = f else { return 1.0 };
+                // the floods that light this face: those aimed at a face turned the same way
+                let got: f64 = rows.iter().zip(faces).filter(|(_, o)| o.is_some_and(|o| (0..3).map(|k| o.1[k] * n[k]).sum::<f64>() > 0.5)).map(|(r, _)| flood_row_lux(r, *p, *n)).sum();
+                if got > 1e-9 { (want / got).sqrt() } else { 1.0 }
+            })
+            .collect();
+        rows.iter_mut().zip(gain).for_each(|(r, g)| r[3] = (f64::from(r[3]) * g) as f32);
+    }
+}
+
 pub fn city_wgsl() -> String {
     let garden_scale = if eo_landmarks::palace::garden() { eo_data::groundscale::scale().recip() } else { 0.0 };
-    landmarks_constants_wgsl() + &authored_constants_wgsl() + crate::wgsl!("landmarks_surface.wgsl") + crate::wgsl!("shore_surface.wgsl")
+    landmarks_constants_wgsl() + &authored_constants_wgsl()
+        // (`--interior-light`) no baked glow in the Ferry Building's hall
+        + &crate::room_base::landmarks(crate::wgsl!("landmarks_surface.wgsl").to_string(), crate::room_base::asked())
+        + crate::wgsl!("shore_surface.wgsl")
         + &format!("\nconst PALACE_GARDEN_INV: f32 = {garden_scale:.9};\n")
         + &format!("const PALACE_HALL_INV: f32 = {:.9};\n", if eo_landmarks::palace::event_hall() { eo_data::groundscale::scale().recip() } else { 0.0 })
         + &format!("const PALACE_LAWN_LAYERS: bool = {};\n", palace_lawn_layers())
@@ -2267,7 +2394,7 @@ fn wire_pipelines(d: &wgpu::Device, draw_bgl: &wgpu::BindGroupLayout, main_bgl: 
             _ => {}
         }
     }
-    let src = format!("{}\nconst LM_WIRE_JOINTS: bool = {joints};\nconst LM_WIRE_ROUND: bool = {round};\nconst LM_WIRE_AERIAL_VERTEX: bool = {sky_vertex};\n{}", crate::look::city_shader_source_wire(), crate::wgsl!("landmarks_wire.wgsl"));
+    let src = format!("{}\nconst LM_WIRE_JOINTS: bool = {joints};\nconst LM_WIRE_ROUND: bool = {round};\nconst LM_WIRE_AERIAL_VERTEX: bool = {sky_vertex};\n{}", crate::look::city_shader_source_wire(), crate::fog_sea::patch_wire(crate::wgsl!("landmarks_wire.wgsl"), crate::fog_sea::compiled()));
     let module = crate::pipeline_threads::module(d, Some("landmarks_wire.wgsl"), &src);
     let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("landmark-wires-layout"), bind_group_layouts: &[Some(draw_bgl), Some(main_bgl), Some(bgl)], immediate_size: 0 });
     let attrs = [
@@ -3595,5 +3722,73 @@ mod bridge_pavement_tests {
             }
             crate::cache_visibility_test::validate(&src);
         });
+    }
+}
+
+#[cfg(test)]
+mod true_floods_tests {
+    use super::*;
+
+    /// Three floods on one face with powers 15 to 1 apart: after the rule every aim point takes
+    /// the stone's level, so the brightest is within 1.5 of the dimmest; a face turned another
+    /// way is levelled on its own, and a far flood gets the candela its distance needs.
+    #[test]
+    fn every_flood_aims_for_the_same_level_on_the_stone() {
+        let row = |at: [f64; 3], to: [f64; 3], cd: f32| {
+            let d: [f64; 3] = std::array::from_fn(|k| to[k] - at[k]);
+            let l = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let (ci, co) = (24f64.to_radians().cos() as f32, 48f64.to_radians().cos() as f32);
+            [at[0] as f32, at[1] as f32, at[2] as f32, cd, (d[0] / l) as f32, (d[1] / l) as f32, (d[2] / l) as f32, co, ci, 0.02, 0.0, 0.0]
+        };
+        let n = [0.0, 0.0, 1.0];
+        let aims = [([0.0, 10.0, 0.0], n), ([0.0, 35.0, 0.0], n), ([0.0, 55.0, 0.0], n), ([60.0, 10.0, -30.0], [1.0, 0.0, 0.0])];
+        let mut rows = vec![row([0.0, 2.0, 14.0], aims[0].0, 1_000.0), row([0.0, 21.0, 14.0], aims[1].0, 500.0), row([0.0, 41.0, 13.0], aims[2].0, 15_000.0), row([100.0, 2.0, -30.0], aims[3].0, 10.0)];
+        level_floods(&mut rows, &aims.map(Some));
+        let nits: Vec<f64> = aims.iter().map(|&(p, n)| rows.iter().map(|r| flood_row_lux(r, p, n)).sum::<f64>() * FLOOD_STONE_RHO / std::f64::consts::PI).collect();
+        assert!(nits.iter().all(|&l| (5.0..=12.0).contains(&l)), "{nits:?}");
+        let (hi, lo) = nits.iter().fold((0.0f64, f64::MAX), |(h, l), &v| (h.max(v), l.min(v)));
+        assert!(hi / lo <= 1.5, "{nits:?}");
+        assert!(rows[3][3] > rows[0][3], "farther takes more candela");
+    }
+}
+
+#[cfg(test)]
+mod night_balance_front {
+    /// (`--night-balance`) The body projectors together give the front some ten times the drawn road.
+    #[test]
+    fn the_ferry_fronts_floodlights_hold_stone_to_the_road() {
+        eo_landmarks::features::set_ferry_building(true);
+        eo_landmarks::features::set_ferry_architecture(true);
+        eo_landmarks::night_balance::set(true);
+        let (rows, body, ..) = super::ferry_building_projector_rows();
+        eo_landmarks::night_balance::set(false);
+        let sp = eo_landmarks::ferry_building::spec();
+        let s = eo_data::groundscale::scale();
+        let (nw, sw) = (sp.record.north_west.map(|v| v * s), sp.record.south_west.map(|v| v * s));
+        let l = (sw[0] - nw[0]).hypot(sw[1] - nw[1]);
+        let n = [-(sw[1] - nw[1]) / l, 0.0, (sw[0] - nw[0]) / l];
+        let p = [2284.355_f64, 8.438, -1900.427];
+        let side = if n[0] * (2295.0 - p[0]) + n[2] * (-1839.0 - p[2]) < 0.0 { -1.0 } else { 1.0 };
+        // the front from foot to cornice, as `lm_flood3` adds it, with its near clamp
+        let at_height = |y: f64| -> f64 { rows.iter().take(body as usize).map(|r| {
+            let d = [f64::from(r[0]) - p[0], f64::from(r[1]) - y, f64::from(r[2]) - p[2]];
+            let raw = d.iter().map(|v| v * v).sum::<f64>().max(0.25);
+            let ln = d.map(|v| v / raw.sqrt());
+            let ct = -(ln[0] * f64::from(r[4]) + ln[1] * f64::from(r[5]) + ln[2] * f64::from(r[6]));
+            let t = ((ct - f64::from(r[7])) / f64::from(r[8] - r[7])).clamp(0.0, 1.0);
+            let beam = t * t * (3.0 - 2.0 * t) + f64::from(r[9]) * f64::from(u8::from(ct >= 0.0));
+            f64::from(r[3]) * beam / raw.max(25.0) * ((ln[0] * n[0] + ln[2] * n[2]) * side).max(0.0)
+        }).sum() };
+        for y in [1.0, 3.0, 5.0, 7.0, 9.0, 12.0] {
+            println!("PROFILE {y} m {:.2} lux", at_height(y));
+        }
+        let profile = [1.0, 3.0, 5.0, 7.0, 9.0, 12.0].map(at_height);
+        let (lo, hi) = profile.iter().fold((f64::MAX, 0.0_f64), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(hi <= 3.0 * lo, "even from foot to cornice: {profile:?}");
+        let lux = at_height(p[1] - 2.4);
+        use eo_landmarks::night_balance::{DRAWN_ROAD_ALBEDO, FERRY_STONE_ALBEDO, ROAD_LUX};
+        let ratio = lux * FERRY_STONE_ALBEDO / (ROAD_LUX * DRAWN_ROAD_ALBEDO);
+        println!("FRONTRATIO {lux:.2} lux {ratio:.1}");
+        assert!((7.5..=12.5).contains(&ratio), "{ratio}");
     }
 }

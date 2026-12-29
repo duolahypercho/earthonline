@@ -47,7 +47,7 @@ git -C "$root" archive --format=tar HEAD -- \
   public \
   native/assets \
   ':(glob)native/*/data/**' \
-  scripts/setup-assets.py \
+  scripts/setup-assets.py scripts/motion_only.py \
   scripts/world-data/sources/california-street-standards.json \
   native/eo-kit/LICENSE.md native/eo-kit/src/grammar/LICENSE.txt \
   native/eo-agents/LICENSE.md native/eo-agents/LICENSES \

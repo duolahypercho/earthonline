@@ -2,7 +2,8 @@
 struct LhzParams {
     // x 1: on (0: the lit fog as it was), the street haze's extinction (1/m): y on a clear day, z in mist, w in thick mist
     v: vec4f,
-    // its parts, 1: on. x the marched beams, y the haze past the lit fog's far, z the grids' walls
+    // its parts, 1: on. x the marched beams, y the haze past the lit fog's far, z the grids' walls,
+    // w the clear day's share taken off the far haze (natural_sky.rs `far_haze_cut`)
     parts: vec4f,
 };
 
@@ -201,7 +202,13 @@ fn lhz_haze(p: vec3f) -> f32 {
     let alt = asin(clamp(skyu.atmo.y, -1., 1.)) * 57.29578;
     let low = smoothstep(25., 8., alt) * smoothstep(-4., 0., alt);
     let h = select(LF_CINE_HAZE_H_M, skyu.atmo_o.w, skyu.atmo_o.w > 0.);
-    return lhz_ground() * (1. + LF_CINE_GOLDEN_GAIN * low) * exp(-max(p.y - LF_CINE_HAZE_DEAD_M, 0.) / h);
+    // (`thin_fog`) with a marine bank the street's mist stays under the inversion that holds it
+    var under = 1.;
+    if (skyu.lamps.w > 0. && skyu.cloud3.x > .0002) {
+        let lid = skyu.cloud3.y - skyu.fog2.x + 25.;
+        under = 1. - min(skyu.lamps.w, 1.) * smoothstep(lid - 25., lid + 25., p.y);
+    }
+    return under * lhz_ground() * (1. + LF_CINE_GOLDEN_GAIN * low) * exp(-max(p.y - LF_CINE_HAZE_DEAD_M, 0.) / h);
 }
 
 // How much of the air at the point `lf_inject` lights is haze (the street's and the clear air's own)

@@ -88,9 +88,63 @@ pub const ROOF_WARM_CHROMA_MAX: f32 = 0.08;
 /// membranes are warm greys, not blue ones.
 pub const ROOF_NEUTRAL_B: f32 = 0.003;
 
+/// (`--true-roofs`, off unless asked; the last form wins) Every roof draws its
+/// own measured colour, as a surface's diffuse reflectance, at every distance.
+pub fn true_roofs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::args().fold(false, |v, a| match a.as_str() {
+            "--true-roofs" => true,
+            "--no-true-roofs" => false,
+            _ => v,
+        })
+    })
+}
+
+/// The imagery's mean cast over the table's confident roofs (OKLab a, b; see
+/// the module notes).
+const MEAN_CAST: [f32; 2] = [0.0023, -0.0029];
+
+/// A linear measurement as diffuse reflectance. The orthoimage is display
+/// balanced, not surface reflectance; this keeps its spread and sets its ends
+/// by known roofs: fresh white membrane about 0.8 (sRGB ~235), a silver coat
+/// about 0.5, gravel 0.2-0.35, aged bitumen 0.08-0.12 (sRGB ~60). The scale
+/// (0.055 + 0.86 x linear) is INFERRED from those references.
+pub fn reflectance(measured: [f32; 3]) -> [f32; 3] {
+    let mut l = rc::oklab(measured);
+    l[1] -= MEAN_CAST[0];
+    l[2] -= MEAN_CAST[1];
+    let chroma = l[1].hypot(l[2]);
+    if chroma > 0.12 {
+        l[1] *= 0.12 / chroma;
+        l[2] *= 0.12 / chroma;
+    }
+    rc::oklab_to_linear(l).map(|v| (0.055 + 0.86 * v.clamp(0.0, 1.0)).clamp(0.06, 0.82))
+}
+
+/// A building's roof measurement. With `--true-roofs`, a building the table
+/// does not hold draws one of the measured spread (the table's own 5th to 95th
+/// percentiles of lightness, by its key), not a finish's one colour.
+pub fn measure_of(key: &str) -> Option<RoofMeasure> {
+    let table = rc::table()?;
+    table.get(key).or_else(|| true_roofs().then(|| spread_of(rc::key_hash(key))))
+}
+
+/// A grey from the measured spread (sRGB lightness quantiles of the table).
+fn spread_of(hash: u32) -> RoofMeasure {
+    const Q: [f32; 7] = [94.0, 112.0, 130.0, 149.0, 165.0, 185.0, 207.0];
+    let x = (hash.wrapping_mul(0x9e37_79b1) >> 8) as f32 / 16_777_216.0 * 6.0;
+    let i = (x as usize).min(5);
+    let v = (Q[i] + (Q[i + 1] - Q[i]) * (x - i as f32)) as u8;
+    RoofMeasure { rgb: [v, v, v.saturating_add(3)], confidence: 1.0, second: [v; 3], second_share: 0.0, second_at: [0.0; 2], vegetation: 0.0 }
+}
+
 /// The measured roof colour without the imagery's cast (see the module
 /// notes); unchanged with `EO_ROOF_NEUTRAL=off`.
 pub fn neutral(target: [f32; 3]) -> [f32; 3] {
+    if true_roofs() {
+        return reflectance(target);
+    }
     if !feature_on("neutral") {
         return target;
     }
@@ -112,7 +166,7 @@ pub fn neutral(target: [f32; 3]) -> [f32; 3] {
 /// moved off its walls when the two are close.
 pub fn target(m: &RoofMeasure, wall: Option<[f32; 3]>) -> [f32; 3] {
     let mut target = neutral(rc::rgb8_linear(m.rgb));
-    if feature_on("contrast") {
+    if feature_on("contrast") && !true_roofs() {
         target = separated(target, wall);
     }
     target
@@ -120,7 +174,19 @@ pub fn target(m: &RoofMeasure, wall: Option<[f32; 3]>) -> [f32; 3] {
 
 /// A tag for the kit tile cache key: the neutral rule when on.
 pub fn cache_tag() -> String {
-    if rc::table().is_some() && feature_on("neutral") { "roof-neutral-v1".into() } else { String::new() }
+    // (the kit tiles' and far bakes' key: `--side-walls` draws them too)
+    let side = if crate::side_walls::on() { "|side-walls-v1" } else { "" };
+    roof_tag() + side
+}
+
+fn roof_tag() -> String {
+    if rc::table().is_some() && true_roofs() {
+        "true-roofs-v1".into()
+    } else if rc::table().is_some() && feature_on("neutral") {
+        "roof-neutral-v1".into()
+    } else {
+        String::new()
+    }
 }
 
 /// How much of the measurement a roof takes, from its confidence.
@@ -153,7 +219,11 @@ pub fn apply(materials: &mut BTreeMap<String, String>, tints: &mut Tints, m: &Ro
         [c[0] * t[0], c[1] * t[1], c[2] * t[2]]
     });
     let target = target(m, wall);
-    if flat_finish {
+    // (`--true-roofs`) a tint only darkens (at most 1): a roof with no finish step,
+    // drawn on the asphalt set (reflectance 0.065), could never be lighter than
+    // that. It takes the light membrane set wherever its measurement is lighter.
+    let unfinished_dark = true_roofs() && !flat_finish && materials.get("roof").is_some_and(|n| crate::pipeline::base_material_name(n) == "asphalt-roof");
+    if flat_finish || unfinished_dark {
         let asphalt = material_colour("asphalt-roof").map(rc::oklab).map(|l| l[0]).unwrap_or(0.4);
         let name = if rc::oklab(target)[0] > asphalt + 0.06 { "membrane-roof" } else { "asphalt-roof" };
         materials.insert("roof".into(), name.into());
@@ -201,6 +271,23 @@ mod tests {
         for k in 0..3 {
             assert!((got[k] - want[k]).abs() < 0.01, "{got:?} {want:?}");
         }
+    }
+
+    #[test]
+    fn true_roofs_keep_the_spread_from_near_black_to_near_white() {
+        let y = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let white = y(reflectance(rc::rgb8_linear([235, 235, 236])));
+        let black = y(reflectance(rc::rgb8_linear([50, 50, 55])));
+        assert!((0.72..=0.82).contains(&white), "{white}");
+        assert!((0.06..=0.12).contains(&black), "{black}");
+        // a red tile stays red, a green roof green.
+        let tile = reflectance(rc::rgb8_linear([180, 97, 63]));
+        assert!(tile[0] > 1.8 * tile[2], "{tile:?}");
+        let green = reflectance(rc::rgb8_linear([103, 148, 137]));
+        assert!(green[1] > green[0], "{green:?}");
+        // the unmeasured draw from the whole spread
+        let ls: Vec<u8> = (0..200u32).map(|k| spread_of(k).rgb[0]).collect();
+        assert!(ls.iter().any(|&v| v < 110) && ls.iter().any(|&v| v > 190));
     }
 
     #[test]

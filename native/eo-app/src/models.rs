@@ -164,7 +164,8 @@ pub fn model_arena_bound(set: &eo_render::authored::AuthoredSet) -> (u32, u32) {
         })
         .collect();
     let step = 40.0f32;
-    let reach = MODEL_DROP_M + step * std::f32::consts::FRAC_1_SQRT_2;
+    let farthest = if eo_render::lens_detail::on() { eo_render::lens_detail::MOST } else { 1.0 };
+    let reach = MODEL_DROP_M + eo_render::lens_detail::farther(set.hlod_enter_m, farthest) + step * std::f32::consts::FRAC_1_SQRT_2;
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for p in &pts {
         lo = lo.min(p.0);
@@ -266,6 +267,14 @@ fn gas_station_shop_lights(gs: &crate::gas_station::GasStation) -> Vec<eo_render
             }
         })
         .collect();
+    // (`--interior-light`) the shop's troffers by their lumens
+    if eo_render::room_base::asked() {
+        for (lamp, l) in out.iter_mut().zip(&gs.lights) {
+            if l.kind == "troffer_z" {
+                *lamp = eo_render::room_base::fitting(*lamp, eo_render::room_base::TROFFER_LM);
+            }
+        }
+    }
     // Dusk-to-dawn exterior practical downlights (`security: 0.0` -> photocell-gated via
     // `lt.interior.z`, strictly 0 in full sun so sunlit walls stay clean, warmly lit at
     // dusk/night so wash approach, pay kiosk, retaining wall, EV stalls & pylon read crisply).
@@ -292,6 +301,12 @@ fn gas_station_shop_lights(gs: &crate::gas_station::GasStation) -> Vec<eo_render
             kind: INTERIOR_TUBE_Z_KIND,
         });
     }
+    // (`--interior-light`) the troffers are in the shop's room; the canopy and apron lamps are not
+    if eo_render::room_base::asked()
+        && let Some(room) = gs.shop_volume()
+    {
+        eo_render::room_base::relight(&mut out, &[room]);
+    }
     out
 }
 
@@ -300,6 +315,14 @@ fn supermarket_shop_lights_from(lights: &[crate::supermarket::PracticalLight]) -
     lights
         .iter()
         .map(|l| {
+            let lumens = {
+                use eo_render::room_base::{CASE_LM, HOME_LM, TROFFER_LM};
+                match l.kind.as_str() {
+                    "troffer_z" | "troffer_x" | "gallery_warm" => TROFFER_LM,
+                    "cooler_cool" => CASE_LM,
+                    _ => HOME_LM,
+                }
+            };
             let mut lin = l.color.map(|c| c.clamp(0.0, 1.0).powf(2.2));
             let white_mix = match l.kind.as_str() {
                 "troffer_z" | "troffer_x" => 0.55,
@@ -319,7 +342,7 @@ fn supermarket_shop_lights_from(lights: &[crate::supermarket::PracticalLight]) -
                 "pendant_warm" => (INTERIOR_TUBE_Z_KIND, 0.16),
                 _ => (INTERIOR_TUBE_Z_KIND, 1.2), // troffer_z, gallery_warm, undershelf_led: along the market's z
             };
-            eo_render::shop_lights::GpuShopLight {
+            let lamp = eo_render::shop_lights::GpuShopLight {
                 pos: l.position.to_array(),
                 range: if ceiling { l.radius_m.max(15.0) } else { l.radius_m }.clamp(4.0, 16.0),
                 colour: lin.map(|c| c / lum),
@@ -330,7 +353,9 @@ fn supermarket_shop_lights_from(lights: &[crate::supermarket::PracticalLight]) -
                 span: 24.0,
                 security: 1.0,
                 kind,
-            }
+            };
+            // (`--interior-light`) by its kind, not the indoor scale's candela
+            if eo_render::room_base::asked() { eo_render::room_base::fitting(lamp, lumens) } else { lamp }
         })
         .collect()
 }
@@ -360,6 +385,55 @@ fn supermarket_rt_lights(lights: &[eo_render::shop_lights::GpuShopLight]) -> Vec
         .collect()
 }
 
+/// (`--interior-light`) One of the Ferry Building's three lengths of hall.
+fn ferry_hall(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> eo_render::room_base::RoomSpec {
+    use eo_render::interior_volumes::{IV_PORTAL_BACK, IV_PORTAL_FRONT};
+    let crossing = spec.id.ends_with("center");
+    // the crossing's doors front and back; the half-round windows in the hall's two ends
+    let [z0, z1, y0, y1] = eo_landmarks::ferry_interior::end_fanlight();
+    let w = spec.width;
+    let end: Option<usize> = if spec.id.ends_with("north") { Some(2) } else if crossing { None } else { Some(3) };
+    let mut spans = [[0.0; 2]; 4];
+    match end {
+        Some(k) => spans[k] = [z0, z1],
+        None => spans[..2].fill([0.0, w]),
+    }
+    let heights = if crossing { [spec.floor_y, spec.floor_y + 6.0] } else { [spec.floor_y + y0, spec.floor_y + y1] };
+    eo_render::room_base::RoomSpec {
+        spans,
+        heights,
+        origin: spec.origin,
+        across: spec.axis_u,
+        back: spec.axis_v,
+        size: [spec.width, spec.depth],
+        floor: spec.floor_y,
+        top: spec.ceil_y,
+        open: match end {
+            Some(2) => eo_render::interior_volumes::IV_PORTAL_LEFT,
+            Some(_) => eo_render::interior_volumes::IV_PORTAL_RIGHT,
+            None => IV_PORTAL_FRONT | IV_PORTAL_BACK,
+        },
+        doorway: if crossing { [0.0, spec.width] } else { [0.0; 2] },
+        reach: if crossing { 6.0 } else { y1 },
+        glass_roof: eo_landmarks::ferry_interior::NAVE_GLASS_SHARE,
+        ..Default::default()
+    }
+}
+
+/// The hall's middle length: the crossing under its soffit, and what stands over the 2F deck.
+fn ferry_crossing(spec: &eo_landmarks::lights::InteriorVolumeSpec, hall: eo_render::room_base::RoomSpec) -> [eo_render::room_base::RoomSpec; 2] {
+    use eo_landmarks::ferry_interior::{Y_CEIL_1F, Y_FLOOR_2F};
+    // the volumes' floor lies 5 cm under the hall's datum
+    let datum = spec.floor_y + 0.05;
+    eo_render::room_base::under_ceiling(hall, datum + Y_CEIL_1F, datum + Y_FLOOR_2F)
+}
+
+/// (`--interior-light`) The upper crossing's volume; `None` for every other volume.
+fn ferry_over_crossing(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Option<eo_render::interior_volumes::InteriorVolume> {
+    let crossing = eo_render::room_base::asked() && spec.id.starts_with("ferry_building_nave") && spec.id.ends_with("center");
+    crossing.then(|| ferry_crossing(spec, ferry_hall(spec))[1].volume(None))?
+}
+
 /// Convert a renderer-agnostic `eo_landmarks::lights::InteriorVolumeSpec` (Golden Gate Toll Plaza,
 /// Bay Bridge lower deck, Ferry Building arcades, Conservatory galleries, Dolores Park overhangs)
 /// into a 128-byte GPU `InteriorVolume`.
@@ -377,6 +451,36 @@ fn landmark_volume_to_gpu(spec: &eo_landmarks::lights::InteriorVolumeSpec) -> Op
     }
     if spec.micro_ao {
         flags |= IV_MICRO_AO;
+    }
+    // (`--interior-light`) the Conservatory is a glasshouse: no fixed light and no seal, clear air
+    if eo_render::room_base::asked() && spec.id.starts_with("conservatory") {
+        use eo_render::interior_volumes::{IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_PORTAL_LEFT, IV_PORTAL_RIGHT};
+        return eo_render::room_base::RoomSpec {
+            origin: spec.origin,
+            across: spec.axis_u,
+            back: spec.axis_v,
+            size: [spec.width, spec.depth],
+            floor: spec.floor_y,
+            top: spec.ceil_y,
+            open: IV_PORTAL_FRONT | IV_PORTAL_BACK | IV_PORTAL_LEFT | IV_PORTAL_RIGHT,
+            doorway: [0.0, spec.width],
+            reach: spec.ceil_y - spec.floor_y,
+            glass_roof: 1.0,
+            // glazed all round, floor to eave
+            spans: [[0.0, spec.width], [0.0, spec.width], [0.0, spec.depth], [0.0, spec.depth]],
+            heights: [spec.floor_y, spec.ceil_y],
+            ..Default::default()
+        }
+        .volume(None);
+    }
+    // (`--interior-light`) the Ferry Building's hall is a room: brick ends, a glass roof, and the
+    // crossing's doors to the city and the bay. Clear air: the authored haze is a radiance
+    // on the indoor scale, which beside lamps in lux drew a blue veil
+    if eo_render::room_base::asked() && spec.id.starts_with("ferry_building_nave") {
+        let hall = ferry_hall(spec);
+        // the crossing lies under its own soffit (`ferry_over_crossing` is what stands over that)
+        let room = if spec.id.ends_with("center") { ferry_crossing(spec, hall)[0] } else { hall };
+        return room.volume(None);
     }
     let mut vol = InteriorVolume::from_basis(spec.origin, spec.axis_u, spec.axis_v, [spec.width, spec.depth], spec.floor_y, spec.ceil_y, flags)?
         .with_portal_fade(spec.portal_fade_m)
@@ -409,8 +513,12 @@ fn landmark_probe_to_gpu(spec: &eo_landmarks::lights::InteriorProbeSpec) -> eo_r
 fn landmark_covered_shop_light(l: &eo_landmarks::LandmarkLight, shadowed: bool) -> eo_render::shop_lights::GpuShopLight {
     let cd = (l.intensity as f64 / eo_sky::night::lamp_units_per_lux()) as f32;
     let corridor_on = eo_landmarks::features::corridor_plaza_arch() || eo_landmarks::features::ferry_architecture();
-    let max_cd = if corridor_on { 16_000.0 } else { 2_400.0 };
-    let max_range = if corridor_on { 32.0 } else { 20.0 };
+    // (`--city-lights`) a plaza lamp, not a stadium flood: the corridor's 9,500 to
+    // 13,500 cd pools at 8 m (up to 190 lux, ten lamps of 30 m reach) washed the
+    // Embarcadero amber for 60 m
+    let wide = corridor_on && !eo_render::far_wear::city_lights();
+    let max_cd = if wide { 16_000.0 } else { 2_400.0 };
+    let max_range = if wide { 32.0 } else { 20.0 };
     let candela = practical_candela(cd, l.colour_linear, l.range_m, 80.0, max_cd);
     let mut gpu = eo_render::shop_lights::interior_practical(
         [l.pos[0] as f32, (l.pos[1] + l.source_lift_m as f64) as f32, l.pos[2] as f32],
@@ -425,7 +533,15 @@ fn landmark_covered_shop_light(l: &eo_landmarks::LandmarkLight, shadowed: bool) 
     // Exterior/upper dusk-to-dawn corridor pools (`> 2,400 cd`, e.g. Harry Bridges Plaza golden
     // pools & 2F pavilion night gallery practicals) use the engine's native photocell ramp
     // (`security = 0.0` -> `lt.interior.z = interior_night_k`: strictly 0 in daylight, full power at dusk/night).
-    if corridor_on && cd > 2_400.0 {
+    // (under `--night-balance` the candela are small: the plaza's lamps still wait for dusk)
+    // (`--interior-light`) a lamp in a landmark's hall shines its candela on the daylight's lux
+    // scale, as every other interior's does: on the indoor scale it gave the floor nothing by day
+    if eo_render::room_base::asked()
+        && eo_landmarks::lights::all_landmark_interior_volumes().iter().any(|v| v.seal_sky > 0.0 && v.contains_world(l.pos))
+    {
+        gpu = eo_render::shop_lights::in_true_lux(gpu);
+    }
+    if corridor_on && (cd > 2_400.0 || (eo_landmarks::night_balance::on() && l.covered_road)) {
         gpu.security = 0.0;
     }
     gpu
@@ -453,7 +569,9 @@ fn gas_shop_enclosure(
     gs: &crate::gas_station::GasStation,
     features: &eo_render::look::ShaderFeatures,
 ) -> (Option<eo_render::look::InteriorEnclosure>, Option<eo_render::interior_volumes::InteriorVolume>) {
-    if features.enclosed_light && features.interior_volumes
+    // (`--interior-light`) the base's shop is a room with or without `--enclosed-light`: left to
+    // the legacy enclosure it was in no volume at all
+    if (features.enclosed_light || eo_render::room_base::asked()) && features.interior_volumes
         && let Some(volume) = gs.shop_volume()
     {
         return (None, Some(volume));
@@ -469,9 +587,12 @@ fn collect_interior_volumes(
     station: Option<&crate::station::StationLights>,
     landmarks: bool,
 ) -> Vec<eo_render::interior_volumes::InteriorVolume> {
+    // (`--interior-light`) all of them: `HouseVolumes` picks the table's
+    let base = eo_render::room_base::asked();
+    let most = if base { usize::MAX } else { eo_render::interior_volumes::MAX_INTERIOR_VOLUMES };
     let mut vols = Vec::new();
     if let Some(enc) = market {
-        vols.push(enc.to_interior_volume());
+        vols.push(if base { market_room(&enc) } else { None }.unwrap_or_else(|| enc.to_interior_volume()));
     }
     vols.extend(shop);
     if let Some(ls) = station {
@@ -479,16 +600,43 @@ fn collect_interior_volumes(
     }
     if landmarks {
         for spec in eo_landmarks::lights::all_landmark_interior_volumes() {
-            if vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
+            if vols.len() >= most {
                 break;
             }
             if let Some(v) = landmark_volume_to_gpu(&spec) {
                 vols.push(v);
+                vols.extend(ferry_over_crossing(&spec));
             }
         }
     }
-    vols.truncate(eo_render::interior_volumes::MAX_INTERIOR_VOLUMES);
+    vols.truncate(most);
     vols
+}
+
+/// (`--interior-light`) The Bay Market on the base: its doors to Howard Street and its glass to 2nd.
+fn market_room(enc: &eo_render::look::InteriorEnclosure) -> Option<eo_render::interior_volumes::InteriorVolume> {
+    use eo_render::interior_volumes::{IV_PORTAL_FRONT, IV_PORTAL_LEFT};
+    let was = enc.to_interior_volume();
+    let [ox, oz, w, d] = was.origin_extent.map(f64::from);
+    let [a, b, c, e] = was.inv_basis.map(f64::from);
+    let det = a * e - b * c;
+    eo_render::room_base::RoomSpec {
+        origin: [ox, oz],
+        across: [e / det, -c / det],
+        back: [-b / det, a / det],
+        size: [w, d],
+        floor: f64::from(was.y_bounds_flags[0]),
+        top: f64::from(was.y_bounds_flags[1]),
+        open: IV_PORTAL_FRONT | IV_PORTAL_LEFT,
+        doorway: [10.6, 13.4],
+        reach: 3.8,
+        tubes: true,
+        // the Howard Street doors and the whole of the 2nd Street glass
+        spans: [[10.6, 13.4], [0.0; 2], [0.0, d], [0.0; 2]],
+        heights: [f64::from(was.y_bounds_flags[0]), f64::from(was.y_bounds_flags[0]) + 3.8],
+        ..Default::default()
+    }
+    .volume(None)
 }
 
 /// Collect all parallax-corrected local cubemap probe boxes across Bay Market, Embarcadero Station
@@ -542,6 +690,7 @@ fn bart_doorway_spill_lights(ls: &crate::station::StationLights) -> Vec<eo_rende
             (inward * v.across_xz[1] * 0.52) as f32,
         ];
         let mut w = w_start;
+        let first = out.len();
         while w <= w_end + 1e-3 {
             let x = (v.origin_xz[0] + v.across_xz[0] * u + v.back_xz[0] * w) as f32;
             let z = (v.origin_xz[1] + v.across_xz[1] * u + v.back_xz[1] * w) as f32;
@@ -556,6 +705,12 @@ fn bart_doorway_spill_lights(ls: &crate::station::StationLights) -> Vec<eo_rende
                 false,
             ));
             w += door_step;
+        }
+        // (`--interior-light`) two home lamps' worth out of an open car door (estimate)
+        if eo_render::room_base::asked() {
+            for l in &mut out[first..] {
+                *l = eo_render::room_base::fitting(*l, 2.0 * eo_render::room_base::HOME_LM);
+            }
         }
     }
     out
@@ -578,6 +733,11 @@ fn collect_interior_shop_lights(
     if let Some(sh) = &world.stucco_house {
         out.extend(sh.lights.iter().copied());
     }
+    if eo_render::rooms_traced_light::asked()
+        && let Some(house) = &world.house
+    {
+        out.extend(house.lamps());
+    }
     if let Some(lm) = &world.landmarks {
         out.extend(crate::fillmore_geary::architectural_shop_lights(&lm.lights));
     }
@@ -587,25 +747,68 @@ fn collect_interior_shop_lights(
         {
             out.extend(ls.shop_lights());
             if rail_lighting {
-                out.extend(bart_doorway_spill_lights(ls));
+                // (`--true-sources`) the spill from train doors stood there with no train
+                if !eo_render::true_sources::on() {
+                    out.extend(bart_doorway_spill_lights(ls));
+                }
             }
         }
         if world.landmarks.is_some() {
             let mut covered_idx = 0usize;
+            let hall: Vec<_> = eo_landmarks::lights::all_landmark_interior_volumes()
+                .iter()
+                .filter(|v| v.id.starts_with("ferry_building_nave"))
+                .flat_map(|v| [landmark_volume_to_gpu(v), ferry_over_crossing(v)])
+                .flatten()
+                .collect();
             for l in eo_landmarks::lights::all_landmark_interior_lights() {
                 if l.covered_road {
                     let shadowed = covered_idx == 2 || covered_idx == 5;
-                    out.push(landmark_covered_shop_light(&l, shadowed));
+                    let mut lamp = landmark_covered_shop_light(&l, shadowed);
+                    // (`--interior-light`) a globe in the Ferry Building's hall
+                    if eo_render::room_base::asked() && hall.iter().any(|v| v.contains(lamp.pos)) {
+                        lamp = eo_render::room_base::fitting(lamp, eo_render::room_base::GLOBE_LM);
+                    }
+                    // (`--true-sources`) the hall's eight fills aimed up into the roof have no
+                    // fitting: left out; its lamps are 3000 K
+                    if eo_render::true_sources::on() && hall.iter().any(|v| v.contains(lamp.pos)) {
+                        if l.base[1] > l.pos[1] + 1.0 {
+                            covered_idx += 1;
+                            continue;
+                        }
+                        lamp.colour = eo_render::room_base::lamp_colour(3000.0);
+                    }
+                    out.push(lamp);
                     covered_idx += 1;
                 }
             }
         }
     }
+    // (`--interior-light`) a lamp in a room shines its candela in lux; lamps out of doors as before
+    if eo_render::room_base::asked() {
+        eo_render::room_base::relight(&mut out, &static_rooms(world));
+    }
     out
+}
+
+/// (`--interior-light`) The rooms that stand where they were loaded, whatever the table holds.
+fn static_rooms(world: &World) -> Vec<eo_render::interior_volumes::InteriorVolume> {
+    let market = world.supermarket.as_ref().and_then(|sm| {
+        let l = &sm.layout;
+        eo_render::look::InteriorEnclosure::from_basis([l.origin.x, l.origin.y], [l.across.x, l.across.y], [l.back.x, l.back.y], l.floor_y, l.ceiling_y)
+    });
+    let shop = world.gas_station.as_ref().and_then(|g| g.shop_volume());
+    let mut rooms = collect_interior_volumes(market, shop, world.station.as_ref().and_then(|s| s.lights_spec()), world.landmarks.is_some());
+    rooms.extend(world.stucco_house.as_ref().and_then(|h| h.volume));
+    rooms.extend(world.house.as_ref().and_then(|h| h.interior_volume()));
+    rooms
 }
 
 /// Resolve hardware-dependent passes before profiling uploaded materials.
 fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatures, ray_query: bool) {
+    if !ray_query && eo_render::room_base::asked() {
+        eprintln!("{}", eo_render::room_base::no_rays());
+    }
     features.rt_gi = args.look.lighting.rt_gi && ray_query;
     features.rt_reflect = args.look.lighting.rt_reflect && ray_query;
     features.path_trace = args.look.lighting.path_trace && ray_query;
@@ -694,6 +897,13 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         mid_i = mid_i.saturating_mul(3) / 2;
     }
     let mut near_o = VD_KIT_NEAR.2 * near_mul;
+    let mut mid_o = VD_KIT_MID.2;
+    if eo_render::lens_detail::on() {
+        // (`--lens-detail`) the same bands farther out, in view
+        use eo_render::lens_detail::radial_room as room;
+        (near_v, near_i, near_o) = (room(near_v), room(near_i), room(near_o));
+        (mid_v, mid_i, mid_o) = (room(mid_v), room(mid_i), room(mid_o));
+    }
     if eo_render::fittings::set().is_some() {
         // (`--front-fittings`) the items in the near packs, up to 23 k vertices, 63 k indices and
         // 25 objects a front (their models' own counts): room for some 260 fronts
@@ -703,7 +913,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     }
     let kit_near = (sized && kit_default).then_some((near_v, near_i, near_o));
     let (kit_v, kit_i, kit_o) = match kit_near {
-        Some(n) => (mid_v + n.0, mid_i + n.1, VD_KIT_MID.2 * glass_mul + n.2),
+        Some(n) => (mid_v + n.0, mid_i + n.1, mid_o * glass_mul + n.2),
         None => (args.kit_vertices, args.kit_indices, args.kit_objects * glass_mul),
     };
     let street_arena = if sized { VD_STREET_ARENA } else { STREET_ARENA };
@@ -849,11 +1059,31 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         args.look.dynamic_lighting,
         eo_render::rt_scene::rt_underground(),
     );
+    // (`--rooms-by-traced-light`) the house's rooms need its walls in the ray scene
+    if eo_render::rooms_traced_light::asked()
+        && !eo_render::rt_scene::rt_underground()
+        && let Some((a, b)) = world.house_objects
+        && a < b
+    {
+        traced_models.push(a..b);
+        traced_models = merge_non_empty_ranges(traced_models);
+    }
     if features.trace_authored && let Some(lm) = &world.landmarks {
         // Keep moving landmark parts out of the large, immutable city cells.
         let spans = lm.lift_parts.iter().map(|(_, first, count)| (*first, *count)).chain(lm.ferry_clock_hands);
         traced_models.extend(moving_landmark_objects(&world.scene.objects, spans));
         traced_models = merge_non_empty_ranges(traced_models);
+    }
+    // (`--interior-light`) window glass lets rays through: the sun and the sky come into a room by
+    // them. Blended panes are not traced as it is; this takes out a model's solid-drawn ones.
+    if eo_render::room_base::asked() {
+        let table = &world.authored.materials;
+        traced_models = eo_render::room_base::without_glass(traced_models, |i| {
+            world.scene.objects.get(i).is_some_and(|o| {
+                let m = o.material as usize;
+                table.names.get(m).is_some_and(|n| n.contains("glass-door@")) || table.gpu.get(m).is_some_and(|g| g.flags & eo_render::authored::F_GLASS != 0)
+            })
+        });
     }
     eo_render::rt_scene::set_traced_model_ranges(traced_models);
     // (`--refit-moved-ray-vertices`) what is rewritten in place gets ray structures apart.
@@ -874,7 +1104,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.far_relief |= eo_render::facade::far_relief_from_args(); // (`--far-relief`: no runtime gate, so only with its switch)
     features.facade_patina |= eo_render::facade::patina_from_args(); // (`--facade-patina`: no runtime gate, so only with its switch)
     features.window_depth |= eo_render::facade::window_depth_from_args(); // (`--window-depth`: no runtime gate, so only with its switch)
-    features.enclosed_light = crate::last_switch("enclosed-light").unwrap_or(false);
+    features.enclosed_light = eo_render::room_base::enclosed_light(crate::last_switch("enclosed-light"));
     features.pcg_opening_trim = eo_kit::pcg::pcg_opening_trim_enabled();
     // (eo-ui light_switches) the critic-gated lighting switches as chosen: the table's for the tier,
     // the play look or the Settings preset (all off today), the line's `--X` / `--no-X` over them.
@@ -1121,7 +1351,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.planet_ground_albedo = crate::last_switch("planet-ground-albedo").unwrap_or(false);
     features.planet_trace_finishes = crate::last_switch("planet-trace-finishes").unwrap_or(false);
     features.planet_roof_laps = crate::last_switch("planet-roof-laps").unwrap_or(false);
-    // (`--npc-hero`, `--player-dna`) the hero renderer's parts (its own pipelines, the hero probe) and
+    // (`--npc-hero`) the hero renderer's parts (its own pipelines, the hero probe) and
     // its blocks in the shared shaders (the crowd's cull, the portrait focus): all out without them.
     let hero = if args.agents { args.npc.hero_features() } else { eo_render::people_hero::HeroPeopleFeatures::NONE };
     eo_render::people_hero::set_hero_features(hero);
@@ -1479,7 +1709,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         if let Some(w) = r.water.get() {
             r.bytes.textures += w.bytes;
         }
-        // the surf strip along the mapped beaches (eo-water surf_strip, eo-render surf.rs); drawn unless `EO_SURF=0`
+        // the surf strip along the mapped beaches (eo-water surf_strip, eo-render surf.rs); drawn with `--surf-strip`
         if eo_render::surf::enabled() {
             let beaches = eo_water::load_beaches(&world.paths.repo_root).unwrap_or_default();
             let strips = eo_water::surf_strip::build_strips(&data.field, &beaches);
@@ -1533,6 +1763,26 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             t_sf.elapsed().as_secs_f64() * 1e3
         );
     }
+    // (`--far-sun-shade`) the city's top surface and the hills round it, for the shade a low sun casts past the cascades.
+    if eo_render::far_sun_shade::on() {
+        let t = std::time::Instant::now();
+        let baked = eo_render::skyline_field::load_or_bake(&world.city, &world.elevation, &[], cache_dir(args).as_deref(), AMBIENT_THREADS);
+        let (b, n) = (baked.bounds, eo_render::far_sun_shade::NEAR_N);
+        let y = (0..n * n).map(|i| baked.texel(i % n, i / n)[0]).collect();
+        let near = eo_render::far_sun_shade::Heights { origin: [b.origin_x, b.origin_z], cell: b.cell_m, n, y };
+        let (n, cell) = (eo_render::far_sun_shade::OUTER_N, eo_render::far_sun_shade::OUTER_CELL_M);
+        let mid = [b.origin_x + 0.5 * b.extent_m(), b.origin_z + 0.5 * b.extent_m()];
+        let origin = [mid[0] - 0.5 * cell * n as f64, mid[1] - 0.5 * cell * n as f64];
+        let (s, hs) = (eo_data::groundscale::scale(), eo_data::groundscale::height_scale());
+        let y = (0..n * n)
+            .map(|i| {
+                let (x, z) = (origin[0] + (i % n) as f64 * cell + 0.5 * cell, origin[1] + (i / n) as f64 * cell + 0.5 * cell);
+                world.farshore.as_deref().map_or_else(|| world.elevation.ground(x, z), |f| f.sample_game(x, z, s, hs)).max(eo_data::SEA_LEVEL_Y) as f32
+            })
+            .collect();
+        eo_render::far_sun_shade::set_heights(near, eo_render::far_sun_shade::Heights { origin, cell, n, y });
+        eprintln!("far sun shade: the height maps in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    }
     // the far sun shadow maps (`--far-shadows`): a ring (two at level 2) past the cascades (lighting).
     if args.look.lighting.far_shadows > 0 {
         let b = r.attach_far_shadows(ctx, args.look.lighting.far_shadows);
@@ -1570,7 +1820,17 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             market, gas_shop, world.station.as_ref().and_then(|s| s.lights_spec()), world.landmarks.is_some(),
         );
         if let Some(v) = world.stucco_house.as_ref().and_then(|h| h.volume) {
-            if vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
+            // (`--interior-light`) the whole list goes on: the table's choice is made by the eye
+            if !eo_render::room_base::asked() && vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
+                vols.pop();
+            }
+            vols.push(v);
+        }
+        if eo_render::rooms_traced_light::asked()
+            && let Some(v) = world.house.as_ref().and_then(|h| h.interior_volume())
+        {
+            // (`--interior-light`) the whole list goes on: the table's choice is made by the eye
+            if !eo_render::room_base::asked() && vols.len() >= eo_render::interior_volumes::MAX_INTERIOR_VOLUMES {
                 vols.pop();
             }
             vols.push(v);
@@ -1590,7 +1850,13 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             initial_interior_lights.len(),
             n_shadow,
         );
-        house_volumes = world.house_items.is_some().then(|| crate::house_light::HouseVolumes::new(vols));
+        // (`--interior-light`) more rooms than the table holds are chosen as the eye moves
+        let chosen = eo_render::room_base::asked() && vols.len() > eo_render::interior_volumes::MAX_INTERIOR_VOLUMES;
+        house_volumes = (world.house_items.is_some() || chosen || eo_render::room_base::asked()).then(|| {
+            let mut volumes = crate::house_light::HouseVolumes::new(vols);
+            volumes.fixed = world.house.as_ref().map_or_else(Vec::new, |h| h.window_openings());
+            volumes
+        });
     }
     // the street lamps the city is lit by at night. Until the props slice
     // delivers its per-lamp records, the JS fallback placement (eo-sky lights)
@@ -1616,6 +1882,27 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         let lift = world.city.meta.street_design.as_ref().and_then(|d| d.road_surface_lift).unwrap_or(0.0);
         let mut lamps = eo_sky::lights::place_street_lamps(&segs, |x, z| world.elevation.ground(x, z) + lift); // mut
         let fallback_count = lamps.len();
+        // (`--city-lights`) obstruction lamps on every building over 46 m
+        if eo_render::far_wear::city_lights() {
+            let mut beacons = Vec::new();
+            for (i, b) in world.city.buildings.iter().enumerate() {
+                let ring: Vec<[f64; 2]> = b.points.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+                if b.height <= 45.7 || ring.len() < 3 {
+                    continue;
+                }
+                // only the outer and highest of a group carry lamps (FAA): none where a
+                // taller building stands within 150 m, unless it is over 150 m itself
+                let (x, z) = (ring[0][0], ring[0][1]);
+                let shielded = b.height <= 150.0
+                    && world.city.buildings.iter().any(|o| o.height > b.height && o.points.len() >= 2 && (o.points[0] - x).hypot(o.points[1] - z) < 150.0);
+                if shielded {
+                    continue;
+                }
+                let base = ring.iter().map(|p| world.elevation.ground(p[0], p[1])).fold(f64::MAX, f64::min);
+                beacons.extend(eo_landmarks::lights::tower_beacons(&ring, base, f64::from(b.height), (i as f64 * 0.618).fract()));
+            }
+            lamps.splice(0..0, eo_render::landmarks::sky_lamps(&beacons));
+        }
         // the landmarks' lights in the same gather, first so the cap
         // keeps them (none: the JS bridges and pier carry no lights).
         if let Some(l) = &world.landmarks {
@@ -1667,7 +1954,17 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             }
         }
         if world.hlod.is_some() {
-            r.bytes.draws += r.attach_far_lights(ctx, far_lamps.as_deref().unwrap_or(&lamps)); // stage 3, the same lamps far away
+            // (`--lamp-white-balance`, natural_sky.rs) the far lamps' records take the balance
+            // the near lamps' gather does (at launch: their colours are written once).
+            let far = far_lamps.as_deref().unwrap_or(&lamps);
+            let gains = eo_render::natural_sky::lamp_gains();
+            let balanced: Option<Vec<_>> = (gains[3] > 0.0).then(|| far.iter().map(|l| eo_sky::lights::LampLight { color: eo_render::natural_sky::balanced(l.color, gains), ..*l }).collect());
+            // (`--far-shore-lights`) the far land's lamps, into the same buffer
+            eo_render::far_shore_lights::prepare(world.farshore.as_deref(), |c| if gains[3] > 0.0 { eo_render::natural_sky::balanced(c, gains) } else { c });
+            r.bytes.draws += r.attach_far_lights(ctx, balanced.as_deref().unwrap_or(far)); // stage 3, the same lamps far away
+            if eo_render::far_cars::on() {
+                r.bytes.draws += r.attach_far_cars(ctx, &crate::far_traffic::lanes(world)); // (`--far-car-lights`)
+            }
         }
         // By the water: the cells whose centre is within WATERSIDE_M of the
         // shore (eo-water's shore field, + over water); a lamp in one, the
@@ -1825,13 +2122,17 @@ struct ShopLightRegistration {
     garages: Vec<GpuShopLight>,
     /// The streamed houses' lamps that are on.
     lamps: Vec<GpuShopLight>,
+    /// (`--interior-light`) the ceiling lamps of the open houses with no fixed plan.
+    open_lamps: Vec<GpuShopLight>,
+    /// (`--interior-light`) the lamps of what moves: boats' cabins and rail cars.
+    moving: Vec<GpuShopLight>,
     /// (`--front-fittings`) the resident near packs' porch lamps.
     porch: Vec<GpuShopLight>,
 }
 
 impl ShopLightRegistration {
     fn new(source_lighting: bool, initial: Vec<GpuShopLight>) -> Self {
-        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![], porch: vec![] }
+        Self { explicit: source_lighting.then_some(initial), windows: None, garages: vec![], lamps: vec![], open_lamps: vec![], moving: vec![], porch: vec![] }
     }
 
     fn set_windows(&mut self, mut windows: Vec<GpuShopLight>, legacy_prefix: impl FnOnce(&mut Vec<GpuShopLight>)) {
@@ -1853,6 +2154,8 @@ impl ShopLightRegistration {
         };
         all.extend_from_slice(&self.garages);
         all.extend_from_slice(&self.lamps);
+        all.extend_from_slice(&self.open_lamps);
+        all.extend_from_slice(&self.moving);
         all.extend_from_slice(&self.porch);
         all
     }
@@ -1922,6 +2225,8 @@ pub struct ModelRuntime {
     pub items: Option<crate::house_items::ItemStream>,
     /// (`--front-fittings`) the kit's lamp count last handed to the sky.
     fit_light_generation: u64,
+    /// (`--interior-light`) the open houses and the quarter hour their lamps were set for.
+    open_lamps_for: (Vec<u32>, i64),
     /// Incremented whenever `Sky::set_shop_lights` replaces the buffer so interactive toggles re-apply.
     pub shop_lights_generation: u64,
 }
@@ -2070,7 +2375,8 @@ impl ModelRuntime {
         let early_shops = world.shop_lights.take().filter(|(k, _)| *k == shop_key).map(|(_, rx)| rx);
         let want_shops = early_shops.is_none() && (shop_key.0 > 0 || shop_key.1) && world.kit.is_some();
         // (`--garage-lights`) the garages' luminaires, planned from the kit city
-        let want_garages = eo_kit::garages::lights() && world.kit.is_some();
+        // (`--interior-light`) and their decks are rooms, lamps or none
+        let want_garages = (eo_kit::garages::lights() || eo_render::room_base::asked()) && world.kit.is_some();
         let (kit_city_rx, hlod_city_rx, shop_city_rx, garage_city_rx) = match world.kit_city_rx.take() {
             Some(rx) if want_hlod || want_shops || want_garages => {
                 let (a, ar) = std::sync::mpsc::channel();
@@ -2101,6 +2407,11 @@ impl ModelRuntime {
                 eo_render::hitch::worker_started();
                 let Ok(Ok((kc, _))) = rx.recv() else { return };
                 let t = std::time::Instant::now();
+                if eo_render::room_base::asked() {
+                    let rooms = eo_render::garage_lights::rooms(&kc, &set);
+                    eprintln!("garage rooms: {} decks", rooms.len());
+                    eo_render::room_base::set_moving("garages", rooms);
+                }
                 let lights = eo_render::garage_lights::shop_entries(&kc, &set);
                 eprintln!("garage lights: {} luminaires in {:.1} s", lights.len(), t.elapsed().as_secs_f64());
                 let _ = tx.send(lights);
@@ -2175,6 +2486,7 @@ impl ModelRuntime {
         Self {
             items,
             fit_light_generation: 0,
+            open_lamps_for: (vec![], 0),
             model_state: vec![ModelState::Absent; world.authored.buildings.len()],
             model_gated,
             residency: Default::default(),
@@ -2293,11 +2605,36 @@ impl ModelRuntime {
             self.bases.shop_lights.lamps = items.lights().to_vec();
             lights_changed = true;
         }
+        // (`--interior-light`) the ceiling lamps of the open houses follow the hour
+        if let Some(items) = &self.items
+            && eo_render::room_base::asked()
+        {
+            let hour = renderer.look.time_of_day();
+            let mut houses: Vec<_> = items.open_houses().to_vec();
+            houses.sort_by_key(|e| e.building);
+            let now = (houses.iter().map(|e| e.building).collect::<Vec<_>>(), (hour * 4.0).floor() as i64);
+            if now != self.open_lamps_for {
+                self.open_lamps_for = now;
+                self.bases.shop_lights.open_lamps = houses.iter().flat_map(|e| eo_render::room_base::house_lamps(e.building, &e.interior, hour)).collect();
+                lights_changed = true;
+            }
+        }
+        // (`--interior-light`) the cabins' and cars' lamps go where they go
+        if eo_render::room_base::asked() {
+            let now = eo_render::room_base::moving_lamps();
+            if bytemuck::cast_slice::<_, u8>(&now) != bytemuck::cast_slice::<_, u8>(&self.bases.shop_lights.moving) {
+                self.bases.shop_lights.moving = now;
+                lights_changed = true;
+            }
+        }
         if let (Some(items), Some(kit)) = (&self.items, &mut self.kit) {
             kit.show_rooms(renderer, &ctx.queue, |building| items.shown(building));
         }
-        if let (Some(items), Some(volumes)) = (&self.items, &mut self.bases.house_volumes)
-            && let Some(table) = volumes.update(items.houses(), cam, |_, _| false)
+        if let Some(volumes) = &mut self.bases.house_volumes
+            && let Some(table) = {
+                let (houses, open) = self.items.as_ref().map_or((&[][..], &[][..]), |i| (i.houses(), i.open_houses()));
+                volumes.update(houses, open, cam, |_, _| false)
+            }
         {
             renderer.set_interior_volumes(&ctx.queue, &table);
         }
@@ -2311,7 +2648,7 @@ impl ModelRuntime {
         if lights_changed {
             let all = self.bases.shop_lights.snapshot(|| {
                 let mut lights = collect_interior_shop_lights(world, self.interior_volumes, self.rail_lighting);
-                if self.interior_volumes && eo_render::look::shader_features().enclosed_light
+                if self.interior_volumes && (eo_render::look::shader_features().enclosed_light || eo_render::room_base::asked())
                     && let Some(gs) = &world.gas_station
                 {
                     lights.extend(gas_station_shop_lights(gs));
@@ -2779,7 +3116,8 @@ impl ModelRuntime {
         let cone = renderer.view_cone();
         s.set_view(cone);
         let set = &world.authored;
-        let load = MODEL_LOAD_M.min(self.model_radius);
+        let farther = eo_render::lens_detail::farther(set.hlod_enter_m, renderer.reach.now());
+        let load = MODEL_LOAD_M.min(self.model_radius) + farther;
         let far_models = eo_render::far_city::FarCity::current().landmark_models;
         let (mut gone_queued, mut evict) = (std::collections::HashSet::new(), vec![]);
         let mut stale = 0;
@@ -2792,7 +3130,7 @@ impl ModelRuntime {
             let g = &set.groups[b.group as usize];
             let c = Vec3::from(g.center);
             let d = (c - cam).length() - g.radius - far_model_extra(&b.id, far_models);
-            let mut want = d <= load || (st != ModelState::Absent && d <= MODEL_DROP_M.min(self.model_radius.max(load)));
+            let mut want = d <= load || (st != ModelState::Absent && d <= MODEL_DROP_M.min(self.model_radius.max(MODEL_LOAD_M.min(self.model_radius))) + farther);
             // Within the ring every direction is wanted; past it, the view decides.
             if want && d > MODEL_RING_M.min(load) {
                 if let Some(cn) = cone.as_ref() {
@@ -3202,6 +3540,41 @@ fn traced_static_model_ranges(
 
 #[cfg(test)]
 mod supermarket_light_tests {
+    /// Out of every covered place of the landmarks and back in, by every side, and along its middle:
+    /// what follows the camera indoors never steps. The arcades, the canopies and the bridge's lower
+    /// deck declared no open side, so at their edges the exposure jumped in one picture.
+    #[test]
+    fn no_way_out_of_a_landmark_is_a_step_for_the_camera() {
+        let specs = eo_landmarks::lights::all_landmark_interior_volumes();
+        let rooms: Vec<_> = specs.iter().flat_map(|s| [super::landmark_volume_to_gpu(s), super::ferry_over_crossing(s)]).flatten().collect();
+        assert!(specs.len() > 8, "{} places", specs.len());
+        let mut steps = vec![];
+        for s in &specs {
+            let y = s.floor_y.max(s.ceil_y - 3.0) + 1.7;
+            for (along, across, way) in [(s.width, s.depth, 0), (s.depth, s.width, 1)] {
+                let (mut last, mut most, mut least) = (None, 0f32, 1f32);
+                // 3 cm a picture is a fast walk
+                for i in 0..=((along + 4.0) / 0.03) as usize {
+                    let (a, b) = (i as f64 * 0.03 - 2.0, across / 2.0);
+                    let (u, v) = if way == 0 { (a, b) } else { (b, a) };
+                    let eye = [0, 1].map(|k| (s.origin[k] + s.axis_u[k] * u + s.axis_v[k] * v) as f32);
+                    let now = eo_render::interior_volumes::eye_share(&rooms, [eye[0], y as f32, eye[1]], None);
+                    if last.is_some_and(|l: f32| (now - l).abs() > 0.11) {
+                        steps.push(format!("{} way {way} at {a:.2} m: {} to {now}", s.id, last.unwrap()));
+                    }
+                    last = Some(now);
+                    most = most.max(now);
+                    if a > 4.0 && a < along - 4.0 {
+                        least = least.min(now);
+                    }
+                }
+                assert!(most > 0.99, "{} way {way}: never inside", s.id);
+                assert!(least > 0.99, "{} way {way}: {least} in its middle", s.id);
+            }
+        }
+        assert!(steps.is_empty(), "{steps:#?}");
+    }
+
     #[test]
     fn trace_authored_isolates_every_moving_landmark_chunk_without_spanning_other_draws() {
         use eo_render::scene::{GpuObject, ObjectKind};
@@ -3345,7 +3718,7 @@ mod supermarket_light_tests {
         assert!(args.gas_station && args.look.interior_volumes && !args.look.interior_pbr);
         let features = ShaderFeatures {
             interior_volumes: args.look.interior_volumes,
-            enclosed_light: crate::last_switch_in(&raw, "enclosed-light").unwrap_or(false),
+            enclosed_light: eo_render::room_base::enclosed_light(crate::last_switch_in(&raw, "enclosed-light")),
             ..ShaderFeatures::NONE
         };
         let (legacy, shop) = gas_shop_enclosure(&gs, &features);

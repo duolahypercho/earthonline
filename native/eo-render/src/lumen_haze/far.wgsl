@@ -41,7 +41,12 @@ fn rs_lhz_night_air(ray: vec3f) -> vec3f {
     let level = max(lk_luma(glow) * mix(.56, .74, low), .0011 / exposure);
     let dark = 1. - smoothstep(.06, .22, lk_luma(glow) * exposure);
     let graded = select(0., deep * .88 * dark, SF_AAA_AERIAL && skyu.atmo3.x <= .5);
-    return dome + mix(glow, indigo * (level / max(lk_luma(indigo), 1e-4)), graded);
+    let air = dome + mix(glow, indigo * (level / max(lk_luma(indigo), 1e-4)), graded);
+    // (`--night-colors`) no brighter than the sky behind (sky_resolve.wgsl `rs_aaa_vol`)
+    if (skyu.fog2.z > 0.0) {
+        return mix(air, sky_night_glow(air) * SKY_NIGHT_AIR_SHARE, deep);
+    }
+    return air;
 }
 
 // `lit` and `keep` (rgb, a) with the haze from the lit fog's far to `dist` (< 0, the sky: as they
@@ -60,11 +65,23 @@ fn rs_lhz_far(lit: vec3f, own: vec3f, keep: f32, vol: vec4f, raw: vec4f, dist: f
     let fresh = lk_lx_on(LX_BIT_LIT_FOG) && rs_lit_fog_state[0] == skyu.flags.y;
     let sigma = select(0., bitcast<f32>(rs_lit_fog_state[4]), fresh);
     // the froxels end at a view depth, so farther along a ray off the middle of the view
-    let t0 = skyu.cluster.y / max(dot(ray, skyu.cam_fwd.xyz), 1e-3);
-    let t1 = max(dist, t0);
+    let t_near = skyu.cluster.y / max(dot(ray, skyu.cam_fwd.xyz), 1e-3);
+    let t_far = max(dist, t_near);
+    var t0 = t_near;
+    var t1 = t_far;
+    // (`thin_fog`, a marine bank) only the part of the way under the inversion has the mist
+    if (skyu.lamps.w > 0. && skyu.cloud3.x > .0002) {
+        let lid = skyu.cloud3.y - skyu.fog2.x + 25.;
+        if (abs(ray.y) > 1e-4) {
+            let cross_t = (lid - skyu.eye.y) / ray.y;
+            if (ray.y > 0.) { t1 = clamp(cross_t, t_near, t_far); } else { t0 = clamp(cross_t, t_near, t_far); }
+        } else if (skyu.eye.y > lid) {
+            t1 = t0;
+        }
+    }
     let tables = max(smoothstep(-.07, 0., skyu.atmo.y), clamp(skyu.atmo2.y, 0., 1.));
     let street = sigma * rs_lhz_path(skyu.eye.y + ray.y * t0, skyu.eye.y + ray.y * t1, t1 - t0);
-    let clear_air = rs_spectral_air_tau(t1, ray).g;
+    let clear_air = rs_spectral_air_tau(t_far, ray).g;
     let taken = max(-log(max(vol.a, 1e-6)) - clear_air, 0.);
     let hid = 1. - raw.a;
     let k = exp(-max(street - taken, 0.) * smoothstep(.002, .01, hid));
