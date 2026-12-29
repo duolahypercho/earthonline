@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import uuid
 
 from . import game, release
@@ -59,15 +61,46 @@ def capture_plan(task, args, root, report):
     return run, target, hashlib.sha256(data).hexdigest()
 
 
-def inspect_play(live, report):
-    """Record the renderer that presented the private proof's playable frame."""
-    actor = uuid.uuid4().hex
+def renderer_sample(live, actor):
+    """Keep only observations from the same presented scene."""
+    sample = {}
+    revisions = set()
     for name in ("earth_features", "earth_status"):
         reply = game.request(live, actor, name, {})
         if not isinstance(reply.get("rendering"), dict) or not reply["rendering"]:
             raise ValueError(f"{name} did not report a renderer")
-        keys = ("revision", "presented_revision", "frame", "rendering")
-        release.save_json(report / f"{name}.json", {k: reply[k] for k in keys if k in reply})
+        keys = ("revision", "presented_revision", "presented_frame", "frame", "rendering")
+        sample[name] = {k: reply[k] for k in keys if k in reply}
+        revisions.add(reply.get("revision"))
+        if "presented_revision" in reply:
+            revisions.add(reply["presented_revision"])
+    if len(revisions) != 1 or None in revisions:
+        raise ValueError("Live renderer reports disagree on the presented revision")
+    return sample
+
+
+def inspect_play(live, report, stopped, duration):
+    """Keep first presentation and a later sample if props were still loading."""
+    actor = uuid.uuid4().hex
+    start = time.monotonic()
+    sample = renderer_sample(live, actor)
+    stream = sample["earth_status"]["rendering"].get("city_stream", {})
+    props = stream.get("props", {})
+    if props.get("enabled") and not props.get("settled") and duration:
+        first = report / "startup"
+        first.mkdir()
+        for name, row in sample.items():
+            release.save_json(first / f"{name}.json", row)
+        # Sample once, three quarters through the launch window. Leave the
+        # last quarter for both frame-boundary replies and normal shutdown.
+        if stopped.wait(max(0, start + duration * 0.75 - time.monotonic())):
+            raise ValueError("Play ended before the second renderer observation")
+        later = renderer_sample(live, actor)
+        if sample["earth_status"]["revision"] != later["earth_status"]["revision"]:
+            raise ValueError("Play changed scene revision while props were loading")
+        sample = later
+    for name, row in sample.items():
+        release.save_json(report / f"{name}.json", row)
 
 
 def play_report(cmd, cwd, env, out, report):
@@ -77,11 +110,16 @@ def play_report(cmd, cwd, env, out, report):
         text=True, errors="replace",
     ) as process:
         receipt = None
-        for line in process.stdout:
-            out.write(line)
-            if receipt is None and line.strip() == "Earth live READY":
-                receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report)
-        rc = process.wait()
+        stopped = threading.Event()
+        try:
+            for line in process.stdout:
+                out.write(line)
+                if receipt is None and line.strip() == "Earth live READY":
+                    receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
+                                            stopped, int(env.get("EO_LIVE_TEST_SECONDS", 0)))
+            rc = process.wait()
+        finally:
+            stopped.set()
         if not rc:
             if receipt is None:
                 raise ValueError("No playable frame for the renderer report")
@@ -140,7 +178,7 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                 cmd = [wrapper, binaries[root], *args]
                 if task == "--play":
                     env.update(EO_LIVE="read", EO_LIVE_DIR=live, EO_LIVE_OFFSCREEN="1",
-                               EO_LIVE_TEST_SECONDS="8")
+                               EO_LIVE_TEST_SECONDS="16" if "--switch-report" in args else "8")
                 else:
                     cmd.extend(["--out", report])
             log = report / "result.log"

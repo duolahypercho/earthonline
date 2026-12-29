@@ -232,6 +232,49 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "did not report a renderer"):
                 run("Earth live READY")
 
+    def test_play_keeps_streaming_and_resident_readings_separate(self):
+        def reply(frame, props):
+            stream = {"props": {"enabled": True, "settled": props}}
+            return {"revision": "scene", "presented_revision": "scene", "presented_frame": frame,
+                    "rendering": {"city_stream": stream}, "camera": "private"}
+
+        stopped = Mock()
+        stopped.wait.return_value = False
+        incoming = [reply(1, False), reply(3, False), reply(150, True), reply(153, True)]
+        with patch.object(proof.game, "request", side_effect=incoming) as ask:
+            proof.inspect_play(self.root / "private", self.root, stopped, 16)
+            self.assertEqual(ask.call_count, 4)
+            self.assertEqual(len({c.args[1] for c in ask.call_args_list}), 1)
+            stopped.wait.assert_called_once()
+        for file, frame in [("startup/earth_features", 1), ("startup/earth_status", 3),
+                            ("earth_features", 150), ("earth_status", 153)]:
+            row = json.loads((self.root / f"{file}.json").read_text())
+            self.assertEqual(row["presented_frame"], frame)
+            self.assertNotIn("camera", row)
+        with patch.object(proof.game, "request", return_value=reply(160, True)) as ask:
+            proof.inspect_play(self.root / "private", self.root, stopped, 16)
+            self.assertEqual(ask.call_count, 2)
+            stopped.wait.assert_called_once()
+
+    def test_play_rejects_a_stale_frame_or_two_different_revisions(self):
+        a = {"revision": "a", "presented_revision": "a", "rendering": {"gpu": True}}
+        for b in [dict(a, presented_revision="b"), dict(a, revision="b", presented_revision="b")]:
+            with patch.object(proof.game, "request", side_effect=[a, b]):
+                with self.assertRaisesRegex(ValueError, "presented revision"):
+                    proof.inspect_play(self.root, self.root, Mock(), 16)
+                self.assertFalse((self.root / "earth_features.json").exists())
+
+    def test_play_cannot_relabel_another_scene_as_finished_streaming(self):
+        first = {"revision": "first", "rendering": {"city_stream": {"props": {"enabled": True}}}}
+        later = dict(first, revision="later")
+        stopped = Mock()
+        stopped.wait.return_value = False
+        with patch.object(proof.game, "request", side_effect=[first, first, later, later]):
+            with self.assertRaisesRegex(ValueError, "changed scene revision"):
+                proof.inspect_play(self.root, self.root, stopped, 16)
+            self.assertTrue((self.root / "startup/earth_status.json").exists())
+            self.assertFalse((self.root / "earth_status.json").exists())
+
     def test_manual_proof_rejects_local_edits_drift_and_missing_frames(self):
         self.make_repo()
         wrapper = self.root / "run-eo.sh"
