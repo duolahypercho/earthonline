@@ -2069,6 +2069,10 @@ impl Library {
                 if meta.metahuman_actor.as_ref().is_some_and(|lead| crowd.shares_face(slot, lead)) {
                     continue;
                 }
+                // without an actor the player wears a resident: no passer-by does
+                if crowd.models.len() > 1 && crowd.models[slot] == meta.player_model {
+                    continue;
+                }
                 slots.push(crowd.first_pool + slot);
             }
         }
