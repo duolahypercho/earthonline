@@ -40,8 +40,8 @@ pub const SWITCHES: &[Switch] = &[
     Switch {
         name: "context-hud",
         step: "HUD",
-        what: "district names on entry, vehicle prompts and the game clock in pause",
-        counters: &["hud.frames_drawn", "hud.frames_with_street_line"],
+        what: "minimap only for a marked destination, vehicle prompts and the game clock in pause",
+        counters: &["hud.frames_drawn", "hud.frames_with_radar"],
     },
     Switch {
         name: "jump-assist",
