@@ -92,6 +92,10 @@ pub(super) fn cold_options() -> &'static [(&'static str, bool)] {
 
 pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let mut result = flags::launch_options(&args.look);
+    // A launch request permits lookup. A particular table or optional pack
+    // can still use an environment override or the built-in fallback.
+    result.insert("live-data".into(), !raw.iter().any(|s| s == eo_data::tables::NO_LIVE_DATA_SWITCH));
+    result.insert("external".into(), !raw.iter().any(|s| s == "--no-external"));
     result.extend(crate::agents::launch::values(args, raw).map(|(name, on)| (name.to_owned(), on)));
     result.extend(crate::site_options::values().map(|(name, on)| (name.to_owned(), on)));
     result.extend(crate::site_options::street::values().map(|(name, on)| (name.to_owned(), on)));
@@ -490,6 +494,16 @@ pub(super) fn profiles() -> Result<Value> {
     let mut needs: BTreeMap<_, _> = measured::rows().filter(|(_, needs)| !needs.is_empty()).copied().collect();
     needs.insert("arbor-fit", &["arbor", "arbor2"]);
     needs.insert("wire-gauge", &["wires"]);
+    needs.insert("street-near-ring", &["streets"]);
+    needs.insert("kit-prisms", &["kit", "streets"]);
+    needs.insert("kit-part-colliders", &["kit", "streets"]);
+    needs.insert("landmark-colliders", &["landmarks"]);
+    needs.insert("claimed-prism-swap", &["landmark-colliders"]);
+    needs.insert("prop-colliders", &["props"]);
+    needs.insert("player-contact", &["remote-bodies"]);
+    needs.insert("coupe-panels", &["local-coupe"]);
+    needs.insert("coupe-textures", &["local-coupe"]);
+    needs.insert("render", &["bench"]);
     needs.insert("wire-junctions", &["wires"]);
     needs.insert("props2", &["props"]);
     needs.insert("plant-pictures", &["props", "tree-impostors"]);
@@ -761,6 +775,55 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collision_and_presence_choices_follow_the_selected_world_and_launch_mode() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::collision_and_presence_choices_follow_the_selected_world_and_launch_mode", || {
+            let read = |words: &str| {
+                let line = words.split_whitespace().map(String::from).collect::<Vec<_>>();
+                profile(&line).unwrap()["resolved"].take()
+            };
+            let play = read("--play");
+            for name in ["claimed-prism-swap", "landmark-colliders", "kit-prisms", "kit-part-colliders",
+                "street-near-ring", "prop-colliders", "real-time-clock", "live-data", "external"] {
+                assert_eq!(play[name], true, "{name}");
+                assert_eq!(read(&format!("--play --no-{name}"))[name], false, "{name}");
+            }
+            let no_models = read("--play --no-landmarks --no-kit --no-props");
+            for name in ["landmark-colliders", "claimed-prism-swap", "kit-prisms", "kit-part-colliders", "prop-colliders"] {
+                assert_eq!(no_models[name], false, "{name}");
+            }
+            assert_eq!(read("--play --no-landmark-colliders")["claimed-prism-swap"], false);
+            assert_eq!(read("--play --no-claimed-prism-swap")["landmark-colliders"], true);
+            assert_eq!(read("--play --no-kit-prisms")["kit-part-colliders"], true);
+            assert_eq!(read("--play --bench --no-render")["render"], false);
+            assert_eq!(read("--play --bench")["render"], true);
+            let coupe = read("--play --vehicle local-coupe --no-coupe-panels");
+            assert_eq!(coupe["local-coupe"], true);
+            assert_eq!(coupe["coupe-panels"], false);
+            assert_eq!(coupe["coupe-textures"], true);
+            let sedan = read("--play --vehicle local-coupe --no-local-coupe");
+            let bare = read("--play --vehicle local-coupe --no-coupe-textures");
+            assert_eq!(bare["coupe-panels"], true);
+            assert_eq!(bare["coupe-textures"], false);
+            for name in ["local-coupe", "coupe-panels", "coupe-textures"] {
+                assert_eq!(sedan[name], false, "{name}");
+            }
+            let connected = read("--connect local");
+            let alone = read("--connect local --no-remote-bodies");
+            for name in ["remote-bodies", "player-contact", "name-tags", "shared-sky"] {
+                assert_eq!(connected[name], true, "{name}");
+                assert_eq!(read(&format!("--connect local --no-{name}"))[name], false, "{name}");
+            }
+            assert_eq!(alone["player-contact"], false);
+            assert_eq!(alone["name-tags"], true);
+            assert_eq!(alone["shared-sky"], true);
+            let capture = read("--connect local --net-bench --net-capture");
+            assert_eq!(capture["net-capture"], true);
+            assert_eq!(capture["net-bench"], false);
+            assert_eq!(read("--play"), play);
+        });
+    }
 
     #[test]
     fn ground_and_frame_options_follow_the_model_builders_and_cache_roots() {

@@ -648,7 +648,7 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
         eo_water::tide::set_on(opts.real_tide);
         eo_water::tide::set_clock(eo_look::sun::day_of_year(), args.time_of_day);
         let mut before_settings = crate::switch_census::activation::values(&args, raw);
-        before_settings.extend(play_options(&opts, raw));
+        before_settings.extend(play_options(&args, &opts, raw));
         if settings_apply {
             let stored = eo_ui::settings::default_path().map(|p| eo_ui::settings::Settings::load(&p)).unwrap_or_default();
             crate::ui::apply_play_settings(&stored, &raw, &mut args);
@@ -656,7 +656,7 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
             crate::display::apply_settings(&mut args, &raw, &Default::default());
         }
         args.lighting_launch.refresh(&raw, &mut args.look);
-        crate::switch_census::activation::record(&args, raw, before_settings, play_options(&opts, raw));
+        crate::switch_census::activation::record(&args, raw, before_settings, play_options(&args, &opts, raw));
         args.lighting_launch.lumen.apply();
         // Play intercepts before the capture parser. Resolve the same survey
         // choices here, after the quality tier and stored settings have applied.
@@ -974,11 +974,24 @@ pub(crate) const CAMERA_LAYERS: &[(&str, &str, u32)] = &[
     ("--adapt-glare", "--no-adapt-glare", eo_render::cine_post::CAM_BIT_ADAPT_GLARE),
 ];
 
-fn play_options(opts: &PlayOpts, raw: &[String]) -> crate::switch_census::activation::Values {
+fn play_options(args: &Args, opts: &PlayOpts, raw: &[String]) -> crate::switch_census::activation::Values {
     let swim = opts.swim;
     let slow = !opts.bench && opts.render && eo_render::slow_spots::rule_from_args(raw).is_some();
     let fly = !opts.bench && crate::fly::enabled_in(raw);
+    let solids = eo_player::solids::SolidOptions::from_args(raw);
+    let kit = args.streets && args.kit;
+    let coupe = opts.vehicle.model == VehicleModel::LocalCoupe;
     [
+        ("street-near-ring", args.streets && crate::solids::street_near_ring_in(raw)),
+        ("kit-prisms", kit && solids.prisms),
+        ("kit-part-colliders", kit && solids.parts),
+        ("landmark-colliders", args.landmarks && solids.landmarks),
+        ("claimed-prism-swap", args.landmarks && solids.swap),
+        ("prop-colliders", args.props && solids.props),
+        ("local-coupe", coupe),
+        ("coupe-panels", coupe && opts.coupe_panels),
+        ("coupe-textures", coupe && opts.coupe_textures),
+        ("real-time-clock", !opts.bench && opts.real_time_clock),
         ("fly-mode", fly), ("map-teleport", !opts.bench && crate::fly::map_teleport_in(raw)),
         ("clear-starter-parking", opts.clear_starter_parking),
         ("drive-boat", opts.boat_drive), ("drive-golden-gate", opts.gate_drive),
@@ -999,13 +1012,18 @@ fn play_options(opts: &PlayOpts, raw: &[String]) -> crate::switch_census::activa
         ("contact-physics", opts.contact_physics), ("pedestrian-physics", opts.pedestrian_physics),
         ("dog-physics", opts.dog_physics), ("car-theft", opts.car_theft),
         ("npc-interact", opts.npc_interact),
-    ].into_iter().chain(opts.planet.launch(raw, fly)).map(|(name, on)| (name.to_owned(), on)).collect()
+    ].into_iter()
+        .chain(opts.bench.then_some(("render", opts.render)))
+        .chain(opts.planet.launch(raw, fly))
+        .map(|(name, on)| (name.to_owned(), on)).collect()
 }
 
 pub(crate) fn census_start(raw: &mut Vec<String>) -> Result<(Args, crate::switch_census::activation::Values)> {
     enable_local_finishes(raw);
     apply_population_default(raw);
-    parse_full(raw).map(|(args, opts, _)| (args, play_options(&opts, raw)))
+    let (args, opts, _) = parse_full(raw)?;
+    let choices = play_options(&args, &opts, raw);
+    Ok((args, choices))
 }
 
 /// (tests) `--play`'s `Args` for this line (quality.rs `light_switch_tests`).

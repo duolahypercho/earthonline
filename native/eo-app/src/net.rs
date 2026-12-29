@@ -366,8 +366,15 @@ pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census
     let (args, opts) = parse(raw)?;
     apply_window_damage(raw, opts.mode);
     let at_station = opts.spawn.is_none() && opts.subway_spawn;
-    let launch = [("spawn-subway".to_owned(), at_station), ("net-bench".to_owned(), opts.mode == Mode2::Bench)];
-    Ok((args, launch.into_iter().collect()))
+    let launch = [
+        ("spawn-subway", at_station),
+        ("net-bench", opts.mode == Mode2::Bench),
+        ("net-capture", opts.mode == Mode2::Capture),
+        ("shared-sky", opts.presence.shared_sky),
+        ("remote-bodies", opts.presence.bodies),
+        ("name-tags", opts.presence.tags),
+    ];
+    Ok((args, launch.into_iter().map(|(name, on)| (name.to_owned(), on)).collect()))
 }
 
 fn apply_window_damage(raw: &[String], mode: Mode2) {

@@ -33,7 +33,11 @@ use eo_player::world::{BuildingSet, TileKey};
 /// strips. Off: near packs in view only, as before.
 pub fn street_near_ring() -> bool {
     static C: OnceLock<bool> = OnceLock::new();
-    *C.get_or_init(|| !std::env::args().any(|a| a == "--no-street-near-ring"))
+    *C.get_or_init(|| street_near_ring_in(std::env::args()))
+}
+
+pub fn street_near_ring_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    !args.into_iter().any(|a| a.as_ref() == "--no-street-near-ring")
 }
 
 /// The late slot the props runtime fills with its solids once its library is
