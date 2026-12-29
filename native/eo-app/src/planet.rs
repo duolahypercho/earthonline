@@ -89,6 +89,32 @@ impl Options {
     pub fn enabled(&self, fly: bool) -> bool {
         self.on && !self.off && fly
     }
+
+    fn package_selected(&self) -> bool {
+        self.package.is_some() && !self.package_off
+    }
+
+    /// Report startup eligibility. Only the stream can report a verified
+    /// survey, an uploaded surface or an active regional draw.
+    pub(crate) fn launch(&self, raw: &[String], fly: bool) -> [(&'static str, bool); 16] {
+        let planet = self.enabled(fly);
+        let package = planet && self.package_selected();
+        let surface = planet && self.surface_detail;
+        let survey = package && surface;
+        let asked = |key| crate::last_switch_in(raw, key) == Some(true);
+        [
+            ("planet", planet), ("planet-at", planet && self.start.is_some()),
+            ("planet-cache", planet && !self.no_cache), ("planet-package", package),
+            ("planet-lumen", planet && self.lumen), ("planet-clusters", planet && self.clusters),
+            ("planet-surface-detail", surface), ("planet-footways", survey && self.footways),
+            ("planet-cover", survey && self.cover), ("planet-parking", survey && self.parking),
+            ("planet-turf", package && self.surveyed_turf()),
+            ("planet-trees", package && self.trees), ("planet-furniture", package && self.furniture),
+            ("planet-ground-albedo", surface && asked("planet-ground-albedo")),
+            ("planet-trace-finishes", surface && self.lumen && asked("planet-trace-finishes")),
+            ("planet-roof-laps", package && asked("planet-roof-laps")),
+        ]
+    }
 }
 
 pub fn parse_pos(value: &str) -> Result<GeoPos> {
@@ -191,14 +217,14 @@ impl Cook {
             None => Arc::new(eo_farshore::planet::terrain(&paths, None)?),
         };
         let cache = (!options.no_cache).then(eo_data::native_cache_dir);
-        let route = (!options.package_off && !options.more_packages.is_empty())
+        let route = (options.package_selected() && !options.more_packages.is_empty())
             .then(|| route::Route::open(options, paths.repo_root.clone(), &terrain))
             .transpose()?;
         let stream = Stream::globe(TileStore::new(terrain, cache.as_deref()))?;
         let path = options
             .package
             .as_deref()
-            .filter(|_| !options.package_off && route.is_none());
+            .filter(|_| options.package_selected() && route.is_none());
         let package = path
             .map(|p| Package::open(&paths.repo_root, p))
             .transpose()?;

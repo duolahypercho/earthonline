@@ -557,6 +557,20 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("people-depth-contact", &["people-capsules"]);
     needs.insert("struck-joints", &["struck-people"]);
     needs.insert("deck-walkers", &["corridor-traffic", "landmarks"]);
+    needs.insert("planet", &["fly-mode"]);
+    for name in ["planet-at", "planet-cache", "planet-lumen", "planet-clusters", "planet-package",
+        "planet-surface-detail"] {
+        needs.insert(name, &["planet"]);
+    }
+    for name in ["planet-furniture", "planet-trees", "planet-roof-laps"] {
+        needs.insert(name, &["planet-package"]);
+    }
+    for name in ["planet-footways", "planet-cover", "planet-parking"] {
+        needs.insert(name, &["planet-package", "planet-surface-detail"]);
+    }
+    needs.insert("planet-turf", &["planet-cover", "planet-footways", "planet-surface-detail"]);
+    needs.insert("planet-ground-albedo", &["planet-surface-detail"]);
+    needs.insert("planet-trace-finishes", &["planet-surface-detail", "planet-lumen"]);
     Ok(json!({"profiles": profiles, "prerequisites": needs,
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
@@ -573,6 +587,44 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_launch_needs_flight_and_a_selected_survey_for_mapped_details() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::regional_launch_needs_flight_and_a_selected_survey_for_mapped_details", || {
+            let read = |line: &str| {
+                let raw: Vec<_> = std::iter::once("--play").chain(line.split_whitespace()).map(String::from).collect();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            let city = read("");
+            assert_eq!(city["fly-mode"], true);
+            assert_eq!(city["map-teleport"], true);
+            assert_eq!(city["planet"], false);
+            let route = "--planet --planet-at 0,179.99,100 --planet-package a.region --planet-package b.region --planet-surface-detail --planet-turf --planet-cover --planet-footways --planet-trees --planet-parking --planet-furniture --planet-clusters --planet-lumen --planet-ground-albedo --planet-trace-finishes --planet-roof-laps";
+            let full = read(route);
+            let active: Vec<_> = full.as_object().unwrap().iter().filter(|(k, _)| k.starts_with("planet")).collect();
+            assert_eq!(active.len(), 16);
+            for (name, value) in &active {
+                assert_eq!(**value, true, "{name}");
+            }
+            for line in [format!("{route} --no-fly-mode"), format!("--no-planet {route}")] {
+                let disabled = read(&line);
+                for (name, _) in &active {
+                    assert_eq!(disabled[name.as_str()], false, "{name} {line}");
+                }
+                assert_eq!(disabled["map-teleport"], true);
+            }
+            let plain = read(&format!("--no-planet-package {route} --no-map-teleport --no-planet-cache"));
+            for key in ["planet-package", "planet-cache", "planet-trees", "planet-parking", "planet-turf", "planet-footways", "map-teleport"] {
+                assert_eq!(plain[key], false, "{key}");
+            }
+            assert_eq!(plain["planet"], true);
+            assert_eq!(plain["planet-surface-detail"], true);
+            for off in ["planet-cover", "planet-footways", "planet-surface-detail", "planet-turf"] {
+                assert_eq!(read(&format!("{route} --no-{off}"))["planet-turf"], false, "{off}");
+            }
+            assert_eq!(read(""), city);
+        });
+    }
 
     #[test]
     fn traffic_profile_keeps_lane_rules_and_contact_with_the_host() {

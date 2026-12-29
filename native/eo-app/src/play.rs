@@ -624,7 +624,7 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
         eo_water::tide::set_on(opts.real_tide);
         eo_water::tide::set_clock(eo_look::sun::day_of_year(), args.time_of_day);
         let mut before_settings = crate::switch_census::activation::values(&args, raw);
-        before_settings.extend(play_options(&opts));
+        before_settings.extend(play_options(&opts, raw));
         if settings_apply {
             let stored = eo_ui::settings::default_path().map(|p| eo_ui::settings::Settings::load(&p)).unwrap_or_default();
             crate::ui::apply_play_settings(&stored, &raw, &mut args);
@@ -632,7 +632,7 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
             crate::display::apply_settings(&mut args, &raw, &Default::default());
         }
         args.lighting_launch.refresh(&raw, &mut args.look);
-        crate::switch_census::activation::record(&args, raw, before_settings, play_options(&opts));
+        crate::switch_census::activation::record(&args, raw, before_settings, play_options(&opts, raw));
         args.lighting_launch.lumen.apply();
         // Play intercepts before the capture parser. Resolve the same survey
         // choices here, after the quality tier and stored settings have applied.
@@ -925,10 +925,12 @@ pub(crate) fn look_by_default(raw: &[String], interactive_play: bool) -> bool {
         || raw.iter().any(|s| s == "--play-look")
 }
 
-fn play_options(opts: &PlayOpts) -> crate::switch_census::activation::Values {
+fn play_options(opts: &PlayOpts, raw: &[String]) -> crate::switch_census::activation::Values {
     let swim = opts.swim;
+    let fly = !opts.bench && crate::fly::enabled_in(raw);
     [
-        ("planet", opts.planet.on), ("clear-starter-parking", opts.clear_starter_parking),
+        ("fly-mode", fly), ("map-teleport", !opts.bench && crate::fly::map_teleport_in(raw)),
+        ("clear-starter-parking", opts.clear_starter_parking),
         ("drive-boat", opts.boat_drive), ("drive-golden-gate", opts.gate_drive),
         ("spawn-subway", opts.spawn.is_none() && opts.subway_spawn),
         ("ride-train", opts.ride_train.is_some()),
@@ -943,13 +945,13 @@ fn play_options(opts: &PlayOpts) -> crate::switch_census::activation::Values {
         ("contact-physics", opts.contact_physics), ("pedestrian-physics", opts.pedestrian_physics),
         ("dog-physics", opts.dog_physics), ("car-theft", opts.car_theft),
         ("npc-interact", opts.npc_interact),
-    ].into_iter().map(|(name, on)| (name.to_owned(), on)).collect()
+    ].into_iter().chain(opts.planet.launch(raw, fly)).map(|(name, on)| (name.to_owned(), on)).collect()
 }
 
 pub(crate) fn census_start(raw: &mut Vec<String>) -> Result<(Args, crate::switch_census::activation::Values)> {
     enable_local_finishes(raw);
     apply_population_default(raw);
-    parse_full(raw).map(|(args, opts, _)| (args, play_options(&opts)))
+    parse_full(raw).map(|(args, opts, _)| (args, play_options(&opts, raw)))
 }
 
 /// (tests) `--play`'s `Args` for this line (quality.rs `light_switch_tests`).
