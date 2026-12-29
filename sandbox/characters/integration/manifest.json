@@ -63,7 +63,7 @@
       "result": "8941369332d4e3bf91c88ed976729967a8d866d9"
     },
     "native/eo-agents/src/pose_pool/stance.rs": {
-      "result": "5c173ba5389da39aaf5ebb234df8d0487cc68553",
+      "result": "a55456d0371619896f6b312e3824f71f7983ec19",
       "source": "integration/pose_pool/stance.rs"
     },
     "native/eo-agents/src/pose_pool/upper.rs": {

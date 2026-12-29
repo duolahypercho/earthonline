@@ -876,7 +876,10 @@ impl Onset {
         let z = step.dot(ahead);
         let along = self.velocity.dot(ahead).max(0.);
         let upper = (along + 90. * dt) * dt;
-        let back = (-0.08 * dt - z).clamp(0.,2.15*dt);
+        // Rearward roll up to this speed is allowed on the free shoe.
+        // It must not trigger a second brake when the ankle travels forward.
+        let roll_speed = 0.08;
+        let back = (-roll_speed * dt - z).clamp(0.,2.15*dt);
         if opening && back > 0. && age > 0.060 {
             let rewind = smoothstep(0.001, 0.008, lift)
                 * (1. - smoothstep(0.060, 0.15, age));
@@ -894,7 +897,7 @@ impl Onset {
         // existing release envelope and retain forward travel only.
         let signed = self.velocity.dot(ahead);
         let outgoing = if opening {
-            smoothstep(0.060, 0.084, age) * smoothstep(0., 0.65, -signed)
+            smoothstep(0.060, 0.084, age) * smoothstep(roll_speed + f32::EPSILON, 0.65, -signed)
         } else { 0. };
         let cap = (signed + 90. * dt).max(0.) * dt;
         let advance = back - ((z - upper).max(0.) * carried)
@@ -1266,5 +1269,29 @@ fn a_free_opening_shoe_changes_direction_before_it_accelerates() {
         assert_eq!(onset.free_path(reversal, Vec3::Z, 0.022, dt, 0.133), Vec3::ZERO);
         onset.record(Vec3::Z * 0.26 * dt, dt, None, true);
         assert_eq!(onset.opening_path(approach, Vec3::Z, 0.022, dt, 0.05), Vec3::ZERO);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_permitted_toe_roll_does_not_brake_the_late_departure() {
+    for hz in [50., 60., 90., 120.] {
+        let dt = 1. / hz;
+        for ahead in [Vec3::Z, Vec3::X, Vec3::new(-0.6, 0., 0.8)] {
+            let step = ahead * (1.94 * dt);
+            let correction = |speed: f32| {
+                let mut foot = Onset::default();
+                foot.record(-ahead * (speed * dt), dt, None, true);
+                foot.opening_path(step, ahead, 0.022, dt, 0.088)
+            };
+            for roll in [0., 0.04, 0.079, 0.08] {
+                assert!(correction(roll).length() < 1e-7);
+            }
+            // A genuine reversal still slows the free ankle. More recoil
+            // must not accelerate the new step or reverse its travel.
+            let slow = correction(0.25).dot(ahead);
+            let fast = correction(0.65).dot(ahead);
+            assert!(fast < slow && slow < 0. && fast >= -step.length());
+        }
     }
 }
