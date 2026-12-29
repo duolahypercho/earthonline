@@ -419,6 +419,7 @@ impl Vehicle {
                 steer_rad: w.steering.into(),
                 slip_angle_rad: 0.0,
                 slip_mps: now.slip_mps,
+                lateral_slide_mps: 0.0,
                 spring_m: (w.suspension_rest_length - hit.suspension_length).max(0.0).into(),
             };
             if !grounded[i] || loads[i] <= 0.0 {
@@ -480,7 +481,7 @@ impl Vehicle {
             // Steering-preserving ABS: under simultaneous service braking and steering
             // at speed, hold longitudinal brake demand just shy of peak grip so lateral
             // steering authority survives inside the friction ellipse.
-            if c.brake > 0.0 && !c.handbrake && c.steer.abs() > 1e-3 && speed.abs() > 1.5 {
+            if (drive.abs || !drive.tyre_slip) && c.brake > 0.0 && !c.handbrake && c.steer.abs() > 1e-3 && speed.abs() > 1.5 {
                 let steer_frac = (c.steer.abs() as f32).clamp(0.0, 1.0);
                 let speed_blend = ((speed.abs() as f32 - 1.5) / 2.5).clamp(0.0, 1.0);
                 let abs_cap = grip_x * (1.0 - drive.abs_corner_share as f32 * steer_frac * speed_blend);
@@ -513,6 +514,9 @@ impl Vehicle {
             };
             let (mut drive_j, mut grip) = (drive_j, [grip_x, grip_y]);
             if drive.tyre_slip {
+                if now.slip_angle_rad.abs() > drive.slide_angle_deg[0].to_radians() {
+                    now.lateral_slide_mps = lateral.into();
+                }
                 let share = if throttle == 0.0 { 0.0 } else { wheel_share };
                 let demand = slip::Demand {
                     drive: drive_j,
