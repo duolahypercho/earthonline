@@ -365,6 +365,72 @@ class Release(unittest.TestCase):
                 self.assertEqual(row["rendering"], reply(frame, frame == 222)[key])
                 self.assertNotIn("camera", row)
 
+    @staticmethod
+    def clock_replies():
+        def sample(rev, frame, settled):
+            stream = dict(presented_frame=frame, props=dict(enabled=True, settled=settled))
+            return dict(revision=rev, presented_revision=rev, presented_frame=frame,
+                        rendering=dict(city_stream=stream), feature_rendering={"activation": {"revision": rev}})
+        events = [dict(id=i, actor="game", kind="external", fields=["hour"]) for i in (1, 2, 3)]
+        return [dict(paired_renderer_status=True), sample("abc-1", 12, False), sample("abc-2", 125, True),
+                dict(revision="abc-3", gap=False, events=events, next=3)]
+
+    def test_play_allows_verified_hour_progress_only_between_paired_samples(self):
+        stopped = Mock()
+        stopped.wait.return_value = False
+        with patch.object(proof.game, "request", side_effect=self.clock_replies()) as ask:
+            proof.inspect_play(self.root, self.root, stopped, 16, allow_clock=True)
+        self.assertEqual(ask.call_args.args[2:], ("earth_events", {"after": 0}))
+        self.assertEqual(len({c.args[1] for c in ask.call_args_list}), 1)
+        self.assertEqual(json.loads((self.root / "clock.json").read_text()),
+                         dict(first="abc-1", last="abc-2", verified_through=3, automatic_hour_updates=1))
+        for folder, rev, frame in [(self.root / "startup", "abc-1", 12), (self.root, "abc-2", 125)]:
+            for name in ("earth_features", "earth_status"):
+                row = json.loads((folder / f"{name}.json").read_text())
+                self.assertEqual((row["revision"], row["presented_revision"], row["presented_frame"]),
+                                 (rev, rev, frame))
+
+    def test_play_report_keeps_the_fixed_clock_strict(self):
+        env = dict(os.environ, EO_LIVE_DIR=str(self.root / "private"), EO_LIVE_TEST_SECONDS="16")
+        cmd = [sys.executable, "-I", "-c", "print('Earth live READY')"]
+        for flags, allowed in [([], True), (["--no-smooth-time"], False)]:
+            with patch.object(proof, "inspect_play") as inspect, (self.root / "result.log").open("w") as out:
+                self.assertEqual(proof.play_report(cmd + flags, self.root, env, out, self.root), 0)
+                inspect.assert_called_once()
+                self.assertIs(inspect.call_args.kwargs["allow_clock"], allowed)
+
+    def test_play_fixed_clock_rejects_even_verified_hour_progress(self):
+        stopped = Mock()
+        stopped.wait.return_value = False
+        with patch.object(proof.game, "request", side_effect=self.clock_replies()):
+            with self.assertRaisesRegex(ValueError, "changed scene revision"):
+                proof.inspect_play(self.root, self.root, stopped, 16, allow_clock=False)
+        self.assertFalse((self.root / "clock.json").exists())
+        self.assertFalse((self.root / "earth_status.json").exists())
+
+    def test_clock_proof_rejects_edits_relaunches_gaps_and_unpaired_samples(self):
+        _, first, last, log = self.clock_replies()
+        first["same_frame"] = last["same_frame"] = True
+        def reject(a=first, b=last, history=log):
+            with patch.object(proof.game, "request", return_value=history):
+                with self.assertRaisesRegex(ValueError, "changed scene revision"):
+                    proof.clock_history(self.root, "test", a, b)
+        reject(a=dict(first, same_frame=False))
+        reject(b=dict(last, same_frame=False))
+        reject(b=dict(last, presented_frame=12))
+        for rev in ("def-2", "abc-1", "abc-0", "abc-02", "abc", "other"):
+            reject(b=dict(last, revision=rev))
+        for change in [dict(revision="def-3"), dict(gap=True), dict(gap=0), dict(next=4),
+                       dict(next=True), dict(events=None), dict(events=log["events"][1:]),
+                       dict(next=1, revision="abc-1", events=log["events"][:1])]:
+            reject(history=dict(log, **change))
+        for index in range(3):
+            for change in [dict(actor="editor"), dict(kind="apply"), dict(id=True),
+                           dict(id=0), dict(id=4), dict(fields=["hour", "fog"]), dict(fields=[])]:
+                events = log["events"].copy()
+                events[index] = dict(events[index], **change)
+                reject(history=dict(log, events=events))
+
     def test_paired_sample_checks_the_requested_agent_pipeline(self):
         activation = dict(revision="a-3", features={"agents": {"resolved": True}})
         reply = dict(revision="a-3", presented_revision="a-3", presented_frame=4,

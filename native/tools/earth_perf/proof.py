@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -169,7 +170,44 @@ def renderer_sample(live, actor, paired=False):
     return sample
 
 
-def inspect_play(live, report, stopped, duration):
+def clock_history(live, actor, first, last):
+    """Verify a single launch and its complete event sequence through both samples."""
+    message = "Play changed scene revision while props were loading"
+    if (first.get("same_frame") is not True or last.get("same_frame") is not True
+            or last["presented_frame"] <= first["presented_frame"]):
+        raise ValueError(f"{message} without two ordered, paired frames")
+
+    def split(value):
+        match = re.fullmatch(r"([0-9a-f]+)-(0|[1-9][0-9]{0,19})", value)
+        if not match:
+            raise ValueError(f"{message} with an invalid revision")
+        return match[1], int(match[2])
+
+    launch, start = split(first["revision"])
+    end_launch, end = split(last["revision"])
+    if launch != end_launch or start >= end:
+        raise ValueError(f"{message} across launches or in reverse order")
+    # The clock may tick again before the event request. Validate that reply's
+    # launch and every event it reports, including any following the sample.
+    log = game.request(live, actor, "earth_events", {"after": 0}, timeout=2)
+    if not isinstance(log, dict) or log.get("gap") is not False:
+        raise ValueError(f"{message} without a complete event history")
+    cursor = log.get("next")
+    events = log.get("events")
+    if (type(cursor) is not int or cursor < end or log.get("revision") != f"{launch}-{cursor}"
+            or not isinstance(events, list) or len(events) != cursor):
+        raise ValueError(f"{message} with an inconsistent event history")
+    for index, event in enumerate(events, 1):
+        if (not isinstance(event, dict) or type(event.get("id")) is not int or event["id"] != index
+                or event.get("actor") != "game" or event.get("kind") != "external"
+                or event.get("fields") != ["hour"]):
+            raise ValueError(f"{message} with a missing or non-clock event at {index}")
+    # Store the evidence without recording edit values, camera or actor identifiers.
+    return dict(first=first["revision"], last=last["revision"], verified_through=cursor,
+                automatic_hour_updates=end - start)
+
+
+def inspect_play(live, report, stopped, duration, allow_clock=False):
     """Keep first presentation and a later sample if props were still loading."""
     actor = uuid.uuid4().hex
     start = time.monotonic()
@@ -187,8 +225,11 @@ def inspect_play(live, report, stopped, duration):
             raise ValueError("Play ended before the second renderer observation")
         later = renderer_sample(live, actor, sample["earth_status"].get("same_frame", False))
         if sample["earth_status"]["revision"] != later["earth_status"]["revision"]:
-            raise revision_failure(live, actor, "Play changed scene revision while props were loading",
-                                   [sample["earth_status"]["revision"], later["earth_status"]["revision"]])
+            if not allow_clock:
+                raise revision_failure(live, actor, "Play changed scene revision while props were loading",
+                                       [sample["earth_status"]["revision"], later["earth_status"]["revision"]])
+            history = clock_history(live, actor, sample["earth_status"], later["earth_status"])
+            release.save_json(report / "clock.json", history)
         sample = later
     for name, row in sample.items():
         release.save_json(report / f"{name}.json", row)
@@ -210,7 +251,8 @@ def play_report(cmd, cwd, env, out, report):
                     failed = True
                 if receipt is None and line.strip() == "Earth live READY":
                     receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
-                                            stopped, int(env.get("EO_LIVE_TEST_SECONDS", 0)))
+                                            stopped, int(env.get("EO_LIVE_TEST_SECONDS", 0)),
+                                            allow_clock="--no-smooth-time" not in cmd)
             rc = process.wait()
         finally:
             stopped.set()
