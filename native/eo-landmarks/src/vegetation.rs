@@ -243,9 +243,8 @@ pub fn switches() -> Switches {
 pub const SWITCHES: &[&str] = &["--no-gg2-vegetation", "--no-coastal-trees", "--no-ground-cover"];
 
 /// The coastal-vegetation track's switch names (the roll-up first); eo-app
-/// accepts them, [`Gg3::from_args`] reads them (`--no-veg-scans` is reserved:
-/// nothing reads it yet).
-pub const GG3_SWITCHES: &[&str] = &["--no-gg3-vegetation", "--no-naip-planting", "--no-veg-scans", "--no-cliff-rock-cover", "--no-far-species", "--no-far-tree-light", "--no-bloom-date", "--no-grass-color-variety"];
+/// accepts these names and [`Gg3::from_args`] resolves them.
+pub const GG3_SWITCHES: &[&str] = &["--no-gg3-vegetation", "--no-naip-planting", "--no-cliff-rock-cover", "--no-far-species", "--no-far-tree-light", "--no-bloom-date", "--no-grass-color-variety"];
 
 /// The round-3 vegetation features, each with its `--no-` switch
 /// ([`GG3_SWITCHES`]); `--no-gg3-vegetation` (or `--no-gg3`) turns them all off,

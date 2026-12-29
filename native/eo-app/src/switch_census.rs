@@ -188,6 +188,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retired_unwired_controls_are_rejected_in_every_launch_mode() {
+        let controls = ["camera-style", "haze-visibility", "sky-calibration",
+            "swash-line", "terminator-bias", "veg-scans"];
+        let names: Vec<_> = controls.iter().flat_map(|name|
+            [format!("--{name}"), format!("--no-{name}")]).collect();
+        let report = census(&names);
+        let rows = report["names"].as_array().unwrap();
+        assert_eq!(rows.len(), names.len());
+        for row in rows {
+            for mode in ["main", "main_play_look", "play", "net", "ui"] {
+                assert_eq!(row[mode]["verdict"], "unknown", "{mode} {row}");
+            }
+        }
+    }
+
+    #[test]
     fn switch_census_knows_a_real_switch_and_refuses_a_made_up_one() {
         let out = census(&["--play-look".to_string(), "--qa-planted-no-such-switch".to_string()]);
         let rows = out["names"].as_array().unwrap();

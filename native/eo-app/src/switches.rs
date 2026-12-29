@@ -149,9 +149,6 @@ impl Switch {
     const fn inert(self) -> Self {
         Switch { status: Status::Inert, ..self }
     }
-    const fn reserved(self) -> Self {
-        Switch { status: Status::Reserved, ..self }
-    }
     const fn value(self, v: &'static str) -> Self {
         Switch { value: Some(v), ..self }
     }
@@ -627,9 +624,6 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-gg3-vegetation")
         .probe(|_, r| Some(eo_landmarks::vegetation::Gg3::from_args(r).naip_planting))
         .calls(&[".naip_planting"]),
-    row("", "--no-veg-scans", C::CommandLine, L::Leaves, false, false, "none", "RESERVED: nothing reads it (eo-landmarks vegetation.rs:245-248; Gg3::from_args never asks for it)")
-        .reserved()
-        .group("--no-gg3-vegetation"),
     row("", "--no-cliff-rock-cover", C::CommandLine, L::Leaves, true, true, "eo-landmarks vegetation::plantable (cliff_rock_cover; ground_cover.rs)", "no plant on a cliff over a beach, mapped bare rock or a sand cliff")
         .group("--no-gg3-vegetation")
         .probe(|_, r| Some(eo_landmarks::vegetation::Gg3::from_args(r).cliff_rock_cover))
@@ -1018,7 +1012,7 @@ pub const UI_REFUSES: &[&str] = &[
     "--no-park-crown-views", "--no-park-cycle-verge", "--no-park-flower-detail", "--no-park-ground-cover", "--no-park-habitat", "--no-park-margins",
     "--no-park-materials", "--no-park-polo-hedge", "--no-park-trees", "--no-park-turf-fibres", "--no-park-verge-life", "--no-plant-cast-rule", "--no-plant-detail", "--no-scrub-bloom",
     "--no-scrub-mounds", "--no-scrub-species", "--no-sward-park-map", "--no-temporal-lod-fade", "--no-tunnel-plant-clearance", "--no-turf", "--no-turf-sward", "--no-sward-light", "--no-one-lawn",
-    "--no-veg-scans", "--no-verge-bark", "--no-wet-foliage", "--palm-detail", "--palm-leaflets", "--palm-variety", "--park-aaa-assets", "--park-aerial-ground",
+    "--no-verge-bark", "--no-wet-foliage", "--palm-detail", "--palm-leaflets", "--palm-variety", "--park-aaa-assets", "--park-aerial-ground",
     "--park-bank-flowers", "--park-bed-edges", "--park-canopy", "--park-conservatory", "--park-crown-views", "--park-cycle-verge", "--park-flower-detail",
     "--park-ground-cover", "--park-habitat", "--park-margins", "--park-materials", "--park-polo-hedge", "--park-trees", "--park-turf-fibres",
     "--park-verge-life", "--plant-bark", "--plant-cast-rule", "--shrub-leaves", "--one-lawn", "--open-scrub", "--sward-light", "--temporal-lod-fade", "--turf", "--turf-sward", "--verge-bark", "--wet-foliage",
@@ -1039,7 +1033,6 @@ pub const PLAY_REFUSES: &[&str] = &[
     "--no-coastal-trees",
     "--no-gg3-vegetation",
     "--no-naip-planting",
-    "--no-veg-scans",
     "--no-cliff-rock-cover",
     "--no-far-species",
     "--no-far-tree-light",
