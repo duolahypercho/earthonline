@@ -912,7 +912,7 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     var outer = 0.42;
     var inner = 0.42 * 0.45;
     var high = 0.0;
-    var beams = 2;
+    var headlamp_count = 2;
 // sf:CAR_BEAMS+
     // (`--car-lights`) the beam's shape holds its own sides: a wide cone only ends it; a
     // driver's car whose switch is off or on the side lamps throws no beam
@@ -920,10 +920,10 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     inner = 0.5;
     high = select(0.0, 1.0, (a.flags & LT_CAR_HIGH) != 0u);
     if ((a.flags & (LT_CAR_DRIVEN | LT_CAR_LOW | LT_CAR_HIGH | LT_CAR_AUTO)) == LT_CAR_DRIVEN) {
-        beams = 0;
+        headlamp_count = 0;
     }
 // sf:end
-    for (var s = 0; s < beams; s = s + 1) {
+    for (var s = 0; s < headlamp_count; s = s + 1) {
         let side = select(-1.0, 1.0, s == 0);
 // sf:CAR_BEAMS+
         // a broken headlamp throws nothing (bit 24 left, 25 right)
