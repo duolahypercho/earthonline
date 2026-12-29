@@ -165,6 +165,52 @@ The next game reads compatible cooked data from disk. The lawn cache treats
 equivalent hardscape draw orders alike and keeps terrain order significant.
 Park variants share verified glTF data and materials within each model load.
 
+### Review and promote a verified commit
+
+Run `tools/one_engine.sh session` in your worktree's `native/` before
+editing. Compare `head`, `base`, `pin` and `verified`. A missing verified
+commit means this host has no completed promotion receipt. Check
+`reported_at` and `state` before using a previous result. The report
+includes local changes, current contributors and the caller's files.
+Use `tools/one_engine.sh status` for all contributors and blocked saves.
+
+Development discovers contributors automatically. For a combined review,
+pass absolute worktree roots. Obtain a fresh token from the session report
+before each change. The watcher applies the selection on its next scan.
+
+```sh
+tools/one_engine.sh session
+tools/one_engine.sh session review "$FIRST" "$SECOND" --expect "$TOKEN"
+tools/one_engine.sh session withdraw "$SECOND" --expect "$TOKEN"
+tools/one_engine.sh session join "$SECOND" --expect "$TOKEN"
+tools/one_engine.sh session review --expect "$TOKEN"
+tools/one_engine.sh session develop --expect "$TOKEN"
+```
+
+An empty review removes all overlays. Confirm that `active`, `blocked`
+and `unavailable` are empty and that the watcher has settled. A blocked
+edit stays in its source worktree. The previous accepted version may be
+live until withdrawn. Return to development to resume discovery.
+
+After GitHub checks, clean release proof and merge, fetch the new main.
+Verify the resulting commit on the clean checkout. In the running managed
+game, finish recording and return to an on-foot scene. With a fresh token,
+run `tools/one_engine.sh session promote "$SHA" --expect "$TOKEN"` where
+`SHA` is the full verified commit at `origin/main`. The build runs in a
+detached checkout. A changed pin, selection, accepted save or target
+requires another review. The supervisor saves the scene, stops the game,
+installs the prepared checkout and verifies the restored frame. It retains
+the old checkout and records the new commit in `sync/verified.json` only
+after restoration. The watcher then recomputes contributors on the new pin.
+Check the session report again before resuming work.
+
+A build failure leaves the running host alone. A failed swap restores the
+previous checkout, patch state and scene. After an interrupted swap,
+restart with `tools/one_engine.sh` to recover from the promotion journal.
+Keep the journal, saved checkout and developer edits intact. If the host
+refuses a path or an unexpected commit, inspect the last session report
+and launcher log before retrying.
+
 ### Frozen revision preview
 
 For an owner-selected integration commit that includes package metadata,

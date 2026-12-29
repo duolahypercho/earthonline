@@ -196,6 +196,12 @@ game over the earth-performance MCP
   When a full comparison is unavailable, `earth_profile` can measure a live
   branch's reversible shader edits or a feature toggle. Reuse the existing
   result first and report its scope and noise.
+- Before editing, run `tools/one_engine.sh session` from your worktree's
+  `native/`. Compare your base with the verified commit and managed pin.
+  An offline report names the last accepted inputs. For a combined review
+  use [session selection](native/tools/earth_perf/README.md#review-and-promote-a-verified-commit).
+  Include the base, candidate, applied revision, blocked files, checks and
+  next action in the handoff. Keep release proof on clean commits.
 - Edit in your own worktree. The shared engine automatically merges compatible
   saves and benchmarks each worktree and the combination. Check
   `earth_sync_status` or the status command for skipped files and conflicts.
