@@ -334,7 +334,7 @@ fn base_args() -> Args {
         npc: crate::quality::NpcLifeOptions::OFF, // the server runs the simulation: no residents online
         pigeons: false,
         crows: false,
-        animal_sounds: true,
+        animal_sounds: false,
         metahuman_actor: None,
         metahuman_fit: None,
         metahuman_crowd: None,
@@ -444,6 +444,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--parked-knock" | "--no-parked-knock" => crate::agents::parked::set_parked_knock(s == "--parked-knock"),
             "--parked-occupants" | "--no-parked-occupants" => crate::agents::parked::set_parked_occupants(s == "--parked-occupants"),
             "--npc-life" | "--no-npc-life" | "--npc-dogs" | "--no-npc-dogs" | "--dog-physics" | "--no-dog-physics" => {}
+            "--yard-detail" | "--no-yard-detail" => {} // The common roof and yard setup runs before connecting.
             // (`--pigeons`, `--crows`) accepted, no effect online: the server runs the simulation, and it has no flocks yet.
             "--pigeons" | "--no-pigeons" | "--crows" | "--no-crows" | "--animal-sounds" | "--no-animal-sounds" => {}
             // (`--npc-interact`) accepted, no effect online: the server's cars and walkers are not the player's to take.
@@ -1011,6 +1012,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         human_proportions: a.npc.human_proportions,
         live_motion: detail && a.npc.live_motion,
         realism: detail && a.npc.realism,
+        carry_grip: detail && a.npc.carry_grip,
+        no_dogs: crate::last_switch_in(raw, "npc-dogs") == Some(false),
         ..NpcLifeOptions::from_mask(render)
     };
     crate::play::daily_life_options(raw, &mut a);

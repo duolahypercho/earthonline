@@ -996,6 +996,28 @@ mod tests {
     }
 
     #[test]
+    fn connected_detail_does_not_grant_local_control_of_walkers() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::connected_detail_does_not_grant_local_control_of_walkers", || {
+            let select = |extra: &str| {
+                let line = format!("--connect local --metahuman-crowd local --people-portrait --npc-hero --npc-carry-grip {extra}");
+                profile(&line.split_whitespace().map(String::from).collect::<Vec<_>>()).unwrap()["resolved"].clone()
+            };
+            let detail = select("");
+            assert_eq!(detail["npc-carry-grip"], true);
+            assert_eq!(detail["npc-dogs"], false);
+            assert_eq!(detail["npc-life"], false);
+            for exclusion in ["--no-people-live-pose", "--no-people-portrait", "--no-npc-carry-grip"] {
+                assert_eq!(select(exclusion)["npc-carry-grip"], false, "{exclusion}");
+            }
+            assert_eq!(select("--npc-daily --npc-life")["npc-dogs"], true);
+            let gated = select("--npc-daily --npc-life --no-npc-dogs");
+            assert_eq!(gated["npc-dogs"], false);
+            assert_eq!(gated["npc-life"], true);
+            assert_eq!(gated["vehicle-entry"], false);
+        });
+    }
+
+    #[test]
     fn numeric_launch_readings_keep_native_limits_modes_and_user_data_separate() {
         crate::switch_census::isolated_test("switch_census::activation::tests::numeric_launch_readings_keep_native_limits_modes_and_user_data_separate", || {
             let inspect = |words: &str| {

@@ -1842,9 +1842,13 @@ impl Switches {
                 0
             }
             "--npc-hero" | "--no-npc-hero" => {
-                self.npc_hero = Some(flag == "--npc-hero");
-                self.hero_set = 0;
-                self.hero_clr = 0;
+                // Enabling the base group supplies the pose, head and hair a
+                // separately requested portrait needs. Disabling it clears all layers.
+                let on = flag == "--npc-hero";
+                self.npc_hero = Some(on);
+                let replaced = if on { NPC_HERO_MASK } else { NPC_HERO_ALL };
+                self.hero_set &= !replaced;
+                self.hero_clr &= !replaced;
                 0
             }
             "--people-live-pose" | "--no-people-live-pose"
@@ -3703,6 +3707,18 @@ mod tests {
         assert!(!parse(&["--play-look", on, "--no-people-live-pose"]).npc.carry_grip);
         let off = parse(&["--play-look", on, "--no-npc-carry-grip"]);
         assert_eq!(off.npc, parse(&["--play-look"]).npc);
+    }
+
+    #[test]
+    fn the_hero_preset_preserves_separate_portrait_requests_in_either_order() {
+        let early = parse(&["--people-portrait", "--strand-hair", "--npc-hero"]).npc;
+        let late = parse(&["--npc-hero", "--people-portrait", "--strand-hair"]).npc;
+        assert_eq!(early, late);
+        assert_eq!(early.mask(), NPC_HERO_MASK | NPC_PEOPLE_PORTRAIT | NPC_STRAND_HAIR);
+        let off = parse(&["--people-portrait", "--npc-hero", "--no-people-live-pose"]).npc;
+        assert!(!off.people_portrait && !off.live_pose);
+        let all_off = parse(&["--people-portrait", "--npc-hero", "--no-npc-hero"]).npc;
+        assert_eq!(all_off, NpcLifeOptions::OFF);
     }
 
     #[test]
