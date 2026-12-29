@@ -504,6 +504,11 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
                 chunks = tuples if tuples else [body]
                 for chunk in chunks:
                     carriers = [c for c in UPPER_IDENT.findall(chunk)] + [f"." + m for m in MUT_FIELD.findall(chunk)]
+                    # ("feature", crate::module::set, crate::module::get).
+                    # Registering the callbacks alone cannot prove the game reads the value.
+                    pair = re.search(r',\s*(\w+::\w+::)\w+,\s*\1(\w+)\s*$', chunk)
+                    if switch_list and pair:
+                        carriers.append(pair.group(1) + pair.group(2) + "()")
                     names = [m.group(1) for m in LIT.finditer(chunk)]
                     bare = []
                     struct_flag = re.search(r'\bflag\s*:\s*"([a-z][a-z0-9-]*[a-z0-9])"', chunk) if switch_list else None
@@ -544,6 +549,8 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
             if in_list and depth <= 0 and not (opened_here and not after.strip()):
                 list_name = None
         texts[f] = rows
+        if f.parts[-3:] == ("eo-render", "src", "sky.rs"):
+            sky_option_sites(sites, rows, rel)
     # a prefix reader (`a.strip_prefix("--map-palette-")`) reads every name under it
     for prefix, where in prefixes:
         for name in list(sites):
@@ -688,14 +695,51 @@ def module_reads(texts: dict, list_defs: dict) -> set[tuple[str, str]]:
     return read
 
 
+def sky_option_sites(sites: dict, rows: list, rel: str) -> None:
+    """eo-app/build.rs emits both forms for every public bool in SkyOptions.
+
+    A generated setter is registration. Require a consumer of the field in
+    the renderer before crediting it as read, just as for a hand-written list.
+    """
+    inside = False
+    for no, code, _ in rows:
+        if not inside:
+            inside = code.strip() == "pub struct SkyOptions {"
+            continue
+        if code.startswith("}"):
+            return
+        match = re.fullmatch(r"\s*pub (\w+)\s*:\s*bool,?\s*", code)
+        if match:
+            field = match.group(1)
+            name = "contact-shadows" if field == "contact" else field.replace("_", "-")
+            for prefix in ("--", "--no-"):
+                sites[prefix + name].append({"file": rel, "line": no, "crate": "eo-render",
+                    "kind": "list", "list": "SkyOptions", "carriers": ["." + field]})
+
+
 def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | None, wgsl: list[Path] | None = None) -> None:
     """Mark each list site `via`: "carrier" (its bit or field is named where it acts),
     "index" (its list is walked by position, carrier not named), or None."""
     # one pass over the lines outside every const list: which constants and fields act
     used_const: set[str] = set()
     used_field: set[str] = set()
+    sky_reads: set[str] = set()
+    getters = {v[:-2] for ss in sites.values() for site in ss
+               for v in site.get("carriers", []) if v.endswith("()")}
+    called: set[str] = set()
+    in_crate: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for name in getters:
+        crate, module, fn = name.split("::")
+        in_crate[crate.replace("_", "-")].add((module, fn))
     walk_lines: list[tuple[Path, str]] = []
     for f, rows in texts.items():
+        owner = next((part for part in f.parts if part in in_crate), None)
+        if owner:
+            source = "\n".join(code for _, code, table in rows if not table)
+            for module, fn in in_crate[owner]:
+                bare = f.stem == module and re.search(rf"(?<![.:\w])(?<!\bfn ){fn}\s*\(\s*\)", source)
+                if bare or re.search(rf"\b{module}::{fn}\s*\(\s*\)", source):
+                    called.add(f"{owner.replace('-', '_')}::{module}::{fn}()")
         for _, code, in_list in rows:
             if in_list:
                 continue
@@ -704,6 +748,8 @@ def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | N
             if not CONST_DEF.search(re.sub(r'"(?:\\.|[^"\\])*"', '""', code)):
                 used_const.update(UPPER_IDENT.findall(code))
             used_field.update(m.group(1) for m in re.finditer(r"\.([a-z_][a-z0-9_]*)\b(?!\s*[(:<])", code))
+            if "eo-render" in f.parts:
+                sky_reads.update(re.findall(r"\.([a-z_][a-z0-9_]*)\b(?!\s*(?:[(:]|=(?!=)))", code))
             if ".enumerate(" in code or ".zip(" in code:
                 walk_lines.append((f, code))
 
@@ -787,7 +833,10 @@ def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | N
                     via = "index"
             if not carriers and (s["file"], s["index"]) in index_consts:
                 carriers.extend(index_consts[(s["file"], s["index"])])
-            if any((field_used(c[1:]) if c.startswith(".") else const_used(c)) for c in carriers):
+            if s.get("list") == "SkyOptions":
+                if carriers[0][1:] in sky_reads:
+                    via = "carrier"
+            elif any(c in called or (field_used(c[1:]) if c.startswith(".") else const_used(c)) for c in carriers):
                 via = "carrier"
             if via is None and key in by_module:
                 via = "module"

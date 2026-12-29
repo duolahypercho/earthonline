@@ -91,6 +91,45 @@ pub const SWITCH: &'static str = "--no-underground-cull";'''
             self.assertEqual(status["qa-refused"], ["refused"])
             self.assertIn("qa-planted-inert", md)
 
+    def test_callback_registration_alone_does_not_prove_a_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "eo-qa" / "src"
+            home.mkdir(parents=True)
+            table, module = home / "main.rs", home / "paint.rs"
+            table.write_text('''const QA_SWITCHES: &[Pair] = &[
+    ("qa-sky", eo_qa::paint::set_sky, eo_qa::paint::sky),
+    ("qa-tree", eo_qa::paint::set_tree, eo_qa::paint::tree),
+];''')
+            module.write_text("""pub fn sky() -> bool { true }
+pub fn tree() -> bool { true }
+pub fn draw() { if sky() { paint(); } }
+""")
+            sites = registry.scan([table, module])
+            self.assertEqual(sites["--qa-sky"][0]["via"], "carrier")
+            self.assertIsNone(sites["--no-qa-tree"][0]["via"])
+
+    def test_generated_sky_names_need_a_renderer_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "eo-render" / "src" / "sky.rs"
+            f.parent.mkdir(parents=True)
+            f.write_text("""pub struct SkyOptions {
+    pub cloud_qa: bool,
+    pub contact: bool,
+    pub sunset_qa: bool,
+    pub light_level: u8,
+}
+fn paint(s: &mut SkyOptions) {
+    s.sunset_qa = true;
+    if s.cloud_qa || s.contact { paint_clouds(); }
+}
+""")
+            sites = registry.scan([f])
+            self.assertEqual(sites["--cloud-qa"][0]["via"], "carrier")
+            self.assertEqual(sites["--no-contact-shadows"][0]["via"], "carrier")
+            self.assertNotIn("--contact", sites)
+            self.assertNotIn("--light-level", sites)
+            self.assertIsNone(sites["--sunset-qa"][0]["via"])
+
     def test_a_name_only_in_a_switch_list_is_read_by_nothing(self):
         # round 2's critic: `--no-camera-style` was named only in GG3_SWITCHES, and the planted
         # `meter_highlights: true` left the registry fresh
