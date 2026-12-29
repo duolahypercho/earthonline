@@ -12,13 +12,16 @@
     "resolved": {
      "aaa-aerial": false,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
      "allometry-fix": false,
+     "ambient-volume": false,
      "anamorphic": false,
+     "anamorphic-lens": false,
      "animal-coats": false,
      "animal-sounds": true,
      "aniso-16x": false,
@@ -78,25 +81,32 @@
      "cable-fittings": false,
      "calibrate-reflectance": false,
      "caliper-pbr": false,
+     "camera-chroma": false,
      "camera-stops-cars": false,
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": false,
+     "car-contact": false,
      "car-eye-flow": false,
+     "car-finish": false,
      "car-flake-paint": false,
      "car-head-motion": false,
      "car-hud": false,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": false,
+     "car-materials": false,
      "car-mirror-cabin": false,
      "car-openings": false,
      "car-pull-out": false,
+     "car-reflections": false,
      "car-signals": false,
      "car-sound": false,
      "car-street-mix": false,
      "car-tyre-fx": false,
+     "car-wet": false,
      "car-windscreen": false,
      "car-wreck-cleanup": false,
      "carried-history": false,
@@ -124,6 +134,7 @@
      "clouds": true,
      "clump-sward": false,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": false,
      "cmaa2": false,
@@ -156,6 +167,7 @@
      "crown-v2": false,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": false,
      "deck-wear": false,
@@ -178,6 +190,7 @@
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": false,
+     "dynamic-res": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
@@ -195,6 +208,7 @@
      "far-lamp-light": false,
      "far-palms": false,
      "far-roofs": false,
+     "far-shadows": false,
      "far-shore-lights": false,
      "far-species": true,
      "far-sun-shade": false,
@@ -241,6 +255,7 @@
      "glass-rt": false,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": false,
      "golden-gate-park": false,
      "grade-retune": false,
@@ -248,6 +263,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -255,6 +271,7 @@
      "ground-floors": false,
      "ground-light": false,
      "ground-plants": false,
+     "ground-transport": false,
      "grove-ovate": false,
      "grove-transmission": false,
      "grown-palms": false,
@@ -266,6 +283,7 @@
      "haze-medium": false,
      "hdr": false,
      "headland-scrub": false,
+     "headlight-shadows": false,
      "hex-tiling": false,
      "hill-cover": false,
      "hill-relief": false,
@@ -323,6 +341,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": false,
      "kelp-variety": false,
      "kerb-marks": false,
@@ -387,11 +406,13 @@
      "lens-detail": false,
      "light-field": false,
      "light-shadow-moving": false,
+     "light-shadows": false,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": false,
+     "lit-fog": false,
      "lit-rain": false,
      "lit-rooms": false,
      "lit-windows": false,
@@ -458,8 +479,11 @@
      "npc-behavior": false,
      "npc-daily": false,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": false,
@@ -468,6 +492,7 @@
      "office-panes": false,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": false,
      "open-crown": false,
      "organic-warp": false,
@@ -517,6 +542,19 @@
      "park-widths": false,
      "path-trace": false,
      "pave-wear": false,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "people-alive": false,
      "people-city-light": false,
      "people-loose": false,
@@ -526,6 +564,7 @@
      "people-unique": false,
      "people-variety": false,
      "periodic-road-detail": false,
+     "photo-finish": false,
      "photo-tonemap": false,
      "photoreal": false,
      "photoreal-impostors": false,
@@ -551,11 +590,13 @@
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": false,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": false,
      "probe-sky": false,
      "procedural-aa": false,
      "prop-room-light": false,
@@ -579,6 +620,7 @@
      "real-crowns": false,
      "real-low-beam": false,
      "real-switchbacks": false,
+     "realtime-pt": false,
      "rear-lamps": false,
      "reef-canopy-light": false,
      "reef-kelp": false,
@@ -589,9 +631,11 @@
      "resident-variants": false,
      "restir-di": false,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": false,
      "road-dust": false,
+     "road-seams": true,
      "roof-bitumen": false,
      "room-air": false,
      "room-bounce-mean": false,
@@ -611,6 +655,7 @@
      "room-window-rays": false,
      "rooms-by-traced-light": false,
      "rotor-pbr": false,
+     "rough-diffuse": false,
      "rt-contact": false,
      "rt-gi": false,
      "rt-leaf-shadows": false,
@@ -634,6 +679,7 @@
      "seated-light": false,
      "sf-city-bus": false,
      "sf-patrol-sedan": false,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": false,
@@ -644,6 +690,7 @@
      "shared-poles": true,
      "shed-walls": false,
      "shop-interiors": false,
+     "shop-light": false,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
@@ -675,6 +722,7 @@
      "spectral-sky": true,
      "split-finish": false,
      "sprites": true,
+     "ssaa": false,
      "ssr": true,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -690,8 +738,12 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": false,
      "street-pbr": false,
      "street-props-4k": false,
+     "street-relief": false,
      "street-tree-pack": false,
      "street-trees": false,
      "street-v2": true,
@@ -715,6 +767,7 @@
      "sward-light": false,
      "taa": true,
      "taa-polish": false,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": false,
      "terrain-lod": true,
@@ -774,11 +827,14 @@
      "veg-baseline": false,
      "vehicle-check": false,
      "vehicle-entry": false,
+     "vehicle-materials": false,
      "vehicle-occupants": false,
      "vehicle-signal-lights": false,
+     "vehicle-workshop": false,
      "verge-bark": false,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "virtual-geometry": false,
      "virtual-shadow-maps": false,
      "virtual-texturing": false,
      "virtual-texturing-city": false,
@@ -789,6 +845,9 @@
      "vt-expanded-sources": false,
      "vt-split-feedback": false,
      "walk-in-vehicles": false,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": false,
      "wall-meter-model": true,
      "wall-palette-v2": false,
@@ -827,6 +886,8 @@
      "wire-junctions": false,
      "wire-light": false,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": false,
      "young-trees": false,
      "z-stabilize": true,
@@ -1077,6 +1138,7 @@
     "resolved": {
      "aaa-aerial": true,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
@@ -1084,7 +1146,9 @@
      "air-lens": false,
      "all-drivers": true,
      "allometry-fix": true,
+     "ambient-volume": false,
      "anamorphic": true,
+     "anamorphic-lens": false,
      "animal-coats": false,
      "animal-sounds": true,
      "aniso-16x": true,
@@ -1147,26 +1211,32 @@
      "cable-fittings": false,
      "calibrate-reflectance": false,
      "caliper-pbr": false,
+     "camera-chroma": false,
      "camera-stops-cars": false,
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": true,
+     "car-contact": true,
      "car-damage": true,
      "car-day-glass": true,
      "car-decals": true,
      "car-density": true,
      "car-eye-flow": true,
+     "car-finish": true,
      "car-flake-paint": true,
      "car-head-motion": true,
      "car-hud": true,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": true,
+     "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
      "car-panels": true,
      "car-pull-out": true,
+     "car-reflections": true,
      "car-rt": true,
      "car-rt-maps": true,
      "car-signals": false,
@@ -1174,6 +1244,7 @@
      "car-street-mix": false,
      "car-surfaces": true,
      "car-tyre-fx": true,
+     "car-wet": false,
      "car-windscreen": true,
      "car-wreck-cleanup": true,
      "carried-history": false,
@@ -1201,6 +1272,7 @@
      "clouds": true,
      "clump-sward": true,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": true,
      "cmaa2": false,
@@ -1236,6 +1308,7 @@
      "crown-v2": true,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": true,
      "deck-wear": false,
@@ -1258,6 +1331,7 @@
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": true,
+     "dynamic-res": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
@@ -1276,6 +1350,7 @@
      "far-lamp-light": false,
      "far-palms": true,
      "far-roofs": false,
+     "far-shadows": true,
      "far-shore-lights": false,
      "far-species": true,
      "far-sun-shade": false,
@@ -1326,6 +1401,7 @@
      "glass-rt": true,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": true,
      "golden-gate-park": true,
      "grade-retune": false,
@@ -1333,6 +1409,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -1340,6 +1417,7 @@
      "ground-floors": false,
      "ground-light": true,
      "ground-plants": true,
+     "ground-transport": false,
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
@@ -1352,6 +1430,7 @@
      "haze-medium": true,
      "hdr": false,
      "headland-scrub": false,
+     "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
      "hill-cover": true,
@@ -1410,6 +1489,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": false,
      "kelp-variety": false,
      "kerb-marks": false,
@@ -1476,11 +1556,13 @@
      "lens-detail": false,
      "light-field": true,
      "light-shadow-moving": true,
+     "light-shadows": true,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": false,
+     "lit-fog": true,
      "lit-rain": false,
      "lit-rooms": true,
      "lit-windows": false,
@@ -1554,8 +1636,11 @@
      "npc-daily": false,
      "npc-hero-gait": true,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": true,
@@ -1564,6 +1649,7 @@
      "office-panes": false,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": false,
      "open-crown": false,
      "organic-warp": false,
@@ -1615,6 +1701,19 @@
      "path-trace": false,
      "pave-wear": false,
      "pavement-age": true,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "people-alive": false,
      "people-bounce": true,
      "people-capsules": true,
@@ -1637,6 +1736,7 @@
      "people-variety": false,
      "people-windows": true,
      "periodic-road-detail": true,
+     "photo-finish": true,
      "photo-tonemap": true,
      "photoreal": false,
      "photoreal-impostors": true,
@@ -1662,11 +1762,13 @@
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": false,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": false,
      "probe-sky": false,
      "procedural-aa": true,
      "prop-room-light": true,
@@ -1690,6 +1792,7 @@
      "real-crowns": false,
      "real-low-beam": false,
      "real-switchbacks": true,
+     "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -1700,9 +1803,11 @@
      "resident-variants": false,
      "restir-di": true,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": false,
      "road-dust": false,
+     "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
@@ -1723,6 +1828,7 @@
      "room-window-rays": false,
      "rooms-by-traced-light": false,
      "rotor-pbr": false,
+     "rough-diffuse": false,
      "rough-mips": true,
      "rt-contact": true,
      "rt-gi": true,
@@ -1747,6 +1853,7 @@
      "seated-light": true,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": true,
@@ -1758,6 +1865,7 @@
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
+     "shop-light": true,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
@@ -1790,6 +1898,7 @@
      "spectral-sky": true,
      "split-finish": true,
      "sprites": true,
+     "ssaa": false,
      "ssr": true,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -1805,8 +1914,12 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": true,
      "street-pbr": true,
      "street-props-4k": true,
+     "street-relief": false,
      "street-tapers": true,
      "street-tree-pack": false,
      "street-trees": true,
@@ -1835,6 +1948,7 @@
      "sward-light": false,
      "taa": true,
      "taa-polish": true,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": true,
      "terrain-lod": true,
@@ -1898,11 +2012,14 @@
      "veg-baseline": false,
      "vehicle-check": true,
      "vehicle-entry": false,
+     "vehicle-materials": false,
      "vehicle-occupants": false,
      "vehicle-signal-lights": true,
+     "vehicle-workshop": false,
      "verge-bark": false,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
      "virtual-texturing-city": true,
@@ -1913,6 +2030,9 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
      "wall-palette-v2": false,
@@ -1952,6 +2072,8 @@
      "wire-junctions": false,
      "wire-light": true,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
      "young-trees": true,
@@ -1969,13 +2091,16 @@
     "resolved": {
      "aaa-aerial": false,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
      "allometry-fix": false,
+     "ambient-volume": false,
      "anamorphic": false,
+     "anamorphic-lens": false,
      "animal-coats": false,
      "animal-sounds": true,
      "aniso-16x": false,
@@ -2035,25 +2160,32 @@
      "cable-fittings": false,
      "calibrate-reflectance": false,
      "caliper-pbr": false,
+     "camera-chroma": false,
      "camera-stops-cars": false,
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": true,
+     "car-contact": false,
      "car-eye-flow": true,
+     "car-finish": false,
      "car-flake-paint": true,
      "car-head-motion": true,
      "car-hud": true,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": true,
+     "car-materials": false,
      "car-mirror-cabin": true,
      "car-openings": true,
      "car-pull-out": true,
+     "car-reflections": false,
      "car-signals": false,
      "car-sound": true,
      "car-street-mix": false,
      "car-tyre-fx": true,
+     "car-wet": false,
      "car-windscreen": true,
      "car-wreck-cleanup": true,
      "carried-history": false,
@@ -2081,6 +2213,7 @@
      "clouds": true,
      "clump-sward": false,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": false,
      "cmaa2": false,
@@ -2113,6 +2246,7 @@
      "crown-v2": false,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": false,
      "deck-wear": false,
@@ -2135,6 +2269,7 @@
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": false,
+     "dynamic-res": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
@@ -2152,6 +2287,7 @@
      "far-lamp-light": false,
      "far-palms": false,
      "far-roofs": false,
+     "far-shadows": false,
      "far-shore-lights": false,
      "far-species": true,
      "far-sun-shade": false,
@@ -2198,6 +2334,7 @@
      "glass-rt": false,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": false,
      "golden-gate-park": false,
      "grade-retune": false,
@@ -2205,6 +2342,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -2212,6 +2350,7 @@
      "ground-floors": false,
      "ground-light": false,
      "ground-plants": false,
+     "ground-transport": false,
      "grove-ovate": false,
      "grove-transmission": false,
      "grown-palms": false,
@@ -2223,6 +2362,7 @@
      "haze-medium": false,
      "hdr": false,
      "headland-scrub": false,
+     "headlight-shadows": false,
      "hex-tiling": false,
      "hill-cover": false,
      "hill-relief": false,
@@ -2280,6 +2420,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": false,
      "kelp-variety": false,
      "kerb-marks": false,
@@ -2344,11 +2485,13 @@
      "lens-detail": false,
      "light-field": false,
      "light-shadow-moving": false,
+     "light-shadows": false,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": false,
+     "lit-fog": false,
      "lit-rain": false,
      "lit-rooms": false,
      "lit-windows": false,
@@ -2415,8 +2558,11 @@
      "npc-behavior": false,
      "npc-daily": false,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": false,
@@ -2425,6 +2571,7 @@
      "office-panes": false,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": false,
      "open-crown": false,
      "organic-warp": false,
@@ -2474,6 +2621,19 @@
      "park-widths": false,
      "path-trace": false,
      "pave-wear": false,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "people-alive": false,
      "people-city-light": false,
      "people-loose": false,
@@ -2483,6 +2643,7 @@
      "people-unique": false,
      "people-variety": false,
      "periodic-road-detail": false,
+     "photo-finish": false,
      "photo-tonemap": false,
      "photoreal": false,
      "photoreal-impostors": false,
@@ -2508,11 +2669,13 @@
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": false,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": false,
      "probe-sky": false,
      "procedural-aa": false,
      "prop-room-light": false,
@@ -2536,6 +2699,7 @@
      "real-crowns": false,
      "real-low-beam": false,
      "real-switchbacks": false,
+     "realtime-pt": false,
      "rear-lamps": false,
      "reef-canopy-light": false,
      "reef-kelp": false,
@@ -2546,9 +2710,11 @@
      "resident-variants": false,
      "restir-di": false,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": false,
      "road-dust": false,
+     "road-seams": true,
      "roof-bitumen": false,
      "room-air": false,
      "room-bounce-mean": false,
@@ -2568,6 +2734,7 @@
      "room-window-rays": false,
      "rooms-by-traced-light": false,
      "rotor-pbr": false,
+     "rough-diffuse": false,
      "rt-contact": false,
      "rt-gi": false,
      "rt-leaf-shadows": false,
@@ -2591,6 +2758,7 @@
      "seated-light": true,
      "sf-city-bus": false,
      "sf-patrol-sedan": false,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": false,
@@ -2601,6 +2769,7 @@
      "shared-poles": true,
      "shed-walls": false,
      "shop-interiors": false,
+     "shop-light": false,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
@@ -2632,6 +2801,7 @@
      "spectral-sky": true,
      "split-finish": false,
      "sprites": true,
+     "ssaa": false,
      "ssr": true,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -2647,8 +2817,12 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": false,
      "street-pbr": false,
      "street-props-4k": false,
+     "street-relief": false,
      "street-tree-pack": false,
      "street-trees": false,
      "street-v2": true,
@@ -2672,6 +2846,7 @@
      "sward-light": false,
      "taa": true,
      "taa-polish": false,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": false,
      "terrain-lod": true,
@@ -2731,11 +2906,14 @@
      "veg-baseline": false,
      "vehicle-check": true,
      "vehicle-entry": false,
+     "vehicle-materials": false,
      "vehicle-occupants": false,
      "vehicle-signal-lights": false,
+     "vehicle-workshop": false,
      "verge-bark": false,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "virtual-geometry": true,
      "virtual-shadow-maps": false,
      "virtual-texturing": false,
      "virtual-texturing-city": false,
@@ -2746,6 +2924,9 @@
      "vt-expanded-sources": false,
      "vt-split-feedback": false,
      "walk-in-vehicles": false,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": false,
      "wall-meter-model": true,
      "wall-palette-v2": false,
@@ -2784,6 +2965,8 @@
      "wire-junctions": false,
      "wire-light": false,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": false,
      "young-trees": false,
      "z-stabilize": true,
@@ -3041,6 +3224,7 @@
     "resolved": {
      "aaa-aerial": true,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
@@ -3048,7 +3232,9 @@
      "air-lens": false,
      "all-drivers": true,
      "allometry-fix": true,
+     "ambient-volume": false,
      "anamorphic": true,
+     "anamorphic-lens": false,
      "animal-coats": false,
      "animal-sounds": true,
      "aniso-16x": true,
@@ -3111,26 +3297,32 @@
      "cable-fittings": false,
      "calibrate-reflectance": false,
      "caliper-pbr": true,
+     "camera-chroma": false,
      "camera-stops-cars": false,
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": true,
+     "car-contact": true,
      "car-damage": true,
      "car-day-glass": true,
      "car-decals": true,
      "car-density": true,
      "car-eye-flow": true,
+     "car-finish": true,
      "car-flake-paint": true,
      "car-head-motion": true,
      "car-hud": true,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": true,
+     "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
      "car-panels": true,
      "car-pull-out": true,
+     "car-reflections": true,
      "car-rt": true,
      "car-rt-maps": true,
      "car-signals": false,
@@ -3139,6 +3331,7 @@
      "car-surfaces": true,
      "car-theft": true,
      "car-tyre-fx": true,
+     "car-wet": false,
      "car-windscreen": true,
      "car-wreck-cleanup": true,
      "carried-history": false,
@@ -3155,8 +3348,10 @@
      "city-lights": false,
      "citywide-lakes": true,
      "clean-puddles": false,
+     "clear-starter-parking": false,
      "clear-water": false,
      "cliff-rock-cover": true,
+     "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
      "cloud-fringe": true,
@@ -3166,6 +3361,7 @@
      "clouds": true,
      "clump-sward": true,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": true,
      "cmaa2": false,
@@ -3202,6 +3398,7 @@
      "crown-v2": true,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": true,
      "deck-wear": false,
@@ -3221,10 +3418,13 @@
      "dog-physics": true,
      "dome-env": true,
      "dome-yield": true,
+     "drive-boat": false,
+     "drive-golden-gate": false,
      "dry-ground": false,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": true,
+     "dynamic-res": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
@@ -3243,6 +3443,7 @@
      "far-lamp-light": false,
      "far-palms": true,
      "far-roofs": false,
+     "far-shadows": true,
      "far-shore-lights": false,
      "far-species": true,
      "far-sun-shade": false,
@@ -3293,6 +3494,7 @@
      "glass-rt": true,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": true,
      "golden-gate-park": true,
      "grade-retune": false,
@@ -3300,6 +3502,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -3307,6 +3510,7 @@
      "ground-floors": false,
      "ground-light": true,
      "ground-plants": true,
+     "ground-transport": false,
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
@@ -3320,6 +3524,7 @@
      "hdr": false,
      "head-bob": true,
      "headland-scrub": false,
+     "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
      "hill-cover": true,
@@ -3378,6 +3583,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": false,
      "kelp-variety": false,
      "kerb-marks": false,
@@ -3444,11 +3650,13 @@
      "lens-detail": false,
      "light-field": true,
      "light-shadow-moving": true,
+     "light-shadows": true,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": false,
+     "lit-fog": true,
      "lit-rain": false,
      "lit-rooms": true,
      "lit-windows": false,
@@ -3523,8 +3731,11 @@
      "npc-hero-gait": true,
      "npc-interact": true,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": true,
@@ -3533,6 +3744,7 @@
      "office-panes": false,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": false,
      "open-crown": false,
      "organic-warp": false,
@@ -3584,6 +3796,19 @@
      "path-trace": false,
      "pave-wear": false,
      "pavement-age": true,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "pedestrian-physics": true,
      "people-alive": false,
      "people-bounce": true,
@@ -3607,6 +3832,7 @@
      "people-variety": false,
      "people-windows": true,
      "periodic-road-detail": true,
+     "photo-finish": true,
      "photo-tonemap": true,
      "photoreal": false,
      "photoreal-impostors": true,
@@ -3619,6 +3845,7 @@
      "plain-stucco": false,
      "plane-crowns": true,
      "plane-look": false,
+     "planet": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -3627,16 +3854,20 @@
      "plate-blur": false,
      "platform-riders": false,
      "play-hud": false,
+     "play-prefetch-materials": false,
      "player-contact": false,
+     "player-focus": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": false,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": false,
      "probe-sky": false,
      "procedural-aa": true,
      "prop-room-light": true,
@@ -3661,6 +3892,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -3671,9 +3903,11 @@
      "resident-variants": false,
      "restir-di": true,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": false,
      "road-dust": false,
+     "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
@@ -3694,6 +3928,7 @@
      "room-window-rays": false,
      "rooms-by-traced-light": false,
      "rotor-pbr": true,
+     "rough-diffuse": false,
      "rough-mips": true,
      "rt-contact": true,
      "rt-gi": true,
@@ -3718,6 +3953,7 @@
      "seated-light": true,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": true,
@@ -3729,6 +3965,7 @@
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
+     "shop-light": true,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
@@ -3751,6 +3988,7 @@
      "sky-ground-light": true,
      "sky-transport": false,
      "sky-vis": true,
+     "smooth-curb-step": false,
      "smooth-time": true,
      "smooth-uv": false,
      "soft-shadows": true,
@@ -3761,6 +3999,7 @@
      "spectral-sky": true,
      "split-finish": true,
      "sprites": true,
+     "ssaa": false,
      "ssr": true,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -3776,8 +4015,12 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": true,
      "street-pbr": true,
      "street-props-4k": true,
+     "street-relief": false,
      "street-tapers": true,
      "street-tree-pack": false,
      "street-trees": true,
@@ -3812,6 +4055,7 @@
      "swim-waves": true,
      "taa": true,
      "taa-polish": true,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": true,
      "terrain-lod": true,
@@ -3875,11 +4119,14 @@
      "veg-baseline": false,
      "vehicle-check": true,
      "vehicle-entry": true,
+     "vehicle-materials": true,
      "vehicle-occupants": true,
      "vehicle-signal-lights": true,
+     "vehicle-workshop": false,
      "verge-bark": false,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
      "virtual-texturing-city": true,
@@ -3890,6 +4137,9 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
      "wall-palette-v2": false,
@@ -3931,6 +4181,8 @@
      "wire-junctions": false,
      "wire-light": true,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
      "young-trees": true,
@@ -4189,6 +4441,7 @@
     "resolved": {
      "aaa-aerial": true,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
@@ -4196,7 +4449,9 @@
      "air-lens": false,
      "all-drivers": true,
      "allometry-fix": true,
+     "ambient-volume": false,
      "anamorphic": true,
+     "anamorphic-lens": false,
      "animal-coats": false,
      "animal-sounds": true,
      "aniso-16x": true,
@@ -4259,26 +4514,32 @@
      "cable-fittings": false,
      "calibrate-reflectance": false,
      "caliper-pbr": true,
+     "camera-chroma": false,
      "camera-stops-cars": false,
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": true,
+     "car-contact": true,
      "car-damage": true,
      "car-day-glass": true,
      "car-decals": true,
      "car-density": true,
      "car-eye-flow": true,
+     "car-finish": true,
      "car-flake-paint": true,
      "car-head-motion": true,
      "car-hud": true,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": true,
+     "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
      "car-panels": true,
      "car-pull-out": true,
+     "car-reflections": true,
      "car-rt": true,
      "car-rt-maps": true,
      "car-signals": false,
@@ -4287,6 +4548,7 @@
      "car-surfaces": true,
      "car-theft": true,
      "car-tyre-fx": true,
+     "car-wet": false,
      "car-windscreen": true,
      "car-wreck-cleanup": true,
      "carried-history": false,
@@ -4303,8 +4565,10 @@
      "city-lights": false,
      "citywide-lakes": true,
      "clean-puddles": false,
+     "clear-starter-parking": false,
      "clear-water": false,
      "cliff-rock-cover": true,
+     "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
      "cloud-fringe": true,
@@ -4314,6 +4578,7 @@
      "clouds": true,
      "clump-sward": true,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": true,
      "cmaa2": false,
@@ -4350,6 +4615,7 @@
      "crown-v2": true,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": true,
      "deck-wear": false,
@@ -4369,10 +4635,13 @@
      "dog-physics": true,
      "dome-env": true,
      "dome-yield": true,
+     "drive-boat": false,
+     "drive-golden-gate": false,
      "dry-ground": false,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": true,
+     "dynamic-res": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
@@ -4391,6 +4660,7 @@
      "far-lamp-light": false,
      "far-palms": true,
      "far-roofs": false,
+     "far-shadows": true,
      "far-shore-lights": false,
      "far-species": true,
      "far-sun-shade": false,
@@ -4441,6 +4711,7 @@
      "glass-rt": true,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": true,
      "golden-gate-park": true,
      "grade-retune": false,
@@ -4448,6 +4719,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -4455,6 +4727,7 @@
      "ground-floors": false,
      "ground-light": true,
      "ground-plants": true,
+     "ground-transport": false,
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
@@ -4468,6 +4741,7 @@
      "hdr": false,
      "head-bob": true,
      "headland-scrub": false,
+     "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
      "hill-cover": true,
@@ -4526,6 +4800,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": false,
      "kelp-variety": false,
      "kerb-marks": false,
@@ -4592,11 +4867,13 @@
      "lens-detail": false,
      "light-field": true,
      "light-shadow-moving": true,
+     "light-shadows": true,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": false,
+     "lit-fog": true,
      "lit-rain": false,
      "lit-rooms": true,
      "lit-windows": false,
@@ -4671,8 +4948,11 @@
      "npc-hero-gait": true,
      "npc-interact": true,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": true,
@@ -4681,6 +4961,7 @@
      "office-panes": false,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": false,
      "open-crown": false,
      "organic-warp": false,
@@ -4732,6 +5013,19 @@
      "path-trace": false,
      "pave-wear": false,
      "pavement-age": true,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "pedestrian-physics": true,
      "people-alive": false,
      "people-bounce": true,
@@ -4755,6 +5049,7 @@
      "people-variety": false,
      "people-windows": true,
      "periodic-road-detail": true,
+     "photo-finish": true,
      "photo-tonemap": true,
      "photoreal": false,
      "photoreal-impostors": true,
@@ -4767,6 +5062,7 @@
      "plain-stucco": false,
      "plane-crowns": true,
      "plane-look": false,
+     "planet": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -4775,16 +5071,20 @@
      "plate-blur": false,
      "platform-riders": false,
      "play-hud": false,
+     "play-prefetch-materials": false,
      "player-contact": false,
+     "player-focus": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": false,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": true,
      "probe-sky": true,
      "procedural-aa": true,
      "prop-room-light": true,
@@ -4809,6 +5109,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -4819,9 +5120,11 @@
      "resident-variants": false,
      "restir-di": true,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": false,
      "road-dust": false,
+     "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
@@ -4842,6 +5145,7 @@
      "room-window-rays": false,
      "rooms-by-traced-light": false,
      "rotor-pbr": true,
+     "rough-diffuse": false,
      "rough-mips": true,
      "rt-contact": true,
      "rt-gi": true,
@@ -4866,6 +5170,7 @@
      "seated-light": true,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": true,
@@ -4877,6 +5182,7 @@
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
+     "shop-light": true,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
@@ -4899,6 +5205,7 @@
      "sky-ground-light": true,
      "sky-transport": false,
      "sky-vis": true,
+     "smooth-curb-step": false,
      "smooth-time": true,
      "smooth-uv": false,
      "soft-shadows": true,
@@ -4909,6 +5216,7 @@
      "spectral-sky": true,
      "split-finish": true,
      "sprites": true,
+     "ssaa": false,
      "ssr": true,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -4924,8 +5232,12 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": true,
      "street-pbr": true,
      "street-props-4k": true,
+     "street-relief": false,
      "street-tapers": true,
      "street-tree-pack": false,
      "street-trees": true,
@@ -4960,6 +5272,7 @@
      "swim-waves": true,
      "taa": true,
      "taa-polish": true,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": true,
      "terrain-lod": true,
@@ -5023,11 +5336,14 @@
      "veg-baseline": false,
      "vehicle-check": true,
      "vehicle-entry": true,
+     "vehicle-materials": true,
      "vehicle-occupants": true,
      "vehicle-signal-lights": true,
+     "vehicle-workshop": false,
      "verge-bark": false,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
      "virtual-texturing-city": true,
@@ -5038,6 +5354,9 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
      "wall-palette-v2": false,
@@ -5079,6 +5398,8 @@
      "wire-junctions": false,
      "wire-light": true,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
      "young-trees": true,
@@ -5175,6 +5496,7 @@
     "resolved": {
      "aaa-aerial": false,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
@@ -5182,7 +5504,9 @@
      "air-lens": false,
      "all-drivers": true,
      "allometry-fix": true,
+     "ambient-volume": false,
      "anamorphic": true,
+     "anamorphic-lens": false,
      "animal-coats": false,
      "animal-sounds": true,
      "aniso-16x": true,
@@ -5245,26 +5569,32 @@
      "cable-fittings": false,
      "calibrate-reflectance": false,
      "caliper-pbr": true,
+     "camera-chroma": false,
      "camera-stops-cars": false,
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": true,
+     "car-contact": true,
      "car-damage": true,
      "car-day-glass": true,
      "car-decals": true,
      "car-density": true,
      "car-eye-flow": true,
+     "car-finish": true,
      "car-flake-paint": true,
      "car-head-motion": true,
      "car-hud": true,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": true,
+     "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
      "car-panels": true,
      "car-pull-out": true,
+     "car-reflections": true,
      "car-rt": true,
      "car-rt-maps": true,
      "car-signals": false,
@@ -5273,6 +5603,7 @@
      "car-surfaces": true,
      "car-theft": true,
      "car-tyre-fx": true,
+     "car-wet": false,
      "car-windscreen": true,
      "car-wreck-cleanup": true,
      "carried-history": false,
@@ -5289,8 +5620,10 @@
      "city-lights": false,
      "citywide-lakes": true,
      "clean-puddles": false,
+     "clear-starter-parking": false,
      "clear-water": false,
      "cliff-rock-cover": true,
+     "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
      "cloud-fringe": true,
@@ -5300,6 +5633,7 @@
      "clouds": true,
      "clump-sward": true,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": false,
      "cmaa2": false,
@@ -5336,6 +5670,7 @@
      "crown-v2": true,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": true,
      "deck-wear": false,
@@ -5355,10 +5690,13 @@
      "dog-physics": true,
      "dome-env": true,
      "dome-yield": true,
+     "drive-boat": false,
+     "drive-golden-gate": false,
      "dry-ground": false,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": false,
+     "dynamic-res": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
@@ -5377,6 +5715,7 @@
      "far-lamp-light": false,
      "far-palms": true,
      "far-roofs": false,
+     "far-shadows": false,
      "far-shore-lights": false,
      "far-species": true,
      "far-sun-shade": false,
@@ -5427,6 +5766,7 @@
      "glass-rt": true,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": true,
      "golden-gate-park": true,
      "grade-retune": false,
@@ -5434,6 +5774,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": false,
      "ground-banks": false,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -5441,6 +5782,7 @@
      "ground-floors": false,
      "ground-light": true,
      "ground-plants": true,
+     "ground-transport": false,
      "grove-ovate": false,
      "grove-transmission": false,
      "grove-trees": true,
@@ -5454,6 +5796,7 @@
      "hdr": false,
      "head-bob": true,
      "headland-scrub": false,
+     "headlight-shadows": false,
      "hero-locomotion": true,
      "hex-tiling": false,
      "hill-cover": true,
@@ -5512,6 +5855,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": false,
      "kelp-variety": false,
      "kerb-marks": false,
@@ -5578,11 +5922,13 @@
      "lens-detail": false,
      "light-field": false,
      "light-shadow-moving": false,
+     "light-shadows": false,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": false,
+     "lit-fog": false,
      "lit-rain": false,
      "lit-rooms": true,
      "lit-windows": false,
@@ -5657,8 +6003,11 @@
      "npc-hero-gait": true,
      "npc-interact": true,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": true,
@@ -5667,6 +6016,7 @@
      "office-panes": false,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": false,
      "open-crown": false,
      "organic-warp": false,
@@ -5718,6 +6068,19 @@
      "path-trace": false,
      "pave-wear": false,
      "pavement-age": true,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "pedestrian-physics": true,
      "people-alive": false,
      "people-bounce": true,
@@ -5741,6 +6104,7 @@
      "people-variety": false,
      "people-windows": true,
      "periodic-road-detail": false,
+     "photo-finish": false,
      "photo-tonemap": true,
      "photoreal": false,
      "photoreal-impostors": true,
@@ -5753,6 +6117,7 @@
      "plain-stucco": false,
      "plane-crowns": true,
      "plane-look": false,
+     "planet": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -5761,16 +6126,20 @@
      "plate-blur": false,
      "platform-riders": false,
      "play-hud": false,
+     "play-prefetch-materials": false,
      "player-contact": false,
+     "player-focus": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": false,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": false,
      "probe-sky": false,
      "procedural-aa": true,
      "prop-room-light": true,
@@ -5795,6 +6164,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -5805,9 +6175,11 @@
      "resident-variants": false,
      "restir-di": true,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": false,
      "road-dust": false,
+     "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
@@ -5828,6 +6200,7 @@
      "room-window-rays": false,
      "rooms-by-traced-light": false,
      "rotor-pbr": true,
+     "rough-diffuse": false,
      "rough-mips": true,
      "rt-contact": true,
      "rt-gi": true,
@@ -5852,6 +6225,7 @@
      "seated-light": true,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": false,
@@ -5863,6 +6237,7 @@
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
+     "shop-light": false,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
@@ -5885,6 +6260,7 @@
      "sky-ground-light": true,
      "sky-transport": false,
      "sky-vis": true,
+     "smooth-curb-step": false,
      "smooth-time": false,
      "smooth-uv": false,
      "soft-shadows": true,
@@ -5895,6 +6271,7 @@
      "spectral-sky": true,
      "split-finish": false,
      "sprites": true,
+     "ssaa": false,
      "ssr": false,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -5910,8 +6287,12 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": false,
      "street-pbr": false,
      "street-props-4k": true,
+     "street-relief": false,
      "street-tapers": true,
      "street-tree-pack": false,
      "street-trees": true,
@@ -5946,6 +6327,7 @@
      "swim-waves": true,
      "taa": true,
      "taa-polish": true,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": true,
      "terrain-lod": true,
@@ -6009,11 +6391,14 @@
      "veg-baseline": false,
      "vehicle-check": true,
      "vehicle-entry": true,
+     "vehicle-materials": true,
      "vehicle-occupants": true,
      "vehicle-signal-lights": true,
+     "vehicle-workshop": false,
      "verge-bark": false,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "virtual-geometry": true,
      "virtual-shadow-maps": false,
      "virtual-texturing": false,
      "virtual-texturing-city": false,
@@ -6024,6 +6409,9 @@
      "vt-expanded-sources": false,
      "vt-split-feedback": false,
      "walk-in-vehicles": true,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
      "wall-palette-v2": false,
@@ -6065,6 +6453,8 @@
      "wire-junctions": false,
      "wire-light": true,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
      "young-trees": true,
@@ -6161,6 +6551,7 @@
     "resolved": {
      "aaa-aerial": false,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
@@ -6168,7 +6559,9 @@
      "air-lens": false,
      "all-drivers": true,
      "allometry-fix": true,
+     "ambient-volume": false,
      "anamorphic": true,
+     "anamorphic-lens": false,
      "animal-coats": false,
      "animal-sounds": true,
      "aniso-16x": true,
@@ -6231,26 +6624,32 @@
      "cable-fittings": false,
      "calibrate-reflectance": false,
      "caliper-pbr": true,
+     "camera-chroma": false,
      "camera-stops-cars": false,
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": true,
+     "car-contact": true,
      "car-damage": true,
      "car-day-glass": true,
      "car-decals": true,
      "car-density": true,
      "car-eye-flow": true,
+     "car-finish": true,
      "car-flake-paint": true,
      "car-head-motion": true,
      "car-hud": true,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": true,
+     "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
      "car-panels": true,
      "car-pull-out": true,
+     "car-reflections": true,
      "car-rt": true,
      "car-rt-maps": true,
      "car-signals": false,
@@ -6259,6 +6658,7 @@
      "car-surfaces": true,
      "car-theft": true,
      "car-tyre-fx": true,
+     "car-wet": false,
      "car-windscreen": true,
      "car-wreck-cleanup": true,
      "carried-history": false,
@@ -6275,8 +6675,10 @@
      "city-lights": false,
      "citywide-lakes": true,
      "clean-puddles": false,
+     "clear-starter-parking": false,
      "clear-water": false,
      "cliff-rock-cover": true,
+     "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
      "cloud-fringe": true,
@@ -6286,6 +6688,7 @@
      "clouds": true,
      "clump-sward": true,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": false,
      "cmaa2": false,
@@ -6322,6 +6725,7 @@
      "crown-v2": true,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": true,
      "deck-wear": false,
@@ -6341,10 +6745,13 @@
      "dog-physics": true,
      "dome-env": true,
      "dome-yield": true,
+     "drive-boat": false,
+     "drive-golden-gate": false,
      "dry-ground": false,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": false,
+     "dynamic-res": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
@@ -6363,6 +6770,7 @@
      "far-lamp-light": false,
      "far-palms": true,
      "far-roofs": false,
+     "far-shadows": false,
      "far-shore-lights": false,
      "far-species": true,
      "far-sun-shade": false,
@@ -6413,6 +6821,7 @@
      "glass-rt": true,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": true,
      "golden-gate-park": true,
      "grade-retune": false,
@@ -6420,6 +6829,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -6427,6 +6837,7 @@
      "ground-floors": false,
      "ground-light": true,
      "ground-plants": true,
+     "ground-transport": false,
      "grove-ovate": false,
      "grove-transmission": false,
      "grove-trees": true,
@@ -6440,6 +6851,7 @@
      "hdr": false,
      "head-bob": true,
      "headland-scrub": false,
+     "headlight-shadows": false,
      "hero-locomotion": true,
      "hex-tiling": false,
      "hill-cover": true,
@@ -6498,6 +6910,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": false,
      "kelp-variety": false,
      "kerb-marks": false,
@@ -6564,11 +6977,13 @@
      "lens-detail": false,
      "light-field": false,
      "light-shadow-moving": false,
+     "light-shadows": false,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": false,
+     "lit-fog": false,
      "lit-rain": false,
      "lit-rooms": true,
      "lit-windows": false,
@@ -6643,8 +7058,11 @@
      "npc-hero-gait": true,
      "npc-interact": true,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": true,
@@ -6653,6 +7071,7 @@
      "office-panes": false,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": false,
      "open-crown": false,
      "organic-warp": false,
@@ -6704,6 +7123,19 @@
      "path-trace": false,
      "pave-wear": false,
      "pavement-age": true,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "pedestrian-physics": true,
      "people-alive": false,
      "people-bounce": true,
@@ -6727,6 +7159,7 @@
      "people-variety": false,
      "people-windows": true,
      "periodic-road-detail": false,
+     "photo-finish": false,
      "photo-tonemap": true,
      "photoreal": false,
      "photoreal-impostors": true,
@@ -6739,6 +7172,7 @@
      "plain-stucco": false,
      "plane-crowns": true,
      "plane-look": false,
+     "planet": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -6747,16 +7181,20 @@
      "plate-blur": false,
      "platform-riders": false,
      "play-hud": false,
+     "play-prefetch-materials": false,
      "player-contact": false,
+     "player-focus": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": false,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": false,
      "probe-sky": false,
      "procedural-aa": true,
      "prop-room-light": true,
@@ -6781,6 +7219,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -6791,9 +7230,11 @@
      "resident-variants": false,
      "restir-di": true,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": false,
      "road-dust": false,
+     "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
@@ -6814,6 +7255,7 @@
      "room-window-rays": false,
      "rooms-by-traced-light": false,
      "rotor-pbr": true,
+     "rough-diffuse": false,
      "rough-mips": true,
      "rt-contact": true,
      "rt-gi": true,
@@ -6838,6 +7280,7 @@
      "seated-light": true,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": false,
@@ -6849,6 +7292,7 @@
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
+     "shop-light": false,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
@@ -6871,6 +7315,7 @@
      "sky-ground-light": true,
      "sky-transport": false,
      "sky-vis": true,
+     "smooth-curb-step": false,
      "smooth-time": false,
      "smooth-uv": false,
      "soft-shadows": true,
@@ -6881,6 +7326,7 @@
      "spectral-sky": true,
      "split-finish": false,
      "sprites": true,
+     "ssaa": false,
      "ssr": true,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -6896,8 +7342,12 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": false,
      "street-pbr": false,
      "street-props-4k": true,
+     "street-relief": false,
      "street-tapers": true,
      "street-tree-pack": false,
      "street-trees": true,
@@ -6932,6 +7382,7 @@
      "swim-waves": true,
      "taa": true,
      "taa-polish": true,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": true,
      "terrain-lod": true,
@@ -6995,11 +7446,14 @@
      "veg-baseline": false,
      "vehicle-check": true,
      "vehicle-entry": true,
+     "vehicle-materials": true,
      "vehicle-occupants": true,
      "vehicle-signal-lights": true,
+     "vehicle-workshop": false,
      "verge-bark": false,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "virtual-geometry": true,
      "virtual-shadow-maps": false,
      "virtual-texturing": false,
      "virtual-texturing-city": false,
@@ -7010,6 +7464,9 @@
      "vt-expanded-sources": false,
      "vt-split-feedback": false,
      "walk-in-vehicles": true,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
      "wall-palette-v2": false,
@@ -7051,6 +7508,8 @@
      "wire-junctions": false,
      "wire-light": true,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
      "young-trees": true,
@@ -7307,6 +7766,7 @@
     "resolved": {
      "aaa-aerial": true,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
@@ -7314,7 +7774,9 @@
      "air-lens": false,
      "all-drivers": true,
      "allometry-fix": true,
+     "ambient-volume": false,
      "anamorphic": true,
+     "anamorphic-lens": false,
      "animal-coats": false,
      "animal-sounds": true,
      "aniso-16x": true,
@@ -7377,26 +7839,32 @@
      "cable-fittings": false,
      "calibrate-reflectance": false,
      "caliper-pbr": true,
+     "camera-chroma": false,
      "camera-stops-cars": false,
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": true,
+     "car-contact": true,
      "car-damage": true,
      "car-day-glass": true,
      "car-decals": true,
      "car-density": true,
      "car-eye-flow": true,
+     "car-finish": true,
      "car-flake-paint": true,
      "car-head-motion": true,
      "car-hud": true,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": true,
+     "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
      "car-panels": true,
      "car-pull-out": true,
+     "car-reflections": true,
      "car-rt": true,
      "car-rt-maps": true,
      "car-signals": false,
@@ -7405,6 +7873,7 @@
      "car-surfaces": true,
      "car-theft": true,
      "car-tyre-fx": true,
+     "car-wet": false,
      "car-windscreen": true,
      "car-wreck-cleanup": true,
      "carried-history": false,
@@ -7421,8 +7890,10 @@
      "city-lights": false,
      "citywide-lakes": true,
      "clean-puddles": false,
+     "clear-starter-parking": false,
      "clear-water": false,
      "cliff-rock-cover": true,
+     "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
      "cloud-fringe": true,
@@ -7432,6 +7903,7 @@
      "clouds": true,
      "clump-sward": true,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": true,
      "cmaa2": false,
@@ -7468,6 +7940,7 @@
      "crown-v2": true,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": true,
      "deck-wear": false,
@@ -7487,10 +7960,13 @@
      "dog-physics": true,
      "dome-env": true,
      "dome-yield": true,
+     "drive-boat": false,
+     "drive-golden-gate": false,
      "dry-ground": false,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": true,
+     "dynamic-res": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
@@ -7509,6 +7985,7 @@
      "far-lamp-light": false,
      "far-palms": true,
      "far-roofs": false,
+     "far-shadows": true,
      "far-shore-lights": false,
      "far-species": true,
      "far-sun-shade": false,
@@ -7559,6 +8036,7 @@
      "glass-rt": true,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": true,
      "golden-gate-park": true,
      "grade-retune": false,
@@ -7566,6 +8044,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -7573,6 +8052,7 @@
      "ground-floors": false,
      "ground-light": true,
      "ground-plants": true,
+     "ground-transport": false,
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
@@ -7586,6 +8066,7 @@
      "hdr": false,
      "head-bob": true,
      "headland-scrub": false,
+     "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
      "hill-cover": true,
@@ -7644,6 +8125,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": false,
      "kelp-variety": false,
      "kerb-marks": false,
@@ -7710,11 +8192,13 @@
      "lens-detail": false,
      "light-field": true,
      "light-shadow-moving": true,
+     "light-shadows": true,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": false,
+     "lit-fog": true,
      "lit-rain": false,
      "lit-rooms": true,
      "lit-windows": false,
@@ -7789,8 +8273,11 @@
      "npc-hero-gait": true,
      "npc-interact": true,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": true,
@@ -7799,6 +8286,7 @@
      "office-panes": false,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": false,
      "open-crown": false,
      "organic-warp": false,
@@ -7850,6 +8338,19 @@
      "path-trace": false,
      "pave-wear": false,
      "pavement-age": true,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "pedestrian-physics": true,
      "people-alive": false,
      "people-bounce": true,
@@ -7873,6 +8374,7 @@
      "people-variety": false,
      "people-windows": true,
      "periodic-road-detail": true,
+     "photo-finish": true,
      "photo-tonemap": true,
      "photoreal": false,
      "photoreal-impostors": true,
@@ -7885,6 +8387,7 @@
      "plain-stucco": false,
      "plane-crowns": true,
      "plane-look": false,
+     "planet": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -7893,16 +8396,20 @@
      "plate-blur": false,
      "platform-riders": false,
      "play-hud": false,
+     "play-prefetch-materials": false,
      "player-contact": false,
+     "player-focus": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": false,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": false,
      "probe-sky": false,
      "procedural-aa": true,
      "prop-room-light": true,
@@ -7927,6 +8434,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -7937,9 +8445,11 @@
      "resident-variants": false,
      "restir-di": true,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": false,
      "road-dust": false,
+     "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
@@ -7960,6 +8470,7 @@
      "room-window-rays": false,
      "rooms-by-traced-light": false,
      "rotor-pbr": true,
+     "rough-diffuse": false,
      "rough-mips": true,
      "rt-contact": true,
      "rt-gi": true,
@@ -7984,6 +8495,7 @@
      "seated-light": true,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": true,
@@ -7995,6 +8507,7 @@
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
+     "shop-light": true,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
@@ -8017,6 +8530,7 @@
      "sky-ground-light": true,
      "sky-transport": false,
      "sky-vis": true,
+     "smooth-curb-step": false,
      "smooth-time": true,
      "smooth-uv": false,
      "soft-shadows": true,
@@ -8027,6 +8541,7 @@
      "spectral-sky": true,
      "split-finish": true,
      "sprites": true,
+     "ssaa": false,
      "ssr": true,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -8042,8 +8557,12 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": true,
      "street-pbr": true,
      "street-props-4k": true,
+     "street-relief": false,
      "street-tapers": true,
      "street-tree-pack": false,
      "street-trees": true,
@@ -8078,6 +8597,7 @@
      "swim-waves": true,
      "taa": true,
      "taa-polish": true,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": true,
      "terrain-lod": true,
@@ -8141,11 +8661,14 @@
      "veg-baseline": false,
      "vehicle-check": true,
      "vehicle-entry": true,
+     "vehicle-materials": true,
      "vehicle-occupants": true,
      "vehicle-signal-lights": true,
+     "vehicle-workshop": false,
      "verge-bark": false,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
      "virtual-texturing-city": true,
@@ -8156,6 +8679,9 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
      "wall-palette-v2": false,
@@ -8197,6 +8723,8 @@
      "wire-junctions": false,
      "wire-light": true,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
      "young-trees": true,
@@ -8458,6 +8986,7 @@
     "resolved": {
      "aaa-aerial": true,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
@@ -8465,7 +8994,9 @@
      "air-lens": false,
      "all-drivers": true,
      "allometry-fix": true,
+     "ambient-volume": false,
      "anamorphic": true,
+     "anamorphic-lens": false,
      "animal-coats": false,
      "animal-sounds": true,
      "aniso-16x": true,
@@ -8528,26 +9059,32 @@
      "cable-fittings": false,
      "calibrate-reflectance": false,
      "caliper-pbr": true,
+     "camera-chroma": false,
      "camera-stops-cars": false,
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": true,
+     "car-contact": true,
      "car-damage": true,
      "car-day-glass": true,
      "car-decals": true,
      "car-density": true,
      "car-eye-flow": true,
+     "car-finish": true,
      "car-flake-paint": true,
      "car-head-motion": true,
      "car-hud": true,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": true,
+     "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
      "car-panels": true,
      "car-pull-out": true,
+     "car-reflections": true,
      "car-rt": true,
      "car-rt-maps": true,
      "car-signals": false,
@@ -8556,6 +9093,7 @@
      "car-surfaces": true,
      "car-theft": true,
      "car-tyre-fx": true,
+     "car-wet": false,
      "car-windscreen": true,
      "car-wreck-cleanup": true,
      "carried-history": false,
@@ -8572,8 +9110,10 @@
      "city-lights": false,
      "citywide-lakes": true,
      "clean-puddles": false,
+     "clear-starter-parking": false,
      "clear-water": false,
      "cliff-rock-cover": true,
+     "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": false,
      "cloud-fringe": true,
@@ -8583,6 +9123,7 @@
      "clouds": true,
      "clump-sward": true,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": true,
      "cmaa2": false,
@@ -8619,6 +9160,7 @@
      "crown-v2": true,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": true,
      "deck-wear": false,
@@ -8638,10 +9180,13 @@
      "dog-physics": true,
      "dome-env": true,
      "dome-yield": true,
+     "drive-boat": false,
+     "drive-golden-gate": false,
      "dry-ground": false,
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": true,
+     "dynamic-res": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
@@ -8660,6 +9205,7 @@
      "far-lamp-light": false,
      "far-palms": true,
      "far-roofs": false,
+     "far-shadows": true,
      "far-shore-lights": false,
      "far-species": true,
      "far-sun-shade": false,
@@ -8710,6 +9256,7 @@
      "glass-rt": true,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": true,
      "golden-gate-park": true,
      "grade-retune": false,
@@ -8717,6 +9264,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -8724,6 +9272,7 @@
      "ground-floors": false,
      "ground-light": true,
      "ground-plants": true,
+     "ground-transport": false,
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
@@ -8737,6 +9286,7 @@
      "hdr": false,
      "head-bob": true,
      "headland-scrub": false,
+     "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
      "hill-cover": true,
@@ -8795,6 +9345,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": false,
      "kelp-variety": false,
      "kerb-marks": false,
@@ -8861,11 +9412,13 @@
      "lens-detail": false,
      "light-field": true,
      "light-shadow-moving": true,
+     "light-shadows": true,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": false,
+     "lit-fog": true,
      "lit-rain": false,
      "lit-rooms": true,
      "lit-windows": false,
@@ -8940,8 +9493,11 @@
      "npc-hero-gait": true,
      "npc-interact": true,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": true,
@@ -8950,6 +9506,7 @@
      "office-panes": false,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": false,
      "open-crown": false,
      "organic-warp": false,
@@ -9001,6 +9558,19 @@
      "path-trace": false,
      "pave-wear": false,
      "pavement-age": true,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "pedestrian-physics": true,
      "people-alive": false,
      "people-bounce": true,
@@ -9024,6 +9594,7 @@
      "people-variety": false,
      "people-windows": true,
      "periodic-road-detail": true,
+     "photo-finish": true,
      "photo-tonemap": true,
      "photoreal": false,
      "photoreal-impostors": true,
@@ -9036,6 +9607,7 @@
      "plain-stucco": false,
      "plane-crowns": true,
      "plane-look": false,
+     "planet": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -9044,16 +9616,20 @@
      "plate-blur": false,
      "platform-riders": false,
      "play-hud": false,
+     "play-prefetch-materials": false,
      "player-contact": false,
+     "player-focus": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": false,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": false,
      "probe-sky": false,
      "procedural-aa": true,
      "prop-room-light": true,
@@ -9078,6 +9654,7 @@
      "real-low-beam": false,
      "real-switchbacks": true,
      "real-tide": true,
+     "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -9088,9 +9665,11 @@
      "resident-variants": false,
      "restir-di": true,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": false,
      "road-dust": false,
+     "road-seams": true,
      "road-wear": true,
      "roof-bitumen": false,
      "room-air": false,
@@ -9111,6 +9690,7 @@
      "room-window-rays": false,
      "rooms-by-traced-light": false,
      "rotor-pbr": true,
+     "rough-diffuse": false,
      "rough-mips": true,
      "rt-contact": true,
      "rt-gi": true,
@@ -9135,6 +9715,7 @@
      "seated-light": true,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": true,
@@ -9146,6 +9727,7 @@
      "shed-walls": false,
      "shop-depth": true,
      "shop-interiors": false,
+     "shop-light": true,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
@@ -9168,6 +9750,7 @@
      "sky-ground-light": true,
      "sky-transport": false,
      "sky-vis": true,
+     "smooth-curb-step": false,
      "smooth-time": true,
      "smooth-uv": false,
      "soft-shadows": true,
@@ -9178,6 +9761,7 @@
      "spectral-sky": true,
      "split-finish": true,
      "sprites": true,
+     "ssaa": false,
      "ssr": true,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -9193,8 +9777,12 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": true,
      "street-pbr": true,
      "street-props-4k": true,
+     "street-relief": false,
      "street-tapers": true,
      "street-tree-pack": false,
      "street-trees": true,
@@ -9229,6 +9817,7 @@
      "swim-waves": true,
      "taa": true,
      "taa-polish": true,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": true,
      "terrain-lod": true,
@@ -9292,11 +9881,14 @@
      "veg-baseline": false,
      "vehicle-check": true,
      "vehicle-entry": true,
+     "vehicle-materials": true,
      "vehicle-occupants": true,
      "vehicle-signal-lights": true,
+     "vehicle-workshop": false,
      "verge-bark": false,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
      "virtual-texturing-city": true,
@@ -9307,6 +9899,9 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
      "wall-palette-v2": false,
@@ -9348,6 +9943,8 @@
      "wire-junctions": false,
      "wire-light": true,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": false,
      "yard-detail": true,
      "young-trees": true,
@@ -9364,13 +9961,16 @@
     "resolved": {
      "aaa-aerial": false,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
      "agents": true,
      "air-lens": false,
      "allometry-fix": false,
+     "ambient-volume": false,
      "anamorphic": false,
+     "anamorphic-lens": false,
      "animal-coats": false,
      "animal-sounds": true,
      "aniso-16x": false,
@@ -9430,25 +10030,32 @@
      "cable-fittings": false,
      "calibrate-reflectance": false,
      "caliper-pbr": false,
+     "camera-chroma": false,
      "camera-stops-cars": false,
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": false,
+     "car-contact": false,
      "car-eye-flow": false,
+     "car-finish": false,
      "car-flake-paint": false,
      "car-head-motion": false,
      "car-hud": false,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": false,
+     "car-materials": false,
      "car-mirror-cabin": false,
      "car-openings": false,
      "car-pull-out": false,
+     "car-reflections": false,
      "car-signals": false,
      "car-sound": false,
      "car-street-mix": false,
      "car-tyre-fx": false,
+     "car-wet": false,
      "car-windscreen": false,
      "car-wreck-cleanup": false,
      "carried-history": false,
@@ -9476,6 +10083,7 @@
      "clouds": true,
      "clump-sward": false,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": false,
      "cmaa2": false,
@@ -9508,6 +10116,7 @@
      "crown-v2": false,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": false,
      "deck-wear": false,
@@ -9530,6 +10139,7 @@
      "dusk-clouds": false,
      "dusk-contrast": false,
      "dynamic-lighting": false,
+     "dynamic-res": false,
      "eave-lamps": false,
      "edge-bevel": false,
      "edge-history": false,
@@ -9547,6 +10157,7 @@
      "far-lamp-light": false,
      "far-palms": false,
      "far-roofs": false,
+     "far-shadows": false,
      "far-shore-lights": false,
      "far-species": true,
      "far-sun-shade": false,
@@ -9593,6 +10204,7 @@
      "glass-rt": false,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": false,
      "golden-gate-park": false,
      "grade-retune": false,
@@ -9600,6 +10212,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": true,
      "ground-banks": false,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -9607,6 +10220,7 @@
      "ground-floors": false,
      "ground-light": false,
      "ground-plants": false,
+     "ground-transport": false,
      "grove-ovate": false,
      "grove-transmission": false,
      "grown-palms": false,
@@ -9618,6 +10232,7 @@
      "haze-medium": false,
      "hdr": false,
      "headland-scrub": false,
+     "headlight-shadows": false,
      "hex-tiling": false,
      "hill-cover": false,
      "hill-relief": false,
@@ -9675,6 +10290,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": false,
      "kelp-variety": false,
      "kerb-marks": false,
@@ -9739,11 +10355,13 @@
      "lens-detail": false,
      "light-field": false,
      "light-shadow-moving": false,
+     "light-shadows": false,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": false,
+     "lit-fog": false,
      "lit-rain": false,
      "lit-rooms": false,
      "lit-windows": false,
@@ -9810,8 +10428,11 @@
      "npc-behavior": false,
      "npc-daily": false,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": false,
@@ -9820,6 +10441,7 @@
      "office-panes": false,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": false,
      "open-crown": false,
      "organic-warp": false,
@@ -9869,6 +10491,19 @@
      "park-widths": false,
      "path-trace": false,
      "pave-wear": false,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "people-alive": false,
      "people-city-light": false,
      "people-loose": false,
@@ -9878,6 +10513,7 @@
      "people-unique": false,
      "people-variety": false,
      "periodic-road-detail": false,
+     "photo-finish": false,
      "photo-tonemap": false,
      "photoreal": false,
      "photoreal-impostors": false,
@@ -9903,11 +10539,13 @@
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": false,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": false,
      "probe-sky": false,
      "procedural-aa": false,
      "prop-room-light": false,
@@ -9931,6 +10569,7 @@
      "real-crowns": false,
      "real-low-beam": false,
      "real-switchbacks": false,
+     "realtime-pt": false,
      "rear-lamps": false,
      "reef-canopy-light": false,
      "reef-kelp": false,
@@ -9941,9 +10580,11 @@
      "resident-variants": false,
      "restir-di": false,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": false,
      "road-dust": false,
+     "road-seams": true,
      "roof-bitumen": false,
      "room-air": false,
      "room-bounce-mean": false,
@@ -9963,6 +10604,7 @@
      "room-window-rays": false,
      "rooms-by-traced-light": false,
      "rotor-pbr": false,
+     "rough-diffuse": false,
      "rt-contact": false,
      "rt-gi": false,
      "rt-leaf-shadows": false,
@@ -9986,6 +10628,7 @@
      "seated-light": false,
      "sf-city-bus": false,
      "sf-patrol-sedan": false,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": false,
@@ -9996,6 +10639,7 @@
      "shared-poles": true,
      "shed-walls": false,
      "shop-interiors": false,
+     "shop-light": false,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": false,
@@ -10027,6 +10671,7 @@
      "spectral-sky": true,
      "split-finish": false,
      "sprites": true,
+     "ssaa": false,
      "ssr": true,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -10042,8 +10687,12 @@
      "steel-plates": false,
      "still-settle": false,
      "still-water": false,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": false,
      "street-pbr": false,
      "street-props-4k": false,
+     "street-relief": false,
      "street-tree-pack": false,
      "street-trees": false,
      "street-v2": true,
@@ -10067,6 +10716,7 @@
      "sward-light": false,
      "taa": true,
      "taa-polish": false,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": false,
      "terrain-lod": true,
@@ -10126,11 +10776,14 @@
      "veg-baseline": false,
      "vehicle-check": false,
      "vehicle-entry": false,
+     "vehicle-materials": false,
      "vehicle-occupants": false,
      "vehicle-signal-lights": false,
+     "vehicle-workshop": false,
      "verge-bark": false,
      "victorian-detail": false,
      "victorian-fronts": false,
+     "virtual-geometry": false,
      "virtual-shadow-maps": false,
      "virtual-texturing": false,
      "virtual-texturing-city": false,
@@ -10141,6 +10794,9 @@
      "vt-expanded-sources": false,
      "vt-split-feedback": false,
      "walk-in-vehicles": false,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": false,
      "wall-meter-model": true,
      "wall-palette-v2": false,
@@ -10179,6 +10835,8 @@
      "wire-junctions": false,
      "wire-light": false,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": false,
      "young-trees": false,
      "z-stabilize": true,
@@ -10658,6 +11316,7 @@
     "resolved": {
      "aaa-aerial": true,
      "adaptation": true,
+     "advanced-pbr": false,
      "aerial-ocean": true,
      "age-model": false,
      "aged-signs": true,
@@ -10665,7 +11324,9 @@
      "air-lens": false,
      "all-drivers": true,
      "allometry-fix": true,
+     "ambient-volume": false,
      "anamorphic": true,
+     "anamorphic-lens": true,
      "animal-coats": true,
      "animal-sounds": true,
      "aniso-16x": true,
@@ -10728,26 +11389,32 @@
      "cable-fittings": true,
      "calibrate-reflectance": false,
      "caliper-pbr": true,
+     "camera-chroma": true,
      "camera-stops-cars": true,
      "canopy-light": true,
      "canopy-shade": true,
      "capillary-filter": true,
      "capture-park": false,
      "car-cabin-shadows": true,
+     "car-contact": true,
      "car-damage": true,
      "car-day-glass": true,
      "car-decals": true,
      "car-density": true,
      "car-eye-flow": true,
+     "car-finish": true,
      "car-flake-paint": true,
      "car-head-motion": true,
      "car-hud": true,
+     "car-lamps": false,
      "car-light-trails": false,
      "car-lights": true,
+     "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
      "car-panels": true,
      "car-pull-out": true,
+     "car-reflections": true,
      "car-rt": true,
      "car-rt-maps": true,
      "car-signals": false,
@@ -10756,6 +11423,7 @@
      "car-surfaces": true,
      "car-theft": true,
      "car-tyre-fx": true,
+     "car-wet": false,
      "car-windscreen": true,
      "car-wreck-cleanup": true,
      "carried-history": true,
@@ -10772,8 +11440,10 @@
      "city-lights": true,
      "citywide-lakes": true,
      "clean-puddles": true,
+     "clear-starter-parking": false,
      "clear-water": true,
      "cliff-rock-cover": true,
+     "close-camera": true,
      "cloud-depth-haze": false,
      "cloud-form": true,
      "cloud-fringe": true,
@@ -10783,6 +11453,7 @@
      "clouds": true,
      "clump-sward": true,
      "cluster-fit": false,
+     "cluster-geometry": false,
      "cluster-hzb": false,
      "cluster-models": true,
      "cmaa2": false,
@@ -10819,6 +11490,7 @@
      "crown-v2": true,
      "crows": false,
      "cumulus": false,
+     "cut-slopes": true,
      "decals-by-cause": false,
      "deck-sun": true,
      "deck-wear": true,
@@ -10838,10 +11510,13 @@
      "dog-physics": true,
      "dome-env": true,
      "dome-yield": true,
+     "drive-boat": false,
+     "drive-golden-gate": false,
      "dry-ground": true,
      "dusk-clouds": true,
      "dusk-contrast": true,
      "dynamic-lighting": true,
+     "dynamic-res": false,
      "eave-lamps": true,
      "edge-bevel": false,
      "edge-history": true,
@@ -10860,6 +11535,7 @@
      "far-lamp-light": true,
      "far-palms": true,
      "far-roofs": true,
+     "far-shadows": true,
      "far-shore-lights": true,
      "far-species": true,
      "far-sun-shade": true,
@@ -10910,6 +11586,7 @@
      "glass-rt": true,
      "global-gi": false,
      "global-patina": false,
+     "gltf-materials": false,
      "god-rays": true,
      "golden-gate-park": true,
      "grade-retune": false,
@@ -10917,6 +11594,7 @@
      "grass-ramp": true,
      "grass2": true,
      "grass3": true,
+     "grime": true,
      "ground-banks": true,
      "ground-bounce": false,
      "ground-contact-blend": false,
@@ -10924,6 +11602,7 @@
      "ground-floors": true,
      "ground-light": true,
      "ground-plants": true,
+     "ground-transport": false,
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
@@ -10937,6 +11616,7 @@
      "hdr": false,
      "head-bob": true,
      "headland-scrub": true,
+     "headlight-shadows": true,
      "hero-locomotion": true,
      "hex-tiling": false,
      "hill-cover": true,
@@ -10995,6 +11675,7 @@
      "ivy-albedo": false,
      "joint-dedupe": true,
      "jump-assist": false,
+     "junction-ground": true,
      "kelp-forest": true,
      "kelp-variety": false,
      "kerb-marks": true,
@@ -11061,11 +11742,13 @@
      "lens-detail": true,
      "light-field": true,
      "light-shadow-moving": true,
+     "light-shadows": true,
      "light-transport": false,
      "lights": true,
      "liquid-micro": true,
      "liquid-physics": true,
      "listed-lamps-once": true,
+     "lit-fog": true,
      "lit-rain": true,
      "lit-rooms": true,
      "lit-windows": false,
@@ -11140,8 +11823,11 @@
      "npc-hero-gait": true,
      "npc-interact": true,
      "npc-live-motion": false,
+     "npc-living": false,
      "npc-llm-mind": false,
+     "npc-raw-dialogue": false,
      "npc-realism": false,
+     "npc-stories": false,
      "npc-voice": false,
      "occluder-light": false,
      "ocean-life": true,
@@ -11150,6 +11836,7 @@
      "office-panes": true,
      "one-brdf": false,
      "one-cabinet": true,
+     "one-ground": false,
      "one-window-rule": true,
      "open-crown": true,
      "organic-warp": false,
@@ -11201,6 +11888,19 @@
      "path-trace": false,
      "pave-wear": true,
      "pavement-age": true,
+     "pbr-anisotropy": false,
+     "pbr-coat": false,
+     "pbr-compression": false,
+     "pbr-diffuse-transmission": false,
+     "pbr-dispersion": false,
+     "pbr-iridescence": false,
+     "pbr-lighting": false,
+     "pbr-maps": false,
+     "pbr-sheen": false,
+     "pbr-specular": false,
+     "pbr-specular-aa": false,
+     "pbr-subsurface": false,
+     "pbr-transmission": false,
      "pedestrian-physics": true,
      "people-alive": true,
      "people-bounce": true,
@@ -11224,6 +11924,7 @@
      "people-variety": true,
      "people-windows": true,
      "periodic-road-detail": true,
+     "photo-finish": true,
      "photo-tonemap": true,
      "photoreal": false,
      "photoreal-impostors": true,
@@ -11236,6 +11937,7 @@
      "plain-stucco": false,
      "plane-crowns": true,
      "plane-look": false,
+     "planet": false,
      "plant-bark": false,
      "plant-cast-rule": true,
      "plant-detail": true,
@@ -11244,16 +11946,20 @@
      "plate-blur": false,
      "platform-riders": true,
      "play-hud": false,
+     "play-prefetch-materials": false,
      "player-contact": false,
+     "player-focus": true,
      "pole-cut": true,
      "pole-lamps": true,
      "pool-return": false,
      "porch-lamps": true,
+     "portrait-dof": false,
      "portrait-hair": false,
      "portrait-hair-all": false,
      "portrait-sculpt": false,
      "portrait-tint": false,
      "poster-hoardings": false,
+     "probe-grid": false,
      "probe-sky": false,
      "procedural-aa": true,
      "prop-room-light": true,
@@ -11278,6 +11984,7 @@
      "real-low-beam": true,
      "real-switchbacks": true,
      "real-tide": true,
+     "realtime-pt": false,
      "rear-lamps": true,
      "reef-canopy-light": true,
      "reef-kelp": true,
@@ -11288,9 +11995,11 @@
      "resident-variants": false,
      "restir-di": true,
      "restir-gi": false,
+     "ride-bicycle": false,
      "rise-clearance": true,
      "road-age": true,
      "road-dust": true,
+     "road-seams": true,
      "road-wear": true,
      "roof-bitumen": true,
      "room-air": true,
@@ -11311,6 +12020,7 @@
      "room-window-rays": true,
      "rooms-by-traced-light": true,
      "rotor-pbr": true,
+     "rough-diffuse": false,
      "rough-mips": true,
      "rt-contact": true,
      "rt-gi": true,
@@ -11335,6 +12045,7 @@
      "seated-light": true,
      "sf-city-bus": true,
      "sf-patrol-sedan": true,
+     "shade-fill": false,
      "shade-tone": false,
      "shader-lab": false,
      "shadow-grain": true,
@@ -11346,6 +12057,7 @@
      "shed-walls": true,
      "shop-depth": true,
      "shop-interiors": true,
+     "shop-light": true,
      "shop-light-cache": true,
      "shop-luminance": false,
      "shop-signs-lit": true,
@@ -11368,6 +12080,7 @@
      "sky-ground-light": true,
      "sky-transport": false,
      "sky-vis": true,
+     "smooth-curb-step": false,
      "smooth-time": true,
      "smooth-uv": false,
      "soft-shadows": true,
@@ -11378,6 +12091,7 @@
      "spectral-sky": true,
      "split-finish": true,
      "sprites": true,
+     "ssaa": false,
      "ssr": true,
      "stable-car-shadows": true,
      "stable-light-list": true,
@@ -11393,8 +12107,12 @@
      "steel-plates": true,
      "still-settle": true,
      "still-water": true,
+     "street-ground": true,
+     "street-islands": true,
+     "street-life": true,
      "street-pbr": true,
      "street-props-4k": true,
+     "street-relief": false,
      "street-tapers": true,
      "street-tree-pack": true,
      "street-trees": true,
@@ -11429,6 +12147,7 @@
      "swim-waves": true,
      "taa": true,
      "taa-polish": true,
+     "taau": false,
      "tag-materials": false,
      "temporal-lod-fade": true,
      "terrain-lod": true,
@@ -11492,11 +12211,14 @@
      "veg-baseline": false,
      "vehicle-check": true,
      "vehicle-entry": true,
+     "vehicle-materials": true,
      "vehicle-occupants": true,
      "vehicle-signal-lights": true,
+     "vehicle-workshop": false,
      "verge-bark": true,
      "victorian-detail": true,
      "victorian-fronts": true,
+     "virtual-geometry": true,
      "virtual-shadow-maps": true,
      "virtual-texturing": true,
      "virtual-texturing-city": true,
@@ -11507,6 +12229,9 @@
      "vt-expanded-sources": true,
      "vt-split-feedback": true,
      "walk-in-vehicles": true,
+     "walk-scoring": false,
+     "walk-yield-strict": true,
+     "wall-coping": true,
      "wall-ivy": true,
      "wall-meter-model": true,
      "wall-palette-v2": true,
@@ -11548,6 +12273,8 @@
      "wire-junctions": false,
      "wire-light": true,
      "wires": true,
+     "workshop-cockpit": false,
+     "workshop-instruments": false,
      "world-defaults": true,
      "yard-detail": true,
      "young-trees": true,
@@ -11965,11 +12692,11 @@
   }
  },
  "counts": {
-  "features": 1827,
-  "names": 3176,
-  "kill_only": 317,
+  "features": 1871,
+  "names": 3267,
+  "kill_only": 314,
   "opt_in_only": 161,
-  "both_forms": 1349,
+  "both_forms": 1396,
   "play_look_on": 284,
   "refused": 31,
   "other_program": 25,
@@ -11979,22 +12706,22 @@
  },
  "by_stream": {
   "AU": 9,
-  "BU": 223,
-  "CA": 81,
+  "BU": 224,
+  "CA": 82,
   "CH": 74,
   "DA": 5,
   "EN": 6,
-  "GA": 496,
+  "GA": 503,
   "LF": 20,
-  "LI": 274,
+  "LI": 283,
   "ON": 9,
   "PF": 65,
   "PH": 5,
   "PR": 1,
-  "SK": 68,
-  "ST": 73,
-  "SU": 24,
-  "TE": 59,
+  "SK": 76,
+  "ST": 77,
+  "SU": 37,
+  "TE": 60,
   "VG": 153,
   "VH": 93,
   "WA": 89
@@ -12093,6 +12820,42 @@
  },
  "switches": [
   {
+   "feature": "aaa-aerial",
+   "on": "--aaa-aerial",
+   "off": "--no-aaa-aerial",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-28",
+   "added_commit": "eea4fd13",
+   "parser": {
+    "--aaa-aerial": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-aaa-aerial": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "aaa-buildings",
    "on": "--aaa-buildings",
    "off": "--no-aaa-buildings",
@@ -12174,6 +12937,42 @@
    "status": []
   },
   {
+   "feature": "adaptation",
+   "on": "--adaptation",
+   "off": "--no-adaptation",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "0e2aaaa9",
+   "parser": {
+    "--adaptation": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-adaptation": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "adaptive-glass",
    "on": "--adaptive-glass",
    "off": "--no-adaptive-glass",
@@ -12221,9 +13020,11 @@
    "stream": "SU",
    "stream_by": "name",
    "crates": [
+    "eo-app",
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/quality.rs",
     "native/eo-render/src/pbr_pipeline.rs"
    ],
    "read": true,
@@ -13115,16 +13916,18 @@
   },
   {
    "feature": "ap-lut",
-   "on": null,
+   "on": "--ap-lut",
    "off": "--no-ap-lut",
-   "form": "kill",
+   "form": "both",
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -13132,6 +13935,13 @@
    "added": "2026-11-28",
    "added_commit": "60b68bb3",
    "parser": {
+    "--ap-lut": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
     "--no-ap-lut": {
      "main": "accepted",
      "main_play_look": "accepted",
@@ -13382,6 +14192,42 @@
    "status": []
   },
   {
+   "feature": "atmosphere",
+   "on": "--atmosphere",
+   "off": "--no-atmosphere",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "0e2aaaa9",
+   "parser": {
+    "--atmosphere": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-atmosphere": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "audio",
    "on": null,
    "off": "--no-audio",
@@ -13527,11 +14373,13 @@
    "stream": "CA",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -14856,12 +15704,14 @@
    "stream": "CA",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/quality.rs",
     "native/eo-app/src/switches.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -14925,12 +15775,14 @@
    "stream": "CA",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/switches.rs"
+    "native/eo-app/src/switches.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -20133,6 +20985,7 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-render",
     "eo-ui"
    ],
    "files": [
@@ -20140,6 +20993,7 @@
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs",
     "native/eo-ui/src/settings.rs"
    ],
    "read": true,
@@ -20156,6 +21010,42 @@
      "ui": "accepted"
     },
     "--no-cine-camera": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "cinematic",
+   "on": "--cinematic",
+   "off": "--no-cinematic",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-20",
+   "added_commit": "b1e4512f",
+   "parser": {
+    "--cinematic": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-cinematic": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -21242,6 +22132,42 @@
    "status": []
   },
   {
+   "feature": "cloud-depth-haze",
+   "on": "--cloud-depth-haze",
+   "off": "--no-cloud-depth-haze",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-20",
+   "added_commit": "06fa4b29",
+   "parser": {
+    "--cloud-depth-haze": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-cloud-depth-haze": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "cloud-form",
    "on": "--cloud-form",
    "off": "--no-cloud-form",
@@ -21287,13 +22213,15 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -21326,13 +22254,15 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -21365,13 +22295,15 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -21387,6 +22319,78 @@
      "ui": "accepted"
     },
     "--no-cloud-sculpt": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "cloud-shadows",
+   "on": "--cloud-shadows",
+   "off": "--no-cloud-shadows",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "0e2aaaa9",
+   "parser": {
+    "--cloud-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-cloud-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "clouds",
+   "on": "--clouds",
+   "off": "--no-clouds",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "0e2aaaa9",
+   "parser": {
+    "--clouds": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-clouds": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -21675,11 +22679,13 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -22081,18 +23087,20 @@
   },
   {
    "feature": "contact-shadows",
-   "on": null,
+   "on": "--contact-shadows",
    "off": "--no-contact-shadows",
-   "form": "kill",
+   "form": "both",
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -22100,6 +23108,13 @@
    "added": "2026-11-18",
    "added_commit": "0e2aaaa9",
    "parser": {
+    "--contact-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
     "--no-contact-shadows": {
      "main": "accepted",
      "main_play_look": "accepted",
@@ -22198,12 +23213,14 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
-    "native/eo-app/src/play.rs"
+    "native/eo-app/src/play.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -22673,6 +23690,42 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "cove-cumulus",
+   "on": "--cove-cumulus",
+   "off": "--no-cove-cumulus",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-20",
+   "added_commit": "f027fcd8",
+   "parser": {
+    "--cove-cumulus": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-cove-cumulus": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -23397,6 +24450,78 @@
    "status": []
   },
   {
+   "feature": "cumulus",
+   "on": "--cumulus",
+   "off": "--no-cumulus",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "04a6bd57",
+   "parser": {
+    "--cumulus": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-cumulus": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "cut-slopes",
+   "on": "--cut-slopes",
+   "off": "--no-cut-slopes",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--cut-slopes": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-cut-slopes": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "cut-window",
    "on": null,
    "off": "--no-cut-window",
@@ -23685,13 +24810,15 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -24540,6 +25667,7 @@
     "native/eo-app/src/quality.rs",
     "native/eo-app/src/ui.rs",
     "native/eo-render/src/look.rs",
+    "native/eo-render/src/sky.rs",
     "native/eo-ui/src/settings.rs"
    ],
    "read": true,
@@ -26027,6 +27155,42 @@
    "status": []
   },
   {
+   "feature": "ev100",
+   "on": "--ev100",
+   "off": "--no-ev100",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "dc400edb",
+   "parser": {
+    "--ev100": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-ev100": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "even-sign-strokes",
    "on": "--even-sign-strokes",
    "off": "--no-even-sign-strokes",
@@ -26471,13 +27635,15 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -28098,6 +29264,42 @@
    "status": []
   },
   {
+   "feature": "filmic",
+   "on": "--filmic",
+   "off": "--no-filmic",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "dc400edb",
+   "parser": {
+    "--filmic": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-filmic": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "filtered-joints",
    "on": "--filtered-joints",
    "off": "--no-filtered-joints",
@@ -28754,10 +29956,12 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -31195,6 +32399,42 @@
    "status": []
   },
   {
+   "feature": "gltf-materials",
+   "on": "--gltf-materials",
+   "off": "--no-gltf-materials",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--gltf-materials": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-gltf-materials": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "god-rays",
    "on": "--god-rays",
    "off": "--no-god-rays",
@@ -31202,11 +32442,13 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -32635,13 +33877,15 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -33167,13 +34411,15 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -36847,6 +38093,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/game_lane.rs",
     "native/eo-app/src/net.rs"
    ],
    "read": true,
@@ -36867,6 +38114,42 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "junction-ground",
+   "on": "--junction-ground",
+   "off": "--no-junction-ground",
+   "form": "both",
+   "stream": "TE",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--junction-ground": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-junction-ground": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
      "ui": "accepted"
     }
    },
@@ -37779,12 +39062,14 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -38220,14 +39505,16 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/models.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -38332,12 +39619,14 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -38756,6 +40045,42 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "latch-taps",
+   "on": "--latch-taps",
+   "off": "--no-latch-taps",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/game_lane.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--latch-taps": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-latch-taps": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -40892,6 +42217,42 @@
    "status": []
   },
   {
+   "feature": "lights",
+   "on": "--lights",
+   "off": "--no-lights",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "0e2aaaa9",
+   "parser": {
+    "--lights": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-lights": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "liquid-micro",
    "on": "--liquid-micro",
    "off": "--no-liquid-micro",
@@ -41090,12 +42451,14 @@
    "stream": "BU",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -42465,12 +43828,14 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -43031,11 +44396,13 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -43903,11 +45270,13 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -43923,6 +45292,42 @@
      "ui": "accepted"
     },
     "--no-metalfx": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "meter",
+   "on": "--meter",
+   "off": "--no-meter",
+   "form": "both",
+   "stream": "CA",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "0e2aaaa9",
+   "parser": {
+    "--meter": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-meter": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -44251,6 +45656,42 @@
    "status": []
   },
   {
+   "feature": "moon-stars",
+   "on": "--moon-stars",
+   "off": "--no-moon-stars",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "0e2aaaa9",
+   "parser": {
+    "--moon-stars": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-moon-stars": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "motion-blur",
    "on": "--motion-blur",
    "off": "--no-motion-blur",
@@ -44259,12 +45700,14 @@
    "stream_by": "crate",
    "crates": [
     "eo-app",
+    "eo-render",
     "eo-ui"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
     "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs",
     "native/eo-ui/src/settings.rs"
    ],
    "read": true,
@@ -44364,11 +45807,13 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -45236,11 +46681,13 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -45727,6 +47174,7 @@
    "stream_by": "crate",
    "crates": [
     "eo-app",
+    "eo-render",
     "eo-ui"
    ],
    "files": [
@@ -45736,6 +47184,7 @@
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
     "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs",
     "native/eo-ui/src/settings.rs"
    ],
    "read": true,
@@ -45752,6 +47201,42 @@
      "ui": "accepted"
     },
     "--no-night-photometry": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "night-shaping",
+   "on": "--night-shaping",
+   "off": "--no-night-shaping",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "dc400edb",
+   "parser": {
+    "--night-shaping": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-night-shaping": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -46746,12 +48231,14 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -47008,6 +48495,7 @@
     "eo-server"
    ],
    "files": [
+    "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-server/src/main.rs"
    ],
@@ -50248,6 +51736,294 @@
    "status": []
   },
   {
+   "feature": "pbr-anisotropy",
+   "on": "--pbr-anisotropy",
+   "off": "--no-pbr-anisotropy",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-anisotropy": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-anisotropy": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-coat",
+   "on": "--pbr-coat",
+   "off": "--no-pbr-coat",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-coat": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-coat": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-compression",
+   "on": "--pbr-compression",
+   "off": "--no-pbr-compression",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-compression": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-compression": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-diffuse-transmission",
+   "on": "--pbr-diffuse-transmission",
+   "off": "--no-pbr-diffuse-transmission",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-diffuse-transmission": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-diffuse-transmission": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-dispersion",
+   "on": "--pbr-dispersion",
+   "off": "--no-pbr-dispersion",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-dispersion": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-dispersion": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-iridescence",
+   "on": "--pbr-iridescence",
+   "off": "--no-pbr-iridescence",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-iridescence": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-iridescence": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-lighting",
+   "on": "--pbr-lighting",
+   "off": "--no-pbr-lighting",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-lighting": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-lighting": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-maps",
+   "on": "--pbr-maps",
+   "off": "--no-pbr-maps",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-maps": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-maps": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "pbr-maps-cache",
    "on": "--pbr-maps-cache",
    "off": "--no-pbr-maps-cache",
@@ -50280,6 +52056,186 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-sheen",
+   "on": "--pbr-sheen",
+   "off": "--no-pbr-sheen",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-sheen": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-sheen": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-specular",
+   "on": "--pbr-specular",
+   "off": "--no-pbr-specular",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-specular": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-specular": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-specular-aa",
+   "on": "--pbr-specular-aa",
+   "off": "--no-pbr-specular-aa",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-specular-aa": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-specular-aa": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-subsurface",
+   "on": "--pbr-subsurface",
+   "off": "--no-pbr-subsurface",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-subsurface": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-subsurface": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "pbr-transmission",
+   "on": "--pbr-transmission",
+   "off": "--no-pbr-transmission",
+   "form": "both",
+   "stream": "SU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--pbr-transmission": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-pbr-transmission": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -52249,12 +54205,14 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-render",
     "eo-ui"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs",
     "native/eo-ui/src/settings.rs"
    ],
    "read": true,
@@ -53608,6 +55566,42 @@
    "status": []
   },
   {
+   "feature": "play-hud",
+   "on": "--play-hud",
+   "off": "--no-play-hud",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/game_lane.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--play-hud": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-play-hud": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "play-look",
    "on": "--play-look",
    "off": "--no-play-look",
@@ -54900,11 +56894,13 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -55996,6 +57992,42 @@
    "status": []
   },
   {
+   "feature": "rain",
+   "on": "--rain",
+   "off": "--no-rain",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "0e2aaaa9",
+   "parser": {
+    "--rain": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-rain": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "rain-beads",
    "on": "--rain-beads",
    "off": "--no-rain-beads",
@@ -56228,11 +58260,13 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -56725,12 +58759,14 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -58030,6 +60066,42 @@
    "status": []
   },
   {
+   "feature": "road-seams",
+   "on": "--road-seams",
+   "off": "--no-road-seams",
+   "form": "both",
+   "stream": "ST",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--road-seams": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-road-seams": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "road-wear",
    "on": "--road-wear",
    "off": "--no-road-wear",
@@ -58660,12 +60732,14 @@
    "stream": "BU",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -59366,6 +61440,42 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "rough-diffuse",
+   "on": "--rough-diffuse",
+   "off": "--no-rough-diffuse",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/quality.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--rough-diffuse": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-rough-diffuse": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -60921,12 +63031,14 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -62268,11 +64380,13 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -63103,12 +65217,14 @@
    "stream": "LF",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -63533,13 +65649,15 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -63627,6 +65745,42 @@
      "ui": "accepted"
     },
     "--no-sky-transport": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "sky-vis",
+   "on": "--sky-vis",
+   "off": "--no-sky-vis",
+   "form": "both",
+   "stream": "SK",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "dc400edb",
+   "parser": {
+    "--sky-vis": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-sky-vis": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -64547,13 +66701,15 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -64616,6 +66772,42 @@
    "status": []
   },
   {
+   "feature": "sprites",
+   "on": "--sprites",
+   "off": "--no-sprites",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/sky.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-11-18",
+   "added_commit": "0e2aaaa9",
+   "parser": {
+    "--sprites": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-sprites": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "ssaa",
    "on": "--ssaa",
    "off": "--no-ssaa",
@@ -64654,19 +66846,21 @@
   },
   {
    "feature": "ssr",
-   "on": null,
+   "on": "--ssr",
    "off": "--no-ssr",
-   "form": "kill",
+   "form": "both",
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -64674,6 +66868,13 @@
    "added": "2026-11-18",
    "added_commit": "0e2aaaa9",
    "parser": {
+    "--ssr": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
     "--no-ssr": {
      "main": "accepted",
      "main_play_look": "accepted",
@@ -66020,6 +68221,78 @@
    "status": []
   },
   {
+   "feature": "street-ground",
+   "on": "--street-ground",
+   "off": "--no-street-ground",
+   "form": "both",
+   "stream": "ST",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--street-ground": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-street-ground": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "street-islands",
+   "on": "--street-islands",
+   "off": "--no-street-islands",
+   "form": "both",
+   "stream": "ST",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--street-islands": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-street-islands": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "street-life",
    "on": "--street-life",
    "off": "--no-street-life",
@@ -66192,6 +68465,42 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "street-relief",
+   "on": "--street-relief",
+   "off": "--no-street-relief",
+   "form": "both",
+   "stream": "ST",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--street-relief": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-street-relief": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
      "ui": "accepted"
     }
    },
@@ -68599,11 +70908,13 @@
    "stream": "CA",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -68636,11 +70947,13 @@
    "stream": "CA",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -71731,12 +74044,14 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -72729,12 +75044,14 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -73009,6 +75326,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/game_lane.rs",
     "native/eo-app/src/play.rs"
    ],
    "read": true,
@@ -73142,11 +75460,13 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -73182,6 +75502,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/game_lane.rs",
     "native/eo-app/src/play.rs"
    ],
    "read": true,
@@ -73814,6 +76135,7 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-render",
     "eo-ui"
    ],
    "files": [
@@ -73822,6 +76144,7 @@
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs",
     "native/eo-ui/src/settings.rs"
    ],
    "read": true,
@@ -74325,6 +76648,42 @@
    "status": []
   },
   {
+   "feature": "walk-yield-strict",
+   "on": "--walk-yield-strict",
+   "off": "--no-walk-yield-strict",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--walk-yield-strict": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-walk-yield-strict": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "wall-condition",
    "on": "--wall-condition",
    "off": "--no-wall-condition",
@@ -74357,6 +76716,42 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "wall-coping",
+   "on": "--wall-coping",
+   "off": "--no-wall-coping",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--wall-coping": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-wall-coping": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
      "ui": "accepted"
     }
    },
@@ -75803,6 +78198,7 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-render",
     "eo-server",
     "eo-ui"
    ],
@@ -75811,6 +78207,7 @@
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs",
     "native/eo-server/src/main.rs",
     "native/eo-ui/src/settings.rs"
    ],
@@ -75952,10 +78349,12 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
-    "native/eo-app/src/quality.rs"
+    "native/eo-app/src/quality.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -76061,12 +78460,14 @@
    "stream": "SK",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -76100,6 +78501,7 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-render",
     "eo-ui"
    ],
    "files": [
@@ -76109,6 +78511,7 @@
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
     "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs",
     "native/eo-ui/src/settings.rs"
    ],
    "read": true,
@@ -76954,14 +79357,16 @@
    "stream": "LI",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/models.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs",
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-render/src/sky.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -77018,6 +79423,42 @@
    ]
   },
   {
+   "feature": "workshop-cockpit",
+   "on": "--workshop-cockpit",
+   "off": "--no-workshop-cockpit",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/game_lane.rs"
+   ],
+   "read": true,
+   "read_by": "carrier",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "9bb81c73",
+   "parser": {
+    "--workshop-cockpit": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-workshop-cockpit": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "workshop-instruments",
    "on": "--workshop-instruments",
    "off": "--no-workshop-instruments",
@@ -77028,6 +79469,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/game_lane.rs",
     "native/eo-app/src/play.rs"
    ],
    "read": true,
@@ -77793,19 +80235,6 @@
    }
   },
   {
-   "name": "--gltf-materials",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
    "name": "--install",
    "docs": [
     "native/README.md"
@@ -77920,19 +80349,6 @@
     "play": "accepted",
     "net": "accepted",
     "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-cut-slopes",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
    }
   },
   {
@@ -78079,19 +80495,6 @@
    }
   },
   {
-   "name": "--no-gltf-materials",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
    "name": "--no-integrated-skylight",
    "docs": [
     "native/README.md"
@@ -78102,19 +80505,6 @@
     "play": "accepted",
     "net": "accepted",
     "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-junction-ground",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
    }
   },
   {
@@ -78157,71 +80547,6 @@
    }
   },
   {
-   "name": "--no-pbr-compression",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--no-pbr-lighting",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--no-pbr-maps",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--no-pbr-subsurface",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--no-pbr-transmission",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
    "name": "--no-reflection-response",
    "docs": [
     "native/README.md"
@@ -78235,32 +80560,6 @@
    }
   },
   {
-   "name": "--no-road-seams",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--no-rough-diffuse",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
    "name": "--no-sediment-blend",
    "docs": [
     "native/README.md"
@@ -78271,45 +80570,6 @@
     "play": "accepted",
     "net": "accepted",
     "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-street-ground",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--no-street-islands",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--no-street-relief",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
    }
   },
   {
@@ -78339,45 +80599,6 @@
    }
   },
   {
-   "name": "--no-walk-yield-strict",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--no-wall-coping",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--no-workshop-cockpit",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
-   }
-  },
-  {
    "name": "--offline",
    "docs": [
     "native/README.md"
@@ -78388,175 +80609,6 @@
     "play": "unknown",
     "net": "unknown",
     "ui": "unknown"
-   }
-  },
-  {
-   "name": "--pbr-anisotropy",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-coat",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-compression",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-diffuse-transmission",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-dispersion",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-iridescence",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-lighting",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-maps",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-sheen",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-specular",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-specular-aa",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-subsurface",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--pbr-transmission",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
    }
   },
   {
@@ -78625,19 +80677,6 @@
    }
   },
   {
-   "name": "--rough-diffuse",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "accepted"
-   }
-  },
-  {
    "name": "--runtime",
    "docs": [
     "native/README.md"
@@ -78651,19 +80690,6 @@
    }
   },
   {
-   "name": "--street-relief",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
-   }
-  },
-  {
    "name": "--tyre-type",
    "docs": [
     "native/README.md"
@@ -78674,32 +80700,6 @@
     "play": "unknown",
     "net": "unknown",
     "ui": "unknown"
-   }
-  },
-  {
-   "name": "--wall-coping",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
-   }
-  },
-  {
-   "name": "--workshop-cockpit",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "unknown",
-    "ui": "accepted"
    }
   }
  ]
