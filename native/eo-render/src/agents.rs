@@ -5952,11 +5952,14 @@ mod tests {
     /// Texture filtering, compression and wetness must never reclassify a surface.
     #[test]
     fn the_people_classes_follow_explicit_roles_across_all_roughness_codes() {
+        check_person_classes(crate::wgsl!("agents_draw.wgsl"));
+    }
+
+    fn check_person_classes(src: &str) {
         use eo_agents::{
             M_PERSON_ROLE_MASK, M_PERSON_ROLE_SHIFT, M_ROLE_BODY_SKIN, M_ROLE_BROW_LASH,
             M_ROLE_CLOTH, M_ROLE_FACE_SKIN, M_ROLE_HAIR, M_ROLE_LIPS,
         };
-        let src = crate::wgsl!("agents_draw.wgsl");
         assert!(src.contains(&format!("return (flags >> {M_PERSON_ROLE_SHIFT}u) & 15u;")));
         assert!(src.contains("person_class = PP_CLASS_BY_ROLE[person_vrole];"));
         assert!(!src.contains("pp_class(g.s.rough"));
@@ -6141,26 +6144,37 @@ mod tests {
     /// (`--skin-real`) every one of its places is found, and the module validates with it.
     #[test]
     fn the_real_skin_compiles_in() {
+        use wgpu::naga;
         for seated in [false, true] {
             super::with_seated_light(seated, || {
                 let off = super::draw_source(true);
-                assert!(!off.contains("s = skin_real("));
                 let on = super::specialize_skin_real(off.clone());
-                for call in ["if (role <= 3u) { return PP_SKIN; }", "s = skin_real(s, in.local", "s = skin_real_hair(s, in.local", "PP_SKIN_MFP_MM / 35.0"] {
-                    assert!(on.contains(call), "{call}");
+                for (enabled, shader) in [(false, off), (true, on)] {
+                    check_person_classes(&shader);
+                    // Connect the role to the call, independent of line breaks.
+                    let code: String = shader.lines().map(|line| line.split("//").next().unwrap())
+                        .flat_map(str::split_whitespace).collect();
+                    for call in [
+                        "if(role>=1u&&role<=3u){s=skin_real(s,in.local,footprint,orm.g);}",
+                        "elseif(role==6u){s=skin_real_hair(s,in.local,footprint);}",
+                        "PP_SKIN_MFP_MM/35.0",
+                    ] {
+                        assert_eq!(code.contains(call), enabled, "{call}");
+                    }
+                    assert_eq!(code.matches("s=skin_real(").count(), usize::from(enabled));
+                    assert_eq!(code.matches("s=skin_real_hair(").count(), usize::from(enabled));
+                    for call in ["&&!hand&&away<2.5", "(person_class==PP_NONE||person_class==PP_SKIN)&&"] {
+                        assert_eq!(code.contains(call), enabled && seated, "{call}");
+                    }
+                    let src = [
+                        super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
+                        crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
+                        shader, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
+                    ].join("\n");
+                    let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&module).unwrap();
                 }
-                for call in ["&& !hand && away < 2.5", "(person_class == PP_NONE || person_class == PP_SKIN) &&"] {
-                    assert_eq!(on.contains(call), seated, "{call}");
-                }
-                let src = [
-                    super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
-                    crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
-                    on, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
-                ].join("\n");
-                let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
-                    .validate(&module)
-                    .unwrap_or_else(|e| panic!("{e:?}"));
             });
         }
     }
