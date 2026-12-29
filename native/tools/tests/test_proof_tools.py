@@ -55,6 +55,21 @@ def refused(name):
     return {"name": name, "main": v, "main_play_look": v, "play": v, "net": v, "ui": v}
 
 
+class TestReports(unittest.TestCase):
+    def test_the_report_shows_the_validation_cause_and_keeps_the_gate_message(self):
+        ci = load("test_report_runner", ROOT / "scripts/ci/run-tests.py")
+        panic = ("thread 'bind' panicked at /checkout/native/eo-render/src/pass.rs:10:3:\n"
+                 "wgpu error: Validation Error\n\nCaused by:\n"
+                 "   In Device::create_pipeline_layout\n   Binding 8 is missing\n\n"
+                 "unrelated debug dump\n")
+        self.assertEqual(ci.first_panic(panic), "wgpu error: Validation Error")
+        self.assertEqual(ci.reported_panic(panic), "eo-render/src/pass.rs:10:3 wgpu error: Validation Error "
+                                                  "In Device::create_pipeline_layout Binding 8 is missing")
+        other = "thread 'seat' panicked at eo-player/tests/seat.rs:4:6:\nwrong height\n\nraw data"
+        self.assertEqual(ci.reported_panic(other), "eo-player/tests/seat.rs:4:6 wrong height")
+        self.assertEqual(ci.reported_panic("terminated"), "terminated")
+
+
 class SwitchRegistry(unittest.TestCase):
     def test_shader_fragments_inside_tests_cannot_hide_real_launch_controls(self):
         rust = r'''#[cfg(test)]
