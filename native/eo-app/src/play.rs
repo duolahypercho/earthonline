@@ -1239,7 +1239,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--check-max" => a.perf.check_max = true,
             "--frames" => o.frames = Some(val()?.parse()?),
             "--warmup" => a.warmup = val()?.parse()?,
-            "--segments" => o.segments = Some(val()?.split(',').map(|s| s.trim().to_string()).collect()),
+            "--segments" => {
+                anyhow::ensure!(o.segments.is_none(), "specify --segments once as a comma-separated list");
+                o.segments = Some(val()?.split(',').map(|s| s.trim().to_string()).collect());
+            }
             "--no-render" => o.render = false,
             "--no-ssr" => a.look.sky.ssr = false,
             "--no-contact-shadows" => a.look.sky.contact = false,
@@ -2218,6 +2221,20 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     if o.record_physics {
         anyhow::ensure!(o.segments.as_ref().is_none_or(|ss| ss.iter().all(|s| trace::supported_route(s))),
             "--record-physics supports walk_player, drive_player and keyboard_drive");
+    }
+    if o.bench {
+        anyhow::ensure!(o.frames != Some(0), "--frames must be positive for a play benchmark");
+        if let Some(segments) = &o.segments {
+            for (i, name) in segments.iter().enumerate() {
+                let route = name.as_str();
+                anyhow::ensure!(
+                    PLAYER_ROUTES.contains(&route) || swim_bench::ROUTES.contains(&route)
+                        || jump_bench::ROUTES.contains(&route) || route == tap_bench::ROUTE,
+                    "unknown play route {route:?} in --segments"
+                );
+                anyhow::ensure!(!segments[..i].contains(name), "duplicate play route {route:?} in --segments");
+            }
+        }
     }
     if o.vehicle.model == VehicleModel::LocalCoupe {
         if raw.iter().any(|arg| arg == "--no-local-coupe") {
@@ -3616,6 +3633,13 @@ fn feel_round(cw: &CollisionWorld, feet: DVec3, yaw: f64, side: f64) -> (f64, f6
     (yaw, side)
 }
 
+const PLAYER_ROUTES: &[&str] = &[
+    "walk_player", "drive_player", "keyboard_drive", "car_access", "pedestrian_crossing",
+    "boat_access", "boat_board", "fishing_board", "fishing_helm", "sail_helm", "npc_driver",
+    "cabins_empty", "cabins_one", "cabins_eight", "bicycle_mount", "bicycle_ride", "van_kerb",
+    "fishing_dock", "npc_turn", "house_walk_in", "hero_showcase", "npc_gait_showcase",
+];
+
 fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
     // the player steps on this thread: above normal, workers below.
     let raised = args.perf.thread_priority && eo_render::hitch::raise_render_thread();
@@ -3669,7 +3693,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
     if let (Some(r), Some(segments)) = (&replay, &opts.segments) {
         anyhow::ensure!(segments.len() == 1 && segments[0] == r.route, "--segments must match the recorded route {}", r.route);
     }
-    for name in ["walk_player", "drive_player", "keyboard_drive", "car_access", "pedestrian_crossing", "boat_access", "boat_board", "fishing_board", "fishing_helm", "sail_helm", "npc_driver", "cabins_empty", "cabins_one", "cabins_eight", "bicycle_mount", "bicycle_ride", "van_kerb", "fishing_dock", "npc_turn", "house_walk_in", "hero_showcase", "npc_gait_showcase"] {
+    for &name in PLAYER_ROUTES {
         if replay.as_ref().is_some_and(|r| r.route != name) { continue; }
         let keyboard_drive = name == "keyboard_drive";
         let mut handling = handling_bench::HandlingRun::default();
@@ -10135,6 +10159,25 @@ mod play_defaults_tests {
         assert!(!off.real_tide);
         let (_, mixed) = parse(&raw(&["--play", "--no-swim-waves", "--no-real-tide", "--no-water-forces", "--swim-waves"])).unwrap();
         assert!(mixed.swim.waves && mixed.swim.surge && !mixed.swim.rigid_bodies && !mixed.real_tide);
+    }
+
+    #[test]
+    fn play_bench_requires_each_requested_route_to_run_once() {
+        for (extra, expected) in [
+            (vec!["--segments", "car_access,misspelled"], "misspelled"),
+            (vec!["--segments", ""], "unknown play route"),
+            (vec!["--segments", "drive_player,"], "unknown play route"),
+            (vec!["--segments", "swim_cove, swim_cove"], "duplicate play route"),
+            (vec!["--segments", "boat_board", "--segments", "boat_access"], "once"),
+            (vec!["--frames", "0"], "positive"),
+        ] {
+            let args = [&["--play", "--bench"][..], &extra].concat();
+            let err = parse_full(&raw(&args)).err().expect("invalid play benchmark accepted");
+            assert!(err.to_string().contains(expected), "{args:?} gave {err}");
+        }
+        let routes = "car_access,keyboard_drive, boat_board,bicycle_mount,swim_cove,swim_kelp,swim_surf,swim_channel,swim_reef,jump_demo_buffer,jump_demo_coyote,jump_taps";
+        let (_, o, _) = parse_full(&raw(&["--play", "--bench", "--segments", routes])).unwrap();
+        assert_eq!(o.segments.unwrap(), routes.split(',').map(str::trim).collect::<Vec<_>>());
     }
 
     #[test]
