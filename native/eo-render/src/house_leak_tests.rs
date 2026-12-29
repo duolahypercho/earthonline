@@ -215,9 +215,10 @@ fn no_ray_gets_out_of_any_plan_type() {
             [r * a.cos(), y, r * a.sin()]
         })
         .collect();
-    let started = std::time::Instant::now();
-    for (b, rec) in kc.records.iter().enumerate() {
-        if seen.len() == all.len() - 3 || started.elapsed().as_secs() > 30 {
+    // (so many buildings, not so many seconds: a slower machine must look at the same houses.
+    // The last plan type is first met at building 11,669.)
+    for (b, rec) in kc.records.iter().enumerate().take(20_000) {
+        if seen.len() == all.len() - 3 {
             break;
         }
         let Some(planned) = eo_kit::pipeline::plan_building(rec, &kc.world, b as u32, 40.0) else { continue };
@@ -243,13 +244,9 @@ fn no_ray_gets_out_of_any_plan_type() {
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     for id in ["walk-in-stucco-home", "walk-in-stucco-home-tunnel", "cafe-01"] {
         let hp = eo_kit::house_plans::all().iter().find(|p| p.id == id).unwrap();
-        let tried = std::time::Instant::now();
         // (a plan that names its buildings is fitted on one of them)
         let named: Vec<usize> = hp.needs.as_ref().map_or_else(Vec::new, |n| (0..kc.records.len()).filter(|&b| n.records.iter().any(|r| r.ends_with(&format!("-{}", kc.records[b].key)))).collect());
-        for b in named.iter().copied().chain(near.iter().filter(|_| named.is_empty()).map(|n| n.1)) {
-            if tried.elapsed().as_secs() > 6 {
-                break;
-            }
+        for b in named.iter().copied().chain(near.iter().filter(|_| named.is_empty()).map(|n| n.1).take(4_000)) {
             let Some(mut planned) = eo_kit::pipeline::plan_building(&kc.records[b], &kc.world, b as u32, 40.0) else { continue };
             let door = if id == "cafe-01" { crate::shopfront_door::walk_in_door(&planned).or_else(|| crate::shopfront_door::shopfront_door(&planned.plan)) } else { crate::shopfront_door::street_door(&planned) };
             let Some(door) = door else { continue };
@@ -267,8 +264,8 @@ fn no_ray_gets_out_of_any_plan_type() {
     for (id, c) in &seen {
         eprintln!("leak {id}: {} rays, {} out, {:?}, plaster from street {}", c.rays, c.leaks, c.at, c.seen_from_street);
     }
-    eprintln!("leak not found: {:?}", all.iter().filter(|id| !seen.contains_key(*id)).collect::<Vec<_>>());
-    assert!(seen.len() >= 15, "only {} plan types found in time", seen.len());
+    let missing: Vec<_> = all.iter().filter(|id| !seen.contains_key(*id)).collect();
+    assert!(missing.is_empty(), "no house found for {missing:?}");
     for (id, c) in &seen {
         assert!(c.leaks == 0, "{id}: {} rays get out", c.leaks);
         assert!(c.seen_from_street == 0, "{id}: {} street rays meet a room's wall", c.seen_from_street);
