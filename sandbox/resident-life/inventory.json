@@ -771,7 +771,7 @@
     {
       "path": "native/eo-app/src/agents/tests/site_walk/rest.rs",
       "before": null,
-      "sha256": "e651e2af71ff35b0060466daa74076227a34c97f85826c42a3d2676f0ecac1e2"
+      "sha256": "0b6541734c98a179c8128fc6633ab5f0a295faff060f5efc5d03f875ee1d0662"
     },
     {
       "path": "native/eo-app/src/agents/tests/site_walk/rich.rs",

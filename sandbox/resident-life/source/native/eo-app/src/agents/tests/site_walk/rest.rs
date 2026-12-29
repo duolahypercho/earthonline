@@ -433,7 +433,8 @@ fn walk(
                     && v.door_radians.is_some_and(|a| (a - radians).abs() <= 1e-6)
                     && support.is_some_and(|s| (s.y - pos[1]).abs() <= 0.02)
                     && map.survey.solids.clear(previous, pos, p.radius, p.standing),
-                "visit stopped, lost floor or changed identity at tick {tick}: {phase}"
+                "visit stopped, lost floor or changed identity at tick {tick}: {}",
+                trace.phase
             );
         }
         if let CitizenLeg::InVenue {
@@ -509,7 +510,8 @@ fn walk(
         }
         ensure!(
             tick - last_progress < STALL_TICKS,
-            "stalled at tick {tick} in {stage} ({phase})"
+            "stalled at tick {tick} in {stage} ({})",
+            trace.phase
         );
         previous = pos;
         previous_yaw = c.yaw;
