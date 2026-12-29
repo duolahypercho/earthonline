@@ -539,14 +539,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--daylight-shoulder" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
             "--no-daylight-shoulder" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
-            "--cine-camera" | "--no-cine-camera" => {
-                let on = s == "--cine-camera";
-                a.look.sky.cine_camera = on;
-                let keep = a.look.sky.cam_bits
-                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE
-                       | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER);
-                a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | keep } else { 0 };
-            }
+            "--cine-camera" | "--no-cine-camera" => a.set_cine_camera(s == "--cine-camera"),
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
             "--cinematic-reflections" | "--no-cinematic-reflections" => a.look.cinematic_reflections = s == "--cinematic-reflections",
             "--lawn-mix" | "--no-lawn-mix" => {}

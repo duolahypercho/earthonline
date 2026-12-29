@@ -980,6 +980,22 @@ mod tests {
     }
 
     #[test]
+    fn each_launch_builds_the_camera_mask_and_obeys_its_disable_switch() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::each_launch_builds_the_camera_mask_and_obeys_its_disable_switch", || {
+            for mode in ["--ui", "--connect local", "", "--play --quality low", "--play --quality medium", "--play-look"] {
+                for (disable, enabled) in [("", true), ("--no-cine-camera", false)] {
+                    let args = format!("{mode} --look cinematic --cine-camera --anamorphic --lens-streaks {disable}");
+                    let raw = args.split_whitespace().map(String::from).collect::<Vec<_>>();
+                    let choices = &profile(&raw).unwrap()["resolved"];
+                    for name in ["cine-camera", "lens-flare", "lens-streaks"] {
+                        assert_eq!(choices[name], enabled, "{args} {name}");
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
     fn numeric_launch_readings_keep_native_limits_modes_and_user_data_separate() {
         crate::switch_census::isolated_test("switch_census::activation::tests::numeric_launch_readings_keep_native_limits_modes_and_user_data_separate", || {
             let inspect = |words: &str| {

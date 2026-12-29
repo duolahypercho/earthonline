@@ -1070,7 +1070,7 @@ impl Flags {
                 "--no-foliage-light" => args.look.nature &= !eo_render::look::NATURE_FOLIAGE,
                 "--water-detail" => { args.look.water_features |= eo_render::water::FEAT_WIND; args.look.water_parts_off = 0; args.floating_docks = true; }
                 "--no-water-detail" => { args.look.water_features &= !eo_render::water::FEAT_WIND; args.look.water_parts_off = eo_water::switches::LEAN; args.floating_docks = false; }
-                "--cine-camera" | "--no-cine-camera" => args.look.sky.cine_camera = s == "--cine-camera",
+                "--cine-camera" | "--no-cine-camera" => args.set_cine_camera(s == "--cine-camera"),
                 "--anamorphic" | "--no-anamorphic" => args.look.anamorphic = s == "--anamorphic",
                 "--cinematic-reflections" | "--no-cinematic-reflections" => args.look.cinematic_reflections = s == "--cinematic-reflections",
                 "--camera-hue" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_HUE,

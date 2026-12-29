@@ -413,6 +413,14 @@ pub struct Args {
 }
 
 impl Args {
+    fn set_cine_camera(&mut self, enabled: bool) {
+        use eo_render::cine_post::{CAM_BITS_ALL, CAM_BIT_ADAPT_GLARE, CAM_BIT_DAYLIGHT_SHOULDER, CAM_BIT_SHADE_EXPOSURE};
+        let sky = &mut self.look.sky;
+        sky.cine_camera = enabled;
+        let added = sky.cam_bits & (CAM_BIT_SHADE_EXPOSURE | CAM_BIT_ADAPT_GLARE | CAM_BIT_DAYLIGHT_SHOULDER);
+        sky.cam_bits = if enabled { CAM_BITS_ALL | added } else { 0 };
+    }
+
     fn set_signals(&mut self, on: bool) {
         self.props2.set_signals(on);
         self.look.sky.signal_spill = on;
@@ -1454,14 +1462,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--daylight-shoulder" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
             "--no-daylight-shoulder" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
-            "--cine-camera" | "--no-cine-camera" => {
-                let on = s == "--cine-camera";
-                a.look.sky.cine_camera = on;
-                let keep = a.look.sky.cam_bits
-                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE
-                       | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER);
-                a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | keep } else { 0 };
-            }
+            "--cine-camera" | "--no-cine-camera" => a.set_cine_camera(s == "--cine-camera"),
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
             "--cinematic-reflections" | "--no-cinematic-reflections" => a.look.cinematic_reflections = s == "--cinematic-reflections",
             "--camera-hue" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_HUE,
