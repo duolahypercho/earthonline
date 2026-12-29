@@ -2,6 +2,15 @@
 //! Authoritative traffic and player contact stay with the simulation.
 use crate::{Args, last_switch_in};
 use eo_render::agents;
+use std::sync::atomic::Ordering::Relaxed;
+
+/// Each local start has independent display interpolation and contact.
+/// Network clients already interpolate authoritative snapshots.
+pub(crate) fn local_defaults() {
+    super::AGENT_INTERP.store(true, Relaxed);
+    super::PLAYER_INTERP.store(true, Relaxed);
+    eo_player::people_contact::set_struck_people(true);
+}
 
 pub(crate) const VISUAL: &[&str] = &[
     "--npc-fade", "--no-npc-fade", "--people-contact", "--no-people-contact",
@@ -22,8 +31,15 @@ pub(crate) fn apply(args: &mut Args, raw: &[String], fade: bool, capsules: bool)
     }
 }
 
-pub(crate) fn values(args: &Args, raw: &[String]) -> [(&'static str, bool); 8] {
+pub(crate) fn values(args: &Args, raw: &[String]) -> [(&'static str, bool); 12] {
+    let local = !raw.iter().any(|s| matches!(s.as_str(), "--ui" | "--connect"));
+    let agent = local && super::AGENT_INTERP.load(Relaxed);
+    let player = local && super::PLAYER_INTERP.load(Relaxed);
     [
+        ("agent-interp", agent),
+        ("player-interp", player),
+        ("motion-interp", agent && player),
+        ("struck-people", local && eo_player::people_contact::struck_people()),
         ("npc-fade", agents::npc_fade()),
         ("people-contact", agents::people_contact()),
         ("people-capsules", agents::people_capsules()),

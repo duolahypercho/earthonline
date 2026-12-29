@@ -959,6 +959,7 @@ pub(crate) fn parse_play_for_test(raw: &[String]) -> Result<Args> {
 }
 
 fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
+    crate::agents::launch::local_defaults();
     let mut a = base_args();
     a.geometry = crate::cluster_scene::Geometry::from_args(raw, false);
     a.bicycle = raw.iter().any(|s| s == "--ride-bicycle")

@@ -730,6 +730,7 @@ pub(crate) fn census_parse_main(raw: &[String]) -> Result<()> {
 
 /// `parse_args` over the given arguments (the program name left out).
 fn parse_args_from(raw: &[String]) -> Result<Args> {
+    agents::launch::local_defaults();
     let mut a = Args {
         lighting_launch: Default::default(),
         game: Default::default(),

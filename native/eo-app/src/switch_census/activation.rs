@@ -554,6 +554,7 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("strand-depth-order", &["strand-hair"]);
     needs.insert("hair-break", &["people-variety"]);
     needs.insert("people-depth-contact", &["people-capsules"]);
+    needs.insert("struck-joints", &["struck-people"]);
     Ok(json!({"profiles": profiles, "prerequisites": needs,
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
@@ -570,6 +571,34 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interpolation_overrides_follow_the_draw_clock_without_changing_the_player_step() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::interpolation_overrides_follow_the_draw_clock_without_changing_the_player_step", || {
+            use std::sync::atomic::Ordering::Relaxed;
+            for mode in ["--play", "--play-look"] {
+                for (flags, agent, player, struck) in [
+                    ("--no-motion-interp --player-interp --no-struck-people", false, true, false),
+                    ("--no-player-interp --no-agent-interp --motion-interp", true, true, true),
+                    ("--no-motion-interp --agent-interp", true, false, true),
+                    ("--no-motion-interp", false, false, true),
+                    ("", true, true, true),
+                ] {
+                    let words: Vec<_> = std::iter::once(mode).chain(flags.split_whitespace()).map(String::from).collect();
+                    let report = profile(&words).unwrap();
+                    assert_eq!(crate::agents::AGENT_INTERP.load(Relaxed), agent);
+                    assert_eq!(crate::agents::PLAYER_INTERP.load(Relaxed), player);
+                    assert_eq!(eo_player::people_contact::struck_people(), struck);
+                    for (key, value) in [("motion-interp", agent && player), ("agent-interp", agent),
+                        ("player-interp", player), ("struck-people", struck)] {
+                        assert_eq!(report["resolved"][key], value, "{mode} {flags} {key}");
+                    }
+                }
+            }
+            let net = profile(&["--connect".into(), "local".into()]).unwrap();
+            assert_eq!(net["resolved"]["motion-interp"], false);
+        });
+    }
 
     #[test]
     fn a_saved_crowd_preset_preserves_the_depth_contact_override() {
