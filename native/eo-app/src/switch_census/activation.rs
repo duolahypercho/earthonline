@@ -619,6 +619,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn individual_window_controls_override_glass_and_room_defaults() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::individual_window_controls_override_glass_and_room_defaults", || {
+            let controls = ["unified-reflect", "window-sunlight", "window-daylight"];
+            for mode in ["--play", "--play-look"] {
+                let launch = |flags: Vec<String>| {
+                    let mut line = vec![mode.to_string()];
+                    line.extend(flags);
+                    profile(&line).unwrap()["resolved"].take()
+                };
+                let start = launch(vec![]);
+                for name in controls {
+                    let on = format!("--{name}");
+                    let off = format!("--no-{name}");
+                    let without = launch(vec![on.clone(), off.clone()]);
+                    let restored = launch(vec![off, on]);
+                    for key in controls.into_iter().chain(["real-windows", "glass-rt", "hybrid-rooms"]) {
+                        assert_eq!(start[key], true, "{mode} {key}");
+                        assert_eq!(without[key], key != name, "{mode} {name} changed {key}");
+                        assert_eq!(restored[key], true, "{mode} {name} failed to restore {key}");
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
     fn a_stored_tree_choice_requires_a_reader_to_count_as_active() {
         crate::switch_census::isolated_test("switch_census::activation::tests::a_stored_tree_choice_requires_a_reader_to_count_as_active", || {
             let read = |flags: &str| {

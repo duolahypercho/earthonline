@@ -2142,6 +2142,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--pane-reflectance" | "--no-pane-reflectance" => {}
             // (BU6, off by default, not in the play look) read by eo_render::rooms::RoomFixes
             "--window-daylight" | "--no-window-daylight" => {}
+            "--unified-reflect" | "--no-unified-reflect" => a.look.unified_reflect = s == "--unified-reflect",
+            "--window-sunlight" | "--no-window-sunlight" => a.look.window_sunlight = s == "--window-sunlight",
             // (every window by day in real light units; off by default, not in the play look) read by eo_render::rooms::real_windows
             "--glass-detail" | "--no-glass-detail" => {} // read by eo-render `rt_reflect::glass_detail_from_args`
             "--real-windows" | "--no-real-windows" => {}
@@ -2324,6 +2326,13 @@ pub fn play_look_defaults(raw: &[String], a: &mut Args, g: &mut PlayGlobals) {
         ),
         None => flag_default(raw, on, off, true),
     });
+    // Direct choices win over the glass and hybrid room presets.
+    if let Some(on) = crate::last_switch_in(raw, "unified-reflect") {
+        a.look.unified_reflect = on;
+    }
+    if let Some(on) = crate::last_switch_in(raw, "window-sunlight") {
+        a.look.window_sunlight = on;
+    }
     // Preserve explicit opt-in bits (`--scan-colour`, `--texture-stream`, `--cluster-hzb`)
     // that are not part of `PLAY_DEFAULT_SWITCH_BITS`.
     if let Some(m) = g.pbr_pipeline_mask.as_mut() {
@@ -2772,17 +2781,14 @@ fn play_look_defaults_with(
         if query("--rt-reflect", "--no-rt-reflect", None) {
             a.look.lighting.rt_reflect = true;
         }
-        a.look.unified_reflect = true;
-        a.look.window_sunlight = true;
     }
+    a.look.unified_reflect |= glass_rt;
     // (`--rt-shadows`: out of the play look since 2026-12-03, opt-in as in every tier: it
     // cut straight-edged sunlit blocks into the leaf shadows on the road, PR #49's street
     // regression; the tier's own switch, `quality.rs`, still turns it on.)
     let hybrid_rooms = query("--hybrid-rooms", "--no-hybrid-rooms", None);
     a.look.hybrid_rooms = hybrid_rooms;
-    if hybrid_rooms {
-        a.look.window_sunlight = true;
-    }
+    a.look.window_sunlight |= glass_rt || hybrid_rooms;
     // 11. (the blind review of 2026-12-05, as in section 3) the cinematic shaders (1-0-4 and
     // 4-1-0), the night's unlit fill (3-1-1 and 3-0-2), the windows' glass (4-1-0 and 1-1-3),
     // the RT refinement (0-1-4 and 0-0-5, as `--glass-rt` alone turns it on), the kit's relief

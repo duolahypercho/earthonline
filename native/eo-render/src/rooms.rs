@@ -483,7 +483,11 @@ pub fn pane_reflectance_in(args: &[String]) -> bool {
 
 /// Whether `args` turn `--window-daylight` on (neither switch: off; the last of the two wins).
 pub fn window_daylight_in(args: &[String]) -> bool {
-    args.iter().rev().find(|a| *a == "--window-daylight" || *a == "--no-window-daylight").is_some_and(|a| a == "--window-daylight")
+    window_daylight_choice(args).unwrap_or(false)
+}
+
+fn window_daylight_choice(args: &[String]) -> Option<bool> {
+    args.iter().rev().find(|a| *a == "--window-daylight" || *a == "--no-window-daylight").map(|a| a == "--window-daylight")
 }
 
 /// Whether `args` turn `--real-windows` on (neither switch: off; the last of the two wins).
@@ -555,7 +559,7 @@ impl RoomFixes {
             atlas: !no_atlas,
             atlas_force: force_atlas && !no_atlas,
             pane_reflectance: pane_reflectance_in(args),
-            window_daylight: window_daylight_in(args) || real,
+            window_daylight: window_daylight_choice(args).unwrap_or(real),
             real_windows: real,
             steady: steady_in(args),
         }
@@ -2627,6 +2631,21 @@ mod tests {
 
     /// (`--window-daylight`) opt-in: off with neither switch and in the play look, on with it, the
     /// last of the two wins; the shader constant follows the switch.
+    #[test]
+    fn room_daylight_overrides_leave_real_windows_intact() {
+        for real in [false, true] {
+            let resolve = |args: &[&str]| super::RoomFixes::resolve(
+                &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), real);
+            assert_eq!(resolve(&[]).window_daylight, real);
+            let off = resolve(&["--window-daylight", "--no-window-daylight"]);
+            assert_eq!(off.real_windows, real);
+            assert!(!off.window_daylight);
+            let on = resolve(&["--no-window-daylight", "--window-daylight"]);
+            assert_eq!(on.real_windows, real);
+            assert!(on.window_daylight);
+        }
+    }
+
     #[test]
     fn the_window_daylight_switch_is_opt_in() {
         let line = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
