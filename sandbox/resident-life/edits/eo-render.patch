@@ -1,0 +1,1529 @@
+diff --git native/eo-render/src/agents.rs native/eo-render/src/agents.rs
+index 466b70654563314640b74c969eb47e9c17236cf7..918e18ca35fa5ae002d33739c6a07257d77f986c 100644
+--- native/eo-render/src/agents.rs
++++ native/eo-render/src/agents.rs
+@@ -798,0 +799,17 @@ fn coat_lamps(mut src: String) -> String {
++/// Share the exact linear shirt and trouser swatches with the software
++/// studies. The generated, live and traced shaders use this same source.
++pub(crate) fn wardrobe_source() -> String {
++    use std::fmt::Write;
++    let mut declarations = String::new();
++    for (name, rows) in [("TOP", &eo_agents::wardrobe::TOP[..]), ("BOTTOM", &eo_agents::wardrobe::BOTTOM[..])] {
++        writeln!(declarations, "const CLOSET_{name} = array<vec3<f32>, {}>(", rows.len()).unwrap();
++        for &[r, g, b] in rows {
++            writeln!(declarations, "    vec3({r:.3}, {g:.3}, {b:.3}),").unwrap();
++        }
++        declarations.push_str(");\n");
++    }
++    let src = crate::wgsl!("wardrobe.wgsl");
++    assert_eq!(src.matches("// CLOSET_SWATCHES").count(), 1);
++    src.replace("// CLOSET_SWATCHES", &declarations)
++}
++
+@@ -834,0 +852,16 @@ fn draw_source(generated: bool) -> String {
++/// Only an installed crowd collection can take an individual dye. The
++/// portrait and crowd are mutually exclusive, and the model marker is
++/// already present in the uploaded roster. Leave the source alone when off.
++fn fitted_dyes(src: String, enabled: bool) -> String {
++    if !enabled {
++        return src;
++    }
++    let marker = "// FITTED_CROWD_FABRIC";
++    assert_eq!(src.matches(marker).count(), 1);
++    src.replace(marker, r#"
++            if (role == 9u && ag_models[a.model].pad.w == 0x31484f45u
++                    && in.uv.x > 0.5 && in.uv.y < 0.25) {
++                s.albedo = fitted_cloth(alb.rgb, code, in.uv.x >= 0.75);
++            }"#)
++}
++
+@@ -973,0 +1007 @@ fn generated_face(uv: vec2f) -> bool {
++            // FITTED_CROWD_FABRIC
+@@ -1107 +1141 @@ fn generated_face(uv: vec2f) -> bool {
+-        src.push_str(crate::wgsl!("wardrobe.wgsl"));
++        src.push_str(&wardrobe_source());
+@@ -1521,0 +1556,4 @@ pub(crate) fn compact_agent_source(generated: bool, cars_only: bool) -> String {
++    compact_agent_source_with_fade(generated, cars_only, npc_fade())
++}
++
++fn compact_agent_source_with_fade(generated: bool, cars_only: bool, fade: bool) -> String {
+@@ -1537,0 +1576,4 @@ pub(crate) fn compact_agent_source(generated: bool, cars_only: bool) -> String {
++        } else if fade {
++            // The feed leaves translucent residents on this path until
++            // they are opaque. Match the full people and shadow pipelines.
++            src = src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
+@@ -1929,0 +1972,2 @@ struct PrevAgentTracker {
++    // Only these shared models have a stable 24-bit outfit and a separate fade byte.
++    fading_crowd: Vec<u32>,
+@@ -1946,2 +1990,20 @@ impl PrevAgentTracker {
+-    fn compatible(cur: &GpuAgent, prev: &GpuAgent) -> Option<f32> {
+-        if cur.model != prev.model || cur.color != prev.color {
++    fn for_library(lib: &Library, fade: bool) -> Self {
++        let mut tracker = Self::default();
++        if fade && lib.generator.is_some()
++            && let Some(cast) = &lib.meta.metahuman_actor
++            && cast.portrait_model().is_none()
++        {
++            tracker.fading_crowd.clone_from(&cast.models);
++        }
++        tracker
++    }
++
++    fn compatible(&self, cur: &GpuAgent, prev: &GpuAgent) -> Option<f32> {
++        if cur.model != prev.model {
++            return None;
++        }
++        if cur.color != prev.color
++            && ((cur.color ^ prev.color) & 0x00ff_ffff != 0
++                || cur.color & 0x00ff_ffff == 0x00ff_ffff
++                || !self.fading_crowd.contains(&cur.model))
++        {
+@@ -1972 +2034 @@ impl PrevAgentTracker {
+-                if !self.claimed[i] && Self::compatible(a, p).is_some() {
++                if !self.claimed[i] && self.compatible(a, p).is_some() {
+@@ -2004 +2066 @@ impl PrevAgentTracker {
+-                            if let Some(d2) = Self::compatible(a, &self.prev[pi]) {
++                            if let Some(d2) = self.compatible(a, &self.prev[pi]) {
+@@ -2807 +2869 @@ fn build_skin_sources(lib: &Library, wardrobe: &rt_wardrobe::Wardrobe) -> Option
+-            let generated = wardrobe.mesh_uses_tiles(mesh_i);
++            let dye = wardrobe.mesh_dye(mesh_i);
+@@ -2811 +2873 @@ fn build_skin_sources(lib: &Library, wardrobe: &rt_wardrobe::Wardrobe) -> Option
+-                let tag = rt_wardrobe::vertex_tag(lib, av, generated);
++                let tag = rt_wardrobe::vertex_tag(lib, av, dye);
+@@ -2821 +2883 @@ fn build_skin_sources(lib: &Library, wardrobe: &rt_wardrobe::Wardrobe) -> Option
+-        && let Some(&model) = cast.models.first()
++        && let Some(model) = cast.portrait_model()
+@@ -2996 +3058 @@ fn build_person_rt_library(lib: &Library, wardrobe: &rt_wardrobe::Wardrobe) -> (
+-                let tag = rt_wardrobe::vertex_tag(lib, &av, wardrobe.contains(mid));
++                let tag = rt_wardrobe::vertex_tag(lib, &av, wardrobe.model_dye(mid));
+@@ -3534,0 +3597,5 @@ impl AgentsGpu {
++        let hero_options = crate::people_hero::hero_features();
++        let fitted = hero_options.people_wardrobe && hero_options.live_pose
++            && lib.meta.metahuman_actor.as_ref().is_some_and(|cast| {
++                cast.models.iter().any(|&model| eo_agents::wardrobe::fitted_model(lib, model))
++            });
+@@ -3605 +3672 @@ impl AgentsGpu {
+-                        rail_variant(draw_source(generated), has_rail),
++                        rail_variant(fitted_dyes(draw_source(generated), fitted), has_rail),
+@@ -3692 +3759 @@ impl AgentsGpu {
+-                        let src = people_source(people_features, people_shading_wgsl(), sf.interior_volumes, generated, has_rail);
++                        let src = fitted_dyes(people_source(people_features, people_shading_wgsl(), sf.interior_volumes, generated, has_rail), fitted);
+@@ -3699 +3766,5 @@ impl AgentsGpu {
+-                    let reduced = compact.then(|| crate::agents_dents::splice_if(compact_agent_source(generated, cars == 1 || !atlas_side), dents_on));
++                    let reduced = compact.then(|| {
++                        let cars_only = cars == 1 || !atlas_side;
++                        let src = fitted_dyes(compact_agent_source(generated, cars_only), fitted && !cars_only);
++                        crate::agents_dents::splice_if(src, dents_on)
++                    });
+@@ -4194 +4265 @@ impl AgentsGpu {
+-            prev_tracker: Mutex::new(PrevAgentTracker::default()),
++            prev_tracker: Mutex::new(PrevAgentTracker::for_library(lib, npc_fade())),
+@@ -4208 +4279 @@ impl AgentsGpu {
+-                let &model = cast.models.first()?;
++                let model = cast.portrait_model()?;
+@@ -5961,0 +6033,41 @@ mod tests {
++    fn compact_resident_pipeline_keeps_the_feed_fade_switch() {
++        use super::{compact_agent_source_with_fade, fitted_dyes};
++        use wgpu::naga;
++        let off = "const SF_NPC_FADE: bool = false;";
++        let on = "const SF_NPC_FADE: bool = true;";
++        let opaque = fitted_dyes(compact_agent_source_with_fade(true, false, false), true);
++        let fading = fitted_dyes(compact_agent_source_with_fade(true, false, true), true);
++        assert_eq!(opaque.matches(off).count(), 1);
++        assert_eq!(fading, opaque.replacen(off, on, 1));
++        assert!(fading.contains("let fade_u = (a.color >> 24u) & 255u;"));
++        assert!(fading.contains("s.albedo = fitted_cloth("));
++        assert_eq!(
++            compact_agent_source_with_fade(true, true, true),
++            compact_agent_source_with_fade(true, true, false)
++        );
++        let module = naga::front::wgsl::parse_str(&fading)
++            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&fading)));
++        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
++            .validate(&module).unwrap();
++    }
++
++    #[test]
++    fn fitted_wardrobe_validates_for_the_people_and_compact_receivers() {
++        use crate::look::{ShaderFeatures, with_shader_features};
++        use wgpu::naga;
++        with_shader_features(ShaderFeatures::NONE, || {
++            for source in [
++                super::people_source(ShaderFeatures::NONE, super::people_shading_wgsl(), false, true, false),
++                super::compact_agent_source(true, false),
++            ] {
++                assert_eq!(super::fitted_dyes(source.clone(), false), source);
++                let src = super::fitted_dyes(source, true);
++                let module = naga::front::wgsl::parse_str(&src)
++                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
++                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
++                    .validate(&module).unwrap();
++            }
++        });
++    }
++
++    #[test]
+@@ -7310,0 +7423,59 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
++    fn mixed_resident_fades_keep_baked_pose_history_through_reordering() {
++        let mut tracker = super::PrevAgentTracker {
++            fading_crowd: (12..47).collect(),
++            ..Default::default()
++        };
++        let generator = eo_agents::wardrobe::Generator::new(42);
++        let resident = |model, id, x, phase| eo_agents::GpuAgent {
++            model,
++            color: generator.citizen(0, id) & 0x00ff_ffff,
++            pos: [x, 0.0, 0.0],
++            scale: 1.0,
++            clip_phase: phase,
++            ..Default::default()
++        };
++        // A measured resident, then two walkers sharing a compact appearance.
++        let mut agents = [
++            resident(12, 1, 0.0, 0.1),
++            resident(15, 2, 0.3, 0.2),
++            resident(15, 3, 0.6, 0.3),
++        ];
++        assert!(tracker.update(&agents).iter().all(|p| p.valid == 0));
++        for alpha in [1u32, 96, 254, 255, 128] {
++            let mut next = agents;
++            next.reverse();
++            for agent in &mut next {
++                agent.color = (agent.color & 0x00ff_ffff) | alpha << 24;
++                agent.pos[0] += 0.05;
++                agent.clip_phase += 0.04;
++            }
++            let history = tracker.update(&next);
++            for (p, previous) in history.iter().zip(agents.iter().rev()) {
++                assert_eq!(p.valid, 1);
++                assert_eq!(p.pos, previous.pos);
++                assert_eq!(p.clip_phase, previous.clip_phase);
++            }
++            agents = next;
++        }
++    }
++
++    #[test]
++    fn fading_history_still_requires_a_known_resident_and_the_same_look() {
++        let tracker = super::PrevAgentTracker { fading_crowd: vec![12, 15], ..Default::default() };
++        let original = eo_agents::GpuAgent {
++            model: 15, color: 0x8012_3456, scale: 1.0, ..Default::default()
++        };
++        let faded = eo_agents::GpuAgent { color: 0xff12_3456, ..original };
++        assert!(tracker.compatible(&faded, &original).is_some());
++        assert!(super::PrevAgentTracker::default().compatible(&faded, &original).is_none());
++        assert!(tracker.compatible(&eo_agents::GpuAgent { model: 12, ..faded }, &original).is_none());
++        assert!(tracker.compatible(&eo_agents::GpuAgent { color: 0xff12_3457, ..faded }, &original).is_none());
++        assert!(tracker.compatible(&eo_agents::GpuAgent { pos: [8.0, 0.0, 0.0], ..faded }, &original).is_none());
++        for (model, code) in [(3, 0x0012_3456), (15, 0x00ff_ffff)] {
++            let a = eo_agents::GpuAgent { model, color: code, ..original };
++            let b = eo_agents::GpuAgent { color: code | 0xff00_0000, ..a };
++            assert!(tracker.compatible(&a, &b).is_none());
++        }
++    }
++
++    #[test]
+diff --git native/eo-render/src/enterable.rs native/eo-render/src/enterable.rs
+index ac678be76b91b846ce02a6e545537c13a5614f15..8656ebf42cbd642a95bed8fe9f23b558fb586129 100644
+--- native/eo-render/src/enterable.rs
++++ native/eo-render/src/enterable.rs
+@@ -971,0 +972 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
++    let shop_landing = crate::shopfront_door::fit_threshold(&mut planned, &door, sw, floor.y);
+@@ -1176,0 +1178 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
++    let mut landing = None;
+@@ -1227 +1229,10 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
+-        flat(&mut walk, &[at(rs0, w_leaf), at(rs1, w_leaf), at(rs1, mouth_w + MOUTH_APRON_M), at(rs0, mouth_w + MOUTH_APRON_M)], floor);
++        let apron = mouth_w + MOUTH_APRON_M;
++        flat(&mut walk, &[at(rs0, w_leaf), at(rs1, w_leaf), at(rs1, apron), at(rs0, apron)], floor);
++        if let Some([a, b, reach]) = shop_landing {
++            // The part can project past the usual apron at a break
++            // between the wall and the last sidewalk triangle.
++            if reach > apron {
++                flat(&mut walk, &[at(a, apron), at(b, apron), at(b, reach), at(a, reach)], floor);
++            }
++            landing = Some(([at(a, w_leaf), at(b, w_leaf), at(b, reach), at(a, reach)], floor));
++        }
+@@ -1270,0 +1282 @@ pub fn kit_entry(kc: &KitCity, sw: &StreetWorld, b: u32) -> Option<KitEntry> {
++    sw.set_walk_landing(b, landing);
+diff --git native/eo-render/src/kit.rs native/eo-render/src/kit.rs
+index 725fd2115c2f4723ec9c05a388f1ee9eaffd1a8c..46a3919cc5772a8f90a4219b032d2f91925d1693 100644
+--- native/eo-render/src/kit.rs
++++ native/eo-render/src/kit.rs
+@@ -602 +602,6 @@ pub fn kit_floor(kc: &KitCity, streets: &eo_street::StreetWorld, b: u32) -> (eo_
+-    let floor = streets.street_front_floor(&ring, front.as_ref());
++    let mut floor = streets.street_front_floor(&ring, front.as_ref());
++    if let Some(level) = crate::shopfront_door::walk_floor(kc, streets, b, floor.y) {
++        floor.y = level;
++        floor.from_front = true;
++        floor.clamped = false;
++    }
+@@ -1537,0 +1543,3 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
++        if let (Some(d), Some(sw)) = (&door, &set.streets) {
++            crate::shopfront_door::fit_threshold(&mut planned, d, sw, base_y);
++        }
+@@ -2202,0 +2211,3 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
++                if crate::enterable_plans::fixed_plans().iter().any(|p| p.entry_door() == eo_kit::house_plans::EntryDoor::Shop) {
++                    h.update(b"walk-in-shop-landing-v1");
++                }
+diff --git native/eo-render/src/people_hero.rs native/eo-render/src/people_hero.rs
+index e9ab80052be32e3fe3a5019b9de3e37281adcb8d..4ba119cb6f249ae58611201e8234daa83d655041 100644
+--- native/eo-render/src/people_hero.rs
++++ native/eo-render/src/people_hero.rs
+@@ -634 +634 @@ struct HeroPrevInstance {
+-    /// z = prev_flags (`rig_info[3]`), w = valid (1 = valid prev pose, 0 = first frame / spawn / teleport).
++    /// z = prev_flags (`rig_info[3]`), w = previous pose (0 = invalid, 1 = ordinary, 63 = solved knees).
+@@ -641,0 +642,5 @@ impl HeroPrevInstance {
++    fn previous_rig(slot: usize, p: &HeroInstanceData) -> [u32; 4] {
++        let valid = if p.rig_info[1] == leg_influences::JOINTS { leg_influences::JOINTS } else { 1 };
++        [p.rig_info[0], slot as u32, p.rig_info[3], valid]
++    }
++
+@@ -672,0 +678,4 @@ struct PrevHeroState {
++    /// Generated identities in that same compact order. Kept on the CPU.
++    crowd_ids: Vec<Option<u32>>,
++    /// Compact slots with a complete, individually registered portrait pose.
++    unique_portraits: u64,
+@@ -693,4 +702 @@ impl PrevHeroState {
+-        let pose = inst.rig_info[0] as usize;
+-        if self.cur_instances.get(slot)? != inst || pose >= HERO_MAX_INSTANCES
+-            || inst.rig_info[1] as usize != LIVE_POSE_JOINTS
+-        {
++        if self.cur_instances.get(slot)? != inst {
+@@ -699,3 +705,2 @@ impl PrevHeroState {
+-        let base = pose * HERO_MAX_JOINTS * 3;
+-        let bones = self.cur_live_bones.get(base..base + LIVE_POSE_JOINTS * 3)?;
+-        if !bones.iter().flatten().all(|x| x.is_finite()) {
++        let palette = leg_influences::palette(inst, &self.cur_live_bones)?;
++        if !palette.iter().flatten().all(|x| x.is_finite()) {
+@@ -703,0 +709 @@ impl PrevHeroState {
++        let bones = &palette[..LIVE_POSE_JOINTS * 3];
+@@ -759,4 +765,32 @@ struct HeroVelocityGpu {
+-/// Match compacted current-frame hero instances against compacted previous-frame hero instances
+-/// for `people_hero_velocity.wgsl`. Unmatched heroes (frame 0, newly spawned, or teleported > 6 m)
+-/// receive `valid = 0` so the velocity shader sets `prev_world = cur_world` (zero spawn smear).
+-fn match_hero_prev_instances(cur: &[HeroInstanceData], prev: &[HeroInstanceData], prev_time_sec: f32, unique_base: Option<u32>) -> Vec<HeroPrevInstance> {
++/// Identity metadata in compact draw order, independent of GPU slots.
++#[derive(Default)]
++struct HeroIdentity<'a> {
++    draws: &'a [ActiveHeroDraw],
++    previous_portraits: u64,
++    current: &'a [Option<u32>],
++    previous: &'a [Option<u32>],
++}
++
++impl HeroIdentity<'_> {
++    fn portrait_slots(&self) -> u64 {
++        self.draws.iter().enumerate().fold(0, |mask, (i, d)| {
++            if d.split.portrait && !d.split.shared_crowd && d.complete_pose {
++                mask | (1u64 << i)
++            } else {
++                mask
++            }
++        })
++    }
++
++    // Extended network IDs can fold to the same 24-bit wardrobe code.
++    // Discard ambiguous history rather than giving one actor another's pose.
++    fn key(&self, slot: usize) -> Option<u32> {
++        let key = self.current.get(slot).copied().flatten()?;
++        let unique = |ids: &[Option<u32>]| ids.iter().filter(|&&id| id == Some(key)).count() == 1;
++        (key != 0 && unique(self.current) && unique(self.previous)).then_some(key)
++    }
++}
++
++/// Unmatched heroes (frame 0, newly spawned, or teleported > 6 m)
++/// receive `valid = 0` so the velocity shader sets `prev_world = cur_world`.
++fn match_hero_prev_instances(cur: &[HeroInstanceData], prev: &[HeroInstanceData], prev_time_sec: f32, identity: HeroIdentity<'_>) -> Vec<HeroPrevInstance> {
+@@ -778 +812 @@ fn match_hero_prev_instances(cur: &[HeroInstanceData], prev: &[HeroInstanceData]
+-        prev_rig: [p.rig_info[0], prev_slot as u32, p.rig_info[3], 1],
++        prev_rig: HeroPrevInstance::previous_rig(prev_slot, p),
+@@ -783,2 +817,2 @@ fn match_hero_prev_instances(cur: &[HeroInstanceData], prev: &[HeroInstanceData]
+-    // Pass 1: primary key match on crowd `ag_agent_index` (`mesh_slice[3] != HERO_NO_INDEX`) +
+-    // same mesh `base_vertex` (`mesh_slice[0]`) within `HERO_PREV_MAX_STEP_M`.
++    // Pass 1: match a generated crowd identity, an individually registered
++    // portrait, or the ordinary agent index on the same mesh.
+@@ -788,0 +823,16 @@ fn match_hero_prev_instances(cur: &[HeroInstanceData], prev: &[HeroInstanceData]
++        let shared = identity.current.get(ci).is_some_and(Option::is_some);
++        let key = identity.key(ci);
++        if shared && key.is_none() {
++            continue;
++        }
++        let portrait = identity.draws.get(ci).filter(|d| d.split.portrait && !d.split.shared_crowd);
++        if let Some(draw) = portrait {
++            // A registered base identifies one resident even after feed or
++            // visibility reordering. Never choose between duplicate draws.
++            let unique = |list: &[HeroInstanceData]| list.iter()
++                .filter(|i| i.mesh_slice[0] == c.mesh_slice[0]).count() == 1;
++            if !draw.complete_pose || draw.split.base_vertex != c.mesh_slice[0]
++                || !unique(cur) || !unique(prev) {
++                continue;
++            }
++        }
+@@ -790 +840 @@ fn match_hero_prev_instances(cur: &[HeroInstanceData], prev: &[HeroInstanceData]
+-            if claimed[pi] {
++            if claimed[pi] || p.mesh_slice[0] != c.mesh_slice[0] {
+@@ -793,6 +843,11 @@ fn match_hero_prev_instances(cur: &[HeroInstanceData], prev: &[HeroInstanceData]
+-            // Only the single registered portrait can match by unique
+-            // mesh when other vehicles or walkers reordered the feed.
+-            if (p.mesh_slice[3] == c.mesh_slice[3] || unique_base == Some(c.mesh_slice[0]))
+-                && p.mesh_slice[0] == c.mesh_slice[0]
+-                && dist_sq(c.pos_scale, p.pos_scale) <= max_d2
+-            {
++            let same_actor = if shared {
++                identity.previous.get(pi).copied().flatten() == key
++            } else if portrait.is_some() {
++                identity.previous_portraits & (1u64 << pi) != 0
++                    && p.mesh_slice[3] != HERO_NO_INDEX
++                    && p.mesh_slice[1] == c.mesh_slice[1]
++                    && p.rig_info[2] == c.rig_info[2]
++            } else {
++                p.mesh_slice[3] == c.mesh_slice[3]
++            };
++            if same_actor && dist_sq(c.pos_scale, p.pos_scale) <= max_d2 {
+@@ -842 +897 @@ fn identity_hero_prev_instances(cur: &[HeroInstanceData], prev_time_sec: f32) ->
+-            prev_rig: [p.rig_info[0], slot as u32, p.rig_info[3], 1],
++            prev_rig: HeroPrevInstance::previous_rig(slot, p),
+@@ -851,0 +907 @@ struct MeshSplit {
++    fitted_wardrobe: bool,
+@@ -854,0 +911 @@ struct MeshSplit {
++    shared_crowd: bool,
+@@ -882,0 +940 @@ struct ActiveHeroDraw {
++    hd_layer: u32,
+@@ -1012 +1070 @@ pub struct PeopleHeroGpu {
+-    hd_views: Mutex<[wgpu::TextureView; 8]>, // hd_albedo, hd_normal, hd_hair_albedo, hd_hair_aux, hd_body_albedo, hd_body_normal, dna_skin_aux, dna_wrinkle_normal
++    hd_views: Mutex<HdBanks<[wgpu::TextureView; 8]>>,
+@@ -1025 +1083 @@ pub struct PeopleHeroGpu {
+-    draw_bg: Mutex<wgpu::BindGroup>,
++    draw_bg: Mutex<HdBanks<wgpu::BindGroup>>,
+@@ -1159,0 +1218 @@ pub mod bounce_light;
++mod leg_influences;
+@@ -1868 +1927,97 @@ pub fn pack_hd_layer(skin_layer: u32, body_layer: Option<u32>) -> u32 {
+-fn build_hd_arrays_from_bc(device: &wgpu::Device, queue: &wgpu::Queue, layers: &[eo_agents::people::HdHeadLayer]) -> ([wgpu::TextureView; 8], u64, u32, u32) {
++// Both banks keep the original skin layer IDs used by the skinned vertices.
++// The compact bank's leading slots cost only compact-resolution storage.
++struct HdBanks<T> {
++    primary: T,
++    compact: Option<(std::ops::Range<u32>, T)>,
++}
++
++impl<T> HdBanks<T> {
++    fn single(primary: T) -> Self {
++        Self { primary, compact: None }
++    }
++
++    fn map<U>(&self, build: impl Fn(&T) -> U) -> HdBanks<U> {
++        HdBanks {
++            primary: build(&self.primary),
++            compact: self.compact.as_ref().map(|(range, bank)| (range.clone(), build(bank))),
++        }
++    }
++
++    fn switch(&self, layer: u32, current: &mut Option<bool>) -> Option<&T> {
++        let compact = self.compact.as_ref().filter(|(range, _)| range.contains(&layer));
++        let next = Some(compact.is_some());
++        if *current == next {
++            return None;
++        }
++        *current = next;
++        Some(compact.map_or(&self.primary, |(_, bank)| bank))
++    }
++}
++
++impl HdBanks<wgpu::BindGroup> {
++    fn bind(&self, pass: &mut wgpu::RenderPass<'_>, current: &mut Option<bool>, layer: u32) {
++        if let Some(group) = self.switch(layer, current) {
++            pass.set_bind_group(0, group, &[]);
++        }
++    }
++}
++
++// A body-only tail in a standalone DNA library still belongs to the primary
++// bank. Mixed libraries append a contiguous bank of smaller, head-only layers.
++fn compact_head_start(layers: &[eo_agents::people::HdHeadLayer]) -> Result<usize> {
++    // Use the uploader's own inference, including for legacy layers with no side metadata.
++    let side = |layer: &eo_agents::people::HdHeadLayer| {
++        (!layer.head_albedo_bc3.is_empty()).then(|| infer_bc_square_res(layer.head_albedo_bc3.len(), layer.res).0)
++    };
++    let Some(primary) = layers.iter().find_map(side) else {
++        return Ok(layers.len());
++    };
++    let Some((start, compact)) = layers.iter().enumerate().find_map(|(i, layer)| {
++        side(layer).filter(|&s| s != primary).map(|s| (i, s))
++    }) else {
++        return Ok(layers.len());
++    };
++    anyhow::ensure!(
++        compact < primary && layers[start..].iter().all(|layer| {
++            side(layer) == Some(compact)
++                && layer.body_albedo_bc3.is_empty() && layer.body_normal_bc5.is_empty()
++        }),
++        "mixed HD arrays require a contiguous smaller head-only suffix"
++    );
++    Ok(start)
++}
++
++fn build_hd_arrays_from_bc(
++    device: &wgpu::Device,
++    queue: &wgpu::Queue,
++    layers: &[eo_agents::people::HdHeadLayer],
++) -> Result<(HdBanks<[wgpu::TextureView; 8]>, u64, u32, u32)> {
++    let start = compact_head_start(layers)?;
++    let (primary, mut bytes, mut heads, bodies) = build_hd_bank(device, queue, &layers[..start], 0);
++    let mut banks = HdBanks::single(primary);
++    if start < layers.len() {
++        let first = start as u32;
++        let (compact, compact_bytes, compact_heads, _) = build_hd_bank(device, queue, &layers[start..], first);
++        heads = first + compact_heads;
++        banks.compact = Some((first..heads, compact));
++        bytes += compact_bytes;
++    }
++    Ok((banks, bytes, heads, bodies))
++}
++
++// BC3 and BC5 both use 16 bytes per 4x4 block. Charge allocated mip
++// levels for every array slot, including holes with no uploaded payload.
++fn hd_array_layout(sample_len: usize, fallback: u32, first_layer: u32, count: u32, bc_native: bool) -> (u32, u32, u32, u64) {
++    let (side, mips) = infer_bc_square_res(sample_len, fallback);
++    let depth = first_layer + count;
++    let pixels: u64 = (0..mips).map(|mip| u64::from((side >> mip).max(4)).pow(2)).sum();
++    let bytes = pixels * u64::from(depth) * if bc_native { 1 } else { 4 };
++    (side, mips, depth, bytes)
++}
++
++fn build_hd_bank(
++    device: &wgpu::Device,
++    queue: &wgpu::Queue,
++    layers: &[eo_agents::people::HdHeadLayer],
++    first_layer: u32,
++) -> ([wgpu::TextureView; 8], u64, u32, u32) {
+@@ -1969 +2124,2 @@ fn build_hd_arrays_from_bc(device: &wgpu::Device, queue: &wgpu::Queue, layers: &
+-            let (res_k, mips_k) = infer_bc_square_res(sample_len, fb);
++            let (res_k, mips_k, depth, allocated) = hd_array_layout(sample_len, fb, first_layer, n_k, bc_native);
++            bytes += allocated;
+@@ -1972 +2128 @@ fn build_hd_arrays_from_bc(device: &wgpu::Device, queue: &wgpu::Queue, layers: &
+-                size: wgpu::Extent3d { width: res_k, height: res_k, depth_or_array_layers: n_k },
++                size: wgpu::Extent3d { width: res_k, height: res_k, depth_or_array_layers: depth },
+@@ -1991 +2147 @@ fn build_hd_arrays_from_bc(device: &wgpu::Device, queue: &wgpu::Queue, layers: &
+-                    let origin = wgpu::Origin3d { x: 0, y: 0, z: li as u32 };
++                    let origin = wgpu::Origin3d { x: 0, y: 0, z: first_layer + li as u32 };
+@@ -2002 +2157,0 @@ fn build_hd_arrays_from_bc(device: &wgpu::Device, queue: &wgpu::Queue, layers: &
+-                        bytes += lvl_bytes as u64;
+@@ -2011 +2165,0 @@ fn build_hd_arrays_from_bc(device: &wgpu::Device, queue: &wgpu::Queue, layers: &
+-                        bytes += rgba.len() as u64;
+@@ -2202 +2356,4 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
+-                        if scalp_ribbon {
++                        let fitted_lock = extra.get(v0_idx).is_some_and(|e| {
++                            matches!(e.attrs, [eo_agents::HERO_GROOM_LOCK, _, _, 0x86])
++                        });
++                        if scalp_ribbon || fitted_lock {
+@@ -2234 +2391,3 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
+-                    } else if is_micro && groom_kind != 7 {
++                    } else if is_micro && groom_kind != 7
++                        && !ex.is_some_and(|e| matches!(e.attrs, [eo_agents::HERO_GROOM_LOCK, _, _, 0x86]))
++                    {
+@@ -2268,0 +2428 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
++                    fitted_wardrobe: wardrobe.is_some() && eo_agents::wardrobe::fitted_model(lib, model_idx as u32),
+@@ -2270,0 +2431 @@ fn build_mesh_splits(lib: &Library, extra: &[HeroVertexExtra], features: HeroPeo
++                    shared_crowd: collection.is_some_and(|cast| cast.is_crowd_model(model_idx as u32)),
+@@ -2356,2 +2517,4 @@ impl PeopleHeroGpu {
+-        let extra_buf = init("hero-extra", bytemuck::cast_slice(&lib.hero_extra), U::STORAGE);
+-        let morph_headers_buf = init("hero-morph-headers", bytemuck::cast_slice(&lib.morph_headers), U::STORAGE);
++        let upload = leg_influences::Upload::prepare(lib, &lib.hero_extra, &lib.morph_headers, leg_influences::capacity(d))?;
++        let extra_buf = init("hero-extra", bytemuck::cast_slice(&upload.attributes), U::STORAGE);
++        let morph_headers_buf = init("hero-morph-headers", bytemuck::cast_slice(&upload.rows), U::STORAGE);
++        drop(upload);
+@@ -2425,2 +2588 @@ impl PeopleHeroGpu {
+-            let (views, bytes, head_layers, body_layers) = build_hd_arrays_from_bc(d, q, &lib.hd_heads);
+-            (views, bytes, head_layers, body_layers)
++            build_hd_arrays_from_bc(d, q, &lib.hd_heads)?
+@@ -2429 +2591 @@ impl PeopleHeroGpu {
+-            (views, bytes, 0u32, 0u32)
++            (HdBanks::single(views), bytes, 0, 0)
+@@ -2573 +2735 @@ impl PeopleHeroGpu {
+-        let draw_bg = Self::make_draw_bg(
++        let draw_bg = hd_views.map(|views| Self::make_draw_bg(
+@@ -2580 +2742 @@ impl PeopleHeroGpu {
+-            &hd_views,
++            views,
+@@ -2593 +2755 @@ impl PeopleHeroGpu {
+-        );
++        ));
+@@ -3348 +3510 @@ impl PeopleHeroGpu {
+-        let bg = Self::make_draw_bg(
++        let bg = hd.map(|views| Self::make_draw_bg(
+@@ -3355 +3517 @@ impl PeopleHeroGpu {
+-            &hd,
++            views,
+@@ -3368 +3530 @@ impl PeopleHeroGpu {
+-        );
++        ));
+@@ -3442,2 +3604,5 @@ impl PeopleHeroGpu {
+-        let extra_b = init("hero-extra", bytemuck::cast_slice(data.hero_extra));
+-        let mh_b = init("hero-morph-headers", bytemuck::cast_slice(data.morph_headers));
++        let upload = leg_influences::Upload::prepare(lib, data.hero_extra, data.morph_headers, leg_influences::capacity(d))
++            .expect("invalid fitted actor skinning data");
++        let extra_b = init("hero-extra", bytemuck::cast_slice(&upload.attributes));
++        let mh_b = init("hero-morph-headers", bytemuck::cast_slice(&upload.rows));
++        drop(upload);
+@@ -3487,0 +3653,3 @@ impl PeopleHeroGpu {
++            // A recook can reuse base offsets for a different named cast.
++            // Do not inherit the preceding library's portrait transforms.
++            vel.state.lock().unwrap().unique_portraits = 0;
+@@ -3498 +3666 @@ impl PeopleHeroGpu {
+-            *self.hd_views.lock().unwrap() = hd_views;
++            *self.hd_views.lock().unwrap() = HdBanks::single(hd_views);
+@@ -3725,0 +3894,4 @@ impl PeopleHeroGpu {
++            let palette = leg_influences::palette(&raw, frame.live_bones);
++            if raw.rig_info[1] == leg_influences::JOINTS && (!split.portrait || palette.is_none()) {
++                continue;
++            }
+@@ -3750,0 +3923 @@ impl PeopleHeroGpu {
++            let hd_layer = inst.rig_info[2] & 0xffff;
+@@ -3752 +3925 @@ impl PeopleHeroGpu {
+-                && (inst.rig_info[2] & 0xffff) < self.hd_layer_count.load(Ordering::Relaxed)
++                && hd_layer < self.hd_layer_count.load(Ordering::Relaxed)
+@@ -3758,4 +3931 @@ impl PeopleHeroGpu {
+-            let pose = inst.rig_info[0] as usize;
+-            let complete_pose = split.portrait && pose < HERO_MAX_INSTANCES
+-                && inst.rig_info[1] as usize == eo_agents::pose_pool::LIVE_POSE_JOINTS
+-                && frame.live_bones.len() >= (pose * HERO_MAX_JOINTS + eo_agents::pose_pool::LIVE_POSE_JOINTS) * 3
++            let complete_pose = split.portrait && palette.is_some()
+@@ -3764,0 +3935 @@ impl PeopleHeroGpu {
++                hd_layer,
+@@ -3813,0 +3985,11 @@ impl PeopleHeroGpu {
++            let mut crowd_ids = Vec::new();
++            if draws.iter().any(|d| d.split.shared_crowd) {
++                crowd_ids.reserve_exact(n);
++                for (d, inst) in draws.iter().zip(&instances) {
++                    crowd_ids.push(d.split.shared_crowd.then(|| {
++                        crowd.get(inst.mesh_slice[3] as usize)
++                            .filter(|a| a.model == d.split.model)
++                            .map_or(0, |a| !a.color & 0x00ff_ffff)
++                    }));
++                }
++            }
+@@ -3815,2 +3997,4 @@ impl PeopleHeroGpu {
+-                let unique_base = draws.iter().find(|d| d.split.portrait).map(|d| d.split.base_vertex);
+-                let prev_insts = match_hero_prev_instances(&instances, &state.cur_instances, state.cur_wind_time[3], unique_base);
++                let identity = HeroIdentity { draws: &draws, previous_portraits: state.unique_portraits,
++                    current: &crowd_ids, previous: &state.crowd_ids };
++                let unique_portraits = identity.portrait_slots();
++                let prev_insts = match_hero_prev_instances(&instances, &state.cur_instances, state.cur_wind_time[3], identity);
+@@ -3826,0 +4011,2 @@ impl PeopleHeroGpu {
++                state.crowd_ids = crowd_ids;
++                state.unique_portraits = unique_portraits;
+@@ -3842,0 +4029,2 @@ impl PeopleHeroGpu {
++                state.crowd_ids.clear();
++                state.unique_portraits = 0;
+@@ -4158 +4346 @@ impl PeopleHeroGpu {
+-        pass.set_bind_group(0, &*draw_bg, &[]);
++        let mut bank = None;
+@@ -4166,0 +4355 @@ impl PeopleHeroGpu {
++                draw_bg.bind(pass, &mut bank, d.hd_layer);
+@@ -4179,0 +4369 @@ impl PeopleHeroGpu {
++                    draw_bg.bind(pass, &mut bank, d.hd_layer);
+@@ -4193,0 +4384 @@ impl PeopleHeroGpu {
++                    draw_bg.bind(pass, &mut bank, d.hd_layer);
+@@ -4208,0 +4400 @@ impl PeopleHeroGpu {
++                    draw_bg.bind(pass, &mut bank, d.hd_layer);
+@@ -4215 +4407,2 @@ impl PeopleHeroGpu {
+-            strands.draw_core(pass, &*draw_bg, look, self.debug_ids);
++            // Strand shaders share the layout but don't sample HD arrays.
++            strands.draw_core(pass, &draw_bg.primary, look, self.debug_ids);
+@@ -4217 +4410 @@ impl PeopleHeroGpu {
+-            pass.set_bind_group(0, &*draw_bg, &[]);
++            bank = None;
+@@ -4231,0 +4425 @@ impl PeopleHeroGpu {
++                    draw_bg.bind(pass, &mut bank, d.hd_layer);
+@@ -4249,0 +4444 @@ impl PeopleHeroGpu {
++                    draw_bg.bind(pass, &mut bank, d.hd_layer);
+@@ -4265 +4460 @@ impl PeopleHeroGpu {
+-            strands.draw_fringe(pass, &*draw_bg, look, self.debug_ids);
++            strands.draw_fringe(pass, &draw_bg.primary, look, self.debug_ids);
+@@ -4296 +4491 @@ impl PeopleHeroGpu {
+-            && strands.draw_stacks(enc, &self.draw_bg.lock().unwrap(), &self.frame_buf, look, color, depth, timestamp_writes.clone())
++            && strands.draw_stacks(enc, &self.draw_bg.lock().unwrap().primary, &self.frame_buf, look, color, depth, timestamp_writes.clone())
+@@ -4316 +4511 @@ impl PeopleHeroGpu {
+-        strands.draw_resolved(&mut pass, &self.draw_bg.lock().unwrap(), look, receipt);
++        strands.draw_resolved(&mut pass, &self.draw_bg.lock().unwrap().primary, look, receipt);
+@@ -4550 +4745 @@ impl PeopleHeroGpu {
+-                pass.set_bind_group(0, &*draw_bg, &[]);
++                let mut bank = None;
+@@ -4555,0 +4751 @@ impl PeopleHeroGpu {
++                        draw_bg.bind(&mut pass, &mut bank, d.hd_layer);
+@@ -4642 +4838 @@ impl PeopleHeroGpu {
+-            pass.set_bind_group(0, &*draw_bg, &[]);
++            let mut bank = None;
+@@ -4650,0 +4847 @@ impl PeopleHeroGpu {
++                        draw_bg.bind(&mut pass, &mut bank, d.hd_layer);
+@@ -4658,0 +4856 @@ impl PeopleHeroGpu {
++                        draw_bg.bind(&mut pass, &mut bank, d.hd_layer);
+@@ -4667,0 +4866 @@ impl PeopleHeroGpu {
++                        draw_bg.bind(&mut pass, &mut bank, d.hd_layer);
+@@ -4670,0 +4870 @@ impl PeopleHeroGpu {
++                        draw_bg.bind(&mut pass, &mut bank, d.hd_layer);
+@@ -4673,0 +4874 @@ impl PeopleHeroGpu {
++                        draw_bg.bind(&mut pass, &mut bank, d.hd_layer);
+@@ -4679 +4880 @@ impl PeopleHeroGpu {
+-                strands.draw_fringe(&mut pass, &*draw_bg, look, false);
++                strands.draw_fringe(&mut pass, &draw_bg.primary, look, false);
+@@ -4685,0 +4887,205 @@ impl PeopleHeroGpu {
++mod hd_bank_tests {
++    use super::*;
++    use eo_agents::people::HdHeadLayer;
++
++    #[test]
++    fn fitted_locks_use_the_card_core_and_fringe_without_claiming_other_grooms() {
++        let mut lib = Library::default();
++        let mut extra = Vec::new();
++        let rows = [
++            [eo_agents::HERO_GROOM_LOCK, 80, 24, 0x86], // fitted lock
++            [1, 80, 24, 0x86], // imported scalp ribbon
++            [5, 80, 24, 0x86], // legacy scalp card
++            [eo_agents::HERO_GROOM_LOCK, 80, 24, 0x87], // different role
++            [2, 80, 24, 0x87], // brow
++            [7, 80, 24, 0x86], // DNA proxy
++            [253, 80, 24, 0x06], // opaque scalp underlay
++        ];
++        lib.materials.push(eo_agents::AgentMaterial {
++            flags: eo_agents::M_ATLAS | (HERO_ROLE_HAIR << HERO_M_ROLE_SHIFT),
++            ..Default::default()
++        });
++        for attrs in rows {
++            for _ in 0..3 {
++                lib.indices.push(lib.vertices.len() as u32);
++                lib.vertices.push(eo_agents::AgentVertex {
++                    tag: u32::from(attrs[3] & 15) << HERO_ROLE_SHIFT,
++                    ..Default::default()
++                });
++                extra.push(HeroVertexExtra { attrs, ..Default::default() });
++            }
++        }
++        lib.meshes.push(eo_agents::GpuMesh {
++            index_count: lib.indices.len() as u32,
++            ..Default::default()
++        });
++        lib.models.push(eo_agents::GpuModel {
++            class: eo_agents::CLASS_PERSON, meshes: [0, eo_agents::NO_MESH, eo_agents::NO_MESH, eo_agents::NO_MESH],
++            ..Default::default()
++        });
++        for features in [HeroPeopleFeatures::NONE, HeroPeopleFeatures::ALL] {
++            let (indices, draws) = build_mesh_splits(&lib, &extra, features);
++            let split = &draws[&0];
++            let range = |first: u32, count: u32| &indices[first as usize..(first + count) as usize];
++            assert_eq!(range(split.hair_card_first, split.hair_card_count),
++                &[0, 1, 2, 3, 4, 5, 15, 16, 17, 18, 19, 20]);
++            assert_eq!(range(split.hair_scalp_first, split.hair_scalp_count), &[6, 7, 8]);
++            assert_eq!(range(split.hair_micro_first, split.hair_micro_count), &[9, 10, 11, 12, 13, 14]);
++        }
++    }
++
++    // Tiny payloads exercise the declared-side fallback without allocating real textures.
++    fn head(res: u32) -> HdHeadLayer {
++        HdHeadLayer { res, head_albedo_bc3: vec![1], ..Default::default() }
++    }
++
++    #[test]
++    #[ignore = "requires the local combined expression collection"]
++    fn native_resident_splits_keep_each_original_surface_in_one_draw() {
++        let dir = std::env::var_os("EO_METAHUMAN_EXPRESSIVE").expect("EO_METAHUMAN_EXPRESSIVE");
++        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
++        let mut base = Library::load_opts(
++            &root,
++            Some(&eo_assets::default_cache_dir()),
++            &eo_agents::library::PeopleSource::Off,
++            eo_agents::library::CookOptions {
++                generate_outfits: true,
++                vehicle_poses: true,
++                human_body: eo_agents::humans::BodyStyle::Fitted,
++                ..Default::default()
++            },
++        ).unwrap();
++        base.generator = Some(eo_agents::wardrobe::Generator::new(42));
++        let lib = base.with_metahuman_crowd(std::path::Path::new(&dir)).unwrap();
++        let cast = lib.meta.metahuman_actor.as_ref().unwrap();
++        assert!(cast.expression_source_sha256.is_some());
++        assert_eq!(cast.models.len(), 35);
++        let split = compact_head_start(&lib.hd_heads).unwrap();
++        assert_eq!((split, lib.hd_heads.len()), (3, 11));
++        let mut totals = [0u64; 4];
++        for optics in [true, false] {
++            let features = HeroPeopleFeatures {
++                people_wardrobe: true, eyes: optics, ..HeroPeopleFeatures::ALL
++            };
++            let (indices, draws) = build_mesh_splits(&lib, &lib.hero_extra, features);
++            for (slot, &model) in cast.models.iter().enumerate() {
++                let hero = lib.meta.hero_models.iter().find(|h| h.model == model).unwrap();
++                let layer = hero.hd_head_layer as usize;
++                assert_eq!(Some(layer), cast.target_index(slot));
++                assert_eq!(layer < split, cast.actor_bind(model).is_some());
++                for (lod, &id) in lib.models[model as usize].meshes.iter().take(2).enumerate() {
++                    let mesh = &lib.meshes[id as usize];
++                    let draw = draws[&(mesh.base_vertex as u32)];
++                    assert_eq!((draw.model, draw.lod), (model, lod as u32));
++                    assert!(draw.shared_crowd && draw.portrait && features.can_claim(&draw));
++                    assert!(draw.fitted_wardrobe && !draw.generated_wardrobe);
++                    assert_eq!([draw.baked_skel, draw.baked_joints], mesh.pad[..2]);
++                    assert!(draw.skin_count > 0);
++                    let range = |start: u32, count: u32| start as usize..(start + count) as usize;
++                    let mut all = Vec::new();
++                    for (start, count) in [
++                        (draw.skin_first, draw.skin_count),
++                        (draw.eye_opaque_first, draw.eye_opaque_count),
++                        (draw.eye_cornea_first, draw.eye_cornea_count),
++                        (draw.hair_card_first, draw.hair_card_count),
++                        (draw.hair_scalp_first, draw.hair_scalp_count),
++                        (draw.hair_micro_first, draw.hair_micro_count),
++                    ] {
++                        all.extend_from_slice(&indices[range(start, count)]);
++                    }
++                    let mut source = lib.indices[range(mesh.first_index, mesh.index_count)].to_vec();
++                    source.extend_from_slice(&lib.indices[range(mesh.glass_first, mesh.glass_count)]);
++                    if optics {
++                        source.extend_from_slice(cast.eye_overlay(id));
++                    }
++                    // Compare all oriented triangles, including duplicates. A count
++                    // alone can miss a lost eyelid replaced by a second hair card.
++                    let triangles = |raw: &[u32]| {
++                        let mut faces = raw.as_chunks::<3>().0.to_vec();
++                        assert_eq!(faces.len() * 3, raw.len());
++                        faces.sort_unstable();
++                        faces
++                    };
++                    assert!(triangles(&all) == triangles(&source), "model {model}, LOD {lod}, optics {optics}");
++                    if lod == 0 {
++                        assert_eq!(draw.vert_count, hero.vertex_count);
++                        assert!(hero.has_morphs);
++                    }
++                    totals[2 * usize::from(optics) + lod] += (all.len() / 3) as u64;
++                }
++            }
++        }
++        assert!(totals[2] > totals[0]);
++        eprintln!("35 looks, 2 near meshes, 2 eye settings. Submitted triangles {totals:?}");
++    }
++
++    #[test]
++    fn mixed_heads_keep_absolute_ids_and_only_bind_on_transitions() {
++        let mut layers = vec![head(4096); 3];
++        for layer in &mut layers {
++            layer.body_res = 2048;
++            layer.body_albedo_bc3 = vec![1];
++            layer.body_normal_bc5 = vec![1];
++        }
++        layers.extend(vec![head(1024); 8]);
++        let start = compact_head_start(&layers).unwrap();
++        assert_eq!(start, 3);
++        let banks = HdBanks {
++            primary: &layers[..start],
++            compact: Some((start as u32..layers.len() as u32, &layers[start..])),
++        }.map(|group| group[0].res);
++        let mut current = None;
++        let switches = [0, 2, 3, 10, 4, 1, 10, 11, HERO_NO_INDEX & 0xffff]
++            .map(|layer| banks.switch(layer, &mut current).copied());
++        assert_eq!(switches, [Some(4096), None, Some(1024), None, None, Some(4096), Some(1024), Some(4096), None]);
++        // A new pass can start on either bank, even when no primary draw precedes it.
++        assert_eq!(banks.switch(3, &mut None), Some(&1024));
++    }
++
++    #[test]
++    fn coherent_heads_and_body_only_tails_use_one_bank() {
++        for side in [1024, 2048, 4096] {
++            let mut layers = vec![head(side); 12];
++            layers.extend(vec![HdHeadLayer {
++                body_res: 2048,
++                body_albedo_bc3: vec![1],
++                body_normal_bc5: vec![1],
++                ..Default::default()
++            }; 14]);
++            assert_eq!(compact_head_start(&layers).unwrap(), 26);
++        }
++        assert_eq!(compact_head_start(&[]).unwrap(), 0);
++        let mut legacy = head(0);
++        legacy.head_albedo_bc3 = vec![0; 80];
++        assert_eq!(compact_head_start(&[head(8), legacy]).unwrap(), 2);
++        let single = HdBanks::single(1);
++        let mut current = None;
++        assert_eq!(single.switch(10, &mut current), Some(&1));
++        assert_eq!(single.switch(0, &mut current), None);
++    }
++
++    #[test]
++    fn unsupported_mixed_layouts_fail_before_upload() {
++        assert!(compact_head_start(&[head(1024), head(4096)]).is_err());
++        assert!(compact_head_start(&[head(4096), head(1024), head(4096)]).is_err());
++        let mut small = head(1024);
++        small.body_albedo_bc3 = vec![1];
++        assert!(compact_head_start(&[head(4096), small]).is_err());
++    }
++
++    #[test]
++    fn mixed_allocation_counts_every_mip_and_compact_hole() {
++        for (bc_native, expected) in [(true, 281_018_144), (false, 1_124_072_480)] {
++            let full = hd_array_layout(22_369_616, 4096, 0, 3, bc_native);
++            let body = hd_array_layout(5_592_400, 2048, 0, 3, bc_native);
++            let small = hd_array_layout(1_398_096, 1024, 3, 8, bc_native);
++            assert_eq!((full.0, full.1, full.2), (4096, 11, 3));
++            assert_eq!((body.0, body.1, body.2), (2048, 10, 3));
++            assert_eq!((small.0, small.1, small.2), (1024, 9, 11));
++            // Three head maps per bank, two primary body maps, eight 1x1 stand-ins.
++            assert_eq!(3 * full.3 + 2 * body.3 + 3 * small.3 + 8 * 4, expected);
++        }
++    }
++}
++
++#[cfg(test)]
+@@ -4829 +5235,10 @@ mod portrait_tests {
+-        let matched = |base| match_hero_prev_instances(&[inst], &[prev], 1., base)[0].prev_rig[3];
++        let matched = |base: Option<u32>| {
++            let draw = ActiveHeroDraw {
++                split: MeshSplit { portrait: base.is_some(), base_vertex: base.unwrap_or_default(),
++                    ..Default::default() },
++                complete_pose: true, ..Default::default()
++            };
++            match_hero_prev_instances(&[inst], &[prev], 1., HeroIdentity {
++                draws: &[draw], previous_portraits: 1, ..Default::default()
++            })[0].prev_rig[3]
++        };
+@@ -5085,0 +5501,109 @@ mod velocity_tests {
++    fn named_portrait_velocity_tracks_every_compacted_draw_and_its_previous_rig() {
++        let portrait = |base, layer, agent, live| HeroInstanceData {
++            pos_scale: [layer as f32, 0., -2., 1.],
++            mesh_slice: [base, 1024, 0, agent],
++            rig_info: [live, leg_influences::JOINTS, layer, HERO_IFLAG_MORPHS],
++            ..Default::default()
++        };
++        let draw = |p: &HeroInstanceData| ActiveHeroDraw {
++            complete_pose: true,
++            split: MeshSplit { portrait: true, base_vertex: p.mesh_slice[0], baked_joints: 55,
++                ..Default::default() },
++            ..Default::default()
++        };
++        // The third actor's live palette is at the end of the pool, but its
++        // expression vector is at compact slot two. All feed indices change.
++        let previous = [portrait(100, 0, 3, 7), portrait(200, 1, 5, 2), portrait(300, 2, 8, 63)];
++        let current = [portrait(300, 2, 4, 0), portrait(100, 0, 8, 1), portrait(200, 1, 3, 2)];
++        let previous_draws = previous.each_ref().map(draw);
++        let current_draws = current.each_ref().map(draw);
++        let previous_portraits = HeroIdentity { draws: &previous_draws, ..Default::default() }.portrait_slots();
++        assert_eq!(previous_portraits, 0b111);
++        let matched = match_hero_prev_instances(&current, &previous, 1., HeroIdentity {
++            draws: &current_draws, previous_portraits, ..Default::default()
++        });
++        for (ci, pi) in [2, 0, 1].into_iter().enumerate() {
++            assert_eq!(matched[ci].pos_scale, previous[pi].pos_scale);
++            assert_eq!(matched[ci].prev_rig, [previous[pi].rig_info[0], pi as u32,
++                HERO_IFLAG_MORPHS, leg_influences::JOINTS]);
++        }
++        let held = identity_hero_prev_instances(&current, 2.);
++        assert_eq!(held[0].prev_rig, [0, 0, HERO_IFLAG_MORPHS, 63]);
++        assert_eq!(held[2].prev_rig, [2, 2, HERO_IFLAG_MORPHS, 63]);
++
++        // The last compact morph slot is independent of both the joint
++        // count and the live palette row, even at the 64-hero limit.
++        let mut last = [HeroInstanceData::default(); HERO_MAX_INSTANCES];
++        last[63] = previous[0];
++        let mut draws = [ActiveHeroDraw::default(); HERO_MAX_INSTANCES];
++        draws[63] = previous_draws[0];
++        let previous_portraits = HeroIdentity { draws: &draws, ..Default::default() }.portrait_slots();
++        let matched = match_hero_prev_instances(&current[1..2], &last, 1., HeroIdentity {
++            draws: &current_draws[1..2], previous_portraits, ..Default::default()
++        });
++        assert_eq!(matched[0].prev_rig, [7, 63, HERO_IFLAG_MORPHS, 63]);
++    }
++
++    #[test]
++    fn named_portrait_velocity_resets_on_absence_ambiguity_and_incomplete_pose() {
++        let a = HeroInstanceData {
++            mesh_slice: [100, 123, 0, 7],
++            rig_info: [9, leg_influences::JOINTS, 4, HERO_IFLAG_MORPHS],
++            ..Default::default()
++        };
++        let b = HeroInstanceData { mesh_slice: [200, 123, 0, 7], ..a };
++        let draw = ActiveHeroDraw {
++            complete_pose: true,
++            split: MeshSplit { portrait: true, base_vertex: 100, ..Default::default() },
++            ..Default::default()
++        };
++        let match_one = |before: &[HeroInstanceData], previous_portraits, draw| {
++            match_hero_prev_instances(&[a], before, 1., HeroIdentity {
++                draws: &[draw], previous_portraits, ..Default::default()
++            })[0].prev_rig
++        };
++        let invalid = HeroPrevInstance::invalid().prev_rig;
++        assert_eq!(match_one(&[], 0, draw), invalid);
++        assert_eq!(match_one(&[b], 1, draw), invalid);
++        assert_eq!(match_one(&[a], 0, draw), invalid);
++        assert_eq!(match_one(&[a, a], 3, draw), invalid);
++        assert_eq!(match_one(&[a], 1, ActiveHeroDraw { complete_pose: false, ..draw }), invalid);
++        let wrong_layer = HeroInstanceData { rig_info: [9, 63, 5, HERO_IFLAG_MORPHS], ..a };
++        assert_eq!(match_one(&[wrong_layer], 1, draw), invalid);
++        let teleported = HeroInstanceData { pos_scale: [7., 0., 0., 1.], ..a };
++        assert_eq!(match_one(&[teleported], 1, draw), invalid);
++        let duplicate = match_hero_prev_instances(&[a, a], &[a], 1., HeroIdentity {
++            draws: &[draw, draw], previous_portraits: 1, ..Default::default()
++        });
++        assert!(duplicate.iter().all(|p| p.prev_rig == invalid));
++        // After one fresh upload, the reactivated resident owns its history again.
++        assert_eq!(match_one(&[a], 1, draw), [9, 0, HERO_IFLAG_MORPHS, 63]);
++    }
++
++    #[test]
++    fn shared_crowd_velocity_tracks_people_through_compaction_and_rejects_ambiguous_history() {
++        let instance = |agent, live| HeroInstanceData {
++            mesh_slice: [31, 100, 0, agent],
++            rig_info: [live, 55, 0, 0],
++            ..Default::default()
++        };
++        // Two people share a mesh and switch order. A third person
++        // occupies a recycled index after the previous actor leaves.
++        let prev = [instance(0, 0), instance(1, 1)];
++        let cur = [instance(0, 2), instance(1, 0), instance(2, 1)];
++        let history = |current: &[Option<u32>], previous: &[Option<u32>]| {
++            let identity = HeroIdentity { current, previous, ..Default::default() };
++            match_hero_prev_instances(&cur, &prev, 1., identity)
++        };
++        let keys = [Some(9), Some(41)];
++        let matched = history(&[Some(41), Some(9), Some(62)], &keys);
++        assert_eq!(matched[0].prev_rig, [1, 1, 0, 1]);
++        assert_eq!(matched[1].prev_rig, [0, 0, 0, 1]);
++        assert_eq!(matched[2].prev_rig[3], 0);
++        let collision = history(&[Some(9), Some(9), Some(0)], &keys);
++        assert!(collision.iter().all(|p| p.prev_rig[3] == 0));
++        let stale = history(&[Some(9), Some(0), Some(62)], &[Some(9), Some(9)]);
++        assert!(stale.iter().all(|p| p.prev_rig[3] == 0));
++    }
++
++    #[test]
+@@ -5102 +5626 @@ mod velocity_tests {
+-        let prev0 = match_hero_prev_instances(&[h0_f0, h1_f0, s0_f0], &[], 1.0, None);
++        let prev0 = match_hero_prev_instances(&[h0_f0, h1_f0, s0_f0], &[], 1.0, HeroIdentity::default());
+@@ -5115 +5639 @@ mod velocity_tests {
+-        let prev1 = match_hero_prev_instances(&[h1_f1, h0_f1, s0_f1, h_new], &[h0_f0, h1_f0, s0_f0], 2.5, None);
++        let prev1 = match_hero_prev_instances(&[h1_f1, h0_f1, s0_f1, h_new], &[h0_f0, h1_f0, s0_f0], 2.5, HeroIdentity::default());
+diff --git native/eo-render/src/people_hero/wardrobe.rs native/eo-render/src/people_hero/wardrobe.rs
+index cd622a2fd24f6efcc02b73d686e8f97295529e15..354e175e8c8ff242122f855e1774186cbb627231 100644
+--- native/eo-render/src/people_hero/wardrobe.rs
++++ native/eo-render/src/people_hero/wardrobe.rs
+@@ -9 +9,3 @@ pub(super) fn outfit(split: &MeshSplit, inst: &HeroInstanceData, crowd: &[eo_age
+-    if !split.generated_wardrobe || split.portrait || inst.mesh_slice[3] >= crate::agents::AGENT_CAPACITY {
++    let generated = split.generated_wardrobe && !split.portrait;
++    let fitted = split.fitted_wardrobe && split.shared_crowd;
++    if !(generated || fitted) || inst.mesh_slice[3] >= crate::agents::AGENT_CAPACITY {
+@@ -28 +30,4 @@ pub(super) fn table(draws: &[ActiveHeroDraw]) -> [[f32; 4]; HERO_MAX_INSTANCES]
+-            *row = [x, y, z, draw.outfit as f32];
++            // The sign distinguishes an authored garment from a generated
++            // body without changing the uniform layout or losing any bits.
++            let code = draw.outfit as f32;
++            *row = [x, y, z, if draw.split.fitted_wardrobe { -code } else { code }];
+@@ -45,2 +50,11 @@ pub(super) fn report(draws: &[ActiveHeroDraw], instances: &[HeroInstanceData]) -
+-    let assignments: Vec<_> = draws.iter().zip(instances).enumerate().filter_map(|(slot,(d,i))| {
+-        d.split.generated_wardrobe.then(|| json!({
++    let mut generated = Vec::new();
++    let mut fitted = Vec::new();
++    for (slot, (d, i)) in draws.iter().zip(instances).enumerate() {
++        let assignments = if d.split.fitted_wardrobe {
++            &mut fitted
++        } else if d.split.generated_wardrobe {
++            &mut generated
++        } else {
++            continue;
++        };
++        assignments.push(json!({
+@@ -50,3 +64,7 @@ pub(super) fn report(draws: &[ActiveHeroDraw], instances: &[HeroInstanceData]) -
+-        }))
+-    }).collect();
+-    json!({"accepted":draws.len(),"generated":assignments})
++        }));
++    }
++    let mut result = json!({"accepted":draws.len(),"generated":generated});
++    if !fitted.is_empty() {
++        result["fitted"] = json!(fitted);
++    }
++    result
+@@ -58,0 +77 @@ pub(super) fn source(on: bool) -> String {
++    const FITTED: &str = "fn hero_fitted_color(base: vec3f, slot: u32, shorts: bool) -> vec3f";
+@@ -60 +79 @@ pub(super) fn source(on: bool) -> String {
+-        return format!("{SIGNATURE} {{ return base; }}");
++        return format!("{SIGNATURE} {{ return base; }}\n{FITTED} {{ return base; }}");
+@@ -62 +81,2 @@ pub(super) fn source(on: bool) -> String {
+-    let (fabric, _) = crate::wgsl!("../wardrobe.wgsl").split_once("fn skin_grain(").expect("wardrobe fabric section");
++    let source = crate::agents::wardrobe_source();
++    let (fabric, _) = source.split_once("fn skin_grain(").expect("wardrobe fabric section");
+@@ -63,0 +84,6 @@ pub(super) fn source(on: bool) -> String {
++{FITTED} {{
++    let code = hframe.outfits[slot].w;
++    if (code >= 0.0) {{ return base; }}
++    return fitted_cloth(base, u32(-code), shorts);
++}}
++
+@@ -65,0 +92,4 @@ pub(super) fn source(on: bool) -> String {
++    if (outfit.w < 0.0) {{
++        if (uv.x <= 0.5 || uv.y >= 0.25) {{ return base; }}
++        return hero_fitted_color(base, slot, uv.x >= 0.75);
++    }}
+@@ -119,0 +150,28 @@ mod tests {
++    fn fitted_wardrobe_keeps_assignments_per_walker_and_out_of_the_portrait() {
++        let mut split = MeshSplit { model: 9, portrait: true, shared_crowd: true,
++            fitted_wardrobe: true, ..Default::default() };
++        let crowd = [0x80ab_1234, 0xff00_0000, u32::MAX].map(|color| eo_agents::GpuAgent {
++            model: 9, color, scale: 1., ..Default::default()
++        });
++        let instance = |index| HeroInstanceData {
++            pos_scale: [0., 0., 0., 1.], mesh_slice: [0, 3, 0, index], ..Default::default()
++        };
++        let jobs = [1, 0, 2].map(|index| ActiveHeroDraw {
++            split, outfit: outfit(&split, &instance(index), &crowd), ..Default::default()
++        });
++        let rows = table(&jobs);
++        assert_eq!(rows[0][3], -(MASK as f32));
++        assert_eq!(rows[1][3], -(0x54_edcbu32 as f32));
++        assert_eq!(rows[2], [0.; 4]);
++        let status = report(&jobs, &[instance(1), instance(0), instance(2)]);
++        assert_eq!(status["fitted"][0]["code"], MASK);
++        assert_eq!(status["fitted"][2]["assigned"], false);
++        assert_eq!(status["generated"], serde_json::json!([]));
++        split.shared_crowd = false;
++        assert_eq!(outfit(&split, &instance(0), &crowd), 0);
++        split.shared_crowd = true;
++        split.fitted_wardrobe = false;
++        assert_eq!(outfit(&split, &instance(0), &crowd), 0);
++    }
++
++    #[test]
+diff --git native/eo-render/src/people_hero_hair.wgsl native/eo-render/src/people_hero_hair.wgsl
+index e38878e77cb37c3978b3bc89f4cb80a8cb2ff083..f5edfe9767b1e763b35f6380e4c2cc4bb3d21cf2 100644
+--- native/eo-render/src/people_hero_hair.wgsl
++++ native/eo-render/src/people_hero_hair.wgsl
+@@ -27,0 +28 @@ const HHAIR_ALPHA_TRT: f32 = 0.1361; // +3 * cuticle_rad (root-shifted secondary
++const HERO_GROOM_LOCK: u32 = 8u;
+@@ -56 +57,2 @@ fn hero_hair_vs(
+-    let is_card_lod = groom_kind == HERO_GROOM_SCALP_CARD || groom_kind == HERO_GROOM_DNA_CARD_LOD;
++    let is_card_lod = groom_kind == HERO_GROOM_SCALP_CARD || groom_kind == HERO_GROOM_DNA_CARD_LOD
++        || (role == HERO_ROLE_HAIR && groom_kind == HERO_GROOM_LOCK);
+@@ -225,0 +228,66 @@ fn hhair_box(u: f32, width: f32, taper: f32) -> f32 {
++// Fitted lock material from Portrait 3f365bd9a. The chart and seed
++// are already carried by the micro-groom stream.
++fn hhair_filaments(x: f32, id: f32) -> f32 {
++    let i = floor(x);
++    let r = hero_hash21(vec2<f32>(i, id * 274.0));
++    let q = hero_hash21(vec2<f32>(i + 1.0, id * 274.0));
++    return 2.0 * mix(r, q, smoothstep(0.16, 0.84, fract(x))) - 1.0;
++}
++
++fn hhair_lock(initial: HeroHairSample, base_hair: vec3f, uv: vec2f, dx: vec2f, dy: vec2f,
++              ng: vec3f, t_vec: vec3f, b_vec: vec3f, wet: f32) -> HeroHairSample {
++    var out = initial;
++    out.groom_kind = HERO_GROOM_LOCK;
++    let id = out.strand_id;
++    let u = uv.x;
++    let v = uv.y;
++    // Follow the comb in material space. Filter each band over the pixel's
++    // projected footprint, including along V on the foreshortened crown.
++    let phase = 6.2831853 * id;
++    let a = v * 7.0 + phase;
++    let b = v * 17.0 + id * 41.0;
++    let bend = 0.055 * sin(a) + 0.017 * sin(b);
++    let slope = bend + v * (0.385 * cos(a) + 0.289 * cos(b));
++    let flow = u + bend * v;
++    let grad = vec2f(dx.x + slope * dx.y, dy.x + slope * dy.y);
++    let width = length(grad);
++    let length_v = length(vec2f(dx.y, dy.y));
++    let spread = length(vec2f(dx.x, dy.x));
++    let coarse = hhair_filaments(flow * 5.0, id) * (1.0 - smoothstep(0.073, 0.255, width));
++    let fine = hhair_filaments(flow * 18.0 + 0.41 * coarse, 1.0 + id)
++        * (1.0 - smoothstep(0.021, 0.070, width));
++    let grain = hhair_filaments(43.0 * flow + 3.1 * v + 0.31 * coarse, 2.0 + id)
++        * (1.0 - smoothstep(0.009, 0.030, width));
++    let comb = 0.43 * coarse + 0.44 * fine + 0.13 * grain;
++    // Each lock includes short inner fibres, longer guard hairs and a
++    // gradual decrease in pigment density where the ends separate.
++    let edge_d = min(u, 1.0 - u) + 0.068 * comb;
++    let border = min(0.39, 0.5 * spread);
++    let feather = smoothstep(-0.022 - border, 0.166 + border, edge_d);
++    let end_spread = 0.077 * coarse + 0.065 * fine + 0.048 * grain;
++    let tip = 1.0 - v + end_spread + 0.036 * sin(phase + 3.1);
++    let pad = min(0.14, 0.5 * length_v);
++    let tail = smoothstep(-0.021 - pad, 0.19 + pad, tip);
++    let root = smoothstep(-0.025 - pad, 0.113 + pad, v - 0.043 * comb);
++    let covered = feather * root * tail;
++    let layer = (0.925 + 0.115 * comb) * covered;
++    out.alpha = saturate(layer) / max(1.0, spread);
++    // A strand disappears into an adjacent pixel with its own opacity.
++    // Preserve that opacity in the fringe instead of thresholding it again.
++    out.integrated = out.alpha < HHAIR_CORE_CUTOFF;
++    out.root_to_tip = v;
++    out.albedo = base_hair * (0.94 + 0.27 * (id - 0.5) + 0.41 * comb) * mix(1.0, 0.66, wet);
++    let cross_slope = 0.18 * comb + 0.052 * sin(a);
++    out.n_world = normalize(ng + b_vec * cross_slope);
++    out.t_world = normalize(t_vec + b_vec * (0.052 * sin(a) + 0.064 * comb)
++        + ng * (0.040 * sin(b) + 0.049 * fine + 0.013 * grain));
++    out.depth_ao = 0.51 + 0.318 * smoothstep(0.0, 0.24, v) + 0.108 * comb;
++    // Increasing the visible footprint broadens the distribution while
++    // the normalized lobe conserves its integrated energy.
++    let unresolved = smoothstep(0.025, 0.18, width);
++    out.beta_r = mix(0.323, 0.244, wet) - 0.044 * comb + 0.062 * (id - 0.5) + 0.045 * unresolved;
++    out.shift_jitter = (id - 0.5) * 0.126 + 0.077 * comb;
++    out.collection = true;
++    return out;
++}
++
+@@ -310 +378,4 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
+-        let has_tint = dot(inst.hair_tint.rgb, inst.hair_tint.rgb) > 1e-5;
++        // The imported hero supplies a linear pigment even at zero.
++        // Keep its flyaways on the same palette as its scalp underlay.
++        let has_tint = (imported && (inst.rig_info.w & HERO_IFLAG_HD_HEAD) != 0u)
++            || dot(inst.hair_tint.rgb, inst.hair_tint.rgb) > 1e-5;
+@@ -313,0 +385,4 @@ fn hhair_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
++        if (imported && hero_role_id(in.packed_tag) == HERO_ROLE_HAIR && tag == HERO_GROOM_LOCK) {
++            return hhair_lock(out, base_hair, in.uv, duvx, duvy, ng, t_vec, b_vec, wet);
++        }
++
+diff --git native/eo-render/src/people_hero_skin.wgsl native/eo-render/src/people_hero_skin.wgsl
+index adc097051a03437fa42fa960d7df4f94a40c9391..75eda6f83060c5dd6bc18dc6961d3ac5bae42269 100644
+--- native/eo-render/src/people_hero_skin.wgsl
++++ native/eo-render/src/people_hero_skin.wgsl
+@@ -494,0 +495,5 @@ fn hskin_resolve(in: HeroVertOut, duvx: vec2<f32>, duvy: vec2<f32>, is_front: bo
++        // The HD garment owns its local UVs. Its explicit 127/128
++        // material marker selects the shirt or shorts after sampling.
++        if (abs(in.world_thick.w * 255.0 - 127.5) <= 0.51) {
++            out.albedo = hero_fitted_color(alb.rgb, slot, shorts);
++        }
+diff --git native/eo-render/src/people_hero_velocity.wgsl native/eo-render/src/people_hero_velocity.wgsl
+index cc70cefa449fca3484fae50834e147f5e0c20738..2cf683c646a22f1096513d65f7f00799f0e7f071 100644
+--- native/eo-render/src/people_hero_velocity.wgsl
++++ native/eo-render/src/people_hero_velocity.wgsl
+@@ -16,0 +17 @@ const HERO_NO_INDEX: u32 = 0xffffffffu;
++const HERO_FITTED_JOINTS: u32 = 63u;
+@@ -85 +86 @@ struct HeroPrevInstance {
+-    // z = prev_flags (rig_info.w), w = valid (1 = valid prev pose, 0 = first frame / spawn / teleport)
++    // z = prev_flags (rig_info.w), w = previous pose (0 = invalid, 1 = ordinary, 63 = solved knees)
+@@ -111,0 +113,14 @@ struct HeroVelOut {
++// A high tag on a registered body vertex indexes the two packed
++// influence words after the real morph headers.
++fn hero_live_influences(v: RawAgentVertex, tag: u32, slot: u32, count: u32, morph_count: u32) -> vec2<u32> {
++    if (slot < 64u && count == HERO_FITTED_JOINTS && tag != HERO_NO_INDEX
++        && (tag & 0x80000000u) != 0u) {
++        let row = tag & 0x7fffffffu;
++        if (row >= morph_count && row < arrayLength(&morph_headers)) {
++            let skin = morph_headers[row];
++            return vec2<u32>(skin.delta_offset, skin.delta_count);
++        }
++    }
++    return vec2<u32>(v.joints_u8, v.weights_unorm8);
++}
++
+@@ -259,3 +273,0 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
+-    let joints = hv_unpack_u8x4(v.joints_u8);
+-    let weights = hv_unpack_unorm8x4(v.weights_unorm8);
+-    let w_sum = weights.x + weights.y + weights.z + weights.w;
+@@ -263,0 +276,4 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
++    let influence = hero_live_influences(v, morph_vi, prev_live_slot, pi.prev_rig.w, vel_params.counts.z);
++    let joints = hv_unpack_u8x4(influence.x);
++    let weights = hv_unpack_unorm8x4(influence.y);
++    let w_sum = weights.x + weights.y + weights.z + weights.w;
+diff --git native/eo-render/src/people_skin_morph.wgsl native/eo-render/src/people_skin_morph.wgsl
+index d1777d3aa672b3fbff3746b76b1a4e2b13d8de72..e2323dedbcd2d8063f61f48cae04ec52458b1314 100644
+--- native/eo-render/src/people_skin_morph.wgsl
++++ native/eo-render/src/people_skin_morph.wgsl
+@@ -17,0 +18 @@ const HERO_NO_INDEX: u32 = 0xffffffffu;
++const HERO_FITTED_JOINTS: u32 = 63u;
+@@ -138,0 +140,14 @@ struct HeroJob {
++// A high tag on a registered body vertex indexes the two packed
++// influence words after the real morph headers.
++fn hero_live_influences(v: RawAgentVertex, tag: u32, slot: u32, count: u32, morph_count: u32) -> vec2<u32> {
++    if (slot < 64u && count == HERO_FITTED_JOINTS && tag != HERO_NO_INDEX
++        && (tag & 0x80000000u) != 0u) {
++        let row = tag & 0x7fffffffu;
++        if (row >= morph_count && row < arrayLength(&morph_headers)) {
++            let skin = morph_headers[row];
++            return vec2<u32>(skin.delta_offset, skin.delta_count);
++        }
++    }
++    return vec2<u32>(v.joints_u8, v.weights_unorm8);
++}
++
+@@ -371,3 +385,0 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
+-    let joints = sm_unpack_u8x4(v.joints_u8);
+-    let weights = sm_unpack_unorm8x4(v.weights_unorm8);
+-    let w_sum = weights.x + weights.y + weights.z + weights.w;
+@@ -374,0 +387,4 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
++    let influence = hero_live_influences(v, morph_vi, inst.rig_info.x, inst.rig_info.y, dispatch_info.counts.z);
++    let joints = sm_unpack_u8x4(influence.x);
++    let weights = sm_unpack_unorm8x4(influence.y);
++    let w_sum = weights.x + weights.y + weights.z + weights.w;
+diff --git native/eo-render/src/rt_wardrobe.rs native/eo-render/src/rt_wardrobe.rs
+index af525cf972fb172f076a5855feb8383dadd72792..52f9c8adaf2e5d87c0e03954165f8efbadea7712 100644
+--- native/eo-render/src/rt_wardrobe.rs
++++ native/eo-render/src/rt_wardrobe.rs
+@@ -1 +1 @@
+-//! Original people's wardrobe in the quantized and current ray scenes.
++//! People's wardrobe in the quantized and current ray scenes.
+@@ -15,2 +15,10 @@ pub(crate) struct Wardrobe {
+-    models: Vec<bool>,
+-    meshes: Vec<bool>,
++    models: Vec<Dye>,
++    meshes: Vec<Dye>,
++}
++
++#[derive(Clone, Copy, Default, PartialEq, Eq)]
++pub(super) enum Dye {
++    #[default]
++    None,
++    Generated,
++    Fitted,
+@@ -24 +32,20 @@ impl Wardrobe {
+-        Self::original(lib)
++        let mut wardrobe = Self::original(lib);
++        let features = crate::people_hero::hero_features();
++        if features.people_wardrobe && features.live_pose
++            && let Some(cast) = &lib.meta.metahuman_actor
++        {
++            // A study library may have no ordinary generated pool.
++            wardrobe.models.resize(lib.models.len(), Dye::None);
++            wardrobe.meshes.resize(lib.meshes.len(), Dye::None);
++            for &model in &cast.models {
++                if eo_agents::wardrobe::fitted_model(lib, model) {
++                    wardrobe.models[model as usize] = Dye::Fitted;
++                    for mesh in lib.models[model as usize].meshes {
++                        if let Some(slot) = wardrobe.meshes.get_mut(mesh as usize) {
++                            *slot = Dye::Fitted;
++                        }
++                    }
++                }
++            }
++        }
++        wardrobe
+@@ -33 +60 @@ impl Wardrobe {
+-        let mut models = vec![false; lib.models.len()];
++        let mut models = vec![Dye::None; lib.models.len()];
+@@ -38 +65 @@ impl Wardrobe {
+-                models[id as usize] = true;
++                models[id as usize] = Dye::Generated;
+@@ -42 +69 @@ impl Wardrobe {
+-        if models.get(lib.meta.player_model as usize) == Some(&true) {
++        if models.get(lib.meta.player_model as usize) == Some(&Dye::Generated) {
+@@ -46 +73 @@ impl Wardrobe {
+-                models[id as usize] = true;
++                models[id as usize] = Dye::Generated;
+@@ -51 +78 @@ impl Wardrobe {
+-        let mut meshes = vec![false; lib.meshes.len()];
++        let mut meshes = vec![Dye::None; lib.meshes.len()];
+@@ -53 +80 @@ impl Wardrobe {
+-            if generated {
++            if generated == Dye::Generated {
+@@ -56 +83 @@ impl Wardrobe {
+-                        *slot = true;
++                        *slot = Dye::Generated;
+@@ -65 +92,5 @@ impl Wardrobe {
+-        self.models.get(model as usize).copied().unwrap_or(false)
++        self.model_dye(model) != Dye::None
++    }
++
++    pub(super) fn model_dye(&self, model: u32) -> Dye {
++        self.models.get(model as usize).copied().unwrap_or_default()
+@@ -68,2 +99,2 @@ impl Wardrobe {
+-    pub(super) fn mesh_uses_tiles(&self, mesh: u32) -> bool {
+-        self.meshes.get(mesh as usize).copied().unwrap_or(false)
++    pub(super) fn mesh_dye(&self, mesh: u32) -> Dye {
++        self.meshes.get(mesh as usize).copied().unwrap_or_default()
+@@ -83 +114,8 @@ impl Wardrobe {
+-pub(super) fn vertex_tag(lib: &Library, v: &AgentVertex, generated: bool) -> u8 {
++pub(super) fn vertex_tag(lib: &Library, v: &AgentVertex, dye: Dye) -> u8 {
++    if dye == Dye::Fitted {
++        return match eo_agents::wardrobe::garment(lib, v) {
++            Some(eo_agents::wardrobe::Garment::Top) => TOP,
++            Some(eo_agents::wardrobe::Garment::Bottom) => BOTTOM,
++            None => RT_DYN_VTAG_PERSON,
++        };
++    }
+@@ -85 +123 @@ pub(super) fn vertex_tag(lib: &Library, v: &AgentVertex, generated: bool) -> u8
+-    if !generated || eo_agents::vertex_role(v.tag) != eo_agents::M_ROLE_CLOTH || u < 32768 || t >= 32768 {
++    if dye != Dye::Generated || eo_agents::vertex_role(v.tag) != eo_agents::M_ROLE_CLOTH || u < 32768 || t >= 32768 {
+@@ -98 +136,2 @@ fn shader() -> String {
+-    let (cloth, _) = crate::wgsl!("wardrobe.wgsl").split_once("fn skin_grain(").expect("wardrobe fabric section");
++    let source = crate::agents::wardrobe_source();
++    let (cloth, _) = source.split_once("fn skin_grain(").expect("wardrobe fabric section");
+@@ -100,0 +140 @@ fn shader() -> String {
++        .replace("fitted_cloth", "rt_fitted_cloth")
+@@ -165,0 +206,21 @@ mod tests {
++    fn fitted_wardrobe_ray_tags_only_cover_authored_shirts_and_shorts() {
++        let lib = library();
++        let tags = |dye| lib.vertices.chunks_exact(3)
++            .map(|tri| vertex_tag(&lib, &tri[0], dye))
++            .collect::<Vec<_>>();
++        let none = RT_DYN_VTAG_PERSON;
++        assert_eq!(tags(Dye::Fitted), [none, none, none, none, none, none, TOP, none]);
++        assert_eq!(tags(Dye::None), [none; 8]);
++        let mut shorts = lib.vertices[18];
++        shorts.uv = [49152, 16383];
++        assert_eq!(vertex_tag(&lib, &shorts, Dye::Fitted), BOTTOM);
++        shorts.uv = [49152, 16384];
++        assert_eq!(vertex_tag(&lib, &shorts, Dye::Fitted), none);
++        let wardrobe = Wardrobe { models: vec![Dye::Fitted], meshes: vec![Dye::Fitted] };
++        for alpha in [0, 128, 255] {
++            assert_eq!(wardrobe.color_flags(alpha << 24 | 0xab_1234, 0, None),
++                [1., 1., 1., 0x54_edcbu32 as f32]);
++        }
++    }
++
++    #[test]
+@@ -234 +295,2 @@ mod tests {
+-        let raster = crate::wgsl!("wardrobe.wgsl").split_once("fn skin_grain(").unwrap().0;
++        let source = crate::agents::wardrobe_source();
++        let raster = source.split_once("fn skin_grain(").unwrap().0;
+@@ -394 +456,2 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
+-            let raster = crate::wgsl!("wardrobe.wgsl").split_once("fn skin_grain(").unwrap().0;
++            let source = crate::agents::wardrobe_source();
++            let raster = source.split_once("fn skin_grain(").unwrap().0;
+diff --git native/eo-render/src/shopfront_door.rs native/eo-render/src/shopfront_door.rs
+index a4a76c1486d79f363ee8223be1ce524e7b4be949..237ea3b58b7bc72ddbe872ec6e965e2208bc6d92 100644
+--- native/eo-render/src/shopfront_door.rs
++++ native/eo-render/src/shopfront_door.rs
+@@ -65,0 +66,114 @@ pub fn street_door(planned: &Planned) -> Option<FrontDoor> {
++/// A walk-in shop has a single public entry. On a sloping frontage the
++/// grade along that opening can be very different from the building-wide
++/// average. Seat its flush floor at the walk outside the actual leaf.
++pub(crate) fn walk_floor(
++    city: &eo_kit::city::KitCity,
++    street: &eo_street::StreetWorld,
++    b: u32,
++    base: f64,
++) -> Option<f64> {
++    if !crate::kit::enterable_houses() || !eo_street::grounding::front_walk_floor() {
++        return None;
++    }
++    let record = city.records.get(b as usize)?;
++    // Keep the second plan pass off the rest of the city.
++    if !crate::enterable_plans::fixed_plans().iter().any(|p| {
++        p.entry_door() == EntryDoor::Shop
++            && p.needs
++                .as_ref()
++                .is_none_or(|n| n.records.is_empty() || n.records.contains(&record.id))
++    }) {
++        return None;
++    }
++    let planned = eo_kit::pipeline::plan_building(record, &city.world, b, base)?;
++    let hp = shop_plan(&planned)?;
++    let door = door_for(hp, &planned)?;
++    if !crate::enterable_plans::fits_behind(hp, &planned, &door) {
++        return None;
++    }
++    let walk = footway(&planned.plan, &door, street)?;
++    ((walk.level - base).abs() <= street.o.front_clamp_m).then_some(walk.level)
++}
++
++struct Walk {
++    threshold: usize,
++    level: f64,
++    reach: f64,
++    bottom: f64,
++}
++
++fn footway(plan: &Plan, door: &FrontDoor, sw: &eo_street::StreetWorld) -> Option<Walk> {
++    use eo_street::Layer;
++    if !door.steps.is_empty() || sw.o.floor_probe_stations < 2 || sw.o.frontage_step <= 0.0 {
++        return None;
++    }
++    let middle = (door.s0 + door.s1) * 0.5;
++    let threshold = plan
++        .parts
++        .iter()
++        .position(|p| p.kind == "threshold" && p.edge == door.edge && p.s0 < middle && middle < p.s1)?;
++    let mut levels = Vec::new();
++    let mut reach = 0.0_f64;
++    let mut bottom = plan.parts[threshold].y0;
++    let n = (sw.o.frontage_past_line / sw.o.frontage_step).ceil() as usize;
++    // Approach from the public side. A lower, disconnected surface
++    // under the wall must not set the floor or the length of the slab.
++    for i in 0..sw.o.floor_probe_stations {
++        let s = door.s0 + (door.s1 - door.s0) * sw.floor_probe_t(i);
++        let mut lip = None;
++        for j in (0..=n).rev() {
++            let w = (j as f64 * sw.o.frontage_step).min(sw.o.frontage_past_line);
++            let (x, z) = door.basis.at(s, w);
++            let y = sw.surface_at(x, z, None);
++            if !y.is_finite() {
++                return None;
++            }
++            bottom = bottom.min(y);
++            if matches!(
++                sw.paved_layer_at(x, z),
++                Some(Layer::Sidewalk | Layer::CurbTop | Layer::Ramp)
++            ) {
++                lip = Some((w, y));
++            } else if lip.is_some() {
++                break;
++            }
++        }
++        let (w, y) = lip?;
++        levels.push(y);
++        reach = reach.max(w);
++    }
++    levels.sort_by(f64::total_cmp);
++    Some(Walk {
++        threshold,
++        level: levels[levels.len() / 2],
++        reach,
++        bottom,
++    })
++}
++
++/// Extend the kit's original threshold only as far as the adjacent walk.
++/// The returned dimensions are also the player and resident support.
++pub(crate) fn fit_threshold(
++    planned: &mut Planned,
++    door: &FrontDoor,
++    sw: &eo_street::StreetWorld,
++    floor: f64,
++) -> Option<[f64; 3]> {
++    shop_plan(planned)?;
++    if !crate::kit::enterable_houses() || !eo_street::grounding::front_walk_floor() {
++        return None;
++    }
++    let walk = footway(&planned.plan, door, sw)?;
++    if (walk.level - floor).abs() > 1e-6 {
++        return None;
++    }
++    let part = &mut planned.plan.parts[walk.threshold];
++    if walk.reach > part.w1 {
++        let thickness = part.y1 - part.y0;
++        part.w1 = walk.reach;
++        part.y0 = part.y0.min(walk.bottom - thickness);
++        part.y1 = floor;
++    }
++    Some([part.s0, part.s1, part.w1])
++}
++
+diff --git native/eo-render/src/wardrobe.wgsl native/eo-render/src/wardrobe.wgsl
+index dc76b93b38e39159e0c3efcbe9e87b8e394cc9f7..4116105450bd2313eba3b2255ba3a6d994bbe6c4 100644
+--- native/eo-render/src/wardrobe.wgsl
++++ native/eo-render/src/wardrobe.wgsl
+@@ -3,16 +3 @@
+-const CLOSET_TOP = array<vec3<f32>, 16>(
+-    vec3(0.048, 0.060, 0.089), vec3(0.155, 0.255, 0.390), // ink, chambray
+-    vec3(0.042, 0.171, 0.157), vec3(0.188, 0.256, 0.141), // spruce, sage
+-    vec3(0.357, 0.102, 0.058), vec3(0.546, 0.314, 0.067), // rust, ochre
+-    vec3(0.265, 0.043, 0.066), vec3(0.358, 0.194, 0.219), // wine, rose
+-    vec3(0.510, 0.435, 0.334), vec3(0.638, 0.615, 0.550), // oatmeal, ivory
+-    vec3(0.214, 0.232, 0.242), vec3(0.048, 0.046, 0.044), // marl, charcoal
+-    vec3(0.056, 0.115, 0.269), vec3(0.187, 0.099, 0.176), // indigo, plum
+-    vec3(0.271, 0.134, 0.070), vec3(0.104, 0.153, 0.111)  // saddle, moss
+-);
+-const CLOSET_BOTTOM = array<vec3<f32>, 8>(
+-    vec3(0.033, 0.037, 0.046), vec3(0.043, 0.071, 0.124),
+-    vec3(0.086, 0.126, 0.181), vec3(0.175, 0.222, 0.270),
+-    vec3(0.165, 0.154, 0.125), vec3(0.276, 0.207, 0.134),
+-    vec3(0.103, 0.116, 0.078), vec3(0.104, 0.091, 0.084)
+-);
++// CLOSET_SWATCHES
+@@ -73,0 +59,9 @@ fn dress_cloth(base: vec3<f32>, code: u32, uv: vec2<f32>, p: vec3<f32>, dist: f3
++// A fitted garment owns its weave and pattern. Reuse the plain palette
++// without projecting the generated body's metre-scale stripes onto it.
++fn fitted_cloth(base: vec3f, code: u32, shorts: bool) -> vec3f {
++    if (code == 0u) { return base; }
++    let plain = select(code, (code & 0xfffffu) | (3u << 20u), (code >> 20u) >= 7u);
++    let tile = vec2f(select(0.25, 0.75, shorts), 0.25);
++    return dress_cloth(base, plain, tile, vec3f(0.0), 17.0);
++}
++
