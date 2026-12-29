@@ -478,6 +478,43 @@ fn random_secret() -> [u64; 2] {
     [a.finish(), b.finish()]
 }
 
+/// The live server and predicting clients' test host advance the same clock.
+/// A late step retains its deadline. A long interruption resets the clock
+/// rather than simulating an unbounded backlog on the next frame.
+fn next_tick(previous: Instant, now: Instant) -> Instant {
+    let due = previous + Duration::from_secs_f64(1.0 / proto::TICK_HZ as f64);
+    if now.saturating_duration_since(due) > Duration::from_millis(250) { now } else { due }
+}
+
+fn wait_for_tick(previous: Instant) -> Instant {
+    let now = Instant::now();
+    let next = next_tick(previous, now);
+    if next > now {
+        let wait = next - now;
+        if wait > Duration::from_micros(1500) {
+            std::thread::sleep(wait - Duration::from_micros(1000));
+        }
+        while Instant::now() < next {
+            std::hint::spin_loop();
+        }
+    }
+    next
+}
+
+#[test]
+fn travel_deadline_survives_a_short_stall_without_skipping_a_step() {
+    let start = Instant::now();
+    let interval = Duration::from_secs_f64(1. / proto::TICK_HZ as f64);
+    let mut clock = start;
+    for step in 1..=proto::TICK_HZ / 2 {
+        let on_time = start + interval * step;
+        clock = next_tick(clock, on_time.max(start + Duration::from_millis(115)));
+        assert_eq!(clock, on_time);
+    }
+    let resume = start + Duration::from_secs(2);
+    assert_eq!(next_tick(clock, resume), resume);
+}
+
 impl Server {
     pub fn start(cfg: ServerConfig, game: Arc<GameWorld>, source: Arc<eo_sim::native::NativeSource>) -> anyhow::Result<Self> {
         let link = Arc::new(Link::bind(&cfg.bind, cfg.conditions, cfg.seed as u64 ^ 0x5EED)?);
@@ -721,23 +758,10 @@ impl Server {
 
     /// Run ticks at 60 Hz until `stop` (sleeping between them).
     pub fn run(&mut self, stop: &AtomicBool) {
-        let dt = Duration::from_secs_f64(1.0 / proto::TICK_HZ as f64);
         let mut next = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             self.tick();
-            next += dt;
-            let now = Instant::now();
-            if next > now {
-                let wait = next - now;
-                if wait > Duration::from_micros(1500) {
-                    std::thread::sleep(wait - Duration::from_micros(1000));
-                }
-                while Instant::now() < next {
-                    std::hint::spin_loop();
-                }
-            } else if now - next > Duration::from_millis(250) {
-                next = now; // fell far behind: do not try to catch up
-            }
+            next = wait_for_tick(next);
         }
     }
 

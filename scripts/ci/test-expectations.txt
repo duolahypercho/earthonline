@@ -74,7 +74,6 @@ threads    eo-server  test:integration  1
 # the Mac is checked only where native/README.md lists it. A fix deletes the
 # line; a line whose test passes fails the run until it is deleted.
 fails      eo-app         bin:eo-app        garage_decks::tests::every_storey_ceiling_and_upper_apron_has_soffit  # 833 Mission's ground storey has no ceiling above it
-fails      eo-app         bin:eo-app        play::bridge_road_tests::drawn_bridge_traffic_lanes_support_wheels_from_end_to_end  # needs more than the runner's 14 GiB: killed alone at the limit
 fails      eo-app         bin:eo-app        play::house_tests::fitted_dining_is_walkable_from_the_closed_door_to_the_bed_and_kitchen  # a chair seat has no collision at its authored height
 fails      eo-app         bin:eo-app        play::house_tests::photo_terrace_keeps_the_door_bed_and_stairs_reachable  # the body's shoulders catch the open door
 fails      eo-app         bin:eo-app        play::house_tests::sewn_furniture_keeps_the_door_and_upstairs_route_clear  # the body's shoulders catch the open door
