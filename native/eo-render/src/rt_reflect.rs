@@ -285,13 +285,17 @@ pub fn traced_windows_from_args() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let on = *ON.get_or_init(|| {
         let args: Vec<String> = std::env::args().collect();
-        // (`--real-windows` brings them; `--no-traced-windows` still leaves them out)
-        traced_windows_in(&args) || (crate::rooms::real_windows_in(&args) && !args.iter().any(|a| a == "--no-traced-windows"))
+        traced_windows_at_launch(&args)
     });
     crate::lab::toggle_bool("traced_windows", on)
 }
 
 /// Whether `--traced-windows` is the last of it and `--no-traced-windows` in `args` (neither: off).
+/// Real windows include the traced surface unless explicitly disabled.
+pub fn traced_windows_at_launch(args: &[String]) -> bool {
+    traced_windows_in(args) || (crate::rooms::real_windows_in(args) && !args.iter().any(|a| a == "--no-traced-windows"))
+}
+
 pub fn traced_windows_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| *a == "--traced-windows" || *a == "--no-traced-windows").is_some_and(|a| a == "--traced-windows")
 }
@@ -315,7 +319,7 @@ pub fn adaptive_glass_from_args() -> bool {
     *ON.get_or_init(|| adaptive_glass_in(std::env::args()))
 }
 
-fn adaptive_glass_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+pub fn adaptive_glass_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     args.into_iter().fold(false, |on, arg| match arg.as_ref() {
         "--adaptive-glass" => true,
         "--no-adaptive-glass" => false,
