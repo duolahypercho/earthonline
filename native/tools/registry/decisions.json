@@ -4703,8 +4703,7 @@
       "pane-reflectance",
       "real-windows",
       "room-atlas",
-      "steady-rooms",
-      "window-daylight"
+      "steady-rooms"
     ],
     "owner": "eo-render",
     "decision": "normal",
@@ -7307,6 +7306,17 @@
   },
   {
     "features": [
+      "unified-reflect",
+      "window-sunlight"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the appropriate reflective or sunlit window surface.",
+    "reason": "Glass and room presets choose reflection and sunlight independently. Each direct choice wins.",
+    "test": "native/eo-app/src/switch_census/activation.rs#individual_window_controls_override_glass_and_room_defaults"
+  },
+  {
+    "features": [
       "veg-baseline"
     ],
     "owner": "eo-app",
@@ -7691,6 +7701,16 @@
     "condition": "Inspect a planted bank, an unmanaged slope and a maintained park.",
     "reason": "Wild planting must remain outside maintained lawns and paths.",
     "test": "native/eo-render/src/wild_slopes.rs#wild_slopes_is_added_once_after_the_ground_passes"
+  },
+  {
+    "features": [
+      "window-daylight"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a room with a window receiving outdoor light.",
+    "reason": "Window coverings admit daylight by default with real windows. A direct override affects only daylight.",
+    "test": "native/eo-render/src/rooms.rs#room_daylight_overrides_leave_real_windows_intact"
   },
   {
     "features": [

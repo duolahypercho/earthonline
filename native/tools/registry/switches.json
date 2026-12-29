@@ -81616,7 +81616,8 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/main.rs"
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -81627,14 +81628,14 @@
     "--unified-reflect": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-unified-reflect": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
@@ -86011,7 +86012,8 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/main.rs"
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -86022,14 +86024,14 @@
     "--window-sunlight": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     },
     "--no-window-sunlight": {
      "main": "accepted",
      "main_play_look": "accepted",
-     "play": "unknown",
+     "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
     }
