@@ -612,44 +612,67 @@ fn apply_natural_grass(args: &mut Args, raw: &[String]) {
     }
 }
 
+fn survey_foliage(a: &Args) -> props::Props2Args {
+    let mut p = a.props2;
+    let surveyed = a.props && p.eztree;
+    p.plant_pictures &= a.props && p.tree_impostors;
+    p.park_tree_pictures &= surveyed && p.tree_impostors;
+    p.leaf_light &= surveyed;
+    p.prop_room_light &= a.props;
+    p.leaf_glint &= a.props;
+    p.natural_leaves &= a.props;
+    p.photoreal_trees &= surveyed;
+    p.photoreal_impostors &= surveyed && p.tree_impostors;
+    p.street_tree_pack &= p.photoreal_trees && p.natural_leaves;
+    p.leaf_geometry = p.leaf_geometry_enabled();
+    p.botanical_box &= a.props;
+    p.box_growth &= a.props;
+    p.leaf_shapes &= a.props;
+    p.leaf_relief &= a.props;
+    p.tree_forms &= a.props;
+    p.measured_leaves &= a.props;
+    p.full_crowns &= a.props;
+    p.species_bark &= a.props;
+    p.geometry_impostors &= p.photoreal_impostors && p.leaf_geometry;
+    p.plane_crowns &= p.photoreal_impostors;
+    p
+}
+
 fn configure_survey_foliage(a: &Args) -> Result<()> {
+    let p = survey_foliage(a);
     // (`--tree-impostors`) read by the far trees' list and the renderer from here on
-    eo_render::tree_impostors::set_enabled(a.props2.tree_impostors);
-    eo_render::tree_impostors::set_shadows(a.props2.tree_impostor_shadow);
-    eo_render::tree_impostors::set_full_far(a.props2.full_far_crowns);
-    eo_render::tree_impostors::set_by_size(a.props2.tree_screen_size);
-    eo_render::tree_impostors::plant_pictures::set_enabled(a.props && a.props2.tree_impostors && a.props2.plant_pictures);
-    eo_render::tree_impostors::park_pictures::set_enabled(a.props && a.props2.eztree && a.props2.tree_impostors && a.props2.park_tree_pictures);
-    eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
-    eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
-    eo_render::props_yards::set_room_light(a.props && a.props2.prop_room_light);
-    eo_render::props_leaf_glint::set_leaf_glint(a.props && a.props2.leaf_glint);
-    let surveyed = a.props && a.props2.eztree;
-    let far = surveyed && a.props2.tree_impostors && a.props2.photoreal_impostors;
-    eo_props::survey_models::set_natural_leaves(a.props && a.props2.natural_leaves);
-    eo_props::survey_models::configure(surveyed && a.props2.photoreal_trees, far);
-    eo_props::survey_models::collection::set_street_pack(
-        surveyed && a.props2.photoreal_trees && a.props2.natural_leaves && a.props2.street_tree_pack,
-    )?;
-    eo_props::survey_models::set_leaf_geometry(a.props && a.props2.leaf_geometry_enabled());
-    eo_props::survey_models::set_botanical_box(a.props && a.props2.botanical_box);
-    eo_props::survey_models::set_box_growth(a.props && a.props2.box_growth);
+    eo_render::tree_impostors::set_enabled(p.tree_impostors);
+    eo_render::tree_impostors::set_shadows(p.tree_impostor_shadow);
+    eo_render::tree_impostors::set_full_far(p.full_far_crowns);
+    eo_render::tree_impostors::set_by_size(p.tree_screen_size);
+    eo_render::tree_impostors::plant_pictures::set_enabled(p.plant_pictures);
+    eo_render::tree_impostors::park_pictures::set_enabled(p.park_tree_pictures);
+    eo_render::props::set_tree_shadow_detail(p.tree_shadow_detail);
+    eo_props::crown_light::set_enabled(p.leaf_light);
+    eo_render::props_yards::set_room_light(p.prop_room_light);
+    eo_render::props_leaf_glint::set_leaf_glint(p.leaf_glint);
+    eo_props::survey_models::set_natural_leaves(p.natural_leaves);
+    eo_props::survey_models::configure(p.photoreal_trees, p.photoreal_impostors);
+    eo_props::survey_models::collection::set_street_pack(p.street_tree_pack)?;
+    eo_props::survey_models::set_leaf_geometry(p.leaf_geometry);
+    eo_props::survey_models::set_botanical_box(p.botanical_box);
+    eo_props::survey_models::set_box_growth(p.box_growth);
     // (`--leaf-shapes`) the close blade polygons draw their kind's leaves (with `--leaf-geometry`)
-    eo_props::survey_models::leaf_shapes::set(a.props && a.props2.leaf_shapes);
+    eo_props::survey_models::leaf_shapes::set(p.leaf_shapes);
     // (`--leaf-relief`) the drawn leaves' relief, gloss by kind and difference from leaf to leaf
-    eo_props::survey_models::leaf_relief::set(a.props && a.props2.leaf_relief);
+    eo_props::survey_models::leaf_relief::set(p.leaf_relief);
     // (`--tree-forms`, `--measured-leaves`, `--full-crowns`, `--species-bark`) each species' own
     // size and shapes, leaf area, branching and stem
-    eo_props::survey_models::forms::set(a.props && a.props2.tree_forms);
-    eo_props::survey_models::leaf_shapes::set_measured(a.props && a.props2.measured_leaves);
-    eo_props::survey_models::leaf_shapes::set_full(a.props && a.props2.full_crowns);
-    eo_props::survey_models::stem::set_species_bark(a.props && a.props2.species_bark);
+    eo_props::survey_models::forms::set(p.tree_forms);
+    eo_props::survey_models::leaf_shapes::set_measured(p.measured_leaves);
+    eo_props::survey_models::leaf_shapes::set_full(p.full_crowns);
+    eo_props::survey_models::stem::set_species_bark(p.species_bark);
     if eo_props::survey_models::survey_required() {
         eo_props::survey_models::vacant_ids()?;
     }
-    eo_render::impostor_bake::set_photoreal(far);
-    eo_render::impostor_bake::set_geometry_impostors(far && a.props2.leaf_geometry_enabled() && a.props2.geometry_impostors);
-    eo_render::impostor_bake::set_plane_crowns(far && a.props2.plane_crowns);
+    eo_render::impostor_bake::set_photoreal(p.photoreal_impostors);
+    eo_render::impostor_bake::set_geometry_impostors(p.geometry_impostors);
+    eo_render::impostor_bake::set_plane_crowns(p.plane_crowns);
     Ok(())
 }
 

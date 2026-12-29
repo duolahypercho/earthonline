@@ -478,6 +478,22 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("wire-gauge", &["wires"]);
     needs.insert("wire-junctions", &["wires"]);
     needs.insert("props2", &["props"]);
+    needs.insert("plant-pictures", &["props", "tree-impostors"]);
+    needs.insert("park-tree-pictures", &["props2", "tree-impostors"]);
+    needs.insert("leaf-light", &["props2"]);
+    needs.insert("natural-leaves", &["props"]);
+    needs.insert("photoreal-trees", &["props2"]);
+    needs.insert("photoreal-impostors", &["props2", "tree-impostors"]);
+    for name in ["street-tree-pack", "leaf-geometry"] {
+        needs.insert(name, &["photoreal-trees", "natural-leaves"]);
+    }
+    needs.insert("tree-forms", &["natural-leaves"]);
+    needs.insert("botanical-box", &["leaf-geometry"]);
+    needs.insert("box-growth", &["botanical-box"]);
+    needs.insert("leaf-shapes", &["leaf-geometry"]);
+    needs.insert("leaf-relief", &["leaf-shapes"]);
+    needs.insert("geometry-impostors", &["photoreal-impostors", "leaf-geometry"]);
+    needs.insert("plane-crowns", &["photoreal-impostors"]);
     needs.insert("signals", &["props"]);
     needs.insert("floating-docks", &["landmarks", "landmarks2"]);
     needs.insert("boats", &["props", "floating-docks"]);
@@ -614,6 +630,7 @@ pub(super) fn profiles() -> Result<Value> {
         .map(|(name, _)| name).collect();
     Ok(json!({"profiles": profiles, "prerequisites": needs,
         "requires_any": {
+            "tree-forms": ["photoreal-trees", "photoreal-impostors"],
             "pbr-maps": map_channels,
             "transport-fast": eo_render::transport::TRANSPORT_SWITCHES,
             "house-cycles-pbr": ["models", "kit", "beaver-house", "supermarket", "gas-station"]
@@ -633,6 +650,53 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_foliage_matches_the_installed_survey_and_impostor_settings() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::launch_foliage_matches_the_installed_survey_and_impostor_settings", || {
+            use eo_props::survey_models as models;
+            use eo_render::{impostor_bake as bake, tree_impostors as trees};
+            for mode in [vec!["--play"], vec![]] {
+                for off in ["", "--no-props", "--no-props2", "--no-tree-impostors", "--no-photoreal-trees",
+                    "--no-photoreal-impostors", "--no-natural-leaves", "--no-leaf-geometry",
+                    "--no-leaf-shapes", "--no-measured-leaves", "--no-botanical-box"] {
+                    let mut start: Vec<_> = mode.iter().map(|s| s.to_string()).collect();
+                    if !off.is_empty() {
+                        start.push(off.into());
+                    }
+                    let report = profile(&start).unwrap();
+                    let mut raw = measured::launch_line(&start, || false).unwrap_or_else(|| start.clone());
+                    let args = if mode.is_empty() {
+                        crate::parse_args_from(&raw).unwrap()
+                    } else {
+                        crate::play::census_start(&mut raw).unwrap().0
+                    };
+                    crate::configure_survey_foliage(&args).unwrap();
+                    for (key, actual) in [
+                        ("tree-impostors", trees::requested()), ("tree-impostor-shadow", trees::shadows()),
+                        ("full-far-crowns", trees::full_far()), ("tree-screen-size", trees::by_size()),
+                        ("plant-pictures", trees::plant_pictures::enabled()), ("park-tree-pictures", trees::park_pictures::enabled()),
+                        ("leaf-light", eo_props::crown_light::enabled()),
+                        ("natural-leaves", models::natural_leaves()), ("photoreal-trees", models::enabled()),
+                        ("photoreal-impostors", bake::photoreal()), ("geometry-impostors", bake::geometry_impostors()),
+                        ("plane-crowns", bake::plane_crowns()), ("leaf-geometry", models::leaf_geometry()),
+                        ("botanical-box", models::botanical_box()), ("box-growth", models::box_growth()),
+                        ("leaf-shapes", models::leaf_shapes::enabled()), ("leaf-relief", models::leaf_relief::enabled()),
+                        ("tree-forms", models::forms::active()), ("measured-leaves", models::leaf_shapes::measured()),
+                        ("full-crowns", models::leaf_shapes::full()), ("species-bark", models::stem::species_bark()),
+                    ] {
+                        assert_eq!(report["resolved"][key], actual, "{mode:?} {off} {key}");
+                    }
+                    if off == "--no-leaf-geometry" {
+                        assert!(!models::leaf_shapes::enabled() && !models::leaf_relief::enabled() && !bake::geometry_impostors());
+                    }
+                    if off == "--no-tree-impostors" {
+                        assert!(!trees::plant_pictures::enabled() && !trees::park_pictures::enabled() && !bake::photoreal());
+                    }
+                }
+            }
+        });
+    }
 
     #[test]
     fn material_and_light_requests_explain_all_alternative_sources() {

@@ -10,6 +10,10 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     let night = layer.on && layer.night;
     let sward = args.look.turf_sward || args.look.clump_sward;
     let turf = args.look.nature & eo_render::look::NATURE_TURF != 0;
+    let p = crate::survey_foliage(args);
+    let shapes = p.leaf_shapes && p.leaf_geometry;
+    let measured = p.measured_leaves && p.natural_leaves;
+    let forms = p.tree_forms && p.natural_leaves && (p.photoreal_trees || p.photoreal_impostors);
     let (canopy, underground, emissive) = if raw.iter().any(|s| s == "--play") {
         let trace = crate::play::trace_scene(args, raw);
         (trace.canopy, trace.underground, trace.emissive)
@@ -22,6 +26,31 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
         (rt_scene::rt_canopy(), rt_scene::rt_underground(), rt_scene::rt_emissive_bounce())
     };
     values.extend([
+        ("tree-impostors", p.tree_impostors),
+        ("tree-impostor-shadow", p.tree_impostor_shadow),
+        ("full-far-crowns", p.full_far_crowns),
+        ("tree-screen-size", p.tree_screen_size),
+        ("plant-pictures", p.plant_pictures),
+        ("park-tree-pictures", p.park_tree_pictures),
+        ("tree-shadow-detail", p.tree_shadow_detail),
+        ("leaf-light", p.leaf_light),
+        ("prop-room-light", p.prop_room_light),
+        ("leaf-glint", p.leaf_glint),
+        ("natural-leaves", p.natural_leaves),
+        ("photoreal-trees", p.photoreal_trees),
+        ("photoreal-impostors", p.photoreal_impostors),
+        ("street-tree-pack", p.street_tree_pack),
+        ("leaf-geometry", p.leaf_geometry),
+        ("botanical-box", p.botanical_box && p.leaf_geometry),
+        ("box-growth", p.box_growth && p.botanical_box && p.leaf_geometry),
+        ("leaf-shapes", shapes),
+        ("leaf-relief", p.leaf_relief && shapes),
+        ("tree-forms", forms),
+        ("measured-leaves", measured),
+        ("full-crowns", p.full_crowns && measured),
+        ("species-bark", p.species_bark),
+        ("geometry-impostors", p.geometry_impostors),
+        ("plane-crowns", p.plane_crowns),
         ("rt-canopy", canopy),
         ("rt-underground", underground),
         ("rt-emissive-bounce", emissive),
