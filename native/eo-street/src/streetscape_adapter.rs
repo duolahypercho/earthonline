@@ -7330,33 +7330,28 @@ impl StreetWorld {
             best
         };
 
-        let push_hw_quad = |mesh: &mut TileMesh,
-                            q: [[f64; 3]; 4],
-                            n: [f32; 3],
-                            rgba: u32,
-                            layer: Layer,
-                            sk: SurfaceKind| {
+        // Hardware is an overlay. Flush iron shares a finish with handrails, never their collision role.
+        let push_hw_quad = |mesh: &mut TileMesh, q: [[f64; 3]; 4], n: [f32; 3], rgba: u32, finish: SurfaceKind| {
             let base = mesh.positions.len() as u32;
             for pt in &q {
                 mesh.positions.push([pt[0] as f32, pt[1] as f32, pt[2] as f32]);
                 mesh.normals.push(n);
                 mesh.colors.push(rgba);
-                mesh.kerb.push(if layer == Layer::Marking { 0.5 } else { -1.0 });
+                mesh.kerb.push(0.5);
                 mesh.semantics.push(VertexSemantics {
-                    surface_kind: sk as u8,
-                    material_id: sk as u8,
+                    surface_kind: SurfaceKind::Marking as u8,
+                    material_id: finish as u8,
                     lane_id: 0,
                     uv: [pt[0] as f32, pt[2] as f32],
                     wheel_path_coord: -2.0,
                     stop_line_dist_m: -1.0,
-                    gutter_dist_m: if layer == Layer::Marking { 0.5 } else { 0.0 },
+                    gutter_dist_m: 0.5,
                     wear_seed: seed,
                     flags: 0,
                 });
             }
             mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-            mesh.layers.push(layer);
-            mesh.layers.push(layer);
+            mesh.layers.extend_from_slice(&[Layer::Marking; 2]);
         };
 
         // 1. Class IV White Flexible Tubular Delineator Posts with Dual Silver Reflective Bands.
@@ -7414,7 +7409,6 @@ impl StreetWorld {
                     ],
                     side_n,
                     rubber_base,
-                    Layer::Marking,
                     SurfaceKind::Marking,
                 );
                 push_hw_quad(
@@ -7427,7 +7421,6 @@ impl StreetWorld {
                     ],
                     [mid_a.cos() as f32 * 0.5, 0.866, mid_a.sin() as f32 * 0.5],
                     rubber_top,
-                    Layer::Marking,
                     SurfaceKind::Marking,
                 );
                 // White shaft + dual silver reflective bands.
@@ -7443,7 +7436,6 @@ impl StreetWorld {
                             ],
                             side_n,
                             col,
-                            Layer::Marking,
                             SurfaceKind::Marking,
                         );
                     }
@@ -7528,7 +7520,6 @@ impl StreetWorld {
                     [p(r_outer, a0, 0.008), p(r_outer, a1, 0.008), p(r_mid, a1, 0.010), p(r_mid, a0, 0.010)],
                     [0.0, 1.0, 0.0],
                     iron_rim,
-                    Layer::Marking,
                     SurfaceKind::Handrail,
                 );
                 // Middle weathered iron annulus.
@@ -7537,7 +7528,6 @@ impl StreetWorld {
                     [p(r_mid, a0, 0.010), p(r_mid, a1, 0.010), p(r_inner, a1, 0.010), p(r_inner, a0, 0.010)],
                     [0.0, 1.0, 0.0],
                     iron_lid,
-                    Layer::Marking,
                     SurfaceKind::Handrail,
                 );
                 // Inner cast-iron pattern disc.
@@ -7549,7 +7539,7 @@ impl StreetWorld {
                     mesh.colors.push(if k % 2 == 0 { iron_ring } else { iron_lid });
                     mesh.kerb.push(-1.0);
                     mesh.semantics.push(VertexSemantics {
-                        surface_kind: SurfaceKind::Handrail as u8,
+                        surface_kind: SurfaceKind::Marking as u8,
                         material_id: SurfaceKind::Handrail as u8,
                         lane_id: 0,
                         uv: [tp[0] as f32, tp[2] as f32],
@@ -7657,11 +7647,11 @@ impl StreetWorld {
                 [p(u0, v0), p(u1, v0), p(u1, v1), p(u0, v1)]
             };
             // Cast-iron outer frame.
-            push_hw_quad(mesh, rect(-hl, hl, -hw, hw, 0.007), [0.0, 1.0, 0.0], iron_frame, Layer::Marking, SurfaceKind::Handrail);
+            push_hw_quad(mesh, rect(-hl, hl, -hw, hw, 0.007), [0.0, 1.0, 0.0], iron_frame, SurfaceKind::Handrail);
             // Dark recessed catch-basin cavity inside frame.
             let in_l = hl - 0.045;
             let in_w = hw - 0.045;
-            push_hw_quad(mesh, rect(-in_l, in_l, -in_w, in_w, 0.009), [0.0, 1.0, 0.0], cavity, Layer::Marking, SurfaceKind::Handrail);
+            push_hw_quad(mesh, rect(-in_l, in_l, -in_w, in_w, 0.009), [0.0, 1.0, 0.0], cavity, SurfaceKind::Handrail);
             // 5 longitudinal cast-iron slotted grate bars across the cavity.
             let n_bars = 5usize;
             for bi in 0..n_bars {
@@ -7673,7 +7663,6 @@ impl StreetWorld {
                     rect(-in_l, in_l, vc - bw, vc + bw, 0.011),
                     [0.0, 1.0, 0.0],
                     iron_bar,
-                    Layer::Marking,
                     SurfaceKind::Handrail,
                 );
             }
