@@ -83,19 +83,29 @@ impl SharedTiles {
     }
 }
 
-impl TileFeed for SharedTiles {
-    fn fetch(&self, key: TileKey, center: (f64, f64)) -> Option<BuiltTile> {
+impl SharedTiles {
+    fn request(&self, key: TileKey, center: (f64, f64)) -> Option<Arc<BuiltTile>> {
         let (m, cv) = &*self.state;
         let mut st = m.lock().unwrap();
         if let Some((t, used)) = st.cooked.get_mut(&key) {
             *used = Instant::now();
-            return Some((**t).clone());
+            return Some(t.clone());
         }
         if !st.busy.contains(&key) && !st.queue.iter().any(|q| q.0 == key) {
             st.queue.push((key, center));
             cv.notify_one();
         }
         None
+    }
+}
+
+impl TileFeed for SharedTiles {
+    fn fetch(&self, key: TileKey, center: (f64, f64)) -> Option<BuiltTile> {
+        self.request(key, center).map(|tile| (*tile).clone())
+    }
+
+    fn prefetch(&self, key: TileKey, center: (f64, f64)) -> bool {
+        self.request(key, center).is_some()
     }
 }
 

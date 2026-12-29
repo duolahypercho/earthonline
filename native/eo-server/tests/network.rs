@@ -490,7 +490,7 @@ fn a_client_with_other_structures_is_refused() {
 #[test]
 fn friends_share_names_emotes_the_sky_and_a_fast_trip() {
     use eo_net::presence::{Emote, unpack_anim, viewpoints};
-    use eo_net::proto::{TravelReply, TravelResult, msg, read_roster};
+    use eo_net::proto::{TravelReply, TravelResult, TravelTarget, msg, read_roster};
     let h = Harness::start();
     let a_spawn = *SPAWN;
     let b_spawn = [SPAWN[0] + 5.0, SPAWN[1] + 1.0, -1.5708];
@@ -521,6 +521,8 @@ fn friends_share_names_emotes_the_sky_and_a_fast_trip() {
     let replies: Vec<TravelReply> = b.reliable.iter().filter_map(|m| TravelReply::read(m)).collect();
     assert!(replies.iter().any(|r| r.result == TravelResult::Unknown), "an unknown viewpoint is refused: {replies:?}");
     let ok = replies.iter().find(|r| r.result == TravelResult::Accepted).expect("the trip to Coit Tower is accepted");
+    let targets: Vec<_> = b.reliable.iter().filter_map(|m| TravelTarget::read(m)).collect();
+    assert_eq!(targets, [TravelTarget { viewpoint: coit, arrival: ok.arrival }]);
     let feet = b.pred.as_ref().unwrap().player.character.feet();
     let d = (feet.x - ok.arrival[0] as f64).hypot(feet.z - ok.arrival[1] as f64);
     assert!(d < 0.5, "bo stands {d:.2} m from the arrival point, due {}, received {:?}, own {:?}, applied {}, link {:?}",
@@ -538,6 +540,9 @@ fn friends_share_names_emotes_the_sky_and_a_fast_trip() {
     assert!(apart > 0.8 && apart < 12.0, "the two arrive {apart:.2} m apart");
     // The emote ended with the trip, and no input was lost on the way.
     assert_eq!(unpack_anim(e.1.anim).0, Emote::None);
+    for player in [&a, &b] {
+        assert_eq!(player.net.status().reconnects, 0, "fast travel must keep both players connected");
+    }
     let st = h.stop();
     println!("presence: names, a wave, one sky, a trip of {:.0} m; server {st}", (feet.x - b_spawn[0]).hypot(feet.z - b_spawn[1]));
 }
