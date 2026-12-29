@@ -70,6 +70,9 @@ fn shader(t: &Table, all: &Rows) -> Shader {
         part("fn rw_glass_set(", "// sf:WINDOW_SUNLIGHT+"),
         len = crate::look::LX_LEN,
     );
+    let common = include_str!("look_common.wgsl");
+    let optics = common.split_once("const OP_ON: bool = false;").unwrap().1.split_once("// Unlike feature switches").unwrap().0;
+    let src = format!("{src}\nconst OP_ON: bool = true;\n{optics}\n{}", part("fn rw_local(", "// Which set of glass"));
     let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
     let mut lx = vec![[0.0; 4]; crate::look::LX_LEN];
     let first = s.named("RW_GT_ROW").u() as usize;
@@ -118,6 +121,36 @@ fn the_shader_finds_every_buildings_set_and_no_other() {
     short.rows.truncate(3);
     let s = shader(&short, &[[0.5; 4]; ROWS]);
     assert_eq!(s.call("rw_glass_set", vec![V::U(0)]).unwrap().u(), 0);
+}
+
+#[test]
+fn individual_pane_uses_its_building_then_returns_to_it() {
+    let mut s = settings(r#"{"building/b1":{"window/glass.dirt":2},"object/window/4294967295":{"window/glass.reflect":0.8,"window/glass.tv":0.9,"window/glass.tint":[0.5,0.4,0.3]}}"#);
+    let mut t = Table::new(2);
+    t.frames(&mut s, berlin, &street(2), |_| None);
+    let w = shader(&t, &crate::glass_types::of(&s));
+    let V::Ptr(slot, _) = w.global("look") else { panic!() };
+    let write = |rows: Vec<[f32;4]>| {
+        for (i,row) in rows.iter().enumerate() {
+            w.store(&V::Ptr(slot,vec![0, crate::look::LX_OPTICS+i]), V::vec(row));
+        }
+    };
+    let read = |key, cosine| {
+        let g = w.call("rw_local", vec![V::U(0), V::U(1), V::F(cosine), V::vec(&[0.;3]), V::U(key)]).unwrap();
+        let v = |name| g.list()[w.member("RwGlass",name)].clone();
+        [v("tv").f(), v("refl").f(), v("dirt").f(), v("tint").floats()[0], v("inside").f()]
+    };
+    let old = read(1,1.);
+    write(crate::surface_optics::pack(s.layer(), &[]));
+    assert_eq!(read(1,1.), old);
+    for c in [1.,0.5,0.02] {
+        let [tv, refl, dirt, tint, inside] = read(u32::MAX,c);
+        assert!((tv-0.2).abs() < 1e-5 && refl >= 0.8 && refl <= 1.);
+        assert_eq!((dirt,tint), (2.,0.5));
+        assert!((0.0..=1.0).contains(&inside));
+    }
+    write(vec![[0.;4]]);
+    assert_eq!(read(u32::MAX,1.), old);
 }
 
 #[test]

@@ -5214,6 +5214,15 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
         }
     }
 // sf:end
+    if (OP_ON && (m.flags & (PR_LENS | PR_LAMP_GLOW)) == 0u) {
+        let tag = pr_surface_tag(m.flags);
+        if (tag == PR_TAG_BARE_METAL && (m.flags & PR_BRUSHED_FINISH) == (2u << 24u)) {
+            s.metal = 1.;
+            s.rough = min(s.rough, 0.04);
+        } else if (tag == PR_TAG_EMISSIVE_GLASS || tag == PR_TAG_GLASS_BLOCK) {
+            m.flags |= F_GLASS;
+        }
+    }
     var c = look_light(s, m, v, in.world, n_light, 0u);
 // sf:SOURCE_LIGHTING+
     sky_retroreflector = false;

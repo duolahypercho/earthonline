@@ -72,6 +72,7 @@ fn edits(s: &LiveRecords) -> anyhow::Result<Vec<(CarName, Shown)>> {
 pub(super) struct OneCar {
     seen: u64,
     edits: Vec<(CarName, Shown)>,
+    optics: Vec<(CarName, String)>,
     /// The player's car's key, and the traffic cars the player took.
     player: Option<u64>,
     taken: BTreeMap<u64, u64>,
@@ -83,7 +84,7 @@ pub(super) struct OneCar {
 impl OneCar {
     pub fn publish(&mut self, player: Option<usize>, damage: &CarDamage) {
         self.player = player.map(|i| PLAYER_KEY | i as u64);
-        if !self.edits.is_empty() {
+        if !self.edits.is_empty() || !self.optics.is_empty() {
             self.taken.clone_from(&damage.taken);
         }
     }
@@ -93,16 +94,40 @@ impl OneCar {
         let now = scoped_revision();
         if self.seen != now {
             self.seen = now;
-            let read = crate::scoped_settings::store().and_then(|s| edits(&s));
+            self.optics.clear();
+            let read = crate::scoped_settings::store().and_then(|s| {
+                if eo_render::surface_optics::enabled() {
+                    for (scope, e) in &s.layer().at {
+                        if !e.values.keys().any(|k| eo_data::optics::relevant(k)) { continue }
+                        if let Some((id, _)) = scope.strip_prefix("object/car/").and_then(|id| id.split_once('/'))
+                            && let Some(car) = CarName::parse(id)
+                            && !self.optics.iter().any(|(c,_)| *c == car)
+                        {
+                            self.optics.push((car, id.to_owned()));
+                        }
+                    }
+                    eo_render::surface_optics::visible_cars(Vec::new());
+                }
+                edits(&s)
+            });
             self.edits = read.inspect_err(|e| eprintln!("one car's wear: {e:#}")).unwrap_or_default();
             self.rows.clear();
         }
-        self.edits.iter().filter_map(|(car, _)| car.key(self.player, &self.taken)).collect()
+        self.edits.iter().map(|(car, _)| car).chain(self.optics.iter().map(|(car,_)| car))
+            .filter_map(|car| car.key(self.player, &self.taken)).collect()
     }
 
     /// `list` with the edited cars among `found` (key and place in it) marked, and the table's rows
     /// for them; None without an edit.
     pub fn mark(&mut self, list: &[GpuAgent], found: &[(u64, usize)], lib: &Library) -> Option<(&[GpuAgent], &[OwnWear])> {
+        if !self.optics.is_empty() {
+            let visible = self.optics.iter().filter_map(|(car, id)| {
+                let key = car.key(self.player, &self.taken)?;
+                let (_, i) = found.iter().find(|(k,i)| *k == key && *i < list.len())?;
+                Some((id.clone(), *i))
+            }).collect();
+            eo_render::surface_optics::visible_cars(visible);
+        }
         if self.edits.is_empty() {
             return None;
         }

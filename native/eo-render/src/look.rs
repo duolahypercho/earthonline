@@ -1438,8 +1438,10 @@ const LX_BIT_REGIONAL: u32 = 1 << 8;
 pub(crate) const LX_VSM: usize = 59;
 /// (`--real-windows`) The kinds of window glass (glass_types.rs), after the sun tiles' table.
 const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
+/// Individual window, mirror and surface overrides (surface_optics.rs).
+pub(crate) const LX_OPTICS: usize = LX_GLASS + crate::glass_types::ROWS;
 /// (`--open-windows`, `--insect-screens`) How many windows stand open and wear a screen (window_openings.rs).
-pub(crate) const LX_OPENINGS: usize = LX_GLASS + crate::glass_types::ROWS;
+pub(crate) const LX_OPENINGS: usize = LX_OPTICS + crate::surface_optics::ROWS;
 pub const LX_LEN: usize = LX_OPENINGS + crate::window_openings::ROWS;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
@@ -4154,7 +4156,11 @@ fn night_gain(on: bool, f: &LookFrame) -> f32 {
 /// at the edge of what Apple's compiler takes (the props' cut-out) compiles as
 /// before, and with a bit in it holds its code alone, not the code it replaces.
 pub fn sf_select(src: &str) -> String {
-    sf_select_full(src, true, true, true, true, false, WD_ALL, false, false)
+    let mut selected = sf_select_full(src, true, true, true, true, false, WD_ALL, false, false);
+    if crate::surface_optics::enabled() && let Some(i) = selected.find("const OP_ON: bool = false;") {
+        selected.replace_range(i..i + "const OP_ON: bool = false;".len(), "const OP_ON: bool = true;");
+    }
+    selected
 }
 
 fn sf_select_with(src: &str, weather_fx_floor: bool, aaa_buildings: bool) -> String {
@@ -9491,6 +9497,7 @@ impl LookGpu {
         if crate::rooms::real_windows() {
             u.lx[LX_GLASS..LX_OPENINGS].copy_from_slice(&crate::glass_types::rows(regional));
         }
+        crate::surface_optics::write(&mut u.lx[LX_OPTICS..LX_OPENINGS]);
         if crate::window_openings::on() {
             u.lx[LX_OPENINGS..].copy_from_slice(&crate::window_openings::rows_now(self.time_of_day()));
         }

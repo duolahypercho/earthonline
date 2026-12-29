@@ -2717,6 +2717,17 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     lk_no_contact_shadow = ag_is_car && stable_sh;
 // sf:CAR_DAY_GLASS+
     sky_silvered = ag_silver.x > 0.0;
+    if (OP_ON && sky_silvered) {
+        let wing = select(2u, 1u, in.local.x >= 0.);
+        op_car = vec2u(in.agent + 1u, select(wing, 3u, in.glass_pane == 8u));
+        let row = op_at(in.world, 0u, op_car, false);
+        if (row != 0u) {
+            let refl = look.lx[row + 2u].z;
+            let tint = look.lx[row + 3u].xyz;
+            if (refl >= 0.) { ag_silver = vec3f(refl); }
+            if (tint.x >= 0.) { ag_silver *= tint; }
+        }
+    }
 // sf:end
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
     // Reflected alloy is lit by the current sky and key through the
@@ -6230,6 +6241,12 @@ fn ag_cg_pane(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, a: A
     front = select(front, pane_class <= 2u, one_face);
 // sf:end
 // sf:CAR_GLASS+
+    // Keep the same side/axle fallback as the pane itself on untagged LODs.
+    if (OP_ON) {
+        let end = select(5u, 4u, front);
+        let door = select(8u, 6u, front) + select(1u, 0u, local.x >= 0.);
+        op_car = vec2u(in.agent + 1u, select(end, door, side));
+    }
     let screen = front && !side;
     let t0 = select(ag_cg_behind(fr, hs), select(AG_CG_T_FRONT, AG_CG_T_WINDSCREEN, screen), front);
     let nv = saturate(dot((*g).n, (*g).v));

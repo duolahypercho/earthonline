@@ -5203,6 +5203,14 @@ fn shade(in: VOut) -> vec4<f32> {
     if (LK_GLASS) {
     if ((m.flags & F_GLASS) != 0u && room != 0u && kit_object && frame.copy_step.z < 0.5 && (fa_run() & 32u) != 0u) {
         let ng_out = select(face, normalize(n_in), dot(n_in, n_in) > 0.25);
+// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+        if (OP_ON && look.lx[OP_START].x > 0.) {
+            let group = objects[in.object].lod_group;
+            var front_opt: SrFront;
+            let identity = wi_painted(vec4f(in.color, in.aux.y), in.world, ng_out, room, group, fa_ages[group].z, front_opt, vec4f(0.));
+            op_window = identity.key;
+        }
+// sf:end
         if (SF_AAA_DETAIL && abs(ng_out.y) >= 0.55) {
             // Horizontal rooftop skylight glazing: weathered dusty wired glass (no clearcoat mirror starburst).
             s.albedo = vec3<f32>(0.050, 0.060, 0.072);
@@ -5279,7 +5287,7 @@ fn shade(in: VOut) -> vec4<f32> {
                     lk_win_f0 = RM_PANE_IGU_F0;
                     lk_pane_clear = true;
                 }
-                var rw_g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                var rw_g = rw_local(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v), in.world, op_window);
                 if (WO_ON) { rw_g = wo_glass(rw_g, abs(dot(ng_out, v))); }
                 if (RM_REAL_WIN) {
                     // (`--real-windows`) what this kind of glass keeps, and mirrors (glass_types.rs)
@@ -5477,7 +5485,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 if (RM_REAL_WIN) {
                     // (`--real-windows`) the pane as its kind of glass is (glass_types.rs): lit through it,
                     // seen back through it, and mirroring what that glass mirrors
-                    var g = rw_glass_at(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v));
+                    var g = rw_local(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v), in.world, op_window);
                     if (WO_ON) { g = wo_glass(g, abs(dot(ng_out, v))); }
                     rm_emit = ((r.night - rw_film_rad) * g.inside
                         + rm_ws_day_rad * (ws_scale * g.tv * g.inside / rw_tv_used)) * g.tint + rw_film_rad * g.dirt;

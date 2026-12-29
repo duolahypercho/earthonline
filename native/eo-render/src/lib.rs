@@ -77,6 +77,7 @@ pub mod lamp_beams; // (`--car-lights`) the headlamps' beams from their lamp rec
 pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod storey_lamps; // (`--lamps-stay-on-their-storey`)
 pub mod model_lods; // (`--model-lods`)
+pub mod surface_optics;
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
 pub mod fence_boards; // (`--fence-boards-vary`) a wooden fence's boards and joints differ as in photographs
@@ -241,6 +242,7 @@ pub mod window_view; // (`--window-view`) the street through a window, seen from
 pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered to the pixel
 #[cfg(test)]
 mod window_suite_tests; // every window switch at once
+pub mod mirrored_windows; // (`--mirrored-windows`) a window mirrored in a window has its frame, its blind and its room
 pub mod whole_panes; // (`--whole-panes`) a window's glass is one smooth sheet, with no joint where no bar stands
 pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
 pub mod room_glass; // (`--room-glass`) a clock's glass mirrors its room, not the sky

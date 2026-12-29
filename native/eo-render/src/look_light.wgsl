@@ -1793,6 +1793,18 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     s.rough = final_rm.x;
     s.metal = final_rm.y;
 // sf:end
+    var op_coated = false;
+// sf:WINDOW_SUNLIGHT+
+    op_coated = lk_win_f0 > 0.;
+// sf:end
+    let op_row = op_at(world, op_window, op_car, false);
+    if (op_row != 0u) {
+        let op = look.lx[op_row + 2u];
+        let tint = look.lx[op_row + 3u].xyz;
+        if (op.x >= 0.) { s.rough = op.x; }
+        if (op.y >= 0.) { s.metal = op.y; }
+        if (tint.x >= 0. && !op_coated) { s.albedo *= tint; }
+    }
     let rough = s.rough;
     var diffuse = s.albedo * (1.0 - s.metal);
     // Only the diffuse substrate represents a pigment. A conductor's RGB
@@ -1903,6 +1915,12 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // lr:thin lr_sheet = lr_sheet && !pbr_authored;
 // sf:end
     // lr:thin if (lr_sheet) { f0 = vec3f(lr_sheet_f0(-m.params.z)); }
+    if (op_row != 0u && !op_coated) {
+        let op_r = look.lx[op_row + 2u].z;
+        let op_tint = look.lx[op_row + 3u].xyz;
+        if (op_r >= 0.) { f0 = vec3f(op_r); }
+        if (op_tint.x >= 0. && (op_r >= 0. || s.metal < 0.5)) { f0 *= op_tint; }
+    }
     // envMapIntensity class: glass, roads and the street surface (asphalt),
     // terrain (sidewalk), else painted facade.
     let kind = objects[object].kind & 255u;
@@ -4820,7 +4838,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 // (`--real-windows`) a clear low-iron pane (a market front, a cooler door): both its
                 // faces mirror, and it keeps what the table says (glass_types.rs, `market`). A traced
                 // reflection has both faces in it already: scale from what it was weighed by.
-                let g = rw_glass_at(RW_GT_MARKET, objects[object].lod_group, nv);
+                let g = rw_local(RW_GT_MARKET, objects[object].lod_group, nv, world, op_window);
                 let whole = g.refl;
                 indirect_s = indirect_s * (whole / max(lk_spec_f, 1e-3));
                 direct_s = direct_s * (whole / max(fv, 1e-3));

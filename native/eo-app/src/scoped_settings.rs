@@ -93,6 +93,30 @@ pub(crate) fn start() -> Option<&'static Layer> {
     START.get().map(|(_, layer)| layer)
 }
 
+/// Startup layers and live edits must agree about which draw paths exist.
+pub(crate) fn check_optics(scope: &str, name: &str) -> Result<()> {
+    if !eo_data::optics::relevant(name) { return Ok(()) }
+    if let Some(id) = scope.strip_prefix("object/") {
+        ensure!(eo_render::surface_optics::enabled(), "{scope}: restart with --surface-optics for individual surface settings");
+        let raw = std::env::args().collect::<Vec<_>>();
+        let available = |feature: &str| crate::last_switch_in(&raw, feature) != Some(false);
+        match eo_data::optics::target(id)? {
+            eo_data::optics::Target::Car { id, .. } => {
+                ensure!(available("car-day-glass") && available("car-materials") && available("agents"), "{scope}: car parts need --car-day-glass, --car-materials and agents");
+                ensure!(crate::agents::one_car::CarName::parse(id).is_some(), "{scope}: use a car id from player.cars");
+            }
+            eo_data::optics::Target::Window(_) => {
+                ensure!(eo_render::window_habits::on() && eo_render::rooms::real_windows() && available("hybrid-rooms") && available("window-glass"), "{scope}: window keys need --window-habits, --real-windows, --hybrid-rooms and --window-glass");
+            }
+            _ => {}
+        }
+    }
+    if name.starts_with("window/glass.") {
+        ensure!(eo_render::rooms::real_windows(), "{scope}: window/glass needs --real-windows");
+    }
+    Ok(())
+}
+
 /// (`--settings-layer <file>`) Start with the edits a file holds, as the live editor's
 /// `settings.save` writes them.
 pub(crate) fn load(path: &str) -> Result<()> {
@@ -103,6 +127,11 @@ pub(crate) fn load(path: &str) -> Result<()> {
     }
     let read = || -> Result<Layer> {
         let layer = Layer::parse(&std::fs::read_to_string(path)?)?;
+        for (scope, e) in &layer.at {
+            for name in e.values.keys() {
+                check_optics(scope, name)?;
+            }
+        }
         store()?.set_layer(layer.clone())?;
         Ok(layer)
     };

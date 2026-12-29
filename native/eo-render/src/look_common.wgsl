@@ -142,7 +142,7 @@ struct Look {
     // 59-62 sun tile size, axes and clip origins. 63-70 packed page addresses.
     // 71-82 (`--real-windows`) the kinds of window glass (glass_types.rs), two rows each.
     // 83-84 (`--open-windows`, `--insect-screens`) the shares that are open and screened (window_openings.rs).
-    lx: array<vec4<f32>, 85>,
+    lx: array<vec4<f32>, 342>,
 };
 
 // Multi-volume interior lighting descriptor (interior_volumes.rs `InteriorVolume`, 128 B = 8 x vec4<f32>).
@@ -286,6 +286,36 @@ const LX_BIT_LIGHT_SHADOWS: u32 = 16u;
 const LX_BIT_HEADLIGHT_SHADOWS: u32 = 32u;
 const LX_BIT_LIT_FOG: u32 = 64u;
 const LX_BIT_SMOOTH_TIME: u32 = 128u;
+
+// Individual surfaces (surface_optics.rs). Zero means inherit the material.
+// Window keys are exact 32-bit integers. Cars use a frame-local index plus one.
+const OP_ON: bool = false;
+const OP_START: u32 = 83u;
+var<private> op_window: u32;
+var<private> op_car: vec2u;
+fn op_at(world: vec3f, key: u32, car: vec2u, pane: bool) -> u32 {
+    if (!OP_ON) { return 0u; }
+    let count = min(64u, u32(look.lx[OP_START].x));
+    for (var i = 0u; i < count; i++) {
+        let j = OP_START + 1u + i * 4u;
+        let a = look.lx[j];
+        let mode = u32(a.w);
+        if (!pane && mode >= 4u) { continue; }
+        switch (mode & 3u) {
+            case 1u: {
+                if (all(abs(world - a.xyz) <= look.lx[j + 1u].xyz)) { return j; }
+            }
+            case 2u: {
+                if (key == ((u32(a.x) << 16u) | u32(a.y))) { return j; }
+            }
+            case 3u: {
+                if (all(car == vec2u(a.xy))) { return j; }
+            }
+            default: {}
+        }
+    }
+    return 0u;
+}
 
 // Unlike feature switches this is a per-view coordinate-space marker.
 fn lk_regional_view() -> bool {

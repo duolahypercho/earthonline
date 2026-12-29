@@ -1150,7 +1150,7 @@ fn glb_model(out: &mut Out, repo: &std::path::Path, js: &JsProps, name: &str, id
         let sockets = crate::props_lib::luminaire_sockets(&crate::props_lib::glow_parts(&g));
         sockets.first().map(|(_, [kind, area, height, share])| [*kind, *area, *height + base, *share])
     });
-    let has_part_tags = crate::pbr_pipeline::tag_materials()
+    let has_part_tags = (crate::pbr_pipeline::tag_materials() || crate::surface_optics::enabled())
         && g.parts
             .iter()
             .any(|(pn, _, _)| surface_tag_for_material(pn) != SURFACE_TAG_GENERIC || wear_tier_for_material(pn) != 0);

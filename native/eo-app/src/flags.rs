@@ -198,6 +198,8 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         },
         "furnished_rooms":eo_render::furnished_rooms::status(),
         "agents":agents,
+        "surface_optics":eo_render::surface_optics::enabled(),
+        "mirrored_windows_requested":eo_render::mirrored_windows::on(),
         "glass_by_material":renderer.glass_runs_status(),
         "light_by_cause":eo_render::light_by_cause::status(),
         "light_field_link_history":renderer.light_field_link_history(),
