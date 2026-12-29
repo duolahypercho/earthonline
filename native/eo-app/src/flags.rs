@@ -24,6 +24,7 @@ pub(crate) const RENDERER_KILLS: &[&str] = &[
 
 pub(crate) fn renderer_override(flag: &str, look: &mut LookOptions) -> bool {
     match flag {
+        "--no-atlas2" => look.facade &= !eo_render::facade::RUN_ATLAS2,
         "--no-probe" => look.facade &= !eo_render::facade::RUN_PROBE,
         "--no-probe-defer" => look.facade &= !eo_render::facade::RUN_PROBE_DEFER,
         _ => return RENDERER_KILLS.contains(&flag),

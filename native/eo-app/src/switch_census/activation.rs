@@ -79,6 +79,11 @@ fn process_options() -> Vec<(&'static str, bool)> {
         ("train-boarding", eo_player::train_cab::on()),
         ("wire-gauge", eo_props::overhead::wire_gauge()),
         ("wire-junctions", eo_props::overhead::wire_junctions()),
+        ("sign-legends", eo_props::overhead::sign_legends()),
+        ("even-sign-strokes", eo_props::sign_atlas::art::even_strokes()),
+        ("muni-livery", eo_render::agents::muni_livery()),
+        ("prop-inventory", eo_props::inventory::capture_inventory()),
+        ("record-heights", eo_landmarks::features::record_heights()),
     ];
     values.extend(crate::agents::street_options());
     values.extend(crate::car_full::switches().map(|(name, _, read)| (name, read())));
@@ -454,6 +459,9 @@ pub(super) fn profile(start: &[String]) -> Result<Value> {
             "ped-posts-from-signals" => eo_props::furniture::set_ped_posts_from_signals(on),
             "standpipes-from-facades" => eo_props::furniture::set_standpipes_from_facades(on),
             "wire-junctions" => eo_props::overhead::set_wire_junctions(on),
+            "prop-inventory" => eo_props::inventory::set_capture_inventory(on),
+            "record-heights" => eo_landmarks::features::set_record_heights(on),
+            "sign-legends" | "even-sign-strokes" | "muni-livery" => assert!(crate::site_options::art_switch(&flag)),
             _ => anyhow::ensure!(crate::street_geometry_switch(&flag) || crate::kit_look_switch(&flag) || crate::agents::life_switch(&flag)
                 || eo_player::train_cab::accepts(&flag), "no reset for {name}"),
         }
@@ -834,6 +842,41 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_bus_and_atlas_choices_reach_the_art_builders_in_every_launch_mode() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::sign_bus_and_atlas_choices_reach_the_art_builders_in_every_launch_mode", || {
+            let read = |words: &str| {
+                let line = words.split_whitespace().map(String::from).collect::<Vec<_>>();
+                profile(&line).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look", "--ui", "--connect local", ""] {
+                for on in [false, true] {
+                    let switches = if on {
+                        "--no-muni-livery --muni-livery --no-sign-legends --sign-legends --no-even-sign-strokes --even-sign-strokes"
+                    } else {
+                        "--muni-livery --no-muni-livery --sign-legends --no-sign-legends --even-sign-strokes --no-even-sign-strokes --no-atlas2"
+                    };
+                    let active = read(&format!("{mode} {switches}"));
+                    assert_eq!(eo_props::overhead::sign_legends(), on, "{mode}");
+                    assert_eq!(eo_props::sign_atlas::art::even_strokes(), on, "{mode}");
+                    assert_eq!(eo_render::agents::muni_livery(), on, "{mode}");
+                    for key in ["even-sign-strokes", "sign-legends", "muni-livery", "atlas2"] {
+                        assert_eq!(active[key], on, "{mode} {key}");
+                    }
+                }
+                let clean = read(mode);
+                assert_eq!(clean["muni-livery"], false);
+                assert_eq!(clean["even-sign-strokes"], true);
+                assert_eq!(clean["sign-legends"], true);
+            }
+            let proof = read("--play-look --prop-inventory --record-heights");
+            for key in ["prop-inventory", "record-heights"] {
+                assert_eq!(proof[key], true);
+                assert_eq!(read("--play")[key], false);
+            }
+        });
+    }
 
     #[test]
     fn native_launch_values_preserve_cove_dependencies_and_independent_lighting() {

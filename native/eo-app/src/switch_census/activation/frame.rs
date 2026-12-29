@@ -27,6 +27,7 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     let scene_lights = args.look.radiance_cache || args.look.restir_di || lighting.pt_restir_di
         || lighting.sharc || lighting.path_trace;
     let options = [
+        ("atlas2", args.look.facade & eo_render::facade::RUN_ATLAS2 != 0),
         ("rt-dynamic-lights", eo_render::rt_dynamic_lights::resolve_rt_dynamic_lights(
             raw, scene_lights, args.look.rt_local_lights,
         )),
@@ -42,17 +43,6 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
         ("palm-leaf-light", truth.palm_leaf_light),
         ("lamp-glow", last_switch_in(raw, "lamp-glow") != Some(false)),
         ("cinematic-surfaces", asked("cinematic-surfaces") && allows("--no-cinematic-surfaces")),
-        ("ao-chain", asked("ao-chain")),
-        ("fast-ray-structures", asked("fast-ray-structures")),
-        ("trusted-loops", asked("trusted-loops")),
-        ("drop-replaced-light", asked("drop-replaced-light")),
-        ("idle-lamp-maps-rest", asked("idle-lamp-maps-rest")),
-        ("keep-sun-pages", asked("keep-sun-pages")),
-        ("shadow-draw-bounds", asked("shadow-draw-bounds")),
-        ("light-field-link-history", asked("light-field-link-history")),
-        ("light-samples", asked("light-samples")),
-        ("probe-aim-rays", asked("probe-aim-rays")),
-        ("stable-shadows", asked("stable-shadows")),
         ("probe", probe),
         ("probe-defer", probe && args.look.facade & eo_render::facade::RUN_PROBE_DEFER != 0),
         ("cache", cache),

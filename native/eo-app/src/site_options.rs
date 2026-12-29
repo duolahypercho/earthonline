@@ -16,6 +16,16 @@ pub(crate) const SWITCHES: &[&str] = &[
     eo_landmarks::features::PLAZA_SURVEYS_SWITCH,
 ];
 
+pub(crate) fn art_switch(flag: &str) -> bool {
+    match flag {
+        "--no-sign-legends" | "--sign-legends" => eo_props::overhead::set_sign_legends(flag == "--sign-legends"),
+        "--no-even-sign-strokes" | "--even-sign-strokes" => eo_props::sign_atlas::art::set_even_strokes(flag == "--even-sign-strokes"),
+        "--muni-livery" | "--no-muni-livery" => eo_render::agents::set_muni_livery(flag == "--muni-livery"),
+        _ => return false,
+    }
+    true
+}
+
 pub(crate) fn apply(raw: &[String]) {
     let has = |flag: &str| raw.iter().any(|arg| arg == flag);
     roof_colours::set_enabled(!has("--no-roof-colours"));

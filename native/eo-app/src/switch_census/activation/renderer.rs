@@ -2,6 +2,24 @@
 //! A launch choice describes configuration. The live survey reports device,
 //! pipeline and scene eligibility separately.
 const PAIRS: &[[&str; 2]] = &[
+    eo_render::ao_chain::SWITCHES,
+    eo_render::city_bins::old_light::SWITCHES,
+    eo_render::fence_boards::SWITCHES,
+    eo_render::lamp_maps_rest::SWITCHES,
+    eo_render::light_field::HISTORY_SWITCHES,
+    eo_render::pipeline_threads::ARCHIVE_SWITCHES,
+    eo_render::pipeline_threads::LOOP_SWITCHES,
+    eo_render::pipeline_threads::RAY_STRUCTURE_SWITCHES,
+    eo_render::rest_order::SWITCHES,
+    eo_render::settled_uniforms::SWITCHES,
+    eo_render::shadow_bounds::SWITCHES,
+    ["--cladding-finish", "--no-cladding-finish"],
+    ["--cluster-view", "--no-cluster-view"],
+    ["--keep-sun-pages", "--no-keep-sun-pages"],
+    ["--light-samples", "--no-light-samples"],
+    ["--probe-aim-rays", "--no-probe-aim-rays"],
+    ["--stable-shadows", "--no-stable-shadows"],
+    ["--surface-lighting", "--no-surface-lighting"],
     eo_render::agents::PEOPLE_RECEIVER_SWITCHES,
     eo_render::agents::depth_first::SWITCHES,
     eo_render::bounce_by_ray::SWITCHES,
@@ -134,7 +152,7 @@ mod tests {
                     cmd.args(if order == "on" { [off, on] } else { [on, off] });
                 }
                 if order == "off" {
-                    cmd.args(crate::flags::RENDERER_KILLS).args(["--no-probe", "--no-probe-defer"]);
+                    cmd.args(crate::flags::RENDERER_KILLS).args(["--no-probe", "--no-probe-defer", "--no-atlas2"]);
                 }
                 let output = cmd.output().unwrap();
                 let out = String::from_utf8_lossy(&output.stdout);
@@ -149,7 +167,7 @@ mod tests {
         for &kill in crate::flags::RENDERER_KILLS {
             assert_eq!(row[&kill[5..]], order == "on", "{kill}");
         }
-        for key in ["probe", "probe-defer"] {
+        for key in ["probe", "probe-defer", "atlas2"] {
             assert_eq!(row[key], order == "on", "{key}");
         }
         assert_eq!(eo_render::alloc::VmBlocks::on(), cfg!(target_os = "macos") && order == "on");
@@ -157,6 +175,12 @@ mod tests {
             assert_eq!(row[&on[2..]], order == "on", "{on} {order}");
         }
         for (key, actual) in [
+            ("fast-ray-structures", eo_render::pipeline_threads::fast_ray_structures()),
+            ("trusted-loops", eo_render::pipeline_threads::trusted_loops()),
+            ("rest-far-last", eo_render::rest_order::on()),
+            ("fence-boards-vary", eo_render::fence_boards::on()),
+            ("shadow-draw-bounds", eo_render::shadow_bounds::asked()),
+            ("keep-sun-pages", eo_render::shadow_bounds::keep::asked()),
             ("motion-bounds", eo_render::counted::MotionBounds::wanted()),
             ("cut-window", eo_render::counted::CutWindow::wanted()),
             ("turn-memory", eo_render::counted::TurnMemory::wanted()),
