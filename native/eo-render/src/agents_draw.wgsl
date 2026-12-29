@@ -18,7 +18,7 @@ const AG_M_REVERSE: u32 = 16384u;
 const AG_M_REFLEX: u32 = 128u;
 const AG_M_ATLAS: u32 = 32768u;
 // eo-agents automotive.rs `M_MARKER`: a truck's steady amber front marker.
-const AG_M_MARKER: u32 = 262144u;
+const AG_M_MARKER: u32 = 67108864u;
 // eo_agents AGENT_IN_BORE, BORE_DEPTH_SHIFT, BORE_DEPTH_QUANT (agents.rs tests them):
 // a car in a tunnel's bore and how far in from its portal.
 const AG_IN_BORE: u32 = 262144u;

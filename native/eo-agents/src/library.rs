@@ -35,7 +35,7 @@ pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
-pub const COOK_VERSION: u32 = 16; // -> 16 (cache the neutral motion rig and attach private meshes after loading)
+pub const COOK_VERSION: u32 = 17; // Distinguish commercial paint, marker lamps and dyed cloth.
 // -> 15 (drawn dial faces in place of mesh marks, a screen by its profile's place)
 // -> 14 (drawn dial faces behind needles without a print)
 // -> 12 (the cockpit table carries the screens, whole cabins are split into parts)
@@ -2945,6 +2945,19 @@ pub fn read_cache(path: &Path) -> Result<Library> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_cache_distinguishes_paint_and_markers_from_private_cloth() {
+        let mut lib = Library::default();
+        lib.vertices.push(AgentVertex::default());
+        lib.materials.push(AgentMaterial::default());
+        for flag in [crate::automotive::M_COMMERCIAL, crate::automotive::M_MARKER] {
+            lib.materials[0].flags = flag;
+            check_cache(&lib).unwrap();
+            lib.materials[0].flags |= crate::M_RESIDENT_DYE;
+            assert!(check_cache(&lib).is_err());
+        }
+    }
 
     #[test]
     fn shared_cache_keeps_motion_and_refuses_private_state_before_writing() {

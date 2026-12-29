@@ -562,6 +562,7 @@ mod tests {
         set.bind("VehicleTaillamp@marker-orange", &mut marker);
         set.bind("VehicleTaillamp", &mut tail);
         assert_eq!(marker.flags & (M_TAIL | M_MARKER), M_MARKER);
+        assert_eq!(marker.flags & M_COMMERCIAL, 0);
         assert_eq!(tail.flags & (M_TAIL | M_MARKER), M_TAIL);
         // J578 amber: green well over blue and a fair share of red, where the tail's red has next to none
         let [r, g, b, _] = marker.emissive;

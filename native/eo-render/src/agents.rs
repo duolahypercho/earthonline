@@ -6127,6 +6127,17 @@ mod tests {
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap();
     }
 
+    #[test]
+    fn marker_lamps_and_commercial_finish_have_distinct_shader_flags() {
+        use eo_agents::automotive::{M_COMMERCIAL, M_MARKER};
+        let source = crate::wgsl!("agents_draw.wgsl");
+        for (name, flag) in [("MARKER", M_MARKER), ("COMMERCIAL", M_COMMERCIAL)] {
+            assert!(source.contains(&format!("const AG_M_{name}: u32 = {flag}u;")));
+        }
+        assert_eq!(super::car_split::LAMP_FLAGS & M_COMMERCIAL, 0);
+        assert_ne!(super::car_split::LAMP_FLAGS & M_MARKER, 0);
+    }
+
     /// (`--skin-real`) every one of its places is found, and the module validates with it.
     #[test]
     fn the_real_skin_compiles_in() {
