@@ -28,10 +28,11 @@ def main(archive):
                 command = [str(bundle / launcher), '--dry-run']
         preview = subprocess.run(command, cwd=bundle, check=True, stdout=subprocess.PIPE, text=True)
         print(preview.stdout, end='')
-        for name in ('people', 'people-motions', 'people-styles', 'radio'):
-            if not any(line.startswith(name + ': ') and ' files pinned by ' in line
-                       for line in preview.stdout.splitlines()):
-                raise SystemExit(f'{name} was missing from the release installation preview')
+        planned = {line.partition(': ')[0] for line in preview.stdout.splitlines()
+                   if ' files pinned by ' in line}
+        expected = {'people-motions', 'people-styles', 'radio'}
+        if planned != expected:
+            raise SystemExit(f'vehicle installation preview expected {sorted(expected)}, got {sorted(planned)}')
         if (bundle / 'external').exists():
             raise SystemExit('an installation preview must leave the release data untouched')
 
