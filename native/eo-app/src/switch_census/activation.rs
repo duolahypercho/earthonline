@@ -119,6 +119,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         let on = crate::drive_switches::resolve(raw, row.name);
         result.insert(row.name.to_owned(), on);
     }
+    let all_driving = eo_data::drive_next::SWITCHES.iter().all(|row| result[row.name]);
+    result.insert("drive-next".into(), all_driving);
     result.extend(eo_render::natural_sky::launch_options(raw)
         .chain(eo_render::water::underwater_options(raw))
         .chain(eo_render::far_wear::launch_options(raw))
@@ -210,7 +212,11 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let facade = args.play_globals.as_ref().is_some_and(|g| g.facade_defaults());
     let mirrors = eo_render::rt_reflect::mirror::launched_in(raw);
     let (layers, turf) = eo_render::landmarks::lawn_options(raw);
-    let trains = result.get("subway").copied().unwrap_or(false) && last_switch_in(raw, "trains") != Some(false);
+    let station = crate::SubwayFlags::from_args(raw);
+    let subway = *result.entry("subway".into()).or_insert(station.subway);
+    let art = *result.entry("subway-art".into()).or_insert(station.subway_art);
+    result.extend(crate::trains::launch_options(raw, subway)
+        .chain(crate::map_pois::launch_options(raw)).map(|(name, on)| (name.to_owned(), on)));
     let material_res = crate::cc0_resolution(raw).ok().flatten().unwrap_or(eo_assets::cc0::MATERIAL_RES);
     use crate::quality::{NPC_HERO_MASK, NPC_LIFE_SIM_MASK};
     let hero = args.npc.hero_features();
@@ -222,7 +228,14 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let pages = shared && last_switch_in(raw, "nanite-pages") == Some(true);
     let lod = pages && last_switch_in(raw, "nanite-lod") == Some(true);
     for (name, on) in [
-        ("trains", trains),
+        ("station-textures", subway && art && !raw.iter().any(|s| s == "--no-station-textures")),
+        ("running-escalators", subway && station.running_escalators),
+        ("lift-interior", subway && station.lift_interior),
+        ("well-daylight", subway && station.well_daylight),
+        ("rail-tunnel-filter", !raw.iter().any(|s| s == "--no-rail-tunnel-filter")),
+        ("ferry-photo-frontage", !raw.iter().any(|s| s == eo_landmarks::features::FERRY_PHOTO_FRONTAGE_SWITCH)),
+        ("car-detail", args.car_detail > 0),
+        ("bus-livery", last_switch_in(raw, "bus-livery") == Some(true)),
         ("measured-defaults", last_switch_in(raw, "measured-defaults") == Some(true)),
         ("car-full", last_switch_in(raw, "car-full") == Some(true)),
         ("car-sharp-reflections", mirrors),
@@ -230,8 +243,6 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("car-rt-maps-sealed", eo_render::agents::car_maps_sealed_in(raw)),
         ("wheel-blur", eo_render::wheel_blur::launched_in(raw, facade)),
         ("wheel-disc", eo_render::wheel_blur::disc_in(raw)),
-        ("muni-lrv4", trains && last_switch_in(raw, "muni-lrv4") == Some(true)),
-        ("rail-riders", trains && last_switch_in(raw, "rail-riders") != Some(false)),
         ("window-depth", last_switch_in(raw, "window-depth").unwrap_or(facade)),
         ("pane-leaf-depth", eo_render::pane_mirror::depth_asked(raw)),
         ("pane-past-stand-ins", last_switch_in(raw, "pane-past-stand-ins") != Some(false)),
@@ -367,7 +378,7 @@ pub(super) fn profile(start: &[String]) -> Result<Value> {
     let (args, play) = match start.first().map(String::as_str) {
         Some("--play") => crate::play::census_start(&mut raw),
         Some("--ui") => crate::ui::census_start(&raw).map(|a| (a, Values::new())),
-        Some("--connect") => crate::net::census_start(&raw).map(|a| (a, Values::new())),
+        Some("--connect") => crate::net::census_start(&raw),
         _ => crate::parse_args_from(&raw).map(|a| (a, Values::new())),
     }.with_context(|| format!("resolve fresh profile {start:?}"))?;
     // The real binary applies these before running the selected mode.
@@ -435,13 +446,26 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("boat-interiors", &["boat-motion"]);
     needs.insert("drive-boat", &["boat-motion"]);
     needs.insert("trains", &["subway"]);
+    needs.insert("station-textures", &["subway", "subway-art"]);
+    for name in ["running-escalators", "lift-interior", "well-daylight"] {
+        needs.insert(name, &["subway"]);
+    }
+    for (name, _) in crate::trains::launch_options(&[], true) {
+        if name != "trains" {
+            needs.insert(name, &["trains"]);
+        }
+    }
+    needs.insert("rail-gestures", &["rail-riders"]);
+    for (name, _) in crate::map_pois::launch_options(&[]) {
+        if name != "map-pois" {
+            needs.insert(name, &["map-pois"]);
+        }
+    }
     needs.insert("garage-lights", &["garage-structures"]);
     needs.insert("garage-excavation", &["garage-structures"]);
     needs.insert("garage-arrows", &["garage-deck-finish"]);
     needs.insert("garage-bays", &["garage-deck-finish", "garage-pillars"]);
     needs.insert("garage-enclosure", &["garage-deck-fill"]);
-    needs.insert("rail-riders", &["trains"]);
-    needs.insert("muni-lrv4", &["trains"]);
     needs.insert("sward-light", &["turf-sward"]);
     needs.insert("bridge-wire-sky", &["bridge-wires"]);
     for name in ["paint-weathering", "concrete2", "leg-cells", "gg-matte"] {
@@ -501,7 +525,8 @@ pub(super) fn profiles() -> Result<Value> {
     }
     needs.insert("strand-depth-order", &["strand-hair"]);
     needs.insert("hair-break", &["people-variety"]);
-    Ok(json!({"profiles": profiles, "prerequisites": needs, "aliases": {"car-door-animation": "vehicle-entry"}}))
+    Ok(json!({"profiles": profiles, "prerequisites": needs,
+        "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
 
 pub(super) fn summary(raw: &[String]) -> String {
@@ -516,6 +541,57 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rail_and_map_reports_follow_the_mode_and_available_service() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::rail_and_map_reports_follow_the_mode_and_available_service", || {
+            let read = |mode: &str, extra: &str| {
+                let line: Vec<_> = mode.split_whitespace().chain(extra.split_whitespace()).map(String::from).collect();
+                profile(&line).unwrap()["resolved"].take()
+            };
+            let service = ["trains", "trains-cache", "train-patina", "rail-riders", "rail-gestures", "rail-terminal",
+                "central-subway", "rail-entrances", "rail-cabin", "rail-destinations", "mission-stations",
+                "rail-information", "rail-glazing"];
+            for mode in ["--play", "--play-look", "--ui", "--connect local"] {
+                let full = read(mode, "--subway --subway-art --map-palette-signal");
+                let stations = read(mode, "--subway --subway-art --no-trains --rail-riders --rail-gestures");
+                let no_art = read(mode, "--subway --no-subway-art --no-rail-riders --no-map-pois");
+                for k in service {
+                    assert_eq!(full[k], true, "{mode} {k}");
+                    assert_eq!(stations[k], false, "{mode} {k}");
+                }
+                for k in ["running-escalators", "lift-interior", "well-daylight", "station-textures"] {
+                    assert_eq!(stations[k], true, "{mode} {k}");
+                }
+                for k in ["map-pois", "map-rail-lines", "map-places", "map-station-icons", "map-layers",
+                    "map-declutter", "map-walk-time", "map-hide-lines", "map-palette-signal"] {
+                    assert_eq!(full[k], true, "{mode} {k}");
+                    assert_eq!(no_art[k], false, "{mode} {k}");
+                }
+                assert_eq!(full["map-palette-harbor"], false);
+                assert_eq!(no_art["rail-cabin"], true);
+                for k in ["station-textures", "rail-riders", "rail-gestures"] {
+                    assert_eq!(no_art[k], false, "{mode} {k}");
+                }
+                let off = read(mode, "--no-subway --trains --subway-art --no-map-rail-lines --map-palette-glass");
+                for k in ["trains", "rail-cabin", "well-daylight", "station-textures", "map-rail-lines"] {
+                    assert_eq!(off[k], false, "{mode} {k}");
+                }
+                assert_eq!(off["map-palette-glass"], true);
+                assert_eq!(off["map-station-icons"], true);
+            }
+            for mode in ["--play", "--connect local"] {
+                assert_eq!(read(mode, "--subway")["spawn-subway"], false);
+                assert_eq!(read(mode, "--embarcadero")["spawn-subway"], true);
+                assert_eq!(read(mode, "--spawn-subway --no-embarcadero")["spawn-subway"], false);
+                assert_eq!(read(mode, "--drive-next")["drive-next"], true);
+                let custom = read(mode, "--drive-next --no-car-hud");
+                assert_eq!(custom["drive-next"], false);
+                assert_eq!(custom["car-hud"], false);
+                assert_eq!(custom["car-sound"], true);
+            }
+        });
+    }
 
     #[test]
     fn coastal_controls_follow_local_terrain_and_the_shared_water_mask() {

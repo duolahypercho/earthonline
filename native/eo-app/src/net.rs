@@ -361,10 +361,11 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
     parse(&["--connect".to_string(), "local".to_string(), name.to_string()]).map(|_| ())
 }
 
-pub(crate) fn census_start(raw: &[String]) -> Result<Args> {
+pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census::activation::Values)> {
     let (args, opts) = parse(raw)?;
     apply_window_damage(raw, opts.mode);
-    Ok(args)
+    let at_station = opts.spawn.is_none() && opts.subway_spawn;
+    Ok((args, [("spawn-subway".to_owned(), at_station)].into_iter().collect()))
 }
 
 fn apply_window_damage(raw: &[String], mode: Mode2) {
