@@ -68,6 +68,16 @@
   },
   {
     "features": [
+      "aged-signs"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Allow the user to inspect aged sign faces with the street finish.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#anamorphic_optics_pbr_and_aged_signs_stay_opt_in_in_play_look_with_switches"
+  },
+  {
+    "features": [
       "agents"
     ],
     "owner": "eo-agents",
@@ -200,6 +210,16 @@
     "condition": "",
     "reason": "The geometry pipeline selects detail and tests visibility in both play and capture.",
     "test": "native/eo-app/src/switch_census/activation.rs#material_profiles_match_the_applied_pipeline_in_play_and_capture"
+  },
+  {
+    "features": [
+      "auto-merge"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "The street layout planner finds a qualifying pair.",
+    "reason": "Close a short gap between converging dead ends without joining unrelated roads.",
+    "test": "native/eo-streetscape/tests/topology_phase1.rs#auto_merge_closes_converging_dead_end_kerb_gap_and_respects_kill_switch"
   },
   {
     "features": [
@@ -379,6 +399,36 @@
   },
   {
     "features": [
+      "bike-lane-green"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "The surveyed street includes a marked cycle lane.",
+    "reason": "Mark the designated cycle lane in green.",
+    "test": "native/eo-app/src/play.rs#play_kill_switches_and_quality_override_defaults"
+  },
+  {
+    "features": [
+      "bike-separators"
+    ],
+    "owner": "eo-street",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Compare the surveyed cycle lane separators where they are present.",
+    "test": "native/eo-app/src/play.rs#bike_separators_are_opt_in_and_last_switch_wins"
+  },
+  {
+    "features": [
+      "bikeways"
+    ],
+    "owner": "eo-street",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The cycle lanes follow the surveyed network.",
+    "test": "native/eo-street/tests/bikeways.rs#folsom_bikeways_follow_the_network"
+  },
+  {
+    "features": [
       "black-point-intertidal"
     ],
     "owner": "eo-app",
@@ -512,6 +562,16 @@
     "condition": "Applies in local play when the collision world supplies the matching bodies.",
     "reason": "The driving controller uses the vehicle shape and responds to moving vehicles and roadside objects.",
     "test": "native/eo-app/src/switch_census/activation.rs#driving_profiles_match_the_controller_and_keep_explicit_overrides"
+  },
+  {
+    "features": [
+      "brick-tone"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Compare brick and concrete at their measured reflectance.",
+    "test": "native/eo-render/src/street_pbr.rs#brick_tone_matches_the_measurement"
   },
   {
     "features": [
@@ -1725,6 +1785,16 @@
   },
   {
     "features": [
+      "driveway-cuts"
+    ],
+    "owner": "eo-street",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Cut a drop at the surveyed driveway according to the applicable street table.",
+    "test": "native/eo-streetscape/tests/driveway_cuts.rs#worldwide_rulebooks_driveway_cuts_zero_error_across_all_four_jurisdictions"
+  },
+  {
+    "features": [
       "dry-ground"
     ],
     "owner": "eo-landmarks",
@@ -1911,6 +1981,16 @@
   },
   {
     "features": [
+      "far-walk-yield"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "A coarse and a detailed street tile meet.",
+    "reason": "Keep coarse paving clear of the near footway.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_profiles_follow_the_builders_and_reset_each_inherited_choice"
+  },
+  {
+    "features": [
       "fern-pinnae"
     ],
     "owner": "eo-render",
@@ -1982,6 +2062,18 @@
     "condition": "Requires a planned street frontage.",
     "reason": "The walk, path and building front follow the site's ground and material choices.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "fit-name-blades",
+      "sign-art-fallback",
+      "signal-corridor-finishes"
+    ],
+    "owner": "eo-props",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Use the layout's mast finish, size the name blades for the available space and supply procedural art when required.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_profiles_follow_the_builders_and_reset_each_inherited_choice"
   },
   {
     "features": [
@@ -2900,6 +2992,16 @@
   },
   {
     "features": [
+      "kit-wall-feet"
+    ],
+    "owner": "eo-kit",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Extend the base course with the detailed kit and the layout planner. A lean kit omits it.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_profiles_follow_the_builders_and_reset_each_inherited_choice"
+  },
+  {
+    "features": [
       "knoll-ground"
     ],
     "owner": "eo-landmarks",
@@ -3000,6 +3102,16 @@
     "condition": "Inspect a mirror and a rough floor under a single lamp.",
     "reason": "A reflected source should contribute once.",
     "test": "native/eo-render/src/lamps_once.rs#lamps_once_mirrors_leave_a_rough_floor_no_spots"
+  },
+  {
+    "features": [
+      "lane-wear"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Inspect wear along the cycle lane.",
+    "test": "native/eo-render/src/street_pbr.rs#lane_wear_model_matches_the_measurement"
   },
   {
     "features": [
@@ -3324,6 +3436,27 @@
   },
   {
     "features": [
+      "market-brick"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "The paving survey identifies brick.",
+    "reason": "Keep brick on the mapped corridor.",
+    "test": "native/eo-app/src/play.rs#market_brick_is_a_play_default_with_its_kill_switch"
+  },
+  {
+    "features": [
+      "matte-lane-paint",
+      "white-posts"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Allow the layout comparison to use white posts and a matte paint finish.",
+    "test": "native/eo-app/src/play.rs#interactive_play_enables_full_metal_safe_aaa_stack"
+  },
+  {
+    "features": [
       "matte-wheel-paths",
       "plaza-setts",
       "walk-relief"
@@ -3415,6 +3548,17 @@
     "condition": "Compare a low light with open and occluded surfaces.",
     "reason": "Small-scale occlusion can combine with the normal map and contact term.",
     "test": "native/eo-render/src/micro_shadow.rs#occluded_surface_darkens_under_a_low_light"
+  },
+  {
+    "features": [
+      "midblock-crossings",
+      "survey-parking"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "The street has surveyed parking or a marked crossing.",
+    "reason": "Respect the surveyed parking strips and crossing points.",
+    "test": "native/eo-street/tests/street_survey.rs#folsom_parking_and_midblock_crossing_from_the_survey"
   },
   {
     "features": [
@@ -3732,6 +3876,16 @@
   },
   {
     "features": [
+      "pad-cap-hull"
+    ],
+    "owner": "eo-street",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Inspect the support under junction pads.",
+    "test": "native/eo-app/src/play.rs#play_accepts_the_street_layout_switches"
+  },
+  {
+    "features": [
       "paint-weather"
     ],
     "owner": "eo-render",
@@ -3895,6 +4049,38 @@
     "condition": "Verify temporal stability, glass, water, fallback and the hardware ray budget.",
     "reason": "The traced reference and interactive variants need their own history and a supported device.",
     "test": "native/eo-render/src/rt_composite.rs#path_trace_composite_only_with_its_switch"
+  },
+  {
+    "features": [
+      "pavement-age",
+      "road-wear"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Select traffic wear and survey age separately. The benchmark records the renderer's choices.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_profiles_follow_the_builders_and_reset_each_inherited_choice"
+  },
+  {
+    "features": [
+      "pavement-distress",
+      "sf-street-profiles"
+    ],
+    "owner": "eo-street",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Inspect the local street profiles and distress reports. Disabling the street material also stops distress.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_profiles_follow_the_builders_and_reset_each_inherited_choice"
+  },
+  {
+    "features": [
+      "pavement-repairs"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "The street builder has a repair record. Connected play keeps the shared geometry.",
+    "reason": "Match pavement geometry across replay and live driving.",
+    "test": "native/eo-app/src/play/trace.rs#replay_checks_the_recorded_pavement_geometry"
   },
   {
     "features": [
@@ -4390,6 +4576,16 @@
   },
   {
     "features": [
+      "procedural-signs"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "A layout has no surveyed sign at the required position.",
+    "reason": "Fill gaps in sign coverage with the rulebook signs.",
+    "test": "native/eo-props/src/lib.rs#streetscape_procedural_signs_fill_gaps_and_respect_kill_switch"
+  },
+  {
+    "features": [
       "props",
       "props2"
     ],
@@ -4543,6 +4739,16 @@
     "condition": "Requires traced reflections in a supported view.",
     "reason": "The reflection path draws from scene geometry with explicit handling of stand-ins.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "real-paving"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Use the measured paving treatment when comparing street layouts.",
+    "test": "native/eo-render/src/street_pbr.rs#real_paving_shaders_validate_on_and_off"
   },
   {
     "features": [
@@ -5068,6 +5274,16 @@
   },
   {
     "features": [
+      "sidewalk-blend"
+    ],
+    "owner": "eo-street",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Inspect the transition from footway to open terrain.",
+    "test": "native/eo-street/tests/sidewalk_ground_blend.rs#open_ground_sidewalk_blends_smoothly_to_edge_ground_without_undercut_or_dropoff"
+  },
+  {
+    "features": [
       "signal-light",
       "signal-spill",
       "signals"
@@ -5107,6 +5323,16 @@
     "condition": "",
     "reason": "A clear-sky fit is available as an explicit lighting choice.",
     "test": "native/eo-look/src/features.rs#the_sky_fit_is_off_unless_asked_and_the_last_switch_wins"
+  },
+  {
+    "features": [
+      "slab-pours"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Inspect sidewalk slabs with the variation across separate pours.",
+    "test": "native/eo-render/src/street_pbr.rs#slab_pours_model_matches_the_measurement"
   },
   {
     "features": [
@@ -5265,6 +5491,17 @@
   },
   {
     "features": [
+      "street-glare",
+      "street-wear"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Select asphalt sheen and surface distress separately under the shared material pass.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_controls_select_the_same_shader_bits_in_play_and_capture"
+  },
+  {
+    "features": [
       "street-pbr"
     ],
     "owner": "eo-app",
@@ -5285,6 +5522,26 @@
   },
   {
     "features": [
+      "street-survey"
+    ],
+    "owner": "eo-street",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Enable the four surveyed street controls together. A disabled member makes the group report partial coverage.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_profiles_follow_the_builders_and_reset_each_inherited_choice"
+  },
+  {
+    "features": [
+      "street-tapers"
+    ],
+    "owner": "eo-street",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Taper the kerb at a plain joint without a step.",
+    "test": "native/eo-street/tests/street_tapers.rs#plain_joints_taper_with_no_lip"
+  },
+  {
+    "features": [
       "street-trees",
       "tree-basins"
     ],
@@ -5293,6 +5550,69 @@
     "condition": "Requires surveyed street trees and an eligible planting surface.",
     "reason": "Street trees and their planting sites follow the inventory and quality selection.",
     "test": "native/eo-props/tests/tree_walk_room.rs#tree_walk_room_seats_the_valencia_row_under_the_street_survey"
+  },
+  {
+    "features": [
+      "streetscape"
+    ],
+    "owner": "eo-streetscape",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Select the street layout planner for a comparison with the current street surface.",
+    "test": "native/eo-sim/tests/streetscape_contract_e2e.rs#worldwide_streetscape_contracts_run_end_to_end_through_eo_sim_with_zero_errors"
+  },
+  {
+    "features": [
+      "streetscape-apron-ownership",
+      "streetscape-close-kerbs",
+      "streetscape-level-sections",
+      "streetscape-paint-over"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "The layout planner owns the cross section.",
+    "reason": "Use the layout planner's level sections, kerb closure, driveway ownership and paint order.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_profiles_follow_the_builders_and_reset_each_inherited_choice"
+  },
+  {
+    "features": [
+      "streetscape-far-lod"
+    ],
+    "owner": "eo-street",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Compare the far street representation without changing the near contract.",
+    "test": "native/eo-street/tests/streetscape_tile_seams.rs#streetscape_far_surface_world_avoids_streetscape_solves_and_honors_far_lod_switch"
+  },
+  {
+    "features": [
+      "streetscape-look"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Use the layout's street finish with the planner or select it independently.",
+    "test": "native/eo-render/src/street.rs#streetscape_look_shaders_validate_on_and_off"
+  },
+  {
+    "features": [
+      "streetscape-traffic-laws"
+    ],
+    "owner": "eo-streetscape",
+    "decision": "conditional",
+    "condition": "The planner supplies a traffic contract for the junction.",
+    "reason": "Preserve the movement rules at tile boundaries.",
+    "test": "native/eo-app/src/agents.rs#streetscape_2x2_tile_merge_from_preserves_traffic_laws_and_cross_tile_arcs"
+  },
+  {
+    "features": [
+      "streetscape-verge-banks"
+    ],
+    "owner": "eo-street",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Inspect verge banks where the layout steps down to open ground.",
+    "test": "native/eo-street/tests/surface.rs#streetscape_verge_banks_stay_off_the_paving_zero_pokes"
   },
   {
     "features": [
@@ -5408,6 +5728,16 @@
   },
   {
     "features": [
+      "surveyed-frontages"
+    ],
+    "owner": "eo-street",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Inspect the cut at a surveyed building frontage.",
+    "test": "native/eo-app/src/play.rs#surveyed_frontages_are_opt_in_and_last_switch_wins"
+  },
+  {
+    "features": [
       "surveyed-furniture"
     ],
     "owner": "eo-app",
@@ -5461,6 +5791,16 @@
     "condition": "The player is in deep enough water to swim.",
     "reason": "A swimmer can drift or glide between strokes.",
     "test": "native/eo-player/tests/swim_physics.rs#drift_does_not_start_a_stroke_and_a_swimmer_glides_after_a_pull"
+  },
+  {
+    "features": [
+      "switchback-streets"
+    ],
+    "owner": "eo-street",
+    "decision": "experimental",
+    "condition": "The first tile must meet its cook budget. Check handrails, level treads and seams on both roads.",
+    "reason": "Retain the existing switch while checking the new layout across tiles.",
+    "test": "native/eo-street/tests/switchback_streets.rs#real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end"
   },
   {
     "features": [
@@ -5817,6 +6157,16 @@
     "condition": "Requires an active virtual texture cache and a compatible surface pass.",
     "reason": "Texture page selection can use the resolved table and feedback from visible surfaces.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "walk-chroma"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Inspect the concrete tint against the measured paint.",
+    "test": "native/eo-render/src/weathering.rs#walk_chroma_tint_matches_the_measurement"
   },
   {
     "features": [
