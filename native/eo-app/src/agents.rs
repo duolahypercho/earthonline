@@ -109,16 +109,6 @@ pub static PEOPLE_GROUPS: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 /// on the zebras the street draws (eo-sim `NativeSource::with_zebras`).
 pub static PEOPLE_CROSSWALKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// `--people-near` (captures; main.rs sets it): a warmed card hides the
-/// simulated people only within `PEOPLE_NEAR_CLEAR_M` of its eye, not
-/// `WARM_CLEAR_M`: a crew holds traffic out of a shot, not the people on the
-/// walk round the camera.
-pub static PEOPLE_NEAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// (`--people-near`) the people hidden round a warmed card's eye: a person
-/// nearer than this (and their bounding radius) would fill a street lens's
-/// frame (a body 1.8 m tall is the whole height of a 30 degree frame at 3.4 m).
-pub const PEOPLE_NEAR_CLEAR_M: f32 = 4.0;
-
 /// `--people-windows` (with `--crowd`; main.rs sets it): a window-shopping
 /// stop only in front of a shop's window (eo-sim `RegionConfig::windows`).
 pub static PEOPLE_WINDOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -450,7 +440,7 @@ pub fn plaza_rings(root: &std::path::Path, sw: &eo_street::StreetWorld) -> Vec<(
 /// Minimum distance (m) from a capture camera eye (`--shots`, no player body
 /// present) within which random simulated pedestrians (never placed `extras`
 /// subjects or vehicles) are kept clear of the lens so a foreground back never
-/// fills the frame or hijacks autofocus DoF (matching `PEOPLE_NEAR_CLEAR_M = 4.0`).
+/// fills the frame or hijacks autofocus DoF.
 pub const SHOT_LENS_PERSON_CLEAR_M: f32 = 5.8;
 
 /// (`--train-boarding`) Whoever stands within a step of the player aboard moves
@@ -775,30 +765,6 @@ pub fn frontage_edges(city: &eo_data::City) -> Vec<eo_sim::native::FrontEdge> {
         }
     }
     out
-}
-
-/// (`--car-traffic`; off by default, the cards as before) The capture cards'
-/// streets as a player arriving there finds them (bench `--light-shots`):
-/// before each card is drawn the simulation is built again round its eye
-/// (`AgentRuntime::warm_traffic`, the game's own start: the network round
-/// the focus, its cars and walkers placed and run `WARMUP_STEPS` fixed
-/// steps), instead of the one built round the first view at start, which
-/// never moves while the cards are drawn and leaves their streets empty.
-static WARM_TRAFFIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// While a warmed card is drawn, simulated agents whose body comes within
-/// this of its eye are not drawn (no bus or walker filling the foreground:
-/// the card's subject stays in view, as a crew holds traffic out of a shot).
-pub const WARM_CLEAR_M: f32 = 8.0;
-/// How long a card waits for its simulation and the feed's first build.
-const WARM_WAIT_S: f64 = 120.0;
-
-/// `--car-traffic` / `--no-car-traffic`.
-pub fn set_warm_traffic(on: bool) {
-    WARM_TRAFFIC.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub fn warm_traffic_on() -> bool {
-    WARM_TRAFFIC.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// (`--car-density`; off by default, the JS pool as before) The traffic by
@@ -6467,7 +6433,6 @@ impl AgentRuntime {
                 // capture exclusions that filter the original feed below.
                 let hide = &self.hide_near;
                 let lib = self.lib.as_deref();
-                let near = !hide.is_empty() && PEOPLE_NEAR.load(Ordering::Relaxed);
                 let visible = |a: &GpuAgent| {
                     if lens_clear_on {
                         return !should_clear_lens_agent(a, focus, lib, SHOT_LENS_PERSON_CLEAR_M);
@@ -6475,10 +6440,8 @@ impl AgentRuntime {
                     if hide.is_empty() { return true; }
                     let model = lib.and_then(|l| l.models.get(a.model as usize));
                     let body = model.map_or(3., |m| m.radius * a.scale.max(1.));
-                    let person = near && model.is_some_and(|m| m.class == eo_agents::CLASS_PERSON);
                     !hide.iter().any(|(p, r)| {
-                        let clear = if person { r.min(PEOPLE_NEAR_CLEAR_M) } else { *r };
-                        (a.pos[0] - p[0]).hypot(a.pos[2] - p[2]) < clear + body
+                        (a.pos[0] - p[0]).hypot(a.pos[2] - p[2]) < *r + body
                     })
                 };
                 let ordered = !self.hide_people && self.hide_near.is_empty() && !lens_clear_on
@@ -7564,42 +7527,6 @@ impl AgentRuntime {
         let lib = self.lib.as_ref().ok_or_else(|| anyhow::anyhow!("player scale reference requires the agent library"))?;
         eo_agents::feed::player_body(lib, feet, yaw, 0.0, 0.0, f64::from(time))
             .ok_or_else(|| anyhow::anyhow!("a verified MetaHuman is required for player scale reference"))
-    }
-
-    /// (`--car-traffic`, captures) The simulation built again round `eye`
-    /// looking along `forward` (`restart_sim`: deterministic, the same
-    /// population every run) and waited on until the feed has drawn it; the
-    /// simulated agents within `WARM_CLEAR_M` of the eye hidden until
-    /// `hide_near` is cleared. Returns the vehicles and people it drew, or
-    /// None (nothing warmed: no simulation here, or not in time).
-    pub fn warm_traffic(&mut self, ctx: &GpuContext, renderer: &Renderer, world: &World, eye: Vec3, forward: Vec3, hour: f64) -> Option<(usize, usize)> {
-        if self.remote_mode || !self.opts.on {
-            return None;
-        }
-        self.traffic_hour = hour; // (`--car-density`) the card's own hour
-        let focus = Self::focus_of(eye, forward);
-        if self.opts.crowd {
-            // `--crowd`: the card's street at the card's hour (the restart starts the
-            // clock at `start_hour`; it was the run's start hour for every card).
-            self.start_hour = renderer.look.time_of_day();
-        }
-        self.restart_sim(world, focus, self.opts.density);
-        self.hide_near = vec![(eye.to_array(), WARM_CLEAR_M)];
-        let t = Instant::now();
-        while !self.startup_failed() && t.elapsed().as_secs_f64() < WARM_WAIT_S {
-            self.pump(ctx, renderer, focus, 0.0);
-            if let (Some(_), Some(last), Some(lib)) = (&self.sim, &self.last, &self.lib) {
-                let people = last.iter().filter(|a| lib.models.get(a.model as usize).is_some_and(|m| m.class == eo_agents::CLASS_PERSON)).count();
-                return Some((last.len() - people, people));
-            }
-            if self.startup_failed() {
-                eprintln!("agents: warmed traffic aborted after startup error ({:?})", self.errors);
-                return None;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        eprintln!("agents: the warmed traffic did not come in {WARM_WAIT_S:.0} s");
-        None
     }
 
     /// The camera as the simulation's focus: (x, z, view yaw atan2(dx, dz)).

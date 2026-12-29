@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn retired_unwired_controls_are_rejected_in_every_launch_mode() {
         let controls = ["camera-style", "haze-visibility", "sky-calibration",
-            "swash-line", "terminator-bias", "veg-scans"];
+            "swash-line", "terminator-bias", "veg-scans", "car-traffic", "people-near"];
         let names: Vec<_> = controls.iter().flat_map(|name|
             [format!("--{name}"), format!("--no-{name}")]).collect();
         let report = census(&names);

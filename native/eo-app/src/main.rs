@@ -1323,8 +1323,6 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                     a.look.sky.cloud_shadows = true;
                 }
             }
-            // capture-card simulated traffic warmup (agents.rs `warm_traffic`; off by default).
-            "--car-traffic" | "--no-car-traffic" => crate::agents::set_warm_traffic(s == "--car-traffic"),
             // opt-in living-city traffic incidents and emergency services (both OFF by default so baseline holds 0 collisions).
             "--traffic-incidents" | "--no-traffic-incidents" => crate::agents::set_traffic_incidents(s == "--traffic-incidents"),
             "--traffic-emergencies" | "--no-traffic-emergencies" => crate::agents::set_traffic_emergencies(s == "--traffic-emergencies"),
