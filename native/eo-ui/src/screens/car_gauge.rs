@@ -569,12 +569,18 @@ fn foot_plate(p: &mut Painter, r: Rect, radius: f32, col: Color) {
     p.outline(&pts, col);
 }
 
+/// Keep the whole marker on the map, including at a rounded corner.
+fn marker_bounds(map: Rect, radius: f32, inset: f32) -> (Rect, f32) {
+    (map.inset(inset, inset, inset, inset), (radius - inset).max(0.0))
+}
+
 /// The map: the streets round the car, the marked way, north, and under it a dark strip with
 /// the street's name (`place`), the next turn and the driver's health and armour. `shown` is how
 /// far the panel is in. On foot the same panel, at `speed_kph` 0.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph: bool, shown: f32, ex: f32, ey: f32) {
     let hs = c.hud;
+    let walking = c.context_hud && matches!(hs.mode, HudMode::OnFoot);
     let s = size(c.vp);
     let wide = width(s);
     let (x, y) = (ex, c.vp.h - ey - s);
@@ -598,7 +604,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     let car_at = [mid[0], mid[1] + hud::FOCAL_RATIO * mr.h * below.tan()];
     if let Some(route) = c.route {
         let line = minimap_points(&route.points, mid, mr.h, z, hs.player, hs.heading);
-        let w = s * 0.046;
+        let w = s * if walking { 0.030 } else { 0.046 };
         for run in runs(&line, mr.inset(3.0, 3.0, 3.0, 0.0)) {
             let run = rounded(run, w * 3.2);
             // the way, crisp in its dark edge
@@ -609,14 +615,18 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
 
     let k = s * 0.052;
     let car = |g: f32| [[0.0, -1.0 - g], [0.76 + g, 0.80 + g], [0.0, 0.38 + g * 0.8], [-0.76 - g, 0.80 + g]].map(|q| [car_at[0] + q[0] * k, car_at[1] + q[1] * k]);
-    p.outline(&car(0.26), rgba(5, 9, 15, 0.95));
-    p.outline(&car(0.0), dimmed(theme::hex(0xffffff), dim.max(0.86)));
+    if walking {
+        arrow(p, car_at[0], car_at[1], 0.0, k, IVORY, rgba(5, 9, 15, 0.95));
+    } else {
+        p.outline(&car(0.26), rgba(5, 9, 15, 0.95));
+        p.outline(&car(0.0), dimmed(theme::hex(0xffffff), dim.max(0.86)));
+    }
 
     // north rides the panel's edge line (under the map, the strip's line)
-    let edge = mr;
     let nr = (s * 0.043).max(7.5);
     let turned = -hs.heading;
-    let north = on_round(mid, edge, radius, turned);
+    let (edge, round) = marker_bounds(mr, radius, if walking { nr + 2.0 } else { 0.0 });
+    let north = on_round(mid, edge, round, turned);
     // the marked place: on the ground when it is in sight, else pinned to the same edge toward
     // it, giving way to north
     if let Some(to) = c.destination {
@@ -624,7 +634,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
         let room = mr.inset(gr + 3.0, gr + 3.0, gr + 3.0, gr + 3.0);
         let seen = minimap_points(&[to], mid, mr.h, z, hs.player, hs.heading)[0].filter(|q| room.contains(*q));
         let a = (to[0] - hs.player[0]).atan2(hs.player[1] - to[1]) - hs.heading;
-        let [gx, gy] = seen.unwrap_or_else(|| beside(mid, edge, radius, a, north, gr + nr + 2.0));
+        let [gx, gy] = seen.unwrap_or_else(|| beside(mid, edge, round, a, north, gr + nr + 2.0));
         for (q, col) in [(1.0, WAY_DARK), (0.84, dimmed(IVORY, dim.max(0.86))), (0.58, dimmed(WAY, dim))] {
             p.ellipse(gx, gy, gr * q, gr * q, 0.0, col);
         }
@@ -639,7 +649,8 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     let pad = (s * 0.062).round();
     let bar_h = (s * 0.030).round().max(5.0);
     let bar_y = y + s - bar_h - (s * 0.022).round().max(3.0);
-    let ty = (strip.y + bar_y) * 0.5 + 0.5;
+    let has_bars = hs.health < 0.999 || hs.armour > 0.0;
+    let ty = if walking && !has_bars { strip.y + strip.h * 0.5 } else { (strip.y + bar_y) * 0.5 + 0.5 };
     let t = (s * 0.064).max(12.0);
     let ts = st(Stack::HudSans, 600, t);
     // the next turn, right
@@ -770,6 +781,17 @@ mod tests {
         assert_eq!(speed_cells(36), (*b"036", 1));
         assert_eq!(speed_cells(104), (*b"104", 0));
         assert_eq!(speed_cells(4000), (*b"999", 0));
+    }
+
+    #[test]
+    fn walking_map_keeps_the_entire_marker_inside_at_every_heading() {
+        let map = map_rect(0.0, 0.0, 238.0);
+        let mid = [map.w * 0.5, map.h * 0.56];
+        let (edge, round) = marker_bounds(map, 5.0, 12.0);
+        for degrees in 0..360 {
+            let point = on_round(mid, edge, round, (degrees as f32).to_radians());
+            assert!(map.inset(11.0, 11.0, 11.0, 11.0).contains(point));
+        }
     }
 
     #[test]

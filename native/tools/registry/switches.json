@@ -58689,6 +58689,19 @@
    }
   },
   {
+   "name": "--context-hud",
+   "docs": [
+    "native/README.md"
+   ],
+   "parser": {
+    "main": "accepted",
+    "main_play_look": "accepted",
+    "play": "accepted",
+    "net": "unknown",
+    "ui": "accepted"
+   }
+  },
+  {
    "name": "--directional-visibility",
    "docs": [
     "native/README.md"
@@ -58998,6 +59011,19 @@
     "play": "accepted",
     "net": "accepted",
     "ui": "unknown"
+   }
+  },
+  {
+   "name": "--no-context-hud",
+   "docs": [
+    "native/README.md"
+   ],
+   "parser": {
+    "main": "accepted",
+    "main_play_look": "accepted",
+    "play": "accepted",
+    "net": "unknown",
+    "ui": "accepted"
    }
   },
   {

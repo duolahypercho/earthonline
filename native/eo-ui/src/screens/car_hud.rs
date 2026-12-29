@@ -92,8 +92,9 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     let pl = &c.settings.player;
     // "minimal" set by `--play-hud` for walking is not the driver's choice
     let full = pl.hud_visibility != "minimal" || !c.hud_picked;
-    let (compass, minimap, mph) = (pl.show_compass, pl.show_minimap, pl.speed_mph);
-    let show = parts(full, d.first_person, d.dials);
+    let (compass, minimap, mph) = (!c.context_hud && pl.show_compass, pl.show_minimap, pl.speed_mph);
+    let mut show = parts(full, d.first_person, d.dials);
+    show.clock &= !c.context_hud;
     let (ex, ey) = edges(c.vp);
     let now = c.now;
     let speed = (speed_kph * if mph { 0.621371 } else { 1.0 }).max(0.0).round() as i32;

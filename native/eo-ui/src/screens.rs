@@ -30,6 +30,7 @@ pub(crate) struct MapRefs<'a> {
 pub(crate) struct Ctx<'a> {
     /// (`Ui::text_halo`) the clock's and street line's 4.5:1 halos
     pub text_halo: bool,
+    pub context_hud: bool,
     pub hdr: Option<crate::HdrOutput>,
     pub vp: Viewport,
     pub t: f32,
@@ -1263,13 +1264,13 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 live: true,
             },
             SettingRow {
-                label: "Compass Ribbon",
+                label: if c.context_hud { "District names" } else { "Compass Ribbon" },
                 value: if pl.show_compass { "ON".into() } else { "OFF".into() },
                 kind: RowKind::Toggle,
                 action: Action::PlayerToggle("showCompass"),
                 frac: None,
                 toggle_on: pl.show_compass,
-                desc: "Displays the top-center translucent compass ribbon and current street name.",
+                desc: if c.context_hud { "Briefly show the neighborhood name when you enter a new district." } else { "Displays the top-center translucent compass ribbon and current street name." },
                 live: true,
             },
             SettingRow {
@@ -1690,7 +1691,7 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
             let pl = &c.settings.player;
             let modules: [(&str, &str, bool); 6] = [
                 ("Minimap", if pl.show_minimap { "Visible" } else { "Hidden" }, pl.show_minimap),
-                ("Compass", if pl.show_compass { "Visible" } else { "Hidden" }, pl.show_compass),
+                (if c.context_hud { "District names" } else { "Compass" }, if pl.show_compass { "Visible" } else { "Hidden" }, pl.show_compass),
                 ("Speedometer", if pl.speed_mph { "MPH" } else { "KM/H" }, true),
                 ("Key Prompts", if pl.show_prompts { "Enabled" } else { "Hidden" }, pl.show_prompts),
                 ("Perf Readout", pl.perf_readout_label(), pl.perf_readout != "off"),
@@ -1850,6 +1851,12 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
 // 3. Pause Shell & Full-Bleed Interactive Map (1:1 to `ref_pause_map`)
 // ---------------------------------------------------------------------------
 
+fn game_time(hour: f32) -> String {
+    let minute = (hour.rem_euclid(24.0) * 60.0).floor() as u32 % 1440;
+    let h = minute / 60;
+    format!("{}:{:02} {}", (h + 11) % 12 + 1, minute % 60, if h >= 12 { "PM" } else { "AM" })
+}
+
 fn pause_screen(p: &mut Painter, c: &mut Ctx) {
     // Settings inside Pause uses the full-screen frosted-glass Settings studio 1:1.
     if c.pause_tab == PauseTab::Settings {
@@ -1912,6 +1919,19 @@ fn draw_pause_top_nav(p: &mut Painter, c: &mut Ctx) {
     }
     let total = sum + 3.0 * tab_gap;
     let mut tx = (nav_r.x + (nav_r.w - total) * 0.5).max(nav_r.x + 24.0);
+    if c.context_hud {
+        let text = game_time(c.hud.hour);
+        let style = st(Stack::HudSans, 600, nav_h * 0.30);
+        let width = p.text_width(&text, style);
+        let x = nav_r.x + 20.0;
+        let y = if x + width + 12.0 <= tx {
+            nav_r.y + (nav_h - style.size * 1.15) * 0.5
+        } else {
+            nav_r.bottom() + 10.0
+        };
+        let baseline = p.text.baseline(style, y, 1.15);
+        p.text_shadowed(x, baseline, &text, style, CLOCK_INK, 0.90);
+    }
     for (i, (lbl, act, active)) in tabs.into_iter().enumerate() {
         let tw = widths[i];
         let tr = Rect::new(tx, nav_r.y, tw, nav_h);
@@ -3011,9 +3031,69 @@ fn hud_driving_speedometer(p: &mut Painter, c: &mut Ctx, speed_kph: f32, ex: f32
     p.text(gp.x + (gw - gtw) * 0.5, gb, gear, gs, theme::hex(0xf6f4ef));
 }
 
+/// Remember the first sample silently. A brief visit across an approximate
+/// boundary must not keep restarting the label while the player walks along it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DistrictNotice {
+    current: Option<&'static str>,
+    candidate: Option<(&'static str, f64)>,
+    entered: Option<f64>,
+}
+
+impl DistrictNotice {
+    fn sample(&mut self, name: &'static str, now: f64, reduced: bool) -> f32 {
+        if *self.current.get_or_insert(name) == name {
+            self.candidate = None;
+        } else if let Some((next, since)) = self.candidate && next == name {
+            if now - since >= 0.4 {
+                self.current = Some(name);
+                self.candidate = None;
+                self.entered = Some(now);
+            }
+        } else {
+            self.candidate = Some((name, now));
+        }
+        let Some(start) = self.entered else { return 0.0 };
+        let age = now - start;
+        if !(0.0..3.5).contains(&age) {
+            self.entered = None;
+            return 0.0;
+        }
+        if reduced {
+            return 1.0;
+        }
+        let t = (age / 0.35).min((3.5 - age) / 0.75).min(1.0) as f32;
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+fn district_notice(p: &mut Painter, c: &mut Ctx, name: &'static str, radar: bool, ex: f32, ey: f32) {
+    let state = &mut c.mem.district;
+    let opacity = state.sample(name, c.now, c.reduced_motion);
+    c.animating |= state.candidate.is_some() || state.entered.is_some();
+    let Some(label) = state.current.filter(|_| opacity > 0.0) else { return };
+    let map_height = if !radar {
+        0.0
+    } else if eo_data::drive_next::on("car-hud") {
+        car_gauge::size(c.vp)
+    } else {
+        hud_map_size(c.vp).1 + 15.5
+    };
+    let size = (c.vp.h * 0.022).clamp(15.0, 27.0);
+    let style = st(Stack::HudDisplay, 600, size).tracking(0.09);
+    let y = c.vp.h - ey - map_height - size * if radar { 1.85 } else { 3.5 };
+    let baseline = p.text.baseline(style, y, 1.15);
+    let old = p.opacity;
+    p.opacity *= opacity;
+    p.text_shadowed(ex, baseline, label, style, CLOCK_INK, 0.98);
+    p.opacity = old;
+    c.mem.readout.frames_with_street_line += 1;
+}
+
 fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     let pl = &c.settings.player;
     if pl.hud_visibility == "off" {
+        c.mem.district = Default::default();
         return;
     }
     let minimal = pl.hud_visibility == "minimal";
@@ -3070,11 +3150,26 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     // What this frame draws, for eo-app's play counters (`Ui::hud_readout`).
     let r = &mut c.mem.readout;
     r.frames += 1;
-    r.frames_with_street_line += u64::from(pl.show_compass && !street_district.is_empty());
+    let compass = !c.context_hud && pl.show_compass;
+    r.frames_with_street_line += u64::from(compass && !street_district.is_empty());
     r.frames_with_radar += u64::from(pl.show_minimap && !minimal);
-    r.compass = pl.show_compass;
+    r.compass = compass;
+    if c.context_hud {
+        r.clock.clear();
+        r.clock_box = [0.0; 4];
+    }
     if r.street_district != street_district {
         r.street_district.clone_from(&street_district);
+    }
+
+    if c.context_hud && pl.show_compass && c.map.is_some() {
+        let radar = pl.show_minimap && match hs.drive {
+            Some(d) => car_hud::parts(!minimal || !c.hud_picked, d.first_person, d.dials).map,
+            None => !minimal,
+        };
+        district_notice(p, c, district, radar, ex, ey);
+    } else {
+        c.mem.district = Default::default();
     }
 
     // (`--car-hud`) driving: the car's own set, different behind the wheel and from outside.
@@ -3084,12 +3179,11 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     }
     c.mem.car.seen = false;
 
-    // 1. Top-Center: Floating Translucent Pill Compass + Street/District Whisper (`ref_hud_driving_v2` 1:1).
-    if pl.show_compass {
+    if compass {
         hud_compass_pill(p, c, ey, &street_district);
     }
 
-    // 2. Top-Right: Clean Unboxed Shadowed Clock (`4:35 PM`, zero black box!) + Wanted Stars if active.
+    // Wanted stars stay in the upper right even when the clock moves to pause.
     let right = vp.w - ex;
     let mut ty = ey + 6.0;
     if hs.wanted > 0 {
@@ -3106,29 +3200,31 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         ty += star_h + 8.0;
     }
 
-    let rounded = (hs.hour * 4.0).floor() / 4.0;
-    let whole = rounded.floor() as i32;
-    let minutes = ((rounded - whole as f32) * 60.0).round() as i32;
-    let suffix = if whole >= 12 { "PM" } else { "AM" };
-    let display = (whole + 11) % 12 + 1;
-    c.fmt.clear();
-    let _ = write!(c.fmt, "{display}:{minutes:02} {suffix}");
-    let clock = std::mem::take(c.fmt);
-    let clk_st = st(Stack::HudDisplay, 400, c.len(Len::Clamp(theme::px(15.0), theme::vw(1.15), theme::px(21.0)))).tracking(0.02);
-    let clk_w = p.text_width(&clock, clk_st);
-    let clk_b = p.text.baseline(clk_st, ty, 1.1);
-    let clk_line = clk_st.size * 1.1;
-    if c.text_halo {
-        // (`--play-hud`) the clock on its 4.5:1 halo (`PLAY_TEXT_HALO`)
-        PLAY_TEXT_HALO.draw(p, Rect::new(right - clk_w, ty, clk_w, clk_line), CLOCK_INK, c.hdr);
-        c.mem.readout.frames_with_clock_halo += 1;
+    if !c.context_hud {
+        let rounded = (hs.hour * 4.0).floor() / 4.0;
+        let whole = rounded.floor() as i32;
+        let minutes = ((rounded - whole as f32) * 60.0).round() as i32;
+        let suffix = if whole >= 12 { "PM" } else { "AM" };
+        let display = (whole + 11) % 12 + 1;
+        c.fmt.clear();
+        let _ = write!(c.fmt, "{display}:{minutes:02} {suffix}");
+        let clock = std::mem::take(c.fmt);
+        let clk_st = st(Stack::HudDisplay, 400, c.len(Len::Clamp(theme::px(15.0), theme::vw(1.15), theme::px(21.0)))).tracking(0.02);
+        let clk_w = p.text_width(&clock, clk_st);
+        let clk_b = p.text.baseline(clk_st, ty, 1.1);
+        let clk_line = clk_st.size * 1.1;
+        if c.text_halo {
+            // (`--play-hud`) the clock on its 4.5:1 halo (`PLAY_TEXT_HALO`)
+            PLAY_TEXT_HALO.draw(p, Rect::new(right - clk_w, ty, clk_w, clk_line), CLOCK_INK, c.hdr);
+            c.mem.readout.frames_with_clock_halo += 1;
+        }
+        c.mem.readout.clock_box = [right - clk_w, ty, clk_w, clk_line];
+        p.text_shadowed(right - clk_w, clk_b, &clock, clk_st, CLOCK_INK, 0.78);
+        if c.mem.readout.clock != clock {
+            c.mem.readout.clock.clone_from(&clock);
+        }
+        *c.fmt = clock;
     }
-    c.mem.readout.clock_box = [right - clk_w, ty, clk_w, clk_line];
-    p.text_shadowed(right - clk_w, clk_b, &clock, clk_st, CLOCK_INK, 0.78);
-    if c.mem.readout.clock != clock {
-        c.mem.readout.clock.clone_from(&clock);
-    }
-    *c.fmt = clock;
 
     // 3. Bottom-Left: the minimap and the health bar.
     if pl.show_minimap && !minimal {
@@ -3359,7 +3455,7 @@ pub(crate) fn devlogs_overlay(p: &mut Painter, c: &mut Ctx) {
     let ex = c.len(Len::Clamp(theme::px(14.0), theme::vw(1.4), theme::px(24.0)));
     let ey = c.len(Len::Clamp(theme::px(14.0), theme::vh(1.8), theme::px(24.0)));
     // Sit cleanly beneath the top-center compass ribbon when HUD chrome is shown so long lines stay wide and never collide.
-    let top_y = if c.screen == Screen::Hud && c.chrome && c.settings.player.show_compass {
+    let top_y = if c.screen == Screen::Hud && c.chrome && !c.context_hud && c.settings.player.show_compass {
         ey + 78.0
     } else {
         ey
@@ -3474,6 +3570,34 @@ pub(crate) fn devlogs_overlay(p: &mut Painter, c: &mut Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn district_entry_fades_once_per_stable_crossing() {
+        let mut d = DistrictNotice::default();
+        assert_eq!(d.sample("A", 0.0, false), 0.0);
+        assert_eq!(d.sample("B", 0.1, false), 0.0);
+        assert_eq!(d.sample("A", 0.2, false), 0.0);
+        assert_eq!(d.sample("A", 2.0, false), 0.0);
+        assert_eq!(d.sample("B", 3.0, false), 0.0);
+        assert_eq!(d.sample("B", 3.5, false), 0.0);
+        assert!((0.0..1.0).contains(&d.sample("B", 3.7, false)));
+        assert_eq!(d.sample("B", 4.0, false), 1.0);
+        let fading = d.sample("B", 6.7, false);
+        assert!(fading > 0.0 && fading < 1.0);
+        assert_eq!(d.sample("B", 7.1, false), 0.0);
+        assert_eq!(d.sample("B", 9.0, false), 0.0);
+        d.sample("A", 10.0, true);
+        assert_eq!(d.sample("A", 10.5, true), 1.0);
+        assert_eq!(d.sample("A", 14.0, true), 0.0);
+    }
+
+    #[test]
+    fn pause_time_uses_game_minutes_and_wraps_at_midnight() {
+        assert_eq!(game_time(0.0), "12:00 AM");
+        assert_eq!(game_time(12.0), "12:00 PM");
+        assert_eq!(game_time(17.58), "5:34 PM");
+        assert_eq!(game_time(24.0), "12:00 AM");
+    }
 
     /// (`PLAY_TEXT_HALO`, eo-app `--play-hud`) The halo's alpha is derived, not chosen: at the
     /// line box's corner the clock's and the street line's text keep WCAG 2.2's 4.5:1 over

@@ -24,7 +24,13 @@ class RestartBench(unittest.TestCase):
         self.home = Path(tmp.name).resolve()
         for sub in ("sync/engine", "ab/queue", "hot/base"):
             (self.home / sub).mkdir(parents=True)
-        self.engine = sync.Integration(self.home, "pin")
+        tree = self.home / "sync/engine"
+        ab.git(tree, "init", "-qb", "main")
+        ab.git(tree, "-c", "user.name=test", "-c", "user.email=test@test", "-c", "commit.gpgsign=false",
+               "commit", "--allow-empty", "-qm", "base")
+        self.pin = ab.git(tree, "rev-parse", "HEAD").decode().strip()
+        (self.home / "sync/baseline").write_text(self.pin)
+        self.engine = sync.Integration(self.home, self.pin)
         self.engine.connect = lambda: False
         self.engine.restart_reason = "struct World changed"
         sync.save(self.home / "ab/status.json", dict(host="live game", pid=os.getpid(),
@@ -40,7 +46,7 @@ class RestartBench(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(new)
         self.engine.originals[path] = old
-        self.engine.layers[session] = discovery.Snapshot(session, "pin", {path: (old, new)})
+        self.engine.layers[session] = discovery.Snapshot(session, self.pin, {path: (old, new)})
         self.engine.live[path] = new
         self.watcher.schedule()
 
@@ -67,10 +73,59 @@ class RestartBench(unittest.TestCase):
         self.assertTrue(comparison.startswith("combined timing only"))
         self.assertIn("preceding gameplay generation", job["coverage_warning"])
 
+    def test_added_shader_cannot_prevent_isolating_another_session(self):
+        self.engine.restart_reason = ""
+        added = "native/eo-render/src/added.wgsl"
+        self.add("shader", added)
+        self.engine.originals[added] = None
+        self.engine.layers["shader"].files[added] = (None, b"shader")
+        self.add("sky", SKY)
+        _, mode = self.engine.submit("sky", ["kit_street"], 2)
+        self.assertEqual(mode, "combined without session vs combined")
+        queued, = (self.home / "ab/queue").glob("*.json")
+        job = json.loads(queued.read_text())
+        self.assertEqual(Path(job["base"]["dir"], "sky.wgsl").read_bytes(), b"original")
+        self.assertFalse(Path(job["base"]["dir"], "added.wgsl").exists())
+        self.assertEqual((self.engine.tree / added).read_bytes(), b"shader")
+        with self.assertRaisesRegex(ValueError, "Cannot reverse added shader"):
+            self.engine.submit("shader", ["kit_street"], 2)
+
+    def test_added_shader_can_measure_only_its_own_new_toggle(self):
+        from earth_perf import profile
+        path = "native/eo-render/src/added.wgsl"
+        self.add("b", path)
+        self.engine.originals[path] = None
+        code = b'let on = crate::lab::toggle_bool("extra_pass", on);'
+        self.engine.layers["b"].files.update({path: (None, b"b"), DRAW: (None, code)})
+        self.engine.live[DRAW] = code
+        self.engine.originals[DRAW] = None
+        (self.engine.tree / DRAW).write_bytes(code)
+        result, mode = self.engine.submit("b", ["kit_street"], 2)
+        self.assertEqual(mode, profile.TOGGLE)
+        self.assertEqual(result["inputs"], ["extra_pass"])
+        queued, = (self.home / "ab/queue").glob("*.json")
+        job = json.loads(queued.read_text())
+        self.assertEqual(job["base"]["toggles"], {"extra_pass": "false"})
+        self.assertEqual(job["new"]["toggles"], {})
+        self.assertFalse(job["captures"])
+
+    def test_layout_owner_only_reverts_its_existing_shaders(self):
+        from earth_perf import profile
+        self.add("other", "native/eo-render/src/other.wgsl")
+        self.engine.layers["a"].files[SKY] = (b"original", b"sky")
+        self.engine.originals[SKY] = b"original"
+        self.engine.live[SKY] = b"sky"
+        (self.engine.tree / SKY).write_bytes(b"sky")
+        result, mode = self.engine.submit("a", ["kit_street"], 2)
+        self.assertEqual(mode, profile.SHADERS)
+        self.assertEqual(result["inputs"], [SKY])
+        self.assertEqual((self.engine.tree / WORLD).read_bytes(), b"a")
+        self.assertEqual((self.engine.tree / SKY).read_bytes(), b"sky")
+
     def test_known_layout_runs_only_once_for_one_session_with_no_fake_delta(self):
         self.engine.checkpoint(self.engine.layers)
         with patch.object(discovery, "originals", return_value=self.engine.originals):
-            self.engine = sync.Integration(self.home, "pin")
+            self.engine = sync.Integration(self.home, self.pin)
         self.engine.connect = lambda: False
         self.watcher = monitor.Monitor(self.engine, ["kit_street"], quiet=0)
         self.watcher.schedule()
