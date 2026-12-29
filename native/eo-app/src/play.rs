@@ -288,6 +288,10 @@ impl PlayGlobals {
         self.play_facade_defaults
     }
 
+    pub(crate) fn set_facade_defaults(&mut self, on: bool) {
+        self.play_facade_defaults = on;
+    }
+
     pub(crate) fn yard_detail(&self) -> Option<bool> {
         self.yard_detail
     }
@@ -1993,6 +1997,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             | "--streetscape-verge-banks" | "--no-streetscape-verge-banks"
             | "--streetscape-paint-over" | "--no-streetscape-paint-over" => {}
             "--facade-glass" | "--no-facade-glass" | "--far-facades" | "--no-far-facades" => {}
+            eo_render::CityClasses::SWITCH | eo_render::CityGlass::SWITCH | eo_render::VolumeClasses::SWITCH => {}
             "--far-city" | "--no-far-city" => {} // read by eo_render::facade::far_city_from_args (and the far plane below)
             s if eo_render::far_city::SWITCHES.contains(&s) => {}
             s if eo_render::hlod::HlodOptions::FLAGS.contains(&(s, false)) => {}

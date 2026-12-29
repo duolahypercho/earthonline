@@ -403,6 +403,9 @@ pub(crate) fn apply_feature_overrides_with(
                 args.facade_clutter = 0;
             }
             if apply_globals {
+                if let Some(globals) = &mut args.play_globals {
+                    globals.set_facade_defaults(v);
+                }
                 eo_render::facade::set_play_defaults(v);
             }
         }

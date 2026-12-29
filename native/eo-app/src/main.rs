@@ -1273,6 +1273,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             }
             // test-locked & experimental facade switches (`--aaa-buildings` expands the rest via `eo_render::facade::set_play_defaults`)
             "--facade-glass" | "--no-facade-glass" | "--far-facades" | "--no-far-facades"
+            | "--far-relief" | "--no-far-relief"
             | "--facade-weather" | "--no-facade-weather" | "--canyon-glass" | "--no-canyon-glass"
             | "--facade-patina" | "--no-facade-patina" | "--window-depth" | "--no-window-depth" => {}
             "--drip-grime" | "--no-drip-grime" => {} // read by eo_render::facade::drip_grime_from_args

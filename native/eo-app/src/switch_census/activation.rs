@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod buildings;
 mod camera;
 mod frame;
 mod renderer;
@@ -243,7 +244,11 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let parts = crate::environment_options::water_parts(raw, args.look.water_parts_off);
     result.extend(crate::environment_options::options(raw, parts).map(|(k, v)| (k.to_owned(), v)));
     let lean = parts & eo_water::switches::LEAN != 0;
-    let facade = args.play_globals.as_ref().is_some_and(|g| g.facade_defaults());
+    let facade = args.play_globals.as_ref().map_or_else(
+        || args.look.aaa_buildings != 0 && !raw.iter().any(|s| matches!(s.as_str(),
+            "--play" | "--connect" | "--ui" | "--ui-bench" | "--capture-ui")),
+        |g| g.facade_defaults(),
+    );
     let mirrors = eo_render::rt_reflect::mirror::launched_in(raw);
     let (layers, turf) = eo_render::landmarks::lawn_options(raw);
     let station = crate::SubwayFlags::from_args(raw);
@@ -414,6 +419,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     result.extend(crate::diagnostics::choices(raw));
     camera::apply(args, raw, &mut result);
     scenery::ground(args, raw, &mut result);
+    buildings::apply(args, raw, facade, &mut result);
     for &name in inactive_controls().keys() {
         result.insert(name.to_owned(), false);
     }
@@ -501,6 +507,16 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("claimed-prism-swap", &["landmark-colliders"]);
     needs.insert("prop-colliders", &["props"]);
     needs.insert("player-contact", &["remote-bodies"]);
+    needs.insert("facade-clutter", &["kit"]);
+    needs.insert("adaptive-glass", &["glass-rt"]);
+    needs.insert("whole-panes", &["pane-grid"]);
+    needs.insert("city-glass", &["city-classes"]);
+    needs.insert("volume-classes", &["city-classes"]);
+    needs.insert("tunnels", &["structures"]);
+    for name in ["tunnel-lamps", "tunnel-portal-sky", "tunnel-mouth-lighting"] {
+        needs.insert(name, &["tunnels"]);
+    }
+    needs.insert("physical-portal-sky", &["tunnel-portal-sky"]);
     needs.insert("coupe-panels", &["local-coupe"]);
     needs.insert("coupe-textures", &["local-coupe"]);
     needs.insert("render", &["bench"]);
@@ -753,6 +769,7 @@ pub(super) fn profiles() -> Result<Value> {
             "house-cycles-pbr": ["models", "kit", "beaver-house", "supermarket", "gas-station"]
         }, "excluded_by": {
             "start-underwater": ["dive-site", "bench"],
+            "city-classes": ["bounded-draws"],
             "cache-visibility": ["rt-gi", "path-trace", "pt-restir-di"],
             "cache-precision": ["rt-gi", "pt-restir-di"],
             "close-camera": ["default-camera"], "low-camera": ["default-camera"],
@@ -775,6 +792,53 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn building_layers_use_the_same_masks_and_prerequisites_as_the_renderer() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::building_layers_use_the_same_masks_and_prerequisites_as_the_renderer", || {
+            let read = |words: &str| {
+                let raw = words.split_whitespace().map(String::from).collect::<Vec<_>>();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            let base = read("--play");
+            let full = read("--quality high");
+            let medium = read("--quality medium");
+            let layers = ["building-clouds", "skyline-aerial", "skyline-field", "skyline-brdf",
+                "skyline-bounce", "skyline-detail", "night-indigo"];
+            for name in layers.into_iter().chain(["facade-glass", "facade-patina", "facade-weather",
+                "window-depth", "canyon-glass", "drip-grime", "facade-clutter"]) {
+                assert_eq!(full[name], true, "high {name}");
+                assert_eq!(medium[name], false, "medium {name}");
+                for mode in ["--play", "--play-look"] {
+                    assert_eq!(read(&format!("{mode} --no-{name}"))[name], false, "{name}");
+                }
+            }
+            let partial = read("--play --aaa-buildings --no-building-clouds");
+            assert_eq!(partial["aaa-buildings"], false);
+            assert_eq!(partial["skyline-aerial"], true);
+            assert_eq!(partial["building-clouds"], false);
+            for mode in ["--play", "--play-look"] {
+                let without = read(&format!("{mode} --no-structures --tunnels --tunnel-lamps --physical-portal-sky"));
+                for name in ["tunnels", "tunnel-lamps", "physical-portal-sky"] {
+                    assert_eq!(without[name], false, "{name}");
+                }
+                let dark = read(&format!("{mode} --structures --tunnels --no-tunnel-portal-sky --physical-portal-sky"));
+                assert_eq!(dark["physical-portal-sky"], false);
+                assert_eq!(dark["tunnel-lamps"], true);
+                let glass = read(&format!("{mode} --no-city-classes --no-glass-rt --adaptive-glass --no-pane-grid --whole-panes"));
+                for name in ["city-glass", "volume-classes", "adaptive-glass", "whole-panes", "pane-grid"] {
+                    assert_eq!(glass[name], false, "{name}");
+                }
+                let windows = read(&format!("{mode} --real-windows --window-joinery --no-traced-windows"));
+                assert_eq!(windows["pane-grid"], true);
+                assert_eq!(windows["whole-panes"], true);
+                assert_eq!(windows["traced-windows"], false);
+                assert_eq!(read(&format!("{mode} --far-relief"))["far-relief"], true);
+            }
+            assert_eq!(base["far-facades"], false);
+            assert_eq!(read("--play"), base);
+        });
+    }
 
     #[test]
     fn collision_and_presence_choices_follow_the_selected_world_and_launch_mode() {
