@@ -10861,8 +10861,8 @@ mod tests {
     /// ground, the bodies kept apart) with the play look's cooked library. Every 150
     /// steps the simulation's records and the feed's instances are hashed. The
     /// simulation's expected fingerprints are those of main `7dcb22fa`, run on its
-    /// own. The feed's are of the MetaHuman residents: the people main drew before
-    /// them are gone, so there is no older picture to hold them to.
+    /// own. Keep the original full cast as a control and feed the same frames
+    /// to the playable cast that reserves the player's body.
     /// The traffic corrections are off here too, as with `--no-osm-way-tags`,
     /// `--no-traffic-lane-openings` and `--no-traffic-recycle-spread`: they are
     /// passed to the loaders and the region rather than set process-wide, so the
@@ -10913,9 +10913,28 @@ mod tests {
         let cook = eo_agents::library::CookOptions { far_body: true, car_materials: true, car_panels: true, steady_heads: true, more_idles: true, ..Default::default() };
         let lib = Arc::new(Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &people, cook).unwrap()
             .with_local_crowd(&crowd, PortraitHair::Source, false, None).unwrap());
-        let mut feeder = Feeder::new(lib, Ground::Street(sw.clone()), None, SEED_INT).unwrap();
-        feeder.separate = true;
-        feeder.plazas = Some(Arc::new(eo_agents::feed::Plazas::new(prings.into_iter().map(|(_, r)| r).collect())));
+        let player = lib.meta.player_model;
+        let cast = lib.meta.metahuman_crowd.as_ref().unwrap();
+        let pool = cast.first_pool..cast.first_pool + cast.models.len();
+        assert_eq!(cast.models.len(), 8);
+        assert!(cast.models.contains(&player));
+        let residents: Vec<_> = pool.clone().filter(|&i| lib.meta.people_models[i] != player).collect();
+        assert_eq!(residents.len(), 7);
+        assert_eq!(lib.meta.resident_slots.as_ref(), Some(&residents));
+        let mut full = (*lib).clone();
+        full.meta.resident_slots = Some(pool.collect());
+        let plazas = Arc::new(eo_agents::feed::Plazas::new(prings.into_iter().map(|(_, r)| r).collect()));
+        let make_feeder = |library| {
+            let mut feeder = Feeder::new(library, Ground::Street(sw.clone()), None, SEED_INT).unwrap();
+            feeder.separate = true;
+            feeder.plazas = Some(plazas.clone());
+            feeder
+        };
+        let mut feeder = make_feeder(Arc::new(full));
+        let mut playable = make_feeder(lib);
+        let mut included_player = false;
+        let mut reserved = vec![];
+        let mut drawn = vec![];
         let mut got = vec![];
         for s in 1..=900 {
             w.step();
@@ -10924,6 +10943,11 @@ mod tests {
             frame.regions = w.regions.iter().map(|r| r.out.clone()).collect();
             let mut out = vec![];
             feeder.build(&frame, &mut out);
+            drawn.clear();
+            playable.build(&frame, &mut drawn);
+            assert_eq!(drawn.len(), out.len(), "population changed at step {s}");
+            included_player |= out.iter().any(|a| a.model == player);
+            assert!(drawn.iter().all(|a| a.model != player), "player appeared in the crowd at step {s}");
             if s % 150 == 0 {
                 let mut hs = std::collections::hash_map::DefaultHasher::new();
                 for r in &frame.regions {
@@ -10932,14 +10956,20 @@ mod tests {
                         (a.heading.to_bits(), a.speed.to_bits(), a.anim.to_bits(), a.kind, a.flags, a.id).hash(&mut hs);
                     }
                 }
-                let mut hf = std::collections::hash_map::DefaultHasher::new();
-                for a in &out {
-                    a.pos.map(f32::to_bits).hash(&mut hf);
-                    a.rot.map(f32::to_bits).hash(&mut hf);
-                    (a.model, a.color, a.flags, a.anim.to_bits(), a.steer.to_bits(), a.speed.to_bits(), a.scale.to_bits(), a.clip_phase.to_bits(), a.clip).hash(&mut hf);
-                }
-                eprintln!("FP play-look step {s}: sim {:#018x} ({} vehicles, {} walkers), feed {:#018x} ({} instances)", hs.finish(), frame.regions[0].vehicles.len(), frame.regions[0].walkers.len(), hf.finish(), out.len());
-                got.push((s, hs.finish(), hf.finish()));
+                let fingerprint = |agents: &[GpuAgent]| {
+                    let mut hf = std::collections::hash_map::DefaultHasher::new();
+                    for a in agents {
+                        a.pos.map(f32::to_bits).hash(&mut hf);
+                        a.rot.map(f32::to_bits).hash(&mut hf);
+                        (a.model, a.color, a.flags, a.anim.to_bits(), a.steer.to_bits(), a.speed.to_bits(), a.scale.to_bits(), a.clip_phase.to_bits(), a.clip).hash(&mut hf);
+                    }
+                    hf.finish()
+                };
+                let original = fingerprint(&out);
+                let playing = fingerprint(&drawn);
+                eprintln!("FP play-look step {s}: sim {:#018x}, full {original:#018x}, reserved {playing:#018x} ({} instances)", hs.finish(), out.len());
+                got.push((s, hs.finish(), original));
+                reserved.push((s, playing));
             }
         }
         let want: [(usize, u64, u64); 6] = [
@@ -10951,6 +10981,16 @@ mod tests {
             (900, 0x8613b4e94075ecce, 0xdf9768db169bd5fd),
         ];
         assert_eq!(got, want, "with the switches off the play look's population runs and draws as on main");
+        assert!(included_player, "the control must exercise reuse of the player's model");
+        // Reproduced independently by removing just the player from the original cast.
+        assert_eq!(reserved, [
+            (150, 0x4bea1430964956e7),
+            (300, 0x5ae45188570038cb),
+            (450, 0xbf5a2a7f61bda549),
+            (600, 0xea88140d2dd1894b),
+            (750, 0x051a745d09c4153f),
+            (900, 0xbd099404e7d59a72),
+        ]);
     }
 
     #[test]
