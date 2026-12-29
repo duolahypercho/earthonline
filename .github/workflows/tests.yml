@@ -103,7 +103,7 @@ jobs:
           python3 native/tools/step_ledger.py check
           python3 scripts/world-data/layer_manifest.py check "${base[@]}"
           python3 -I -m unittest discover -s native/tools/tests -p 'test_proof_tools.py'
-          python3 -I -m unittest discover -s native/tools/tests -p 'test_earth_perf.py'
+          python3 -I -m unittest discover -s native/tools/tests -p 'test_earth*.py'
           python3 -I -m unittest discover -s native/tools/critic/tests -p 'test_capture_check.py'
 
       - name: What to test
@@ -250,6 +250,18 @@ jobs:
           fi
           python3 scripts/ci/run-tests.py --merge reports/* --jobs ${{ needs.plan.outputs.count }}
           [ "${{ needs.test.result }}" = success ]
+
+      - name: Check that the tested merge still targets the current base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          TESTED_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          current=$(git ls-remote --exit-code origin "refs/heads/$BASE_REF" | cut -f1)
+          if [ "$current" != "$TESTED_BASE" ]; then
+            echo "::error::Tested $TESTED_BASE but $BASE_REF now points to $current. Update the branch and retest the combined tree."
+            exit 1
+          fi
 
   cache:
     # After a merge that changes the dependencies, build them once on main so
