@@ -4,6 +4,7 @@
 # The default builds and watches one private integration worktree. --no-sync
 # runs this checkout's existing tools/engine_build.sh build without a watcher.
 #   tools/one_engine.sh bench [status | plan | pause | resume | install | update | uninstall | tick]
+#   tools/one_engine.sh bench proof --report <new-folder> -- --bench --check-max
 case "$1" in
   bench)
     shift
