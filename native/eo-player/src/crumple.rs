@@ -321,7 +321,12 @@ impl Two<'_> {
             let held = DVec3::new(held.x, 0.0, held.z).normalize_or(n);
             // A mesh is more than one thing: what of it carries the car still does.
             let one = |c: &Collider| c.shape().as_trimesh().is_none() && c.shape().as_heightfield().is_none();
-            if if carried { one(c1) && one(c2) } else { n.dot(held) < SAME_COS } {
+            // Keep the same bumper points during a continuous fold. After
+            // rewind the solver may pick another subset of a flat face.
+            let same_wall = !again && !carried && c.struck.is_some() && n.dot(held) > 0.999
+                && self.cars.iter().zip(self.colliders).any(|(car, body)| car.is_none() && body.shape().as_cuboid().is_some());
+            let changed_face = if carried { one(c1) && one(c2) } else { n.dot(held) < SAME_COS };
+            if same_wall || changed_face {
                 if again {
                     return Push::Aside;
                 }
@@ -341,6 +346,27 @@ impl Two<'_> {
         let heights: Vec<f64> = touches.iter().map(|t| model_point(into(pose, t.at[car]), half_height).y).collect();
         let (low, high) = heights.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), y| (l.min(*y), h.max(*y)));
         let up = turned(pose, DVec3::Y, false);
+        // A broad flat wall meets the bumper along a line. A convex solver
+        // can keep three of a face's corners and a centre point, giving one
+        // side twice the force. Use the ends of the contact strip instead.
+        let wall = self.colliders[1 - car];
+        if self.cars[1 - car].is_none() && wall.shape().as_cuboid().is_some()
+            && !kept_up && low <= BUMPER_M[1] && high >= BUMPER_M[0] && touches.len() >= 2
+        {
+            let across = n.cross(DVec3::Y);
+            let by = |t: &Touch| t.at[car].dot(across);
+            let order = |a: &&Touch, b: &&Touch| by(a).total_cmp(&by(b));
+            let left = touches.iter().min_by(order).unwrap();
+            let right = touches.iter().max_by(order).unwrap();
+            if by(right) - by(left) > HELD_M {
+                let y = (0.5 * (BUMPER_M[0] + BUMPER_M[1])).clamp(low, high);
+                let strip = [left, right].map(|t| {
+                    let shift = up * (y - model_point(into(pose, t.at[car]), half_height).y);
+                    Touch { at: t.at.map(|p| p + shift), deep: t.deep }
+                });
+                return Push::Along(n, strip.to_vec());
+            }
+        }
         for (t, y) in touches.iter_mut().zip(&heights) {
             let to = y.clamp(BUMPER_M[0], BUMPER_M[1]).clamp(low, high);
             t.at = t.at.map(|p| p + up * (to - y));
@@ -459,6 +485,7 @@ impl Crumple {
         let was = std::mem::replace(&mut self.bounce, self.force.unwrap_or(set.crash_crumple).then_some(set.crash_bounce)).is_some();
         if !self.on() {
             if was {
+                physics.integration_parameters.warmstart_coefficient = IntegrationParameters::default().warmstart_coefficient;
                 for c in std::mem::take(&mut self.cars).into_keys() {
                     if let Some(c) = physics.colliders.get_mut(ColliderHandle::from_raw_parts(c.0, c.1)) {
                         c.set_active_hooks(ActiveHooks::empty());
@@ -472,12 +499,10 @@ impl Crumple {
         let mut was = std::mem::take(&mut self.cars);
         let crashes = self.crashes.get_mut().unwrap_or_else(|e| e.into_inner());
         was.retain(|h, _| self.late > 0 && crashes.keys().any(|pair| pair.contains(h)));
-        if self.late > 0 {
-            // Rapier starts a contact from the last step's impulses, which a client that goes back
-            // into a crash has not got: while one is under way online, it starts from none.
-            let under_way = crashes.values().any(|c| self.step.wrapping_sub(c.seen) <= 1);
-            physics.integration_parameters.warmstart_coefficient = if under_way { 0.0 } else { IntegrationParameters::default().warmstart_coefficient };
-        }
+        // Previous contact impulses are absent after network rewind. Use
+        // the same starting point locally, including on an already folded face.
+        let under_way = crashes.values().any(|c| self.step.wrapping_sub(c.seen) <= 1);
+        physics.integration_parameters.warmstart_coefficient = if under_way { 0.0 } else { IntegrationParameters::default().warmstart_coefficient };
         for (h, crush, half_height, dents) in cars {
             if physics.colliders.get(h).is_some_and(|c| c.active_hooks() != ActiveHooks::MODIFY_SOLVER_CONTACTS) {
                 physics.colliders[h].set_active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS);
@@ -614,6 +639,18 @@ impl PhysicsHooks for Crumple {
         let dt = FIXED_STEP_S;
         let u = two.closing(n, &touches);
         let crash = crashes.entry(pair).or_insert_with(|| Crash::new(self.step));
+        // A triangle edge can supply a speculative point before the
+        // adjoining face supplies the actual bumper contacts. Returning
+        // the entire rebound at that one edge spins a square hit sideways.
+        // Keep one restitution impulse, carried by the touching manifold.
+        if again && crash.touches.iter().all(|(_, deep)| *deep < 0.0)
+            && touches.iter().any(|t| t.deep >= 0.0)
+            && let Some((speed, _, _)) = crash.back
+        {
+            let at = touches.iter().map(|t| t.at[0]).sum::<DVec3>() / touches.len() as f64;
+            crash.back = Some((speed, at, n));
+            crash.aim(&two, n, &touches, self.step);
+        }
         // in each moving body's own frame (the world's stay where they are): a collider's pose here
         // may be a part of a mesh's, which the step's end cannot find again
         let held = |k: usize, p: DVec3| two.bodies[k].filter(|b| b.is_dynamic()).map_or(p, |b| into(b.position(), p));
