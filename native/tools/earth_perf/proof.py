@@ -37,10 +37,17 @@ def build(root):
     return root / "native/target/release/eo-app"
 
 
+PLAYER_BENCH = "--play --bench"
+
+
 def mode(args):
     modes = [arg for arg in args if arg in ("--bench", "--play", "--shots", "--clip", "--scene-cards",
                                            "--scale-card", "--capture-ui", "--ui-bench")]
-    if len(modes) != 1 or any(x in args for x in ("--out", "--live-restart", "--resident")):
+    # The player owns its own offscreen benchmark. It runs a route to
+    # completion and exits without opening the interactive live endpoint.
+    if sorted(modes) == ["--bench", "--play"] and "--switch-report" not in args:
+        modes = [PLAYER_BENCH]
+    if len(modes) != 1 or any(x.split("=", 1)[0] in ("--out", "--live-restart", "--resident") for x in args):
         raise ValueError("Choose a single release check and let the worker set its output directory")
     return modes.pop()
 
@@ -187,6 +194,8 @@ def play_report(cmd, cwd, env, out, report):
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     task = mode(args)
+    if task == PLAYER_BENCH and settings is not None:
+        raise ValueError("The player benchmark ignores saved settings. Pass explicit switches instead.")
     if not wrapper.is_file():
         raise ValueError(f"Missing release queue at {wrapper}")
     if against is not None and (task != "--bench" or mode(against) != "--bench"):

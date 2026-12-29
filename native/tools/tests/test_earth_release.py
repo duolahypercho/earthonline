@@ -190,6 +190,30 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "single release check"):
                 proof.mode(invalid)
 
+    def test_player_bench_is_one_offscreen_route_with_its_own_verdict(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        args = ["--play", "--bench", "--segments", "car_access,boat_board", "--capture"]
+        report = self.root / "player"
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                patch.object(subprocess, "call", return_value=7) as launch:
+            self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), 7)
+        self.assertEqual(launch.call_args.args[0][2:], [*args, "--out", report])
+        self.assertNotIn("EO_LIVE", launch.call_args.kwargs["env"])
+        inputs = json.loads((report / "inputs.json").read_text())
+        self.assertEqual(inputs["args"], args)
+        self.assertEqual(inputs["commits"][str(self.repo)], self.git("rev-parse", "HEAD"))
+        for extra in (["--play"], ["--bench"], ["--shots", "a"], ["--switch-report"],
+                      ["--clip", "a"], ["--out", "other"], ["--out=other"]):
+            with self.assertRaises(ValueError):
+                proof.mode(args + extra)
+        for kw in ({"settings": self.repo / "settings.json"}, {"against": ["--bench"]}):
+            with self.assertRaises(ValueError):
+                proof.execute(self.home, wrapper, self.repo, self.root / "unused", args, **kw)
+        self.assertFalse((self.root / "unused").exists())
+
     def test_scene_cards_use_the_built_in_route_and_one_output_directory(self):
         self.make_repo()
         self.git("restore", "native/input")

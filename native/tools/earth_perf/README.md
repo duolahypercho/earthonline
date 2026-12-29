@@ -1172,6 +1172,11 @@ its failing exit code. A play check waits for a ready frame in a private
 offscreen session and exits after eight seconds of play. Use `--settings FILE`
 before the separator to test a copy of a saved profile.
 
+Use `--play --bench` to follow a player route to completion under the
+same lock. The game reads switches directly during a route. The worker
+rejects saved profiles, `--switch-report` and paired comparisons for
+that mode. Keep the report's exit code and check the selected segments.
+
 Add `--switch-report` to observe sixteen seconds of play. On engines advertising
 `earth_features.paired_renderer_status`, the private worker sets
 `EO_LIVE_WAIT_FOR_AGENTS=1` so the interval starts after the first agent feed
@@ -1192,6 +1197,8 @@ Review each card's manifest for unmet requirements before blind review.
 ```sh
 tools/one_engine.sh bench proof --report target/proof/bare -- --play --no-external
 tools/one_engine.sh bench proof --report target/proof/observed -- --play --switch-report
+tools/one_engine.sh bench proof --report target/proof/boarding \
+  -- --play --bench --vehicle-entry --boat-interiors --segments car_access,boat_board --capture
 tools/one_engine.sh bench proof --report target/proof/cards \
   -- --scene-cards --play-look --width 2560 --height 1440
 tools/one_engine.sh bench proof --report target/proof/rail \
