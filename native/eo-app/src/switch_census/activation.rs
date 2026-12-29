@@ -222,6 +222,14 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     use crate::quality::{NPC_HERO_MASK, NPC_LIFE_SIM_MASK};
     let hero = args.npc.hero_features();
     let npc_mask = args.npc.mask();
+    // Select the same output as the window, radio and benchmark. A player
+    // route benchmark has no mixer. Recording is a separate host override.
+    use eo_audio::Output;
+    let output = if args.bench && raw.iter().any(|s| s == "--play") {
+        Output::Off
+    } else {
+        Output::select(if args.bench { Output::Null } else { Output::Device }, raw, false)
+    };
     // These describe what startup selects before the device limits and
     // scene size are known. The runtime separately reports pages in use.
     let shared = args.multiply == 1 && args.geometry == crate::cluster_scene::Geometry::Virtual
@@ -229,6 +237,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let pages = shared && last_switch_in(raw, "nanite-pages") == Some(true);
     let lod = pages && last_switch_in(raw, "nanite-lod") == Some(true);
     for (name, on) in [
+        ("audio", output != Output::Off), ("audio-null", output == Output::Null),
         ("station-textures", subway && art && !raw.iter().any(|s| s == "--no-station-textures")),
         ("running-escalators", subway && station.running_escalators),
         ("lift-interior", subway && station.lift_interior),
@@ -559,6 +568,27 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_audio_distinguishes_a_silent_mix_from_disabled_audio() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::launch_audio_distinguishes_a_silent_mix_from_disabled_audio", || {
+            let check = |line: &str, mixer: bool, null: bool| {
+                let words: Vec<_> = line.split_whitespace().map(String::from).collect();
+                let value = profile(&words).unwrap();
+                assert_eq!(value["resolved"]["audio"], mixer, "{line}");
+                assert_eq!(value["resolved"]["audio-null"], null, "{line}");
+            };
+            for mode in ["--play", "--play-look", "--ui", "--connect local"] {
+                check(mode, true, false);
+                check(&format!("{mode} --audio-null"), true, true);
+                check(&format!("{mode} --no-audio --audio-null"), false, false);
+                check(&format!("{mode} --audio-null --no-audio"), false, false);
+            }
+            check("--bench", true, true);
+            check("--bench --no-audio", false, false);
+            check("--play --bench", false, false);
+        });
+    }
 
     #[test]
     fn street_profiles_follow_the_builders_and_reset_each_inherited_choice() {
