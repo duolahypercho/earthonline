@@ -5072,6 +5072,7 @@
      "flora": true,
      "flora-flowers": true,
      "flora2": true,
+     "fly-mode": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -5401,6 +5402,7 @@
      "map-pois": true,
      "map-rail-lines": true,
      "map-station-icons": true,
+     "map-teleport": true,
      "map-walk-time": true,
      "marine-fog": true,
      "marine-scattering": false,
@@ -5634,6 +5636,21 @@
      "plane-crowns": true,
      "plane-look": false,
      "planet": false,
+     "planet-at": false,
+     "planet-cache": false,
+     "planet-clusters": false,
+     "planet-cover": false,
+     "planet-footways": false,
+     "planet-furniture": false,
+     "planet-ground-albedo": false,
+     "planet-lumen": false,
+     "planet-package": false,
+     "planet-parking": false,
+     "planet-roof-laps": false,
+     "planet-surface-detail": false,
+     "planet-trace-finishes": false,
+     "planet-trees": false,
+     "planet-turf": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -6772,6 +6789,7 @@
      "flora": true,
      "flora-flowers": true,
      "flora2": true,
+     "fly-mode": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -7101,6 +7119,7 @@
      "map-pois": true,
      "map-rail-lines": true,
      "map-station-icons": true,
+     "map-teleport": true,
      "map-walk-time": true,
      "marine-fog": true,
      "marine-scattering": false,
@@ -7334,6 +7353,21 @@
      "plane-crowns": true,
      "plane-look": false,
      "planet": false,
+     "planet-at": false,
+     "planet-cache": false,
+     "planet-clusters": false,
+     "planet-cover": false,
+     "planet-footways": false,
+     "planet-furniture": false,
+     "planet-ground-albedo": false,
+     "planet-lumen": false,
+     "planet-package": false,
+     "planet-parking": false,
+     "planet-roof-laps": false,
+     "planet-surface-detail": false,
+     "planet-trace-finishes": false,
+     "planet-trees": false,
+     "planet-turf": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -8310,6 +8344,7 @@
      "flora": true,
      "flora-flowers": true,
      "flora2": true,
+     "fly-mode": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -8639,6 +8674,7 @@
      "map-pois": true,
      "map-rail-lines": true,
      "map-station-icons": true,
+     "map-teleport": true,
      "map-walk-time": true,
      "marine-fog": true,
      "marine-scattering": false,
@@ -8872,6 +8908,21 @@
      "plane-crowns": true,
      "plane-look": false,
      "planet": false,
+     "planet-at": false,
+     "planet-cache": false,
+     "planet-clusters": false,
+     "planet-cover": false,
+     "planet-footways": false,
+     "planet-furniture": false,
+     "planet-ground-albedo": false,
+     "planet-lumen": false,
+     "planet-package": false,
+     "planet-parking": false,
+     "planet-roof-laps": false,
+     "planet-surface-detail": false,
+     "planet-trace-finishes": false,
+     "planet-trees": false,
+     "planet-turf": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -9848,6 +9899,7 @@
      "flora": true,
      "flora-flowers": true,
      "flora2": true,
+     "fly-mode": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -10177,6 +10229,7 @@
      "map-pois": true,
      "map-rail-lines": true,
      "map-station-icons": true,
+     "map-teleport": true,
      "map-walk-time": true,
      "marine-fog": true,
      "marine-scattering": false,
@@ -10410,6 +10463,21 @@
      "plane-crowns": true,
      "plane-look": false,
      "planet": false,
+     "planet-at": false,
+     "planet-cache": false,
+     "planet-clusters": false,
+     "planet-cover": false,
+     "planet-footways": false,
+     "planet-furniture": false,
+     "planet-ground-albedo": false,
+     "planet-lumen": false,
+     "planet-package": false,
+     "planet-parking": false,
+     "planet-roof-laps": false,
+     "planet-surface-detail": false,
+     "planet-trace-finishes": false,
+     "planet-trees": false,
+     "planet-turf": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -11546,6 +11614,7 @@
      "flora": true,
      "flora-flowers": true,
      "flora2": true,
+     "fly-mode": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -11875,6 +11944,7 @@
      "map-pois": true,
      "map-rail-lines": true,
      "map-station-icons": true,
+     "map-teleport": true,
      "map-walk-time": true,
      "marine-fog": true,
      "marine-scattering": false,
@@ -12108,6 +12178,21 @@
      "plane-crowns": true,
      "plane-look": false,
      "planet": false,
+     "planet-at": false,
+     "planet-cache": false,
+     "planet-clusters": false,
+     "planet-cover": false,
+     "planet-footways": false,
+     "planet-furniture": false,
+     "planet-ground-albedo": false,
+     "planet-lumen": false,
+     "planet-package": false,
+     "planet-parking": false,
+     "planet-roof-laps": false,
+     "planet-surface-detail": false,
+     "planet-trace-finishes": false,
+     "planet-trees": false,
+     "planet-turf": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -13249,6 +13334,7 @@
      "flora": true,
      "flora-flowers": true,
      "flora2": true,
+     "fly-mode": true,
      "foam-lace": false,
      "fog": true,
      "fog-billows": false,
@@ -13578,6 +13664,7 @@
      "map-pois": true,
      "map-rail-lines": true,
      "map-station-icons": true,
+     "map-teleport": true,
      "map-walk-time": true,
      "marine-fog": true,
      "marine-scattering": false,
@@ -13811,6 +13898,21 @@
      "plane-crowns": true,
      "plane-look": false,
      "planet": false,
+     "planet-at": false,
+     "planet-cache": false,
+     "planet-clusters": false,
+     "planet-cover": false,
+     "planet-footways": false,
+     "planet-furniture": false,
+     "planet-ground-albedo": false,
+     "planet-lumen": false,
+     "planet-package": false,
+     "planet-parking": false,
+     "planet-roof-laps": false,
+     "planet-surface-detail": false,
+     "planet-trace-finishes": false,
+     "planet-trees": false,
+     "planet-turf": false,
      "plant-bark": false,
      "plant-cast-rule": false,
      "plant-detail": false,
@@ -16567,6 +16669,7 @@
      "flora": true,
      "flora-flowers": true,
      "flora2": true,
+     "fly-mode": true,
      "foam-lace": true,
      "fog": true,
      "fog-billows": true,
@@ -16896,6 +16999,7 @@
      "map-pois": true,
      "map-rail-lines": true,
      "map-station-icons": true,
+     "map-teleport": true,
      "map-walk-time": true,
      "marine-fog": true,
      "marine-scattering": false,
@@ -17129,6 +17233,21 @@
      "plane-crowns": true,
      "plane-look": false,
      "planet": false,
+     "planet-at": false,
+     "planet-cache": false,
+     "planet-clusters": false,
+     "planet-cover": false,
+     "planet-footways": false,
+     "planet-furniture": false,
+     "planet-ground-albedo": false,
+     "planet-lumen": false,
+     "planet-package": false,
+     "planet-parking": false,
+     "planet-roof-laps": false,
+     "planet-surface-detail": false,
+     "planet-trace-finishes": false,
+     "planet-trees": false,
+     "planet-turf": false,
      "plant-bark": false,
      "plant-cast-rule": true,
      "plant-detail": true,
@@ -18110,6 +18229,60 @@
    "plan-yard-ground": [
     "yard-detail"
    ],
+   "planet": [
+    "fly-mode"
+   ],
+   "planet-at": [
+    "planet"
+   ],
+   "planet-cache": [
+    "planet"
+   ],
+   "planet-clusters": [
+    "planet"
+   ],
+   "planet-cover": [
+    "planet-package",
+    "planet-surface-detail"
+   ],
+   "planet-footways": [
+    "planet-package",
+    "planet-surface-detail"
+   ],
+   "planet-furniture": [
+    "planet-package"
+   ],
+   "planet-ground-albedo": [
+    "planet-surface-detail"
+   ],
+   "planet-lumen": [
+    "planet"
+   ],
+   "planet-package": [
+    "planet"
+   ],
+   "planet-parking": [
+    "planet-package",
+    "planet-surface-detail"
+   ],
+   "planet-roof-laps": [
+    "planet-package"
+   ],
+   "planet-surface-detail": [
+    "planet"
+   ],
+   "planet-trace-finishes": [
+    "planet-surface-detail",
+    "planet-lumen"
+   ],
+   "planet-trees": [
+    "planet-package"
+   ],
+   "planet-turf": [
+    "planet-cover",
+    "planet-footways",
+    "planet-surface-detail"
+   ],
    "plaza-setts": [
     "street-pbr"
    ],
@@ -18906,6 +19079,18 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "density",
+    "example": [
+     "--agent-density",
+     "1"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play"
+    ]
    },
    "status": []
   },
@@ -21056,6 +21241,16 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "color",
+    "example": [
+     "--bicycle-color",
+     "red"
+    ],
+    "modes": [
+     "play"
+    ]
    },
    "status": []
   },
@@ -23208,6 +23403,20 @@
      "ui": "accepted"
     }
    },
+   "argument": {
+    "label": "scheme",
+    "example": [
+     "--bus-livery",
+     "mixed"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -23272,6 +23481,20 @@
      "net": "error",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "route",
+    "example": [
+     "--bus-sign-route",
+     "14"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -26273,6 +26496,17 @@
      "net": "error",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "kilograms",
+    "example": [
+     "--cargo-kg",
+     "80"
+    ],
+    "modes": [
+     "play",
+     "net"
+    ]
    },
    "status": []
   },
@@ -31421,6 +31655,16 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "site",
+    "example": [
+     "--dive-site",
+     "kelp"
+    ],
+    "modes": [
+     "play"
+    ]
    },
    "status": []
   },
@@ -54173,6 +54417,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "kilograms",
+    "example": [
+     "--occupants-kg",
+     "80"
+    ],
+    "modes": [
+     "play",
+     "net"
+    ]
+   },
    "status": []
   },
   {
@@ -60369,6 +60624,16 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "saved location file",
+    "example": [
+     "--physics-location",
+     "start.json"
+    ],
+    "modes": [
+     "play"
+    ]
+   },
    "status": []
   },
   {
@@ -60773,6 +61038,16 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "latitude,longitude,height",
+    "example": [
+     "--planet-at",
+     "0,179.99,100"
+    ],
+    "modes": [
+     "play"
+    ]
+   },
    "status": []
   },
   {
@@ -61064,6 +61339,16 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "file",
+    "example": [
+     "--planet-package",
+     "survey.region"
+    ],
+    "modes": [
+     "play"
+    ]
    },
    "status": []
   },
@@ -63507,6 +63792,20 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "tier",
+    "example": [
+     "--quality",
+     "high"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -65694,6 +65993,20 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "seed",
+    "example": [
+     "--resident-seed",
+     "17"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -66026,6 +66339,16 @@
      "net": "unknown",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "line",
+    "example": [
+     "--ride-train",
+     "BART"
+    ],
+    "modes": [
+     "play"
+    ]
    },
    "status": []
   },
@@ -72545,6 +72868,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "x,z",
+    "example": [
+     "--spawn",
+     "10,20"
+    ],
+    "modes": [
+     "play",
+     "net"
+    ]
+   },
    "status": []
   },
   {
@@ -77547,6 +77881,17 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "hour",
+    "example": [
+     "--time",
+     "16.5"
+    ],
+    "modes": [
+     "play",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -77578,6 +77923,20 @@
      "net": "error",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "hour",
+    "example": [
+     "--time-of-day",
+     "16.5"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -81173,6 +81532,17 @@
      "ui": "unknown"
     }
    },
+   "argument": {
+    "label": "model",
+    "example": [
+     "--vehicle",
+     "sedan"
+    ],
+    "modes": [
+     "play",
+     "net"
+    ]
+   },
    "status": []
   },
   {
@@ -81274,6 +81644,19 @@
      "net": "unknown",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "part=finish",
+    "example": [
+     "--vehicle-instance",
+     "VehicleSeatInsert=seat-sand"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -81379,6 +81762,19 @@
      "net": "unknown",
      "ui": "error"
     }
+   },
+   "argument": {
+    "label": "finish",
+    "example": [
+     "--vehicle-paint",
+     "metallic-cobalt"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "ui"
+    ]
    },
    "status": []
   },
@@ -84218,6 +84614,19 @@
      "ui": "error"
     }
    },
+   "argument": {
+    "label": "preset",
+    "example": [
+     "--weather",
+     "marine"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "ui"
+    ]
+   },
    "status": []
   },
   {
@@ -84295,6 +84704,19 @@
      "net": "error",
      "ui": "unknown"
     }
+   },
+   "argument": {
+    "label": "seed",
+    "example": [
+     "--weather-seed",
+     "17"
+    ],
+    "modes": [
+     "main",
+     "main_play_look",
+     "play",
+     "net"
+    ]
    },
    "status": []
   },

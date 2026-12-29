@@ -78,6 +78,20 @@
   },
   {
     "features": [
+      "agent-density",
+      "time",
+      "time-of-day",
+      "weather",
+      "weather-seed"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Choose a population density, weather preset, seed or hour at launch. An explicit tier preserves the chosen values.",
+    "test": "native/eo-app/src/play.rs#explicit_clock_weather_and_population_survive_a_quality_choice"
+  },
+  {
+    "features": [
       "agent-interp",
       "motion-interp",
       "player-interp"
@@ -461,6 +475,16 @@
   },
   {
     "features": [
+      "bicycle-color"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Select the paint for the chosen bicycle.",
+    "test": "native/eo-app/src/play.rs#ride_bicycle_is_opt_in_and_uses_the_selected_frame_paint"
+  },
+  {
+    "features": [
       "bike-lane-green"
     ],
     "owner": "eo-street",
@@ -739,7 +763,7 @@
     "owner": "eo-agents",
     "decision": "optional",
     "condition": "",
-    "reason": "Choose the paint on a supported bus. The renderer keeps the other vehicles unchanged.",
+    "reason": "Choose the paint scheme by name on a supported bus. Keep the rest of the fleet unchanged.",
     "test": "native/eo-app/src/agents/bus_livery.rs#bus_livery_dresses_the_list_and_leaves_the_rest"
   },
   {
@@ -751,6 +775,16 @@
     "condition": "",
     "reason": "Use a route from the installed timetable. Without a match the model keeps its own lettering.",
     "test": "native/eo-app/src/switch_census/activation.rs#bus_options_select_a_route_and_reset_when_the_next_world_has_none"
+  },
+  {
+    "features": [
+      "bus-sign-route"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Supply a route number for the display on a supported bus.",
+    "test": "native/eo-render/src/agents.rs#the_bus_signs_text_packs_where_the_shader_reads_it"
   },
   {
     "features": [
@@ -1244,6 +1278,18 @@
     "condition": "An abandoned wreck has left the player view and passed the distance check.",
     "reason": "Cleanup preserves nearby wrecks and the ones still visible to the player.",
     "test": "native/eo-app/src/agents.rs#a_wreck_goes_only_when_far_and_out_of_sight"
+  },
+  {
+    "features": [
+      "cargo-kg",
+      "occupants-kg",
+      "vehicle"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Choose a vehicle and payload. Each vehicle checks its combined load against its own limit.",
+    "test": "native/eo-app/src/play.rs#launch_payload_selects_the_chassis_and_rejects_an_overloaded_car"
   },
   {
     "features": [
@@ -1827,6 +1873,16 @@
   },
   {
     "features": [
+      "dive-site"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Start a dive at a named site.",
+    "test": "native/eo-app/src/play.rs#the_underwater_environment_parts_are_opt_in_in_play"
+  },
+  {
+    "features": [
       "doelger-blueprint"
     ],
     "owner": "eo-kit",
@@ -2206,6 +2262,16 @@
     "condition": "A suitable terrain tile is loaded.",
     "reason": "Terrain and shore detail can be disabled as one set.",
     "test": "native/eo-landmarks/src/flora2.rs#the_switches_roll_up"
+  },
+  {
+    "features": [
+      "fly-mode"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Fly from the current position and land facing the direction of the camera.",
+    "test": "native/eo-app/src/fly.rs#a_teleported_player_faces_the_way_the_camera_looked"
   },
   {
     "features": [
@@ -3558,6 +3624,16 @@
   },
   {
     "features": [
+      "map-teleport"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Keep the pause map travel control available even when free flight is disabled.",
+    "test": "native/eo-app/src/switch_census/activation.rs#regional_launch_needs_flight_and_a_selected_survey_for_mapped_details"
+  },
+  {
+    "features": [
       "market-brick"
     ],
     "owner": "eo-street",
@@ -4487,6 +4563,16 @@
   },
   {
     "features": [
+      "physics-location"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Load a previously saved starting position.",
+    "test": "native/eo-app/src/play.rs#launch_payload_selects_the_chassis_and_rejects_an_overloaded_car"
+  },
+  {
+    "features": [
       "pier-piles"
     ],
     "owner": "eo-landmarks",
@@ -4542,8 +4628,140 @@
     "owner": "eo-app",
     "decision": "optional",
     "condition": "",
-    "reason": "Regional travel starts a different data session. Require a selection and keep local play available.",
-    "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+    "reason": "Enter regional flight and return to the local city. The ordinary start stays in the city.",
+    "test": "native/eo-app/src/planet.rs#planet_play_moves_and_returns_to_the_city"
+  },
+  {
+    "features": [
+      "planet-at"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Choose a latitude, longitude and height for a regional flight.",
+    "test": "native/eo-app/src/switch_census/activation.rs#regional_launch_needs_flight_and_a_selected_survey_for_mapped_details"
+  },
+  {
+    "features": [
+      "planet-cache"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "A regional stream is active and allows its disk cache.",
+    "reason": "Keep verified regional tiles between visits.",
+    "test": "native/eo-app/src/switch_census/activation.rs#regional_launch_needs_flight_and_a_selected_survey_for_mapped_details"
+  },
+  {
+    "features": [
+      "planet-clusters",
+      "planet-lumen",
+      "planet-surface-detail"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Select regional lighting, clustered geometry and surface detail independently during flight.",
+    "test": "native/eo-app/src/switch_census/activation.rs#regional_launch_needs_flight_and_a_selected_survey_for_mapped_details"
+  },
+  {
+    "features": [
+      "planet-cover"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Use closed survey areas when applying regional ground cover.",
+    "test": "native/eo-app/src/planet/footways.rs#planet_cover_requires_closed_survey_and_unambiguous_interior"
+  },
+  {
+    "features": [
+      "planet-footways"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Include surveyed paths in a detailed regional surface.",
+    "test": "native/eo-app/src/planet/footways.rs#planet_footways_preserve_source_order_widths_and_qualifiers"
+  },
+  {
+    "features": [
+      "planet-furniture"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Populate regional street furniture where there is verified support.",
+    "test": "native/eo-app/src/planet/bench.rs#planet_furniture_rejects_wet_or_partial_ground"
+  },
+  {
+    "features": [
+      "planet-ground-albedo"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Use ground scans on a detailed regional surface when available.",
+    "test": "native/eo-app/src/switch_census/activation.rs#regional_launch_needs_flight_and_a_selected_survey_for_mapped_details"
+  },
+  {
+    "features": [
+      "planet-package"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Mount one local survey or a route through several surveys for regional flight.",
+    "test": "native/eo-app/src/planet.rs#planet_package_loads_at_grade_and_retires"
+  },
+  {
+    "features": [
+      "planet-parking"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Apply surveyed parking material separately from roads and paths.",
+    "test": "native/eo-app/src/planet/footways.rs#planet_parking_requires_a_separate_ground_asphalt_survey"
+  },
+  {
+    "features": [
+      "planet-roof-laps"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Draw the seams on eligible membrane roofs in the regional building kit.",
+    "test": "native/eo-render/src/cc0.rs#regional_roof_laps_mark_only_the_membrane_kit_finish"
+  },
+  {
+    "features": [
+      "planet-trace-finishes"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Sample supported finishes when the regional lighting and surface passes are active.",
+    "test": "native/eo-render/src/planet/ground/paths/trace.rs#regional_trace_finish_means_require_real_backing_and_finite_values"
+  },
+  {
+    "features": [
+      "planet-trees"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Use mapped trees where the package includes a valid tree survey.",
+    "test": "native/eo-app/src/planet/plants/tests.rs#planet_trees_stand_at_their_place_and_outside_buildings_and_roads"
+  },
+  {
+    "features": [
+      "planet-turf"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Apply grass on surveyed ground only after the surface, path and cover controls agree.",
+    "test": "native/eo-render/src/planet/ground/paths.rs#surveyed_turf_keeps_existing_masks_and_uses_only_positive_survey_coverage"
   },
   {
     "features": [
@@ -4746,6 +4964,16 @@
     "condition": "",
     "reason": "The native prop library supplies street furniture and moored boats in normal play. A group override can still remove them.",
     "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+  },
+  {
+    "features": [
+      "quality"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Set an explicit quality tier. A fresh play session keeps its original implicit tier.",
+    "test": "native/eo-app/src/play.rs#explicit_clock_weather_and_population_survive_a_quality_choice"
   },
   {
     "features": [
@@ -4987,6 +5215,16 @@
   },
   {
     "features": [
+      "resident-seed"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Choose a reproducible cast without changing the residents' activity settings.",
+    "test": "native/eo-app/src/play.rs#npc_hero_is_on_in_play_and_resident_seed_is_independent"
+  },
+  {
+    "features": [
       "resident-variants"
     ],
     "owner": "eo-app",
@@ -5022,7 +5260,7 @@
     "owner": "eo-app",
     "decision": "optional",
     "condition": "",
-    "reason": "Start the camera on a chosen line. Cancelling the ride restores the normal start and keeps the train service.",
+    "reason": "Pass a line name to start the camera aboard a train. Cancelling the ride keeps service running.",
     "test": "native/eo-app/src/play/train_view.rs#cancelling_a_train_start_restores_the_normal_spawn_without_removing_service"
   },
   {
@@ -5507,6 +5745,16 @@
     "condition": "Requires kit mesh parts or masonry openings.",
     "reason": "Trim and joined edges use the kit's material and geometry settings.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "spawn"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Start at an explicit world position.",
+    "test": "native/eo-app/src/play.rs#embarcadero_spawn_flag_is_opt_in_and_keeps_default_downtown_spawn"
   },
   {
     "features": [
@@ -6347,6 +6595,17 @@
     "condition": "",
     "reason": "Normal play offers door entry and preserves the player's choice under resident settings.",
     "test": "native/eo-app/src/measured.rs#daily_residents_preserve_explicit_vehicle_entry_and_its_alias"
+  },
+  {
+    "features": [
+      "vehicle-instance",
+      "vehicle-paint"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Choose a vehicle finish or an individual material slot by name.",
+    "test": "native/eo-app/src/play.rs#automotive_custom_finishes_keep_other_parts_on_a_sedan"
   },
   {
     "features": [
