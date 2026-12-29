@@ -417,6 +417,7 @@ pub(crate) struct HudMemory {
     pub street: String,
     pub street_at: [f32; 2],
     pub readout: HudReadout,
+    pub district: screens::DistrictNotice,
     pub car: CarHudMemory,
 }
 
@@ -525,6 +526,7 @@ pub struct Ui {
     /// (eo-app `--play-hud`; off: as before) The clock and the street line get a feathered dark
     /// halo that keeps 4.5:1 text contrast (WCAG 2.2 SC 1.4.3) over the palest play-look sky.
     pub text_halo: bool,
+    context_hud: bool,
     pub(crate) hud_mem: HudMemory,
     car: Option<car_nav::CarNav>,
     /// The player chose a HUD of their own (a saved setting, or the menu's row): the car's HUD
@@ -657,6 +659,7 @@ impl Ui {
             last_avoid: vec![],
             hud_chrome: true,
             text_halo: false,
+            context_hud: false,
             hud_mem: HudMemory::default(),
             car,
             hud_picked,
@@ -841,6 +844,14 @@ impl Ui {
     /// The place marked to drive to, and the way there.
     pub fn car_destination(&self) -> Option<[f32; 2]> {
         self.car.as_ref().and_then(|c| c.dest)
+    }
+
+    pub fn set_context_hud(&mut self, enabled: bool) {
+        if self.context_hud != enabled {
+            self.context_hud = enabled;
+            self.hud_mem.district = Default::default();
+            self.dirty = true;
+        }
     }
 
     pub fn hud_readout(&self) -> &HudReadout {
@@ -1364,6 +1375,7 @@ impl Ui {
             play_defaults: self.play_defaults,
             // Linear highlights behind labels can exceed the color of the glyphs.
             text_halo: self.text_halo || self.hdr.is_some(),
+            context_hud: self.context_hud,
             hdr: self.hdr,
             startup: self.startup.as_ref(),
             settings: &self.settings,
@@ -2185,6 +2197,32 @@ mod tests {
         ui.set_time(30.0);
         prep(&mut ui, &Input::default());
         assert_eq!(ui.map_pin_layout.iter().map(|p| p.count).collect::<Vec<_>>(), vec![1, 1], "zoomed in, they part");
+    }
+
+    #[test]
+    fn context_hud_keeps_time_and_compass_off_walk_and_drive_frames() {
+        let Some((device, queue)) = test_device() else { return };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        ui.set_screen(Screen::Hud);
+        ui.settings.player.show_compass = true;
+        let frame = |ui: &mut Ui| {
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1280, 720, &Input::default());
+        };
+        frame(&mut ui);
+        assert!(ui.hud_readout().compass && !ui.hud_readout().clock.is_empty());
+        ui.set_context_hud(true);
+        frame(&mut ui);
+        assert!(!ui.hud_readout().compass && ui.hud_readout().clock.is_empty());
+        ui.hud.mode = HudMode::Drive { speed_kph: 40.0 };
+        ui.hud.drive = Some(DriveHud::default());
+        frame(&mut ui);
+        assert!(!ui.hud_readout().compass && ui.hud_readout().clock.is_empty());
+        ui.set_context_hud(false);
+        ui.hud.mode = HudMode::OnFoot;
+        ui.hud.drive = None;
+        frame(&mut ui);
+        assert!(ui.hud_readout().compass && !ui.hud_readout().clock.is_empty());
     }
 
     #[test]
