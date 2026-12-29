@@ -147,7 +147,10 @@ pub fn wants_launch_help(raw: &[String]) -> bool {
 /// Resolve a single launch without creating a window or opening a connection.
 /// Keep unobserved switches distinct from ones the selected profile turns off.
 pub fn launch_help(raw: &[String]) -> Result<Value> {
-    let start: Vec<_> = raw.iter().filter(|s| !skipped(s) && *s != "--switch-report").cloned().collect();
+    // With help, the pair asks for this report. In an offline query the same
+    // switch on its own is part of the launch being inspected.
+    let help = wants_launch_help(raw);
+    let start: Vec<_> = raw.iter().filter(|s| !skipped(s) && !(help && *s == "--switch-report")).cloned().collect();
     let parser = match start.first().map(String::as_str) {
         Some("--play") => "play",
         Some("--connect") => "net",
@@ -325,6 +328,10 @@ mod tests {
             assert_eq!(base["aliases"]["car-door-animation"], "vehicle-entry");
             assert!(base["resolved"].get("car-door-animation").is_none());
             assert_eq!(census_request(r#"{"launch":["--play"]}"#).unwrap(), base);
+            assert_eq!(base["resolved"]["switch-report"], false);
+            let requested = census_request(r#"{"launch":["--play","--switch-report"]}"#).unwrap();
+            assert_eq!(requested["resolved"]["switch-report"], true);
+            assert_eq!(requested["resolved"]["npc-daily"], base["resolved"]["npc-daily"]);
             assert!(census_request(r#"{"launch":[],"unexpected":true}"#).is_err());
             assert!(census_request(r#"{"launch":true}"#).is_err());
             let off = launch_help(&args("--play --no-npc-interact --no-boats --no-car-door-animation --switch-report -h")).unwrap();
