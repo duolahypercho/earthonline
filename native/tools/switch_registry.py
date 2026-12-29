@@ -791,7 +791,10 @@ def run_census(eo_app: Path, names: list[str]) -> dict:
         cmd = [str(eo_app), "--switch-census", str(inp), str(out)]
         if RUN_EO.exists():
             cmd = [str(RUN_EO), *cmd]
-        r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "EO_RUN_CLASS": "free"})
+        # The same fresh profile on a developer host and a headless runner.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("EO_")}
+        env.update(EO_UI_SETTINGS=str(Path(tmp) / "settings.json"), EO_RUN_CLASS="free")
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if r.returncode != 0 or not out.exists():
             sys.exit(f"switch census failed ({r.returncode}): {r.stderr[-2000:]}")
         return json.loads(out.read_text())
@@ -833,7 +836,7 @@ def recorded_census(reg: dict) -> dict:
     for d in reg.get("documented", []):
         if d.get("parser") is not None:
             names.append({"name": d["name"], **{k: {"verdict": x} for k, x in d["parser"].items()}})
-    return {"names": names, "play_look_defaults": play_look}
+    return {"names": names, "play_look_defaults": play_look, "launch": reg.get("launch")}
 
 
 def uncommitted_sources() -> list[str]:
@@ -944,7 +947,8 @@ def build(eo_app: Path | None, files: list[Path] | None = None, census: dict | N
         "generated_by": "native/tools/switch_registry.py build",
         "census_ran": bool(census),
         "rule": RULE,
-        "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
+        "note": "Generated from committed code. added records the oldest non-test line when a row is first written. stream_by estimates a family by name or crate. play_look_default records the play-look rule alone. launch lists the arguments supplied, the defaults inserted and the settings read back from each fresh profile. An absent value is unknown. Only runtime observations establish a visible effect. documented lists names found only in guides.",
+        "launch": census.get("launch") if census else None,
         "counts": {
             "features": len(rows),
             "names": sum(1 for r in rows for n in (r["on"], r["off"]) if n),
@@ -1024,6 +1028,8 @@ def commit_exists(c: str) -> bool:
 def compare(old: dict, reg: dict, old_md: str | None = None, md: str | None = None) -> list[str]:
     """What differs between the tracked registry and a fresh build, row by row."""
     errs = []
+    if old.get("launch") != reg.get("launch"):
+        errs.append("Launch profiles differ from the engine. Check settings and overrides before regenerating.")
     a = {r["feature"]: r for r in old.get("switches", [])}
     b = {r["feature"]: r for r in reg["switches"]}
     for f in sorted(set(b) - set(a)):

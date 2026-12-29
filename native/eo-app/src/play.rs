@@ -870,9 +870,15 @@ pub(crate) fn parse_full_for_test(raw: &[String]) -> Result<()> {
 
 /// `parse_full`'s arguments (with the play look's globals in `Args::play_globals`), for the
 /// switch registry's census (switches.rs).
-#[cfg(test)]
 pub(crate) fn parse_args(raw: &[String]) -> Result<Args> {
     parse_full(raw).map(|(a, ..)| a)
+}
+
+/// Fresh installation, without a private workshop or a saved profile.
+pub(crate) fn census_start(raw: &mut Vec<String>) -> Result<Args> {
+    enable_local_finishes(raw);
+    apply_population_default(raw);
+    parse_args(raw)
 }
 
 /// (tests) `--play`'s `Args` for this line (quality.rs `light_switch_tests`).

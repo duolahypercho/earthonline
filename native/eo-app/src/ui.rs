@@ -831,6 +831,10 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
     Flags::parse_with(&["--ui".to_string(), name.to_string()], None).map(|_| ())
 }
 
+pub(crate) fn census_start(raw: &[String]) -> Result<Args> {
+    Flags::parse_with(raw, Some(&Default::default())).map(|flags| flags.args)
+}
+
 impl Flags {
     /// The UI flags if any are present (then the app's own parser is not run).
     pub fn from_env() -> Option<Result<Flags>> {

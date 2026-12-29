@@ -516,8 +516,12 @@ const WORLD: &[Row] = &[
 /// What a tier without ray tracing leaves alone.
 const TRACED: [&[Row]; 3] = [LIGHT, ENGINE, WORLD];
 
-fn rows() -> impl Iterator<Item = &'static Row> {
+pub(crate) fn rows() -> impl Iterator<Item = &'static Row> {
     [FASTER, WINDOWS, PLANTS, CARS, CAMERA, LIGHT, ENGINE, WORLD].into_iter().flatten()
+}
+
+pub(crate) fn trial(name: &str) -> bool {
+    WORLD.iter().any(|r| r.0 == name)
 }
 
 /// `--quality low` and `medium` keep their own light and geometry.
@@ -538,7 +542,7 @@ fn completed(raw: &[String]) -> Option<Vec<String>> {
     let small = small(raw);
     let world = crate::last_switch_in(raw, "world-defaults") == Some(true);
     for (name, needs) in rows() {
-        if !world && WORLD.iter().any(|r| r.0 == *name) {
+        if !world && trial(name) {
             continue;
         }
         if small && TRACED.iter().any(|t| t.iter().any(|r| r.0 == *name)) {

@@ -44,6 +44,19 @@ pub const RUNTIME_SPECS: &[RuntimeFlagSpec] = &[RuntimeFlagSpec {
 // Built by eo-app/build.rs from the renderer option structs.
 include!(concat!(env!("OUT_DIR"), "/sky_flags_generated.rs"));
 
+pub(crate) fn launch_options(look: &LookOptions) -> std::collections::BTreeMap<String, bool> {
+    let mut values = std::collections::BTreeMap::new();
+    for (name, read) in LOOK_OPTIONS {
+        if let Some(value) = read(look) {
+            values.insert(name.rsplit('.').next().unwrap().replace('_', "-"), value);
+        }
+    }
+    for spec in SPECS {
+        values.insert(spec.cli.to_string(), (spec.get)(look));
+    }
+    values
+}
+
 pub(crate) mod lumen;
 
 /// Launch prerequisites only. A cut can have buildings without a single
