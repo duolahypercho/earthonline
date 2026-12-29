@@ -44,6 +44,20 @@ pub(super) fn cold_options() -> &'static [(&'static str, bool)] {
 
 pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let mut result = flags::launch_options(&args.look);
+    let rooms = eo_render::rooms::RoomFixes::at_launch(raw);
+    result.extend([
+        ("room-frames", rooms.frames), ("room-dim", rooms.dim),
+        ("room-blind-runs", rooms.blind_runs), ("room-lit-runs", rooms.lit_runs),
+        ("pane-transmittance", rooms.pane_tv), ("pane-reflectance", rooms.pane_reflectance),
+        ("room-atlas", rooms.atlas), ("real-windows", rooms.real_windows),
+        ("window-daylight", rooms.window_daylight), ("steady-rooms", rooms.steady),
+        ("room-pixels", eo_render::room_pixels::asked(raw)),
+        ("even-slats", eo_render::room_pixels::slats_asked(raw)),
+        ("window-habits", eo_render::window_habits::on_in(raw)),
+        ("covering-relief", eo_render::window_habits::relief_in(raw)),
+        ("coated-aluminium", eo_render::finish::coated_in(raw.iter().cloned())),
+        ("area-paint", eo_render::weathering::area_paint_in(raw)),
+    ].map(|(name, on)| (name.to_owned(), on)));
     if let Some(globals) = &args.play_globals {
         globals.launch_options(&mut result);
     }
@@ -288,6 +302,35 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_reports_follow_shader_inputs_and_explicit_kills() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::surface_reports_follow_shader_inputs_and_explicit_kills", || {
+            let start = ["--play".to_string()];
+            let play = profile(&start).unwrap();
+            for &flag in crate::SURFACE_OVERRIDES {
+                let Some(name) = flag.strip_prefix("--no-") else { continue };
+                assert_eq!(play["resolved"][name], true, "{flag}");
+                let off = profile(&["--play".into(), flag.into()]).unwrap();
+                assert_eq!(off["resolved"][name], false, "{flag}");
+            }
+            let glass = ["--room-pixels", "--window-habits", "--covering-relief", "--real-windows",
+                         "--coated-aluminium", "--steady-rooms"].map(String::from);
+            let on = profile(&glass).unwrap();
+            for name in ["room-pixels", "even-slats", "window-habits", "covering-relief",
+                         "real-windows", "window-daylight", "coated-aluminium", "steady-rooms"] {
+                assert_eq!(on["resolved"][name], true, "{name}");
+            }
+            let mut overrides = glass.to_vec();
+            overrides.extend(["--no-even-slats", "--no-window-habits", "--no-pane-reflectance",
+                              "--no-room-atlas", "--no-area-paint", "--area-paint"].map(String::from));
+            let off = profile(&overrides).unwrap();
+            for name in ["even-slats", "covering-relief", "pane-reflectance", "room-atlas", "area-paint"] {
+                assert_eq!(off["resolved"][name], false, "{name}");
+            }
+            assert_eq!(off["resolved"]["room-pixels"], true);
+        });
+    }
 
     #[test]
     fn fresh_profiles_separate_mode_requests_from_resolved_controls() {

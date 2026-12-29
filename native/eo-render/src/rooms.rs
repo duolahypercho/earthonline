@@ -535,6 +535,15 @@ pub const FRAME_MAX_Q: u8 = 127;
 impl RoomFixes {
     pub fn from_args() -> Self {
         let args: Vec<String> = std::env::args().collect();
+        Self::resolve(&args, real_windows())
+    }
+
+    /// Resolve an independent launch before any live window overrides.
+    pub fn at_launch(args: &[String]) -> Self {
+        Self::resolve(args, real_windows_in(args))
+    }
+
+    fn resolve(args: &[String], real: bool) -> Self {
         let no_atlas = args.iter().any(|a| a == "--no-room-atlas");
         let force_atlas = args.iter().any(|a| a == "--room-atlas");
         Self {
@@ -545,10 +554,10 @@ impl RoomFixes {
             lit_runs: !args.iter().any(|a| a == "--no-room-lit-runs"),
             atlas: !no_atlas,
             atlas_force: force_atlas && !no_atlas,
-            pane_reflectance: pane_reflectance_in(&args),
-            window_daylight: window_daylight_in(&args) || real_windows(),
-            real_windows: real_windows(),
-            steady: steady_in(&args),
+            pane_reflectance: pane_reflectance_in(args),
+            window_daylight: window_daylight_in(args) || real,
+            real_windows: real,
+            steady: steady_in(args),
         }
     }
 

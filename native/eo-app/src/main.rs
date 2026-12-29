@@ -685,8 +685,9 @@ const ROAD_REVIEW_SWITCHES: &[&str] = &[
 
 // Read directly by RoomFixes and weathering before the first upload.
 const SURFACE_OVERRIDES: &[&str] = &[
-    "--no-area-paint", "--no-room-frames", "--no-room-dim",
+    "--area-paint", "--no-area-paint", "--no-room-frames", "--no-room-dim",
     "--no-room-blind-runs", "--no-room-lit-runs", "--no-pane-transmittance",
+    "--room-atlas", "--no-room-atlas",
 ];
 
 /// `parse_args_from` for the switch census (switch_census.rs): Ok when the parser takes `raw`.

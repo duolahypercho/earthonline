@@ -288,7 +288,11 @@ pub const PAINT_SCAN_BARE: f64 = 0.3;
 /// chips at its edges only. INFERRED from the reference's notes on worn
 /// coloured pavement.
 pub fn area_paint() -> bool {
-    !std::env::args().any(|a| a == "--no-area-paint")
+    area_paint_in(std::env::args())
+}
+
+pub fn area_paint_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    !args.into_iter().any(|a| a.as_ref() == "--no-area-paint")
 }
 pub const AREA_PAINT_MIN_W: f64 = 0.8;
 pub const AREA_FADE: f64 = 0.15;
