@@ -3565,6 +3565,14 @@ mod tests {
         for flag in ["--human-generator", "--human-body", "--human-recipes", "--human-motions", "--shared-skeleton", "--player-dna", "--people-hero-cast", "--test-character", "--no-rocketbox", "--no-rocketbox-motions"] {
             assert!(crate::parse_args_from(&[flag.into()]).is_err(), "{flag}");
         }
+        for name in ["human-generator", "human-generator-cache", "human-body", "human-closeup",
+            "human-sculpt", "human-training", "shared-skeleton", "player-dna", "people-hero-cast",
+            "test-character", "rocketbox", "rocketbox-motions", "room-people", "shop-patrons"] {
+            for flag in [format!("--{name}"), format!("--no-{name}")] {
+                assert!(crate::parse_args_from(std::slice::from_ref(&flag)).is_err(), "{flag}");
+                assert!(crate::play::parse_args(&["--play".to_string(), flag.clone()]).is_err(), "{flag}");
+            }
+        }
     }
 
     #[test]

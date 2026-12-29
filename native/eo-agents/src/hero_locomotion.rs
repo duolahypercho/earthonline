@@ -545,7 +545,7 @@ pub struct HeroLocoInput {
     /// Optional native standing idle pose from the sampled neutral track.
     pub idle_pose: Option<CorePose>,
     /// Pelvis height ratio when evaluating onto a different proportion group's bind
-    /// (e.g. a `--player-dna` archetype whose bind pelvis height differs from `hl.bind`);
+    /// (e.g. a fitted actor whose bind pelvis height differs from `hl.bind`);
     /// `1.0` for the primary player skeleton.
     pub pelvis_y_scale: f32,
 }
