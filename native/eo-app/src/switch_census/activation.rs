@@ -633,6 +633,7 @@ pub(super) fn profiles() -> Result<Value> {
         .map(|(name, _)| name).collect();
     Ok(json!({"profiles": profiles, "prerequisites": needs,
         "requires_any": {
+            "metahumans": ["metahuman-actor", "metahuman-crowd"],
             "tree-forms": ["photoreal-trees", "photoreal-impostors"],
             "pbr-maps": map_channels,
             "transport-fast": eo_render::transport::TRANSPORT_SWITCHES,
@@ -654,6 +655,31 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cast_discovery_requires_a_body_or_a_crowd_and_respects_the_off_switch() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::cast_discovery_requires_a_body_or_a_crowd_and_respects_the_off_switch", || {
+            eo_data::external::set_default_enabled(false);
+            for mode in ["--play", "--play-look"] {
+                let read = |flags: &[&str]| {
+                    let mut line = vec![mode.to_string()];
+                    line.extend(flags.iter().map(|s| s.to_string()));
+                    profile(&line).unwrap()["resolved"].take()
+                };
+                let auto = read(&["--metahumans"]);
+                assert_eq!(auto["metahumans"], auto["metahuman-actor"] == true || auto["metahuman-crowd"] == true);
+                for source in ["--metahuman-actor", "--metahuman-crowd"] {
+                    let cast = read(&["--metahumans", source, "local"]);
+                    assert_eq!(cast["metahumans"], true);
+                    assert_eq!(cast[&source[2..]], true);
+                    let off = read(&["--metahumans", source, "local", "--no-metahumans"]);
+                    for key in ["metahumans", "metahuman-actor", "metahuman-crowd", "metahuman-fit"] {
+                        assert_eq!(off[key], false, "{mode} {key}");
+                    }
+                }
+            }
+        });
+    }
 
     #[test]
     fn a_named_dive_or_underwater_start_takes_precedence_over_the_park_camera() {
