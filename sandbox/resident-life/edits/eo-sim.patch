@@ -8469,7 +8469,7 @@ index dfbd52014d026429965fe96a0404a404612a7550..bb3f8e18e9eb816bb0515914aea304d0
 +
 +    #[test]
 diff --git native/eo-sim/src/interaction/door.rs native/eo-sim/src/interaction/door.rs
-index a6f30a476585bc68640474ba1d45f8f50105e7cf..e2c53649d04f31dfb1c75bce8615332639ff54f9 100644
+index a6f30a476585bc68640474ba1d45f8f50105e7cf..f5af7b4d617f9ba767f03048aac6d7bdb1719d13 100644
 --- native/eo-sim/src/interaction/door.rs
 +++ native/eo-sim/src/interaction/door.rs
 @@ -4 +4,4 @@
@@ -8672,15 +8672,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..e2c53649d04f31dfb1c75bce86153326
 +                if let Some(h) = self.objects.get_mut(&fixture(venue, DOOR)) { h.release(cid); }
 +                state.revoke();
 +            }
-@@ -186,0 +351,7 @@ impl Interactions {
-+        // A jammed, still-closed door offers no handle transfer. Keep
-+        // the approach on its measured line so an occupant at the latch
-+        // cannot pull a waiting walker sideways into the jamb. A moving
-+        // leaf still needs the normal step back to clear its sweep.
-+        if leaf.blocked && leaf.latch == leaf.closed_latch && leaf.clearance == 0. {
-+            return Some((c.pos, (-side * nx).atan2(-side * nz)));
-+        }
-@@ -190,4 +361,7 @@ impl Interactions {
+@@ -190,4 +354,7 @@ impl Interactions {
 -        // The leading shoulder is slightly closer to the latch than the
 -        // trunk. On the pull side leave a body radius beside the arc.
 -        let lateral = edge.signum() * if pulls { 0.38 } else { -0.15 };
@@ -8692,7 +8684,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..e2c53649d04f31dfb1c75bce86153326
 +        let inset = edge.abs() * (0.15 / 0.85);
 +        let lateral = edge.signum() * if pulls { 0.40 + inset } else { -0.15 };
 +        let stand = 0.47;
-@@ -197,0 +372,15 @@ impl Interactions {
+@@ -197,0 +365,15 @@ impl Interactions {
 +        if pulls && venue.has_service_floor() {
 +            // A projected fixture beside the jamb can occupy the usual
 +            // stance. Check the whole pull and return to the measured path
@@ -8708,7 +8700,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..e2c53649d04f31dfb1c75bce86153326
 +                |from, to| venue.service_clear(from, to),
 +            );
 +        }
-@@ -208,0 +398,20 @@ impl Interactions {
+@@ -208,0 +391,20 @@ impl Interactions {
 +/// Prefer the stationary pull if it leaves a clear route. Otherwise
 +/// leave space for a short backward step with the hand near the jamb.
 +/// If neither fits, the normal measured movement guard stops the walker.
@@ -8729,7 +8721,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..e2c53649d04f31dfb1c75bce86153326
 +    }
 +}
 +
-@@ -239,0 +449,162 @@ pub(super) fn approach_grip(c: &Citizen, floor: f64, latch: &Contact, entering:
+@@ -239,0 +442,162 @@ pub(super) fn approach_grip(c: &Citizen, floor: f64, latch: &Contact, entering:
 +impl LifeSim {
 +    /// The live interaction book is temporarily outside LifeSim during
 +    /// sync. Use the same owner and physical checks for claims and output.
@@ -8892,7 +8884,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..e2c53649d04f31dfb1c75bce86153326
 +    }
 +}
 +
-@@ -242,0 +614,238 @@ mod tests {
+@@ -242,0 +607,238 @@ mod tests {
 +    use crate::life::{AgeGroup, residence::LoadedResidence};
 +    use crate::property::{Access, Action, Address, Document, Node, Principal, Registry, SCHEMA, Scope, Tag};
 +    use crate::venues::{InteriorNavNode, VenueKind, VenueLayout};
@@ -9131,7 +9123,7 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..e2c53649d04f31dfb1c75bce86153326
 +        assert_eq!(life.interactions.door_request(venue).unwrap(), DoorRequest::default());
 +        assert!(life.interaction_pose(&life.citizens[1], [0.; 2]).and_then(|p| p.hand).is_none());
 +    }
-@@ -285,0 +895,196 @@ mod tests {
+@@ -285,0 +888,179 @@ mod tests {
 +    // Direct contact tests isolate the physical hand and the ownership
 +    // clock. The spatial visitor supplies the ticket before this step.
 +    fn table_approach() -> (LifeSim, Citizen, u32, DoorLeaf) {
@@ -9237,23 +9229,6 @@ index a6f30a476585bc68640474ba1d45f8f50105e7cf..e2c53649d04f31dfb1c75bce86153326
 +    }
 +
 +    #[test]
-+    fn blocked_closed_leaf_keeps_the_approach_line_until_released() {
-+        let (mut life, mut c, vid, mut leaf) = table_approach();
-+        let v = life.venues.get(vid).unwrap();
-+        let book = &mut life.interactions;
-+        c.pos = [v.door_center[0] - 0.6 * v.door_normal[0], v.door_center[2] - 0.6 * v.door_normal[1]];
-+        leaf.blocked = true;
-+        book.present_door(vid, Some(leaf));
-+        assert_eq!(book.waiting_mark(v, &c, v.door_center, false, false).unwrap().0, c.pos);
-+        leaf.blocked = false;
-+        book.present_door(vid, Some(leaf));
-+        assert_ne!(book.waiting_mark(v, &c, v.door_center, false, false).unwrap().0, c.pos);
-+        leaf.clearance = 0.9;
-+        book.present_door(vid, Some(leaf));
-+        assert!(book.waiting_mark(v, &c, v.door_center, false, false).is_none());
-+    }
-+
-+    #[test]
 +    fn fitted_pull_checks_the_tree_and_the_way_back_to_the_threshold() {
 +        let side = [1.26, 0.47];
 +        let through = [0.05, 0.30];
@@ -9336,7 +9311,7 @@ index c5ca74477fa33aad912e62ae1f29d1617ac16fab..778097c82beef929637ca21f6ed96a9d
 +pub mod property;
 +pub mod spatial;
 diff --git native/eo-sim/src/life.rs native/eo-sim/src/life.rs
-index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a8625bec0c6 100644
+index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..5b4c5c4e318f80bf028412a5bf437de804851e00 100644
 --- native/eo-sim/src/life.rs
 +++ native/eo-sim/src/life.rs
 @@ -40,0 +41 @@ use crate::geom::{self, P2, js_clamp, normalize_angle};
@@ -11716,22 +11691,32 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 @@ -6656,0 +8244,2 @@ impl LifeSim {
 +                // A closed door changes the target to the grip stance. That
 +                // short reach still has to fit between the people at the latch.
-@@ -6660,2 +8249,12 @@ impl LifeSim {
+@@ -6660,2 +8249,22 @@ impl LifeSim {
 -                let step=(walk_speed*dt).min(dx.hypot(dz));
 -                let f=step/dx.hypot(dz).max(1e-6);
 +                let distance = dx.hypot(dz);
 +                let approach = walk_speed.min(c.speed + 3.5 * dt)
 +                    .min(crate::venues::braking::approach_speed(distance, c.speed, dt));
 +                let mut step=(approach*dt).min(distance);
++                // A person across a jammed exit can be clear of the
++                // sideways handle reach but still block the actual path.
++                // In that case wait on the approach. An empty doorway
++                // still permits the normal grip, including a locked latch.
++                let jammed = surveyed_exit && self.player_pos.is_some()
++                    && self.interactions.door_leaf(venue_id).is_some_and(|leaf| {
++                        leaf.blocked && leaf.latch == leaf.closed_latch && leaf.clearance == 0.
++                    });
++                let stance = [[mark[0], floor_y, mark[1]]];
++                let look = if jammed { &nav_path[nav_idx..] } else { &stance[..] };
 +                if (self.player_pos.is_some() || !self.aisle_waits.is_empty())
 +                    && let Some(pace) = aisle_wait::pace(&mut self.aisle_waits, c, venue_id,
-+                        &[[mark[0], floor_y, mark[1]]], self.player_pos, all_peds, floor_y,
-+                        approach, self.service_clock.1, dt)
++                        look, self.player_pos, all_peds, floor_y,
++                        if jammed { 0. } else { approach }, self.service_clock.1, dt)
 +                {
 +                    step = step.min(pace.distance);
 +                }
 +                let f=step/distance.max(1e-6);
-@@ -6663 +8262,14 @@ impl LifeSim {
+@@ -6663 +8272,14 @@ impl LifeSim {
 -                let clear = v.walk_clear(c.pos, next);
 +                let floor_clear = if v.has_service_floor() {
 +                    v.service_clear(c.pos, next) && v.service_clear(next, mark)
@@ -11747,10 +11732,10 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                    let after = geom::hypot(next[0] - p.pos[0], next[1] - p.pos[1]);
 +                    after >= (0.34 + p.radius).min(before)
 +                });
-@@ -6681 +8293 @@ impl LifeSim {
+@@ -6681 +8303 @@ impl LifeSim {
 -                && let Some(heading) = cafe.and_then(|v| v.bench_heading(cur, [wp[0], wp[2]]))
 +                && let Some(heading) = cafe.or(classroom).and_then(|v| v.bench_heading(cur, [wp[0], wp[2]]))
-@@ -6738 +8350,8 @@ impl LifeSim {
+@@ -6738 +8360,8 @@ impl LifeSim {
 -            let step = walk_speed * dt;
 +            // A street map outside the room does not change the stopping
 +            // distance inside. Brake before the fixture and at sharp bends.
@@ -11760,21 +11745,21 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +            }
 +            let station = self.enable_cafe_life && cafe.is_none() && slot_id.is_some()
 +                && matches!(stage, VenueStage::LeisureSeat | VenueStage::HomeRest);
-@@ -6744,4 +8363 @@ impl LifeSim {
+@@ -6744,4 +8373 @@ impl LifeSim {
 -            let wp_occupied = all_peds.iter().any(|p| {
 -                p.id != own_id && geom::hypot(p.pos[0] - wp[0], p.pos[1] - wp[2]) < 0.75
 -            });
 -            // a chair is walked up to, whoever sits on the next one
 +            let (wp_occupied, approaching) = Self::mark_traffic([wp[0], wp[2]], 0.75, own_id, None, all_peds);
-@@ -6752 +8368 @@ impl LifeSim {
+@@ -6752 +8378 @@ impl LifeSim {
 -                && (room && slot_id.is_some()
 +                && ((room || market.is_some()) && slot_id.is_some()
-@@ -6753,0 +8370,4 @@ impl LifeSim {
+@@ -6753,0 +8380,4 @@ impl LifeSim {
 +                    || self.enable_cafe_life && stage == VenueStage::CafeEnter
 +                        && self.scheduled_entrance_mark(idx, place_id, venue_id)
 +                    || stage == VenueStage::EnterVestibule && checkout_lane.is_some()
 +                        && self.venues.get(venue_id).is_some_and(|v| v.scheduled_market_staff)
-@@ -6756,2 +8376,72 @@ impl LifeSim {
+@@ -6756,2 +8386,72 @@ impl LifeSim {
 -            let arrival = if working_mark { step.max(0.04) } else { step.max(0.22) };
 -            let snap = !wp_occupied && (d <= step || cafe.is_none() && !carrying && net.walk_map.is_none());
 +            // Never slow for a one-metre shortcut across a fitted cabinet.
@@ -11849,7 +11834,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +            let arrival = if (local_room || mapped_room) && !wp_occupied { step }
 +                else if working_mark { step.max(0.04) } else { step.max(0.22) };
 +            let snap = !wp_occupied && (d <= step || !room && fitted.is_none() && !carrying && net.walk_map.is_none());
-@@ -6759,2 +8449,32 @@ impl LifeSim {
+@@ -6759,2 +8459,32 @@ impl LifeSim {
 -            let arrived = d <= arrival || (!working_mark && !is_queue_slot && d <= 1.05
 -                && (wp_occupied && !to_chair || stuck_s >= 1.8));
 +            // A supported cup can be on a farther pad than the collection
@@ -11884,7 +11869,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                        && nav_path.get(nav_idx + 1) == Some(&v.door_center)
 +                        && (dx * v.door_normal[1] - dz * v.door_normal[0]).abs() > 1e-6
 +                });
-@@ -6763,3 +8483,5 @@ impl LifeSim {
+@@ -6763,3 +8493,5 @@ impl LifeSim {
 -            if arrived && cafe.is_none_or(|v| {
 -                v.walk_clear(cur, [wp[0], wp[2]]) && nav_path.get(nav_idx + 1)
 -                    .is_none_or(|next| v.walk_clear(at, [next[0], next[2]]))
@@ -11893,7 +11878,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                    && measured_seat.is_none_or(|seat| v.seat_leg_clear(a,b,seat));
 +                clear(cur, [wp[0], wp[2]]) && nav_path.get(nav_idx + 1)
 +                    .is_none_or(|next| clear(at, [next[0], next[2]]))
-@@ -6772 +8494,8 @@ impl LifeSim {
+@@ -6772 +8504,8 @@ impl LifeSim {
 -                if nav_idx < nav_path.len() && (room || self.venues.get(venue_id).is_some_and(|v| v.counter.is_some())) {
 +                if nav_idx < nav_path.len() {
 +                    if mapped_room || self.enable_cafe_life && cafe.is_some() {
@@ -11903,7 +11888,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                            c.gait += std::f64::consts::PI * crate::pedestrians::cadence_for_speed(c.speed) * dt;
 +                        }
 +                    }
-@@ -6777,0 +8507,33 @@ impl LifeSim {
+@@ -6777,0 +8517,33 @@ impl LifeSim {
 +            } else if stage == VenueStage::CafeSitDown && d <= step.max(1e-6)
 +                && nav_idx + 1 < nav_path.len()
 +                && let Some(v) = fitted
@@ -11937,18 +11922,18 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                    venue_id, place_id, stage, nav_path, nav_idx, slot_id, dwell_s, shelves_left, checkout_lane,
 +                };
 +                return;
-@@ -6804,2 +8566 @@ impl LifeSim {
+@@ -6804,2 +8576 @@ impl LifeSim {
 -                if let Some(v) = cafe {
 -                    let goal = [wp[0], wp[2]];
 +                if let Some(v) = fitted {
-@@ -6807 +8568 @@ impl LifeSim {
+@@ -6807 +8578 @@ impl LifeSim {
 -                        v, cur, goal, next_pos, d, step, own_id, own_r, all_peds, stuck_s,
 +                        v, cur, [wp[0], wp[2]], next_pos, d, step, own_id, own_r, all_peds, stuck_s,
-@@ -6808,0 +8570,3 @@ impl LifeSim {
+@@ -6808,0 +8580,3 @@ impl LifeSim {
 +                }
 +                if let Some(v) = cafe {
 +                    let goal = [wp[0], wp[2]];
-@@ -6814 +8578,16 @@ impl LifeSim {
+@@ -6814 +8588,16 @@ impl LifeSim {
 -                    if self.enable_cafe_life && (crossing || is_queue_slot && stuck_s >= 1.0)
 +                    // The final pickup also measures progress over several
 +                    // strides, independently of the per-frame steering timer.
@@ -11966,10 +11951,10 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                        && (is_queue_slot || stage == VenueStage::CafeWait)
 +                        && blocked_service_approach(cur, goal, step, own_id, own_r, all_peds, stage);
 +                    if self.enable_cafe_life && (crossing || is_queue_slot && blocked >= 1.0 || yield_to_body)
-@@ -6816 +8595 @@ impl LifeSim {
+@@ -6816 +8605 @@ impl LifeSim {
 -                            v, cur, goal, step, own_id, own_r, all_peds, stage, stuck_s,
 +                            v, cur, goal, step, own_id, own_r, all_peds, stage, blocked,
-@@ -6819,0 +8599,9 @@ impl LifeSim {
+@@ -6819,0 +8609,9 @@ impl LifeSim {
 +                    } else if yield_to_body {
 +                        // Keep the destination and reservation. A clear
 +                        // route or a moving leader can reopen it next tick.
@@ -11979,7 +11964,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                        && let Some(next) = self.make_room_for_carrier(v, cur, goal, next_pos, step, own_id, all_peds)
 +                    {
 +                        next_pos = next;
-@@ -6822,6 +8610,24 @@ impl LifeSim {
+@@ -6822,6 +8620,24 @@ impl LifeSim {
 -                let new_d = geom::hypot(wp[0] - next_pos[0], wp[2] - next_pos[1]);
 -                let progress = d - new_d;
 -                let next_stuck = if progress < 0.15 * walk_speed * dt {
@@ -12010,13 +11995,13 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                    } else {
 +                        (stuck_s - 2.0 * dt).max(0.0)
 +                    }
-@@ -6829 +8634,0 @@ impl LifeSim {
+@@ -6829 +8644,0 @@ impl LifeSim {
 -                self.walk_stuck_s.insert(cid, next_stuck);
-@@ -6835 +8640,2 @@ impl LifeSim {
+@@ -6835 +8650,2 @@ impl LifeSim {
 -                let lat_gain = if next_stuck > 1.0 { 0.85 } else { 0.55 };
 +                let intended_stall = stall_after(next_pos);
 +                let lat_gain = if intended_stall > 1.0 { 0.85 } else { 0.55 };
-@@ -6842,2 +8648,23 @@ impl LifeSim {
+@@ -6842,2 +8658,23 @@ impl LifeSim {
 -                if cafe.is_some_and(|v| !v.walk_clear(cur, next_pos)
 -                    || !v.walk_clear(next_pos, [wp[0], wp[2]]))
 +                if market.is_some() {
@@ -12042,29 +12027,29 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                        (goal != seat && !v.service_clear(cur,next_pos))
 +                            || !v.seat_leg_clear(next_pos,goal,seat)
 +                    }))
-@@ -6846,0 +8674,4 @@ impl LifeSim {
+@@ -6846,0 +8684,4 @@ impl LifeSim {
 +                let next_stuck = if market.is_some() || self.enable_cafe_life && cafe.is_some() {
 +                    stall_after(next_pos)
 +                } else { intended_stall };
 +                self.walk_stuck_s.insert(cid, next_stuck);
-@@ -6850 +8681 @@ impl LifeSim {
+@@ -6850 +8691 @@ impl LifeSim {
 -                if actual_spd > 0.08 {
 +                if actual_spd > 0.08 || (mapped_room || paced_exit) && actual_spd > 0. {
-@@ -6865 +8696,3 @@ impl LifeSim {
+@@ -6865 +8706,3 @@ impl LifeSim {
 -                self.citizens[idx].gait += std::f64::consts::PI * crate::pedestrians::cadence_for_speed(actual_spd) * dt;
 +                if actual_spd > 0.0 || !self.enable_cafe_life || cafe.is_none() && !mapped_room {
 +                    self.citizens[idx].gait += std::f64::consts::PI * crate::pedestrians::cadence_for_speed(actual_spd) * dt;
 +                }
-@@ -6877 +8710 @@ impl LifeSim {
+@@ -6877 +8720 @@ impl LifeSim {
 -        if nav_path.is_empty() && let Some(v) = cafe {
 +        if nav_path.is_empty() && let Some(v) = fitted {
-@@ -6879 +8712 @@ impl LifeSim {
+@@ -6879 +8722 @@ impl LifeSim {
 -                VenueStage::CafeEnter => Some(v.entrance_inside),
 +                VenueStage::CafeEnter | VenueStage::EnterVestibule => Some(v.entrance_inside),
-@@ -6886 +8719 @@ impl LifeSim {
+@@ -6886 +8729 @@ impl LifeSim {
 -                    && !v.walk_clear(cur, [goal[0], goal[2]])
 +                    && (market.is_some() || !v.route_clear(cur, [goal[0], goal[2]]))
-@@ -6896,0 +8730,23 @@ impl LifeSim {
+@@ -6896,0 +8740,23 @@ impl LifeSim {
 +        // The fitted stance is a place to stand, never a proxy for reach.
 +        // Keep the normal turning, ownership and retrieval checks below.
 +        if measured_service && self.enable_cafe_life && stage == VenueStage::CafePickup
@@ -12088,7 +12073,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +            };
 +            return;
 +        }
-@@ -6900,2 +8756,43 @@ impl LifeSim {
+@@ -6900,2 +8766,43 @@ impl LifeSim {
 -        if let Some(sid) = slot_id {
 -            if let Some(s) = self.venues.get(venue_id).and_then(|v| v.slots.get(sid as usize)) {
 +        let deposited = stage==VenueStage::BrowseShelf && self.carts.uses_packs(&self.citizens[idx])
@@ -12134,17 +12119,17 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                } else {
 +                    s.heading
 +                };
-@@ -6904 +8801 @@ impl LifeSim {
+@@ -6904 +8811 @@ impl LifeSim {
 -                    let turn = normalize_angle(s.heading - c.yaw);
 +                    let turn = normalize_angle(facing - c.yaw);
-@@ -6914 +8811 @@ impl LifeSim {
+@@ -6914 +8821 @@ impl LifeSim {
 -                self.citizens[idx].yaw = s.heading;
 +                self.citizens[idx].yaw = facing;
-@@ -6919 +8816,2 @@ impl LifeSim {
+@@ -6919 +8826,2 @@ impl LifeSim {
 -        match stage {
 +        let starting_stage = stage;
 +        match starting_stage {
-@@ -6934 +8832,34 @@ impl LifeSim {
+@@ -6934 +8842,34 @@ impl LifeSim {
 -                    } else if let Some((slot, path)) = self.room_station(idx, venue_id, place_id) {
 +                    } else if table {
 +                        if let Some((slot,path)) = self.walk_to_order(idx,venue_id,place_id) {
@@ -12180,7 +12165,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                        }
 +                        self.room_station(idx, venue_id, place_id)
 +                    } {
-@@ -6943,0 +8875,12 @@ impl LifeSim {
+@@ -6943,0 +8885,12 @@ impl LifeSim {
 +            VenueStage::CafeSeated if rest => {
 +                dwell_s += dt;
 +                self.citizens[idx].speed = 0.;
@@ -12193,17 +12178,17 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                    dwell_s=crate::cafe_life::RISE_S;
 +                }
 +            }
-@@ -6955,0 +8899,4 @@ impl LifeSim {
+@@ -6955,0 +8909,4 @@ impl LifeSim {
 +            VenueStage::EnterVestibule if self.market_shift_arrival(
 +                idx, venue_id, place_id, dt, &mut stage, &mut nav_path, &mut nav_idx,
 +                &mut slot_id, &mut dwell_s, &mut checkout_lane,
 +            ) => {}
-@@ -6958,0 +8906 @@ impl LifeSim {
+@@ -6958,0 +8916 @@ impl LifeSim {
 +                let allowed = self.permitted_shelves(&self.citizens[idx],place_id,venue_id);
-@@ -6960 +8908 @@ impl LifeSim {
+@@ -6960 +8918 @@ impl LifeSim {
 -                    if let Some(cart_slot) = v.claim_free_slot(SmartSlotKind::CartDispenser, cid, prefer) {
 +                    if let Some(cart_slot) = self.carts.dispenser(v,cid,prefer) {
-@@ -6967,2 +8915,9 @@ impl LifeSim {
+@@ -6967,2 +8925,9 @@ impl LifeSim {
 -                    } else if let Some(shelf_slot) = v.claim_free_slot(SmartSlotKind::ShelfBrowseSlot, cid, prefer) {
 -                        self.citizens[idx].held_prop = HeldPropKind::ShoppingBasket;
 +                    } else if self.carts.pack_mode() && v.market_floor.is_none() {
@@ -12215,75 +12200,75 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                        if v.market_floor.is_none() {
 +                            self.citizens[idx].held_prop = HeldPropKind::ShoppingBasket;
 +                        }
-@@ -6981,0 +8937 @@ impl LifeSim {
+@@ -6981,0 +8947 @@ impl LifeSim {
 +                    let allowed = self.permitted_shelves(&self.citizens[idx],place_id,venue_id);
-@@ -6983,0 +8940 @@ impl LifeSim {
+@@ -6983,0 +8950 @@ impl LifeSim {
 +                            self.carts.collect(&self.citizens[idx],v,sid);
-@@ -6987 +8944 @@ impl LifeSim {
+@@ -6987 +8954 @@ impl LifeSim {
 -                        if let Some(shelf_slot) = v.claim_free_slot(SmartSlotKind::ShelfBrowseSlot, cid, prefer) {
 +                        if let Some(shelf_slot) = self.carts.shelf(&self.citizens[idx],v,prefer,shelves_left<=1,allowed.as_deref()) {
-@@ -6993,0 +8951,6 @@ impl LifeSim {
+@@ -6993,0 +8961,6 @@ impl LifeSim {
 +                        } else {
 +                            self.carts.prepare_return(cid,venue_id,false);
 +                            self.citizens[idx].held_prop=HeldPropKind::None;
 +                            nav_path=v.find_path([self.citizens[idx].pos[0],floor_y,self.citizens[idx].pos[1]],v.entrance_outside);
 +                            nav_idx=0;
 +                            stage=VenueStage::ExitVenue;
-@@ -7000,0 +8964,2 @@ impl LifeSim {
+@@ -7000,0 +8974,2 @@ impl LifeSim {
 +                    let free_bag = self.household(cid).is_none();
 +                    let allowed = self.permitted_shelves(&self.citizens[idx],place_id,venue_id);
-@@ -7008 +8973 @@ impl LifeSim {
+@@ -7008 +8983 @@ impl LifeSim {
 -                            if let Some(next_shelf) = v.claim_free_slot(SmartSlotKind::ShelfBrowseSlot, cid, prefer) {
 +                            if let Some(next_shelf) = self.carts.shelf(&self.citizens[idx],v,prefer,shelves_left<=1,allowed.as_deref()) {
-@@ -7013,0 +8979,6 @@ impl LifeSim {
+@@ -7013,0 +8989,6 @@ impl LifeSim {
 +                            } else {
 +                                self.carts.prepare_return(cid,venue_id,false);
 +                                self.citizens[idx].held_prop=HeldPropKind::None;
 +                                nav_path=v.find_path([self.citizens[idx].pos[0],floor_y,self.citizens[idx].pos[1]],v.entrance_outside);
 +                                nav_idx=0;
 +                                stage=VenueStage::ExitVenue;
-@@ -7016,2 +8987,2 @@ impl LifeSim {
+@@ -7016,2 +8997,2 @@ impl LifeSim {
 -                            // Done browsing -> join shortest FIFO checkout queue!
 -                            let items = 3 + ((cid % 4) as u8);
 +                            // Each measured carton contains two serving units.
 +                            let items = if deposited {2} else {3 + ((cid % 4) as u8)};
-@@ -7019 +8990,4 @@ impl LifeSim {
+@@ -7019 +9000,4 @@ impl LifeSim {
 -                            if let Some((lane, q_slot)) = v.join_checkout_queue(cid, items, patience) {
 +                            // A measured aisle visit proves browsing only. A
 +                            // generic basket cannot turn into surveyed stock.
 +                            if v.market_floor.is_none() && self.carts.manifest_ready(&self.citizens[idx])
 +                                && let Some((lane, q_slot)) = v.join_checkout_queue(cid, items, patience) {
-@@ -7027,2 +9001,3 @@ impl LifeSim {
+@@ -7027,2 +9011,3 @@ impl LifeSim {
 -                                // All queues completely full -> exit with basket/bag.
 -                                self.citizens[idx].held_prop = HeldPropKind::GroceryBag;
 +                                // A full queue did not produce a purchase.
 +                                let returning=self.carts.prepare_return(cid,venue_id,false);
 +                                self.citizens[idx].held_prop = if free_bag && !returning && v.market_floor.is_none() { HeldPropKind::GroceryBag } else { HeldPropKind::None };
-@@ -7037,0 +9013,2 @@ impl LifeSim {
+@@ -7037,0 +9023,2 @@ impl LifeSim {
 +                if rest { self.end_spatial_rest(cid); }
 +                self.finish_table_order(cid,venue_id);
-@@ -7042,0 +9020,4 @@ impl LifeSim {
+@@ -7042,0 +9030,4 @@ impl LifeSim {
 +                if (self.has_work_case(cid) || self.travel_choices.enabled) && let Some(p) = self.places.get(place_id) {
 +                    // step_in_venue owns the live leg until dispatch. Restore the real origin.
 +                    self.citizens[idx].leg = CitizenLeg::InsidePortal { place_id, place_kind: p.kind, macro_dest: None, macro_progress: 0.0 };
 +                }
-@@ -7062,0 +9044,4 @@ impl LifeSim {
+@@ -7062,0 +9054,4 @@ impl LifeSim {
 +        out.cycle = None;
 +        out.world_cups.clear();
 +        out.world_cups.extend(self.interactions.left_cups()
 +            .filter_map(|cup| crate::output::WorldCup::from_left(cup, origin)));
-@@ -7065 +9050 @@ impl LifeSim {
+@@ -7065 +9060 @@ impl LifeSim {
 -        for c in &self.citizens {
 +        for (index, c) in self.citizens.iter().enumerate() {
-@@ -7070,0 +9056 @@ impl LifeSim {
+@@ -7070,0 +9066 @@ impl LifeSim {
 +            if self.emit_cycle(c, out, origin) { continue; }
-@@ -7122,0 +9109,2 @@ impl LifeSim {
+@@ -7122,0 +9119,2 @@ impl LifeSim {
 +                let surface=self.resident_drive.height(car);
 +                if surface.is_some() { flags |= crate::output::FLAG_SURFACE_Y; }
-@@ -7124 +9112 @@ impl LifeSim {
+@@ -7124 +9122 @@ impl LifeSim {
 -                    pos: [(car.pos[0] - origin[0]) as f32, 0.0, (car.pos[1] - origin[1]) as f32],
 +                    pos: [(car.pos[0] - origin[0]) as f32, surface.unwrap_or(0.) as f32, (car.pos[1] - origin[1]) as f32],
-@@ -7242,0 +9231,10 @@ impl LifeSim {
+@@ -7242,0 +9241,10 @@ impl LifeSim {
 +                    if c.last_social.state == SocialState::None && c.last_social.partner_id == ID_NONE
 +                        && self.behavior.passive_lounge_look(c.id, self.last_time, c.last_social.look_at_world)
 +                    {
@@ -12294,17 +12279,17 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                        look_at = target;
 +                        look_at_weight = weight;
 +                    }
-@@ -7254 +9252,5 @@ impl LifeSim {
+@@ -7254 +9262,5 @@ impl LifeSim {
 -                    expression.speaking = expression.speaking.max(bdir.expression_delta.speaking);
 +                    if !matches!(bdir.reaction, NpcReactionKind::WarmGreet | NpcReactionKind::BriefNod)
 +                        || cue.reaction != NpcReactionKind::None
 +                    {
 +                        expression.speaking = expression.speaking.max(bdir.expression_delta.speaking);
 +                    }
-@@ -7273 +9275 @@ impl LifeSim {
+@@ -7273 +9285 @@ impl LifeSim {
 -                        if let Some(p) = bdir.held_prop_override && self.cafe_bag(c).is_none() {
 +                        if let Some(p) = bdir.held_prop_override && self.allows_incidental_phone(c, cafe_active) {
-@@ -7424,0 +9427,12 @@ impl LifeSim {
+@@ -7424,0 +9437,12 @@ impl LifeSim {
 +            if look_at_weight <= 0. && final_social_state == SocialState::None
 +                && let Some((target, weight)) = self.closed_lunch_gaze(index, origin, &behavior)
 +            {
@@ -12317,7 +12302,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                look_at = target;
 +                look_at_weight = weight;
 +            }
-@@ -7443,3 +9457,9 @@ impl LifeSim {
+@@ -7443,3 +9467,9 @@ impl LifeSim {
 -                let shelf = (held_prop != HeldPropKind::CoffeeCup && self.cafe_active(c.id))
 -                    .then(|| self.served_cup(c)).flatten();
 -                (progress, shelf.unwrap_or(surface))
@@ -12330,7 +12315,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                    surface
 +                };
 +                (progress, point)
-@@ -7478,27 +9498,4 @@ impl LifeSim {
+@@ -7478,27 +9508,4 @@ impl LifeSim {
 -            if let Some(d) = &c.dog {
 -                if d.active && !seated && !matches!(c.leg, CitizenLeg::InVenue { .. }) {
 -                    let mut dflags = 0u16;
@@ -12362,7 +12347,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                let mut dflags = 0u16;
 +                if d.speed <= 0.05 {
 +                    dflags |= FLAG_STOPPED;
-@@ -7505,0 +9503,21 @@ impl LifeSim {
+@@ -7505,0 +9513,21 @@ impl LifeSim {
 +                let d_act = if d.speed > 0.05 { Activity::Walk } else { Activity::Stand };
 +                out.walkers.push(AgentInstance {
 +                    pos: [(d.pos[0] - origin[0]) as f32, 0.0, (d.pos[1] - origin[1]) as f32],
@@ -12384,7 +12369,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                    dog: self.enable_dogs.then(|| d.mind.state(d.yaw, origin)),
 +                    ..Default::default()
 +                });
-@@ -7509,0 +9528,11 @@ impl LifeSim {
+@@ -7509,0 +9538,11 @@ impl LifeSim {
 +    // The bystander reaction can still turn the head and change the
 +    // expression. It cannot replace a held object or pre-empt a venue
 +    // interaction. A phone chosen by the resident uses that interaction.
@@ -12396,7 +12381,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +            && self.cafe_bag(c).is_none()
 +    }
 +
-@@ -7540 +9569,7 @@ impl LifeSim {
+@@ -7540 +9579,7 @@ impl LifeSim {
 -                VenueStage::ExitVenue => NpcActivityHint::CarryBagWalk,
 +                VenueStage::ExitVenue => match c.held_prop {
 +                    HeldPropKind::Briefcase | HeldPropKind::GroceryBag => NpcActivityHint::CarryBagWalk,
@@ -12405,10 +12390,10 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +                    _ if c.speed > 0.05 => NpcActivityHint::Walk,
 +                    _ => NpcActivityHint::Idle,
 +                },
-@@ -7549 +9584 @@ impl LifeSim {
+@@ -7549 +9594 @@ impl LifeSim {
 -        if c.dog.as_ref().is_some_and(|d| d.active) {
 +        if c.walking_dog().is_some() {
-@@ -7707,0 +9743,22 @@ fn dir_xz_between(from: P2, to: P2) -> [f32; 2] {
+@@ -7707,0 +9753,22 @@ fn dir_xz_between(from: P2, to: P2) -> [f32; 2] {
 +/// Keep the daily clock intact when a destination is unavailable. Use the real
 +/// residence (or the outdoor anchor) and clear duties that require the missing venue.
 +fn resolve_schedule_places(places: &PlaceIndex, blocks: &mut [ScheduleBlock], residence: PlaceId) {
@@ -12431,7 +12416,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +    }
 +}
 +
-@@ -8109,0 +10167,120 @@ fn steer_local_avoidance_squeeze(
+@@ -8109,0 +10177,120 @@ fn steer_local_avoidance_squeeze(
 +fn supported_drink(contacts: &crate::interaction::Interactions, guest: u32) -> Option<&crate::interaction::Contact> {
 +    use crate::interaction::{Use, belonging};
 +    let id = belonging(guest, Use::Carry);
@@ -12552,7 +12537,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +    Some((next, point))
 +}
 +
-@@ -8117,2 +10294,6 @@ fn aisle_offsets(center: P2, radius: f64) -> [P2; 12] {
+@@ -8117,2 +10304,6 @@ fn aisle_offsets(center: P2, radius: f64) -> [P2; 12] {
 -/// Look for one clear bend to a later point on a known route. The
 -/// authored route may follow the same aisle as a standing queue.
 +fn inside_aisle(v: &crate::venues::Venue, point: [f64; 3]) -> bool {
@@ -12561,20 +12546,20 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +}
 +
 +/// Rejoin a known route around stationary people. Prefer one clear bend.
-@@ -8121,2 +10302,3 @@ fn aisle_bypass(
+@@ -8121,2 +10312,3 @@ fn aisle_bypass(
 -    path: &[[f64; 3]], start: usize,
 -) -> Option<(usize, [f64; 3])> {
 +    path: &mut Vec<[f64; 3]>, route: std::ops::Range<usize>, stage: VenueStage,
 +) -> Option<usize> {
 +    let start = route.start;
-@@ -8141 +10323,2 @@ fn aisle_bypass(
+@@ -8141 +10333,2 @@ fn aisle_bypass(
 -        v.walk_clear(a,b) && v.bench_heading(a,b).is_none() && !people.iter().any(|p| blocks(a,b,p))
 +        v.route_clear(a,b) && (!is_service_walk(stage) || !v.has_service_floor() || v.service_clear(a,b))
 +            && v.bench_heading(a,b).is_none() && !people.iter().any(|p| blocks(a,b,p))
-@@ -8149 +10332 @@ fn aisle_bypass(
+@@ -8149 +10342 @@ fn aisle_bypass(
 -        for later in ((start+1)..path.len()).rev() {
 +        for later in ((start+1)..route.end).rev() {
-@@ -8159 +10342,52 @@ fn aisle_bypass(
+@@ -8159 +10352,52 @@ fn aisle_bypass(
 -    best.map(|(later,_,point)| (later-1,point))
 +    if let Some((later, _, point)) = best {
 +        path[later - 1] = point;
@@ -12628,20 +12613,20 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +            && dx.hypot(dz) <= gap + step
 +            && geom::dist_to_polyline(&[pos, goal], p.pos[0], p.pos[1]) < gap
 +    })
-@@ -8177 +10411,2 @@ fn service_step(
+@@ -8177 +10421,2 @@ fn service_step(
 -        crowd_clearance(radius, p, crowd_squeeze(stuck_s)) + if p.is_player { 0.16 } else { 0.0 }
 +        let squeeze = if stage == VenueStage::CafeWait { 0.0 } else { crowd_squeeze(stuck_s) };
 +        crowd_clearance(radius, p, squeeze) + if p.is_player { 0.16 } else { 0.0 }
-@@ -8179,2 +10414,4 @@ fn service_step(
+@@ -8179,2 +10424,4 @@ fn service_step(
 -    let visible = |target: P2| {
 -        venue.walk_clear(pos, target) && people.iter().all(|p| {
 +    let clear = |pos: P2, target: P2| {
 +        venue.route_clear(pos, target)
 +            && (!is_service_walk(stage) || !venue.has_service_floor() || venue.service_clear(pos, target))
 +            && people.iter().all(|p| {
-@@ -8186,0 +10424 @@ fn service_step(
+@@ -8186,0 +10434 @@ fn service_step(
 +    let visible = |target| clear(pos, target);
-@@ -8194 +10432,62 @@ fn service_step(
+@@ -8194 +10442,62 @@ fn service_step(
 -        return visible(goal).then(|| toward(goal));
 +        if visible(goal) { return Some(toward(goal)); }
 +        if stage != VenueStage::CafeWait && (stage != VenueStage::CafePickup || stuck_s < 1.0) {
@@ -12705,16 +12690,16 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +            }
 +        }
 +        return best.map(toward);
-@@ -8227 +10526 @@ fn service_step(
+@@ -8227 +10536 @@ fn service_step(
 -        if separation(next) > before && visible(next) && venue.walk_clear(next, goal) {
 +        if separation(next) > before && visible(next) && venue.route_clear(next, goal) {
-@@ -8237 +10536 @@ fn service_step(
+@@ -8237 +10546 @@ fn service_step(
 -            || !venue.walk_clear(target, goal) || !visible(target)
 +            || !venue.route_clear(target, goal) || !visible(target)
-@@ -8269 +10568 @@ fn slide_by_fixture(
+@@ -8269 +10578 @@ fn slide_by_fixture(
 -    let clear = |to| venue.walk_clear(pos, to) && venue.walk_clear(to, goal);
 +    let clear = |to| venue.route_clear(pos, to) && venue.route_clear(to, goal);
-@@ -8529,8 +10828 @@ fn update_companion_dog(cit: &mut Citizen, dt: f64) {
+@@ -8529,8 +10838 @@ fn update_companion_dog(cit: &mut Citizen, dt: f64) {
 -    let on_foot = !matches!(
 -        cit.leg,
 -        CitizenLeg::InsidePortal { .. }
@@ -12724,10 +12709,10 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 -            | CitizenLeg::ParkingCar { .. }
 -    );
 +    let on_foot = dog_owner_on_foot(&cit.leg);
-@@ -9838,0 +12131,2 @@ mod walking_tests {
+@@ -9838,0 +12141,2 @@ mod walking_tests {
 +    mod market;
 +    mod pavement;
-@@ -9841,0 +12136,512 @@ mod walking_tests {
+@@ -9841,0 +12146,512 @@ mod walking_tests {
 +    #[test]
 +    fn encounter_rooms_reuse_storage_without_carrying_membership_across_ticks() {
 +        use crate::social::{RelationKind, RelationshipEdge};
@@ -13240,7 +13225,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +        assert_eq!(life.stats.trips_completed, completed);
 +    }
 +
-@@ -9901,0 +12708,48 @@ mod walking_tests {
+@@ -9901,0 +12718,48 @@ mod walking_tests {
 +    fn fitted_entrance_finishes_the_turn_before_crossing_the_opening() {
 +        for into in [[0., -1.], [0.6, 0.8]] {
 +            for mirrored in [false, true] {
@@ -13289,7 +13274,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +    }
 +
 +    #[test]
-@@ -9943,0 +12798,430 @@ mod walking_tests {
+@@ -9943,0 +12808,430 @@ mod walking_tests {
 +    fn cafe_queue_follows_the_body_ahead_without_holding_a_free_slot() {
 +        let (_, mut life, vid, _) = crate::cafe::tests::town(9.);
 +        let room = life.venues.get_mut(vid).unwrap();
@@ -13720,7 +13705,7 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +    }
 +
 +    #[test]
-@@ -10079,0 +13364,24 @@ mod walking_tests {
+@@ -10079,0 +13374,24 @@ mod walking_tests {
 +    fn dog_restart_position_is_not_a_body_in_the_cafe() {
 +        let (_, mut life, vid, _) = crate::cafe::tests::town(9.);
 +        let owner = &mut life.citizens[0];
@@ -13745,12 +13730,12 @@ index 50ba39b5d01741e52cc22d7ba6e0d7447b01badf..a4ca470db3e03457cfd2c03776430a86
 +    }
 +
 +    #[test]
-@@ -10082 +13390,3 @@ mod walking_tests {
+@@ -10082 +13400,3 @@ mod walking_tests {
 -        for seed in [71, 85] {
 +        // 10 and 87 also exercise opposing traffic. A guest with a
 +        // finished drink needs to cross the next claimant's approach.
 +        for seed in [71, 85, 10, 87] {
-@@ -10103,0 +13414,42 @@ mod walking_tests {
+@@ -10103,0 +13424,42 @@ mod walking_tests {
 +    fn moving_past_a_surveyed_corner_stays_clear_and_resumes_after_the_pedestrian() {
 +        use crate::venues::{bay_market_layout, market::MarketFloor};
 +        let (net, mut life, _, _) = crate::cafe::tests::town(9.);

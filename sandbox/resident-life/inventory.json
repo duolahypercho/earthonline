@@ -32,7 +32,7 @@
     },
     {
       "file": "edits/eo-sim.patch",
-      "sha256": "1b905980637c78079238ee641202ff9b8296b345e11283e4c737d706148df7be"
+      "sha256": "997a53de9f83980717230125882a53be377339213d277cdf0609166273779ed7"
     },
     {
       "file": "edits/eo-street.patch",
@@ -1201,7 +1201,7 @@
     {
       "path": "native/eo-sim/src/interaction/door.rs",
       "before": "7e8dba81f9e124d507c04d845051c8088c52049d07f0c86efdbd37798866d1a9",
-      "sha256": "3501f69318d28831930a907bf04d4fd254ea21064b48ecbb87f7be736a93f085"
+      "sha256": "eb34d62be658195196ca888882fc97d00ef3423394e1caabce40abd565d2d578"
     },
     {
       "path": "native/eo-sim/src/interaction/handset.rs",
@@ -1266,7 +1266,7 @@
     {
       "path": "native/eo-sim/src/life.rs",
       "before": "e71b9dcbb2fc885cecf2896e72756424ed1ee99b74bcd08432ff8f8ee0b3b2e8",
-      "sha256": "91fa09b4991a4034dc15febdfc50ec4337324158244ea6e8f31f431f20b74826"
+      "sha256": "6c51d9855e19c7370e553bc1326ba8a306370d266201fae8209913e551a90ff7"
     },
     {
       "path": "native/eo-sim/src/life/aisle_wait.rs",
@@ -1276,7 +1276,7 @@
     {
       "path": "native/eo-sim/src/life/aisle_wait/tests29.rs",
       "before": null,
-      "sha256": "9ea7707af6d7e38a934e4b47acc6d3d9b970a436a0328646bd00cc7e4d0c6abd"
+      "sha256": "10ca9eb36a26638f14f91c82d9b0744ad753806f4f37e2f95ef56c358576e8af"
     },
     {
       "path": "native/eo-sim/src/life/assignments.rs",

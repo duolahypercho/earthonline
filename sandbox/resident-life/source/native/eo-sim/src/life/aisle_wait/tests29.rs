@@ -172,6 +172,10 @@ fn blocked_leaf_cannot_pull_a_walker_into_a_player_at_the_latch() {
             assert!(matches!(&c.leg, CitizenLeg::InVenue {
                 stage: VenueStage::ExitVenue, nav_path, ..
             } if nav_path == &route));
+            if tick < hz {
+                assert_eq!(c.pos, initial, "stepped aside toward a blocked handle at {hz} Hz");
+                assert!(life.waiting_for_player(c.id).is_some());
+            }
             if tick >= 2 * hz {
                 assert_eq!(c.speed, 0.);
                 assert!(life.waiting_for_player(c.id).is_some());
