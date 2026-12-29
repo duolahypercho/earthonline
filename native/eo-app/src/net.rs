@@ -179,6 +179,8 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
 fn base_args() -> Args {
     Args {
         lighting_launch: Default::default(),
+        realtime_gi: false,
+        unified_gi: false,
         game: Default::default(),
         interior_lighting: true,
         house_finishes: false,

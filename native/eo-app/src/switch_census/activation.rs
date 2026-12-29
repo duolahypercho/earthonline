@@ -27,6 +27,7 @@ fn inactive_controls() -> &'static BTreeMap<&'static str, &'static str> {
         .map(|name| (name, "No active vegetation effect in this build"))
         .chain(["bank-grade", "bluff-soil", "ground-steps"].into_iter()
             .map(|name| (name, "The ground switch has no geometry or material reader in this build")))
+        .chain([("far-lamp-photometry", "The former distance law is retired. The far lamp shader never reads this switch.")])
         .collect())
 }
 
@@ -312,7 +313,6 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("nanite-city", lod && last_switch_in(raw, "nanite-city") == Some(true)),
         ("nanite-foliage", crate::cluster_scene::foliage_requested(args, raw)),
         ("cc0-4k", material_res == eo_assets::cc0::MATERIAL_RES_4K),
-        ("palm-leaf-light", eo_look::light_truth::LightTruth::from_args(raw).palm_leaf_light),
         ("sward-light", eo_render::lawn_blades::sward::light::asked(raw)),
         ("palace-cinematic", eo_landmarks::palace::cinematic_args(raw.iter().cloned())),
         ("palace-garden", eo_landmarks::palace::garden_args(raw)),
@@ -513,6 +513,9 @@ pub(super) fn profiles() -> Result<Value> {
     let mut needs: BTreeMap<_, _> = measured::rows().filter(|(_, needs)| !needs.is_empty()).copied().collect();
     needs.insert("arbor-fit", &["arbor", "arbor2"]);
     needs.insert("wire-gauge", &["wires"]);
+    needs.insert("rt-screen-trace", &["rt-gi"]);
+    needs.insert("rt-dynamic-lights", &["rt-local-lights"]);
+    needs.insert("probe-defer", &["probe"]);
     needs.insert("street-near-ring", &["streets"]);
     needs.insert("kit-prisms", &["kit", "streets"]);
     needs.insert("kit-part-colliders", &["kit", "streets"]);
@@ -815,7 +818,8 @@ pub(super) fn profiles() -> Result<Value> {
             "check-max": ["occlusion-check"], "check-budget": ["occlusion-check"]
         },
         "inactive": inactive_controls(),
-        "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
+        "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway",
+            "train-platform-light": "rail-lighting"}}))
 }
 
 pub(super) fn summary(raw: &[String]) -> String {
@@ -830,6 +834,83 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_launch_values_preserve_cove_dependencies_and_independent_lighting() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::native_launch_values_preserve_cove_dependencies_and_independent_lighting", || {
+            for mode in ["--play", "--play-look"] {
+                let read = |flags: &str| {
+                    let line = format!("{mode} {flags}").split_whitespace().map(String::from).collect::<Vec<_>>();
+                    profile(&line).unwrap()["resolved"].take()
+                };
+                let on = read("");
+                let dry = read("--no-cove-detail");
+                for key in ["cove-detail", "cove-pile-contact", "cove-sediment", "black-point-rockweed"] {
+                    assert_eq!(on[key], true, "{mode} {key}");
+                    assert_eq!(dry[key], false, "{mode} {key}");
+                    assert_eq!(read(&format!("--no-{key}"))[key], false, "{mode} {key}");
+                }
+                let rocks = read("--no-black-point-intertidal");
+                assert_eq!(rocks["black-point-rockweed"], false);
+                assert_eq!(rocks["cove-pile-contact"], true);
+                let simple = read("--no-dome-yield --no-models --no-cluster-models");
+                for key in ["dome-yield", "models", "cluster-models"] {
+                    assert_eq!(on[key], true, "{mode} {key}");
+                    assert_eq!(simple[key], false, "{mode} {key}");
+                }
+                assert_eq!(simple["dome-env"], true);
+                assert_eq!(read("--no-grass2")["meadow-cover"], false);
+                assert_eq!(read("--no-grass2")["blade-shading"], false);
+                assert_eq!(read("--no-blade-shading")["meadow-cover"], true);
+            }
+        });
+    }
+
+    #[test]
+    fn lighting_groups_preserve_overrides_and_expose_the_actual_trace_requests() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::lighting_groups_preserve_overrides_and_expose_the_actual_trace_requests", || {
+            for mode in ["--play", "--play-look", "--ui", "--connect local"] {
+                let read = |flags: &str| {
+                    let line: Vec<_> = format!("{mode} {flags}").split_whitespace().map(String::from).collect();
+                    profile(&line).unwrap()["resolved"].take()
+                };
+                let active = read("--realtime-gi --rt-local-lights --rt-gi --rt-dynamic-lights --rt-screen-trace --train-platform-light");
+                for key in ["realtime-gi", "unified-gi", "rt-gi", "rt-local-lights", "rt-dynamic-lights",
+                    "rt-screen-trace", "rail-lighting"] {
+                    assert_eq!(active[key], true, "{mode} {key}");
+                }
+                let reduced = read("--realtime-gi --no-unified-gi --no-rt-local-lights --rt-dynamic-lights --no-rt-gi --rt-screen-trace --rail-lighting --no-train-platform-light");
+                assert_eq!(reduced["realtime-gi"], true);
+                for key in ["unified-gi", "rt-gi", "rt-local-lights", "rt-dynamic-lights", "rt-screen-trace", "rail-lighting"] {
+                    assert_eq!(reduced[key], false, "{mode} {key}");
+                }
+                let manual = read("--no-realtime-gi --unified-gi --no-train-platform-light --rail-lighting");
+                assert_eq!(manual["realtime-gi"], false);
+                assert_eq!(manual["unified-gi"], true);
+                assert_eq!(manual["rail-lighting"], true);
+                assert_eq!(read("--no-cinematic-surfaces --cinematic-surfaces")["cinematic-surfaces"], false);
+            }
+            for mode in ["--play", "--play-look"] {
+                let read = |flags: &str| {
+                    let line = format!("{mode} {flags}").split_whitespace().map(String::from).collect::<Vec<_>>();
+                    profile(&line).unwrap()["resolved"].take()
+                };
+                let optics = read("--real-sun --true-dark --luminance-view --one-lux-scale --photoreal --no-light-balance --shade-fix");
+                for key in ["real-sun", "true-dark", "luminance-view", "one-lux-scale", "shade-fix"] {
+                    assert_eq!(optics[key], true, "{mode} {key}");
+                }
+                assert_eq!(optics["light-balance"], false);
+                let restored = read("--no-real-sun --real-sun --no-true-dark --true-dark --no-luminance-view --no-one-lux-scale --no-shade-fix");
+                for key in ["real-sun", "true-dark", "luminance-view", "one-lux-scale", "shade-fix"] {
+                    assert_eq!(restored[key], false, "{mode} {key}");
+                }
+                assert_eq!(read("--far-lamp-photometry")["far-lamp-photometry"], false);
+                assert_eq!(read("--visible-bounce --no-visible-bounce")["visible-bounce"], false);
+                assert_eq!(read("--no-lamp-glow --lamp-glow")["lamp-glow"], true);
+                assert_eq!(read("--no-prop-far-shadow")["prop-far-shadow"], false);
+            }
+        });
+    }
 
     #[test]
     fn site_reports_preserve_landmark_dependencies_and_corridor_overrides() {

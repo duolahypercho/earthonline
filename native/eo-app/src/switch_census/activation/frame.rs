@@ -23,7 +23,36 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
         values.insert(flag.trim_start_matches("--no-").into(), allows(flag));
     }
     let probe = args.look.facade & eo_render::facade::RUN_PROBE != 0;
+    let truth = eo_look::light_truth::LightTruth::from_args(raw);
+    let scene_lights = args.look.radiance_cache || args.look.restir_di || lighting.pt_restir_di
+        || lighting.sharc || lighting.path_trace;
     let options = [
+        ("rt-dynamic-lights", eo_render::rt_dynamic_lights::resolve_rt_dynamic_lights(
+            raw, scene_lights, args.look.rt_local_lights,
+        )),
+        ("rt-screen-trace", eo_render::rt_gi::resolve_rt_screen_trace(raw, lighting.rt_gi)),
+        ("prop-far-shadow", args.look.nature & eo_render::look::NATURE_PROP_FAR != 0),
+        ("visible-bounce", crate::models::visible_bounce(args, |name| last_switch_in(raw, name))),
+        ("light-balance", crate::quality::photoreal_light_balance(raw, args.look.photoreal)),
+        ("shade-fix", crate::quality::photoreal_shade_fix(raw, args.look.photoreal)),
+        ("real-sun", truth.real_sun),
+        ("true-dark", truth.true_dark),
+        ("one-lux-scale", truth.one_lux_scale),
+        ("luminance-view", truth.luminance_view),
+        ("palm-leaf-light", truth.palm_leaf_light),
+        ("lamp-glow", last_switch_in(raw, "lamp-glow") != Some(false)),
+        ("cinematic-surfaces", asked("cinematic-surfaces") && allows("--no-cinematic-surfaces")),
+        ("ao-chain", asked("ao-chain")),
+        ("fast-ray-structures", asked("fast-ray-structures")),
+        ("trusted-loops", asked("trusted-loops")),
+        ("drop-replaced-light", asked("drop-replaced-light")),
+        ("idle-lamp-maps-rest", asked("idle-lamp-maps-rest")),
+        ("keep-sun-pages", asked("keep-sun-pages")),
+        ("shadow-draw-bounds", asked("shadow-draw-bounds")),
+        ("light-field-link-history", asked("light-field-link-history")),
+        ("light-samples", asked("light-samples")),
+        ("probe-aim-rays", asked("probe-aim-rays")),
+        ("stable-shadows", asked("stable-shadows")),
         ("probe", probe),
         ("probe-defer", probe && args.look.facade & eo_render::facade::RUN_PROBE_DEFER != 0),
         ("cache", cache),

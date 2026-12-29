@@ -849,6 +849,13 @@ fn static_rooms(world: &World) -> Vec<eo_render::interior_volumes::InteriorVolum
     rooms
 }
 
+/// Ground transport inherits the visibility test when ground bounce is active.
+pub(crate) fn visible_bounce(args: &Args, last: impl Fn(&str) -> Option<bool>) -> bool {
+    last("visible-bounce").unwrap_or_else(|| {
+        args.look.lighting.ground_bounce_on() && last("ground-transport") == Some(true)
+    })
+}
+
 /// Path tracing requires the precise format. The compact probe variants
 /// only apply without a traced gather or the full direct-light path.
 pub(crate) fn cache_options(
@@ -1178,9 +1185,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.pool_return = light.has(light_sw::POOL_RETURN);
     features.cluster_fit = light.has(light_sw::CLUSTER_FIT);
     features.true_lamp_colour = light.has(light_sw::TRUE_LAMP_COLOUR);
-    features.visible_bounce = crate::last_switch("visible-bounce").unwrap_or_else(|| {
-        args.look.lighting.ground_bounce_on() && crate::last_switch("ground-transport") == Some(true)
-    });
+    features.visible_bounce = visible_bounce(args, crate::last_switch);
     features.sky_transport = light.has(light_sw::SKY_TRANSPORT);
     // (`--shadow-grain`) on only where the camera's grain has the limiter (look_cine_camera.wgsl): the
     // cinematic camera with its tone and the cinematic shaders, without `--photoreal`, `--clear-water`

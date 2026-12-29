@@ -2252,8 +2252,9 @@ impl Switches {
         // (`--global-gi`, `--global-patina`): opt-in everywhere; (`--realtime-gi` -> `--unified-gi` + `--rt-gi`):
         // off on all `--quality` tiers, enabled by default in `--play` / `--play-look` via `play::play_tier`.
         a.look.global_gi = self.global_gi.unwrap_or(false);
-        let realtime_gi = self.realtime_gi.unwrap_or(false);
         let unified_gi = self.unified_gi.unwrap_or(realtime_gi);
+        a.realtime_gi = realtime_gi;
+        a.unified_gi = unified_gi;
         a.look.hybrid_reflect = self.hybrid_reflect.unwrap_or(unified_gi);
         a.look.radiance_cache = self.radiance_cache.unwrap_or(unified_gi);
         a.look.underwater_gi_atten = self.underwater_gi_atten.unwrap_or(a.look.radiance_cache);

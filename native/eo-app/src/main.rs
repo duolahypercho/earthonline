@@ -119,6 +119,9 @@ use std::time::Instant;
 #[derive(Clone, Debug)]
 pub struct Args {
     pub(crate) lighting_launch: flags::lumen::Launch,
+    // Group requests before individual GI switches override their members.
+    pub realtime_gi: bool,
+    pub unified_gi: bool,
     pub beaver_house: bool,
     pub golden_gate_park: bool,
     pub capture_park: bool,
@@ -777,6 +780,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
     agents::launch::local_defaults();
     let mut a = Args {
         lighting_launch: Default::default(),
+        realtime_gi: false,
+        unified_gi: false,
         game: Default::default(),
         interior_lighting: true,
         house_finishes: false,
