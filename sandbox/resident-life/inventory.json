@@ -8,7 +8,7 @@
     },
     {
       "file": "edits/eo-app.patch",
-      "sha256": "b8ac367c114a4e5552a9d9fcd312863fbcee636921402e0e987e4cb8cc35ba55"
+      "sha256": "17ed96dcb06807c0ff3ecd0d97d568c2b0fd89915f947476f954bc8f04ba55fd"
     },
     {
       "file": "edits/eo-assets.patch",
@@ -32,7 +32,7 @@
     },
     {
       "file": "edits/eo-sim.patch",
-      "sha256": "eab570cfd4ce8d5f8e8c0fee13d72dc06647851db43521f2cbe77499bbc0c695"
+      "sha256": "26a4e8963b2269a418021cdc0bddaf46abc262b1dadaa530ef35421c386e1779"
     },
     {
       "file": "edits/eo-street.patch",
@@ -821,7 +821,7 @@
     {
       "path": "native/eo-app/src/kit_doors.rs",
       "before": "da32de8c2e76eee282920f7939e28abab59bcd2672175fb26d682ff947b39da8",
-      "sha256": "3892e2f128d97255c4f0df39ca872fc97cf941666b2306af9c1b08f2db8e92a7"
+      "sha256": "be07133ff7601bd868e191f844fcc8172bbf3f45f68b40062ca9ac82d6b83d48"
     },
     {
       "path": "native/eo-app/src/kit_doors/spatial_replay.rs",
@@ -1201,7 +1201,7 @@
     {
       "path": "native/eo-sim/src/interaction/door.rs",
       "before": "7e8dba81f9e124d507c04d845051c8088c52049d07f0c86efdbd37798866d1a9",
-      "sha256": "4e7c4619ef7d2d98661a2b17fb1ecde62219b1f638c670b34a7f633aae4b9dec"
+      "sha256": "eb34d62be658195196ca888882fc97d00ef3423394e1caabce40abd565d2d578"
     },
     {
       "path": "native/eo-sim/src/interaction/handset.rs",
@@ -1266,7 +1266,7 @@
     {
       "path": "native/eo-sim/src/life.rs",
       "before": "e71b9dcbb2fc885cecf2896e72756424ed1ee99b74bcd08432ff8f8ee0b3b2e8",
-      "sha256": "009e982b8d57d158ff62574fe65225482537c2ffcbbead543dec949c4b10bf23"
+      "sha256": "91fa09b4991a4034dc15febdfc50ec4337324158244ea6e8f31f431f20b74826"
     },
     {
       "path": "native/eo-sim/src/life/aisle_wait.rs",
