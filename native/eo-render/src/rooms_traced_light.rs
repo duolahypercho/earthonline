@@ -56,7 +56,11 @@ pub fn asked() -> bool {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]))
+    *ON.get_or_init(|| asked_in(crate::rt_gi::process_args()))
+}
+
+pub(crate) fn asked_in(args: &[String]) -> bool {
+    crate::room_base::part(args, SWITCHES[0], SWITCHES[1])
 }
 
 /// Whether the shaders hold it: asked for, or a lab that may turn it on.

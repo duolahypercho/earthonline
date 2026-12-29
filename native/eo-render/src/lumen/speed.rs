@@ -30,8 +30,7 @@ fn brought_by_rooms(rooms: bool, args: &[String]) -> bool {
 
 /// The same launch choice as the real pipeline, before any live overrides.
 pub fn hit_cache_in(args: &[String]) -> bool {
-    let [on, off] = crate::rooms_traced_light::SWITCHES;
-    selected(HIT_CACHE_SWITCHES, args) || brought_by_rooms(crate::room_base::part(args, on, off), args)
+    selected(HIT_CACHE_SWITCHES, args) || brought_by_rooms(crate::rooms_traced_light::asked_in(args), args)
 }
 
 #[cfg(test)]
@@ -262,6 +261,17 @@ pub(crate) mod gpu;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_light_supplies_the_hit_cache_unless_explicitly_overridden() {
+        let enabled = |args: &[&str]| hit_cache_in(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert!(!enabled(&[]));
+        assert!(enabled(&["--interior-light"]));
+        assert!(!enabled(&["--interior-light", "--no-rooms-by-traced-light"]));
+        assert!(enabled(&["--no-interior-light", "--rooms-by-traced-light"]));
+        assert!(!enabled(&["--interior-light", "--no-lumen-hit-cache"]));
+        assert!(enabled(&["--no-rooms-by-traced-light", "--lumen-hit-cache"]));
+    }
 
     /// Both rewrites find their boundaries and give valid modules in the
     /// permutations a launch can assemble, the cache receiver included.
