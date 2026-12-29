@@ -9,6 +9,14 @@ use glam::Vec3;
 
 #[test]
 fn a_copied_profile_is_a_new_car_to_every_shared_system() {
+    // Profile registration and the engine selection are both process-wide.
+    crate::switch_census::isolated_test("reuse_proof::a_copied_profile_is_a_new_car_to_every_shared_system", check_copy);
+}
+
+fn check_copy() {
+    let launch = crate::measured::completed(&["--play".into()]).expect("normal play supplies the driving defaults");
+    crate::play::parse_full_for_test(&launch).unwrap();
+    assert!(eo_player::vehicle::settings::own_drive());
     let root = eo_data::DataPaths::discover().unwrap().repo_root;
     let original = vehicle_profile::get("sedan").unwrap();
     let text = std::fs::read_to_string(eo_data::native_dir().join(vehicle_profile::DIR).join("sedan.json")).unwrap();
@@ -59,4 +67,11 @@ fn a_copied_profile_is_a_new_car_to_every_shared_system() {
     assert!((new.engine_power_w / 745.699872 - 420.0).abs() < 1e-9 && new.engine_power_w > old.engine_power_w);
     assert!(new.mass_kg > old.mass_kg + 200.0);
     assert_eq!(vehicle_profile::get("sedanTwin").unwrap().driving.tank_l, Some(80.0));
+    // The optional shared-engine setting changes the stock car. An explicit
+    // engine record in a player's file keeps its own curve and dial.
+    assert_eq!(new.rated_rpm(), 5550.0);
+    eo_player::vehicle::settings::set_own_drive(false);
+    assert_eq!(eo_agents::cockpit::redline_rpm("sedanLuxe"), 6000.0);
+    assert_eq!(eo_agents::cockpit::redline_rpm("sedanTwin"), 5550.0);
+    assert_eq!(profiled::player_spec("sedanTwin").unwrap().rated_rpm(), 5550.0);
 }
