@@ -1295,6 +1295,22 @@ also turns off boat motion.
 Use `--play-look`, `--ui` or `--connect local` in place of `--play`
 to inspect a capture, the title screen or the connected client.
 
+When a game or a release proof is running, use the release parser test
+from `native/`. It reads the same request in an isolated process and
+leaves the game and its GPU slot alone.
+
+```sh
+python3 tools/switch_registry.py inspect --parser-tests -- --play --no-boats
+python3 tools/switch_registry.py check --parser-tests
+python3 tools/switch_registry.py build --parser-tests
+```
+
+The check compares every parser result and saved launch profile. The
+build command regenerates the registry after you commit a code change.
+For commands that need a value or another switch, copy the whole
+`argument.example` array for a mode in `argument.modes`. File arguments
+refer to example paths. Supply your own recording for a replay.
+
 ### Modes
 
 | Switch | What |

@@ -11,6 +11,10 @@ on, and what each of eo-app's parsers says about each form.
     python3 native/tools/switch_registry.py build [--eo-app PATH]
     python3 native/tools/switch_registry.py check             # static: no eo-app (CI)
     python3 native/tools/switch_registry.py check --census [--eo-app PATH]
+    python3 native/tools/switch_registry.py check --parser-tests
+
+Use `--parser-tests` with build, check or inspect while a game is running.
+It calls the same parser through a focused release test without a game launch.
 
 `build` writes `native/tools/registry/switches.json` (the registry) and
 `native/tools/registry/inert-census.md` (QA12's static census). It refuses
@@ -86,6 +90,9 @@ import sys
 import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import Literal, Union
+
+CensusSource = Union[Path, Literal["parser-tests"]]
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / "native"
@@ -907,24 +914,30 @@ def blame_dates(sites: dict[str, list[dict]]) -> dict[tuple[str, int], tuple[str
     return out
 
 
-def run_census(eo_app: Path, names: list[str]) -> dict:
+def run_census(eo_app: CensusSource, names: list[str]) -> dict:
     return census_request(eo_app, "\n".join(names) + "\n")
 
 
-def census_request(eo_app: Path, request: str) -> dict:
+def census_request(eo_app: CensusSource, request: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         inp = Path(tmp) / "names.txt"
         out = Path(tmp) / "census.json"
         inp.write_text(request)
-        cmd = [str(eo_app), "--switch-census", str(inp), str(out)]
-        if RUN_EO.exists():
-            cmd = [str(RUN_EO), *cmd]
         # The same fresh profile on a developer host and a headless runner.
         env = {key: value for key, value in os.environ.items() if not key.startswith("EO_")}
         env.update(EO_UI_SETTINGS=str(Path(tmp) / "settings.json"), EO_RUN_CLASS="free")
-        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        if eo_app == "parser-tests":
+            env.update(EO_TEST_SWITCH_CENSUS=str(inp.resolve()), EO_TEST_SWITCH_CWD=str(Path.cwd()))
+            cmd = ["cargo", "test", "--release", "-p", "eo-app", "--bin", "eo-app",
+                   "switch_census::tests::offline_parser_census", "--", "--exact", "--test-threads=1"]
+            r = subprocess.run(cmd, cwd=NATIVE, capture_output=True, text=True, env=env)
+        else:
+            cmd = [str(eo_app), "--switch-census", str(inp), str(out)]
+            if RUN_EO.exists():
+                cmd = [str(RUN_EO), *cmd]
+            r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if r.returncode != 0 or not out.exists():
-            sys.exit(f"switch census failed ({r.returncode}): {r.stderr[-2000:]}")
+            sys.exit(f"switch census failed ({r.returncode}): {r.stderr[-2000:]} {r.stdout[-2000:]}")
         return json.loads(out.read_text())
 
 
@@ -975,7 +988,7 @@ def uncommitted_sources() -> list[str]:
     return [ln[3:] for ln in out.splitlines() if re.match(r"native/eo-[^/]+/src/.*\.rs$", ln[3:])]
 
 
-def build(eo_app: Path | None, files: list[Path] | None = None, census: dict | None = None, old: dict | None = None) -> tuple[dict, str]:
+def build(eo_app: CensusSource | None, files: list[Path] | None = None, census: dict | None = None, old: dict | None = None) -> tuple[dict, str]:
     """The registry and the census page. `old` is the tracked registry: its rows keep their
     `added` and `added_commit`. With files given (tests), no git and no README is read."""
     sites = scan(files)
@@ -1322,7 +1335,7 @@ def registry_at(rev: str, out_dir: Path, file="switches.json") -> dict | None:
     return json.loads(r.stdout) if r.returncode == 0 else None
 
 
-def check(out_dir: Path, eo_app: Path | None) -> list[str]:
+def check(out_dir: Path, eo_app: CensusSource | None) -> list[str]:
     old = json.loads((out_dir / "switches.json").read_text())
     census = run_census(eo_app, sorted({n for r in old["switches"] for n in (r["on"], r["off"]) if n} | {d["name"] for d in old.get("documented", [])})) if eo_app else recorded_census(old)
     reg, md = build(None, census=census, old=old)
@@ -1341,17 +1354,24 @@ def check(out_dir: Path, eo_app: Path | None) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["scan", "build", "check", "inspect"])
-    ap.add_argument("--eo-app", type=Path, default=default_eo_app())
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--eo-app", type=Path, default=default_eo_app())
+    source.add_argument("--parser-tests", action="store_true", help="use the release parser test with no game launch")
     ap.add_argument("--census", action="store_true", help="check: also ask a built eo-app about every name")
     ap.add_argument("--out", type=Path, default=OUT_DIR)
     ap.add_argument("--base", help="check: fail when a name joined a census list since this commit")
     words = sys.argv[1:] if argv is None else argv
     split = words.index("--") if "--" in words else len(words)
     a = ap.parse_args(words[:split])
+    if a.parser_tests:
+        if a.cmd == "scan":
+            ap.error("scan uses source files only")
+        a.census = True
+        a.eo_app = "parser-tests"
     if a.cmd == "inspect":
         if split == len(words):
             ap.error("put the launch arguments after -- (example: inspect -- --play)")
-        if not a.eo_app.exists():
+        if not a.parser_tests and not a.eo_app.exists():
             sys.exit(f"no eo-app at {a.eo_app}: build it first (cargo build --release)")
         data = census_request(a.eo_app, json.dumps({"launch": words[split + 1:]}))
         if "resolved" not in data or "controls" not in data:
@@ -1365,7 +1385,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"names": len(sites), "features": len({feature_of(n) for n in sites})}, indent=1))
         return 0
     if a.cmd == "check":
-        if a.census and not a.eo_app.exists():
+        if a.census and not a.parser_tests and not a.eo_app.exists():
             sys.exit(f"no eo-app at {a.eo_app}: build it first (cargo build --release)")
         errs = check(a.out, a.eo_app if a.census else None)
         if a.base:
@@ -1383,12 +1403,13 @@ def main(argv: list[str] | None = None) -> int:
         if errs:
             print(f"registry stale: {len(errs)} differences; commit the code, then run switch_registry.py build", file=sys.stderr)
             return 1
-        print("registry fresh" + (" (parser verdicts asked of eo-app)" if a.census else " (static; parser verdicts as recorded)"))
+        label = "release parser test" if a.parser_tests else "parser verdicts asked of eo-app" if a.census else "static; parser verdicts as recorded"
+        print(f"registry fresh ({label})")
         return 0
     dirty = uncommitted_sources()
     if dirty:
         sys.exit(f"uncommitted crate sources ({len(dirty)}, first {dirty[0]}): commit them first, so the registry describes a commit")
-    if not a.eo_app.exists():
+    if not a.parser_tests and not a.eo_app.exists():
         sys.exit(f"no eo-app at {a.eo_app}: build it first (cargo build --release)")
     old_path = a.out / "switches.json"
     old = json.loads(old_path.read_text()) if old_path.exists() else None

@@ -71,6 +71,34 @@ class TestReports(unittest.TestCase):
 
 
 class SwitchRegistry(unittest.TestCase):
+    def test_release_parser_test_uses_a_private_request_and_fails_on_missing_output(self):
+        from unittest import mock
+        import subprocess
+
+        request = json.dumps({"launch": ["--play", "--no-boats", "--boats"]})
+        answer = {"resolved": {"boats": True}, "controls": {}}
+
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd[:5], ["cargo", "test", "--release", "-p", "eo-app"])
+            self.assertIn("switch_census::tests::offline_parser_census", cmd)
+            self.assertIn("--exact", cmd)
+            self.assertEqual(kwargs["cwd"], registry.NATIVE)
+            env = kwargs["env"]
+            self.assertEqual(env["EO_TEST_SWITCH_CWD"], str(Path.cwd()))
+            path = Path(env["EO_TEST_SWITCH_CENSUS"])
+            self.assertEqual(path.read_text(), request)
+            self.assertFalse(Path(env["EO_UI_SETTINGS"]).exists())
+            path.with_name("census.json").write_text(json.dumps(answer))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(registry.subprocess, "run", side_effect=run):
+            self.assertEqual(registry.census_request("parser-tests", request), answer)
+        for status in [0, 1]:
+            with mock.patch.object(registry.subprocess, "run",
+                                   return_value=subprocess.CompletedProcess([], status, "no matching test", "")):
+                with self.assertRaisesRegex(SystemExit, "no matching test"):
+                    registry.census_request("parser-tests", request)
+
     def test_value_examples_do_not_turn_malformed_flags_into_bare_switches(self):
         raw = {"feature": "stop", "parser": {"--stop": {"play": "error"}},
                "on": "--stop", "off": None, "read": True, "play_look_default": None}
@@ -153,6 +181,17 @@ mod tests {
 pub const SWITCH: &'static str = "--no-underground-cull";'''
         lines = rust.splitlines()
         self.assertEqual(registry.non_test_lines(rust), [(len(lines), lines[-1])])
+
+    def test_a_census_example_does_not_supply_a_missing_engine_reader(self):
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "native" / "eo-app" / "src"
+            examples = source / "switch_census" / "arguments.rs"
+            examples.parent.mkdir(parents=True)
+            examples.write_text('fn example() { command.push("--qa-scene"); }')
+            main = source / "main.rs"
+            main.write_text('fn parse() { match arg {\n    "--qa-scene" => {}\n} }')
+            sites = registry.scan([main, examples])["--qa-scene"]
+            self.assertEqual([s["kind"] for s in sites], ["noop_arm"])
 
     def test_a_planted_inert_switch_and_a_refused_one_are_caught(self):
         with tempfile.TemporaryDirectory() as d:
