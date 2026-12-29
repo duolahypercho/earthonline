@@ -2267,7 +2267,15 @@ impl SkyGpu {
         let frame_lights = buffer("sky-frame-lights", (FRAME_LIGHT_CAP as u64 + rear) * 64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let sprites = buffer("sky-sprites", SPRITE_CAP as u64 * 64, wgpu::BufferUsages::STORAGE);
         // (COPY_SRC: the light shadows' tests read the frame's light count, light_shadow.rs)
-        let counter = buffer("sky-light-counter", light_counter_bytes(sf_now.lamp_ownership_active()), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
+        // This is a storage array of u32s. Its exact length tells the far
+        // draw whether the gather allocated the optional lamp claims. The
+        // uniform helper's 16-byte rounding would look like two extra words.
+        let counter = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sky-light-counter"),
+            size: light_counter_bytes(sf_now.lamp_ownership_active()),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         let ncl = (CLUSTERS[0] * CLUSTERS[1] * CLUSTERS[2]) as u64;
         // (COPY_SRC: the shop lights' tests and cards read the clusters, `lights_readback`)
         // (`--look cinematic`, stage L3 / `--streetscape-look`) the streak lights' count and indices after the clusters.
@@ -3501,9 +3509,9 @@ impl SkyGpu {
 
     /// (`--lamp-ownership`) Whether this sky's gather marks the static lamps
     /// whose lens it draws: its counter then carries a bit per lamp after the
-    /// eight count words (`light_counter_bytes`).
+    /// counts, reaches and histograms (`light_counter_bytes`).
     pub fn lamp_ownership(&self) -> bool {
-        self.counter.size() > LIGHT_COUNTER_BYTES
+        self.counter.size() == light_counter_bytes(true)
     }
 
     /// The registered sources at the front of the static lamp list, as the
