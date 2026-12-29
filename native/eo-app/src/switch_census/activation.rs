@@ -637,7 +637,7 @@ pub(super) fn profiles() -> Result<Value> {
             "pbr-maps": map_channels,
             "transport-fast": eo_render::transport::TRANSPORT_SWITCHES,
             "house-cycles-pbr": ["models", "kit", "beaver-house", "supermarket", "gas-station"]
-        }, "excluded_by": {"street-tree-pack": ["tree-forms"], "start-underwater": ["dive-site", "bench"]},
+        }, "excluded_by": {"start-underwater": ["dive-site", "bench"]},
         "inactive": inactive_controls(),
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
@@ -720,9 +720,10 @@ mod tests {
     #[test]
     fn the_street_pack_never_replaces_species_forms_in_either_cook() {
         crate::switch_census::isolated_test("switch_census::activation::tests::the_street_pack_never_replaces_species_forms_in_either_cook", || {
+            use eo_props::survey_models::{collection, forms as species};
             for mode in ["--play", "--play-look"] {
-                for (flag, pack, forms) in [("--tree-forms", false, true), ("--no-tree-forms", true, false),
-                    ("--no-natural-leaves", false, false)] {
+                for (flag, pack, forms) in [("--tree-forms", true, true), ("--no-tree-forms", true, false),
+                    ("--no-street-tree-pack", false, true), ("--no-natural-leaves", false, false)] {
                     let start = [mode, "--photoreal-trees", "--natural-leaves", "--street-tree-pack", flag].map(String::from);
                     let report = profile(&start).unwrap();
                     let mut raw = measured::launch_line(&start, || false).unwrap_or_else(|| start.to_vec());
@@ -735,6 +736,9 @@ mod tests {
                     assert_eq!((cook.street_tree_pack, cook.tree_forms), (pack, forms), "{mode} {flag}");
                     assert_eq!(report["resolved"]["street-tree-pack"], pack);
                     assert_eq!(report["resolved"]["tree-forms"], forms);
+                    crate::configure_survey_foliage(&args).unwrap();
+                    assert_eq!(species::active(), forms);
+                    assert_eq!(collection::active(), pack && collection::street_pack_installed().unwrap());
                 }
             }
         });

@@ -316,6 +316,14 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         }
         observe_renderer(name, item, rendering, props.revision, &mut row);
         props.observe(name, &mut row);
+        if name == "street-tree-pack" && current == Some(true) {
+            let loaded = eo_props::survey_models::collection::active();
+            row["initialized"] = json!(loaded);
+            if !loaded {
+                row["inactive_reason"] = json!("street tree pack unavailable");
+                row["fallback"] = json!("built-in survey trees");
+            }
+        }
         report.insert(name.to_owned(), row);
     }
     json!({"quality":start.quality, "revision":props.revision, "unknown":null, "features":report})
@@ -514,26 +522,26 @@ mod tests {
         let scene = Props { models: &Default::default(), on: true, loaded: false, regional: false, counts: HashMap::new(), revision: "scene-4" };
         let registry = json!({
             "launch":{"requires_any":{"pbr-maps":["pbr-sheen","pbr-coat"]},
-                "excluded_by":{"street-tree-pack":["tree-forms"]}},
-            "switches":[{"feature":"pbr-maps"},{"feature":"street-tree-pack"}]
+                "excluded_by":{"start-underwater":["dive-site"]}},
+            "switches":[{"feature":"pbr-maps"},{"feature":"start-underwater"}]
         });
-        let mut start = Launch::new(&["--play", "--pbr-maps", "--street-tree-pack"].map(String::from),
+        let mut start = Launch::new(&["--play", "--pbr-maps", "--start-underwater"].map(String::from),
             "high", Values::default(), Values::default());
-        for name in ["pbr-maps", "pbr-sheen", "pbr-coat", "street-tree-pack", "tree-forms"] {
-            start.resolved.insert(name.into(), name == "tree-forms");
+        for name in ["pbr-maps", "pbr-sheen", "pbr-coat", "start-underwater", "dive-site"] {
+            start.resolved.insert(name.into(), name == "dive-site");
         }
         let report = |s: &Launch| explain(s, &registry, &Value::Null, &Value::Null, &scene)["features"].take();
         let blocked = report(&start);
         assert_eq!(blocked["pbr-maps"]["inactive_reason"], "requires one of pbr-sheen, pbr-coat");
-        assert_eq!(blocked["street-tree-pack"]["inactive_reason"], "disabled by tree-forms");
-        assert_eq!(blocked["street-tree-pack"]["excluded_by"], json!(["tree-forms"]));
+        assert_eq!(blocked["start-underwater"]["inactive_reason"], "disabled by dive-site");
+        assert_eq!(blocked["start-underwater"]["excluded_by"], json!(["dive-site"]));
         assert_eq!(blocked["pbr-maps"]["requires_any"], json!(["pbr-sheen", "pbr-coat"]));
-        start.resolved.insert("tree-forms".into(), false);
-        for name in ["pbr-maps", "pbr-coat", "street-tree-pack"] {
+        start.resolved.insert("dive-site".into(), false);
+        for name in ["pbr-maps", "pbr-coat", "start-underwater"] {
             start.resolved.insert(name.into(), true);
         }
         let ready = report(&start);
-        for name in ["pbr-maps", "street-tree-pack"] {
+        for name in ["pbr-maps", "start-underwater"] {
             assert_eq!(ready[name]["resolved"], true);
             assert!(ready[name]["inactive_reason"].is_null());
         }
