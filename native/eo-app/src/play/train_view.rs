@@ -130,6 +130,8 @@ mod tests {
         assert!(parse(&["--play", "--no-realtime-gi", "--ride-train", "BART"]));
         assert!(parse(&["--play", "--ride-train", "BART"]));
         assert!(!parse(&["--play", "--no-rail-lighting", "--ride-train", "T"]));
+        assert!(!parse(&["--play", "--rail-lighting", "--no-train-platform-light", "--ride-train", "T"]));
+        assert!(parse(&["--play", "--no-train-platform-light", "--rail-lighting", "--ride-train", "T"]));
         assert!(parse(&["--play", "--no-rail-lighting", "--rail-lighting", "--no-rail-riders"]));
         // `--unified-gi` enables rail/platform lighting & hybrid reflections unless killed.
         let ugi = super::super::parse(&["--play", "--unified-gi"].map(str::to_owned)).unwrap().0.look;

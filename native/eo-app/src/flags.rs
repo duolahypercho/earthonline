@@ -1094,6 +1094,9 @@ fn normalize(s: &str) -> String {
 /// (`cloud_shadows`, `cloud-shadows`, `contact`, `contact-shadows`, `npc_realism`, ...).
 pub fn index_of(name: &str) -> Option<usize> {
     let n = normalize(name);
+    // The quality parser accepts both spellings. The final live flag
+    // replay must order them together, including the play preset's entry.
+    let n = if n == "train-platform-light" { "rail-lighting".to_owned() } else { n };
     if n.is_empty() {
         return None;
     }
