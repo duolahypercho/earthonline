@@ -8,10 +8,29 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
         && last_switch_in(raw, "cluster-geometry") != Some(false);
     let clusters = crate::cluster_scene::cook_requested(args, hzb);
     let perf = &args.perf;
+    let lighting = &args.look.lighting;
+    let asked = |name: &str| last_switch_in(raw, name) == Some(true);
+    let allows = |flag: &str| !raw.iter().any(|s| s == flag);
+    let (precise, visibility) = crate::models::cache_options(
+        args.look.radiance_cache, lighting.rt_gi, lighting.path_trace,
+        lighting.pt_restir_di && args.look.rt_local_lights, asked,
+    );
+    let icb = values.get("icb-draws") == Some(&true);
+    let ranges = allows("--no-gg3-perf") && allows("--no-gg3");
     // An occlusion run returns its own verdict before any frame limits run.
     let timed = args.bench && !perf.occlusion_check;
     let options = [
         ("cache", cache),
+        ("cache-precision", precise),
+        ("cache-visibility", visibility),
+        ("gg3-perf", ranges),
+        ("draw-ranges", ranges && allows("--no-draw-ranges")),
+        ("icb-colour-draws", icb && asked("icb-colour-draws")),
+        ("icb-ray-draws", icb && asked("icb-ray-draws")),
+        ("model-lods", asked("model-lods")),
+        ("traced-near-hits", asked("traced-near-hits")),
+        ("traced-cache-any-hit", asked("traced-cache-any-hit")),
+        ("underground-cull", allows(eo_render::sky::UndergroundCull::SWITCH)),
         ("pbr-maps-cache", cache && !args.no_pbr_maps_cache),
         ("street-world-cache", cache && !args.no_street_world_cache),
         ("structures-cache", cache && crate::structures::cache_use(args).read),

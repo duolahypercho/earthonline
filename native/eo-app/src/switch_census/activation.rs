@@ -14,7 +14,7 @@ pub(crate) use runtime::{attach, record};
 
 pub(crate) type Values = BTreeMap<String, bool>;
 
-/// Some vegetation experiments store a preference before the cook or shader
+/// Some experiments store a preference before the cook or shader
 /// can use it. A shared off switch can still have a second, working reader.
 fn inactive_controls() -> &'static BTreeMap<&'static str, &'static str> {
     static CONTROLS: std::sync::OnceLock<BTreeMap<&str, &str>> = std::sync::OnceLock::new();
@@ -23,6 +23,8 @@ fn inactive_controls() -> &'static BTreeMap<&'static str, &'static str> {
         .filter(|row| !switches::rows_named(row.off).any(|other| other.status == switches::Status::Live))
         .filter_map(|row| row.on.strip_prefix("--"))
         .map(|name| (name, "No active vegetation effect in this build"))
+        .chain(["bank-grade", "bluff-soil", "ground-steps"].into_iter()
+            .map(|name| (name, "The ground switch has no geometry or material reader in this build")))
         .collect())
 }
 
@@ -30,6 +32,8 @@ fn process_options() -> Vec<(&'static str, bool)> {
     let (sheds, roofs) = eo_kit::sheds_roofs::enabled();
     let mut values = vec![
         ("pipeline-threads", eo_render::pipeline_threads::pipeline_threads()),
+        ("ped-posts-from-signals", eo_props::furniture::ped_posts_from_signals()),
+        ("standpipes-from-facades", eo_props::furniture::standpipes_from_facades()),
         ("victorian-detail", eo_kit::archetypes::victorian_ornament::enabled()),
         ("victorian-fronts", eo_kit::archetypes::victorian_row::fronts()),
         ("victorian-post-fix", eo_kit::archetypes::victorian_row::post_fix()),
@@ -222,6 +226,9 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     for (on, _, bit) in eo_render::pbr_pipeline::SWITCH_BITS {
         result.insert(on[2..].to_owned(), pbr & bit != 0);
     }
+    let vt_cache = !args.no_cache && result.get("virtual-texturing") == Some(&true)
+        && pbr & eo_render::pbr_pipeline::BIT_REBUILD_VT == 0;
+    result.insert("virtual-texturing-cache".to_owned(), vt_cache);
     for (i, name) in eo_render::ocean_life::ENV_SWITCHES.iter().enumerate() {
         result.insert((*name).to_owned(), args.look.habitat_env & (1 << i) != 0);
     }
@@ -402,6 +409,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     frame::apply(args, raw, &mut result);
     result.extend(crate::diagnostics::choices(raw));
     camera::apply(args, raw, &mut result);
+    scenery::ground(args, raw, &mut result);
     for &name in inactive_controls().keys() {
         result.insert(name.to_owned(), false);
     }
@@ -420,6 +428,8 @@ pub(super) fn profile(start: &[String]) -> Result<Value> {
         match name {
             "wire-gauge" => eo_props::overhead::set_wire_gauge(on),
             "pipeline-threads" => eo_render::pipeline_threads::set_pipeline_threads(on),
+            "ped-posts-from-signals" => eo_props::furniture::set_ped_posts_from_signals(on),
+            "standpipes-from-facades" => eo_props::furniture::set_standpipes_from_facades(on),
             "wire-junctions" => eo_props::overhead::set_wire_junctions(on),
             _ => anyhow::ensure!(crate::street_geometry_switch(&flag) || crate::kit_look_switch(&flag) || crate::agents::life_switch(&flag)
                 || eo_player::train_cab::accepts(&flag), "no reset for {name}"),
@@ -499,6 +509,35 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("geometry-impostors", &["photoreal-impostors", "leaf-geometry"]);
     needs.insert("plane-crowns", &["photoreal-impostors"]);
     needs.insert("signals", &["props"]);
+    needs.insert("virtual-texturing-cache", &["cache", "virtual-texturing"]);
+    for name in ["cache-precision", "cache-visibility"] {
+        needs.insert(name, &["radiance-cache"]);
+    }
+    for name in ["icb-ray-draws", "icb-colour-draws"] {
+        needs.insert(name, &["icb-draws"]);
+    }
+    needs.insert("draw-ranges", &["gg3-perf"]);
+    for name in ["ped-posts-from-signals", "standpipes-from-facades"] {
+        needs.insert(name, &["props2"]);
+    }
+    for name in ["filbert-steps", "palace-of-fine-arts"] {
+        needs.insert(name, &["landmarks", "landmarks2"]);
+    }
+    for name in ["fillmore-geary-detail", "russian-hill-detail"] {
+        needs.insert(name, &["landmarks", "landmarks2", "streets"]);
+    }
+    needs.insert("hill-outcrops", &["landmarks", "landmarks2", "scan-rocks"]);
+    needs.insert("filbert-steps-cache", &["cache", "filbert-steps"]);
+    needs.insert("palace-cache", &["cache", "palace-of-fine-arts"]);
+    needs.insert("outcrop-cache", &["cache", "hill-outcrops"]);
+    needs.insert("russian-hill-detail-cache", &["cache", "russian-hill-detail"]);
+    needs.insert("fillmore-geary-detail-cache", &["cache", "fillmore-geary-detail"]);
+    for name in eo_landmarks::features::SHORE_GROUND_SWITCHES {
+        needs.insert(name, &["gg2-ground"]);
+    }
+    for name in ["facet-normal-fix", "terrain-detail", "terrain-materials", "sand-detail2"] {
+        needs.insert(name, &["gg3-ground"]);
+    }
     needs.insert("camera-shake", &["camera-feel"]);
     for (on, _, _) in crate::play::CAMERA_LAYERS {
         needs.insert(&on[2..], &["cine-camera"]);
@@ -700,6 +739,8 @@ pub(super) fn profiles() -> Result<Value> {
             "house-cycles-pbr": ["models", "kit", "beaver-house", "supermarket", "gas-station"]
         }, "excluded_by": {
             "start-underwater": ["dive-site", "bench"],
+            "cache-visibility": ["rt-gi", "path-trace", "pt-restir-di"],
+            "cache-precision": ["rt-gi", "pt-restir-di"],
             "close-camera": ["default-camera"], "low-camera": ["default-camera"],
             "slow-spots": ["bench"], "photo-bench": ["occlusion-check"],
             "check-max": ["occlusion-check"], "check-budget": ["occlusion-check"]
@@ -720,6 +761,64 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ground_and_frame_options_follow_the_model_builders_and_cache_roots() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::ground_and_frame_options_follow_the_model_builders_and_cache_roots", || {
+            for mode in ["--play", "--play-look"] {
+                let read = |line: &str| {
+                    let raw: Vec<_> = std::iter::once(mode).chain(line.split_whitespace()).map(str::to_owned).collect();
+                    profile(&raw).unwrap()["resolved"].take()
+                };
+                let start = read("");
+                let no_cache = read("--no-cache --virtual-texturing-cache");
+                let bare = read("--no-landmarks2");
+                for (source, cache) in [("filbert-steps", "filbert-steps-cache"), ("russian-hill-detail", "russian-hill-detail-cache"),
+                    ("fillmore-geary-detail", "fillmore-geary-detail-cache"), ("palace-of-fine-arts", "palace-cache"),
+                    ("hill-outcrops", "outcrop-cache"), ("virtual-texturing", "virtual-texturing-cache")] {
+                    assert_eq!(start[cache], true, "{mode} {cache}");
+                    assert_eq!(no_cache[cache], false, "{mode} {cache}");
+                    let rebuilt = read(&format!("--no-{cache}"));
+                    assert_eq!(rebuilt[cache], false, "{mode} {cache}");
+                    assert_eq!(rebuilt[source], true, "{mode} {source}");
+                    assert_eq!(read(&format!("--no-{source}"))[cache], false, "{mode} {cache}");
+                    if source != "virtual-texturing" {
+                        assert_eq!(bare[source], false, "{mode} {source}");
+                    }
+                }
+                let flat = read("--no-gg3-ground --no-gg2-ground");
+                for name in ["facet-normal-fix", "terrain-materials", "terrain-detail", "sand-detail2",
+                    "beach-sand-limit", "sand-albedo", "rocks", "riprap", "season-seam", "pier-lines"] {
+                    assert_eq!(start[name], true, "{mode} {name}");
+                    assert_eq!(flat[name], false, "{mode} {name}");
+                    assert_eq!(read(&format!("--no-{name}"))[name], false, "{mode} {name}");
+                }
+                for name in ["ground-steps", "bank-grade", "bluff-soil"] {
+                    assert_eq!(start[name], false);
+                    assert!(inactive_controls().contains_key(name));
+                }
+                for name in ["ped-posts-from-signals", "standpipes-from-facades"] {
+                    assert_eq!(read(&format!("--{name}"))[name], true);
+                    assert_eq!(read(&format!("--{name} --no-{name}"))[name], false);
+                    assert_eq!(read(&format!("--{name} --no-props"))[name], false);
+                    assert_eq!(read("")[name], start[name]);
+                }
+                for name in ["icb-ray-draws", "icb-colour-draws"] {
+                    assert_eq!(read(&format!("--icb-draws --{name}"))[name], true, "{mode} {name}");
+                    assert_eq!(read(&format!("--{name} --no-icb-draws"))[name], false);
+                }
+                let compact = read("--no-rt-gi --radiance-cache --cache-precision --cache-visibility");
+                let traced = read("--rt-gi --cache-precision --cache-visibility");
+                for name in ["cache-precision", "cache-visibility"] {
+                    assert_eq!(compact[name], true, "{mode} {name}");
+                    assert_eq!(traced[name], false, "{mode} {name}");
+                }
+                assert_eq!(read("--no-gg3-perf")["draw-ranges"], false);
+                assert_eq!(read("--no-underground-cull")["underground-cull"], false);
+                assert_eq!(read(""), start);
+            }
+        });
+    }
 
     #[test]
     fn diagnostic_reports_use_the_selected_mode_and_require_real_values() {
@@ -779,6 +878,12 @@ mod tests {
             for mode in ["--play", "--play-look"] {
                 let start = read(mode);
                 let off = read(&format!("{mode} --no-cine-camera --lens-streaks"));
+            let alternate = read(&format!("{mode} --camera-chroma --anamorphic-lens"));
+            let plain = read(&format!("{mode} --camera-chroma --anamorphic-lens --no-cine-camera"));
+            for key in ["camera-chroma", "anamorphic-lens"] {
+                assert_eq!(alternate[key], true, "{mode} {key}");
+                assert_eq!(plain[key], false, "{mode} {key}");
+            }
                 assert_eq!(off["lens-streaks"], false);
                 for key in ["camera-tone", "white-balance", "lens-halation", "camera-sharpen", "lens-flare",
                     "camera-resolve", "camera-print", "camera-hue", "photo-meter", "wb-luma-weight",

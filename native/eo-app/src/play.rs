@@ -1452,6 +1452,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-water" => a.look.water = false,
             "--no-gg2-camera" | "--no-camera-look" | "--no-scene-meter" | "--no-lamp-photocell" => {}
             s if eo_look::season::SWITCHES.contains(&s) => {}
+            "--no-gg2-ground" => {}
+            s if s.strip_prefix("--no-").is_some_and(|k| eo_landmarks::features::SHORE_GROUND_SWITCHES.contains(&k)) => {}
+            "--no-gg3-perf" | "--no-draw-ranges" => {}
+            s if s == eo_render::sky::UndergroundCull::SWITCH => {}
             "--no-pavement-repairs" => {} // main selects the geometry before loading the world
             "--gutter-pan" | "--no-gutter-pan" => {} // main selects the gutter geometry before loading the world
             "--no-osm-way-tags" => {} // main turns the OSM road table off before loading the world

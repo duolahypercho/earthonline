@@ -849,6 +849,15 @@ fn static_rooms(world: &World) -> Vec<eo_render::interior_volumes::InteriorVolum
     rooms
 }
 
+/// Path tracing requires the precise format. The compact probe variants
+/// only apply without a traced gather or the full direct-light path.
+pub(crate) fn cache_options(
+    probes: bool, gather: bool, path_trace: bool, direct: bool, asked: impl Fn(&str) -> bool,
+) -> (bool, bool) {
+    let compact = probes && !gather && !path_trace && !direct;
+    (path_trace || (compact && asked("cache-precision")), compact && asked("cache-visibility"))
+}
+
 /// Resolve hardware-dependent passes before profiling uploaded materials.
 fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatures, ray_query: bool) {
     if !ray_query && eo_render::room_base::asked() {
@@ -868,9 +877,10 @@ fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatu
     // (`--restir-di` / `--megalights`) stochastic many-light ReSTIR DI shadowing requires hardware ray queries;
     // suppressed when `--pt-restir-di` runs full-BRDF direct local lighting so neither double-counts.
     features.restir_di = args.look.restir_di && ray_query && !features.pt_restir_di;
-    let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace && !features.pt_restir_di;
-    features.cache_precision = (compact_cache && crate::last_switch("cache-precision").unwrap_or(false)) || features.path_trace;
-    features.cache_visibility = compact_cache && crate::last_switch("cache-visibility").unwrap_or(false);
+    (features.cache_precision, features.cache_visibility) = cache_options(
+        features.radiance_cache, features.rt_gi, features.path_trace, features.pt_restir_di,
+        |name| crate::last_switch(name) == Some(true),
+    );
     // (`--light-field`) the one indirect-light path stands on the traced gather and the world cache
     // (quality.rs `apply_light_field` asks for both); the path tracer, a reference, takes the
     // gather's place and keeps its own composite, so the light field is off beside it.

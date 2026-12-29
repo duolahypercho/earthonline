@@ -125,3 +125,42 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
         off.strip_prefix("--no-").is_some_and(|k| values.get(k) == Some(&true)));
     values.insert("golden-gate-park-all".into(), all);
 }
+
+pub(super) fn ground(args: &Args, raw: &[String], values: &mut Values) {
+    use eo_landmarks::{features, filbert_steps, fillmore_geary_detail, palace, russian_hill_detail};
+    let allows = |off: &str| !raw.iter().any(|s| s == off);
+    let second = args.landmarks && args.landmarks2;
+    let streets = second && args.streets;
+    let steps = second && allows(filbert_steps::SWITCH);
+    let hill = streets && russian_hill_detail::enabled_in_args(raw);
+    let site = streets && last_switch_in(raw, "fillmore-geary-detail") != Some(false);
+    let dome = second && allows(palace::SWITCH);
+    let rock = second && values.get("scan-rocks") == Some(&true) && allows("--no-hill-outcrops");
+    let cache = crate::cache_dir(args).is_some();
+    let furniture = args.props && args.props2.furniture;
+    let data = [
+        ("filbert-steps", steps),
+        ("filbert-steps-cache", steps && cache && allows(filbert_steps::CACHE_SWITCH)),
+        ("russian-hill-detail", hill),
+        ("russian-hill-detail-cache", hill && cache && russian_hill_detail::cache_enabled_in_args(raw)),
+        ("fillmore-geary-detail", site),
+        ("fillmore-geary-detail-cache", site && cache && allows(fillmore_geary_detail::NO_CACHE_SWITCH)),
+        ("palace-of-fine-arts", dome),
+        ("palace-cache", dome && cache && allows(palace::CACHE_SWITCH)),
+        ("hill-outcrops", rock),
+        ("outcrop-cache", rock && cache && allows("--no-outcrop-cache")),
+        ("gg2-ground", allows("--no-gg2-ground")),
+        ("gg3-ground", allows("--no-gg3-ground") && allows("--no-gg3")),
+        ("ped-posts-from-signals", furniture && eo_props::furniture::ped_posts_from_signals()),
+        ("standpipes-from-facades", furniture && eo_props::furniture::standpipes_from_facades()),
+    ];
+    values.extend(data.into_iter().map(|(name, on)| (name.to_owned(), on)));
+    for name in features::SHORE_GROUND_SWITCHES {
+        let built = !matches!(name, "rocks" | "riprap" | "pier-lines") || second;
+        values.insert(name.into(), built && features::shore_ground_in(raw, name));
+    }
+    for name in ["facet-normal-fix", "terrain-detail", "terrain-materials", "sand-detail2"] {
+        let built = name != "terrain-detail" || second;
+        values.insert(name.into(), built && features::gg3_ground_in(raw, name));
+    }
+}
