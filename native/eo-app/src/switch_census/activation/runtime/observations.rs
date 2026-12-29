@@ -2,6 +2,30 @@
 //! registration and upload each answer a different question.
 use serde_json::{Value, json};
 
+pub(super) fn fleet(rows: &mut Value, inventory: crate::boats::Inventory, loaded: bool, revision: &str) {
+    for (name, count, measure) in [
+        ("boats", inventory.hulls, "uploaded hulls"),
+        ("boat-motion", inventory.afloat, "afloat poses"),
+        ("boat-interiors", inventory.close, "hulls with a close mesh"),
+    ] {
+        let Some(row) = rows.get_mut(name) else { continue };
+        if row["resolved"] != true || !row["inactive_reason"].is_null() { continue; }
+        row["initialized"] = json!(inventory.ready);
+        if !inventory.ready {
+            row["inactive_reason"] = json!(if loaded && inventory.slots == 0 {
+                "no fleet allocated"
+            } else { "waiting for the fleet upload" });
+            continue;
+        }
+        row["scene_eligible"] = json!(count > 0);
+        if count == 0 {
+            row["inactive_reason"] = json!(format!("no {measure}"));
+        } else {
+            row["last_effect"] = json!({"resident_count":count, "measure":measure, "revision":revision});
+        }
+    }
+}
+
 pub(super) fn record(name: &str, item: &Value, rendering: &Value, revision: &str, row: &mut Value) {
     if item["configured"].is_boolean() {
         if let Some(field) = row["field"].as_str() {

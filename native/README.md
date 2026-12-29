@@ -183,6 +183,10 @@ the controls to coast, and press **F** at low speed to disembark. Launch with
 The helm needs water, floating docks, props and a moving fleet. `--no-boat-motion` keeps
 the moored boats at rest and disables boarding. `--no-boats` removes
 the fleet. Both boats and motion are on by default.
+In a capture with `--prop-inventory`, `boat_inventory` counts uploaded
+hulls, hulls with a close mesh and boats with floating poses. The live
+feature report uses the same counts for the presented revision. A resident
+hull can be outside the camera view.
 
 Local play loads the eight close-view Blender hulls and their
 matched collision. **F** boards from a deck access point or takes the helm

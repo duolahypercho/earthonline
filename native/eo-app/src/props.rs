@@ -1307,6 +1307,7 @@ enum Slot {
 
 #[derive(Clone, Debug, Default)]
 pub struct PropsStats {
+    fleet: crate::boats::FleetModels,
     pub(crate) plant_models: vegetation::observed::Models,
     pub tiles_planned: usize,
     pub plan_ms_total: f64,
@@ -2509,6 +2510,7 @@ impl PropsRuntime {
                         });
                         let (tx, rx) = std::sync::mpsc::channel();
                         let Loaded { world, mut lib, source, mut facts, wire_look, boats, fences, ti } = l;
+                        self.stats.fleet = crate::boats::FleetModels::read(&lib.models);
                         let prop_options = self.p2;
                         let fig_bricks = self.fig_bricks;
                         self.ti = ti;
@@ -2704,12 +2706,10 @@ impl PropsRuntime {
             }
         }
         if self.boat_block.1 > 0 {
-            if let Some(bm) = self.boat_motion.as_mut() {
-                // The initial staged copy must precede writes of changed poses.
-                self.boat_block_ready = self.boat_block_ready || !uploads.pending_tag(TAG_PROPS | TAG_BOATS);
-                if self.boat_block_ready {
-                    bm.update(ctx, renderer, self.boat_block, eye);
-                }
+            // The initial copy precedes both inventory reports and pose updates.
+            self.boat_block_ready = self.boat_block_ready || !uploads.pending_tag(TAG_PROPS | TAG_BOATS);
+            if self.boat_block_ready && let Some(bm) = self.boat_motion.as_mut() {
+                bm.update(ctx, renderer, self.boat_block, eye);
             }
         }
         self.pump_placed(ctx, renderer);
@@ -3478,6 +3478,11 @@ impl PropsRuntime {
         self.parked = out;
         self.stats.parked_submitted = self.parked.len();
         &self.parked
+    }
+
+    pub(crate) fn boat_inventory(&self) -> crate::boats::Inventory {
+        let poses = self.boat_motion.as_ref().map_or(&[][..], |boats| boats.poses());
+        self.stats.fleet.inventory(self.boat_block_ready, self.rt_boats.iter().map(|b| b.model), poses)
     }
 
     pub fn resident_counts(&self) -> HashMap<String, usize> {

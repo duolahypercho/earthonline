@@ -311,14 +311,45 @@ pub(crate) fn attach(rendering: &mut Value, props: &PropsRuntime, revision: &str
         serde_json::from_str(REGISTRY_JSON).expect("validated switch registry"),
         serde_json::from_str(include_str!("../../../../tools/registry/decisions.json")).expect("validated decisions"),
     ));
-    let props = Props { on: props.on, loaded: props.props_world().is_some(), regional,
+    let scene = Props { on: props.on, loaded: props.props_world().is_some(), regional,
         counts: props.resident_counts(), models: &props.stats.plant_models, revision };
-    rendering["activation"] = explain(start, registry, decisions, rendering, &props);
+    let mut activation = explain(start, registry, decisions, rendering, &scene);
+    if !regional && scene.on {
+        observations::fleet(&mut activation["features"], props.boat_inventory(), scene.loaded, revision);
+    }
+    rendering["activation"] = activation;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fleet_measurements_distinguish_uploads_poses_and_available_interiors() {
+        use crate::boats::Inventory;
+        let sample = |inventory| {
+            let mut rows = json!({"boats":{"resolved":true}, "boat-motion":{"resolved":true},
+                "boat-interiors":{"resolved":true}});
+            observations::fleet(&mut rows, inventory, true, "harbour-12");
+            rows
+        };
+        let mut inventory = Inventory { slots: 12, ..Default::default() };
+        assert!(sample(inventory)["boats"]["last_effect"].is_null());
+        inventory.ready = true;
+        inventory.hulls = 11;
+        inventory.afloat = 4;
+        let report = sample(inventory);
+        assert_eq!(report["boats"]["last_effect"]["resident_count"], 11);
+        assert_eq!(report["boat-motion"]["last_effect"]["resident_count"], 4);
+        assert_eq!(report["boat-motion"]["last_effect"]["revision"], "harbour-12");
+        assert_eq!(report["boat-interiors"]["scene_eligible"], false);
+        assert!(report["boat-interiors"]["last_effect"].is_null());
+        inventory.close = 3;
+        assert_eq!(sample(inventory)["boat-interiors"]["last_effect"]["resident_count"], 3);
+        let mut disabled = json!({"boats":{"resolved":false, "inactive_reason":"explicitly disabled"}});
+        observations::fleet(&mut disabled, inventory, true, "harbour-13");
+        assert_eq!(disabled, json!({"boats":{"resolved":false, "inactive_reason":"explicitly disabled"}}));
+    }
 
     #[test]
     fn resident_groups_report_the_last_request_without_enabling_inference() {
