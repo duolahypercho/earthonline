@@ -50,7 +50,14 @@ class Monitor:
                 label = "live"
             else:
                 label = "skipped" if item.skipped else "idle"
-            items[root] = dict(branch=item.branch, since=item.since, error=error, state=label,
+            files = {}
+            for name in sorted(item.files.keys() | (accepted.files.keys() if accepted else set())):
+                last = accepted.files.get(name) if accepted else None
+                files[name] = dict(state="accepted" if last and item.files.get(name) == last else label,
+                                   active=last is not None)
+            files.update({name: dict(state="skipped", active=False) for name in item.skipped})
+            items[root] = dict(branch=item.branch, since=item.since, head=item.head, dirty=item.dirty,
+                               files=files, error=error, state=label,
                                live_files=sorted(accepted.files) if accepted else [],
                                observed_files=sorted(item.files), skipped=item.skipped)
         report = dict(
@@ -59,6 +66,12 @@ class Monitor:
             revision=current.revision, sessions=items, notes=self.notes, benchmarks=self.results,
             last_restart=current.last_restart, restart_reason=current.restart_reason,
             segments=self.segments, rounds=self.rounds, harness_sha256=self.harness, **more)
+        from .sessions import version
+        report["selection"] = version(current.state)
+        verified = read_file(current.state / "verified.json")
+        if verified:
+            import json
+            report["verified"] = json.loads(verified)["commit"]
         report["health"] = health.worktrees(report)
         if self.results and not self.archived and not self.pending and self.active is None and state == "watching":
             history = current.state / "reports"
@@ -244,7 +257,9 @@ def watch(home, repo, segments, rounds):
         try:
             while not stop.is_set():
                 try:
-                    monitor.tick(source.scan())
+                    observed = source.scan()
+                    monitor.engine.selection = source.selection
+                    monitor.tick(observed)
                 except ERRORS as exc:
                     monitor.publish("waiting", error=str(exc))
                 stop.wait(1)

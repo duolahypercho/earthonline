@@ -22,6 +22,8 @@ class Snapshot:
     files: dict[str, tuple[bytes | None, bytes | None]] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
     error: str = ""
+    head: str = ""
+    dirty: list[str] = field(default_factory=list)
 
 
 SCOPE = ("native/eo-*", "native/Cargo.*", "native/assets", "native/vendor",
@@ -43,6 +45,11 @@ def worktrees(repo):
         fields = dict(item.partition(" ")[::2] for item in os.fsdecode(row).split("\0"))
         if "worktree" in fields and "HEAD" in fields and "prunable" not in fields:
             yield fields["worktree"], (fields.get("branch", "detached").removeprefix("refs/heads/"), fields["HEAD"])
+
+
+def eligible(root):
+    return (root.name != "engine-live" and "bench-bot" not in root.parts
+            and not root.name.startswith(".earth-release-"))
 
 
 def supported(name):
@@ -113,22 +120,26 @@ class Discovery:
         return Path(os.fsdecode(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").rstrip())).resolve()
 
     def _settings(self):
-        config = json.loads(self.config.read_text()) if self.config.exists() else {}
-        if not isinstance(config, dict) or set(config) - {"include", "exclude"}:
-            raise ValueError("worktrees.json takes include and exclude lists of absolute paths")
-        for key in ("include", "exclude"):
+        self.selection = self.config.read_bytes() if self.config.exists() else None
+        config = json.loads(self.selection) if self.selection is not None else {}
+        if not isinstance(config, dict) or set(config) - {"include", "exclude", "review"}:
+            raise ValueError("worktrees.json takes include, exclude and review lists of absolute paths")
+        for key in ("include", "exclude", "review"):
+            if key == "review" and key not in config:
+                yield None
+                continue
             paths = config.get(key, [])
             if not isinstance(paths, list) or any(not isinstance(p, str) or not Path(p).is_absolute() for p in paths):
                 raise ValueError(f"worktrees.json {key} must list absolute paths")
             yield set(paths)
 
     def scan(self) -> dict[str, Snapshot]:
-        include, exclude = self._settings()
+        include, exclude, review = self._settings()
         roots = {name: info for name, info in worktrees(self.repo)
-                 if name not in exclude and Path(name) != self.engine
-                 and Path(name).name != "engine-live" and "bench-bot" not in Path(name).parts
-                 and not Path(name).name.startswith(".earth-release-")}
-        active = self.active.intersection(roots)
+                 if name not in exclude and self.engine.parent not in Path(name).parents
+                 and (review is None or name in review)
+                 and eligible(Path(name))}
+        active = self.active.intersection(roots) if review is None else set(roots)
         results = {}
         now = time.monotonic()
         for index, (name, info) in enumerate(roots.items()):
@@ -159,7 +170,7 @@ class Discovery:
         for mapping in (self.cache, self.commits, self.probe):
             for path in mapping.keys() - roots.keys():
                 del mapping[path]
-        if active != self.active:
+        if review is None and active != self.active:
             tmp = self.members.with_suffix(".tmp")
             tmp.write_text(json.dumps(sorted(active)))
             os.replace(tmp, self.members)
@@ -210,17 +221,18 @@ class Discovery:
         paths = sorted(dirty | committed)
         stamps = {n: fingerprint(root / n) for n in paths if supported(n)}
         skipped = [n for n in paths if not supported(n)]
-        signature = (branch, head, stamps, skipped)
+        signature = (branch, head, stamps, skipped, sorted(dirty))
         if key in self.cache and self.cache[key][0] == signature:
             return self.cache[key][1]
         base = originals(self.repo, since, stamps)
-        snap = Snapshot(branch, since, skipped=skipped)
+        snap = Snapshot(branch, since, skipped=skipped, head=head, dirty=sorted(dirty))
+        pinned = originals(self.repo, self.baseline, stamps) if since != self.baseline else base
         for name, stamp in stamps.items():
             path = root / name
             current = path.read_bytes() if stamp else None
             if fingerprint(path) != stamp:
                 raise ValueError(f"{name} changed while reading")
-            if base[name] != current:
+            if base[name] != current and pinned[name] != current:
                 snap.files[name] = base[name], current
         self.cache[key] = signature, snap
         return snap

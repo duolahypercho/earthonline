@@ -6,6 +6,9 @@
 #   tools/one_engine.sh bench [status | plan | pause | resume | install | update | uninstall | tick]
 #   tools/one_engine.sh bench proof --report <new-folder> -- --bench --check-max
 case "$1" in
+  session)
+    shift
+    exec /usr/bin/python3 -I "${0:A:h}/earth_sync.py" session "$@" ;;
   bench)
     shift
     (( $# )) || set -- status

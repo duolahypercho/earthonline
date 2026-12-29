@@ -11,7 +11,7 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import earth_perf_mcp as mcp
-from earth_perf import ab, discovery, hot, monitor, sync, sync_client
+from earth_perf import ab, discovery, hot, monitor, sessions, sync, sync_client
 
 
 SHADER = "native/eo-render/src/sky.wgsl"
@@ -58,8 +58,70 @@ class SharedEngine(unittest.TestCase):
 
     def settle(self):
         for _ in range(2):
-            self.watcher.tick(self.discovery.scan())
+            observed = self.discovery.scan()
+            self.engine.selection = self.discovery.selection
+            self.watcher.tick(observed)
         return sync_client.status(self.home)
+
+    def test_review_admits_only_named_worktrees_then_withdraws_one_without_losing_edits(self):
+        (self.state / "baseline").write_text(self.base)
+        (self.a / SHADER).write_bytes(A)
+        (self.b / SHADER).write_bytes(B)
+        before = sessions.status(self.home, self.a)
+        self.assertEqual(before["changes"], [" M " + SHADER])
+        chosen = sessions.change(self.home, self.repo, "review", [self.a, self.b], before["token"])
+        self.assertEqual(chosen["review"], [str(self.a), str(self.b)])
+        with self.assertRaisesRegex(ValueError, "Stale session"):
+            sessions.change(self.home, self.repo, "review", [], before["token"])
+        report = self.settle()
+        self.assertEqual((self.tree / SHADER).read_bytes(), BOTH)
+        self.assertEqual(report["sessions"][str(self.b)]["files"][SHADER]["state"], "accepted")
+        self.assertEqual(report["sessions"][str(self.b)]["dirty"], [SHADER])
+        sessions.change(self.home, self.repo, "withdraw", [self.b], sessions.version(self.state)["token"])
+        self.settle()
+        self.assertEqual((self.tree / SHADER).read_bytes(), A)
+        sessions.change(self.home, self.repo, "review", [], sessions.version(self.state)["token"])
+        self.assertEqual(self.settle()["sessions"], {})
+        self.assertEqual((self.tree / SHADER).read_bytes(), BASE)
+        self.assertEqual((self.b / SHADER).read_bytes(), B)
+        sessions.change(self.home, self.repo, "develop", [], sessions.version(self.state)["token"])
+        self.settle()
+        self.assertEqual((self.tree / SHADER).read_bytes(), BOTH)
+
+    def test_stale_watcher_cannot_overwrite_a_new_save_or_different_pin(self):
+        (self.state / "baseline").write_text(self.base)
+        old = sync.Integration(self.home, self.base)
+        (self.a / SHADER).write_bytes(A)
+        self.settle()
+        with self.assertRaisesRegex(ValueError, "Stale engine"):
+            old.apply({})
+        (self.state / "baseline").write_text("1" * 40)
+        with self.assertRaisesRegex(ValueError, "Stale engine"):
+            self.engine.apply({})
+        self.assertEqual((self.tree / SHADER).read_bytes(), A)
+
+    def test_returning_worktree_drops_the_already_merged_file(self):
+        (self.a / SHADER).write_bytes(A)
+        (self.repo / SHADER).write_bytes(A)
+        self.git(self.repo, "commit", "-am", "merged shader")
+        pin = self.git(self.repo, "rev-parse", "HEAD")
+        (self.state / "baseline").write_text(pin)
+        self.git(self.tree, "merge", "--ff-only", pin)
+        scan = discovery.Discovery(self.repo, self.tree, pin, self.state).scan()
+        self.assertEqual(scan[str(self.a)].files, {})
+        info = sessions.status(self.home, self.a)
+        self.assertEqual((info["behind"], info["base"], info["head"]), (1, self.base, self.base))
+        self.assertEqual((self.a / SHADER).read_bytes(), A)
+
+    def test_one_conflicting_save_identifies_both_writers(self):
+        (self.a / SHADER).write_bytes(A)
+        self.settle()
+        (self.b / SHADER).write_bytes(BASE.replace(b"sky", b"night"))
+        info = self.settle()["sessions"][str(self.b)]
+        self.assertEqual(info["state"], "blocked")
+        self.assertIn(str(self.a), info["error"])
+        self.assertIn(str(self.b), info["error"])
+        self.assertEqual((self.tree / SHADER).read_bytes(), A)
 
     def job(self):
         self.watcher.tick(self.discovery.scan())

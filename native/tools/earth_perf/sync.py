@@ -65,10 +65,12 @@ def compose(home, originals, layers):
                 continue
             if current == ancestor:
                 value = edit
-            elif None in (ancestor, current, edit) or name.endswith(".glb"):
-                raise ValueError(f"Conflicting add, removal or binary edit to {name} in {root}")
             else:
-                value = ab.merge(home, current, ancestor, edit, name)
+                writers = [r for r in sorted(layers) if r <= root and name in layers[r].files]
+                context = f"{name} ({', '.join(writers)})"
+                if None in (ancestor, current, edit) or name.endswith(".glb"):
+                    raise ValueError(f"Conflicting add, removal or binary edit to {context}")
+                value = ab.merge(home, current, ancestor, edit, context)
             if value == original:
                 result.pop(name, None)
             else:
@@ -129,10 +131,12 @@ class Integration:
             for root, info in record["sessions"].items():
                 files = {n: tuple(self.load(key) for key in pair) for n, pair in info["files"].items()}
                 self.layers[root] = discovery.Snapshot(branch=info["branch"], since=info["since"], files=files,
-                                                       skipped=info["skipped"])
+                                                       skipped=info["skipped"], head=info.get("head", ""),
+                                                       dirty=info.get("dirty", []))
                 self.remember(files)
         self.live = compose(home, self.originals, self.layers)
         self.revision = digest(read_file(self.accepted)) or baseline
+        self.selection = read_file(self.state / "worktrees.json")
         self.host = None
         self.vehicles = {}
 
@@ -163,7 +167,8 @@ class Integration:
         sessions = {}
         for root, item in layers.items():
             files = {n: [self.freeze(b) for b in pair] for n, pair in item.files.items()}
-            sessions[root] = dict(branch=item.branch, since=item.since, skipped=item.skipped, files=files)
+            sessions[root] = dict(branch=item.branch, since=item.since, skipped=item.skipped, files=files,
+                                  head=item.head, dirty=item.dirty)
         save(self.accepted, dict(baseline=self.baseline, sessions=sessions,
                                  restart_reason=self.restart_reason, last_restart=self.last_restart))
         self.revision = digest(self.accepted.read_bytes())
@@ -213,12 +218,22 @@ class Integration:
             raise ValueError(f"Vehicle swap failed: {answer}")
         self.vehicles = vehicles
 
+    def check_revision(self):
+        pin = self.state / "baseline"
+        if ((pin.exists() and pin.read_text().strip() != self.baseline)
+                or (digest(read_file(self.accepted)) or self.baseline) != self.revision
+                or ab.git(self.tree, "rev-parse", "HEAD").decode().strip() != self.baseline):
+            raise ValueError("Stale engine revision. Reload the pinned commit and accepted worktrees.")
+        if self.selection != read_file(self.state / "worktrees.json"):
+            raise ValueError("Contributor selection changed during the scan")
+
     def apply(self, layers):
         for item in layers.values():
             self.remember(item.files)
         target = compose(self.home, self.originals, layers)
         plan = source_files(changes(self.live, target, self.originals))
         with ab.Lock(self.home):
+            self.check_revision()
             self.connect()
             self.protect({n: pair[1] for n, pair in plan.items()})
             try:
@@ -272,6 +287,7 @@ class Integration:
     def submit(self, root, segments, rounds):
         """Use the pin when both sides can run in this world, otherwise keep its layout fixed."""
         with ab.Lock(self.home):
+            self.check_revision()
             if self.connect():
                 raise ValueError("Engine restarted during comparison")
             single = self.live if root is None else compose(self.home, self.originals, {root: self.layers[root]})

@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from earth_perf import monitor, sync_client  # noqa: E402
+from earth_perf import monitor, sessions, sync_client  # noqa: E402
 
 
 def main():
@@ -15,10 +15,20 @@ def main():
     parser.add_argument("--home", type=Path, default=Path(os.environ.get(
         "EO_PERF_HOME", Path.home() / ".cache/earth-online/performance")))
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
-    parser.add_argument("action", choices=["watch", "status", "retry"])
+    parser.add_argument("action", choices=["watch", "status", "retry", "session"])
+    parser.add_argument("operation", nargs="?", choices=["review", "develop", "join", "withdraw"])
+    parser.add_argument("paths", nargs="*")
+    parser.add_argument("--expect", help="token printed by tools/one_engine.sh session")
     args = parser.parse_args()
     home = args.home.expanduser().absolute()
-    if args.action == "watch":
+    if args.action == "session":
+        root = args.repo.resolve()
+        if args.operation:
+            result = sessions.change(home, root, args.operation, args.paths, args.expect)
+        else:
+            result = sessions.status(home, root)
+        print(json.dumps(result, indent=2))
+    elif args.action == "watch":
         monitor.watch(home, args.repo.resolve(), ["kit_street"], 2)
     else:
         call = sync_client.retry if args.action == "retry" else sync_client.status
