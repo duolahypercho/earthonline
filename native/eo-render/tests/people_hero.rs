@@ -149,11 +149,12 @@ fn assert_basis(verts: &[HeroSkinnedVertex]) {
 }
 
 fn read_hdr_rgb(ctx: &GpuContext, r: &Renderer) -> Vec<[f32; 3]> {
-    let hdr = r.look.hdr_target(W, H);
-    let row = (W * 8).div_ceil(256) * 256;
+    let (width, height) = r.look.out_size();
+    let hdr = r.look.hdr_target(width, height);
+    let row = (width * 8).div_ceil(256) * 256;
     let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("hero-test-hdr-readback"),
-        size: (row * H) as u64,
+        size: (row * height) as u64,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -162,9 +163,9 @@ fn read_hdr_rgb(ctx: &GpuContext, r: &Renderer) -> Vec<[f32; 3]> {
         hdr.texture().as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(H) },
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(height) },
         },
-        wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+        wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
     );
     ctx.queue.submit([enc.finish()]);
     let raw = read_mapped(ctx, &buf).unwrap();
@@ -174,9 +175,9 @@ fn read_hdr_rgb(ctx: &GpuContext, r: &Renderer) -> Vec<[f32; 3]> {
         let m = (h & 1023) as f32;
         s * if e == 0 { m * 2f32.powi(-24) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) }
     };
-    let mut out = Vec::with_capacity((W * H) as usize);
-    for y in 0..H as usize {
-        for x in 0..W as usize {
+    let mut out = Vec::with_capacity((width * height) as usize);
+    for y in 0..height as usize {
+        for x in 0..width as usize {
             let o = y * row as usize + x * 8;
             out.push([
                 f16(u16::from_le_bytes([raw[o], raw[o + 1]])),
@@ -884,9 +885,15 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
             );
             assert!(ag.nearest_hero_eye_dist(Vec3::new(0.0, 1.62, 0.0)).is_some());
 
+            // This head projects to 45 px in the thumbnail and 271 px at 720p.
+            // Check both sides of the 224 px transition to live fibres.
+            let mut cam = Camera::new(Vec3::new(0.0, 1.62, 0.0), 0.0, 0.0, W as f32 / H as f32);
+            cam.fov_y_deg = 24.0;
+            let (width, height) = (6 * W, 6 * H);
+            let _ = r.look.hdr_target(width, height);
             let out = ctx.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
-                size: wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -895,11 +902,7 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
                 view_formats: &[],
             });
             let ov = out.create_view(&Default::default());
-            let targets = Targets::new(&ctx.device, W, H, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
-            let cam = Camera::new(Vec3::new(0.0, 1.62, 0.0), 0.0, 0.0, W as f32 / H as f32);
-
-            let mut cam = cam;
-            cam.fov_y_deg = 24.0; // Keep the full registered attachment mesh during walking.
+            let targets = Targets::new(&ctx.device, width, height, wgpu::TextureFormat::Rgba8UnormSrgb, 1);
             // Frames 1-5: the hero probe's cold-start capture, one face a frame (people_hero_probe.rs).
             for _ in 0..5 {
                 r.update(&ctx.queue, &cam);
@@ -999,7 +1002,11 @@ fn phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal() {
             assert!(tip_err < 0.022, "walking strand tip lagged behind skull by {tip_err:.4} m (expected <= 0.022 m)");
 
             let pixels = read_hdr_rgb(&ctx, &r);
+            assert_eq!(pixels.len(), (width * height) as usize);
             assert!(pixels.iter().all(|c| c.iter().all(|v| v.is_finite() && *v >= 0.0)), "Phase 1 HDR pixels must be finite & non-negative");
+            let _ = r.look.hdr_target(W, H);
+            r.update(&ctx.queue, &cam);
+            assert!(ag.hero().unwrap().strands().unwrap().active_job_strands().is_empty());
         });
     });
     if let Some(e) = pollster::block_on(scope.pop()) {
