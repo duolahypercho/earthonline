@@ -67,7 +67,7 @@ impl Props<'_> {
             "verge-bark" => &["mossy fallen woodland logs", "mossy woodland root flares"],
             _ => return,
         };
-        if self.regional {
+        if self.regional && row["inactive_reason"].is_null() {
             row["inactive_reason"] = json!("regional view has no city tile observations");
             return;
         }
@@ -93,6 +93,69 @@ impl Props<'_> {
     }
 }
 
+/// Keep pipeline configuration, resource availability and work submitted
+/// to the GPU separate. None of these prove that a pixel saw the result.
+fn observe_renderer(name: &str, item: &Value, rendering: &Value, revision: &str, row: &mut Value) {
+    let report = if name == "virtual-texturing" {
+        &rendering["virtual_texturing"]
+    } else if let Some(member) = name.strip_prefix("lumen-") {
+        let stage = &rendering["lumen"][member.replace('-', "_")];
+        if stage["supported"].is_boolean() { stage } else { item }
+    } else {
+        item
+    };
+    let active = report["active"].as_bool();
+    let specialized = report["specialized"].as_bool();
+    let compiled = report["compiled"].as_bool();
+    let supported = report["supported"].as_bool();
+    if let Some(ready) = report["initialized"].as_bool().or(compiled)
+        .or(specialized).or(active.filter(|&on| on)) {
+        row["initialized"] = json!(ready);
+    }
+    if let Some(active) = active {
+        row["active"] = json!(active);
+        row["observed_revision"] = json!(revision);
+    }
+    if let Some(supported) = supported {
+        row["supported"] = json!(supported);
+    }
+    if let Some(frames) = report["submitted_frames"].as_u64() {
+        row["submissions"] = json!({"frames":frames,"scope":"renderer lifetime","read_at":revision});
+    }
+    if !report["fallback"].is_null() {
+        row["fallback"] = report["fallback"].clone();
+    }
+    if let Some(req) = item["requires"].as_array() {
+        row["runtime_requirements"] = json!(req);
+    }
+    if row["requested"].is_null() {
+        if let Some(request) = report["requested"].as_bool().or_else(|| item["requested"].as_bool()) {
+            row["requested"] = json!(request);
+            if row["requested_by"] == "unknown" {
+                row["requested_by"] = json!("subsystem");
+            }
+        }
+    }
+    if !row["inactive_reason"].is_null() || active == Some(true) {
+        return;
+    }
+    if let Some(reason) = report["reason"].as_str().filter(|s| !s.is_empty()) {
+        row["inactive_reason"] = json!(reason);
+    } else if row["requested"] == false && row["resolved"].is_null() {
+        row["inactive_reason"] = json!("not requested");
+    } else if supported == Some(false) {
+        row["inactive_reason"] = json!("required renderer support unavailable");
+    } else if compiled == Some(false) || specialized == Some(false) {
+        row["inactive_reason"] = json!("excluded from the active pipeline");
+    } else if name == "virtual-texturing" && active == Some(false) {
+        row["inactive_reason"] = json!(if report["cache"].is_null() {
+            "no virtual texture cache attached"
+        } else {
+            "surface material layers disabled"
+        });
+    }
+}
+
 fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, props: &Props<'_>) -> Value {
     let mut controls = BTreeMap::new();
     for section in ["launch_switches", "options"] {
@@ -110,6 +173,16 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
     }
     let launch = &registry["launch"];
     let mut report = serde_json::Map::new();
+    let state = |name: &str| {
+        let option = controls.get(name).map_or(&Value::Null, |(_, v)| *v);
+        let drive = eo_data::drive_next::SWITCHES.iter().any(|s| s.name == name && s.live);
+        let current = if drive {
+            Some(eo_data::drive_next::on(name))
+        } else {
+            option["configured"].as_bool().or_else(|| start.resolved.get(name).copied())
+        };
+        (current, drive || option["control"] == "live")
+    };
     for spec in registry["switches"].as_array().into_iter().flatten() {
         let Some(name) = spec["feature"].as_str() else { continue };
         if launch["aliases"][name].is_string() { continue; }
@@ -125,22 +198,24 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         let explicit = std::iter::once(name).chain(aliases.iter().copied())
             .filter_map(|n| start.explicit.get(n)).max().map(|p| p.1);
         let (field, item) = controls.get(name).map_or((None, &Value::Null), |(k, v)| (Some(k.as_str()), *v));
-        let configured = item["configured"].as_bool();
         let initial = start.resolved.get(name).copied();
-        let drive = eo_data::drive_next::SWITCHES.iter().find(|s| s.name == name && s.live);
-        let current = drive.map(|_| eo_data::drive_next::on(name)).or(configured).or(initial);
-        let live = item["control"] == "live" || drive.is_some();
+        let (current, live) = state(name);
         let inserted = start.inserted.get(name).copied();
         let source = if live && initial.is_some() && current != initial { "live override" }
-            else if initial.is_some() && start.before.get(name).copied() != initial { "saved settings" }
+            else if initial.is_some() && start.before.get(name).is_some_and(|&v| Some(v) != initial) { "saved settings" }
             else if explicit.is_some() { "explicit" }
             else if inserted.is_some() && measured::trial(name) { "world trial" }
             else if inserted.is_some() { "play profile" }
             else if initial.is_some() && launch["profiles"]["low"]["resolved"][name] != launch["profiles"]["hyper"]["resolved"][name] { "quality tier" }
             else if initial.is_some() { "play default" }
             else { "unknown" };
+        let launch_request = explicit.or(inserted);
+        let requested = match source {
+            "live override" | "saved settings" => current,
+            _ => launch_request,
+        };
         let blocked: Vec<_> = needs.iter().filter_map(Value::as_str)
-            .filter(|&n| start.resolved.get(n) == Some(&false)).collect();
+            .filter(|&n| state(n).0 == Some(false)).collect();
         let reason = if source == "explicit" && explicit == Some(false) && current != Some(true) {
             json!("explicitly disabled")
         } else if !blocked.is_empty() {
@@ -154,13 +229,11 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
             "owner":decision["owner"].as_str().or_else(|| spec["crates"][0].as_str()),
             "decision":decision["decision"], "condition":decision["condition"], "reason":decision["reason"],
             "test":decision["test"], "field":field, "requires_restart":!live,
-            "requested_by":source, "requested":explicit.or(inserted),
+            "requested_by":source, "requested":requested, "launch_request":launch_request,
             "resolved":current, "initialized":item["initialized"], "scene_eligible":null,
             "last_effect":null, "fallback":item["fallback"], "inactive_reason":reason
         });
-        if let Some(ready) = item["compiled"].as_bool() {
-            row["initialized"] = json!(ready);
-        }
+        observe_renderer(name, item, rendering, props.revision, &mut row);
         props.observe(name, &mut row);
         report.insert(name.to_owned(), row);
     }
@@ -215,6 +288,74 @@ mod tests {
         assert_eq!(effect["last_effect"]["resident_count"], 8);
         scene.regional = true;
         assert!(row(&start, &scene)["last_effect"].is_null());
+    }
+
+    #[test]
+    fn child_requirements_follow_the_current_live_parent_and_preserve_the_launch_request() {
+        let props = Props { on: true, loaded: true, regional: false, counts: HashMap::new(), revision: "r1" };
+        let reg = json!({
+            "launch":{"prerequisites":{"covering-relief":["window-habits"]}},
+            "switches":[{"feature":"covering-relief"},{"feature":"window-habits"}]
+        });
+        let values = Values::from([("window-habits".into(), true), ("covering-relief".into(), true)]);
+        let line = ["--window-habits".into(), "--covering-relief".into()];
+        let start = Launch::new(&line, "high", values.clone(), values);
+        let mut renderer = json!({"options":{"habits":{"control":"live",
+            "switches":["--window-habits","--no-window-habits"], "configured":false}}});
+        let off = explain(&start, &reg, &Value::Null, &renderer, &props);
+        let parent = &off["features"]["window-habits"];
+        assert_eq!(parent["launch_request"], true);
+        assert_eq!(parent["requested"], false);
+        assert_eq!(parent["requested_by"], "live override");
+        assert_eq!(off["features"]["covering-relief"]["inactive_reason"], "requires window-habits");
+        renderer["options"]["habits"]["configured"] = json!(true);
+        let on = explain(&start, &reg, &Value::Null, &renderer, &props);
+        assert!(on["features"]["covering-relief"]["inactive_reason"].is_null());
+    }
+
+    #[test]
+    fn pipeline_reports_preserve_support_failures_and_bound_lifetime_counts() {
+        let mut scene = Props { on: true, loaded: true, regional: false, counts: HashMap::new(), revision: "outside" };
+        let names = ["lumen-screen-probes", "lumen-reflections", "virtual-texturing", "plant-pictures"];
+        let switches: Vec<_> = names.iter().map(|n| json!({"feature":n,"on":format!("--{n}"),"parser":{(format!("--{n}")):{"play":"accepted"}}})).collect();
+        let reg = json!({"switches":switches});
+        let values = Values::from([("lumen-screen-probes".into(), true), ("lumen-reflections".into(), true),
+            ("virtual-texturing".into(), true)]);
+        let start = Launch::new(&[], "medium", values.clone(), values);
+        let mut rendering = json!({
+            "lumen":{
+                "screen_probes":{"supported":true,"active":true,"submitted_frames":14},
+                "reflections":{"requested":true,"supported":false,"active":false,
+                    "reason":"ray queries unavailable","fallback":"screen reflections"}
+            },
+            "virtual_texturing":{"requested":true,"compiled":true,"active":false,"cache":null},
+            "launch_switches":{"pictures":{"switches":["--plant-pictures"],"requested":true,
+                "active":false,"requires":["installed pictures"]}}
+        });
+        let check = |r: &Value, p: &Props<'_>| explain(&start, &reg, &Value::Null, r, p)["features"].clone();
+        let first = check(&rendering, &scene);
+        let probes = &first["lumen-screen-probes"];
+        assert_eq!(probes["active"], true);
+        assert_eq!(probes["submissions"]["frames"], 14);
+        assert_eq!(probes["submissions"]["read_at"], "outside");
+        assert!(probes["last_effect"].is_null() && probes["scene_eligible"].is_null());
+        let reflections = &first["lumen-reflections"];
+        assert_eq!(reflections["supported"], false);
+        assert_eq!(reflections["inactive_reason"], "ray queries unavailable");
+        assert_eq!(reflections["fallback"], "screen reflections");
+        assert_eq!(first["virtual-texturing"]["initialized"], true);
+        assert_eq!(first["virtual-texturing"]["inactive_reason"], "no virtual texture cache attached");
+        assert_eq!(first["plant-pictures"]["runtime_requirements"][0], "installed pictures");
+        assert_eq!(first["plant-pictures"]["requested"], true);
+        assert!(first["plant-pictures"]["resolved"].is_null());
+        scene.revision = "inside";
+        rendering["virtual_texturing"]["cache"] = json!({});
+        rendering["lumen"]["screen_probes"]["active"] = json!(false);
+        let next = check(&rendering, &scene);
+        assert_eq!(next["virtual-texturing"]["inactive_reason"], "surface material layers disabled");
+        assert_eq!(next["lumen-screen-probes"]["active"], false);
+        assert_eq!(next["lumen-screen-probes"]["observed_revision"], "inside");
+        assert!(next["lumen-screen-probes"]["last_effect"].is_null());
     }
 
     #[test]
