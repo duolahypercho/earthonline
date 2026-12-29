@@ -1933,6 +1933,9 @@ mod tests {
         lib.meta.resident_slots = Some(vec![]); // as an install with a lead and no residents
         assert!(Roster::cast(&lib).is_none(), "a lead alone cannot fill passenger seats");
         lib.meta.resident_slots = Some(vec![0]);
+        assert!(Roster::cast(&lib).is_none(), "a bad cast cannot turn the lead into a commuter");
+        lib.meta.people_models.push(1);
+        lib.meta.resident_slots = Some(vec![1]);
         let roster = Roster::cast(&lib).unwrap();
         let mut out = vec![];
         let car = GpuAgent {
