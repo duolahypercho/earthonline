@@ -13,7 +13,7 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     let allows = |flag: &str| !raw.iter().any(|s| s == flag);
     let (precise, visibility) = crate::models::cache_options(
         args.look.radiance_cache, lighting.rt_gi, lighting.path_trace,
-        lighting.pt_restir_di && args.look.rt_local_lights, asked,
+        lighting.pt_restir_di && args.look.rt_local_lights, |name| last_switch_in(raw, name),
     );
     let icb = values.get("icb-draws") == Some(&true);
     let ranges = allows("--no-gg3-perf") && allows("--no-gg3");

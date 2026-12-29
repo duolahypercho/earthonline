@@ -852,10 +852,13 @@ fn static_rooms(world: &World) -> Vec<eo_render::interior_volumes::InteriorVolum
 /// Path tracing requires the precise format. The compact probe variants
 /// only apply without a traced gather or the full direct-light path.
 pub(crate) fn cache_options(
-    probes: bool, gather: bool, path_trace: bool, direct: bool, asked: impl Fn(&str) -> bool,
+    probes: bool, gather: bool, path_trace: bool, direct: bool,
+    last_switch: impl Fn(&str) -> Option<bool>,
 ) -> (bool, bool) {
     let compact = probes && !gather && !path_trace && !direct;
-    (path_trace || (compact && asked("cache-precision")), compact && asked("cache-visibility"))
+    let precision = path_trace || compact && last_switch("cache-precision") == Some(true);
+    let visibility = compact && last_switch("cache-visibility") == Some(true);
+    (precision, visibility)
 }
 
 /// Resolve hardware-dependent passes before profiling uploaded materials.
@@ -879,7 +882,7 @@ fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatu
     features.restir_di = args.look.restir_di && ray_query && !features.pt_restir_di;
     (features.cache_precision, features.cache_visibility) = cache_options(
         features.radiance_cache, features.rt_gi, features.path_trace, features.pt_restir_di,
-        |name| crate::last_switch(name) == Some(true),
+        crate::last_switch,
     );
     // (`--light-field`) the one indirect-light path stands on the traced gather and the world cache
     // (quality.rs `apply_light_field` asks for both); the path tracer, a reference, takes the
