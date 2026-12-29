@@ -379,6 +379,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     for (name, mask) in crate::models::STREET_DETAILS {
         result.insert(name.into(), bits & mask != 0);
     }
+    crate::agents::launch::traffic(args, raw, &mut result);
     result
 }
 
@@ -555,6 +556,7 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("hair-break", &["people-variety"]);
     needs.insert("people-depth-contact", &["people-capsules"]);
     needs.insert("struck-joints", &["struck-people"]);
+    needs.insert("deck-walkers", &["corridor-traffic", "landmarks"]);
     Ok(json!({"profiles": profiles, "prerequisites": needs,
         "aliases": {"car-door-animation": "vehicle-entry", "embarcadero": "spawn-subway"}}))
 }
@@ -571,6 +573,47 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn traffic_profile_keeps_lane_rules_and_contact_with_the_host() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::traffic_profile_keeps_lane_rules_and_contact_with_the_host", || {
+            let read = |line: &str| {
+                let raw: Vec<_> = line.split_whitespace().map(String::from).collect();
+                profile(&raw).unwrap()["resolved"].take()
+            };
+            for mode in ["--play", "--play-look"] {
+                let start = read(mode);
+                for name in ["traffic-street-plan", "traffic-model-footprints", "traffic-passing",
+                    "traffic-lane-openings", "traffic-recycle-spread", "corridor-traffic", "deck-walkers"] {
+                    assert_eq!(start[name], true, "{mode} {name}");
+                }
+                for name in ["traffic-incidents", "traffic-emergencies", "traffic-bend-braking", "traffic-contact"] {
+                    assert_eq!(start[name], false, "{mode} {name}");
+                }
+                let off = read(&format!("{mode} --no-traffic-lane-openings --no-traffic-recycle-spread --no-traffic-passing --no-traffic-model-footprints --no-corridor-traffic --traffic-incidents --traffic-emergencies --traffic-bend-braking"));
+                for name in ["traffic-model-footprints", "traffic-passing", "traffic-lane-openings",
+                    "traffic-recycle-spread", "corridor-traffic", "deck-walkers"] {
+                    assert_eq!(off[name], false, "{mode} {name}");
+                }
+                for name in ["traffic-street-plan", "traffic-incidents", "traffic-emergencies", "traffic-bend-braking"] {
+                    assert_eq!(off[name], true, "{mode} {name}");
+                }
+                let pedestrian = read(&format!("{mode} --no-deck-walkers --no-traffic-street-plan"));
+                assert_eq!(pedestrian["corridor-traffic"], true);
+                for name in ["deck-walkers", "traffic-model-footprints", "traffic-street-plan"] {
+                    assert_eq!(pedestrian[name], false, "{mode} {name}");
+                }
+                assert_eq!(read(mode), start);
+            }
+            let net = read("--connect local --traffic-contact --traffic-street-plan --traffic-bend-braking");
+            let remote = read("--connect 127.0.0.1:47800 --traffic-contact --traffic-street-plan --traffic-bend-braking");
+            for name in ["traffic-contact", "traffic-street-plan", "traffic-passing", "traffic-bend-braking"] {
+                assert_eq!(net[name], true, "{name}");
+                assert_eq!(remote[name], false, "{name}");
+            }
+            assert_eq!(read("--connect local --traffic-contact --no-traffic-contact")["traffic-contact"], false);
+        });
+    }
 
     #[test]
     fn interpolation_overrides_follow_the_draw_clock_without_changing_the_player_step() {

@@ -1058,7 +1058,7 @@ struct LocalServer {
 impl NetOpts {
     fn server_sky(&self, hour: f64, day_rate: f64, weather: u8) -> eo_server::ServerConfig {
         eo_server::ServerConfig { hour, day_rate, weather, weather_seed: self.weather_seed,
-            traffic_contact: crate::last_switch("traffic-contact").unwrap_or(false),
+            traffic_contact: eo_server::TrafficOptions::process().contact,
             resident_origins: true,
             car_damage: eo_player::damage::car_damage(),
             crash_crumple: eo_player::vehicle::settings::of(eo_player::vehicle::settings::Car::Sedan).crash_crumple,

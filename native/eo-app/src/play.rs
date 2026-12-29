@@ -1923,6 +1923,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
                 val()?;
             }
             "--traffic-street-plan" | "--no-traffic-street-plan" => g.traffic_street_plan = Some(s == "--traffic-street-plan"),
+            "--no-corridor-traffic" | "--no-deck-walkers" => {}
             "--no-traffic-passing" | "--no-traffic-model-footprints"
             | "--no-traffic-recycle-spread" | "--no-traffic-lane-openings"
             | "--traffic-bend-braking" | "--no-traffic-bend-braking" => {}

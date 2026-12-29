@@ -353,14 +353,9 @@ pub fn set_traffic_street_plan(on: bool) {
 fn traffic_street_plan_from<I, S>(args: I, default: Option<bool>) -> bool
 where
     I: IntoIterator<Item = S>,
-    S: AsRef<str>,
+    S: AsRef<std::ffi::OsStr>,
 {
-    let explicit = args
-        .into_iter()
-        .filter(|arg| matches!(arg.as_ref(), "--traffic-street-plan" | "--no-traffic-street-plan"))
-        .last()
-        .map(|arg| arg.as_ref() == "--traffic-street-plan");
-    explicit.or(default).unwrap_or(false)
+    eo_server::TrafficOptions::from_args(args).street_plan.or(default).unwrap_or(false)
 }
 
 /// Compare traffic using the paved cross-sections or the mapped road profile.
@@ -375,7 +370,7 @@ pub fn traffic_street_plan_on() -> bool {
 
 fn live_model_footprints_wanted() -> bool {
     traffic_street_plan_on()
-        && !std::env::args_os().any(|a| a == "--no-traffic-model-footprints")
+        && eo_server::TrafficOptions::process().model_footprints
         && std::env::var_os("EO_TRAFFIC_MODEL_FOOTPRINTS").is_none_or(|p| p.is_empty())
 }
 
@@ -417,14 +412,14 @@ pub(crate) fn street_traffic_source(paths: &eo_data::DataPaths, street: Option<&
 }
 
 pub fn traffic_passing_on() -> bool {
-    !std::env::args().any(|arg| arg == "--no-traffic-passing")
+    eo_server::TrafficOptions::process().passing
 }
 
 /// `--no-traffic-recycle-spread`: the car recycler's JS placement rule
 /// (eo-sim `RegionConfig::recycle_spread`), which sent every recycled car
 /// down the lane nearest the player, away from them.
 pub fn traffic_recycle_spread_on() -> bool {
-    !std::env::args().any(|arg| arg == "--no-traffic-recycle-spread")
+    eo_server::TrafficOptions::process().recycle_spread
 }
 
 /// `--crowd`: the paved plazas the landmarks lay (eo-landmarks `plaza::plan`

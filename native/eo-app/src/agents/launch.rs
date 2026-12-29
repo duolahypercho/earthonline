@@ -50,3 +50,35 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> [(&'static str, bool); 12] 
         ("agent-shaders-by-kind", last_switch_in(raw, "agent-shaders-by-kind").unwrap_or(false)),
     ]
 }
+
+/// Use the simulation's inputs after the launch mode supplies its defaults.
+/// A remote server owns its own plan, contact policy and lane rules.
+pub(crate) fn traffic(args: &Args, raw: &[String], result: &mut crate::switch_census::activation::Values) {
+    let connect = raw.windows(2).find(|p| p[0] == "--connect").map(|p| p[1].as_str());
+    let local = connect.is_none() && !raw.iter().any(|s| s == "--ui");
+    let host = connect == Some("local");
+    let options = eo_server::TrafficOptions::from_args(raw);
+    let plan = options.street_plan.or_else(|| result.get("traffic-street-plan").copied()).unwrap_or(false);
+    // The streetscape contract can also supply a lane plan to local cars.
+    let lanes = if host { plan } else {
+        local && args.streets && (plan || result.get("streetscape") == Some(&true))
+    };
+    let (corridors, walkers) = super::corridor::switches_in(raw);
+    for (name, on) in [
+        ("traffic-street-plan", (local || host) && plan),
+        ("traffic-contact", host && options.contact),
+        ("traffic-lane-openings", (local || host) && options.lane_openings),
+        ("traffic-recycle-spread", (local || host) && options.recycle_spread),
+        ("traffic-bend-braking", (local || host) && options.bend_braking),
+        ("traffic-passing", lanes && options.passing),
+        // The installed host can also supply its own measured scale report.
+        ("traffic-model-footprints", local && plan && options.model_footprints),
+        ("traffic-incidents", connect.is_none() && last_switch_in(raw, "traffic-incidents") == Some(true)),
+        ("traffic-emergencies", connect.is_none() && last_switch_in(raw, "traffic-emergencies") == Some(true)),
+        ("corridor-traffic", local && corridors),
+        ("deck-walkers", local && walkers && args.landmarks),
+        ("corridor-life", last_switch_in(raw, "corridor-life").unwrap_or(true)),
+    ] {
+        result.insert(name.into(), on);
+    }
+}

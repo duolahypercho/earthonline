@@ -5644,9 +5644,7 @@ fn main() -> Result<()> {
     }
     // `--no-traffic-lane-openings`: a lane opening beside a through lane gets no
     // way in (eo-sim `native::set_lane_openings`), as before.
-    if std::env::args_os().any(|a| a == "--no-traffic-lane-openings") {
-        eo_sim::native::set_lane_openings(false);
-    }
+    eo_sim::native::set_lane_openings(eo_server::TrafficOptions::process().lane_openings);
     site_options::street::apply(&std::env::args().collect::<Vec<_>>());
     site_options::parking::apply(&std::env::args().collect::<Vec<_>>(), eo_landmarks::stockton_tunnel_detail::enabled());
     // `--subway` / `--no-subway`: the underground stations, a world switch (eo-landmarks `features::subway`,
