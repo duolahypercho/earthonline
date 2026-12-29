@@ -730,7 +730,14 @@ pub fn to_gpu_with_semantics(
         .collect();
     let mut sem_out: Option<Vec<StreetVertexSemantics>> = valid_sem.map(|s| {
         s.iter()
-            .map(|&v| StreetVertexSemantics { flags: v.flags | sem_flags::VALID, ..v })
+            .map(|&v| {
+                // Covers and grates use the shader's iron finish, without classifying them as rails in the mesh.
+                let surface_kind = match (v.surface_kind, v.material_id) {
+                    (sem_kind::MARKING, sem_kind::HANDRAIL) => sem_kind::HANDRAIL,
+                    _ => v.surface_kind,
+                };
+                StreetVertexSemantics { surface_kind, flags: v.flags | sem_flags::VALID, ..v }
+            })
             .collect()
     });
     let mut split_plaza_v: HashMap<u32, u32> = HashMap::new();
@@ -1994,6 +2001,38 @@ mod tests {
         ] {
             assert_eq!(vertex_class(Layer::Carriageway, color), (class, true));
         }
+    }
+
+    #[test]
+    fn street_vertex_semantics_keep_cast_iron_off_the_paint_path() {
+        let rail = StreetVertexSemantics {
+            surface_kind: sem_kind::HANDRAIL,
+            material_id: sem_kind::HANDRAIL,
+            uv: [1.5, -7.25],
+            wheel_path_coord: -2.0,
+            stop_line_dist_m: -1.0,
+            gutter_dist_m: 0.5,
+            wear_seed: 123,
+            ..Default::default()
+        };
+        let iron = StreetVertexSemantics { surface_kind: sem_kind::MARKING, ..rail };
+        let paint = StreetVertexSemantics { material_id: sem_kind::MARKING, ..iron };
+        let paving = StreetVertexSemantics { material_id: 0x80 | sem_kind::HANDRAIL, ..iron };
+        let mut m = TileMesh::default();
+        for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]] {
+            m.positions.push(p);
+            m.normals.push([0.0, 1.0, 0.0]);
+            m.colors.push(0);
+            m.kerb.push(0.5);
+        }
+        m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        m.layers.extend_from_slice(&[Layer::Marking, Layer::Marking]);
+        let (_, _, _, _, packed) = to_gpu_with_semantics(&m, Some(&[iron, rail, paint, paving]), None);
+        let expected = [rail, rail, paint, paving].map(|s| StreetVertexSemantics {
+            flags: s.flags | sem_flags::VALID,
+            ..s
+        });
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&packed.unwrap()), bytemuck::bytes_of(&expected));
     }
 
     #[test]

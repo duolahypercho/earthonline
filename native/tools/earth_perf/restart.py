@@ -26,7 +26,7 @@ def blocked(status):
     return None
 
 
-def request(home, pid, reason):
+def request(home, pid, reason, *, promotion=None):
     from .sync import save
     launch = game.launch_id(home) or {}
     if not launch.get("sync_restart") or launch.get("pid") != pid:
@@ -35,7 +35,7 @@ def request(home, pid, reason):
     path = home / "sync/restart.request"
     result = home / "sync/restart.result"
     result.unlink(missing_ok=True)
-    save(path, dict(token=token, launch=launch["launch"], reason=reason))
+    save(path, dict(token=token, launch=launch["launch"], reason=reason, promotion=promotion))
     deadline = time.monotonic() + 30
     while True:
         if result.is_file():
@@ -63,7 +63,7 @@ def request(home, pid, reason):
 
 def serve(host):
     """One transaction at a time. Stop only after taking a fresh snapshot."""
-    from . import sync
+    from . import bootstrap, promotion, sync
     home = host.home
     state = home / "sync"
     path = state / "restart.request"
@@ -74,15 +74,25 @@ def serve(host):
         return
     req = json.loads(claimed.read_text())
     result = dict(token=req["token"], state="failed")
-    errors = (ValueError, OSError, subprocess.SubprocessError, KeyError)
+    errors = (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError)
+    plan = req.get("promotion")
     try:
         if (req["launch"] != host.launch or not (home / "ab/hold").is_file()
-                or not (state / "transaction.json").is_file()
+                or bool(plan) == (state / "transaction.json").is_file()
                 or host.binary != state / "engine/native/target/release/eo-app"):
             raise ValueError("Stale restart or missing integration transaction")
+        if plan:
+            repo = bootstrap.primary(state / "engine")
+            promotion.guard(home, repo, plan["candidate"], plan["expected"])
         snap = host.save(automatic=True)
         try:
-            restored = host.swap(req["reason"], snap)
+            if plan:
+                restored = host.swap(req["reason"], snap, install=lambda: promotion.activate(home, repo, plan))
+                if host.proc.poll() is not None:
+                    raise ValueError("The candidate stopped after restoring its scene")
+                restored = promotion.confirm(home, repo, plan, restored)
+            else:
+                restored = host.swap(req["reason"], snap)
             result.update(state="restored", restoration=restored)
         except errors as exc:
             # The new process may have booted and failed while restoring the scene.
@@ -90,10 +100,13 @@ def serve(host):
             if host.proc.poll() is None:
                 host.stop()
             tree = state / "engine"
-            sync.recover(home, tree)
-            built = hot.build(tree / "native")
-            if built.returncode:
-                raise ValueError("Previous build could not be restored: " + built.stderr[-1600:]) from exc
+            if plan:
+                promotion.recover(home, repo)
+            else:
+                sync.recover(home, tree)
+                built = hot.build(tree / "native")
+                if built.returncode:
+                    raise ValueError("Previous build could not be restored: " + built.stderr[-1600:]) from exc
             host.start(resume=True)
             host.restore(snap)
             result.update(state="recovered", error=f"Restored previous game after restart failed: {exc}")
