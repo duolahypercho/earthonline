@@ -482,6 +482,18 @@
   },
   {
     "features": [
+      "bay-bridge-pavement",
+      "bridge-deck-markings",
+      "bridge-wire-joints"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Inspect joins in motion and compare deck markings with the survey.",
+    "reason": "The wire joints and deck finishes are separate bridge comparisons.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "bay-center-anchorage-opening"
     ],
     "owner": "eo-landmarks",
@@ -915,6 +927,16 @@
     "condition": "Inspect suspended spans at deck height and from below, including the far model.",
     "reason": "Bridge fittings need correct face orientation and shared metal materials.",
     "test": "native/eo-landmarks/src/golden_gate.rs#the_chamfer_wedge_faces_outwards_whichever_way_its_triangle_runs"
+  },
+  {
+    "features": [
+      "bridge-detail"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires bridge records and their installed geometry.",
+    "reason": "The play map requests detailed bridge components and preserves the choice across quality changes.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_map_survives_saved_tiers_and_explicit_overrides"
   },
   {
     "features": [
@@ -1853,6 +1875,18 @@
   },
   {
     "features": [
+      "civic-entrance",
+      "coit-openings",
+      "dome-cladding"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "experimental",
+    "condition": "Inspect the exterior and entry from near and distant views.",
+    "reason": "The proposed cladding and openings require their surveyed landmark.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "claimed-prism-swap"
     ],
     "owner": "eo-player",
@@ -2425,6 +2459,16 @@
   },
   {
     "features": [
+      "deck-ground"
+    ],
+    "owner": "eo-data",
+    "decision": "conditional",
+    "condition": "Requires a matching deck table and source grid version.",
+    "reason": "The shared elevation grid corrects roof decks mistaken for ground.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "deck-law"
     ],
     "owner": "eo-look",
@@ -2709,6 +2753,16 @@
   },
   {
     "features": [
+      "driveway-groups"
+    ],
+    "owner": "eo-street",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The street builder fits driveway aprons in groups on the same receiving road.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "dry-ground"
     ],
     "owner": "eo-landmarks",
@@ -2761,6 +2815,16 @@
     "condition": "Inspect the throw and glare at dusk with each lamp group enabled and disabled.",
     "reason": "The lens pattern requires the matching span lights.",
     "test": "native/eo-app/src/switch_census/activation.rs#road_reports_follow_the_builders_and_explicit_kills"
+  },
+  {
+    "features": [
+      "east-span-pavement"
+    ],
+    "owner": "eo-structures",
+    "decision": "experimental",
+    "condition": "Compare transitions at the approaches and inspect wet reflection continuity.",
+    "reason": "The alternative span pavement has its own switch.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
   },
   {
     "features": [
@@ -3150,6 +3214,17 @@
     "condition": "Compare grazing and frontal views of different facade materials in motion.",
     "reason": "Small facade joints and wall finish must survive changing distance without shimmer.",
     "test": "native/eo-render/src/far_wear.rs#the_far_shader_validates_with_the_switches_off_and_on"
+  },
+  {
+    "features": [
+      "first-solve-warm",
+      "join-warm"
+    ],
+    "owner": "eo-structures",
+    "decision": "conditional",
+    "condition": "Applies while joining structures to streets. Disabling preparation also stops it for the first solve.",
+    "reason": "The structure join can share prepared probe tiles with its first solve.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
   },
   {
     "features": [
@@ -3648,6 +3723,19 @@
   },
   {
     "features": [
+      "golden-gate-floorbeams",
+      "golden-gate-net",
+      "golden-gate-pylon-silhouette",
+      "golden-gate-pylons"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "experimental",
+    "condition": "Check support alignment, visibility across distances and deck clearance in both directions.",
+    "reason": "The extra structural parts are separate bridge proposals.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "golden-gate-park",
       "golden-gate-park-all"
     ],
@@ -4062,6 +4150,20 @@
   },
   {
     "features": [
+      "house-finishes",
+      "house-furniture",
+      "house-patina",
+      "house-photo",
+      "house-photo-lod"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires the detailed house and matching finish set. Photo variants require furniture.",
+    "reason": "Surface finishes, furniture and distance models follow the loaded house and its selected layers.",
+    "test": "native/eo-app/src/switch_census/activation.rs#home_finishes_require_a_loaded_model_and_keep_independent_glazing"
+  },
+  {
+    "features": [
       "house-fired-stoop"
     ],
     "owner": "eo-app",
@@ -4090,6 +4192,16 @@
     "condition": "Check clipping and reflection stability while crossing the threshold.",
     "reason": "The floor response depends on the interior survey.",
     "test": "native/eo-app/src/play.rs#ground_floor_reflections_upload_the_survey_on_its_four_board_materials"
+  },
+  {
+    "features": [
+      "house-glazing"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a house with a loaded finish set.",
+    "reason": "The finished house can use its own window treatment independently of room lighting.",
+    "test": "native/eo-app/src/switch_census/activation.rs#home_finishes_require_a_loaded_model_and_keep_independent_glazing"
   },
   {
     "features": [
@@ -4212,6 +4324,16 @@
   },
   {
     "features": [
+      "hybrid-rooms"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires eligible interiors and reflection support.",
+    "reason": "Rooms can combine rasterized surfaces and traced lighting.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#play_look_enables_rt_and_hybrid_rooms_with_kill_switches"
+  },
+  {
+    "features": [
       "hyper-tonemap"
     ],
     "owner": "eo-render",
@@ -4309,6 +4431,36 @@
   },
   {
     "features": [
+      "interior-lighting"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires interior lighting data for the loaded space.",
+    "reason": "Prepared interior light sets illuminate room surfaces and objects.",
+    "test": "native/eo-app/src/play.rs#table_survey_lights_the_board_and_place_settings_independently_of_the_floor"
+  },
+  {
+    "features": [
+      "interior-pbr"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires compatible indoor materials and lighting inputs.",
+    "reason": "The fresh play profile requests the detailed material path indoors.",
+    "test": "native/eo-app/src/switch_census/activation.rs#home_finishes_require_a_loaded_model_and_keep_independent_glazing"
+  },
+  {
+    "features": [
+      "interior-volumes"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a loaded indoor volume.",
+    "reason": "Local volumes set lighting boundaries around interior rooms.",
+    "test": "native/eo-app/src/quality.rs#interior_volumes_auto_enables_for_interiors_and_keeps_outdoor_medium_clean"
+  },
+  {
+    "features": [
       "inventory-trees"
     ],
     "owner": "eo-props",
@@ -4369,6 +4521,27 @@
   },
   {
     "features": [
+      "kit",
+      "streets"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Normal play loads generated buildings and the local street world. Each can be disabled independently.",
+    "test": "native/eo-app/src/switch_census/activation.rs#home_finishes_require_a_loaded_model_and_keep_independent_glazing"
+  },
+  {
+    "features": [
+      "kit-detail"
+    ],
+    "owner": "eo-kit",
+    "decision": "conditional",
+    "condition": "Requires generated buildings and a tier or override requesting detail.",
+    "reason": "Generated buildings gain facade details at the selected quality.",
+    "test": "native/eo-app/src/quality.rs#kit_detail_comes_with_high_and_hyper_and_its_switch_wins"
+  },
+  {
+    "features": [
       "kit-part-colliders"
     ],
     "owner": "eo-player",
@@ -4389,6 +4562,16 @@
   },
   {
     "features": [
+      "kit-relief"
+    ],
+    "owner": "eo-kit",
+    "decision": "conditional",
+    "condition": "Requires supported generated facades.",
+    "reason": "The building planner applies depth to eligible wall elements.",
+    "test": "native/eo-kit/tests/kit_relief.rs#kit_relief_is_opt_in_keyed_identical_off_and_dresses_the_roofs"
+  },
+  {
+    "features": [
       "kit-scan-gaps"
     ],
     "owner": "eo-render",
@@ -4396,6 +4579,26 @@
     "condition": "Inspect near and far facades with and without the optional set.",
     "reason": "Missing scans can change the building material fallback.",
     "test": "native/eo-render/src/cc0.rs#kit_scan_gaps_is_opt_in"
+  },
+  {
+    "features": [
+      "kit-split-materials"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Separate material objects are a diagnostic option in the scene builder.",
+    "test": "native/eo-app/src/switch_census/activation.rs#home_finishes_require_a_loaded_model_and_keep_independent_glazing"
+  },
+  {
+    "features": [
+      "kit-wall-datum"
+    ],
+    "owner": "eo-kit",
+    "decision": "conditional",
+    "condition": "Requires a generated wall and the matching material path.",
+    "reason": "Play and captures use the same local wall reference height.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#kit_wall_datum_matches_shots_and_play"
   },
   {
     "features": [
@@ -4512,6 +4715,16 @@
   },
   {
     "features": [
+      "landmark-access"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a landmark with access geometry.",
+    "reason": "Walkable decks and lifts join the collision world.",
+    "test": "native/eo-app/src/main.rs#all_26_canonical_feature_groups_parse_and_expand"
+  },
+  {
+    "features": [
       "landmark-colliders"
     ],
     "owner": "eo-player",
@@ -4519,6 +4732,16 @@
     "condition": "Requires the landmark layer in the play world.",
     "reason": "Collision uses the same landmark geometry the game draws.",
     "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
+      "landmark-trim"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a landmark surface tagged for trim.",
+    "reason": "The shared landmark shader applies the selected trim treatment.",
+    "test": "native/eo-render/src/look.rs#landmark_trim_sets_only_its_flag_and_validates"
   },
   {
     "features": [
@@ -4898,6 +5121,27 @@
   },
   {
     "features": [
+      "lit-rooms",
+      "room-depth"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires windows and compatible room data.",
+    "reason": "Visible rooms can receive light and show depth behind the glazing.",
+    "test": "native/eo-app/src/quality.rs#pillar_4b_cli_switches_and_high_hyper_night_wet_alignment"
+  },
+  {
+    "features": [
+      "lit-windows"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check distant windows for duplicate light and contrast changes at night.",
+    "reason": "The alternate distant window pass stays outside normal play.",
+    "test": "native/eo-render/src/night_windows_tests.rs#lit_windows_far_draw_validates"
+  },
+  {
+    "features": [
       "live-data"
     ],
     "owner": "eo-data",
@@ -4905,6 +5149,16 @@
     "condition": "Requires a matching checkout with lookup enabled. Packaged builds use the built-in copy.",
     "reason": "Local builds can read tracked data tables from the checkout and fall back to built-in copies.",
     "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
+      "load-tile-hold"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Startup retains the street tiles serving the first view until play can use them.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
   },
   {
     "features": [
@@ -7007,6 +7261,17 @@
   },
   {
     "features": [
+      "presidio-tunnel-finish",
+      "stockton-side-lighting"
+    ],
+    "owner": "eo-structures",
+    "decision": "experimental",
+    "condition": "Inspect both travel directions, wall continuity and lamp glare.",
+    "reason": "The optional tunnel lining and side lights use survey-specific geometry.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "probe-class-turns",
       "probe-direction-jitter",
       "probe-direction-r2",
@@ -7656,6 +7921,16 @@
   },
   {
     "features": [
+      "rt-near-streets"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a traced scene and loaded near streets.",
+    "reason": "The ray scene uses the near street pack when it replaces a distant strip.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "rt-player-lod"
     ],
     "owner": "eo-render",
@@ -7981,6 +8256,16 @@
   },
   {
     "features": [
+      "smooth-carriageway"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a loaded carriageway.",
+    "reason": "The street renderer shades the carriageway across adjacent faces.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "smooth-curb-step"
     ],
     "owner": "eo-player",
@@ -8186,6 +8471,28 @@
   },
   {
     "features": [
+      "street-asphalt-4k",
+      "street-bank-pbr",
+      "street-near-zone"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires loaded street tiles. The base asphalt scan needs its texture set.",
+    "reason": "Near streets use detailed ground and road surfaces.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
+      "street-asphalt-detail"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare close and grazing views on a dry and wet street.",
+    "reason": "The extra asphalt grain needs the scanned base, cracks and detail layer.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "street-dress"
     ],
     "owner": "eo-street",
@@ -8254,6 +8561,26 @@
     "condition": "Compare grades and retaining edges against the survey before replacing the current ground.",
     "reason": "This relief path requires unified ground.",
     "test": "native/eo-app/src/play.rs#one_ground_and_street_relief_are_opt_in"
+  },
+  {
+    "features": [
+      "street-scan-cracks"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires resident streets and compatible scans.",
+    "reason": "The crack mask follows the selected scan at street scale.",
+    "test": "native/eo-render/src/street_render.rs#scan_cracks_follow_their_switch"
+  },
+  {
+    "features": [
+      "street-sharp"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a street surface and compatible texture sampling.",
+    "reason": "Street textures use the higher anisotropic filter to stay legible at shallow angles.",
+    "test": "native/eo-render/src/street_render.rs#the_street_sampler_is_sharper_than_before"
   },
   {
     "features": [
@@ -8514,6 +8841,16 @@
   },
   {
     "features": [
+      "supermarket"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires the mapped store and its verified interior manifest.",
+    "reason": "The furnished store loads its verified interior through the shared asset path.",
+    "test": "native/eo-app/src/supermarket.rs#supermarket_load_verifies_on_disk_manifest_and_append"
+  },
+  {
+    "features": [
       "surf-rocks"
     ],
     "owner": "eo-landmarks",
@@ -8551,6 +8888,16 @@
     "condition": "",
     "reason": "All four tiers use surveyed locations for street assets.",
     "test": "native/eo-app/src/quality.rs#surveyed_furniture_comes_with_every_tier_and_its_switch_wins"
+  },
+  {
+    "features": [
+      "surveyed-junction"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "Requires a valid local survey selected by EO_SURVEYED_JUNCTION.",
+    "reason": "The street builder reads an optional survey only when one is provided.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
   },
   {
     "features": [
@@ -9066,6 +9413,16 @@
   },
   {
     "features": [
+      "tunnel-curb-alignment"
+    ],
+    "owner": "eo-structures",
+    "decision": "conditional",
+    "condition": "Requires a surveyed underground road and joined surface street.",
+    "reason": "An approach curb can follow its connected opening.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "tunnel-mouth-lighting"
     ],
     "owner": "eo-render",
@@ -9093,6 +9450,26 @@
     "condition": "",
     "reason": "The threshold meter is an explicit comparison for illuminated tunnel entrances.",
     "test": "native/eo-render/src/structures.rs#the_portal_meter_follows_the_illuminated_threshold_through_dusk"
+  },
+  {
+    "features": [
+      "tunnel-relief-cuts"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a tunnel at the terrain surface.",
+    "reason": "Terrain relief leaves room for a tunnel opening.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
+      "tunnel-rock-clearance"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Inspect the portal for exposed holes and rocks in the driving lane.",
+    "reason": "The alternative rock placement checks a tunnel's traffic opening.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
   },
   {
     "features": [
@@ -9133,6 +9510,16 @@
     "condition": "Requires a camera inside the culling zone.",
     "reason": "The renderer can omit exterior work when the camera is underground.",
     "test": "native/eo-app/src/main.rs#the_underground_cull_switch_parses"
+  },
+  {
+    "features": [
+      "underpass-bridge-fix"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "Requires a grade-separated crossing.",
+    "reason": "Street building preserves the separation at surveyed underpasses.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
   },
   {
     "features": [
@@ -9349,6 +9736,16 @@
   },
   {
     "features": [
+      "vt-paving-feedback"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check page requests with a virtual scan and the street material enabled.",
+    "reason": "Feedback for virtual paving reads remains a separate diagnostic.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
       "vt-resolved-table",
       "vt-visible-feedback"
     ],
@@ -9387,6 +9784,16 @@
     "condition": "Check joints on sloped crossings and narrow footways with the surface layer available.",
     "reason": "Scored concrete needs the street scan layer.",
     "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
+  },
+  {
+    "features": [
+      "wall-ivy"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an eligible planted wall.",
+    "reason": "Wall planting follows the eligible facade rule.",
+    "test": "native/eo-render/src/props_lib2/conservatory_models/verge_life.rs#ivy_albedo_leaves_follow_the_wall_ivy_rule"
   },
   {
     "features": [
@@ -9695,6 +10102,16 @@
   },
   {
     "features": [
+      "window-glass"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a glazed surface.",
+    "reason": "The window material uses the selected glass treatment.",
+    "test": "native/eo-render/src/hybrid_rooms.rs#window_glass_is_off_unless_its_switch_is_last"
+  },
+  {
+    "features": [
       "wire-gauge"
     ],
     "owner": "eo-props",
@@ -9775,5 +10192,17 @@
     "condition": "Requires yard detail and measured parcel data. Missing parcels yield no yard instances.",
     "reason": "The normal yard builder requests planting on measured parcels.",
     "test": "native/eo-app/src/switch_census/activation.rs#site_switches_reach_the_native_builders_before_they_load_content"
+  },
+  {
+    "features": [
+      "yerba-buena-lighting",
+      "yerba-buena-section",
+      "yerba-buena-vault-finish"
+    ],
+    "owner": "eo-structures",
+    "decision": "experimental",
+    "condition": "Check both decks for clearance, seams and light leaks.",
+    "reason": "The surveyed section supplies the shape for its lighting and smooth vault.",
+    "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
   }
 ]
