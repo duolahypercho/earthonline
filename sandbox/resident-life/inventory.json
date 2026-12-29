@@ -1,0 +1,2307 @@
+{
+  "version": 1,
+  "base": "83a244a607320fe98812d20a65ec43d4b9434c4a",
+  "patches": [
+    {
+      "file": "edits/eo-agents.patch",
+      "sha256": "24ffa506458cb4a37ce99254cbc6202ec142c77a61b710ef7a743f87e5bdb164"
+    },
+    {
+      "file": "edits/eo-app.patch",
+      "sha256": "6046c51d735cdc672e013b5cc5804c6bb0c4340c8e5156cbe2d658dbb7c95eff"
+    },
+    {
+      "file": "edits/eo-assets.patch",
+      "sha256": "c024727995e0d1a7c40c5f2306373ee65129f8ea94ca75937b6dbc554912f29b"
+    },
+    {
+      "file": "edits/eo-audio.patch",
+      "sha256": "d23a88b49c791de6159e9252dc5ba7a46433ac9dec5c4ad6de0ca4c20658ffba"
+    },
+    {
+      "file": "edits/eo-data.patch",
+      "sha256": "d0ccfa11a19ffd378d7856905acee08bdbad45542c52a929b676beddf2cfff95"
+    },
+    {
+      "file": "edits/eo-player.patch",
+      "sha256": "11d9cfa7f1f2b54456a8d50cd63e78669d5c5ebddecc38c2430df3db8a0c5377"
+    },
+    {
+      "file": "edits/eo-render.patch",
+      "sha256": "860d5b35528473d4573517230a067da1ba5f55e127ca1ed319a0099eda5946ff"
+    },
+    {
+      "file": "edits/eo-sim.patch",
+      "sha256": "592e4752bedf4bde9c89f3c22024ebdf7ce265cef5c0b63e9f25b1b672c96182"
+    },
+    {
+      "file": "edits/eo-street.patch",
+      "sha256": "b2bfd2fe873f0e006b8897021193217aaec1303f1e1dfc89e36c890215760d19"
+    },
+    {
+      "file": "edits/guide.patch",
+      "sha256": "79f8a69cd56cf7c4195e5ee0b998c1cf8c1ba57acc9c45d3ed261d9edb654e0b"
+    },
+    {
+      "file": "edits/tools.patch",
+      "sha256": "d303e89aca3cb1cc40a17af7a65309799f9bf213567b454d5c83cd12f2afe86b"
+    }
+  ],
+  "files": [
+    {
+      "path": "native/README.md",
+      "before": "ece58a6c14fab219531904f982d0d915e3572c7014031d30630b4db820487729",
+      "sha256": "b0fb407bb562a2137b396321beade2c0c0fc9ef84ba849234ca6754535e33d33"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox.rs",
+      "before": "981318a9017f820c820fadca24407e714386dbcc867ff1fa4c8c814494806823",
+      "sha256": "03c60593e4e3a5e7283eaf211dea585512a8d5a54e894f475c67a53d075e7031"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/cafe.rs",
+      "before": null,
+      "sha256": "e933cf49023c6f460a753eef20c1ecf001f19045bd11e09b5af4626b25cd3acf"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/cafe_digits.rs",
+      "before": null,
+      "sha256": "78f3679f852d216c32f4b88a7d7ea9cafbd2164e178b1fb65b2af1e6f9aebf2f"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/cafe_lips.rs",
+      "before": null,
+      "sha256": "cfc115b3b88683288799853c9b3be759c6bfc1579ee22aacb62bd9eb0dcc0c50"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/cafe_mesh.rs",
+      "before": null,
+      "sha256": "f120d4aa576939262600312c2c741fbbc8fa555ae3f78f10ef00de86d0c6737f"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/cafe_observer.rs",
+      "before": null,
+      "sha256": "ca7f100e1796984db9cfdd0d8c9f7c46a27ee7eec078e40f27620f24304910d6"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/cafe_posture.rs",
+      "before": null,
+      "sha256": "f8081b2f486599ba70427262e27209d63ae4d0aa0924e4de1c2ba8a4c44643a9"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/cafe_sips.rs",
+      "before": null,
+      "sha256": "583abbbee4499ce8b7aff3834d0918b52d6cd0b0905f155ffbfd1afef58b1049"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/cafe_tripod.rs",
+      "before": null,
+      "sha256": "4d08f162af1d086eedc094474928f89cb76b3daa4cadb0628cc79366e73a743b"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/cafe_visit.rs",
+      "before": null,
+      "sha256": "a939cea5762e5c1f8441d69799c8fc5818dea65d929b59e9a7a3278046071c03"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/contacts.rs",
+      "before": null,
+      "sha256": "72714425c9cbc8ef9ccc576d8d10900e773496eac90011cac7ebe3d3a831f565"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/render.rs",
+      "before": "2d5748898f9c39a1d8081a6ad297adcda690f79ff2517d1b6f00d33e2765185b",
+      "sha256": "4b5d289b9ba889e09c0db85d3dccf906a6a9274405873002039a3536683cd36c"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/rig.rs",
+      "before": "cf25ee42e4fedce547c818f069fc7e9d380f762e26cbce7017733f64b6549949",
+      "sha256": "033a7c906a57cfa7b13aa6206017dced61338663ec0e4e82192659eb3fcc54b2"
+    },
+    {
+      "path": "native/eo-agents/examples/npc_sandbox/scenarios.rs",
+      "before": "68571484c57a14d17b6fe1929298615d04a5fee5d9d3bc706f03f52e242c584e",
+      "sha256": "a57d9105e65434a391fca8b384703415f59f46217ccfbeef68ec3b9210b3fc41"
+    },
+    {
+      "path": "native/eo-agents/src/bicycle.rs",
+      "before": "fefb4015c8bd8ac1044b93f7ca7450ad3e2e250a6314e91df3cb160784453676",
+      "sha256": "e0aca1341ba0d6ed3ac438d906f3446cb78546ceab93b838a50fe053fb7b1167"
+    },
+    {
+      "path": "native/eo-agents/src/bicycle/contact.rs",
+      "before": null,
+      "sha256": "65c17c7d3e11fe702f3b008ab399b67234a0039dc1c9aae4d9f7dd5a15c58860"
+    },
+    {
+      "path": "native/eo-agents/src/bicycle/transfer.rs",
+      "before": null,
+      "sha256": "626c63fbbd0822993fcb8422df487e4ce8f615cfab1e5000935d314718603c1a"
+    },
+    {
+      "path": "native/eo-agents/src/dna/knee.rs",
+      "before": null,
+      "sha256": "cf221856460027b15ac09af53205ac3e0da67b3a50be9c1d6f0268e6593aea7e"
+    },
+    {
+      "path": "native/eo-agents/src/dna/knee/curve.rs",
+      "before": null,
+      "sha256": "eff97b53db2cf333d8148d4f43db67d4a9741f61466875b40af7896065733268"
+    },
+    {
+      "path": "native/eo-agents/src/dna/knee/storage.rs",
+      "before": null,
+      "sha256": "c2b0f2ab52d86354984d076cc1db48ce19822b3632cb24541a35105221bcc2c2"
+    },
+    {
+      "path": "native/eo-agents/src/dna/knee/tests.rs",
+      "before": null,
+      "sha256": "c5dc84c65bcf43a26ce82c4282401195ba6709754d8c9bb11fc81eaadd9baea0"
+    },
+    {
+      "path": "native/eo-agents/src/dna/mod.rs",
+      "before": null,
+      "sha256": "9a81aa0239beccd6bb15fdcbc44a58370db104e022a8389e26636225ff697a12"
+    },
+    {
+      "path": "native/eo-agents/src/feed.rs",
+      "before": "8ffc1d7f1fc543812ff948d83051f79047d0d97dc1d4d88e1fec57a4759e78eb",
+      "sha256": "8eb5d726c6fde75d2df8abd4ac51d100f864c1924e6e09a2cca15bf5b791a793"
+    },
+    {
+      "path": "native/eo-agents/src/feed/cycle.rs",
+      "before": null,
+      "sha256": "75299e985e630f9b3870bfa92c6eaa3d2786433b053763b0e027ac449fab1b18"
+    },
+    {
+      "path": "native/eo-agents/src/feed/measured_chairs.rs",
+      "before": null,
+      "sha256": "20b40364fc7a45abab4e6b054b39aa69e4289fb47eea48431b4bf733af8ee34a"
+    },
+    {
+      "path": "native/eo-agents/src/feed/resident_cast.rs",
+      "before": null,
+      "sha256": "9c6174af661bdd092691fa06d0228005b5d685f5191e472278aa40325735b402"
+    },
+    {
+      "path": "native/eo-agents/src/hero_locomotion.rs",
+      "before": "d9db5404c91ad32e70d9cfc0794d6cf61ee1399cfaf34e82e3b63ae0ae52c00b",
+      "sha256": "10876e0ec8f23686eeada625204d69296d48e2db3946e215031b17cf7c8656d3"
+    },
+    {
+      "path": "native/eo-agents/src/lib.rs",
+      "before": "58e201bf601317ca52266398acd0eb4cb507f81258a5b6862d30ff1329ad6eb1",
+      "sha256": "349afcc91dc9542b89a2a753117403966870a23db4315edbfba86421c375044b"
+    },
+    {
+      "path": "native/eo-agents/src/library.rs",
+      "before": "22adcdab5bf8c785909b373c320ebee3ca2206527709ac884eba660a224059b3",
+      "sha256": "7387829c45aaaaa297916b823df5a4df61322c4a6ce93141fafd6f9879b6dc30"
+    },
+    {
+      "path": "native/eo-agents/src/library/fitted_sample.rs",
+      "before": null,
+      "sha256": "4a63c52468efd26d9783394b73e5a61c76ebff9f6d15b6ca645571bf2cc10a52"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman.rs",
+      "before": "1748c3b7e5f7e7d908f77a2909cd8335f974b81908f5c67707e2e5f63d97924a",
+      "sha256": "4116eee7d8c063df82357eb9f4edb5e75798f087be3ad903d5b43504d45a7f04"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/collection.rs",
+      "before": "f5999ffc22f003d30f48cb4e4c416753232e193aa6ed2e8f01d796bc1b3232a5",
+      "sha256": "fed6ad0d5435ca9c51d9a7fca18b5b367778b86972b3bf3701b49689fa8d346a"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/expressions.rs",
+      "before": null,
+      "sha256": "94f466570fa33da736fd2d338fa50dfd742e008285ebac7c91bb7f51bb1f2419"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/fit.rs",
+      "before": "4a68bfc675932c1b09b5706e308e6e9084546704444f772cd254dfce31d16517",
+      "sha256": "1b486c5373680755ff772aa0cb1cf3df2100436bba24742d96f47e618a8d0173"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/fit/shoulder.rs",
+      "before": null,
+      "sha256": "4be8486c4999be4107d9a0e7ccac54c5724814614ecd29b691210658a7d6a2e6"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/fit/tailoring.rs",
+      "before": null,
+      "sha256": "06fc1002a3ff91450b207dc0aa9649fc582263f6980b309476c02b0eaa382266"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/fit/tests.rs",
+      "before": "5520998fb78054906e079dbe407f439dada21adaa292c196656208ef90249159",
+      "sha256": "077d12b61348881ca9cbd27972dfad64bbf3c1369468564a19df8c6e7f9f262c"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/fit/tests/expressions.rs",
+      "before": null,
+      "sha256": "faf1ff980c321093c4cfbd0099684dc5a524f4501d3b69553f8b8c7d817762ed"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/fit/tests/eyes.rs",
+      "before": null,
+      "sha256": "6bae274ba84ae22f9892765515a886ca8c54a72d698621faee0e02c22fad7b06"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/group24.rs",
+      "before": null,
+      "sha256": "4d6a4fcdc71ec4ad19fcf4c1d0e4c56491a3f14808a707c0af60794a5e49974b"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/hair24.rs",
+      "before": null,
+      "sha256": "d044abdd0c47847dcce4abed9122b93171aa52eb7e06571136e8af885b2f5d9b"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/hair24/cut.rs",
+      "before": null,
+      "sha256": "34f6862cb8bf8a8f19d19fd422654eca306c8c1ca449cf2fd1bc4b68a769ae56"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/hair24/cut/flow.rs",
+      "before": null,
+      "sha256": "68d54af0aae2f012b17a181948057a9ce7686defd9731cc758464e0309dc6da0"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/hair24/cut/lob.rs",
+      "before": null,
+      "sha256": "b2a65292da141c649cc14f8c90f5455ba8d0bba54dce5093b3b39a90ac107732"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/hair24/cut/ponytail.rs",
+      "before": null,
+      "sha256": "5907b8ae36d34a82b3df1af47e357f294556b3d7a06c6070263c033fc331a880"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/hair24/cut/primary.rs",
+      "before": null,
+      "sha256": "5be6a655d48d1f0dfbbfd74b7134479e742f8657a7701641c3f5b6e2d2138d8e"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/hair24/cut/waves.rs",
+      "before": null,
+      "sha256": "3e40235e7f406550e03027137650883f99467fb46059f70002cb7b5b57bb5aa7"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/hair24/tests.rs",
+      "before": null,
+      "sha256": "ac37c2ef5f32b63331a804320e6130bb4cdc2e6eabfd5816dd88b3ca7b82db31"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/lining.rs",
+      "before": null,
+      "sha256": "4bb12533cf25a5f444de124a073bb0f59569f6cfdda3786d8a42c7443fd5dd4b"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/measured24.rs",
+      "before": null,
+      "sha256": "337bdd40c22a12e6eaa4b93fb3efe2f96f3a0bc168a601bbb2eb2998468be73d"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/measured_shirt.rs",
+      "before": null,
+      "sha256": "dac019326eb4c0cfae36fc6a7372191107add0c43bc3fb4fd1af08218032a045"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/measured_shoes.rs",
+      "before": null,
+      "sha256": "bbabc2899e1b0ea68ec2e2850575d47f992f0c4c416e926ca949e545b464d900"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/performance24.rs",
+      "before": null,
+      "sha256": "313d2e47241d2240e4f47e36a2a820ba07c6e7200171f7e8bcc888e61d48dfaa"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/performance24/tests.rs",
+      "before": null,
+      "sha256": "5abb75b984491f947d774066512c3186d5f5790be8d13d9356836470342c2b26"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/profiles.rs",
+      "before": null,
+      "sha256": "96f6c3dd4e68f0c952bd627af416f6bfb87470bf55d0fef54bc8b34f2b840cf7"
+    },
+    {
+      "path": "native/eo-agents/src/library/metahuman/scalp.rs",
+      "before": "0ef266413aa71ac93fe1feead9c7963276a152e7a18a58bcef8a100ee50192f4",
+      "sha256": "09f2a5946bcd969f2bb59eab01ac7f3cad75ce1be699ed42d4c3180811800d25"
+    },
+    {
+      "path": "native/eo-agents/src/morphs.rs",
+      "before": "49890c79bd4ed6185fca7461c75790768fa42e226724647a7e4a72c922438e49",
+      "sha256": "03c047224757483619b9c694ceac29300107a28653122d61ff955650fa94027a"
+    },
+    {
+      "path": "native/eo-agents/src/motion.rs",
+      "before": "c5fe3e7dba7de181e933d3b78b958ea4ef55d5f70196e408941551da1f4ee768",
+      "sha256": "936e7c2d34c531594135a3f889a19edc22f0f24ecd685dfd1e35df8760212b0c"
+    },
+    {
+      "path": "native/eo-agents/src/npc_live_motion.rs",
+      "before": "6831474817cb695a3633ef7bc31f641120072855837b6eb77d058d4f40fa4742",
+      "sha256": "9750bb212f2d3f58e009e9d8549010fc63061f7943d9c9f622900bb126b16295"
+    },
+    {
+      "path": "native/eo-agents/src/npc_live_motion/arrival.rs",
+      "before": null,
+      "sha256": "5fbb7cad63fc4453fc65c910db609bfbbea06f545ac3c06f91cb788ba9ed42ad"
+    },
+    {
+      "path": "native/eo-agents/src/npc_live_motion/chair_exit.rs",
+      "before": null,
+      "sha256": "aed9c2400e430ceb1349a5f36e10fc7800b318b234a845b8b0e5570a530685c4"
+    },
+    {
+      "path": "native/eo-agents/src/npc_live_motion/forecast.rs",
+      "before": null,
+      "sha256": "b47d518c9d9740e7aff0d6b2bc84e637ba2e805a41763c090683a7b29b262cc5"
+    },
+    {
+      "path": "native/eo-agents/src/npc_live_motion/ground_blend.rs",
+      "before": null,
+      "sha256": "d044ead3e08511f713f9af353118ba70358d56559c99a970d957d75e37b7649d"
+    },
+    {
+      "path": "native/eo-agents/src/npc_live_motion/start_transfer.rs",
+      "before": null,
+      "sha256": "e65047c95b9d07acabe08c5a708b72dc5a33e6190cae740b190570f650459183"
+    },
+    {
+      "path": "native/eo-agents/src/npc_live_motion/support_transfer.rs",
+      "before": null,
+      "sha256": "c9d6ba6dcbe5fde6d12c3d529428a644c6d395bbe625eb8aa02e1f0241ddf09d"
+    },
+    {
+      "path": "native/eo-agents/src/npc_live_motion/toe_transfer.rs",
+      "before": null,
+      "sha256": "c403c2def373e698deb480069ebf51dc0bb325a0fb427c3bbd930772158ceb5f"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool.rs",
+      "before": "8e40af23416cc315a629f003add6eba13840ba0b627fe4a92cfe00b540b800dc",
+      "sha256": "61082bcfc793ec8316b92204a4132bd2152c9688c0feac507a3326a48f66f134"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/actor_retarget.rs",
+      "before": "1b1af7817c985cdfbcf7d33d130d2b24f5e4176cf746a8205ade9afebffb5f76",
+      "sha256": "a996a1f6cbe27741723d58d8d431bce2517c3e2392769b4161cd5d93ac8eaf7c"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/actor_retarget/contact.rs",
+      "before": "5f3bd16ce4456e6c445a760fec99b3e749dea910e7622e6faabd34617966680c",
+      "sha256": "a3de471282bd740b3aaf73950c7d060359e99752faa795689b284f9379042cfb"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/actor_retarget/handover.rs",
+      "before": "82871a571b2ea981c4b5862ee630fbda5047a93bc05560f23461f5b35ef8bd32",
+      "sha256": "c9fb78b1aa51464197285a12159ed8a03784e9ab2ed8ab9e29a95ec1d352857d"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/actor_retarget/hands.rs",
+      "before": "fdc470a4c11abf4395d4de42a311da95df8c0570925f4aee621ed36265487bdd",
+      "sha256": "7d0d56398669504840abc70475b86a2978929e3c1e12a16bbbc9a0a83303b8bc"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/actor_retarget/measured.rs",
+      "before": null,
+      "sha256": "980a297761b3d1d6d9ee3c29bfd0017909955a4be2ff7adc13bdc028a3ee30cd"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/actor_retarget/measured_contact.rs",
+      "before": null,
+      "sha256": "7fa83c95c920834241c399774dccbdd28bfa530b551c1de6f08113e89b0e0684"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/actor_retarget/measured_hands.rs",
+      "before": null,
+      "sha256": "51e01245c49c26c3e09b4ae0bcf2f1a46123954dfa2b406a36807ed8e682f701"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/attentive.rs",
+      "before": null,
+      "sha256": "ffb7f8d3d50139b45248dbbf2bd5316e538e4405aa7b9263733c4fd193b94ad7"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/bed.rs",
+      "before": null,
+      "sha256": "37397f5b8f13c91791bdb0d76422e1def7089440b98a3977b601cfd07ece30fa"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/carry.rs",
+      "before": "f3798bf24f43d63e5269db93a8b8fe4d399110f68dc06db83752f1fd2d8d05a3",
+      "sha256": "e129389d5116af06b4d681bdccedf7cf595d3bd538d493e775dc16dd56ac50f4"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/chair_support.rs",
+      "before": null,
+      "sha256": "d0237749779a27c35d080abb7ee44833940fbe9dfbdd035a341d4c22d43853a1"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/counter_reach.rs",
+      "before": null,
+      "sha256": "4b5472c253ff2039f40e2fbc8eab63640082aaeb70389903e257b9a189368659"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/cup_support.rs",
+      "before": null,
+      "sha256": "7258a74f8e43b05c7f5d3532ccd114c53861e73d10318db22087bc293a8871a2"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/desk.rs",
+      "before": null,
+      "sha256": "b8454aa88877ace1cca47098d2a22c7f4e5d3d0eafe8c5f114553791c3932e47"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/eyes.rs",
+      "before": null,
+      "sha256": "3b213f8fb011a1a33f957bd0f4cd4c4f7bd4b22800316bcbf5cbf32ab6cdf83b"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/free_arms.rs",
+      "before": null,
+      "sha256": "078eae1654420c94a6a0ff7f09e03646fea1ed1fb1796b1461923615ae71b7b4"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/generated_support.rs",
+      "before": null,
+      "sha256": "e41e40d5011101dbdc3c94d1f1e9e8773d86791cb1bee25229f8b4e6800b4208"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/interaction.rs",
+      "before": "c1c5a58d555e7603b8ad2e7fb5aadb633fd58ee0b83e2740972dadf543f9275d",
+      "sha256": "fc456b96ea70cb2faeb8066f905620192e337afb26e342df73f7e92da5afff22"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/interaction/cart.rs",
+      "before": null,
+      "sha256": "6c460c1353f49f20d521e38d9582f20907ea98b24be4ab837f97a8741cbf603a"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/interaction/carton.rs",
+      "before": null,
+      "sha256": "52527f66cd14ee3a90550d87d57ccd349c4546671aecc5b3c48214fd88a43f45"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/interaction/case.rs",
+      "before": null,
+      "sha256": "e7000595ccc7940a33bee6ebcbfe49b21b6f266a85004baf7209b950b8d61b34"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/interaction/meal.rs",
+      "before": null,
+      "sha256": "0c540572d33005e60ffc53ee1282bbc08d4e81c53a37fd8745858182decad9a0"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/interaction/reverse_walk.rs",
+      "before": null,
+      "sha256": "1a24b884ad4950b8a108405ee2387c2716979508ec1e9fabc932c9ecd028ad47"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/interaction/seat_reach.rs",
+      "before": null,
+      "sha256": "93111e823256f64a89b055f1a18e5bdc0060daf47711384fb4556bd39bb01f1c"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/lap.rs",
+      "before": null,
+      "sha256": "2497ed46719733d1af159b641168de6b8edabc90ea68ab4046b706df9faf87e5"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/lap/placement.rs",
+      "before": null,
+      "sha256": "d7a20a071b6663ac384ed787d574eca925a1d9faeed66ad3bac02eef0855862e"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/posture.rs",
+      "before": null,
+      "sha256": "4536b5b10dbd38fe948f48901541da1ab278c34a2c56b5ba57de3554ab5ea8ab"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/seated_clearance.rs",
+      "before": null,
+      "sha256": "a5bb0ed44f272fe4e7e3220386163f64c4cb242c60e2c84f6ca550e6c062ba61"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/seated_gaze.rs",
+      "before": null,
+      "sha256": "10c6e87b89386a0f496f28ae70d8facfbaccb215e6e5a63919cfccc84d9d45f2"
+    },
+    {
+      "path": "native/eo-agents/src/pose_pool/seated_greeting.rs",
+      "before": null,
+      "sha256": "6515016a3a723259b8d9a0bde0f0e330185e31dbab43f2b538967676d24dd337"
+    },
+    {
+      "path": "native/eo-agents/src/props.rs",
+      "before": "0e2edc11e29b6a8ea271e935a1055bc4c7ec37f28a58ac2632a7e16b2691112a",
+      "sha256": "611e579df5ecd455d6576398a0431bd1417ad12691392e3c34767e241522b3e6"
+    },
+    {
+      "path": "native/eo-agents/src/props/meal.rs",
+      "before": null,
+      "sha256": "5f585516bf48af46728bb62e1af04a0e886f845b9d51106d0a1261360725fb1a"
+    },
+    {
+      "path": "native/eo-agents/src/props/replay.rs",
+      "before": null,
+      "sha256": "871f312eed6cffedfb9d8e5f635556c2e0c78772134f4b61b4c7b7827e1b8391"
+    },
+    {
+      "path": "native/eo-agents/src/rig.rs",
+      "before": "3e63af7bbcb87928e99ae925b09155a99747c7cd9f1df230feb90f0dd11b274a",
+      "sha256": "c664e1c3ecc8ce2c4277eb1a77438e9c6980ab143114407c71a1b6c9b5567c52"
+    },
+    {
+      "path": "native/eo-agents/src/rocketbox.rs",
+      "before": "9b3c80d4a764f0a3691c0ee43ee1eec52e7c654a4c593d0e618de5439b3c28cb",
+      "sha256": "e109ac7d322c44717eb5aa673cd209c6884cd70287eee85eaae153dd3b90baa7"
+    },
+    {
+      "path": "native/eo-agents/src/rocketbox/fitted.rs",
+      "before": null,
+      "sha256": "edb1a75ddf7c5fcd8558d8b24abc17ced30a7598227d659b654f3f718386e946"
+    },
+    {
+      "path": "native/eo-agents/src/wardrobe.rs",
+      "before": "0afe703b3bdfc542ba1bbae6229b71e020636a60ad023f8d31140c9a4f989701",
+      "sha256": "d9cd1786356b73601fed8078657ed932f02fdd8dc9aac5e630ad1a2608be9aae"
+    },
+    {
+      "path": "native/eo-agents/tests/people_motion.rs",
+      "before": "16c494ae911ea6abd82f0c118ef4485e81ea02d0513ab3782f01e7f96f48253f",
+      "sha256": "7c29660dc40d2867dc5022eea56ec43292d5db2bfa4311ae9c5ba029f93e7a1e"
+    },
+    {
+      "path": "native/eo-app/examples/property_tags.rs",
+      "before": null,
+      "sha256": "acada57fa51e33fbe41123bba48ff43642fb45dd99d133285fc707f623032861"
+    },
+    {
+      "path": "native/eo-app/src/agents.rs",
+      "before": "59a93ec718a5e72d6cb46a38575cdbd127aa039902b2e4ab5f49ea18b179eb85",
+      "sha256": "808506f716f02eb13f1ca8ed3030df578d8c26372b0be1a8bb179918a2c5a68e"
+    },
+    {
+      "path": "native/eo-app/src/agents/daily_support.rs",
+      "before": null,
+      "sha256": "107b0e05502eb63564677ca528e1ad2c14d9d2d94947f06b1c4f6c100112bcfa"
+    },
+    {
+      "path": "native/eo-app/src/agents/home_anchor.rs",
+      "before": null,
+      "sha256": "2d1b74f8f3d7532a37036b05087f8adf38a48ef28903fde158ab552b089f1ca0"
+    },
+    {
+      "path": "native/eo-app/src/agents/home_leaf.rs",
+      "before": null,
+      "sha256": "3f6b08a94d1a633d848093606a29aad7bc791eb78183150c2351d5a7674d1bac"
+    },
+    {
+      "path": "native/eo-app/src/agents/home_passage.rs",
+      "before": null,
+      "sha256": "709924629e26c56cb508e0dd372f19342525e9ac900e357e672f7478b5fae5e8"
+    },
+    {
+      "path": "native/eo-app/src/agents/home_stream.rs",
+      "before": null,
+      "sha256": "a91086a1bb7dc2d79c1e194626a7ffb3224ff6760561919d5af31fcc87a1d1b4"
+    },
+    {
+      "path": "native/eo-app/src/agents/live_map.rs",
+      "before": null,
+      "sha256": "fc9d549b3f77569d3838b5d7b8cdd6a5c17097c23174d9daa8d14e2f1b7a3117"
+    },
+    {
+      "path": "native/eo-app/src/agents/loaded_homes.rs",
+      "before": null,
+      "sha256": "26e00e7955cb6f97dfb416d6fcd71d6e3ba1dd888c7113d22eba50aa1324c3c9"
+    },
+    {
+      "path": "native/eo-app/src/agents/map_catalog.rs",
+      "before": null,
+      "sha256": "532cdf8ff22ae6065f69a1e71f25125185752dd0ac9e91fb56e81b13869cede3"
+    },
+    {
+      "path": "native/eo-app/src/agents/meal_service.rs",
+      "before": null,
+      "sha256": "4843061107d1dc69a630cbf97d45d79c30d8d778571c914c6c314fbf79e7a69a"
+    },
+    {
+      "path": "native/eo-app/src/agents/meal_service/chair_feed.rs",
+      "before": null,
+      "sha256": "a0b1ae9857c3d6fbe37213765fe09d9cd4e8d384cbe05fcf8560cf34fec9dbcf"
+    },
+    {
+      "path": "native/eo-app/src/agents/meal_service/chair_pan.rs",
+      "before": null,
+      "sha256": "5fbbaccd1abed1d6b7ba570be65dc99ca0ab4cf97f201419b7018f432404b925"
+    },
+    {
+      "path": "native/eo-app/src/agents/meal_service/floor.rs",
+      "before": null,
+      "sha256": "817688a044cfa75b70e308833555d9eec67d6665e15c5dfc6dd231a8dc8e853e"
+    },
+    {
+      "path": "native/eo-app/src/agents/meal_service/installed.rs",
+      "before": null,
+      "sha256": "1b08435709e12c32c254fa893f9bafaef49184365ae2af37a7cc6e74ad57bab1"
+    },
+    {
+      "path": "native/eo-app/src/agents/meal_service/seat_binding.rs",
+      "before": null,
+      "sha256": "d3187bec9897cf9cb7ce63a38f9566589981a7b5e73aea4ccb6f319fc057c880"
+    },
+    {
+      "path": "native/eo-app/src/agents/meal_service/support.rs",
+      "before": null,
+      "sha256": "19b27541123b2e962b22591b9e9df1797872465a3991e63186934297b90e0ffa"
+    },
+    {
+      "path": "native/eo-app/src/agents/meal_service/table_slab.rs",
+      "before": null,
+      "sha256": "c8dc14eef89e2a1a1ec3d41c5f6ea75f86108336b1d648a4e78d3cc45e5358d7"
+    },
+    {
+      "path": "native/eo-app/src/agents/planning.rs",
+      "before": "aac0423f7395becc09dd814d9d4efe4d6cc7d5e1b3b6b6bdc5450f023c3a0b9a",
+      "sha256": "3e91eeed568233b1bb7b0153cad004a6c82bcc0a83cd5f58bde3f990ebd7aba9"
+    },
+    {
+      "path": "native/eo-app/src/agents/property_chairs.rs",
+      "before": null,
+      "sha256": "175d9c8f2b2869830d712f93b5d9bec8ac7cacc9c26a504c3f04f11bac992a77"
+    },
+    {
+      "path": "native/eo-app/src/agents/property_inventory.rs",
+      "before": null,
+      "sha256": "003821f827595c61e98613a24814426f6bd08d0e870d4bb6012631bbaae6f4b9"
+    },
+    {
+      "path": "native/eo-app/src/agents/property_market.rs",
+      "before": null,
+      "sha256": "e9934618b4721b9f62fbbac6ab39ae7d457d24765f75425e05552f3ca95689a3"
+    },
+    {
+      "path": "native/eo-app/src/agents/property_package.rs",
+      "before": null,
+      "sha256": "a555d4a064a35acba22f2f18e1e7bf4600163e4bee20a1c386fb972cf8c2d773"
+    },
+    {
+      "path": "native/eo-app/src/agents/property_roster.rs",
+      "before": null,
+      "sha256": "1f16a92a651cde80a49de2eac2b0a13db30b54014951839fc121cdafdc26d049"
+    },
+    {
+      "path": "native/eo-app/src/agents/property_sites.rs",
+      "before": null,
+      "sha256": "0da6798d9a331ca3ded52e5be109450a7772fdae8891486363c095038b15d665"
+    },
+    {
+      "path": "native/eo-app/src/agents/property_survey.rs",
+      "before": null,
+      "sha256": "c923fe55a68ecf61c73cf07eae21ff0967e7892d8ac6381a1719497566af5e42"
+    },
+    {
+      "path": "native/eo-app/src/agents/resident_cast.rs",
+      "before": null,
+      "sha256": "72f2b3fe6644eeb6a154ad63a8ef9975764f42eb6acf96ba503d749a3ccdf636"
+    },
+    {
+      "path": "native/eo-app/src/agents/residents.rs",
+      "before": "489d0089cb3b5f1b24f7e42497967be83f6150e8f7bbd3bbc195fcad0e4639aa",
+      "sha256": "8417123d5dc2495cb296b561a373725f448085b1e7e3b27f27727c628c7533d3"
+    },
+    {
+      "path": "native/eo-app/src/agents/struck.rs",
+      "before": "120bfe41e313dff92f2f0f218f37b47c22c8c47892ac9b0d77bb98b7e7f6781c",
+      "sha256": "1b1e2ed1485d5375f55a631c6c83d735a8b2fd740e56bec68678f6d07a5b39d5"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_binding.rs",
+      "before": null,
+      "sha256": "2c5ad4438e778bf1ab3e0ffda27331536c0abf38e1815fac9b93c6977d9fc63b"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_corridor.rs",
+      "before": null,
+      "sha256": "8bf7c6251216b5bf019a97d110a912d8737417ed032f4540dffe10c3d2fbce9c"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_corridor/links.rs",
+      "before": null,
+      "sha256": "1435cd752b1e6676b128611a790ad9b81be9a4a44bf5ff03fef2db6ac5d2d7c3"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_mesh.rs",
+      "before": null,
+      "sha256": "fee30e579c532c29be35a54d3f7722ee04fb040cfdb25f7494327d87b7ab936a"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_probe.rs",
+      "before": null,
+      "sha256": "c54c9677f3023edadcbe0b90abff63370f9d34f64d9f6ad96364f2a3eb8d9609"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_props.rs",
+      "before": null,
+      "sha256": "685cc7451dd7b4cc323c211ea8b1219ff7c657bc4563f44e054a7baef46b1a5c"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_resident.rs",
+      "before": null,
+      "sha256": "df13d72620eb93497f84453810002b6973b7f6803f7f8ce7107d582bf76c343c"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_scan.rs",
+      "before": null,
+      "sha256": "12f95f7286e325f33297c6db71aa673f5032ba084b49f4cdf5ce910a153778f1"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_walk.rs",
+      "before": null,
+      "sha256": "cf04811259bbcf098ae85ae689f1dc9ddcb59dc03fc650252c7283f96364f7cc"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_walk/rest.rs",
+      "before": null,
+      "sha256": "e651e2af71ff35b0060466daa74076227a34c97f85826c42a3d2676f0ecac1e2"
+    },
+    {
+      "path": "native/eo-app/src/agents/tests/site_walk/rich.rs",
+      "before": null,
+      "sha256": "78df1cfe61e667afd9cd7d234e744fdd12e51bbc217b7c0f7bb2696b2826578b"
+    },
+    {
+      "path": "native/eo-app/src/audio.rs",
+      "before": "5e4d44068fb63933f541731aa77624ebf946df1435e17d41f7b6aaca473fc059",
+      "sha256": "68eacc27bb48705e7690a0ff9831c8a92f0d1935dca9318779c830ce655f5a40"
+    },
+    {
+      "path": "native/eo-app/src/bench.rs",
+      "before": "f62a9d1da4f1b56c93e78dfaf8e14a565440d26b7a4d1d12cb564a4c2257ec9c",
+      "sha256": "28822c7ca9f3e12d6dc803adff33e7786652860ae0f40358c731b2412a286af2"
+    },
+    {
+      "path": "native/eo-app/src/bench/lab.rs",
+      "before": "78233dd69e702481bf4bf2f65bef61c172b6ce035d43f4d378574f9410558677",
+      "sha256": "bfd1c0525fd71f2a3ca2269f1d4f933243b2a386c825fb209eb75aac77503d9b"
+    },
+    {
+      "path": "native/eo-app/src/bench/lab/library.rs",
+      "before": "71ccb04b1086551ebee48e6eea97c4bafe1a5796ba3a72854dd462de69cd0522",
+      "sha256": "86a72269859b6af6a5d52ba4213ba2bcd420ea976707f71ca482a79833591b8f"
+    },
+    {
+      "path": "native/eo-app/src/bench/shots.rs",
+      "before": "5e3cfc47df3bbdb5c830ed971f046d5b304a44980538418061701d562bd83f2c",
+      "sha256": "80f5362c56fb314145d1feaa14c038916109f830142e317743fdbe6b2410ce4d"
+    },
+    {
+      "path": "native/eo-app/src/flags.rs",
+      "before": "e0d3215aab82663922f03a3a3f36b00cfec1087380522567a14f3d35d31e000b",
+      "sha256": "76e3c4584df879dc2b4bf0175a27124c4033acf1f1fce7bd9daa4a6c616dd1a1"
+    },
+    {
+      "path": "native/eo-app/src/house.rs",
+      "before": "fc19721cdf272c279e2dcbc195a43440a6500e740503327ad32c6bb3e2aed411",
+      "sha256": "82006580543ed8c74460bcd9482f3e544109ebfb06303edd56e532ff70221c8e"
+    },
+    {
+      "path": "native/eo-app/src/house_items.rs",
+      "before": "dc69bdce577dd1fc603ab7adebc3e6f9cff7ce9110960cae365a9b0a2998f8aa",
+      "sha256": "8a413fbcf2323ec4552bb5de8c8406c50a218186bfc2bc063f34bc3c65b52985"
+    },
+    {
+      "path": "native/eo-app/src/kit_doors.rs",
+      "before": "da32de8c2e76eee282920f7939e28abab59bcd2672175fb26d682ff947b39da8",
+      "sha256": "9209a65739304f4ff21b4f187b5b637670c7ed92d5ce38ae5585e6bca51ee736"
+    },
+    {
+      "path": "native/eo-app/src/kit_doors/spatial_replay.rs",
+      "before": null,
+      "sha256": "eafc9e72392fdce8218cd4759f37165f7eb4a84f493614174cfcff6f731dc7fd"
+    },
+    {
+      "path": "native/eo-app/src/main.rs",
+      "before": "4c11066fdf9196457190506c1f92c25d4250145d0e40238a78814b24d1e27cc7",
+      "sha256": "8490e1495458a76b1f96f0f2593b3795d5c6f736980aed4a3960552f76f2d94a"
+    },
+    {
+      "path": "native/eo-app/src/net.rs",
+      "before": "32e58c084eb0e11e017b68805f6726872f596d7f81e0b1181c50bcd9886bd5bc",
+      "sha256": "91eeb13faa18f008a47216c995c316e8c949ccba4eaba359bd7536da4b94c5ae"
+    },
+    {
+      "path": "native/eo-app/src/perf_log.rs",
+      "before": "a444bfcd2157653773d75a0c3f39779eb14efc064b74fbc1bec114783b9ca79d",
+      "sha256": "1f95df88267560f61d8bc937f292bd11e8c2c099fc66f8a3e937d0994a0f1fb4"
+    },
+    {
+      "path": "native/eo-app/src/planet.rs",
+      "before": "14f2ddf36d4958922099a5aacd39a9cb7c3c57f8a4d75004c23f6bc6479a0e41",
+      "sha256": "a905c5d43cd85874e6c36eff52ed27f94540ad8b5c2cd528a74680d7786bd079"
+    },
+    {
+      "path": "native/eo-app/src/planet/bench_tests.rs",
+      "before": "6cb9edb892f2190df6b34374f6065cedf9097b128cbdaeb0e5503241582777c5",
+      "sha256": "b2625b89cc9d5c3a3db3433f03dcbc019baa701ca8eddc000bee1121ab004f14"
+    },
+    {
+      "path": "native/eo-app/src/planet/residency.rs",
+      "before": "21461743650db2c7051f4c8803e5f40aa2e260071c587607a80c3dc5e0bc4bb2",
+      "sha256": "962508a1becf316a47d10ba2f2dfae6fde35e5700ed19bc87dbba667e93bc7e0"
+    },
+    {
+      "path": "native/eo-app/src/play.rs",
+      "before": "595b71d69f5212f481ea829ac50f7c409af1994e1df84e1ddf6e1cf8911faacc",
+      "sha256": "3cd5533ded5f26c0f007e7cb2cf9fae893692d9c2e10a334d7f79e3af87ffce4"
+    },
+    {
+      "path": "native/eo-app/src/play/house_tests/beaver_probe.rs",
+      "before": null,
+      "sha256": "3292631b376c4b4fe9902e350814c1c6fe98d8366b0f6357c6f9d47657159099"
+    },
+    {
+      "path": "native/eo-app/src/play/house_tests/stucco_probe.rs",
+      "before": null,
+      "sha256": "4406e3c975c4be52b7d0b40f49b4bfbf50e1904f4ebac09d3113510fed29fcc2"
+    },
+    {
+      "path": "native/eo-app/src/play/live.rs",
+      "before": "4061b5e068c9f2cb10b2f90c2fe388456a7014b0c6dd3f0eb20fdb267bcabef9",
+      "sha256": "e220267f76e51d6d0c3c72ee8f29f7406bf184c173b535293609688f4712250d"
+    },
+    {
+      "path": "native/eo-app/src/play/live/bridge.rs",
+      "before": "16f6c922f34a6fbd9b8a7b986464630c772c3f1b50ba6aaf6b47115673ff4592",
+      "sha256": "805b9ad6c5274076dd32e7c525571cbf9c1e0a325108e21d04192da75775b7e7"
+    },
+    {
+      "path": "native/eo-app/src/play/live/bridge/windows.rs",
+      "before": null,
+      "sha256": "36c59602cbcda299a20f5282115aba3cc7d5762e5d2e7b68698dab17f2643132"
+    },
+    {
+      "path": "native/eo-app/src/play/live/hot.rs",
+      "before": "5f647a787e09ba30e59a763f9a29950d46a43f676c1798acd2da7e76f52b08c7",
+      "sha256": "ef54581c00396e7860baa57695870b679bafa1fa173e7756439831c2719ab81a"
+    },
+    {
+      "path": "native/eo-app/src/play/live/record/encode.rs",
+      "before": "16b468322b71adc5e2fd5cc7e8b36af62ac4ce44d829b172ba5f86700c83b80a",
+      "sha256": "0344c3b4274fb82331c2cc4f349d3390528f6b39e41eff5ed9db9f956b7dd828"
+    },
+    {
+      "path": "native/eo-app/src/play/live/record/speech.rs",
+      "before": "a1becea78467dfcd02f4c917edacb4d45d42b3e432645ca504d03f5340e8e866",
+      "sha256": "45d901652e26797cf506cf111abb2189e414ef07fecaa122ba2be536b95c739e"
+    },
+    {
+      "path": "native/eo-app/src/play/live/tests.rs",
+      "before": "2d36ab4dc5b21782f13e5e04f70ab83521ab40392c35761dcf83a0aad9173768",
+      "sha256": "c125a5b19e13112bfb0e1746651b322666ee725e26483a00d5b2266769224087"
+    },
+    {
+      "path": "native/eo-app/src/play/live/walk.rs",
+      "before": "979aae5577b25343ea0e8697ba13bab0a30cdb500944f48fc225d73ece5ae015",
+      "sha256": "1b4f6c3e47a81a0a90576d89ca36efcff5d0781990724ce8824ff6681728057a"
+    },
+    {
+      "path": "native/eo-app/src/quality.rs",
+      "before": "d58d48f36aa91969f489e6f680cda3fb69e89244d970995afa4fd633c3a00cd0",
+      "sha256": "96aee4752128a2de14b4e06f8fe41804c939649347ea8c3ab2afe2435a3af7a3"
+    },
+    {
+      "path": "native/eo-app/src/shops.rs",
+      "before": "e92e7beacd050a411aab21f18673c9f3e3e083516965897124c9292f33ee13f6",
+      "sha256": "5cebdab5b00a6d3bd4d0ae4baf824a2b8a941bbe9076d2debe5667d0acfe6aca"
+    },
+    {
+      "path": "native/eo-app/src/shops/lounge.rs",
+      "before": null,
+      "sha256": "aef0d72dc7975ca8f1ed86a23752bb912479871797584c819ca1cf4451df4761"
+    },
+    {
+      "path": "native/eo-app/src/solids.rs",
+      "before": "bd7015103ceb4296208df59780ec7b3469d4be18aaa789e4dce063b1688f7ee2",
+      "sha256": "43c9ad990ccc1eec69e0d7cd793397c4139940f060ed0641bbdb51170f58e366"
+    },
+    {
+      "path": "native/eo-app/src/supermarket.rs",
+      "before": "d32c5078d7bae0966fe85be71397f75fed1dd16a38a9577e1ec0f04b0541ea52",
+      "sha256": "6eab4a203ebf117d8835c92cb62c4f44d305bd1d62cefe3d0fd4eb2f257c4862"
+    },
+    {
+      "path": "native/eo-app/src/supermarket/contact.rs",
+      "before": null,
+      "sha256": "9d991692b4efe4637f0281d02fb503d9011f00cfd655c2b72390decaa1c381ef"
+    },
+    {
+      "path": "native/eo-app/src/supermarket/stock.rs",
+      "before": null,
+      "sha256": "031a90bc87ee348a00f5cd8e7aa369b35e30021b4f28b6451a716f268f71bbca"
+    },
+    {
+      "path": "native/eo-app/src/supermarket/verified_venue.rs",
+      "before": null,
+      "sha256": "5d1282172ae115aba639f1b46ef9e207d0726348255b8bc81da5136777a20959"
+    },
+    {
+      "path": "native/eo-app/src/switch_census.rs",
+      "before": "db714a148f2412871526efd5a6ae270d6e16f1ebe6fee4c57fe0b1849f3ebad4",
+      "sha256": "cae2b3f7170163ca88fe54d4f708495009e15680f79ce305112f14cf7cc957b0"
+    },
+    {
+      "path": "native/eo-app/src/ui.rs",
+      "before": "ecaa2c6d6b97eed2e43d047abea0009782cbe3c1c1698364ae2ad404f184a032",
+      "sha256": "e3088d5df96ce808abfeb91cf23c8e8afce0a801168aca8cecc262aa5924287b"
+    },
+    {
+      "path": "native/eo-assets/data/settings.json",
+      "before": "48effe861ede2aa5ab4ce3fe12770d8b92297507681978b77bb6da9873ed067f",
+      "sha256": "7809a861f3b21e9db8ac4452d62e8e92b6f34baa5579f37d46a5c0e1d9fee16f"
+    },
+    {
+      "path": "native/eo-audio/examples/npc_voice_demo.rs",
+      "before": "a0f517f3f7e4e52368de7ce89ca1012fe81bf317340d3dacc04b225491678e7f",
+      "sha256": "4c8c39adeb5b7d92aedbdd8944e4e930c5ea5ce9cd72d5e4bec1843f4ef43121"
+    },
+    {
+      "path": "native/eo-audio/examples/npc_voice_demo/visit.rs",
+      "before": null,
+      "sha256": "6612042e43c21bb2cbcaa1aea8ffeb7b2cffeb2d9f705682e3be566c94b223ef"
+    },
+    {
+      "path": "native/eo-audio/src/npc_voice.rs",
+      "before": "18b4f23e3ff90cbfba0feb3067f4b673c2003c4e6aef415a9ecdb008a3b32c43",
+      "sha256": "71d45f046a2afd7e1007f41b8aa3c7094e63fe41af71c64046666f784c8ffd48"
+    },
+    {
+      "path": "native/eo-data/src/district.rs",
+      "before": null,
+      "sha256": "6ff68e492443306b6ee21ca2006d261233ee32bc1449ee422213a9395feaee1f"
+    },
+    {
+      "path": "native/eo-data/src/lib.rs",
+      "before": "d93e2a949f45b88528cdbfad5d67ef193f779307b09a9e8322f8980556b378be",
+      "sha256": "98526f4045570cf17858193e369b52e5a570b71abfe2e629f970259969bf3c4f"
+    },
+    {
+      "path": "native/eo-data/src/places.rs",
+      "before": "8ac4f6f3b98a0c8b312da019c18a7f3b40f6d4857438ed8af18bc7c377c227b0",
+      "sha256": "0d38ae1a5c3c1369e6e27c7a0ccaffca976e3fb097f73791b5234ab65e25a39a"
+    },
+    {
+      "path": "native/eo-data/src/places/resident_order.rs",
+      "before": null,
+      "sha256": "58f6c8ff06472b0d18a3c801dd49fb096ba9516536cdc3a2561626fc394efad6"
+    },
+    {
+      "path": "native/eo-player/tests/freeway_grades.rs",
+      "before": "8177d24e1c7b1ae5ae1dbda721cc136abb955db0d3018c915d674c746757ceb2",
+      "sha256": "87c392902243c7ca8171d7feb2525876d5efeb8e667298c0c84bed7d169d179f"
+    },
+    {
+      "path": "native/eo-render/src/agents.rs",
+      "before": "9d7c1a1c122ce7d9a6228925e433339b32ea066f1db183d61d30f14d7eda8f10",
+      "sha256": "7cd7dcf8a75596e4801d09ecb9b21e0997d60947763b318d6191ccc67a5aceb0"
+    },
+    {
+      "path": "native/eo-render/src/enterable.rs",
+      "before": "f08f31028301a4bd3c482ca0441c7f67a9bbfd9fed231991e98162ccb00c1c2c",
+      "sha256": "b361e6bdd3a9ef19267d26b23c9b8c62a1f4a78b17bb21ee60f7f1bda3a7a273"
+    },
+    {
+      "path": "native/eo-render/src/kit.rs",
+      "before": "c843b308b27762d042495c848e048dbec7e0d46789b69d124f3c0ecd85d776cc",
+      "sha256": "212b759cf96679f12532e06377386b7b72f224e707e2f33c75708714f6974a53"
+    },
+    {
+      "path": "native/eo-render/src/people_hero.rs",
+      "before": "bce8befd90022626b1cd334eb35fac3c96df13e7d1241ec89d1cdd9e86500697",
+      "sha256": "ccc1ba1684b7ebca3d26fc6f6f44866969ce0c7f158fb34abdaa65d69e9a6bf3"
+    },
+    {
+      "path": "native/eo-render/src/people_hero/leg_influences.rs",
+      "before": null,
+      "sha256": "31ee1ceacfa6451ef22f152007465cdc465adadbd65d8591f68ee80c495a6797"
+    },
+    {
+      "path": "native/eo-render/src/people_hero/wardrobe.rs",
+      "before": "8d75b2d39915ad44e8e5dbbee9d5839326fa80dc139da6996b3bbc896acea1ea",
+      "sha256": "99983eb202c89a89f5937a439044ac190a3f28bcf0f6b4becf30a7d32d0a50f9"
+    },
+    {
+      "path": "native/eo-render/src/people_hero_hair.wgsl",
+      "before": "00731e76a9827c8120560b968a4f00acd5428c1f421ac4c2f882a266af0b8669",
+      "sha256": "498756f8c426d5e2030763b5f5443630137004dd5d2052d43834b59a61eac6ff"
+    },
+    {
+      "path": "native/eo-render/src/people_hero_skin.wgsl",
+      "before": "77a28c072fff13458e58c4c62b67bd09fce4f72f68863acb64a5eae0704db801",
+      "sha256": "943d98475bc485b2bfca9841110caa7d24e061fa23065e1b9d91bb795e305273"
+    },
+    {
+      "path": "native/eo-render/src/people_hero_velocity.wgsl",
+      "before": "4f28fc17ad7068230a54fe7ca89ced11be13bd963984e83fb73d38199a301094",
+      "sha256": "fb8b3534fc83bd49fac80d2476956af14b986e22e03dff83bd31fe528086cb35"
+    },
+    {
+      "path": "native/eo-render/src/people_skin_morph.wgsl",
+      "before": "ea31a7d229388b29183b8cb8e32cc09c565e73b9edc5c6c74b50b7f7061c951d",
+      "sha256": "75d315c52da50d7d930a0945b1720139685a2d31e72464a279c8c71aa4e70a02"
+    },
+    {
+      "path": "native/eo-render/src/rt_wardrobe.rs",
+      "before": "384a06810913aedf89fd5bd268b0bb33339305e941d4f9ed21d3b4b4ba169ff7",
+      "sha256": "a6d4e791119e0b340c6735063e2198e0d45c2136995b03ba68b663d45749af60"
+    },
+    {
+      "path": "native/eo-render/src/shopfront_door.rs",
+      "before": "1f3fc4856cf2e42ddbc86365f32d2bbec9e8e5046a8342e541e47af825f8fc01",
+      "sha256": "4f069c3cefb74e20b7d4f52c3089afa56cc27a304ddc87086f26e1d818fe1a48"
+    },
+    {
+      "path": "native/eo-render/src/wardrobe.wgsl",
+      "before": "5489ebde24eb59bdf6528b36d7dba0f312043760978416d4cff80d4afde55f86",
+      "sha256": "a3931da0a9250bad577420a1678d1381303b99d4568d3f7db6879d9a06fb5ff1"
+    },
+    {
+      "path": "native/eo-sim/Cargo.toml",
+      "before": "f42fe8f3722af10f95e1951f504f2d2cd6a23bb2053c8c2a34affed52adc4d6e",
+      "sha256": "51af1cb1e1a699114758a6fa5f0bdf54cd347c9d66a66ad228e1f18393f13f07"
+    },
+    {
+      "path": "native/eo-sim/examples/resident_roster_study.rs",
+      "before": null,
+      "sha256": "d38c67c6065f12fa727a095f993aeba06cb41be13909ad0133ee3a7136e197de"
+    },
+    {
+      "path": "native/eo-sim/src/behavior.rs",
+      "before": "ff1334af974790213ebd8398fad4ffd4ac5bd0ea851c1b0f69b7345e05ebae8c",
+      "sha256": "94390f364702a15ab7ecb34b3a3fbd8dcd0d0026f7c5bf1d854594c7946926bb"
+    },
+    {
+      "path": "native/eo-sim/src/behavior/daily.rs",
+      "before": null,
+      "sha256": "709429d977890dd25c61cb0d62a9c6b28c8683102d3fb248b22a6f35e445a16b"
+    },
+    {
+      "path": "native/eo-sim/src/behavior/recall.rs",
+      "before": null,
+      "sha256": "cfa458ab99026825bf2ba6be554237f99066d7fd6988238bba17c4aab381f0df"
+    },
+    {
+      "path": "native/eo-sim/src/cafe.rs",
+      "before": "cf5ed193cd5c0027def01f583567223f374c216617f9db0520bdba8a26ead865",
+      "sha256": "84e96b3605430bf9ba75719b5eab217609a54d3de87f8891041a2cdf8fbf32e2"
+    },
+    {
+      "path": "native/eo-sim/src/cafe/decision.rs",
+      "before": "3250a1ff34a9319bd453adda5866b20f7c013d6e0daf080996e50c537c5364cd",
+      "sha256": "7ad0a29fd49b23a3a696ff296fa033ab531a6f50b0a0ec5e39b5f5a73577cae4"
+    },
+    {
+      "path": "native/eo-sim/src/cafe/decision/receipt.rs",
+      "before": null,
+      "sha256": "d7f849e247b29f8ab9cbf7777831c824adce487c20f1612d77461336504404f3"
+    },
+    {
+      "path": "native/eo-sim/src/cafe/decision/restart.rs",
+      "before": null,
+      "sha256": "72322b8105a0e170a5e0ca9b5555c4c1570ddd487a62abd05133f9f0370e8a3e"
+    },
+    {
+      "path": "native/eo-sim/src/cafe/decision/scheduled.rs",
+      "before": null,
+      "sha256": "2683c48e1794d8a5be26cafc7cb02b71f9dcd8b83c7c39d0dabe77ebfbf6db74"
+    },
+    {
+      "path": "native/eo-sim/src/cafe/field_tests.rs",
+      "before": "5c096555f16fa72eaf2455d740d359dcc168a54c3c0634a7efced290cdf21991",
+      "sha256": "1df0165a787d4c9097459ed99858a2634ac92e26e408cf8d6a4360bbc2285772"
+    },
+    {
+      "path": "native/eo-sim/src/cafe/placement_tests.rs",
+      "before": "6a5fa49e228b3e406f0aee096fa5dd0afd2ed9f69a60ad521e11d3209b3c3889",
+      "sha256": "bc4123c121356f1a9d09bf036dba04dc2bcfb8c22566f6cd483429bc4044a5a2"
+    },
+    {
+      "path": "native/eo-sim/src/cafe_life.rs",
+      "before": "5e2f3c2d8bb18d6bcd1bff7e3df265921c40924dc77f47eb311f62c1275c1b59",
+      "sha256": "f48af75e47e8e6f7d0f817bdfd67dfe1fe0a5f04dafeea4b1403f55207de75d5"
+    },
+    {
+      "path": "native/eo-sim/src/dialogue.rs",
+      "before": "1c28b26147c6f1fef87fb9ad740431a85fcfff7ccfa4a1d3e4fd62c2e377cc99",
+      "sha256": "198873caf22fe167553a25d5c07483c777c0bacf28059493b10d63b923f96a49"
+    },
+    {
+      "path": "native/eo-sim/src/dialogue/disagreement.rs",
+      "before": null,
+      "sha256": "81740905a64fe58a91dbe6fd7627bb9dc8f2a2fd71caf45096efeaab443e5d93"
+    },
+    {
+      "path": "native/eo-sim/src/dialogue/exchange.rs",
+      "before": "5fc0ea288b2782d273ac8a65e568b238f05d2120b7499e54c23181768a1cbeec",
+      "sha256": "477d892b6d07ed0cac65afbdc24331f4311dfc4634a7a192c9b63845d4d66007"
+    },
+    {
+      "path": "native/eo-sim/src/dialogue/exchange/lounge.rs",
+      "before": null,
+      "sha256": "f6f200d3497126429238456d1d9d53911f32338230248b144476c6d5277f68f8"
+    },
+    {
+      "path": "native/eo-sim/src/dialogue/exchange/lounge/follow_up.rs",
+      "before": null,
+      "sha256": "3080f795b78c87b86619d904d789baae72ffe5ca7343f5c0a8f390f3ad746c04"
+    },
+    {
+      "path": "native/eo-sim/src/dialogue/exchange/lounge/history.rs",
+      "before": null,
+      "sha256": "83c619961bb4d482562d74b210d46cb244fe2afe578fdae0abd0417c49dee4ee"
+    },
+    {
+      "path": "native/eo-sim/src/dialogue/exchange/lounge/lunch.rs",
+      "before": null,
+      "sha256": "8d1b9e7fb4117ddc03d8dce60c48670a1d817fc8241dbbe98d353b6bba0d84f7"
+    },
+    {
+      "path": "native/eo-sim/src/dialogue/exchange/lounge/lunch_chat.rs",
+      "before": null,
+      "sha256": "e9823866b4a8c59ff90dfcbeb08a17f7a2b30328b81bcfd23ec0c56fa135b500"
+    },
+    {
+      "path": "native/eo-sim/src/dialogue/exchange/lounge/lunch_switch.rs",
+      "before": null,
+      "sha256": "aeedc16cbd4e7e89b0537514cd6554856603437b19b33529075df1f9eeeb2dfb"
+    },
+    {
+      "path": "native/eo-sim/src/dialogue/exchange/lounge/repair.rs",
+      "before": null,
+      "sha256": "ab1aec18927f4a6129c5377eb277bf07849a4f9a45e0fb5732a19a2c6a5405a4"
+    },
+    {
+      "path": "native/eo-sim/src/interaction.rs",
+      "before": "db003fa7ec219224ee2378c775367c02f709306b4b18636d5edab8307ba18c71",
+      "sha256": "f87e4d5e57f349382ec5255285a7119b6e4fe45a15d4193e14358537fa1de59c"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/desk.rs",
+      "before": null,
+      "sha256": "ee5e867e7374c94b7d6bdefe3ef33a43498de732f2db6cc5d0c5090940b12758"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/door.rs",
+      "before": "7e8dba81f9e124d507c04d845051c8088c52049d07f0c86efdbd37798866d1a9",
+      "sha256": "5e0fe002059af4b9cea0467e4dee761111ccf6d3af7b38cebc505ac2bd5833bf"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/handset.rs",
+      "before": null,
+      "sha256": "6c0dc92dbe43daee607d8185167cbfde9275f03d45c018423dbcd485ecce5829"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/left_cups.rs",
+      "before": null,
+      "sha256": "50e2c64bd36dfc68397438c6ee03b9e598c46cfef000f60228074a42e24c5910"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/meal.rs",
+      "before": null,
+      "sha256": "72d437027d73a0b220bf6322c71b3fc9cfca261c334f0830dbf7b458647a8154"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/meal/parcel.rs",
+      "before": null,
+      "sha256": "92da3c81df0f71e620e2d77b335d8b7d0b12f905ad6338679ced9f352ae0fa5a"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/meal/table_service.rs",
+      "before": null,
+      "sha256": "eac584ba2ab32015cdfe76f7eaab2760218d89dfb2d41a0e9d50c356673da824"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/meal/tables.rs",
+      "before": null,
+      "sha256": "aaa8e3798c60e679625adb2b8fdf43051d3e86e58dd4fa778fd5077d28f6cbc0"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/property_contact.rs",
+      "before": null,
+      "sha256": "5787eebb3b008d957257224b1cab8b8f2bbb628702b25172dd3d945aff69d140"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/seat.rs",
+      "before": null,
+      "sha256": "d38ffa68aca15d607c5262a1d7e29cb35b6ff500057ee65de0036061c19faac7"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/seat_binding.rs",
+      "before": null,
+      "sha256": "dc6468b45533d9c9e33ac032d28b2a065890887c5731d6962263f08f3b2a0a6a"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/serve_station.rs",
+      "before": null,
+      "sha256": "947402dd761978a213a1c93e9d7a7873b7afbc26480c18d9256f03362d9a5b18"
+    },
+    {
+      "path": "native/eo-sim/src/interaction/tabletop.rs",
+      "before": null,
+      "sha256": "3d90b14c073b7b64ab428ec313dedff80b59a04505e87f44599cc7ef05c29aa3"
+    },
+    {
+      "path": "native/eo-sim/src/lib.rs",
+      "before": "af83d52d984d6fc97267ac2028026643e7ed26a103b6db54ee664d6c794d72c4",
+      "sha256": "11845378ae25a2954605406cc203d4b59a28b792db7c5cdd31e8ff29ee32184e"
+    },
+    {
+      "path": "native/eo-sim/src/life.rs",
+      "before": "e71b9dcbb2fc885cecf2896e72756424ed1ee99b74bcd08432ff8f8ee0b3b2e8",
+      "sha256": "009e982b8d57d158ff62574fe65225482537c2ffcbbead543dec949c4b10bf23"
+    },
+    {
+      "path": "native/eo-sim/src/life/aisle_wait.rs",
+      "before": null,
+      "sha256": "45609ce052ea8e3563c07d09652a83bbb9294eece972b8043538f63dde4c1f14"
+    },
+    {
+      "path": "native/eo-sim/src/life/aisle_wait/tests29.rs",
+      "before": null,
+      "sha256": "9ea7707af6d7e38a934e4b47acc6d3d9b970a436a0328646bd00cc7e4d0c6abd"
+    },
+    {
+      "path": "native/eo-sim/src/life/assignments.rs",
+      "before": null,
+      "sha256": "ec25d8ff706f736a25a944c7bf479ae2bb23582fb979775dd13a2e538005bdf8"
+    },
+    {
+      "path": "native/eo-sim/src/life/carts.rs",
+      "before": null,
+      "sha256": "e5a99385d9e7490dee1d212cab5209105e34c97d2e208b29007f6dfb2b09a022"
+    },
+    {
+      "path": "native/eo-sim/src/life/carts/pack.rs",
+      "before": null,
+      "sha256": "36e8b6fc913dfdc9952c02a6d5f930004b0133ae190832856f46318bed711ead"
+    },
+    {
+      "path": "native/eo-sim/src/life/carts/pack/home.rs",
+      "before": null,
+      "sha256": "6ec768b5d14674217a8c0becb843ef411bb18008e7f7d48d923d14fb93ea4d74"
+    },
+    {
+      "path": "native/eo-sim/src/life/carts/pack/inventory.rs",
+      "before": null,
+      "sha256": "8628ecfdf12fb173fc7350886dca16c938bca4c8368b8b5c65132c4c71a221da"
+    },
+    {
+      "path": "native/eo-sim/src/life/cycle.rs",
+      "before": null,
+      "sha256": "4f1b4fb006008fe5634450f3cc16c123cd304dc17d6dd857851603dec600f4cc"
+    },
+    {
+      "path": "native/eo-sim/src/life/cycle/survey.rs",
+      "before": null,
+      "sha256": "ab0a6c1cf3ccb3bba68e3ae8fda4222133c8b49ced3ff0528170174ab880a082"
+    },
+    {
+      "path": "native/eo-sim/src/life/daily.rs",
+      "before": null,
+      "sha256": "5480622814d31dca29c4719d8cb1e4f0609993f4aa85a8a7cdcb0aa5931e65f0"
+    },
+    {
+      "path": "native/eo-sim/src/life/exit_follow.rs",
+      "before": null,
+      "sha256": "279c5949994308fe9da060adf7e10c796fffa45631ea3a1dde5c2fadbb1d7967"
+    },
+    {
+      "path": "native/eo-sim/src/life/goal_walk.rs",
+      "before": null,
+      "sha256": "0690f6f4fbee895df0d41ecae76773ccfb3455bc921998dab82c8263cbf577ef"
+    },
+    {
+      "path": "native/eo-sim/src/life/home_door.rs",
+      "before": null,
+      "sha256": "f941e27bf17ef57a8da8211efb08164a174fbaaf773e632989d6077e14a4038c"
+    },
+    {
+      "path": "native/eo-sim/src/life/household.rs",
+      "before": null,
+      "sha256": "c8dfb79913c098b7cc0ef30bafd488a75968020a7d3cc998ee74c304cfc4489a"
+    },
+    {
+      "path": "native/eo-sim/src/life/household/restart.rs",
+      "before": null,
+      "sha256": "3927a9267694f61bf1d461c430224c183262bfdc6e4935a4fef54883a6e37e8f"
+    },
+    {
+      "path": "native/eo-sim/src/life/kitchen.rs",
+      "before": null,
+      "sha256": "3cd349382a75ca1e2fbdae41bbfaaee7a86b95ae6968e3dd1541bb91027fe1ab"
+    },
+    {
+      "path": "native/eo-sim/src/life/kitchen/tests.rs",
+      "before": null,
+      "sha256": "b09684167efe107b6920a693267ddf5187e64ec0ef3aa029965e39b3f6868316"
+    },
+    {
+      "path": "native/eo-sim/src/life/lunch_pickup.rs",
+      "before": null,
+      "sha256": "473f37208f555643b7da8543c929b9e07e3a0609382e9de311a75df95a35511d"
+    },
+    {
+      "path": "native/eo-sim/src/life/lunch_pickup/tests.rs",
+      "before": null,
+      "sha256": "d2401854c34f3f28abb877c4cd775ddc9f8ec128465a6c4a934a6e8a64f12088"
+    },
+    {
+      "path": "native/eo-sim/src/life/map_support.rs",
+      "before": null,
+      "sha256": "c63228bd1befec3e9d27c46791937edd0a46ed7e488eef9920023d0f6b34c6d3"
+    },
+    {
+      "path": "native/eo-sim/src/life/matcher.rs",
+      "before": null,
+      "sha256": "8d256b7412c657927ad1e7373ff9501d65e16926225405235a48397f5a15c377"
+    },
+    {
+      "path": "native/eo-sim/src/life/park_walk.rs",
+      "before": null,
+      "sha256": "84925dabce13865df9f42874784261ede76066193b1230095785eb99ecf64723"
+    },
+    {
+      "path": "native/eo-sim/src/life/park_walk/commute.rs",
+      "before": null,
+      "sha256": "136a26ba50407f92deaf9769d5df433c2dfa1a7ac334c24116f8e02e5cc445f7"
+    },
+    {
+      "path": "native/eo-sim/src/life/park_walk/initial.rs",
+      "before": null,
+      "sha256": "ccde21e2800f00238c6bb9f980ae51ea8b20f963338f2323a8f5ff7fb4059a48"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner.rs",
+      "before": "1f6609dc95297f8e89bd7b35267561daff400550bbf66ec8daa43aef22ecf7fd",
+      "sha256": "2499956d43434f1bb9b23bd57f069eaf91effb062f6a84492f9f73f4ed764479"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/greeting.rs",
+      "before": null,
+      "sha256": "8af74207be2e20213889b7a00bca5088edc5b817e5e47db7af0ea3137706098a"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing.rs",
+      "before": null,
+      "sha256": "f2db085708a813512231818c3f230d0dd0742dd792d314fe9c0aa08e6a0670c3"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/after_work.rs",
+      "before": null,
+      "sha256": "8f16cabefaa53a187d28dc850510d1ac4ca4ff3d1a35a8b6eccdb5612dc5ac8d"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/after_work/ballot.rs",
+      "before": null,
+      "sha256": "60c9e57def19ad400e580fbeff9b7170f9fa0e45bf0c374448ce69f714eca816"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/after_work/shift.rs",
+      "before": null,
+      "sha256": "2d92989a5f1a4fa8ac7012f5f7740fe980bc70009ff8e7b71a57bc1ef6f72fbb"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/after_work/supper.rs",
+      "before": null,
+      "sha256": "6c1084a2f72663692bdba8fdc3366f36ad1c3b5e2f540e2f9ed6a68179659889"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/after_work/survey.rs",
+      "before": null,
+      "sha256": "0e5136020ad50d9e2648a33f3f381022659c5daf782d7dd321bad47c8432c549"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/after_work/survey/wording.rs",
+      "before": null,
+      "sha256": "a4cbda734390a1bb0dc868feff13b18933c9d47131708d4c3f98df59935887b6"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/after_work/tests.rs",
+      "before": null,
+      "sha256": "597807e61c475b8d2d2e489fa19d60461bc261d4c7afcf1bd8c8a87a14d846d3"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/after_work/tests/shift.rs",
+      "before": null,
+      "sha256": "a6ab6a192f7630abf09dcd73af9083b4ece2047103a3c75ceaf668de76d0e0b3"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/appointments.rs",
+      "before": null,
+      "sha256": "783d3bed82a20cf6a21fd306302c38ec14f43afb800cae7def99f166080ebe1f"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/appointments/availability.rs",
+      "before": null,
+      "sha256": "f2fae3877ee1d9320c6625e490d3d3f96ce7fa61f54432bf08bd8a187fec91dd"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/appointments/competing.rs",
+      "before": null,
+      "sha256": "ba3bca76f31c30b1381dcba2d7570a7114b0c53faa0d8553f3db20a7928400c7"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/appointments/competing/rating.rs",
+      "before": null,
+      "sha256": "f39c000303afe64cb356b328e3f3b7a98491e00c436b5009227e873973196017"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/appointments/competing/repair.rs",
+      "before": null,
+      "sha256": "7520d9351e9a91f3da872b6a76176a3acf66587497a905df66bda704c5ea86b3"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/appointments/discovery.rs",
+      "before": null,
+      "sha256": "ab4877750dc2ddf5f6feb751a93fd0ad5fa3fa4f3a2b2b3e26cc0cf9d2c60658"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/appointments/reunions.rs",
+      "before": null,
+      "sha256": "76a19ef7dbc097fd6762b540a1546a708599566080ae06f2bab2e9b261742228"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/appointments/venues.rs",
+      "before": null,
+      "sha256": "ec54e9099d8d87327a27ccf7ede3c4bab826d3e4c975e84cf8e21b2db4c1ae83"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/budget.rs",
+      "before": null,
+      "sha256": "fa4d59bb8702c58269ee47ffa3b06c777aa0f2b3b77d90e562ba0aabcbfdf9fb"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/budget/tests.rs",
+      "before": null,
+      "sha256": "7bda99345a734c26fa7b6c1b9130ea265e0a5432a948fdf7ec1e39eccda71501"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/closed_lunch.rs",
+      "before": null,
+      "sha256": "41708664d2031cc2a9d106146a6b0a71680ca5e660e693aba8d36aceebb27eca"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/closed_lunch/attention.rs",
+      "before": null,
+      "sha256": "b1035a05ae00f9a5ac6a1a62faca0c35cffaa5931e54bdda3870d16808f05d24"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/closed_lunch/memory.rs",
+      "before": null,
+      "sha256": "a0648156bb3e82fd12d89050f94b8e97ae2a8c7266606ff3264154ea077dfdf0"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/closed_lunch/memory/sharing.rs",
+      "before": null,
+      "sha256": "8b33d9b0658289baee79056da8314c524cacc70440f25ebb3d34362ddbf0a06e"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/closed_lunch/memory/sharing/across.rs",
+      "before": null,
+      "sha256": "ec5d163b63f6d6e8e36a5b1e00774256ad5e2a88bdd45b15df0262dc7445b2ca"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/closed_lunch/memory/sharing/tests.rs",
+      "before": null,
+      "sha256": "8f3fb6b710aa2e0669e9541057688cc00a778901d371f5d7edc6ea705d794be8"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/closed_lunch/survey.rs",
+      "before": null,
+      "sha256": "6447c45f5c6721b43c1682b830eb9d277f3c38a2aa5fce287c3f55568282faf7"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/closed_lunch/tests.rs",
+      "before": null,
+      "sha256": "08bb9e124061f129ced9368d85d03ba9ad671b4b2cdf9fe253a5c78cb2230f1c"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/crowding.rs",
+      "before": null,
+      "sha256": "04daceb76e574f30405c512298ac0889a18533d2c9ec533500727daa28bdbccc"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining.rs",
+      "before": null,
+      "sha256": "fce871f65d0023e5bac042190fbf7959df235052ed22c3e7264e4e3f168cf92b"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining/experience.rs",
+      "before": null,
+      "sha256": "49e0b187d30e7a8091d462e0185d8b657effdb859078477cd8299f493f83005f"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining/preferences.rs",
+      "before": null,
+      "sha256": "47302443e3973faf1e1703c15a5d1b5fd3d170ee030f69848c754e3c8a280672"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining/rating.rs",
+      "before": null,
+      "sha256": "766f7f33dbbe2941d45ff40f263a41baa41583efa474fd9fd8d8b7b870044d58"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining/rating/admission.rs",
+      "before": null,
+      "sha256": "c3be1c9bdf198d1d906ce995d68d92d668efd187f6acf72cf1c9fe98f28ead8d"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining/rating/ballot.rs",
+      "before": null,
+      "sha256": "ec196e79e4124a3db461eff72105036f5b6df52878c1b991cec6d832664c8966"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining/rating/comparison.rs",
+      "before": null,
+      "sha256": "f06d428d6d2847ee55fa6c0d2dc887afcc080157dbd7455cf0a19c9ceed43abc"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining/rating/comparison/reconsider.rs",
+      "before": null,
+      "sha256": "df254f0dc45b7a13e205fa537fae2633740ca0f761531750cca1db6b11f14482"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining/rating/interest.rs",
+      "before": null,
+      "sha256": "f2cb531d102b5dc3efe720f4c1a68141b753221208173c595067c3d1b79fe50c"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining/tests.rs",
+      "before": null,
+      "sha256": "b9b3482f6f4d4b36e2ae15481d8e8a1b003a18cac360333e9b25f5ce849d1520"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/dining/tests/served.rs",
+      "before": null,
+      "sha256": "3d304f4d5ead89d85043da8c9e7320970df1d0935547b903c7fb4cea5c47f263"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/errand_log.rs",
+      "before": null,
+      "sha256": "b2f9f17417c27a9b218c58772aa787827ce8fa7e809e71854734dbf844a9b1d7"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/errands.rs",
+      "before": null,
+      "sha256": "9f2055be8949dbb7eaa0cfc3d52a66505dd34c5a6fdc1718a555200f44f7213c"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/errands/footprint.rs",
+      "before": null,
+      "sha256": "e3edd0b1c1b39c4b204d5e2856b80652098cabad7c42982cafac1d1f2c972e1a"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/errands/initiative.rs",
+      "before": null,
+      "sha256": "e1948107c13e8f728d3099d6736c0f13274ac53fdd780d09ac54c8f88050ec7d"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/errands/search.rs",
+      "before": null,
+      "sha256": "309b88ab8bc866b839f2fd4a0d978fb9142784bf69332ae17f37141a4a348544"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/evening.rs",
+      "before": null,
+      "sha256": "cdd69b006c8a2e176059a666991dbecae51892347502de4a076e607ba3f730dc"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering.rs",
+      "before": null,
+      "sha256": "e36a135b9f2185e921032fa71227ffcf966385916980afdb21eeb8caf2ca1342"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/attendance_tests.rs",
+      "before": null,
+      "sha256": "f7d2f9bff1692f159a9fa73374b94e1a77da319616b64f7c05d152d81aa09945"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/ballot.rs",
+      "before": null,
+      "sha256": "e0c486d11bcb48cf11f1cbd3f016b77154be48a65e8f62f0b69428eeeb53cf4f"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/bookings.rs",
+      "before": null,
+      "sha256": "62613473c64994955001548346a6e48d21383bc3b33a7d3d21bb666057616054"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/cadence.rs",
+      "before": null,
+      "sha256": "1bc9907c46c6e9f7b0d2c6ea89a0e181cee3712e8d470d10cf57a3f5e48d93f4"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/capacity.rs",
+      "before": null,
+      "sha256": "839095e08370a32d701d0fca2aff53111b56e3da9c210fc7afa18c39e1adf184"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/discovery.rs",
+      "before": null,
+      "sha256": "edc6f8f5f37781a7f4258e25436d6333abec1c27c68b30e5ace551662559502b"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/discovery/threshold.rs",
+      "before": null,
+      "sha256": "f8be85305912512419b2f08397f37f1804e1dd07bb13a84a83345431351d311d"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/draft.rs",
+      "before": null,
+      "sha256": "21e1f53727abd34e74d13459b18a4706f1249aa533aa497f0fcb29dee7a0c161"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/encounter_memory.rs",
+      "before": null,
+      "sha256": "6a70661ce0787e6e889b206447ecb48e6aa6b6846f35a1d29fd601aaa6a602a9"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/memory.rs",
+      "before": null,
+      "sha256": "aeddba8fc7e84ed388dddfb23be957c8827f16b26b5f02e750ee47f9a3392b3f"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/memory/lunch.rs",
+      "before": null,
+      "sha256": "8d2a562926de9f43af951cbfa4b8d6c387464ccbafd13f3e86481ce8bf83c413"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/memory/topics.rs",
+      "before": null,
+      "sha256": "a397ed3c12481f23fd8cfab780f44526e66541cb34117d89bf29134bd9746a9a"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/memory/topics/conversation_context.rs",
+      "before": null,
+      "sha256": "da0cb2283651f5ff5dbadfabf77d357ad8b73de74e242a7e3e6c533446f31fe8"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/passing.rs",
+      "before": null,
+      "sha256": "3eb593733563acf41353ecf9cea63c683ea73a760965d048c272aaf2e5565044"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/public_exchange.rs",
+      "before": null,
+      "sha256": "a428d9c5a2183cce50f9d33e22da0a1f4be6404835d2b455fec862f5342b3935"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/streamed.rs",
+      "before": null,
+      "sha256": "82c6913c597c076dd47f52fe261e994ca38a1ac25d5d1c5e59d45d31cc53e09d"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/talk.rs",
+      "before": null,
+      "sha256": "52efff4da1fd747793dfb64f5cc0339c3e83f12fca373c2c00b58d06886b53fd"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/visit.rs",
+      "before": null,
+      "sha256": "257607ff5e0f6446de038bbfc9491c3e7c98a726790fd8cd4c1746df5311234d"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/visit/closing.rs",
+      "before": null,
+      "sha256": "8fc2bbed6e74737b465820cf006a8b01bb55fb5b35b403ece8866c88f8995333"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/visit/conversation.rs",
+      "before": null,
+      "sha256": "c42320744e8356e42fe9be7031afce1d7cb5eda54d8400e30e78b7a0432a982d"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/visit/reservation.rs",
+      "before": null,
+      "sha256": "c28236dd75cbc5f6c503364b10c6c8bf0fee4a357bffd8403eec4f8df717510b"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/visit/story.rs",
+      "before": null,
+      "sha256": "173666bb04f50a6d8aa4bc682c806d382dddc34d5773012706f86b20756b175e"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/visit/story/reaction.rs",
+      "before": null,
+      "sha256": "276035a2f4b972a7e6b132cc4a5659bce452c422f7f45bea09c735ed8ed2923f"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/visit/story/switch.rs",
+      "before": null,
+      "sha256": "341e9370ff9f82f6e09bda32ebbe34b3877ba24e5cb56f1c1027af78ffcc1fe3"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/gathering/visit/story/tests.rs",
+      "before": null,
+      "sha256": "07b3078377616b6b19fbf3159b8d2136367c31a142a4294c3db542fe7c1bda40"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/leisure.rs",
+      "before": null,
+      "sha256": "eea3f7f27de96004eb162cee7eb17bb6e140f82e2b5a80985141e25a9b9abb20"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/recess.rs",
+      "before": null,
+      "sha256": "f142c8a3a776e7a1afdc2dfdf313e6a439c19c3b33448b9e8998f2fe89238fbf"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/recess/recognition.rs",
+      "before": null,
+      "sha256": "ac48968670619af9773f1bf7c94b8949b05cac02d9b77db007dd76129a909b21"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/refresh.rs",
+      "before": null,
+      "sha256": "b70f6cec8041324e5b11764d58a5a100e8cf7641384e231360beb973b0654644"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/sidewalk.rs",
+      "before": null,
+      "sha256": "824275a792ad3db0c9862267046b8f20b0e6186e97384d7cb0e5e1d44452c859"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/store.rs",
+      "before": null,
+      "sha256": "90c52512815389853d5fd915720bab934e621fcea7cdc8d0dbc8f60fd3606582"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/store/archive.rs",
+      "before": null,
+      "sha256": "7cbbceede6c63467950f5428e9ca00d1284b2fd1339ba76320abd161245e0950"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/store/biography.rs",
+      "before": null,
+      "sha256": "f5a395cad3b6fd26a3be19f201f30bc8577e8129eee412b9289d3e34973ebc91"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/store/calendar.rs",
+      "before": null,
+      "sha256": "b3ed7231633959a418a7a887dd9c195089645a08c3bd7032c84257335f7d05dd"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/outing/store/continuity.rs",
+      "before": null,
+      "sha256": "28b5b745ec1f9bccb87456ceb7c4fbc6e388104f46e6bc09127d13aeb7e54ee2"
+    },
+    {
+      "path": "native/eo-sim/src/life/planner/walk_log.rs",
+      "before": null,
+      "sha256": "5e3aded95d5b0a3b30ad8c5a08f10456abdc82c069309736bb7ab21b6d946128"
+    },
+    {
+      "path": "native/eo-sim/src/life/property_access.rs",
+      "before": null,
+      "sha256": "368b94d6038b99f97c2cfd55aa42f3436c95c894caaa5cb461200b9033dd100a"
+    },
+    {
+      "path": "native/eo-sim/src/life/property_assignment.rs",
+      "before": null,
+      "sha256": "a23a96ffd32353c3e10ce993a0bde5314cf56476a8ed988e0d1f36e5bb0fffde"
+    },
+    {
+      "path": "native/eo-sim/src/life/regulars.rs",
+      "before": null,
+      "sha256": "8262c254eaa53567f5c6bfa669b564d029708bb0384c334baa4703ac84ac467d"
+    },
+    {
+      "path": "native/eo-sim/src/life/residence.rs",
+      "before": null,
+      "sha256": "37dec475aac7bd11f8c5fc4d6e7a38d9f0ad70de8dc7f333294931e41448c70d"
+    },
+    {
+      "path": "native/eo-sim/src/life/residence/passage.rs",
+      "before": null,
+      "sha256": "b3cd47285289d751d24c09e6b1bfb108615b2ccba7d7043ad917410911d67789"
+    },
+    {
+      "path": "native/eo-sim/src/life/residency.rs",
+      "before": "895f374606f0115148d941d4153cb7295bd39e6dcc78aef1bbabe2cabdd68dac",
+      "sha256": "45db135037a692652f6b3ab762222d01e08a68c5081f20ecc89e47fad14dcc6b"
+    },
+    {
+      "path": "native/eo-sim/src/life/resident_drive.rs",
+      "before": null,
+      "sha256": "aec22457f4469059e1fe404b3d348784d840d4657b972688140fc270804bdc13"
+    },
+    {
+      "path": "native/eo-sim/src/life/resident_drive/preflight.rs",
+      "before": null,
+      "sha256": "09bfca60a504a5f44af4ba7f99d29763019fcc0320afa20ac7b44d59d8255c28"
+    },
+    {
+      "path": "native/eo-sim/src/life/resident_drive/preflight/support.rs",
+      "before": null,
+      "sha256": "f626b5ce36f3ccbd03169f15e5efc27e138ed3bafee4780a4072c53d9c1af775"
+    },
+    {
+      "path": "native/eo-sim/src/life/rest.rs",
+      "before": null,
+      "sha256": "544198f1ad684e49e63c7b02c832bb508272dcd33299fcb47b94e9a17e9c596f"
+    },
+    {
+      "path": "native/eo-sim/src/life/reversal.rs",
+      "before": null,
+      "sha256": "c27db4838af31f3cc85734f42e09b9ebf3ce5a32c678e3376155cc3260fc7890"
+    },
+    {
+      "path": "native/eo-sim/src/life/reversal/tests.rs",
+      "before": null,
+      "sha256": "26bfc0bf8a794e82388176123b1722b6a163a8b17fa112972c93fbc97d55a824"
+    },
+    {
+      "path": "native/eo-sim/src/life/rhythm.rs",
+      "before": null,
+      "sha256": "2c485194323984a555764c569c6f57cc11b8c19d7153e1f8036dce3da27069b5"
+    },
+    {
+      "path": "native/eo-sim/src/life/saved_number.rs",
+      "before": null,
+      "sha256": "f04109c4c2875a639be51f9425c97f42e008540f4d5f52ac91d9a37986465230"
+    },
+    {
+      "path": "native/eo-sim/src/life/shift_meal.rs",
+      "before": null,
+      "sha256": "aed5a249a1816ea1549c13a6ef109cc5b23a1207f4511492b92bf23ca71ca76a"
+    },
+    {
+      "path": "native/eo-sim/src/life/spatial_visit.rs",
+      "before": null,
+      "sha256": "b9a99c79e9faa201c4f2524dbed4b502a2d6b7b9b180a05ee1f624a196214909"
+    },
+    {
+      "path": "native/eo-sim/src/life/spatial_visit/rest.rs",
+      "before": null,
+      "sha256": "eb705f4e78ee8c89ac2635da371403f6172e300aa7f482fbf07f1689c3d77ce4"
+    },
+    {
+      "path": "native/eo-sim/src/life/spatial_visit/table.rs",
+      "before": null,
+      "sha256": "2565ca2237a6b236333b10fc74c1951f85c8c2fa77755f06b32a6d5e49950ed1"
+    },
+    {
+      "path": "native/eo-sim/src/life/spatial_visit/traffic.rs",
+      "before": null,
+      "sha256": "a5662a09a0f3234339294c869292b9bd39d2b54110e95ebd8e428cfaeac6984f"
+    },
+    {
+      "path": "native/eo-sim/src/life/staff_shift.rs",
+      "before": null,
+      "sha256": "f478c6290e92c71a9325c89a87388421ccc4b44896af585f3a51a390bf057ab4"
+    },
+    {
+      "path": "native/eo-sim/src/life/stage_profile.rs",
+      "before": null,
+      "sha256": "880c15fa734cec837a32e76ab07ac9cfbb2d5867c11bcce01455fdc606516fe6"
+    },
+    {
+      "path": "native/eo-sim/src/life/stations.rs",
+      "before": "aac2ec845cecc719c3adccb4cfd410b4e1884548ea70e295a419a21d20673df3",
+      "sha256": "fdbaaa4e244f53d87a6befdaad51f69ef67fc5b7aee935296c9670d5f6c3f704"
+    },
+    {
+      "path": "native/eo-sim/src/life/table_orders.rs",
+      "before": null,
+      "sha256": "27c3ba618bb3a320da7283b504f3a099116bfc1b72238513ffe42d750f9dc43a"
+    },
+    {
+      "path": "native/eo-sim/src/life/table_orders/tests.rs",
+      "before": null,
+      "sha256": "9ff98e600c6f9d2df2df0b30ae358e72839fa49c994ffa10b82c3ecae410ea39"
+    },
+    {
+      "path": "native/eo-sim/src/life/table_orders/tests/spatial.rs",
+      "before": null,
+      "sha256": "675de6de6f7eb43d0bccc86de2b66b3a641e9455ac62939771fc9bfa1980ae43"
+    },
+    {
+      "path": "native/eo-sim/src/life/travel_choice.rs",
+      "before": null,
+      "sha256": "a036c622536ec86a4f8ac58ba16286c7e2252268a1ef70d029b60032bdb5ee5f"
+    },
+    {
+      "path": "native/eo-sim/src/life/travel_choice/departure.rs",
+      "before": null,
+      "sha256": "802b18d8973fcc87af3c4d9f545b3bfaa88638b7aded5437e66a5bea0f5ed0ce"
+    },
+    {
+      "path": "native/eo-sim/src/life/walking_tests/market.rs",
+      "before": null,
+      "sha256": "ad4e333f514c3accfbd7acd2ddc1a2a58ea821b3ad6366af481bab37a1a7c8e1"
+    },
+    {
+      "path": "native/eo-sim/src/life/walking_tests/pavement.rs",
+      "before": null,
+      "sha256": "c4149dd6b3b9399cb0a5c495dcb141f038baff5d784c3417ad009562ee6b9394"
+    },
+    {
+      "path": "native/eo-sim/src/life/wave.rs",
+      "before": null,
+      "sha256": "dcbbb030f45d74d9f2e768d1c024e406cc59c48eceaccaa2eb69ce6f8557db80"
+    },
+    {
+      "path": "native/eo-sim/src/life/wave/companion.rs",
+      "before": null,
+      "sha256": "46366889e696453eeb149a7dc8855375a77208c475a5ec3ee704e695118ab963"
+    },
+    {
+      "path": "native/eo-sim/src/life/work_case.rs",
+      "before": null,
+      "sha256": "bde9f6f6aaad765ce5dd337ea0faef1bdc08d0902c6ee66fc3a64642a574f84e"
+    },
+    {
+      "path": "native/eo-sim/src/native.rs",
+      "before": "38f52a5980916f7bf572f82dc0791ff78f90a72e913ceed37c56016bd56ab863",
+      "sha256": "43a935000750ac9d8b0cf671422e2e7d4422e7e3833d5fca1b134522472f6242"
+    },
+    {
+      "path": "native/eo-sim/src/native/district.rs",
+      "before": null,
+      "sha256": "5e8e1c3c06bf29712b87b5dd0544500fc79e72cfc3667a6d95aff239e82ad5e6"
+    },
+    {
+      "path": "native/eo-sim/src/native/painted.rs",
+      "before": null,
+      "sha256": "5d0a64269abbdffe77d381696d78f9c647d4bbddd06e09429df0747cc41e837e"
+    },
+    {
+      "path": "native/eo-sim/src/navigation.rs",
+      "before": "4f29345338b69aabd0d94a5b54899302aa8b035af4488ddb91e6534ee6d0ac53",
+      "sha256": "da2c886475c3c0387142bf914ce3e2d22a774c1a860f5bc6da5a64e7bf4e48a0"
+    },
+    {
+      "path": "native/eo-sim/src/network.rs",
+      "before": "a877c32d4a9a30a69723b6e518924ede3124f61923d3d10c746025e1f6076cc2",
+      "sha256": "3688e6e80afc3dd05833255002b9ae4c3fe2b03be713ec0c7252727f810c96e9"
+    },
+    {
+      "path": "native/eo-sim/src/network/footway_index.rs",
+      "before": null,
+      "sha256": "e7fced90cd30325b3fdd60b2a70b5390299dccb4cad48f250b96b58d27bb6b41"
+    },
+    {
+      "path": "native/eo-sim/src/output.rs",
+      "before": "88c49b96b0a8224d62d5e4264ed0768ceb9c7d7669d5b7f67ec4568b6a8c54d0",
+      "sha256": "b2469030a846f6a26c32459af06006db2d336bfae5ac3743801e52b1a0d85f97"
+    },
+    {
+      "path": "native/eo-sim/src/pedestrians.rs",
+      "before": "9866f76fa1e26967e88cb1e42e0272430a192fdcea5329511defb486f4226a50",
+      "sha256": "b50c1e8c037da6295d3e6414fd8938bfc5582041d6341eb02ca93de060347733"
+    },
+    {
+      "path": "native/eo-sim/src/property.rs",
+      "before": null,
+      "sha256": "343ed97f196c06f112ab71fd936c67dad6f3e282594d053701fc5bf5ee114dd1"
+    },
+    {
+      "path": "native/eo-sim/src/region.rs",
+      "before": "92c2782c9278f2974eebd82180ac67be8f74a5e70f736a0cdb6c7d90b1f0b9ff",
+      "sha256": "6832f1a57a30e1e020f8e85086d8630bde075e596a184dc7ce3f6856d76f218b"
+    },
+    {
+      "path": "native/eo-sim/src/routing.rs",
+      "before": "392e8d66226ff7b44304d911bf6fbc40f0d1a68ce6298bf406010e979e3698f7",
+      "sha256": "192b4074389db2245472f1bf180cda7d06e31e13c97bc9bc902604750c7cb753"
+    },
+    {
+      "path": "native/eo-sim/src/routing/pavement.rs",
+      "before": null,
+      "sha256": "ac4678a3ad0978faa462fdc0d6381436487fab5c612e104095ad5303b74262e0"
+    },
+    {
+      "path": "native/eo-sim/src/routing/stationary.rs",
+      "before": null,
+      "sha256": "351ee12ba373a3ef9bf17051c621dbfc4ea06ccefeaaffbaec5de0524a939915"
+    },
+    {
+      "path": "native/eo-sim/src/social.rs",
+      "before": "20d175eef189829ccf8b6e3de3aa34255709cf2bddd9dd8d8a0605e3922e5ced",
+      "sha256": "b6be97ff923e42bfe5ca7df9b8808e2113c37061398a2079831dcb1e7f067263"
+    },
+    {
+      "path": "native/eo-sim/src/social/rooms.rs",
+      "before": null,
+      "sha256": "46eeaf6def49e9f4e2e9d2787dce82240a5621f8571b07761b238dac5448c71e"
+    },
+    {
+      "path": "native/eo-sim/src/spatial.rs",
+      "before": null,
+      "sha256": "a626e4c476909e38e55ccb19933294d9ea6c9ef10e43cf0e31b5736a297c8e19"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/cook.rs",
+      "before": null,
+      "sha256": "10e18abcfe2ba56ead9dd8cee238fd64f11700b607b13e1270ff6e23fbeed044"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/cook/connector.rs",
+      "before": null,
+      "sha256": "d81d7866501f6e83be7c386ac7ed2ea4dfd2746a55192c0cc7271390d9af666b"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/courtesy.rs",
+      "before": null,
+      "sha256": "06b4ab8d35582f58f4cacee09ab5428e03f0e2a204fe77a700ce12fb89bf37da"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/deliberation.rs",
+      "before": null,
+      "sha256": "461df3a2315e09a6022ae05e3c3a261ab85532abd2f818ae5960ba2510ea5283"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/door.rs",
+      "before": null,
+      "sha256": "0168bce010551d51674aaf7f7b0a9dbb53c61e83dede52ce4b976c39e0bd5fe4"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/finish.rs",
+      "before": null,
+      "sha256": "a1dcefc1e19627c2e21d5129821900290ddeb81ecdce5dedbf79526fdcaae424"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/frontage.rs",
+      "before": null,
+      "sha256": "0bce1134131f4e6f8bd76ead677c38b11389d0699a49147c1540eb9fadfe3677"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/glance.rs",
+      "before": null,
+      "sha256": "443d62cbba0fdef1063d2b5f6f2fea134461925278bcd349ff4f77e7b6ba7f00"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/ground.rs",
+      "before": null,
+      "sha256": "b296a61354b769a485ad10cec7834fbfa275f534c88f1b1597538daa2733369a"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/latch.rs",
+      "before": null,
+      "sha256": "f9c32684778ae19ec088ae150d4e1d292340f67b59b93f0b5a1bc26230da40de"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/mesh.rs",
+      "before": null,
+      "sha256": "97d858d3af32249bad9ee4b3dc1116ee71770b253366eaa86f4c93694093f314"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/perception.rs",
+      "before": null,
+      "sha256": "b0681f57fb023c54581cf3d041aff021ef75f912ef3bb2909fb6ecd50b922934"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/recorded.rs",
+      "before": null,
+      "sha256": "d513572a585ad39f2d2d76140d95a80e7af41b05b769b4ae5d088082b023fa4d"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/solid.rs",
+      "before": null,
+      "sha256": "a51408b57b4dca15d9e9c57fa83ec752947022e5e877c8a2da9c32a4226f48e5"
+    },
+    {
+      "path": "native/eo-sim/src/spatial/tests.rs",
+      "before": null,
+      "sha256": "eb5b3d6a3371307dfec111d2547fb8ec6b318d4d5b2b12e924ac89fae304e698"
+    },
+    {
+      "path": "native/eo-sim/src/vehicles.rs",
+      "before": "f8d2764632b9d9dbfb4a0db1363071fc3d9f92033adec992e2b49b05f781c4cc",
+      "sha256": "5fc4fdc9ef2d99bf512df8c461437bf0b6d8272ffaf917abb30f9c55f9fbb498"
+    },
+    {
+      "path": "native/eo-sim/src/venues.rs",
+      "before": "88bb3ed05686c765e7ec7976613d6655aeef703f2f848c1c4264178ad8ed4ff6",
+      "sha256": "262bb9357bacdba3dcdb1a73502d84614b7a1eedd7c688f4f48d9c14f825e7d6"
+    },
+    {
+      "path": "native/eo-sim/src/venues/braking.rs",
+      "before": null,
+      "sha256": "710d57fd91d3e8b5fdcafc7fdcf9d1a65328eee63c6c3eb2b0ce4c70f5ef1f02"
+    },
+    {
+      "path": "native/eo-sim/src/venues/chair_aisle.rs",
+      "before": null,
+      "sha256": "3757267fafdb0092040b7b17ce65b5cd6d6f6964fb48711c1639056a7dafb143"
+    },
+    {
+      "path": "native/eo-sim/src/venues/classroom.rs",
+      "before": null,
+      "sha256": "ab1562ea15b217749dcb36b4f41c3c591aeb61f1047d41ccbdea94b7dfd3dc1f"
+    },
+    {
+      "path": "native/eo-sim/src/venues/market.rs",
+      "before": null,
+      "sha256": "e096402d2664cc9b57e26f4f674c42ccfc9b651401617f7885f1e42f7c3dfcf6"
+    },
+    {
+      "path": "native/eo-sim/src/venues/seat_route.rs",
+      "before": null,
+      "sha256": "04482116495be1354511f0ea2a1166785141604fdf2f2fe7299c70295c12aaf1"
+    },
+    {
+      "path": "native/eo-sim/src/venues/service.rs",
+      "before": null,
+      "sha256": "2ab4076290a762d24d22870b83c7dcfd3bf6a0681c811ed8d99810cbf75af358"
+    },
+    {
+      "path": "native/eo-sim/src/venues/surveyed_tests.rs",
+      "before": null,
+      "sha256": "96dc04f05667a6908964f82577f24ba7aac42f33ba35034ae604faddce7fd58a"
+    },
+    {
+      "path": "native/eo-sim/src/world.rs",
+      "before": "16a01411786010d6d3539cc832fda5484d0572abfdc3776d1359609ddcf3946c",
+      "sha256": "456481dcd76f9ccfe4e51b4ec790dbb47edf09cbca482e1de3fe7432133dfceb"
+    },
+    {
+      "path": "native/eo-sim/src/world_mind.rs",
+      "before": "5ef67751f8b2b0b45be309e4ed801369701f808cbbda6e29c57891b1c2bf1fb4",
+      "sha256": "fb08d264ece990d6c08cc634967fb1b3b1ee11ee3d323ab2d7d2134a578fe567"
+    },
+    {
+      "path": "native/eo-sim/src/world_mind/short.rs",
+      "before": "9b800df3bcff368ae564a558e1cb2ac0165ff024f11b00ff7ba8b8141884c6b9",
+      "sha256": "46c60b1aa146e56b43838299e93dd99fc62dabe78149c809b90c78931453498b"
+    },
+    {
+      "path": "native/eo-sim/src/world_mind/spatial.rs",
+      "before": null,
+      "sha256": "510b70106f3b4f5500a67856be55876931629ebba8608095baae4643bab8f711"
+    },
+    {
+      "path": "native/eo-street/src/continuous.rs",
+      "before": "ac66fe8fc23caba3a5aa7f67e8d57d388d387b6cf38bbe7a2d26c22efd3992c9",
+      "sha256": "1e18219705e606b5a92f9fadd0e8cfd983f67b710e9c6ee649885fbfce6f4fb8"
+    },
+    {
+      "path": "native/eo-street/src/doorway.rs",
+      "before": null,
+      "sha256": "26ee36258737b5034b9164408579a37426327dde5f0abdde335a7ceb592430ad"
+    },
+    {
+      "path": "native/eo-street/src/driveway.rs",
+      "before": "49d6cb3f61ef78ce287885594a0e589a61be30d9d6dfc8a43c650e1829772d5d",
+      "sha256": "03622de94bbae1277babf964cbd035c6af614cee875f0af98418eaa4d2f09c6c"
+    },
+    {
+      "path": "native/eo-street/src/ground.rs",
+      "before": "4df928b750a4a0d8846aa4fd549af387d08f5227a1fa3be12e2526e3133f4522",
+      "sha256": "aba46277785af31ae5e0f3971e16b7cdcc0d3e558a3e36b14b40db8c0c92d9df"
+    },
+    {
+      "path": "native/eo-street/src/lib.rs",
+      "before": "3575b7db12a8751ca715e09f59a1da86fdc4a3b632798112b6522385c5ef5151",
+      "sha256": "fe0803bbc5b8bf35e865cdf241205e6147a12cb1d1d2abe1b16fc2ad21d790fd"
+    },
+    {
+      "path": "native/eo-street/src/mesh.rs",
+      "before": "b57c2e74213f28bae8065ced84adebb1caaf46f4a9a5f608399abf99a38e1e93",
+      "sha256": "6db0bf7e4c9dbe5e1e612a0de230771f8e54054ca897bb2199e48c67f7c7b9d0"
+    },
+    {
+      "path": "native/eo-street/src/passage.rs",
+      "before": null,
+      "sha256": "f9b67cc2105ed4d6f169e2486e0ed27b937f14c8a4f14b9998705171d76cc655"
+    },
+    {
+      "path": "native/eo-street/src/service_walk.rs",
+      "before": null,
+      "sha256": "ba6a39d5b031fe597a94578f35f023dfacfea78b9dc309cd379ba01509be00ae"
+    },
+    {
+      "path": "native/eo-street/src/walk_landings.rs",
+      "before": null,
+      "sha256": "41006672c5fb96280b149242b1d3792ef96b4013ac038da51102d74758a0d521"
+    },
+    {
+      "path": "native/eo-street/src/world_cache.rs",
+      "before": "bf81e6534f3e4feb880bdd268827c7b257a6bca46602d0d88d63fb6e303a1936",
+      "sha256": "cbc031ac3e6bb9c3a6c4bbd92a8290ff9fc7d1e37449b5109eab9e12125679e6"
+    },
+    {
+      "path": "native/tools/README_NPC_RESIDENTS.md",
+      "before": null,
+      "sha256": "71a7b3a7878aa09d366e71e4d4e10dec503a842e6e407336c8e9de25f8437aba"
+    },
+    {
+      "path": "native/tools/README_NPC_VOICE.md",
+      "before": "96ca7294795d6d7a7993bf9bca5a84fe87d043564e86b3fed83fbc35c6c9219d",
+      "sha256": "ae5bac5be48b71d3c0d37fb2cec01fea4a39cb0db4af5072523f8e8b56474d01"
+    },
+    {
+      "path": "native/tools/npc_voice_worker.py",
+      "before": "41d1fb98c36799abfd2fc72237720e51aee91fdbea8c86f94bcdcb96aa58187e",
+      "sha256": "3e36736376904380b2f609ff62f99267de799ca7a62ffe2b632fd4de8d4058d6"
+    },
+    {
+      "path": "native/tools/property-studio/build.cjs",
+      "before": null,
+      "sha256": "c3502cddd697efe0c1fa9b3486f1437e553392524854323b03cc29dafe193ce8"
+    },
+    {
+      "path": "native/tools/property-studio/plan.js",
+      "before": null,
+      "sha256": "0e4121e98edae6948390f54c79e000a171c0bf7b528fe5f89b47242787004a0a"
+    },
+    {
+      "path": "native/tools/property-studio/serve.cjs",
+      "before": null,
+      "sha256": "7749af8bf5bf8f7236ee565b582e2d2516be915d6873838f43720091dfe06149"
+    },
+    {
+      "path": "native/tools/property-studio/server-test.cjs",
+      "before": null,
+      "sha256": "68592d305209cbed48f1786689372a58e753577ada4086a054e24e39daef719c"
+    },
+    {
+      "path": "native/tools/property-studio/studio.css",
+      "before": null,
+      "sha256": "e8e9741ceb9d881fba882c11f4c024fa78ab3f0b483d3d3ae1e388f52748eac4"
+    },
+    {
+      "path": "native/tools/property-studio/studio.html",
+      "before": null,
+      "sha256": "ab5bc7cae9a1361e5c3eddc66af8e6c8d0044077a6dcdcc3b8ce7fbc94995503"
+    },
+    {
+      "path": "native/tools/property-studio/studio.js",
+      "before": null,
+      "sha256": "527613be5e7d7c4f4a15022a6ca258c20bfe79c0d088c4b4151a476763b63327"
+    },
+    {
+      "path": "native/tools/property-studio/verify.cjs",
+      "before": null,
+      "sha256": "97af1b51147d5a677ca066e55d6cc5a516cf805d3e1281223584747148a1b17d"
+    },
+    {
+      "path": "native/tools/run_npc_llm.ps1",
+      "before": null,
+      "sha256": "47f3e3146ab51e0333bc8ccf572beda0e94743387b2ed25b057a47ec8fb854ac"
+    },
+    {
+      "path": "native/tools/tests/test_npc_voice_context.py",
+      "before": "41826d424ece54d77f393c27bb6dfa14011551bbfbae940b21183da7901f3728",
+      "sha256": "468af5dbbca7f2f4d79c233a897ac40437fbe98fb5c9a9b81d2234c986f64a48"
+    }
+  ]
+}
