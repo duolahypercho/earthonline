@@ -119,6 +119,20 @@ fn sky_flags(dir: &std::path::Path) {
         out.push_str(&format!("    ({name:?}, |s| s.{name}),\n"));
     }
     out.push_str("];\n");
+    // Read the same typed launch fields the game uses. The generated
+    // accessors never supply their own defaults.
+    out.push_str("pub(crate) const APP_OPTIONS: &[(&str, fn(&crate::Args) -> bool)] = &[\n");
+    for (file, name, prefix) in [
+        ("src/main.rs", "Args", ""),
+        ("src/props.rs", "Props2Args", "props2."),
+    ] {
+        for field in option_fields(dir, file, name, "bool") {
+            if field == "capture" || field.starts_with("no_") { continue; }
+            let cli = field.replace('_', "-");
+            out.push_str(&format!("    ({cli:?}, |s| s.{prefix}{field}),\n"));
+        }
+    }
+    out.push_str("];\n");
     let out_path = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("sky_flags_generated.rs");
     std::fs::write(out_path, out).expect("write generated render flags");
 }

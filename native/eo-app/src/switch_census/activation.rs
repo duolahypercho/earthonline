@@ -9,6 +9,9 @@ type Values = BTreeMap<String, bool>;
 
 fn values(args: &Args, raw: &[String]) -> Values {
     let mut result = flags::launch_options(&args.look);
+    for (name, read) in flags::APP_OPTIONS {
+        result.entry((*name).to_owned()).or_insert_with(|| read(args));
+    }
     for row in switches::SWITCHES {
         if let Some(value) = row.probe.and_then(|read| read(args, raw)) {
             let name = row.on.strip_prefix("--").or_else(|| row.off.strip_prefix("--no-"));
@@ -23,9 +26,10 @@ fn values(args: &Args, raw: &[String]) -> Values {
         }
     }
     for row in eo_data::drive_next::SWITCHES {
-        let on = eo_data::drive_next::from_args(raw.iter().map(String::as_str), row.name);
+        let on = crate::drive_switches::resolve(raw, row.name);
         result.insert(row.name.to_owned(), on);
     }
+    let plants = eo_landmarks::vegetation::PlantDetail::from_args(raw);
     for (name, on) in [
         ("vehicle-entry", args.vehicle_entry), ("vehicle-occupants", args.vehicle_occupants),
         ("people-motions", args.people_motions), ("water-life", args.water_life),
@@ -35,8 +39,13 @@ fn values(args: &Args, raw: &[String]) -> Values {
         ("agents", args.agents), ("structures", args.structures.is_some()),
         ("arbor", args.props2.arbor), ("arbor2", args.props2.arbor2),
         ("overhead", args.props2.overhead), ("wires", args.props2.wires),
-        ("wire-gauge", eo_props::overhead::wire_gauge()),
-        ("wire-junctions", eo_props::overhead::wire_junctions()),
+        ("wire-gauge", args.props2.wires && eo_props::overhead::wire_gauge()),
+        ("wire-junctions", args.props2.wires && eo_props::overhead::wire_junctions()),
+        ("arbor-fit", args.props2.arbor && args.props2.arbor2 && args.props2.arbor_fit),
+        ("fern-pinnae", plants.fern_pinnae),
+        ("ivy-albedo", plants.ivy_albedo),
+        ("verge-bark", plants.verge_bark),
+        ("world-defaults", last_switch_in(raw, "world-defaults") == Some(true)),
         ("interior-light", eo_render::room_base::requested(raw)),
     ] {
         result.insert(name.to_owned(), on);
@@ -76,7 +85,10 @@ pub(super) fn profiles() -> Result<Value> {
         let start = ["--play".to_string(), "--quality".into(), tier.name().into()];
         profiles.insert(tier.name(), profile(&start)?);
     }
-    let needs: BTreeMap<_, _> = measured::rows().filter(|(_, needs)| !needs.is_empty()).copied().collect();
+    let mut needs: BTreeMap<_, _> = measured::rows().filter(|(_, needs)| !needs.is_empty()).copied().collect();
+    needs.insert("arbor-fit", &["arbor", "arbor2"]);
+    needs.insert("wire-gauge", &["wires"]);
+    needs.insert("wire-junctions", &["wires"]);
     Ok(json!({"profiles": profiles, "prerequisites": needs, "aliases": {"car-door-animation": "vehicle-entry"}}))
 }
 
@@ -113,5 +125,20 @@ mod tests {
         assert_eq!(p["play"]["resolved"]["vehicle-entry"], true);
         assert_eq!(p["medium"]["quality"], "medium");
         assert_eq!(p["hyper"]["quality"], "hyper");
+        let trial = ["--play", "--wire-gauge", "--wire-junctions", "--tree-walk-room",
+            "--arbor-fit", "--fern-pinnae", "--ivy-albedo", "--verge-bark"].map(String::from);
+        let on = profile(&trial).unwrap();
+        for switch in &trial[1..] {
+            let name = &switch[2..];
+            assert_eq!(on["resolved"][name], true, "{name}");
+            let mut args = trial.to_vec();
+            args.push(format!("--no-{name}"));
+            assert_eq!(profile(&args).unwrap()["resolved"][name], false, "{name}");
+        }
+        let daily = ["--play", "--npc-living", "--no-npc-voice", "--no-npc-llm-mind"].map(String::from);
+        let life = profile(&daily).unwrap();
+        assert_eq!(life["resolved"]["npc-voice"], false);
+        assert_eq!(life["resolved"]["npc-llm-mind"], false);
+        assert_eq!(life["resolved"]["npc-daily"], true);
     }
 }
