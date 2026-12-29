@@ -383,6 +383,18 @@
   },
   {
     "features": [
+      "bank-grade",
+      "bluff-soil",
+      "ground-steps"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "experimental",
+    "condition": "Keep these requests inactive until a reader and a measured terrain comparison cover each effect.",
+    "reason": "The old ground switches are accepted without a consumer in the current geometry or materials.",
+    "test": "native/eo-app/src/switch_census/activation.rs#ground_and_frame_options_follow_the_model_builders_and_cache_roots"
+  },
+  {
+    "features": [
       "bare-ground"
     ],
     "owner": "eo-landmarks",
@@ -501,6 +513,18 @@
     "condition": "Compare ground, deck, wall and station views on wet and dry days. Require the material to keep its original UVs, roughness and scale.",
     "reason": "These surface variants select separate wear and age cues in the shared material path.",
     "test": "native/eo-render/src/surface_wear.rs#surface_wear_is_off_unless_asked_and_the_last_form_wins"
+  },
+  {
+    "features": [
+      "beach-sand-limit",
+      "sand-albedo",
+      "season-seam"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Applies to sand, seasonal ground and the beach boundary.",
+    "reason": "Coast cover and sand use the shared shore settings.",
+    "test": "native/eo-landmarks/src/features.rs#the_shore_ground_switches_turn_off_alone_or_together"
   },
   {
     "features": [
@@ -963,6 +987,26 @@
     "condition": "",
     "reason": "The player can rebuild through the normal cache directory or turn off disk caching for a session.",
     "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
+  },
+  {
+    "features": [
+      "cache-precision"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Compact probes have an optional precise format. The path tracer already requires it.",
+    "test": "native/eo-render/src/cache_precision_test.rs#cache_precision_log_range_is_monotone"
+  },
+  {
+    "features": [
+      "cache-visibility"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The compact cache can request a separate visibility term when a traced gather is absent.",
+    "test": "native/eo-app/src/switch_census/activation.rs#ground_and_frame_options_follow_the_model_builders_and_cache_roots"
   },
   {
     "features": [
@@ -2452,6 +2496,17 @@
   },
   {
     "features": [
+      "draw-ranges",
+      "gg3-perf"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Applies to draws using fixed slots.",
+    "reason": "The drawing path can select conservative ranges of the existing slot lists.",
+    "test": "native/eo-app/src/switch_census/activation.rs#ground_and_frame_options_follow_the_model_builders_and_cache_roots"
+  },
+  {
+    "features": [
       "drawn-ground-plane"
     ],
     "owner": "eo-render",
@@ -2645,6 +2700,20 @@
   },
   {
     "features": [
+      "facet-normal-fix",
+      "gg3-ground",
+      "sand-detail2",
+      "terrain-detail",
+      "terrain-materials"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the relevant terrain surface. Smoothing and detail use the second landmark layer.",
+    "reason": "The terrain surface resolves the normal, ground materials and beach details separately.",
+    "test": "native/eo-landmarks/src/features.rs#the_terrain_surface_switches_turn_off_alone_or_together"
+  },
+  {
+    "features": [
       "fair-cumulus"
     ],
     "owner": "eo-sky",
@@ -2826,6 +2895,37 @@
     "condition": "The building and its surrounding pavement are present.",
     "reason": "Join the forecourt to the pavement and retain the surveyed frontage colours.",
     "test": "native/eo-landmarks/src/ferry_building.rs#forecourt_clips_against_sidewalk_and_welds_boundary_elevation"
+  },
+  {
+    "features": [
+      "filbert-steps"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the second landmark layer and the step survey.",
+    "reason": "Surveyed steps supply the walkable run and its guard rails.",
+    "test": "native/eo-landmarks/src/filbert_steps.rs#filbert_steps_build_grounded_cc0_tagged_and_walkable"
+  },
+  {
+    "features": [
+      "filbert-steps-cache"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the step builder and a cache directory.",
+    "reason": "The steps use the same cache root and explicit directory as the other landmark builders.",
+    "test": "native/eo-landmarks/src/features.rs#the_cache_folder_follows_the_app"
+  },
+  {
+    "features": [
+      "fillmore-geary-detail",
+      "fillmore-geary-detail-cache"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires both landmark layers and streets. Cache reads also require an enabled directory.",
+    "reason": "The bridge and underpass build their architectural components from the surveyed street and ground.",
+    "test": "native/eo-landmarks/src/fillmore_geary_detail.rs#fillmore_geary_detail_builds_all_architectural_subsystems_pbr_glass_and_cache"
   },
   {
     "features": [
@@ -3202,6 +3302,19 @@
     "condition": "Requires the bridge finish and an eligible material.",
     "reason": "The material pass exposes weathering components separately.",
     "test": "native/eo-landmarks/tests/bridges.rs#the_aging_switches_turn_their_features_off"
+  },
+  {
+    "features": [
+      "gg2-ground",
+      "pier-lines",
+      "riprap",
+      "rocks"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the corresponding surveyed shore in the second landmark layer.",
+    "reason": "The ground survey feeds boulders, seawall armour and the line surveys of piers.",
+    "test": "native/eo-landmarks/src/features.rs#the_shore_ground_switches_turn_off_alone_or_together"
   },
   {
     "features": [
@@ -3616,6 +3729,16 @@
   },
   {
     "features": [
+      "hill-outcrops"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the rock library, matching elevation and the shore field.",
+    "reason": "Shore placement can include scanned outcrops along surveyed hills.",
+    "test": "native/eo-landmarks/src/rocks/outcrop_cache.rs#a_warm_placement_is_the_fresh_one"
+  },
+  {
+    "features": [
       "history-sharp"
     ],
     "owner": "eo-render",
@@ -3884,6 +4007,17 @@
     "condition": "Requires the matching tone mapping path.",
     "reason": "The camera can select the extended highlight response.",
     "test": "native/eo-render/src/cine_post.rs#hyper_tonemap_defaults_off_and_validates_wgsl_with_and_without_anamorphic"
+  },
+  {
+    "features": [
+      "icb-colour-draws",
+      "icb-ray-draws"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Require matching output and validation on supported Metal devices before enabling them in play.",
+    "reason": "The optional Metal colour and ray commands are selected only with the indirect command path.",
+    "test": "native/eo-render/src/icb_draws/tests.rs#the_toggle_is_the_next_frames_level"
   },
   {
     "features": [
@@ -4917,6 +5051,16 @@
   },
   {
     "features": [
+      "model-lods"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Separate levels for rigid opaque models remain an explicit experiment.",
+    "test": "native/eo-render/src/model_lods/tests.rs#model_lods_rows_only_for_still_opaque_models_and_their_own_vertices"
+  },
+  {
+    "features": [
       "mown-grass"
     ],
     "owner": "eo-app",
@@ -5284,6 +5428,16 @@
   },
   {
     "features": [
+      "outcrop-cache"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the outcrop placement and readable cache entries.",
+    "reason": "Reusable outcrop placements preserve the recorded ground samples.",
+    "test": "native/eo-landmarks/src/rocks/outcrop_cache.rs#an_entry_reads_back_as_written_and_refuses_damage"
+  },
+  {
+    "features": [
       "overcast-measured"
     ],
     "owner": "eo-look",
@@ -5321,6 +5475,17 @@
     "condition": "Check rain, dry weather and a separate material on the same building.",
     "reason": "Weathering can change the perceived age of paint and trim.",
     "test": "native/eo-landmarks/tests/bridges.rs#the_fifth_pass_switches_turn_their_features_off"
+  },
+  {
+    "features": [
+      "palace-cache",
+      "palace-of-fine-arts"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the second landmark layer. Cache reads also require an enabled directory.",
+    "reason": "The mapped landmark loads its geometry and checks the ground before reusing a cook.",
+    "test": "native/eo-landmarks/src/palace/cache.rs#palace_cache_preserves_meshes_and_rejects_changed_ground_or_damage"
   },
   {
     "features": [
@@ -5805,6 +5970,16 @@
     "condition": "Applies where a site has no higher-priority authored model.",
     "reason": "The planner fills eligible sites from the native building kit.",
     "test": "native/eo-app/src/switch_census/activation.rs#building_reports_follow_the_planners_without_carrying_state_between_profiles"
+  },
+  {
+    "features": [
+      "ped-posts-from-signals"
+    ],
+    "owner": "eo-props",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The signal plan can replace pedestrian posts placed by street furniture.",
+    "test": "native/eo-app/src/net.rs#ped_posts_switch_online"
   },
   {
     "features": [
@@ -7155,6 +7330,17 @@
   },
   {
     "features": [
+      "russian-hill-detail",
+      "russian-hill-detail-cache"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires both landmark layers and a street survey. Cache reads require a directory.",
+    "reason": "The mapped hillside uses its street spans for local placement and a reusable geometry cook.",
+    "test": "native/eo-app/src/main.rs#the_russian_hill_detail_switches_parse_in_every_mode"
+  },
+  {
+    "features": [
       "scan-colour"
     ],
     "owner": "eo-render",
@@ -7538,6 +7724,16 @@
     "condition": "The asset is missing and the selected tier or explicit switch supplies a substitute.",
     "reason": "The renderer can substitute native geometry for a missing street asset.",
     "test": "native/eo-app/src/quality.rs#stand_ins_come_with_medium_high_and_hyper_and_their_switch_wins"
+  },
+  {
+    "features": [
+      "standpipes-from-facades"
+    ],
+    "owner": "eo-props",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Facade placements can replace the matching standpipes in the furniture pass.",
+    "test": "native/eo-app/src/net.rs#standpipes_switch_online"
   },
   {
     "features": [
@@ -8150,6 +8346,26 @@
   },
   {
     "features": [
+      "traced-cache-any-hit"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Visibility probes may stop a tracing query at the first blocker.",
+    "test": "native/eo-render/src/rt_near.rs#traced_cache_any_hit_specializes_the_pipeline_sources"
+  },
+  {
+    "features": [
+      "traced-near-hits"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "A separate comparison uses the nearest intersection for distance-only queries.",
+    "test": "native/eo-render/src/rt_near.rs#traced_near_hits_specialize_the_pipeline_sources"
+  },
+  {
+    "features": [
       "traffic-bend-braking"
     ],
     "owner": "eo-sim",
@@ -8524,6 +8740,16 @@
   },
   {
     "features": [
+      "underground-cull"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a camera inside the culling zone.",
+    "reason": "The renderer can omit exterior work when the camera is underground.",
+    "test": "native/eo-app/src/main.rs#the_underground_cull_switch_parses"
+  },
+  {
+    "features": [
       "underwater-gi-atten"
     ],
     "owner": "eo-render",
@@ -8694,6 +8920,16 @@
     "condition": "",
     "reason": "Row houses already install porch posts from the stoop to the hood. The launch override restores the earlier placement for inspection.",
     "test": "native/eo-kit/tests/victorian_post_fix.rs#victorian_porch_posts_move_with_the_ground"
+  },
+  {
+    "features": [
+      "virtual-texturing-cache"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires virtual texturing, a source scan and a cache directory.",
+    "reason": "Virtual scan pages can load from the selected cache and be rebuilt on request.",
+    "test": "native/eo-app/src/switch_census/activation.rs#ground_and_frame_options_follow_the_model_builders_and_cache_roots"
   },
   {
     "features": [
