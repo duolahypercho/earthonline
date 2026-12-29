@@ -78,6 +78,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": false,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": false,
      "bounce-by-ray": false,
@@ -125,7 +126,7 @@
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": false,
      "car-cabin-shadows": false,
      "car-contact": false,
@@ -605,7 +606,7 @@
      "lot-cars": false,
      "lot-oil": true,
      "lot-surface": false,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": false,
@@ -860,6 +861,7 @@
      "procedural-aa": false,
      "prop-room-light": false,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -1012,6 +1014,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": false,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": false,
@@ -1580,6 +1583,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": true,
      "bounce-by-ray": true,
@@ -1628,7 +1632,7 @@
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": true,
      "car-cabin-shadows": true,
      "car-contact": true,
@@ -2118,7 +2122,7 @@
      "lot-cars": true,
      "lot-oil": true,
      "lot-surface": true,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": true,
@@ -2393,6 +2397,7 @@
      "procedural-aa": true,
      "prop-room-light": true,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -2548,6 +2553,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": true,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": false,
@@ -2891,6 +2897,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": false,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": false,
      "bounce-by-ray": false,
@@ -2938,7 +2945,7 @@
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": false,
      "car-cabin-shadows": true,
      "car-contact": false,
@@ -3418,7 +3425,7 @@
      "lot-cars": false,
      "lot-oil": true,
      "lot-surface": false,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": false,
@@ -3673,6 +3680,7 @@
      "procedural-aa": false,
      "prop-room-light": false,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -3825,6 +3833,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": false,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": false,
@@ -4400,6 +4409,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": true,
      "bounce-by-ray": true,
@@ -4448,7 +4458,7 @@
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": true,
      "car-cabin-shadows": true,
      "car-contact": true,
@@ -4946,7 +4956,7 @@
      "lot-cars": true,
      "lot-oil": true,
      "lot-surface": true,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": true,
@@ -5226,6 +5236,7 @@
      "procedural-aa": true,
      "prop-room-light": true,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -5382,6 +5393,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": true,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": false,
@@ -5978,6 +5990,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": true,
      "bounce-by-ray": true,
@@ -6026,7 +6039,7 @@
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": true,
      "car-cabin-shadows": true,
      "car-contact": true,
@@ -6524,7 +6537,7 @@
      "lot-cars": true,
      "lot-oil": true,
      "lot-surface": true,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": true,
@@ -6804,6 +6817,7 @@
      "procedural-aa": true,
      "prop-room-light": true,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -6960,6 +6974,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": true,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": false,
@@ -7394,6 +7409,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": true,
      "bounce-by-ray": false,
@@ -7442,7 +7458,7 @@
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": true,
      "car-cabin-shadows": true,
      "car-contact": true,
@@ -7940,7 +7956,7 @@
      "lot-cars": true,
      "lot-oil": true,
      "lot-surface": true,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": false,
@@ -8220,6 +8236,7 @@
      "procedural-aa": true,
      "prop-room-light": true,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -8376,6 +8393,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": true,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": false,
@@ -8810,6 +8828,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": true,
      "bounce-by-ray": false,
@@ -8858,7 +8877,7 @@
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": true,
      "car-cabin-shadows": true,
      "car-contact": true,
@@ -9356,7 +9375,7 @@
      "lot-cars": true,
      "lot-oil": true,
      "lot-surface": true,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": false,
@@ -9636,6 +9655,7 @@
      "procedural-aa": true,
      "prop-room-light": true,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -9792,6 +9812,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": true,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": false,
@@ -10386,6 +10407,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": true,
      "bounce-by-ray": true,
@@ -10434,7 +10456,7 @@
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": true,
      "car-cabin-shadows": true,
      "car-contact": true,
@@ -10932,7 +10954,7 @@
      "lot-cars": true,
      "lot-oil": true,
      "lot-surface": true,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": true,
@@ -11212,6 +11234,7 @@
      "procedural-aa": true,
      "prop-room-light": true,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -11368,6 +11391,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": true,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": false,
@@ -11967,6 +11991,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": true,
      "bounce-by-ray": true,
@@ -12015,7 +12040,7 @@
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": true,
      "car-cabin-shadows": true,
      "car-contact": true,
@@ -12513,7 +12538,7 @@
      "lot-cars": true,
      "lot-oil": true,
      "lot-surface": true,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": true,
@@ -12793,6 +12818,7 @@
      "procedural-aa": true,
      "prop-room-light": true,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -12949,6 +12975,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": true,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": false,
@@ -13300,6 +13327,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": false,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": false,
      "bounce-by-ray": false,
@@ -13347,7 +13375,7 @@
      "canopy-light": false,
      "canopy-shade": false,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": false,
      "car-cabin-shadows": false,
      "car-contact": false,
@@ -13827,7 +13855,7 @@
      "lot-cars": false,
      "lot-oil": true,
      "lot-surface": false,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": false,
      "lumen": false,
@@ -14082,6 +14110,7 @@
      "procedural-aa": false,
      "prop-room-light": false,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -14234,6 +14263,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": false,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": false,
@@ -15031,6 +15061,7 @@
      "bluff-scrub": true,
      "blur-even": true,
      "boat-interiors": true,
+     "boat-motion": true,
      "boats": true,
      "botanical-box": true,
      "bounce-by-ray": true,
@@ -15079,7 +15110,7 @@
      "canopy-light": true,
      "canopy-shade": true,
      "capillary-filter": true,
-     "capture-park": false,
+     "capture-golden-gate-park": false,
      "car-body-shape": true,
      "car-cabin-shadows": true,
      "car-contact": true,
@@ -15577,7 +15608,7 @@
      "lot-cars": true,
      "lot-oil": true,
      "lot-surface": true,
-     "lounge-motions": true,
+     "lounge": true,
      "low-frontage-floor": false,
      "low-sun-balance": true,
      "lumen": true,
@@ -15857,6 +15888,7 @@
      "procedural-aa": true,
      "prop-room-light": true,
      "props": true,
+     "props2": true,
      "pt-reference": false,
      "pt-restir-di": false,
      "pt-specular": false,
@@ -16013,6 +16045,7 @@
      "signal-pole-variants": true,
      "signal-poles": true,
      "signal-spill": true,
+     "signals": true,
      "silt-patches": false,
      "site-driveways": true,
      "skid-marks": true,
@@ -16305,6 +16338,20 @@
    "bay-upper-lamp-alignment": [
     "bridge-members"
    ],
+   "boat-interiors": [
+    "boat-motion",
+    "boats",
+    "water",
+    "props"
+   ],
+   "boat-motion": [
+    "boats",
+    "water",
+    "props"
+   ],
+   "boats": [
+    "props"
+   ],
    "bounce-by-ray": [
     "lumen"
    ],
@@ -16341,6 +16388,12 @@
    ],
    "covering-relief": [
     "window-habits"
+   ],
+   "drive-boat": [
+    "boat-motion",
+    "boats",
+    "water",
+    "props"
    ],
    "east-span-optics": [
     "east-span-lighting"
@@ -16666,6 +16719,9 @@
    "probe-spatial-filter": [
     "lumen"
    ],
+   "props2": [
+    "props"
+   ],
    "quiet-probe-faces": [
     "lumen"
    ],
@@ -16801,6 +16857,9 @@
    "shared-geometry": [
     "virtual-geometry"
    ],
+   "signals": [
+    "props"
+   ],
    "species-bark": [
     "tree-forms"
    ],
@@ -16876,11 +16935,11 @@
   }
  },
  "counts": {
-  "features": 1866,
-  "names": 3265,
+  "features": 1880,
+  "names": 3293,
   "kill_only": 306,
   "opt_in_only": 161,
-  "both_forms": 1399,
+  "both_forms": 1413,
   "play_look_on": 284,
   "refused": 0,
   "other_program": 25,
@@ -16891,13 +16950,13 @@
  "by_stream": {
   "AU": 9,
   "BU": 216,
-  "CA": 82,
+  "CA": 83,
   "CH": 74,
   "DA": 4,
   "EN": 6,
   "GA": 511,
   "LF": 20,
-  "LI": 282,
+  "LI": 293,
   "ON": 9,
   "PF": 65,
   "PH": 5,
@@ -16907,7 +16966,7 @@
   "SU": 37,
   "TE": 60,
   "VG": 152,
-  "VH": 93,
+  "VH": 95,
   "WA": 89
  },
  "census": {
@@ -20166,6 +20225,80 @@
    "status": []
   },
   {
+   "feature": "boat-motion",
+   "on": "--boat-motion",
+   "off": "--no-boat-motion",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/props.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "f2b67f77",
+   "parser": {
+    "--boat-motion": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-boat-motion": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "boats",
+   "on": "--boats",
+   "off": "--no-boats",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/props.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "f2b67f77",
+   "parser": {
+    "--boats": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-boats": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "botanical-box",
    "on": "--botanical-box",
    "off": "--no-botanical-box",
@@ -21921,6 +22054,42 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "calibrate-reflectance",
+   "on": "--calibrate-reflectance",
+   "off": "--no-calibrate-reflectance",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--calibrate-reflectance": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-calibrate-reflectance": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -27132,6 +27301,78 @@
    "status": []
   },
   {
+   "feature": "conserve-energy",
+   "on": "--conserve-energy",
+   "off": "--no-conserve-energy",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--conserve-energy": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-conserve-energy": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "contact-hardening",
+   "on": "--contact-hardening",
+   "off": "--no-contact-hardening",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--contact-hardening": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-contact-hardening": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "contact-physics",
    "on": "--contact-physics",
    "off": "--no-contact-physics",
@@ -29276,6 +29517,42 @@
    ]
   },
   {
+   "feature": "directional-visibility",
+   "on": "--directional-visibility",
+   "off": "--no-directional-visibility",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--directional-visibility": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-directional-visibility": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "distant-bridge-decks",
    "on": "--distant-bridge-decks",
    "off": "--no-distant-bridge-decks",
@@ -31413,6 +31690,42 @@
    "status": [
     "other_program"
    ]
+  },
+  {
+   "feature": "exposure-rolloff",
+   "on": "--exposure-rolloff",
+   "off": "--no-exposure-rolloff",
+   "form": "both",
+   "stream": "CA",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--exposure-rolloff": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-exposure-rolloff": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
   },
   {
    "feature": "external",
@@ -36122,6 +36435,114 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "gi-color-bleed",
+   "on": "--gi-color-bleed",
+   "off": "--no-gi-color-bleed",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--gi-color-bleed": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-gi-color-bleed": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "gi-leak-guard",
+   "on": "--gi-leak-guard",
+   "off": "--no-gi-leak-guard",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--gi-leak-guard": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-gi-leak-guard": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "gi-stability",
+   "on": "--gi-stability",
+   "off": "--no-gi-stability",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--gi-stability": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-gi-stability": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -41784,6 +42205,42 @@
    "status": []
   },
   {
+   "feature": "integrated-skylight",
+   "on": "--integrated-skylight",
+   "off": "--no-integrated-skylight",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--integrated-skylight": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-integrated-skylight": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "interior-light",
    "on": "--interior-light",
    "off": "--no-interior-light",
@@ -46237,14 +46694,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-light-transport": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -48454,6 +48911,42 @@
      "ui": "accepted"
     },
     "--no-marine-fog": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "marine-scattering",
+   "on": "--marine-scattering",
+   "off": "--no-marine-scattering",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--marine-scattering": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-marine-scattering": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -51081,6 +51574,42 @@
      "ui": "accepted"
     },
     "--no-night-indigo": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "night-irradiance",
+   "on": "--night-irradiance",
+   "off": "--no-night-irradiance",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--night-irradiance": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-night-irradiance": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -61310,7 +61839,8 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/props.rs"
+    "native/eo-app/src/props.rs",
+    "native/eo-app/src/ui.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -63437,6 +63967,42 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "reflection-response",
+   "on": "--reflection-response",
+   "off": "--no-reflection-response",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/transport.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-15",
+   "added_commit": "2faf4b62",
+   "parser": {
+    "--reflection-response": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-reflection-response": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -69207,7 +69773,8 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/props.rs"
+    "native/eo-app/src/props.rs",
+    "native/eo-app/src/ui.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -76629,14 +77196,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-transport-fast": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -80772,7 +81339,8 @@
     "eo-app"
    ],
    "files": [
-    "native/eo-app/src/props.rs"
+    "native/eo-app/src/props.rs",
+    "native/eo-app/src/ui.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -84035,19 +84603,6 @@
    }
   },
   {
-   "name": "--calibrate-reflectance",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--check",
    "docs": [
     "native/README.md"
@@ -84057,97 +84612,6 @@
     "main_play_look": "unknown",
     "play": "unknown",
     "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--conserve-energy",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--contact-hardening",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--directional-visibility",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--exposure-rolloff",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--gi-color-bleed",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--gi-leak-guard",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--gi-stability",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
     "ui": "unknown"
    }
   },
@@ -84178,188 +84642,6 @@
    }
   },
   {
-   "name": "--integrated-skylight",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--marine-scattering",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--night-irradiance",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-calibrate-reflectance",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-conserve-energy",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-contact-hardening",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-directional-visibility",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-exposure-rolloff",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-gi-color-bleed",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-gi-leak-guard",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-gi-stability",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-integrated-skylight",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-marine-scattering",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-night-irradiance",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
-    "ui": "unknown"
-   }
-  },
-  {
    "name": "--no-overlap",
    "docs": [
     "native/README.md"
@@ -84369,19 +84651,6 @@
     "main_play_look": "unknown",
     "play": "unknown",
     "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--no-reflection-response",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
     "ui": "unknown"
    }
   },
@@ -84447,19 +84716,6 @@
     "main_play_look": "unknown",
     "play": "unknown",
     "net": "unknown",
-    "ui": "unknown"
-   }
-  },
-  {
-   "name": "--reflection-response",
-   "docs": [
-    "native/README.md"
-   ],
-   "parser": {
-    "main": "accepted",
-    "main_play_look": "accepted",
-    "play": "accepted",
-    "net": "accepted",
     "ui": "unknown"
    }
   },

@@ -372,6 +372,36 @@
   },
   {
     "features": [
+      "boat-interiors"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The installed cabin models, moving boats and water are available.",
+    "reason": "Boarding uses the close hull and deck models. A stationary fleet skips those assets.",
+    "test": "native/eo-app/src/play.rs#walkable_boats_are_in_play_and_the_off_switch_wins"
+  },
+  {
+    "features": [
+      "boat-motion"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Water, a moored fleet and the motion switch are present.",
+    "reason": "Moored hulls can stay at rest while the powered helm remains unavailable.",
+    "test": "native/eo-app/src/play.rs#boat_switches_select_the_fleet_and_movement_before_checking_the_helm"
+  },
+  {
+    "features": [
+      "boats"
+    ],
+    "owner": "eo-props",
+    "decision": "conditional",
+    "condition": "The place supplies docks with room for verified hulls and enables props.",
+    "reason": "The native fleet chooses hulls by berth width and length.",
+    "test": "native/eo-props/tests/boats.rs#the_berths_take_boats_that_fit"
+  },
+  {
+    "features": [
       "bounce-by-ray",
       "far-shade-by-ray"
     ],
@@ -522,6 +552,28 @@
   },
   {
     "features": [
+      "calibrate-reflectance",
+      "conserve-energy",
+      "contact-hardening",
+      "directional-visibility",
+      "exposure-rolloff",
+      "gi-color-bleed",
+      "gi-leak-guard",
+      "gi-stability",
+      "integrated-skylight",
+      "light-transport",
+      "marine-scattering",
+      "night-irradiance",
+      "reflection-response"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare each lighting path under the full play renderer and review the matching light and material references before promotion.",
+    "reason": "The light transport group accepts twelve individual settings in command order. All stay outside the standard tiers.",
+    "test": "native/eo-render/src/transport.rs#independent_transport_switches_restore_the_previous_look"
+  },
+  {
+    "features": [
       "camera-stops-cars"
     ],
     "owner": "eo-app",
@@ -553,6 +605,27 @@
     "condition": "Compare a thick crown with an isolated tree and a covered walkway.",
     "reason": "Leaf transmission affects both tree light and ground shadows.",
     "test": "native/eo-render/src/crown_shade.rs#crown_shade_cuts_the_sun_through_deep_leaves_and_the_limbs"
+  },
+  {
+    "features": [
+      "capture-golden-gate-park"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "The park camera sequence runs on an explicit capture request.",
+    "test": "native/eo-app/src/switch_census/activation.rs#launch_names_follow_the_command_line_and_transport_bits"
+  },
+  {
+    "features": [
+      "capture-park",
+      "lounge-motions"
+    ],
+    "owner": "eo-app",
+    "decision": "retired",
+    "condition": "Use capture-golden-gate-park and lounge to query these options.",
+    "reason": "The launch report previously printed private field names.",
+    "test": "native/eo-app/src/switch_census/activation.rs#launch_names_follow_the_command_line_and_transport_bits"
   },
   {
     "features": [
@@ -1253,7 +1326,16 @@
   },
   {
     "features": [
-      "drive-boat",
+      "drive-boat"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Starting at the helm remains a local choice. The launcher checks for water, a fleet and motion before requesting a motor yacht.",
+    "test": "native/eo-app/src/play.rs#boat_switches_select_the_fleet_and_movement_before_checking_the_helm"
+  },
+  {
+    "features": [
       "drive-golden-gate"
     ],
     "owner": "eo-app",
@@ -2588,6 +2670,16 @@
   },
   {
     "features": [
+      "lounge"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Ground poses remain available on demand and the camera clears the slope.",
+    "test": "native/eo-app/src/play.rs#lounge_camera_lowers_gently_without_clipping_slopes"
+  },
+  {
+    "features": [
       "low-sun-balance",
       "sun-exposure"
     ],
@@ -3400,6 +3492,16 @@
   },
   {
     "features": [
+      "pole-lamps"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "Street poles light their fixtures unless the launch line disables them.",
+    "test": "native/eo-app/src/props.rs#pole_lamps_are_on_and_their_switch_turns_them_off"
+  },
+  {
+    "features": [
       "porch-lamps",
       "true-floods"
     ],
@@ -3498,6 +3600,17 @@
     "condition": "Hyper quality with probe support or a manual probe level.",
     "reason": "Hyper selects multiple cells and their own view of the sky.",
     "test": "native/eo-render/src/probe_grid.rs#the_probe_sky_takes_the_volumes_own_sky_function"
+  },
+  {
+    "features": [
+      "props",
+      "props2"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The native prop library supplies street furniture and moored boats in normal play. A group override can still remove them.",
+    "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
   },
   {
     "features": [
@@ -3968,6 +4081,18 @@
   },
   {
     "features": [
+      "signal-light",
+      "signal-spill",
+      "signals"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The menu and gameplay use the selected signal heads and illumination. Individual lens and spill settings override a saved group.",
+    "test": "native/eo-app/src/ui.rs#signal_controls_keep_the_same_hardware_across_launchers_and_saved_settings"
+  },
+  {
+    "features": [
       "silt-patches"
     ],
     "owner": "eo-water",
@@ -4037,6 +4162,16 @@
     "condition": "A scene with visible local lights uses the stable list. Empty scenes have no local-light pass.",
     "reason": "Keep the same nearby lights when streaming changes their arrival order.",
     "test": "native/eo-render/src/light_list.rs#light_list_does_not_depend_on_arrival_order"
+  },
+  {
+    "features": [
+      "stand-ins"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "The asset is missing and the selected tier or explicit switch supplies a substitute.",
+    "reason": "The renderer can substitute native geometry for a missing street asset.",
+    "test": "native/eo-app/src/quality.rs#stand_ins_come_with_medium_high_and_hyper_and_their_switch_wins"
   },
   {
     "features": [
@@ -4216,6 +4351,16 @@
   },
   {
     "features": [
+      "surveyed-furniture"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "All four tiers use surveyed locations for street assets.",
+    "test": "native/eo-app/src/quality.rs#surveyed_furniture_comes_with_every_tier_and_its_switch_wins"
+  },
+  {
+    "features": [
       "sward-light"
     ],
     "owner": "eo-render",
@@ -4311,6 +4456,16 @@
     "condition": "Ride through a station stop and exit through the correct door.",
     "reason": "Walking into a train must put the player on the moving vehicle they see.",
     "test": "native/eo-agents/tests/train_cab.rs#a_player_boards_rides_to_the_next_station_and_gets_out"
+  },
+  {
+    "features": [
+      "transport-fast"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Retain the per-view capture mask and compare it with a fixed launch before considering a change to the default.",
+    "reason": "Shader specialization applies only when at least one transport stage is enabled.",
+    "test": "native/eo-render/src/transport.rs#fast_transport_preserves_feature_selection"
   },
   {
     "features": [
@@ -4545,6 +4700,16 @@
     "condition": "Check joints at sloped crossings, driveways and narrow footways.",
     "reason": "Scoring needs the surveyed paving and a compatible material.",
     "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+  },
+  {
+    "features": [
+      "wall-meter-model"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The recessed wall meter follows the street furniture selection and has a separate fallback.",
+    "test": "native/eo-app/src/props.rs#wall_meter_model_is_on_by_default_and_its_switches_toggle_it"
   },
   {
     "features": [
