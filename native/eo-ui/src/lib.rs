@@ -207,7 +207,7 @@ pub struct DriveHud {
     pub throttle: f32,
     pub brake: f32,
     pub handbrake: bool,
-    /// A tyre on the road spins or drags toward a lock.
+    /// A loaded tyre spins, drags toward lock or slides sideways past peak grip.
     pub slip: bool,
     /// Where the engine's red band starts (the car's driving record).
     pub redline_rpm: f32,

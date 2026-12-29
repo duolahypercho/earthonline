@@ -422,6 +422,9 @@ pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: 
             }
             p.arc(cx, cy, r * 0.508, r * 0.442, a - 0.063, 0.126, false, if on { col } else { rgba(150, 165, 190, 0.24) });
         }
+    } else if c.context_hud {
+        let rpm = format!("{:.0} RPM", d.rpm);
+        centred(p, cx, cy - r * 0.52, &rpm, st(Stack::HudSans, 650, (r * 0.105).max(9.0)).tracking(0.06), dim(PALE));
     }
 
     let k = (1.0 - gear_age as f32 / GEAR_S as f32).clamp(0.0, 1.0);
@@ -456,18 +459,18 @@ pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: 
             turn_arrow(p, cx + dir * r * offset, gy, r * 0.078, dir, col);
         }
     }
-    let outer = if c.context_hud { 0.745 } else { 0.465 };
+    let (outer, lamp_y) = if c.context_hud { (0.55, cy - r * 0.455) } else { (0.465, gy) };
     let beam = match d.lamps {
         l if l & lamp::HIGH != 0 => Some((BLUE, 0.0)),
         l if l & (lamp::LOW | lamp::SIDE) != 0 => Some((GREEN, 0.35)),
         _ => None,
     };
     if let Some((col, slant)) = beam {
-        beam_sign(p, cx - r * outer, gy - r * 0.02, r * 0.062, slant, col);
+        beam_sign(p, cx - r * outer, lamp_y - r * 0.02, r * 0.062, slant, col);
     }
     if engine {
         let e = r * 0.110;
-        engine_icon(p, cx + r * outer - e * 0.76, gy - e * 0.55, e, AMBER);
+        engine_icon(p, cx + r * outer - e * 0.76, lamp_y - e * 0.55, e, AMBER);
     }
 
     pedals(p, cx, cy, r, throttle, d.brake, ink, coral);
