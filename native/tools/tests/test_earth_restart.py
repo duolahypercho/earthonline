@@ -280,6 +280,8 @@ class Restarts(unittest.TestCase):
         values, revisions, frames = {"hour": 8}, [], []
 
         def ask(name, args, _):
+            if name == "earth_assets":
+                return {"assets": ["vehicle/sedan"]}
             if name == "earth_apply":
                 self.assertEqual(args["revision"], f"r{len(revisions)}")
                 self.assertLessEqual(len(args["changes"]), 64)
@@ -313,6 +315,25 @@ class Restarts(unittest.TestCase):
         with patch.object(self.host, "ask", ask), patch.object(hot, "ready", return_value=True):
             self.host.restore(dict(self.scene, values=values))
         self.assertEqual(live, values)
+
+    def test_restore_waits_for_saved_object_assets(self):
+        snap = game.save_scene(self.home, self.scene, True)
+        values, requests = {}, []
+        responses = iter([[], ["vehicle/sedan"]])
+
+        def ask(name, args, _):
+            requests.append(name)
+            if name == "earth_assets":
+                self.assertEqual(args, {"prefix": "vehicle/sedan"})
+                return {"assets": next(responses)}
+            if name == "earth_apply":
+                self.assertEqual(requests.count("earth_assets"), 2)
+                values.update(args["changes"])
+            return dict(values=values, revision="r", player=PLAYER)
+
+        with patch.object(self.host, "ask", ask), patch.object(game.time, "sleep"), patch.object(hot, "ready", return_value=True):
+            restored, _ = self.host.restore(snap)
+        self.assertEqual(restored["values"], snap["values"])
 
     def test_restored_frame_must_match_the_scene_and_pose(self):
         snap = game.save_scene(self.home, self.scene, True)

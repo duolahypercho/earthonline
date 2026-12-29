@@ -189,6 +189,19 @@ game over the earth-performance MCP
   From `native/`, `tools/one_engine.sh status` shows the shared checkout,
   worktrees, rejected edits and measurements. If the engine is offline and
   you need it, run `tools/one_engine.sh` once (`--hidden` for offscreen).
+- Read `earth_status.health` on that first call. Check the adapter checkout,
+  blocked edits, renderer warnings and measured regressions. For a slowdown
+  use `earth_health` or `tools/one_engine.sh health` from the primary checkout.
+  A shared file is a coordination hint. Only a failed merge proves a conflict.
+  When a full comparison is unavailable, `earth_profile` can measure a live
+  branch's reversible shader edits or a feature toggle. Reuse the existing
+  result first and report its scope and noise.
+- Before editing, run `tools/one_engine.sh session` from your worktree's
+  `native/`. Compare your base with the verified commit and managed pin.
+  An offline report names the last accepted inputs. For a combined review
+  use [session selection](native/tools/earth_perf/README.md#review-and-promote-a-verified-commit).
+  Include the base, candidate, applied revision, blocked files, checks and
+  next action in the handoff. Keep release proof on clean commits.
 - Edit in your own worktree. The shared engine automatically merges compatible
   saves and benchmarks each worktree and the combination. Check
   `earth_sync_status` or the status command for skipped files and conflicts.
