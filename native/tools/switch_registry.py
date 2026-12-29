@@ -604,7 +604,7 @@ def functions_of(rows: list[tuple[int, str, str | None]]) -> list[dict]:
 
 
 def module_reads(texts: dict, list_defs: dict) -> set[tuple[str, str]]:
-    """The `..SWITCHES` consts that their module reads: (file, const name).
+    """The switch lists and named on/off pairs that their module reads.
 
     The pattern: `pub const SWITCHES: [&str; 2]`, `accepts()` for the parsers, and a fn
     that looks for the const's entries in the command line (`SWITCHES[0]`), reached by
@@ -664,10 +664,30 @@ def module_reads(texts: dict, list_defs: dict) -> set[tuple[str, str]]:
             if parent == table:
                 for pair in re.findall(r"\b([A-Z][A-Z0-9_]*_SWITCHES)\b", line):
                     pair_tables[pair].append((home, table))
+    def chooses(body: str, pair: str) -> bool:
+        prefix = rf"\b{re.escape(pair)}"
+        return bool(re.search(prefix + r"\.contains\(", body)
+                    and re.search(r"==\s*" + prefix + r"\[0\]", body))
+
     unique = Counter(name for _, name in list_defs)
     read: set[tuple[str, str]] = set()
     for rel, name in list_defs:
         if not name.endswith("SWITCHES"):
+            # A module can own several pairs. Require an actual choice
+            # between the two forms, either here or in a local resolver.
+            if not re.search(r":\s*\[\s*&str\s*;\s*2\s*\]", list_defs[(rel, name)]):
+                continue
+
+            readers = [fn for fn in fns[rel] if fn["name"] != "accepts" and chooses(bodies[id(fn)], name)]
+            for helper in fns[rel]:
+                body = bodies[id(helper)]
+                param = re.search(r"\b(\w+)\s*:\s*&\s*\[\s*&str\s*;\s*2\s*\]\s*\)", body)
+                if not param or not chooses(body, param.group(1)):
+                    continue
+                call = re.compile(rf"\b{re.escape(helper['name'])}\([^;]*?,\s*&{name}\s*\)")
+                readers.extend(fn for fn in fns[rel] if fn["name"] != "accepts" and call.search(bodies[id(fn)]))
+            if readers and reaches_out(rel, readers):
+                read.add((rel, name))
             continue
         if unique[name] == 1:
             for home, table in pair_tables[name]:

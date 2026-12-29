@@ -292,6 +292,30 @@ fn draw() {
             by = self._status(self._files(d, {"quiet.rs": self.MODULE, "lib.rs": caller}))
             self.assertEqual(by["qa-module"], (None, ["accepted_unread"]))
 
+    def test_multiple_pairs_require_their_own_reachable_value_read(self):
+        text = """
+pub const SLATS: [&str; 2] = ["--qa-slats", "--no-qa-slats"];
+pub const COVER: [&str; 2] = ["--qa-cover", "--no-qa-cover"];
+pub const SPARE: [&str; 2] = ["--qa-spare", "--no-qa-spare"];
+fn last_of(args: &[String], pair: &[&str; 2]) -> bool {
+    args.iter().rev().find(|a| pair.contains(&a.as_str())).is_some_and(|a| a == pair[0])
+}
+pub fn active(args: &[String]) -> bool {
+    let _ = SPARE.contains(&"");
+    let slats = args.iter().rev().find(|a| SLATS.contains(&a.as_str())).is_some_and(|a| a == SLATS[0]);
+    slats && last_of(args, &COVER)
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            def status(body, call="fn run() { let _ = quiet::active(&[]); }"):
+                return self._status(self._files(d, {"quiet.rs": body, "main.rs": call}))
+            result = status(text)
+            self.assertEqual(result["qa-slats"], ("module", []))
+            self.assertEqual(result["qa-cover"], ("module", []))
+            self.assertEqual(result["qa-spare"], (None, ["accepted_unread"]))
+            self.assertEqual(status(text, "")["qa-slats"], (None, ["accepted_unread"]))
+            self.assertEqual(status(text.replace("a == pair[0]", "true"))["qa-cover"], (None, ["accepted_unread"]))
+
     def test_grouped_pairs_require_a_live_reader_and_an_actual_choice(self):
         definition = 'pub const QA_SWITCHES: [&str; 2] =\n    ["--qa-on", "--no-qa-on"];'
         parser = """
