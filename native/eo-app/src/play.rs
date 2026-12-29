@@ -2490,6 +2490,24 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
     parse_full(&["--play".to_string(), name.to_string()]).map(|_| ())
 }
 
+/// Use the same habitat dependencies for the title settings and play.
+/// Each caller supplies its own defaults and the order of explicit choices.
+pub(crate) fn apply_reef_layers(a: &mut Args, mut select: impl FnMut(&str, &str, bool) -> bool) {
+    let sea = &mut a.look;
+    sea.ocean_life = select("--ocean-life", "--no-ocean-life", sea.ocean_life);
+    sea.ocean_reef = sea.ocean_life && select("--ocean-reef", "--no-ocean-reef", sea.ocean_reef);
+    sea.coastal_habitat = sea.ocean_reef && select("--coastal-habitat", "--no-coastal-habitat", sea.coastal_habitat);
+    let rocks = sea.reef_kelp || sea.reef_materials || sea.reef_canopy_light || sea.reef_rocks;
+    let rocky = sea.coastal_habitat && select("--rocky-reef", "--no-rocky-reef", rocks);
+    sea.water_optics = select("--water-optics", "--no-water-optics", sea.water_optics);
+    sea.dive_detail = select("--dive-detail", "--no-dive-detail", sea.dive_detail);
+    sea.reef_materials = rocky && select("--reef-materials", "--no-reef-materials", sea.reef_materials);
+    sea.dive_daylight = sea.coastal_habitat && select("--dive-daylight", "--no-dive-daylight", sea.dive_daylight) && sea.water_optics;
+    sea.reef_kelp = rocky && select("--reef-kelp", "--no-reef-kelp", sea.reef_kelp);
+    sea.reef_canopy_light = rocky && select("--reef-canopy-light", "--no-reef-canopy-light", sea.reef_canopy_light) && sea.water_optics;
+    sea.reef_rocks = rocky && select("--reef-rocks", "--no-reef-rocks", rocky);
+}
+
 fn play_look_defaults_with(
     a: &mut Args,
     g: &mut PlayGlobals,
@@ -2504,21 +2522,8 @@ fn play_look_defaults_with(
     // while preserving every canonical group switch and granular `--no-<feature>` kill switch.
     // 1. Diveable SF coastal habitats, kelp reefs, rocky intertidal & underwater optics (`--underwater-habitats`)
     let uh = query("--underwater-habitats", "--no-underwater-habitats", None);
-    let ocean = query("--ocean-life", "--no-ocean-life", Some(("--underwater-habitats", "--no-underwater-habitats")));
-    let reef = ocean && query("--ocean-reef", "--no-ocean-reef", Some(("--underwater-habitats", "--no-underwater-habitats")));
-    let coastal = reef && query("--coastal-habitat", "--no-coastal-habitat", Some(("--underwater-habitats", "--no-underwater-habitats")));
-    let rocky = coastal && query("--rocky-reef", "--no-rocky-reef", Some(("--underwater-habitats", "--no-underwater-habitats")));
-    let water_optics = query("--water-optics", "--no-water-optics", Some(("--underwater-habitats", "--no-underwater-habitats")));
     a.underwater_habitats = uh;
-    a.look.ocean_life = ocean;
-    a.look.ocean_reef = reef;
-    a.look.dive_detail = query("--dive-detail", "--no-dive-detail", Some(("--underwater-habitats", "--no-underwater-habitats")));
-    a.look.coastal_habitat = coastal;
-    a.look.reef_materials = rocky && query("--reef-materials", "--no-reef-materials", Some(("--underwater-habitats", "--no-underwater-habitats")));
-    a.look.dive_daylight = coastal && query("--dive-daylight", "--no-dive-daylight", Some(("--underwater-habitats", "--no-underwater-habitats"))) && water_optics;
-    a.look.reef_kelp = rocky && query("--reef-kelp", "--no-reef-kelp", Some(("--underwater-habitats", "--no-underwater-habitats")));
-    a.look.reef_canopy_light = rocky && query("--reef-canopy-light", "--no-reef-canopy-light", Some(("--underwater-habitats", "--no-underwater-habitats"))) && water_optics;
-    a.look.reef_rocks = rocky && query("--reef-rocks", "--no-reef-rocks", Some(("--underwater-habitats", "--no-underwater-habitats")));
+    apply_reef_layers(a, |on, off, _| query(on, off, Some(("--underwater-habitats", "--no-underwater-habitats"))));
     let cove = query("--cove-detail", "--no-cove-detail", Some(("--underwater-habitats", "--no-underwater-habitats")));
     a.cove_detail = cove;
     a.look.cove_detail = cove;
@@ -2529,7 +2534,6 @@ fn play_look_defaults_with(
     let intertidal = cove && query("--black-point-intertidal", "--no-black-point-intertidal", Some(("--underwater-habitats", "--no-underwater-habitats")));
     a.black_point_intertidal = intertidal;
     a.black_point_rockweed = intertidal && query("--black-point-rockweed", "--no-black-point-rockweed", Some(("--underwater-habitats", "--no-underwater-habitats")));
-    a.look.water_optics = water_optics;
     a.look.dive_exposure = query("--dive-exposure", "--no-dive-exposure", Some(("--underwater-habitats", "--no-underwater-habitats")));
     a.look.sky.cove_cumulus = (uh || cove) && a.look.sky.clouds;
     // 2. Playable furnished 21 Beaver Street house in the city map (keeps downtown spawn unless `--beaver-house`/`--house-*` asked)

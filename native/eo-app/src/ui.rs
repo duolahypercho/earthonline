@@ -1371,6 +1371,9 @@ impl Flags {
                 None => crate::display::apply_settings(&mut args, raw, &Default::default()),
             }
         }
+        crate::play::apply_reef_layers(&mut args, |on, off, current| {
+            crate::play::group_flag_default(raw, on, off, "--underwater-habitats", "--no-underwater-habitats", current)
+        });
         crate::quality::apply_dynamic_lighting(raw, &mut args);
         crate::quality::apply_light_field(raw, &mut args);
         crate::flags::resolve_cli(raw, &mut args.look);

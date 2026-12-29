@@ -919,6 +919,32 @@ mod tests {
     }
 
     #[test]
+    fn the_title_and_play_build_the_same_reef_with_the_same_layer_exclusions() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::the_title_and_play_build_the_same_reef_with_the_same_layer_exclusions", || {
+            for mode in ["--ui", "--play"] {
+                let resolve = |options: &str| {
+                    let raw = format!("{mode} {options}").split_whitespace().map(String::from).collect::<Vec<_>>();
+                    profile(&raw).unwrap()["resolved"].clone()
+                };
+                let reef = resolve("--no-underwater-habitats --ocean-life --ocean-reef --coastal-habitat --rocky-reef --reef-materials --water-optics --dive-daylight --dive-detail");
+                for layer in ["ocean-life", "ocean-reef", "coastal-habitat", "rocky-reef", "reef-materials", "dive-daylight", "dive-detail"] {
+                    assert_eq!(reef[layer], true, "{mode} {layer}");
+                }
+                let dry = resolve("--underwater-habitats --no-ocean-reef");
+                assert_eq!(dry["ocean-life"], true, "{mode}");
+                for layer in ["ocean-reef", "coastal-habitat", "rocky-reef", "reef-materials", "dive-daylight", "reef-kelp", "reef-rocks"] {
+                    assert_eq!(dry[layer], false, "{mode} {layer}");
+                }
+                let shade = resolve("--underwater-habitats --no-water-optics --no-reef-kelp");
+                assert_eq!(shade["rocky-reef"], true);
+                assert_eq!(shade["dive-daylight"], false);
+                assert_eq!(shade["reef-canopy-light"], false);
+                assert_eq!(shade["reef-kelp"], false);
+            }
+        });
+    }
+
+    #[test]
     fn numeric_launch_readings_keep_native_limits_modes_and_user_data_separate() {
         crate::switch_census::isolated_test("switch_census::activation::tests::numeric_launch_readings_keep_native_limits_modes_and_user_data_separate", || {
             let inspect = |words: &str| {
