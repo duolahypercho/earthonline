@@ -239,7 +239,32 @@ impl VehicleSpec {
 fn full_lock(set: &Settings, wheelbase: f64, track_front: f64) -> f64 {
     let outer_radius = (set.turning_circle_ft * 0.3048 - set.front_tyre_width_m) / 2.0;
     let rear_radius = (outer_radius.powi(2) - wheelbase.powi(2)).max(0.0).sqrt() - track_front / 2.0;
-    wheelbase.atan2(rear_radius).min(60_f64.to_radians())
+    if rear_radius <= 0.0 { return 60_f64.to_radians(); }
+    // System atan2 differs by a bit between ARM and x86. The rack angle
+    // is part of the deterministic driving preset. Euler's arctangent
+    // series, on the smaller ratio, has successive factors below 1/2.
+    // After 60 terms the remainder is below 2^-59 of the leading term.
+    let t = wheelbase.min(rear_radius) / wheelbase.max(rear_radius);
+    let k = t * t / (1.0 + t * t);
+    let series = (1..60).rev().fold(1.0, |sum, i| {
+        1.0 + (f64::from(2 * i) / f64::from(2 * i + 1)) * k * sum
+    });
+    let angle = (t / (1.0 + t * t)) * series;
+    let lock = if wheelbase > rear_radius { std::f64::consts::FRAC_PI_2 - angle } else { angle };
+    lock.min(60_f64.to_radians())
+}
+
+#[cfg(test)]
+#[test]
+fn full_lock_matches_the_turning_circle_through_the_rack_range() {
+    let mut set = super::settings::of(Car::Sedan);
+    for i in 100..=1200 {
+        set.turning_circle_ft = f64::from(i) / 10.0;
+        let radius = (set.turning_circle_ft * 0.3048 - set.front_tyre_width_m) * 0.5;
+        let rear = (radius * radius - 2.82_f64.powi(2)).max(0.0).sqrt() - 0.79;
+        let reference = 2.82_f64.atan2(rear).min(60_f64.to_radians());
+        assert!((full_lock(&set, 2.82, 1.58) - reference).abs() <= 4.0 * f64::EPSILON);
+    }
 }
 
 /// The engine, the gearbox and the final drive.
@@ -364,6 +389,8 @@ impl Settings {
 /// Selected range, zero-based forward gear and remaining shift time at 60 Hz.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Transmission {
+    /// An automatic stays out of gear on entry until the driver touches a pedal or selects a range.
+    pub engaged: bool,
     pub reverse_selected: bool,
     pub gear: u8,
     pub shift_left: u8,

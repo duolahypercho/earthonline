@@ -99,6 +99,33 @@ fn the_default_sedan_settles_accelerates_and_brakes_on_the_flat() {
     flat_road_stop(model, 180);
 }
 
+#[test]
+fn an_automatic_waits_for_the_driver_then_creeps_when_the_brake_is_released() {
+    let mut world = CollisionWorld::new(Arc::new(KerbStreet { curb_m: 0.15 }), Arc::new(BuildingSet::empty()), 1);
+    let start = DVec3::new(-60.0, 0.0, 0.0);
+    world.load_blocking(start, 60.0);
+    let mut player = Player::new(start, 0.0);
+    let car = player.spawn_vehicle(&mut world, start.x, start.z, 0.0);
+    player.enter_vehicle(car);
+    let coast = |player: &mut Player, world: &mut CollisionWorld| {
+        for _ in 0..180 {
+            player.fixed_step(world, &StepInput::default());
+        }
+        player.vehicles[car].datum(world).z
+    };
+    let still = coast(&mut player, &mut world);
+    assert!(still.abs() < 0.02, "moved {still} m before the first input");
+    let waiting = player.state(&world);
+    player.fixed_step(&mut world, &StepInput { brake: 1.0, ..Default::default() });
+    let moving = player.state(&world);
+    let advance = coast(&mut player, &mut world) - still;
+    assert!(advance > 0.5, "crept only {advance} m on releasing the brake");
+    player.set_state(&mut world, &waiting);
+    assert!((coast(&mut player, &mut world) - still).abs() < 0.02);
+    player.set_state(&mut world, &moving);
+    assert!((coast(&mut player, &mut world) - still - advance).abs() < 0.02);
+}
+
 fn flat_road_stop(model: VehicleModel, throttle_steps: usize) {
     let mut world = CollisionWorld::new(Arc::new(KerbStreet { curb_m: 0.15 }), Arc::new(BuildingSet::empty()), 1);
     world.load_blocking(DVec3::new(-60.0, 0.0, 0.0), 150.0);

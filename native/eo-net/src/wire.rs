@@ -299,7 +299,7 @@ pub fn write_player_state(s: &PlayerState, out: &mut Vec<u8>) {
         for x in v.translation.iter().chain(v.rotation.iter()).chain(v.linvel.iter()).chain(v.angvel.iter()) {
             out.put_f32(*x);
         }
-        out.put_u8(v.sleeping as u8 | (v.handbrake as u8) << 1 | (v.transmission.reverse_selected as u8) << 2);
+        out.put_u8(v.sleeping as u8 | (v.handbrake as u8) << 1 | (v.transmission.reverse_selected as u8) << 2 | (v.transmission.engaged as u8) << 3);
         out.put_f32(v.time_since_can_sleep);
         out.put_f64(v.steer_normalized);
         for x in v.controls {
@@ -384,7 +384,7 @@ pub fn read_player_state(data: &[u8]) -> Result<PlayerState, Truncated> {
         let flags = r.u8()?;
         vehicles.push(VehicleState {
             flood_ticks: 0,
-            transmission: eo_player::vehicle::Transmission { reverse_selected: flags & 4 != 0, ..Default::default() },
+            transmission: eo_player::vehicle::Transmission { reverse_selected: flags & 4 != 0, engaged: flags & 8 != 0, ..Default::default() },
             config: VehicleConfig::default(),
             translation: [x[0], x[1], x[2]],
             rotation: [x[3], x[4], x[5], x[6]],
@@ -532,7 +532,7 @@ mod tests {
         write_player_state(&state, &mut reverse);
         assert_eq!(read_player_state(&reverse).unwrap(), state);
         state.vehicles[1].flood_ticks = 90;
-        state.vehicles[1].transmission = eo_player::vehicle::Transmission { gear: 2, shift_left: 5, reverse_selected: false };
+        state.vehicles[1].transmission = eo_player::vehicle::Transmission { gear: 2, shift_left: 5, reverse_selected: false, engaged: true };
         let mut flooded = Vec::new();
         write_player_state(&state, &mut flooded);
         assert_eq!(read_player_state(&flooded).unwrap(), state);

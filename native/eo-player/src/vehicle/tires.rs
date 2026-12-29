@@ -130,11 +130,23 @@ impl Vehicle {
         } else if chassis.is_sleeping() {
             return;
         }
-        let wind = weather.effective_wind();
-        let air = chassis.linvel() - Vector::new(wind[0] as f32, 0.0, wind[1] as f32);
-        chassis.apply_impulse(-air * (air.length() * s.aero_factor as f32 * dt), false);
+        // Still-air drag uses the car's own CdA. The weather model adds
+        // the change in headwind and the force on the wider side profile.
+        let velocity = chassis.linvel();
+        let forward = *chassis.rotation() * Vector::Z;
+        let wind_force = weather.vehicle_wind_force_n(
+            glam::DVec3::from_array(velocity.to_array().map(f64::from)),
+            glam::DVec3::from_array(forward.to_array().map(f64::from)),
+            s.width, s.height, s.length,
+        );
+        chassis.apply_impulse(-velocity * (velocity.length() * s.aero_factor as f32 * dt), false);
+        if wind_force != glam::DVec3::ZERO {
+            chassis.apply_impulse(Vector::from_array(wind_force.to_array().map(|v| v as f32)) * dt, false);
+        }
         if drive.downforce_area_m2 != [0.0; 2] {
             // Along the car, so a side wind or a slide does not press it down.
+            let wind = weather.effective_wind();
+            let air = velocity - Vector::new(wind[0] as f32, 0.0, wind[1] as f32);
             let rotation = *chassis.rotation();
             let ahead = f64::from(air.dot(rotation * Vector::Z));
             let pressure = 0.5 * drive.air_density * ahead * ahead;
@@ -152,7 +164,10 @@ impl Vehicle {
             let spin = chassis.angvel();
             let pitch = spin.dot(right);
             let most = drive.pitch_rate_max as f32;
-            if pitch.abs() > most {
+            // The collision limiter must never bleed off angular momentum
+            // in free flight, where there is no road or impact torque.
+            if pitch.abs() > most && (self.controller.wheels().iter().any(|w| w.raycast_info().is_in_contact)
+                || world.physics.narrow_phase.contact_pairs_with(self.collider).any(|p| p.total_impulse_magnitude() > 0.0)) {
                 chassis.set_angvel(spin - right * (pitch - pitch.clamp(-most, most)), false);
             }
         }
@@ -222,7 +237,7 @@ impl Vehicle {
             world.breakaway.shove(self.body, way, force.abs().min(0.6 * s.mass_kg * tuning::GRAVITY_MPS2));
         }
         // An automatic in gear with both pedals up creeps, and holds on a gentle slope.
-        if drive.automatic && !self.is_flooded() && c.throttle == 0.0 && c.brake == 0.0 && !c.handbrake && power > 0.0 {
+        if drive.automatic && self.transmission.engaged && !self.is_flooded() && c.throttle == 0.0 && c.brake == 0.0 && !c.handbrake && power > 0.0 {
             let [creep_mps, creep_mps2] = drive.creep;
             let direction = if self.transmission.reverse_selected { -1.0 } else { 1.0 };
             let short = (1.0 - direction * speed / creep_mps.max(0.1)).clamp(0.0, 1.0);
@@ -452,10 +467,19 @@ impl Vehicle {
                     (s.engine_brake_force_n * wheel_share * coast * speed_ramp) as f32;
             }
             let mut brake_imp = retarding * dt;
+            // Heavy rain continually replenishes the film. A hard stop
+            // cannot hold peak dry tread contact throughout the ABS cycle.
+            // Bound the loss by this tyre's configured sliding share.
+            if c.brake > 0.0 && !c.handbrake && drive.abs {
+                let flooded = weather.rain_film() * weather.wetness.clamp(0.0, 1.0);
+                if flooded > 0.0 {
+                    let share = 1.0 - flooded * (1.0 - drive.slide_grip_share);
+                    brake_imp = brake_imp.min(grip_x * share as f32);
+                }
+            }
             // Steering-preserving ABS: under simultaneous service braking and steering
             // at speed, hold longitudinal brake demand just shy of peak grip so lateral
-            // steering authority survives inside the friction ellipse. Straight-line
-            // emergency braking keeps 100% peak grip.
+            // steering authority survives inside the friction ellipse.
             if c.brake > 0.0 && !c.handbrake && c.steer.abs() > 1e-3 && speed.abs() > 1.5 {
                 let steer_frac = (c.steer.abs() as f32).clamp(0.0, 1.0);
                 let speed_blend = ((speed.abs() as f32 - 1.5) / 2.5).clamp(0.0, 1.0);
