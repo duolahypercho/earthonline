@@ -830,3 +830,29 @@ fn car_damage_dents_show_from_the_touch_when_cars_fold() {
     assert!(depths[touch as usize..].windows(2).all(|w| w[1] >= w[0] - 1e-9), "the dent only deepens");
     assert!(depths[(touch + 12) as usize] > 0.9 * last, "folded by 0.2 s: {} of {last}", depths[(touch + 12) as usize]);
 }
+
+#[test]
+fn car_damage_elastic_overlap_follows_the_drawn_car_and_leaves_no_crush() {
+    let mut book = DamageBook::default();
+    let permanent = dent(SEDAN, [0.0, 0.5, 2.4], DVec3::NEG_Z, 0.18, 1.4);
+    let skin = Dent { energy_j: 0.0, depth_m: 0.23, ..permanent };
+    book.put(PARKED, DamageRecord { dents: vec![permanent], ..Default::default() });
+    book.skin(BTreeMap::from([(PARKED, vec![skin])]), 1);
+    let shown = book.get(PARKED).unwrap().rev;
+    assert_eq!(book.settled(PARKED), &[permanent]);
+    assert_eq!(book.elastic_skin(PARKED), &[skin]);
+    book.rekey(PARKED, PLAYER_KEY);
+    assert!(book.elastic_skin(PARKED).is_empty());
+    assert_eq!(book.elastic_skin(PLAYER_KEY), &[skin]);
+    book.skin(BTreeMap::from([(PLAYER_KEY, vec![Dent { depth_m: 0.12, ..skin }])]), 2);
+    assert_eq!(book.elastic_skin(PLAYER_KEY)[0].depth_m, skin.depth_m - SKIN_BACK_M);
+    let releasing = book.get(PLAYER_KEY).unwrap().rev;
+    assert_ne!(releasing, shown);
+    book.skin(BTreeMap::new(), 3);
+    assert_ne!(book.get(PLAYER_KEY).unwrap().rev, releasing);
+    assert!(book.elastic_skin(PLAYER_KEY).is_empty());
+    assert_eq!(book.get(PLAYER_KEY).unwrap().dents, [permanent]);
+    book.skin(BTreeMap::from([(PLAYER_KEY, vec![skin])]), 4);
+    assert_eq!(book.repair(PLAYER_KEY).unwrap().dents, [permanent]);
+    assert!(book.elastic_skin(PLAYER_KEY).is_empty());
+}
