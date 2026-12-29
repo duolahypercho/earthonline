@@ -223,11 +223,15 @@ impl BridgeFeatures {
 
     /// The features a command line leaves on.
     pub fn from_args<S: AsRef<str>>(args: &[S]) -> Self {
+        Self::with_groups(args).0
+    }
+
+    /// Report the pass gates alongside their individual selections. An
+    /// earlier pass can suppress a later one even without its own switch.
+    pub fn with_groups<S: AsRef<str>>(args: &[S]) -> (Self, [(&'static str, bool); 6]) {
         let has = |f: &str| args.iter().any(|a| a.as_ref() == f);
-        if has("--no-bridges2") {
-            return Self::OFF;
-        }
-        let first = has("--no-bridges3");
+        let off = has("--no-bridges2");
+        let first = off || has("--no-bridges3");
         let third = first || has("--no-bridges4");
         let has3 = |f: &str| first || has(f);
         let has4 = |f: &str| third || has(f);
@@ -236,9 +240,16 @@ impl BridgeFeatures {
         let has5 = |f: &str| fourth || has(f);
         // the sixth pass (the aging): its roll-up and every earlier one.
         let fifth = fourth || has("--no-gg-aging");
+        let groups = [
+            ("bridges2", !off), ("bridges3", !first), ("bridges4", !third),
+            ("bridges5", !fourth), ("gg3-bridge", !fourth), ("gg-aging", !fifth),
+        ];
+        if off {
+            return (Self::OFF, groups);
+        }
         let has6 = |f: &str| fifth || has(f);
-        let keep = |f: &str| !args.iter().any(|a| a.as_ref() == f);
-        Self {
+        let keep = |f: &str| !has(f);
+        let selected = Self {
             scale: keep("--no-bridge-scale"),
             paint: keep("--no-bridge-paint"),
             detail: keep("--no-bridge-detail"),
@@ -269,7 +280,8 @@ impl BridgeFeatures {
             grime: !has6("--no-gg-grime"),
             underside: !has6("--no-gg-underside"),
             concrete_age: !has6("--no-gg-concrete-age"),
-        }
+        };
+        (selected, groups)
     }
 
     /// The second pass's features off (`--no-bridges3`): the first pass's output.
