@@ -288,6 +288,16 @@
   },
   {
     "features": [
+      "aniso-16x"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a compatible sampler and textured surface.",
+    "reason": "Surface textures can use higher anisotropy at shallow viewing angles.",
+    "test": "native/eo-render/src/facade.rs#aniso_16x_clamp_preserves_legacy_when_off_and_upgrades_to_16_when_on"
+  },
+  {
+    "features": [
       "ao",
       "soft-shadows"
     ],
@@ -306,6 +316,16 @@
     "condition": "Requires visible surfaces and an active bounce pass.",
     "reason": "The bounce pass can use a surface's colour when estimating indirect light.",
     "test": "native/eo-render/src/far_shadow.rs#the_bounce_colour_casters_and_gather_validate_and_off_is_the_old_code"
+  },
+  {
+    "features": [
+      "ao-chain"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check image equality with each contact and feed combination before enabling by default.",
+    "reason": "The alternate occlusion pass can keep the intermediate image on the GPU.",
+    "test": "native/eo-render/src/ao_chain/tests.rs#ao_chain_feed_and_contact_leave_the_copies_bytes_on_the_gpu"
   },
   {
     "features": [
@@ -730,6 +750,16 @@
   },
   {
     "features": [
+      "black-point-rockweed"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires both the cove and intertidal rock layers.",
+    "reason": "Rockweed follows intertidal habitat within the cove.",
+    "test": "native/eo-app/src/switch_census/activation.rs#native_launch_values_preserve_cove_dependencies_and_independent_lighting"
+  },
+  {
+    "features": [
       "blade-shading",
       "meadow-cover"
     ],
@@ -1043,6 +1073,16 @@
     "condition": "Requires the preceding bridge passes and the matching surfaces.",
     "reason": "The finish pass supplies paint, concrete and cable treatment.",
     "test": "native/eo-landmarks/tests/bridges.rs#the_fifth_pass_switches_turn_their_features_off"
+  },
+  {
+    "features": [
+      "brushed-metal"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires physical materials and a surface with the brushed finish.",
+    "reason": "Tagged metal can show directional grain and highlights.",
+    "test": "native/eo-render/tests/shader_features.rs#underground_glass_and_brushed_metal_rt_gates_validate_and_render_on_gpu"
   },
   {
     "features": [
@@ -1791,6 +1831,16 @@
   },
   {
     "features": [
+      "cascade-blend"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires adjacent active shadow cascades.",
+    "reason": "Sun shadow transitions blend at the edges of cascade ranges.",
+    "test": "native/eo-render/tests/far_shadow.rs#the_cascade_blend_changes_only_the_bands_before_the_splits"
+  },
+  {
+    "features": [
       "caused-weeds"
     ],
     "owner": "eo-props",
@@ -1861,6 +1911,26 @@
     "condition": "Check a calm shore, a windy sea and a wet street across a camera cut.",
     "reason": "Long reflected paths and a moving surface affect stability and brightness.",
     "test": "native/eo-render/src/long_reflections.rs#long_reflections_is_off_unless_asked_and_the_last_word_wins"
+  },
+  {
+    "features": [
+      "cinematic-shaders"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the corresponding full render passes.",
+    "reason": "The play look requests the cinematic shader variants.",
+    "test": "native/eo-render/tests/game_cinematic_shaders.rs#game_cinematic_all_shaders_validate_with_naga"
+  },
+  {
+    "features": [
+      "cinematic-surfaces"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Review daytime and covered surfaces together.",
+    "reason": "The alternative surface response shares the camera and ground pipeline.",
+    "test": "native/eo-render/src/cine_post.rs#cinematic_surfaces_are_opt_in_and_off_wins"
   },
   {
     "features": [
@@ -2164,6 +2234,17 @@
   },
   {
     "features": [
+      "cluster-fit",
+      "pool-return"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check cluster coverage and local light return near district boundaries before enabling either.",
+    "reason": "Alternate source light filtering and reflected light remain selectable together or separately.",
+    "test": "native/eo-render/src/hlod_lights.rs#pool_return_and_cluster_fit_validate_and_leave_the_off_text_alone"
+  },
+  {
+    "features": [
       "cluster-geometry"
     ],
     "owner": "eo-render",
@@ -2181,6 +2262,16 @@
     "condition": "Check silhouettes, holes and history after camera cuts and page eviction.",
     "reason": "An occlusion decision can hide a cluster for a whole view.",
     "test": "native/eo-render/src/pbr_pipeline.rs#switches_default_off_and_last_given_wins"
+  },
+  {
+    "features": [
+      "cluster-models"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires cluster drawing, a compatible model and a supported profile.",
+    "reason": "The native cluster path can include authored model geometry.",
+    "test": "native/eo-app/src/switch_census/activation.rs#native_launch_values_preserve_cove_dependencies_and_independent_lighting"
   },
   {
     "features": [
@@ -2272,6 +2363,16 @@
     "condition": "",
     "reason": "Local shadows follow the selected light path. The traced pass can replace the screen term.",
     "test": "native/eo-render/src/shade_fix.rs#city_drops_the_contact_term_only_under_the_traced_shadow"
+  },
+  {
+    "features": [
+      "contact-visibility"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check contact edges with and without traced shadows.",
+    "reason": "The alternate visibility correction is available for evaluating contact shadows.",
+    "test": "native/eo-app/src/main.rs#contact_visibility_leaves_rt_contact_alone"
   },
   {
     "features": [
@@ -2406,6 +2507,18 @@
     "condition": "Requires a water surface over a mapped shallow bed.",
     "reason": "Daylight reaching the shallow bed depends on water depth.",
     "test": "native/eo-render/tests/water.rs#cove_bed_daylight_keeps_the_measured_vertical_loss_across_the_waterline"
+  },
+  {
+    "features": [
+      "cove-detail",
+      "cove-pile-contact",
+      "cove-sediment"
+    ],
+    "owner": "eo-water",
+    "decision": "conditional",
+    "condition": "Requires a supported cove. Contact also needs piles at the water line.",
+    "reason": "Shallow water detail includes sediment and contact with support piles.",
+    "test": "native/eo-app/src/switch_census/activation.rs#native_launch_values_preserve_cove_dependencies_and_independent_lighting"
   },
   {
     "features": [
@@ -2846,6 +2959,26 @@
   },
   {
     "features": [
+      "dome-env"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the environment lighting pass.",
+    "reason": "The sky dome supplies background colour to indirect lighting.",
+    "test": "native/eo-look/src/lib.rs#the_dome_env_keeps_the_light_and_takes_the_painted_colour"
+  },
+  {
+    "features": [
+      "dome-yield"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the sky dome and indirect lighting.",
+    "reason": "Sky dome intensity follows its own play control.",
+    "test": "native/eo-app/src/switch_census/activation.rs#native_launch_values_preserve_cove_dependencies_and_independent_lighting"
+  },
+  {
+    "features": [
       "draw-ranges",
       "gg3-perf"
     ],
@@ -2927,6 +3060,16 @@
   },
   {
     "features": [
+      "drop-replaced-light"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Verify materials with and without replacements in the same scene.",
+    "reason": "This path drops old lighting only for lists fully covered by their replacements.",
+    "test": "native/eo-render/src/city_bins/old_light/tests.rs#drop_replaced_light_leaves_out_only_the_lists_without_a_shader"
+  },
+  {
+    "features": [
       "dry-ground"
     ],
     "owner": "eo-landmarks",
@@ -2957,6 +3100,16 @@
     "condition": "Compare fixed views before sunset and through dusk, with clear and clouded sky.",
     "reason": "Twilight depends on the sun elevation and the active cloud layer.",
     "test": "native/eo-render/src/natural_sky.rs#natural_sky_dusk_follows_the_twilight_and_leaves_day_and_night"
+  },
+  {
+    "features": [
+      "dynamic-lighting"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Individual light controls and renderer support determine which contributions run.",
+    "reason": "The selected play profile requests lights that respond to the scene.",
+    "test": "native/eo-app/src/main.rs#dynamic_lighting_is_independent_and_respects_overrides"
   },
   {
     "features": [
@@ -3179,6 +3332,16 @@
   },
   {
     "features": [
+      "far-filter"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a visible distant city layer.",
+    "reason": "The far city uses its own surface filter.",
+    "test": "native/eo-render/src/hlod.rs#the_far_filter_composes_and_is_as_before_without_it"
+  },
+  {
+    "features": [
       "far-glass",
       "far-windows",
       "tower-panels"
@@ -3211,6 +3374,16 @@
     "condition": "Check a moving approach from the shore at noon and night with each distance layer isolated.",
     "reason": "Near and far geometry must preserve the same surface and light identity.",
     "test": "native/eo-render/src/far_wear.rs#the_far_shader_validates_with_the_switches_off_and_on"
+  },
+  {
+    "features": [
+      "far-lamp-photometry"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Keep the compatibility spelling inactive until there is a verified replacement.",
+    "reason": "The former lamp distance law has no active shader consumer.",
+    "test": "native/eo-render/src/hlod_lights.rs#switch_states_validate_at_1_and_4_samples"
   },
   {
     "features": [
@@ -3331,6 +3504,17 @@
     "condition": "Requires compatible terrain data for the region.",
     "reason": "Distant terrain loads alongside the local world.",
     "test": "native/eo-app/src/switch_census/activation.rs#sky_scans_and_terrain_stay_disabled_after_presets_and_saved_settings"
+  },
+  {
+    "features": [
+      "fast-ray-structures",
+      "trusted-loops"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Require device-specific comparison and rendering validation.",
+    "reason": "These independent pipeline settings change the strategy for preparing shaders or ray geometry.",
+    "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
   },
   {
     "features": [
@@ -3968,6 +4152,16 @@
     "condition": "Compare a fully equipped model with its plain fallback at each detail level.",
     "reason": "Material import, map use and compression have separate prerequisites.",
     "test": "native/eo-app/src/quality.rs#advanced_pbr_is_opt_in_and_reversible"
+  },
+  {
+    "features": [
+      "god-rays"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires daytime sunlight with a visible atmospheric path.",
+    "reason": "Bright sunlight can produce occluded rays.",
+    "test": "native/eo-render/tests/lit_fog.rs#daytime_god_rays_occlude_behind_tower_and_respect_kill_switch"
   },
   {
     "features": [
@@ -4690,6 +4884,16 @@
   },
   {
     "features": [
+      "idle-lamp-maps-rest"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check transitions between moving sources and a stationary scene.",
+    "reason": "An unchanged light map may be reused on a later frame.",
+    "test": "native/eo-render/src/lamp_maps_rest/tests.rs#idle_lamp_maps_rest_is_off_until_named"
+  },
+  {
+    "features": [
       "indirect-validation"
     ],
     "owner": "eo-render",
@@ -4697,6 +4901,16 @@
     "condition": "",
     "reason": "The renderer checks each indirect draw against the bound buffers.",
     "test": "native/eo-render/src/indirect_calls/tests.rs#every_indirect_argument_is_checked_against_what_is_bound"
+  },
+  {
+    "features": [
+      "indoor-finish"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires eligible interior surfaces.",
+    "reason": "Indoor surface finishing follows the selected play profile.",
+    "test": "native/eo-render/src/indoor_finish.rs#indoor_finish_follows_the_last_switch"
   },
   {
     "features": [
@@ -4728,6 +4942,16 @@
     "condition": "Compare light on the doorway, the street outside and a deck above.",
     "reason": "Interior influence must stop at the room boundary.",
     "test": "native/eo-render/src/cine_post.rs#a_rooms_reach_leaves_the_street_and_the_deck"
+  },
+  {
+    "features": [
+      "indoor-white"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires white balance and a room with local illumination.",
+    "reason": "The camera can adapt to warm lamps in an interior.",
+    "test": "native/eo-render/src/indoor_white.rs#the_switch_is_opt_in_and_the_last_one_wins"
   },
   {
     "features": [
@@ -4842,6 +5066,17 @@
     "decision": "conditional",
     "condition": "Requires a device with residency set support.",
     "reason": "The renderer retains the resources used by the active scene.",
+    "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "keep-sun-pages",
+      "shadow-draw-bounds"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Verify the light view and culling limits after camera and sun changes.",
+    "reason": "The shadow path can retain unchanged pages and limit draws to occupied ranges.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
   },
   {
@@ -4977,6 +5212,17 @@
   },
   {
     "features": [
+      "lab-smoke",
+      "shader-lab"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Shader diagnostics run only on explicit request.",
+    "test": "native/eo-app/src/shader_lab.rs#shader_lab_switches_are_opt_in"
+  },
+  {
+    "features": [
       "lake-gusts"
     ],
     "owner": "eo-water",
@@ -4998,6 +5244,16 @@
     "condition": "Requires matching light sources or reflective surfaces and the relevant weather conditions.",
     "reason": "The lighting preset requests local light, wet reflections and signal effects independently.",
     "test": "native/eo-app/src/quality.rs#pillar_4b_cli_switches_and_high_hyper_night_wet_alignment"
+  },
+  {
+    "features": [
+      "lamp-glow"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a visible powered fixture and the corresponding draw pass.",
+    "reason": "Light fixture faces glow at night and appear in reflections.",
+    "test": "native/eo-render/src/cloud_form.rs#a_lamp_glow_is_zero_at_its_quad_edge"
   },
   {
     "features": [
@@ -5476,6 +5732,17 @@
   },
   {
     "features": [
+      "light-balance",
+      "shade-fix"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Review both the photoreal profile and explicit individual overrides.",
+    "reason": "The photoreal profile can request surface light and canopy corrections independently.",
+    "test": "native/eo-app/src/switch_census/activation.rs#lighting_groups_preserve_overrides_and_expose_the_actual_trace_requests"
+  },
+  {
+    "features": [
       "light-field"
     ],
     "owner": "eo-render",
@@ -5483,6 +5750,26 @@
     "condition": "Requires ray queries and a supported receiver.",
     "reason": "The runtime light field supplies indirect light.",
     "test": "native/eo-app/src/main.rs#light_field_brings_its_parts_and_drops_the_volume"
+  },
+  {
+    "features": [
+      "light-field-link-history"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Requires the cache and a review of moving receivers and camera cuts.",
+    "reason": "The indirect light cache can retain a history across updates.",
+    "test": "native/eo-render/src/light_field/history/tests.rs#light_field_link_history_needs_the_switch_and_the_native_cache"
+  },
+  {
+    "features": [
+      "light-samples"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Sampling linear light and display values requires an explicit diagnostic request.",
+    "test": "native/eo-render/src/light_samples.rs#light_samples_display_preserves_linear_hdr_highlights_and_shadows"
   },
   {
     "features": [
@@ -5669,6 +5956,16 @@
   },
   {
     "features": [
+      "lumen"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a supported scene and at least one enabled consumer. Each member has a separate override.",
+    "reason": "The native lighting group activates its available indirect light consumers.",
+    "test": "native/eo-app/src/flags/lumen.rs#lighting_controls_lumen_inherits_registration_only_for_a_live_consumer_request"
+  },
+  {
+    "features": [
       "lumen-adaptive-probes"
     ],
     "owner": "eo-render",
@@ -5773,6 +6070,28 @@
     "condition": "Requires a supported lighting path and scene sources.",
     "reason": "The surface cache stores lighting samples and invalidates retired geometry.",
     "test": "native/eo-render/src/lumen/scene.rs#lumen_surface_cache_retires_reused_slots_and_invalid_bounds"
+  },
+  {
+    "features": [
+      "luminaires"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires light sources with visible fixtures.",
+    "reason": "The light passes draw visible emitters.",
+    "test": "native/eo-render/src/garage_lights.rs#the_light_passes_take_the_luminaires"
+  },
+  {
+    "features": [
+      "luminance-view",
+      "one-lux-scale",
+      "true-dark"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Light inspection modes expose exposure, scale and the effect of suppressing unaccounted sources.",
+    "test": "native/eo-app/src/switch_census/activation.rs#lighting_groups_preserve_overrides_and_expose_the_actual_trace_requests"
   },
   {
     "features": [
@@ -6067,6 +6386,16 @@
   },
   {
     "features": [
+      "mirror-shell-late"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check moving reflections around vehicle silhouettes and glazing.",
+    "reason": "The alternate timing for mirror shells remains available for testing.",
+    "test": "native/eo-render/src/ray_guards_tests.rs#mirror_shell_late_rests_on_opaque_vehicles"
+  },
+  {
+    "features": [
       "mirrored-windows"
     ],
     "owner": "eo-render",
@@ -6094,6 +6423,36 @@
     "condition": "",
     "reason": "Separate levels for rigid opaque models remain an explicit experiment.",
     "test": "native/eo-render/src/model_lods/tests.rs#model_lods_rows_only_for_still_opaque_models_and_their_own_vertices"
+  },
+  {
+    "features": [
+      "models"
+    ],
+    "owner": "eo-assets",
+    "decision": "conditional",
+    "condition": "Requires a registered model with valid geometry and provenance.",
+    "reason": "Native loaders admit authored models during a normal launch.",
+    "test": "native/eo-app/src/switch_census/activation.rs#native_launch_values_preserve_cove_dependencies_and_independent_lighting"
+  },
+  {
+    "features": [
+      "motion-blur"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires motion information and an enabled finish pass.",
+    "reason": "Motion blur uses the selected camera settings.",
+    "test": "native/eo-render/src/motion_blur.rs#motion_blur_shader_validates_and_uniform_matches"
+  },
+  {
+    "features": [
+      "motion-vectors"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a pass that consumes motion vectors.",
+    "reason": "The renderer can supply motion information to temporal passes.",
+    "test": "native/eo-render/src/sky.rs#motion_vectors_reactive_taa_suppresses_specular_fireflies_and_validates"
   },
   {
     "features": [
@@ -6289,6 +6648,16 @@
   },
   {
     "features": [
+      "night-photometry"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a lit night scene.",
+    "reason": "Light intensity and fog treatment follow the night profile.",
+    "test": "native/eo-app/src/ui.rs#night_photometry_toggle_off_resets_lit_fog_and_ui_takes_volumetrics_switches"
+  },
+  {
+    "features": [
       "npc-behavior",
       "npc-live-motion",
       "npc-realism"
@@ -6432,6 +6801,16 @@
     "condition": "Ocean life is active over a reef.",
     "reason": "Reef populations depend on the local depth and exposure.",
     "test": "native/eo-render/src/ocean_life/reef_life.rs#the_reef_grows_its_species_by_facing_and_depth"
+  },
+  {
+    "features": [
+      "office-floors"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires compatible windows and a supported lighting profile.",
+    "reason": "The building lighting model can show occupied office floors.",
+    "test": "native/eo-app/src/quality.rs#pillar_4b_cli_switches_and_high_hyper_night_wet_alignment"
   },
   {
     "features": [
@@ -7386,6 +7765,16 @@
   },
   {
     "features": [
+      "photo-finish"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the selected camera path and a supported quality level.",
+    "reason": "The upper play profiles include camera finishing.",
+    "test": "native/eo-app/src/quality.rs#the_photo_finish_comes_with_high_and_hyper_and_its_switch_wins"
+  },
+  {
+    "features": [
       "photo-tonemap"
     ],
     "owner": "eo-render",
@@ -7916,6 +8305,16 @@
   },
   {
     "features": [
+      "probe-aim-rays"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Requires the probe ray path. Verify energy conservation on active and changing scenes.",
+    "reason": "A probe can bias new samples toward directions it saw earlier.",
+    "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
       "probe-class-turns",
       "probe-direction-jitter",
       "probe-direction-r2",
@@ -7945,6 +8344,16 @@
   },
   {
     "features": [
+      "procedural-aa"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a compatible surface shader.",
+    "reason": "Analytic edge smoothing applies to procedural details.",
+    "test": "native/eo-app/src/quality.rs#aa2_aniso16x_cmaa2_ssaa_and_procedural_aa_switches_and_tiers"
+  },
+  {
+    "features": [
       "procedural-signs"
     ],
     "owner": "eo-street",
@@ -7962,6 +8371,16 @@
     "condition": "Requires the prop library and placed items.",
     "reason": "Players can collide with street furniture and parked cars in loaded tiles.",
     "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
+      "prop-far-shadow"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires visible props in the far map.",
+    "reason": "Street props beyond nearby shadow cascades can use the far sun map.",
+    "test": "native/eo-app/src/switch_census/activation.rs#lighting_groups_preserve_overrides_and_expose_the_actual_trace_requests"
   },
   {
     "features": [
@@ -8151,6 +8570,16 @@
   },
   {
     "features": [
+      "rcas"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an active postprocessing path.",
+    "reason": "Image sharpening follows the reconstruction pass.",
+    "test": "native/eo-render/src/cine_post.rs#pillar5_bloom_rcas_and_photo_mode_shaders_validate"
+  },
+  {
+    "features": [
       "real-paving"
     ],
     "owner": "eo-render",
@@ -8158,6 +8587,16 @@
     "condition": "",
     "reason": "Use the measured paving treatment when comparing street layouts.",
     "test": "native/eo-render/src/street_pbr.rs#real_paving_shaders_validate_on_and_off"
+  },
+  {
+    "features": [
+      "real-sun"
+    ],
+    "owner": "eo-look",
+    "decision": "optional",
+    "condition": "",
+    "reason": "An explicit launch can use the solar position for a selected instant.",
+    "test": "native/eo-look/src/light_truth.rs#the_switches_parse"
   },
   {
     "features": [
@@ -8188,6 +8627,17 @@
     "condition": "",
     "reason": "The interactive world clock follows elapsed time so escalator steps move with the rider.",
     "test": "native/eo-app/src/switch_census/activation.rs#collision_and_presence_choices_follow_the_selected_world_and_launch_mode"
+  },
+  {
+    "features": [
+      "realtime-gi",
+      "unified-gi"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "A group can be active while individual members are disabled. Actual tracing requires a compatible adapter.",
+    "reason": "The play profile requests the real-time indirect lighting groups.",
+    "test": "native/eo-app/src/switch_census/activation.rs#lighting_groups_preserve_overrides_and_expose_the_actual_trace_requests"
   },
   {
     "features": [
@@ -8311,6 +8761,16 @@
     "condition": "Check identity across streaming and the fallback on a clean installation.",
     "reason": "Variant selection requires fitted population data.",
     "test": "native/eo-app/src/quality.rs#resident_variants_require_a_fitted_population"
+  },
+  {
+    "features": [
+      "restir-di"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires ray support and a usable direct light list.",
+    "reason": "The renderer requests direct light sampling from the active scene.",
+    "test": "native/eo-render/src/restir_di.rs#restir_di_wgsl_validates_and_struct_layouts_match"
   },
   {
     "features": [
@@ -8571,6 +9031,16 @@
   },
   {
     "features": [
+      "rough-mips"
+    ],
+    "owner": "eo-assets",
+    "decision": "conditional",
+    "condition": "Requires registered surface maps.",
+    "reason": "Scanned surface caches distinguish roughness-aware mip levels.",
+    "test": "native/eo-assets/src/cc0.rs#rough_mips_flag_branches_cache_key"
+  },
+  {
+    "features": [
       "rt-canopy",
       "rt-emissive-bounce",
       "rt-underground"
@@ -8590,6 +9060,16 @@
     "condition": "Requires a traced scene and eligible nearby surfaces.",
     "reason": "Ray contact remains an independent lighting option.",
     "test": "native/eo-app/src/main.rs#contact_visibility_leaves_rt_contact_alone"
+  },
+  {
+    "features": [
+      "rt-dynamic-lights"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires local ray lighting and a compatible tracing path.",
+    "reason": "Moving emitters join the traced light list when a consumer requests it.",
+    "test": "native/eo-render/src/rt_dynamic_lights.rs#switch_resolution_defaults_off_and_honors_auto_and_kill_switches"
   },
   {
     "features": [
@@ -8662,6 +9142,16 @@
     "condition": "Requires ray-traced indirect light or reflections and a compatible device.",
     "reason": "Traced light can use the selected refinement.",
     "test": "native/eo-app/src/play.rs#the_market_and_rt_refine_are_on_in_play_and_its_shading_stays_opt_in"
+  },
+  {
+    "features": [
+      "rt-screen-trace"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an active ray GI request and renderer support.",
+    "reason": "The indirect lighting path can check screen space before tracing against geometry.",
+    "test": "native/eo-app/src/switch_census/activation.rs#lighting_groups_preserve_overrides_and_expose_the_actual_trace_requests"
   },
   {
     "features": [
@@ -8906,6 +9396,16 @@
   },
   {
     "features": [
+      "shafts"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a compatible sky and atmospheric lighting.",
+    "reason": "Volumetric light shafts follow the lighting and weather controls.",
+    "test": "native/eo-app/src/play.rs#play_accepts_volumetrics_switches_and_weather_marine"
+  },
+  {
+    "features": [
       "sharc"
     ],
     "owner": "eo-render",
@@ -8964,6 +9464,16 @@
     "condition": "Requires a compatible cache and eligible shop data.",
     "reason": "Prepared shop lighting can be reused across launches.",
     "test": "native/eo-app/src/main.rs#the_shop_light_cache_switch_parses"
+  },
+  {
+    "features": [
+      "shop-luminance"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check a furnished shop against its exterior at several exposures.",
+    "reason": "The shop lighting calibration remains available for comparison.",
+    "test": "native/eo-render/src/night_windows_tests.rs#shop_luminance_room_at_table_level"
   },
   {
     "features": [
@@ -9142,6 +9652,16 @@
   },
   {
     "features": [
+      "source-lighting"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a supported profile and a loaded source.",
+    "reason": "Scene emitters register their positions and light output.",
+    "test": "native/eo-app/src/models.rs#source_lighting_registration_retains_practicals_across_async_arrivals"
+  },
+  {
+    "features": [
       "spawn"
     ],
     "owner": "eo-app",
@@ -9182,6 +9702,16 @@
   },
   {
     "features": [
+      "split-finish"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the matching worker and frame submission path.",
+    "reason": "The measured profile requests worker completion of command buffers.",
+    "test": "native/eo-app/src/switch_census/overrides.rs#play_overrides_reach_the_selected_subsystem"
+  },
+  {
+    "features": [
       "ssr"
     ],
     "owner": "eo-render",
@@ -9219,6 +9749,16 @@
     "condition": "Requires the applicable reflection buffers.",
     "reason": "Materials use the selected reflection stabilization.",
     "test": "native/eo-app/src/main.rs#physical_materials_defaults_and_overrides_reach_every_viewer"
+  },
+  {
+    "features": [
+      "stable-shadows"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Check temporal motion through cascade transitions.",
+    "reason": "The optional shadow treatment stabilizes soft sunlight as the view moves.",
+    "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
   },
   {
     "features": [
@@ -9954,6 +10494,16 @@
   },
   {
     "features": [
+      "trace-authored"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires ray hardware, registered geometry and an active traced pass.",
+    "reason": "Authored surfaces can participate in the native ray scene.",
+    "test": "native/eo-render/src/rt_scene.rs#trace_authored_distinguishes_uv0_masks_from_blended_panes_and_glass_transmittance"
+  },
+  {
+    "features": [
       "traced-cache-any-hit"
     ],
     "owner": "eo-render",
@@ -10091,6 +10641,16 @@
     "condition": "A train is visible.",
     "reason": "Apply the train finish independently of the station.",
     "test": "native/eo-app/src/play/train_view.rs#train_finish_can_be_isolated_without_changing_the_station_lights"
+  },
+  {
+    "features": [
+      "train-platform-light"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires eligible trains or platforms. The last spelling supplied takes precedence.",
+    "reason": "The platform name and rail lighting name control the same light path.",
+    "test": "native/eo-app/src/play/train_view.rs#train_platform_light_is_opt_in_and_respects_overrides"
   },
   {
     "features": [
@@ -10336,6 +10896,16 @@
     "condition": "Compare braking and steady lights on wet asphalt and dry pavement.",
     "reason": "Reflected streaks must follow the light and the wet patch.",
     "test": "native/eo-render/src/true_streaks.rs#a_stop_lamps_streak_is_short_and_faint_on_a_damp_road"
+  },
+  {
+    "features": [
+      "tsr"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires usable motion history and a compatible render resolution.",
+    "reason": "The play profile requests temporal reconstruction.",
+    "test": "native/eo-render/tests/tsr.rs#tsr_and_drs_default_off_and_medium_shader_text_unchanged"
   },
   {
     "features": [
@@ -10622,6 +11192,16 @@
   },
   {
     "features": [
+      "virtual-geometry"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires supported geometry and a compatible draw path.",
+    "reason": "Geometry can stream through the native cluster path.",
+    "test": "native/eo-app/src/cluster_scene.rs#virtual_geometry_follows_play_and_respects_explicit_modes"
+  },
+  {
+    "features": [
       "virtual-shadow-maps"
     ],
     "owner": "eo-render",
@@ -10632,6 +11212,17 @@
   },
   {
     "features": [
+      "virtual-texturing",
+      "virtual-texturing-city"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires virtual texture support and a compatible material source.",
+    "reason": "The play profile requests paged materials for eligible surfaces.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#virtual_texturing_requires_an_explicit_launch_and_respects_rollback"
+  },
+  {
+    "features": [
       "virtual-texturing-cache"
     ],
     "owner": "eo-render",
@@ -10639,6 +11230,16 @@
     "condition": "Requires virtual texturing, a source scan and a cache directory.",
     "reason": "Virtual scan pages can load from the selected cache and be rebuilt on request.",
     "test": "native/eo-app/src/switch_census/activation.rs#ground_and_frame_options_follow_the_model_builders_and_cache_roots"
+  },
+  {
+    "features": [
+      "visible-bounce"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Compare covered and open surfaces with the same light sources.",
+    "reason": "Bounce visibility follows the enabled ground transport path or a direct override.",
+    "test": "native/eo-app/src/switch_census/activation.rs#lighting_groups_preserve_overrides_and_expose_the_actual_trace_requests"
   },
   {
     "features": [
@@ -10672,6 +11273,16 @@
   },
   {
     "features": [
+      "vsm-compact-receivers"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires virtual shadows and a supported receiver pass.",
+    "reason": "The virtual shadow path can compact receiver data.",
+    "test": "native/eo-app/src/main.rs#virtual_shadow_maps_are_explicit_even_in_the_play_look"
+  },
+  {
+    "features": [
       "vsync"
     ],
     "owner": "eo-app",
@@ -10679,6 +11290,16 @@
     "condition": "",
     "reason": "The display asks for synchronized presentation unless the player disables it.",
     "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
+  },
+  {
+    "features": [
+      "vt-expanded-sources"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires virtual texturing and an eligible source.",
+    "reason": "Additional material sources can contribute pages.",
+    "test": "native/eo-render/src/pbr_pipeline.rs#switches_default_off_and_last_given_wins"
   },
   {
     "features": [
@@ -10700,6 +11321,16 @@
     "condition": "Requires an active virtual texture cache and a compatible surface pass.",
     "reason": "Texture page selection can use the resolved table and feedback from visible surfaces.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "vt-split-feedback"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the virtual texture feedback path.",
+    "reason": "The renderer can collect page requests separately from drawing.",
+    "test": "native/eo-app/src/play/play_look_tests.rs#vt_split_feedback_is_independent_and_last_switch_wins"
   },
   {
     "features": [
@@ -11170,5 +11801,15 @@
     "condition": "Check both decks for clearance, seams and light leaks.",
     "reason": "The surveyed section supplies the shape for its lighting and smooth vault.",
     "test": "native/eo-app/src/switch_census/activation.rs#street_surfaces_bridge_parts_and_tunnel_lighting_follow_their_builders"
+  },
+  {
+    "features": [
+      "z-stabilize"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Applies to tagged surfaces within the depth tolerance.",
+    "reason": "Surface priorities stabilize depth where geometry overlaps.",
+    "test": "native/eo-render/src/look.rs#z_stabilize_rank_hierarchy_and_shaders_validate_in_naga_and_msl"
   }
 ]
