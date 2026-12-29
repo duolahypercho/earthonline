@@ -46,6 +46,15 @@ pub fn enabled() -> u8 {
     *FLAGS_ON.get_or_init(|| parse(std::env::args()))
 }
 
+/// Evaluate a candidate launch without initializing the process-wide mask.
+/// The transport group stays available while any component is enabled.
+pub fn launch_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> + use<> {
+    let mask = parse(args.iter().cloned());
+    FLAGS.into_iter().map(move |(off, bits)| {
+        (off.trim_start_matches("--no-"), mask & bits != 0)
+    })
+}
+
 /// Linear finite-depth orbital transfer from the surface to a point d metres
 /// below it. Evaluate cosh and sinh ratios in decaying exponentials even in
 /// very deep water. The vertical velocity vanishes at the bed.
