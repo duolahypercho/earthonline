@@ -298,6 +298,16 @@
   },
   {
     "features": [
+      "auto-exposure-v2"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the corresponding camera and exposure path.",
+    "reason": "The exposure controller can respond to the visible scene including tunnel interiors.",
+    "test": "native/eo-render/src/cine_post.rs#auto_exposure_v2_and_bore_awareness_terms_hold"
+  },
+  {
+    "features": [
       "auto-lod",
       "screen-cull"
     ],
@@ -507,6 +517,19 @@
   },
   {
     "features": [
+      "bench",
+      "check-budget",
+      "check-max",
+      "occlusion-check"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Benchmarks, timing verdicts and the separate visibility comparison are explicit diagnostic runs.",
+    "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
+  },
+  {
+    "features": [
       "bevel-free-edges",
       "pcg-opening-trim",
       "stucco-storey-heights"
@@ -586,6 +609,37 @@
     "condition": "",
     "reason": "A supplied authoring camera is an explicit way to inspect a saved view.",
     "test": "native/eo-app/src/switch_census/activation.rs#fresh_profiles_separate_mode_requests_from_resolved_controls"
+  },
+  {
+    "features": [
+      "bloom"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Applies when the selected quality and camera use the glow pass.",
+    "reason": "The camera spreads light from bright pixels.",
+    "test": "native/eo-render/src/cine_post.rs#pillar5_bloom_rcas_and_photo_mode_shaders_validate"
+  },
+  {
+    "features": [
+      "bloom-date"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a seasonal scrub survey.",
+    "reason": "The seasonal planting window follows the documented flowering dates.",
+    "test": "native/eo-landmarks/src/vegetation.rs#round_three_switches_follow_the_command_line"
+  },
+  {
+    "features": [
+      "bloom-karis",
+      "taa-polish"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Applies to bloom and temporal antialiasing respectively where those passes run.",
+    "reason": "The camera profile selects bright sample filtering and temporal refinement.",
+    "test": "native/eo-app/src/quality.rs#pillar_5_camera_post_switches_and_tiers"
   },
   {
     "features": [
@@ -700,6 +754,16 @@
     "condition": "Measure neutral and coloured casters under the same illumination.",
     "reason": "Bounce colour affects nearby receivers.",
     "test": "native/eo-render/src/far_shadow.rs#the_bounce_colour_casters_and_gather_validate_and_off_is_the_old_code"
+  },
+  {
+    "features": [
+      "bounded-draws"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Bounded draws are a separate device comparison.",
+    "test": "native/eo-app/src/main.rs#bounded_draws_are_opt_in_and_the_off_switch_wins"
   },
   {
     "features": [
@@ -869,6 +933,16 @@
     "condition": "Check a narrow corner, a crossing and an open plaza with the same clock.",
     "reason": "Pedestrian density must respect available walking space.",
     "test": "native/eo-sim/tests/crowd.rs#busy_streets_know_the_crooked_block_and_the_shop_streets"
+  },
+  {
+    "features": [
+      "cache"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The player can rebuild through the normal cache directory or turn off disk caching for a session.",
+    "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
   },
   {
     "features": [
@@ -1417,6 +1491,16 @@
   },
   {
     "features": [
+      "cine-camera"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the corresponding camera postprocessing path.",
+    "reason": "The camera profile supplies the combined lens settings.",
+    "test": "native/eo-app/src/main.rs#all_26_canonical_feature_groups_parse_and_expand"
+  },
+  {
+    "features": [
       "cinematic-reflections",
       "long-reflections",
       "wind-slopes"
@@ -1558,6 +1642,16 @@
   },
   {
     "features": [
+      "close-camera"
+    ],
+    "owner": "eo-player",
+    "decision": "conditional",
+    "condition": "Applies to the close third-person view.",
+    "reason": "The on-foot chase camera opens up as the player moves faster.",
+    "test": "native/eo-player/src/camera.rs#close_camera_opens_up_with_speed_and_returns_to_walking"
+  },
+  {
+    "features": [
       "cloud-depth-haze",
       "cumulus"
     ],
@@ -1628,6 +1722,16 @@
     "condition": "Requires turf and foliage light on an eligible patch.",
     "reason": "Grass clumps use the local turf material and foliage shading.",
     "test": "native/eo-app/src/play.rs#clump_sward_is_default_in_play_and_opt_in_in_plain_captures"
+  },
+  {
+    "features": [
+      "cluster-cache"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires caching and a clustered draw path with a single scene.",
+    "reason": "A startup cluster cook can use previously built geometry pages.",
+    "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
   },
   {
     "features": [
@@ -1789,6 +1893,17 @@
     "condition": "A local traffic source includes an eligible route.",
     "reason": "Run corridor traffic on the corresponding mapped approaches.",
     "test": "native/eo-app/src/agents/corridor.rs#bridge_traffic_rides_the_deck_at_the_counted_flow"
+  },
+  {
+    "features": [
+      "count-emulation",
+      "indirect-count"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "The adapter chooses the count path and emulation is only used when needed.",
+    "reason": "The renderer requests device draw counts with the existing emulation path available.",
+    "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
   },
   {
     "features": [
@@ -3035,6 +3150,17 @@
   },
   {
     "features": [
+      "golden-gate-park",
+      "golden-gate-park-all"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a mapped site with its landmark data.",
+    "reason": "The play map loads the site and its independent layers. The all switch groups those choices.",
+    "test": "native/eo-app/src/main.rs#golden_gate_park_all_expands_respects_overrides_and_keeps_defaults_unchanged"
+  },
+  {
+    "features": [
       "golden-gate-road-landings",
       "golden-gate-safety-railing",
       "golden-gate-toll-canopy",
@@ -3568,6 +3694,26 @@
   },
   {
     "features": [
+      "hyper-tonemap"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the matching tone mapping path.",
+    "reason": "The camera can select the extended highlight response.",
+    "test": "native/eo-render/src/cine_post.rs#hyper_tonemap_defaults_off_and_validates_wgsl_with_and_without_anamorphic"
+  },
+  {
+    "features": [
+      "indirect-validation"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The renderer checks each indirect draw against the bound buffers.",
+    "test": "native/eo-render/src/indirect_calls/tests.rs#every_indirect_argument_is_checked_against_what_is_bound"
+  },
+  {
+    "features": [
       "indoor-lamp-table",
       "lamps-stay-on-their-storey"
     ],
@@ -3576,6 +3722,16 @@
     "condition": "Requires lamps assigned to registered rooms and floors.",
     "reason": "The room light list respects storey boundaries.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "indoor-meter"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an indoor camera volume.",
+    "reason": "The meter follows a transition across a doorway without an abrupt exposure step.",
+    "test": "native/eo-render/src/indoor_meter.rs#a_door_is_no_step_whichever_way_one_looks"
   },
   {
     "features": [
@@ -3804,6 +3960,17 @@
     "condition": "Inspect a mirror and a rough floor under a single lamp.",
     "reason": "A reflected source should contribute once.",
     "test": "native/eo-render/src/lamps_once.rs#lamps_once_mirrors_leave_a_rough_floor_no_spots"
+  },
+  {
+    "features": [
+      "landmarks",
+      "landmarks2"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the corresponding landmark records and scene.",
+    "reason": "Primary and secondary landmark layers load independently. Disabling the primary layer removes the park and glasshouse.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
   },
   {
     "features": [
@@ -4263,6 +4430,26 @@
     "condition": "",
     "reason": "The world trial can reuse ray hits. Normal play keeps the current lookup path.",
     "test": "native/eo-render/src/lumen/hit_regions_tests.rs#lumen_hit_cache_a_ray_that_teaches_does_not_ask_the_world_probes_tap"
+  },
+  {
+    "features": [
+      "lumen-radiance-cache"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the corresponding lighting path and ray tracing support.",
+    "reason": "Traced gathers can use the shared lighting cache.",
+    "test": "native/eo-render/src/lumen/radiance_gather_tests.rs#lumen_radiance_cache_gather_traces_after_its_tests_and_the_program_is_valid"
+  },
+  {
+    "features": [
+      "lumen-surface-cache"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires a supported lighting path and scene sources.",
+    "reason": "The surface cache stores lighting samples and invalidates retired geometry.",
+    "test": "native/eo-render/src/lumen/scene.rs#lumen_surface_cache_retires_reused_slots_and_invalid_bounds"
   },
   {
     "features": [
@@ -4770,6 +4957,17 @@
   },
   {
     "features": [
+      "occlusion",
+      "upload-ring"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The renderer requests visibility checks and the upload queue uses the staging ring.",
+    "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
+  },
+  {
+    "features": [
       "ocean-life"
     ],
     "owner": "eo-render",
@@ -5022,6 +5220,16 @@
   },
   {
     "features": [
+      "park-aaa-assets"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a mapped park or the standalone conservatory and its building library.",
+    "reason": "The site library supplies the park and conservatory models.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
       "park-aerial-ground",
       "park-materials"
     ],
@@ -5030,6 +5238,36 @@
     "condition": "Requires a mapped park and a material source for that layer.",
     "reason": "Park ground uses the registered material and overhead ground bindings.",
     "test": "native/eo-render/src/lighting.rs#park_ground_observation_bindings_follow_the_switch"
+  },
+  {
+    "features": [
+      "park-bank-flowers"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires water in a mapped park.",
+    "reason": "The bank planner places flowers on mapped shores.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
+      "park-bank-relief"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires water, the park materials and bank margins.",
+    "reason": "The terrain builder follows the waterline where a mapped margin is present.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
+      "park-bed-edges"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the garden in the park and the park materials.",
+    "reason": "Mapped beds have a turf boundary at the conservatory.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
   },
   {
     "features": [
@@ -5054,6 +5292,79 @@
   },
   {
     "features": [
+      "park-conservatory",
+      "park-flower-detail"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the conservatory record and landmark geometry.",
+    "reason": "The glasshouse and its planting can load independently of the full park.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
+      "park-cycle-alignment",
+      "park-cycle-grade"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the polo track, the street network and the relevant survey.",
+    "reason": "The oval follows the surveyed road edge. Grading also uses its verge and bank margins.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
+      "park-cycle-verge",
+      "park-margins"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a mapped park with park materials.",
+    "reason": "Mapped margins and track edges guide the ground and plants.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
+      "park-far-dedupe"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires both measured trees and a park canopy survey.",
+    "reason": "Far cards leave surveyed crowns to the park tree renderer.",
+    "test": "native/eo-app/src/props/lidar_trees.rs#park_far_dedupe_leaves_the_surveyed_park_to_its_crowns"
+  },
+  {
+    "features": [
+      "park-ground-cover"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires park materials and a surface survey.",
+    "reason": "The park uses its own ground cover field for planting and shading.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
+      "park-habitat"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a park with habitat data.",
+    "reason": "The site provides habitat records for species placement.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
+      "park-lake-optics"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires park water and a request from materials, profiles or waves.",
+    "reason": "The water mesh follows mapped shores. An explicit disable wins even with ocean waves.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
       "park-polo-hedge",
       "park-turf-fibres"
     ],
@@ -5065,6 +5376,16 @@
   },
   {
     "features": [
+      "park-polo-track"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires the park material set and a mapped track.",
+    "reason": "The site marks the surveyed oval separately from surrounding paths.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
       "park-soil-tone"
     ],
     "owner": "eo-render",
@@ -5072,6 +5393,17 @@
     "condition": "Inspect a shaded soil patch beside a paved path in two parks.",
     "reason": "Soil tone must remain on the park surface.",
     "test": "native/eo-render/src/park_soil_tone.rs#park_soil_tone_hooks_the_ground_once_and_builds"
+  },
+  {
+    "features": [
+      "park-trails",
+      "park-widths"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires trails or a street plan for the park.",
+    "reason": "Park paths use the mapped trail data and surveyed street widths.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
   },
   {
     "features": [
@@ -5092,6 +5424,27 @@
     "condition": "Requires a mapped tree record.",
     "reason": "Park trees use measured locations clear of paths.",
     "test": "native/eo-app/src/props/lidar_trees.rs#the_panhandle_gets_its_measured_trees_and_no_trunk_is_in_the_way"
+  },
+  {
+    "features": [
+      "park-upper-track",
+      "park-upper-wear"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a mapped upper track on park margins.",
+    "reason": "Track wear follows the upper route where its margins are loaded.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
+  },
+  {
+    "features": [
+      "park-verge-life"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires a park with planting data.",
+    "reason": "The planted verge has an independent survey when ordinary margins are hidden.",
+    "test": "native/eo-app/src/switch_census/activation.rs#park_layers_follow_the_site_street_and_material_inputs_in_play_and_captures"
   },
   {
     "features": [
@@ -5197,6 +5550,16 @@
     "condition": "Compare each channel on the equipped model and its fallback.",
     "reason": "Material maps apply only when the model requests at least one advanced material channel.",
     "test": "native/eo-app/src/switch_census/activation.rs#material_and_light_requests_explain_all_alternative_sources"
+  },
+  {
+    "features": [
+      "pbr-maps-cache"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires caching and a model with material maps.",
+    "reason": "Model loading can reuse cooked surface maps.",
+    "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
   },
   {
     "features": [
@@ -5432,6 +5795,16 @@
   },
   {
     "features": [
+      "photo-tonemap"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the matching camera path.",
+    "reason": "The camera can use the photographic display curve.",
+    "test": "native/eo-render/src/cine_post.rs#photo_tonemap_defaults_off_validates_shaders_and_lifts_overcast_day"
+  },
+  {
+    "features": [
       "photoreal"
     ],
     "owner": "eo-app",
@@ -5510,6 +5883,16 @@
     "condition": "Check feeding sites, escape and returning to the same block.",
     "reason": "Resident birds need suitable surfaces and separation from walkers.",
     "test": "native/eo-app/src/fauna.rs#the_habitat_scores_where_pigeons_live_and_not_in_woodland"
+  },
+  {
+    "features": [
+      "pipeline-threads"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Applies to parallel pipeline creation on supported devices.",
+    "reason": "The startup workers build the same drawing pipelines as the serial path.",
+    "test": "native/eo-render/src/pipeline_threads.rs#pipelines_built_on_workers_draw_the_same_bytes"
   },
   {
     "features": [
@@ -5924,6 +6307,16 @@
     "condition": "",
     "reason": "Set an explicit quality tier. A fresh play session keeps its original implicit tier.",
     "test": "native/eo-app/src/play.rs#explicit_clock_weather_and_population_survive_a_quality_choice"
+  },
+  {
+    "features": [
+      "radiance-cache"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires ray queries with the appropriate renderer features.",
+    "reason": "The world lighting grid supplies indirect light.",
+    "test": "native/eo-render/src/radiance_cache.rs#radiance_cache_shader_validates_with_and_without_underwater_gi_atten"
   },
   {
     "features": [
@@ -6526,6 +6919,16 @@
   },
   {
     "features": [
+      "scrub-bloom"
+    ],
+    "owner": "eo-landmarks",
+    "decision": "conditional",
+    "condition": "Requires scrub planting during bloom.",
+    "reason": "Lupines carry flower spikes during their flowering season.",
+    "test": "native/eo-landmarks/src/vegetation.rs#grass3_rolls_up_and_reads_each_switch"
+  },
+  {
+    "features": [
       "sea-ease"
     ],
     "owner": "eo-render",
@@ -6553,6 +6956,16 @@
     "condition": "Requires open water in the near field.",
     "reason": "The water surface can draw finer displacement near the camera.",
     "test": "native/eo-app/src/switch_census/activation/renderer.rs#renderer_options_follow_both_orders_in_a_fresh_process"
+  },
+  {
+    "features": [
+      "settle-pace"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Only the renderer benchmark uses this settling loop.",
+    "reason": "The offscreen benchmark paces settling before measuring the frame paths.",
+    "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
   },
   {
     "features": [
@@ -6679,6 +7092,16 @@
   },
   {
     "features": [
+      "site-driveways"
+    ],
+    "owner": "eo-street",
+    "decision": "conditional",
+    "condition": "Requires the station forecourt and its surveyed approaches.",
+    "reason": "Surveyed commercial openings supply kerb cuts and exclusions to both the city and starter parking.",
+    "test": "native/eo-street/src/driveway/tests.rs#site_driveway_cuts_standard_two_way_opening_and_yields_overlapping_service_stub"
+  },
+  {
+    "features": [
       "skin-real"
     ],
     "owner": "eo-render",
@@ -6768,6 +7191,16 @@
     "condition": "Requires a surveyed stem and its material.",
     "reason": "The stem uses the bark material assigned to its species.",
     "test": "native/eo-props/src/survey_models/stem.rs#species_bark_table_names_every_survey_tree_and_its_files"
+  },
+  {
+    "features": [
+      "species-lod"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the second prop layer with species records.",
+    "reason": "Trees can select distant detail by species.",
+    "test": "native/eo-render/tests/props.rs#props2_species_lod_only_with_its_switch"
   },
   {
     "features": [
@@ -7016,6 +7449,16 @@
   },
   {
     "features": [
+      "street-world-cache"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a cache directory and a street build.",
+    "reason": "The street builder reads a compatible city network before cooking it again.",
+    "test": "native/eo-app/src/main.rs#the_street_world_cache_switch_parses"
+  },
+  {
+    "features": [
       "streetscape"
     ],
     "owner": "eo-streetscape",
@@ -7109,6 +7552,16 @@
   },
   {
     "features": [
+      "structures-cache"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Requires a cache directory and grade-separated geometry.",
+    "reason": "The road structure builder can read a previous cook or rebuild it from the survey.",
+    "test": "native/eo-app/src/main.rs#the_structures_cache_switch_parses"
+  },
+  {
+    "features": [
       "stucco-front-profile"
     ],
     "owner": "eo-kit",
@@ -7147,6 +7600,17 @@
     "condition": "The selected vehicle catalogue includes the corresponding bodies.",
     "reason": "Studio vehicles use the registered rig and lamp channels.",
     "test": "native/eo-agents/tests/studio_cars.rs#studio_cars_cook_with_their_rigs_and_light_channels"
+  },
+  {
+    "features": [
+      "submit-pacing",
+      "thread-priority"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "Thread priority depends on host support and pacing runs in the corresponding submission loop.",
+    "reason": "The worker and render threads request their startup priorities and the frame loop selects submission pacing.",
+    "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
   },
   {
     "features": [
@@ -7294,6 +7758,36 @@
     "condition": "The first tile must meet its cook budget. Check handrails, level treads and seams on both roads.",
     "reason": "Retain the existing switch while checking the new layout across tiles.",
     "test": "native/eo-street/tests/switchback_streets.rs#real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end"
+  },
+  {
+    "features": [
+      "taa"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires the temporal rendering path and usable frame history.",
+    "reason": "Temporal antialiasing combines samples across frames.",
+    "test": "native/eo-render/tests/cmaa2_ssaa.rs#gpu_ssaa_renders_1_5x_and_2_0x_across_tsr_taa_and_off_cleanly"
+  },
+  {
+    "features": [
+      "temporal-lod-fade"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Applies at transitions with temporal accumulation.",
+    "reason": "Tree detail transitions move the dither pattern across frames.",
+    "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
+  },
+  {
+    "features": [
+      "terrain-lod"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires terrain geometry at multiple levels.",
+    "reason": "The camera selects terrain detail during visibility processing.",
+    "test": "native/eo-render/tests/culling.rs#real_city_gpu_cull_matches_cpu_reference"
   },
   {
     "features": [
@@ -7903,6 +8397,16 @@
     "condition": "Requires a cloud layer and a rendering tier that draws volumes.",
     "reason": "Cloud volume rendering follows the play profile and tier selection.",
     "test": "native/eo-app/src/play.rs#play_kill_switches_and_quality_override_defaults"
+  },
+  {
+    "features": [
+      "vsync"
+    ],
+    "owner": "eo-app",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The display asks for synchronized presentation unless the player disables it.",
+    "test": "native/eo-app/src/switch_census/activation.rs#frame_and_cache_choices_follow_the_window_builders_and_bench_mode"
   },
   {
     "features": [
