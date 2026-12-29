@@ -534,6 +534,7 @@ pub(crate) fn local_drive_enabled() -> bool {
 // The saved preference only affects local play. Explicit switches win.
 fn enable_local_finishes(raw: &mut Vec<String>) {
     if !raw.iter().any(|s| s == "--play")
+        || crate::last_switch_in(raw, "car-materials") == Some(false)
         || raw.iter().any(|s| matches!(s.as_str(), "--bench" | "--connect" | "--no-render" | "--no-agents"
             | "--no-vehicle-materials" | "--tap-script"))
     {
@@ -555,6 +556,7 @@ fn enable_local_finishes(raw: &mut Vec<String>) {
 
 fn enable_vehicle_workshop(raw: &mut Vec<String>, available: impl FnOnce() -> bool) {
     if raw.iter().any(|v| v == "--play")
+        && crate::last_switch_in(raw, "car-materials") != Some(false)
         && !raw.iter().any(|v| matches!(v.as_str(), "--vehicle-workshop" | "--no-vehicle-workshop"
             | "--bench" | "--connect" | "--no-render" | "--no-agents" | "--no-external" | "--no-vehicle-materials"))
         && available()
@@ -11255,6 +11257,26 @@ mod play_defaults_tests {
         assert!(parse_full(&raw(&["--play", "--no-lounge", "--lounge"])).unwrap().0.lounge_motions);
         assert!(crate::parse_args_from(&raw(&["--play-look"])).unwrap().lounge_motions);
         assert!(!crate::parse_args_from(&raw(&["--play-look", "--no-lounge"])).unwrap().lounge_motions);
+    }
+
+    #[test]
+    fn a_car_material_opt_out_survives_installed_workshop_defaults() {
+        crate::switch_census::isolated_test("play::play_defaults_tests::a_car_material_opt_out_survives_installed_workshop_defaults", || {
+            let start = |flags: &[&str]| {
+                let mut line = raw(&["--play", "--vehicle", "sedan"]);
+                line.extend(raw(flags));
+                enable_local_finishes(&mut line);
+                enable_vehicle_workshop(&mut line, || true);
+                let (args, _, _) = parse_full(&line).unwrap();
+                (args.look.car_materials, args.game.vehicle_materials, args.game.vehicle_workshop)
+            };
+            for flags in [&["--no-car-materials"][..], &["--car-materials", "--no-car-materials"]] {
+                assert_eq!(start(flags), (0, false, false));
+            }
+            assert_eq!(start(&["--no-car-materials", "--car-materials"]), start(&[]));
+            assert_eq!(start(&[]), (1, true, true));
+            assert_eq!(start(&["--no-car-materials", "--vehicle-paint", "metallic-cobalt"]), (1, true, false));
+        });
     }
 
     #[test]
