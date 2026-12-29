@@ -2342,9 +2342,10 @@ struct CamState {
 pub fn camera_wgsl() -> String {
     let f = |v: f64| format!("{:?}", v as f32);
     let night = format!(
-        "const CAM_NIGHT_EXPOSURE: f32 = {};\nconst CAM_CALIBRATED_NIGHT: bool = {};\n",
+        "const CAM_NIGHT_EXPOSURE: f32 = {};\nconst CAM_CALIBRATED_NIGHT: bool = {};\nconst CAM_NIGHT_ADAPTATION: bool = {};\n",
         f(crate::natural_sky::night_exposure() as f64),
         crate::natural_sky::calibrated_night(),
+        crate::natural_sky::night_adaptation(),
     );
     // (`--room-exposure`) the room's curve: a soft film shoulder (four stops over the walls
     // is near white, nothing clips) with a mild toe, fitted to the offline reference of a room.

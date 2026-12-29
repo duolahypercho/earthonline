@@ -512,6 +512,11 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // in the daylight comparison. Both corrections fade at doors and dusk.
     if (AGX_ACTIVE) {
         let light = cam_daylight(look.sun.y) * (1.0 - room_w);
+// sf:NEUTRAL_AGX+
+        // The scene and Blender's AgX input are already linear Rec.709.
+        // Keep the scalar exposure, with no second colour transform.
+        let sensor = x * exp2(.22 * light);
+// sf:NEUTRAL_AGX-
         let daylight_ccm = mat3x3f(vec3f(1.51, -.08, -.08),
                                    vec3f(-.22, 1.13, -.30),
                                    vec3f(-.29, -.05, 1.38));
@@ -520,6 +525,7 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let blue = max(0., x.b - max(x.g, x.r));
         let calibrated = daylight_ccm * x + vec3f(0., 0., 1.16 * blue);
         let sensor = mix(x, calibrated, light) * exp2(.22 * light);
+// sf:end
         return finish_agx(max(sensor, vec3f(0.)), pos);
     }
 

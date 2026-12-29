@@ -33,7 +33,8 @@ fn on() -> bool {
 
 /// leaf_light.wgsl as the modules take it.
 pub(crate) fn source(src: &str) -> String {
-    if on() { gapped(src) } else { src.to_string() }
+    let src = if on() { gapped(src) } else { src.to_string() };
+    format!("const LL_CANOPY_BOUNCE: bool = {};\n{}", crate::natural_sky::canopy_bounce(), src)
 }
 
 fn gapped(src: &str) -> String {
@@ -44,6 +45,25 @@ fn gapped(src: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canopy_bounce_requires_light_and_neighbouring_leaves() {
+        let src = String::from("const LK_PI: f32 = 3.14159;\n") + crate::wgsl!("leaf_light.wgsl") + r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace() {
+    let a = vec3f(.1, .4, .2);
+    let sky = vec3f(1.);
+    results[0] = vec4f(ll_bounce(0., a, a, sky).g, ll_bounce(1., a, a, sky).g,
+                       ll_bounce(.3, a, a, vec3f(0.)).g, ll_bounce(.3, vec3f(0.), vec3f(0.), sky).g);
+    results[1] = vec4f(ll_bounce(.3, a, a, sky), ll_bounce(.3, sky, sky, sky).g);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 1, 1) else { return };
+        let [closed, open, dark, black, r, g, b, white] = rows[0];
+        assert_eq!([closed, open, dark, black], [0.; 4]);
+        assert!(0. < r && r < b && b < g && g < white && white < 0.7);
+    }
 
     #[test]
     fn crown_gaps_opens_the_crown_in_one_line_of_the_shared_leaf_light() {

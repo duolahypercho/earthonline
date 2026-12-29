@@ -33,13 +33,22 @@ impl Unlit {
     /// (`--bulb-light`) Gives the glass `material` a copy that shines with `emissive`; the first
     /// lamp's holds.
     pub fn light_glass(&mut self, materials: &mut MaterialTable, material: u32, emissive: [f32; 3]) {
+        self.light_diffuser(materials, material, emissive, false);
+    }
+
+    pub fn light_diffuser(&mut self, materials: &mut MaterialTable, material: u32, emissive: [f32; 3], fabric: bool) {
         if self.0.contains_key(&material) || self.1.contains_key(&material) {
             return;
         }
         let of = materials.gpu[material as usize];
         let [r, g, b] = emissive;
-        // its own light is hundreds of times what its maps would show
-        let lit = GpuMaterial { base: [0.8, 0.8, 0.8, 1.0], emissive: [r, g, b, 0.0], flags: F_TRUE_NITS, layer: -1, rough_flatten: 0.0, thin_absorption: 0.0, ..of };
+        // The weave modulates transmission even with the lamp on. Preserve
+        // its UVs, normals and roughness, and keep glass on its original path.
+        let lit = if fabric {
+            GpuMaterial { emissive: [r, g, b, 0.0], flags: of.flags | F_TRUE_NITS, ..of }
+        } else {
+            GpuMaterial { base: [0.8, 0.8, 0.8, 1.0], emissive: [r, g, b, 0.0], flags: F_TRUE_NITS, layer: -1, rough_flatten: 0.0, thin_absorption: 0.0, ..of }
+        };
         let lit = materials.named(&format!("{}|lit", materials.names[material as usize]), lit);
         self.0.insert(lit, material);
         self.1.insert(material, lit);
@@ -101,6 +110,20 @@ impl LampFaces {
 mod tests {
     use super::*;
     use eo_render::scene::ObjectKind;
+
+    #[test]
+    fn fabric_keeps_its_maps_while_lit() {
+        let mut table = MaterialTable::new();
+        let fabric = GpuMaterial { base: [0.7, 0.6, 0.45, 1.], layer: 3, ..table.gpu[0] };
+        let id = table.named("test/shade:fabric", fabric);
+        let mut unlit = Unlit::of(&mut table);
+        unlit.light_diffuser(&mut table, id, [3., 2., 1.], true);
+        let lit = unlit.lit(id).unwrap();
+        let m = table.gpu[lit as usize];
+        assert_eq!((m.layer, m.base, m.flags), (3, fabric.base, fabric.flags | F_TRUE_NITS));
+        assert_eq!(m.emissive, [3., 2., 1., 0.]);
+        assert_eq!(unlit.traced(lit), id);
+    }
 
     #[test]
     fn a_made_glass_shines_with_its_lamp_and_is_itself_without() {

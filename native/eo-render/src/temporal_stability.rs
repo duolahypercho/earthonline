@@ -3,10 +3,11 @@ use std::sync::OnceLock;
 
 pub const EDGES: [&str; 2] = ["--stable-edges", "--no-stable-edges"];
 pub const COVERAGE: [&str; 2] = ["--edge-coverage", "--no-edge-coverage"];
+pub const MOTION_COVERAGE: [&str; 2] = ["--motion-coverage", "--no-motion-coverage"];
 pub const INDIRECT: [&str; 2] = ["--stable-indirect", "--no-stable-indirect"];
 
 pub fn accepts(arg: &str) -> bool {
-    EDGES.contains(&arg) || COVERAGE.contains(&arg) || INDIRECT.contains(&arg)
+    MOTION_COVERAGE.contains(&arg) || EDGES.contains(&arg) || COVERAGE.contains(&arg) || INDIRECT.contains(&arg)
 }
 
 fn requested(pair: [&str; 2], args: impl DoubleEndedIterator<Item = String>) -> bool {
@@ -32,6 +33,15 @@ pub fn coverage() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     edges() && *ON.get_or_init(|| requested(COVERAGE, std::env::args()))
+}
+
+pub fn motion_coverage() -> bool {
+    #[cfg(test)]
+    if FORCE.get() {
+        return true;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    coverage() && *ON.get_or_init(|| requested(MOTION_COVERAGE, std::env::args()))
 }
 
 pub fn indirect() -> bool {
@@ -66,7 +76,7 @@ mod tests {
 
     #[test]
     fn independent_launch_switches_use_last_request() {
-        for pair in [EDGES, COVERAGE, INDIRECT] {
+        for pair in [EDGES, COVERAGE, INDIRECT, MOTION_COVERAGE] {
             assert!(pair.iter().all(|s| accepts(s)));
             assert!(!requested(pair, std::iter::empty()));
             assert!(requested(

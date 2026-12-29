@@ -271,6 +271,11 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "view": "AgX", "display": "sRGB", "look": "None", "grid": 57, "interpolation": "tetrahedral"});
     status["interior_daylight"] = json!(eo_render::sun_rule::interior_daylight());
     status["calibrated_night"] = json!(eo_render::natural_sky::calibrated_night());
+    status["neutral_agx"] = json!(eo_render::natural_sky::neutral_agx());
+    status["canopy_bounce"] = json!(eo_render::natural_sky::canopy_bounce());
+    status["night_adaptation"] = json!(eo_render::natural_sky::night_adaptation());
+    status["shade_transport"] = json!(eo_render::natural_sky::shade_transport());
+    status["motion_coverage"] = json!(eo_render::temporal_stability::motion_coverage());
     status["edge_coverage"] = json!(eo_render::temporal_stability::coverage());
     status["stable_edges"] = json!(eo_render::temporal_stability::edges());
     status["stable_indirect"] = json!(eo_render::temporal_stability::indirect());
@@ -541,6 +546,11 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--room-diffuse".into(), "--no-room-diffuse".into()));
     registered.insert(("--agx".into(), "--no-agx".into()));
     registered.insert(("--calibrated-night".into(), "--no-calibrated-night".into()));
+    registered.insert(("--neutral-agx".into(), "--no-neutral-agx".into()));
+    registered.insert(("--canopy-bounce".into(), "--no-canopy-bounce".into()));
+    registered.insert(("--night-adaptation".into(), "--no-night-adaptation".into()));
+    registered.insert(("--shade-transport".into(), "--no-shade-transport".into()));
+    registered.insert(("--motion-coverage".into(), "--no-motion-coverage".into()));
     registered.insert(("--edge-coverage".into(), "--no-edge-coverage".into()));
     registered.insert(("--stable-edges".into(), "--no-stable-edges".into()));
     registered.insert(("--stable-indirect".into(), "--no-stable-indirect".into()));
@@ -684,6 +694,11 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["agx"]["default"] = json!(false);
     for (key, requirements) in [
         ("calibrated-night", "night photometry, automatic camera for gain control"),
+        ("neutral-agx", "Hyper camera with verified AgX"),
+        ("canopy-bounce", "leaf lighting on near and distant trees"),
+        ("night-adaptation", "calibrated night with night photometry and automatic metering"),
+        ("shade-transport", "bulb lighting with fabric shades on physical lamps"),
+        ("motion-coverage", "native TSR with stable edges and edge coverage"),
         ("edge-coverage", "native TSR with stable edges"),
         ("stable-edges", "native TSR for coverage, RCAS or cinematic camera for sharpening"),
         ("stable-indirect", "traced diffuse lighting and interior volumes"),
@@ -1453,7 +1468,15 @@ mod tests {
         let pairs = crate::switch_census::play_switch_pairs();
         assert!(pairs.contains(&("--rt-gi".into(), "--no-rt-gi".into())));
         assert!(pairs.contains(&("--interior-volumes".into(), "--no-interior-volumes".into())));
-        for [on, off] in [eo_render::temporal_stability::EDGES, eo_render::temporal_stability::INDIRECT] {
+        for [on, off] in [
+            eo_render::natural_sky::NEUTRAL_AGX,
+            eo_render::natural_sky::CANOPY_BOUNCE,
+            eo_render::natural_sky::NIGHT_ADAPTATION,
+            eo_render::natural_sky::SHADE_TRANSPORT,
+            eo_render::temporal_stability::MOTION_COVERAGE,
+            eo_render::temporal_stability::EDGES,
+            eo_render::temporal_stability::INDIRECT,
+        ] {
             assert!(pairs.contains(&(on.into(), off.into())));
         }
         let [on, off] = eo_render::sun_rule::DAYLIGHT_SWITCHES;

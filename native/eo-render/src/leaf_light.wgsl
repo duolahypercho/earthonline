@@ -12,6 +12,16 @@ fn ll_transmittance(r: vec3<f32>) -> vec3<f32> {
     return min(a * LL_T_OVER_R, vec3<f32>(1.0) - a);
 }
 
+// Approximate the first diffuse bounce of intercepted sunlight. Two
+// randomly oriented surfaces each scatter half their two-sided albedo.
+// The path to a neighbouring sunlit leaf crosses about half the canopy's
+// optical thickness. No light is borrowed from a fully closed or open sky.
+fn ll_bounce(sky: f32, r: vec3f, t: vec3f, incident: vec3f) -> vec3f {
+    let a = clamp(r + t, vec3f(0.), vec3f(1.));
+    let path = (1. - sky) * sqrt(max(sky, 0.));
+    return max(incident, vec3f(0.)) * a * a * (.25 * path);
+}
+
 // Light met by `seen` of the way through the crown, with what the leaves on the way pass on:
 // their absorptance's square root thins the depth (Goudriaan 1977). `r`, `t` the leaf's own.
 fn ll_passed(seen: f32, r: vec3<f32>, t: vec3<f32>) -> vec3<f32> {

@@ -2178,8 +2178,21 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             prev_world = esc_prev_point(prev_world, skyu.wet.w, skyu.taa.w);
         }
 // sf:TSR+
+// sf:TSR&MOTION_COVERAGE+
+        // Subtract the eyes before projection. With world coordinates in
+        // kilometres, subtracting two clip positions loses subpixel motion
+        // at nearby walls. Only x, y and w of these projections are used.
+        var pc = skyu.prev_vp * vec4f(prev_world, 1.);
+        var cc = skyu.vp * vec4f(cam_world, 1.);
+        if (native_aa) {
+            let travel = (skyu.eye.xyz - skyu.prev_eye.xyz) + (prev_world - cam_world);
+            pc = skyu.prev_vp * vec4f(best_rel + travel, 0.);
+            cc = skyu.vp * vec4f(best_rel, 0.);
+        }
+// sf:TSR&!MOTION_COVERAGE+
         let pc = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
         let cc = skyu.vp * vec4<f32>(cam_world, 1.0);
+// sf:TSR+
         let cam_proj_ok = pc.w > 1e-4 && cc.w > 1e-4;
         let pc_w = select(1.0, pc.w, abs(pc.w) > 1e-4);
         let cc_w = select(1.0, cc.w, abs(cc.w) > 1e-4);
@@ -2282,6 +2295,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         var hi = mu + gamma * sigma;
 // sf:TSR&STABLE_EDGES+
         var edge_support = 0.;
+// sf:TSR&MOTION_COVERAGE+
+        var valid_pan = 0.;
+// sf:TSR&STABLE_EDGES+
         if (native_aa) {
             // A moving subpixel edge can take any coverage between the two
             // visible surfaces. Preserve that range for validated history.
@@ -2304,7 +2320,27 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                 lo -= pad;
                 hi += pad;
             }
+// sf:TSR&MOTION_COVERAGE+
+            // In a pan, the same patch can alternate between a step and
+            // a flat footprint. Keep reconstructing across that transition.
+            // Hard disocclusions and animated surfaces retain normal rejection.
+            let pan = smoothstep(.08, 1., speed);
+            let valid = 1. - max(max(reactive, moving), max(color_disocc, geom_disocc));
+            let quiet = 1. - smoothstep(.20, .50, (c_max.x - c_min.x) / max(c_max.x, 1e-6));
+            valid_pan = pan * valid * quiet * (1. - smoothstep(.04, .15, depth_edge));
+            let recon = max(support, valid_pan);
+            c_cur = max(c_cur + coverage_delta * recon, vec3f(0.));
+            let history = valid_pan * smoothstep(.25, .75, prev_conf);
+            edge_support = max(edge_support, history);
+            // The box can collapse to zero on smooth paint when the
+            // current footprint misses the edge. Allow a small fraction
+            // of local luminance for indirect-light sampling noise.
+            let floor_width = mu.x * vec3f(.04, .02, .02) * history;
+            lo = min(lo, mu - floor_width);
+            hi = max(hi, mu + floor_width);
+// sf:TSR&STABLE_EDGES&!MOTION_COVERAGE+
             c_cur = max(c_cur + coverage_delta * support, vec3f(0.));
+// sf:TSR&STABLE_EDGES+
         }
 // sf:TSR+
 
@@ -2317,6 +2353,11 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         if (mx > 1.0) {
             h = ctr + off / mx;
         }
+// sf:TSR&MOTION_COVERAGE+
+        // A chroma outlier cannot drag otherwise valid luma to the
+        // centre of the current box. Stay inside all three bounds.
+        h = mix(h, clamp(h_raw, lo, hi), valid_pan);
+// sf:TSR+
         let clip_disocc = smoothstep(1.35, 3.0, mx) * smoothstep(0.25, 1.5, speed + moving * 1.5);
         let color_shift = max(color_disocc, clip_disocc * 0.75);
 

@@ -163,8 +163,8 @@ fn lamp_item<'a>(plan: &'a HousePlan, l: &'a PlanLamp) -> &'a str {
     plan.parts.iter().find(|p| p.id == l.belongs_to).and_then(|p| p.placement.as_deref()).unwrap_or(&l.belongs_to)
 }
 
-/// (`--bulb-light`) The mean radius of the material `name`'s points round its upright axis (m).
-fn shade_radius(mesh: &eo_assets::park_models::ParkAssetMesh, name: &str) -> Option<f64> {
+/// (`--bulb-light`) The radius and height of the shade's mesh envelope (m).
+fn shade_size(mesh: &eo_assets::park_models::ParkAssetMesh, name: &str) -> Option<(f64, f64)> {
     let points: Vec<Vec3> = mesh
         .parts
         .iter()
@@ -174,7 +174,7 @@ fn shade_radius(mesh: &eo_assets::park_models::ParkAssetMesh, name: &str) -> Opt
         .collect();
     let (lo, hi) = points.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
     // a GLB stands on y
-    (!points.is_empty()).then(|| f64::from(((hi.x - lo.x) + (hi.z - lo.z)) * 0.25))
+    (!points.is_empty()).then(|| (f64::from(((hi.x - lo.x) + (hi.z - lo.z)) * 0.25), f64::from(hi.y - lo.y)))
 }
 
 /// (`--bulb-light`) The glass that rays meet in an item: an even thinning of its points (the farthest
@@ -738,9 +738,14 @@ impl HouseItems {
                 // and a fabric shade round the bulb, which lets part of its light through
                 for a in [asset.to_string(), format!("{asset}__body")].iter().filter_map(|k| self.lib.get(k)) {
                     for (m, &id) in a.mesh.materials.iter().zip(&a.materials).filter(|(m, _)| m.name.starts_with("shade:fabric") && bright > 0.0) {
-                        let Some(radius) = shade_radius(&a.mesh, &m.name) else { continue };
-                        let nits = eo_render::bulb_light::shade_nits(l.candela, radius) / eo_look::phys::lux_per_unit();
-                        self.unlit.light_glass(materials, id, l.color.map(|c| (c / bright * nits) as f32));
+                        let Some((radius, height)) = shade_size(&a.mesh, &m.name) else { continue };
+                        let fabric = eo_render::natural_sky::shade_transport();
+                        let nits = if fabric {
+                            eo_render::bulb_light::fabric_nits(l.candela, radius, height)
+                        } else {
+                            eo_render::bulb_light::shade_nits(l.candela, radius)
+                        } / eo_look::phys::lux_per_unit();
+                        self.unlit.light_diffuser(materials, id, l.color.map(|c| (c / bright * nits) as f32), fabric);
                     }
                 }
             }

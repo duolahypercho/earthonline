@@ -62,6 +62,15 @@ pub fn shade_nits(candela: f64, radius_m: f64) -> f64 {
 }
 
 /// Whether the shaders know a bulb's size: asked for, or a lab that may turn it on.
+/// A diffuse cylindrical shade around a centred isotropic bulb. The band
+/// covers 4π sin(atan(h/2r)) steradians. Divide transmitted flux by the
+/// side area and π to get exit luminance. No unmeasured cavity gain.
+pub fn fabric_nits(candela: f64, radius_m: f64, height_m: f64) -> f64 {
+    let r = radius_m.max(0.05);
+    let slant = r.hypot(height_m.max(0.0) * 0.5);
+    SHADE_THROUGH * candela.max(0.0) / (std::f64::consts::PI * r * slant)
+}
+
 pub(crate) fn built() -> bool {
     #[cfg(test)]
     if let Some(on) = FORCED.get() {
@@ -103,6 +112,17 @@ mod tests {
         // an 800 lm bulb (63.7 cd) in a 38 cm shade: some 340 cd/m2; the wall above it reads 44
         let l = shade_nits(63.7, 0.17);
         assert!(l > 250.0 && l < 500.0, "{l}");
+    }
+
+    #[test]
+    fn shade_flux_is_the_intercepted_fraction_of_bulb_flux() {
+        use std::f64::consts::PI;
+        let (r, h) = (0.15, 0.4);
+        let area = 2.0 * PI * r * h;
+        let flux = fabric_nits(70., r, h) * PI * area;
+        assert!((flux / (4.0 * PI * 70.) - 0.8 * SHADE_THROUGH).abs() < 1e-12);
+        assert!(fabric_nits(70., r, 2. * h) < fabric_nits(70., r, h));
+        assert_eq!(fabric_nits(0., 0., 0.), 0.);
     }
 
     #[test]

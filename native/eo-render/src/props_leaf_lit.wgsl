@@ -82,6 +82,11 @@ fn pr_leaf_lit(in: PrOut, s0: Surface, m0: Material, n: vec3<f32>, v: vec3<f32>,
         far = far + look.key.xyz * (behind * ll_forward(dot(-v, l)) * lk_shadow(in.world, -n) * sky_cloud_transmittance(in.world));
     }
     var passed = t * far / LK_PI;
+    if (LL_CANOPY_BOUNCE) {
+        var beam = look.key.xyz * (max(l.y, 0.) * sky_cloud_transmittance(in.world) * lk_shadow(in.world, n));
+        // rl+ beam *= pr_room_sun;
+        passed += ll_bounce(seen.x, r, t, beam + pr_ll_irradiance(-n, in.world)) * (ao_multi_bounce(screen) / LK_PI);
+    }
     if (skyu.lights.x != 0u) {
         passed = passed + sky_local_lights_ao(in.world, -n, -n, t, vec3<f32>(0.0), 1.0, 1.0);
     }

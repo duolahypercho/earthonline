@@ -544,12 +544,15 @@ fn ti_shade(in: TiOut) -> TiLit {
     let sh = lk_shadow(hit, nw) * sky_cloud_transmittance(hit);
 // ll:on+
     var sh = sky_cloud_transmittance(hit);
+    var crown_light = sh;
     if (by_leaf) {
         // The sun through this tree's own leaves, then whatever else stands in its way: the far map
         // is read where the ray leaves the crown, since there the tree is one flat outline.
         let ld = ti_unrot(in.yaw, l) / in.scale;
         let way = ti_way_out(layer, form, ld);
-        sh = sh * exp(-ti_light[layer].lo.w * way * length(ld)) * lk_shadow(hit + l * way, nw);
+        let crown_visibility = lk_shadow(hit + l * way, nw);
+        crown_light *= crown_visibility;
+        sh = sh * exp(-ti_light[layer].lo.w * way * length(ld)) * crown_visibility;
         if (!moment) {
             // leaves facing every way toward the eye: the share lit on their far side
             back = mix(0.25 * (1.0 - dot(l, v)), max(-incidence, 0.0), kappa);
@@ -595,6 +598,10 @@ fn ti_shade(in: TiOut) -> TiLit {
         through = tr * (e + irr) / LK_PI;
 // ll:on+
         through = tr * (e + irr * select(vec3<f32>(1.0), ll_passed(ll_face(seen, -nw.y * kappa), measured, passes), by_leaf)) / LK_PI;
+        if (LL_CANOPY_BOUNCE && by_leaf) {
+            let beam = look.key.xyz * (max(l.y, 0.) * crown_light) + irr;
+            through += ll_bounce(seen.x, measured * leaf, passes, beam) * (ao_multi_bounce(ao_fetch(hit).a) / LK_PI);
+        }
 // ll:end
     }
 // sf:CLUMP_SWARD+

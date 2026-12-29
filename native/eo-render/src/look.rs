@@ -4445,6 +4445,8 @@ fn sf_select_receiver(
         "ROOM_DIFFUSE" => f.interior_volumes_active() && crate::bounce_by_ray::room_diffuse(),
         "AGX" => crate::agx::enabled(),
         "STABLE_EDGES" => crate::temporal_stability::edges(),
+        "MOTION_COVERAGE" => crate::temporal_stability::motion_coverage(),
+        "NEUTRAL_AGX" => crate::natural_sky::neutral_agx(),
         "EDGE_COVERAGE" => crate::temporal_stability::coverage(),
         "STABLE_INDIRECT" => f.interior_volumes_active() && crate::temporal_stability::indirect(),
         "ROOM_AGX" => crate::cine_post::room_agx(f),

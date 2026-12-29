@@ -653,6 +653,14 @@ fn cam_calibrated_correction(ev: f32, sun_y: f32, manual: bool) -> f32 {
 }
 
 // The night rule's share: 0 with the sun less than 2 deg under the horizon, 1 from 6 deg.
+// A bounded automatic lift in stops. Match the meter's slope at zero,
+// retain some response in dim rooms and approach one stop in deep dark.
+fn cam_adapted_correction(ev: f32, sun_y: f32, manual: bool) -> f32 {
+    if (manual || ev <= 0. || sun_y >= sin(radians(-3.))) { return ev; }
+    let lift = 1. - exp(-ev);
+    return lift + cam_calibrated_correction(ev - lift, sun_y, false);
+}
+
 fn cam_night_share() -> f32 {
     return smoothstep(2.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))));
 }
@@ -1095,7 +1103,12 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         }
         if (CAM_CALIBRATED_NIGHT && SF_NIGHT_PHOTOMETRY && look.fog.z > 0.) {
             // Apply once, after both the room and the entrance have metered.
-            corr = cam_calibrated_correction(corr, skyu.atmo.y, room_w > 0. && cine.cam10.y > 0.);
+            let manual = room_w > 0. && cine.cam10.y > 0.;
+            if (CAM_NIGHT_ADAPTATION) {
+                corr = cam_adapted_correction(corr, skyu.atmo.y, manual);
+            } else {
+                corr = cam_calibrated_correction(corr, skyu.atmo.y, manual);
+            }
         }
         let target_ev = ev_hour + corr;
         // a cut (no history), the first frame, or a far jump snaps; else converge.
