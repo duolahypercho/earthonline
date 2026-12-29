@@ -6,6 +6,28 @@ import json
 import struct
 from pathlib import Path
 
+# The portal and its hardware were drawn in this survey frame. The shell
+# builder uses these same values when cutting the opening for a 96 cm leaf.
+ACROSS_M = 1.308
+DEPTH_M = 1.295
+SETBACK = 0.34
+
+
+def entrance(door):
+    # Four millimetres of clearance, 27 mm jambs and the stepped casing
+    # from beaver_entry.door_frame. The outer reveals meet the fixed shell.
+    a, b = door["bounds"]
+    margin = (0.004 + 0.027) / ACROSS_M + 0.041
+    return dict(
+        bounds=[[4.94, -0.015, 0], [6.97, 2.925, 0.57]],
+        returns=[5.16, 6.75],
+        casing=[a[0] - margin, b[0] + margin],
+        metres_per_unit=[ACROSS_M, DEPTH_M],
+        landing_edge=-0.33,
+        recess=SETBACK,
+        reveal=0.15,
+    )
+
 
 def fitted_assemblies(shell, fitted, nodes):
     """Recover the metre axes that the fitted export mapped into its source parcel."""
@@ -58,8 +80,12 @@ def update(path, manifest, indent, check):
 def refresh(check):
     builds = Path(__file__).resolve().parents[2] / "public/assets/buildings"
     photo = builds / "beaver-terrace/finishes/patina/furniture/photo"
-    shell = json.loads((photo / "terrace.provenance.json").read_bytes())
-    verified_model(photo / "terrace.glb", shell)
+    for folder in (photo.parent, photo):
+        path = folder / "terrace.provenance.json"
+        shell = json.loads(path.read_bytes())
+        verified_model(folder / "terrace.glb", shell)
+        shell["metric_portal"] = entrance(shell["door"])
+        update(path, shell, 1, check)
     directory = photo / "fitted-dining"
     path = directory / "fitted-room.provenance.json"
     fitted = json.loads(path.read_bytes())

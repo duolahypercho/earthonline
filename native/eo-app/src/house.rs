@@ -1,5 +1,6 @@
 //! Site and collision integration for the Blender-built terrace at 21 Beaver Street.
 mod dimensions;
+mod portal;
 mod fitted;
 mod fitted_board;
 mod window_linen;
@@ -76,6 +77,7 @@ struct Manifest {
     ramps: Vec<[Point; 4]>,
     #[serde(default)]
     metric_assemblies: Vec<dimensions::MetricAssembly>,
+    metric_portal: Option<portal::Portal>,
     #[serde(default)]
     ground_components: Vec<GroundComponent>,
     #[serde(default)]
@@ -599,7 +601,7 @@ impl House {
             |f| f.directory.clone(),
         );
         let patina = finishes.is_some_and(|f| !f.scans.is_empty());
-        let manifest: Manifest =
+        let mut manifest: Manifest =
             serde_json::from_slice(&std::fs::read(dir.join("terrace.provenance.json"))?)?;
         if let Some(r) = finishes {
             ensure!(
@@ -755,7 +757,13 @@ impl House {
         let front_daylight = finishes.and_then(|f| f.front_daylight.clone());
         let wall_daylight_layer = finishes.filter(|f| f.wall_daylight.is_some()).map(|_| scans);
         let after_wall = scans + usize::from(wall_daylight_layer.is_some());
-        let porch_light = finishes.and_then(|f| f.porch_light.as_ref()).map(|(lamp, _)| (lamp.clone(), after_wall));
+        let mut porch_light = finishes.and_then(|f| f.porch_light.as_ref()).map(|(lamp, _)| (lamp.clone(), after_wall));
+        if let Some(portal) = &manifest.metric_portal {
+            portal.place(&manifest.door, across.length(), back.length())?.install(
+                &mut model, &mut manifest.door, &mut manifest.boxes,
+                porch_light.as_mut().map(|(lamp, _)| lamp),
+            );
+        }
         let garden_base = after_wall + usize::from(porch_light.is_some());
         let garden = finishes.and_then(|f| f.garden.as_ref())
             .map(|g| g.load(root, materials, garden_base, front_daylight.is_some())).transpose()?;

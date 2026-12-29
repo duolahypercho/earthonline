@@ -23,6 +23,7 @@ import beaver_frontage_tree
 import beaver_entry
 import beaver_furniture as furniture
 import beaver_dimensions as dimensions
+from beaver_metric_placement import entrance
 
 ROOT = Path(__file__).resolve().parents[2]
 FINISHES = "--" in sys.argv and "--house-finishes" in sys.argv[sys.argv.index("--") + 1:]
@@ -1838,6 +1839,7 @@ if not args.blend_only:
              "boxes": [j for j, group in enumerate(box_groups) if group == i]}
             for i, (anchor, names) in enumerate(dimensions.ASSEMBLIES)
         ]
+        manifest["metric_portal"] = entrance(manifest["door"])
     (OUT / "terrace.provenance.json").write_text(json.dumps(manifest, indent=1) + "\n")
 
 
