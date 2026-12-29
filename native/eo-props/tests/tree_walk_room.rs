@@ -76,6 +76,16 @@ fn tree_walk_room_seats_the_valencia_row_under_the_street_survey() {
     assert!(street.o.survey_parking, "the street survey's parking lanes");
     let off = world(&street, &city, false);
     let on = world(&street, &city, true);
+    // The inventory adds the hornbeam between the planes. Exercise it with
+    // both switch positions without changing the exported-list cases below.
+    eo_props::inventory_trees::set_enabled(true);
+    eo_props::furniture::set_allometry_fix(true);
+    eo_props::furniture::set_young_trees(true);
+    let inventory_off = world(&street, &city, false);
+    let inventory_on = world(&street, &city, true);
+    eo_props::furniture::set_young_trees(false);
+    eo_props::furniture::set_allometry_fix(false);
+    eo_props::inventory_trees::set_enabled(false);
     play_switches(false);
     let (f0, f1) = (off.furniture(), on.furniture());
     assert!(!f0.tree_walk_room && f1.tree_walk_room);
@@ -141,5 +151,50 @@ fn tree_walk_room_seats_the_valencia_row_under_the_street_survey() {
         let changed: Vec<_> = a.tree_fates.iter().filter_map(|t| b.tree_fates.iter().find(|u| u.id == t.id).filter(|u| u.why != t.why).map(|u| (t.id, t.why, u.why))).collect();
         println!("ribbon {ei}: fates changed {changed:?}");
         assert!(changed.iter().all(|c| c.1 == "blocks-through-route"), "ribbon {ei}: only through-route refusals change");
+    }
+    check_inventory_row(&inventory_off, &inventory_on, &table);
+}
+
+fn check_inventory_row(off: &eo_props::PropsWorld, on: &eo_props::PropsWorld, table: &eo_data::tree_sizes::TreeSizes) {
+    let join = on.furniture().tree_join.as_ref().unwrap();
+    for id in VALENCIA.into_iter().chain([235591]) {
+        let row = table.trees.iter().position(|r| r.treeid == id).unwrap() as u32;
+        let li = join.record.iter().position(|r| *r == Some(row)).expect("inventory tree joined") as u32;
+        let ei = on.furniture().tree_owner(on, li).expect("inventory tree has an owner") as usize;
+        let entry = on.furniture().entry(on, ei);
+        let t = entry.tree_fates.iter().find(|t| t.id == li).unwrap();
+        assert_eq!(t.why, "placed", "DataSF {id}");
+        assert_eq!(on.street.paved_layer_at(t.at[0], t.at[1]), Some(eo_street::Layer::Sidewalk));
+        let key = eo_street::tile_key(t.at[0], t.at[1]);
+        let tile = on.plan_tile(key);
+        assert!(tile.walk_room_feet.contains(&t.at));
+        assert!(off.plan_tile(key).walk_room_feet.is_empty());
+        let tree = tile.props.iter().find(|p| p.model == eo_props::Model::Tree && [p.pos[0], p.pos[2]] == t.at).unwrap();
+        let variant = eo_props::arbor::untag_variant(tree.variant).0 as usize;
+        let radius = 0.5 * eo_props::eztree::street_crown_widths()[variant] * f64::from(tree.scale[0]);
+        // The lens must be clear even when the head belongs to a different tile.
+        let e = &on.street.plan.entries[ei];
+        let mut checked = 0;
+        for (node, _) in [e.approach_start, e.approach_end].into_iter().flatten() {
+            if !on.street.plan.nodes[node].signalised() {
+                continue;
+            }
+            for face in on.signal_node_props(node).iter().filter(|h| h.model == eo_props::Model::SignalHead) {
+                let (dx, dz) = (t.at[0] - face.pos[0], t.at[1] - face.pos[2]);
+                let distance = dx.hypot(dz);
+                let half_width = on.js.num("signalHardware", "headHalfHeightM") * 0.55;
+                assert!(distance > radius + half_width, "DataSF {id} crown radius {radius:.3} m, signal half-width {half_width:.3} m, centres {distance:.3} m apart");
+                // No tree in the row may hide the near lenses by sliding
+                // into the approach within the permitted kerb shifts.
+                if distance <= on.furniture().js.consts.kerb_shifts.iter().copied().fold(0.0, f64::max) {
+                    let (sx, sz) = face.yaw.sin_cos();
+                    let facing = dx * sx + dz * sz;
+                    let across = (dx * sz - dz * sx).abs();
+                    assert!(facing <= -radius || across > radius + half_width, "DataSF {id} blocks the approach at {facing:.3} m ahead, {across:.3} m across");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "DataSF {id} must be checked against a signalised junction");
     }
 }

@@ -355,6 +355,11 @@ struct H {
     merge_band: f64,
 }
 
+/// Half width beside half height of the existing vehicle head (signalHead-v1).
+pub(crate) fn head_half_width(half_height: f64) -> f64 {
+    half_height * 0.55
+}
+
 impl H {
     fn new(w: &PropsWorld) -> Self {
         let s = |k: &str| w.js.num("signalHardware", k);
@@ -1631,7 +1636,7 @@ fn clear_rising_arms(w: &PropsWorld, np: &mut NodePlan, h: &H) {
     let down = head_reach_down(h.head_half_height);
     let sign_drop = name_sign_drop();
     let widths = name_sign_widths();
-    let head_half_w = h.head_half_height * 0.55;
+    let head_half_w = head_half_width(h.head_half_height);
     for k in 0..np.arms.len() {
         let a = np.arms[k].clone();
         let Some(ci) = a.class else { continue };
@@ -1796,7 +1801,7 @@ fn name_signs(w: &PropsWorld, node: &Node, np: &mut NodePlan, h: &H) {
     // the pole's arm plate and the end cap (modelling values, eo-props signal_poles' parts)
     const ROOT_CLEAR_M: f64 = 0.45;
     const TIP_CLEAR_M: f64 = 0.12;
-    let head_half_w = h.head_half_height * 0.55; // a head's half width beside its half height (signalHead-v1: 0.30 / 0.53)
+    let head_half_w = head_half_width(h.head_half_height);
     for a in &np.arms {
         let u = [a.yaw.cos(), -a.yaw.sin()];
         let on: Vec<(f64, f64)> = np

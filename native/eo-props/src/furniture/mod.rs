@@ -2444,6 +2444,61 @@ struct SideCtx {
     tree_s1: f64,
     /// The drawn kerb ramp windows of this side.
     ramps: Vec<RampWin>,
+    /// Only a tree using extra paving needs the signal plan. Reuse it through
+    /// the walk's seat attempts, including when a junction is in another tile.
+    signal_faces: std::cell::OnceCell<Vec<Prop>>,
+}
+
+impl SideCtx {
+    fn covers_signal(&self, w: &PropsWorld, shifts: &[f64], foot: [f64; 3], radius: f64, height: f64) -> bool {
+        let faces = self.signal_faces.get_or_init(|| {
+            let e = &w.street.plan.entries[self.ei];
+            [e.approach_start, e.approach_end].into_iter().flatten()
+                .filter(|&(ni, _)| w.street.plan.nodes[ni].signalised())
+                .flat_map(|(ni, _)| w.signal_node_props(ni))
+                .filter(|p| p.model == Model::SignalHead)
+                .collect()
+        });
+        if faces.is_empty() {
+            return false;
+        }
+        let half = w.js.num("signalHardware", "headHalfHeightM");
+        // Sweep the face toward the approaching traffic by the walk's
+        // permitted shift. Moving the tree along that line clears the
+        // housing but leaves the crown directly in front of the lenses.
+        let travel = shifts.iter().map(|s| s.abs()).fold(0.0, f64::max);
+        faces.iter().any(|face| covers_face(face, half, travel, foot, radius, height))
+    }
+}
+
+fn covers_face(face: &Prop, half: f64, travel: f64, [x, y, z]: [f64; 3], radius: f64, height: f64) -> bool {
+    let [hx, hy, hz] = face.pos;
+    if hy + half < y || hy - half > y + height {
+        return false;
+    }
+    let (fx, fz) = face.yaw.sin_cos();
+    let (dx, dz) = (x - hx, z - hz);
+    let along = (dx * fx + dz * fz).clamp(0.0, travel);
+    (dx - along * fx).hypot(dz - along * fz) <= radius + crate::signals::head_half_width(half)
+}
+
+#[test]
+fn signal_clearance_follows_the_face_and_its_elevation() {
+    for yaw in [0.0, std::f64::consts::FRAC_PI_2, -1.2] {
+        let face = Prop { model: Model::SignalHead, pos: [4.0, 8.0, -1.0], yaw, scale: [1.0; 3], variant: 0, live: Live::None };
+        let (fx, fz) = yaw.sin_cos();
+        let blocks = |ahead: f64, across: f64, y: f64| {
+            let foot = [4.0 + fx * ahead + fz * across, y, -1.0 + fz * ahead - fx * across];
+            covers_face(&face, 0.5, 2.0, foot, 0.6, 4.0)
+        };
+        assert!(blocks(0.0, 0.0, 5.0));
+        assert!(blocks(1.5, 0.2, 5.0));
+        assert!(!blocks(-1.5, 0.2, 5.0));
+        assert!(!blocks(1.5, 1.5, 5.0));
+        assert!(!blocks(4.0, 0.0, 5.0));
+        assert!(!blocks(1.5, 0.0, 2.0));
+        assert!(!blocks(1.5, 0.0, 9.0));
+    }
 }
 
 #[derive(Default, Clone)]
@@ -2510,6 +2565,7 @@ impl<'a> Walk<'a> {
             tree_s0,
             tree_s1,
             ramps: ramps[if side > 0.0 { 0 } else { 1 }].clone(),
+            signal_faces: Default::default(),
         })
     }
 
@@ -2836,6 +2892,17 @@ impl<'a> Walk<'a> {
             let reference = f.js.consts.palm_height_m.filter(|v| *v != 0.0).unwrap_or(kind.height);
             scale = clamp(ts.height_m.unwrap() / reference, 0.6, 1.5);
             height_scale = scale;
+        }
+        // A trunk can clear the walk while its crown covers a signal face.
+        // Reserve the same envelope as the mast planner. Treat a conflict
+        // like any occupied seat so ownership and placement try the same shifts.
+        if used_walk_room && tree {
+            let width = crate::eztree::street_crown_widths().get(variant).copied().filter(|w| w.is_finite() && *w > 0.0);
+            let radius = width.map_or(kind.radius, |w| 0.5 * w * scale);
+            let height = crate::eztree::street_form_heights().get(variant).copied().filter(|&v| v > 0.0).unwrap_or(kind.height);
+            if sc.covers_signal(w, &f.js.consts.kerb_shifts, [x, y, z], radius, height * height_scale) {
+                return Err("overlap");
+            }
         }
         let leans = tree && species.and_then(|s| s.street_lean_m).is_some_and(|l| l > 0.0);
         let item_rotation = if leans { facing + spin * 0.1 } else { rotation };
