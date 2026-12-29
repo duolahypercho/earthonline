@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+mod renderer;
 mod runtime;
 pub(crate) use runtime::{attach, record};
 
@@ -138,6 +139,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     {
         result.insert(on[2..].to_owned(), eo_render::facade::last_switch(raw, on, off));
     }
+    result.extend(renderer::options(raw));
     // This must follow the component switches. The interior bundle supplies
     // defaults for its members, and each explicit opt-out takes precedence.
     for &(_, name, _) in eo_render::room_base::MEMBERS {
