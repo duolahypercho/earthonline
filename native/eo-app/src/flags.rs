@@ -13,6 +13,24 @@ use anyhow::{Context, Result, bail, ensure};
 use eo_render::look::LookOptions;
 use serde_json::Value;
 
+/// Process switches read directly by the renderer before the first frame.
+/// The launch report records requests. Adapter and OS support still apply.
+pub(crate) const RENDERER_KILLS: &[&str] = &[
+    eo_render::counted::MotionBounds::SWITCH, eo_render::counted::CutWindow::SWITCH,
+    eo_render::counted::TurnMemory::SWITCH, eo_render::counted::OverflowWindow::SWITCH,
+    eo_render::probe::ProbeFaceCounts::SWITCH, eo_render::look::RecoveryCascades::SWITCH,
+    eo_render::alloc::VmBlocks::SWITCH, "--no-lamp-spread", "--no-far-street-light",
+];
+
+pub(crate) fn renderer_override(flag: &str, look: &mut LookOptions) -> bool {
+    match flag {
+        "--no-probe" => look.facade &= !eo_render::facade::RUN_PROBE,
+        "--no-probe-defer" => look.facade &= !eo_render::facade::RUN_PROBE_DEFER,
+        _ => return RENDERER_KILLS.contains(&flag),
+    }
+    true
+}
+
 /// One live boolean flag: its live-editor field name, its CLI parameter base
 /// (`--<cli>` / `--no-<cli>`), and its `LookOptions` accessors.
 pub struct FlagSpec {

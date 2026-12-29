@@ -133,6 +133,9 @@ mod tests {
                 for &[on, off] in pairs() {
                     cmd.args(if order == "on" { [off, on] } else { [on, off] });
                 }
+                if order == "off" {
+                    cmd.args(crate::flags::RENDERER_KILLS).args(["--no-probe", "--no-probe-defer"]);
+                }
                 let output = cmd.output().unwrap();
                 let out = String::from_utf8_lossy(&output.stdout);
                 assert!(output.status.success() && out.contains("1 passed; 0 failed"),
@@ -143,10 +146,25 @@ mod tests {
         let line: Vec<_> = std::env::args().skip_while(|a| a != "--play").collect();
         let launch = super::super::profile(&line).unwrap();
         let row = &launch["resolved"];
+        for &kill in crate::flags::RENDERER_KILLS {
+            assert_eq!(row[&kill[5..]], order == "on", "{kill}");
+        }
+        for key in ["probe", "probe-defer"] {
+            assert_eq!(row[key], order == "on", "{key}");
+        }
+        assert_eq!(eo_render::alloc::VmBlocks::on(), cfg!(target_os = "macos") && order == "on");
         for &[on, _] in pairs() {
             assert_eq!(row[&on[2..]], order == "on", "{on} {order}");
         }
         for (key, actual) in [
+            ("motion-bounds", eo_render::counted::MotionBounds::wanted()),
+            ("cut-window", eo_render::counted::CutWindow::wanted()),
+            ("turn-memory", eo_render::counted::TurnMemory::wanted()),
+            ("overflow-window", eo_render::counted::OverflowWindow::wanted()),
+            ("recovery-cascades", eo_render::look::RecoveryCascades::wanted()),
+            ("probe-face-counts", eo_render::probe::ProbeFaceCounts::wanted()),
+            ("lamp-spread", eo_render::sky::lamp_spread_enabled()),
+            ("far-street-light", eo_render::sky::far_street_light_enabled()),
             ("tower-glass", eo_render::tower_glass::at_start()),
             ("wall-condition", eo_kit::condition::enabled()),
             ("posed-page-cull", eo_render::props_page_cull::asked()),

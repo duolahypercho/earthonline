@@ -1609,6 +1609,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
             s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
             s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
+            s if crate::flags::renderer_override(s, &mut a.look) => {}
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::surface_wear::accepts(s) => {} // read by eo-render (surface_wear.rs)
             s if crate::agents::life_switch(s) => {} // `--people-loose`, `--car-street-mix` (agents.rs)

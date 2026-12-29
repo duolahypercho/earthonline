@@ -19,7 +19,13 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
     let ranges = allows("--no-gg3-perf") && allows("--no-gg3");
     // An occlusion run returns its own verdict before any frame limits run.
     let timed = args.bench && !perf.occlusion_check;
+    for &flag in crate::flags::RENDERER_KILLS {
+        values.insert(flag.trim_start_matches("--no-").into(), allows(flag));
+    }
+    let probe = args.look.facade & eo_render::facade::RUN_PROBE != 0;
     let options = [
+        ("probe", probe),
+        ("probe-defer", probe && args.look.facade & eo_render::facade::RUN_PROBE_DEFER != 0),
         ("cache", cache),
         ("cache-precision", precise),
         ("cache-visibility", visibility),
