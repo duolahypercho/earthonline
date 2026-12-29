@@ -400,6 +400,7 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     crate::agents::launch::traffic(args, raw, &mut result);
     scenery::apply(args, raw, &mut result);
     frame::apply(args, raw, &mut result);
+    result.extend(crate::diagnostics::choices(raw));
     camera::apply(args, raw, &mut result);
     for &name in inactive_controls().keys() {
         result.insert(name.to_owned(), false);
@@ -427,7 +428,7 @@ pub(super) fn profile(start: &[String]) -> Result<Value> {
     let mut raw = measured::launch_line(start, || false).unwrap_or_else(|| start.to_vec());
     let (args, play) = match start.first().map(String::as_str) {
         Some("--play") => crate::play::census_start(&mut raw),
-        Some("--ui") => crate::ui::census_start(&raw).map(|a| (a, Values::new())),
+        Some("--ui" | "--ui-bench") => crate::ui::census_start(&raw),
         Some("--connect") => crate::net::census_start(&raw),
         _ => crate::parse_args_from(&raw).map(|a| (a, Values::new())),
     }.with_context(|| format!("resolve fresh profile {start:?}"))?;
@@ -515,8 +516,13 @@ pub(super) fn profiles() -> Result<Value> {
     for name in ["pbr-maps-cache", "street-world-cache", "lawn-blades-cache", "structures-cache", "cluster-cache"] {
         needs.insert(name, &["cache"]);
     }
-    for name in ["check-max", "check-budget", "occlusion-check", "settle-pace"] {
+    for name in ["check-max", "check-budget", "occlusion-check", "settle-pace", "photo-bench"] {
         needs.insert(name, &["bench"]);
+    }
+    needs.insert("slow-spots-ms", &["slow-spots"]);
+    needs.insert("devlogs-hud", &["devlogs"]);
+    for name in ["perf-hitch-ms", "perf-interval-ms"] {
+        needs.insert(name, &["perf-log"]);
     }
     needs.insert("floating-docks", &["landmarks", "landmarks2"]);
     needs.insert("site-driveways", &["gas-station"]);
@@ -695,6 +701,7 @@ pub(super) fn profiles() -> Result<Value> {
         }, "excluded_by": {
             "start-underwater": ["dive-site", "bench"],
             "close-camera": ["default-camera"], "low-camera": ["default-camera"],
+            "slow-spots": ["bench"], "photo-bench": ["occlusion-check"],
             "check-max": ["occlusion-check"], "check-budget": ["occlusion-check"]
         },
         "inactive": inactive_controls(),
@@ -713,6 +720,54 @@ pub(super) fn summary(raw: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_reports_use_the_selected_mode_and_require_real_values() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::diagnostic_reports_use_the_selected_mode_and_require_real_values", || {
+            let parse = |line: &str| {
+                let raw: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+                profile(&raw).map(|mut report| report["resolved"].take())
+            };
+            let read = |line: &str| parse(line).unwrap();
+            for mode in ["--play", "--play-look", "--ui"] {
+                let start = read(mode);
+                for key in ["devlogs", "devlogs-hud", "perf-log", "perf-interval-ms", "perf-hitch-ms"] {
+                    assert_eq!(start[key], false, "{mode} {key}");
+                }
+                let debug = read(&format!("{mode} --devlogs"));
+                for key in ["devlogs", "devlogs-hud", "perf-log"] {
+                    assert_eq!(debug[key], true, "{mode} {key}");
+                }
+                let only_gpu = read(&format!("{mode} --devlogs-filter gpu,sim --no-devlogs-hud"));
+                assert_eq!(only_gpu["devlogs"], true);
+                assert_eq!(only_gpu["devlogs-filter"], true);
+                assert_eq!(only_gpu["devlogs-hud"], false);
+                assert_eq!(only_gpu["perf-log"], false);
+                let measured = read(&format!("{mode} --perf-tags gpu,hitch --perf-interval-ms 100 --perf-hitch-ms 12.5"));
+                for name in ["perf-log", "perf-tags", "perf-interval-ms", "perf-hitch-ms"] {
+                    assert_eq!(measured[name], true, "{mode} {name}");
+                }
+                for args in ["--perf-hitch-ms 10", "--perf-tags none", "--devlogs --no-perf-log",
+                    "--no-perf-log --devlogs-filter perf", "--perf-log --no-perf-log"] {
+                    assert_eq!(read(&format!("{mode} {args}"))["perf-log"], false, "{args}");
+                }
+                for args in ["--perf-hitch-ms NaN", "--perf-interval-ms 99", "--perf-interval-ms", "--perf-tags --play",
+                    "--devlogs-filter", "--slow-spots-ms -2", "--slow-spots-ms", "--perf-tags"] {
+                    assert!(parse(&format!("{mode} {args}")).is_err(), "{mode} {args}");
+                }
+                assert_eq!(read(mode), start);
+            }
+            assert_eq!(read("--play --slow-spots-ms 12")["slow-spots-ms"], false);
+            assert_eq!(read("--play --slow-spots --slow-spots-ms 12")["slow-spots-ms"], true);
+            assert_eq!(read("--play --bench --slow-spots")["slow-spots"], false);
+            assert_eq!(read("--play-look --photo-bench")["photo-bench"], false);
+            assert_eq!(read("--play-look --bench --photo-bench")["photo-bench"], true);
+            assert_eq!(read("--ui --ui-bench")["ui-bench"], true);
+            assert_eq!(read("--ui-bench")["ui-bench"], true);
+            assert_eq!(read("--connect local --net-bench")["net-bench"], true);
+            assert_eq!(read("--connect local --net-bench --net-capture")["net-bench"], false);
+        });
+    }
 
     #[test]
     fn camera_choices_follow_the_shader_mask_calendar_and_player_view() {

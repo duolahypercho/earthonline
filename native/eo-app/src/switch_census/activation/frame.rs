@@ -28,6 +28,7 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
         ("check-budget", timed && args.check_budget),
         ("check-max", timed && perf.check_max),
         ("occlusion-check", args.bench && perf.occlusion_check),
+        ("photo-bench", timed && raw.iter().any(|s| s == "--photo-bench")),
     ];
     values.extend(options.into_iter().map(|(name, on)| (name.to_owned(), on)));
 }

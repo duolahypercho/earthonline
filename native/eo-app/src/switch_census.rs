@@ -44,6 +44,10 @@ fn argument_example(flag: &str) -> Option<Value> {
         "time" | "time-of-day" => ("hour", "16.5"),
         "weather-seed" | "resident-seed" => ("seed", "17"),
         "agent-density" => ("density", "1"),
+        "perf-hitch-ms" | "slow-spots-ms" => ("milliseconds", "12.5"),
+        "perf-interval-ms" => ("milliseconds", "1000"),
+        "perf-tags" => ("tags", "hitch,gpu"),
+        "devlogs-filter" => ("channels", "gpu,sim,ui"),
         "vehicle" => ("model", "sedan"),
         "vehicle-paint" => ("finish", "metallic-cobalt"),
         "vehicle-instance" => ("part=finish", "VehicleSeatInsert=seat-sand"),
@@ -183,7 +187,7 @@ pub fn launch_help(raw: &[String]) -> Result<Value> {
     let parser = match start.first().map(String::as_str) {
         Some("--play") => "play",
         Some("--connect") => "net",
-        Some("--ui") => "ui",
+        Some("--ui" | "--ui-bench") => "ui",
         _ if start.iter().any(|s| s == "--play-look") => "main_play_look",
         _ => "main",
     };

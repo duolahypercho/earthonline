@@ -976,6 +976,7 @@ pub(crate) const CAMERA_LAYERS: &[(&str, &str, u32)] = &[
 
 fn play_options(opts: &PlayOpts, raw: &[String]) -> crate::switch_census::activation::Values {
     let swim = opts.swim;
+    let slow = !opts.bench && opts.render && eo_render::slow_spots::rule_from_args(raw).is_some();
     let fly = !opts.bench && crate::fly::enabled_in(raw);
     [
         ("fly-mode", fly), ("map-teleport", !opts.bench && crate::fly::map_teleport_in(raw)),
@@ -991,6 +992,7 @@ fn play_options(opts: &PlayOpts, raw: &[String]) -> crate::switch_census::activa
         ("swim-motion", swim.motion), ("swim-waves", swim.waves),
         ("swim-current", swim.current), ("swim-surge", swim.surge),
         ("swim-entry", swim.entry), ("swim-rocks", swim.rocks),
+        ("slow-spots", slow), ("slow-spots-ms", slow && raw.iter().any(|s| s == "--slow-spots-ms")),
         ("head-bob", opts.head_bob.unwrap_or_default()),
         ("camera-feel", opts.camera_feel.on), ("camera-shake", opts.camera_feel.shaking()),
         ("house-eye-camera", opts.interior_eye), ("coupe-optics", opts.coupe_optics),
@@ -1044,11 +1046,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             it.by_ref().take(n).for_each(drop); // the value it took, if any
             continue;
         }
-        if let Some(n) = crate::devlog::consume_cli_flag(s, it.as_slice().first().map(String::as_str)) {
-            it.by_ref().take(n).for_each(drop);
-            continue;
-        }
-        if let Some(n) = crate::perf_log::consume_cli_flag(s, it.as_slice().first().map(String::as_str)) {
+        if let Some(n) = crate::diagnostics::take(s, it.as_slice().first().map(String::as_str))? {
             it.by_ref().take(n).for_each(drop);
             continue;
         }

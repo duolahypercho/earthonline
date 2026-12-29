@@ -80,6 +80,7 @@ mod lifts; // the lifts' cars on a ride (eo-player lift.rs), moved in the scene'
 mod models;
 mod net; // net
 mod photo; // photo mode (--play, --connect; `--no-photo-mode`, `--no-dof`)
+mod diagnostics;
 mod devlog; // unified runtime DevLogs mode (`--devlogs` / `EO_DEVLOGS` / F9 / UI toggle)
 mod perf_log; // structured, tagged perf debugging logs (`--perf-log` / `EO_PERF_LOG`)
 mod planet;
@@ -960,11 +961,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             it.by_ref().take(n).for_each(drop); // the value it took, if any
             continue;
         }
-        if let Some(n) = devlog::consume_cli_flag(s, it.as_slice().first().map(String::as_str)) {
-            it.by_ref().take(n).for_each(drop);
-            continue;
-        }
-        if let Some(n) = perf_log::consume_cli_flag(s, it.as_slice().first().map(String::as_str)) {
+        if let Some(n) = crate::diagnostics::take(s, it.as_slice().first().map(String::as_str))? {
             it.by_ref().take(n).for_each(drop);
             continue;
         }
@@ -5625,14 +5622,13 @@ fn main() -> Result<()> {
     play::resident::start()?;
     // the data tables' built-in copies, before anything reads a table (eo_data::tables; `--no-live-data`)
     eo_builtin::install();
-    perf_log::init_from_cli_and_env();
-    devlog::init_from_cli_and_env();
     // `--switch-census IN OUT`: ask the parsers about each name and exit (switch_census.rs).
     {
         let raw: Vec<String> = std::env::args().skip(1).collect();
         if raw.iter().any(|a| a == "--switch-census") {
             return switch_census::run(&raw);
         }
+        diagnostics::start(&raw)?;
         if raw.iter().any(|a| a == "--switch-report") {
             eprintln!("{}", switch_census::report_line(&raw));
         }

@@ -850,8 +850,10 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
     Flags::parse_with(&["--ui".to_string(), name.to_string()], None).map(|_| ())
 }
 
-pub(crate) fn census_start(raw: &[String]) -> Result<Args> {
-    Flags::parse_with(raw, Some(&Default::default())).map(|flags| flags.args)
+pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census::activation::Values)> {
+    let flags = Flags::parse_with(raw, Some(&Default::default()))?;
+    let views = [("ui-bench".into(), matches!(flags.mode, Mode::Bench))];
+    Ok((flags.args, views.into_iter().collect()))
 }
 
 impl Flags {
@@ -908,11 +910,7 @@ impl Flags {
                 it.by_ref().take(n).for_each(drop); // the value it took, if any
                 continue;
             }
-            if let Some(n) = crate::devlog::consume_cli_flag(s, it.as_slice().first().map(String::as_str)) {
-                it.by_ref().take(n).for_each(drop);
-                continue;
-            }
-            if let Some(n) = crate::perf_log::consume_cli_flag(s, it.as_slice().first().map(String::as_str)) {
+            if let Some(n) = crate::diagnostics::take(s, it.as_slice().first().map(String::as_str))? {
                 it.by_ref().take(n).for_each(drop);
                 continue;
             }

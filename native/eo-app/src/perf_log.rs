@@ -4,7 +4,6 @@
 //! Hooks into interactive windows (`window.rs`, `play.rs`, `ui.rs`) and `--bench`
 //! with zero cost when disabled.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::Instant;
@@ -38,65 +37,6 @@ pub fn slow_value(v: &serde_json::Value) -> Option<Option<f64>> {
         serde_json::Value::Null | serde_json::Value::Bool(false) => Some(None),
         serde_json::Value::Bool(true) => Some(Some(slow_spots::Rule::default().limit_ms)),
         _ => v.as_f64().filter(|ms| (0.1..=1000.0).contains(ms)).map(Some),
-    }
-}
-
-/// Parse `--perf-log [PATH]`, `--perf-tags CSV`, `--perf-hitch-ms MS`,
-/// `--perf-interval-ms MS`, `--slow-spots` plus `EO_PERF_*` env vars once at startup.
-pub fn init_from_cli_and_env() {
-    perf_log::init_from_env();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut enable = perf_log::enabled();
-    let mut path: Option<PathBuf> = perf_log::log_path();
-    let mut tags: Option<String> = std::env::var("EO_PERF_TAGS").ok();
-    let mut hitch_ms: Option<f64> = std::env::var("EO_PERF_HITCH_MS").ok().and_then(|s| s.parse().ok());
-    let mut interval_ms: Option<u64> = std::env::var("EO_PERF_INTERVAL_MS").ok().and_then(|s| s.parse().ok());
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--perf-log" => {
-                enable = true;
-                if let Some(next) = args.get(i + 1)
-                    && !next.starts_with('-')
-                {
-                    path = Some(PathBuf::from(next));
-                    i += 1;
-                }
-            }
-            "--no-perf-log" => {
-                enable = false;
-            }
-            "--perf-tags" => {
-                enable = true;
-                if let Some(next) = args.get(i + 1) {
-                    tags = Some(next.clone());
-                    i += 1;
-                }
-            }
-            "--perf-hitch-ms" => {
-                if let Some(next) = args.get(i + 1) {
-                    hitch_ms = next.parse::<f64>().ok();
-                    i += 1;
-                }
-            }
-            "--perf-interval-ms" => {
-                if let Some(next) = args.get(i + 1) {
-                    interval_ms = next.parse::<u64>().ok();
-                    i += 1;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-
-    if enable {
-        perf_log::configure(true, path.as_deref(), tags.as_deref(), hitch_ms, interval_ms);
-    }
-    // the records are log lines: alone, the switch logs them and nothing else
-    if let Some(rule) = slow_spots::rule_from_args(&args) {
-        set_slow(Some(rule.limit_ms));
     }
 }
 
