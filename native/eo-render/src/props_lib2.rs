@@ -1151,10 +1151,13 @@ fn glb_model(out: &mut Out, repo: &std::path::Path, js: &JsProps, name: &str, id
         let sockets = crate::props_lib::luminaire_sockets(&crate::props_lib::glow_parts(&g));
         sockets.first().map(|(_, [kind, area, height, share])| [*kind, *area, *height + base, *share])
     });
-    let has_part_tags = crate::pbr_pipeline::tag_materials()
-        && g.parts
-            .iter()
-            .any(|(pn, _, _)| surface_tag_for_material(pn) != SURFACE_TAG_GENERIC || wear_tier_for_material(pn) != 0);
+    let all_tags = crate::pbr_pipeline::tag_materials() || crate::surface_optics::enhanced();
+    let has_part_tags = g.parts.iter().any(|(pn, _, _)| {
+        let tag = surface_tag_for_material(pn);
+        (all_tags && (tag != SURFACE_TAG_GENERIC || wear_tier_for_material(pn) != 0))
+            || (crate::surface_optics::enabled() && matches!(tag,
+                crate::props_lib::SURFACE_TAG_MIRROR | crate::props_lib::SURFACE_TAG_EMISSIVE_GLASS | crate::props_lib::SURFACE_TAG_GLASS_BLOCK))
+    });
     let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in &g.positions {
         for a in 0..3 {

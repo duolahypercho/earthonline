@@ -203,6 +203,35 @@ fn shown_photo(c: [f32; 3], exposure: f64) -> [u8; 3] {
 /// white box (stage N1's room at the window's full luminance shows 255
 /// over the whole pane).
 #[test]
+fn mirrors_show_the_room_only_inside_the_exposed_glass() {
+    let ctx = ctx();
+    // Read back the visible mask and the radiance of the reflected ray.
+    let src = harness().replace("let out = sr_room(", "sr_mirrors = true; let out = sr_room(")
+        .replace("vec4<f32>(out.night, 1.0)", "vec4f(vec3f(sr_share), 1.)")
+        .replace("vec4<f32>(out.day, 1.0)", "vec4f(sr_return.day, 1.)");
+    let pipeline = rig_of(&ctx, src);
+    for (name, s) in shops() {
+        let w = s.size[0];
+        let mut values = vec![];
+        for x in [-1., w/2., w+1.] {
+            let (mask, reflected) = draw(&ctx, &pipeline, &s, [x,1.6,-4.5], [0.,0.3,w,2.7]);
+            assert!(mask.iter().any(|m| m[0] == 0.), "{name}: no opaque frame or foreground");
+            for (m, color) in mask.iter().zip(reflected) {
+                assert!(color.iter().all(|c| c.is_finite() && *c >= 0.));
+                if m[0] > 0.5 { values.push(luma(&color)); }
+            }
+        }
+        if matches!(name, "salon" | "gym" | "bar") {
+            assert!(!values.is_empty(), "{name} has no visible mirror");
+            let (lo,hi) = values.iter().fold((f32::MAX,0.0_f32), |(lo,hi),&v| (lo.min(v),hi.max(v)));
+            assert!(hi-lo > 0.01, "{name} reflects a flat colour");
+        } else {
+            assert!(values.is_empty(), "{name} gained a mirror");
+        }
+    }
+}
+
+#[test]
 fn every_trade_draws_a_lit_room_with_things_in_it() {
     let ctx = ctx();
     let rig = rig(&ctx);

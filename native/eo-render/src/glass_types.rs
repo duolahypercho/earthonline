@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 /// The rows' order (rooms.wgsl `RW_GT_*`).
-pub const TYPES: [&str; 6] = ["home", "shop", "market", "office", "office_tinted", "office_mirror"];
+pub use eo_data::optics::GLASS as TYPES;
 /// `Look.lx` rows: two a type, (tv a, tv b, reflect a, reflect b) and (dirt, tint r g b).
 pub const ROWS: usize = 2 * TYPES.len();
 pub type Rows = [[f32; 4]; ROWS];

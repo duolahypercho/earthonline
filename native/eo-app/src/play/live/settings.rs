@@ -76,11 +76,13 @@ pub(super) fn check(values: &Patch, patch: &Patch, catalog: &editor::Catalog) ->
         for name in edits.values.keys() {
             crate::house_settings::check(scope, name)?;
             crate::agents::one_car::check(scope, name)?;
+            crate::scoped_settings::check_optics(scope, name)?;
             if let Some((r, p)) = s.setting(name) {
                 ensure!(p.apply == Apply::Restart || s.is_drawn(&r.id), "{name} at {scope}: nothing in this run reads {}", r.id);
             }
         }
     }
+    eo_render::surface_optics::check_capacity(&next)?;
     s.check_layer(next)
 }
 
@@ -91,7 +93,10 @@ pub(super) fn send(patch: &Patch) {
     let set = || -> Result<bool> {
         let mut s = store()?;
         let next = layer(&s.layer().at.iter().map(|(scope, e)| (format!("{KEY}{scope}"), json!(e))).collect(), patch)?;
-        s.set_layer(next)
+        eo_render::surface_optics::check_capacity(&next)?;
+        let changed = s.set_layer(next)?;
+        if changed { eo_render::surface_optics::stage(&s); }
+        Ok(changed)
     };
     if let Err(e) = set() {
         eprintln!("live settings: {e:#}");
@@ -144,6 +149,9 @@ pub(super) fn page(prefix: &str, offset: usize) -> Result<Value> {
 
 fn read(s: &Store, name: &str, text: &str) -> Result<Value> {
     let scope = Scope::parse(text)?;
+    if eo_data::optics::relevant(name) {
+        eo_data::optics::check_scope(&scope, name)?;
+    }
     let mut here = Here::default();
     for (kind, id) in scope.of.into_iter().chain(scope.place) {
         match kind {
@@ -189,6 +197,22 @@ pub(super) fn features() -> Value {
         "scopes": ["object/<id>", "asset/<id>", "material/<id>", "building/<id>", "block/<lat>,<lon>, any point in it", "area/<name>", "city/<id>", "climate/<id>", "world", "asset/<id>@<place> or material/<id>@<place>: its use in that place only"],
         "order": "first match wins: object; asset or material in a place, the smallest place first; asset; material; places, the smallest first; world; the table",
         "assets": "an asset's id is its earth_assets key, e.g. at.asset/vehicle/sedan {\"car/body.color\":\"#205087\",\"car/body.finish\":\"metallic\"}",
+        "surface_optics": {
+            "enabled": eo_render::surface_optics::enabled(),
+            "disable_at_launch": "--no-surface-optics",
+            "additional_detail": eo_render::surface_optics::enhanced(),
+            "detail_at_launch": "--surface-optics",
+            "sides": ["both","front","back","none"],
+            "film": "Opacity and frost are independent of sides. Use a tight world box on fixed glazing or surface/optics.uv on a car part.",
+            "window_example": {"at.object/window/12345":{"window/glass.sides":"front","window/glass.frost":0.5}},
+            "patch_example": {"at.object/car/player/front-left":{"surface/optics.uv":[0.1,0.2,0.3,0.4],"surface/optics.opacity":1}},
+            "profiles": eo_data::optics::GLASS,
+            "car_parts": eo_data::optics::PARTS,
+            "targets": ["at.object/window/<decimal key>", "at.object/car/<player or player.cars id>/<part>", "at.object/surface/x,y,z/hx,hy,hz"],
+            "box": "World centre and positive half sizes in metres. A window key or car part wins over a box. Smaller boxes win over larger ones.",
+            "example": {"at.object/car/player/left":{"surface/optics.roughness":0.03}},
+            "clear": "Set an individual value to null to inherit again."
+        },
         "one_car": "at.object/car/player is the player's car, at.object/car/<id> another (earth_status player.cars), e.g. {\"car/wear.dirt\":3,\"car/wear.age\":0}",
         "area": "at.area/<name> {\"outline\":[[lat,lon],...], \"blend_m\":5, settings}: a drawn area. Numbers ease in over blend_m metres inside its edge.",
         "read": "earth_assets with prefix setting.<name>@<scope> gives the value there and the scope it came from; prefix setting. lists the settings",

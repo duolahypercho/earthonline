@@ -93,6 +93,31 @@ pub(crate) fn start() -> Option<&'static Layer> {
     START.get().map(|(_, layer)| layer)
 }
 
+/// Startup layers and live edits must agree about which draw paths exist.
+pub(crate) fn check_optics(scope: &str, name: &str) -> Result<()> {
+    if !eo_data::optics::relevant(name) { return Ok(()) }
+    if let Some(id) = scope.strip_prefix("object/") {
+        ensure!(eo_render::surface_optics::enabled(), "{scope}: remove --no-surface-optics and restart to use individual surface settings");
+        static ARGS: OnceLock<Vec<String>> = OnceLock::new();
+        let raw = ARGS.get_or_init(|| std::env::args().collect());
+        let available = |feature: &str| crate::last_switch_in(raw, feature) != Some(false);
+        match eo_data::optics::target(id)? {
+            eo_data::optics::Target::Car { id, .. } => {
+                ensure!(available("car-day-glass") && available("car-materials") && available("agents"), "{scope}: car parts need --car-day-glass, --car-materials and agents");
+                ensure!(crate::agents::one_car::CarName::parse(id).is_some(), "{scope}: use a car id from player.cars");
+            }
+            eo_data::optics::Target::Window(_) => {
+                ensure!(available("hybrid-rooms") && available("window-glass"), "{scope}: window keys need hybrid rooms and window glass");
+            }
+            _ => {}
+        }
+    }
+    if name.starts_with("window/glass.") && !scope.starts_with("object/") {
+        ensure!(eo_render::rooms::real_windows(), "{scope}: window/glass needs --real-windows");
+    }
+    Ok(())
+}
+
 /// (`--settings-layer <file>`) Start with the edits a file holds, as the live editor's
 /// `settings.save` writes them.
 pub(crate) fn load(path: &str) -> Result<()> {
@@ -103,7 +128,16 @@ pub(crate) fn load(path: &str) -> Result<()> {
     }
     let read = || -> Result<Layer> {
         let layer = Layer::parse(&std::fs::read_to_string(path)?)?;
-        store()?.set_layer(layer.clone())?;
+        for (scope, e) in &layer.at {
+            for name in e.values.keys() {
+                check_optics(scope, name)?;
+            }
+        }
+        eo_render::surface_optics::check_capacity(&layer)?;
+        let mut settings = store()?;
+        if settings.set_layer(layer.clone())? {
+            eo_render::surface_optics::stage(&settings);
+        }
         Ok(layer)
     };
     let layer = read().with_context(|| format!("--settings-layer {}", path.display()))?;
@@ -114,6 +148,16 @@ pub(crate) fn load(path: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn individual_glass_works_without_room_schedule_flags() {
+        for scope in ["object/window/12345", "object/surface/1,2,3/1,1,1"] {
+            for field in ["sides", "frost", "opacity", "reflect", "tint", "tv", "dirt"] {
+                check_optics(scope, &format!("window/glass.{field}")).unwrap();
+            }
+        }
+        check_optics("object/car/player/front-left", "surface/optics.frost").unwrap();
+    }
 
     /// A block named by its own middle is the same block, in the city the game ships.
     #[test]

@@ -1422,6 +1422,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
+            s if eo_render::surface_optics::SWITCHES.contains(&s) => {}
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
@@ -2514,6 +2515,7 @@ Display, world, capture, streaming & hardware:\n\
             "--tower-glass" | "--no-tower-glass" => {} // read by eo_render::tower_glass
             "--pane-weather" | "--no-pane-weather" => {} // read by eo_render::pane_weather
             "--whole-panes" | "--no-whole-panes" => {} // read by eo_render::whole_panes
+            "--mirrored-windows" | "--no-mirrored-windows" => {} // read by eo_render::mirrored_windows
             "--window-joinery" | "--no-window-joinery" => {} // read by eo_render::window_joinery
             "--insect-screens" | "--no-insect-screens" => {} // read by eo_render::window_openings
             "--open-windows" | "--no-open-windows" => {} // read by eo_render::window_openings
@@ -6015,6 +6017,8 @@ mod tests {
             .chain(&eo_render::city_counts::SWITCHES)
             .chain(&eo_render::city_clusters::SWITCHES)
             .chain(&eo_render::model_lods::SWITCHES)
+            .chain(&eo_render::surface_optics::SWITCHES)
+            .chain(&eo_render::mirrored_windows::SWITCHES)
             .chain(&eo_render::glass_runs::SWITCHES)
             .chain(&eo_render::city_bins::old_light::SWITCHES)
             .chain(&eo_render::city_bins::surfaces::SWITCHES)

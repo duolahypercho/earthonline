@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1643,
-  "names": 2804,
+  "features": 1645,
+  "names": 2808,
   "kill_only": 320,
   "opt_in_only": 162,
-  "both_forms": 1161,
+  "both_forms": 1163,
   "play_look_on": 284,
   "refused": 31,
   "other_program": 24,
@@ -18,8 +18,8 @@
  },
  "by_stream": {
   "AU": 9,
-  "BU": 191,
-  "CA": 72,
+  "BU": 192,
+  "CA": 73,
   "CH": 63,
   "DA": 5,
   "EN": 6,
@@ -29033,6 +29033,44 @@
    "status": []
   },
   {
+   "feature": "mirrored-windows",
+   "on": "--mirrored-windows",
+   "off": "--no-mirrored-windows",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-render/src/mirrored_windows.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "5aa34da9",
+   "parser": {
+    "--mirrored-windows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    },
+    "--no-mirrored-windows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "mission-stations",
    "on": "--mission-stations",
    "off": "--no-mission-stations",
@@ -50186,6 +50224,45 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "surface-optics",
+   "on": "--surface-optics",
+   "off": "--no-surface-optics",
+   "form": "both",
+   "stream": "CA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/play/live/settings.rs",
+    "native/eo-render/src/rt_mirror.rs",
+    "native/eo-render/src/surface_optics.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "5aa34da9",
+   "parser": {
+    "--surface-optics": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    },
+    "--no-surface-optics": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
     }
    },
    "status": []

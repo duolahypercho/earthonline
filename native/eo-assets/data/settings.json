@@ -55,12 +55,31 @@
       "id": "window/glass",
       "master": "setting",
       "source": "derived: the shared records glass/<kind> (eo-assets materials.json), each with its product's data sheet",
-      "note": "The window glass of a building, a place or the world (--real-windows, eo-render glass_settings.rs), near and far. For one kind of glass only, set it at material/glass/<kind> or material/glass/<kind>@<place>; the kinds are home, shop, market, office, office_tinted, office_mirror. To change what a kind is everywhere, edit its record, material.glass/<kind>. Not reached: panes of models that are no building of the map, such as a market's own front and cooler doors, which take the world's and the record's value.",
+      "note": "Use object/window/<decimal window key> or object/surface/x,y,z/hx,hy,hz (centre and half extents in engine metres) to isolate a single pane. The window glass of a building, a place or the world (--real-windows, eo-render glass_settings.rs), near and far. For one kind of glass only, set it at material/glass/<kind> or material/glass/<kind>@<place>; the kinds are home, shop, market, office, office_tinted, office_mirror. To change what a kind is everywhere, edit its record, material.glass/<kind>. Not reached: panes of models that are no building of the map, such as a market's own front and cooler doors, which take the world's and the record's value.",
       "params": {
-        "tv": {"value": null, "kind": "number", "bounds": [0.01, 1], "unit": "share", "scopes": ["material", "place", "world"], "note": "Daylight the pane lets through, seen head-on. Lower: darker rooms behind it by day. With reflect it adds up to at most 1: the one that is not set gives way, else this one."},
-        "reflect": {"value": null, "kind": "number", "bounds": [0.005, 0.99], "unit": "share", "scopes": ["material", "place", "world"], "note": "What the whole pane mirrors, seen head-on; more at a slant, as glass does. Clear glass 0.08 to 0.14, coated office glass 0.15 to 0.36."},
-        "dirt": {"value": null, "kind": "number", "bounds": [0, 4], "unit": "ratio", "scopes": ["material", "place", "world"], "note": "The film of dirt on the pane. 1: as measured in a city; 0: just washed."},
-        "tint": {"value": null, "kind": "numbers", "count": [3, 3], "bounds": [0, 1], "unit": "share", "scopes": ["material", "place", "world"], "note": "What is left of red, green and blue on the way through. [1, 1, 1]: colourless."}
+        "opacity": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Additional glass film coverage. 0 leaves the pane alone and 1 hides the view behind it. Tint supplies its colour."},
+        "frost": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Diffuse the transmitted image from 0 (unchanged) to 1 (full frost) independently of reflection roughness."},
+        "sides": {"value": null, "kind": "name", "choices": ["both", "front", "back", "none"], "scopes": ["object"], "note": "Reflective faces of one pane. Front faces the authored normal, back faces away. Clear to inherit."},
+        "tv": {"value": null, "kind": "number", "bounds": [0.01, 1], "unit": "share", "scopes": ["object", "material", "place", "world"], "note": "Daylight the pane lets through, seen head-on. Lower: darker rooms behind it by day. With reflect it adds up to at most 1: the one that is not set gives way, else this one."},
+        "reflect": {"value": null, "kind": "number", "bounds": [0.005, 0.99], "unit": "share", "scopes": ["object", "material", "place", "world"], "note": "What the whole pane mirrors, seen head-on; more at a slant, as glass does. Clear glass 0.08 to 0.14, coated office glass 0.15 to 0.36."},
+        "dirt": {"value": null, "kind": "number", "bounds": [0, 4], "unit": "ratio", "scopes": ["object", "material", "place", "world"], "note": "The film of dirt on the pane. 1: as measured in a city; 0: just washed."},
+        "tint": {"value": null, "kind": "numbers", "count": [3, 3], "bounds": [0, 1], "unit": "share", "scopes": ["object", "material", "place", "world"], "note": "What is left of red, green and blue on the way through. [1, 1, 1]: colourless."}
+      }
+    },
+    {
+      "id": "surface/optics",
+      "master": "setting",
+      "source": "derived: individual overrides of the native shader surface and its Fresnel response",
+      "note": "Set at object/window/<window key>, object/surface/x,y,z/hx,hy,hz (centre and positive half extents in world metres) or object/car/<player or player.cars id>/<left, right, cabin, windshield, rear, front-left, front-right, rear-left or rear-right>. The smallest containing box wins. Clear to inherit.",
+      "params": {
+        "opacity": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Additional glass film coverage. 0 leaves the pane alone and 1 hides the view behind it. Tint supplies its colour."},
+        "frost": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Diffuse the transmitted image from 0 (unchanged) to 1 (full frost) independently of reflection roughness."},
+        "sides": {"value": null, "kind": "name", "choices": ["both", "front", "back", "none"], "scopes": ["object"], "note": "Reflective faces of one pane. Front faces the authored normal, back faces away. Clear to inherit."},
+        "uv": {"value": null, "kind": "numbers", "count": [4, 4], "bounds": [0, 1], "unit": "UV0", "scopes": ["object"], "note": "Optional car pane or mirror patch [u_min, v_min, u_max, v_max]. The whole edit follows the asset's UVs. Clear to use the entire part."},
+        "roughness": {"value": null, "kind": "number", "bounds": [0.01, 1], "unit": "GGX roughness", "scopes": ["object"], "note": "A polished mirror is near 0.02. Higher values blur the image."},
+        "metalness": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Use 1 for silver and 0 for dielectric surfaces."},
+        "reflect": {"value": null, "kind": "number", "bounds": [0.005, 0.99], "unit": "share", "scopes": ["object"], "note": "Specular reflectance at normal incidence. On glass this is the whole pane."},
+        "tint": {"value": null, "kind": "numbers", "count": [3, 3], "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Linear RGB surface tint."}
       }
     },
     {
