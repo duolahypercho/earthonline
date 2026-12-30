@@ -49,7 +49,7 @@ use eo_agents::remote::{RemoteBody, RemoteInput, emote_family};
 use eo_net::client::{ClientConfig, Event, NetClient, Phase};
 use eo_net::game::{GameWorld, rebuild_player};
 use eo_net::presence::{Emote, SkyClock, SkySmoother, Viewpoint, flag, unpack_anim};
-use eo_net::proto::{TravelReply, TravelResult, msg, read_roster};
+use eo_net::proto::{TravelReply, TravelResult, TravelTarget, msg, read_roster};
 use eo_net::link::Conditions;
 use eo_net::predict::Predictor;
 use eo_net::proto::SpawnHint;
@@ -58,7 +58,7 @@ use eo_net::wire::read_player_state;
 use eo_player::world::{BuildingSet, CollisionWorld, ElevationGround, GroundProvider};
 use eo_player::{CameraView, Mode, Player, StepInput};
 use eo_render::camera::Camera;
-use eo_render::{GpuContext, GpuOptions, QUERIES_PER_FRAME, Renderer, Targets, read_mapped, wgpu};
+use eo_render::{GpuContext, GpuOptions, Renderer, Targets, wgpu};
 use eo_sim::output::{AgentBuffer, AgentInstance};
 use glam::{DVec3, Vec3};
 use serde_json::json;
@@ -1054,6 +1054,19 @@ fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
     eo_player::vehicle::VehicleModel::from_code(((flags >> 2) & 7) as u8).unwrap_or_default()
 }
 
+struct TravelLoad {
+    target: TravelTarget,
+    accepted: bool,
+    ground: Receiver<CollisionWorld>,
+}
+
+impl TravelLoad {
+    fn matches_arrival(&self, position: [f64; 3]) -> bool {
+        let at = self.target.arrival;
+        self.accepted && (position[0] - at[0] as f64).hypot(position[2] - at[1] as f64) < 3.0
+    }
+}
+
 /// The online client's per-frame work on the render thread.
 pub struct NetSession {
     pub client: NetClient,
@@ -1101,9 +1114,7 @@ pub struct NetSession {
     sky_applied: Option<SkyClock>,
     /// Where this player's cars were spawned (a world rebuilt for an arrival spawns them there first).
     cars: Vec<[f32; 3]>,
-    /// A fast trip under way: the server's reply, and the world being loaded round the arrival.
-    travel: Option<(TravelReply, Option<Receiver<CollisionWorld>>)>,
-    prepared: Option<CollisionWorld>,
+    travel: Option<TravelLoad>,
     pub travel_note: Option<(String, Instant)>,
     pub viewpoints: Vec<Viewpoint>,
     next_viewpoint: usize,
@@ -1208,7 +1219,6 @@ impl NetSession {
             sky_applied: None,
             cars: vec![],
             travel: None,
-            prepared: None,
             travel_note: None,
             viewpoints: eo_net::presence::viewpoints().unwrap_or_default(),
             next_viewpoint: 0,
@@ -1272,43 +1282,53 @@ impl NetSession {
             }
             return;
         }
+        if let Some(target) = TravelTarget::read(m) {
+            self.load_destination(target, false);
+            return;
+        }
         if let Some(r) = TravelReply::read(m) {
             let name = self.viewpoints.get(r.viewpoint as usize).map(|v| v.name.clone()).unwrap_or_else(|| format!("viewpoint {}", r.viewpoint));
             if r.result != TravelResult::Accepted {
+                if self.travel.as_ref().is_some_and(|t| !t.accepted && t.target.viewpoint == r.viewpoint) {
+                    self.travel = None;
+                }
                 self.travel_note = Some((format!("{name}: refused ({:?})", r.result), Instant::now()));
                 return;
             }
             self.travel_note = Some((format!("Travelling to {name}"), Instant::now()));
-            // The ground there is loaded off the render thread; the arrival swaps it in.
-            let game = self.game.clone();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let at = r.arrival;
-            std::thread::Builder::new()
-                .name("eo-net-travel".into())
-                .spawn(move || {
-                    let (x, z) = (at[0] as f64, at[1] as f64);
-                    let mut cw = game.collision_world(2);
-                    cw.load_blocking(DVec3::new(x, game.ground.ground_y(x, z), z), eo_player::world::LOAD_RADIUS_M);
-                    let _ = tx.send(cw);
-                })
-                .expect("spawn travel thread");
-            self.travel = Some((r, Some(rx)));
-            self.prepared = None;
+            self.load_destination(TravelTarget { viewpoint: r.viewpoint, arrival: r.arrival }, true);
         }
+    }
+
+    fn load_destination(&mut self, target: TravelTarget, accepted: bool) {
+        if let Some(load) = self.travel.as_mut().filter(|load| load.target == target) {
+            load.accepted |= accepted;
+            return;
+        }
+        let game = self.game.clone();
+        let (tx, ground) = std::sync::mpsc::channel();
+        let [x, z, _] = target.arrival.map(f64::from);
+        std::thread::Builder::new()
+            .name("eo-net-travel".into())
+            .spawn(move || {
+                let mut cw = game.collision_world(2);
+                cw.load_blocking(DVec3::new(x, game.ground.ground_y(x, z), z), eo_player::world::LOAD_RADIUS_M);
+                let _ = tx.send(cw);
+            })
+            .expect("spawn travel thread");
+        self.travel = Some(TravelLoad { target, accepted, ground });
     }
 
     /// A correction: an arrival by fast travel is adopted in the world loaded
     /// round it (when it is ready), anything else corrected in place.
     fn on_correction(&mut self, c: &eo_net::snapshot::Correction) -> Option<f64> {
         let p = self.pred.as_mut()?;
-        let arrival = self.travel.as_ref().map(|t| t.0.arrival);
-        let state = read_player_state(&c.state).ok();
-        if let (Some(at), Some(st)) = (arrival, state.as_ref()) {
-            let near = (st.character.position[0] - at[0] as f64).hypot(st.character.position[2] - at[1] as f64) < 3.0;
-            if near {
+        if let (Some(load), Ok(st)) = (&self.travel, read_player_state(&c.state)) {
+            if load.matches_arrival(st.character.position) {
+                let ground = load.ground.try_recv();
                 self.travel = None;
-                if let Some(mut cw) = self.prepared.take() {
-                    let pl = rebuild_player(&mut cw, st, &self.cars);
+                if let Ok(mut cw) = ground {
+                    let pl = rebuild_player(&mut cw, &st, &self.cars);
                     return p.adopt(pl, cw, c);
                 }
             }
@@ -1326,6 +1346,7 @@ impl NetSession {
         for ev in self.client.take_events() {
             match ev {
                 Event::Accepted(a) => {
+                    self.travel = None;
                     self.region_visit = None;
                     self.cars = a.car_spawns.clone();
                     self.own_dents.clear();
@@ -1355,12 +1376,6 @@ impl NetSession {
                     }
                 }
                 Event::Reliable(m) => self.on_reliable(&m),
-            }
-        }
-        if let Some((_, rx)) = self.travel.as_mut() {
-            if let Some(cw) = rx.as_ref().and_then(|r| r.try_recv().ok()) {
-                self.prepared = Some(cw);
-                *rx = None;
             }
         }
         if let Some(rx) = &self.joining {
@@ -2147,11 +2162,11 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         agents.pump(&g.ctx, &g.renderer, [first.eye.x as f64, first.eye.z as f64, 0.0], 1.0 / 60.0);
         std::thread::sleep(Duration::from_millis(16));
     }
-    let ts_frames = (4096 / QUERIES_PER_FRAME) as usize;
     // `--frames` caps the run; the script runs on wall time (`seconds`, as a player would).
     let seconds = o.seconds;
     let max_frames = o.frames.max(1);
-    let mut sets: Vec<wgpu::QuerySet> = vec![];
+    let mut timer = crate::bench::FrameTimer::new(&g.ctx, max_frames)
+        .ok_or_else(|| anyhow!("net bench requires GPU timestamps and room for {max_frames} frames"))?;
     let period = g.ctx.queue.get_timestamp_period() as f64;
     let mut script = eo_server::predict::Script::new(route, {
         let p = &s.pred.as_ref().unwrap().player;
@@ -2175,9 +2190,6 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             break;
         }
         frames = i + 1;
-        if i % ts_frames == 0 {
-            sets.push(g.ctx.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("net-ts"), ty: wgpu::QueryType::Timestamp, count: QUERIES_PER_FRAME * ts_frames as u32 }));
-        }
         let mut charged_ms = 0.0; // a prepay the wait did not absorb
         if i >= 2 {
             let (r, w) = pacer.around(&g.ctx.device, &g.ctx.queue, || g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None }));
@@ -2224,8 +2236,8 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         agents_ms.push(ta.elapsed().as_secs_f64() * 1e3);
         g.renderer.update(&g.ctx.queue, &cam);
         let mut enc = g.ctx.device.create_command_encoder(&Default::default());
-        let ts = sets.get(i / ts_frames).map(|q| (q, QUERIES_PER_FRAME * (i % ts_frames) as u32));
-        g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, ts);
+        g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, Some(timer.slot(i)));
+        timer.resolve_ready(&mut enc, i);
         // The tags' depth probe (its encode counted with the network's presence work).
         let tq = Instant::now();
         let probed = if s.presence.tags { probe.encode(&g.ctx.device, &g.ctx.queue, &mut enc, &g.targets.depth, &s.probe_asks) } else { None };
@@ -2239,26 +2251,9 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         entities = entities.max(s.frame.regions[0].vehicles.len() + s.frame.regions[0].walkers.len());
     }
     g.ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
-    let mut ts = vec![];
-    for (k, q) in sets.iter().enumerate() {
-        let n = QUERIES_PER_FRAME * (frames - k * ts_frames).min(ts_frames) as u32;
-        let rb = g.ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ts-resolve"), size: n as u64 * 8, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-        let mb = g.ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ts-read"), size: n as u64 * 8, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let mut enc = g.ctx.device.create_command_encoder(&Default::default());
-        enc.resolve_query_set(q, 0..n, &rb, 0);
-        enc.copy_buffer_to_buffer(&rb, 0, &mb, 0, n as u64 * 8);
-        g.ctx.queue.submit([enc.finish()]);
-        ts.extend(read_mapped(&g.ctx, &mb)?.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())));
-    }
-    let qp = eo_render::look::Q_POST as usize;
-    let mut gpu_ms = vec![];
-    let mut total_ms = vec![];
-    for i in 0..frames {
-        let b = i * QUERIES_PER_FRAME as usize;
-        let gm = ts[b + qp + 1].wrapping_sub(ts[b]) as f64 * period / 1e6;
-        gpu_ms.push(gm);
-        total_ms.push(cpu_ms[i] + gm);
-    }
+    let ts = timer.read(&g.ctx, frames)?;
+    let (gpu_ms, total_ms) = crate::bench::frame_times(&cpu_ms, &ts, period)
+        .ok_or_else(|| anyhow!("incomplete GPU timestamps for the connected drive"))?;
     // The first frames of the path (pipelines' first draws) are warm-up, as in the other benches.
     const WARMUP: usize = 60;
     let worst: Vec<serde_json::Value> = {
@@ -3467,6 +3462,17 @@ mod net_shots {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn a_destination_hint_can_never_move_the_client() {
+        let (_, ground) = std::sync::mpsc::channel();
+        let target = super::TravelTarget { viewpoint: 6, arrival: [40., -20., 0.] };
+        let mut load = super::TravelLoad { target, ground, accepted: false };
+        assert!(!load.matches_arrival([40., 10., -20.]));
+        load.accepted = true;
+        assert!(!load.matches_arrival([40., 10., -23.]));
+        assert!(load.matches_arrival([40., 10., -20.]));
+    }
 
     #[test]
     fn bus_livery_number_survives_the_online_paint() {
