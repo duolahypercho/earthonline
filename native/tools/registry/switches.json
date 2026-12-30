@@ -4,11 +4,11 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1642,
-  "names": 2802,
+  "features": 1643,
+  "names": 2804,
   "kill_only": 320,
   "opt_in_only": 162,
-  "both_forms": 1160,
+  "both_forms": 1161,
   "play_look_on": 284,
   "refused": 31,
   "other_program": 24,
@@ -34,7 +34,7 @@
   "ST": 68,
   "SU": 24,
   "TE": 54,
-  "VG": 138,
+  "VG": 139,
   "VH": 89,
   "WA": 80
  },
@@ -53028,6 +53028,44 @@
    "status": []
   },
   {
+   "feature": "tree-volume",
+   "on": "--tree-volume",
+   "off": "--no-tree-volume",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/props.rs",
+    "native/eo-app/src/switches.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "c09eb0a2",
+   "parser": {
+    "--tree-volume": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-tree-volume": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "tree-walk-room",
    "on": "--tree-walk-room",
    "off": "--no-tree-walk-room",
@@ -58689,6 +58727,13 @@
    }
   },
   {
+   "name": "--context-hud",
+   "docs": [
+    "native/README.md"
+   ],
+   "parser": null
+  },
+  {
    "name": "--directional-visibility",
    "docs": [
     "native/README.md"
@@ -58999,6 +59044,13 @@
     "net": "accepted",
     "ui": "unknown"
    }
+  },
+  {
+   "name": "--no-context-hud",
+   "docs": [
+    "native/README.md"
+   ],
+   "parser": null
   },
   {
    "name": "--no-cut-slopes",
