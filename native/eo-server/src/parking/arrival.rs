@@ -21,6 +21,35 @@ pub(crate) fn load(game: &GameWorld) -> anyhow::Result<Option<PropsWorld>> {
     Ok(Some(map))
 }
 
+/// Static candidates for exactly one reserved destination. The worker never
+/// touches a player's physics or decides who gets a space.
+pub(crate) struct BayPlan {
+    center: [f64; 2],
+    choices: std::sync::OnceLock<Vec<Space>>,
+}
+
+impl BayPlan {
+    pub(crate) fn new([x, z, _]: [f64; 3]) -> Self {
+        Self { center: [x, z], choices: Default::default() }
+    }
+
+    pub(crate) fn load(&self, map: &PropsWorld) {
+        let [x, z] = self.center;
+        self.choices.get_or_init(|| spaces(map, DVec3::new(x, 0., z)));
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.choices.get().is_some()
+    }
+
+    fn at(&self, feet: DVec3) -> &[Space] {
+        if self.center != [feet.x, feet.z] {
+            return &[];
+        }
+        self.choices.get().map_or(&[], Vec::as_slice)
+    }
+}
+
 struct Space {
     id: u64,
     pos: [f64; 3],
@@ -69,11 +98,11 @@ fn spaces(map: &PropsWorld, feet: DVec3) -> Vec<Space> {
 
 fn place(
     sources: &ParkingSources<'_>, parking: &mut ArrivalParking, car: &Vehicle,
-    cw: &CollisionWorld, feet: DVec3,
+    cw: &CollisionWorld, feet: DVec3, candidates: &[Space],
 ) -> Option<(DVec3, DQuat)> {
     let spec = &car.spec;
     let radius = 0.5 * spec.length.hypot(spec.width);
-    for space in spaces(sources.map, feet) {
+    for space in candidates {
         let [x, plan_y, z] = space.pos;
         if space.length < spec.length || space.width < spec.width
             || (x - feet.x).hypot(z - feet.z) + radius > STEP_RADIUS_M
@@ -134,7 +163,7 @@ pub(crate) fn starter(
     {
         return;
     }
-    let pose = sources.as_ref().and_then(|s| place(s, parking, car, cw, feet))
+    let pose = sources.as_ref().and_then(|s| place(s, parking, car, cw, feet, &spaces(s.map, feet)))
         .or_else(|| parking.nearby_pose(car, cw, feet, yaw, 0, clear));
     if let Some((centre, rotation)) = pose {
         let mut state = car.state(cw);
@@ -148,13 +177,15 @@ pub(crate) fn starter(
 }
 
 pub(crate) fn land(
-    map: Option<&PropsWorld>, player: &Player, cw: &mut CollisionWorld,
+    prepared: Option<(&PropsWorld, &BayPlan)>, player: &Player, cw: &mut CollisionWorld,
     at: [f64; 3], parking: &mut ArrivalParking,
 ) -> PlayerState {
     parking.keep_walk_clear(at[0], at[1]);
-    let sources = map.and_then(ParkingSources::online);
+    let sources = prepared.and_then(|(map, plan)| Some((ParkingSources::online(map)?, plan)));
     arrival_using(player, cw, at, |_, car, world, feet| {
-        let pose = sources.as_ref().and_then(|s| place(s, parking, car, world, feet));
+        // Recheck the road, every wheel, nearby bodies and current reservations
+        // at landing. A worker only supplied the list of possible stalls.
+        let pose = sources.as_ref().and_then(|(s, plan)| place(s, parking, car, world, feet, plan.at(feet)));
         // Reuse the normal stop and handbrake logic at the departure pose
         // when the destination is full or has no verified street plan.
         Some(pose.unwrap_or_else(|| car.pose(world)))

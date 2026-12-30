@@ -6,6 +6,59 @@ use eo_player::vehicle::{VehicleConfig, VehicleModel};
 use eo_player::world::STEP_RADIUS_M;
 use glam::DVec3;
 
+#[test]
+fn waiting_for_parking_keeps_other_players_live_and_accepts_only_after_the_map_replies() {
+    use crate::{Destination, proto};
+    use std::sync::Arc;
+
+    let (mut server, _clients) = crate::travel_tests::arrival_group(2, 12.);
+    let at = server.viewpoints[0].arrival(&server.gf, 0);
+    let start = server.sessions[0].player.character.feet();
+    let requested = server.tick;
+    let plan = Arc::new(super::BayPlan::new(at));
+    server.sessions[0].bays = Some(plan.clone());
+    server.sessions[0].preparing = Some(Destination { viewpoint: 0, at, requested });
+    for elapsed in 0..=4 * proto::TICK_HZ {
+        server.tick = requested.wrapping_add(elapsed);
+        if elapsed == 3 * proto::TICK_HZ {
+            server.sessions[1].inbox.push(vec![proto::msg::EMOTE, crate::Emote::Wave as u8]);
+        }
+        server.commands();
+        server.land_trips();
+        let s = &server.sessions[0];
+        assert!(s.preparing.is_some() && s.travel.is_none());
+        assert_eq!(s.player.character.feet(), start);
+        assert_eq!((s.stats.arrivals, s.stats.travel_refused), (0, 0));
+    }
+    assert_eq!(server.sessions[1].stats.emotes, 1);
+    assert!(plan.choices.set(vec![]).is_ok());
+    server.commands();
+    server.land_trips();
+    let s = &server.sessions[0];
+    assert!(s.bays.is_none() && !s.travelling());
+    assert_eq!(s.stats.arrivals, 1);
+    let feet = s.player.character.feet();
+    assert!((feet.x - at[0]).hypot(feet.z - at[1]) < 0.01);
+}
+
+#[test]
+fn boarding_before_the_parking_map_is_ready_releases_the_request() {
+    use std::sync::Arc;
+
+    let (mut server, _clients) = crate::travel_tests::arrival_group(1, 12.);
+    let at = server.viewpoints[0].arrival(&server.gf, 0);
+    let s = &mut server.sessions[0];
+    s.bays = Some(Arc::new(super::BayPlan::new(at)));
+    let worker = Arc::downgrade(s.bays.as_ref().unwrap());
+    s.preparing = Some(crate::Destination { viewpoint: 0, at, requested: server.tick });
+    s.player.mode = eo_player::Mode::Driving(0);
+    server.commands();
+    server.land_trips();
+    let s = &server.sessions[0];
+    assert!(worker.upgrade().is_none() && !s.travelling());
+    assert_eq!((s.stats.arrivals, s.stats.travel_refused), (0, 1));
+}
+
 /// Players joining at the same entrance must not inherit the same car
 /// position. A late client recreates the accepted parking pose exactly.
 #[test]
@@ -117,7 +170,10 @@ fn ferry_group_uses_real_bays_and_holds_overflow_at_the_departure_pose() {
         let (mut server, cars) = spawn_configured_player(&mut sw, x, z, 0., false, config);
         let original = server.vehicles[0].state(&sw);
         parking.keep_player_clear(&server, &sw);
-        let state = land(Some(&map), &server, &mut sw, at, &mut parking);
+        let bays = super::BayPlan::new(at);
+        bays.load(&map);
+        assert!(bays.ready());
+        let state = land(Some((&map, &bays)), &server, &mut sw, at, &mut parking);
         let v = state.vehicles[0];
         assert_eq!(v.config, config);
         assert!(v.handbrake && v.linvel == [0.; 3] && v.angvel == [0.; 3]);

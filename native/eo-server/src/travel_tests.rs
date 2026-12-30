@@ -8,7 +8,7 @@ use eo_net::{
 use eo_player::Mode;
 use glam::DVec3;
 
-fn arrival_group(count: usize, offset: f64) -> (Server, Vec<std::net::UdpSocket>) {
+pub(super) fn arrival_group(count: usize, offset: f64) -> (Server, Vec<std::net::UdpSocket>) {
     use crate::npc_contact::tests::join;
     let (game, source) = crate::crash_tests::game();
     let cfg = ServerConfig {

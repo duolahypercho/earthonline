@@ -223,6 +223,7 @@ pub struct Session {
     /// A fast-travel trip under way: viewpoint, arrival (x, z, yaw), the tick it lands.
     pub travel: Option<(u16, [f64; 3], u32)>,
     preparing: Option<Destination>,
+    bays: Option<Arc<parking::arrival::BayPlan>>,
     last_travel: Option<u32>,
     /// Ticks until which the player entity carries `flag::ARRIVED`.
     arrived_until: u32,
@@ -262,10 +263,12 @@ impl Session {
         let Destination { viewpoint, at, .. } = destination;
         if !self.online {
             self.preparing = None;
+            self.bays = None;
             return;
         }
         if let Some(result) = self.travel_blocker() {
             self.preparing = None;
+            self.bays = None;
             self.refuse_travel(viewpoint, result);
             return;
         }
@@ -274,7 +277,11 @@ impl Session {
         if tick == destination.requested {
             self.conn.send_reliable_twice(proto::TravelTarget { viewpoint, arrival: at.map(|v| v as f32) }.write());
         }
-        if !self.cw.prefetch_arrival(DVec3::new(at[0], 0., at[1])) {
+        // Keep serving the whole group until both the ground and the parking
+        // survey are ready. Never run a cold map query on the acceptance tick.
+        if !self.cw.prefetch_arrival(DVec3::new(at[0], 0., at[1]))
+            || self.bays.as_ref().is_some_and(|plan| !plan.ready())
+        {
             return;
         }
         self.preparing = None;
@@ -374,7 +381,8 @@ impl Session {
     /// Land a fast-travel trip: the arrival state (on the ground there, still,
     /// cars in verified spaces or at home), sent as a whole-state correction.
     fn arrive(&mut self, at: [f64; 3], tick: u32, parking: &mut ArrivalParking, map: Option<&eo_props::PropsWorld>) {
-        let s = parking::arrival::land(map, &self.player, &mut self.cw, at, parking);
+        let bays = self.bays.take();
+        let s = parking::arrival::land(map.zip(bays.as_deref()), &self.player, &mut self.cw, at, parking);
         self.player.set_state(&mut self.cw, &s);
         self.travel = None;
         self.last_travel = Some(tick);
@@ -475,7 +483,7 @@ pub struct Server {
     io_stop: Arc<AtomicBool>,
     io: Option<std::thread::JoinHandle<()>>,
     pub game: Arc<GameWorld>,
-    parking_map: Option<eo_props::PropsWorld>,
+    parking_map: Option<Arc<eo_props::PropsWorld>>,
     pub tiles: Arc<tiles::SharedTiles>,
     /// The sky clock as last set, and the tick it was set at.
     sky0: SkyClock,
@@ -592,7 +600,7 @@ fn travel_deadline_survives_a_short_stall_without_skipping_a_step() {
 impl Server {
     pub fn start(cfg: ServerConfig, game: Arc<GameWorld>, source: Arc<eo_sim::native::NativeSource>) -> anyhow::Result<Self> {
         // Load the parking tables before starting any socket or worker threads.
-        let parking_map = parking::arrival::load(&game)?;
+        let parking_map = parking::arrival::load(&game)?.map(Arc::new);
         let link = Arc::new(Link::bind(&cfg.bind, cfg.conditions, cfg.seed as u64 ^ 0x5EED)?);
         let (tx, rx) = channel();
         let io_stop = Arc::new(AtomicBool::new(false));
@@ -778,6 +786,7 @@ impl Server {
                             };
                             let s = &mut self.sessions[i];
                             s.preparing = Some(Destination { viewpoint: vi, at, requested: tick });
+                            s.bays = self.parking_map.as_ref().map(|map| self.tiles.request_bays(map, at));
                             s.emote = Emote::None;
                         } else {
                             self.sessions[i].refuse_travel(vi, result);
@@ -812,6 +821,7 @@ impl Server {
             if let Some(reason) = blocked {
                 let s = &mut self.sessions[i];
                 s.travel = None;
+                s.bays = None;
                 s.refuse_travel(viewpoint, reason);
             }
         }
@@ -832,7 +842,7 @@ impl Server {
             s.conn.send_before_payload(TravelReply {
                 result: TravelResult::Accepted, viewpoint, arrival: at.map(|v| v as f32), tick,
             }.write());
-            s.arrive(at, tick, &mut parking, self.parking_map.as_ref());
+            s.arrive(at, tick, &mut parking, self.parking_map.as_deref());
         }
     }
 
@@ -1162,6 +1172,7 @@ impl Server {
         s.inbox.clear();
         s.preparing = None;
         s.travel = None;
+        s.bays = None;
         s.check = None;
         s.correction = None;
         s.client_applied = 0;
@@ -1202,7 +1213,7 @@ impl Server {
                 for other in &self.joining {
                     occupied.keep_walk_clear(other.spawn[0], other.spawn[1]);
                 }
-                parking::arrival::starter(self.parking_map.as_ref(), &mut player, &mut j.cw, &mut cars, &mut occupied);
+                parking::arrival::starter(self.parking_map.as_deref(), &mut player, &mut j.cw, &mut cars, &mut occupied);
             }
             let player_id = self.next_player;
             self.next_player += 1;
@@ -1256,6 +1267,7 @@ impl Server {
                 inbox: vec![],
                 travel: None,
                 preparing: None,
+            bays: None,
                 last_travel: None,
                 arrived_until: 0,
                 damage_sent: HashMap::new(),
