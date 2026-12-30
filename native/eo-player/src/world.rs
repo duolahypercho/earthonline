@@ -1125,6 +1125,13 @@ pub trait TileFeed: Send + Sync {
     fn fetch(&self, key: TileKey, center: (f64, f64)) -> Option<BuiltTile>;
 }
 
+struct OpenBuilding {
+    id: u32,
+    ring: Vec<[f64; 2]>,
+    floor: f64,
+    top: f64,
+}
+
 /// The Rapier world plus the tile stream.
 pub struct CollisionWorld {
     pub walking_bodies: crate::people_contact::WalkingBodies,
@@ -1166,7 +1173,7 @@ pub struct CollisionWorld {
     open: HashMap<u32, Vec<ColliderHandle>>,
     /// The open buildings' outlines and lowest floors: inside one the building owns the
     /// ground (its storey below the terrain on a sloping lot; `open_ground_at`).
-    open_ground: Vec<(u32, Vec<[f64; 2]>, f64)>,
+    open_ground: Vec<OpenBuilding>,
     /// Resident tiles asked to be cooked again now that a late solid source is ready.
     refreshing: HashSet<TileKey>,
     /// Those cooked again, waiting to be swapped in (out of `pending`, which drops resident keys).
@@ -2204,7 +2211,8 @@ impl CollisionWorld {
         self.open.insert(b, handles);
         let lowest = walk.iter().flatten().map(|p| p[1]).fold(f64::INFINITY, f64::min);
         if ring.len() >= 3 && lowest.is_finite() {
-            self.open_ground.push((b, ring.to_vec(), lowest));
+            let top = barrier.iter().chain(walk).flatten().map(|p| p[1]).fold(lowest, f64::max);
+            self.open_ground.push(OpenBuilding { id: b, ring: ring.to_vec(), floor: lowest, top });
         }
     }
 
@@ -2218,7 +2226,13 @@ impl CollisionWorld {
 
     /// The open building whose outline holds (x, z), and its lowest floor.
     pub fn open_at(&self, x: f64, z: f64) -> Option<(u32, f64)> {
-        self.open_ground.iter().find(|(_, ring, _)| point_in_ring(x, z, ring)).map(|e| (e.0, e.2))
+        self.open_ground.iter().find(|b| point_in_ring(x, z, &b.ring)).map(|b| (b.id, b.floor))
+    }
+
+    /// The actual shell bounds apply even in a recessed doorway. A camera
+    /// above the roof or underneath the building keeps its own framing.
+    pub(crate) fn in_open_shell(&self, at: DVec3) -> bool {
+        self.open_ground.iter().any(|b| at.y >= b.floor && at.y < b.top && point_in_ring(at.x, at.z, &b.ring))
     }
 
     /// Whether a body inside open building `b` meets collider `h`: its shell, or anything that
@@ -2236,7 +2250,7 @@ impl CollisionWorld {
             }
             self.set_prism_enabled(b, true);
         }
-        self.open_ground.retain(|e| e.0 != b);
+        self.open_ground.retain(|e| e.id != b);
     }
 
     /// Whether building `b` stands open (`open_building`).

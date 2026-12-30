@@ -761,6 +761,8 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
             "global_patina": f.global_patina,
         },
     });
+    optics["agx"] = json!({"active": eo_render::agx::enabled(), "reference_table": eo_render::agx::reference_table()});
+    optics["cylindrical_flare"] = json!(f.camera && f.camera_bits & eo_render::cine_post::CAM_BIT_ANAMORPHIC != 0);
     optics["shader_features"]["neutral_sun_key"] = json!(f.neutral_sun_key);
     optics["shader_features"]["daylight_shoulder"] = json!(f.daylight_shoulder_active());
     optics

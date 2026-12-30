@@ -158,14 +158,16 @@ mod tests {
     #[test]
     fn ride_train_lens_respects_explicit_camera_and_lens_switches() {
         for (args, lens, active) in [
-            (&["--play"][..], true, true),
-            (&["--play", "--trains"], true, true),
+            (&["--play"][..], false, false),
+            (&["--play", "--trains"], false, false),
             (&["--play", "--no-anamorphic"], false, false),
-            (&["--play", "--ride-train", "BART"], true, true),
+            (&["--play", "--ride-train", "BART"], false, false),
             (&["--play", "--no-anamorphic", "--ride-train", "N"], false, false),
             (&["--play", "--ride-train", "J", "--no-anamorphic"], false, false),
+            (&["--play", "--ride-train", "BART", "--anamorphic"], true, true),
             (&["--play", "--ride-train", "L", "--no-anamorphic", "--anamorphic"], true, true),
-            (&["--play", "--ride-train", "T", "--no-cine-camera"], true, false),
+            (&["--play", "--ride-train", "T", "--no-cine-camera"], false, false),
+            (&["--play", "--ride-train", "T", "--anamorphic", "--no-cine-camera"], true, false),
         ] {
             let (a, _) = super::super::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
             let shaders = eo_render::look::ShaderFeatures::of(&a.look, false, false, false);

@@ -22,6 +22,7 @@
 //! the car ahead and behind the stop line at a light that is not green; touching a car fails. `heading` is a compass bearing (0 north, 90 east), `pitch` in
 //! degrees, up positive. On foot the view is play's first person (F5); `{"do": "view",
 //! "third": true}` takes the chase view for what follows (the car's camera is its own).
+//! A leading view step selects the lens before settling and costs no simulation tick.
 //! A walk that stands still fails the job. After the last step the player stands. The body meets traffic,
 //! people and trains, and the prompts are play's (on the frame with `"hud": true`).
 //! With `--train-boarding` a `walk` through an open door boards, `{"do": "ride",
@@ -122,6 +123,15 @@ pub(super) fn parse(c: &Value) -> Result<Option<Spec>> {
         super::clip_drive::model(car.model.as_deref())?;
     }
     Ok(Some(spec))
+}
+
+impl Spec {
+    fn initial_view(&self) -> (bool, usize) {
+        match self.steps.first() {
+            Some(Step::View { third }) => (*third, 1),
+            _ => (false, 0),
+        }
+    }
 }
 
 /// The most a calm driver brakes, m/s2, and the room left standing behind a car or a line, m.
@@ -344,7 +354,8 @@ impl Foot {
         let pitch = -spec.pitch.to_radians();
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
-        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], third: false, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), pressed: false, keys: Default::default(), rail_s: None, pilot: None, view, ray: None, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
+        let (third, step) = spec.initial_view();
+        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], third, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), pressed: false, keys: Default::default(), rail_s: None, pilot: None, view, ray: None, step, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
     }
 
     /// The body held at its start while the houses round it open (a seated one stays seated).
@@ -729,7 +740,7 @@ impl Foot {
         let feet = self.player.position(&self.cw);
         let kit_room = self.doors.room_at(self.player.character.feet());
         let ceiling = self.subway.as_ref().and_then(|s| s.ceiling_y_at(feet));
-        self.view = crate::play::player_view_ext(&mut self.player, &self.cw, world, true, !self.third, ceiling, kit_room, DT, self.aspect);
+        self.view = crate::play::player_view_ext(&mut self.player, &self.cw, world, !self.third, !self.third, ceiling, kit_room && !self.third, DT, self.aspect);
         if let Some(hi) = &self.hands {
             let drop = hi.camera_drop_m();
             if drop > 1e-4 {
@@ -865,6 +876,16 @@ mod tests {
         for bad in [json!([]), json!([{"do": "fly"}]), json!([{"do": "walk", "to": [0, 0], "pace": 3}])] {
             assert!(parse(&json!({"player": {"at": [0, 0], "heading": 0, "steps": bad}})).is_err());
         }
+    }
+
+    #[test]
+    fn initial_view_does_not_delay_the_walk_or_skip_later_view_changes() {
+        let mut c = json!({"player": {"at": [1, 2], "heading": 90, "steps": [
+            {"do":"view","third":true}, {"do":"wait","s":1}, {"do":"view","third":false}]}});
+        let spec = parse(&c).unwrap().unwrap();
+        assert_eq!(spec.initial_view(), (true, 1));
+        c["player"]["steps"].as_array_mut().unwrap().remove(0);
+        assert_eq!(parse(&c).unwrap().unwrap().initial_view(), (false, 0));
     }
 
     #[test]
@@ -1185,7 +1206,7 @@ mod tests {
                     // the view as the clip draws it
                     let ceiling = foot.subway.as_ref().and_then(|s| s.ceiling_y_at(f));
                     let kit_room = foot.doors.room_at(foot.player.character.feet());
-                    foot.view = crate::play::walk_view(&mut foot.player, &foot.cw, kit_room, !foot.third, ceiling, None, DT, foot.aspect);
+                    foot.view = crate::play::walk_view(&mut foot.player, &foot.cw, kit_room && !foot.third, !foot.third, ceiling, None, DT, foot.aspect);
                     let on_foot = matches!(foot.player.mode, Mode::OnFoot);
                     // (0: the walk's camera; a home, a train and the way through their doors are seen by the body's own eye)
                     let own_eye = foot.player.view_blend.unwrap_or(0.0);

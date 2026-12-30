@@ -760,7 +760,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         Some((lib.creature(closed).map(|m| m.model), lib.creature(open).map(|m| m.model)))
     });
     let mut tracked_at: Option<DVec3> = None;
-    for _ in 0..48 {
+    // Start the shot's meter after streaming, as for still captures. Allow the
+    // scene reading and the camera's one-second cut response to settle at the
+    // first pose without advancing the clip clock or the simulation.
+    io.renderer.look.sky.snap_adaptation();
+    io.renderer.look.sky.set_clock(base, 1.0 / 60.0);
+    for _ in 0..64 {
         super::draw(io.ctx, io.renderer, io.attach, io.resolve, &io.targets.depth, &cam0);
     }
     let (w, h) = (io.color.width(), io.color.height());
@@ -779,7 +784,6 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         })
         .collect();
     let mut hud = if c.hud { Some(clip_hud::Hud::start(io.ctx, world, io.args, w, h)?) } else { None };
-    io.renderer.look.sky.set_clock(base, 1.0 / 60.0);
     let mut sound = c.sound.then(|| crate::audio::AudioRuntime::for_clip(world, io.args)).transpose().with_context(|| format!("clip {}", c.name))?;
     // under a schedule the sea is re-planned as the weather moves: the water
     // as play runs it then (a new plan eased in, no foam rebuilt from nothing;
