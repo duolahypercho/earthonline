@@ -4196,7 +4196,7 @@ fn sf_select_full(
     vsm_page_first: bool,
 ) -> String {
     sf_select_receiver(src, weather_fx_floor, aaa_buildings, park_aaa_mask, interior_volumes,
-        tag_iv_for_props, world_decals_mask, virtual_textures, vsm_page_first, false, false)
+        tag_iv_for_props, world_decals_mask, virtual_textures, vsm_page_first, CityReceiver::Other)
 }
 
 fn sf_select_receiver(
@@ -4209,8 +4209,7 @@ fn sf_select_receiver(
     world_decals_mask: u32,
     virtual_textures: bool,
     vsm_page_first: bool,
-    regional_lawn: bool,
-    forward_phase: bool,
+    receiver: CityReceiver,
 ) -> String {
     let f = shader_features();
     let on = |name: &str, iv_on: bool| match name {
@@ -4330,7 +4329,7 @@ fn sf_select_receiver(
         // (`--whole-panes`) the shared pane model without the joints it guesses
         "WHOLE_PANES" => f.pane_grid && crate::whole_panes::on(),
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
-        "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
+        "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || receiver == CityReceiver::RegionalLawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,
         "RT_LEAF_SHADOWS" => f.rt_shadows && f.rt_leaf_shadows,
         "FOLIAGE_VEL" => f.foliage_velocity,
@@ -4518,9 +4517,10 @@ fn sf_select_receiver(
         "TEXTURE_STREAM" => crate::pbr_pipeline::texture_stream() && weather_fx_floor,
         "TEXTURE_STREAM_ALL" => crate::pbr_pipeline::texture_stream(),
         "VIRTUAL_TEXTURES" => virtual_textures,
-        // The full city builder passes single_probe as its building capability.
-        // Only the instance variant pairs VT with an analytic probe stand-in.
-        "VT_PROBE_STAND_IN" => virtual_textures && !aaa_buildings,
+        // Agent frames always use the analytic sky. Their film depth pass
+        // keeps ordinary material lookups even when the instance table
+        // replaces the zeroed probe buffer with the city's page table.
+        "VT_PROBE_STAND_IN" => matches!(receiver, CityReceiver::Agents { .. }) || (virtual_textures && !aaa_buildings),
         "SHARED_CITY_VT" => crate::virtual_texture::shared_city(),
         "FAR_SURFACE" => crate::pbr_pipeline::far_surface(),
         "MATERIAL_PARALLAX" => crate::pbr_pipeline::material_parallax(),
@@ -4564,7 +4564,7 @@ fn sf_select_receiver(
         "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
         "REFLECTION_BOUNCE" => crate::rt_scene::reflection_bounce(f),
         "LIGHT_FIELD" => f.light_field && f.rt_gi && f.radiance_cache,
-        "LF_PHASE_CORRECT" => forward_phase || f.lf_phase_correct_active(),
+        "LF_PHASE_CORRECT" => matches!(receiver, CityReceiver::Agents { forward_phase: true }) || f.lf_phase_correct_active(),
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
         "GLOBAL_PATINA_ALL" => f.global_patina,
         // (`--ground-contact-blend`) the scanned rock's ground-contact band (ground_contact.rs)
@@ -6219,8 +6219,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             world_decals_mask,
             virtual_textures,
             vsm_page_first,
-            receiver == CityReceiver::RegionalLawn,
-            matches!(receiver, CityReceiver::Agents { forward_phase: true }),
+            receiver,
         )
     });
     if virtual_textures {
