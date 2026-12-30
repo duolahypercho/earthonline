@@ -32,6 +32,7 @@ pub mod bots;
 mod crash_tests;
 mod damage;
 mod npc_contact;
+pub mod parking;
 pub mod predict;
 pub mod regions;
 pub mod sys;

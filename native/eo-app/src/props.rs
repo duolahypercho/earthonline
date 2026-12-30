@@ -3562,137 +3562,14 @@ pub(crate) fn configure_parking_placement(p2: Props2Args) {
     eo_props::furniture::set_steady_far_trees(p2.steady_far_trees);
 }
 
-/// Front axle z (`> 0`), rear axle z (`< 0`), and half track width (`> 0`) in world
-/// metres for a parked vehicle's `VehicleSpec` (falling back to typical sedan spacing).
-pub(crate) fn parked_wheel_footprint(spec: Option<&eo_props::data::VehicleSpec>, scale: f64) -> (f64, f64, f64) {
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-    if let Some(s) = spec {
-        let half_base = if s.length.is_finite() && s.length > 1.0 { 0.30 * s.length } else { 1.4 };
-        let half_track = if s.width.is_finite() && s.width > 0.8 { 0.42 * s.width } else { 0.78 };
-        (half_base * scale, -half_base * scale, half_track * scale)
-    } else {
-        (1.4 * scale, -1.4 * scale, 0.78 * scale)
-    }
-}
+pub(crate) use eo_server::parking::{parked_car_pose, parked_wheel_footprint};
 
-/// Ground a parked vehicle onto the sloped carriageway beneath its four wheels, returning
-/// `(datum_y, rot)` where `rot = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch) * Quat::from_rotation_z(roll)`
-/// matches `eo_agents`' body frame (`+Y` up, `+Z` nose, `+X` left, tyres touching `y = 0`).
-///
-/// Only carriageway samples (`carriageway_near`) within a continuous grade bound are used
-/// so a wheel close to a curb never steps up onto the raised sidewalk and tips the car.
 /// (`--lot-cars`) The car parks' parked cars may fill this many times the kerbs'
 /// ring caps (`vehicleRings`), on a budget of their own: a perf budget, set so
 /// a large lot reads full within the near rings (its stalls hold about 280 cars
 /// within 80 m of a corner at 64 % occupancy), to be trimmed if the bench's
 /// lot path says so.
 const LOT_RING_SHARE: usize = 4;
-
-pub(crate) fn parked_car_pose(
-    x: f64,
-    ref_y: f64,
-    z: f64,
-    yaw: f64,
-    z_front: f64,
-    z_rear: f64,
-    half_track: f64,
-    carriageway_at: impl Fn(f64, f64, f64) -> Option<f64>,
-) -> (f64, glam::Quat) {
-    const MAX_PITCH_RAD: f64 = 0.45; // ~26 deg (covers SF's steepest hills)
-    const MAX_ROLL_RAD: f64 = 0.22; // ~12.6 deg (covers steep cross-streets & crown)
-    let wheelbase = (z_front - z_rear).max(0.5);
-    let track = (2.0 * half_track).max(0.4);
-    let (sy, cy) = yaw.sin_cos();
-    // Body +Z (nose) -> (sin yaw, cos yaw); body +X (left) -> (cos yaw, -sin yaw).
-    let fwd = [sy, cy];
-    let left = [cy, -sy];
-
-    let max_dh = (wheelbase * 0.55 + 0.20).max(0.5);
-    let sample = |px: f64, pz: f64, near_y: f64| -> Option<f64> {
-        carriageway_at(px, pz, near_y).filter(|&h| h.is_finite() && (h - near_y).abs() <= max_dh)
-    };
-
-    let y_mid = sample(x, z, ref_y).unwrap_or(ref_y);
-
-    // Front and rear axle centerline heights on the carriageway.
-    let (fx, fz) = (x + fwd[0] * z_front, z + fwd[1] * z_front);
-    let (rx, rz) = (x + fwd[0] * z_rear, z + fwd[1] * z_rear);
-    let y_fc = sample(fx, fz, y_mid);
-    let y_rc = sample(rx, rz, y_mid);
-
-    // Four wheel contact patch samples (left = +X, right = -X).
-    let y_fl = sample(fx + left[0] * half_track, fz + left[1] * half_track, y_fc.unwrap_or(y_mid));
-    let y_fr = sample(fx - left[0] * half_track, fz - left[1] * half_track, y_fc.unwrap_or(y_mid));
-    let y_rl = sample(rx + left[0] * half_track, rz + left[1] * half_track, y_rc.unwrap_or(y_mid));
-    let y_rr = sample(rx - left[0] * half_track, rz - left[1] * half_track, y_rc.unwrap_or(y_mid));
-
-    // Axle heights: prefer mean of both wheels when both lie on the carriageway, else centerline
-    // (never average an asymmetric single wheel onto an axle without cross-slope cancellation).
-    let axle_y = |yl: Option<f64>, yr: Option<f64>, yc: Option<f64>| -> Option<f64> {
-        match (yl, yr, yc) {
-            (Some(a), Some(b), _) => Some(0.5 * (a + b)),
-            (_, _, Some(c)) => Some(c),
-            (Some(a), None, None) => Some(a),
-            (None, Some(b), None) => Some(b),
-            (None, None, None) => None,
-        }
-    };
-    let y_front = axle_y(y_fl, y_fr, y_fc);
-    let y_rear = axle_y(y_rl, y_rr, y_rc);
-
-    let (y_datum, pitch) = match (y_front, y_rear) {
-        (Some(yf), Some(yr)) => {
-            let p = ((yf - yr) / wheelbase).atan().clamp(-MAX_PITCH_RAD, MAX_PITCH_RAD);
-            // Exact height of the front-rear axle line at local z = 0.
-            let y0 = (yr * z_front - yf * z_rear) / wheelbase;
-            (y0, p)
-        }
-        (Some(yf), None) => {
-            let p = ((yf - y_mid) / z_front.abs().max(0.25)).atan().clamp(-MAX_PITCH_RAD, MAX_PITCH_RAD);
-            (y_mid, p)
-        }
-        (None, Some(yr)) => {
-            let p = ((y_mid - yr) / z_rear.abs().max(0.25)).atan().clamp(-MAX_PITCH_RAD, MAX_PITCH_RAD);
-            (y_mid, p)
-        }
-        (None, None) => (y_mid, 0.0),
-    };
-
-    // Lateral cross-slope (positive roll lifts local +X / left side).
-    // When both left & right wheels on an axle are on the carriageway, use their full-track delta;
-    // if the curb-side wheels step off the carriageway onto the kerb, derive cross-slope cleanly
-    // from the street-side wheel relative to the carriageway centerline.
-    let mut lat_slope_sum = 0.0;
-    let mut lat_count = 0.0;
-    for (yl, yr, yc) in [(y_fl, y_fr, y_fc), (y_rl, y_rr, y_rc)] {
-        match (yl, yr, yc) {
-            (Some(a), Some(b), _) => {
-                lat_slope_sum += (a - b) / track;
-                lat_count += 1.0;
-            }
-            (Some(a), None, Some(c)) => {
-                lat_slope_sum += (a - c) / half_track;
-                lat_count += 1.0;
-            }
-            (None, Some(b), Some(c)) => {
-                lat_slope_sum += (c - b) / half_track;
-                lat_count += 1.0;
-            }
-            _ => {}
-        }
-    }
-    let roll = if lat_count > 0.0 {
-        let slope = lat_slope_sum / lat_count;
-        (slope / pitch.cos().max(0.5)).atan().clamp(-MAX_ROLL_RAD, MAX_ROLL_RAD)
-    } else {
-        0.0
-    };
-
-    let rot = glam::Quat::from_rotation_y(yaw as f32)
-        * glam::Quat::from_rotation_x(-pitch as f32)
-        * glam::Quat::from_rotation_z(roll as f32);
-    (y_datum, rot)
-}
 
 fn tag_of(k: Key) -> u64 {
     ((k.0 as u32 as u64 & 0xffff) << 16) | (k.1 as u32 as u64 & 0xffff)
