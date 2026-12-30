@@ -4,12 +4,12 @@
  "rule": 2,
  "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
  "counts": {
-  "features": 1799,
-  "names": 3123,
+  "features": 1833,
+  "names": 3188,
   "kill_only": 317,
-  "opt_in_only": 158,
-  "both_forms": 1324,
-  "play_look_on": 278,
+  "opt_in_only": 161,
+  "both_forms": 1355,
+  "play_look_on": 283,
   "refused": 31,
   "other_program": 25,
   "accepted_unread": 28,
@@ -18,14 +18,14 @@
  },
  "by_stream": {
   "AU": 9,
-  "BU": 223,
-  "CA": 81,
-  "CH": 73,
-  "DA": 2,
+  "BU": 224,
+  "CA": 82,
+  "CH": 74,
+  "DA": 6,
   "EN": 6,
-  "GA": 498,
+  "GA": 503,
   "LF": 20,
-  "LI": 267,
+  "LI": 271,
   "ON": 9,
   "PF": 65,
   "PH": 5,
@@ -34,8 +34,8 @@
   "ST": 73,
   "SU": 24,
   "TE": 59,
-  "VG": 154,
-  "VH": 76,
+  "VG": 155,
+  "VH": 93,
   "WA": 86
  },
  "census": {
@@ -775,6 +775,44 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "all-drivers",
+   "on": "--all-drivers",
+   "off": "--no-all-drivers",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-26",
+   "added_commit": "a0e1a15a",
+   "parser": {
+    "--all-drivers": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    },
+    "--no-all-drivers": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
      "ui": "unknown"
     }
    },
@@ -2403,12 +2441,14 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-data",
     "eo-render"
    ],
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-data/src/drive_next.rs",
     "native/eo-render/src/room_base.rs",
     "native/eo-render/src/rt_scene/lumen_evidence.rs"
    ],
@@ -5795,10 +5835,12 @@
    "stream": "GA",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-data"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-data/src/drive_next.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -5849,6 +5891,42 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-cabin-shadows",
+   "on": "--car-cabin-shadows",
+   "off": "--no-car-cabin-shadows",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "96c2f5d3",
+   "parser": {
+    "--car-cabin-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-cabin-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -5947,7 +6025,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-23",
    "added_commit": "a7db0832",
    "parser": {
@@ -6081,6 +6159,42 @@
    "status": []
   },
   {
+   "feature": "car-eye-flow",
+   "on": "--car-eye-flow",
+   "off": "--no-car-eye-flow",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "cbc6ecaa",
+   "parser": {
+    "--car-eye-flow": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-eye-flow": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "car-finish",
    "on": "--car-finish",
    "off": "--no-car-finish",
@@ -6115,6 +6229,42 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-flake-paint",
+   "on": "--car-flake-paint",
+   "off": "--no-car-flake-paint",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-28",
+   "added_commit": "d9e2cee0",
+   "parser": {
+    "--car-flake-paint": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-flake-paint": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -6170,6 +6320,7 @@
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/drive_switches.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
@@ -6232,6 +6383,78 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-head-motion",
+   "on": "--car-head-motion",
+   "off": "--no-car-head-motion",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "cbc6ecaa",
+   "parser": {
+    "--car-head-motion": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-head-motion": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-hud",
+   "on": "--car-hud",
+   "off": "--no-car-hud",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "cbc6ecaa",
+   "parser": {
+    "--car-hud": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-hud": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -6353,6 +6576,42 @@
    "status": []
   },
   {
+   "feature": "car-lights",
+   "on": "--car-lights",
+   "off": "--no-car-lights",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "cbc6ecaa",
+   "parser": {
+    "--car-lights": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-lights": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "car-live-look",
    "on": "--car-live-look",
    "off": "--no-car-live-look",
@@ -6391,6 +6650,42 @@
    "status": []
   },
   {
+   "feature": "car-map-header",
+   "on": "--car-map-header",
+   "off": "--no-car-map-header",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-30",
+   "added_commit": "a9f4c21c",
+   "parser": {
+    "--car-map-header": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-map-header": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "car-materials",
    "on": "--car-materials",
    "off": "--no-car-materials",
@@ -6423,6 +6718,78 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-mirror-cabin",
+   "on": "--car-mirror-cabin",
+   "off": "--no-car-mirror-cabin",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "121e7b65",
+   "parser": {
+    "--car-mirror-cabin": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-mirror-cabin": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-openings",
+   "on": "--car-openings",
+   "off": "--no-car-openings",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "cbc6ecaa",
+   "parser": {
+    "--car-openings": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-openings": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -6476,6 +6843,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/drive_switches.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs"
@@ -6536,6 +6904,42 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-pull-out",
+   "on": "--car-pull-out",
+   "off": "--no-car-pull-out",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "cbc6ecaa",
+   "parser": {
+    "--car-pull-out": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-pull-out": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -6801,6 +7205,42 @@
    "status": []
   },
   {
+   "feature": "car-sound",
+   "on": "--car-sound",
+   "off": "--no-car-sound",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "cbc6ecaa",
+   "parser": {
+    "--car-sound": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-sound": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "car-split",
    "on": "--car-split",
    "off": "--no-car-split",
@@ -6876,6 +7316,44 @@
    "status": []
   },
   {
+   "feature": "car-surfaces",
+   "on": "--car-surfaces",
+   "off": "--no-car-surfaces",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-26",
+   "added_commit": "e332fb38",
+   "parser": {
+    "--car-surfaces": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    },
+    "--no-car-surfaces": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "car-theft",
    "on": "--car-theft",
    "off": "--no-car-theft",
@@ -6943,6 +7421,42 @@
      "play": "unknown",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-tyre-fx",
+   "on": "--car-tyre-fx",
+   "off": "--no-car-tyre-fx",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "548439fa",
+   "parser": {
+    "--car-tyre-fx": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-tyre-fx": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -7095,6 +7609,78 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-windscreen",
+   "on": "--car-windscreen",
+   "off": "--no-car-windscreen",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "121e7b65",
+   "parser": {
+    "--car-windscreen": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-windscreen": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-wreck-cleanup",
+   "on": "--car-wreck-cleanup",
+   "off": "--no-car-wreck-cleanup",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "e3c80a31",
+   "parser": {
+    "--car-wreck-cleanup": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-wreck-cleanup": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -9469,6 +10055,7 @@
    "stream_by": "crate",
    "crates": [
     "eo-app",
+    "eo-data",
     "eo-render",
     "eo-server"
    ],
@@ -9477,6 +10064,7 @@
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-data/src/drive_next.rs",
     "native/eo-render/src/room_base.rs",
     "native/eo-server/src/main.rs"
    ],
@@ -12632,6 +13220,35 @@
    "status": [
     "other_program"
    ]
+  },
+  {
+   "feature": "drive-next",
+   "on": "--drive-next",
+   "off": null,
+   "form": "opt-in",
+   "stream": "DA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "cbc6ecaa",
+   "parser": {
+    "--drive-next": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
   },
   {
    "feature": "driveway-cuts",
@@ -20519,6 +21136,42 @@
    "status": []
   },
   {
+   "feature": "hand-over-hand",
+   "on": "--hand-over-hand",
+   "off": "--no-hand-over-hand",
+   "form": "both",
+   "stream": "DA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "96c2f5d3",
+   "parser": {
+    "--hand-over-hand": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-hand-over-hand": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "haze-medium",
    "on": "--haze-medium",
    "off": "--no-haze-medium",
@@ -21398,6 +22051,42 @@
      "ui": "accepted"
     },
     "--no-history-sharp": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "history-uncover",
+   "on": "--history-uncover",
+   "off": "--no-history-uncover",
+   "form": "both",
+   "stream": "DA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-27",
+   "added_commit": "cdac3afa",
+   "parser": {
+    "--history-uncover": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-history-uncover": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -23047,6 +23736,35 @@
    "status": []
   },
   {
+   "feature": "hud-drive",
+   "on": "--hud-drive",
+   "off": null,
+   "form": "opt-in",
+   "stream": "GA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-27",
+   "added_commit": "41892535",
+   "parser": {
+    "--hud-drive": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "error"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "hud-geo",
    "on": "--hud-geo",
    "off": null,
@@ -23066,6 +23784,35 @@
    "added_commit": "224ddf60",
    "parser": {
     "--hud-geo": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "error"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "hud-route",
+   "on": "--hud-route",
+   "off": null,
+   "form": "opt-in",
+   "stream": "GA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-27",
+   "added_commit": "ca422ef1",
+   "parser": {
+    "--hud-route": {
      "main": "unknown",
      "main_play_look": "unknown",
      "play": "unknown",
@@ -23766,6 +24513,42 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "interaction-hints",
+   "on": "--interaction-hints",
+   "off": "--no-interaction-hints",
+   "form": "both",
+   "stream": "DA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-30",
+   "added_commit": "99d2f8f7",
+   "parser": {
+    "--interaction-hints": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-interaction-hints": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -30760,10 +31543,13 @@
    "stream_by": "crate",
    "crates": [
     "eo-app",
+    "eo-data",
     "eo-render"
    ],
    "files": [
     "native/eo-app/src/measured.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-data/src/drive_next.rs",
     "native/eo-render/src/room_base.rs"
    ],
    "read": true,
@@ -31300,6 +32086,44 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "mirrored-windows",
+   "on": "--mirrored-windows",
+   "off": "--no-mirrored-windows",
+   "form": "both",
+   "stream": "BU",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-render/src/mirrored_windows.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "5aa34da9",
+   "parser": {
+    "--mirrored-windows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    },
+    "--no-mirrored-windows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
     }
    },
    "status": []
@@ -32421,6 +33245,42 @@
    "status": []
   },
   {
+   "feature": "near-shadows",
+   "on": "--near-shadows",
+   "off": "--no-near-shadows",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-27",
+   "added_commit": "d04db1a1",
+   "parser": {
+    "--near-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-near-shadows": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "neon-lights",
    "on": "--neon-lights",
    "off": "--no-neon-lights",
@@ -32643,6 +33503,42 @@
      "ui": "accepted"
     },
     "--no-neutral-sun-key": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "newest-cars",
+   "on": "--newest-cars",
+   "off": "--no-newest-cars",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-28",
+   "added_commit": "89603274",
+   "parser": {
+    "--newest-cars": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-newest-cars": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -37223,6 +38119,82 @@
    "status": []
   },
   {
+   "feature": "parked-knock",
+   "on": "--parked-knock",
+   "off": "--no-parked-knock",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-26",
+   "added_commit": "a0e1a15a",
+   "parser": {
+    "--parked-knock": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    },
+    "--no-parked-knock": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "parked-occupants",
+   "on": "--parked-occupants",
+   "off": "--no-parked-occupants",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "a0e1a15a",
+   "parser": {
+    "--parked-occupants": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    },
+    "--no-parked-occupants": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "path-trace",
    "on": "--path-trace",
    "off": "--no-path-trace",
@@ -40727,6 +41699,7 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-data",
     "eo-landmarks",
     "eo-render"
    ],
@@ -40736,6 +41709,7 @@
     "native/eo-app/src/play.rs",
     "native/eo-app/src/props/fig_views.rs",
     "native/eo-app/src/props/inventory.rs",
+    "native/eo-data/src/drive_next.rs",
     "native/eo-landmarks/src/palace.rs",
     "native/eo-render/src/cc0.rs",
     "native/eo-render/src/look.rs",
@@ -40770,6 +41744,7 @@
    "stream_by": "name",
    "crates": [
     "eo-app",
+    "eo-data",
     "eo-landmarks",
     "eo-render"
    ],
@@ -40778,6 +41753,7 @@
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/switch_census.rs",
+    "native/eo-data/src/drive_next.rs",
     "native/eo-landmarks/src/palace.rs",
     "native/eo-landmarks/src/towers.rs",
     "native/eo-landmarks/src/towers/portico.rs",
@@ -48487,6 +49463,42 @@
    "status": []
   },
   {
+   "feature": "seated-light",
+   "on": "--seated-light",
+   "off": "--no-seated-light",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "cbc6ecaa",
+   "parser": {
+    "--seated-light": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-seated-light": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "seconds",
    "on": "--seconds",
    "off": null,
@@ -50437,6 +51449,42 @@
      "ui": "accepted"
     },
     "--no-skid-marks": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "skin-real",
+   "on": "--skin-real",
+   "off": "--no-skin-real",
+   "form": "both",
+   "stream": "CH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-30",
+   "added_commit": "d631964e",
+   "parser": {
+    "--skin-real": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-skin-real": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
@@ -55110,6 +56158,45 @@
    "status": []
   },
   {
+   "feature": "surface-optics",
+   "on": "--surface-optics",
+   "off": "--no-surface-optics",
+   "form": "both",
+   "stream": "CA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/play/live/settings.rs",
+    "native/eo-render/src/rt_mirror.rs",
+    "native/eo-render/src/surface_optics.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "5aa34da9",
+   "parser": {
+    "--surface-optics": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    },
+    "--no-surface-optics": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "surface-relief",
    "on": "--surface-relief",
    "off": "--no-surface-relief",
@@ -58227,6 +59314,44 @@
    "status": []
   },
   {
+   "feature": "tree-volume",
+   "on": "--tree-volume",
+   "off": "--no-tree-volume",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/props.rs",
+    "native/eo-app/src/switches.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "c09eb0a2",
+   "parser": {
+    "--tree-volume": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-tree-volume": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "tree-walk-room",
    "on": "--tree-walk-room",
    "off": "--no-tree-walk-room",
@@ -59508,10 +60633,12 @@
    "stream": "GA",
    "stream_by": "name",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-data"
    ],
    "files": [
-    "native/eo-app/src/ui.rs"
+    "native/eo-app/src/ui.rs",
+    "native/eo-data/src/drive_next.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -60060,6 +61187,42 @@
      "play": "error",
      "net": "error",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "vehicle-check",
+   "on": "--vehicle-check",
+   "off": "--no-vehicle-check",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-26",
+   "added_commit": "cbc6ecaa",
+   "parser": {
+    "--vehicle-check": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-vehicle-check": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -61340,6 +62503,43 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "walk-in-vehicles",
+   "on": "--walk-in-vehicles",
+   "off": "--no-walk-in-vehicles",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/play.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": "on",
+   "added": "2026-12-26",
+   "added_commit": "58d8c621",
+   "parser": {
+    "--walk-in-vehicles": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
+    },
+    "--no-walk-in-vehicles": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "unknown"
     }
    },
    "status": []
@@ -63266,6 +64466,42 @@
    "status": []
   },
   {
+   "feature": "wheel-disc",
+   "on": "--wheel-disc",
+   "off": "--no-wheel-disc",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/wheel_blur.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-28",
+   "added_commit": "6b0ce767",
+   "parser": {
+    "--wheel-disc": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-wheel-disc": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "wheel-finish",
    "on": "--wheel-finish",
    "off": "--no-wheel-finish",
@@ -64780,6 +66016,19 @@
    }
   },
   {
+   "name": "--context-hud",
+   "docs": [
+    "native/README.md"
+   ],
+   "parser": {
+    "main": "accepted",
+    "main_play_look": "accepted",
+    "play": "accepted",
+    "net": "unknown",
+    "ui": "accepted"
+   }
+  },
+  {
    "name": "--directional-visibility",
    "docs": [
     "native/README.md"
@@ -65089,6 +66338,19 @@
     "play": "accepted",
     "net": "accepted",
     "ui": "unknown"
+   }
+  },
+  {
+   "name": "--no-context-hud",
+   "docs": [
+    "native/README.md"
+   ],
+   "parser": {
+    "main": "accepted",
+    "main_play_look": "accepted",
+    "play": "accepted",
+    "net": "unknown",
+    "ui": "accepted"
    }
   },
   {
