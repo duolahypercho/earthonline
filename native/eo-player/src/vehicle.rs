@@ -501,6 +501,11 @@ impl Vehicle {
         // and the wheel solve before it would divide by a zero mass.
         let (bodies, colliders) = (&mut world.physics.bodies, &world.physics.colliders);
         bodies[body].recompute_mass_properties_from_colliders(colliders);
+        let controller = Self::wheel_controller(body, spec);
+        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, tuned_at: settings::revision(), spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default(), wheels: Default::default(), crash: Default::default(), stalled: 0, revs: 0.0, pad_reverse: false, pad_hold: 0.0 }
+    }
+
+    fn wheel_controller(body: RigidBodyHandle, spec: VehicleSpec) -> DynamicRayCastVehicleController {
         let mut controller = DynamicRayCastVehicleController::new(body);
         controller.index_up_axis = 1;
         controller.index_forward_axis = 2;
@@ -514,7 +519,7 @@ impl Vehicle {
             let (axle_tuning, rest) = spec.wheel(z == spec.front_axle_z);
             controller.add_wheel(Vector::new(x as f32, y, z as f32), Vector::new(0.0, -1.0, 0.0), Vector::new(-1.0, 0.0, 0.0), rest as f32, spec.wheel_radius as f32, &axle_tuning);
         }
-        Self { instruments: Default::default(), traction_w: 0., transmission: Transmission::default(), flood_ticks: 0, tuned_at: settings::revision(), spec, body, collider, controller, shaper: DriveShaper::new(spec.wheelbase), controls: Controls::default(), wheels: Default::default(), crash: Default::default(), stalled: 0, revs: 0.0, pad_reverse: false, pad_hold: 0.0 }
+        controller
     }
 
     /// Drive by the car's settings as they are now, if they were edited since the last step.
@@ -736,7 +741,13 @@ impl Vehicle {
         analog: bool,
         weather: &crate::weather::WeatherPhysics,
     ) {
-        if !world.physics.bodies[self.body].is_enabled() { world.physics.bodies[self.body].set_enabled(true); }
+        let body = &mut world.physics.bodies[self.body];
+        if !body.is_enabled() {
+            // A returning chassis and a peer rebuilt from the same pose need
+            // the same world-space inertia before the first tyre impulse.
+            body.recompute_mass_properties_from_colliders(&world.physics.colliders);
+            body.set_enabled(true);
+        }
         self.follow_settings(world);
         let speed = self.forward_speed(world);
         let dt = tuning::FIXED_STEP_S;
@@ -784,7 +795,16 @@ impl Vehicle {
         if !resident {
             // Freeze outside the simulated area. The body's pose and velocity
             // survive while the collision stream has no supporting road.
-            world.physics.bodies[self.body].set_enabled(false);
+            let body = &mut world.physics.bodies[self.body];
+            if body.is_enabled() {
+                body.set_enabled(false);
+                // A newly connected peer has no previous wheel casts here.
+                // Drop the old road contacts and slip on the resident peer too.
+                self.controller = Self::wheel_controller(self.body, self.spec);
+                self.wheels = Default::default();
+                self.traction_w = 0.;
+                self.revs = 0.;
+            }
             return;
         }
         self.pre_step_with_weather(world, 0.0, 0.0, 0.0, true, false, weather);

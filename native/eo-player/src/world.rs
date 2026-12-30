@@ -2514,6 +2514,46 @@ mod movable_tests {
     }
 
     #[test]
+    fn a_parked_car_loses_only_its_contacts_when_the_road_unloads() {
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        cw.lockstep = true;
+        cw.ensure_step_tiles(DVec3::ZERO);
+        let mut player = Player::new(DVec3::new(5., 0., 0.), 0.);
+        let k = player.spawn_vehicle(&mut cw, 0., 0., 0.);
+        for _ in 0..30 {
+            player.fixed_step(&mut cw, &StepInput::default());
+        }
+        let car = &mut player.vehicles[k];
+        assert_eq!(car.wheels_in_contact(), 4);
+        let parked = car.state(&cw);
+        cw.ensure_step_tiles(DVec3::new(0., 0., DROP_RADIUS_M + 4. * TILE_SIZE_M));
+        assert!(!cw.is_resident(0., 0.));
+        for _ in 0..10 {
+            car.park(&mut cw);
+            cw.step_physics();
+            assert_eq!(car.wheels_in_contact(), 0);
+            assert!(car.telemetry(&cw).wheels.iter().all(|w| !w.on_ground && w.load_n == 0.));
+            let now = car.state(&cw);
+            assert_eq!(now.translation, parked.translation);
+            assert_eq!(now.rotation, parked.rotation);
+            assert_eq!(now.linvel, parked.linvel);
+            assert_eq!(now.angvel, parked.angvel);
+            assert_eq!(now.wheel_slip, [0.; 4]);
+        }
+        cw.ensure_step_tiles(DVec3::ZERO);
+        car.park(&mut cw);
+        cw.step_physics();
+        assert_eq!(car.wheels_in_contact(), 4);
+        assert!(car.telemetry(&cw).wheels.iter().all(|w| w.on_ground && w.load_n > 0.));
+        player.enter_vehicle(k);
+        let go = StepInput { keyboard_forward: true, ..StepInput::default() };
+        for _ in 0..120 {
+            player.fixed_step(&mut cw, &go);
+        }
+        assert!(player.vehicles[k].forward_speed(&cw) > 1.);
+    }
+
+    #[test]
     fn prepared_tiles_only_stage_missing_contacts_for_the_same_map_and_arrival() {
         let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
         cw.lockstep = true;
