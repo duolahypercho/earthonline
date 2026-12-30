@@ -191,6 +191,27 @@ class LiveHealth(unittest.TestCase):
                 self.assertEqual(info["active_comparison"], "maps")
                 self.assertEqual(info["timing"]["gpu_serial_ms"], 18)
 
+    def test_manual_job_names_the_requester_separately_from_the_change(self):
+        report = watch("one", "two")
+        self.status.write_text(json.dumps(report))
+        host = self.home / "ab/status.json"
+        (self.home / "ab/queue").mkdir(parents=True)
+        data = dict(host="live game", pid=os.getpid(), source=str(self.home / "native"), state="idle")
+        host.write_text(json.dumps(data))
+        actor = "private-connection-token"
+        with patch.object(mcp.game, "worktree", return_value="/work/one"):
+            job = mcp.call(self.db, self.home, actor, "earth_ab",
+                           dict(wait_s=0, new=dict(toggles={"test": True})))
+        data.update(state="running", job=job["job"] + " timing")
+        host.write_text(json.dumps(data))
+        result = self.call("earth_health")
+        self.assertEqual(result["requester"]["branch"], "one")
+        self.assertEqual(result["requester"]["client"], ab.client_id(actor))
+        self.assertNotIn("active_comparison", result)
+        self.assertNotIn(actor, json.dumps(result))
+        queued, = (self.home / "ab/queue").glob("*.json")
+        self.assertNotIn("client", queued.read_text())
+
     def test_stdio_and_cli_need_no_running_game(self):
         base = [sys.executable, "-I", TOOLS / "earth_perf_mcp.py", "--home", self.home]
         request = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name="earth_health"))

@@ -1421,6 +1421,7 @@ pub struct PlayerSettings {
     /// The vertical field of view from the driver's seat, degrees.
     pub seat_fov_deg: f64,
     pub sprint_toggle: bool,
+    pub interact_with_f: bool,
     pub hud_visibility: String,
     pub show_minimap: bool,
     pub show_compass: bool,
@@ -1452,6 +1453,7 @@ impl Default for PlayerSettings {
             head_motion_pct: 100.0,
             seat_fov_deg: 55.0,
             sprint_toggle: false,
+            interact_with_f: true,
             hud_visibility: "full".into(),
             show_minimap: true,
             show_compass: true,
@@ -1464,6 +1466,11 @@ impl Default for PlayerSettings {
 }
 
 impl PlayerSettings {
+    pub fn interaction_key(&self) -> &'static str {
+        if self.interact_with_f { "F" } else { "E" }
+    }
+
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }

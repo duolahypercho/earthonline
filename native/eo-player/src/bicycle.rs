@@ -420,28 +420,26 @@ impl Player {
 
     /// A bike near enough to reach the saddle from the player's current level.
     pub fn nearby_bicycle(&self, world: &CollisionWorld) -> Option<usize> {
-        if self.mode != Mode::OnFoot
-            || self.lift.is_some()
-            || self.bicycles.is_empty()
-            || self.is_swimming(world)
-        {
-            return None;
-        }
+        let pinned = match self.mount_target {
+            Some(crate::player::MountTarget::Bicycle(i)) => Some(i),
+            Some(_) => return None,
+            None => None,
+        };
+        self.reachable_bicycles(world)
+            .filter(|(i, _, _)| pinned.is_none_or(|id| id == *i))
+            .min_by(|a, b| a.2.total_cmp(&b.2)).map(|v| v.0)
+    }
+
+    pub fn reachable_bicycles<'a>(&'a self, world: &'a CollisionWorld) -> impl Iterator<Item = (usize, DVec3, f64)> + 'a {
         let feet = self.character.feet();
-        self.bicycles
-            .iter()
-            .enumerate()
-            .filter_map(|(i, bike)| {
-                let local = bike.upright().inverse() * (feet - bike.datum);
-                let reach = local.x.hypot(local.z - SADDLE.z);
-                (reach <= 1.55
-                    && local.y.abs() <= 0.52
-                    && bike.stable_for_transfer(world)
-                    && self.bicycle_path(world, bike, feet))
-                .then_some((i, reach))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|v| v.0)
+        let eligible = self.mode == Mode::OnFoot && self.lift.is_none() && !self.bicycles.is_empty() && !self.is_swimming(world);
+        self.bicycles.iter().enumerate().filter_map(move |(i, bike)| {
+            let local = bike.upright().inverse() * (feet - bike.datum);
+            let reach = local.x.hypot(local.z - SADDLE.z);
+            (eligible && reach <= 1.55 && local.y.abs() <= 0.52
+                && bike.stable_for_transfer(world) && self.bicycle_path(world, bike, feet))
+                .then(|| (i, bike.datum + bike.upright() * SADDLE, reach))
+        })
     }
 
     pub(crate) fn try_mount_bicycle(&mut self, world: &mut CollisionWorld) -> bool {

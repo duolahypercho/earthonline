@@ -1786,6 +1786,10 @@ mod tests {
         };
         let sm = Supermarket::load(&building, &|_, _| 2.0, &root, &kit, &mut materials)
             .expect("Supermarket::load must verify shell, sliding doors, and any modular parts");
+        let shelf = sm.layout.shelf_slots.first().expect("browsing position");
+        assert_eq!(sm.nearby_shelf(shelf.pos, 0).unwrap().0, shelf.zone);
+        assert!(sm.nearby_shelf(shelf.pos + DVec3::X * 3.0, 0).is_none());
+        assert!(sm.nearby_shelf(shelf.pos + DVec3::Y * 4.0, 0).is_none());
         let layers = sm.texture_maps.len();
         let mut scene = empty_scene();
         let handles = sm.append(&mut scene, &materials);
@@ -2331,5 +2335,25 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+}
+
+
+impl Supermarket {
+    /// The slots are shopper standing positions. Anchor the hint on the shelf face.
+    pub fn nearby_shelf(&self, feet: DVec3, index: usize) -> Option<(&str, DVec3)> {
+        let slot = self.layout.shelf_slots.get(index)?;
+        let at = slot.pos + DVec3::new(slot.facing.x * 0.55, 1.15, slot.facing.y * 0.55);
+        (self.contains_feet(feet) && (feet + DVec3::Y * 1.1).distance(at) <= 1.45).then_some((&slot.zone, at))
+    }
+
+    pub fn offer_shelves(&self, feet: DVec3, focus: &mut crate::interaction::Focus) {
+        use crate::interaction::{Hint, Target};
+        if !self.contains_feet(feet) { return; }
+        for i in 0..self.layout.shelf_slots.len() {
+            if let Some((_, at)) = self.nearby_shelf(feet, i) {
+                focus.offer(Target::Shelf(i), at, Hint::Discover, || "Inspect shelf".into());
+            }
+        }
     }
 }

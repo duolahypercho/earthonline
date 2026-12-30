@@ -1076,13 +1076,17 @@ fn walking_hud_live_override_follows_the_launch_flag_again_after_undo() {
     let mut scene = scene();
     let enabled = |name| crate::game_lane::hud_setting(name, false);
     assert!(!enabled("ui/hud.context"));
-    let patch = set("at.world", json!({"ui/hud.context": 1}));
+    let patch = set("at.world", json!({"ui/hud.context": 1, "ui/hud.hold_seconds": 1.25}));
     let applied = scene.apply("a", &scene.revision(), &patch).unwrap();
     settings::send(&applied);
     let active = enabled("ui/hud.context");
+    let duration = || crate::game_lane::hud_number("ui/hud.hold_seconds", crate::interaction::HOLD_SECONDS);
+    let adjusted = duration();
     let undone = scene.revert("a", &scene.revision(), false, None).unwrap();
     settings::send(&undone);
     assert!(active);
+    assert_eq!(adjusted, 1.25);
+    assert_eq!(duration(), 0.75);
     assert!(!enabled("ui/hud.context"));
     assert!(crate::game_lane::hud_setting("ui/hud.context", true));
 }

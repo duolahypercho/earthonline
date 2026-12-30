@@ -7,7 +7,7 @@
 //! Click the window to capture the mouse (mouse look), Esc releases it, Esc
 //! again quits. On foot: W/A/S/D move (camera relative), Shift run (held
 //! straight ahead it opens into a sprint), C or Ctrl crouch, Space jump,
-//! F enter the car within 2.5 m. When driving, W drives forward and S reverses.
+//! F interacts with the focused object. When driving, W drives forward and S reverses.
 //! Changing direction brakes first, and holding W and S together keeps braking.
 //! A/D steer, Space handbrake, C look behind, F get out. V puts a new car
 //! 6 m ahead of you (a play-mode helper, not a JS binding). O flies a free
@@ -2875,13 +2875,13 @@ fn elevator_floor_label(name: &str) -> String {
 pub(crate) fn format_lift_hud_prompt(hud: &eo_player::lift::LiftHud) -> (String, String) {
     use eo_player::lift::LiftHud;
     match hud {
-        LiftHud::Call { .. } => ("E".into(), "Call Elevator".into()),
+        LiftHud::Call { .. } => ("F".into(), "Call Elevator".into()),
         LiftHud::Arriving { .. } => ("...".into(), "Elevator Arriving".into()),
         LiftHud::Board { .. } => ("WASD".into(), "Walk In to Board".into()),
         LiftHud::SelectFloor { current_stop, stops, .. } => {
             if stops.len() == 2 {
                 let other = 1 - (*current_stop).min(1);
-                ("E".into(), format!("Ride to {}", elevator_floor_label(&stops[other])))
+                ("F".into(), format!("Ride to {}", elevator_floor_label(&stops[other])))
             } else {
                 let list = stops
                     .iter()
@@ -2889,8 +2889,8 @@ pub(crate) fn format_lift_hud_prompt(hud: &eo_player::lift::LiftHud) -> (String,
                     .map(|(i, s)| format!("{} {}", i + 1, elevator_floor_label(s)))
                     .collect::<Vec<_>>()
                     .join("  ");
-                let key = if stops.len() <= 1 { "E".into() } else { format!("1-{}", stops.len()) };
-                (key, format!("{list}  (E: ride)"))
+                let key = if stops.len() <= 1 { "F".into() } else { format!("1-{}", stops.len()) };
+                (key, format!("{list}  (F: ride)"))
             }
         }
         LiftHud::DoorsClosing { target_name, .. } => ("...".into(), format!("Doors Closing — {}", elevator_floor_label(target_name))),
@@ -2903,71 +2903,10 @@ pub(crate) const NPC_TALK_RANGE_M: f32 = 4.5;
 pub(crate) const NPC_SHOVE_RANGE_M: f32 = 2.8;
 pub(crate) const NPC_CARJACK_RANGE_M: f32 = 3.8;
 pub(crate) const NPC_STOREFRONT_RANGE_M: f32 = 5.0;
-pub(crate) const NPC_HUD_RANGE_M: f32 = 3.8;
 pub(crate) const NPC_SPRINT_BUMP_SPEED_MPS: f64 = 3.2;
 pub(crate) const NPC_SPRINT_BUMP_RANGE_M: f32 = 0.85;
 pub(crate) const NPC_SPRINT_BUMP_COOLDOWN_S: f64 = 1.2;
 pub(crate) const NPC_TOAST_DURATION_S: f64 = 2.5;
-
-/// (`--npc-behavior` / `--npc-stories`) Contextual proximity & toast inputs for `compute_hud_prompt`.
-/// When both `behavior` and `stories` are false (default), `compute_hud_prompt` returns `None`
-/// for all NPC prompts (strict OFF parity).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct NpcHudContext<'a> {
-    pub behavior: bool,
-    pub stories: bool,
-    pub near_occupied_car: bool,
-    pub near_storefront: bool,
-    pub near_npc: bool,
-    pub toast: Option<&'a str>,
-}
-
-/// (`--npc-behavior` / `--npc-stories`) Discrete keyboard interaction resolved on foot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NpcKeyAction {
-    Greet(u32),
-    Shove(u32),
-    Strike(u32),
-    RobStore(u32),
-    BrandishWeapon,
-}
-
-/// Pure resolver for live on-foot `KeyT` / `KeyG` / `Shift+G` / `KeyX` interactions.
-/// Strict no-op (`None`) whenever `behavior` and `stories` are both OFF, or when not on foot,
-/// in photo/fly mode, or during vehicle entry/exit animations.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_npc_key_action(
-    code: winit::keyboard::KeyCode,
-    shift: bool,
-    on_foot: bool,
-    photo_on: bool,
-    fly_on: bool,
-    car_access_active: bool,
-    behavior: bool,
-    stories: bool,
-    nearest_talk_npc: Option<u32>,
-    nearest_shove_npc: Option<u32>,
-    nearest_storefront: Option<u32>,
-) -> Option<NpcKeyAction> {
-    if !(behavior || stories) || !on_foot || photo_on || fly_on || car_access_active {
-        return None;
-    }
-    match code {
-        winit::keyboard::KeyCode::KeyT => nearest_talk_npc.map(NpcKeyAction::Greet),
-        winit::keyboard::KeyCode::KeyG if stories => {
-            if shift {
-                nearest_shove_npc.map(NpcKeyAction::Strike)
-            } else {
-                nearest_shove_npc.map(NpcKeyAction::Shove)
-            }
-        }
-        winit::keyboard::KeyCode::KeyX if stories => match nearest_storefront {
-            Some(shop_id) => Some(NpcKeyAction::RobStore(shop_id)),
-            None => Some(NpcKeyAction::BrandishWeapon),
-        },
-        _ => None,
-    }
-}
 
 /// Pure resolver for `KeyF` occupied-traffic-car carjack hook (strictly gated on `stories`,
 /// on foot, not near a player car/bicycle/boat, within `NPC_CARJACK_RANGE_M`).
@@ -3040,87 +2979,6 @@ impl NpcLiveState {
         self.bump_cooldowns.insert(npc_id, now_s);
         Some(npc_id)
     }
-}
-
-/// Contextual on-screen HUD prompt priority during on-foot `--play`:
-/// 1. Interactive station elevator prompt (call / walk in / floor select / riding).
-/// 2. Legacy tower elevator prompt (`E: Take Elevator — ...`) or in-car floor choice.
-/// 3. Active Embarcadero SubwayLife prompt (Faregate tap / Ticket Required / TVM / Agent Booth / OK toast).
-/// 4. Opt-in `--npc-living` / `--npc-behavior` / `--npc-stories` status toast & contextual prompts
-///    (strictly `None` when both `npc_behavior` and `npc_stories` are OFF).
-pub(crate) fn compute_hud_prompt(
-    player: &Player,
-    cw: &CollisionWorld,
-    subway_life: Option<&crate::subway_life::SubwayLife>,
-    npc: Option<&NpcHudContext<'_>>,
-    photo_on: bool,
-    fly_on: bool,
-) -> Option<(String, String)> {
-    if photo_on || fly_on || player.mode != Mode::OnFoot {
-        return None;
-    }
-    // (`--walk-in-vehicles`)
-    if let Some(p) = player.walk_in_prompt(cw) {
-        return Some(("F".into(), p.into()));
-    }
-    if let Some(hud) = player.lift_hud(cw) {
-        return Some(format_lift_hud_prompt(&hud));
-    }
-    if let Some(p) = player.lift_prompt(cw) {
-        return Some(("E".into(), format!("Take Elevator — {}", crate::fade::prompt_text(&p))));
-    }
-    if let Some((other, now)) = player.lift_choice(cw) {
-        return Some(("E".into(), crate::fade::choice_text(&other, &now)));
-    }
-    if let Some(sl) = subway_life {
-        if let Some(p) = sl.hud_prompt() {
-            return Some(p);
-        }
-    }
-    if let Some(n) = npc {
-        if !n.behavior && !n.stories {
-            return None;
-        }
-        if let Some(msg) = n.toast {
-            return Some(("!".into(), msg.to_owned()));
-        }
-        if n.stories && n.near_occupied_car {
-            return Some(("F".into(), "Carjack Vehicle".into()));
-        }
-        if n.stories && n.near_storefront && n.near_npc {
-            return Some(("T/G/X".into(), "Talk · Shove · Rob Store".into()));
-        }
-        if n.stories && n.near_storefront {
-            return Some(("X".into(), "Rob Store".into()));
-        }
-        if n.near_npc {
-            return Some(if n.stories {
-                ("T / G".into(), "Talk · Shove".into())
-            } else {
-                ("T".into(), "Talk".into())
-            });
-        }
-    }
-    None
-}
-
-/// The F action remaining after bus, car-part and other more specific prompts.
-/// Use the same reach and obstruction checks as mounting and boarding.
-fn vehicle_prompt(
-    player: &Player,
-    world: &CollisionWorld,
-    traffic: impl FnOnce() -> Option<&'static str>,
-    ready: impl FnOnce(usize) -> bool,
-) -> Option<&'static str> {
-    if player.mode != Mode::OnFoot || player.lift.is_some() || player.is_swimming(world)
-        || player.aboard_boat(world).is_some() || player.nearby_boat(world).is_some()
-    {
-        return None;
-    }
-    if player.nearby_bicycle(world).is_some() {
-        return Some("Mount bicycle");
-    }
-    traffic().or_else(|| player.nearby_vehicle(world).filter(|&i| ready(i)).map(|_| "Enter car"))
 }
 
 /// The park, furnished rooms, and boat decks use the character's eye height.
@@ -4787,6 +4645,8 @@ fn city_controls_idle(raw: &eo_player::input::RawInput) -> bool {
 
 mod window {
     use super::*;
+    use crate::interaction::{Focus, Hint, Target};
+    use eo_player::player::MountTarget;
     use super::resident::world_abi as water;
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
@@ -4898,8 +4758,9 @@ mod window {
         kit_doors: Option<crate::kit_doors::KitDoors>,
         /// (`--enterable-houses` + `--house-interior-detail`) interactive doors, garage wall button, lights, hearth & seating.
         house_interact: Option<crate::house_interact::HouseInteraction>,
-        /// Last rendered camera world `(eye, forward)` for exact 3D left-click raycast picking.
-        last_cam_ray: Option<(DVec3, DVec3)>,
+        /// The last rendered selection. Input may only activate this identity.
+        interaction: crate::interaction::Interaction,
+        hold_seconds: f64,
         /// (`--supermarket`) the market's sliding doors (they open for the player and the walkers near them).
         supermarket_doors: Option<crate::supermarket::SlidingDoors>,
         /// (`--subway`) Embarcadero commuters, ticketed faregates, and TVM/booth prompts.
@@ -4910,10 +4771,7 @@ mod window {
         start_boat: Option<usize>,
         map: ActionMap,
         raw: RawInput,
-        interact_requested: bool,
-        click_requested: bool,
         lift_floor_requested: u8,
-        vehicle_toggle_requested: bool,
         /// (`--play-hud`) The HUD drawn on every frame of play, minimal unless the player chose.
         play_hud: bool,
         context_hud: bool,
@@ -5156,7 +5014,8 @@ mod window {
             door,
             kit_doors,
             house_interact,
-            last_cam_ray: None,
+            interaction: Default::default(),
+            hold_seconds: crate::interaction::HOLD_SECONDS,
             supermarket_doors,
             subway_life,
             npc_live: NpcLiveState::default(),
@@ -5164,10 +5023,7 @@ mod window {
             start_boat,
             map: { let mut m = ActionMap::default(); m.latch_taps = args.game.latch_taps; m }, // (`--latch-taps`)
             raw: RawInput::default(),
-            interact_requested: false,
-            click_requested: false,
             lift_floor_requested: 0,
-            vehicle_toggle_requested: false,
             play_hud: args.game.play_hud,
             context_hud: args.game.context_hud,
             hud_revision: None,
@@ -5380,6 +5236,7 @@ mod window {
 
         // Clear both the latest frame and taps waiting for a physics step.
         fn clear_play_input(&mut self) {
+            self.interaction = Default::default();
             #[cfg(unix)]
             if let Some(live) = &mut self.live {
                 live.cancel_player_look();
@@ -5389,10 +5246,7 @@ mod window {
             self.raw.down_since.clear();
             self.raw.mouse_dx = 0.0;
             self.raw.mouse_dy = 0.0;
-            self.interact_requested = false;
-            self.click_requested = false;
             self.lift_floor_requested = 0;
-            self.vehicle_toggle_requested = false;
             self.player.clear_pending_taps();
         }
 
@@ -5517,24 +5371,7 @@ mod window {
                             return;
                         }
                     }
-                    // In free flight T keeps its existing teleport meaning. On foot it
-                    // visits the running train without moving the player's collision body,
-                    // except when `--npc-living` / `--npc-behavior` / `--npc-stories` is active
-                    // and a pedestrian is within conversation range (4.5 m).
-                    let npc_talk_ready = !repeat
-                        && (self.args.npc.behavior || self.args.npc.stories)
-                        && !self.ride.active
-                        && !photo_on
-                        && self.player.mode == Mode::OnFoot
-                        && !self.car_access.is_active()
-                        && !self.player.is_swimming(&self.cw)
-                        && code == KeyCode::KeyT
-                        && self.gfx.as_ref().is_some_and(|g| {
-                            let feet = self.player.position(&self.cw).as_vec3();
-                            g.agents.nearest_npc_within(feet, NPC_TALK_RANGE_M).is_some()
-                        });
-                    let enter_ride = !npc_talk_ready
-                        && code == train_view::TOGGLE
+                    let enter_ride = !repeat && code == train_view::TOGGLE
                         && !photo_on
                         && self.player.mode == Mode::OnFoot
                         && !self.car_access.is_active()
@@ -5562,7 +5399,8 @@ mod window {
                     if code == KeyCode::KeyY && self.args.game.vehicle_materials && !repeat
                         && !photo_on && !self.car_access.is_active()
                     {
-                        if self.gfx.as_mut().is_some_and(|g| g.visual.open_paint(&self.player, &self.cw, g.agents.lib.as_deref())) {
+                        if let Some(i) = crate::interaction::controlled_car(self.interaction.focused, &self.player, &self.cw)
+                            && self.gfx.as_mut().is_some_and(|g| g.visual.open_paint(&self.player, i, g.agents.lib.as_deref())) {
                             self.clear_play_input();
                             self.ensure_ui();
                         } else {
@@ -5573,7 +5411,8 @@ mod window {
                     if self.coupe_panels && !repeat && !photo_on && !self.car_access.is_active()
                         && let Some(panel) = [KeyCode::KeyH, KeyCode::KeyB, KeyCode::KeyJ].iter().position(|&k| k == code)
                         && let Some(g) = &mut self.gfx
-                        && let Some(text) = g.visual.toggle_coupe_panel(&self.player, &self.cw, panel)
+                        && let Some(i) = crate::interaction::controlled_car(self.interaction.focused, &self.player, &self.cw)
+                        && let Some(text) = g.visual.toggle_panel_at(&self.player, &self.cw, i, panel)
                     {
                         self.location_notice = Some((Instant::now(), text));
                         return;
@@ -5610,27 +5449,9 @@ mod window {
                         self.location_notice = Some((Instant::now(), notice));
                         return;
                     }
-                    // A quick tap may start and finish between redraws.
-                    // (in photo mode E flies the camera up: no interaction)
-                    if code == KeyCode::KeyE && !repeat && !photo_on {
-                        self.interact_requested = true;
-                    }
-                    // (in photo mode F belongs to the photo panel: no car)
-                    if code == KeyCode::KeyF && !repeat && !photo_on {
-                        self.vehicle_toggle_requested = true;
-                    }
                     if code == KeyCode::Escape && !repeat {
                         self.open_pause();
                         return;
-                    }
-                    // (photo mode holds the player and the hour: no sleeping; nor while getting in or out of the car)
-                    if code == KeyCode::KeyR && !repeat && self.player.mode == Mode::OnFoot && !photo_on && !self.car_access.is_active() {
-                        if let (Some(house), Some(g)) = (&self.world.house, &self.gfx) {
-                            if house.by_bed(self.player.character.feet()) {
-                                g.renderer.look.set_time_of_day(7.0);
-                                self.player.character.teleport_feet(house.wake_position());
-                            }
-                        }
                     }
                     if code == KeyCode::KeyV && !repeat && !photo_on {
                         self.spawn_car_ahead();
@@ -5689,9 +5510,6 @@ mod window {
                             }
                             KeyCode::Digit1 => {
                                 g.visual.set_emote(Emote::Wave);
-                                if self.npc_interact {
-                                    g.agents.wave_at(self.player.position(&self.cw),self.player.yaw);
-                                }
                                 return;
                             }
                             KeyCode::Digit2 => {
@@ -5713,76 +5531,28 @@ mod window {
                             _ => {}
                         }
                     }
-                    // Opt-in `--npc-living` / `--npc-behavior` / `--npc-stories` interactive on-foot keys:
-                    // T = Talk/Greet, G = Shove, Shift+G = Strike, X = Rob Store (near shopfront) / Brandish.
-                    if (self.args.npc.behavior || self.args.npc.stories)
-                        && !repeat
-                        && !photo_on
-                        && !self.ride.active
-                        && !self.fly.as_ref().is_some_and(|f| f.on)
-                        && self.player.mode == Mode::OnFoot
-                        && !self.car_access.is_active()
-                        && !self.player.is_swimming(&self.cw)
-                        && matches!(code, KeyCode::KeyT | KeyCode::KeyG | KeyCode::KeyX)
-                        && let Some(g) = &mut self.gfx
+                    // Combat is separate from using an object. Never let a failed
+                    // or cancelled robbery fall through to brandishing a weapon.
+                    if self.args.npc.stories && !repeat && !photo_on && !self.ride.active
+                        && self.player.mode == Mode::OnFoot && !self.car_access.is_active()
+                        && !self.player.is_swimming(&self.cw) && let Some(g) = &mut self.gfx
                     {
-                        let feet_d = self.player.position(&self.cw);
-                        let feet = feet_d.as_vec3();
-                        let nearest_talk = (code == KeyCode::KeyT)
-                            .then(|| g.agents.nearest_npc_within(feet, NPC_TALK_RANGE_M).map(|(id, _, _)| id))
-                            .flatten();
-                        let nearest_shove = (code == KeyCode::KeyG)
-                            .then(|| g.agents.nearest_npc_within(feet, NPC_SHOVE_RANGE_M).map(|(id, _, _)| id))
-                            .flatten();
-                        let nearest_shop = (code == KeyCode::KeyX)
-                            .then(|| {
-                                g.agents
-                                    .nearest_storefront_within(feet, NPC_STOREFRONT_RANGE_M, self.world.supermarket.as_deref())
-                                    .map(|(id, _, _)| id)
-                            })
-                            .flatten();
-                        if let Some(action) = resolve_npc_key_action(
-                            code,
-                            shift,
-                            true,
-                            false,
-                            false,
-                            false,
-                            self.args.npc.behavior,
-                            self.args.npc.stories,
-                            nearest_talk,
-                            nearest_shove,
-                            nearest_shop,
-                        ) {
-                            let now_s = self.process_start.elapsed().as_secs_f64();
-                            match action {
-                                NpcKeyAction::Greet(npc_id) => {
-                                    if g.agents.greet_npc(npc_id, feet) {
-                                        g.visual.set_emote(eo_net::presence::Emote::Wave);
-                                        self.npc_live.show_toast("Greeted pedestrian", now_s);
-                                    }
-                                }
-                                NpcKeyAction::Shove(npc_id) => {
-                                    if g.agents.shove_npc_by_id(npc_id, feet, self.player.yaw) {
-                                        self.npc_live.show_toast("Shoved pedestrian", now_s);
-                                    }
-                                }
-                                NpcKeyAction::Strike(npc_id) => {
-                                    if g.agents.strike_npc_by_id(npc_id, feet, self.player.yaw) {
-                                        self.npc_live.show_toast("Struck pedestrian — witnesses reacting", now_s);
-                                    }
-                                }
-                                NpcKeyAction::RobStore(shop_id) => {
-                                    if g.agents.rob_store(shop_id, feet_d, true) {
-                                        self.npc_live.show_toast("Store robbery — witnesses reacting", now_s);
-                                    }
-                                }
-                                NpcKeyAction::BrandishWeapon => {
-                                    if g.agents.brandish_weapon(feet_d, self.player.yaw) {
-                                        self.npc_live.show_toast("Brandished weapon — crowd reacting", now_s);
-                                    }
-                                }
+                        let pos = self.player.character.feet();
+                        let now = self.process_start.elapsed().as_secs_f64();
+                        if code == KeyCode::KeyG && let Some(Target::Person(id)) = self.interaction.focused
+                            && g.agents.people_in_reach(pos.as_vec3(), NPC_SHOVE_RANGE_M).any(|p| p.0 == id)
+                        {
+                            if shift && g.agents.strike_npc_by_id(id, pos.as_vec3(), self.player.yaw) {
+                                self.npc_live.show_toast("Struck pedestrian — witnesses reacting", now);
+                            } else if !shift && g.agents.shove_npc_by_id(id, pos.as_vec3(), self.player.yaw) {
+                                self.npc_live.show_toast("Shoved pedestrian", now);
                             }
+                            return;
+                        }
+                        if code == KeyCode::KeyX && !matches!(self.interaction.focused, Some(Target::Store(_)))
+                            && g.agents.brandish_weapon(pos, self.player.yaw)
+                        {
+                            self.npc_live.show_toast("Brandished weapon — crowd reacting", now);
                             return;
                         }
                     }
@@ -5821,13 +5591,7 @@ mod window {
                         if photo_on { return; }
                         self.raw.direction_pressed |= !repeat;
                     }
-                    if !repeat {
-                        // (`--latch-taps`) a press the action map reads as a tap of every action
-                        // bound to the key, even if it is released before the next frame; the fly
-                        // camera's and photo mode's keys returned above, so they never reach it
-                        self.raw.down_since.insert(name.clone());
-                    }
-                    self.raw.held.insert(name);
+                    self.raw.key_down(name, repeat);
                 }
                 ElementState::Released => {
                     self.raw.held.remove(&name);
@@ -5971,6 +5735,7 @@ mod window {
             crate::drive_switches::sync();
             let revision = eo_assets::material_live::scoped_revision();
             if self.hud_revision.replace(revision) != Some(revision) {
+                self.hold_seconds = crate::game_lane::hud_number("ui/hud.hold_seconds", crate::interaction::HOLD_SECONDS);
                 self.context_hud = crate::game_lane::hud_setting("ui/hud.context", self.args.game.context_hud);
                 if let Some(ui) = self.gfx.as_mut().and_then(|g| g.ui.as_mut()) {
                     ui.set_context_hud(self.context_hud);
@@ -6078,10 +5843,11 @@ mod window {
             let fly_on = self.ride.active || self.fly.as_ref().is_some_and(|f| f.on);
             // Keep the instruments visible between prompts without changing the HUD on foot.
             let drive_hud = matches!(self.player.mode, Mode::Driving(_)) && eo_data::drive_next::on("car-hud");
+            let interaction_hud = eo_data::drive_next::on("interaction-hints");
             let want_hud = !self.paused
                 && !photo_on
                 && !fly_on
-                && (self.play_hud || self.context_hud || drive_hud
+                && (self.play_hud || self.context_hud || drive_hud || interaction_hud
                     || self.subway_life.is_some()
                     || self.player.lift_hud(&self.cw).is_some()
                     || self.player.lift_prompt(&self.cw).is_some()
@@ -6110,7 +5876,6 @@ mod window {
                     && (!s.walk_queued() || self.moving_gold.walk_available())
                     && !fly_on && !photo_on && !self.paused && !self.first_person
                     && !self.clipper_kiosk_open && !self.car_access.is_active()
-                    && !self.interact_requested && !self.click_requested && !self.vehicle_toggle_requested
                     && city_controls_idle(&self.raw) && !g.visual.paint.active()
                     && g.offscreen.is_some() && g.renderer.planet_scene().is_none()
                     && g.renderer.trace_camera_supported() && !g.renderer.live_game_active()
@@ -6155,6 +5920,10 @@ mod window {
                 sky.set_clock(sky.world_time(), wdt);
             }
             let mut bench_step = crate::subway_life::BenchSitStep::default();
+            let (use_f, interaction_key) = self.gfx.as_ref().and_then(|g| g.ui.as_ref()).map_or((true, "F"), |ui| {
+                let controls = &ui.settings.player;
+                (controls.interact_with_f, controls.interaction_key())
+            });
             let mut open_kiosk_now = false;
             let mut faregate_tapped = false;
             if frozen || fly_on || self.clipper_kiosk_open {
@@ -6162,7 +5931,7 @@ mod window {
                 self.raw.down_since.clear();
             }
             if !frozen {
-                let frame = if fly_on || self.clipper_kiosk_open { Default::default() } else { self.map.resolve(&mut self.raw, dt, false) };
+                let frame = if fly_on || self.clipper_kiosk_open { Default::default() } else { self.map.resolve_play(&mut self.raw, dt, use_f) };
                 #[cfg(unix)]
                 let frame = match &mut self.live {
                     Some(live) => {
@@ -6178,19 +5947,12 @@ mod window {
                     }
                     None => frame,
                 };
-                let mut interact = if self.clipper_kiosk_open {
-                    self.interact_requested = false;
-                    self.click_requested = false;
-                    false
+                use eo_player::input::Action;
+                let action = if self.clipper_kiosk_open || fly_on || photo_on || self.ride.active {
+                    self.interaction = Default::default();
+                    None
                 } else {
-                    std::mem::take(&mut self.interact_requested)
-                        || frame.tapped(eo_player::input::Action::Interact)
-                };
-                let clicked = if self.clipper_kiosk_open || fly_on || photo_on {
-                    self.click_requested = false;
-                    false
-                } else {
-                    std::mem::take(&mut self.click_requested)
+                    self.interaction.input(frame.tapped(Action::Interact), frame.held(Action::Interact), dt, self.hold_seconds)
                 };
                 let lift_floor = if self.clipper_kiosk_open || fly_on {
                     self.lift_floor_requested = 0;
@@ -6198,10 +5960,47 @@ mod window {
                 } else {
                     std::mem::take(&mut self.lift_floor_requested)
                 };
+                if self.player.mode == Mode::OnFoot && !self.car_access.is_active() && let Some(g) = &mut self.gfx {
+                    let feet = self.player.character.feet();
+                    let now = self.process_start.elapsed().as_secs_f64();
+                    match action {
+                        Some(Target::Shelf(i)) => {
+                            if let Some((zone, _)) = self.world.supermarket.as_deref().and_then(|s| s.nearby_shelf(feet, i)) {
+                                self.npc_live.show_toast(zone.replace(['_', '-'], " "), now);
+                            }
+                        }
+                        Some(Target::Bed) => {
+                            if let Some(house) = &self.world.house && house.by_bed(feet) {
+                                g.renderer.look.set_time_of_day(7.0);
+                                self.player.character.teleport_feet(house.wake_position());
+                            }
+                        }
+                        Some(Target::Person(id)) if g.agents.people_in_reach(feet.as_vec3(), NPC_TALK_RANGE_M).any(|p| p.0 == id) => {
+                            if self.args.npc.behavior || self.args.npc.stories {
+                                if g.agents.greet_npc(id, feet.as_vec3()) {
+                                    g.visual.set_emote(eo_net::presence::Emote::Wave);
+                                    self.npc_live.show_toast("Greeted pedestrian", now);
+                                }
+                            } else if self.npc_interact {
+                                g.visual.set_emote(eo_net::presence::Emote::Wave);
+                                g.agents.wave_at(id, feet, self.player.yaw);
+                            }
+                        }
+                        Some(Target::Store(id)) if self.args.npc.stories => {
+                            if g.agents.nearest_storefront_within(feet.as_vec3(), NPC_STOREFRONT_RANGE_M, self.world.supermarket.as_deref())
+                                .is_some_and(|(shop, at, _)| shop == id && at.as_dvec3().distance(feet) <= NPC_STOREFRONT_RANGE_M as f64)
+                                && g.agents.rob_store(id, feet, true)
+                            {
+                                self.npc_live.show_toast("Store robbery — witnesses reacting", now);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some(door) = &mut self.door {
                     let feet = self.player.position(&self.cw);
                     // (the door waits while the demo avatar gets in or out of the car)
-                    if self.player.mode == Mode::OnFoot && !self.car_access.is_active() && interact {
+                    if self.player.mode == Mode::OnFoot && !self.car_access.is_active() && action == Some(Target::Door) {
                         door.toggle(feet);
                     }
                     if door.advance(dt, feet, &mut self.cw)
@@ -6232,31 +6031,15 @@ mod window {
                 }
                 if let Some(hi) = &mut self.house_interact {
                     let feet = self.player.position(&self.cw);
-                    let (ray_eye, ray_fwd) = self.last_cam_ray.unwrap_or_else(|| {
-                        let fwd = DVec3::new(
-                            self.player.yaw.sin() * self.player.pitch.cos(),
-                            -self.player.pitch.sin(),
-                            self.player.yaw.cos() * self.player.pitch.cos(),
-                        );
-                        (feet + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), fwd)
-                    });
                     let can_house = self.player.mode == Mode::OnFoot
                         && !self.car_access.is_active()
                         && !fly_on
                         && !photo_on
                         && !self.clipper_kiosk_open;
-                    if can_house {
-                        if clicked {
-                            if let Some((tgt, _)) = hi.hovered_target(ray_eye, ray_fwd, feet, true) {
-                                hi.trigger(tgt, &mut self.player, self.kit_doors.as_mut(), &mut self.cw);
-                            }
-                        } else if interact {
-                            if let Some((tgt, _)) = hi.hovered_target(ray_eye, ray_fwd, feet, false) {
-                                if hi.trigger(tgt, &mut self.player, self.kit_doors.as_mut(), &mut self.cw) {
-                                    interact = false;
-                                }
-                            }
-                        }
+                    if can_house && let Some(Target::House(tgt)) = action
+                        && hi.in_reach(feet, tgt)
+                    {
+                        hi.trigger(tgt, &mut self.player, self.kit_doors.as_mut(), &mut self.cw);
                     }
                     let move_req = frame.move_x.abs() > 0.1
                         || frame.move_y.abs() > 0.1
@@ -6291,10 +6074,7 @@ mod window {
                         && !self.clipper_kiosk_open
                         && subway.bench_sit_phase() == crate::subway_life::BenchSitPhase::Standing;
                     subway.set_walkers(self.gfx.as_ref().and_then(|g| g.agents.daily_walkers()));
-                    let step = subway.step(dt, feet, can_interact, interact && can_interact, &mut self.cw);
-                    if step.consumed_interact {
-                        interact = false;
-                    }
+                    let step = subway.step(dt, feet, can_interact, can_interact && action == Some(Target::Transit), &mut self.cw);
                     if step.open_clipper_kiosk {
                         open_kiosk_now = true;
                     }
@@ -6308,7 +6088,7 @@ mod window {
                             g.renderer.write_vertices(&g.ctx.queue, at, &verts);
                         }
                     }
-                    // Smooth contextual Hold-W / Hold-S platform bench sitting.
+                    // Use the same focused tap for sitting and standing.
                     let bench_eligible = !self.clipper_kiosk_open
                         && !fly_on
                         && self.player.mode == Mode::OnFoot
@@ -6322,9 +6102,7 @@ mod window {
                             feet,
                             look_yaw: self.player.yaw,
                             facing_yaw: self.player.facing_yaw,
-                            move_y: frame.move_y,
-                            w_just_pressed: frame.tapped(eo_player::input::Action::WalkForward),
-                            jump_pressed: frame.tapped(eo_player::input::Action::Jump),
+                            interact: action == Some(Target::Bench),
                             eligible: bench_eligible,
                         },
                     );
@@ -6353,6 +6131,7 @@ mod window {
                 }
                 // the interact tap (a quick one between redraws too) also rides a landmark lift from its stop
                 // (photo mode takes no input: no ride starts in it, and one under way waits).
+                let interact = action == Some(Target::Lift);
                 let mut input = StepInput { interact, lift_floor, ..StepInput::from_frame(&frame) };
                 // (`--enterable-houses`) the player stands while a front door swings in or while seated
                 if self.kit_doors.as_ref().is_some_and(|d| d.swinging())
@@ -6365,12 +6144,14 @@ mod window {
                     input.brake = 1.0;
                     input.handbrake = true;
                 }
-                // F (VehicleToggle): with --car-door-animation a quick tap between redraws too; the
-                // demo avatar's animated entry or exit when it can start (car_access.rs), else F as before.
                 if self.player.is_swimming(&self.cw) {
                     input.jump |= frame.held(eo_player::input::Action::Jump);
                 }
-                input.vehicle_toggle |= std::mem::take(&mut self.vehicle_toggle_requested);
+                // Scripted vehicle inputs still require a safe focused mount.
+                let vehicle_action = if input.vehicle_toggle {
+                    self.interaction.focused.filter(|t| matches!(t, Target::Mount(_) | Target::Ride))
+                } else { action.filter(|t| t.vehicle()) };
+                input.vehicle_toggle = vehicle_action.is_some();
                 if self.gfx.as_ref().map_or(self.args.look.sky.weather_fx, |g| g.renderer.look.sky.options().weather_fx) {
                     // the weather at the world clock's whole second, as eo-net and eo-server step it
                     let wx = self.gfx.as_ref().map(|g| g.renderer.look.sky.weather_tick())
@@ -6409,7 +6190,7 @@ mod window {
                         input.vehicle_toggle = false;
                     } else {
                         eprintln!("boat: could not take the helm at the starting berth");
-                        self.location_notice = Some((Instant::now(), "F: board the boat - ".to_owned()));
+                        self.location_notice = Some((Instant::now(), "Move closer to the boarding point - ".to_owned()));
                     }
                 }
                 // (`--swim-*`) the swimmer's sea and clock, the surf, the tide
@@ -6419,16 +6200,36 @@ mod window {
                 }
                 // (`--walk-in-vehicles`) a standing bus's door, or a rider's ask, takes F first
                 self.player.walk_in.on = self.args.walk_in_vehicles && self.args.sf_city_bus;
-                if input.vehicle_toggle && !bench_step.controls_locked && !self.clipper_kiosk_open && !self.car_access.is_active()
-                    && self.player.walk_in_toggle(&self.cw)
-                {
-                    input.vehicle_toggle = false;
+                if input.vehicle_toggle && self.player.mode == Mode::OnFoot && !self.car_access.is_active() {
+                    if self.player.riding() {
+                        self.player.walk_in_toggle(&self.cw);
+                        input.vehicle_toggle = false;
+                    } else if bench_step.controls_locked || self.clipper_kiosk_open || fly_on || photo_on {
+                        input.vehicle_toggle = false;
+                    } else {
+                        match vehicle_action {
+                            Some(Target::Mount(mount)) => self.player.mount_target = Some(mount),
+                            Some(Target::Part(i, k)) if self.args.vehicle_entry => {
+                                self.player.mount_target = Some(MountTarget::Car(i));
+                                self.car_access.selected_part = Some((i, k));
+                            }
+                            Some(Target::Bus(id, i)) => {
+                                if self.player.walk_in_anchor(&self.cw).is_some_and(|b| (b.0,b.1) == (id,i)) {
+                                    self.player.walk_in_toggle(&self.cw);
+                                }
+                                input.vehicle_toggle = false;
+                            }
+                            Some(Target::Occupied(_) | Target::Traffic(_)) => {}
+                            _ => input.vehicle_toggle = false,
+                        }
+                    }
                 }
                 if let Some(g) = &mut self.gfx {
                     g.agents.fit_player_vehicles(&mut g.visual, &mut self.player, &mut self.cw);
                     g.agents.sync_local_bodies(&mut self.traffic_bodies, &mut self.people_bodies, &self.player, &mut self.cw, self.contact_physics, self.pedestrian_physics, self.dog_physics, Some(&g.props));
                     // (`--npc-stories`) Occupied traffic-car carjack hook on `F` when no player car/bike/boat is nearby.
-                    if self.args.npc.stories
+                    if let Some(Target::Occupied(selected)) = vehicle_action
+                        && self.args.npc.stories
                         // (`--car-pull-out`) the real takeover has F then
                         && !eo_agents::npc_live_motion::pull_out::enabled()
                         && self.player.lift.is_none()
@@ -6452,7 +6253,7 @@ mod window {
                             self.car_access.is_active(),
                             player_vehicle_nearby,
                             occupied,
-                        ) && g.agents.attempt_carjack_by_id(car_id, feet_v, self.player.yaw, false)
+                        ) && car_id == selected && g.agents.attempt_carjack_by_id(car_id, feet_v, self.player.yaw, false)
                         {
                             let now_s = self.process_start.elapsed().as_secs_f64();
                             self.npc_live.show_toast("Carjack attempt", now_s);
@@ -6461,24 +6262,16 @@ mod window {
                     }
                     let near = self.player.position(&self.cw);
                     g.agents.sync_moving_solids(&mut self.moving_solids, &mut self.cw, near, dt);
-                    // Keep normal vehicle, bicycle and boat interaction ahead of a new handoff.
-                    if self.car_theft
-                        && self.player.lift.is_none()
-                        && !bench_step.controls_locked && !self.clipper_kiosk_open
-                        && !self.car_access.is_active()
-                        && input.vehicle_toggle
-                        && self.player.mode == Mode::OnFoot
-                        && self.player.nearby_bicycle(&self.cw).is_none()
-                        // (the nearest door in front is the one `F` means, and what the prompt says goes first)
-                        && eo_agents::occupants::openings::live().prompt.is_none()
-                        && g.agents.door_beats_own(&self.player, &self.cw)
-                        && self.player.aboard_boat(&self.cw).is_none()
-                        && self.player.nearby_boat(&self.cw).is_none()
-                        && g.agents.try_steal_nearby_vehicle(&mut self.player, &mut self.cw, &mut g.visual,
-                            &mut self.traffic_bodies, &mut g.props, self.args.vehicle_entry.then_some(&mut self.car_access))
+                    if input.vehicle_toggle && self.car_theft && self.player.mode == Mode::OnFoot
+                        && let Some(Target::Traffic(id)) = vehicle_action
                     {
-                        input.vehicle_toggle = false;
+                        g.agents.try_steal_nearby_vehicle(id, &mut self.player, &mut self.cw, &mut g.visual,
+                            &mut self.traffic_bodies, &mut g.props, self.args.vehicle_entry.then_some(&mut self.car_access));
                     }
+                }
+                // Consume both successful and refused handoffs before the next physics step.
+                if matches!(vehicle_action, Some(Target::Traffic(_) | Target::Occupied(_))) {
+                    input.vehicle_toggle = false;
                 }
                 if let Some(g) = &mut self.gfx {
                     if g.visual.emote != eo_net::presence::Emote::None
@@ -6818,7 +6611,7 @@ mod window {
                 eprintln!("model streaming: {e:#}");
             }
             crate::house_items::after_pump(g.models.items.as_mut(), self.house_interact.as_mut());
-            self.last_cam_ray = Some((cam.eye.as_dvec3(), cam.forward().as_dvec3()));
+
             if let Some(hi) = &mut self.house_interact {
                 g.visual.house_action = hi.player_action_pose();
                 hi.upload(&g.renderer, &g.ctx.queue, g.models.stucco_house_light_base, g.models.shop_lights_generation);
@@ -7071,67 +6864,113 @@ mod window {
             let plain_format = g.config.format.remove_srgb_suffix();
             let use_plain = g.config.view_formats.contains(&plain_format);
             let ui_format = if use_plain { plain_format } else { g.config.format };
-            let house_prompt = if !photo_on && !fly_on && self.player.mode == Mode::OnFoot {
-                self.house_interact.as_ref().and_then(|hi| hi.hud_prompt(cam.eye.as_dvec3(), cam.forward().as_dvec3(), pos))
-            } else {
-                None
-            };
-            let npc_hud = if (self.args.npc.behavior || self.args.npc.stories)
-                && !photo_on
-                && !fly_on
-                && self.player.mode == Mode::OnFoot
-                && !self.car_access.is_active()
-                && !self.player.is_swimming(&self.cw)
+            let mut selection = crate::interaction::Selection::default();
+            let mut status = g.visual.paint.prompt();
+            if !photo_on && !fly_on && !self.paused && !self.ride.active && !self.clipper_kiosk_open
+                && !self.car_access.is_active() && self.player.mode == Mode::OnFoot && status.is_none()
             {
-                let pos_v = pos.as_vec3();
-                let now_s = self.process_start.elapsed().as_secs_f64();
-                let player_vehicle_nearby = self.player.nearby_bicycle(&self.cw).is_some()
-                    || self.player.nearby_vehicle(&self.cw).is_some()
-                    || self.player.aboard_boat(&self.cw).is_some()
-                    || self.player.nearby_boat(&self.cw).is_some();
-                let near_occupied_car = self.args.npc.stories
-                    && !player_vehicle_nearby
-                    && g.agents.nearest_occupied_traffic_car_within(pos_v, NPC_CARJACK_RANGE_M).is_some();
-                let near_storefront = self.args.npc.stories
-                    && g.agents
-                        .nearest_storefront_within(pos_v, NPC_STOREFRONT_RANGE_M, self.world.supermarket.as_deref())
-                        .is_some();
-                let near_npc = g.agents.nearest_npc_within(pos_v, NPC_HUD_RANGE_M).is_some();
-                Some(NpcHudContext {
-                    behavior: self.args.npc.behavior,
-                    stories: self.args.npc.stories,
-                    near_occupied_car,
-                    near_storefront,
-                    near_npc,
-                    toast: self.npc_live.active_toast(now_s),
-                })
-            } else {
-                None
-            };
-            let hud_prompt = g.visual.paint.prompt().or_else(|| {
-                compute_hud_prompt(&self.player, &self.cw, self.subway_life.as_ref(), npc_hud.as_ref(), photo_on, fly_on)
-                    .or(house_prompt)
-            })
-            .or_else(|| {
-                if self.context_hud && (photo_on || fly_on || self.car_access.is_active() || self.clipper_kiosk_open) {
-                    return None;
-                }
-                // Doors, trunk and bonnet take F before mounting or getting in.
-                let part = eo_agents::occupants::openings::live().prompt;
-                let label = part.or_else(|| {
-                    let traffic = || g.agents.door_prompt(&self.player, &self.cw);
-                    if !self.context_hud {
-                        return traffic();
+                let player = &self.player;
+                let world = &self.cw;
+                let feet = player.character.feet();
+                let mut focus = Focus::new(&cam, player, world);
+                let house = self.house_interact.as_ref();
+                if house.is_some_and(|h| h.is_seated()) {
+                    selection.target = Some(Target::House(crate::house_interact::InteractTarget::StandUp));
+                    selection.prompt = Some(("F".into(), "Stand up".into()));
+                } else if player.riding() {
+                    selection.target = Some(Target::Ride);
+                    selection.prompt = player.walk_in_prompt(world).map(|p| ("F".into(), p.into()));
+                } else if self.subway_life.as_ref().is_some_and(|sl| sl.bench_sit_phase() == crate::subway_life::BenchSitPhase::Seated) {
+                    selection.target = Some(Target::Bench);
+                    selection.prompt = Some((interaction_key.into(), "Stand up".into()));
+                } else if let Some(prompt) = focus.lifts(player) {
+                    selection.target = Some(Target::Lift);
+                    selection.prompt = Some(prompt);
+                } else {
+                    if let Some(sl) = self.subway_life.as_ref() && let Some((key, label)) = sl.hud_prompt() {
+                        if let Some((target, at)) = sl.prompt_anchor() {
+                            if target == Target::Bench {
+                                focus.offer(target, at, Hint::Discover, || "Sit".into());
+                            } else {
+                                focus.offer_control(target, at, Hint::Discover, &key, None, || label);
+                            }
+                        } else {
+                            status = Some((key, label));
+                        }
                     }
-                    vehicle_prompt(&self.player, &self.cw,
-                        || if self.car_theft { traffic() } else { None },
-                        |i| g.agents.lib.as_deref().is_none_or(|lib| {
-                            eo_agents::vehicle_rig::may_enter(lib, g.visual.vehicle_body(i, &self.player.vehicles[i]))
-                        }),
-                    )
-                })?;
-                Some(("F".into(), label.into()))
-            });
+                    if !bench_step.controls_locked {
+                        if let Some((i, at, label)) = player.boat_hint(world) {
+                            focus.offer(Target::Mount(MountTarget::Boat(i)), at, Hint::Direct, || label.into());
+                        }
+                        if !player.is_swimming(world) && player.lift.is_none() && player.aboard_boat(world).is_none() {
+                            if let Some((id, i, at)) = player.walk_in_anchor(world) && player.walk_in_prompt(world).is_some() {
+                                focus.offer(Target::Bus(id, i), at, Hint::Direct, || "Open door".into());
+                            }
+                            focus.mounts(player, &self.car_access, |i| g.agents.lib.as_deref().is_none_or(|lib|
+                                eo_agents::vehicle_rig::may_enter(lib, g.visual.vehicle_body(i, &player.vehicles[i]))));
+                            if self.car_theft {
+                                g.agents.offer_cars(player, self.args.vehicle_entry, &mut focus);
+                            }
+                            g.props.offer_signs(feet, &mut focus);
+                            if let Some(hi) = house { hi.offer(feet, &mut focus); }
+                            if let Some(door) = &self.door && door.in_reach(feet) {
+                                let (at, label) = door.handle();
+                                focus.offer(Target::Door, at, Hint::Discover, || label.into());
+                            }
+                            if let Some(h) = &self.world.house && h.by_bed(feet) {
+                                focus.offer(Target::Bed, h.wake_position() + DVec3::Y * 0.65, Hint::Discover, || "Sleep until 07:00".into());
+                            }
+                            if let Some(store) = self.world.supermarket.as_deref() {
+                                store.offer_shelves(feet, &mut focus);
+                            }
+                            let stories = self.args.npc.stories;
+                            if self.npc_interact || self.args.npc.behavior || stories {
+                                for (id, at, _) in g.agents.people_in_reach(feet.as_vec3(), NPC_TALK_RANGE_M) {
+                                    if !self.args.npc.behavior && !stories {
+                                        if g.agents.can_wave_at(id, feet, player.yaw) {
+                                            focus.offer(Target::Person(id), at.as_dvec3() + DVec3::Y * 1.4, Hint::Direct, || "Wave".into());
+                                        }
+                                        continue;
+                                    }
+                                    focus.offer(Target::Person(id), at.as_dvec3() + DVec3::Y * 1.4, Hint::Direct, || "Talk".into());
+                                }
+                            }
+                            if stories {
+                                if let Some((id, at, _)) = g.agents.nearest_storefront_within(feet.as_vec3(), NPC_STOREFRONT_RANGE_M, self.world.supermarket.as_deref())
+                                    && at.as_dvec3().distance(feet) <= NPC_STOREFRONT_RANGE_M as f64
+                                {
+                                    focus.offer(Target::Store(id), at.as_dvec3() + DVec3::Y, Hint::Discover, || "rob store".into());
+                                }
+                                // With physical takeover active the door handle already owns this car.
+                                if !self.car_theft && !eo_agents::npc_live_motion::pull_out::enabled()
+                                    && let Some((id, at, _)) = g.agents.nearest_occupied_traffic_car_within(feet.as_vec3(), NPC_CARJACK_RANGE_M)
+                                    && player.nearby_vehicle(world).is_none() && player.nearby_bicycle(world).is_none()
+                                    && player.nearby_boat(world).is_none()
+                                {
+                                    focus.offer(Target::Occupied(id), at.as_dvec3() + DVec3::Y, Hint::Direct, || "steal car".into());
+                                }
+                            }
+                        }
+                    }
+                    selection = focus.finish();
+                    status = status.or_else(|| house.and_then(|h| h.feedback()))
+                        .or_else(|| self.npc_live.active_toast(self.process_start.elapsed().as_secs_f64()).map(|m| ("!".into(),m.into())))
+                        .or_else(|| {
+                            let store = eo_agents::occupants::openings::live();
+                            store.prompt.filter(|_| store.said > 0.0).map(|s| ("!".into(), s.into()))
+                        });
+                }
+            }
+            if !photo_on && !fly_on && !self.paused && !self.clipper_kiosk_open && !self.ride.active && status.is_none()
+                && (self.car_access.is_active() || self.player.mode != Mode::OnFoot) {
+                selection.target = Some(Target::Ride);
+            }
+            if status.is_some() {
+                selection = Default::default();
+            }
+            self.interaction.present(&mut selection, interaction_key, self.hold_seconds);
+            let hud_prompt = status.or(selection.prompt);
+
             let clipper_badge = self.subway_life.as_ref().and_then(|s| s.clipper_badge(pos));
             let mut ui_event = None;
             let mut clipper_events: [Option<eo_ui::Event>; 2] = [None, None];
@@ -7232,7 +7071,7 @@ mod window {
                 let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                 ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
                 ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
-            } else if !fly_on && (self.play_hud || self.context_hud || drive_hud || hud_prompt.is_some() || self.subway_life.is_some()) {
+            } else if !fly_on && (self.play_hud || self.context_hud || drive_hud || !selection.hints.dots.is_empty() || hud_prompt.is_some() || self.subway_life.is_some()) {
                 // (`--play-hud`) on every frame of play, not only with a prompt
                 // Live gameplay HUD with unmistakable on-screen contextual prompts (elevator, faregates, TVMs, agent booths, benches)
                 // and underground Clipper balance pill.
@@ -7240,18 +7079,20 @@ mod window {
                 if let Some(ui) = g.ui.as_mut() {
                     ui.set_screen(eo_ui::Screen::Hud);
                     ui.photo = None;
-                    ui.hud_chrome = true;
+                    // A dot alone must not summon the legacy compass, clock or radar.
+                    ui.hud_chrome = self.play_hud || self.context_hud || drive_hud || !interaction_hud;
                     ui.hud.player = [pos.x as f32, pos.z as f32];
                     ui.hud.heading = (std::f64::consts::PI - self.player.yaw) as f32;
                     ui.hud.hour = g.renderer.look.time_of_day().rem_euclid(24.0) as f32;
                     ui.hud.mode = match self.player.mode {
                         Mode::Driving(i) => eo_ui::HudMode::Drive {
+                            first_person: self.first_person,
                             speed_kph: (self.player.vehicles[i].forward_speed(&self.cw).abs() * 3.6) as f32,
                         },
                         _ => eo_ui::HudMode::OnFoot,
                     };
                     ui.hud.drive = crate::ui::drive_hud(eo_data::drive_next::on("car-hud"), self.context_hud, &self.player, &self.cw, g.agents.lib.as_deref(),
-                        match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None }, self.first_person,
+                        match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None },
                         g.renderer.look.sky_terms().is_some_and(|t| t.vehicle_lamps > 0.0), boarding.is_some());
                     // (`--car-hud`) the streets on the car's centre screen (the map is read once)
                     if eo_data::drive_next::on("car-hud") {
@@ -7259,6 +7100,7 @@ mod window {
                     }
                     g.agents.screen_rows = crate::ui::car_screen_rows(eo_data::drive_next::on("car-hud"), Some(&*ui), &self.player, &self.cw, g.agents.lib.as_deref(),
                         match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None }, g.renderer.look.time_of_day() as f32);
+                    ui.hud.interaction = selection.hints;
                     ui.hud.prompt = hud_prompt;
                     ui.hud.clipper_badge = clipper_badge;
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
@@ -7283,6 +7125,7 @@ mod window {
                     ui.set_screen(eo_ui::Screen::Hud);
                     ui.photo = None;
                     ui.hud_chrome = false;
+                    ui.hud.interaction = Default::default();
                     ui.hud.prompt = None;
                     ui.hud.clipper_badge = None;
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
@@ -7450,7 +7293,6 @@ mod window {
                     && !g.renderer.live_game_active() && !g.visual.paint.active()
                     && self.player.mode == Mode::OnFoot && self.player.lift.is_none()
                     && !self.player.in_lift_cab(&self.cw) && !self.player.is_swimming(&self.cw)
-                    && !self.interact_requested && !self.click_requested && !self.vehicle_toggle_requested
                     && self.lift_floor_requested == 0 && !self.clipper_kiosk_open
                     && !self.car_access.is_active() && boarding.is_none() && transfer.is_none()
                     && !self.player.has_pending_local_taps() && city_controls_idle(&self.raw);
@@ -7513,21 +7355,6 @@ mod window {
                     None => (mode, speed),
                 };
                 let on_foot_here = self.player.mode == Mode::OnFoot && !fly_on;
-                let door_hint = self
-                    .door
-                    .as_ref()
-                    .filter(|d| on_foot_here && d.in_reach(pos))
-                    .map_or("", |d| d.action_hint());
-                let bed_hint = if on_foot_here && self.world.house.as_ref().is_some_and(|h| h.by_bed(pos)) { " - R: sleep until 07:00" } else { "" };
-                // a landmark lift's stop or subway prompt also mirrors into the window title bar as backup.
-                let prompt = compute_hud_prompt(&self.player, &self.cw, self.subway_life.as_ref(), npc_hud.as_ref(), photo_on, fly_on)
-                    .or_else(|| {
-                        (!photo_on && !fly_on && self.player.mode == Mode::OnFoot)
-                            .then(|| self.house_interact.as_ref().and_then(|hi| hi.hud_prompt(cam.eye.as_dvec3(), cam.forward().as_dvec3(), pos)))
-                            .flatten()
-                    })
-                    .map(|(k, t)| format!("{k}: {t} - "))
-                    .unwrap_or_default();
                 let keys = if self.ride.active {
                     "T or Esc return, V view, R direction, left/right line, click to look, Home recenter"
                 } else if fly_on {
@@ -7535,9 +7362,9 @@ mod window {
                 } else if self.coupe_panels && self.player.spawn_config.model == VehicleModel::LocalCoupe {
                     "When parked, H hood, B trunk, J passenger door. F enter or exit, V new car, P photo, Esc pause"
                 } else if self.fly.is_some() {
-                    "F: car, V: new car, L: lounge, E: interact, F5: 1st/3rd cam, P: photo, O: fly, F8: location, F9: devlogs, [/]: time, \\: live SF time, K: weather, Esc: pause/settings"
+                    "F: interact, V: new car, L: lounge, F5: 1st/3rd cam, P: photo, O: fly, F8: location, F9: devlogs, [/]: time, \\: live SF time, K: weather, Esc: pause/settings"
                 } else {
-                    "F: car, V: new car, L: lounge, E: interact, F5: 1st/3rd cam, P: photo, F8: location, F9: devlogs, [/]: time, \\: live SF time, K: weather, Esc: pause/settings"
+                    "F: interact, V: new car, L: lounge, F5: 1st/3rd cam, P: photo, F8: location, F9: devlogs, [/]: time, \\: live SF time, K: weather, Esc: pause/settings"
                 };
                 let hour = g.renderer.look.time_of_day().rem_euclid(24.0);
                 let hh = hour.floor() as u32;
@@ -7548,17 +7375,12 @@ mod window {
                     .filter(|_| !photo_on && matches!(self.player.mode, Mode::Driving(_)))
                     .map(|station| format!(" - M: radio ({station})"))
                     .unwrap_or_default();
-                let vehicle_hint = match self.player.mode {
-                    Mode::Boating(i) if self.cw.harbour.as_ref().is_some_and(|h| h.interior(i).is_some()
-                        && h.fleet.boats[i].motor != Some(eo_player::harbour::Motor::Jet)) => "F: step away from helm",
-                    Mode::Boating(_) => "F: leave boat when slow",
-                    Mode::Cycling(_) => "W: pedal, S: brake, A/D: steer, F: dismount when stopped",
-                    Mode::OnFoot if !photo_on && self.player.nearby_bicycle(&self.cw).is_some() => "F: mount bicycle",
-                    Mode::OnFoot if self.player.aboard_boat(&self.cw).is_some() => "F: helm or disembark at a deck access point",
-                    Mode::OnFoot if !photo_on && self.player.nearby_boat(&self.cw).is_some() => "F: board boat",
-                    _ => "F: car",
+                let mut keys = if self.ride.active || fly_on {
+                    keys.to_owned()
+                } else {
+                    keys.replacen("F: interact", &format!("{interaction_key}: interact"), 1)
+                        .replacen("F enter or exit", &format!("{interaction_key} enter or exit"), 1)
                 };
-                let mut keys = keys.replacen("F: car", vehicle_hint, 1);
                 if on_foot_here && !photo_on && !self.car_access.is_active() && g.agents.trains.is_some() {
                     keys.insert_str(0, "T: ride train, ");
                 }
@@ -7570,7 +7392,7 @@ mod window {
                     format!("{mode} {speed:.1} m/s")
                 };
                 g.window.set_title(&format!(
-                    "{saved}{prompt}Earth Online - {hh:02}:{mm:02} {wx_label} - {:.0} fps - {travel} - player {:.2} ms avg / {:.2} max - {keys}{door_hint}{bed_hint}{radio_hint}",
+                    "{saved}Earth Online - {hh:02}:{mm:02} {wx_label} - {:.0} fps - {travel} - player {:.2} ms avg / {:.2} max - {keys}{radio_hint}",
                     self.fps_frames as f64 / el_s,
                     self.player_ms_sum / self.fps_frames.max(1) as f64,
                     self.player_ms_max
@@ -7889,9 +7711,6 @@ mod window {
                     if state == ElementState::Pressed && !self.looking {
                         self.set_looking(true);
                         return;
-                    }
-                    if state == ElementState::Pressed && button == MouseButton::Left && self.looking {
-                        self.click_requested = true;
                     }
                     if let Some(c) = mouse_code(button) {
                         match state {
@@ -9136,10 +8955,10 @@ mod house_tests {
             "walked through the shut front door"
         );
         raw.held.clear();
-        raw.held.insert("KeyE".to_owned());
+        raw.held.insert("KeyF".to_owned());
         assert!(
             actions
-                .resolve(&mut raw, 1. / 60., false)
+                .resolve_play(&mut raw, 1. / 60., true)
                 .tapped(eo_player::input::Action::Interact)
         );
         assert!(
@@ -11336,7 +11155,7 @@ mod play_defaults_tests {
         // 4. Embarcadero station elevators (3-stop Atrium + 2-stop Street) use true interactive
         //    free-walk controls: calling from outside brings the cab & opens doors WITHOUT pushing
         //    the player, walking in with WASD enters the cab with bounded 3rd-person camera,
-        //    choosing a floor (`1..=3` or `E`) rides smoothly while keeping free WASD, and arrival
+        //    choosing a floor (`1..=3` or Interact) rides smoothly while keeping free WASD, and arrival
         //    opens doors WITHOUT forced ejection.
         let roster = crate::subway_life::build_roster_from_station(&built, dims);
         let subway_life = crate::subway_life::SubwayLife::from_parts(roster, Vec::new(), &mut cw);
@@ -11515,8 +11334,8 @@ mod play_defaults_tests {
         }
         assert!(st_rider.in_lift_cab(&cw), "walking into Street elevator at Concourse must enter cab");
         assert_eq!(
-            compute_hud_prompt(&st_rider, &cw, Some(&subway_life), None, false, false),
-            Some(("E".into(), "Ride to Market Street".into()))
+            crate::interaction::lift_prompt(&st_rider, &cw),
+            Some(("F".into(), "Ride to Market Street".into()))
         );
         st_rider.fixed_step(&mut cw, &StepInput { interact: true, ..Default::default() });
         for _ in 0..900 {
@@ -11545,15 +11364,19 @@ mod play_defaults_tests {
         for _ in 0..10 {
             player.fixed_step(&mut cw, &StepInput::default());
         }
-        assert_eq!(vehicle_prompt(&player, &cw, || None, |_| true), None);
-        player.spawn_vehicle(&mut cw, -2.0, 0.0, 0.0);
-        assert_eq!(vehicle_prompt(&player, &cw, || None, |_| true), Some("Enter car"));
-        assert_eq!(vehicle_prompt(&player, &cw, || None, |_| false), None);
-        assert_eq!(vehicle_prompt(&player, &cw, || Some("Take car"), |_| true), Some("Take car"));
-        crate::bicycle::spawn_beside(&mut player, &mut cw, 0).unwrap();
-        assert_eq!(vehicle_prompt(&player, &cw, || Some("Take car"), |_| true), Some("Mount bicycle"));
+        let pick = |player: &Player, cw: &CollisionWorld, ready: bool| {
+            let cam = eo_render::camera::Camera::new(Vec3::Y * 1.1, -std::f32::consts::FRAC_PI_2, 0., 16. / 9.);
+            let mut focus = crate::interaction::Focus::new(&cam, player, cw);
+            focus.enable_spatial();
+            focus.mounts(player, &Default::default(), |_| ready);
+            focus.finish().target
+        };
+        assert_eq!(pick(&player, &cw, true), None);
+        let id = player.spawn_vehicle(&mut cw, -2.0, 0.0, 0.0);
+        assert_eq!(pick(&player, &cw, true), Some(crate::interaction::Target::Mount(eo_player::player::MountTarget::Car(id))));
+        assert_eq!(pick(&player, &cw, false), None);
         player.character.teleport_feet(DVec3::X * 20.0);
-        assert_eq!(vehicle_prompt(&player, &cw, || None, |_| true), None);
+        assert_eq!(pick(&player, &cw, true), None);
     }
 
     #[test]
@@ -11584,9 +11407,9 @@ mod play_defaults_tests {
         for _ in 0..10 {
             lifter.fixed_step(&mut cw, &StepInput::default());
         }
-        let elev_prompt = compute_hud_prompt(&lifter, &cw, Some(&subway_life), None, false, false)
+        let elev_prompt = crate::interaction::lift_prompt(&lifter, &cw)
             .expect("elevator HUD prompt must populate at lift stop");
-        assert_eq!(elev_prompt, ("E".into(), "Call Elevator".into()));
+        assert_eq!(elev_prompt, ("F".into(), "Call Elevator".into()));
 
         // Verify 3-stop Atrium & 2-stop Street floor-select HUD prompt formatting!
         let three_stop_hud = format_lift_hud_prompt(&eo_player::lift::LiftHud::SelectFloor {
@@ -11594,17 +11417,13 @@ mod play_defaults_tests {
             current_stop: 0,
             stops: vec!["concourse".into(), "light rail platform".into(), "regional rail platform".into()],
         });
-        assert_eq!(three_stop_hud, ("1-3".into(), "1 Concourse  2 Muni  3 BART  (E: ride)".into()));
+        assert_eq!(three_stop_hud, ("1-3".into(), "1 Concourse  2 Muni  3 BART  (F: ride)".into()));
         let two_stop_hud = format_lift_hud_prompt(&eo_player::lift::LiftHud::SelectFloor {
             shaft: 1,
             current_stop: 1,
             stops: vec!["Market Street".into(), "concourse".into()],
         });
-        assert_eq!(two_stop_hud, ("E".into(), "Ride to Market Street".into()));
-
-        // Photo and fly mode suppress HUD prompts cleanly.
-        assert!(compute_hud_prompt(&lifter, &cw, Some(&subway_life), None, true, false).is_none());
-        assert!(compute_hud_prompt(&lifter, &cw, Some(&subway_life), None, false, true).is_none());
+        assert_eq!(two_stop_hud, ("F".into(), "Ride to Market Street".into()));
 
         // 2. Standing in front of a Clipper TVM populates the SubwayLife buy-ticket HUD prompt.
         let tvm_feet = DVec3::new(
@@ -11612,14 +11431,12 @@ mod play_defaults_tests {
             y,
             tvm.center[1] + tvm.front_dir[1] * (tvm.depth * 0.5 + 0.8),
         );
-        let buyer = Player::new(tvm_feet, 0.0);
         let _ = subway_life.step(1.0 / 60.0, tvm_feet, true, false, &mut cw);
-        let tvm_prompt = compute_hud_prompt(&buyer, &cw, Some(&subway_life), None, false, false)
+        let tvm_prompt = subway_life.hud_prompt()
             .expect("TVM HUD prompt must populate");
-        assert_eq!(tvm_prompt, ("E".into(), "Buy BART / Clipper Ticket".into()));
+        assert_eq!(tvm_prompt, ("F".into(), "Buy BART / Clipper Ticket".into()));
 
-        // 3. Standing near a platform bench edge shows the lower-priority W/S sit hint,
-        //    while Elevator prompts still take strict top priority.
+        // A platform bench offers the same tap as the ticket machine.
         if let Some(bench) = subway_life.concourse().benches.first().cloned() {
             let bench_feet = DVec3::new(
                 bench.center[0] + bench.v_axis[0] * 0.90,
@@ -11627,7 +11444,6 @@ mod play_defaults_tests {
                 bench.center[1] + bench.v_axis[1] * 0.90,
             );
             let toward_yaw = (-bench.v_axis[0]).atan2(-bench.v_axis[1]);
-            let sitter = Player::new(bench_feet, toward_yaw);
             let _ = subway_life.step(1.0 / 60.0, bench_feet, true, false, &mut cw);
             let _ = subway_life.step_bench_sit(
                 1.0 / 60.0,
@@ -11635,89 +11451,21 @@ mod play_defaults_tests {
                     feet: bench_feet,
                     look_yaw: toward_yaw,
                     facing_yaw: toward_yaw,
-                    move_y: 0.0,
                     eligible: true,
                     ..Default::default()
                 },
             );
-            let bench_prompt = compute_hud_prompt(&sitter, &cw, Some(&subway_life), None, false, false)
-                .expect("bench sit hint must populate");
-            assert_eq!(bench_prompt, ("W/S".into(), "Hold W or S to Sit on Bench".into()));
-            // Elevator prompt at lift stop still takes top priority over bench hint!
-            let elev_over_bench = compute_hud_prompt(&lifter, &cw, Some(&subway_life), None, false, false)
-                .expect("elevator priority preserved");
-            assert_eq!(elev_over_bench, ("E".into(), "Call Elevator".into()));
+            assert_eq!(subway_life.hud_prompt(), Some(("F".into(), "Sit".into())));
+            assert_eq!(subway_life.prompt_anchor().unwrap().0, crate::interaction::Target::Bench);
+            assert_eq!(crate::interaction::lift_prompt(&lifter, &cw), Some(("F".into(), "Call Elevator".into())));
         }
     }
 
     #[test]
     fn npc_living_controls_default_off_parity_and_active_dispatch_priority() {
-        use winit::keyboard::KeyCode;
-
-        struct FlatGround;
-        impl GroundProvider for FlatGround {
-            fn ground_y(&self, _x: f64, _z: f64) -> f64 {
-                0.0
-            }
-        }
-        let ground: Arc<dyn GroundProvider> = Arc::new(FlatGround);
-        let buildings = Arc::new(BuildingSet::new(Vec::new(), 0.0));
-        let cw = CollisionWorld::new(ground, buildings, 1);
-        let player = Player::new(DVec3::ZERO, 0.0);
-
-        // 1. Strict default OFF parity: HUD prompt returns None, sprint-bump does not fire,
-        //    and KeyF / KeyG / KeyT / KeyX do not dispatch any NPC/story actions.
-        let off_ctx = NpcHudContext {
-            behavior: false,
-            stories: false,
-            near_occupied_car: true,
-            near_storefront: true,
-            near_npc: true,
-            toast: Some("Shoved pedestrian"),
-        };
-        assert!(compute_hud_prompt(&player, &cw, None, Some(&off_ctx), false, false).is_none());
-
         let mut live_state = NpcLiveState::default();
         assert!(live_state.check_sprint_bump(false, true, 5.2, Some((42, Vec3::ZERO, 0.5)), 10.0).is_none());
         assert!(resolve_occupied_carjack_target(false, true, false, false, false, false, Some((7, 2.0))).is_none());
-        for (code, shift) in [
-            (KeyCode::KeyT, false),
-            (KeyCode::KeyG, false),
-            (KeyCode::KeyG, true),
-            (KeyCode::KeyX, false),
-        ] {
-            assert!(
-                resolve_npc_key_action(code, shift, true, false, false, false, false, false, Some(1), Some(1), Some(2)).is_none(),
-                "OFF parity failed for {code:?} shift={shift}"
-            );
-        }
-
-        // 2. Active ON dispatch: KeyT, KeyG, Shift+G, KeyX (store vs brandish), KeyF (carjack vs player car).
-        assert_eq!(
-            resolve_npc_key_action(KeyCode::KeyT, false, true, false, false, false, true, false, Some(11), None, None),
-            Some(NpcKeyAction::Greet(11))
-        );
-        assert_eq!(
-            resolve_npc_key_action(KeyCode::KeyG, false, true, false, false, false, true, true, Some(11), Some(12), None),
-            Some(NpcKeyAction::Shove(12))
-        );
-        assert_eq!(
-            resolve_npc_key_action(KeyCode::KeyG, true, true, false, false, false, true, true, Some(11), Some(12), None),
-            Some(NpcKeyAction::Strike(12))
-        );
-        assert_eq!(
-            resolve_npc_key_action(KeyCode::KeyX, false, true, false, false, false, true, true, None, None, Some(55)),
-            Some(NpcKeyAction::RobStore(55))
-        );
-        assert_eq!(
-            resolve_npc_key_action(KeyCode::KeyX, false, true, false, false, false, true, true, None, None, None),
-            Some(NpcKeyAction::BrandishWeapon)
-        );
-        // Photo mode, fly mode, or vehicle boarding suppress NPC keys cleanly.
-        assert!(resolve_npc_key_action(KeyCode::KeyG, false, true, true, false, false, true, true, Some(1), Some(1), None).is_none());
-        assert!(resolve_npc_key_action(KeyCode::KeyG, false, true, false, true, false, true, true, Some(1), Some(1), None).is_none());
-        assert!(resolve_npc_key_action(KeyCode::KeyG, false, true, false, false, true, true, true, Some(1), Some(1), None).is_none());
-
         // KeyF occupied carjack respects range (3.8 m) and yields to player's own vehicle.
         assert_eq!(
             resolve_occupied_carjack_target(true, true, false, false, false, false, Some((9, 3.5))),
@@ -11725,87 +11473,6 @@ mod play_defaults_tests {
         );
         assert!(resolve_occupied_carjack_target(true, true, false, false, false, true, Some((9, 2.0))).is_none());
         assert!(resolve_occupied_carjack_target(true, true, false, false, false, false, Some((9, 4.1))).is_none());
-
-        // 3. Active HUD prompt priority: toast > carjack > storefront+NPC > storefront > NPC.
-        let mut ctx = NpcHudContext {
-            behavior: true,
-            stories: true,
-            near_occupied_car: true,
-            near_storefront: true,
-            near_npc: true,
-            toast: Some("Carjack attempt"),
-        };
-        assert_eq!(
-            compute_hud_prompt(&player, &cw, None, Some(&ctx), false, false),
-            Some(("!".into(), "Carjack attempt".into()))
-        );
-        ctx.toast = None;
-        assert_eq!(
-            compute_hud_prompt(&player, &cw, None, Some(&ctx), false, false),
-            Some(("F".into(), "Carjack Vehicle".into()))
-        );
-        ctx.near_occupied_car = false;
-        assert_eq!(
-            compute_hud_prompt(&player, &cw, None, Some(&ctx), false, false),
-            Some(("T/G/X".into(), "Talk · Shove · Rob Store".into()))
-        );
-        ctx.near_npc = false;
-        assert_eq!(
-            compute_hud_prompt(&player, &cw, None, Some(&ctx), false, false),
-            Some(("X".into(), "Rob Store".into()))
-        );
-        ctx.near_storefront = false;
-        ctx.near_npc = true;
-        assert_eq!(
-            compute_hud_prompt(&player, &cw, None, Some(&ctx), false, false),
-            Some(("T / G".into(), "Talk · Shove".into()))
-        );
-        ctx.stories = false;
-        assert_eq!(
-            compute_hud_prompt(&player, &cw, None, Some(&ctx), false, false),
-            Some(("T".into(), "Talk".into()))
-        );
-
-        // 4. Elevator and Subway prompts strictly outrank NPC living prompts.
-        let dims = eo_landmarks::subway::dimensions().expect("subway dims");
-        let station = eo_landmarks::subway::station(crate::station::STATION).expect("Embarcadero station");
-        let built = eo_landmarks::subway_deck::build(station, dims, &|_, _| 0.0).expect("Embarcadero deck");
-        let decks = eo_net::game::decks_of(&eo_landmarks::access::AccessSet { decks: vec![built.deck.clone()] });
-        let mut sub_cw = CollisionWorld::new(Arc::new(FlatGround), Arc::new(BuildingSet::new(Vec::new(), 0.0).with_decks(decks)), 1);
-        let roster = crate::subway_life::build_roster_from_station(&built, dims);
-        let tvm = roster.concourse.fare_lines[0].tvms[0].clone();
-        let sub_y = roster.concourse.level_y;
-        let mut subway_life = crate::subway_life::SubwayLife::from_parts(roster, Vec::new(), &mut sub_cw);
-
-        let full_npc = NpcHudContext {
-            behavior: true,
-            stories: true,
-            near_occupied_car: true,
-            near_storefront: true,
-            near_npc: true,
-            toast: Some("Shoved pedestrian"),
-        };
-        let shaft = sub_cw.buildings.decks.shafts().first().expect("shaft").clone();
-        let stop = &shaft.stops[shaft.initial_stop];
-        let mut lifter = Player::new(stop.feet + DVec3::Y * 0.05, stop.yaw);
-        for _ in 0..10 {
-            lifter.fixed_step(&mut sub_cw, &StepInput::default());
-        }
-        assert_eq!(
-            compute_hud_prompt(&lifter, &sub_cw, Some(&subway_life), Some(&full_npc), false, false),
-            Some(("E".into(), "Call Elevator".into()))
-        );
-        let tvm_feet = DVec3::new(
-            tvm.center[0] + tvm.front_dir[0] * (tvm.depth * 0.5 + 0.8),
-            sub_y,
-            tvm.center[1] + tvm.front_dir[1] * (tvm.depth * 0.5 + 0.8),
-        );
-        let buyer = Player::new(tvm_feet, 0.0);
-        let _ = subway_life.step(1.0 / 60.0, tvm_feet, true, false, &mut sub_cw);
-        assert_eq!(
-            compute_hud_prompt(&buyer, &sub_cw, Some(&subway_life), Some(&full_npc), false, false),
-            Some(("E".into(), "Buy BART / Clipper Ticket".into()))
-        );
 
         // 5. Sprint-bump cooldown gating (speed >= 3.2 m/s, dist <= 0.85 m, per-NPC 1.2 s cooldown) & 2.5 s toast expiry.
         assert!(live_state.check_sprint_bump(true, true, 3.1, Some((42, Vec3::ZERO, 0.5)), 10.0).is_none());

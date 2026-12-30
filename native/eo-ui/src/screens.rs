@@ -31,6 +31,7 @@ pub(crate) struct Ctx<'a> {
     /// (`Ui::text_halo`) the clock's and street line's 4.5:1 halos
     pub text_halo: bool,
     pub context_hud: bool,
+    pub car_map_header: bool,
     pub minimap: bool,
     pub hdr: Option<crate::HdrOutput>,
     pub vp: Viewport,
@@ -126,7 +127,7 @@ pub(crate) fn hud_map_size(vp: Viewport) -> (f32, f32) {
 /// own round map (`--car-hud`), else the plate above.
 pub(crate) fn hud_map_view(vp: Viewport, hud: &HudState) -> (f32, f32) {
     match (hud.mode, hud.drive) {
-        (HudMode::Drive { speed_kph }, Some(_)) => (car_gauge::map_side(vp), car_gauge::zoom(speed_kph)),
+        (HudMode::Drive { speed_kph, .. }, Some(_)) => (car_gauge::map_side(vp), car_gauge::zoom(speed_kph)),
         // (`--car-hud`) on foot the same square panel, so it keeps its shape at the door
         _ if eo_data::drive_next::on("car-hud") => (car_gauge::map_side(vp), car_gauge::zoom(0.0)),
         _ => (hud_map_size(vp).1, 1.0),
@@ -163,6 +164,9 @@ pub(crate) fn build(p: &mut Painter, c: &mut Ctx) {
             name_tags(p, c);
             if c.chrome {
                 hud_screen(p, c);
+            } else if c.settings.player.hud_visibility != "off" {
+                let (_, ey) = edges(c.vp);
+                hud_prompts(p, c, ey);
             }
         }
     }
@@ -1233,6 +1237,16 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 live: true,
             },
             SettingRow {
+                label: "Interact",
+                value: pl.interaction_key().into(),
+                kind: RowKind::Cycle,
+                action: Action::PlayerCycle("interactionKey", 0),
+                frac: None,
+                toggle_on: false,
+                desc: "Use the same key to read signs, use objects, talk, and enter or leave vehicles.",
+                live: true,
+            },
+            SettingRow {
                 label: "Sprint Mode",
                 value: if pl.sprint_toggle { "Toggle".into() } else { "Hold".into() },
                 kind: RowKind::Cycle,
@@ -1631,7 +1645,7 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
             let bindings = [
                 ("WASD", "Move / Drive"),
                 ("Shift", "Sprint"),
-                ("E", "Enter Vehicle"),
+                (c.settings.player.interaction_key(), "Interact"),
                 ("P", "Photo Mode"),
                 ("M", "City Map"),
                 ("Esc", "Pause Menu"),
@@ -3066,10 +3080,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         c.mem.weapon = wkind;
         c.mem.weapon_at = now;
     }
-    // Place names belong to the full map in the contextual HUD.
-    let street_district = if c.context_hud {
-        String::new()
-    } else {
+    // The driving header shares the compass's street lookup, but never its district.
+    if !c.context_hud || (c.car_map_header && c.minimap && matches!(hs.mode, HudMode::Drive { .. })) {
         let moved = (hs.player[0] - c.mem.street_at[0]).abs() + (hs.player[1] - c.mem.street_at[1]).abs();
         if moved > 4.0 || c.mem.street.is_empty() {
             c.mem.street_at = hs.player;
@@ -3079,7 +3091,10 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
                 c.mem.street.push_str(name);
             }
         }
-
+    }
+    let street_district = if c.context_hud {
+        String::new()
+    } else {
         let district = c
             .map
             .as_ref()
@@ -3110,8 +3125,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     }
 
     // (`--car-hud`) driving: the car's own set, different behind the wheel and from outside.
-    if let (HudMode::Drive { speed_kph }, Some(drive)) = (hs.mode, hs.drive) {
-        car_hud::draw(p, c, drive, speed_kph, &street_district);
+    if let (HudMode::Drive { speed_kph, first_person }, Some(drive)) = (hs.mode, hs.drive) {
+        car_hud::draw(p, c, drive, speed_kph, first_person, &street_district);
         return;
     }
     c.mem.car.seen = false;
@@ -3179,7 +3194,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
 
     // 4. Bottom-Right: Circular Speedometer (Driving) or Minimal Shadowed Weapon Whisper (On-Foot).
     match hs.mode {
-        HudMode::Drive { speed_kph } => {
+        HudMode::Drive { first_person: false, .. } => {}
+        HudMode::Drive { speed_kph, first_person: true } => {
             hud_driving_speedometer(p, c, speed_kph, ex, ey);
         }
         HudMode::OnFoot => {
@@ -3326,18 +3342,101 @@ fn hud_bars(p: &mut Painter, hs: &HudState, x0: f32, bar_y: f32, mw: f32, bar_h:
     }
 }
 
+/// A hold traces the key clockwise from twelve o'clock. Measure both the
+/// straight sides and rounded corners in pixels so the speed stays constant.
+fn hold_border(p: &mut Painter, key: Rect, radius: f32, progress: f32, color: Color) {
+    let scale = key.h / 24.0;
+    let width = 2.2 * scale;
+    let offset = 3.0 * scale;
+    let expand = |d: f32| key.inset(-d, -d, -d, -d);
+    let outer = offset + width * 0.5;
+    let rim = outer + scale;
+    p.rrect_stroke(expand(rim), radius + rim, rim, rgba(8, 12, 17, 0.85));
+    p.rrect_stroke(expand(outer), radius + outer, width, color.alpha(0.22));
+    if progress <= 0.0 {
+        return;
+    }
+
+    let path = expand(offset);
+    let r = radius + offset;
+    let (x, y, right, bottom) = (path.x, path.y, path.right(), path.bottom());
+    let mid = x + path.w * 0.5;
+    let quarter = FRAC_PI_2 * r;
+    let perimeter = 2.0 * (path.w + path.h - 4.0 * r) + 4.0 * quarter;
+    let mut left = progress.min(1.0) * perimeter;
+    let sides = [
+        ([mid, y], [right - r, y], [right - r, y + r]),
+        ([right, y + r], [right, bottom - r], [right - r, bottom - r]),
+        ([right - r, bottom], [x + r, bottom], [x + r, bottom - r]),
+        ([x, bottom - r], [x, y + r], [x + r, y + r]),
+    ];
+    for (i, (a, b, center)) in sides.into_iter().enumerate() {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let length = dx.abs() + dy.abs();
+        let t = (left / length).min(1.0);
+        p.line(a, [a[0] + dx * t, a[1] + dy * t], width, color);
+        left -= length;
+        if left <= 0.0 {
+            return;
+        }
+        p.arc(center[0], center[1], r + width * 0.5, r - width * 0.5, i as f32 * FRAC_PI_2, left.min(quarter) / r, true, color);
+        left -= quarter;
+        if left <= 0.0 {
+            return;
+        }
+    }
+    p.line([x + r, y], [(x + r + left).min(mid), y], width, color);
+}
+
 /// The Clipper balance pill and the interaction prompt over the bottom edge.
 fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
     let vp = c.vp;
     let hs = c.hud;
     let pl = &c.settings.player;
-    // 5. Center-Bottom Station Clipper Balance Pill (optional) & Contextual Interaction Prompt (`[E] ENTER VEHICLE`).
-    let prompt_visible = pl.show_prompts && hs.prompt.is_some();
+    // 5. Center-Bottom Station Clipper Balance Pill (optional) & Contextual Interaction Prompt (`[F] Enter`).
+    let prompt_visible = pl.show_prompts && hs.prompt.is_some() && hs.interaction.anchor.is_none();
     if let Some(badge) = hs.clipper_badge.as_deref() {
         crate::clipper::draw_hud_clipper_badge(p, vp, ey, badge, prompt_visible);
     }
     if pl.show_prompts {
+        let dot = |p: &mut Painter, x, y| {
+            p.ellipse(x, y, 4.1, 4.1, 0.0, rgba(10, 14, 20, 0.58));
+            p.ellipse(x, y, 2.6, 2.6, 0.0, rgba(255, 255, 255, 0.96));
+        };
+        for &[u, v] in &hs.interaction.dots {
+            dot(p, u * vp.w, v * vp.h);
+        }
         if let Some((key, text)) = &hs.prompt {
+            if let Some([u, v]) = hs.interaction.anchor {
+                let (x, y) = (u * vp.w, v * vp.h);
+                let scale = (vp.h / 960.0).clamp(0.88, 1.35);
+                let ks = st(Stack::HudSans, 700, 14.0 * scale);
+                let ps = st(Stack::HudSans, 600, 16.0 * scale);
+                let h = 23.0 * scale;
+                let kt = p.text_width(key, ks);
+                let kw = (kt + 12.0).max(h);
+                let pad = if hs.interaction.hold.is_some() { 6.0 * scale } else { 0.0 };
+                let gap = 7.0 + pad;
+                let width = kw + gap + p.text_width(text, ps);
+                let left = (x - width * 0.5).clamp(5.0 + pad, (vp.w - width - 5.0).max(5.0 + pad));
+                let above = y > h + 24.0;
+                let top = if above { y - h - 17.0 } else { y + 17.0 };
+                let keycap = Rect::new(left, top, kw, h);
+                let white = theme::hex(0xfafaf8);
+                let ink = theme::hex(0x12171d);
+                p.rrect(Rect::new(x - 0.65, if above { y - 14.0 } else { y }, 1.3, 14.0), 0.5, white.alpha(0.8));
+                dot(p, x, y);
+                p.shadow(Rect::new(left, top, width, h), 6.0, 2.0, 10.0, ink.alpha(0.55));
+                p.rrect(keycap, 4.0, white);
+                if let Some(progress) = hs.interaction.hold {
+                    hold_border(p, keycap, 4.0, progress, white);
+                }
+                let kb = p.text.baseline(ks, top + (h - ks.size * 1.1) * 0.5, 1.1);
+                p.text(left + (kw - kt) * 0.5, kb, key, ks, ink);
+                let pb = p.text.baseline(ps, top + (h - ps.size * 1.1) * 0.5, 1.1);
+                p.text_shadowed(keycap.right() + gap, pb, text, ps, white, 0.95);
+                return;
+            }
             let ps = st(Stack::HudSans, 600, c.len(hud::FS_PROMPT)).tracking(0.06).upper();
             let ks = st(Stack::HudMono, 700, 12.0);
             let kw = (p.text_width(key, ks) + 14.0).max(24.0);
@@ -3355,6 +3454,9 @@ fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
             let kt = p.text_width(key, ks);
             let kb = p.text.baseline(ks, kr.y + (kh - ks.size * 1.1) * 0.5, 1.1);
             p.text(kr.x + (kw - kt) * 0.5, kb, key, ks, ds::ACCENT_BRIGHT);
+            if let Some(progress) = hs.interaction.hold {
+                hold_border(p, kr, 5.0, progress, ds::ACCENT_BRIGHT);
+            }
             let pb = p.text.baseline(ps, r.y + (ph - ps.size * 1.15) * 0.5, 1.15);
             p.text(kr.right() + 12.0, pb, text, ps, theme::hex(0xf6f4ef));
         }

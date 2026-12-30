@@ -21,7 +21,7 @@
   "BU": 192,
   "CA": 73,
   "CH": 63,
-  "DA": 5,
+  "DA": 6,
   "EN": 6,
   "GA": 461,
   "LF": 20,
@@ -5995,6 +5995,42 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-map-header",
+   "on": "--car-map-header",
+   "off": "--no-car-map-header",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-30",
+   "added_commit": "a9f4c21c",
+   "parser": {
+    "--car-map-header": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-map-header": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
@@ -22301,6 +22337,42 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "interaction-hints",
+   "on": "--interaction-hints",
+   "off": "--no-interaction-hints",
+   "form": "both",
+   "stream": "DA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-30",
+   "added_commit": "99d2f8f7",
+   "parser": {
+    "--interaction-hints": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-interaction-hints": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []

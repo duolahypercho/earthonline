@@ -69,11 +69,14 @@ pub fn apply_play_hud(ui: &mut eo_ui::Ui, play_hud: bool) {
 
 /// Resolve the live override only when the scoped settings revision changes.
 pub(crate) fn hud_setting(field: &str, launched: bool) -> bool {
+    hud_number(field, f64::from(u8::from(launched))) >= 0.5
+}
+
+pub(crate) fn hud_number(field: &str, launched: f64) -> f64 {
     let Ok(mut settings) = crate::scoped_settings::store() else { return launched };
     settings.set_drawn("ui/hud");
     let here = crate::scoped_settings::in_city(&settings);
-    settings.resolve_number(field, &here, f64::from(u8::from(launched)))
-        .map_or(launched, |value| value >= 0.5)
+    settings.resolve_number(field, &here, launched).unwrap_or(launched)
 }
 
 /// (`--tap-script N`, a test tool of the play window, not a look) N scripted Jump taps fed

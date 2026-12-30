@@ -474,15 +474,22 @@ pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: 
     }
 
     pedals(p, cx, cy, r, throttle, d.brake, ink, coral);
-    // at the dial's foot, only while it is so: the handbrake, else a sliding tyre
-    let fy = cy + r * 0.862;
+}
+
+/// The handbrake and slip warnings keep their position with or without the dial.
+pub(super) fn tyre_warning(p: &mut Painter, c: &Ctx, d: &DriveHud, ex: f32, ey: f32) {
+    let r = size(c.vp) * 0.5;
+    let cx = c.vp.w - ex - r;
+    let fy = c.vp.h - ey - r * 0.138;
+    let night = lit_by(c.hud.hour).max(NIGHT_LEAST);
     if d.handbrake {
+        let coral = dimmed(ds::CAUTION, night);
         p.ellipse(cx, fy, r * 0.068, r * 0.068, 1.6, coral);
         let s = st(Stack::HudSans, 850, (r * 0.095).max(8.0));
         let w = p.text_width("P", s);
         p.text(cx - w * 0.5, fy + r * 0.034, "P", s, coral);
     } else if d.slip {
-        leaning(p, cx, fy + r * 0.036, "SLIP", st(Stack::HudSans, 850, (r * 0.108).max(9.0)), dim(AMBER), 0.6);
+        leaning(p, cx, fy + r * 0.036, "SLIP", st(Stack::HudSans, 850, (r * 0.108).max(9.0)), dimmed(AMBER, night), 0.6);
     }
 }
 
@@ -663,9 +670,23 @@ fn marker_bounds(map: Rect, radius: f32, inset: f32) -> (Rect, f32) {
     (map.inset(inset, inset, inset, inset), (radius - inset).max(0.0))
 }
 
-/// The map: the streets round the car, the marked way, north, and under it a dark strip with
-/// the street's name (`place`), the next turn and the driver's health and armour. `shown` is how
-/// far the panel is in. On foot the same panel, at `speed_kph` 0.
+fn header_line(s: f32) -> f32 {
+    (s * 0.15).round()
+}
+
+/// The map stays at the free-driving position. Extra rows grow away from its top edge.
+fn header_layout(vp: Viewport, ex: f32, ey: f32, labels: bool, bars: bool) -> (Rect, Rect, Rect) {
+    let s = size(vp);
+    let bottom = vp.h - ey;
+    let map = map_rect(ex, bottom - corner(vp) - map_side(vp), s);
+    let line = if labels { header_line(s) } else { 0.0 };
+    let status = if bars { (s * 0.09).round() } else { 0.0 };
+    let strip = Rect::new(ex, map.y - line - status, map.w, line + status);
+    let panel = Rect::new(ex, strip.y, map.w, bottom - strip.y);
+    (panel, map, strip)
+}
+
+/// The street and next turn share one line. On foot the route keeps its existing footer.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph: bool, shown: f32, ex: f32, ey: f32) {
     let hs = c.hud;
@@ -674,37 +695,50 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     let wide = width(s);
     let radius = corner(c.vp);
     let has_bars = hs.health < 0.999 || hs.armour > 0.0;
-    // Keep the projection and zoom stable. Slide the map down to a rounded lip
-    // when there is no route, leaving just enough space for active bars.
-    let footer = if c.context_hud && c.destination.is_none() && c.route.is_none() {
-        if has_bars { (s * 0.10).round() } else { radius }
+    let header = c.car_map_header && matches!(hs.mode, HudMode::Drive { .. });
+    let route = c.route.filter(|_| c.destination.is_some());
+    let labels = !place.is_empty() || route.is_some();
+    let (panel, mr, strip) = if header {
+        header_layout(c.vp, ex, ey, labels, has_bars)
     } else {
-        strip_h(s)
+        let footer = if c.context_hud && c.destination.is_none() {
+            if has_bars { (s * 0.10).round() } else { radius }
+        } else {
+            strip_h(s)
+        };
+        let h = map_side(c.vp) + footer;
+        let panel = Rect::new(ex, c.vp.h - ey - h, wide, h);
+        let mr = map_rect(ex, panel.y, s);
+        (panel, mr, Rect::new(ex, mr.bottom(), wide, footer))
     };
-    let panel_h = map_side(c.vp) + footer;
-    let (x, y) = (ex, c.vp.h - ey - panel_h);
-    let panel = Rect::new(x, y, wide, panel_h);
+    let x = panel.x;
     let ink = p.opacity;
     let dim = lit_by(hs.hour);
-    let mr = map_rect(x, y, s);
     let shift = mr.h * LOW;
     p.opacity = shown;
     if c.context_hud && !walking {
         p.shadow(panel, radius, s * 0.015, s * 0.035, rgba(0, 0, 0, 0.42));
     }
+    let surface = rgba(PLAIN.0, PLAIN.1, PLAIN.2, PLAIN.3);
+    let map_radius = if header && strip.h > 0.0 {
+        // Extend the rounded top under the map so the join is square.
+        p.rrect(Rect::new(x, strip.y, wide, strip.h + radius), radius, surface);
+        0.0
+    } else {
+        radius
+    };
     match c.map.as_ref() {
-        Some(m) => p.radar_solid(mr, radius, m.hud_image, shift, dim),
-        None => p.rrect(mr, radius, rgba(PLAIN.0, PLAIN.1, PLAIN.2, PLAIN.3)),
+        Some(m) => p.radar_solid(mr, map_radius, m.hud_image, shift, dim),
+        None => p.rrect(mr, map_radius, surface),
     }
-    let strip = Rect::new(x, mr.bottom(), wide, footer);
-    foot_plate(p, strip, radius, rgba(PLAIN.0, PLAIN.1, PLAIN.2, PLAIN.3));
+    foot_plate(p, Rect::new(x, mr.bottom(), wide, panel.bottom() - mr.bottom()), radius, surface);
     p.opacity = ink;
 
     // the camera's middle, and the car where that camera has it
     let (mid, z) = ([mr.x + mr.w * 0.5, mr.y + mr.h * 0.5 + shift], zoom(speed_kph));
     let below = (hud::CAM_HEIGHT_M / hud::CAM_BACK_M).atan() - hud::CAM_PITCH_DEG.to_radians();
     let car_at = [mid[0], mid[1] + hud::FOCAL_RATIO * mr.h * below.tan()];
-    if let Some(route) = c.route {
+    if let Some(route) = route {
         let line = minimap_points(&route.points, mid, mr.h, z, hs.player, hs.heading);
         let w = s * if c.context_hud { 0.030 } else { 0.046 };
         for run in runs(&line, mr.inset(3.0, 3.0, 3.0, 0.0)) {
@@ -727,7 +761,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     // north rides the panel's edge line (under the map, the strip's line)
     let nr = (s * 0.043).max(7.5);
     let turned = -hs.heading;
-    let (edge, round) = marker_bounds(mr, radius, if c.context_hud { nr + 2.0 } else { 0.0 });
+    let (edge, round) = marker_bounds(mr, radius, if c.context_hud || header { nr + 2.0 } else { 0.0 });
     let north = on_round(mid, edge, round, turned);
     // the marked place: on the ground when it is in sight, else pinned to the same edge toward
     // it, giving way to north
@@ -750,13 +784,18 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     // the strip's words
     let pad = (s * 0.062).round();
     let bar_h = (s * 0.030).round().max(5.0);
-    let bar_y = panel.bottom() - bar_h - (s * 0.022).round().max(3.0);
-    let ty = if c.context_hud && !has_bars { strip.y + strip.h * 0.5 } else { (strip.y + bar_y) * 0.5 + 0.5 };
-    let t = (s * 0.064).max(12.0);
-    let ts = st(Stack::HudSans, 600, t);
+    let bars_bottom = strip.bottom() - if header && labels { header_line(s) } else { 0.0 };
+    let bar_y = bars_bottom - bar_h - (s * 0.022).round().max(3.0);
+    let (ty, ts) = if header {
+        (strip.bottom() - header_line(s) * 0.5, st(Stack::HudSans, 500, (s * 0.060).round().max(12.0)))
+    } else {
+        let mid = if c.context_hud && !has_bars { strip.y + strip.h * 0.5 } else { (strip.y + bar_y) * 0.5 + 0.5 };
+        (mid, st(Stack::HudSans, 600, (s * 0.064).max(12.0)))
+    };
+    let t = ts.size;
     // the next turn, right
     let mut right = x + wide - pad;
-    if let Some(route) = c.route {
+    if let Some(route) = route {
         let (turn, metres, _) = route.next_turn(hs.player);
         let (value, unit) = say(metres, mph);
         let far = format!("{value} {unit}");
@@ -768,7 +807,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
         right -= t * 1.0;
     }
     // the street's name, left: a little smaller where it is long, then cut
-    if c.context_hud && let Some(to) = c.destination {
+    if c.context_hud && !header && let Some(to) = c.destination {
         let distance = c.route.map_or_else(
             || (to[0] - hs.player[0]).hypot(to[1] - hs.player[1]),
             |route| route.left_m(hs.player),
@@ -779,7 +818,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
             let b = p.text.baseline(ts, ty - t * 0.55, 1.1);
             p.text_shadowed(x + pad, b, &text, ts, IVORY, 0.5);
         }
-    } else if !c.context_hud && !place.is_empty() {
+    } else if (header || !c.context_hud) && !place.is_empty() {
         let room = right - (x + pad);
         let mut name = crate::nav::short(place);
         let mut fit = ts;
@@ -792,7 +831,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
         let b = p.text.baseline(fit, ty - fit.size * 0.55, 1.1);
         p.text_shadowed(x + pad, b, &name, fit, IVORY, 0.5);
     }
-    // health on the left of the bottom edge, armour on the right, each with its sign (a cross,
+    // Health on the left of the strip, armour on the right, each with its sign (a cross,
     // a shield) and only while it says something
     let icon = bar_h * 1.45;
     let half = (wide - pad * 2.0 - pad * 0.6) * 0.5;
