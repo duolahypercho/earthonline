@@ -6109,6 +6109,10 @@ impl Renderer {
             if receivers && !receivers_first {
                 draw_receivers(&mut pass);
             }
+            // The water pass that normally draws the glass has read-only depth.
+            if last && replay.is_none() && control.is_none() && let Some(a) = self.agents.get() {
+                a.draw_film_depth(&mut pass, &self.look);
+            }
             if last && !water_on {
                 if let Some(a) = self.agents.get() {
                     if let Some(pipes) = preview.and_then(reload::Version::agents) {

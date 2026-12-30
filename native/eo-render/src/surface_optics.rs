@@ -79,6 +79,8 @@ struct Index {
     fixed: usize,
     static_frost: bool,
     car_frost: bool,
+    opaque_box: bool,
+    opaque_car: bool,
 }
 impl Index {
     fn build(layer: &Layer) -> Self {
@@ -160,6 +162,7 @@ impl Index {
                     center: [x, y, z],
                     half: [w, h, d],
                 } => {
+                    index.opaque_box |= opacity == 255;
                     boxes.push((
                         w as f64 * h as f64 * d as f64,
                         [[x, y, z, 0.], [w, h, d, bits as f32], params, tint],
@@ -207,6 +210,7 @@ impl Index {
     fn update_cars(&mut self, visible: &[(String, usize)]) {
         self.rows.truncate(self.fixed);
         self.car_frost = false;
+        self.opaque_car = false;
         let mut sorted = BTreeMap::new();
         for (name, i) in visible {
             if let Some(parts) = self.cars.get(name) {
@@ -223,7 +227,9 @@ impl Index {
         }
         self.rows[0][3] = sorted.len() as f32;
         for e in sorted.into_values() {
-            self.car_frost |= (e[1][3] as u32 >> 11) != 0;
+            let bits = e[1][3] as u32;
+            self.car_frost |= (bits >> 11) != 0;
+            self.opaque_car |= (bits >> 3) & 255 == 255;
             self.rows.extend(e);
         }
     }
@@ -333,6 +339,10 @@ pub(crate) struct Table {
 }
 
 impl Table {
+    pub(crate) fn needs_agent_depth(&self) -> bool {
+        !self.rejected && (self.index.opaque_box || self.index.opaque_car)
+    }
+
     pub(crate) fn needs_backdrop(&self) -> bool {
         !self.rejected && (self.index.static_frost || self.index.car_frost)
     }
@@ -472,6 +482,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_opaque_film_that_can_cover_agent_glass_needs_depth() {
+        let mut table = Table::default();
+        let layer = Layer {
+            at: serde_json::from_str(r#"{
+                "object/window/123":{"window/glass.opacity":1},
+                "object/car/player/front-left":{"surface/optics.opacity":1,"surface/optics.uv":[0.2,0.3,0.7,0.8]},
+                "object/surface/1,2,3/1,2,3":{"window/glass.opacity":0.5,"window/glass.frost":1}
+            }"#).unwrap(),
+            ..Default::default()
+        };
+        table.index = Index::build(&layer);
+        assert!(!table.needs_agent_depth());
+        table.index.update_cars(&[("player".into(), 9)]);
+        assert!(table.needs_agent_depth());
+        table.index.update_cars(&[]);
+        assert!(!table.needs_agent_depth());
+        table.index = Index::build(&Layer {
+            at: serde_json::from_str(r#"{"object/surface/1,2,3/1,2,3":{"window/glass.opacity":1}}"#).unwrap(),
+            ..Default::default()
+        });
+        assert!(table.needs_agent_depth());
+        assert!(!table.needs_backdrop());
     }
 
     #[test]

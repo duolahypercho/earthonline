@@ -7683,6 +7683,10 @@ impl LookGpu {
         self.rebuild_main_bg();
     }
 
+    pub(crate) fn opaque_agent_film(&self) -> bool {
+        self.optics_table.lock().unwrap().needs_agent_depth()
+    }
+
     /// A current-frame source for frosted transmission. Never sample the
     /// render attachment in place. Only allocate when a layer requests frost.
     pub(crate) fn glass_backdrop(&self, size: (u32,u32), format: wgpu::TextureFormat) -> Option<wgpu::TextureView> {

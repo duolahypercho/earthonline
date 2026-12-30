@@ -2321,6 +2321,7 @@ pub struct AgentsGpu {
     /// and those pipelines (opaque, glass; `enable_car_rt`, None if they could not be made).
     car_rt_init: Option<CarRtInit>,
     car_rt: std::sync::OnceLock<Option<CarRtPipes>>,
+    film_depth: std::sync::OnceLock<wgpu::RenderPipeline>,
     /// (the resident lab) the draw builder and the traced scene's layout the cars' traced
     /// pipelines were made with; None / empty outside the lab.
     lab_build: Option<LabAgentBuild>,
@@ -4315,6 +4316,7 @@ impl AgentsGpu {
             bore_live: AtomicBool::new(false),
             car_rt_init,
             car_rt: std::sync::OnceLock::new(),
+            film_depth: std::sync::OnceLock::new(),
             lab_build,
             lab_rt_bgl: std::sync::OnceLock::new(),
             pipes,
@@ -5757,6 +5759,30 @@ impl AgentsGpu {
     /// Inside the city pass, after the city's transparent list: glass and lenses.
     pub fn draw_glass(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
         self.draw_glass_rt(pass, look, None);
+    }
+
+    /// A fully opaque patch must hide later draws, including the glass
+    /// and lamps of cars behind it. The normal glass pass accepts equal depth.
+    pub(crate) fn draw_film_depth(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
+        if self.glass_end == 0 || !self.active.load(Ordering::Relaxed) || !look.opaque_agent_film() {
+            return;
+        }
+        let pipeline = self.film_depth.get_or_init(|| {
+            let p = &self.pipes;
+            let masked = |format| Some(wgpu::ColorTargetState {
+                format, blend: None, write_mask: wgpu::ColorWrites::empty(),
+            });
+            let targets = [masked(crate::look::HDR_FORMAT), masked(IDS_FORMAT)];
+            p.make_for_targets(&p.layout, &p.module, "agent-film-depth", "agent_film_depth",
+                false, &targets[..1 + usize::from(p.debug_ids)])
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
+        look.bind_main(pass);
+        pass.set_bind_group(2, &self.data_bg, &[]);
+        pass.set_vertex_buffer(0, self.vbuf.slice(..));
+        pass.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+        pass.multi_draw_indexed_indirect(&self.cmds, self.mesh_count as u64 * DRAW_ARGS_BYTES, self.glass_end);
     }
 
     /// `draw_glass`, and (`--car-rt`) the cars' glass in their traced pipeline (as `draw_opaque_rt`).
