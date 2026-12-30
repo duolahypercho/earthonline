@@ -14,8 +14,9 @@
 //! ```
 //!
 //! The steps run in order: `walk` ends when the body is there (or has stood still for a
-//! second and a half, which is printed), `turn` when its time is up, `use` is the E key,
-//! `car` the F key (ends when the body is in or out of the car), `ticket` what finishing
+//! second and a half, which is printed), `turn` when its time is up. Both `use` and
+//! `car` tap Interact. The latter requires entering the selected car or leaving
+//! the driver's seat. The `ticket` step does what finishing
 //! the station's ticket machine does (a Clipper card with $20; the machine's own screen is
 //! not drawn), `drive` when the car is
 //! at the path's end. A drive keeps to the traffic's right-hand lane along its points, behind
@@ -213,8 +214,8 @@ pub(super) struct Foot {
     third: bool,
     /// (`ride`) The stops the car has made under this step, and whether it has left the last.
     ridden: (u32, bool),
-    /// (`car`) F was pressed in this step.
-    pressed: bool,
+    /// The mode the car tap must reach, including the selected vehicle index.
+    car_goal: Option<Mode>,
     /// The keys the last frame played.
     keys: StepInput,
     /// The room ahead of the car, m: to the car in front or to a red light's line.
@@ -347,7 +348,7 @@ impl Foot {
         let pitch = -spec.pitch.to_radians();
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
-        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), selection: Selection::default(), interaction: Default::default(), hold_seconds: crate::game_lane::hud_number("ui/hud.hold_seconds", crate::interaction::HOLD_SECONDS), troubles: vec![], third: false, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), pressed: false, keys: Default::default(), rail_s: None, pilot: None, view, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
+        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), selection: Selection::default(), interaction: Default::default(), hold_seconds: crate::game_lane::hud_number("ui/hud.hold_seconds", crate::interaction::HOLD_SECONDS), troubles: vec![], third: false, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), car_goal: None, keys: Default::default(), rail_s: None, pilot: None, view, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
     }
 
     /// The body held at its start while the houses round it open (a seated one stays seated).
@@ -696,8 +697,18 @@ impl Foot {
                 done = true;
             }
             Some(Step::Car {}) => {
-                input.vehicle_toggle = !std::mem::replace(&mut self.pressed, true);
-                done = self.step_s > 0.5 && !self.access.is_active();
+                if let Some(goal) = self.car_goal {
+                    done = self.step_s > 0.5 && !self.access.is_active();
+                    if done && self.player.mode != goal {
+                        self.troubles.push(format!("step {}: expected {goal:?}, got {:?}", self.step, self.player.mode));
+                    }
+                } else if let Some(i) = crate::interaction::controlled_car(self.selection.target, &self.player, &self.cw) {
+                    self.car_goal = Some(if driving { Mode::OnFoot } else { Mode::Driving(i) });
+                    input.vehicle_toggle = true;
+                } else {
+                    self.troubles.push(format!("step {}: no reachable car in focus", self.step));
+                    done = true;
+                }
             }
             Some(Step::Ride { stops }) => match &self.player.aboard {
                 Some(a) => {
@@ -744,7 +755,7 @@ impl Foot {
             self.mark = (0.0, feet);
             self.pilot = None;
             self.ridden = (0, false);
-            self.pressed = false;
+            self.car_goal = None;
         }
         // the look: the body's own yaw on foot; the car has its own camera
         if !matches!(self.player.mode, Mode::Driving(_)) && !self.access.is_active() {
@@ -862,7 +873,6 @@ impl Foot {
         self.troubles.first().map(String::as_str)
     }
 
-    /// Every step the clip asked for is done.
     /// A car of the player's stands within an arm's length of the body.
     fn beside_car(&self, feet: DVec3) -> bool {
         self.player.vehicles.iter().any(|c| {
@@ -871,6 +881,7 @@ impl Foot {
         })
     }
 
+    /// Every step the clip asked for is done.
     pub(super) fn finished(&self) -> Result<()> {
         if self.step < self.spec.steps.len() {
             return Err(anyhow!("player: the clip ended in step {} of {}", self.step, self.spec.steps.len()));
