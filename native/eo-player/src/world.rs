@@ -1124,12 +1124,6 @@ pub trait TileFeed: Send + Sync {
     /// The cooked tile if it is ready; else None, and the tile is queued
     /// (nearest `center` first).
     fn fetch(&self, key: TileKey, center: (f64, f64)) -> Option<BuiltTile>;
-
-    /// Request a tile without moving the caller's current collision world.
-    /// Shared feeds may check availability without copying the tile.
-    fn prefetch(&self, key: TileKey, center: (f64, f64)) -> bool {
-        self.fetch(key, center).is_some()
-    }
 }
 
 /// The Rapier world plus the tile stream.
@@ -1464,20 +1458,6 @@ impl CollisionWorld {
             }
         }
         out
-    }
-
-    /// Stage a remote arrival in the shared feed. Keep the player's existing
-    /// contacts and pending tiles until the authoritative move. A lockstep
-    /// world with decks can insert from the whole load ring before the step.
-    pub fn prefetch_arrival(&self, center: DVec3) -> bool {
-        let canonical = self.lockstep && self.multi_level;
-        let radius = if canonical { LOAD_RADIUS_M } else { STEP_RADIUS_M };
-        let Some(feed) = &self.feed else { return self.tiles_ready(center, radius) };
-        let mut ready = true;
-        for key in Self::wanted(center.x, center.z, radius) {
-            ready &= feed.prefetch(key, (center.x, center.z));
-        }
-        ready
     }
 
     /// Owner-thread streaming: request what is near `center`, insert what has
@@ -2514,47 +2494,6 @@ mod movable_tests {
         assert_eq!(world.arrival_y(3., 4.), 0., "open building owns its floor");
         world.close_building(1);
         assert!((world.arrival_y(3., 4.) - 5.).abs() < 0.001);
-    }
-
-    #[test]
-    fn preparing_an_arrival_requests_all_missing_contacts_without_moving_the_player() {
-        use std::sync::Mutex;
-
-        #[derive(Default)]
-        struct Feed {
-            requests: Mutex<Vec<TileKey>>,
-            ready: Mutex<HashSet<TileKey>>,
-        }
-        impl TileFeed for Feed {
-            fn fetch(&self, _: TileKey, _: (f64, f64)) -> Option<BuiltTile> {
-                panic!("a preview must leave the active stream alone");
-            }
-            fn prefetch(&self, key: TileKey, _: (f64, f64)) -> bool {
-                self.requests.lock().unwrap().push(key);
-                self.ready.lock().unwrap().contains(&key)
-            }
-        }
-
-        let feed = Arc::new(Feed::default());
-        let mut world = CollisionWorld::fed(Arc::new(Flat), Arc::new(BuildingSet::empty()), feed.clone());
-        world.lockstep = true;
-        let at = DVec3::new(351., 0., -809.);
-        let step = CollisionWorld::wanted(at.x, at.z, STEP_RADIUS_M);
-        let full = CollisionWorld::wanted(at.x, at.z, LOAD_RADIUS_M);
-        assert!(full.len() > step.len() && step.len() > 1);
-        assert!(!world.prefetch_arrival(at));
-        assert_eq!(*feed.requests.lock().unwrap(), step);
-        feed.ready.lock().unwrap().extend(step.iter().skip(1));
-        assert!(!world.prefetch_arrival(at));
-        feed.ready.lock().unwrap().insert(step[0]);
-        assert!(world.prefetch_arrival(at));
-        world.multi_level = true;
-        feed.requests.lock().unwrap().clear();
-        assert!(!world.prefetch_arrival(at));
-        assert_eq!(*feed.requests.lock().unwrap(), full);
-        feed.ready.lock().unwrap().extend(full);
-        assert!(world.prefetch_arrival(at));
-        assert!(world.resident.is_empty() && world.pending.is_empty() && world.requested.is_empty());
     }
 
     #[test]

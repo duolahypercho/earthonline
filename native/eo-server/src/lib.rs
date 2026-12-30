@@ -16,8 +16,8 @@
 //! sunset), each player's emote (asked for on the reliable channel, held
 //! until the player moves) and fast travel to the landmark viewpoints (a
 //! request validated here: a known viewpoint, on foot, not too soon; the
-//! server requests the destination ground, then announces a landing tick
-//! at least half a second after the request). Joining players get the
+//! arrival lands half a second later as a whole-state correction, so both
+//! ends have time to stream the ground there). Joining players get the
 //! roster of names; everyone hears of a join and a leave.
 //!
 //! The player's step is the client's step (`eo_net::game::step_player`):
@@ -217,7 +217,6 @@ pub struct Session {
     inbox: Vec<Vec<u8>>,
     /// A fast-travel trip under way: viewpoint, arrival (x, z, yaw), the tick it lands.
     pub travel: Option<(u16, [f64; 3], u32)>,
-    preparing: Option<Destination>,
     last_travel: Option<u32>,
     /// Ticks until which the player entity carries `flag::ARRIVED`.
     arrived_until: u32,
@@ -231,68 +230,7 @@ pub struct Session {
 
 const PLAYER_BLOCK_CARS: u32 = 16;
 
-#[derive(Clone, Copy)]
-struct Destination {
-    viewpoint: u16,
-    at: [f64; 3],
-    requested: u32,
-}
-
-impl Destination {
-    /// A cold destination may take longer than the usual half-second.
-    /// The first snapshot after that can carry both the reply and correction.
-    fn landing(self, tick: u32) -> u32 {
-        let remaining = (proto::TICK_HZ / 2).saturating_sub(tick.wrapping_sub(self.requested));
-        tick.wrapping_add(remaining)
-    }
-}
-
 impl Session {
-    fn travelling(&self) -> bool {
-        self.preparing.is_some() || self.travel.is_some()
-    }
-
-    fn prepare_arrival(&mut self, tick: u32) {
-        let Some(destination) = self.preparing else { return };
-        let Destination { viewpoint, at, .. } = destination;
-        if !self.online {
-            self.preparing = None;
-            return;
-        }
-        if let Some(result) = self.travel_blocker() {
-            self.preparing = None;
-            self.refuse_travel(viewpoint, result);
-            return;
-        }
-        if !self.cw.prefetch_arrival(DVec3::new(at[0], 0., at[1])) {
-            if tick == destination.requested {
-                self.conn.send_reliable(proto::TravelTarget { viewpoint, arrival: at.map(|v| v as f32) }.write());
-            }
-            return;
-        }
-        self.preparing = None;
-        let due = destination.landing(tick);
-        self.travel = Some((viewpoint, at, due));
-        self.conn.send_reliable_twice(TravelReply {
-            result: TravelResult::Accepted, viewpoint, arrival: at.map(|v| v as f32), tick: due,
-        }.write());
-    }
-
-    fn travel_blocker(&self) -> Option<TravelResult> {
-        if matches!(self.player.mode, Mode::Driving(_)) {
-            Some(TravelResult::Driving)
-        } else if self.player.lift.is_some() {
-            Some(TravelResult::Busy)
-        } else {
-            None
-        }
-    }
-
-    fn refuse_travel(&mut self, viewpoint: u16, result: TravelResult) {
-        self.stats.travel_refused += 1;
-        self.conn.send_reliable(TravelReply { viewpoint, result, arrival: [0.0; 3], tick: 0 }.write());
-    }
-
     fn view_yaw(&self) -> f64 {
         self.player.yaw
     }
@@ -561,21 +499,6 @@ fn wait_for_tick(previous: Instant) -> Instant {
 }
 
 #[test]
-fn cold_travel_lands_on_readiness_and_keeps_the_warm_deadline() {
-    for start in [0, 1, u32::MAX - 15] {
-        let trip = Destination { viewpoint: 0, at: [0.; 3], requested: start };
-        let warm = start.wrapping_add(proto::TICK_HZ / 2);
-        for elapsed in 0..proto::TICK_HZ / 2 {
-            assert_eq!(trip.landing(start.wrapping_add(elapsed)), warm);
-        }
-        for elapsed in 30..=210 {
-            let now = start.wrapping_add(elapsed);
-            assert_eq!(trip.landing(now), now);
-        }
-    }
-}
-
-#[test]
 fn travel_deadline_survives_a_short_stall_without_skipping_a_step() {
     let start = Instant::now();
     let interval = Duration::from_secs_f64(1. / proto::TICK_HZ as f64);
@@ -711,7 +634,7 @@ impl Server {
                     proto::msg::EMOTE => {
                         let s = &mut self.sessions[i];
                         let e = Emote::from_u8(body.first().copied().unwrap_or(0));
-                        if matches!(s.player.mode, Mode::Driving(_)) || s.travelling() {
+                        if matches!(s.player.mode, Mode::Driving(_)) || s.travel.is_some() {
                             continue;
                         }
                         s.emote = e;
@@ -724,30 +647,36 @@ impl Server {
                         let s = &self.sessions[i];
                         let result = if vi as usize >= self.viewpoints.len() {
                             TravelResult::Unknown
-                        } else if let Some(reason) = s.travel_blocker() {
-                            reason
-                        } else if s.travelling() {
+                        } else if matches!(s.player.mode, Mode::Driving(_)) {
+                            TravelResult::Driving
+                        } else if s.travel.is_some() || s.player.lift.is_some() {
                             TravelResult::Busy
                         } else if s.last_travel.is_some_and(|t| tick.wrapping_sub(t) < cooldown) {
                             TravelResult::Cooldown
                         } else {
                             TravelResult::Accepted
                         };
+                        let mut reply = TravelReply { viewpoint: vi, result, arrival: [0.0; 3], tick: 0 };
                         if result == TravelResult::Accepted {
                             let k = self.arrivals[vi as usize];
                             self.arrivals[vi as usize] = k.wrapping_add(1);
                             let at = self.viewpoints[vi as usize].arrival(&self.gf, k % 12);
+                            // Half a second for both ends to stream the ground there.
+                            let due = tick.wrapping_add(proto::TICK_HZ / 2);
                             let s = &mut self.sessions[i];
-                            s.preparing = Some(Destination { viewpoint: vi, at, requested: tick });
+                            s.travel = Some((vi, at, due));
                             s.emote = Emote::None;
+                            s.cw.pump(DVec3::new(at[0], 0.0, at[1]));
+                            reply.arrival = [at[0] as f32, at[1] as f32, at[2] as f32];
+                            reply.tick = due;
                         } else {
-                            self.sessions[i].refuse_travel(vi, result);
+                            self.sessions[i].stats.travel_refused += 1;
                         }
+                        self.sessions[i].conn.send_reliable(reply.write());
                     }
                     _ => {}
                 }
             }
-            self.sessions[i].prepare_arrival(tick);
         }
     }
 
@@ -896,12 +825,9 @@ impl Server {
         self.regions.step();
         let t4 = Instant::now();
         let div = (proto::TICK_HZ / self.cfg.snapshot_hz.max(1)).max(1);
-        // A landing replaces the predicted world. Deliver the correction
-        // immediately to that player, keeping every other client on cadence.
-        let regular = self.tick % div == 0;
-        let snap = regular || self.sessions.iter().any(|s| s.online && s.last_travel == Some(self.tick));
+        let snap = self.tick % div == 0;
         if snap {
-            self.replicate(regular);
+            self.replicate();
         }
         let t5 = Instant::now();
         self.expire();
@@ -1074,8 +1000,6 @@ impl Server {
         s.rep.reset();
         s.damage_sent.clear();
         s.pending.clear();
-        s.inbox.clear();
-        s.preparing = None;
         s.check = None;
         s.correction = None;
         s.client_applied = 0;
@@ -1162,7 +1086,6 @@ impl Server {
                 emote_until: None,
                 inbox: vec![],
                 travel: None,
-                preparing: None,
                 last_travel: None,
                 arrived_until: 0,
                 damage_sent: HashMap::new(),
@@ -1174,9 +1097,8 @@ impl Server {
         }
     }
 
-    /// Regular snapshots go to every online client. Between them only a
-    /// player who just landed needs a new view and state correction.
-    fn replicate(&mut self, regular: bool) {
+    /// Everything replicable this tick, and each online client's snapshot.
+    fn replicate(&mut self) {
         let mut ents: Vec<(u32, QState)> = Vec::with_capacity(4096);
         for r in &self.regions.world.regions {
             let [ox, oz] = r.out.origin;
@@ -1230,7 +1152,7 @@ impl Server {
         let (grid, radii, link, book) = (&self.grid, self.cfg.radii, &self.link, &self.damage);
         let scratch: Mutex<Vec<Vec<Desired>>> = Mutex::new(vec![]);
         self.pool.for_each_mut(&mut self.sessions, |_, s| {
-            if !s.online || (!regular && s.last_travel != Some(tick)) {
+            if !s.online {
                 return;
             }
             let mut desired = scratch.lock().unwrap().pop().unwrap_or_default();
