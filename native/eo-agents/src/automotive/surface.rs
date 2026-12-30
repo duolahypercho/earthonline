@@ -90,6 +90,15 @@ pub(super) fn surface_code(slot: usize, p: &Instance) -> f32 {
     ((layer << 17) | ((slot + 1) << 11) | (kind << 7) | usize::from(p.detail)) as f32
 }
 
+/// Mirrors use chrome lighting but keep their own adjustable surface even
+/// without finish presets. Leave the family unset and the file's pigment intact.
+pub(crate) fn keep_mirror_slot(name: &str, material: &mut AgentMaterial) {
+    if blender_slot(name).0 == "VehicleMirror" {
+        let slot = SLOTS.iter().position(|s| s.0 == "VehicleMirror").expect("registered mirror slot");
+        material.rough_flatten = ((slot + 1) << 11) as f32;
+    }
+}
+
 pub fn slot_of(m: &AgentMaterial) -> Option<usize> {
     if !(-10. ..=-1.).contains(&m.params[3]) {
         return None;
