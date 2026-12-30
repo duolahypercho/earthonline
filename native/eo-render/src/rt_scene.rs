@@ -1714,6 +1714,12 @@ pub(crate) fn selected_scene() -> String {
 /// A tracing pass's shader source: the ray-query extension, the look's
 /// common code, the street constants, the scene (rt_scene.wgsl), then `pass`.
 pub fn module_source(pass: &str) -> String {
+    module_source_for(pass, true)
+}
+
+// Opaque reflections bind the per-pane table just like a draw pass.
+// Passes with a separate group 1 layout can leave this binding out.
+pub(crate) fn module_source_for(pass: &str, surface_optics: bool) -> String {
     // (`--supermarket`, `--interior-pbr`, `--rt-refine`, `--unified-reflect`) their blocks (`// sf:`) with their code compiled in.
     let mut pass_sel = crate::look::sf_select(pass);
     crate::rt_gi::lumen::scene::regional_queries(&mut pass_sel);
@@ -1734,9 +1740,15 @@ pub fn module_source(pass: &str) -> String {
     let lamp_faces_fallback = if pass_sel.contains("const RT_LAMP_FACES") { "" } else { "const RT_LAMP_FACES: bool = false;\n" };
     let scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
     let pass_sel = share_card_lighting(pass_sel, &scene);
+    let mut common = crate::look::look_common_source();
+    const START: &str = "// begin surface optics bindings";
+    const END: &str = "// end surface optics bindings";
+    if !surface_optics && let Some(start) = common.find(START) && let Some(end) = common[start..].find(END) {
+        common.replace_range(start..start + end + END.len(), "");
+    }
     format!(
         "enable wgpu_ray_query;\n{}\n{}\n{}{lamp_faces_fallback}{}\n{}",
-        crate::look::look_common_source(),
+        common,
         crate::look::street_constants_wgsl(),
         rt_pass_gi_fallback,
         scene,

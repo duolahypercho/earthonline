@@ -287,6 +287,7 @@ const LX_BIT_HEADLIGHT_SHADOWS: u32 = 32u;
 const LX_BIT_LIT_FOG: u32 = 64u;
 const LX_BIT_SMOOTH_TIME: u32 = 128u;
 
+// begin surface optics bindings
 // Surface overrides. The look holds only counts and offsets. Row zero means
 // inheritance. The two key arrays use exact integer pairs, including u32::MAX.
 const OP_DETAIL: bool = false;
@@ -361,6 +362,7 @@ fn op_at(world: vec3f, key: u32, car: vec2u, pane: bool) -> u32 {
     }
     return best;
 }
+// end surface optics bindings
 
 // Unlike feature switches this is a per-view coordinate-space marker.
 fn lk_regional_view() -> bool {
