@@ -143,8 +143,8 @@ pub enum PauseTab {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HudMode {
     OnFoot,
-    /// Driving, with the vehicle's speed in km/h (the JS cluster's unit).
-    Drive { speed_kph: f32 },
+    /// The camera is known even when the optional car instruments are disabled.
+    Drive { speed_kph: f32, first_person: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,11 +192,9 @@ pub struct HudState {
     pub drive: Option<DriveHud>,
 }
 
-/// What the car's HUD reads of the driven car, besides the speed in [`HudMode::Drive`].
+/// What the car's HUD reads of the driven car, besides the speed and camera in [`HudMode::Drive`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DriveHud {
-    /// The lens is at the driver's eye: the car's own dials do the work.
-    pub first_person: bool,
     /// The car draws a speedometer of its own the driver reads.
     pub dials: bool,
     /// Forward gear from 0 (the car's telemetry), unless `reverse`.
@@ -2254,7 +2252,7 @@ mod tests {
         assert_eq!(ui.hud_readout().frames_with_radar, 1);
         assert!(ui.hud_readout().street_district.is_empty());
         ui.set_time(30.0);
-        ui.hud.mode = HudMode::Drive { speed_kph: 0.0 };
+        ui.hud.mode = HudMode::Drive { speed_kph: 0.0, first_person: false };
         ui.hud.drive = Some(DriveHud::default());
         frame(&mut ui, Input::default());
         assert_eq!(ui.hud_readout().frames_with_radar, 2);
@@ -2264,12 +2262,13 @@ mod tests {
         ui.hud_picked = true;
         ui.settings.player.hud_visibility = "minimal".into();
         ui.settings.player.show_minimap = false;
-        ui.hud.drive = Some(DriveHud { first_person: true, dials: true, ..Default::default() });
+        ui.hud.mode = HudMode::Drive { speed_kph: 0.0, first_person: true };
+        ui.hud.drive = Some(DriveHud { dials: true, ..Default::default() });
         ui.set_time(45.0);
         frame(&mut ui, Input::default());
         assert_eq!(ui.hud_readout().frames_with_radar, 4);
         assert!(ui.stats.vertices > 0);
-        ui.hud.mode = HudMode::Drive { speed_kph: 65.0 };
+        ui.hud.mode = HudMode::Drive { speed_kph: 65.0, first_person: true };
         frame(&mut ui, Input::default());
         assert_eq!(ui.hud_readout().frames_with_radar, 5);
         ui.settings.player.hud_visibility = "off".into();
@@ -2295,6 +2294,39 @@ mod tests {
     }
 
     #[test]
+    fn driving_camera_switches_keep_navigation_and_clear_the_speedometer_immediately() {
+        let Some((device, queue)) = test_device() else { return };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        ui.set_context_hud(true);
+        ui.set_screen(Screen::Hud);
+        ui.hud_picked = true;
+        let mut now = 0.0;
+        let mut frame = |ui: &mut Ui, first_person| {
+            ui.hud.mode = HudMode::Drive { speed_kph: 67.6, first_person };
+            now += 0.1;
+            ui.set_time(now);
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1280, 720, &Input::default());
+            ui.list.verts.iter().any(|v| v.pos[0] > 850.0 && v.pos[1] > 360.0)
+        };
+        // Both the car HUD and its fallback must follow the camera without a speed change.
+        for drive in [Some(DriveHud { gear: 3, rpm: 2400.0, ..Default::default() }), None] {
+            ui.hud.drive = drive;
+            for visibility in ["full", "minimal"] {
+                ui.settings.player.hud_visibility = visibility.into();
+                for _ in 0..6 {
+                    frame(&mut ui, false);
+                }
+                let before = ui.hud_readout().frames_with_radar;
+                assert!(frame(&mut ui, true));
+                assert!(!frame(&mut ui, false));
+                assert!(frame(&mut ui, true));
+                assert_eq!(ui.hud_readout().frames_with_radar, before + 3);
+            }
+        }
+    }
+
+    #[test]
     fn context_hud_keeps_time_and_compass_off_walk_and_drive_frames() {
         let Some((device, queue)) = test_device() else { return };
         let mut ui = Ui::new(&device, &queue, None, None, None);
@@ -2309,7 +2341,7 @@ mod tests {
         ui.set_context_hud(true);
         frame(&mut ui);
         assert!(!ui.hud_readout().compass && ui.hud_readout().clock.is_empty());
-        ui.hud.mode = HudMode::Drive { speed_kph: 40.0 };
+        ui.hud.mode = HudMode::Drive { speed_kph: 40.0, first_person: false };
         ui.hud.drive = Some(DriveHud::default());
         frame(&mut ui);
         assert!(!ui.hud_readout().compass && ui.hud_readout().clock.is_empty());
