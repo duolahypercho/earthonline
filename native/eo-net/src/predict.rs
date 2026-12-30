@@ -166,43 +166,44 @@ impl Predictor {
         self.cw.damage.tell(PLAYER_KEY | car as u64, dents);
     }
 
+    /// A duplicate, old or unnumbered correction must also leave a staged trip intact.
+    pub fn accepts_correction(&self, id: u16) -> bool {
+        id != 0 && (id.wrapping_sub(self.applied) as i16) > 0
+    }
+
     /// Apply a correction (once): the server's state after input `c.seq`,
     /// then every later input again. Returns the visible jump, metres.
     pub fn correct(&mut self, c: &Correction) -> Option<f64> {
-        if c.id == 0 || (c.id.wrapping_sub(self.applied) as i16) <= 0 {
+        self.correct_with_tiles(c, None)
+    }
+
+    /// Install the destination before placing the car, as the server does.
+    /// A prepared batch supplies the same tiles as a cold correction without
+    /// replacing the player, contact history or damage in this world.
+    pub fn correct_with_tiles(&mut self, c: &Correction, tiles: Option<eo_player::world::ArrivalTiles>) -> Option<f64> {
+        if !self.accepts_correction(c.id) {
             return None;
         }
         let state = read_player_state(&c.state).ok()?;
         let t0 = Instant::now();
         let before = self.player.position(&self.cw) + self.smooth;
+        let at = DVec3::from_array(state.character.position);
+        let arrival = state.driving.is_none() && (tiles.is_some()
+            || (at.x - before.x).hypot(at.z - before.z) > TELEPORT_M
+            || !self.cw.is_resident(at.x, at.z));
+        if arrival {
+            if let Some(batch) = tiles {
+                batch.stage(&mut self.cw, at);
+            }
+            self.cw.ensure_step_tiles(at);
+            self.cw.physics.detect_collisions(&(), &());
+        }
         self.player.set_state(&mut self.cw, &state);
         let crashes = self.history.iter().find(|h| h.seq == c.seq).map_or(&self.acked_crashes, |h| &h.crashes);
         self.cw.damage.crumple.go_back(crashes.as_deref());
-        // A state somewhere this world has no ground yet (an arrival): its
-        // tiles in, and the broad phase told, before the first replayed step.
-        let at = self.player.position(&self.cw);
-        if self.cw.ensure_step_tiles(at) > 0 {
+        if !arrival && self.cw.ensure_step_tiles(self.player.position(&self.cw)) > 0 {
             self.cw.physics.detect_collisions(&(), &());
         }
-        self.weather.epoch = c.weather;
-        self.player.set_weather(self.weather.at(c.seq));
-        let replayed = self.replay_after(c.seq);
-        let after = self.player.position(&self.cw);
-        self.finish_correction(c, before, after, replayed, t0)
-    }
-
-    /// An arrival prepared off the render thread: the player rebuilt from
-    /// the correction's state in a world already loaded round it
-    /// (`game::rebuild_player`), then every later input replayed there.
-    pub fn adopt(&mut self, player: Player, cw: CollisionWorld, c: &Correction) -> Option<f64> {
-        if c.id == 0 || (c.id.wrapping_sub(self.applied) as i16) <= 0 {
-            return None;
-        }
-        let t0 = Instant::now();
-        let before = self.player.position(&self.cw) + self.smooth;
-        self.player = player;
-        let old = std::mem::replace(&mut self.cw, cw);
-        self.cw.damage.take_over(old.damage);
         self.weather.epoch = c.weather;
         self.player.set_weather(self.weather.at(c.seq));
         let replayed = self.replay_after(c.seq);

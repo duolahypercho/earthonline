@@ -190,6 +190,7 @@ pub struct HudState {
     pub mode: HudMode,
     pub weapon: Option<Weapon>,
     pub objective: Option<(String, String)>,
+    /// Action key and label. An empty key centres a status line without an input badge.
     pub prompt: Option<(String, String)>,
     pub interaction: InteractionHints,
     /// Compact cyan-accented station Clipper balance pill shown above/beside the
@@ -494,6 +495,19 @@ pub(crate) const HUD_MAP_RECENTRE_M: f32 = 200.0;
 /// The same for a driven car's map, which looks further (`car_gauge::zoom`).
 pub(crate) const HUD_MAP_RECENTRE_DRIVE_M: f32 = 100.0;
 
+// The visible HUD also depends on choices a stationary player can change
+// without changing their position, target or the prompt text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HudDisplay {
+    chrome: bool,
+    hidden: bool,
+    minimal: bool,
+    prompts: bool,
+    minimap: bool,
+    compass: bool,
+    mph: bool,
+}
+
 pub struct Ui {
     hdr: Option<HdrOutput>,
     pub(crate) text: TextSystem,
@@ -575,7 +589,7 @@ pub struct Ui {
     /// Respect `prefers-reduced-motion` (no entry animations).
     pub reduced_motion: bool,
     dirty: bool,
-    last_hud: Option<HudState>,
+    last_hud: Option<(HudState, HudDisplay)>,
     pub(crate) animating: bool,
     format: Option<wgpu::TextureFormat>,
     pub stats: UiStats,
@@ -1010,8 +1024,21 @@ impl Ui {
             car.tick(self.hud.player, self.hud.heading, self.now);
             self.dirty |= previous != (car.dest, car.route.is_some());
         }
-        if self.screen == Screen::Hud && (self.last_hud.as_ref() != Some(&self.hud) || self.tags != self.last_tags || self.tag_avoid != self.last_avoid) {
-            self.dirty = true;
+        let display = (self.screen == Screen::Hud).then(|| {
+            let player = &self.settings.player;
+            HudDisplay {
+                chrome: self.hud_chrome,
+                hidden: player.hud_visibility == "off",
+                minimal: player.hud_visibility == "minimal",
+                prompts: player.show_prompts,
+                minimap: player.show_minimap,
+                compass: player.show_compass,
+                mph: player.speed_mph,
+            }
+        });
+        if let Some(options) = display {
+            self.dirty |= self.last_hud.as_ref().is_none_or(|(hud, old)| *old != options || *hud != self.hud)
+                || self.tags != self.last_tags || self.tag_avoid != self.last_avoid;
         }
         if self.photo != self.last_photo {
             self.last_photo = self.photo.clone();
@@ -1029,8 +1056,8 @@ impl Ui {
             self.stats.rebuilds += 1;
             self.stats.uploads += 1;
             self.dirty = false;
-            if self.screen == Screen::Hud && !self.clipper.is_open() {
-                self.last_hud = Some(self.hud.clone());
+            if let Some(options) = display && !self.clipper.is_open() {
+                self.last_hud = Some((self.hud.clone(), options));
                 self.last_tags.clone_from(&self.tags);
                 self.last_avoid.clone_from(&self.tag_avoid);
             }
@@ -2228,6 +2255,48 @@ mod tests {
         ui.set_time(30.0);
         prep(&mut ui, &Input::default());
         assert_eq!(ui.map_pin_layout.iter().map(|p| p.count).collect::<Vec<_>>(), vec![1, 1], "zoomed in, they part");
+    }
+
+    #[test]
+    fn a_still_player_can_hide_and_restore_the_hud_and_its_prompts() {
+        let Some((device, queue)) = test_device() else { return };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        ui.set_screen(Screen::Hud);
+        ui.set_context_hud(true);
+        ui.settings.player.show_minimap = false;
+        ui.set_time(30.0);
+        let draw = |ui: &mut Ui| {
+            ui.set_time(ui.now + 0.1);
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1280, 720, &Input::default());
+            queue.submit([enc.finish()]);
+            ui.stats.vertices
+        };
+        // Let the initial focus animation finish before changing only a preference.
+        for _ in 0..5 { draw(&mut ui); }
+        for key in ["", "F"] {
+            ui.hud.prompt = Some((key.into(), "Waiting".into()));
+            for chrome in [true, false] {
+                ui.hud_chrome = chrome;
+                let visible = draw(&mut ui);
+                assert!(visible > 0);
+                assert_eq!(draw(&mut ui), visible);
+                ui.settings.player.show_prompts = false;
+                assert_eq!(draw(&mut ui), 0, "hidden prompt {key:?}, chrome {chrome}");
+                ui.settings.player.show_prompts = true;
+                assert_eq!(draw(&mut ui), visible);
+                ui.settings.player.hud_visibility = "off".into();
+                assert_eq!(draw(&mut ui), 0, "hidden HUD {key:?}, chrome {chrome}");
+                ui.settings.player.hud_visibility = "full".into();
+                assert_eq!(draw(&mut ui), visible);
+            }
+        }
+        ui.hud.prompt = None;
+        ui.hud_chrome = true;
+        ui.set_context_hud(false);
+        assert!(draw(&mut ui) > 0);
+        ui.settings.player.hud_visibility = "off".into();
+        assert_eq!(draw(&mut ui), 0, "an idle compass must disappear too");
     }
 
     #[test]

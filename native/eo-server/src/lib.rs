@@ -32,15 +32,18 @@ pub mod bots;
 mod crash_tests;
 mod damage;
 mod npc_contact;
+pub mod parking;
 pub mod predict;
 pub mod regions;
 pub mod sys;
 pub mod tiles;
+#[cfg(test)]
+mod travel_tests;
 
 use eo_net::auth::{Account, Authenticator, DevTokens};
 use eo_net::bits::{ByteReader, PutLe};
 use eo_net::conn::Connection;
-use eo_net::game::{GameWorld, arrival_state, check_of, spawn_configured_player, step_player_in_weather};
+use eo_net::game::{ArrivalParking, GameWorld, check_of, spawn_configured_player, step_player_in_weather};
 use eo_net::presence::{Emote, SkyClock, Viewpoint, flag, pack_anim};
 use eo_net::interest::{Grid, Radii};
 use eo_net::link::{Conditions, Link};
@@ -104,6 +107,8 @@ pub struct ServerConfig {
     /// Seconds between two fast-travel trips of one player.
     pub travel_cooldown_s: f64,
 }
+
+const ARRIVAL_SLOTS: u32 = 12;
 
 impl ServerConfig {
     /// Whether cars fold: they do by the record they leave.
@@ -218,6 +223,7 @@ pub struct Session {
     /// A fast-travel trip under way: viewpoint, arrival (x, z, yaw), the tick it lands.
     pub travel: Option<(u16, [f64; 3], u32)>,
     preparing: Option<Destination>,
+    bays: Option<Arc<parking::arrival::BayPlan>>,
     last_travel: Option<u32>,
     /// Ticks until which the player entity carries `flag::ARRIVED`.
     arrived_until: u32,
@@ -257,25 +263,30 @@ impl Session {
         let Destination { viewpoint, at, .. } = destination;
         if !self.online {
             self.preparing = None;
+            self.bays = None;
             return;
         }
         if let Some(result) = self.travel_blocker() {
             self.preparing = None;
+            self.bays = None;
             self.refuse_travel(viewpoint, result);
             return;
         }
-        if !self.cw.prefetch_arrival(DVec3::new(at[0], 0., at[1])) {
-            if tick == destination.requested {
-                self.conn.send_reliable(proto::TravelTarget { viewpoint, arrival: at.map(|v| v as f32) }.write());
-            }
+        // A preview can warm up the client immediately. The walking space
+        // can still be occupied before landing, even on a warm trip.
+        if tick == destination.requested {
+            self.conn.send_reliable_twice(proto::TravelTarget { viewpoint, arrival: at.map(|v| v as f32) }.write());
+        }
+        // Keep serving the whole group until both the ground and the parking
+        // survey are ready. Never run a cold map query on the acceptance tick.
+        if !self.cw.prefetch_arrival(DVec3::new(at[0], 0., at[1]))
+            || self.bays.as_ref().is_some_and(|plan| !plan.ready())
+        {
             return;
         }
         self.preparing = None;
         let due = destination.landing(tick);
         self.travel = Some((viewpoint, at, due));
-        self.conn.send_reliable_twice(TravelReply {
-            result: TravelResult::Accepted, viewpoint, arrival: at.map(|v| v as f32), tick: due,
-        }.write());
     }
 
     fn travel_blocker(&self) -> Option<TravelResult> {
@@ -300,11 +311,6 @@ impl Session {
     /// Run the inputs that arrived, in sequence (tokens limit a client to real time plus a burst).
     fn run(&mut self, now: Instant, gap_s: f64, tick: u32, weather_tick: u32, sky: SkyClock) {
         let t0 = Instant::now();
-        if let Some((_, at, due)) = self.travel {
-            if tick.wrapping_sub(due) < 0x8000_0000 {
-                self.arrive(at, tick);
-            }
-        }
         self.tokens = (self.tokens + 1.0).min(30.0);
         let mut ran = 0;
         while self.tokens >= 1.0 {
@@ -373,9 +379,10 @@ impl Session {
     }
 
     /// Land a fast-travel trip: the arrival state (on the ground there, still,
-    /// the cars beside), sent to the client as a whole-state correction.
-    fn arrive(&mut self, at: [f64; 3], tick: u32) {
-        let s = arrival_state(&self.player, &mut self.cw, at[0], at[1], at[2]);
+    /// cars in verified spaces or at home), sent as a whole-state correction.
+    fn arrive(&mut self, at: [f64; 3], tick: u32, parking: &mut ArrivalParking, map: Option<&eo_props::PropsWorld>) {
+        let bays = self.bays.take();
+        let s = parking::arrival::land(map.zip(bays.as_deref()), &self.player, &mut self.cw, at, parking);
         self.player.set_state(&mut self.cw, &s);
         self.travel = None;
         self.last_travel = Some(tick);
@@ -476,6 +483,7 @@ pub struct Server {
     io_stop: Arc<AtomicBool>,
     io: Option<std::thread::JoinHandle<()>>,
     pub game: Arc<GameWorld>,
+    parking_map: Option<Arc<eo_props::PropsWorld>>,
     pub tiles: Arc<tiles::SharedTiles>,
     /// The sky clock as last set, and the tick it was set at.
     sky0: SkyClock,
@@ -591,6 +599,8 @@ fn travel_deadline_survives_a_short_stall_without_skipping_a_step() {
 
 impl Server {
     pub fn start(cfg: ServerConfig, game: Arc<GameWorld>, source: Arc<eo_sim::native::NativeSource>) -> anyhow::Result<Self> {
+        // Load the parking tables before starting any socket or worker threads.
+        let parking_map = parking::arrival::load(&game)?.map(Arc::new);
         let link = Arc::new(Link::bind(&cfg.bind, cfg.conditions, cfg.seed as u64 ^ 0x5EED)?);
         let (tx, rx) = channel();
         let io_stop = Arc::new(AtomicBool::new(false));
@@ -633,6 +643,7 @@ impl Server {
             io_stop,
             io: Some(io),
             game,
+            parking_map,
             tiles,
             auth: Box::new(DevTokens),
             secret: random_secret(),
@@ -699,6 +710,41 @@ impl Server {
         }
     }
 
+    /// A viewpoint can fill up before the first player finishes loading.
+    /// Keep both promised destinations and the people already there clear.
+    fn occupied_spaces(&self, traveller: Option<usize>) -> ArrivalParking {
+        let mut occupied = ArrivalParking::default();
+        for (i, s) in self.sessions.iter().enumerate() {
+            if !s.online {
+                continue;
+            }
+            if Some(i) == traveller {
+                occupied.keep_cars_clear(&s.player, &s.cw);
+                continue;
+            }
+            occupied.keep_player_clear(&s.player, &s.cw);
+            let reserved = s.preparing.map(|d| d.at).or_else(|| s.travel.map(|(_, at, _)| at));
+            if let Some([x, z, _]) = reserved {
+                occupied.keep_walk_clear(x, z);
+            }
+        }
+        occupied
+    }
+
+    fn next_arrival(&mut self, traveller: usize, viewpoint: usize) -> Option<[f64; 3]> {
+        let occupied = self.occupied_spaces(Some(traveller));
+        let next = &mut self.arrivals[viewpoint];
+        for offset in 0..ARRIVAL_SLOTS {
+            let slot = (*next + offset) % ARRIVAL_SLOTS;
+            let at = self.viewpoints[viewpoint].arrival(&self.gf, slot);
+            if occupied.can_stand(at[0], at[1]) {
+                *next = (slot + 1) % ARRIVAL_SLOTS;
+                return Some(at);
+            }
+        }
+        None
+    }
+
     /// The commands each client sent since the last tick: emotes, fast travel.
     fn commands(&mut self) {
         let tick = self.tick;
@@ -734,11 +780,13 @@ impl Server {
                             TravelResult::Accepted
                         };
                         if result == TravelResult::Accepted {
-                            let k = self.arrivals[vi as usize];
-                            self.arrivals[vi as usize] = k.wrapping_add(1);
-                            let at = self.viewpoints[vi as usize].arrival(&self.gf, k % 12);
+                            let Some(at) = self.next_arrival(i, vi as usize) else {
+                                self.sessions[i].refuse_travel(vi, TravelResult::Busy);
+                                continue;
+                            };
                             let s = &mut self.sessions[i];
                             s.preparing = Some(Destination { viewpoint: vi, at, requested: tick });
+                            s.bays = self.parking_map.as_ref().map(|map| self.tiles.request_bays(map, at));
                             s.emote = Emote::None;
                         } else {
                             self.sessions[i].refuse_travel(vi, result);
@@ -748,6 +796,53 @@ impl Server {
                 }
             }
             self.sessions[i].prepare_arrival(tick);
+        }
+    }
+
+    /// All sessions about to land share one set of occupied spaces. Reserve
+    /// their choices in session order before parallel prediction resumes.
+    fn land_trips(&mut self) {
+        let tick = self.tick;
+        let due = |s: &Session| {
+            s.online && s.travel.is_some_and(|(_, _, t)| tick.wrapping_sub(t) < 0x8000_0000)
+        };
+        if !self.sessions.iter().any(due) { return; }
+
+        // A walker or a car may have crossed the reserved spot since the
+        // request. Send exactly one final answer and never relocate a player
+        // on a refusal. A refused session still occupies its current space.
+        for i in 0..self.sessions.len() {
+            let s = &self.sessions[i];
+            if !due(s) { continue; }
+            let (viewpoint, [x, z, _], _) = s.travel.unwrap();
+            let blocked = s.travel_blocker().or_else(|| {
+                (!self.occupied_spaces(Some(i)).can_stand(x, z)).then_some(TravelResult::Busy)
+            });
+            if let Some(reason) = blocked {
+                let s = &mut self.sessions[i];
+                s.travel = None;
+                s.bays = None;
+                s.refuse_travel(viewpoint, reason);
+            }
+        }
+        let mut parking = ArrivalParking::default();
+        // Reserve every original car before the first move. Someone due
+        // in this very tick may need to leave their car where it is.
+        for s in self.sessions.iter().filter(|s| s.online) {
+            parking.keep_player_clear(&s.player, &s.cw);
+            if let Some(viewpoint) = s.preparing.map(|d| d.viewpoint).or_else(|| s.travel.map(|t| t.0)) {
+                for k in 0..ARRIVAL_SLOTS {
+                    let [x, z, _] = self.viewpoints[viewpoint as usize].arrival(&self.gf, k);
+                    parking.keep_walk_clear(x, z);
+                }
+            }
+        }
+        for s in self.sessions.iter_mut().filter(|s| due(s)) {
+            let (viewpoint, at, _) = s.travel.unwrap();
+            s.conn.send_before_payload(TravelReply {
+                result: TravelResult::Accepted, viewpoint, arrival: at.map(|v| v as f32), tick,
+            }.write());
+            s.arrive(at, tick, &mut parking, self.parking_map.as_deref());
         }
     }
 
@@ -838,6 +933,7 @@ impl Server {
         }
         self.pump_joining();
         self.commands();
+        self.land_trips();
         if self.cfg.folds() {
             damage::tell(&self.damage, &mut self.sessions);
         }
@@ -1029,8 +1125,7 @@ impl Server {
                     Some(s) if s.x.is_finite() && s.z.is_finite() && s.x.abs() < 20_000.0 && s.z.abs() < 20_000.0 => ([s.x as f64, s.z as f64, s.yaw as f64], s.driving),
                     _ => (self.cfg.default_spawn, false),
                 };
-                let mut cw = CollisionWorld::fed(self.game.ground.clone(), self.game.buildings.clone(), self.tiles.clone());
-                cw.lockstep = true;
+                let cw = self.game.server_collision_world(self.tiles.clone());
                 self.joining.push(Joining { vehicle: h.vehicle, connection, addr, account, spawn, driving, cw, since: Instant::now() });
             }
             Kind::Input | Kind::KeepAlive | Kind::Disconnect => {
@@ -1076,6 +1171,8 @@ impl Server {
         s.pending.clear();
         s.inbox.clear();
         s.preparing = None;
+        s.travel = None;
+        s.bays = None;
         s.check = None;
         s.correction = None;
         s.client_applied = 0;
@@ -1110,7 +1207,14 @@ impl Server {
             j.cw.damage.set_mode(damage::mode(self.cfg.car_damage));
             j.cw.damage.crumple.force = Some(self.cfg.folds());
             j.cw.damage.crumple.late = if self.cfg.folds() { eo_net::game::DENTS_LATE_STEPS } else { 0 };
-            let (player, cars) = spawn_configured_player(&mut j.cw, j.spawn[0], j.spawn[1], j.spawn[2], j.driving, j.vehicle);
+            let (mut player, mut cars) = spawn_configured_player(&mut j.cw, j.spawn[0], j.spawn[1], j.spawn[2], j.driving, j.vehicle);
+            if !j.driving {
+                let mut occupied = self.occupied_spaces(None);
+                for other in &self.joining {
+                    occupied.keep_walk_clear(other.spawn[0], other.spawn[1]);
+                }
+                parking::arrival::starter(self.parking_map.as_deref(), &mut player, &mut j.cw, &mut cars, &mut occupied);
+            }
             let player_id = self.next_player;
             self.next_player += 1;
             let resume_key = keyed(self.secret, &[player_id as u64, j.connection, 3]);
@@ -1163,6 +1267,7 @@ impl Server {
                 inbox: vec![],
                 travel: None,
                 preparing: None,
+            bays: None,
                 last_travel: None,
                 arrived_until: 0,
                 damage_sent: HashMap::new(),
@@ -1237,7 +1342,13 @@ impl Server {
             let you = net_id(CLASS_PLAYER, s.player_id);
             grid.query(s.pos.x, s.pos.z, &radii, |id| s.rep.holds(id), &mut desired, Some(you));
             let own = Own { ack_input: s.last_seq, check: check_of(s.last_seq, &s.player, &s.cw) };
-            let correction = if s.client_applied != s.corr_id { s.correction.clone() } else { None };
+            // Never send a new position ahead of the ordered confirmation.
+            // The rest of the snapshot still reaches a player who is loading.
+            let correction = if s.client_applied != s.corr_id && s.conn.payload_ready() {
+                s.correction.clone()
+            } else {
+                None
+            };
             let (echo_ms, hold_ms) = s.ping_echo.map(|(e, at)| (e, at.elapsed().as_millis().min(65535) as u16)).unwrap_or((0, 0));
             let header = SnapHeader { tick, sim_time, own, correction, you, echo_ms, hold_ms, sky, ..Default::default() };
             let (body, st) = s.rep.build(header, &desired, budget);

@@ -165,7 +165,7 @@ struct Net {
 }
 
 /// Flat ground without buildings, loaded once for every server here.
-fn game() -> (Arc<GameWorld>, Arc<eo_sim::native::NativeSource>) {
+pub(super) fn game() -> (Arc<GameWorld>, Arc<eo_sim::native::NativeSource>) {
     static GAME: OnceLock<(Arc<GameWorld>, Arc<eo_sim::native::NativeSource>)> = OnceLock::new();
     GAME.get_or_init(|| {
         let (base, source) = crate::load(false).unwrap();

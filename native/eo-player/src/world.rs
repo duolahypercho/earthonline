@@ -990,6 +990,41 @@ struct Queue {
     stop: bool,
 }
 
+/// Collision tiles cooked away from the active player. Only a correction
+/// can admit them, and then the usual fixed step controls insertion order.
+pub struct ArrivalTiles {
+    ground: Arc<dyn GroundProvider>,
+    buildings: Arc<BuildingSet>,
+    tiles: Vec<BuiltTile>,
+}
+
+impl ArrivalTiles {
+    /// Cook the same ring the lockstep server requests. Call on a worker.
+    pub fn cook(ground: Arc<dyn GroundProvider>, buildings: Arc<BuildingSet>, center: DVec3, threads: usize) -> Self {
+        let keys = CollisionWorld::arrival_keys(center, ground.multi_level());
+        let cooker = TileCooker::start(ground.clone(), buildings.clone(), threads);
+        cooker.request(&keys, (center.x, center.z));
+        let tiles = cooker.rx.iter().take(keys.len()).collect();
+        Self { ground, buildings, tiles }
+    }
+
+    /// Never replace live contacts, import a different map or let a rounded
+    /// hint choose tiles outside the authoritative destination.
+    pub fn stage(self, world: &mut CollisionWorld, at: DVec3) {
+        if !Arc::ptr_eq(&self.ground, &world.ground) || !Arc::ptr_eq(&self.buildings, &world.buildings) {
+            return;
+        }
+        let keys = CollisionWorld::arrival_keys(at, world.lockstep && world.multi_level);
+        for tile in self.tiles {
+            if keys.contains(&tile.key) && !world.resident.contains_key(&tile.key)
+                && !world.requested.contains(&tile.key) && !world.pending.iter().any(|b| b.key == tile.key)
+            {
+                world.pending.push(tile);
+            }
+        }
+    }
+}
+
 /// Worker threads that cook requested tiles, nearest first.
 pub struct TileCooker {
     shared: Arc<(Mutex<Queue>, Condvar)>,
@@ -1466,6 +1501,11 @@ impl CollisionWorld {
         out
     }
 
+    fn arrival_keys(center: DVec3, canonical: bool) -> Vec<TileKey> {
+        let radius = if canonical { LOAD_RADIUS_M } else { STEP_RADIUS_M };
+        Self::wanted(center.x, center.z, radius)
+    }
+
     /// Stage a remote arrival in the shared feed. Keep the player's existing
     /// contacts and pending tiles until the authoritative move. A lockstep
     /// world with decks can insert from the whole load ring before the step.
@@ -1474,7 +1514,7 @@ impl CollisionWorld {
         let radius = if canonical { LOAD_RADIUS_M } else { STEP_RADIUS_M };
         let Some(feed) = &self.feed else { return self.tiles_ready(center, radius) };
         let mut ready = true;
-        for key in Self::wanted(center.x, center.z, radius) {
+        for key in Self::arrival_keys(center, canonical) {
             ready &= feed.prefetch(key, (center.x, center.z));
         }
         ready
@@ -1747,6 +1787,19 @@ impl CollisionWorld {
     /// a 40 ms cook: `eo-server` `determinism`).
     pub fn ensure_step_tiles(&mut self, center: DVec3) -> usize {
         let (x, z) = (center.x, center.z);
+        // On a discontinuous trip the entire old tile set can be out
+        // of range. Retire it before assigning any destination colliders.
+        // Otherwise a reconnecting peer can reverse the contact order
+        // between a parked car and a wall on the first drive back. On
+        // multiple levels, leaving old tiles alive even for a few steps
+        // also lets only the original player keep rolling on that street.
+        if self.lockstep && !self.resident.is_empty() && self.resident.keys().all(|k| k.distance_to(x, z) > DROP_RADIUS_M) {
+            let mut old: Vec<_> = self.resident.keys().copied().collect();
+            old.sort_unstable();
+            for k in old {
+                self.remove_tile(k);
+            }
+        }
         let mut inserted = 0;
         if self.lockstep && self.multi_level {
             inserted += self.canonical_move((x, z));
@@ -2481,6 +2534,114 @@ mod movable_tests {
         fn ground_y(&self, _: f64, _: f64) -> f64 {
             0.0
         }
+    }
+
+    #[test]
+    fn a_remote_arrival_retires_the_previous_road_before_the_next_parked_step() {
+        struct Levels;
+        impl GroundProvider for Levels {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0. }
+            fn multi_level(&self) -> bool { true }
+        }
+
+        let mut cw = CollisionWorld::new(Arc::new(Levels), Arc::new(BuildingSet::empty()), 2);
+        cw.lockstep = true;
+        cw.load_blocking(DVec3::ZERO, LOAD_RADIUS_M);
+        let mut p = Player::new(DVec3::new(5., 0., 0.), 0.);
+        let k = p.spawn_vehicle(&mut cw, 0., 0., 0.);
+        for _ in 0..30 {
+            p.fixed_step(&mut cw, &StepInput::default());
+        }
+        // Moving one tile keeps the parked car on its original floor.
+        let near = DVec3::new(TILE_SIZE_M, 0., 0.);
+        cw.ensure_step_tiles(near);
+        let car = &mut p.vehicles[k];
+        car.park(&mut cw);
+        cw.step_physics();
+        assert_eq!(car.wheels_in_contact(), 4);
+        let parked = car.state(&cw);
+
+        let far = near + DVec3::X * (DROP_RADIUS_M + LOAD_RADIUS_M + 4. * TILE_SIZE_M);
+        ArrivalTiles::cook(cw.ground.clone(), cw.buildings.clone(), far, 2).stage(&mut cw, far);
+        assert!(cw.is_resident(0., 0.));
+        cw.ensure_step_tiles(far);
+        assert!(cw.tiles_ready(far, STEP_RADIUS_M));
+        assert!(!cw.is_resident(0., 0.));
+        car.park(&mut cw);
+        cw.step_physics();
+        assert_eq!(car.wheels_in_contact(), 0);
+        let frozen = car.state(&cw);
+        assert_eq!(frozen.translation, parked.translation);
+        assert_eq!(frozen.rotation, parked.rotation);
+        assert_eq!(frozen.linvel, parked.linvel);
+        assert_eq!(frozen.angvel, parked.angvel);
+        cw.ensure_step_tiles(DVec3::ZERO);
+        car.park(&mut cw);
+        cw.step_physics();
+        assert_eq!(car.wheels_in_contact(), 4);
+    }
+
+    #[test]
+    fn a_parked_car_loses_only_its_contacts_when_the_road_unloads() {
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        cw.lockstep = true;
+        cw.ensure_step_tiles(DVec3::ZERO);
+        let mut player = Player::new(DVec3::new(5., 0., 0.), 0.);
+        let k = player.spawn_vehicle(&mut cw, 0., 0., 0.);
+        for _ in 0..30 {
+            player.fixed_step(&mut cw, &StepInput::default());
+        }
+        let car = &mut player.vehicles[k];
+        assert_eq!(car.wheels_in_contact(), 4);
+        let parked = car.state(&cw);
+        cw.ensure_step_tiles(DVec3::new(0., 0., DROP_RADIUS_M + 4. * TILE_SIZE_M));
+        assert!(!cw.is_resident(0., 0.));
+        for _ in 0..10 {
+            car.park(&mut cw);
+            cw.step_physics();
+            assert_eq!(car.wheels_in_contact(), 0);
+            assert!(car.telemetry(&cw).wheels.iter().all(|w| !w.on_ground && w.load_n == 0.));
+            let now = car.state(&cw);
+            assert_eq!(now.translation, parked.translation);
+            assert_eq!(now.rotation, parked.rotation);
+            assert_eq!(now.linvel, parked.linvel);
+            assert_eq!(now.angvel, parked.angvel);
+            assert_eq!(now.wheel_slip, [0.; 4]);
+        }
+        cw.ensure_step_tiles(DVec3::ZERO);
+        car.park(&mut cw);
+        cw.step_physics();
+        assert_eq!(car.wheels_in_contact(), 4);
+        assert!(car.telemetry(&cw).wheels.iter().all(|w| w.on_ground && w.load_n > 0.));
+        player.enter_vehicle(k);
+        let go = StepInput { keyboard_forward: true, ..StepInput::default() };
+        for _ in 0..120 {
+            player.fixed_step(&mut cw, &go);
+        }
+        assert!(player.vehicles[k].forward_speed(&cw) > 1.);
+    }
+
+    #[test]
+    fn prepared_tiles_only_stage_missing_contacts_for_the_same_map_and_arrival() {
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        cw.lockstep = true;
+        let at = DVec3::new(351., 0., -809.);
+        let batch = || ArrivalTiles::cook(cw.ground.clone(), cw.buildings.clone(), at, 2);
+        let (first, copy, away, later) = (batch(), batch(), batch(), batch());
+        let mut other = CollisionWorld::new(Arc::new(Flat), cw.buildings.clone(), 1);
+        away.stage(&mut other, at);
+        assert!(other.pending.is_empty() && other.resident.is_empty());
+        first.stage(&mut cw, DVec3::ZERO);
+        assert!(cw.pending.is_empty());
+        copy.stage(&mut cw, at);
+        let n = CollisionWorld::wanted(at.x, at.z, STEP_RADIUS_M).len();
+        assert_eq!(cw.pending.len(), n);
+        assert!(cw.resident.is_empty() && cw.requested.is_empty());
+        assert!(cw.tiles_ready(at, STEP_RADIUS_M));
+        assert_eq!(cw.ensure_step_tiles(at), n);
+        later.stage(&mut cw, at);
+        assert_eq!(cw.resident.len(), n);
+        assert!(cw.pending.is_empty());
     }
 
     #[test]

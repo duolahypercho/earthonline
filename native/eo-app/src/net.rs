@@ -47,9 +47,9 @@ use crate::{Args, World, load_world};
 use anyhow::{Result, anyhow};
 use eo_agents::remote::{RemoteBody, RemoteInput, emote_family};
 use eo_net::client::{ClientConfig, Event, NetClient, Phase};
-use eo_net::game::{GameWorld, rebuild_player};
+use eo_net::game::GameWorld;
 use eo_net::presence::{Emote, SkyClock, SkySmoother, Viewpoint, flag, unpack_anim};
-use eo_net::proto::{TravelReply, TravelResult, msg, read_roster};
+use eo_net::proto::{TravelReply, TravelResult, TravelTarget, msg, read_roster};
 use eo_net::link::Conditions;
 use eo_net::predict::Predictor;
 use eo_net::proto::SpawnHint;
@@ -58,7 +58,7 @@ use eo_net::wire::read_player_state;
 use eo_player::world::{BuildingSet, CollisionWorld, ElevationGround, GroundProvider};
 use eo_player::{CameraView, Mode, Player, StepInput};
 use eo_render::camera::Camera;
-use eo_render::{GpuContext, GpuOptions, QUERIES_PER_FRAME, Renderer, Targets, read_mapped, wgpu};
+use eo_render::{GpuContext, GpuOptions, Renderer, Targets, wgpu};
 use eo_sim::output::{AgentBuffer, AgentInstance};
 use glam::{DVec3, Vec3};
 use serde_json::json;
@@ -948,12 +948,15 @@ fn game_world(world: &World, access: bool) -> Result<Arc<GameWorld>> {
     } else {
         ground
     };
-    let decks = eo_net::game::city_decks(&world.paths, &elevation, ground.as_ref(), access)?;
+    let street = world.street.as_ref().map(|s| s.world.as_ref());
+    let decks = eo_net::game::city_decks(&world.paths, &elevation, ground.as_ref(), street, access)?;
     let mut buildings = BuildingSet::from_city(&world.city, lift);
     buildings.open_tunnel_approaches(world.structures.as_deref());
     let buildings = Arc::new(buildings.with_decks(decks));
     // `with_decks`: the in-process server keeps the built decks too, so its world matches a dedicated server's (`--structures`).
-    Ok(Arc::new(GameWorld::from_parts(world.city.clone(), elevation, ground, buildings, world.street.is_some(), crate::structures::options(world)).with_decks(world.structures.clone())))
+    Ok(Arc::new(GameWorld::from_parts(world.city.clone(), elevation, ground, buildings, world.street.is_some(), crate::structures::options(world))
+        .with_decks(world.structures.clone())
+        .with_street_plan(world.street.as_ref().map(|s| s.world.clone()))))
 }
 
 /// A server in this process (`--connect local`), with optional bots near `around`.
@@ -1054,6 +1057,99 @@ fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
     eo_player::vehicle::VehicleModel::from_code(((flags >> 2) & 7) as u8).unwrap_or_default()
 }
 
+struct TravelLoad {
+    target: TravelTarget,
+    accepted: bool,
+    ground: Receiver<eo_player::world::ArrivalTiles>,
+}
+
+impl TravelLoad {
+    /// Loading a destination takes no input. Real interactions still take precedence.
+    fn loading_hint(&self, viewpoints: &[Viewpoint]) -> Option<(String, String)> {
+        if self.accepted {
+            return None;
+        }
+        let name = viewpoints.get(self.target.viewpoint as usize)?.name.trim();
+        (!name.is_empty()).then(|| (String::new(), format!("Loading {name}")))
+    }
+
+    fn matches_arrival(&self, position: [f64; 3]) -> bool {
+        let at = self.target.arrival;
+        self.accepted && (position[0] - at[0] as f64).hypot(position[2] - at[1] as f64) < 3.0
+    }
+}
+
+fn refusal_message(place: &str, result: TravelResult) -> Option<String> {
+    Some(match result {
+        TravelResult::Accepted => return None,
+        TravelResult::Unknown => "This destination is unavailable".into(),
+        TravelResult::Busy => format!("{place} is busy. Try again"),
+        TravelResult::Cooldown => "Wait a moment before travelling again".into(),
+        TravelResult::Driving => "Leave your car to fast travel".into(),
+    })
+}
+
+/// An accepted trip moves the walker even if the car had to stay behind.
+/// Only the corrected state knows where the server actually put each car.
+fn parking_message(feet: [f64; 3], cars: &[eo_player::vehicle::VehicleState]) -> Option<String> {
+    let away = cars.iter().filter(|car| {
+        let [x, _, z] = car.translation.map(f64::from);
+        (x - feet[0]).hypot(z - feet[2]) > eo_player::world::STEP_RADIUS_M
+    }).count();
+    match away {
+        0 => None,
+        1 if cars.len() == 1 => Some("Your car is still where you left it".into()),
+        1 => Some("One car stayed behind".into()),
+        n => Some(format!("{n} cars stayed behind")),
+    }
+}
+
+fn travel_prompt(
+    load: Option<&TravelLoad>,
+    places: &[Viewpoint],
+    refusal: Option<&(String, Instant)>,
+    now: Instant,
+) -> Option<(String, String)> {
+    if let Some(trip) = load {
+        return trip.loading_hint(places);
+    }
+    let (text, at) = refusal?;
+    (now.saturating_duration_since(*at).as_secs_f64() < 4.0).then(|| (String::new(), text.clone()))
+}
+
+/// Keep a trip open through loading. Only a matching reply releases it.
+/// Save the T key's position so a temporary refusal can be retried.
+#[derive(Default)]
+struct PendingTrip(Option<(u16, usize)>);
+
+impl PendingTrip {
+    fn request(&mut self, index: usize, next: usize) -> Option<Vec<u8>> {
+        if self.0.is_some() {
+            return None;
+        }
+        let viewpoint = u16::try_from(index).ok()?;
+        self.0 = Some((viewpoint, next));
+        let [lo, hi] = viewpoint.to_le_bytes();
+        Some(vec![msg::TRAVEL, lo, hi])
+    }
+
+    fn cancel(&mut self, next: &mut usize) {
+        if let Some((_, saved)) = self.0.take() {
+            *next = saved;
+        }
+    }
+
+    fn reply(&mut self, viewpoint: u16, result: TravelResult, next: &mut usize) {
+        if self.0.is_some_and(|(target, _)| target == viewpoint) {
+            match result {
+                // Skip destinations the server doesn't know, or T would stick there forever.
+                TravelResult::Accepted | TravelResult::Unknown => self.0 = None,
+                TravelResult::Busy | TravelResult::Cooldown | TravelResult::Driving => self.cancel(next),
+            }
+        }
+    }
+}
+
 /// The online client's per-frame work on the render thread.
 pub struct NetSession {
     pub client: NetClient,
@@ -1099,11 +1195,8 @@ pub struct NetSession {
     /// The server's sky as drawn this frame, and as last handed to the renderer.
     pub sky_shown: Option<SkyClock>,
     sky_applied: Option<SkyClock>,
-    /// Where this player's cars were spawned (a world rebuilt for an arrival spawns them there first).
-    cars: Vec<[f32; 3]>,
-    /// A fast trip under way: the server's reply, and the world being loaded round the arrival.
-    travel: Option<(TravelReply, Option<Receiver<CollisionWorld>>)>,
-    prepared: Option<CollisionWorld>,
+    pending_trip: PendingTrip,
+    travel: Option<TravelLoad>,
     pub travel_note: Option<(String, Instant)>,
     pub viewpoints: Vec<Viewpoint>,
     next_viewpoint: usize,
@@ -1206,9 +1299,8 @@ impl NetSession {
             sky: SkySmoother::default(),
             sky_shown: None,
             sky_applied: None,
-            cars: vec![],
+            pending_trip: PendingTrip::default(),
             travel: None,
-            prepared: None,
             travel_note: None,
             viewpoints: eo_net::presence::viewpoints().unwrap_or_default(),
             next_viewpoint: 0,
@@ -1230,9 +1322,14 @@ impl NetSession {
     }
 
     /// Ask the server for a fast trip to viewpoint `i` (it may refuse).
-    pub fn travel(&mut self, i: usize) {
-        let i = i as u16;
-        self.client.command(vec![msg::TRAVEL, i as u8, (i >> 8) as u8]);
+    pub fn travel(&mut self, i: usize) -> bool {
+        if self.client.status().phase != Phase::Connected {
+            return false;
+        }
+        let Some(command) = self.pending_trip.request(i, self.next_viewpoint) else { return false };
+        self.travel_note = None;
+        self.client.command(command);
+        true
     }
 
     /// The next landmark viewpoint, in turn (the window's T key).
@@ -1241,8 +1338,9 @@ impl NetSession {
             return;
         }
         let i = self.next_viewpoint % self.viewpoints.len();
-        self.next_viewpoint += 1;
-        self.travel(i);
+        if self.travel(i) {
+            self.next_viewpoint = (i + 1) % self.viewpoints.len();
+        }
     }
 
     fn on_reliable(&mut self, m: &[u8]) {
@@ -1272,45 +1370,57 @@ impl NetSession {
             }
             return;
         }
+        if let Some(target) = TravelTarget::read(m) {
+            self.load_destination(target, false);
+            return;
+        }
         if let Some(r) = TravelReply::read(m) {
+            self.pending_trip.reply(r.viewpoint, r.result, &mut self.next_viewpoint);
             let name = self.viewpoints.get(r.viewpoint as usize).map(|v| v.name.clone()).unwrap_or_else(|| format!("viewpoint {}", r.viewpoint));
-            if r.result != TravelResult::Accepted {
-                self.travel_note = Some((format!("{name}: refused ({:?})", r.result), Instant::now()));
+            if let Some(reason) = refusal_message(&name, r.result) {
+                if self.travel.as_ref().is_some_and(|t| !t.accepted && t.target.viewpoint == r.viewpoint) {
+                    self.travel = None;
+                }
+                self.travel_note = Some((reason, Instant::now()));
                 return;
             }
-            self.travel_note = Some((format!("Travelling to {name}"), Instant::now()));
-            // The ground there is loaded off the render thread; the arrival swaps it in.
-            let game = self.game.clone();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let at = r.arrival;
-            std::thread::Builder::new()
-                .name("eo-net-travel".into())
-                .spawn(move || {
-                    let (x, z) = (at[0] as f64, at[1] as f64);
-                    let mut cw = game.collision_world(2);
-                    cw.load_blocking(DVec3::new(x, game.ground.ground_y(x, z), z), eo_player::world::LOAD_RADIUS_M);
-                    let _ = tx.send(cw);
-                })
-                .expect("spawn travel thread");
-            self.travel = Some((r, Some(rx)));
-            self.prepared = None;
+            self.travel_note = None;
+            self.load_destination(TravelTarget { viewpoint: r.viewpoint, arrival: r.arrival }, true);
         }
     }
 
-    /// A correction: an arrival by fast travel is adopted in the world loaded
-    /// round it (when it is ready), anything else corrected in place.
+    fn load_destination(&mut self, target: TravelTarget, accepted: bool) {
+        if let Some(load) = self.travel.as_mut().filter(|load| load.target == target) {
+            load.accepted |= accepted;
+            return;
+        }
+        let game = self.game.clone();
+        let (tx, ground) = std::sync::mpsc::channel();
+        let [x, z, _] = target.arrival.map(f64::from);
+        std::thread::Builder::new()
+            .name("eo-net-travel".into())
+            .spawn(move || {
+                let at = DVec3::new(x, 0., z);
+                let tiles = eo_player::world::ArrivalTiles::cook(game.ground.clone(), game.buildings.clone(), at, 2);
+                let _ = tx.send(tiles);
+            })
+            .expect("spawn travel thread");
+        self.travel = Some(TravelLoad { target, accepted, ground });
+    }
+
+    /// A destination preview supplies contacts only after acceptance and a
+    /// matching correction. The active session keeps its player and cars.
     fn on_correction(&mut self, c: &eo_net::snapshot::Correction) -> Option<f64> {
         let p = self.pred.as_mut()?;
-        let arrival = self.travel.as_ref().map(|t| t.0.arrival);
-        let state = read_player_state(&c.state).ok();
-        if let (Some(at), Some(st)) = (arrival, state.as_ref()) {
-            let near = (st.character.position[0] - at[0] as f64).hypot(st.character.position[2] - at[1] as f64) < 3.0;
-            if near {
+        if !p.accepts_correction(c.id) {
+            return None;
+        }
+        if let (Some(load), Ok(st)) = (&self.travel, read_player_state(&c.state)) {
+            if st.driving.is_none() && load.matches_arrival(st.character.position) {
+                let tiles = load.ground.try_recv().ok();
                 self.travel = None;
-                if let Some(mut cw) = self.prepared.take() {
-                    let pl = rebuild_player(&mut cw, st, &self.cars);
-                    return p.adopt(pl, cw, c);
-                }
+                self.travel_note = parking_message(st.character.position, &st.vehicles).map(|text| (text, Instant::now()));
+                return p.correct_with_tiles(c, tiles);
             }
         }
         p.correct(c)
@@ -1326,8 +1436,10 @@ impl NetSession {
         for ev in self.client.take_events() {
             match ev {
                 Event::Accepted(a) => {
+                    self.pending_trip.cancel(&mut self.next_viewpoint);
+                    self.travel = None;
+                    self.travel_note = None;
                     self.region_visit = None;
-                    self.cars = a.car_spawns.clone();
                     self.own_dents.clear();
                     // Joining: the collision world around the player is built on a thread.
                     let game = self.game.clone();
@@ -1336,12 +1448,7 @@ impl NetSession {
                         .name("eo-net-join".into())
                         .spawn(move || {
                             let r = (|| -> Result<(Player, CollisionWorld, u32, eo_net::weather::WeatherEpoch)> {
-                                let s = read_player_state(&a.state).map_err(|e| anyhow!("{e}"))?;
-                                let mut cw = game.collision_world(2);
-                                if a.folds {
-                                    eo_net::game::fold_cars(&mut cw);
-                                }
-                                let p = rebuild_player(&mut cw, &s, &a.car_spawns);
+                                let (p, cw) = game.join_player(&a)?;
                                 Ok((p, cw, a.input_seq, a.weather))
                             })();
                             let _ = tx.send(r);
@@ -1355,12 +1462,6 @@ impl NetSession {
                     }
                 }
                 Event::Reliable(m) => self.on_reliable(&m),
-            }
-        }
-        if let Some((_, rx)) = self.travel.as_mut() {
-            if let Some(cw) = rx.as_ref().and_then(|r| r.try_recv().ok()) {
-                self.prepared = Some(cw);
-                *rx = None;
             }
         }
         if let Some(rx) = &self.joining {
@@ -1830,10 +1931,8 @@ impl NetSession {
     }
 
     pub fn hud(&self) -> (String, String) {
-        if let Some((note, at)) = &self.travel_note {
-            if at.elapsed().as_secs_f64() < 4.0 {
-                return ("Fast travel".to_string(), note.clone());
-            }
+        if let Some((_, text)) = travel_prompt(self.travel.as_ref(), &self.viewpoints, self.travel_note.as_ref(), Instant::now()) {
+            return ("Fast travel".to_string(), text);
         }
         let st = self.client.status();
         let title = match st.phase {
@@ -2147,11 +2246,11 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         agents.pump(&g.ctx, &g.renderer, [first.eye.x as f64, first.eye.z as f64, 0.0], 1.0 / 60.0);
         std::thread::sleep(Duration::from_millis(16));
     }
-    let ts_frames = (4096 / QUERIES_PER_FRAME) as usize;
     // `--frames` caps the run; the script runs on wall time (`seconds`, as a player would).
     let seconds = o.seconds;
     let max_frames = o.frames.max(1);
-    let mut sets: Vec<wgpu::QuerySet> = vec![];
+    let mut timer = crate::bench::FrameTimer::new(&g.ctx, max_frames)
+        .ok_or_else(|| anyhow!("net bench requires GPU timestamps and room for {max_frames} frames"))?;
     let period = g.ctx.queue.get_timestamp_period() as f64;
     let mut script = eo_server::predict::Script::new(route, {
         let p = &s.pred.as_ref().unwrap().player;
@@ -2175,9 +2274,6 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             break;
         }
         frames = i + 1;
-        if i % ts_frames == 0 {
-            sets.push(g.ctx.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("net-ts"), ty: wgpu::QueryType::Timestamp, count: QUERIES_PER_FRAME * ts_frames as u32 }));
-        }
         let mut charged_ms = 0.0; // a prepay the wait did not absorb
         if i >= 2 {
             let (r, w) = pacer.around(&g.ctx.device, &g.ctx.queue, || g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None }));
@@ -2224,8 +2320,8 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         agents_ms.push(ta.elapsed().as_secs_f64() * 1e3);
         g.renderer.update(&g.ctx.queue, &cam);
         let mut enc = g.ctx.device.create_command_encoder(&Default::default());
-        let ts = sets.get(i / ts_frames).map(|q| (q, QUERIES_PER_FRAME * (i % ts_frames) as u32));
-        g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, ts);
+        g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, Some(timer.slot(i)));
+        timer.resolve_ready(&mut enc, i);
         // The tags' depth probe (its encode counted with the network's presence work).
         let tq = Instant::now();
         let probed = if s.presence.tags { probe.encode(&g.ctx.device, &g.ctx.queue, &mut enc, &g.targets.depth, &s.probe_asks) } else { None };
@@ -2239,26 +2335,9 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         entities = entities.max(s.frame.regions[0].vehicles.len() + s.frame.regions[0].walkers.len());
     }
     g.ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
-    let mut ts = vec![];
-    for (k, q) in sets.iter().enumerate() {
-        let n = QUERIES_PER_FRAME * (frames - k * ts_frames).min(ts_frames) as u32;
-        let rb = g.ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ts-resolve"), size: n as u64 * 8, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-        let mb = g.ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ts-read"), size: n as u64 * 8, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let mut enc = g.ctx.device.create_command_encoder(&Default::default());
-        enc.resolve_query_set(q, 0..n, &rb, 0);
-        enc.copy_buffer_to_buffer(&rb, 0, &mb, 0, n as u64 * 8);
-        g.ctx.queue.submit([enc.finish()]);
-        ts.extend(read_mapped(&g.ctx, &mb)?.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())));
-    }
-    let qp = eo_render::look::Q_POST as usize;
-    let mut gpu_ms = vec![];
-    let mut total_ms = vec![];
-    for i in 0..frames {
-        let b = i * QUERIES_PER_FRAME as usize;
-        let gm = ts[b + qp + 1].wrapping_sub(ts[b]) as f64 * period / 1e6;
-        gpu_ms.push(gm);
-        total_ms.push(cpu_ms[i] + gm);
-    }
+    let ts = timer.read(&g.ctx, frames)?;
+    let (gpu_ms, total_ms) = crate::bench::frame_times(&cpu_ms, &ts, period)
+        .ok_or_else(|| anyhow!("incomplete GPU timestamps for the connected drive"))?;
     // The first frames of the path (pipelines' first draws) are warm-up, as in the other benches.
     const WARMUP: usize = 60;
     let worst: Vec<serde_json::Value> = {
@@ -2526,6 +2605,7 @@ mod window {
         /// photo mode (P), None with `--no-photo-mode`; the server's world runs on under it.
         photo: Option<crate::photo::PhotoMode>,
         session: NetSession,
+        hud: bool,
         _local: Option<LocalServer>,
         map: ActionMap,
         interaction: Interaction,
@@ -2563,6 +2643,7 @@ mod window {
             gfx: None,
             photo: crate::photo::enabled().then(|| crate::photo::PhotoMode::new(true, args.time_of_day)),
             session,
+            hud: o.hud,
             _local: local,
             map: ActionMap::default(),
             interaction: Interaction::default(),
@@ -2606,6 +2687,9 @@ mod window {
             let pois = crate::map_pois::build(&self.world.paths, &self.world.city);
             let mut ui = eo_ui::Ui::new(&ctx.device, &ctx.queue, Some(&self.world.paths.repo_root), None, Some(eo_ui::MapInputs { city: &self.world.city, tunnels: crate::structures::options(&self.world).is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: [self.spawn[0] as f32, self.spawn[1] as f32] }));
             ui.set_screen(eo_ui::Screen::Hud);
+            if !self.hud {
+                ui.settings.player.hud_visibility = "off".into();
+            }
             let pacer = eo_render::pace::WaitPacer::new(self.args.perf.submit_pacing);
             let probe = TagProbe::new(&ctx.device);
             let fade = crate::fade::Fade::new(&ctx.device, format);
@@ -2753,6 +2837,12 @@ mod window {
                 selection.target.get_or_insert(Target::Ride);
             }
             self.interaction.present(&mut selection, g.ui.settings.player.interaction_key(), HOLD_SECONDS);
+            if !photo_on && selection.prompt.is_none() && selection.hints.anchor.is_none()
+                && eo_data::drive_next::on("interaction-hints")
+                && s.client.status().phase == Phase::Connected
+            {
+                selection.prompt = travel_prompt(s.travel.as_ref(), &s.viewpoints, s.travel_note.as_ref(), Instant::now());
+            }
             g.ui.hud.prompt = selection.prompt;
             g.ui.hud.interaction = selection.hints;
             // HUD: the connection state and ping in the objective chip.
@@ -3467,6 +3557,130 @@ mod net_shots {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn a_car_left_behind_has_a_temporary_status_without_an_action_key() {
+        use super::{parking_message, travel_prompt};
+        use std::time::{Duration, Instant};
+        let at = [30., 5., -20.];
+        let close = eo_player::vehicle::VehicleState { translation: [30., 108., -20.], ..Default::default() };
+        let far = eo_player::vehicle::VehicleState { translation: [30., 5., -300.], ..Default::default() };
+        assert!(parking_message(at, &[]).is_none());
+        assert!(parking_message(at, &[close]).is_none());
+        let text = parking_message(at, &[far]).unwrap();
+        assert_eq!(text, "Your car is still where you left it");
+        assert_eq!(parking_message(at, &[far, close]).unwrap(), "One car stayed behind");
+        assert_eq!(parking_message(at, &[far, far]).unwrap(), "2 cars stayed behind");
+        let now = Instant::now();
+        let note = (text.clone(), now);
+        assert_eq!(travel_prompt(None, &[], Some(&note), now), Some((String::new(), text)));
+        assert_eq!(travel_prompt(None, &[], Some(&note), now + Duration::from_secs(4)), None);
+    }
+
+    #[test]
+    fn a_busy_arrival_explains_the_retry_without_claiming_an_action_key() {
+        use super::{TravelLoad, TravelResult, TravelTarget, refusal_message, travel_prompt};
+        use std::time::{Duration, Instant};
+
+        let mut places = eo_net::presence::viewpoints().unwrap();
+        places[0].name = "Waterfront".into();
+        let now = Instant::now();
+        assert_eq!(refusal_message("Waterfront", TravelResult::Accepted), None);
+        for (code, text) in [
+            (TravelResult::Busy, "Waterfront is busy. Try again"),
+            (TravelResult::Cooldown, "Wait a moment before travelling again"),
+            (TravelResult::Driving, "Leave your car to fast travel"),
+            (TravelResult::Unknown, "This destination is unavailable"),
+        ] {
+            let notice = (refusal_message("Waterfront", code).unwrap(), now);
+            assert_eq!(travel_prompt(None, &places, Some(&notice), now), Some((String::new(), text.into())));
+            assert_eq!(travel_prompt(None, &places, Some(&notice), now + Duration::from_secs(4)), None);
+
+            let (_, ground) = std::sync::mpsc::channel();
+            let target = TravelTarget { viewpoint: 0, arrival: [0.; 3] };
+            let mut load = TravelLoad { target, ground, accepted: false };
+            assert_eq!(travel_prompt(Some(&load), &places, Some(&notice), now), Some((String::new(), "Loading Waterfront".into())));
+            load.accepted = true;
+            assert!(travel_prompt(Some(&load), &places, Some(&notice), now).is_none());
+        }
+    }
+
+    #[test]
+    fn travel_hint_names_the_destination_only_while_loading() {
+        let (_, ground) = std::sync::mpsc::channel();
+        let target = super::TravelTarget { viewpoint: 0, arrival: [40., -20., 0.] };
+        let mut load = super::TravelLoad { target, ground, accepted: false };
+        let mut places = eo_net::presence::viewpoints().unwrap();
+        assert!(load.loading_hint(&[]).is_none());
+        places[0].name = "  Grand Hotel  ".into();
+        assert_eq!(load.loading_hint(&places), Some((String::new(), "Loading Grand Hotel".into())));
+        load.accepted = true;
+        assert!(load.loading_hint(&places).is_none());
+    }
+
+    #[test]
+    fn a_destination_hint_can_never_move_the_client() {
+        let (_, ground) = std::sync::mpsc::channel();
+        let target = super::TravelTarget { viewpoint: 6, arrival: [40., -20., 0.] };
+        let mut load = super::TravelLoad { target, ground, accepted: false };
+        assert!(!load.matches_arrival([40., 10., -20.]));
+        load.accepted = true;
+        assert!(!load.matches_arrival([40., 10., -23.]));
+        assert!(load.matches_arrival([40., 10., -20.]));
+    }
+
+    #[test]
+    fn fast_travel_repeated_taps_wait_for_the_requested_viewpoint() {
+        let mut next = 0;
+        let mut trip = super::PendingTrip::default();
+        assert_eq!(trip.request(0x132, next), Some(vec![super::msg::TRAVEL, 0x32, 1]));
+        assert!(trip.request(0x132, next).is_none());
+        assert!(trip.request(0x133, next).is_none());
+        trip.reply(0x133, super::TravelResult::Accepted, &mut next);
+        assert!(trip.request(0x133, next).is_none());
+        trip.reply(0x132, super::TravelResult::Accepted, &mut next);
+        assert_eq!(trip.request(0x133, next), Some(vec![super::msg::TRAVEL, 0x33, 1]));
+        trip.reply(0x133, super::TravelResult::Accepted, &mut next);
+        assert!(trip.request(usize::MAX, next).is_none());
+        assert!(trip.request(0, next).is_some());
+    }
+
+    #[test]
+    fn fast_travel_retries_the_same_stop_after_a_temporary_refusal_or_reconnect() {
+        use super::TravelResult::{Accepted, Busy, Cooldown, Driving, Unknown};
+
+        for result in [Busy, Cooldown, Driving] {
+            let mut trip = super::PendingTrip::default();
+            let mut next = 7;
+            let first = trip.request(next, next).unwrap();
+            next += 1;
+            trip.reply(8, result, &mut next);
+            assert_eq!(next, 8);
+            assert!(trip.request(next, next).is_none());
+            trip.reply(7, result, &mut next);
+            assert_eq!(next, 7);
+            assert_eq!(trip.request(next, next).unwrap(), first);
+            next += 1;
+            trip.reply(7, Accepted, &mut next);
+            trip.reply(7, result, &mut next);
+            assert_eq!(next, 8);
+            assert!(trip.request(42, next).is_some());
+            trip.reply(42, result, &mut next);
+            assert_eq!(next, 8);
+        }
+        let mut trip = super::PendingTrip::default();
+        let mut next = 0;
+        assert!(trip.request(0, next).is_some());
+        next += 1;
+        trip.cancel(&mut next);
+        assert_eq!(next, 0);
+        assert!(trip.request(0, next).is_some());
+        next += 1;
+        trip.reply(0, Unknown, &mut next);
+        trip.cancel(&mut next);
+        assert_eq!(next, 1);
+        assert!(trip.request(1, next).is_some());
+    }
 
     #[test]
     fn bus_livery_number_survives_the_online_paint() {

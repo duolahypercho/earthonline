@@ -78,6 +78,9 @@ pub struct Connection {
     recv_bits: u32,
     sent: VecDeque<Sent>,
     out: VecDeque<Outgoing>,
+    // A payload can depend on a particular ordered message. While earlier
+    // messages are unacknowledged the peer could be holding that message.
+    before_payload: Option<u16>,
     next_msg_id: u16,
     /// Next id to deliver, and the ones held for order.
     deliver_id: u16,
@@ -109,6 +112,7 @@ impl Connection {
             recv_bits: 0,
             sent: VecDeque::new(),
             out: VecDeque::new(),
+            before_payload: None,
             next_msg_id: 0,
             deliver_id: 0,
             held: BTreeMap::new(),
@@ -132,6 +136,21 @@ impl Connection {
     /// same id. Loss of the first copy need not cost a full round trip.
     pub fn send_reliable_twice(&mut self, data: Vec<u8>) {
         self.enqueue(data, true);
+    }
+
+    /// The next dependent payload needs this message first. Ordinary traffic
+    /// can continue. An unacknowledged message at the front rides every copy
+    /// of the payload, including a retry after loss of the first two packets.
+    pub fn send_before_payload(&mut self, data: Vec<u8>) {
+        assert!(data.len() <= RELIABLE_BUDGET);
+        self.before_payload = Some(self.next_msg_id);
+        self.enqueue(data, false);
+    }
+
+    /// Either the peer acknowledged the ordered prefix or the next packet
+    /// starts with its last message. Messages queued later do not delay it.
+    pub fn payload_ready(&self) -> bool {
+        self.before_payload.is_none_or(|id| self.out.front().is_some_and(|m| m.id == id))
     }
 
     fn enqueue(&mut self, data: Vec<u8>, repeat_once: bool) {
@@ -160,7 +179,7 @@ impl Connection {
             if ids.len() >= usize::from(ACK_PRESENT - 1) || bytes + m.data.len() > RELIABLE_BUDGET {
                 break;
             }
-            if !m.repeat_once && m.last_sent.is_some_and(|t| now - t < resend) {
+            if self.before_payload != Some(m.id) && !m.repeat_once && m.last_sent.is_some_and(|t| now - t < resend) {
                 continue;
             }
             if m.last_sent.is_some() {
@@ -278,6 +297,11 @@ impl Connection {
         }
         if !acked_msgs.is_empty() {
             self.out.retain(|m| !acked_msgs.contains(&m.id));
+            if let Some(id) = self.before_payload
+                && self.out.front().is_none_or(|m| seq_newer(m.id, id))
+            {
+                self.before_payload = None;
+            }
         }
     }
 }
@@ -285,6 +309,49 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acknowledging_a_later_message_does_not_release_an_ordered_payload() {
+        let mut sender = Connection::new();
+        let mut peer = Connection::new();
+        sender.next_msg_id = u16::MAX;
+        peer.deliver_id = u16::MAX;
+        assert!(sender.payload_ready());
+        sender.send_reliable(b"earlier".to_vec());
+        let mut first = Vec::new();
+        sender.begin_packet(&mut first);
+        sender.send_before_payload(b"required".to_vec());
+        sender.send_reliable(b"later".to_vec());
+        assert!(!sender.payload_ready());
+        // Hold the resend deadline beyond this simulated packet exchange.
+        sender.out.front_mut().unwrap().last_sent = Some(Instant::now() + Duration::from_secs(30));
+        let mut second = Vec::new();
+        sender.begin_packet(&mut second);
+        assert!(peer.receive(&mut ByteReader::new(&second)).unwrap().unwrap().1.is_empty());
+        let mut ack = Vec::new();
+        peer.begin_packet(&mut ack);
+        sender.receive(&mut ByteReader::new(&ack)).unwrap();
+        assert_eq!(sender.reliable_pending(), 1);
+        assert!(!sender.payload_ready());
+        let (_, ready) = peer.receive(&mut ByteReader::new(&first)).unwrap().unwrap();
+        assert_eq!(ready, [b"earlier".to_vec(), b"required".to_vec(), b"later".to_vec()]);
+        ack.clear();
+        peer.begin_packet(&mut ack);
+        sender.receive(&mut ByteReader::new(&ack)).unwrap();
+        assert!(sender.payload_ready());
+        assert_eq!(sender.reliable_pending(), 0);
+        sender.send_before_payload(b"first".to_vec());
+        sender.send_reliable(b"unrelated".to_vec());
+        assert!(sender.payload_ready());
+        for _ in 0..3 {
+            sender.begin_packet(&mut Vec::new());
+        }
+        let mut fourth = Vec::new();
+        sender.begin_packet(&mut fourth);
+        let (_, delivered) = peer.receive(&mut ByteReader::new(&fourth)).unwrap().unwrap();
+        assert_eq!(delivered.first().map(Vec::as_slice), Some(b"first".as_slice()));
+        assert_eq!(delivered.iter().filter(|m| m.as_slice() == b"first").count(), 1);
+    }
 
     #[test]
     fn a_time_sensitive_reply_survives_a_lost_packet_and_delivers_once() {

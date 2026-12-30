@@ -18,6 +18,9 @@ pub struct GameWorld {
     pub ground: Arc<dyn GroundProvider>,
     pub buildings: Arc<BuildingSet>,
     pub streets: bool,
+    /// The very same street plan that supplied the collision world. A host
+    /// without a street plan cannot authorize surveyed parking.
+    pub street_plan: Option<Arc<eo_street::StreetWorld>>,
     /// The grade-separated roads the ground was built with (`--structures`,
     /// `--tunnels`; only on the street surface): the handshake refuses a
     /// client whose own differ (`proto::structures_code`).
@@ -53,7 +56,7 @@ impl GameWorld {
         let elevation = Arc::new(eo_data::ElevationGrid::load(paths)?);
         let lift = eo_assets::placement::PlacementConstants::load()?.construction_lift_m;
         let structures = structures.filter(|_| streets);
-        let (ground, decks): (Arc<dyn GroundProvider>, Option<Arc<StructureWorld>>) = if streets {
+        let (ground, decks, street): (Arc<dyn GroundProvider>, _, _) = if streets {
             // the joins from the cache as the app reads them (`--no-structures-cache` solves them again, `--no-cache` skips the cache)
             let args: Vec<String> = std::env::args().collect();
             let cache = eo_structures::cache::CacheUse {
@@ -62,9 +65,10 @@ impl GameWorld {
             };
             let sg = eo_player::street_ground::StreetGround::build_joined_cached(&city, elevation.clone(), structures, &cache)?;
             let decks = sg.structures.clone();
-            (Arc::new(sg), decks)
+            let street = sg.world.clone();
+            (Arc::new(sg), decks, Some(street))
         } else {
-            (Arc::new(ElevationGround(elevation.clone())), None)
+            (Arc::new(ElevationGround(elevation.clone())), None, None)
         };
         let ground: Arc<dyn GroundProvider> = if eo_player::world_ground::mountain_collision_enabled() {
             let farshore = (!std::env::args().any(|a| a == "--no-farshore"))
@@ -77,18 +81,24 @@ impl GameWorld {
         } else {
             ground
         };
-        let floors = city_decks(paths, &elevation, ground.as_ref(), access)?;
+        let floors = city_decks(paths, &elevation, ground.as_ref(), street.as_deref(), access)?;
         let mut buildings = BuildingSet::from_city(&city, lift);
         buildings.open_tunnel_approaches(decks.as_deref());
         let buildings = Arc::new(buildings.with_decks(floors));
-        Ok(Self { city, elevation, ground, buildings, streets, structures, decks })
+        Ok(Self { city, elevation, ground, buildings, streets, structures, decks, street_plan: street })
     }
 
     /// From parts a host already has (eo-app's loaded world); `structures`
     /// as the ground was built (None without grade-separated roads). The
     /// built roads are not among the parts: `with_decks` adds them.
     pub fn from_parts(city: Arc<eo_data::City>, elevation: Arc<eo_data::ElevationGrid>, ground: Arc<dyn GroundProvider>, buildings: Arc<BuildingSet>, streets: bool, structures: Option<StructureOptions>) -> Self {
-        Self { city, elevation, ground, buildings, streets, structures, decks: None }
+        Self { city, elevation, ground, buildings, streets, structures, decks: None, street_plan: None }
+    }
+
+    /// Carry a host's street plan over with its collision ground.
+    pub fn with_street_plan(mut self, plan: Option<Arc<eo_street::StreetWorld>>) -> Self {
+        self.street_plan = plan.filter(|_| self.streets);
+        self
     }
 
     /// The same world holding the grade-separated roads its ground was built
@@ -111,6 +121,48 @@ impl GameWorld {
         let mut cw = CollisionWorld::new(self.ground.clone(), self.buildings.clone(), threads);
         cw.lockstep = true;
         cw
+    }
+
+    /// An authoritative world shares cooked tiles with other sessions. Like
+    /// prediction, it must retire the old collision ring on a distant trip.
+    pub fn server_collision_world(&self, tiles: Arc<dyn pworld::TileFeed>) -> CollisionWorld {
+        let mut cw = CollisionWorld::fed(self.ground.clone(), self.buildings.clone(), tiles);
+        cw.lockstep = true;
+        cw
+    }
+
+    /// Construct the prediction world from the server's acceptance packet.
+    pub fn join_player(&self, accepted: &crate::proto::Accept) -> Result<(Player, CollisionWorld)> {
+        let state = crate::wire::read_player_state(&accepted.state)?;
+        let fresh = || {
+            let mut world = self.collision_world(2);
+            if accepted.folds {
+                fold_cars(&mut world);
+            }
+            world
+        };
+        // A car that starts against a wall has contacts from settling its
+        // suspension. They affect the next impulse but are not in the packet.
+        // Reproduce them only for a fresh driving start that matches exactly.
+        if !accepted.resumed && accepted.input_seq == 0 && state.ticks == SETTLE_STEPS
+            && state.driving == Some(0)
+            && let ([spawn], [car]) = (&accepted.car_spawns[..], &state.vehicles[..])
+        {
+            let [x, z, yaw] = spawn.map(f64::from);
+            let [px, _, pz] = state.character.position;
+            if yaw.is_finite() && (x - px).hypot(z - pz) < pworld::LOAD_RADIUS_M {
+                let mut trial = fresh();
+                let (player, _) = spawn_configured_player(&mut trial, x, z, yaw, true, car.config);
+                if player.state(&trial) == state {
+                    return Ok((player, trial));
+                }
+            }
+        }
+        // Coordinates on the wire can round. A mismatch must leave no
+        // contacts, damage or tiles from the trial in the restored world.
+        let mut world = fresh();
+        let player = rebuild_player(&mut world, &state, &accepted.car_spawns);
+        Ok((player, world))
     }
 }
 
@@ -167,7 +219,7 @@ pub fn bridge_roads(paths: &eo_data::DataPaths, elevation: &eo_data::ElevationGr
 }
 
 /// Shore walks are part of the base city. Tower lifts follow the access switch.
-pub fn city_decks(paths: &eo_data::DataPaths, elevation: &eo_data::ElevationGrid, ground: &dyn GroundProvider, access: bool) -> Result<eo_player::Decks> {
+pub fn city_decks(paths: &eo_data::DataPaths, elevation: &eo_data::ElevationGrid, ground: &dyn GroundProvider, street: Option<&eo_street::StreetWorld>, access: bool) -> Result<eo_player::Decks> {
     let mut decks = if access { network_decks(paths, elevation)? } else {
         eo_player::Decks { parts: vec![base_bridge_walk(elevation), harbour_floor(paths, elevation)?], ..Default::default() }
     };
@@ -175,6 +227,26 @@ pub fn city_decks(paths: &eo_data::DataPaths, elevation: &eo_data::ElevationGrid
     decks.parts.push(dragon_gate(ground));
     let coast = eo_landmarks::promenade::collision(&|x,z| ground.ground_y(x,z));
     decks.parts.extend(coast.iter().map(eo_player::DeckPart::from));
+    if let Some(sw) = street {
+        let level = |x, z| sw.ground(x, z) + sw.o.footway_lift;
+        let carpet = |x, z| sw.carpet_y(x, z);
+        let stitch = sw.o.urban_curb_edges || sw.o.streetscape;
+        let paved = |x, z| {
+            if stitch {
+                return sw.paved_hard_at(x, z);
+            }
+            use eo_street::Layer::{Carriageway, CurbTop, Ramp, Sidewalk};
+            match sw.paved_layer_at(x, z) {
+                Some(Sidewalk | CurbTop | Ramp | Carriageway) => sw.paved_at(x, z),
+                _ => None,
+            }
+        };
+        let clip = |x, z, a, b| sw.sidewalk_clip_segments_in_bbox(x, z, a, b);
+        let walk = eo_landmarks::ferry_building::walk_surface(
+            &level, &paved, if stitch { Some(&clip) } else { None }, &carpet,
+        );
+        decks.parts.push(eo_player::DeckPart::from(&walk));
+    }
     Ok(decks)
 }
 
@@ -267,6 +339,8 @@ pub fn car_spawn(x: f64, z: f64, yaw: f64, driving: bool) -> [f64; 3] {
     if driving { [x, z, yaw] } else { [x - yaw.cos() * 4.0, z + yaw.sin() * 4.0, yaw] }
 }
 
+const SETTLE_STEPS: u64 = 30;
+
 /// Spawn a player standing at (x, z) facing `yaw` with a car beside it, or
 /// sitting in it (`driving`). Loads the collision tiles around it first.
 pub fn spawn_player(cw: &mut CollisionWorld, x: f64, z: f64, yaw: f64, driving: bool) -> (Player, Vec<[f32; 3]>) {
@@ -283,7 +357,7 @@ pub fn spawn_configured_player(cw: &mut CollisionWorld, x: f64, z: f64, yaw: f64
     player.spawn_vehicle(cw, c[0], c[1], c[2]);
     if driving {
         // Settle the car on its springs, then get in.
-        for _ in 0..30 {
+        for _ in 0..SETTLE_STEPS {
             player.fixed_step(cw, &eo_player::StepInput::default());
         }
         player.try_enter(cw);
@@ -305,13 +379,118 @@ pub fn rebuild_player(cw: &mut CollisionWorld, state: &eo_player::PlayerState, c
     player
 }
 
-/// The state a player has on arriving by fast travel at (x, z) facing `yaw`:
-/// standing on the walkable surface there, still, on foot and off any lift, its cars parked
-/// beside it in a row (4 m to its left, then 6 m apart behind), wheels on the
-/// ground. The tiles there are made resident first (the stream asked for
-/// them when the trip was accepted), and the broad phase is brought up to
-/// date so the surface below can be found (no dynamics step is taken).
+/// Space kept free while landing a group. A session's collision world
+/// contains its own cars, so reserve other players before choosing a spot.
+/// The horizontal radius covers every heading while cars settle.
+#[derive(Default)]
+pub struct ArrivalParking {
+    spaces: Vec<(f64, f64, f64)>,
+}
+
+impl ArrivalParking {
+    pub fn keep_walk_clear(&mut self, x: f64, z: f64) {
+        self.spaces.push((x, z, eo_player::tuning::capsule::RADIUS_M));
+    }
+
+    pub fn keep_player_clear(&mut self, player: &Player, cw: &CollisionWorld) {
+        let at = player.position(cw);
+        self.keep_walk_clear(at.x, at.z);
+        self.keep_cars_clear(player, cw);
+    }
+
+    /// Overflow vehicles can stay at their departure point.
+    pub fn keep_cars_clear(&mut self, player: &Player, cw: &CollisionWorld) {
+        for car in &player.vehicles {
+            let at = car.datum(cw);
+            self.spaces.push((at.x, at.z, 0.5 * car.spec.length.hypot(car.spec.width)));
+        }
+    }
+
+    /// Reserve a verified pose only after the whole car clears the group.
+    pub fn reserve_car(&mut self, x: f64, z: f64, radius: f64) -> bool {
+        if !x.is_finite() || !z.is_finite() || !radius.is_finite() || radius <= 0. || !self.clear(x, z, radius) {
+            return false;
+        }
+        self.spaces.push((x, z, radius));
+        true
+    }
+
+    fn clear(&self, x: f64, z: f64, radius: f64) -> bool {
+        self.spaces.iter().all(|&(a, b, r)| (a - x).hypot(b - z) >= radius + r)
+    }
+
+    /// Use the same footprint for an arriving walker as for a reserved one.
+    pub fn can_stand(&self, x: f64, z: f64) -> bool {
+        self.clear(x, z, eo_player::tuning::capsule::RADIUS_M)
+    }
+
+    /// Look for a supported starting pose near the player. The caller can
+    /// exclude occupied scenery before a candidate is reserved.
+    pub fn nearby_pose(
+        &mut self, car: &eo_player::vehicle::Vehicle, cw: &CollisionWorld,
+        feet: DVec3, yaw: f64, index: usize, mut allowed: impl FnMut(DVec3, glam::DQuat) -> bool,
+    ) -> Option<(DVec3, glam::DQuat)> {
+        let radius = 0.5 * car.spec.length.hypot(car.spec.width);
+        let mut try_at = |x: f64, z: f64| {
+            if !self.clear(x, z, radius)
+                || (x - feet.x).hypot(z - feet.z) + radius > pworld::STEP_RADIUS_M
+            {
+                return None;
+            }
+            let datum = DVec3::new(x, cw.surface_beside(feet, x, z), z);
+            let pose = car.parking_pose(cw, datum, yaw)?;
+            if !allowed(datum, pose.1) {
+                return None;
+            }
+            self.spaces.push((x, z, radius));
+            Some(pose)
+        };
+        // Preserve the original row wherever it fits. Else search outward
+        // from the same distance, alternating sides of the original bearing.
+        let [x, z, _] = car_spawn(feet.x, feet.z, yaw, false);
+        let back = 6. * index as f64;
+        if let Some(pose) = try_at(x - yaw.sin() * back, z - yaw.cos() * back) {
+            return Some(pose);
+        }
+        let mut ring = 4.;
+        while ring + radius <= pworld::STEP_RADIUS_M {
+            for turn in [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8] {
+                if index == 0 && ring == 4. && turn == 0 { continue; }
+                let angle = yaw + f64::from(turn) * std::f64::consts::FRAC_PI_8;
+                if let Some(pose) = try_at(feet.x - angle.cos() * ring, feet.z + angle.sin() * ring) {
+                    return Some(pose);
+                }
+            }
+            ring += 2.;
+        }
+        None
+    }
+}
+
+/// Land on the walkable surface, on foot and off any lift. The first
+/// choice for each car is 4 m to the left, then 6 m behind the previous
+/// car. A blocked space needs another spot on the same resident ground.
 pub fn arrival_state(player: &Player, cw: &mut CollisionWorld, x: f64, z: f64, yaw: f64) -> eo_player::PlayerState {
+    arrival_with_parking(player, cw, [x, z, yaw], &mut ArrivalParking::default())
+}
+
+/// Physics-only placement for callers without a parking policy. Online
+/// travel supplies the authoritative parking plan through arrival_using.
+pub fn arrival_with_parking(player: &Player, cw: &mut CollisionWorld, at: [f64; 3],
+                            parking: &mut ArrivalParking) -> eo_player::PlayerState {
+    parking.keep_walk_clear(at[0], at[1]);
+    arrival_using(player, cw, at, |k, car, cw, feet| {
+        parking.nearby_pose(car, cw, feet, at[2], k, |_, _| true)
+    })
+}
+
+/// Resolve the landing once, then choose cars on the resident destination
+/// geometry. A missing pose preserves the old car. The correction transmits
+/// the complete state, so a peer never has to run the parking policy.
+pub fn arrival_using(
+    player: &Player, cw: &mut CollisionWorld, [x, z, yaw]: [f64; 3],
+    mut place: impl FnMut(usize, &eo_player::vehicle::Vehicle, &CollisionWorld, DVec3) -> Option<(DVec3, glam::DQuat)>,
+) -> eo_player::PlayerState {
     let here = DVec3::new(x, cw.ground.ground_y(x, z), z);
     cw.ensure_step_tiles(here);
     cw.physics.detect_collisions(&(), &());
@@ -331,12 +510,10 @@ pub fn arrival_state(player: &Player, cw: &mut CollisionWorld, x: f64, z: f64, y
     // an arrival ends a landmark lift ride (its move would take the body back).
     s.lift = None;
     for (k, v) in s.vehicles.iter_mut().enumerate() {
-        let spec = v.config.spec();
-        let c = car_spawn(x, z, yaw, false);
-        let back = 6.0 * k as f64;
-        let (cx, cz) = (c[0] - yaw.sin() * back, c[1] - yaw.cos() * back);
-        let datum = DVec3::new(cx, cw.surface_beside(feet, cx, cz), cz);
-        let (centre, rot) = spec.ground_pose(cw, datum, yaw);
+        // No safe spot in the loaded area: keep the car where it was.
+        let Some((centre, rot)) = place(k, &player.vehicles[k], cw, feet) else {
+            continue;
+        };
         v.translation = centre.as_vec3().to_array();
         v.rotation = rot.as_quat().to_array();
         v.linvel = [0.0; 3];
@@ -347,6 +524,8 @@ pub fn arrival_state(player: &Player, cw: &mut CollisionWorld, x: f64, z: f64, y
         v.steer_normalized = 0.0;
         v.controls = [0.0; 3];
         v.handbrake = true;
+        // Slip is local to the previous tread contact and absent from the wire.
+        v.wheel_slip = [0.; 4];
     }
     s
 }

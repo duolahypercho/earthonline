@@ -4,15 +4,20 @@
 //! world as a copy that shares the shapes (`BuiltTile::clone`). Memory is
 //! one cooked set for the area the players are in, not one per player.
 
+use crate::parking::arrival::BayPlan;
 use eo_player::world::{BuildingSet, BuiltTile, GroundProvider, TileFeed, TileKey, cook_tile};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
+#[derive(Default)]
 struct State {
     cooked: HashMap<TileKey, (Arc<BuiltTile>, Instant)>,
     queue: Vec<(TileKey, (f64, f64))>,
     busy: std::collections::HashSet<TileKey>,
+    bays: VecDeque<(std::sync::Weak<BayPlan>, Arc<eo_props::PropsWorld>)>,
+    // Under continuous streaming neither type of request may starve.
+    last_was_tile: bool,
     stop: bool,
     cook_ms: Vec<f64>,
 }
@@ -24,14 +29,14 @@ pub struct SharedTiles {
 
 impl SharedTiles {
     pub fn start(ground: Arc<dyn GroundProvider>, buildings: Arc<BuildingSet>, threads: usize) -> Arc<Self> {
-        let state = Arc::new((Mutex::new(State { cooked: HashMap::new(), queue: vec![], busy: Default::default(), stop: false, cook_ms: vec![] }), Condvar::new()));
+        let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let hs = (0..threads.max(1))
             .map(|k| {
                 let (s, g, b) = (state.clone(), ground.clone(), buildings.clone());
                 std::thread::Builder::new()
                     .name(format!("eo-server-tiles-{k}"))
                     .spawn(move || {
-                        loop {
+                        'worker: loop {
                             let key = {
                                 let (m, cv) = &*s;
                                 let mut st = m.lock().unwrap();
@@ -39,12 +44,23 @@ impl SharedTiles {
                                     if st.stop {
                                         return;
                                     }
+                                    if (st.last_was_tile || st.queue.is_empty())
+                                        && let Some((plan, map)) = st.bays.pop_front()
+                                    {
+                                        st.last_was_tile = false;
+                                        drop(st);
+                                        if let Some(plan) = plan.upgrade() {
+                                            plan.load(&map);
+                                        }
+                                        continue 'worker;
+                                    }
                                     if let Some(i) = (0..st.queue.len()).min_by(|&a, &b| {
                                         let (ka, ca) = st.queue[a];
                                         let (kb, cb) = st.queue[b];
                                         ka.distance_to(ca.0, ca.1).total_cmp(&kb.distance_to(cb.0, cb.1))
                                     }) {
                                         let (k, _) = st.queue.swap_remove(i);
+                                        st.last_was_tile = true;
                                         st.busy.insert(k);
                                         break k;
                                     }
@@ -63,6 +79,18 @@ impl SharedTiles {
             })
             .collect();
         Arc::new(Self { state, threads: hs })
+    }
+
+    /// Only a live trip owns its result. Reconnecting, changing modes or
+    /// cancelling a trip cannot give a later request the previous answer.
+    pub(crate) fn request_bays(&self, map: &Arc<eo_props::PropsWorld>, at: [f64; 3]) -> Arc<BayPlan> {
+        let plan = Arc::new(BayPlan::new(at));
+        let (m, cv) = &*self.state;
+        let mut st = m.lock().unwrap();
+        st.bays.retain(|(pending, _)| pending.strong_count() != 0);
+        st.bays.push_back((Arc::downgrade(&plan), map.clone()));
+        cv.notify_one();
+        plan
     }
 
     /// Drop cooked tiles nobody fetched for `idle_s` (worlds holding them keep their copies).
