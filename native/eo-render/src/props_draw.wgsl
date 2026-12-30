@@ -5336,7 +5336,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
 // sf:VIRTUAL_TEXTURES+
     vt_commit();
 // sf:end
-    return c;
+    return op_film(c, in.clip.xy, (m.flags & F_BLEND) != 0u);
 }
 
 // po:on+

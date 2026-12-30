@@ -2720,6 +2720,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     if (OP_ON && sky_silvered) {
         op_front = dot(in.normal, g.v) >= 0.;
         let wing = select(2u, 1u, in.local.x >= 0.);
+        op_uv = in.uv;
         op_car = vec2u(in.agent + 1u, select(wing, 3u, in.glass_pane == 8u));
         let row = op_at(in.world, 0u, op_car, false);
         if (row != 0u) {
@@ -2732,6 +2733,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
 // sf:end
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
+    let pane_light = c;
     // Reflected alloy is lit by the current sky and key through the
     // wheel opening. Preserve darkness in covered spaces and at night.
     if (ag_rim_weight > 0.) {
@@ -3040,7 +3042,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     // SEAT_RECEIVER_KEEP
 // sf:end
-    return c;
+    // Car finishes add glints after the common lighting pass.
+    if (!op_reflects(op_pane_row, op_front)) { c = pane_light; }
+    return op_film(c, in.clip.xy, ag_fam_blend(g.m.flags));
 }
 
 // ---- (`--car-materials`; SF_CAR_MATERIALS, look.rs `ShaderFeatures`: compiled
@@ -6247,6 +6251,7 @@ fn ag_cg_pane(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, a: A
     if (OP_ON) {
         let end = select(5u, 4u, front);
         let door = select(8u, 6u, front) + select(1u, 0u, local.x >= 0.);
+        op_uv = in.uv;
         op_car = vec2u(in.agent + 1u, select(end, door, side));
         op_front = dot(ag_rotate(a.rot, nout), (*g).v) >= 0.;
     }

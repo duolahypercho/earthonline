@@ -295,6 +295,7 @@ const OP_START: u32 = 83u;
 @group(1) @binding(31) var<storage, read> op_data: array<vec4f>;
 var<private> op_window: u32;
 var<private> op_car: vec2u;
+var<private> op_uv: vec2f;
 var<private> op_front: bool = true;
 fn op_reflects(j: u32, front: bool) -> bool {
     if (j == 0u) { return true; }
@@ -319,11 +320,14 @@ fn op_at(world: vec3f, key: u32, car: vec2u, pane: bool) -> u32 {
     let h = vec4u(look.lx[OP_START]);
     if (key != 0u && h.x != 0u) {
         let j = op_find(1u, h.x, vec2u(key >> 16u, key & 65535u));
-        if (j != 0u && (pane || op_data[j+1u].w < 4.)) { return j; }
+        if (j != 0u && (pane || (u32(op_data[j+1u].w) & 4u) == 0u)) { return j; }
     }
     if (car.x != 0u && h.w != 0u) {
         let j = op_find(h.z, h.w, car);
-        if (j != 0u) { return j; }
+        if (j != 0u) {
+            let rect = vec4f(op_data[j].z, op_data[j+1u].xyz);
+            if (rect.w == 0. || (all(op_uv >= rect.xy) && all(op_uv <= rect.zw))) { return j; }
+        }
     }
     var j = h.y;
     var best = 0u;
@@ -334,7 +338,7 @@ fn op_at(world: vec3f, key: u32, car: vec2u, pane: bool) -> u32 {
         if (a.w == 0.) {
             j = select(u32(b.w), j+2u, all(world >= a.xyz) && all(world <= b.xyz));
         } else {
-            if (a.w < rank && (pane || b.w < 4.) && all(abs(world-a.xyz) <= b.xyz)) {
+            if (a.w < rank && (pane || (u32(b.w) & 4u) == 0u) && all(abs(world-a.xyz) <= b.xyz)) {
                 best = j;
                 rank = a.w;
             }

@@ -5585,6 +5585,11 @@ impl Renderer {
             let rooms = if sealed_rooms::wanted() && self.planet.is_none() { self.look.sealing_rooms() } else { Default::default() };
             Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye, tube_lamps, rooms)?))
         });
+        let backdrop = self.look.glass_backdrop(active_size, hdr.texture().format());
+        let capture_backdrop = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView| {
+            let dest = target.texture();
+            enc.copy_texture_to_texture(hdr.texture().as_image_copy(), dest.as_image_copy(), dest.size());
+        };
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
@@ -5988,6 +5993,30 @@ impl Renderer {
                         self.look.bind_main(&mut pass);
                         l.draw(&mut pass, active_depth);
                     }
+                }
+                if std::ptr::eq(pipeline, active_blend) && replay.is_none() && control.is_none()
+                    && let Some(target) = backdrop.as_ref()
+                {
+                    drop(pass);
+                    capture_backdrop(enc, target);
+                    for attachment in attachments.iter_mut().flatten() { attachment.ops.load = wgpu::LoadOp::Load; }
+                    pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("glass over opaque background"), color_attachments: &attachments,
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: active_depth, depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store,
+                            }), stencil_ops: None,
+                        }),
+                        timestamp_writes: None, occlusion_query_set: grass.map(|g| &g.queries), multiview_mask: None,
+                    });
+                    if drs_subrect {
+                        pass.set_viewport(0.0, 0.0, active_size.0 as f32, active_size.1 as f32, 0.0, 1.0);
+                        pass.set_scissor_rect(0, 0, active_size.0, active_size.1);
+                    }
+                    pass.set_bind_group(0, &draw_bg, &[]);
+                    self.look.bind_main(&mut pass);
+                    pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                    pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 if use_blend_rt && std::ptr::eq(pipeline, active_blend) {
                     if let Some(bg) = &blend_rt_draw_bg {
@@ -6568,6 +6597,7 @@ impl Renderer {
             }
             w.encode_compute(enc, occlusion, ts.map(|(q, b)| (q, b + Q_WATER_FFT)));
             let (front, _) = self.probe.front();
+            if let Some(target) = backdrop.as_ref() { capture_backdrop(enc, target); }
             // The glass in the same pass, after the water (it tests the read-only depth, never writes it).
             w.encode_draw(enc, &self.look, &hdr, active_depth, [&self.probe.cube_views[0], &self.probe.cube_views[1]], front, /* hitch2: both cubes */ ts.map(|(q, b)| (q, b + Q_WATER)), ts.map(|(q, b)| (q, b + Q_WATER_PPR)), |pass| {
                 let glass_bg = if use_blend_rt { blend_rt_draw_bg.as_ref().unwrap_or(&draw_bg) } else { &draw_bg };

@@ -77,6 +77,8 @@ struct Index {
     rows: Vec<Row>,
     cars: BTreeMap<String, Vec<Entry>>,
     fixed: usize,
+    static_frost: bool,
+    car_frost: bool,
 }
 impl Index {
     fn build(layer: &Layer) -> Self {
@@ -130,6 +132,17 @@ impl Index {
             if !e.keys().any(|k| k.starts_with("surface/optics.")) {
                 bits |= 4;
             }
+            // Low three bits carry the faces and glass-only flag. Two unorm8
+            // channels share this exact integer without growing every entry.
+            let unorm = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
+            let opacity = unorm(number("opacity"));
+            let frost = if opacity == 255 {
+                0
+            } else {
+                unorm(number("frost"))
+            };
+            bits |= (opacity << 3) | (frost << 11);
+            index.static_frost |= frost != 0 && !id.starts_with("car/");
             let flags = [0., 0., 0., bits as f32];
             match optics::target(id).expect("validated optical target") {
                 Target::Window(key) => {
@@ -153,9 +166,17 @@ impl Index {
                     ));
                 }
                 Target::Car { id, part } => {
+                    // A car needs no world bounds. Use the spare lanes for
+                    // the optional UV rectangle that moves with the model.
+                    let mut uv = [0.; 4];
+                    if let Some(Value::Vector(v)) = get("uv") {
+                        for (out, value) in uv.iter_mut().zip(v) {
+                            *out = *value as f32;
+                        }
+                    }
                     index.cars.entry(id.into()).or_default().push([
-                        [0., part as f32, 0., 1.],
-                        flags,
+                        [0., part as f32, uv[0], 1.],
+                        [uv[1], uv[2], uv[3], flags[3]],
                         params,
                         tint,
                     ]);
@@ -185,6 +206,7 @@ impl Index {
 
     fn update_cars(&mut self, visible: &[(String, usize)]) {
         self.rows.truncate(self.fixed);
+        self.car_frost = false;
         let mut sorted = BTreeMap::new();
         for (name, i) in visible {
             if let Some(parts) = self.cars.get(name) {
@@ -201,6 +223,7 @@ impl Index {
         }
         self.rows[0][3] = sorted.len() as f32;
         for e in sorted.into_values() {
+            self.car_frost |= (e[1][3] as u32 >> 11) != 0;
             self.rows.extend(e);
         }
     }
@@ -271,6 +294,10 @@ pub(crate) struct Table {
 }
 
 impl Table {
+    pub(crate) fn needs_backdrop(&self) -> bool {
+        !self.rejected && (self.index.static_frost || self.index.car_frost)
+    }
+
     pub(crate) fn update(
         &mut self,
         device: &wgpu::Device,

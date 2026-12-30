@@ -328,16 +328,21 @@ fn glass_sides_from_both_eyes_gpu() {
             let picture = |side: &str| {
                 let mut layer = Layer::default();
                 if side != "inherit" {
-                    layer.at = serde_json::from_value(serde_json::json!({
-                        "object/surface/0,1.4,-3/1.51,1.21,0.05": {"surface/optics.sides":side}
-                    })).unwrap();
+                    let scope = if side == "patch" { "object/surface/0,1.4,-3/0.4,0.3,0.05" }
+                        else { "object/surface/0,1.4,-3/1.51,1.21,0.05" };
+                    let fields = match side {
+                        "frost" => serde_json::json!({"surface/optics.sides":"none", "surface/optics.frost":1.0}),
+                        "opaque" | "patch" => serde_json::json!({"surface/optics.sides":"none", "surface/optics.opacity":1.0}),
+                        _ => serde_json::json!({"surface/optics.sides":side}),
+                    };
+                    layer.at = serde_json::from_value(serde_json::json!({(scope):fields})).unwrap();
                 }
                 if side == "front" || side == "back" {
                     // Force a growing binding and keep the pane under test in
                     // the same spatial tree as thousands of unrelated edits.
                     let offscreen = layer.at.values().next().unwrap().clone();
                     for i in 1..=4096 {
-                        layer.at.insert(format!("object/surface/{},1,-3/0.5,1,0.1", i*2), offscreen.clone());
+                        layer.at.insert(format!("object/surface/{},30,-3/0.5,1,0.1", i*2), offscreen.clone());
                     }
                 }
                 crate::surface_optics::check_capacity(&layer).unwrap();
@@ -359,6 +364,9 @@ fn glass_sides_from_both_eyes_gpu() {
             let none = picture("none");
             let matching = picture(eye);
             let other = picture(if eye == "front" { "back" } else { "front" });
+            let frost = picture("frost");
+            let opaque = picture("opaque");
+            let patch = picture("patch");
             let clear = picture("inherit");
             hold(&r, false);
             let changed = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a,b)| a != b).count();
@@ -367,6 +375,20 @@ fn glass_sides_from_both_eyes_gpu() {
             assert_eq!(changed(&both, &matching), 0, "{eye}: enabled side");
             assert_eq!(changed(&none, &other), 0, "{eye}: disabled side");
             assert_eq!(changed(&both, &clear), 0, "{eye}: clear");
+            // Horizontal edge energy of the buildings behind the middle of the pane.
+            let edges = |pixels: &[u8]| -> u64 {
+                let mut energy = 0u64;
+                for y in 100..250 {
+                    for x in 175..465 {
+                        let i = 4 * (y * SIZE.0 as usize + x);
+                        energy += u64::from(pixels[i].abs_diff(pixels[i + 4])).pow(2);
+                    }
+                }
+                energy
+            };
+            println!("{eye}: clear {}, frosted {}, opaque {}", edges(&none), edges(&frost), edges(&opaque));
+            assert!(edges(&opaque) < edges(&frost) && edges(&frost) < edges(&none));
+            assert!(changed(&both, &patch) > 100 && changed(&both, &patch) < changed(&both, &opaque) / 4);
         }
     }));
 }

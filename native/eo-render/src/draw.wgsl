@@ -5237,7 +5237,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 // seen from the room: a room one can stand in has the pane's other side too, which keeps
                 // and mirrors the same share, of the room now; no painted room lies behind that side
                 let from_room = dot(ng_out, v) <= 0.0;
-                if (from_room && !(RM_REAL_WIN && plan_pane)) {
+                if (from_room && !(RM_REAL_WIN && plan_pane) && op_at(in.world, op_window, vec2u(0u), true) == 0u) {
                     return vec4<f32>(0.0);
                 }
                 let cam_dist = length(in.world - frame.cam_pos.xyz);
@@ -6341,6 +6341,8 @@ fn shade(in: VOut) -> vec4<f32> {
         let rear_sash = in.color.b > 4.5 / 255.0;
         let outside = select(1.0, -1.0, rear_sash) * vec2<f32>(sin(angle),-cos(angle));
         let outward=dot(v.xz,outside)>0.;
+        op_front = outward;
+        op_pane_row = op_at(in.world, 0u, vec2u(0u), true);
         let ray=reflect(-v,n);
         if SF_HOUSE && look.window_sample.x>.5 && (outward || (window_optics[6].w&0x80000000u)!=0u) {
             // (the playable house, `--house-window-optics`) both faces of the pane traced through the measured scene
@@ -6352,7 +6354,13 @@ fn shade(in: VOut) -> vec4<f32> {
             let rs=(cos_i-ior*cos_t)/max(.0001,cos_i+ior*cos_t);
             let rp=(ior*cos_i-cos_t)/max(.0001,ior*cos_i+cos_t);
             let reflection=.5*(rs*rs+rp*rp);
-            return vec4<f32>(window_trace(in.world+.002*ray,ray,1e8,0u).rgb, 2.*reflection/(1.+reflection));
+            var share = 2.*reflection/(1.+reflection);
+            if (op_pane_row != 0u) {
+                let own = op_data[op_pane_row + 2u].z;
+                if (own >= 0.) { share = own + (1.-own)*pow(1.-cos_i,5.); }
+                if (!op_reflects(op_pane_row, outward)) { share = 0.; }
+            }
+            return op_film(vec4f(window_trace(in.world+.002*ray,ray,1e8,0u).rgb, share), in.clip.xy, true);
         }
         if (!outward) {
             n_light = n;
@@ -6369,9 +6377,11 @@ fn shade(in: VOut) -> vec4<f32> {
             // neutral veil from the outer surface over bright sky reflections.
             let plate = mix(vec3<f32>(dot(captured, vec3<f32>(0.2126,0.7152,0.0722))), captured, 0.83);
             let reflected = plate / max(vec3<f32>(0.15),vec3<f32>(1.0)-0.79*plate);
-            let fresnel = 0.042 + 0.958*pow(1.0-clamp(dot(n,v),0.0,1.0),5.0);
+            var f0 = 0.042;
+            if (op_pane_row != 0u) { f0 = max(0., select(f0, op_data[op_pane_row+2u].z, op_data[op_pane_row+2u].z >= 0.)); }
+            let fresnel = select(0., f0 + (1.-f0)*pow(1.0-clamp(dot(n,v),0.0,1.0),5.0), op_reflects(op_pane_row, outward));
             let alpha = fresnel + (1.0-fresnel)*0.047;
-            return vec4<f32>(reflected*fresnel/alpha,alpha);
+            return op_film(vec4f(reflected*fresnel/alpha,alpha),in.clip.xy,true);
         }
     }
     if (!skip_tail) {
@@ -7527,7 +7537,7 @@ fn shade(in: VOut) -> vec4<f32> {
 // sf:HYBRID_ROOMS+
     if (SF_HYBRID_ROOMS && hybrid_tier_a_glass && !SF_GLASS_RT) {
         // Conserve Fresnel reflection & 44..56 m Tier B crossfade radiance under hardware ALPHA_BLENDING.
-        return vec4<f32>(lit.rgb / max(lit.a, 0.08), lit.a);
+        return op_film(vec4<f32>(lit.rgb / max(lit.a, 0.08), lit.a), in.clip.xy, true);
     }
 // sf:end
     if (bore_mix >= 0.0) {
@@ -7541,7 +7551,7 @@ fn shade(in: VOut) -> vec4<f32> {
         return vec4<f32>(lit.rgb, 0.25);
     }
 // sf:end
-    return lit;
+    return op_film(lit, in.clip.xy, (m.flags & F_BLEND) != 0u);
 }
 
 @fragment

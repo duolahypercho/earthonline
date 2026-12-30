@@ -1915,6 +1915,7 @@ pub const B_GROUND_LIGHT: u32 = 28;
 pub const B_LIQUID_MICRO: u32 = 29;
 const B_FINISH_SHORE: u32 = 30;
 pub(crate) const B_SURFACE_OPTICS: u32 = 31;
+const B_GLASS_BACKDROP: u32 = 32;
 
 /// What group 1 bindings 12-19 hold: a feature's real resources, or the
 /// 1 x 1 stand-ins made once with the look (`LookGpu::lighting_stand_ins`).
@@ -1933,6 +1934,7 @@ pub struct LightingBindings {
     pub light_shadow_table: wgpu::Buffer,
     pub shop_fronts: wgpu::Buffer,
     pub(crate) surface_optics: wgpu::Buffer,
+    glass_backdrop: Option<wgpu::TextureView>,
     pub skyline_field: wgpu::TextureView,
     finish_shore: Option<wgpu::TextureView>,
     pub liquid_state: wgpu::TextureView,
@@ -1969,6 +1971,7 @@ impl LightingBindings {
             // (stage N2) the shop fronts' stand-in is the probe table's (zeros: no fronts; no new allocation).
             shop_fronts: probe_table.clone(),
             surface_optics: probe_table.clone(),
+            glass_backdrop: None,
             probe_table,
             light_shadow_atlas: tex("light-shadow-stand-in", d2, 1, SHADOW_FORMAT, wgpu::TextureViewDimension::D2Array),
             light_shadow_table: table("light-shadow-table-stand-in"),
@@ -7118,6 +7121,7 @@ impl LookGpu {
                 // multi-volume interior descriptors (interior_volumes.rs, `lx_interiors`)
                 entry(B_INTERIOR_VOLUMES, fs, sbuf(true)),
                 entry(B_SURFACE_OPTICS, fs, sbuf(true)),
+                entry(B_GLASS_BACKDROP, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 // unified camera-local 2D liquid SWE state (vertex + fragment for water displacement & shading)
                 entry(B_LIQUID_STATE, vf, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 // unified camera-local 4-channel liquid phase memory (wet, film, foam, strand)
@@ -7502,6 +7506,7 @@ impl LookGpu {
                 l18,
                 l19, // (stage N2) the shop fronts
                 wgpu::BindGroupEntry { binding: B_SURFACE_OPTICS, resource: lighting.surface_optics.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: B_GLASS_BACKDROP, resource: wgpu::BindingResource::TextureView(lighting.glass_backdrop.as_ref().unwrap_or(&sky.lamp_map_view)) },
                 wgpu::BindGroupEntry { binding: B_ATMO_VIEW, resource: wgpu::BindingResource::TextureView(sky.atmo_tables().0) },
                 wgpu::BindGroupEntry { binding: B_WINDOW_OPTICS, resource: optics.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: B_LAMP_MAP, resource: wgpu::BindingResource::TextureView(&sky.lamp_map_view) },
@@ -7676,6 +7681,30 @@ impl LookGpu {
         *self.lighting_bound.lock().unwrap() = b;
         crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 2);
         self.rebuild_main_bg();
+    }
+
+    /// A current-frame source for frosted transmission. Never sample the
+    /// render attachment in place. Only allocate when a layer requests frost.
+    pub(crate) fn glass_backdrop(&self, size: (u32,u32), format: wgpu::TextureFormat) -> Option<wgpu::TextureView> {
+        let need = self.optics_table.lock().unwrap().needs_backdrop();
+        let current = self.lighting_bound.lock().unwrap().glass_backdrop.clone();
+        if !need {
+            if current.is_some() { self.edit_lighting(|b,_| b.glass_backdrop = None); }
+            return None;
+        }
+        if current.as_ref().is_some_and(|v| {
+            let t = v.texture();
+            (t.width(), t.height()) == size && t.format() == format
+        }) { return current; }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("frosted glass background"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        self.edit_lighting(|b,_| b.glass_backdrop = Some(view.clone()));
+        Some(view)
     }
 
     /// Change some of bindings 12-18 (`f` edits the bound set) and rebuild once.

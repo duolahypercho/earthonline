@@ -1600,6 +1600,43 @@ fn lk_thin_glass_alpha(fv: f32, fss_luma: f32, absorption: f32, conserve: bool) 
     return clamp(1.0 - (1.0 - fv_t) * (1.0 - absorption), 0.04, 1.0);
 }
 
+// A film changes the light that passes through the pane, independently
+// of the coating's reflective faces. The backdrop predates all glass.
+@group(1) @binding(32) var op_backdrop: texture_2d<f32>;
+var<private> op_pane_row: u32;
+var<private> op_face_light: vec3f;
+
+fn op_film(c: vec4f, pixel: vec2f, transparent: bool) -> vec4f {
+    if (op_pane_row == 0u) { return c; }
+    let bits = u32(op_data[op_pane_row + 1u].w);
+    if (bits < 8u) { return c; }
+    let opacity = f32((bits >> 3u) & 255u) / 255.;
+    let frost = f32(bits >> 11u) / 255.;
+    let dye = op_data[op_pane_row + 3u].xyz;
+    let film = select(vec3f(0.36), dye, dye.x >= 0.) *
+        (look.hemi_sky.rgb + look.hemi_ground.rgb) * (0.5 / LK_PI);
+    if (!transparent) {
+        // A baked room has no separate background image to sample.
+        return vec4f(mix(c.rgb, film + op_face_light, opacity + (1. - opacity) * frost), c.a);
+    }
+    var through = vec3f(0.);
+    if (frost > 0.) {
+        let hi = vec2i(textureDimensions(op_backdrop)) - vec2i(1);
+        // Normalised tent, clamped to the current render viewport.
+        for (var y = -3; y <= 3; y++) {
+            for (var x = -3; x <= 3; x++) {
+                let xy = clamp(vec2i(pixel) + vec2i(x,y), vec2i(0), hi);
+                let weight = f32((4-abs(x)) * (4-abs(y))) / 256.;
+                through += textureLoad(op_backdrop, xy, 0).rgb * weight;
+            }
+        }
+    }
+    let a = saturate(c.a);
+    let covered = a + (1.-a) * (opacity + (1.-opacity) * frost);
+    let back = film * opacity + through * (frost * (1.-opacity));
+    return vec4f((c.rgb * a + back * (1.-a)) / max(covered, 1e-6), covered);
+}
+
 fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: vec3<f32>, object: u32) -> vec4<f32> {
     var s = s_in; // sky
 // sf:PALACE_LAGOON+
@@ -1799,6 +1836,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     let op_row = op_at(world, op_window, op_car, (m.flags & F_GLASS) != 0u);
     let op_reflect = op_reflects(op_row, op_front);
+    op_pane_row = select(0u, op_row, (m.flags & F_GLASS) != 0u || op_car.y >= 4u);
     if (op_row != 0u) {
         let op = op_data[op_row + 2u];
         let tint = op_data[op_row + 3u].xyz;
@@ -5002,6 +5040,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:MICRO_SHADOW+
     lk_mat_ao = 1.0; // (`--micro-shadow`) the next surface sets its own
 // sf:end
+    op_face_light = (direct_s + indirect_s) * (1. - lk_fog_out);
     // RT_GI_HOOK
     return vec4<f32>(lit, alpha);
 }

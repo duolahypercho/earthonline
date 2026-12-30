@@ -130,11 +130,23 @@ pub(crate) fn validate(layer: &Layer) -> Result<()> {
         }
         if let Some((Reach::Object, id)) = scope.of {
             let t = target(id)?;
-            for field in ["tint", "reflect", "sides"] {
+            for field in ["tint", "reflect", "sides", "frost", "opacity"] {
                 ensure!(
                     !(e.values.contains_key(&format!("{RECORD}.{field}"))
                         && e.values.contains_key(&format!("{WINDOW}.{field}"))),
                     "{text}: specify {field} in only one optical record"
+                );
+            }
+            if let Some(crate::material_record::Value::Vector(uv)) =
+                e.values.get("surface/optics.uv")
+            {
+                ensure!(
+                    matches!(t, Target::Car { .. }),
+                    "{text}: UV patches need a car pane or mirror"
+                );
+                ensure!(
+                    uv.len() == 4 && (uv[0] as f32) < uv[2] as f32 && (uv[1] as f32) < uv[3] as f32,
+                    "{text}: expected [u_min, v_min, u_max, v_max] with positive area"
                 );
             }
             // Window and car names are already canonical map keys. Numeric box
@@ -194,6 +206,21 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(s.check_layer(own).is_ok(), value != "outside");
+        }
+        for (id, rect, ok) in [
+            ("car/player/front-left", [0., 0., 0.25, 0.4], true),
+            ("car/player/front-left", [0., 0., 0., 1.], false),
+            ("car/player/front-left", [0., 0., 1.1, 1.], false),
+            ("window/12345", [0., 0., 0.25, 0.4], false),
+        ] {
+            let own = Layer {
+                at: serde_json::from_value(serde_json::json!({
+                    (format!("object/{id}")):{"surface/optics.uv":rect,"surface/optics.opacity":1.0}
+                }))
+                .unwrap(),
+                ..Default::default()
+            };
+            assert_eq!(s.check_layer(own).is_ok(), ok);
         }
         let mut many = Layer::default();
         for key in 1..=4096 {
