@@ -480,17 +480,18 @@ pub(crate) fn apply_feature_overrides_with(
         }
     }
     if let Some(v) = f.street_trees {
+        // A saved choice overrides the launcher's defaults. Explicit switches still win.
+        let raw = &raw[crate::measured::inserted_count(raw)..];
         if !cli_has_any(raw, &["--street-trees", "--no-street-trees", "--tree-keep", "--no-tree-keep", "--tree-sizes", "--no-tree-sizes", "--tree-species", "--no-tree-species", "--tree-basins", "--no-tree-basins"]) {
             args.props2.tree_keep = v;
             args.props2.tree_sizes = v;
             args.props2.tree_species = v;
             args.props2.tree_basins = v;
         }
-        // (`--inventory-trees`, opt-in) the preset's street trees off take it off; on leaves it as given.
+        // Disabling the group suppresses its implicit inventory and walk clearance.
         if !v && !cli_has_any(raw, &["--street-trees", "--no-street-trees", "--inventory-trees", "--no-inventory-trees"]) {
             args.props2.inventory_trees = false;
         }
-        // (`--tree-walk-room`, opt-in) the same.
         if !v && !cli_has_any(raw, &["--street-trees", "--no-street-trees", "--tree-walk-room", "--no-tree-walk-room"]) {
             args.props2.tree_walk_room = false;
         }
@@ -3904,6 +3905,44 @@ mod tests {
         let before = format!("{play_args:?}");
         apply_play_settings(&Settings::default(), &line(&["--play"]), &mut play_args);
         assert_eq!(format!("{play_args:?}"), before);
+    }
+
+    #[test]
+    fn saved_street_trees_disable_inserted_walk_room_but_preserve_explicit_choices() {
+        crate::switch_census::isolated_test("ui::tests::saved_street_trees_disable_inserted_walk_room_but_preserve_explicit_choices", || {
+            for preset in [None, Some("low"), Some("medium"), Some("high"), Some("hyper"), Some("maxCinematic")] {
+                let mut saved = Settings::default();
+                if let Some(tier) = preset {
+                    saved.apply_feature_preset(tier);
+                }
+                saved.features.street_trees = Some(false);
+                let trees = |words: &[&str], in_play: bool| {
+                    let raw = crate::measured::completed(&line(words)).unwrap();
+                    let mut args = crate::play::parse_play_for_test(&raw).unwrap();
+                    if in_play {
+                        apply_play_settings(&saved, &raw, &mut args);
+                    } else {
+                        apply_feature_overrides(&saved, &raw, &mut args, true);
+                    }
+                    let p = args.props2;
+                    (p.tree_keep, p.inventory_trees, p.tree_walk_room)
+                };
+                // A settings preview respects a stored override below the explicit switches.
+                let walk_room = |words: &[&str]| trees(words, false).2;
+                assert!(!walk_room(&["--play"]));
+                assert!(walk_room(&["--play", "--tree-walk-room"]));
+                assert!(walk_room(&["--play", "--street-trees"]));
+                assert!(!walk_room(&["--play", "--street-trees", "--no-tree-walk-room"]));
+                assert_eq!(trees(&["--play"], false), (false, false, false), "{preset:?}");
+                // Older presets wrote false without a player choice. They cannot change the play map.
+                let play = |words: &[&str]| trees(words, true);
+                assert_eq!(play(&["--play"]), (true, true, true), "{preset:?}");
+                assert_eq!(play(&["--play", "--no-street-trees"]), (false, false, false), "{preset:?}");
+                assert_eq!(play(&["--play", "--no-tree-walk-room"]), (true, true, false), "{preset:?}");
+                assert_eq!(play(&["--play", "--no-tree-walk-room", "--tree-walk-room"]), (true, true, true));
+                assert_eq!(saved.features.street_trees, Some(false));
+            }
+        });
     }
 
     #[test]
