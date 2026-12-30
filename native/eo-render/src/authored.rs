@@ -1646,7 +1646,7 @@ impl Uv0HeroLibrary {
     pub fn insert_mesh(
         &mut self,
         key: impl Into<String>,
-        mesh: eo_assets::park_models::ParkAssetMesh,
+        mut mesh: eo_assets::park_models::ParkAssetMesh,
         thin_sheet: bool,
         materials: &mut MaterialTable,
     ) -> &Uv0HeroAsset {
@@ -1654,7 +1654,10 @@ impl Uv0HeroLibrary {
         let mut mat_ids = Vec::with_capacity(mesh.materials.len());
         let mut double_sided = Vec::with_capacity(mesh.materials.len());
         let mut uses_uv0 = false;
-        for (idx, mat) in mesh.materials.iter().enumerate() {
+        for idx in 0..mesh.materials.len() {
+            crate::indoor_finish::straighten_paint(&mut mesh, idx);
+            crate::indoor_finish::finish_paint(&mut mesh, idx);
+            let mat = &mesh.materials[idx];
             let id = self.register_material(&key, idx, mat, materials);
             if materials.gpu.get(id as usize).is_some_and(|g| g.flags & F_UV0_MAPS != 0) {
                 uses_uv0 = true;

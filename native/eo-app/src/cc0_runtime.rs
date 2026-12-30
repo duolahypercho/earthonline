@@ -466,7 +466,8 @@ impl Uv4kSpec {
 /// material slot, preserving `AlphaMode::Mask` dilation and scalar fallbacks identically to
 /// `Uv0HeroLibrary::register_material`.
 pub fn decode_glb_uv4k_rgba(spec: &GlbUv4kSpec) -> anyhow::Result<(usize, Vec<u8>, Vec<u8>, Vec<u8>)> {
-    let mesh = eo_assets::park_models::load_glb_verified(&spec.glb_path, spec.glb_bytes, &spec.glb_sha256)?;
+    let mut mesh = eo_assets::park_models::load_glb_verified(&spec.glb_path, spec.glb_bytes, &spec.glb_sha256)?;
+    eo_render::indoor_finish::finish_paint(&mut mesh, spec.material_index);
     let mat = mesh
         .materials
         .get(spec.material_index)

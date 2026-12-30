@@ -399,7 +399,7 @@ pub fn hero_uv4k_specs(
                 glb_bytes: len,
                 glb_sha256: sha.to_string(),
                 material_index: idx,
-                content_digest: format!("{sha}|slot{canon_idx}|a{}", u8::from(has_alpha)),
+                content_digest: format!("{sha}|slot{canon_idx}|a{}{}", u8::from(has_alpha), eo_render::indoor_finish::paint_recipe(mat)),
                 cache_id: format!("{stem}-{key}-s{canon_idx}"),
                 has_alpha,
             });
