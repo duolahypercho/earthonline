@@ -567,6 +567,7 @@ pub(super) fn profiles() -> Result<Value> {
         profiles.insert(tier.name(), profile(&start)?);
     }
     let mut needs: BTreeMap<_, _> = measured::rows().filter(|(_, needs)| !needs.is_empty()).copied().collect();
+    needs.insert("car-map-header", &["car-hud"]);
     needs.insert("arbor2", &["arbor"]);
     needs.insert("arbor-fit", &["arbor", "arbor2"]);
     needs.insert("wire-gauge", &["wires"]);
@@ -3336,9 +3337,14 @@ mod tests {
             assert_eq!(p["trial"]["resolved"][name], true, "{name} did not reach the world trial");
         }
         assert_eq!(p["bare"]["quality"], "medium");
+        assert_eq!(launch["prerequisites"]["car-map-header"], json!(["car-hud"]));
         for mode in ["play", "connected", "capture", "shared"] {
             assert_eq!(p[mode]["resolved"]["car-hud"], true, "{mode}");
+            assert_eq!(p[mode]["resolved"]["car-map-header"], true, "{mode}");
         }
+        let footer = profile(&["--play".into(), "--no-car-map-header".into()]).unwrap();
+        assert_eq!(footer["resolved"]["car-map-header"], false);
+        assert_eq!(footer["resolved"]["car-hud"], true);
         for mode in ["play", "low", "medium", "high", "hyper", "trial"] {
             assert_eq!(p[mode]["resolved"]["npc-voice"], false, "{mode}");
             assert_eq!(p[mode]["resolved"]["npc-llm-mind"], false, "{mode}");

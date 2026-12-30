@@ -1660,7 +1660,7 @@
     ],
     "owner": "eo-ui",
     "decision": "conditional",
-    "condition": "The driving HUD shows a minimap. A route adds the next turn and distance.",
+    "condition": "The car HUD (car-hud) is enabled and shows a minimap. A route adds the next turn and distance.",
     "reason": "Keep the map fixed when navigation or health changes. The driver can restore the footer with --no-car-map-header or the live car/drive.car_map_header setting.",
     "test": "native/eo-ui/src/lib.rs#driving_header_keeps_the_map_fixed_and_only_gives_directions_for_a_route"
   },
