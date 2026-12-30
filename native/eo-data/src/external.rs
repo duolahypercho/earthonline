@@ -129,6 +129,18 @@ impl Set {
         }
     }
 
+    /// Skip an optional pack only when the default directory is absent.
+    /// Keep overrides, broken links and incomplete installs for the loader
+    /// to diagnose, even when they do not contain a readable manifest.
+    pub fn installed(&self, var: Option<OsString>, repo_root: Option<&Path>) -> Option<PathBuf> {
+        let explicit = var.as_ref().is_some_and(|v| !v.is_empty());
+        let root = self.resolve(var, repo_root)?;
+        if !explicit && matches!(root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return None;
+        }
+        Some(root)
+    }
+
     /// Where a file that a record names by its repository path is read from: one under
     /// `external/<dir>/` in this set's folder this run (None: nowhere), any other in the repository.
     pub fn file(&self, repo_root: &Path, rel: &str) -> Option<PathBuf> {

@@ -87,7 +87,8 @@ enum View {
 enum Step {
     Wait { s: f64 },
     Turn { heading: f64, #[serde(default)] pitch: f64, s: f64 },
-    Walk { to: [f64; 2], #[serde(default = "pace")] pace: f64, view: Option<View>, #[serde(default)] jog: bool },
+    /// `pitch`: where one looks on the way, degrees up (down a stair: at the steps).
+    Walk { to: [f64; 2], #[serde(default = "pace")] pace: f64, view: Option<View>, #[serde(default)] jog: bool, pitch: Option<f64> },
     Use {},
     Car {},
     Ticket {},
@@ -611,8 +612,11 @@ impl Foot {
                 done = self.step_s >= *s;
                 input.handbrake = driving;
             }
-            Some(Step::Walk { to, pace, view, jog }) => {
+            Some(Step::Walk { to, pace, view, jog, pitch }) => {
                 input.sprint = *jog;
+                if let Some(pitch) = pitch {
+                    self.goal.1 = -pitch.to_radians();
+                }
                 if let Some(view) = view {
                     self.third = matches!(view, View::Third);
                 }
@@ -830,6 +834,11 @@ impl Foot {
         };
         // (the compass turns with the picture: in a car the body's own look stands still)
         ([p.x, p.z], f64::from(self.camera(1000.0).yaw), kmh)
+    }
+
+    /// The rail car the body is in, and where it takes it to be.
+    pub(super) fn rides(&self) -> Option<(u64, DVec3)> {
+        self.player.aboard.as_ref().map(|a| (a.car.id, a.car.origin))
     }
 
     /// The first walk that stood still or step that could not be played.

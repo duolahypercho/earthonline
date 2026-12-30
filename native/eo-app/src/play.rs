@@ -2151,6 +2151,7 @@ pub fn play_tier(tier: &mut crate::quality::Switches) -> Result<()> {
 const ROUND3: (&str, &str) = ("--play-round3", "--no-play-round3");
 
 pub fn play_look_defaults(raw: &[String], a: &mut Args, g: &mut PlayGlobals) {
+    g.people_motions = Some(a.people_motions);
     play_look_defaults_with(a, g, &mut |on, off, group| match group {
         Some(grp) if grp == ROUND3 => group_flag_default(raw, on, off, grp.0, grp.1, false),
         Some((g_on, g_off)) => group_flag_default(raw, on, off, g_on, g_off, true),

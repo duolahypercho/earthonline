@@ -148,6 +148,9 @@ mod tests {
             ("portal", Kind::Arcade, portal_lights),
             ("gallery", Kind::Room, pavilion_gallery_2f_lights),
         ];
+        // (the arcade's list also has the hall's lamps, of another kind, while the hall is on)
+        let _hall = crate::ferry_building::tests::PASSES.lock().unwrap_or_else(|e| e.into_inner());
+        crate::features::set_ferry_interior(false);
         let _g = crate::plaza::tests::PLAZA_ARCH_SWITCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::features::set_corridor_plaza_arch(true);
         crate::features::set_ferry_architecture(true);

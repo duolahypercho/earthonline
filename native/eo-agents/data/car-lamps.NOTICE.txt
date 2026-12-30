@@ -2,4 +2,4 @@ Car lamp photometry and colour records (eo-agents car_lamps.rs; Docs/CAR-MATERIA
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: 64335c6b41ea1d1c47529a863ac432c0327677b97c3faac3770de431ff863b1d (car-lamps.json)
+Output sha256: 133b199852e187dc0e6a5ac9e2bfa9b3753517807ad0065b68e872862c024a99 (car-lamps.json)

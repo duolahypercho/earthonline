@@ -1328,11 +1328,13 @@ pub struct SubwayRoster {
     start_clear: eo_agents::platform_riders::StartClear,
 }
 
-/// The same verified resident roster serves commuters and station staff.
+/// The same verified resident roster serves commuters and station staff. The
+/// player's own character is not in it; empty without residents.
 pub(crate) fn commuter_pool(lib: &Library) -> Vec<(usize, u32)> {
     (0..lib.meta.resident_count())
         .filter_map(|key| lib.meta.resident_pool(key))
         .map(|pool| (pool, lib.meta.people_models[pool]))
+        .filter(|&(_, model)| model != lib.meta.player_model)
         .collect()
 }
 
@@ -1547,10 +1549,10 @@ impl SubwayRoster {
                 }).collect()
             })
         });
-        if lib.meta.resident_count() == 0 {
+        let pool = commuter_pool(lib);
+        if pool.is_empty() {
             return;
         }
-        let pool = commuter_pool(lib);
         let mo = &lib.meta.motion;
         out.reserve(self.routes.len() + 12);
 

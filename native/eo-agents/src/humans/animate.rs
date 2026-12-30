@@ -785,4 +785,3 @@ fn people_alive_loops_start_and_end_in_the_idle_pose() {
     let foot = |p: f32| living_pose(&sk, crate::CLIP_IDLE, 0., life(3, p))[49].transform_point3(sk.pos[49]);
     assert!((foot(0.5).x - foot(0.0).x - 0.17).abs() < 0.01 && foot(0.26).y > foot(0.0).y + 0.02);
 }
-

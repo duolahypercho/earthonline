@@ -5,14 +5,16 @@
 //! `--gltf-maps` cooks the vehicles' glTF materials and maps (`--car-detail`: the far bodies);
 //! `--replace PATH_IN_TREE=FILE` cooks FILE in place of a vehicle file (never cached).
 
+mod characters;
+
 use anyhow::{Context, Result, bail, ensure};
 use eo_agents::catalog::AgentsJs;
 use eo_agents::feed::player_body;
-use eo_agents::library::{CookOptions, Library, PeopleSource};
+use eo_agents::library::{CookOptions, Library};
 use eo_agents::{LODS, NO_MESH};
 use eo_sim::consts::{PRESENTED_LENGTH, PRESENTED_WIDTH};
 use eo_sim::output::{KIND_BUS, KIND_SEDAN, KIND_TAXI, KIND_TRUCK};
-use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
+use glam::{Vec2, Vec3, Vec3Swizzles};
 use serde_json::{Value, json};
 
 fn mesh_bounds(lib: &Library, model: u32, lod: usize, scale: f32) -> Option<(Vec3, Vec3)> {
@@ -64,9 +66,8 @@ fn model_measurements(
 }
 
 fn scale_report(lib: &Library) -> Result<()> {
-    let avatar = player_body(lib, [0.0; 3], 0.0, 0.0, 0.0, 0.0).context(
-        "scale report requires the playable avatar; install external/metahuman-actor or metahuman-crowd",
-    )?;
+    let avatar = player_body(lib, [0.0; 3], 0.0, 0.0, 0.0, 0.0)
+        .context("scale report requires external/metahuman-actor or external/metahuman-crowd")?;
     let (min, max) = mesh_bounds(lib, avatar.model, 0, avatar.scale)
         .context("playable avatar has no indexed near mesh")?;
     let height = max.y - min.y;
@@ -150,15 +151,9 @@ fn main() -> Result<()> {
             _ => bail!("unknown argument {arg}"),
         }
     }
-    // today's cast: the installed MetaHuman actor and residents, as a launch finds them
-    let people = PeopleSource::MetaHuman;
-    let mut lib = Library::load_replacing(&paths.repo_root, cache.as_deref(), &people, opts, &replaced)?;
-    if let Some(root) = eo_data::external::METAHUMAN_ACTOR.root().filter(|p| p.join("cast.json").is_file()) {
-        lib = lib.with_metahuman_actor(&root)?;
-    }
-    if let Some(root) = eo_data::external::METAHUMAN_CROWD.root().filter(|p| p.join("cast.json").is_file()) {
-        lib = lib.with_local_crowd(&root, eo_agents::PortraitHair::Source, false, None)?;
-    }
+    let packs = characters::Packs::discover(&paths.repo_root)?;
+    let lib = Library::load_replacing(&paths.repo_root, cache.as_deref(), &packs.source(), opts, &replaced)?;
+    let lib = packs.attach(lib)?;
     if measure {
         return scale_report(&lib);
     }

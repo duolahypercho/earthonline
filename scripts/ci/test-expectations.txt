@@ -120,6 +120,10 @@ fails      eo-structures  test:integration  joins::full_city_highways_and_bridge
 fails      eo-structures  test:integration  joins::the_joins_rescue_what_they_should_lose_nothing_and_leave_the_street_no_worse  # no carriageway at the Saint Charles Avenue probe
 fails      eo-structures  test:integration  real_data::the_city_meshes_clear_their_crossings_stand_off_paving_and_meet_their_streets  # no structure over the Eisenhower Highway crossing of chain 107
 
+# An open fault on every machine (the owner's choice, 2026-12-28): to be fixed with US plates
+# in the five studio cars, not left.
+fails      eo-agents      test:integration  car_decals::sticker_frames_lie_on_their_bodies  # five studio cars have plates of European size, not 12 x 6 in
+
 # Open faults on the runner that pass on the Mac (the owner's choice, 2026-12-25): to be
 # fixed, not left. The Linux game may really load the station on another layout.
 fails      eo-app         bin:eo-app        station::tests::listed_lamps_once_marks_the_installed_stations_tubes_and_nothing_else  # the station art was built on another layout than this deck's
@@ -144,6 +148,7 @@ needs-gpu  eo-render  test:integration  agents::a_car_casts_a_sun_shadow_and_peo
 needs-gpu  eo-render  test:integration  agents::a_car_in_a_bore_is_lit_by_the_bore_not_the_sun
 needs-gpu  eo-render  test:integration  agents::a_creature_is_skinned_from_its_own_clips_and_culled_in_its_own_tiers
 needs-gpu  eo-render  test:integration  agents::automotive_profile_is_local_to_one_car
+needs-gpu  eo-render  test:integration  agents::fitted_closeup_crowd_respects_the_lens_and_keeps_its_caster
 needs-gpu  eo-render  test:integration  agents::wheel_finish_changes_both_axles_and_only_the_wheel_areas
 needs-gpu  eo-render  test:integration  agents::car_contact_darkens_the_street_at_the_car_alone
 needs-gpu  eo-render  test:integration  agents::car_detail_draws_a_far_body_and_keeps_more_near_cars_whole
@@ -158,6 +163,7 @@ needs-gpu  eo-render  test:integration  authored::each_pixel_resolves_its_own_ob
 needs-gpu  eo-render  test:integration  authored::model_and_footprint_are_exclusive_and_lod_follows_the_js_radii
 needs-gpu  eo-render  test:integration  agent_solid::solid_depth_first_draws_the_same_bytes
 needs-gpu  eo-render  test:integration  agent_solid::solid_depth_first_follows_the_dents
+needs-gpu  eo-render  test:integration  car_decals::car_decals_parcel_brands_follow_the_paint
 needs-gpu  eo-render  test:integration  car_decals::car_decals_reach_the_cars_own_module
 needs-gpu  eo-render  test:integration  car_decals::car_decals_reach_the_mixed_module
 needs-gpu  eo-render  test:integration  car_decals::car_decals_reach_the_play_look

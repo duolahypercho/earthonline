@@ -95,13 +95,19 @@ pub(super) fn vertex_tag(lib: &Library, v: &AgentVertex, uses_tiles: bool) -> u8
 fn shader(residents: bool) -> String {
     let shared = crate::wgsl!("wardrobe.wgsl");
     let mut src = String::new();
+    let own = |text: &str| {
+        text.replace("CLOSET_", "RT_CLOSET_")
+            .replace("PEOPLE_CLOTH_", "RT_PEOPLE_CLOTH_")
+            .replace("cloth_line_city", "rt_cloth_line_city")
+            .replace("resident_dye", "rt_resident_dye")
+    };
     if residents {
         let palette = shared.split_once("fn cloth_line(").expect("wardrobe palette").0;
-        src.push_str(&palette.replace("CLOSET_", "RT_CLOSET_"));
+        src.push_str(&own(palette));
         let resident = &shared[shared.find("fn resident_dye(").expect("resident fabric section")..];
         // Rays have the base dye but lack neutral surface coordinates.
         let dye = resident.split_once("fn resident_fabric(").expect("raster pattern section").0;
-        src.push_str(&dye.replace("CLOSET_", "RT_CLOSET_").replace("resident_dye", "rt_resident_dye"));
+        src.push_str(&own(dye));
         src.push_str(&format!("\nconst RT_RESIDENT_TOP: u32 = {RESIDENT_TOP}u;\nconst RT_RESIDENT_BOTTOM: u32 = {RESIDENT_BOTTOM}u;\n"));
     }
     src.push_str(r#"
