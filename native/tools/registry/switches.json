@@ -82311,6 +82311,45 @@
    "status": []
   },
   {
+   "feature": "surface-optics",
+   "on": "--surface-optics",
+   "off": "--no-surface-optics",
+   "form": "both",
+   "stream": "CA",
+   "stream_by": "name",
+   "crates": [
+    "eo-app",
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-app/src/play/live/settings.rs",
+    "native/eo-render/src/rt_mirror.rs",
+    "native/eo-render/src/surface_optics.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "5aa34da9",
+   "parser": {
+    "--surface-optics": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    },
+    "--no-surface-optics": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "surface-relief",
    "on": "--surface-relief",
    "off": "--no-surface-relief",
@@ -85415,6 +85454,44 @@
      "ui": "accepted"
     },
     "--no-tree-variety": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "tree-volume",
+   "on": "--tree-volume",
+   "off": "--no-tree-volume",
+   "form": "both",
+   "stream": "VG",
+   "stream_by": "name",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/props.rs",
+    "native/eo-app/src/switches.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2026-12-29",
+   "added_commit": "c09eb0a2",
+   "parser": {
+    "--tree-volume": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "unknown",
+     "ui": "accepted"
+    },
+    "--no-tree-volume": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",

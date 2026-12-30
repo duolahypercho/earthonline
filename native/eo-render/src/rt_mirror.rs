@@ -47,7 +47,8 @@ const PROBE_AT: usize = 16;
 /// reflections in front of them read as flat black glass.
 pub fn launched_in(args: &[String]) -> bool {
     crate::facade::given_switch(args, "--car-sharp-reflections", "--no-car-sharp-reflections")
-        .unwrap_or_else(|| crate::facade::last_switch(args, "--car-full", "--no-car-full"))
+        .or_else(|| crate::facade::given_switch(args, "--car-full", "--no-car-full"))
+        .unwrap_or_else(|| crate::facade::last_switch(args, "--surface-optics", "--no-surface-optics"))
 }
 
 #[cfg(test)]

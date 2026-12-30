@@ -211,12 +211,18 @@ pub const SURFACE_TAG_RUBBER_PLASTIC: u32 = eo_assets::material_tags::SurfaceTag
 /// The four substrate bits are full. Encode brushing on bare metal with
 /// lens index 3, unused by red, amber and green (indices 0..=2).
 const P_BRUSHED_FINISH: u32 = 3 << P_LENS_SHIFT;
+// Only interpreted on non-lens materials. Lenses retain both index bits.
+const P_MIRROR_FINISH: u32 = 2 << P_LENS_SHIFT;
+pub const SURFACE_TAG_MIRROR: u32 = SURFACE_TAG_BARE_METAL | 0x20;
 pub const SURFACE_TAG_BRUSHED_METAL: u32 = SURFACE_TAG_BARE_METAL | 0x10;
 
 /// Parse a glTF material's semantic `:tag` suffix (e.g. `lamp_painted_metal:painted-metal`,
 /// `lamp_collar:bronze:aged`, `patio_umbrella_canvas:fabric`) into its surface tag
 /// via the shared Earth-wide `eo_assets::material_tags` registry.
 pub fn surface_tag_for_material(name: &str) -> u32 {
+    if crate::surface_optics::enabled() && eo_assets::material_tags::is_mirror(name) {
+        return SURFACE_TAG_MIRROR;
+    }
     if crate::finish::is_brushed(name) {
         return SURFACE_TAG_BRUSHED_METAL;
     }
@@ -231,7 +237,7 @@ pub fn wear_tier_for_material(name: &str) -> u32 {
 
 /// Encode the substrate in bits 28..31 and the optional brushed finish in bits 24..25.
 pub const fn surface_tag_flags(tag: u32) -> u32 {
-    let finish = if tag == SURFACE_TAG_BRUSHED_METAL { P_BRUSHED_FINISH } else { 0 };
+    let finish = if tag == SURFACE_TAG_BRUSHED_METAL { P_BRUSHED_FINISH } else if tag == SURFACE_TAG_MIRROR { P_MIRROR_FINISH } else { 0 };
     ((tag & 0xf) << P_SURFACE_TAG_SHIFT) | finish
 }
 
@@ -240,6 +246,8 @@ pub const fn surface_tag_of(flags: u32) -> u32 {
     let tag = (flags >> P_SURFACE_TAG_SHIFT) & 0xf;
     if tag == SURFACE_TAG_BARE_METAL && flags & P_BRUSHED_FINISH == P_BRUSHED_FINISH {
         SURFACE_TAG_BRUSHED_METAL
+    } else if tag == SURFACE_TAG_BARE_METAL && flags & (P_LENS | P_BRUSHED_FINISH) == P_MIRROR_FINISH {
+        SURFACE_TAG_MIRROR
     } else {
         tag
     }
@@ -1485,6 +1493,10 @@ impl PropLibrary {
             h.update(b"sprig-cover");
             h.update(include_bytes!("canopy.rs"));
             h.update(include_bytes!("canopy/sprig_cover.rs"));
+        }
+        if crate::props_lib2::tree_volume::enabled() {
+            h.update(b"tree-volume");
+            h.update(include_bytes!("props_lib2/tree_volume.rs"));
         }
         if eo_props::survey_models::natural_leaves() {
             h.update(b"natural-leaves-v1");

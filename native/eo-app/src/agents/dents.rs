@@ -86,7 +86,7 @@ pub struct DentCars {
     /// Each one's block: (its revision, the body it was made for, its scuffs' paints as found,
     /// the block).
     blocks: HashMap<u64, (u16, u32, u64, Vec<[u32; 4]>)>,
-    /// The cars to find besides (one_car.rs), by record key.
+    /// The cars to find besides (one_car.rs), sorted by record key.
     pub watched: Vec<u64>,
     /// This frame's marked and watched cars, by record key and current draw index.
     found: Vec<(u64, usize)>,
@@ -143,7 +143,7 @@ impl DentCars {
     /// paint of each that a record's entry was with.
     pub fn see<'a>(&mut self, cars: impl Iterator<Item = (u64, usize, &'a GpuAgent)>) {
         for (key, i, a) in cars {
-            if self.records.contains_key(&key) || self.watched.contains(&key) {
+            if self.records.contains_key(&key) || self.watched.binary_search(&key).is_ok() {
                 self.found.push((key, i));
             }
             if key != WORLD_KEY && self.records.values().any(|r| r.hits.iter().any(|h| h.other == Some(key))) {

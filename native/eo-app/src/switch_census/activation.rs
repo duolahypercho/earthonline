@@ -408,6 +408,9 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         ("verge-bark", plants.verge_bark),
         ("world-defaults", last_switch_in(raw, "world-defaults") == Some(true)),
         ("interior-light", eo_render::room_base::requested(raw)),
+        // This flag selects the enhanced treatment. Individual material
+        // settings already work without it.
+        ("surface-optics", last_switch_in(raw, "surface-optics") == Some(true)),
         ("mirrored-windows", eo_render::mirrored_windows::asked(raw)),
         ("stable-light-list", eo_render::light_list::selected(raw.iter())),
     ] {
@@ -610,6 +613,7 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("props2", &["props"]);
     needs.insert("plant-pictures", &["props", "tree-impostors"]);
     needs.insert("park-tree-pictures", &["props2", "tree-impostors"]);
+    needs.insert("tree-volume", &["props2"]);
     needs.insert("leaf-light", &["props2"]);
     needs.insert("natural-leaves", &["props"]);
     needs.insert("photoreal-trees", &["props2"]);
@@ -2289,6 +2293,36 @@ mod tests {
     }
 
     #[test]
+    fn tree_volume_and_surface_optics_report_the_selected_treatment() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::tree_volume_and_surface_optics_report_the_selected_treatment", || {
+            for mode in ["--play", "--play-look"] {
+                for (flags, volume, optics, mirrors) in [
+                    ("", false, false, false),
+                    ("--tree-volume --surface-optics", true, true, true),
+                    ("--no-props --tree-volume --surface-optics --no-mirrored-windows", false, true, false),
+                    ("--no-props2 --tree-volume --no-surface-optics --mirrored-windows", false, false, true),
+                    ("--tree-volume --no-tree-volume --surface-optics --no-surface-optics", false, false, false),
+                ] {
+                    let start: Vec<String> = std::iter::once(mode).chain(flags.split_whitespace()).map(String::from).collect();
+                    let report = profile(&start).unwrap();
+                    let mut raw = measured::launch_line(&start, || false).unwrap_or_else(|| start.clone());
+                    let args = if mode == "--play" {
+                        crate::play::census_start(&mut raw).unwrap().0
+                    } else {
+                        crate::parse_args_from(&raw).unwrap()
+                    };
+                    crate::configure_survey_foliage(&args).unwrap();
+                    let actual = eo_render::props_lib2::tree_volume::enabled();
+                    assert_eq!(actual, volume, "{mode} {flags}");
+                    assert_eq!(report["resolved"]["tree-volume"], actual, "{mode} {flags}");
+                    assert_eq!(report["resolved"]["surface-optics"], optics, "{mode} {flags}");
+                    assert_eq!(report["resolved"]["mirrored-windows"], mirrors, "{mode} {flags}");
+                }
+            }
+        });
+    }
+
+    #[test]
     fn launch_foliage_matches_the_installed_survey_and_impostor_settings() {
         crate::switch_census::isolated_test("switch_census::activation::tests::launch_foliage_matches_the_installed_survey_and_impostor_settings", || {
             use eo_props::survey_models as models;
@@ -2313,6 +2347,7 @@ mod tests {
                         ("tree-impostors", trees::requested()), ("tree-impostor-shadow", trees::shadows()),
                         ("full-far-crowns", trees::full_far()), ("tree-screen-size", trees::by_size()),
                         ("plant-pictures", trees::plant_pictures::enabled()), ("park-tree-pictures", trees::park_pictures::enabled()),
+                        ("tree-volume", eo_render::props_lib2::tree_volume::enabled()),
                         ("leaf-light", eo_props::crown_light::enabled()),
                         ("natural-leaves", models::natural_leaves()), ("photoreal-trees", models::enabled()),
                         ("photoreal-impostors", bake::photoreal()), ("geometry-impostors", bake::geometry_impostors()),

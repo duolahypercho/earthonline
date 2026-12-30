@@ -1683,6 +1683,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::landmarks::accepts_flood(s) => {} // read by eo-render (landmarks.rs)
             s if eo_render::lamp_air::accepts(s) => {} // read by eo-render (lamp_air.rs)
             s if eo_render::cloud_form::accepts(s) => {} // read by eo-render (cloud_form.rs)
+            s if eo_render::surface_optics::SWITCHES.contains(&s) => {}
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
@@ -9697,6 +9698,15 @@ mod play_defaults_tests {
             let offsets = tri.map(signed);
             assert!(offsets.iter().all(|s| *s > street.width / 2.) || offsets.iter().all(|s| *s < -street.width / 2.), "{offsets:?}");
         }
+    }
+
+    #[test]
+    fn tree_volume_is_opt_in_and_reversible() {
+        let on = |flags: &[&str]| parse_full(&raw(flags)).unwrap().0.props2.tree_volume;
+        assert!(!on(&["--play"]));
+        assert!(on(&["--play", "--tree-volume"]));
+        assert!(!on(&["--play", "--tree-volume", "--no-tree-volume"]));
+        assert!(on(&["--bench", "--play-look", "--tree-volume"]));
     }
 
     #[test]

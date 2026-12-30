@@ -155,11 +155,19 @@ pub(crate) fn read(ctx: &GpuContext, texture: &wgpu::Texture, aspect: wgpu::Text
 /// The depth, the HDR colour, then every attachment, `after` frames past a cut to `cam`:
 /// with one, what the last camera did not see is drawn late.
 pub(crate) fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, after: u32) -> Vec<(Vec<u8>, usize)> {
+    draw_frame(ctx, r, cam, after, false)
+}
+
+pub(crate) fn frame_colour(ctx: &GpuContext, r: &Renderer, cam: &Camera, after: u32) -> Vec<u8> {
+    draw_frame(ctx, r, cam, after, true).swap_remove(0).0
+}
+
+fn draw_frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, after: u32, colour: bool) -> Vec<(Vec<u8>, usize)> {
     let texture = |format, usage| ctx.device.create_texture(&wgpu::TextureDescriptor {
         label: None, size: wgpu::Extent3d { width: SIZE.0, height: SIZE.1, depth_or_array_layers: 1 },
         mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
     });
-    let out = texture(wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    let out = texture(wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
     let depth = texture(crate::DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
     let (ov, dv) = (out.create_view(&Default::default()), depth.create_view(&Default::default()));
     let draw = |cam: &Camera| {
@@ -178,6 +186,7 @@ pub(crate) fn frame(ctx: &GpuContext, r: &Renderer, cam: &Camera, after: u32) ->
     r.rt_reflect.iter().for_each(|p| p.invalidate_lumen_history());
     r.rt_shadow.iter().for_each(|p| p.restart());
     (0..after).for_each(|_| draw(cam));
+    if colour { return vec![read(ctx, &out, wgpu::TextureAspect::All)]; }
     let hdr = r.look.hdr_target(SIZE.0, SIZE.1);
     let mut all = vec![read(ctx, &depth, wgpu::TextureAspect::DepthOnly), read(ctx, hdr.texture(), wgpu::TextureAspect::All)];
     for view in r.rt_composite.as_ref().expect("a traced city").gbuffer_views(SIZE) {

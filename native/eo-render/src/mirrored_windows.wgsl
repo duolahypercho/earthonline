@@ -135,7 +135,6 @@ fn mw_seen(pane: vec4f, bytes: vec2f, whole: vec2f, flags: u32, room: u32, row: 
     let qs = s + d * (dot(s, ng) / into);
     let qu = u + d * (dot(u, ng) / into);
     let f = max(wide * vec2f(abs(dot(qs, along)) + abs(dot(qu, along)), abs(qs.y) + abs(qu.y)), vec2f(0.0005));
-    let glass = rw_glass_at(rw_glass_kind(flags, room, office), group, facing);
 
     // the window: a ribbon or a curtain wall does not say where its panes are, and counts in the world's cells
     var front: SrFront; // (the shop's own front is not known to a ray)
@@ -151,6 +150,7 @@ fn mw_seen(pane: vec4f, bytes: vec2f, whole: vec2f, flags: u32, room: u32, row: 
         win.size = select(vec2f(3.6), bytes, located);
         win.lit = step(bh_r(win.lamp, 130u), look.rooms_work.x);
     }
+    let glass = rw_local(rw_glass_kind(flags, room, office), group, facing, p, win.key);
     let kind = win.kind;
 
     // what hangs in it: a home's own, an office's blind by the share people leave down
@@ -215,6 +215,17 @@ fn mw_seen(pane: vec4f, bytes: vec2f, whole: vec2f, flags: u32, room: u32, row: 
     let clear = 1.0 - frame.x;
     w.albedo = paint * frame.x + passed * inside * clear;
     w.light = lamp * (lit + glow) * glass.inside * glass.tint * clear;
+    let coating = op_at(p, win.key, vec2u(0u), true);
+    if (coating != 0u) {
+        let bits = u32(op_load(coating+1u).w);
+        let film = f32((bits >> 3u) & 255u) / 255.;
+        let frost = f32(bits >> 11u) / 255.;
+        let blocked = film + (1.-film) * frost;
+        let dye = op_load(coating+3u).xyz;
+        let backing = select(vec3f(0.36), dye, dye.x >= 0.);
+        w.albedo = mix(w.albedo, paint * frame.x + backing * clear, blocked);
+        w.light *= 1.-blocked;
+    }
     w.mirror = glass.refl * clear * frame.z;
     return w;
 }

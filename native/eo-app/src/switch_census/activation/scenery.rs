@@ -73,6 +73,7 @@ pub(super) fn apply(args: &Args, raw: &[String], values: &mut Values) {
         ("plant-pictures", p.plant_pictures),
         ("park-tree-pictures", p.park_tree_pictures),
         ("tree-shadow-detail", p.tree_shadow_detail),
+        ("tree-volume", p.tree_volume),
         ("leaf-light", p.leaf_light),
         ("prop-room-light", p.prop_room_light),
         ("leaf-glint", p.leaf_glint),

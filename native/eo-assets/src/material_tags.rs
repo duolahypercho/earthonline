@@ -452,13 +452,13 @@ fn match_substrate_token(tok: &str) -> Option<(SurfaceTag, Option<WearTier>)> {
             (SurfaceTag::PaintedMetal, None)
         }
         "metal" | "metallic" | "bare-metal" | "chrome" | "stainless" | "zinc" | "aluminum" | "aluminium"
-        | "galvanized" => (SurfaceTag::BareMetal, None),
+        | "galvanized" | "mirror" | "silvered-glass" => (SurfaceTag::BareMetal, None),
         "cast-iron" | "iron" | "steel" | "wrought-iron" => (SurfaceTag::CastIron, None),
         "bronze" | "brass" | "copper" => (SurfaceTag::BronzeCopper, None),
         "patina-bronze" | "aged-bronze" | "aged-copper" => (SurfaceTag::BronzeCopper, Some(WearTier::Aged)),
         "rusted-metal" | "rust" | "rusty-metal" | "corten" | "weathered-steel" | "oxidized-iron"
         | "rusted-iron" => (SurfaceTag::RustedMetal, Some(WearTier::Rusty)),
-        "emissive-glass" | "lamp-glass" | "glass" | "clear-glass" | "frosted-glass" | "window-glass" => {
+        "emissive-glass" | "lamp-glass" | "glass" | "clear-glass" | "frosted-glass" | "window-glass" | "glazing" | "window" => {
             (SurfaceTag::EmissiveGlass, None)
         }
         "glass-block" | "glassblock" => (SurfaceTag::GlassBlock, None),
@@ -551,8 +551,20 @@ pub fn parse_material_tags(name: &str) -> ParsedMaterialTags {
     }
 }
 
+/// A silvered face is opaque. Preserve the existing house mirror convention
+/// while avoiding substring matches on frames, housings and lights.
+pub fn is_mirror(name: &str) -> bool {
+    let parsed = parse_material_tags(name);
+    match parsed.substrate_token.as_deref() {
+        Some("mirror" | "silvered-glass") => true,
+        Some("chrome") => name.split(':').next().is_some_and(|base| base.eq_ignore_ascii_case("mirror")),
+        _ => name.eq_ignore_ascii_case("mirror"),
+    }
+}
+
 /// True when a glTF material should bind the global glass shader (`F_GLASS`).
 pub fn is_glass_material_name(name: &str, alpha_mode: AlphaMode) -> bool {
+    if is_mirror(name) { return false; }
     let parsed = parse_material_tags(name);
     if parsed.surface.is_glass() {
         return true;
@@ -650,6 +662,16 @@ mod tests {
 
     #[test]
     fn glass_and_bare_metal_helpers_preserve_existing_contracts() {
+        for name in ["mirror:chrome", "cabinet:mirror:clean", "lift:silvered-glass", "Mirror"] {
+            assert!(is_mirror(name));
+            assert!(!is_glass_material_name(name, AlphaMode::Blend));
+        }
+        for name in ["mirror_frame:chrome", "mirror housing", "mirror:wood", "mirror:glass"] {
+            assert!(!is_mirror(name));
+        }
+        for name in ["roof:glazing", "door:window:aged"] {
+            assert!(is_glass_material_name(name, AlphaMode::Opaque));
+        }
         assert_eq!(trailing_tag("window:glass@d8ecf4"), Some("glass"));
         assert!(is_glass_material_name("canopy:glass", AlphaMode::Opaque));
         assert!(is_glass_material_name("canopy:glass:clean", AlphaMode::Opaque));

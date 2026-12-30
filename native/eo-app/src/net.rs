@@ -827,6 +827,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::landmarks::accepts_flood(s) => {} // read by eo-render (landmarks.rs)
             s if eo_render::lamp_air::accepts(s) => {} // read by eo-render (lamp_air.rs)
             s if eo_render::cloud_form::accepts(s) => {} // read by eo-render (cloud_form.rs)
+            s if eo_render::mirrored_windows::SWITCHES.contains(&s) => {}
+            s if eo_render::surface_optics::SWITCHES.contains(&s) => {}
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)

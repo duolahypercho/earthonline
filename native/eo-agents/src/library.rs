@@ -681,6 +681,16 @@ impl Builder {
                     map.kind == eo_assets::material_extensions::MapKind::MetallicRoughness)));
                 bound = set.bind_named(name, &mut m, workshop).map(|b| (b, source));
             }
+            // VehicleMirror shares chrome's lighting role. Keep its slot even
+            // when the optional finish catalog is off. Preserve the file's
+            // factors, maps and pigment, and leave the finish family unset.
+            if bound.is_none()
+                && let Some(name) = b.material_names.get(i)
+                && crate::automotive::blender_slot(name).0 == "VehicleMirror"
+            {
+                let slot = crate::automotive::SLOTS.iter().position(|s| s.0 == "VehicleMirror").unwrap();
+                m.rough_flatten = ((slot + 1) << 11) as f32;
+            }
             let maps = b.extension_maps.get(i).map(Vec::as_slice).unwrap_or_default();
             let Some(p) = b.extensions.get(i).filter(|p| **p != Default::default() || !maps.is_empty()) else {
                 return self.bound_material(&m, bound);
@@ -3127,6 +3137,37 @@ mod tests {
         assert_eq!(lib.live_vertex_count(0, &mesh), 0);
         let broken = GpuMesh { first_index: u32::MAX, ..mesh };
         assert_eq!(lib.live_vertex_count(0, &broken), 0);
+    }
+
+    #[test]
+    fn vehicle_mirror_keeps_its_slot_without_finish_presets() {
+        let source = AgentMaterial {
+            flags: crate::vehicles::ROLE_CHROME << crate::vehicles::M_ROLE_SHIFT,
+            base: [0.45, 0.46, 0.47, 1.],
+            params: [0.03, 0.93, 0., 0.],
+            ..Default::default()
+        };
+        let body = CookedBody {
+            materials: vec![source; 3],
+            material_names: vec!["VehicleChrome".into(), "VehicleMirror".into(), "VehicleMirror@silvered-glass".into()],
+            ..Default::default()
+        };
+        for preset in [None, Some(crate::automotive::Bindings::default())] {
+            let mut builder = Builder { lib: Library::default(), mat_ids: HashMap::new() };
+            builder.body_with_presets(&body, preset);
+            let rows = &builder.lib.materials;
+            let slot = |m: &AgentMaterial| (m.rough_flatten.abs() as usize >> 11) & 63;
+            let mirror = crate::automotive::SLOTS.iter().position(|s| s.0 == "VehicleMirror").unwrap() + 1;
+            assert_ne!(slot(&rows[0]), mirror);
+            assert!(rows.len() > 1);
+            for m in &rows[1..] {
+                assert_eq!(slot(m), mirror);
+                if preset.is_none() {
+                    assert_eq!(m.base, source.base);
+                    assert_eq!(m.params, source.params);
+                }
+            }
+        }
     }
 
     /// `--sf-city-bus` as the play look cooks it: this checkout holds the new bus's files, and the
