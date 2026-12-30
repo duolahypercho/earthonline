@@ -5087,7 +5087,11 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             if (coded.params.w < 0. && ((u32(abs(coded.rough_flatten)) >> 11u) & 63u) == AG_SLOT_MIRROR) {
                 (*g).s.rough = AG_MIRROR_ROUGH;
                 k.cg = AG_MIRROR_R;
-                ag_silver = (*g).s.albedo * AG_MIRROR_R;
+                // The glass record already gives total silver reflectance.
+                // Keep the model's tint without applying its brightness twice.
+                let pigment = (*g).s.albedo;
+                let mirror_tint = pigment / max(max(pigment.r, max(pigment.g, pigment.b)), 1e-6);
+                ag_silver = mirror_tint * k.cg;
                 ag_dg_in = 0.0;
                 ag_dg_sun = 0.0;
                 // nor the far lamps' glints: on glass this smooth their widened lobe drew soft
