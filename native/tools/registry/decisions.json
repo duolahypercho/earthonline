@@ -353,9 +353,9 @@
       "arbor-fit"
     ],
     "owner": "eo-props",
-    "decision": "experimental",
-    "condition": "Compare the Valencia row with and without the fitted arbor models and confirm the owner’s play decision. Enable both --arbor and --arbor2 when the launch profile omits them.",
-    "reason": "Each surveyed taxon must keep its trunk and size range.",
+    "decision": "normal",
+    "condition": "Requires --arbor and --arbor2. Use --no-arbor-fit to restore the earlier fit.",
+    "reason": "Fitted tree variants keep the surveyed size range, trunk position and leaf scale.",
     "test": "native/eo-props/tests/arbor_fit.rs#the_fit_keeps_variety_histories_and_trunks_in_every_taxon"
   },
   {
@@ -3808,9 +3808,9 @@
       "fern-pinnae"
     ],
     "owner": "eo-render",
-    "decision": "experimental",
-    "condition": "Check a shaded bank at Stow Lake and confirm the owner’s play decision. The group switch --no-plant-detail overrides this setting in every renderer launch.",
-    "reason": "Small fronds need readable leaflets without filling the gaps.",
+    "decision": "normal",
+    "condition": "Use --no-fern-pinnae for the earlier fronds. --no-plant-detail disables all close plant details.",
+    "reason": "Sword ferns use the species leaflet size and count.",
     "test": "native/eo-render/src/props_lib2/vegetation_models.rs#sword_fern_pinnae_are_the_published_size_and_count"
   },
   {
@@ -5435,9 +5435,9 @@
       "ivy-albedo"
     ],
     "owner": "eo-render",
-    "decision": "experimental",
-    "condition": "Check sun and shade beside the lake and confirm the owner’s play decision. The group switch --no-plant-detail overrides this setting in every renderer launch.",
-    "reason": "The ivy uses its own authored leaf colour and must remain distinct from the supporting wall.",
+    "decision": "normal",
+    "condition": "Use --no-ivy-albedo to disable the authored leaf color. --no-plant-detail disables all close plant details.",
+    "reason": "Woodland ivy reads its own leaf color from the ground plant table.",
     "test": "native/eo-render/src/props_lib2/conservatory_models/verge_life.rs#ivy_albedo_leaves_take_the_table_row"
   },
   {
@@ -8666,9 +8666,9 @@
       "plant-detail"
     ],
     "owner": "eo-landmarks",
-    "decision": "optional",
-    "condition": "Use --no-plant-detail to disable the whole group. It takes precedence over any individual request, in either order.",
-    "reason": "This reports whether any of the seven close plant settings is active. Select each part by name.",
+    "decision": "conditional",
+    "condition": "Active when at least one close plant detail is on. --no-plant-detail takes precedence over all individual requests in either order.",
+    "reason": "The group reports the union of its seven members. Fresh play selects fern leaflets, ivy color and bark on roots and logs. The other four remain optional.",
     "test": "native/eo-app/src/switch_census/activation.rs#the_seven_trials_and_plant_disables_reach_each_client_renderer"
   },
   {
@@ -11622,9 +11622,9 @@
       "tree-walk-room"
     ],
     "owner": "eo-props",
-    "decision": "experimental",
-    "condition": "Measure the six Valencia trees and the clear walking strip and confirm the owner’s play decision.",
-    "reason": "Sidewalk access must survive surveyed trunk placement.",
+    "decision": "normal",
+    "condition": "Requires street trees. Both --no-street-trees and --no-tree-walk-room disable the extra clearance check.",
+    "reason": "Surveyed trees can use the drawn sidewalk behind the planting strip when a clear walking route remains.",
     "test": "native/eo-props/tests/tree_walk_room.rs#tree_walk_room_seats_the_valencia_row_under_the_street_survey"
   },
   {
@@ -11995,9 +11995,9 @@
       "verge-bark"
     ],
     "owner": "eo-render",
-    "decision": "experimental",
-    "condition": "Inspect the near bank and the opposite shore and confirm the owner’s play decision. The group switch --no-plant-detail overrides this setting in every renderer launch.",
-    "reason": "Small trunks must sample bark through each change of detail.",
+    "decision": "normal",
+    "condition": "Use --no-verge-bark to disable bark on roots and logs. --no-plant-detail disables all close plant details.",
+    "reason": "Roots and fallen logs sample the bark region of the atlas at every level of detail.",
     "test": "native/eo-render/src/props_lib2/conservatory_models/verge_life.rs#verge_bark_samples_only_the_bark_cell"
   },
   {
@@ -12555,9 +12555,9 @@
       "wire-gauge"
     ],
     "owner": "eo-props",
-    "decision": "experimental",
-    "condition": "Check the Market Street span from road and cab height and obtain the owner’s play decision.",
-    "reason": "The wire model needs a known clearance and an unbroken run at contact height.",
+    "decision": "normal",
+    "condition": "Requires overhead wires. Use --no-wire-gauge to restore the original dimensions.",
+    "reason": "Play uses published wire sizes and keeps the contact run at its fittings.",
     "test": "native/eo-props/tests/wire_gauge.rs#wire_gauge_strings_spans_to_the_fittings"
   },
   {
@@ -12565,9 +12565,9 @@
       "wire-junctions"
     ],
     "owner": "eo-props",
-    "decision": "experimental",
-    "condition": "Check the Market Street intersection with wires on and confirm that the owner accepts the joins.",
-    "reason": "Only compatible loose wire ends should connect at a crossing.",
+    "decision": "normal",
+    "condition": "Requires overhead wires. Use --no-wire-junctions to keep loose ends separate.",
+    "reason": "Only compatible loose wire ends connect at a crossing.",
     "test": "native/eo-props/tests/wire_junctions.rs#wire_junctions_join_loose_contact_ends"
   },
   {

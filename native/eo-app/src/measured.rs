@@ -201,6 +201,13 @@ const LIGHT: &[Row] = &[
 /// The engine under it: geometry and shadows in pages, streamed textures, people with strand hair,
 /// and the houses' and streets' finished detail.
 const ENGINE: &[Row] = &[
+    ("wire-gauge", &[]),
+    ("wire-junctions", &[]),
+    ("tree-walk-room", &[]),
+    ("arbor-fit", &[]),
+    ("fern-pinnae", &[]),
+    ("ivy-albedo", &[]),
+    ("verge-bark", &[]),
     ("photoreal-trees", &[]),
     ("fig-assembly", &[]),
     ("nanite-pages", &[]),
@@ -490,7 +497,6 @@ const WORLD: &[Row] = &[
     ("water-lean", &[]),
     ("water-physics", &[]),
     ("water-wind-texture", &[]),
-    ("arbor-fit", &[]),
     ("canopy-light", &[]),
     ("grown-trees", &[]),
     ("leaf-litter", &[]),
@@ -510,8 +516,6 @@ const WORLD: &[Row] = &[
     ("sward-light", &[]),
     ("tree-basins", &[]),
     ("tree-tone", &[]),
-    ("tree-walk-room", &[]),
-    ("verge-bark", &[]),
 ];
 
 /// What a tier without ray tracing leaves alone.
@@ -523,6 +527,11 @@ pub(crate) fn rows() -> impl Iterator<Item = &'static Row> {
 
 pub(crate) fn trial(name: &str) -> bool {
     WORLD.iter().any(|r| r.0 == name)
+}
+
+/// The launcher puts measured defaults before the marker and user options after it.
+pub(crate) fn inserted_count(raw: &[String]) -> usize {
+    raw.iter().position(|s| s == DONE).unwrap_or(0)
 }
 
 /// `--quality low` and `medium` keep their own light and geometry.

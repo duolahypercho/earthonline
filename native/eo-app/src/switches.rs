@@ -220,7 +220,7 @@ pub const SWITCHES: &[Switch] = &[
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.inventory_trees))
         .calls(&["inventory_trees::set_enabled("]),
-    row("--tree-walk-room", "--no-tree-walk-room", C::Args, L::Leaves, false, false, "eo-props furniture::set_tree_walk_room (eo-app props.rs, as the furniture is installed)", "(opt-in until its play-look captures and bench) a list tree on a walk under SF's minimum for a street tree takes its through route on the drawn walk paving behind the band")
+    row("--tree-walk-room", "--no-tree-walk-room", C::Args, L::Leaves, false, false, "eo-props furniture::set_tree_walk_room (eo-app props.rs, as the furniture is installed)", "(High and Hyper play) a list tree on a walk under SF's minimum for a street tree takes its through route on the drawn walk paving behind the band")
         .group("--no-street-trees")
         .probe(|a, _| Some(a.props2.tree_walk_room))
         .calls(&["set_tree_walk_room("]),
@@ -336,7 +336,7 @@ pub const SWITCHES: &[Switch] = &[
     row("--arbor2", "--no-arbor2", C::Args, L::Query, false, true, "eo-props arbor::set_arbor2 (main.rs, with --arbor)", "the arbor trees grown (arbor::grow2): size classes, maintenance histories, space colonization")
         .probe(|a, _| Some(a.props2.arbor2))
         .calls(&["set_arbor2("]),
-    row("--arbor-fit", "--no-arbor-fit", C::Args, L::Leaves, false, false, "eo-props arbor::set_arbor_fit (main.rs, with --arbor --arbor2)", "(opt-in until captures and a blind review) the arbor variants fitted to the drawn height per taxon, near cards no larger than the species' true leaf (arbor::fit)")
+    row("--arbor-fit", "--no-arbor-fit", C::Args, L::Leaves, false, false, "eo-props arbor::set_arbor_fit (main.rs, with --arbor --arbor2)", "(High and Hyper play) the arbor variants fitted to the drawn height per taxon, near cards no larger than the species' true leaf (arbor::fit)")
         .probe(|a, _| Some(a.props2.arbor_fit))
         .calls(&["set_arbor_fit("]),
     row("--grown-trees", "--no-grown-trees", C::Args, L::Leaves, false, false, "eo-app props.rs (the library's `heroes`, with --arbor --arbor2; eo-props arbor::hero3::cook_heroes_with)", "the pollarded London planes' hero level to 20 m: welded wood, this year's shoots, every leaf on its shoot (eo-render props_lib2/arbor_hero.rs)")

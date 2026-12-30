@@ -257,9 +257,9 @@ pub struct Props2Args {
     pub fig_visible_normals: bool,
     /// Replace the paired fig's ordinary ray proxy after a complete pose.
     pub fig_trace: bool,
-    /// `--tree-walk-room` (opt-in in every mode, the play look's included, until its play-look
-    /// captures and bench are taken; `--no-tree-walk-room` and `--no-street-trees` keep every
-    /// seat's through route inside the band): a list tree on a walk narrower than SF's minimum
+    /// High and Hyper play enable `--tree-walk-room`. Both `--no-tree-walk-room` and
+    /// `--no-street-trees` keep the through route inside the band. With room enabled,
+    /// a list tree on a walk narrower than SF's minimum
     /// sidewalk for a street tree (2.286 m) takes its through route on the footway the street
     /// draws behind the band, to the first building footprint (eo-props
     /// `furniture::set_tree_walk_room`); the Valencia Street row the survey parking narrows is placed.
@@ -279,8 +279,8 @@ pub struct Props2Args {
     /// and its tips closed (`mesh.rs` `wood2`); a surveyed tree takes a variant of its own recorded
     /// diameter's size class (`arbor::assign_variants_sized`). Off: the arbor trees as before.
     pub arbor2: bool,
-    /// `--arbor-fit` (off by default and in the play look until captures and a blind review; with
-    /// `--arbor --arbor2`; `--no-arbor-fit`): each arbor taxon's grown variants planned from the
+    /// High and Hyper play enable `--arbor-fit` with `--arbor --arbor2`. The
+    /// fitted variants for each arbor taxon are planned from the
     /// inventory's trees of their size class (eo-props `data/arbor-fit-plan.json`,
     /// `arbor::grow2::plan_fit`), each placed arbor tree drawn by a variant of its own size class
     /// grown to about the height it draws at, stretched at most `eo_props::arbor::fit::FIT_RANGE`
@@ -5530,7 +5530,7 @@ mod tests {
         }
     }
 
-    /// (`--arbor-fit`) off by default and parsed both ways (`--no-props2` keeps it); with it a
+    /// With `--arbor-fit` (enabled by measured High and Hyper play) a
     /// tagged tree keeps its tagged variant (the walk picked it by the drawn height, the same at
     /// every level and far), stretched from the height the variant stands for
     /// (`fit::planned_heights`) and held inside `FIT_RANGE` on every axis, and the falling leaves

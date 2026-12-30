@@ -2590,8 +2590,7 @@ fn play_look_defaults_with(
     // defect of the on image alone is reported by two) the grown arbor trees (5-0 on both poses),
     // the falling leaves (2-0-3 and 0-0-5), the palms' leaflets (5-0), the crown hulls (1-1-3)
     a.props2.arbor2 = query("--arbor2", "--no-arbor2", None);
-    // (`--arbor-fit`, with `--arbor2`) not read here: opt-in (`--play --arbor-fit`, `--play-look
-    // --arbor-fit`) until matched captures and a blind review put it in the play look
+    // The launcher supplies --arbor-fit for High and Hyper. The props parser reads it.
     a.props2.leaf_fall = query("--leaf-fall", "--no-leaf-fall", None);
     // (the leaf-shapes round of 2026-12-12, on in play at the owner's word on 12-13) the 306
     // survey species' models with natural leaves, the close leaf geometry cut into each kind's
@@ -10845,7 +10844,7 @@ mod play_defaults_tests {
         assert!(on.props2.inventory_trees, "--inventory-trees in play");
         let (group, _, _) = parse_full(&raw(&["--play", "--street-trees"])).unwrap();
         assert!(group.props2.inventory_trees, "street trees include the inventory");
-        assert!(!a.props2.tree_walk_room && !group.props2.tree_walk_room, "--tree-walk-room is opt-in, not the play look's nor the group's");
+        assert!(!a.props2.tree_walk_room && !group.props2.tree_walk_room, "the launcher owns --tree-walk-room independently of the street tree group");
         let (on, _, _) = parse_full(&raw(&["--play", "--tree-walk-room"])).unwrap();
         assert!(on.props2.tree_walk_room, "--tree-walk-room in play");
         assert!(a.props2.arbor && a.props2.leaf_pbr);

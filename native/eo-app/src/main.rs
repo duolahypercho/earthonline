@@ -2366,7 +2366,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --fig-visible-normals Sample camera brick normals for the paired fig (--no-fig-visible-normals)\n\
     --fig-trace          Include the paired fig in traced passes with --rt-scene-match (--no-fig-trace)\n\
     --fig-assembly       Use the optional close fig on TreeID 190157 (--photoreal-trees required, --no-fig-assembly restores the survey model)\n\
-    --street-trees       Surveyed street trees & basins (--tree-keep, --tree-sizes, --tree-species, --tree-basins; opt-in --inventory-trees, --tree-walk-room)\n\
+    --street-trees       Surveyed street trees & basins (--tree-keep, --tree-sizes, --tree-species, --tree-basins, --inventory-trees in play, --tree-walk-room on High and Hyper)\n\
     --arbor              Generated hero street-tree species, their own branching and leaf cards (--leaf-pbr two-faced leaves)\n\
     --tree-impostors     Distant trees as octahedral impostors of the near forms (--no-tree-impostor-shadow)\n\
     --tree-tone | --no-tree-tone  Recover tree shade and soften leaf highlights in daylight\n\

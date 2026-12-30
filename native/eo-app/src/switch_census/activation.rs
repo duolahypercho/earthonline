@@ -1079,6 +1079,63 @@ mod tests {
     }
 
     #[test]
+    fn approved_street_and_plant_details_follow_fresh_play_and_individual_overrides() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::approved_street_and_plant_details_follow_fresh_play_and_individual_overrides", || {
+            let details = [
+                "wire-gauge", "wire-junctions", "tree-walk-room", "arbor-fit",
+                "fern-pinnae", "ivy-albedo", "verge-bark",
+            ];
+            let presets = profiles().unwrap();
+            for (mode, launch) in presets["profiles"].as_object().unwrap() {
+                let enabled = matches!(mode.as_str(), "play" | "capture" | "shared" | "high" | "hyper" | "trial");
+                for name in details {
+                    assert_eq!(launch["resolved"][name], enabled, "{mode} {name}");
+                }
+            }
+            let launch = measured::completed(&["--play".into()]).unwrap();
+            let trees = crate::play::parse_play_for_test(&launch).unwrap().props2;
+            let mut cook = trees.veg.cook_flags();
+            cook.arbor2 = trees.arbor && trees.arbor2;
+            cook.arbor_fit = cook.arbor2 && trees.arbor_fit;
+            assert_eq!(cook.effective(), eo_props::arbor_attach::play_look_flags());
+            for mode in ["--play", "--play-look"] {
+                let choices = |extra: &str| {
+                    let line = format!("{mode} {extra}");
+                    let raw = line.split_whitespace().map(String::from).collect::<Vec<_>>();
+                    profile(&raw).unwrap()["resolved"].clone()
+                };
+                let normal = choices("");
+                let all = details.map(|name| format!("--{name}")).join(" ");
+                assert_eq!(normal, choices(&all), "{mode} needs no extra switches");
+                for name in details {
+                    let mut expected = normal.clone();
+                    expected[name] = json!(false);
+                    assert_eq!(choices(&format!("--no-{name}")), expected, "{mode} --no-{name}");
+                    assert_eq!(choices(&format!("--no-{name} --{name}")), normal, "{mode} --{name}");
+                }
+                let off = details.map(|name| format!("--no-{name}")).join(" ");
+                let disabled = choices(&off);
+                for name in details {
+                    assert_eq!(disabled[name], false, "{mode} {name}");
+                }
+                assert_eq!(disabled["plant-detail"], false);
+                for (parent, children) in [
+                    ("props2", &["wires", "wire-gauge", "wire-junctions"][..]),
+                    ("street-trees", &["tree-walk-room"]),
+                    ("arbor", &["arbor-fit"]),
+                    ("arbor2", &["arbor-fit"]),
+                    ("plant-detail", &["fern-pinnae", "ivy-albedo", "verge-bark"]),
+                ] {
+                    let without = choices(&format!("--no-{parent}"));
+                    for &child in children {
+                        assert_eq!(without[child], false, "{mode} --no-{parent} left {child} active");
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
     fn the_seven_trials_and_plant_disables_reach_each_client_renderer() {
         crate::switch_census::isolated_test("switch_census::activation::tests::the_seven_trials_and_plant_disables_reach_each_client_renderer", || {
             let plants = [
@@ -1089,7 +1146,8 @@ mod tests {
                 "wire-gauge", "wire-junctions", "tree-walk-room", "arbor-fit",
                 "fern-pinnae", "ivy-albedo", "verge-bark",
             ];
-            for mode in ["--play", "--play-look", "--ui", "--connect local"] {
+            // Exercise each control on the original unexpanded baseline, including the group veto.
+            for mode in ["--play --no-measured-defaults", "--play-look --no-measured-defaults", "--ui", "--connect local"] {
                 let resolve = |extra: &str| {
                     let line = format!("{mode} {extra}");
                     let args = line.split_whitespace().map(String::from).collect::<Vec<_>>();
@@ -1097,7 +1155,7 @@ mod tests {
                 };
                 let base = resolve("");
                 for name in seven {
-                    assert_eq!(base[name], false, "{mode} {name} is optional");
+                    assert_eq!(base[name], false, "{mode} {name} before measured defaults");
                 }
                 let choices = seven.map(|name| format!("--{name}")).join(" ");
                 let chosen = resolve(&format!("--arbor --arbor2 {choices}"));

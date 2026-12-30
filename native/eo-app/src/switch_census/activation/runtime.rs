@@ -23,7 +23,7 @@ struct Launch {
 impl Launch {
     fn new(raw: &[String], quality: &str, before: Values, resolved: Values) -> Self {
         let mut launch = Self { quality: quality.into(), before, resolved, ..Default::default() };
-        let split = raw.iter().position(|s| s == "--measured-defaults").unwrap_or(0);
+        let split = crate::measured::inserted_count(raw);
         for (i, arg) in raw.iter().enumerate() {
             let Some(name) = arg.strip_prefix("--") else { continue };
             let (name, on) = name.strip_prefix("no-").map_or((name, true), |s| (s, false));
