@@ -2203,6 +2203,37 @@ mod tests {
 
     #[test]
     fn streetscape_look_shaders_validate_on_and_off() {
+        use wgpu::naga::{AddressSpace, ImageClass, ImageDimension, Module, ScalarKind, StorageAccess, TypeInner};
+        // A binding number is local to its group. Glass uses the same number
+        // as the optional street buffer, even on non-street city draws.
+        fn check_inputs(label: &str, module: &Module, street_enabled: bool) {
+            let (mut street, mut glass) = (0, 0);
+            for (_, var) in module.global_variables.iter() {
+                let Some(slot) = &var.binding else { continue };
+                match (slot.group, slot.binding, var.name.as_deref()) {
+                    (0, 32, Some("street_sem")) => {
+                        assert_eq!(var.space, AddressSpace::Storage { access: StorageAccess::LOAD }, "{label}");
+                        assert!(matches!(module.types[var.ty].inner, TypeInner::Array { .. }), "{label}");
+                        street += 1;
+                    }
+                    (1, 32, Some("op_backdrop")) => {
+                        assert_eq!(var.space, AddressSpace::Handle, "{label}");
+                        assert!(matches!(module.types[var.ty].inner, TypeInner::Image {
+                            dim: ImageDimension::D2, arrayed: false,
+                            class: ImageClass::Sampled { kind: ScalarKind::Float, multi: false },
+                        }), "{label}");
+                        glass += 1;
+                    }
+                    (_, 32, _) | (_, _, Some("street_sem" | "op_backdrop")) => {
+                        panic!("{label}: wrong shader input {:?} at {slot:?}", var.name);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(street, usize::from(street_enabled), "{label}: street data");
+            assert_eq!(glass, 1, "{label}: glass backdrop");
+        }
+
         use crate::look::{
             AGED_AGGREGATE, CITY_GENERAL, CITY_LANDMARK, CITY_SPECIAL, CITY_STREET, MATTE_WHEEL_PATHS,
             PAVEMENT_AGE, PLAZA_SETTS, REAL_PAVING, ROAD_WEAR, STREETSCAPE_LOOK, STREET_AGGREGATE,
@@ -2225,6 +2256,7 @@ mod tests {
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (info, check_msl);
+            module
         };
         let sky_lights_src = || {
             format!(
@@ -2247,15 +2279,21 @@ mod tests {
             let b = wsrc.find("#endif_draw").unwrap_or(wsrc.len());
             format!("{}\n{}\n{head}\n{}\n{}", crate::look::look_common_source(), crate::props::pr_types_src(), &wsrc[a..b], crate::look::LOOK_EXT_WGSL)
         };
-        // Off (default medium): zero streetscape functions, zero binding 32, zero streaks gather, wire_light off.
+        // Off (default medium): no street buffer, streetscape functions, streaks or wire light.
         with_shader_features(ShaderFeatures::NONE, || {
             let s = city_shader_source_class(CITY_STREET);
             assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = false;"));
             assert!(s.contains("const SF_REAL_PAVING: bool = false;"));
             assert!(s.contains("const SF_LAMP_STREAKS: bool = false;"));
             assert!(!s.contains("fn ssl_street"), "ssl_street compiled out when off");
-            assert!(!s.contains("@binding(32)"), "binding 32 compiled out when off");
-            validate("street-off", &s, true);
+            check_inputs("street-off", &validate("street-off", &s, true), false);
+            for (label, class) in [
+                ("general-off", CITY_GENERAL), ("landmark-off", CITY_LANDMARK), ("special-off", CITY_SPECIAL),
+            ] {
+                let src = city_shader_source_class(class);
+                assert!(src.contains("const SF_STREETSCAPE_LOOK: bool = false;"), "{label}");
+                check_inputs(label, &validate(label, &src, true), false);
+            }
             let sl = sky_lights_src();
             assert!(!sl.contains("fn lights_streaks("), "lights_streaks omitted when off");
             assert!(!sl.contains("fn lights_lamp_streaks("), "lights_lamp_streaks omitted when off");
@@ -2297,14 +2335,13 @@ mod tests {
                     ("special", CITY_SPECIAL),
                 ] {
                     let s = city_shader_source_class(class);
-                    validate(&format!("streetscape-{tag}-{name}"), &s, true);
+                    let label = format!("streetscape-{tag}-{name}");
+                    check_inputs(&label, &validate(&label, &s, true), class == CITY_STREET);
                     if class == CITY_STREET {
                         assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = true;"), "{tag}-{name}");
                         assert!(s.contains("fn ssl_street"), "{tag}-{name}");
-                        assert!(s.contains("@binding(32)"), "{tag}-{name}");
                     } else {
                         assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = false;"), "{tag}-{name} folded false");
-                        assert!(!s.contains("@binding(32)"), "{tag}-{name} omits streetscape varyings");
                     }
                 }
                 let sl = sky_lights_src();
