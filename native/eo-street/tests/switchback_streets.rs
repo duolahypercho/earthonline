@@ -1015,3 +1015,35 @@ fn a_switchback_junction_has_a_face_between_the_road_and_the_lower_bank() {
         }
     }
 }
+
+#[test]
+fn a_bank_crossing_a_tile_boundary_stops_at_the_other_tiles_sidewalk() {
+    let paths = DataPaths::discover().unwrap();
+    let city = City::load(&paths).unwrap();
+    let grid = Arc::new(ElevationGrid::load(&paths).unwrap());
+    let rings = city.buildings.iter()
+        .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        .collect();
+    let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    o.real_switchbacks = true;
+    o.urban_curb_edges = true;
+    o.tapers = true;
+    o.bikeways = true;
+    o.bike_lane_green = true;
+    o.survey_parking = true;
+    o.midblock = true;
+    o.lot_surface = true;
+    let terrain = Terrain { grid, carpet_lift: o.open_ground_lift };
+    let w = StreetWorld::build(o, StreetCity::load().unwrap(), terrain, BuildingIndex::new(rings));
+    w.prebuild_streetscape_topology(Some(&city));
+    // The west side of the boundary runs under the next tile's sidewalk.
+    let (x, z) = (-0.10416667, -2666.5376);
+    assert_eq!(w.paved_layer_at(x, z), Some(Layer::Sidewalk));
+    let mesh = w.drawn_mesh((0, -21));
+    for (i, layer) in mesh.layers.iter().enumerate() {
+        if *layer == Layer::Ground {
+            assert!(super::sidewalk_ground_blend::tri_height(&mesh, i, x, z).is_none(),
+                    "soil from the east tile extends under the sidewalk at {x}, {z}");
+        }
+    }
+}

@@ -956,28 +956,44 @@ impl StreetWorld {
         let bounds = bbox(&ring);
         // Clip against the walkable triangles used by the paving height queries.
         let s = self.surface_tile(key);
-        let cell = |p: [f64; 2]| [0, 1].map(|i| ((p[i] - s.origin[i]) / s.cell).floor() as isize);
-        let [x0, z0] = cell(bounds.0);
-        let [x1, z1] = cell(bounds.1);
-        if x0 < 0 || z0 < 0 || x1 >= s.n as isize || z1 >= s.n as isize {
-            return;
-        }
-        let mut ids = Vec::new();
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                ids.extend_from_slice(&s.grid[z as usize * s.n + x as usize]);
+        // A clipped bank can extend outside its owning tile. Include the
+        // sidewalk triangles of every tile touched by the corner.
+        let mut clips = Vec::new();
+        let mut clip_against = |s: &super::SurfaceTile| {
+            let cell = |p: [f64; 2]| [0, 1].map(|i| ((p[i] - s.origin[i]) / s.cell).floor() as isize);
+            let [x0, z0] = cell(bounds.0);
+            let [x1, z1] = cell(bounds.1);
+            if x0 < 0 || z0 < 0 || x1 >= s.n as isize || z1 >= s.n as isize {
+                return;
+            }
+            let mut ids = Vec::new();
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    ids.extend_from_slice(&s.grid[z as usize * s.n + x as usize]);
+                }
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            clips.extend(ids
+                .into_iter()
+                .filter_map(|id| {
+                    let f = &s.tris[id as usize];
+                    let p = [0, 3, 6].map(|k| [f[k] as f64, f[k + 2] as f64]);
+                    bboxes_overlap(bounds, bbox(&p), 0.).then(|| p.to_vec())
+                }));
+        };
+        clip_against(&s);
+        if walk {
+            let lo = crate::tile_key(bounds.0[0], bounds.0[1]);
+            let hi = crate::tile_key(bounds.1[0], bounds.1[1]);
+            for z in lo.1..=hi.1 {
+                for x in lo.0..=hi.0 {
+                    if (x, z) != key {
+                        clip_against(&self.surface_tile((x, z)));
+                    }
+                }
             }
         }
-        ids.sort_unstable();
-        ids.dedup();
-        let clips: Vec<_> = ids
-            .into_iter()
-            .filter_map(|id| {
-                let f = &s.tris[id as usize];
-                let p = [0, 3, 6].map(|k| [f[k] as f64, f[k + 2] as f64]);
-                bboxes_overlap(bounds, bbox(&p), 0.).then(|| p.to_vec())
-            })
-            .collect();
         if clips.is_empty() {
             return;
         }
@@ -989,6 +1005,9 @@ impl StreetWorld {
             // At the foot of a kerb both the kerb and the graded soil can share
             // an edge. Keep the lower soil contact without lifting the old plane.
             let mut h = self.low_paving(x, z).unwrap_or(y);
+            let adj = crate::tile_key(x, z);
+            let neighbour = (walk && adj != key).then(|| self.surface_tile(adj));
+            let s = neighbour.as_ref().unwrap_or(&s);
             for (layer, surface) in s.hits_at(x, z) {
                 if layer == Layer::Verge && (surface - y).abs() <= self.o.verge_max_drop {
                     h = h.min(surface);
