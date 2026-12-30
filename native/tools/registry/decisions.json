@@ -6870,7 +6870,7 @@
     ],
     "owner": "eo-render",
     "decision": "conditional",
-    "condition": "Requires real windows, joinery, habits, source lighting, hybrid rooms and glass. The existing room path remains available.",
+    "condition": "Request --mirrored-windows or --surface-optics with real windows, joinery, habits, source lighting, hybrid rooms and glass. An explicit --no-mirrored-windows takes priority.",
     "reason": "Use the actual street window in a supported reflection.",
     "test": "native/eo-render/src/mirrored_windows_tests.rs#a_mirrored_window_is_the_one_in_the_street"
   },
@@ -11107,6 +11107,16 @@
   },
   {
     "features": [
+      "surface-optics"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "Use --surface-optics for the additional reflected-room detail. Explicit mirror controls still take priority.",
+    "reason": "Individual surface settings already work in Play. Extra mirror detail needs an explicit request.",
+    "test": "native/eo-app/src/switch_census/activation.rs#tree_volume_and_surface_optics_report_the_selected_treatment"
+  },
+  {
+    "features": [
       "surveyed-frontages"
     ],
     "owner": "eo-street",
@@ -11626,6 +11636,16 @@
     "condition": "Requires measured trees and a local species mix.",
     "reason": "The LiDAR tree placement pass uses the park species mix independently of the experimental tree cook.",
     "test": "native/eo-app/src/props/lidar_trees.rs#the_switch_reaches_the_lattice_and_the_placed_trees"
+  },
+  {
+    "features": [
+      "tree-volume"
+    ],
+    "owner": "eo-render",
+    "decision": "experimental",
+    "condition": "Request --tree-volume with surveyed trees enabled. Restart to rebuild the tree meshes and shaders.",
+    "reason": "Compare leaf shape, crown depth and the transition to distant trees in the same scenes before changing Play.",
+    "test": "native/eo-app/src/switch_census/activation.rs#tree_volume_and_surface_optics_report_the_selected_treatment"
   },
   {
     "features": [
