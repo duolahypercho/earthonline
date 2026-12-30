@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 
-from . import ab, discovery, game, hot, resident
+from . import ab, discovery, game, hot, profile, resident
 
 
 def write(path, data):
@@ -65,10 +65,12 @@ def compose(home, originals, layers):
                 continue
             if current == ancestor:
                 value = edit
-            elif None in (ancestor, current, edit) or name.endswith(".glb"):
-                raise ValueError(f"Conflicting add, removal or binary edit to {name} in {root}")
             else:
-                value = ab.merge(home, current, ancestor, edit, name)
+                writers = [r for r in sorted(layers) if r <= root and name in layers[r].files]
+                context = f"{name} ({', '.join(writers)})"
+                if None in (ancestor, current, edit) or name.endswith(".glb"):
+                    raise ValueError(f"Conflicting add, removal or binary edit to {context}")
+                value = ab.merge(home, current, ancestor, edit, context)
             if value == original:
                 result.pop(name, None)
             else:
@@ -129,10 +131,12 @@ class Integration:
             for root, info in record["sessions"].items():
                 files = {n: tuple(self.load(key) for key in pair) for n, pair in info["files"].items()}
                 self.layers[root] = discovery.Snapshot(branch=info["branch"], since=info["since"], files=files,
-                                                       skipped=info["skipped"])
+                                                       skipped=info["skipped"], head=info.get("head", ""),
+                                                       dirty=info.get("dirty", []))
                 self.remember(files)
         self.live = compose(home, self.originals, self.layers)
         self.revision = digest(read_file(self.accepted)) or baseline
+        self.selection = read_file(self.state / "worktrees.json")
         self.host = None
         self.vehicles = {}
 
@@ -163,7 +167,8 @@ class Integration:
         sessions = {}
         for root, item in layers.items():
             files = {n: [self.freeze(b) for b in pair] for n, pair in item.files.items()}
-            sessions[root] = dict(branch=item.branch, since=item.since, skipped=item.skipped, files=files)
+            sessions[root] = dict(branch=item.branch, since=item.since, skipped=item.skipped, files=files,
+                                  head=item.head, dirty=item.dirty)
         save(self.accepted, dict(baseline=self.baseline, sessions=sessions,
                                  restart_reason=self.restart_reason, last_restart=self.last_restart))
         self.revision = digest(self.accepted.read_bytes())
@@ -213,12 +218,22 @@ class Integration:
             raise ValueError(f"Vehicle swap failed: {answer}")
         self.vehicles = vehicles
 
+    def check_revision(self):
+        pin = self.state / "baseline"
+        if ((pin.exists() and pin.read_text().strip() != self.baseline)
+                or (digest(read_file(self.accepted)) or self.baseline) != self.revision
+                or ab.git(self.tree, "rev-parse", "HEAD").decode().strip() != self.baseline):
+            raise ValueError("Stale engine revision. Reload the pinned commit and accepted worktrees.")
+        if self.selection != read_file(self.state / "worktrees.json"):
+            raise ValueError("Contributor selection changed during the scan")
+
     def apply(self, layers):
         for item in layers.values():
             self.remember(item.files)
         target = compose(self.home, self.originals, layers)
         plan = source_files(changes(self.live, target, self.originals))
         with ab.Lock(self.home):
+            self.check_revision()
             self.connect()
             self.protect({n: pair[1] for n, pair in plan.items()})
             try:
@@ -272,6 +287,7 @@ class Integration:
     def submit(self, root, segments, rounds):
         """Use the pin when both sides can run in this world, otherwise keep its layout fixed."""
         with ab.Lock(self.home):
+            self.check_revision()
             if self.connect():
                 raise ValueError("Engine restarted during comparison")
             single = self.live if root is None else compose(self.home, self.originals, {root: self.layers[root]})
@@ -280,7 +296,10 @@ class Integration:
             base = {n: self.originals[n] for n in self.live.keys() | single.keys()}
             mixed = vehicle_files(base) and source_files(base)
             reason = self.restart_reason
-            if not (mixed or reason):
+            # The shader loader falls through to live files. It cannot express
+            # absence. Keep additions fixed when isolating the other worktrees.
+            additions = {n for n, value in base.items() if n.endswith(".wgsl") and value is None}
+            if not (mixed or reason or additions):
                 new = {n: pair[1] for n, pair in changes(self.live, single, self.originals).items()}
                 new.update({n: single.get(n, b) for n, b in vehicle_files(base).items()})
                 try:
@@ -295,7 +314,7 @@ class Integration:
                     if root is None:
                         self.restart_reason = reason
 
-            why = "Rust layout changed" if reason else "mixed vehicle and pipeline changes"
+            why = "Rust layout changed" if reason else ("new shader" if additions else "mixed vehicle and pipeline changes")
             warning = f"Pinned comparison unavailable. {reason or why}."
             if root is None:
                 if self.previous_module:
@@ -315,17 +334,29 @@ class Integration:
             without = compose(self.home, self.originals, rest)
             base = {n: pair[1] for n, pair in changes(self.live, without, self.originals).items()}
             new = {n: self.live.get(n, self.originals[n]) for n in vehicle_files(base)}
+            removed = additions.intersection(base)
+            if removed:
+                pair = profile.subset(self, root, segments, rounds)
+                if pair:
+                    return pair
+                raise ValueError("Cannot reverse added shader without a lab toggle: " + ", ".join(sorted(removed)))
             try:
                 if reason and any(n.endswith(".rs") for n in base) and not any(n.endswith(".rs") for n in without):
                     raise ab.RestartRequired(reason)
                 job = self._queue_sides(root, base, new, segments, rounds)
             except ab.RestartRequired as exc:
+                if not self.journal.exists():
+                    pair = profile.subset(self, root, segments, rounds)
+                    if pair:
+                        return pair
                 if len(rest) == 1 or self.journal.exists():
                     # The other session's comparison already draws this one alone.
                     raise ab.RestartRequired(f"Removing this session requires a restart. {exc}") from exc
                 # Keep the layout owner, take out every other session instead.
                 # This can still fail if a second session also changed the layout.
                 base = {n: pair[1] for n, pair in changes(self.live, single, self.originals).items()}
+                if additions.intersection(base):
+                    raise ab.RestartRequired(f"Cannot reverse this session's Rust layout. {exc}") from exc
                 new = {n: self.live.get(n, self.originals[n]) for n in vehicle_files(base)}
                 job = self._queue_sides(root, base, new, segments, rounds)
                 job["coverage_warning"] = warning + " The base side times this worktree alone."
