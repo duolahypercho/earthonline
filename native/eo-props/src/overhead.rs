@@ -107,7 +107,7 @@ pub fn one_cabinet() -> bool {
     ONE_CABINET.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// (`--wire-junctions`, opt-in) Trolley contact wires carried straight across a webbed junction
+/// (`--wire-junctions`) Trolley contact wires carried straight across a webbed junction
 /// and hung from its span wires ([`Overhead::junction_through_wires`]). Off: each approach's run
 /// stops short of the junction with its end held by nothing, as before.
 static WIRE_JUNCTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -120,7 +120,7 @@ pub fn wire_junctions() -> bool {
     WIRE_JUNCTIONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// (`--wire-gauge`, opt-in, PR6) The trolley overhead strung to its published sizes
+/// (`--wire-gauge`) The trolley overhead strung to its published sizes
 /// (`data/trolley-overhead-gauge.json`): contact wire, span rope and boom tube at their measured
 /// radii, and each mid-block cross span carried down to the contact wires it holds (rising from
 /// the fittings toward its poles at the standard's slope) in place of a level rope with hangers

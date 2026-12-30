@@ -746,8 +746,8 @@ pub fn young_trees() -> bool {
     YOUNG_TREES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// `--tree-walk-room` (off by default: every seat's through route ends at the band's outer
-/// edge). A list tree (the surveyed list, not the walk's hashed trees) whose seat leaves the
+/// High and Hyper play use `--tree-walk-room`. Disabling it ends each through route
+/// at the band's outer edge. A surveyed tree whose seat leaves the
 /// tree kind's through route short of the band's outer edge, on a walk narrower than SF's
 /// minimum sidewalk for a street tree (`street-tree-basin-sf.minSidewalkForTrees`, 2.286 m,
 /// `Standards::tree_basin`), takes its through route on the footway the street draws behind
