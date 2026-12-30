@@ -251,21 +251,20 @@ fn quiet_the_rings(body: &mut crate::vehicles::CookedBody, faces: &[Face], dash:
         m.emissive = [0.0; 4];
         push_material(body, m)
     };
+    for v in &mut body.vertices {
+        if is_needle((v.tag >> 16) & 255) {
+            v.tag = (v.tag & !0xffff) | needle;
+        }
+    }
+    let rings = crate::automotive::cabin_parts::whole_trim(body, |v| {
+        let material = (v.tag & 0xffff) as usize;
+        body.material_names.get(material).is_some_and(|n| n.starts_with("VehicleTrimSatin"))
+            && faces.iter().any(|f| (Vec3::from(v.pos) - f.centre).length() < f.radius * 1.45)
+    });
     let mut darker = std::collections::BTreeMap::new();
-    for i in 0..body.vertices.len() {
+    for i in rings {
         let v = body.vertices[i];
-        let (part, material) = ((v.tag >> 16) & 255, (v.tag & 0xffff) as usize);
-        if is_needle(part) {
-            body.vertices[i].tag = (v.tag & !0xffff) | needle;
-            continue;
-        }
-        if !body.material_names.get(material).is_some_and(|n| n.starts_with("VehicleTrimSatin")) {
-            continue;
-        }
-        let at = Vec3::from(v.pos);
-        if !faces.iter().any(|f| (at - f.centre).length() < f.radius * 1.45) {
-            continue;
-        }
+        let material = (v.tag & 0xffff) as usize;
         let dark = *darker.entry(material).or_insert_with(|| {
             let mut m = body.materials[material];
             m.base = [m.base[0] * RING_SHARE, m.base[1] * RING_SHARE, m.base[2] * RING_SHARE, m.base[3]];
@@ -724,6 +723,28 @@ mod tests {
         assert_eq!(body.vertices[0].tag >> 16, PART_NEEDLE_SPEED, "the needle keeps its part");
         assert!((of(&body.vertices[1]).base[0] - 0.56 * RING_SHARE).abs() < 1e-5);
         assert_eq!(body.vertices[2].tag, 1, "trim away from the dials as it was");
+    }
+
+    #[test]
+    fn only_a_whole_piece_of_satin_trim_is_a_dial_ring() {
+        let mut body = crate::vehicles::CookedBody::default();
+        let mut satin = crate::AgentMaterial::default();
+        satin.base = [0.56, 0.565, 0.575, 1.0];
+        body.materials = vec![crate::AgentMaterial::default(), satin];
+        body.material_names = vec!["VehicleInterior".into(), "VehicleTrimSatin".into()];
+        // A separate ring and a long strip that runs past it. Only the last
+        // corner of the strip is outside the search radius.
+        body.vertices = [
+            [0.02, 0., 0.], [0.02, 0.01, 0.], [0.025, 0., 0.],
+            [-0.03, 0., 0.], [-0.03, 0.005, 0.], [-0.035, 0., 0.], [-0.12, 0.005, 0.],
+        ].map(|pos| crate::AgentVertex { pos, tag: 1, ..Default::default() }).to_vec();
+        body.opaque = vec![0, 1, 2, 3, 4, 5, 4, 6, 5];
+        let face = Face { kind: 0, centre: Vec3::ZERO, axis: Vec3::Z, right: Vec3::NEG_X, up: Vec3::Y, radius: 0.025, rest: 0.0 };
+        quiet_the_rings(&mut body, &[face], 0);
+        for v in &body.vertices[..3] {
+            assert_eq!(body.materials[v.tag as usize].base[0], 0.56 * RING_SHARE);
+        }
+        assert!(body.vertices[3..].iter().all(|v| v.tag == 1));
     }
 
     #[test]

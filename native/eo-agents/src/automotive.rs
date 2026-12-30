@@ -41,12 +41,19 @@ pub const M_OWN_PAINT: u32 = 1 << 19;
 
 /// (car-paint.json `car/paint/commercial`) Body `id`'s levels with its paint and livery
 /// marked as a working vehicle's; at 2 its `VehiclePaint` takes its cargo box's white.
-pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::CookedBody>; 3]) -> std::borrow::Cow<'a, [Option<crate::vehicles::CookedBody>; 3]> {
+/// The second result maps new cabin seam vertices back to their sources at each level.
+pub(crate) fn commercial_paint<'a>(
+    id: &str,
+    lods: &'a [Option<crate::vehicles::CookedBody>; 3],
+) -> (std::borrow::Cow<'a, [Option<crate::vehicles::CookedBody>; 3]>, [Vec<u32>; 3]) {
     let kind = crate::car_paint::records().get("car/paint/commercial").and_then(|r| r.param(id).ok()?.value.components().ok()?.first().copied()).unwrap_or(0.0);
     let mut lods = std::borrow::Cow::Borrowed(lods);
+    let mut seams: [Vec<u32>; 3] = Default::default();
     if lods.iter().flatten().any(cabin_parts::one_material) {
-        for body in lods.to_mut().iter_mut().flatten() {
-            cabin_parts::split(id, body);
+        for (body, sources) in lods.to_mut().iter_mut().zip(&mut seams) {
+            if let Some(body) = body {
+                *sources = cabin_parts::split(id, body);
+            }
         }
     }
     let own = lods[0].as_ref().map(cabin_parts::own_colours).unwrap_or_default();
@@ -60,7 +67,7 @@ pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::
         lods.to_mut().iter_mut().flatten().for_each(|b| cabin_parts::swap_trim(id, b));
     }
     if kind < 1.0 {
-        return lods;
+        return (lods, seams);
     }
     for body in lods.to_mut().iter_mut().flatten() {
         let white = body.material_names.iter().position(|n| n.starts_with("VehicleLiveryBodyWhite")).map(|i| body.materials[i].base);
@@ -77,7 +84,7 @@ pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::
             }
         }
     }
-    lods
+    (lods, seams)
 }
 
 /// The paints come first in the records (`car/finish/`), then the other finishes.
@@ -542,8 +549,8 @@ mod tests {
         let glb = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../public/assets/vehicles/studio-cars/boxTruck-lod0.glb")).unwrap();
         let cooked = crate::vehicles::cook_body_with(&glb, &crate::vehicles::LampColours::from_js(&crate::catalog::AgentsJs::load().unwrap()), false).unwrap();
         let lods = [Some(cooked), None, None];
-        assert!(matches!(commercial_paint("sedan", &lods), std::borrow::Cow::Borrowed(_)));
-        let out = commercial_paint("boxTruck", &lods);
+        assert!(matches!(commercial_paint("sedan", &lods).0, std::borrow::Cow::Borrowed(_)));
+        let (out, _) = commercial_paint("boxTruck", &lods);
         let body = out[0].as_ref().unwrap();
         let of = |start: &str| body.materials[body.material_names.iter().position(|n| n.starts_with(start)).unwrap()];
         let (cab, cargo) = (of("VehiclePaint"), of("VehicleLiveryBodyWhite"));
