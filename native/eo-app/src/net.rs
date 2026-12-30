@@ -1089,6 +1089,21 @@ fn refusal_message(place: &str, result: TravelResult) -> Option<String> {
     })
 }
 
+/// An accepted trip moves the walker even if the car had to stay behind.
+/// Only the corrected state knows where the server actually put each car.
+fn parking_message(feet: [f64; 3], cars: &[eo_player::vehicle::VehicleState]) -> Option<String> {
+    let away = cars.iter().filter(|car| {
+        let [x, _, z] = car.translation.map(f64::from);
+        (x - feet[0]).hypot(z - feet[2]) > eo_player::world::STEP_RADIUS_M
+    }).count();
+    match away {
+        0 => None,
+        1 if cars.len() == 1 => Some("Your car is still where you left it".into()),
+        1 => Some("One car stayed behind".into()),
+        n => Some(format!("{n} cars stayed behind")),
+    }
+}
+
 fn travel_prompt(
     load: Option<&TravelLoad>,
     places: &[Viewpoint],
@@ -1404,6 +1419,7 @@ impl NetSession {
             if st.driving.is_none() && load.matches_arrival(st.character.position) {
                 let tiles = load.ground.try_recv().ok();
                 self.travel = None;
+                self.travel_note = parking_message(st.character.position, &st.vehicles).map(|text| (text, Instant::now()));
                 return p.correct_with_tiles(c, tiles);
             }
         }
@@ -3541,6 +3557,25 @@ mod net_shots {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn a_car_left_behind_has_a_temporary_status_without_an_action_key() {
+        use super::{parking_message, travel_prompt};
+        use std::time::{Duration, Instant};
+        let at = [30., 5., -20.];
+        let close = eo_player::vehicle::VehicleState { translation: [30., 108., -20.], ..Default::default() };
+        let far = eo_player::vehicle::VehicleState { translation: [30., 5., -300.], ..Default::default() };
+        assert!(parking_message(at, &[]).is_none());
+        assert!(parking_message(at, &[close]).is_none());
+        let text = parking_message(at, &[far]).unwrap();
+        assert_eq!(text, "Your car is still where you left it");
+        assert_eq!(parking_message(at, &[far, close]).unwrap(), "One car stayed behind");
+        assert_eq!(parking_message(at, &[far, far]).unwrap(), "2 cars stayed behind");
+        let now = Instant::now();
+        let note = (text.clone(), now);
+        assert_eq!(travel_prompt(None, &[], Some(&note), now), Some((String::new(), text)));
+        assert_eq!(travel_prompt(None, &[], Some(&note), now + Duration::from_secs(4)), None);
+    }
 
     #[test]
     fn a_busy_arrival_explains_the_retry_without_claiming_an_action_key() {
