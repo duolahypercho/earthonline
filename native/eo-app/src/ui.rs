@@ -2513,20 +2513,16 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     ui.hud.health = 0.82;
                     ui.hud.armour = 0.65;
                     ui.hud.wanted = 2;
-                    ui.hud.prompt = Some(if eo_data::drive_next::on("interaction-hints") {
+                    ui.hud.prompt = Some((ui.settings.player.interaction_key().into(), "Enter".into()));
+                    if eo_data::drive_next::on("interaction-hints") {
                         ui.hud.interaction.anchor = Some([0.45, 0.56]);
                         ui.hud.interaction.dots.push([0.68, 0.48]);
-                        ("F".into(), "Enter".into())
-                    } else if args.game.context_hud {
-                        ("F".into(), "Enter car".into())
-                    } else {
-                        ("E".into(), "Enter vehicle".into())
-                    });
+                    }
                     cam_kind = Some("street");
                 } else if name == "hud-clipper" {
                     ui.hud.mode = HudMode::OnFoot;
                     ui.hud.clipper_badge = Some("CLIPPER  $17.60".into());
-                    ui.hud.prompt = Some(("E".into(), "Use Clipper Ticket Machine".into()));
+                    ui.hud.prompt = Some((ui.settings.player.interaction_key().into(), "Use Clipper Ticket Machine".into()));
                     cam_kind = Some("street");
                 } else if name == "hud-devlogs" {
                     ui.hud.mode = HudMode::OnFoot;

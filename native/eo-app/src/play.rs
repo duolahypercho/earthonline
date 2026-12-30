@@ -6982,17 +6982,7 @@ mod window {
                     selection.target = Some(Target::Lift);
                     selection.prompt = Some(prompt);
                 } else {
-                    if let Some(sl) = self.subway_life.as_ref() && let Some((key, label)) = sl.hud_prompt() {
-                        if let Some((target, at)) = sl.prompt_anchor() {
-                            if target == Target::Bench {
-                                focus.offer(target, at, Hint::Discover, || "Sit".into());
-                            } else {
-                                focus.offer_control(target, at, Hint::Discover, &key, None, || label);
-                            }
-                        } else {
-                            status = Some((key, label));
-                        }
-                    }
+                    status = self.subway_life.as_ref().and_then(|sl| focus.transit(sl));
                     if !bench_step.controls_locked {
                         if let Some((i, at, label)) = player.boat_hint(world) {
                             focus.offer(Target::Mount(MountTarget::Boat(i)), at, Hint::Direct, || label.into());
@@ -7064,7 +7054,7 @@ mod window {
                 selection = Default::default();
             }
             self.interaction.present(&mut selection, interaction_key, self.hold_seconds);
-            let hud_prompt = status.or(selection.prompt);
+            selection.prompt = status.or(selection.prompt);
 
             let clipper_badge = self.subway_life.as_ref().and_then(|s| s.clipper_badge(pos));
             let mut ui_event = None;
@@ -7083,7 +7073,7 @@ mod window {
                     ui.hud.player = [pos.x as f32, pos.z as f32];
                     ui.hud.heading = self.player.yaw as f32;
                     ui.hud.hour = g.renderer.look.time_of_day().rem_euclid(24.0) as f32;
-                    ui.hud.prompt = hud_prompt.clone();
+                    selection.apply(&mut ui.hud);
                     ui.hud.clipper_badge = clipper_badge.clone();
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
                     crate::devlog::sync_ui(ui, &mut g.devlogs_seq);
@@ -7166,7 +7156,7 @@ mod window {
                 let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                 ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
                 ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
-            } else if !fly_on && (self.play_hud || self.context_hud || drive_hud || !selection.hints.dots.is_empty() || hud_prompt.is_some() || self.subway_life.is_some()) {
+            } else if !fly_on && (self.play_hud || self.context_hud || drive_hud || !selection.hints.dots.is_empty() || selection.prompt.is_some() || self.subway_life.is_some()) {
                 // (`--play-hud`) on every frame of play, not only with a prompt
                 // Live gameplay HUD with unmistakable on-screen contextual prompts (elevator, faregates, TVMs, agent booths, benches)
                 // and underground Clipper balance pill.
@@ -7195,8 +7185,7 @@ mod window {
                     }
                     g.agents.screen_rows = crate::ui::car_screen_rows(eo_data::drive_next::on("car-hud"), Some(&*ui), &self.player, &self.cw, g.agents.lib.as_deref(),
                         match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None }, g.renderer.look.time_of_day() as f32);
-                    ui.hud.interaction = selection.hints;
-                    ui.hud.prompt = hud_prompt;
+                    selection.apply(&mut ui.hud);
                     ui.hud.clipper_badge = clipper_badge;
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
                     if crate::devlog::hud_visible() {
@@ -7220,8 +7209,7 @@ mod window {
                     ui.set_screen(eo_ui::Screen::Hud);
                     ui.photo = None;
                     ui.hud_chrome = false;
-                    ui.hud.interaction = Default::default();
-                    ui.hud.prompt = None;
+                    crate::interaction::Selection::default().apply(&mut ui.hud);
                     ui.hud.clipper_badge = None;
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
                     crate::devlog::sync_ui(ui, &mut g.devlogs_seq);

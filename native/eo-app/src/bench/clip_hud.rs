@@ -25,15 +25,20 @@ impl Hud {
         ui.capture_startup();
         ui.set_screen(Screen::Hud);
         ui.settings.player = Default::default();
+        ui.set_context_hud(args.game.context_hud);
         crate::game_lane::apply_play_hud(&mut ui, args.game.play_hud);
         ui.set_screen_age(0.0);
         let off = crate::ui::offscreen(ctx, w, h, false);
         Ok(Self { ui, off, size: (w, h), frames: 0 })
     }
 
+    pub(super) fn interaction_key(&self) -> &'static str {
+        self.ui.settings.player.interaction_key()
+    }
+
     /// `rgba` (the frame) with the HUD over it, for a player at `at` (x, z) heading `heading`
     /// (compass rad) at `hour`, driving at `kmh` or on foot.
-    pub(super) fn over(&mut self, ctx: &GpuContext, rgba: &[u8], at: [f64; 2], heading: f64, hour: f64, kmh: Option<f64>, first_person: bool, prompt: Option<(String, String)>) -> Result<Vec<u8>> {
+    pub(super) fn over(&mut self, ctx: &GpuContext, rgba: &[u8], at: [f64; 2], heading: f64, hour: f64, kmh: Option<f64>, first_person: bool, selection: Option<&crate::interaction::Selection>) -> Result<Vec<u8>> {
         let (w, h) = self.size;
         anyhow::ensure!(rgba.len() == (w * h * 4) as usize, "hud: the frame is not {w}x{h} RGBA");
         ctx.queue.write_texture(
@@ -43,7 +48,10 @@ impl Hud {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         let mode = kmh.map_or(HudMode::OnFoot, |v| HudMode::Drive { speed_kph: v as f32, first_person });
-        self.ui.hud = HudState { player: at.map(|v| v as f32), heading: heading as f32, hour: hour as f32, mode, prompt, ..HudState::default() };
+        self.ui.hud = HudState { player: at.map(|v| v as f32), heading: heading as f32, hour: hour as f32, mode, ..HudState::default() };
+        if let Some(selected) = selection {
+            selected.clone().apply(&mut self.ui.hud);
+        }
         // the clip's own time, past the HUD's arrival
         let time = 100.0 + f64::from(self.frames) / 30.0;
         let warm = if self.frames == 0 { 4 } else { 1 };

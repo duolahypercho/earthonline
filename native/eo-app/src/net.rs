@@ -2713,6 +2713,8 @@ mod window {
             let pois = crate::map_pois::build(&self.world.paths, &self.world.city);
             let mut ui = eo_ui::Ui::new(&ctx.device, &ctx.queue, Some(&self.world.paths.repo_root), None, Some(eo_ui::MapInputs { city: &self.world.city, tunnels: crate::structures::options(&self.world).is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: [self.spawn[0] as f32, self.spawn[1] as f32] }));
             ui.set_screen(eo_ui::Screen::Hud);
+            ui.set_context_hud(self.args.game.context_hud);
+            crate::game_lane::apply_play_hud(&mut ui, self.args.game.play_hud);
             let pacer = eo_render::pace::WaitPacer::new(self.args.perf.submit_pacing);
             let probe = TagProbe::new(&ctx.device);
             let fade = crate::fade::Fade::new(&ctx.device, format);
@@ -2755,7 +2757,14 @@ mod window {
                 s.step(&StepInput {
                     lift_floor,
                     interact: action == Some(Target::Lift),
-                    vehicle_toggle: action == Some(Target::Ride),
+                    vehicle_toggle: s.pred.as_ref().is_some_and(|p| match action {
+                        Some(Target::Ride) => p.player.mode != Mode::OnFoot,
+                        Some(Target::Mount(eo_player::player::MountTarget::Car(i))) => {
+                            p.player.mode == Mode::OnFoot && p.player.vehicles.len() == 1
+                                && p.player.lift.is_none() && p.player.in_reach(&p.cw, i)
+                        }
+                        _ => false,
+                    }),
                     ..StepInput::from_frame(&frame)
                 }, dt);
             }
@@ -2849,19 +2858,10 @@ mod window {
             g.fade.draw(&mut enc, &view, if photo_on { 0.0 } else { s.pred.as_ref().map(|p| p.player.lift_fade()).unwrap_or(0.0) });
             let mut selection = crate::interaction::Selection::default();
             if !photo_on && let Some(p) = s.pred.as_ref() {
-                let mut focus = crate::interaction::Focus::new(&cam, &p.player, &p.cw);
-                let inside = focus.lifts(&p.player);
-                selection = focus.finish();
-                if inside.is_some() {
-                    selection.target = Some(Target::Lift);
-                    selection.prompt = inside;
-                }
-                // The server owns entry/exit of the assigned vehicle.
-                selection.target.get_or_insert(Target::Ride);
+                selection = crate::interaction::Focus::new(&cam, &p.player, &p.cw).network(&p.player);
             }
             self.interaction.present(&mut selection, g.ui.settings.player.interaction_key(), HOLD_SECONDS);
-            g.ui.hud.prompt = selection.prompt;
-            g.ui.hud.interaction = selection.hints;
+            selection.apply(&mut g.ui.hud);
             // HUD: the connection state and ping in the objective chip.
             let (title, sub) = s.hud();
             if let Some(p) = s.pred.as_ref() {
