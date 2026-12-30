@@ -317,6 +317,7 @@ needs-gpu  eo-render  test:integration  shop_lights_gpu::a_crowded_cluster_keeps
 needs-gpu  eo-render  test:integration  shop_lights_gpu::an_open_shop_lights_the_sidewalk_in_front_of_its_window
 needs-gpu  eo-render  test:integration  shop_lights_gpu::open_shops_are_gathered_and_closed_ones_by_their_security_light
 needs-gpu  eo-render  test:integration  shop_rooms::every_trade_draws_a_lit_room_with_things_in_it
+needs-gpu  eo-render  test:integration  shop_rooms::mirrors_show_the_room_only_inside_the_exposed_glass
 needs-gpu  eo-render  test:integration  shop_rooms::shop_patrons_by_day_keep_the_people_by_the_hours_alone
 needs-gpu  eo-render  test:integration  shop_rooms::shop_patrons_follow_the_hours_and_leave_the_room_as_before_at_rest
 needs-gpu  eo-render  test:integration  shop_rooms::the_rooms_find_the_same_front_as_the_placement
