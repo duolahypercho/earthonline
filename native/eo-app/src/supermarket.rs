@@ -1786,6 +1786,10 @@ mod tests {
         };
         let sm = Supermarket::load(&building, &|_, _| 2.0, &root, &kit, &mut materials)
             .expect("Supermarket::load must verify shell, sliding doors, and any modular parts");
+        let shelf = sm.layout.shelf_slots.first().expect("browsing position");
+        assert_eq!(sm.nearby_shelf(shelf.pos, 0).unwrap().0, shelf.zone);
+        assert!(sm.nearby_shelf(shelf.pos + DVec3::X * 3.0, 0).is_none());
+        assert!(sm.nearby_shelf(shelf.pos + DVec3::Y * 4.0, 0).is_none());
         let layers = sm.texture_maps.len();
         let mut scene = empty_scene();
         let handles = sm.append(&mut scene, &materials);

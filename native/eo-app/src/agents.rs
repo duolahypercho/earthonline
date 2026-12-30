@@ -5362,7 +5362,7 @@ impl AgentRuntime {
         let Some(lib) = self.lib.as_deref() else { return false };
         let feet = player.character.feet();
         let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
-        for mut choice in self.reachable_cars(player, access.is_some()).into_iter().filter(|c| c.id == selected) {
+        for mut choice in self.reachable_cars(player, access.is_some()).into_iter().filter(|c| c.id == selected && c.reachable_handle(lib, feet).is_some()) {
             let id = choice.id;
             if self.opts.npc.daily && self.opts.npc.any_sim() && access.is_some() {
                 choice.driver = self.drivers.get(&id).and_then(|&i| drawn.get(i)).copied();
@@ -6885,110 +6885,23 @@ impl AgentRuntime {
         true
     }
 
-    fn nearest_forward_walker(&self, feet: glam::DVec3, yaw: f64, max_dist_m: f64, min_dot: f64) -> Option<u32> {
-        let (fwd_x, fwd_z) = yaw.sin_cos();
-        self.walker_slots
-            .iter()
-            .filter_map(|s| {
-                let dx = f64::from(s.feet[0]) - feet.x;
-                let dz = f64::from(s.feet[2]) - feet.z;
-                let d = dx.hypot(dz);
-                if d < 0.3 || d > max_dist_m {
-                    return None;
-                }
-                let dot = (dx * fwd_x + dz * fwd_z) / d;
-                (dot > min_dot).then_some((d, (s.id & 0xffff_ffff) as u32))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, id)| id)
-    }
-
-    #[allow(dead_code)]
-    fn nearest_regional_vehicle(&self, feet: glam::DVec3, max_dist_m: f64) -> Option<u32> {
-        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
-        self.vehicle_slots
-            .iter()
-            .filter_map(|slot| {
-                if slot.id >> 63 != 0 || self.stolen_sim_vehicles.contains(&slot.id) {
-                    return None;
-                }
-                let pos = self
-                    .physical_traffic
-                    .get(&slot.id)
-                    .map(|&(p, _, _)| p)
-                    .or_else(|| drawn.get(slot.index).map(|a| a.pos))?;
-                let d = (f64::from(pos[0]) - feet.x).hypot(f64::from(pos[2]) - feet.z);
-                (d <= max_dist_m).then_some((d, (slot.id & 0xffff_ffff) as u32))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, id)| id)
-    }
-
-    pub fn wave_at(&mut self, feet: glam::DVec3, yaw: f64) {
-        if self.hide_people { return; }
-        let target = if let Some(map) = &self.walk_map {
-            greeting_target(&self.walker_slots, feet, yaw, map)
-        } else if self.opts.npc.behavior || self.opts.npc.stories {
-            self.nearest_forward_walker(feet, yaw, 6.5, 0.35)
-        } else {
-            None
-        };
-        if let Some(walker_id) = target
-            && let Some(sim) = &mut self.sim {
-            sim.push_command(eo_sim::output::SimCommand::Greet {walker_id, player_pos: feet.to_array()});
+    /// A wave emote is always possible. Only address the focused, eligible walker.
+    pub fn can_wave_at(&self, id: u32, feet: glam::DVec3, yaw: f64) -> bool {
+        if self.hide_people || self.sim.is_none() { return false; }
+        if let Some(map) = &self.walk_map {
+            return self.walker_slots.iter().find(|s| s.id as u32 == id)
+                .is_some_and(|s| greeting_target(std::slice::from_ref(s), feet, yaw, map) == Some(id));
         }
+        self.opts.npc.behavior || self.opts.npc.stories
     }
 
-    /// (`--npc-stories`) Deliberately shove the nearest forward walker within reach.
-    /// Strict no-op unless `--npc-stories` is active.
-    #[allow(dead_code)]
-    pub fn shove_npc(&mut self, feet: glam::DVec3, yaw: f64) -> Option<u32> {
-        if !self.opts.npc.stories || self.hide_people {
-            return None;
+    pub fn wave_at(&mut self, id: u32, feet: glam::DVec3, yaw: f64) {
+        if self.can_wave_at(id, feet, yaw)
+            && self.people_in_reach(feet.as_vec3(), crate::play::NPC_TALK_RANGE_M).any(|p| p.0 == id)
+            && let Some(sim) = &mut self.sim
+        {
+            sim.push_command(eo_sim::output::SimCommand::Greet { walker_id: id, player_pos: feet.to_array() });
         }
-        let walker_id = self.nearest_forward_walker(feet, yaw, 2.8, 0.20)?;
-        let sim = self.sim.as_mut()?;
-        sim.push_command(eo_sim::output::SimCommand::ShoveNpc {
-            walker_id,
-            player_pos: feet.to_array(),
-            player_yaw: yaw,
-        });
-        Some(walker_id)
-    }
-
-    /// (`--npc-stories`) Strike the nearest forward walker within melee reach.
-    /// Strict no-op unless `--npc-stories` is active.
-    #[allow(dead_code)]
-    pub fn strike_npc(&mut self, feet: glam::DVec3, yaw: f64) -> Option<u32> {
-        if !self.opts.npc.stories || self.hide_people {
-            return None;
-        }
-        let walker_id = self.nearest_forward_walker(feet, yaw, 2.6, 0.20)?;
-        let sim = self.sim.as_mut()?;
-        sim.push_command(eo_sim::output::SimCommand::StrikeNpc {
-            walker_id,
-            player_pos: feet.to_array(),
-            player_yaw: yaw,
-        });
-        Some(walker_id)
-    }
-
-    /// (`--npc-stories`) Attempt to carjack the nearest regional vehicle within door reach.
-    /// Strict no-op unless `--npc-stories` is active.
-    #[allow(dead_code)]
-    pub fn attempt_carjack(&mut self, feet: glam::DVec3, yaw: f64, player_armed: bool) -> Option<u32> {
-        if !self.opts.npc.stories {
-            return None;
-        }
-        let vehicle_id = self.nearest_regional_vehicle(feet, 4.5)?;
-        let sim = self.sim.as_mut()?;
-        sim.push_command(eo_sim::output::SimCommand::AttemptCarjack {
-            vehicle_id,
-            player_pos: feet.to_array(),
-            player_yaw: yaw,
-            player_armed,
-        });
-        Some(vehicle_id)
     }
 
     /// (`--npc-stories`) Initiate a store robbery inside `venue_id`.

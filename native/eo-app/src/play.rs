@@ -5692,8 +5692,8 @@ mod window {
                             }
                             KeyCode::Digit1 => {
                                 g.visual.set_emote(Emote::Wave);
-                                if self.npc_interact {
-                                    g.agents.wave_at(self.player.position(&self.cw),self.player.yaw);
+                                if self.npc_interact && let Some(Target::Person(id)) = self.focused {
+                                    g.agents.wave_at(id, self.player.position(&self.cw), self.player.yaw);
                                 }
                                 return;
                             }
@@ -6317,7 +6317,9 @@ mod window {
                             feet,
                             look_yaw: self.player.yaw,
                             facing_yaw: self.player.facing_yaw,
-                            move_y: frame.move_y,
+                            move_y: if self.focused == Some(Target::Bench) || subway.bench_sit_phase() != crate::subway_life::BenchSitPhase::Standing {
+                                frame.move_y
+                            } else { 0.0 },
                             w_just_pressed: frame.tapped(eo_player::input::Action::WalkForward),
                             jump_pressed: frame.tapped(eo_player::input::Action::Jump),
                             eligible: bench_eligible,
@@ -6484,8 +6486,8 @@ mod window {
                             &mut self.traffic_bodies, &mut g.props, self.args.vehicle_entry.then_some(&mut self.car_access));
                     }
                 }
-                // A refused handoff must never fall through to a different mount.
-                if self.player.mode == Mode::OnFoot && matches!(self.focused, Some(Target::Traffic(_) | Target::Occupied(_))) {
+                // Consume both successful and refused handoffs before the next physics step.
+                if matches!(self.focused, Some(Target::Traffic(_) | Target::Occupied(_))) {
                     input.vehicle_toggle = false;
                 }
                 if let Some(g) = &mut self.gfx {
@@ -7130,8 +7132,14 @@ mod window {
                                 store.offer_shelves(feet, &mut focus);
                             }
                             let stories = self.args.npc.stories;
-                            if self.args.npc.behavior || stories {
+                            if self.npc_interact || self.args.npc.behavior || stories {
                                 for (id, at, dist) in g.agents.people_in_reach(feet.as_vec3(), NPC_TALK_RANGE_M) {
+                                    if !self.args.npc.behavior && !stories {
+                                        if g.agents.can_wave_at(id, feet, player.yaw) {
+                                            focus.offer(Target::Person(id), at.as_dvec3() + DVec3::Y * 1.4, Hint::Direct, "1", || "Wave".into());
+                                        }
+                                        continue;
+                                    }
                                     let shove = stories && dist <= NPC_SHOVE_RANGE_M;
                                     focus.offer(Target::Person(id), at.as_dvec3() + DVec3::Y * 1.4, Hint::Direct,
                                         if shove { "T / G" } else { "T" }, || if shove { "Talk · Shove" } else { "Talk" }.into());
@@ -7167,7 +7175,7 @@ mod window {
                 selection.hints.anchor = None;
             }
             let hud_prompt = status.or(selection.prompt);
-            let title_prompt = hud_prompt.as_ref().map(|(k,t)| format!("{k}: {t} - ")).unwrap_or_default();
+
             let clipper_badge = self.subway_life.as_ref().and_then(|s| s.clipper_badge(pos));
             let mut ui_event = None;
             let mut clipper_events: [Option<eo_ui::Event>; 2] = [None, None];
@@ -7276,7 +7284,8 @@ mod window {
                 if let Some(ui) = g.ui.as_mut() {
                     ui.set_screen(eo_ui::Screen::Hud);
                     ui.photo = None;
-                    ui.hud_chrome = true;
+                    // A dot alone must not summon the legacy compass, clock or radar.
+                    ui.hud_chrome = self.play_hud || self.context_hud || drive_hud || !interaction_hud;
                     ui.hud.player = [pos.x as f32, pos.z as f32];
                     ui.hud.heading = (std::f64::consts::PI - self.player.yaw) as f32;
                     ui.hud.hour = g.renderer.look.time_of_day().rem_euclid(24.0) as f32;
@@ -7552,7 +7561,6 @@ mod window {
                     None => (mode, speed),
                 };
                 let on_foot_here = self.player.mode == Mode::OnFoot && !fly_on;
-                let prompt = title_prompt;
                 let keys = if self.ride.active {
                     "T or Esc return, V view, R direction, left/right line, click to look, Home recenter"
                 } else if fly_on {
@@ -7595,7 +7603,7 @@ mod window {
                     format!("{mode} {speed:.1} m/s")
                 };
                 g.window.set_title(&format!(
-                    "{saved}{prompt}Earth Online - {hh:02}:{mm:02} {wx_label} - {:.0} fps - {travel} - player {:.2} ms avg / {:.2} max - {keys}{radio_hint}",
+                    "{saved}Earth Online - {hh:02}:{mm:02} {wx_label} - {:.0} fps - {travel} - player {:.2} ms avg / {:.2} max - {keys}{radio_hint}",
                     self.fps_frames as f64 / el_s,
                     self.player_ms_sum / self.fps_frames.max(1) as f64,
                     self.player_ms_max

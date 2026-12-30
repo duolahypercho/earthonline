@@ -164,6 +164,9 @@ pub(crate) fn build(p: &mut Painter, c: &mut Ctx) {
             name_tags(p, c);
             if c.chrome {
                 hud_screen(p, c);
+            } else if c.settings.player.hud_visibility != "off" {
+                let (_, ey) = edges(c.vp);
+                hud_prompts(p, c, ey);
             }
         }
     }

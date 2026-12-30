@@ -69,6 +69,16 @@ pub(super) fn nearby(
 }
 
 impl Choice {
+    pub(super) fn reachable_handle(&self, lib: &Library, feet: DVec3) -> Option<DVec3> {
+        let body = lib.meta.model_names.get(self.car.model as usize)?;
+        if !eo_agents::vehicle_rig::may_enter(lib, body) { return None; }
+        let handle = handle_of(lib, self.car.model)?;
+        let [a, b] = front_doors(handle).map(|p|
+            (Vec3::from_array(self.car.pos) + Quat::from_array(self.car.rot) * p).as_dvec3());
+        let at = if a.distance_squared(feet) <= b.distance_squared(feet) { a } else { b };
+        ((feet + DVec3::Y).distance(at) <= VEHICLE_INTERACT_RANGE_M).then_some(at)
+    }
+
     pub(super) fn claim(
         self,
         lib: &Library,
@@ -223,11 +233,7 @@ impl super::AgentRuntime {
         let Some(lib) = self.lib.as_deref() else { return };
         let feet = player.character.feet();
         for c in self.reachable_cars(player, animate) {
-            let Some(handle) = handle_of(lib, c.car.model) else { continue };
-            let [a, b] = front_doors(handle).map(|p|
-                (Vec3::from_array(c.car.pos) + Quat::from_array(c.car.rot) * p).as_dvec3());
-            let at = if a.distance_squared(feet) <= b.distance_squared(feet) { a } else { b };
-            if (feet + DVec3::Y).distance(at) <= VEHICLE_INTERACT_RANGE_M {
+            if let Some(at) = c.reachable_handle(lib, feet) {
                 focus.offer(Target::Traffic(c.id), at, Hint::Direct, "F", || "Enter".into());
             }
         }

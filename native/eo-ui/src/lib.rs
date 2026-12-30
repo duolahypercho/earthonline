@@ -1173,6 +1173,7 @@ impl Ui {
     // A pin can be valid even if the road graph cannot find a path to it.
     // Keep the pause map independent of this gameplay-only visibility rule.
     fn minimap_enabled(&self) -> bool {
+        if self.screen == Screen::Hud && !self.hud_chrome { return false; }
         if self.context_hud && matches!(self.hud.mode, HudMode::Drive { .. }) {
             return self.settings.player.hud_visibility != "off";
         }
@@ -1180,7 +1181,7 @@ impl Ui {
     }
 
     fn update_maps(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder) {
-        if self.screen == Screen::Hud && self.context_hud && !self.minimap_enabled() {
+        if self.screen == Screen::Hud && (!self.hud_chrome || self.context_hud) && !self.minimap_enabled() {
             return;
         }
         let layers = self.map_layers;
@@ -2322,7 +2323,11 @@ mod tests {
             queue.submit([enc.finish()]);
             ui.stats.vertices
         };
+        ui.hud_chrome = false;
+        ui.set_context_hud(false);
         let idle = frame(&mut ui);
+        assert_eq!(idle, 0);
+        assert!(!ui.minimap_enabled());
         ui.hud.interaction.dots.push([0.25, 0.4]);
         let discovery = frame(&mut ui);
         assert!(discovery > idle);
