@@ -3870,7 +3870,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         // several blocks on the level and then climbs it.
         let lead = if driving { 500.0 } else { 450.0 };
         let frames = replay.as_ref().map(|r| r.frames.len()).or(opts.frames).unwrap_or(if keyboard_drive { 390 } else if hero_showcase || npc_gait_showcase { 360 } else if crossing { 180 } else if access_path { ACCESS_FRAMES } else if walk_in { 2650 } else if dock_to_helm { 420 } else if boat_access || npc_turn { 150 } else if npc_driver { 90 } else if bicycle_ride { bicycle_bench::FRAMES } else if bicycle_mount { 220 } else if driving { 3600 } else { 7200 });
-        let cabin_timer = cabin_count.and_then(|_| boarding_bench::CabinTimer::new(&gpu_state.as_ref()?.0, frames));
+        let mut cabin_timer = cabin_count.and_then(|_| crate::bench::FrameTimer::new(&gpu_state.as_ref()?.0, frames));
         let path = from_arc(&path, (steep_s - lead).max(0.0));
         let (mut cw, _door) = collision_world(&world, opts.collision_threads, args.landmark_access)?;
         cw.lockstep = recording.is_some() || replay.is_some();
@@ -4753,7 +4753,8 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     Some(m) => (m, Some(&*tv)),
                     None => (&*tv, None),
                 };
-                renderer.encode(&mut enc, attach, resolve, &targets.depth, cabin_timer.as_ref().and_then(|t| t.queries(i)));
+                renderer.encode(&mut enc, attach, resolve, &targets.depth, cabin_timer.as_ref().map(|t| t.slot(i)));
+                if let Some(t) = &mut cabin_timer { t.resolve_ready(&mut enc, i); }
                 subs.push(eo_render::pace::submit(&ctx.queue, [enc.finish()])); // counted
                 if args.capture && opts.capture_every.map_or_else(|| {
                     (access_path && matches!(i, 0 | 67 | 225 | 299 | 440)) || (crossing && matches!(i, 0 | 37 | 66 | 150))
@@ -4918,7 +4919,12 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             eo_render::hitch::thread_priority(),
         );
         let warmup = args.warmup.min(frames.saturating_sub(1));
-        let gpu_samples = cabin_timer.as_ref().map(|t| t.samples(&gpu_state.as_ref().unwrap().0, warmup)).transpose()?;
+        let gpu_samples = if let (Some(t), Some((ctx, ..))) = (cabin_timer, &gpu_state) {
+            let stamps = t.read(ctx, frame_cpu_ms.len())?;
+            let (gpu, _) = crate::bench::frame_times(&frame_cpu_ms, &stamps, ctx.queue.get_timestamp_period().into())
+                .ok_or_else(|| anyhow!("incomplete GPU timestamps for {name}"))?;
+            Some(gpu.into_iter().skip(warmup).collect::<Vec<_>>())
+        } else { None };
         verdicts.push((name, pass_med && pass_max && under_ground == 0));
         if let Some(trace) = recording { trace.save(&capture_dir)?; }
         let mut report = json!({
