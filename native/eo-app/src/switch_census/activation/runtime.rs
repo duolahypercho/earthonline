@@ -228,6 +228,7 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
     let mut report = serde_json::Map::new();
     let vehicle = crate::car_full::live_settings();
     let vehicle_setting = |name: &str| vehicle.iter().find(|r| r.0 == name);
+    let driving = |name: &str| eo_data::drive_next::SWITCHES.iter().find(|s| s.live && s.name == name);
     let state = |name: &str| {
         if name == "context-hud" {
             return (rendering["context_hud"]["configured"].as_bool()
@@ -237,7 +238,7 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
             return (Some(on), true);
         }
         let option = controls.get(name).map_or(&Value::Null, |(_, v)| *v);
-        let drive = eo_data::drive_next::SWITCHES.iter().any(|s| s.name == name && s.live);
+        let drive = driving(name).is_some();
         let current = if drive {
             Some(eo_data::drive_next::on(name))
         } else {
@@ -322,6 +323,11 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         if let Some(&(_, key, _)) = vehicle_setting(name) {
             row["field"] = json!("vehicle.all");
             row["parameter"] = json!(key);
+        }
+        if let Some(sw) = driving(name) {
+            let (record, parameter) = crate::drive_switches::setting(sw);
+            row["field"] = json!(record);
+            row["parameter"] = json!(parameter);
         }
         if name == "context-hud" {
             row["field"] = json!("ui/hud");
@@ -747,6 +753,34 @@ mod tests {
         assert_eq!(fallback["agent_pipeline"], "compact");
         assert_eq!(fallback["pipeline_fallback"], "no bindings");
         assert!(fallback["registered_models"].is_null() && fallback["uploaded_models"].is_null());
+    }
+
+    #[test]
+    fn driving_controls_report_the_live_setting_that_the_game_reads() {
+        use eo_data::drive_next::SWITCHES;
+        let scene = Props { models: &Default::default(), on: false, loaded: false, regional: false,
+            counts: HashMap::new(), revision: "drive-1" };
+        let raw = ["--play".to_owned()];
+        let launch: Values = SWITCHES.iter().map(|s| (s.name.to_owned(), crate::drive_switches::resolve(&raw, s.name))).collect();
+        let start = Launch::new(&raw, "high", launch.clone(), launch);
+        let reg = json!({"switches": SWITCHES.iter().map(|s| json!({"feature":s.name})).collect::<Vec<_>>()});
+        let report = explain(&start, &reg, &Value::Null, &Value::Null, &scene);
+        let store = crate::scoped_settings::store().unwrap();
+        let here = crate::scoped_settings::in_city(&store);
+        for sw in SWITCHES.iter() {
+            let row = &report["features"][sw.name];
+            assert_eq!(row["requires_restart"], !sw.live, "{}", sw.name);
+            if sw.live {
+                assert_eq!(row["field"], "car/drive");
+                assert_eq!(row["parameter"], sw.name.replace('-', "_"));
+                let key = format!("{}.{}", row["field"].as_str().unwrap(), row["parameter"].as_str().unwrap());
+                for value in [0.0, 1.0] {
+                    assert_eq!(store.resolve_number(&key, &here, value).unwrap(), value, "{key}");
+                }
+            } else {
+                assert!(row["parameter"].is_null(), "{} has no live setting", sw.name);
+            }
+        }
     }
 
     #[test]
