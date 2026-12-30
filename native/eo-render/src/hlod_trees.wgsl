@@ -821,7 +821,10 @@ fn ft_shade(in: FtOut) -> vec4<f32> {
         albedo = select(vec3<f32>(0.09, 0.07, 0.05), vec3<f32>(0.22, 0.20, 0.16), sp == 3u);
     }
 // volume:on+
-    if (in.view.x == -3.0) { n = in.ring; }
+    if (in.view.x == -3.0) {
+        n = in.ring;
+        if (crown) { albedo *= 0.58 + 0.84 * in.view.z; }
+    }
 // volume:end
     var s: Surface;
     s.albedo = albedo;
@@ -1288,7 +1291,13 @@ fn ft_shade2(in: FtOut) -> vec4<f32> {
         albedo = vec3<f32>(0.09, 0.07, 0.05);
     }
 // volume:on+
-    if (in.view.x == -3.0) { n = in.ring; }
+    if (in.view.x == -3.0) {
+        n = in.ring;
+        if (crown) {
+            albedo *= 0.58 + 0.84 * in.view.z;
+            ao = mix(0.64, 1.0, in.view.z);
+        }
+    }
 // volume:end
     var vol = false;
     var sun = vec3<f32>(0.0);
@@ -1301,7 +1310,14 @@ fn ft_shade2(in: FtOut) -> vec4<f32> {
     }
 // sf:end
 // sf:CROWN+
+// volume:off+
     if (!baked && !palm) {
+// volume:on+
+    // A reconstructed clump already has a surface and a normal. Use
+    // look_light and ft_foliage directly, without integrating a second
+    // spherical crown along the ray from the old plane.
+    if (!baked && !palm && in.view.x != -3.0) {
+// volume:end
         if (crown) {
             // (`--crown-light`) the crown as a volume of leaves: its sky light at
             // a leaf medium's albedo (omega / 2) through the leaves above, its sun
@@ -1418,7 +1434,7 @@ fn far_tree_fs_ids(in: FtOut) -> IdsOut {
 fn ft_lobe(o: vec3f, d: vec3f, centre: vec3f, radii: vec3f) -> vec4f {
     let q = (o - centre) / radii;
     let u = d / radii;
-    let a = dot(u, u);
+    let a = max(dot(u, u),1e-10);
     let b = dot(q, u);
     let h = b*b - a*(dot(q, q) - 1.0);
     let t = (-b - sqrt(max(0.0, h))) / a;
@@ -1456,14 +1472,20 @@ fn ft_surface(input: FtOut) -> FtOut {
     let u = vec2f(cos(phase), sin(phase));
     let a = vec3f(u.x,0.0,u.y);
     let b = vec3f(-u.y,0.0,u.x);
-    var hit = ft_lobe(o,d,vec3f(0.0,0.14,0.0),vec3f(0.73,0.86,0.73));
+    let variation = fract(input.seed * vec4f(0.371,0.712,0.219,0.873));
+    var hit = ft_lobe(o,d,0.18*a+vec3f(0.0,0.24,0.0),vec3f(0.62,0.75,0.62));
     let arms = array<vec3f,4>(a,b,-a,-b);
     for (var j=0u; j<4u; j++) {
-        let centre = arms[j]*0.46 + vec3f(0.0,0.19*arms[j].x-0.12,0.0);
-        let side = ft_lobe(o,d,centre,vec3f(0.54,0.64,0.54));
+        let radius = 0.37 + 0.18 * variation[(j+1u)%4u];
+        let centre = arms[j]*(0.98-radius) + vec3f(0.0,0.56*variation[j]-0.37,0.0);
+        let side = ft_lobe(o,d,centre,vec3f(radius,0.61,radius));
         if (side.w < hit.w) { hit = side; }
     }
-    let trunk = ft_lobe(o,d,vec3f(0.0,-0.31/0.38,0.0),vec3f(0.056,0.31/0.38,0.056));
+    // Taper upwards. The trunk reaches the ground at its full width.
+    let radius = mix(0.054,0.028,clamp((o.y*0.38+0.62)/0.55,0.0,1.0));
+    var trunk = ft_lobe(vec3f(o.x,0.0,o.z),vec3f(d.x,0.0,d.z),vec3f(0.0),vec3f(radius,1.0,radius));
+    let height = (o.y + d.y*trunk.w)*0.38+0.62;
+    if (height < 0.0 || height > 0.56) { trunk.w = 1e8; }
     let bark = trunk.w < hit.w;
     if (bark) { hit = trunk; }
     let found = hit.w < 1e8;
@@ -1473,7 +1495,14 @@ fn ft_surface(input: FtOut) -> FtOut {
     // Generic forms have no atlas. Supply the surface to both lighting
     // profiles using the otherwise unused view and normal channels.
     out.ring = normalize(select(vec3f(0.0,1.0,0.0),hit.xyz/axes,found));
-    out.view = vec3f(-3.0,select(0.0,select(1.0,-1.0,bark),found),clamp(0.5+0.5*out.ring.y,0.0,1.0));
+    // Sample in tree space so the gaps between sprays stay with the tree
+    // during an orbit. Only break up the contour at grazing angles.
+    let uv = local.xy + vec2f(0.47,-0.73)*local.z + variation.xy;
+    let cluster = st_noise(uv*7.0);
+    let sprig = st_noise(uv*27.0);
+    let light = clamp(0.48*cluster + 0.36*sprig + 0.16*max(out.ring.y,0.0),0.0,1.0);
+    let covered = found && (bark || dot(out.ring,-ray) > 0.54 - 0.68*light);
+    out.view = vec3f(-3.0,select(0.0,select(1.0,-1.0,bark),covered),light);
     out.uv = vec2f(dot(local,input.right),local.y*0.38+0.62);
     return out;
 }
