@@ -1014,6 +1014,10 @@ fn a_switchback_junction_has_a_face_between_the_road_and_the_lower_bank() {
                 .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(&drawn, t, x, z))
                 .min_by(f64::total_cmp)
                 .expect("road above the exposed bank");
+            if x == 1363.2 {
+                // The last fixed ray below straddles the two road profiles.
+                assert_eq!(road < 52.38, whole_city, "unexpected pavement height {road}");
+            }
             for (height, count) in [(road - 0.001, 1), (road + 0.001, 0)] {
                 let hits = section.layers.iter().enumerate()
                     .filter(|(_, layer)| **layer == Layer::CurbFace)
@@ -1023,17 +1027,18 @@ fn a_switchback_junction_has_a_face_between_the_road_and_the_lower_bank() {
                 assert_eq!(hits, count, "edge at ({x}, {height}, {z}), road={road}, streetscape={whole_city}");
             }
         }
-        for (x, y, z) in [
-            (1361.51, 52.09, 2204.88), (1361.94, 51.94, 2204.51),
+        for (x, y, z, count) in [
+            (1361.51, 52.09, 2204.88, 1), (1361.94, 51.94, 2204.51, 1),
             // Follow the exposed edge until the bank reaches the road.
-            (1362.42, 51.85, 2204.09), (1362.72, 52.125, 2203.84), (1363.2, 52.38, 2203.44),
+            (1362.42, 51.85, 2204.09, 1), (1362.72, 52.125, 2203.84, 1),
+            (1363.2, 52.38, 2203.44, usize::from(!whole_city)),
         ] {
             let hits = section.layers.iter().enumerate()
                 .filter(|(_, layer)| **layer == Layer::CurbFace)
                 .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(&section, t, x, y))
                 .filter(|&d| (d - z).abs() < 0.05)
                 .count();
-            assert_eq!(hits, 1, "open or double junction edge at ({x}, {y}, {z}), streetscape={whole_city}");
+            assert_eq!(hits, count, "unexpected junction wall at ({x}, {y}, {z}), streetscape={whole_city}");
         }
     }
 }
