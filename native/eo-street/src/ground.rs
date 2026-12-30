@@ -1138,6 +1138,76 @@ impl StreetWorld {
         }
     }
 
+    /// Clip a terminal bank triangle against the paving. Reuse its soil
+    /// only if the original triangle was suppressed and a face closes it.
+    fn close_junction_corner(
+        &self,
+        key: (i32, i32),
+        tri: [[f64; 3]; 3],
+        shown: bool,
+        verge_tris: &mut Vec<[[f64; 3]; 3]>,
+        verge_faces: &mut Vec<([[f64; 3]; 4], [f64; 2])>,
+    ) {
+        let mut soil = Vec::new();
+        self.close_verge_gap(key, tri, true, &mut soil);
+        let before = verge_faces.len();
+        for piece in &soil {
+            for k in 0..3 {
+                self.junction_corner_edge([0, 1, 2].map(|r| piece[(k + r) % 3]), verge_faces);
+            }
+        }
+        if !shown && verge_faces.len() > before {
+            verge_tris.extend(soil);
+        }
+    }
+
+    fn junction_corner_edge(
+        &self,
+        [a, b, c]: [[f64; 3]; 3],
+        faces: &mut Vec<([[f64; 3]; 4], [f64; 2])>,
+    ) {
+        let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+        let len = dx.hypot(dz);
+        if len <= EDGE_TUCK_M {
+            return;
+        }
+        let side = (c[0] - a[0]) * dz - (c[2] - a[2]) * dx;
+        let offset = side.signum() * EDGE_TUCK_M / len;
+        let top = |[x, y, z]: [f64; 3]| {
+            self.carriageway_near(x - dz * offset, z + dx * offset, y)
+                .filter(|&h| h > y && h - y <= self.o.verge_max_drop)
+        };
+        // A clipped line can span the road and its kerb. End
+        // the face at the last road point the mesh can store.
+        let trim = |mut p: [f64; 3], mut q: [f64; 3]| {
+            for _ in 0..f64::MANTISSA_DIGITS {
+                if [0, 2].iter().all(|&k| p[k] as f32 == q[k] as f32) {
+                    break;
+                }
+                let mid = [0, 1, 2].map(|k| 0.5 * (p[k] + q[k]));
+                if top(mid).is_some() {
+                    p = mid;
+                } else {
+                    q = mid;
+                }
+            }
+            p
+        };
+        let on_kerb = |[x, _, z]: [f64; 3]| {
+            matches!(self.low_paving_layer(x - dz * offset, z + dx * offset),
+                Some((_, Layer::CurbTop | Layer::Sidewalk)))
+        };
+        let (a, b) = match (top(a), top(b)) {
+            (Some(_), Some(_)) => (a, b),
+            (Some(_), None) if on_kerb(b) => (a, trim(a, b)),
+            (None, Some(_)) if on_kerb(a) => (trim(b, a), b),
+            _ => return,
+        };
+        if let (Some(ha), Some(hb)) = (top(a), top(b)) {
+            self.junction_faces([a, b, c], [ha, hb], faces);
+        }
+    }
+
     fn build_overlay_grid(&self, key: (i32, i32)) -> Option<OverlayGrid> {
         let tm = crate::STREET_TILE_M;
         let n = (tm / FINE_STEP_M).round() as i64;
@@ -2224,6 +2294,10 @@ impl StreetWorld {
                     }
                 }
             }
+            // Each interior vertex belongs to two consecutive faces.
+            // Cancel pairs so only the ends of exposed runs remain.
+            let mut ends = Vec::new();
+            let mut corners = Vec::new();
             let exposed = |q: usize| {
                 let drop = edge_ph[q] - pos[q][1];
                 edge_layer[q] == Some(Layer::Carriageway)
@@ -2248,6 +2322,11 @@ impl StreetWorld {
                     let cell = j * ncell + i;
                     for t in 0..2 {
                         let ids = tri_of(i + off, j + off, t).map(|(x, z)| z * ge + x);
+                        if !junctions.is_empty() && ids.iter().filter(|&&k| under[k] || was_under[k]).count() >= 2
+                            && ids.iter().all(|&k| !in_traced[k] && !kerb_at[k].is_finite())
+                        {
+                            corners.push((ids, drawn[cell][t]));
+                        }
                         if drawn[cell][t] {
                             if !junctions.is_empty() {
                                 for k in 0..3 {
@@ -2259,7 +2338,17 @@ impl StreetWorld {
                                     if junctions.iter().any(|h| inside_convex(h, mid(0), mid(2), NODE_CAP_MARGIN_M))
                                         && let (Some(ha), Some(hb)) = (road_top(a), road_top(b))
                                     {
+                                        let before = verge_faces.len();
                                         self.junction_faces([pos[a], pos[b], pos[c]], [ha, hb], &mut verge_faces);
+                                        if verge_faces.len() > before {
+                                            for k in [a, b] {
+                                                if let Some(i) = ends.iter().position(|&p| p == k) {
+                                                    ends.swap_remove(i);
+                                                } else {
+                                                    ends.push(k);
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2308,6 +2397,29 @@ impl StreetWorld {
                         }
                     }
                 }
+            }
+            // At the end of a bank the two next lattice samples can both
+            // be under paving. Follow the actual road edge through that last
+            // triangle. A drawn sliver needs only its face, never more soil.
+            let mut tips = Vec::new();
+            for &(ids, _) in &corners {
+                for k in 0..3 {
+                    let [a, b, c] = [0, 1, 2].map(|r| ids[(r + k) % 3]);
+                    if ends.contains(&a) && (under[b] || was_under[b]) && (under[c] || was_under[c]) {
+                        tips.push((b, c));
+                    }
+                }
+            }
+            for (ids, shown) in corners {
+                if !ids.iter().any(|k| ends.contains(k)) && !tips.iter().any(|(a, b)| ids.contains(a) && ids.contains(b)) {
+                    continue;
+                }
+                if !ids.iter().all(|&k| under[k] || was_under[k] || ends.contains(&k)) {
+                    continue;
+                }
+                self.close_junction_corner(
+                    key, ids.map(|k| pos[k]), shown, &mut verge_tris, &mut verge_faces,
+                );
             }
         }
         let kerb: Vec<f32> = (0..side * side).map(|k| kerb_at[(k / side + off) * ge + k % side + off] as f32).collect();
