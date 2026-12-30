@@ -18,6 +18,25 @@ use eo_streetscape::{SurfaceKind, sem_flags};
 use std::sync::Arc;
 use std::time::Instant;
 
+fn assert_stairs_clear_terrain(world: &StreetWorld, mesh: &eo_street::TileMesh) {
+    let mut count = 0;
+    for tri in mesh.indices.chunks_exact(3) {
+        let sem = &mesh.semantics[tri[0] as usize];
+        if sem.flags & (sem_flags::STAIR_TREAD | sem_flags::STAIR_LANDING) == 0 {
+            continue;
+        }
+        let points = [0, 1, 2].map(|i| mesh.positions[tri[i] as usize].map(f64::from));
+        let [a, b, c] = points;
+        let center = [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0);
+        for [x, y, z] in [a, b, c, center] {
+            assert!((y - a[1]).abs() <= 0.001, "sloping stair surface at {points:?}");
+            assert!(y > world.carpet_y(x, z), "terrain pokes through stair at {x}, {y}, {z}");
+        }
+        count += 1;
+    }
+    assert!(count > 0, "expected stepped surfaces in the drawn tile");
+}
+
 fn count_coplanar_curb_top_overlaps(tris: &[([[f64; 2]; 3], f64)]) -> usize {
     let mut overlaps = 0usize;
     for i in 0..tris.len() {
@@ -83,13 +102,39 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
         BuildingIndex::new(rings.clone()),
     );
 
+    // The game builds the city network once before asking for individual
+    // tiles (eo-app/src/streets.rs). Measure both stages without cooking a tile.
+    let prepare = |world: &StreetWorld, label: &str| {
+        let start = Instant::now();
+        world.prebuild_streetscape_topology(Some(&city));
+        let (topology, source) = world.streetscape_topology().expect("city street network");
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        println!(
+            "City network ({label}) = {ms:.1} ms, {} source ways, {} corridors",
+            source.ways.len(),
+            topology.network.corridors.len()
+        );
+        assert!(!source.ways.is_empty());
+        assert_eq!(source.rulebook_id, topology.rulebook_id);
+        for key in [(-1, -21), (0, -21), (10, 16), (10, 17)] {
+            let corridors = &topology.tile_corridors[&key];
+            assert!(!corridors.is_empty(), "missing streets at {key:?}");
+            assert!(corridors.iter().all(|&i| i < topology.network.corridors.len()));
+        }
+    };
+    prepare(&w_on, "on");
+    // Drawing a seam asks for neighbouring meshes. Time every tile on its
+    // first request, before a draw can turn the next measurement into a hit.
+    let cook = |key| {
+        let start = Instant::now();
+        let sw = w_on.streetscape_tile(key).unwrap_or_else(|| panic!("missing streetscape tile {key:?}"));
+        (key, sw, start.elapsed().as_secs_f64() * 1e3)
+    };
+    let lombard = [(-1, -21), (0, -21)].map(cook);
+    let vermont = [(10, 16), (10, 17)].map(cook);
+
     // 1. Lombard St: tiles (-1, -21) and (0, -21) straddling x = 0.0!
-    for key in [(-1, -21), (0, -21)] {
-        let t0 = Instant::now();
-        let sw = w_on
-            .streetscape_tile(key)
-            .unwrap_or_else(|| panic!("expected StreetscapeWorld on Lombard tile {key:?}"));
-        let cook_ms = t0.elapsed().as_secs_f64() * 1e3;
+    for (key, sw, cook_ms) in lombard {
         println!("Lombard tile {:?} streetscape_tile cook = {:.1} ms", key, cook_ms);
         assert!(
             cook_ms < 1000.0,
@@ -143,6 +188,7 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
         );
 
         let drawn = w_on.drawn_mesh(key);
+        assert_stairs_clear_terrain(&w_on, &drawn);
         let mut brick_tris = 0usize;
         let mut rw_tris = 0usize;
         let mut grass_marked_tris = 0usize;
@@ -414,12 +460,7 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
     }
 
     // 2. Vermont St: tiles (10, 16) and (10, 17) straddling z = 2176.0!
-    for key in [(10, 16), (10, 17)] {
-        let t0 = Instant::now();
-        let sw = w_on
-            .streetscape_tile(key)
-            .unwrap_or_else(|| panic!("expected StreetscapeWorld on Vermont tile {key:?}"));
-        let cook_ms = t0.elapsed().as_secs_f64() * 1e3;
+    for (key, sw, cook_ms) in vermont {
         println!("Vermont tile {:?} streetscape_tile cook = {:.1} ms", key, cook_ms);
         assert!(
             cook_ms < 1000.0,
@@ -468,6 +509,7 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
             "Vermont tile {key:?} must pass fast switchback candidate pre-check"
         );
         let drawn = w_on.drawn_mesh(key);
+        assert_stairs_clear_terrain(&w_on, &drawn);
         let mut concrete_tris = 0usize;
         let mut rw_tris = 0usize;
         let mut grass_marked_tris = 0usize;
@@ -723,6 +765,7 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
         Terrain { grid: elev, carpet_lift: lift },
         BuildingIndex::new(rings),
     );
+    prepare(&w_off, "off");
     let sw_off = w_off.streetscape_tile((0, -21)).unwrap();
     assert!(sw_off.switchbacks.is_empty(), "switchback_streets=false must produce empty switchbacks");
     let drawn_off = w_off.drawn_mesh((0, -21));
