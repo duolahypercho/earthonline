@@ -1067,25 +1067,35 @@ impl TravelLoad {
     }
 }
 
-/// Keep the request open through loading until the server accepts or refuses it.
-/// A second tap must not discard the ground being prepared for the first.
+/// Keep a trip open through loading. Only a matching reply releases it.
+/// Save the T key's position so a temporary refusal can be retried.
 #[derive(Default)]
-struct PendingTrip(Option<u16>);
+struct PendingTrip(Option<(u16, usize)>);
 
 impl PendingTrip {
-    fn request(&mut self, index: usize) -> Option<Vec<u8>> {
+    fn request(&mut self, index: usize, next: usize) -> Option<Vec<u8>> {
         if self.0.is_some() {
             return None;
         }
         let viewpoint = u16::try_from(index).ok()?;
-        self.0 = Some(viewpoint);
+        self.0 = Some((viewpoint, next));
         let [lo, hi] = viewpoint.to_le_bytes();
         Some(vec![msg::TRAVEL, lo, hi])
     }
 
-    fn reply(&mut self, viewpoint: u16) {
-        if self.0 == Some(viewpoint) {
-            self.0 = None;
+    fn cancel(&mut self, next: &mut usize) {
+        if let Some((_, saved)) = self.0.take() {
+            *next = saved;
+        }
+    }
+
+    fn reply(&mut self, viewpoint: u16, result: TravelResult, next: &mut usize) {
+        if self.0.is_some_and(|(target, _)| target == viewpoint) {
+            match result {
+                // Skip destinations the server doesn't know, or T would stick there forever.
+                TravelResult::Accepted | TravelResult::Unknown => self.0 = None,
+                TravelResult::Busy | TravelResult::Cooldown | TravelResult::Driving => self.cancel(next),
+            }
         }
     }
 }
@@ -1269,7 +1279,7 @@ impl NetSession {
         if self.client.status().phase != Phase::Connected {
             return false;
         }
-        let Some(command) = self.pending_trip.request(i) else { return false };
+        let Some(command) = self.pending_trip.request(i, self.next_viewpoint) else { return false };
         self.client.command(command);
         true
     }
@@ -1281,7 +1291,7 @@ impl NetSession {
         }
         let i = self.next_viewpoint % self.viewpoints.len();
         if self.travel(i) {
-            self.next_viewpoint += 1;
+            self.next_viewpoint = (i + 1) % self.viewpoints.len();
         }
     }
 
@@ -1317,7 +1327,7 @@ impl NetSession {
             return;
         }
         if let Some(r) = TravelReply::read(m) {
-            self.pending_trip.reply(r.viewpoint);
+            self.pending_trip.reply(r.viewpoint, r.result, &mut self.next_viewpoint);
             let name = self.viewpoints.get(r.viewpoint as usize).map(|v| v.name.clone()).unwrap_or_else(|| format!("viewpoint {}", r.viewpoint));
             if r.result != TravelResult::Accepted {
                 if self.travel.as_ref().is_some_and(|t| !t.accepted && t.target.viewpoint == r.viewpoint) {
@@ -1377,7 +1387,7 @@ impl NetSession {
         for ev in self.client.take_events() {
             match ev {
                 Event::Accepted(a) => {
-                    self.pending_trip = PendingTrip::default();
+                    self.pending_trip.cancel(&mut self.next_viewpoint);
                     self.travel = None;
                     self.region_visit = None;
                     self.cars = a.car_spawns.clone();
@@ -3497,17 +3507,55 @@ mod tests {
 
     #[test]
     fn fast_travel_repeated_taps_wait_for_the_requested_viewpoint() {
+        let mut next = 0;
         let mut trip = super::PendingTrip::default();
-        assert_eq!(trip.request(0x132), Some(vec![super::msg::TRAVEL, 0x32, 1]));
-        assert!(trip.request(0x132).is_none());
-        assert!(trip.request(0x133).is_none());
-        trip.reply(0x133);
-        assert!(trip.request(0x133).is_none());
-        trip.reply(0x132);
-        assert_eq!(trip.request(0x133), Some(vec![super::msg::TRAVEL, 0x33, 1]));
-        trip.reply(0x133);
-        assert!(trip.request(usize::MAX).is_none());
-        assert!(trip.request(0).is_some());
+        assert_eq!(trip.request(0x132, next), Some(vec![super::msg::TRAVEL, 0x32, 1]));
+        assert!(trip.request(0x132, next).is_none());
+        assert!(trip.request(0x133, next).is_none());
+        trip.reply(0x133, super::TravelResult::Accepted, &mut next);
+        assert!(trip.request(0x133, next).is_none());
+        trip.reply(0x132, super::TravelResult::Accepted, &mut next);
+        assert_eq!(trip.request(0x133, next), Some(vec![super::msg::TRAVEL, 0x33, 1]));
+        trip.reply(0x133, super::TravelResult::Accepted, &mut next);
+        assert!(trip.request(usize::MAX, next).is_none());
+        assert!(trip.request(0, next).is_some());
+    }
+
+    #[test]
+    fn fast_travel_retries_the_same_stop_after_a_temporary_refusal_or_reconnect() {
+        use super::TravelResult::{Accepted, Busy, Cooldown, Driving, Unknown};
+
+        for result in [Busy, Cooldown, Driving] {
+            let mut trip = super::PendingTrip::default();
+            let mut next = 7;
+            let first = trip.request(next, next).unwrap();
+            next += 1;
+            trip.reply(8, result, &mut next);
+            assert_eq!(next, 8);
+            assert!(trip.request(next, next).is_none());
+            trip.reply(7, result, &mut next);
+            assert_eq!(next, 7);
+            assert_eq!(trip.request(next, next).unwrap(), first);
+            next += 1;
+            trip.reply(7, Accepted, &mut next);
+            trip.reply(7, result, &mut next);
+            assert_eq!(next, 8);
+            assert!(trip.request(42, next).is_some());
+            trip.reply(42, result, &mut next);
+            assert_eq!(next, 8);
+        }
+        let mut trip = super::PendingTrip::default();
+        let mut next = 0;
+        assert!(trip.request(0, next).is_some());
+        next += 1;
+        trip.cancel(&mut next);
+        assert_eq!(next, 0);
+        assert!(trip.request(0, next).is_some());
+        next += 1;
+        trip.reply(0, Unknown, &mut next);
+        trip.cancel(&mut next);
+        assert_eq!(next, 1);
+        assert!(trip.request(1, next).is_some());
     }
 
     #[test]
