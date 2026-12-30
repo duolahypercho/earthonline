@@ -57,6 +57,24 @@ pub struct VehicleCabinMeta {
     pub door_stand_offset: [f32; 3],
 }
 
+/// Source runs in draw order, with the new rest positions of vertices
+/// that the cook mounted away from the source mesh. Keep this mapping
+/// together so a cage never loses the corrections when its order changes.
+#[derive(Clone, Debug, Default)]
+pub struct CookedPrimitives {
+    runs: Vec<[u32; 4]>,
+    pub(crate) mounted: Vec<(usize, [f32; 3])>,
+}
+
+impl CookedPrimitives {
+    pub(crate) fn push(&mut self, run: [u32; 4]) { self.runs.push(run); }
+}
+
+impl std::ops::Deref for CookedPrimitives {
+    type Target = [[u32; 4]];
+    fn deref(&self) -> &Self::Target { &self.runs }
+}
+
 /// One cooked LOD of a body (body frame: +y up, +z nose, ground at y = 0).
 #[derive(Clone, Debug, Default)]
 pub struct CookedBody {
@@ -93,7 +111,7 @@ pub struct CookedBody {
     pub extension_maps: Vec<Vec<eo_assets::material_extensions::ExtensionMap>>,
     /// (CM11) Each glTF primitive's run of `vertices`: (node index, primitive index, first
     /// vertex, vertex count), in cook order (automotive::dent_stream maps it to a cage's order).
-    pub prims: Vec<[u32; 4]>,
+    pub prims: CookedPrimitives,
     /// (CM8, `--car-wear`) Where each GLB primitive's indices went, in the order they were
     /// cooked: what finds a drawn triangle's corners in the body's baked mask coordinates
     /// (automotive/masks.rs). None when the GLB's corners have no one place (`corner_bases`).
@@ -879,19 +897,17 @@ fn cook_model(
             // Leave the source UVs and all non-plate primitives in their original space.
             let mut world = world;
             let mut normal_m = normal_m;
+            let mut mounted = false;
             if slot == "VehiclePlate" {
                 let fits = match plate_fits {
                     Some(fits) => fits,
                     None => *plate_fits.insert(crate::automotive::decals::plate_fits(bytes)?),
                 };
                 if let Some(fit) = fits.iter().find(|f| f.node == node.index() && f.primitive == p.index()) {
-                    let [x, y, z, t] = fit.transform.map(Vec3::from);
-                    let m = Mat3::from_cols(x, y, z);
-                    if !m.is_finite() || !t.is_finite() || m.determinant() <= 0. {
-                        bail!("invalid plate fit on {name}");
-                    }
-                    world = Mat4::from_cols(x.extend(0.), y.extend(0.), z.extend(0.), t.extend(1.)) * world;
-                    normal_m = m.inverse().transpose() * normal_m;
+                    let mount = fit.matrix()?;
+                    world = mount * world;
+                    normal_m = Mat3::from_mat4(mount).inverse().transpose() * normal_m;
+                    mounted = true;
                 }
             }
             let local = match p.material().index() {
@@ -1010,6 +1026,9 @@ fn cook_model(
             out.prims.push([node.index() as u32, p.index() as u32, base, positions.len() as u32]);
             for (i, p3) in positions.iter().enumerate() {
                 let wp = world.transform_point3(Vec3::from(*p3));
+                if mounted {
+                    out.prims.mounted.push((out.vertices.len(), wp.to_array()));
+                }
                 mn = mn.min(wp);
                 mx = mx.max(wp);
                 if part == crate::cockpit::PART_STEERING_WHEEL {
