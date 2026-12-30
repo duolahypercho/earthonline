@@ -62,7 +62,7 @@ pub fn from_args<'a>(args: impl IntoIterator<Item = &'a str>, name: &str) -> boo
         match arg {
             UMBRELLA => preset = true,
             "--play" | "--connect" => play = true,
-            "--capture-ui" | "--ui-bench" if matches!(name, "car-hud" | "car-map-header" | "interaction-hints") => look = true,
+            "--clip" | "--capture-ui" | "--ui-bench" if matches!(name, "car-hud" | "car-map-header" | "interaction-hints") => look = true,
             "--bench" => bench = true,
             "--play-look" => look = true,
             "--no-play-look" | "--no-measured-defaults" => disabled = true,
@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn driving_map_header_follows_the_driving_hud_in_captures() {
-        for mode in ["--capture-ui", "--ui-bench", "--play"] {
+        for mode in ["--clip", "--capture-ui", "--ui-bench", "--play", "--connect"] {
             assert!(from_args([mode], "car-map-header"));
             assert!(from_args([mode], "interaction-hints"));
             assert!(!from_args([mode, "--no-interaction-hints"], "interaction-hints"));
