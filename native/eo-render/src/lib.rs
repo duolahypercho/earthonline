@@ -5679,6 +5679,34 @@ impl Renderer {
             if let Some(keys) = shaded {
                 attachments.push(Some(keys.attachment()));
             }
+            let n = self.object_count as u64;
+            let blend_offset = n * DRAW_ARGS_BYTES;
+            // (pipeline, list offset, count word): the early pass draws the
+            // opaque list; the late pass the late opaque list, then the glass.
+            // (`--rt-gi`) the opaque part draws the opaque lists with the G-buffer's
+            // pipeline; the rest part what the late (or the one) pass draws after them.
+            let base_lists: &[(&wgpu::RenderPipeline, u64, u64)] = match (part, occlusion, late) {
+                (CityPart::All, false, _) => &[(opaque_city, 0, 0), (active_blend, blend_offset, 4)],
+                (CityPart::All, true, false) => &[(opaque_city, 0, 0)],
+                (CityPart::All, true, true) => &[(opaque_city, 2 * n * DRAW_ARGS_BYTES, 40), (active_blend, blend_offset, 4)],
+                (CityPart::Opaque, true, true) => &[(opaque_city, 2 * n * DRAW_ARGS_BYTES, 40)],
+                (CityPart::Opaque, _, _) => &[(opaque_city, 0, 0)],
+                (CityPart::Rest, _, _) => &[(active_blend, blend_offset, 4)],
+            };
+            // The backdrop copy splits one city pass in two. Keep its original
+            // query pair and write the end only when the glass has finished.
+            let glass_backdrop = backdrop.as_ref().filter(|_| {
+                !water_on && self.planet.is_none() && replay.is_none() && control.is_none()
+                    && base_lists.iter().any(|&(pipeline, _, _)| std::ptr::eq(pipeline, active_blend))
+            });
+            let mut glass_end = glass_backdrop.and_then(|_| {
+                let writes = tw.as_mut()?;
+                Some(wgpu::RenderPassTimestampWrites {
+                    query_set: writes.query_set,
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: Some(writes.end_of_pass_write_index.take()?),
+                })
+            });
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(match (part, late) {
                     (CityPart::Rest, _) => small_tiles::label("city-rest"),
@@ -5691,7 +5719,12 @@ impl Renderer {
                     depth_ops: Some(wgpu::Operations {
                         load: if late { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(0.0) },
                         // (kept for the pyramid, the AO pass, or a debug-ids renderer's tests)
-                        store: if last && !keep_depth && !self.debug_ids && !water_on { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store }, // the water pass reads it
+                        // Both the water pass and the glass continuation reload this depth.
+                        store: if last && !keep_depth && !self.debug_ids && !water_on && glass_backdrop.is_none() {
+                            wgpu::StoreOp::Discard
+                        } else {
+                            wgpu::StoreOp::Store
+                        },
                     }),
                     stencil_ops: None,
                 }),
@@ -5720,23 +5753,9 @@ impl Renderer {
             self.look.bind_main(&mut pass); // look
             pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
             pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            let n = self.object_count as u64;
-            let blend_offset = n * DRAW_ARGS_BYTES;
             // In the fallback the transparent list has a slot only for the objects
             // from `blend_first` on (the first possible glass, static or streamed).
             let slots = [self.object_count, self.object_count - self.blend_first];
-            // (pipeline, list offset, count word): the early pass draws the
-            // opaque list; the late pass the late opaque list, then the glass.
-            // (`--rt-gi`) the opaque part draws the opaque lists with the G-buffer's
-            // pipeline; the rest part what the late (or the one) pass draws after them.
-            let base_lists: &[(&wgpu::RenderPipeline, u64, u64)] = match (part, occlusion, late) {
-                (CityPart::All, false, _) => &[(opaque_city, 0, 0), (active_blend, blend_offset, 4)],
-                (CityPart::All, true, false) => &[(opaque_city, 0, 0)],
-                (CityPart::All, true, true) => &[(opaque_city, 2 * n * DRAW_ARGS_BYTES, 40), (active_blend, blend_offset, 4)],
-                (CityPart::Opaque, true, true) => &[(opaque_city, 2 * n * DRAW_ARGS_BYTES, 40)],
-                (CityPart::Opaque, _, _) => &[(opaque_city, 0, 0)],
-                (CityPart::Rest, _, _) => &[(active_blend, blend_offset, 4)],
-            };
             // (`CityClasses`) the opaque list drawn as its classes: the general
             // class in its place, then the street's, landmarks', and optional special lists
             // (for both the standard 1-MRT path and the traced passes' G-buffer path).
@@ -5994,9 +6013,7 @@ impl Renderer {
                         l.draw(&mut pass, active_depth);
                     }
                 }
-                if std::ptr::eq(pipeline, active_blend) && replay.is_none() && control.is_none()
-                    && let Some(target) = backdrop.as_ref()
-                {
+                if std::ptr::eq(pipeline, active_blend) && let Some(target) = glass_backdrop {
                     drop(pass);
                     capture_backdrop(enc, target);
                     for attachment in attachments.iter_mut().flatten() { attachment.ops.load = wgpu::LoadOp::Load; }
@@ -6007,7 +6024,7 @@ impl Renderer {
                                 load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store,
                             }), stencil_ops: None,
                         }),
-                        timestamp_writes: None, occlusion_query_set: grass.map(|g| &g.queries), multiview_mask: None,
+                        timestamp_writes: glass_end.take(), occlusion_query_set: grass.map(|g| &g.queries), multiview_mask: None,
                     });
                     if drs_subrect {
                         pass.set_viewport(0.0, 0.0, active_size.0 as f32, active_size.1 as f32, 0.0, 1.0);
