@@ -194,6 +194,44 @@ pub const JUNCTION_LINK_M: f64 = 30.0;
 /// (the cabinet model) Stations past the JS's (m from the approach's trim) a cabinet tries when
 /// none of those has room for it along the kerb (modelling values).
 const CABINET_MORE_STATIONS_M: [f64; 4] = [14.0, 17.0, 20.0, 24.0];
+
+/// Retry only inside the original search interval. The preferred stations
+/// are in placement order, so a short approach can fit a later, closer one.
+/// Fill the spaces between them at half the actual pad width.
+fn cabinet_walk_stations(preferred: &[f64], available: f64, half_pad: f64) -> Vec<f64> {
+    let stations = preferred.iter().chain(&CABINET_MORE_STATIONS_M).copied();
+    let first = stations.clone().fold(f64::INFINITY, f64::min);
+    let last = available.min(stations.clone().fold(f64::NEG_INFINITY, f64::max));
+    if last < first || !half_pad.is_finite() || half_pad <= 0.0 {
+        return Vec::new();
+    }
+    let mut result: Vec<_> = stations.filter(|&s| s <= last).collect();
+    let count = ((last - first) / half_pad).ceil() as usize;
+    for i in 1..=count {
+        let at = (first + i as f64 * half_pad).min(last);
+        if !result.contains(&at) {
+            result.push(at);
+        }
+    }
+    result
+}
+
+#[test]
+fn cabinet_retry_respects_short_approaches_and_pad_width() {
+    let priority = [4.5, 6.5, 3.2, 8.5, 11.0];
+    let width = 0.9144 + 2.0 * 0.06;
+    assert!(cabinet_walk_stations(&priority, 3.1, width / 2.0).is_empty());
+    assert_eq!(cabinet_walk_stations(&priority, 3.2, width / 2.0), [3.2]);
+    let mut short = cabinet_walk_stations(&priority, 4.1, width / 2.0);
+    assert_eq!(short[0], 3.2);
+    assert_eq!(*short.last().unwrap(), 4.1);
+    short.sort_by(f64::total_cmp);
+    assert!(short.windows(2).all(|s| s[1] - s[0] <= width / 2.0 + 1e-10));
+    let full = cabinet_walk_stations(&priority, 50.0, width / 2.0);
+    assert!(full.starts_with(&priority));
+    assert!(full.iter().all(|s| (3.2..=CABINET_MORE_STATIONS_M[3]).contains(s)));
+}
+
 /// How far inside the edge zone's offset a cabinet's back may come (the kerb line's drawing
 /// tolerance: the lateral is laid out from the approach's half width, the kerb face found a
 /// centimetre or two off it).
@@ -2771,7 +2809,15 @@ impl Overhead {
         } else {
             vec![]
         };
-        for ai in ordered {
+        // Exhaust every preferred position before following the bends of
+        // the actual kerb. On a divided street the other nodes get their
+        // normal turn first. Only the last can retry a missing cabinet.
+        let retry = model.is_some() && one_cabinet()
+            && self.junction_of.get(ni).and_then(|&j| self.junctions.get(j as usize))
+                .and_then(|nodes| nodes.last()).copied() == Some(ni as u32);
+        let attempts = ordered.iter().map(|&i| (i, false))
+            .chain(ordered.iter().filter(|_| retry).map(|&i| (i, true)));
+        for (ai, follow_walk) in attempts {
             let app = &n.approaches[ai];
             let e = &w.street.plan.entries[app.entry];
             if e.points.len() < 2 || e.cum.len() != e.points.len() {
@@ -2807,20 +2853,34 @@ impl Overhead {
                 }
                 // (the model) further along the block where the JS's stations find no room
                 let more: &[f64] = if model.is_some() { &CABINET_MORE_STATIONS_M } else { &[] };
-                for &station in h.cabinet_stations.iter().chain(more) {
+                let last = run_length - 1.5;
+                let along_walk;
+                let (preferred, extra): (&[f64], &[f64]) = if follow_walk {
+                    along_walk = cabinet_walk_stations(&h.cabinet_stations, last - trim, hd);
+                    (&along_walk, &[])
+                } else {
+                    (&h.cabinet_stations, more)
+                };
+                for &station in preferred.iter().chain(extra) {
                     let along = trim + station;
-                    if along > run_length - 1.5 {
+                    if along > last {
                         break;
                     }
-                    let x = n.position[0] + app.u[0] * along - app.u[1] * sign * lateral;
-                    let z = n.position[1] + app.u[1] * along + app.u[0] * sign * lateral;
+                    let ([x, z], ux, uz) = if follow_walk {
+                        let (s, side) = if app.at_start { (along, sign) } else { (e.length - along, -sign) };
+                        let frame = crate::station_at(e, s, false);
+                        (frame.at(side * lateral), frame.tx * side, frame.tz * side)
+                    } else {
+                        let x = n.position[0] + app.u[0] * along - app.u[1] * sign * lateral;
+                        let z = n.position[1] + app.u[1] * along + app.u[0] * sign * lateral;
+                        ([x, z], app.u[0] * sign, app.u[1] * sign)
+                    };
                     if inputs.any_signal_within(x, z, h.cabinet_clearance) {
                         continue;
                     }
                     if poles.iter().any(|p| (p[0] - x).hypot(p[1] - z) < h.cabinet_clearance) {
                         continue;
                     }
-                    let (ux, uz) = (app.u[0] * sign, app.u[1] * sign);
                     let corners = [(-hw, -hd), (-hw, hd), (hw, -hd), (hw, hd)];
                     let pt = |a: f64, f: f64| (x - uz * a + ux * f, z + ux * a + uz * f);
                     if w.roadway.hit(x, z, 0.05).is_some() || corners.iter().any(|&(a, f)| {
