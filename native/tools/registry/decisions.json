@@ -6870,7 +6870,7 @@
     ],
     "owner": "eo-render",
     "decision": "conditional",
-    "condition": "Request --mirrored-windows or --surface-optics with real windows, joinery, habits, source lighting, hybrid rooms and glass. An explicit --no-mirrored-windows takes priority.",
+    "condition": "Request --mirrored-windows or --surface-optics with real windows, joinery, habits, source lighting, hybrid rooms and glass. The explicit window switch takes priority in every client.",
     "reason": "Use the actual street window in a supported reflection.",
     "test": "native/eo-render/src/mirrored_windows_tests.rs#a_mirrored_window_is_the_one_in_the_street"
   },
@@ -11111,7 +11111,7 @@
     ],
     "owner": "eo-render",
     "decision": "optional",
-    "condition": "Use --surface-optics for the additional reflected-room detail. Explicit mirror controls still take priority.",
+    "condition": "Use --surface-optics at launch for additional reflections in Play, Capture, the title scene or a connected client. Explicit mirror controls take priority.",
     "reason": "Individual surface settings already work in Play. Extra mirror detail needs an explicit request.",
     "test": "native/eo-app/src/switch_census/activation.rs#tree_volume_and_surface_optics_report_the_selected_treatment"
   },
@@ -11643,9 +11643,9 @@
     ],
     "owner": "eo-render",
     "decision": "experimental",
-    "condition": "Request --tree-volume with surveyed trees enabled. Restart to rebuild the tree meshes and shaders.",
+    "condition": "Request --tree-volume with surveyed trees enabled. Each client chooses its own tree meshes and shaders at startup.",
     "reason": "Compare leaf shape, crown depth and the transition to distant trees in the same scenes before changing Play.",
-    "test": "native/eo-app/src/switch_census/activation.rs#tree_volume_and_surface_optics_report_the_selected_treatment"
+    "test": "native/eo-app/src/switch_census/activation.rs#connected_and_title_clients_apply_tree_and_reflection_overrides"
   },
   {
     "features": [

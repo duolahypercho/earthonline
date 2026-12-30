@@ -57057,14 +57057,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-mirrored-windows": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -82362,14 +82362,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-surface-optics": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -85500,6 +85500,7 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/props.rs",
     "native/eo-app/src/switches.rs"
    ],
@@ -85513,14 +85514,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-tree-volume": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
