@@ -190,6 +190,7 @@
      "car-light-trails": false,
      "car-lights": false,
      "car-live-look": false,
+     "car-map-header": false,
      "car-materials": false,
      "car-mirror-cabin": false,
      "car-openings": false,
@@ -2118,6 +2119,7 @@
      "car-light-trails": false,
      "car-lights": true,
      "car-live-look": true,
+     "car-map-header": true,
      "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
@@ -3840,6 +3842,7 @@
      "car-light-trails": false,
      "car-lights": true,
      "car-live-look": false,
+     "car-map-header": true,
      "car-materials": false,
      "car-mirror-cabin": true,
      "car-openings": true,
@@ -5785,6 +5788,7 @@
      "car-light-trails": false,
      "car-lights": true,
      "car-live-look": true,
+     "car-map-header": true,
      "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
@@ -7815,6 +7819,7 @@
      "car-light-trails": false,
      "car-lights": true,
      "car-live-look": true,
+     "car-map-header": true,
      "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
@@ -9683,6 +9688,7 @@
      "car-light-trails": false,
      "car-lights": true,
      "car-live-look": true,
+     "car-map-header": true,
      "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
@@ -11551,6 +11557,7 @@
      "car-light-trails": false,
      "car-lights": true,
      "car-live-look": true,
+     "car-map-header": true,
      "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
@@ -13579,6 +13586,7 @@
      "car-light-trails": false,
      "car-lights": true,
      "car-live-look": true,
+     "car-map-header": true,
      "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
@@ -15612,6 +15620,7 @@
      "car-light-trails": false,
      "car-lights": true,
      "car-live-look": true,
+     "car-map-header": true,
      "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
@@ -17396,6 +17405,7 @@
      "car-light-trails": false,
      "car-lights": false,
      "car-live-look": false,
+     "car-map-header": false,
      "car-materials": false,
      "car-mirror-cabin": false,
      "car-openings": false,
@@ -19558,6 +19568,7 @@
      "car-light-trails": false,
      "car-lights": true,
      "car-live-look": true,
+     "car-map-header": true,
      "car-materials": true,
      "car-mirror-cabin": true,
      "car-openings": true,
@@ -21264,6 +21275,9 @@
    ],
    "car-live-look": [
     "car-full"
+   ],
+   "car-map-header": [
+    "car-hud"
    ],
    "central-subway": [
     "trains"
@@ -23165,11 +23179,11 @@
   }
  },
  "counts": {
-  "features": 1880,
-  "names": 3296,
+  "features": 1881,
+  "names": 3298,
   "kill_only": 306,
   "opt_in_only": 158,
-  "both_forms": 1416,
+  "both_forms": 1417,
   "play_look_on": 284,
   "refused": 0,
   "other_program": 25,
@@ -23196,7 +23210,7 @@
   "SU": 37,
   "TE": 60,
   "VG": 152,
-  "VH": 95,
+  "VH": 96,
   "WA": 89
  },
  "census": {
@@ -30051,6 +30065,42 @@
      "play": "accepted",
      "net": "accepted",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "car-map-header",
+   "on": "--car-map-header",
+   "off": "--no-car-map-header",
+   "form": "both",
+   "stream": "VH",
+   "stream_by": "name",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-30",
+   "added_commit": "a9f4c21c",
+   "parser": {
+    "--car-map-header": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-car-map-header": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
