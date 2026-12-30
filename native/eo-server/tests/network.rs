@@ -81,6 +81,7 @@ struct Player {
     accepts: Vec<(u32, bool)>,
     out: Vec<(u32, eo_net::wire::NetInput)>,
     reliable: Vec<Vec<u8>>,
+    corrected_car: Option<eo_player::vehicle::VehicleState>,
 }
 
 impl Player {
@@ -89,12 +90,17 @@ impl Player {
     }
 
     fn join(addr: std::net::SocketAddr, name: &str, cond: Conditions, spawn: [f64; 3], vehicle: Option<eo_player::vehicle::VehicleConfig>) -> Self {
+        Self::start(addr, name, cond, spawn, vehicle.unwrap_or_default(), vehicle.is_some())
+    }
+
+    fn start(addr: std::net::SocketAddr, name: &str, cond: Conditions, spawn: [f64; 3],
+             vehicle: eo_player::vehicle::VehicleConfig, driving: bool) -> Self {
         let mut c = ClientConfig::new(addr, &format!("dev:{name}"));
-        c.vehicle = vehicle.unwrap_or_default();
+        c.vehicle = vehicle;
         c.conditions = cond;
-        c.spawn = Some(SpawnHint { x: spawn[0] as f32, z: spawn[1] as f32, yaw: spawn[2] as f32, driving: vehicle.is_some() });
+        c.spawn = Some(SpawnHint { x: spawn[0] as f32, z: spawn[1] as f32, yaw: spawn[2] as f32, driving });
         c.timeout_s = 2.0;
-        Self { net: NetClient::connect(c).unwrap(), pred: None, last_ack: 0, accepts: vec![], out: vec![], reliable: vec![] }
+        Self { net: NetClient::connect(c).unwrap(), pred: None, last_ack: 0, accepts: vec![], out: vec![], reliable: vec![], corrected_car: None }
     }
 
     fn frame(&mut self, input: &StepInput, yaw: f64, dt: f64) {
@@ -111,8 +117,8 @@ impl Player {
                     self.accepts.push((a.player_id, a.resumed));
                 }
                 Event::Correction(c) => {
-                    if let Some(p) = self.pred.as_mut() {
-                        p.correct(&c);
+                    if let Some(p) = self.pred.as_mut() && p.correct(&c).is_some() {
+                        self.corrected_car = read_player_state(&c.state).unwrap().vehicles.first().copied();
                     }
                 }
                 Event::Reliable(m) => self.reliable.push(m),
@@ -397,13 +403,29 @@ fn a_client_with_other_structures_is_refused() {
 /// Two friends at a landmark: names, an emote, the same sky, and a fast trip.
 #[test]
 fn friends_share_names_emotes_the_sky_and_a_fast_trip() {
+    // Neither compact space at this destination fits a sedan.
+    friends_trip("coit-tower", eo_player::vehicle::VehicleModel::Sedan, false);
+}
+
+#[test]
+fn two_hatchbacks_park_at_coit_tower() {
+    friends_trip("coit-tower", eo_player::vehicle::VehicleModel::Hatchback, true);
+}
+
+#[test]
+fn two_sedans_park_at_the_ferry_building() {
+    friends_trip("ferry-building", eo_player::vehicle::VehicleModel::Sedan, true);
+}
+
+fn friends_trip(site: &str, model: eo_player::vehicle::VehicleModel, cars_arrive: bool) {
     use eo_net::presence::{Emote, unpack_anim, viewpoints};
     use eo_net::proto::{TravelReply, TravelResult, TravelTarget, msg, read_roster};
     let h = Harness::start();
     let a_spawn = *SPAWN;
     let b_spawn = [SPAWN[0] + 5.0, SPAWN[1] + 1.0, -1.5708];
-    let mut a = Player::connect(h.addr, "ada", Conditions::profile_80ms(), a_spawn);
-    let mut b = Player::connect(h.addr, "bo", Conditions::profile_80ms(), b_spawn);
+    let config = eo_player::vehicle::VehicleConfig { model, ..Default::default() };
+    let mut a = Player::start(h.addr, "ada", Conditions::profile_80ms(), a_spawn, config, false);
+    let mut b = Player::start(h.addr, "bo", Conditions::profile_80ms(), b_spawn, config, false);
     wait_connected(&mut [&mut a, &mut b]);
     run_frames(&mut [&mut a, &mut b], 1.5, |_, _| (StepInput::default(), 0.0));
     let (ida, idb) = (a.net.player_id(), b.net.player_id());
@@ -421,39 +443,68 @@ fn friends_share_names_emotes_the_sky_and_a_fast_trip() {
     let (va, vb) = (a.net.view(Instant::now()).unwrap(), b.net.view(Instant::now()).unwrap());
     let (sa, sb) = (va.b.header.sky.hour_after(0.0), vb.b.header.sky.hour_after((va.b.header.tick as f64 - vb.b.header.tick as f64) / 60.0));
     assert!(eo_net::presence::hour_delta(sa, sb).abs() < 1e-6 && va.b.header.sky.weather == vb.b.header.sky.weather, "one sky: {sa} h against {sb} h");
-    // A trip to nowhere is refused; one to Coit Tower lands bo at the viewpoint for both.
-    let coit = viewpoints().unwrap().iter().position(|v| v.id == "coit-tower").unwrap() as u16;
+    let departure = |player: &Player| {
+        let prediction = player.pred.as_ref().unwrap();
+        let car = &prediction.player.vehicles[0];
+        assert_eq!(car.spec.config, config);
+        assert_eq!(car.wheels_in_contact(), 4, "the starter must be supported before departure");
+        car.datum(&prediction.cw)
+    };
+    let before_b = departure(&b);
+    // A trip to nowhere is refused. Both players see the real destination.
+    let destination = viewpoints().unwrap().iter().position(|v| v.id == site).unwrap() as u16;
     b.net.command(vec![msg::TRAVEL, 0xFF, 0x7F]);
-    b.net.command(vec![msg::TRAVEL, coit as u8, (coit >> 8) as u8]);
+    b.net.command(vec![msg::TRAVEL, destination as u8, (destination >> 8) as u8]);
     run_frames(&mut [&mut a, &mut b], 3.0, |_, _| (StepInput::default(), 0.0));
     let replies: Vec<TravelReply> = b.reliable.iter().filter_map(|m| TravelReply::read(m)).collect();
     assert!(replies.iter().any(|r| r.result == TravelResult::Unknown), "an unknown viewpoint is refused: {replies:?}");
-    let ok = replies.iter().find(|r| r.result == TravelResult::Accepted).expect("the trip to Coit Tower is accepted");
+    let ok = replies.iter().find(|r| r.result == TravelResult::Accepted).expect("the trip is accepted");
     let targets: Vec<_> = b.reliable.iter().filter_map(|m| TravelTarget::read(m)).collect();
-    assert_eq!(targets, [TravelTarget { viewpoint: coit, arrival: ok.arrival }]);
+    assert_eq!(targets, [TravelTarget { viewpoint: destination, arrival: ok.arrival }]);
     let feet = b.pred.as_ref().unwrap().player.character.feet();
     let d = (feet.x - ok.arrival[0] as f64).hypot(feet.z - ok.arrival[1] as f64);
     assert!(d < 0.5, "bo stands {d:.2} m from the arrival point, due {}, received {:?}, own {:?}, applied {}, link {:?}",
         ok.tick, b.net.view(Instant::now()).map(|v| v.b.header.tick), b.net.own(),
         b.pred.as_ref().unwrap().applied, b.net.status());
     // Ada follows; there she sees bo where he stands, beside her on the ring, not in her.
-    a.net.command(vec![msg::TRAVEL, coit as u8, (coit >> 8) as u8]);
+    let before_a = departure(&a);
+    a.net.command(vec![msg::TRAVEL, destination as u8, (destination >> 8) as u8]);
     run_frames(&mut [&mut a, &mut b], 3.0, |_, _| (StepInput::default(), 0.0));
     let v = a.net.view(Instant::now()).unwrap();
-    let e = v.b.entities.iter().find(|e| e.0 == net_id(CLASS_PLAYER, idb)).expect("ada, at Coit Tower too, holds bo");
+    let e = v.b.entities.iter().find(|e| e.0 == net_id(CLASS_PLAYER, idb)).expect("ada sees bo at the destination");
     let seen = e.1.pos();
-    assert!((seen[0] - feet.x).hypot(seen[2] - feet.z) < 1.0, "ada sees bo at Coit Tower");
+    assert!((seen[0] - feet.x).hypot(seen[2] - feet.z) < 1.0, "ada sees bo at {site}");
     let fa = a.pred.as_ref().unwrap().player.character.feet();
     let apart = (fa.x - feet.x).hypot(fa.z - feet.z);
     assert!(apart > 0.8 && apart < 12.0, "the two arrive {apart:.2} m apart");
-    let parked = |player: &Player| {
+    let parked = |player: &Player, before: glam::DVec3| {
         let prediction = player.pred.as_ref().unwrap();
+        let cw = &prediction.cw;
         let car = &prediction.player.vehicles[0];
-        assert_eq!(car.wheels_in_contact(), 4);
-        (car.datum(&prediction.cw), 0.5 * car.spec.length.hypot(car.spec.width))
+        let radius = 0.5 * car.spec.length.hypot(car.spec.width);
+        let at = car.datum(cw);
+        let state = car.state(cw);
+        assert_eq!(state.config, config);
+        assert!(state.handbrake);
+        if cars_arrive {
+            let feet = prediction.player.character.feet();
+            assert!((at.x - feet.x).hypot(at.z - feet.z) + radius <= eo_player::world::STEP_RADIUS_M);
+            assert_eq!(car.wheels_in_contact(), 4);
+        } else {
+            // The client has unloaded the departure road. No contact may
+            // survive there, and the parked car must hold its server pose.
+            let confirmed = player.corrected_car.expect("the server confirmed the car");
+            assert!((at - before).length() < 0.05, "overflow car moved from {before:?} to {at:?}");
+            assert_eq!(state.translation, confirmed.translation);
+            assert_eq!(state.rotation, confirmed.rotation);
+            assert_eq!((state.linvel, state.angvel), ([0.; 3], [0.; 3]));
+            assert!(!cw.is_resident(at.x, at.z));
+            assert_eq!(car.wheels_in_contact(), 0);
+        }
+        (at, radius)
     };
-    let (pa, ra) = parked(&a);
-    let (pb, rb) = parked(&b);
+    let (pa, ra) = parked(&a, before_a);
+    let (pb, rb) = parked(&b, before_b);
     assert!((pa.x - pb.x).hypot(pa.z - pb.z) > ra + rb, "parked cars overlap at {pa:?} and {pb:?}");
     for (car, radius) in [(pa, ra), (pb, rb)] {
         for visitor in [fa, feet] {

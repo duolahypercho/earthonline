@@ -1,10 +1,58 @@
-use super::{land, load};
+use super::{land, load, starter};
 use crate::tiles::SharedTiles;
 use eo_net::game::{ArrivalParking, GameWorld, rebuild_player, spawn_configured_player, step_player};
 use eo_net::wire::{NetInput, read_player_state, write_player_state};
 use eo_player::vehicle::{VehicleConfig, VehicleModel};
 use eo_player::world::STEP_RADIUS_M;
 use glam::DVec3;
+
+/// Players joining at the same entrance must not inherit the same car
+/// position. A late client recreates the accepted parking pose exactly.
+#[test]
+fn joining_on_foot_preserves_a_safe_start_and_separates_the_following_cars() {
+    let game = GameWorld::load(&eo_data::DataPaths::discover().unwrap(), true).unwrap();
+    let map = load(&game).unwrap().unwrap();
+    let tiles = SharedTiles::start(game.ground.clone(), game.buildings.clone(), 2);
+    let [x, z, yaw] = crate::ServerConfig::default().default_spawn;
+    let mut parking = ArrivalParking::default();
+    let mut parked = Vec::<(DVec3, f64)>::new();
+    for slot in 0..5 {
+        let mut sw = game.server_collision_world(tiles.clone());
+        let (mut server, mut cars) = spawn_configured_player(&mut sw, x, z, yaw, false, VehicleConfig::default());
+        let before = server.state(&sw);
+        let original = cars.clone();
+        starter(Some(&map), &mut server, &mut sw, &mut cars, &mut parking);
+        let initial = server.state(&sw);
+        assert_eq!(initial.character, before.character);
+        if slot == 0 {
+            assert_eq!(initial, before);
+            assert_eq!(cars, original);
+        }
+        let car = &server.vehicles[0];
+        let here = car.datum(&sw);
+        let radius = 0.5 * car.spec.length.hypot(car.spec.width);
+        assert!((here.x - x).hypot(here.z - z) > radius + eo_player::tuning::capsule::RADIUS_M);
+        assert!((here.x - cars[0][0] as f64).hypot(here.z - cars[0][1] as f64) < 0.001);
+        assert!((car.yaw(&sw) - cars[0][2] as f64).cos() > 0.99999);
+        let mut bytes = Vec::new();
+        write_player_state(&initial, &mut bytes);
+        let mut cw = game.collision_world(2);
+        let mut peer = rebuild_player(&mut cw, &read_player_state(&bytes).unwrap(), &cars);
+        for tick in 1..=120 {
+            step_player(&mut server, &mut sw, &NetInput::default());
+            step_player(&mut peer, &mut cw, &NetInput::default());
+            assert_eq!(server.state(&sw), peer.state(&cw), "starter {slot}, tick {tick}");
+            let at = server.vehicles[0].datum(&sw);
+            assert!((at.x - here.x).hypot(at.z - here.z) < 0.05);
+            for &(other, extent) in &parked {
+                assert!((at.x - other.x).hypot(at.z - other.z) > radius + extent);
+            }
+            assert_eq!(server.vehicles[0].wheels_in_contact(), 4);
+            assert_eq!(peer.vehicles[0].wheels_in_contact(), 4);
+        }
+        parked.push((server.vehicles[0].datum(&sw), radius));
+    }
+}
 
 /// Same destination for all twelve arrivals. Each entrance has to stay
 /// open, every borrowed space must be free in Play and no other car may

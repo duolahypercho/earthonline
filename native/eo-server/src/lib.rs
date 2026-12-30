@@ -704,13 +704,13 @@ impl Server {
 
     /// A viewpoint can fill up before the first player finishes loading.
     /// Keep both promised destinations and the people already there clear.
-    fn occupied_spaces(&self, traveller: usize) -> ArrivalParking {
+    fn occupied_spaces(&self, traveller: Option<usize>) -> ArrivalParking {
         let mut occupied = ArrivalParking::default();
         for (i, s) in self.sessions.iter().enumerate() {
             if !s.online {
                 continue;
             }
-            if i == traveller {
+            if Some(i) == traveller {
                 occupied.keep_cars_clear(&s.player, &s.cw);
                 continue;
             }
@@ -724,7 +724,7 @@ impl Server {
     }
 
     fn next_arrival(&mut self, traveller: usize, viewpoint: usize) -> Option<[f64; 3]> {
-        let occupied = self.occupied_spaces(traveller);
+        let occupied = self.occupied_spaces(Some(traveller));
         let next = &mut self.arrivals[viewpoint];
         for offset in 0..ARRIVAL_SLOTS {
             let slot = (*next + offset) % ARRIVAL_SLOTS;
@@ -807,7 +807,7 @@ impl Server {
             if !due(s) { continue; }
             let (viewpoint, [x, z, _], _) = s.travel.unwrap();
             let blocked = s.travel_blocker().or_else(|| {
-                (!self.occupied_spaces(i).can_stand(x, z)).then_some(TravelResult::Busy)
+                (!self.occupied_spaces(Some(i)).can_stand(x, z)).then_some(TravelResult::Busy)
             });
             if let Some(reason) = blocked {
                 let s = &mut self.sessions[i];
@@ -1196,7 +1196,14 @@ impl Server {
             j.cw.damage.set_mode(damage::mode(self.cfg.car_damage));
             j.cw.damage.crumple.force = Some(self.cfg.folds());
             j.cw.damage.crumple.late = if self.cfg.folds() { eo_net::game::DENTS_LATE_STEPS } else { 0 };
-            let (player, cars) = spawn_configured_player(&mut j.cw, j.spawn[0], j.spawn[1], j.spawn[2], j.driving, j.vehicle);
+            let (mut player, mut cars) = spawn_configured_player(&mut j.cw, j.spawn[0], j.spawn[1], j.spawn[2], j.driving, j.vehicle);
+            if !j.driving {
+                let mut occupied = self.occupied_spaces(None);
+                for other in &self.joining {
+                    occupied.keep_walk_clear(other.spawn[0], other.spawn[1]);
+                }
+                parking::arrival::starter(self.parking_map.as_ref(), &mut player, &mut j.cw, &mut cars, &mut occupied);
+            }
             let player_id = self.next_player;
             self.next_player += 1;
             let resume_key = keyed(self.secret, &[player_id as u64, j.connection, 3]);

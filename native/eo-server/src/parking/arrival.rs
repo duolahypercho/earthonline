@@ -108,6 +108,45 @@ fn place(
     None
 }
 
+/// On an initial on-foot join there is no previous car pose to keep.
+/// Preserve a safe starting position. For a blocked one prefer an actual
+/// space, then fit the starter near the player on supported ground. Travel
+/// must never use the latter fallback, even if every marked bay is full.
+pub(crate) fn starter(
+    map: Option<&PropsWorld>, player: &mut Player, cw: &mut CollisionWorld,
+    spawns: &mut [[f32; 3]], parking: &mut ArrivalParking,
+) {
+    let ([car], [spawn]) = (&mut player.vehicles[..], spawns) else { return };
+    let feet = player.character.feet();
+    let yaw = player.yaw;
+    parking.keep_walk_clear(feet.x, feet.z);
+    let sources = map.and_then(ParkingSources::online);
+    let spec = &car.spec;
+    let clear = |at: DVec3, rot: DQuat| {
+        let Some(sources) = &sources else { return true };
+        bounds(at, rot, spec.length, spec.width, spec.height)
+            .is_some_and(|body| sources.clear_for(&body, at.to_array(), None, feet, spec.height))
+    };
+    let at = car.datum(cw);
+    if car.parking_pose(cw, at, yaw).is_some()
+        && clear(at, car.pose(cw).1)
+        && parking.reserve_car(at.x, at.z, 0.5 * spec.length.hypot(spec.width))
+    {
+        return;
+    }
+    let pose = sources.as_ref().and_then(|s| place(s, parking, car, cw, feet))
+        .or_else(|| parking.nearby_pose(car, cw, feet, yaw, 0, clear));
+    if let Some((centre, rotation)) = pose {
+        let mut state = car.state(cw);
+        state.translation = centre.as_vec3().to_array();
+        state.rotation = rotation.as_quat().to_array();
+        state.handbrake = true;
+        car.set_state(cw, &state);
+        let at = car.datum(cw);
+        *spawn = [at.x as f32, at.z as f32, car.yaw(cw) as f32];
+    }
+}
+
 pub(crate) fn land(
     map: Option<&PropsWorld>, player: &Player, cw: &mut CollisionWorld,
     at: [f64; 3], parking: &mut ArrivalParking,

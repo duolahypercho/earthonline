@@ -424,8 +424,12 @@ impl ArrivalParking {
         self.clear(x, z, eo_player::tuning::capsule::RADIUS_M)
     }
 
-    fn place(&mut self, car: &eo_player::vehicle::Vehicle, cw: &CollisionWorld,
-             feet: DVec3, yaw: f64, index: usize) -> Option<(DVec3, glam::DQuat)> {
+    /// Look for a supported starting pose near the player. The caller can
+    /// exclude occupied scenery before a candidate is reserved.
+    pub fn nearby_pose(
+        &mut self, car: &eo_player::vehicle::Vehicle, cw: &CollisionWorld,
+        feet: DVec3, yaw: f64, index: usize, mut allowed: impl FnMut(DVec3, glam::DQuat) -> bool,
+    ) -> Option<(DVec3, glam::DQuat)> {
         let radius = 0.5 * car.spec.length.hypot(car.spec.width);
         let mut try_at = |x: f64, z: f64| {
             if !self.clear(x, z, radius)
@@ -435,6 +439,9 @@ impl ArrivalParking {
             }
             let datum = DVec3::new(x, cw.surface_beside(feet, x, z), z);
             let pose = car.parking_pose(cw, datum, yaw)?;
+            if !allowed(datum, pose.1) {
+                return None;
+            }
             self.spaces.push((x, z, radius));
             Some(pose)
         };
@@ -472,7 +479,9 @@ pub fn arrival_state(player: &Player, cw: &mut CollisionWorld, x: f64, z: f64, y
 pub fn arrival_with_parking(player: &Player, cw: &mut CollisionWorld, at: [f64; 3],
                             parking: &mut ArrivalParking) -> eo_player::PlayerState {
     parking.keep_walk_clear(at[0], at[1]);
-    arrival_using(player, cw, at, |k, car, cw, feet| parking.place(car, cw, feet, at[2], k))
+    arrival_using(player, cw, at, |k, car, cw, feet| {
+        parking.nearby_pose(car, cw, feet, at[2], k, |_, _| true)
+    })
 }
 
 /// Resolve the landing once, then choose cars on the resident destination
