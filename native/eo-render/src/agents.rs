@@ -3326,7 +3326,8 @@ impl AgentsGpu {
         let frame = empty("agent-frame", std::mem::size_of::<AgFrame>() as u64, U::UNIFORM | U::COPY_DST);
         let probe = rt_skin_src.as_ref().is_some_and(|s| s.player.is_some()) && crate::rt_match::player::witness();
         let records = empty("agent-records", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
-        let visible = empty("agent-visible", page_cull::visible_words(n * VIEWS) * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
+        let per_page = mesh_count != 0 && crate::props_page_cull::for_shadow_views(look.shadow_view_buffer());
+        let visible = empty("agent-visible", page_cull::visible_words(n * VIEWS, per_page) * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
         let player_probe = probe.then(|| crate::rt_match::player::Probe::new(d, &records, &visible, lib));
         let counts = empty("agent-counts", m * VIEWS * 2 * 4, U::STORAGE | U::COPY_DST);
         let hist = empty("agent-hist", (3 * BINS + 12) * 4, U::STORAGE | U::COPY_DST);
@@ -4233,7 +4234,7 @@ impl AgentsGpu {
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: agents.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
         // (`--posed-page-cull`) the pages' own lists of the people
-        let page_cull = crate::props_page_cull::asked().then(|| {
+        let page_cull = per_page.then(|| {
             let skins = page_cull::Skins { models: &lib.models, meshes: &lib.meshes, indices: &lib.indices, vertices: &lib.vertices, bones: &lib.bones, clip_base: lib.meta.clip_base, clip_frames: lib.meta.clip_frames };
             page_cull::PeopleCull::new(d, &skins, &agents, &cmds, &visible, look.shadow_view_buffer(), mesh_count, (n * VIEWS) as u32)
         });

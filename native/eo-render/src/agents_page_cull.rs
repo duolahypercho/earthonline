@@ -15,7 +15,7 @@ use eo_agents::{AgentVertex, GpuMesh, GpuModel, NO_MESH};
 use wgpu::util::DeviceExt;
 
 /// Virtual page slots.
-const PAGES: u64 = 8;
+const PAGES: u64 = crate::virtual_shadow::VIEW_COUNT;
 /// The height of the balls' centres in a model's frame (about a person's middle).
 const MIDDLE: f32 = 0.9;
 /// eo-agents `CLASS_PERSON` (agents_types.wgsl `AG_PERSON`).
@@ -134,8 +134,8 @@ const COUNT_BYTES: u64 = 64;
 
 /// The size of `agent-visible` in words: the cull's lists, and with the switch
 /// the pages' after them.
-pub(crate) fn visible_words(words: u64) -> u64 {
-    if crate::props_page_cull::asked() { words * (1 + PAGES) } else { words }
+pub(crate) fn visible_words(words: u64, per_page: bool) -> u64 {
+    if per_page { words * (1 + PAGES) } else { words }
 }
 
 pub(crate) fn source() -> &'static str {

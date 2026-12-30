@@ -273,6 +273,7 @@ needs-gpu  eo-render  test:integration  people_hero::phase1_gpu_strands_probe_an
 needs-gpu  eo-render  test:integration  people_hero::phase2_16_heroes_decoupled_hd_layers_and_38_grooms_on_metal
 needs-gpu  eo-render  test:integration  people_hero::zero_cost_bypass_when_hero_features_off
 needs-gpu  eo-render  test:integration  photo_finish::the_photo_pass_is_the_cpu_camera_and_off_is_the_old_pass
+needs-gpu  eo-render  test:integration  posed_page_cull::people_page_lists_require_virtual_shadow_views
 needs-gpu  eo-render  test:integration  probe_counts::a_capture_s_crowded_first_face_is_drawn_to_its_own_count
 needs-gpu  eo-render  test:integration  probe_grid::a_recapture_fades_in_with_no_step_between_frames
 needs-gpu  eo-render  test:integration  probe_grid::the_grid_captures_one_face_a_frame_in_the_single_probes_place_settles_and_holds
