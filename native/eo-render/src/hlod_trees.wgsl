@@ -864,7 +864,12 @@ fn ft_shade(in: FtOut) -> vec4<f32> {
     let l = look.key_dir.xyz;
     let vol_light = light3 && crown && !baked && !aaa_palm && !card; // (a crown card's uv is the crown's disc, not the card's place)
     let crown_ng = select(fn_, normalize(mix(n, vec3<f32>(0.0, 1.0, 0.0), 0.35)), survey || baked);
-    let ng = select(crown_ng, -l, vol_light);
+    var ng = select(crown_ng, -l, vol_light);
+// volume:on+
+    // A derivative spanning two different hits crosses empty space.
+    // Use the analytic normal for the receiver as well as the lighting.
+    if (in.view.x == -3.0) { ng = n; }
+// volume:end
     var lit = look_light(s, m, v, in.world, ng, 0u);
     if (survey) {
         lit = vec4<f32>(ft_survey_post_light(lit.rgb, albedo, n, v, in.world, leaf.a, in.uv.y, in.tint.z), lit.a);
@@ -1371,7 +1376,10 @@ fn ft_shade2(in: FtOut) -> vec4<f32> {
     rm_emit = vec3<f32>(0.0);
     let face = normalize(cross(dpx, dpy));
     let fn2 = select(-face, face, dot(face, v) > 0.0);
-    let ng2 = select(fn2, normalize(mix(n, vec3<f32>(0.0, 1.0, 0.0), 0.35)), survey || baked);
+    var ng2 = select(fn2, normalize(mix(n, vec3<f32>(0.0, 1.0, 0.0), 0.35)), survey || baked);
+// volume:on+
+    if (in.view.x == -3.0) { ng2 = n; }
+// volume:end
     var lit = look_light(s, m, v, in.world, ng2, 0u);
     if (survey) {
         lit = vec4<f32>(ft_survey_post_light(lit.rgb, albedo, n, v, in.world, leaf.a, in.uv.y, in.tint.z), lit.a);
