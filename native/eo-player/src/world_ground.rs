@@ -786,6 +786,10 @@ impl GroundProvider for WorldGround {
         self.inner.arrival_road_y(x, z, near_y)
     }
 
+    fn arrival_soil_y(&self, x: f64, z: f64) -> Option<f64> {
+        self.inner.arrival_soil_y(x, z)
+    }
+
     fn arrival_on_ground_skirt(&self, x: f64, z: f64, y: f64) -> bool {
         self.inner.arrival_on_ground_skirt(x, z, y)
     }

@@ -151,6 +151,15 @@ impl GroundProvider for StreetGround {
         self.world.carriageway_near(x, z, near_y)
     }
 
+    fn arrival_soil_y(&self, x: f64, z: f64) -> Option<f64> {
+        if !self.world.has_switchback_candidate_tile(eo_street::tile_key(x, z))
+            || self.world.paved_at(x, z).is_some()
+        {
+            return None;
+        }
+        self.world.overlay_height(x, z)
+    }
+
     fn arrival_on_ground_skirt(&self, x: f64, z: f64, y: f64) -> bool {
         let on_paving = self.world.paved_layers(x, z).iter().any(|&(h, l)| {
             !matches!(l, Layer::Ground | Layer::Verge) && (h - y).abs() <= 0.25

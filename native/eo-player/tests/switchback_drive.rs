@@ -282,3 +282,27 @@ fn real_sf_lombard_and_vermont_switchbacks_are_drivable_in_one_forward_pass() {
     drive_switchback("Vermont downhill", ground.clone(), buildings.clone(), &vermont_down, vermont_hw, VehicleModel::Sedan, 4.6);
     drive_switchback("Vermont uphill", ground.clone(), buildings.clone(), &vermont_up, vermont_hw, VehicleModel::CatalogueSedan, 4.6);
 }
+
+#[test]
+fn map_arrival_and_walking_meet_the_same_raised_ground_at_graded_bends() {
+    let paths = eo_data::DataPaths::discover().unwrap();
+    let city = eo_data::City::load(&paths).unwrap();
+    let elevation = Arc::new(eo_data::ElevationGrid::load(&paths).unwrap());
+    let mut options = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    options.real_switchbacks = true;
+    let street = Arc::new(StreetGround::build_with_options(&city, elevation.clone(), None, options).unwrap());
+    street.world.prebuild_streetscape_topology(Some(&city));
+    let ground = Arc::new(eo_player::WorldGround::new(street.clone(), elevation, None));
+    let mut world = CollisionWorld::new(ground, Arc::new(BuildingSet::empty()), 2);
+    for (x, z) in [(-28.667, -2595.333), (103.333, -2687.333), (1378.965, 2188.667)] {
+        let drawn = street.world.overlay_height(x, z).expect("exposed hillside");
+        assert!(street.world.paved_at(x, z).is_none());
+        let feet = DVec3::new(x, drawn, z);
+        world.load_blocking(feet, 8.);
+        assert!(drawn > world.floor_y(x, z) + 3., "fixture must exceed the usual floor probe");
+        let walking = world.surface_below(x, z, drawn + 0.35);
+        assert!((walking - drawn).abs() < 0.001);
+        let arrival = world.arrival_y(x, z);
+        assert!((arrival - walking).abs() < 0.001, "spawn at {arrival} below walkable soil at {walking} near {feet:?}");
+    }
+}
