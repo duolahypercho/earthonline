@@ -524,6 +524,7 @@ pub struct Ui {
     /// halo that keeps 4.5:1 text contrast (WCAG 2.2 SC 1.4.3) over the palest play-look sky.
     pub text_halo: bool,
     context_hud: bool,
+    car_map_header: bool,
     pub(crate) hud_mem: HudMemory,
     car: Option<car_nav::CarNav>,
     /// The player chose a HUD of their own (a saved setting, or the menu's row): the car's HUD
@@ -657,6 +658,7 @@ impl Ui {
             hud_chrome: true,
             text_halo: false,
             context_hud: false,
+            car_map_header: false,
             hud_mem: HudMemory::default(),
             car,
             hud_picked,
@@ -983,6 +985,11 @@ impl Ui {
                 moving = true;
             }
         }
+        // A live change also updates the cached HUD of a stationary car.
+        let header = self.hud.drive.is_some() && matches!(self.hud.mode, HudMode::Drive { .. })
+            && eo_data::drive_next::on("car-map-header");
+        self.dirty |= header != self.car_map_header;
+        self.car_map_header = header;
         // a driven car's maps and compass turn with the car
         if let Some(d) = self.hud.drive {
             self.hud.heading = d.heading;
@@ -1385,6 +1392,7 @@ impl Ui {
             // Linear highlights behind labels can exceed the color of the glyphs.
             text_halo: self.text_halo || self.hdr.is_some(),
             context_hud: self.context_hud,
+            car_map_header: self.car_map_header,
             minimap,
             hdr: self.hdr,
             startup: self.startup.as_ref(),
@@ -2291,6 +2299,52 @@ mod tests {
         frame(&mut ui, Input::default());
         assert!(ui.stats.vertices > 0);
         assert_eq!(ui.hud_readout().frames_with_radar, 6);
+    }
+
+    #[test]
+    fn driving_header_keeps_the_map_fixed_and_only_gives_directions_for_a_route() {
+        let Some((device, queue)) = test_device() else { return };
+        let city = eo_data::City::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+        let geo = eo_data::geo::GeoFrame::of_city(&city.meta);
+        let mut ui = Ui::new(&device, &queue, None, None, Some(MapInputs {
+            city: &city, land: None, tunnels: false, pois: None, backdrop_centre: [0.0, 0.0],
+        }));
+        ui.car_nav_load(&city);
+        ui.set_screen(Screen::Hud);
+        ui.set_context_hud(true);
+        ui.car_map_header = true;
+        ui.vp = Viewport { w: 1280.0, h: 720.0 };
+        ui.hud.mode = HudMode::Drive { speed_kph: 60.0, first_person: false };
+        ui.hud.drive = Some(DriveHud::default());
+        ui.hud.player = geo.plan_xz(37.7649292, -122.41877702).map(|v| v as f32);
+        let dest = geo.plan_xz(37.79905377, -122.41648364).map(|v| v as f32);
+        let frame = |ui: &mut Ui, turn: bool| {
+            ui.set_time(ui.now + 0.1);
+            ui.build();
+            let radar: Vec<_> = ui.list.verts.iter().filter(|v| v.mode == draw::MODE_RADAR).map(|v| v.pos).collect();
+            let y = radar.iter().map(|v| v[1]).reduce(f32::min).unwrap();
+            let text = |lo: f32, hi: f32| ui.list.verts.iter().any(|v| v.mode == draw::MODE_GLYPH
+                && (lo..hi).contains(&v.pos[0]) && v.pos[1] < y && v.pos[1] > y - 60.0);
+            assert!(text(30.0, 125.0), "current street above the map");
+            assert_eq!(text(180.0, 260.0), turn, "distance to the next turn");
+            radar
+        };
+        for _ in 0..6 {
+            ui.set_time(ui.now + 0.1);
+            ui.build();
+        }
+        let idle = frame(&mut ui, false);
+        ui.car.as_mut().unwrap().mark(Some(dest));
+        assert_eq!(frame(&mut ui, false), idle, "pin without a route");
+        ui.car.as_mut().unwrap().tick(ui.hud.player, ui.hud.heading, ui.now);
+        assert!(ui.car.as_ref().unwrap().route.is_some(), "expected a connected driving route");
+        assert_eq!(frame(&mut ui, true), idle);
+        ui.hud.health = 0.5;
+        ui.hud.armour = 0.6;
+        ui.hud.prompt = Some(("F".into(), "Exit".into()));
+        assert_eq!(frame(&mut ui, true), idle);
+        ui.car.as_mut().unwrap().mark(None);
+        assert_eq!(frame(&mut ui, false), idle);
     }
 
     #[test]
