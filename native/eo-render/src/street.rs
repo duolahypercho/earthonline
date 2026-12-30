@@ -977,6 +977,7 @@ pub struct StreetPack {
     pub plain: Vec<u32>,
     /// the street ground's triangles (eo-street `ground_overlay`), drawn as terrain.
     pub ground: Vec<u32>,
+    steps: Vec<u32>,
     pub nv: u32,
     pub min: [f32; 3],
     pub max: [f32; 3],
@@ -994,6 +995,12 @@ pub struct StreetPack {
     pub(crate) drawn: Option<Box<[f32; crate::drawn_ground::CELLS * crate::drawn_ground::CELLS]>>,
     /// (`--city-clusters`) the street part's clusters.
     pub(crate) city: Option<crate::city_clusters::Range>,
+}
+
+impl StreetPack {
+    fn lawn_paving(&self) -> crate::lawn_blades::LawnPaving<'_> {
+        crate::lawn_blades::LawnPaving { ground: &self.ground, street: &self.tex, steps: &self.steps }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1149,7 +1156,7 @@ impl OverlayWorker {
         threads.push(std::thread::spawn(move || {
             while let Ok((pack, raster)) = work.recv() {
                 let start = Instant::now();
-                let dirty = raster.prepare(pack.min, pack.max, bytemuck::cast_slice(&pack.vbytes), &pack.ground, &pack.tex);
+                let dirty = raster.prepare(pack.min, pack.max, bytemuck::cast_slice(&pack.vbytes), pack.lawn_paving());
                 let ms = start.elapsed().as_secs_f64() * 1e3;
                 if done.send((pack, dirty, ms)).is_err() {
                     break;
@@ -1268,6 +1275,7 @@ pub fn cook_pack(set: &StreetSet, tile: u32) -> StreetPack {
         decals,
         sem_bytes,
         tile,
+        steps: mesh.stair_paving(),
         nv: verts.len() as u32,
         vbytes: bytemuck::cast_slice(&verts).to_vec(),
         triangles: (tex.len() + plain.len() + ground.len()) as u64 / 3,
@@ -1503,7 +1511,7 @@ impl StreetRuntime {
                 pack
             } else {
                 let Some(pack) = self.arrivals.next(|t| street_rank(&self.set, t, cam, cone.as_ref())) else { break };
-                if !pack.vbytes.is_empty() && (!pack.ground.is_empty() || !pack.tex.is_empty()) {
+                if !pack.vbytes.is_empty() && (!pack.ground.is_empty() || !pack.tex.is_empty() || !pack.steps.is_empty()) {
                     if let Some(lawn) = renderer.groundcover.street_lawn() {
                         if lawn.raster.overlaps(pack.min, pack.max) {
                             let worker = self.overlay.get_or_insert_with(|| OverlayWorker::start(&mut self.threads));
@@ -1513,7 +1521,7 @@ impl StreetRuntime {
                         }
                     } else {
                         let verts = bytemuck::cast_slice(&pack.vbytes);
-                        renderer.groundcover.apply_street_pack(queue, pack.min, pack.max, verts, &pack.ground, &pack.tex);
+                        renderer.groundcover.apply_street_pack(queue, pack.min, pack.max, verts, pack.lawn_paving());
                     }
                 }
                 pack
@@ -1789,7 +1797,7 @@ mod tests {
     fn cooked_tile(tile: u32) -> StreetPack {
         StreetPack {
             drawn: None,
-            tile, vbytes: vec![], tex: vec![], plain: vec![], ground: vec![], nv: 0,
+            tile, vbytes: vec![], tex: vec![], plain: vec![], ground: vec![], steps: vec![], nv: 0,
             min: [0.; 3], max: [0.; 3], ms: 1., triangles: 0, walk_triangles: 0,
             brick_triangles: 0, decals: None, sem_bytes: None, city: None,
         }
@@ -1815,8 +1823,8 @@ mod tests {
         assert!(raster.overlaps(pack.min, pack.max));
         assert!(!raster.overlaps([99.; 3], [103.; 3]));
         let reference = map();
-        let first = reference.prepare(pack.min, pack.max, &v, &[], &pack.tex);
-        let repeat = reference.prepare(pack.min, pack.max, &v, &[], &pack.tex);
+        let first = reference.prepare(pack.min, pack.max, &v, pack.lawn_paving());
+        let repeat = reference.prepare(pack.min, pack.max, &v, pack.lawn_paving());
         assert_ne!(first, repeat, "the first tile must actually mask a lawn");
         let mut threads = Vec::new();
         let mut worker = OverlayWorker::start(&mut threads);
@@ -1829,7 +1837,7 @@ mod tests {
         assert_eq!(pack.tile, 73);
         assert_eq!(pack.vbytes.as_ptr(), allocation, "move the mesh without copying it");
         assert_eq!(dirty, first);
-        assert_eq!(raster.prepare(pack.min, pack.max, &v, &[], &pack.tex), repeat);
+        assert_eq!(raster.prepare(pack.min, pack.max, &v, pack.lawn_paving()), repeat);
     }
 
     #[test]
