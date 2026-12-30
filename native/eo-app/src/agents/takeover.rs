@@ -69,6 +69,16 @@ pub(super) fn nearby(
 }
 
 impl Choice {
+    pub(super) fn reachable_handle(&self, lib: &Library, feet: DVec3) -> Option<DVec3> {
+        let body = lib.meta.model_names.get(self.car.model as usize)?;
+        if !eo_agents::vehicle_rig::may_enter(lib, body) { return None; }
+        let handle = handle_of(lib, self.car.model)?;
+        let [a, b] = front_doors(handle).map(|p|
+            (Vec3::from_array(self.car.pos) + Quat::from_array(self.car.rot) * p).as_dvec3());
+        let at = if a.distance_squared(feet) <= b.distance_squared(feet) { a } else { b };
+        ((feet + DVec3::Y).distance(at) <= VEHICLE_INTERACT_RANGE_M).then_some(at)
+    }
+
     pub(super) fn claim(
         self,
         lib: &Library,
@@ -179,17 +189,6 @@ impl Choice {
     }
 }
 
-/// Which door `F` is for, from each one's distance to its handle and whether
-/// it is in front of the player: the nearest, one behind counting a metre more.
-fn traffic_beats(own: Option<(f64, bool)>, traffic: Option<(f64, bool)>) -> bool {
-    let score = |(distance, ahead): (f64, bool)| distance + if ahead { 0.0 } else { 1.0 };
-    match (own, traffic) {
-        (None, _) => true,
-        (Some(_), None) => false,
-        (Some(own), Some(traffic)) => score(traffic) < score(own),
-    }
-}
-
 /// A body's driver handle in the car's own space (world scale).
 fn handle_of(lib: &Library, model: u32) -> Option<Vec3> {
     let cabin = lib.meta.driver_cabins.get(&model)?;
@@ -204,71 +203,28 @@ fn front_doors(handle: Vec3) -> [Vec3; 2] {
     [handle, Vec3::new(-handle.x, handle.y, handle.z)]
 }
 
-/// The handle's distance over the ground and whether the player faces it.
-fn toward(player: &Player, handle: DVec3) -> (f64, bool) {
-    let way = handle - player.character.feet();
-    let (x, z) = player.facing_yaw.sin_cos();
-    (way.x.hypot(way.z), way.x * x + way.z * z > 0.0)
-}
-
-/// `F`'s own order over the cars in reach: the nearest driver's handle, one
-/// behind the player counting a metre more. (`nearby` orders by the bodywork,
-/// which puts a car at the player's back ahead of the door they face.)
-pub(super) fn by_handle(choices: &mut Vec<Choice>, lib: &Library, player: &Player) {
-    let score = |c: &Choice| handle_of(lib, c.car.model).map_or(f64::MAX, |handle| {
-        front_doors(handle).into_iter().map(|handle| {
-            let at = Vec3::from_array(c.car.pos) + Quat::from_array(c.car.rot) * handle;
-            let (distance, ahead) = toward(player, at.as_dvec3());
-            distance + if ahead { 0.0 } else { 1.0 }
-        }).fold(f64::MAX, f64::min)
-    });
-    choices.sort_by(|a, b| score(a).total_cmp(&score(b)).then(a.id.cmp(&b.id)));
-    // A door at hand is the only one `F` means: should it refuse (no room),
-    // nothing happens rather than the player walking off to another car.
-    if choices.first().is_some_and(|c| score(c) <= VEHICLE_INTERACT_RANGE_M) {
-        choices.truncate(1);
-    }
-}
-
 impl super::AgentRuntime {
-    /// The handle of the stopped traffic or kerb car `F` would take (none is passing).
-    fn traffic_handle(&self, player: &Player) -> Option<(f64, bool)> {
-        let (lib, models) = (self.lib.as_deref()?, self.traffic_models.as_ref()?);
+    pub(super) fn reachable_cars(&self, player: &Player, animate: bool) -> Vec<Choice> {
+        if self.remote_mode || !self.opts.on { return Vec::new(); }
+        let Some(models) = self.traffic_models.as_ref() else { return Vec::new() };
         let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
         let moving = self.vehicle_slots.iter().filter_map(|slot| {
             if self.sim.is_none() || self.stolen_sim_vehicles.contains(&slot.id) { return None; }
             Some((slot.id, *drawn.get(slot.index)?))
         });
         let parked = self.parked.iter().map(|a| (parked_id(a), *a));
-        nearby(models, player.character.feet(), &self.physical_traffic, moving.chain(parked), true)
-            .into_iter()
-            .filter_map(|c| {
-                let handle = handle_of(lib, c.car.model)?;
-                Some(front_doors(handle).map(|handle| {
-                    let at = Vec3::from_array(c.car.pos) + Quat::from_array(c.car.rot) * handle;
-                    toward(player, at.as_dvec3())
-                }))
-            })
-            .flatten()
-            .min_by(|a, b| a.0.total_cmp(&b.0))
+        nearby(models, player.character.feet(), &self.physical_traffic, moving.chain(parked), animate)
     }
 
-    /// Is the traffic car's door the one `F` means, over any car of the player's within reach?
-    pub(crate) fn door_beats_own(&self, player: &Player, world: &CollisionWorld) -> bool {
-        let own = player.nearby_vehicle(world).map(|i| {
-            let car = &player.vehicles[i];
-            let handle = self.lib.as_deref()
-                .and_then(|lib| handle_of(lib, lib.model(car.spec.config.model.body())?))
-                .unwrap_or(Vec3::ZERO);
-            toward(player, car.datum(world) + car.pose(world).1 * handle.as_dvec3())
-        });
-        traffic_beats(own, self.traffic_handle(player))
-    }
-
-    /// The prompt for a stopped car at hand; a passing one gives none.
-    pub(crate) fn door_prompt(&self, player: &Player, world: &CollisionWorld) -> Option<&'static str> {
-        (player.mode == eo_player::Mode::OnFoot && self.traffic_handle(player).is_some() && self.door_beats_own(player, world))
-            .then_some("Take car")
+    pub(crate) fn offer_cars(&self, player: &Player, animate: bool, focus: &mut crate::interaction::Focus) {
+        use crate::interaction::{Hint, Target};
+        let Some(lib) = self.lib.as_deref() else { return };
+        let feet = player.character.feet();
+        for c in self.reachable_cars(player, animate) {
+            if let Some(at) = c.reachable_handle(lib, feet) {
+                focus.offer(Target::Traffic(c.id), at, Hint::Direct, || "steal car".into());
+            }
+        }
     }
 }
 
@@ -575,16 +531,6 @@ mod tests {
     fn door_pick_counts_either_front_door() {
         let [driver, passenger] = front_doors(Vec3::new(0.9, 0.9, 0.05));
         assert_eq!((passenger.x, passenger.y, passenger.z), (-driver.x, driver.y, driver.z));
-    }
-
-    #[test]
-    fn door_pick_takes_the_nearest_handle_in_front() {
-        assert!(traffic_beats(None, None));
-        assert!(!traffic_beats(Some((1.0, true)), None));
-        assert!(traffic_beats(Some((2.0, true)), Some((1.2, true))));
-        assert!(!traffic_beats(Some((1.0, true)), Some((1.5, true))));
-        // A car left behind the back does not beat the door in front.
-        assert!(traffic_beats(Some((0.9, false)), Some((1.5, true))));
     }
 
     #[test]

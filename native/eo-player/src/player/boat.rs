@@ -129,7 +129,22 @@ impl Player {
             && path_clear(world, raised, center, exclude)).then_some((distance, feet))
     }
 
+    pub fn boat_hint(&self, world: &CollisionWorld) -> Option<(usize, DVec3, &'static str)> {
+        let (i, access) = self.available_boat(world)?;
+        let (at, label) = match access {
+            Access::Board(at) => (at, "Board"),
+            Access::Leave(at) => (at, "Step ashore"),
+            Access::Helm => (Self::helm_feet(world, i)?.1 + DVec3::Y, "Take helm"),
+        };
+        Some((i, at, label))
+    }
+
     fn boat_access(&self, world: &CollisionWorld) -> Option<(usize, Access)> {
+        let access = self.available_boat(world)?;
+        self.mount_target.is_none_or(|t| t == super::MountTarget::Boat(access.0)).then_some(access)
+    }
+
+    fn available_boat(&self, world: &CollisionWorld) -> Option<(usize, Access)> {
         let harbour = world.harbour.as_ref()?;
         if self.mode != Mode::OnFoot || self.lift.is_some() {
             return None;

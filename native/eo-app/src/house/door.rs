@@ -103,12 +103,9 @@ impl Door {
         true
     }
 
-    pub fn action_hint(&self) -> &'static str {
-        if self.opening {
-            " - E: close front door"
-        } else {
-            " - E: open front door"
-        }
+    pub fn handle(&self) -> (DVec3, &'static str) {
+        (self.rotate(self.closed_tip, Self::angle(self.fraction)),
+            if self.opening { "Close door" } else { "Open door" })
     }
 
     pub fn opening_angle(&self) -> f32 {

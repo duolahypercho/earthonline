@@ -138,6 +138,40 @@ yet: a setting refuses a scope it does not support. If you need that scope, add
 it to that feature. Never use a global change to fix a local problem, and do
 not build a private settings system for one feature.
 
+## Player interactions
+
+Use the shared [on-foot focus resolver](native/eo-app/src/interaction.rs) for
+every new player-operated world object. Register an identity in `Target`
+and submit eligible candidates to the frame's `Focus` in
+[play](native/eo-app/src/play.rs). The provider owns the action, the precise
+world anchor and the physical reach check. Use the same body, vertical
+tolerance, state, availability and clearance rules at discovery and activation.
+Distance is from the player. Camera zoom or a free camera cannot extend reach.
+
+Use `Hint::Direct` for obvious actions such as entering a car or riding a bike.
+Use `Hint::Discover` for less obvious actions such as a light switch or shelf.
+Only offer working actions. The resolver handles projection, occlusion, focus
+and dot spacing. The UI draws its snapshot. Keep status messages, automatic
+triggers and controls already in use separate from object selection.
+
+Use the shared Interact binding (F by default) for all primary actions.
+Ordinary actions take a tap. Put theft and other actions that need deliberate
+confirmation in `Target::requires_hold`. Use `Interaction::present` for the
+key, label and progress, and `Interaction::input` for activation. A release,
+lost focus or change of target cancels the hold. Do not implement per-object
+timers, key bindings or click handlers.
+
+Resolve once per view. Route each input to the displayed identity, revalidate
+that exact target and consume a refused action. Never fall through to a
+different object. Do not add a second nearest-object search in input code,
+a private prompt overlay or a new key handler that bypasses focus. Preserve
+the target through delayed physics ticks and animations. Network actions
+still require authoritative validation.
+
+Test two competing targets, the reach boundary, loss of sight, stale input
+and hidden prompts. Include an in-game check with the feature enabled and
+disabled. See [native HUD switches](native/README.md).
+
 ## Choosing an approach
 
 Start with the outcome the owner wants. Treat a suggested technique as a
