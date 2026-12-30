@@ -531,6 +531,7 @@ pub const SWITCHES: &[Switch] = &[
         .probe(|a, _| Some(a.look.clump_sward)),
     row("", "--no-sward-park-map", C::CommandLine, L::Leaves, true, true, "eo-landmarks park_verge_life::sward_park_map (with --turf-sward; ground_cover.rs sward_lawn_at, eo-render lawn_blades.rs tufts_beside_sward, groundcover.rs init_lawn)", "with --turf-sward, Golden Gate Park's surveyed open lawn on the sward (in place of the park's lawn mats) and today's tufts on the grass the sward leaves")
         .calls(&["set_turf_sward(", "sward_park_map(", "sward_lawn_at(", "tufts_beside_sward("]),
+    row("--canopy-bounce", "--no-canopy-bounce", C::CommandLine, L::Leaves, false, false, "eo-render natural_sky::canopy_bounce", "indirect light on near and distant foliage"),
     row("--far-canopy", "--no-far-canopy", C::CommandLine, L::Leaves, false, false, "eo-render farshore.rs far_canopy (farshore.wgsl, the fc: blocks)", "(with --hill-cover) the far trees' canopy on the far terrain past the far plane"),
     row("--canopy-light", "--no-canopy-light", C::Args, L::Leaves, false, false, "eo-render canopy.rs (ShaderFeatures::canopy_light)", "the trees' crowns over the ground in the occlusion pass (opt-in in every mode)")
         .probe(|a, _| Some(a.look.canopy_light)),

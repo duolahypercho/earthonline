@@ -455,7 +455,13 @@ mod tests {
     fn takeover_takes_the_car_meant_with_ones_own_nearer() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let opts = CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() };
-        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, opts).unwrap();
+        let mut lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, opts).unwrap();
+        let driver = lib.models.len() as u32;
+        lib.models.push(eo_agents::GpuModel { class: eo_agents::CLASS_PERSON, ..Default::default() });
+        lib.meta.model_names.push("resident-driver".into());
+        lib.meta.resident_slots = Some(vec![lib.meta.people_models.len()]);
+        lib.meta.people_models.push(driver);
+        lib.meta.family_heights.push(1.79);
         let models = TrafficModels::load(&lib).unwrap();
         let model = lib.model("sedan").unwrap();
         let Some(TrafficChassis::Mesh { min, max, .. }) = models.chassis[model as usize] else { panic!("a measured sedan") };
@@ -466,8 +472,13 @@ mod tests {
         let own = Vehicle::spawn_with_bounds(&mut world, TrafficModel::from_body("sedan").reference(), DVec3::new(3.45, 0.0, 0.0), 0.0, min, max);
         player.vehicles.push(own);
         let (mut visual, mut traffic, mut access) = (PlayerVisual::default(), TrafficBodies::default(), CarAccess::default());
-        let mut choice = nearby(&models, player.character.feet(), &TrafficPoses::default(), [(72, car)].into_iter(), true).pop().unwrap();
-        choice.driver = Some(car);
+        let target = |feet| nearby(&models, feet, &TrafficPoses::default(), [(72, car)].into_iter(), true).pop().unwrap();
+        let mut invalid = target(player.character.feet());
+        invalid.driver = Some(car);
+        assert!(!invalid.claim(&lib, &mut player, &mut world, &mut visual, &mut traffic, Some(&mut access)));
+        assert!(access.boarding.is_none());
+        let mut choice = target(player.character.feet());
+        choice.driver = Some(GpuAgent { model: driver, ..car });
         assert_eq!(player.nearby_vehicle(&world), Some(0), "the player's own is nearer");
         assert!(choice.claim(&lib, &mut player, &mut world, &mut visual, &mut traffic, Some(&mut access)));
         complete(access.boarding.take().unwrap(), &mut player, &mut world);
