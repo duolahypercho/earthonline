@@ -1235,7 +1235,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                         (None, Some((at, heading, kmh))) => (at, heading, Some(kmh)),
                         (None, None) => ([f64::from(cam.eye.x), f64::from(cam.eye.z)], f64::from(cam.yaw), None),
                     };
-                    hud.over(io.ctx, &rgba, at, heading, io.renderer.look.time_of_day(), kmh, foot.as_ref().and_then(|f| f.prompt()))?
+                    hud.over(io.ctx, &rgba, at, heading, io.renderer.look.time_of_day(), kmh, foot.as_ref().map(|f| &f.selection))?
                 }
                 None => rgba,
             };

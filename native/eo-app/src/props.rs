@@ -1280,6 +1280,81 @@ fn queue_prop_instances(
     writes.push(Write { target: Target::PropInstances, offset: u64::from(at) * STRIDE as u64, data: Data::Bytes(bytes) });
 }
 
+/// The face identifiers come from the sign atlas used by the renderer.
+/// Keep these short enough to read at the sign without opening a menu.
+fn sign_text(face: &str) -> Option<&'static str> {
+    Some(match face {
+        "towAway" => "Tow-away · No stopping Mon–Fri 4–6 pm",
+        "noParking" => "No parking at any time",
+        "streetCleaning" => "No parking · 1st & 3rd Tue 8–10 am · Street cleaning",
+        "timeParking" => "1 hour parking · Mon–Sat 7 am–6 pm",
+        "permitParking" => "2 hours · Mon–Fri 8 am–6 pm · Area permits exempt",
+        "doNotEnter" => "Do not enter",
+        "oneWayLeft" => "One way · Left",
+        "oneWayRight" => "One way · Right",
+        "stop" => "Stop",
+        "allWay" => "All-way stop",
+        "noLeftTurn" => "No left turn",
+        "noRightTurn" => "No right turn",
+        _ => return None,
+    })
+}
+
+struct ReadableSign {
+    id: crate::interaction::Sign,
+    yaw: f32,
+}
+
+impl ReadableSign {
+    fn from_instance(p: &GpuPropInstance, faces: &[String]) -> Option<Self> {
+        if p.model != Model::SignPlate as u32
+            && !(lib2::SIGN_MODEL_BASE..lib2::SIGNAL_POLE_BASE).contains(&p.model)
+        { return None; }
+        let text = sign_text(faces.get(p.variant as usize)?)?;
+        Some(Self { id: crate::interaction::Sign { at: p.pos.map(f32::to_bits), text }, yaw: p.yaw })
+    }
+
+    fn reachable(&self, feet: glam::DVec3) -> Option<glam::DVec3> {
+        let at = Vec3::from_array(self.id.at.map(f32::from_bits)).as_dvec3();
+        let d = feet + glam::DVec3::Y * 1.5 - at;
+        let (sin, cos) = f64::from(self.yaw).sin_cos();
+        (d.x * sin + d.z * cos > 0.0 && d.x.hypot(d.z) <= 1.95 && d.y.abs() <= 2.0).then_some(at)
+    }
+}
+
+#[test]
+fn interaction_read_sign_requires_a_known_face_in_reach() {
+    let sign = ReadableSign {
+        id: crate::interaction::Sign {
+            at: [0., 2.5, 0.].map(f32::to_bits),
+            text: sign_text("towAway").unwrap(),
+        },
+        yaw: 0.,
+    };
+    assert!(sign_text("unprinted").is_none());
+    assert!(sign.reachable(glam::DVec3::Z).is_some());
+    assert!(sign.reachable(-glam::DVec3::Z).is_none());
+    assert!(sign.reachable(glam::DVec3::Z * 2.).is_none());
+    assert!(sign.reachable(glam::DVec3::Z + glam::DVec3::Y * 4.).is_none());
+}
+
+impl PropsRuntime {
+    pub fn offer_signs(&self, feet: glam::DVec3, focus: &mut crate::interaction::Focus) {
+        use crate::interaction::{Hint, Target};
+        let (x, z) = eo_street::tile_key(feet.x, feet.z);
+        for i in x - 1..=x + 1 {
+            for j in z - 1..=z + 1 {
+                let Some(Slot::Resident { signs, .. }) = self.slots.get(&(i, j)) else { continue };
+                for sign in signs {
+                    if let Some(at) = sign.reachable(feet) {
+                        focus.offer(Target::Sign(sign.id), at, Hint::Discover, || "Read sign".into());
+                    }
+                }
+            }
+        }
+    }
+}
+
 enum Slot {
     Requested,
     Resident {
@@ -1287,6 +1362,7 @@ enum Slot {
         n: u32,
         lamps: Vec<u32>,
         parked: Arc<Vec<GroundedParkedCar>>,
+        signs: Vec<ReadableSign>,
         counts: HashMap<Model, usize>,
         // wire and light ranges, extra counts.
         wire_at: u32,
@@ -2955,9 +3031,12 @@ impl PropsRuntime {
                 if !rt_props.is_empty() {
                     self.rt_props_dirty = true;
                 }
+                let signs = if pack.ring == 0 && pack.counts.contains_key(&Model::SignPlate) {
+                    pack.instances.iter().filter_map(|p| ReadableSign::from_instance(p, &world.js.signs.faces)).collect()
+                } else { Vec::new() };
                 if pack.ring > 0 { &mut self.rings[pack.ring as usize - 1].slots } else { &mut self.slots }.insert(
                     pack.key,
-                    Slot::Resident { at, n, lamps, parked: Arc::new(pack.parked), counts: pack.counts, wire_at: wat, wire_n: wn, light_at: lat, light_n: ln, extra: pack.extra_counts, bounds, wire_bounds, rt_props, rt_fig, wind, fall: Arc::new(pack.fall) },
+                    Slot::Resident { at, n, lamps, signs, parked: Arc::new(pack.parked), counts: pack.counts, wire_at: wat, wire_n: wn, light_at: lat, light_n: ln, extra: pack.extra_counts, bounds, wire_bounds, rt_props, rt_fig, wind, fall: Arc::new(pack.fall) },
                 );
                 if pack.ring == 0 {
                     self.tiles_dirty = true;
@@ -5422,7 +5501,7 @@ mod tests {
         assert!(fall_season(0, 360.0) > 1.5 && fall_season(0, 5.0) < fall_season(0, 360.0));
         let tree = |x: f32, z: f32| eo_render::props::FallTree { pos: [x, 0.0, z], height: 10.0, crown_r: 3.0, rate: 0.05, kind: 0.0, ..Default::default() };
         let mut slots: HashMap<Key, Slot> = HashMap::new();
-        let resident = |fall: Vec<eo_render::props::FallTree>| Slot::Resident { at: 0, n: 0, lamps: vec![], parked: Arc::new(vec![]), counts: HashMap::new(), wire_at: 0, wire_n: 0, light_at: 0, light_n: 0, extra: HashMap::new(), bounds: None, wire_bounds: None, rt_props: vec![], rt_fig: None, wind: None, fall: Arc::new(fall) };
+        let resident = |fall: Vec<eo_render::props::FallTree>| Slot::Resident { at: 0, n: 0, lamps: vec![], signs: vec![], parked: Arc::new(vec![]), counts: HashMap::new(), wire_at: 0, wire_n: 0, light_at: 0, light_n: 0, extra: HashMap::new(), bounds: None, wire_bounds: None, rt_props: vec![], rt_fig: None, wind: None, fall: Arc::new(fall) };
         let mut many: Vec<_> = (0..100).map(|i| tree(1.0 + (i % 10) as f32 * 4.0, 1.0 + (i / 10) as f32 * 4.0)).collect();
         many.push(tree(120.0, 1.0)); // past the reach
         slots.insert((0, 0), resident(many));
@@ -5442,7 +5521,7 @@ mod tests {
         let at = |model: Model, pos: [f32; 3], yaw: f32| GpuPropInstance { pos, yaw, scale: [1.0; 3], model: model as u32, pad: 7, ..Default::default() };
         let cooked = [at(Model::Bench, [0.0; 3], 0.0), at(Model::SignPost, [10.0, 2.0, 20.0], 0.5), at(Model::SignPlate, [10.0, 4.0, 20.05], 0.5)];
         let rt: Vec<_> = cooked[1..].iter().map(|g| eo_render::rt_scene::RtPropInstance { pos: g.pos, yaw: g.yaw, scale: g.scale, model: g.model, variant: 0, color: [1.0; 3] }).collect();
-        let resident = |at: u32| Slot::Resident { at, n: 3, lamps: vec![], parked: Arc::new(vec![]), counts: HashMap::new(), wire_at: 0, wire_n: 0, light_at: 0, light_n: 0, extra: HashMap::new(), bounds: eo_render::props::PropRegion::from_instances(&cooked), wire_bounds: None, rt_props: rt.clone(), rt_fig: None, wind: None, fall: Arc::new(vec![]) };
+        let resident = |at: u32| Slot::Resident { at, n: 3, lamps: vec![], signs: vec![], parked: Arc::new(vec![]), counts: HashMap::new(), wire_at: 0, wire_n: 0, light_at: 0, light_n: 0, extra: HashMap::new(), bounds: eo_render::props::PropRegion::from_instances(&cooked), wire_bounds: None, rt_props: rt.clone(), rt_fig: None, wind: None, fall: Arc::new(vec![]) };
         let mut slots: HashMap<Key, Slot> = HashMap::from([((0, 0), resident(100))]);
         let parts = |key: Key, i: u32| (key == (0, 0) && i == 0).then(|| vec![(1, cooked[1]), (2, cooked[2])]);
         let body = |at: DVec3, turn: DQuat| [LoosePose { id: 9, key: (0, 0), index: 0, home: DVec3::new(10.0, 2.0, 20.0), home_yaw: 0.5, at, turn }];

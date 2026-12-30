@@ -5381,6 +5381,16 @@
   },
   {
     "features": [
+      "interaction-hints"
+    ],
+    "owner": "eo-app",
+    "decision": "conditional",
+    "condition": "On foot with the HUD visible, a reachable object must be in view and unobstructed.",
+    "reason": "Use the same target for the prompt and the action. The player can move prompts to the bottom with --no-interaction-hints or the live car/drive.interaction_hints setting.",
+    "test": "native/eo-app/src/interaction.rs#interaction_two_cars_uses_aimed_id_across_stepless_frame"
+  },
+  {
+    "features": [
       "interior-light",
       "rooms-by-traced-light"
     ],

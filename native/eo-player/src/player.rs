@@ -327,6 +327,8 @@ pub struct Player {
     pub(crate) swim_cam: crate::swim::SwimCamera,
     accumulator: f64,
     pub(crate) pending_vehicle_toggle: bool,
+    /// Set only on a targeted tap. Survives frames without a fixed step.
+    pub mount_target: Option<MountTarget>,
     pub(crate) pending_direction_shift: bool,
     /// (`latch_taps`) Jump, interact and lift-floor taps that arrived on a drawn frame with no
     /// fixed step, held for the next step.
@@ -439,6 +441,7 @@ impl Player {
             swim_cam: Default::default(),
             accumulator: 0.0,
             pending_vehicle_toggle: false,
+            mount_target: None,
             pending_direction_shift: false,
             pending_jump: false,
             pending_interact: false,
@@ -836,6 +839,7 @@ impl Player {
             i.lift_floor = 0;
             n += 1;
         }
+        if !self.pending_vehicle_toggle { self.mount_target = None; }
         if input.jump && !swimming {
             self.jump_counts.inputs += 1;
             self.jump_counts.inputs_on_stepless_frames += u64::from(n == 0);
@@ -854,6 +858,7 @@ impl Player {
     /// Cancel a deferred F press when a local animation handles the action.
     pub fn clear_vehicle_toggle(&mut self) {
         self.pending_vehicle_toggle = false;
+        self.mount_target = None;
     }
 
     /// (`latch_taps`) Drop latched Jump, interact and lift-floor taps (pause, photo mode, a
@@ -1963,8 +1968,27 @@ impl Player {
         self.vehicles.iter().enumerate().min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(i, _)| i)
     }
 
+    /// Reachable landing for the current outside lift action.
+    pub fn lift_anchor(&self, world: &CollisionWorld) -> Option<DVec3> {
+        if self.lift.is_some() || self.active_shaft_cab(world).is_some() { return None; }
+        let decks = &world.buildings.decks;
+        let feet = self.character.feet();
+        let defs = decks.shafts();
+        let at = if let Some((s, i)) = Self::nearest_shaft_stop(defs, feet) {
+            defs[s].stops[i].feet
+        } else {
+            let (i, up) = Self::tower_stop_near(decks, feet)?;
+            if up { decks.lifts[i].bottom } else { decks.lifts[i].top }
+        };
+        Some(at + DVec3::Y * 1.15)
+    }
+
     /// The nearest car with a clear path to the walker.
     pub fn nearby_vehicle(&self, world: &CollisionWorld) -> Option<usize> {
+        if let Some(target) = self.mount_target {
+            let MountTarget::Car(i) = target else { return None };
+            return self.in_reach(world, i).then_some(i);
+        }
         self.vehicles.iter().enumerate()
             .filter_map(|(i, v)| self.entry_distance(world, v).map(|d| (i, d)))
             .min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
@@ -2942,4 +2966,12 @@ mod tests {
         assert_eq!(p.lift_shafts[0].phase, crate::lift::ShaftPhase::Closing);
         assert_eq!(p.lift_shafts[0].target, 0, "E quick-ride wraps from BART (2) to Concourse (0)");
     }
+}
+
+/// The exact mount chosen by the game, independent of which vehicle is closest on a later tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MountTarget {
+    Car(usize),
+    Bicycle(usize),
+    Boat(usize),
 }

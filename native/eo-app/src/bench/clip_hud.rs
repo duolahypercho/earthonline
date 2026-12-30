@@ -47,7 +47,7 @@ impl Hud {
 
     /// `rgba` (the frame) with the HUD over it, for a player at `at` (x, z) heading `heading`
     /// (compass rad) at `hour`, driving at `kmh` or on foot.
-    pub(super) fn over(&mut self, ctx: &GpuContext, rgba: &[u8], at: [f64; 2], heading: f64, hour: f64, kmh: Option<f64>, prompt: Option<(String, String)>) -> Result<Vec<u8>> {
+    pub(super) fn over(&mut self, ctx: &GpuContext, rgba: &[u8], at: [f64; 2], heading: f64, hour: f64, kmh: Option<f64>, selection: Option<&crate::interaction::Selection>) -> Result<Vec<u8>> {
         let (w, h) = self.size;
         anyhow::ensure!(rgba.len() == (w * h * 4) as usize, "hud: the frame is not {w}x{h} RGBA");
         ctx.queue.write_texture(
@@ -57,7 +57,12 @@ impl Hud {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         let mode = clip_mode(kmh);
-        self.ui.hud = HudState { player: at.map(|v| v as f32), heading: heading as f32, hour: hour as f32, mode, prompt, ..HudState::default() };
+        self.ui.hud = HudState {
+            player: at.map(|v| v as f32), heading: heading as f32, hour: hour as f32, mode,
+            prompt: selection.and_then(|s| s.prompt.clone()),
+            interaction: selection.map(|s| s.hints.clone()).unwrap_or_default(),
+            ..HudState::default()
+        };
         // the clip's own time, past the HUD's arrival
         let time = 100.0 + f64::from(self.frames) / 30.0;
         let warm = if self.frames == 0 { 4 } else { 1 };
