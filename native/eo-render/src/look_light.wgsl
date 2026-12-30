@@ -1818,6 +1818,43 @@ fn lk_thin_glass_alpha(fv: f32, fss_luma: f32, absorption: f32, conserve: bool) 
     return clamp(1.0 - (1.0 - fv_t) * (1.0 - absorption), 0.04, 1.0);
 }
 
+// A film changes the light that passes through the pane, independently
+// of the coating's reflective faces. The backdrop predates all glass.
+@group(1) @binding(32) var op_backdrop: texture_2d<f32>;
+var<private> op_pane_row: u32;
+var<private> op_face_light: vec3f;
+
+fn op_film(c: vec4f, pixel: vec2f, transparent: bool) -> vec4f {
+    if (op_pane_row == 0u) { return c; }
+    let bits = u32(op_load(op_pane_row + 1u).w);
+    if (bits < 8u) { return c; }
+    let opacity = f32((bits >> 3u) & 255u) / 255.;
+    let frost = f32(bits >> 11u) / 255.;
+    let dye = op_load(op_pane_row + 3u).xyz;
+    let film = select(vec3f(0.36), dye, dye.x >= 0.) *
+        (look.hemi_sky.rgb + look.hemi_ground.rgb) * (0.5 / LK_PI);
+    if (!transparent) {
+        // A baked room has no separate background image to sample.
+        return vec4f(mix(c.rgb, film + op_face_light, opacity + (1. - opacity) * frost), c.a);
+    }
+    var through = vec3f(0.);
+    if (frost > 0.) {
+        let hi = vec2i(textureDimensions(op_backdrop)) - vec2i(1);
+        // Normalised tent, clamped to the current render viewport.
+        for (var y = -3; y <= 3; y++) {
+            for (var x = -3; x <= 3; x++) {
+                let xy = clamp(vec2i(pixel) + vec2i(x,y), vec2i(0), hi);
+                let weight = f32((4-abs(x)) * (4-abs(y))) / 256.;
+                through += textureLoad(op_backdrop, xy, 0).rgb * weight;
+            }
+        }
+    }
+    let a = saturate(c.a);
+    let covered = a + (1.-a) * (opacity + (1.-opacity) * frost);
+    let back = film * opacity + through * (frost * (1.-opacity));
+    return vec4f((c.rgb * a + back * (1.-a)) / max(covered, 1e-6), covered);
+}
+
 fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: vec3<f32>, object: u32) -> vec4<f32> {
     lk_grey_city = min(skyu.natural.z, 1.0);
     var s = s_in; // sky
@@ -2013,6 +2050,20 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     s.rough = final_rm.x;
     s.metal = final_rm.y;
 // sf:end
+    var op_coated = false;
+// sf:WINDOW_SUNLIGHT+
+    op_coated = lk_win_f0 > 0.;
+// sf:end
+    let op_row = op_at(world, op_window, op_car, (m.flags & F_GLASS) != 0u);
+    let op_reflect = op_reflects(op_row, op_front);
+    op_pane_row = select(0u, op_row, (m.flags & F_GLASS) != 0u || op_car.y >= 4u);
+    if (op_row != 0u) {
+        let op = op_load(op_row + 2u);
+        let tint = op_load(op_row + 3u).xyz;
+        if (op.x >= 0.) { s.rough = op.x; }
+        if (op.y >= 0.) { s.metal = op.y; }
+        if (tint.x >= 0. && !op_coated) { s.albedo *= tint; }
+    }
     let rough = s.rough;
     var diffuse = s.albedo * (1.0 - s.metal);
     // Only the diffuse substrate represents a pigment. A conductor's RGB
@@ -2125,6 +2176,12 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // lr:thin lr_sheet = lr_sheet && !pbr_authored;
 // sf:end
     // lr:thin if (lr_sheet) { f0 = vec3f(lr_sheet_f0(-m.params.z)); }
+    if (op_row != 0u && !op_coated) {
+        let op_r = op_load(op_row + 2u).z;
+        let op_tint = op_load(op_row + 3u).xyz;
+        if (op_r >= 0.) { f0 = vec3f(op_r); }
+        if (op_tint.x >= 0. && (op_r >= 0. || s.metal < 0.5)) { f0 *= op_tint; }
+    }
     // envMapIntensity class: glass, roads and the street surface (asphalt),
     // terrain (sidewalk), else painted facade.
     let kind = objects[object].kind & 255u;
@@ -2471,7 +2528,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 direct_s = direct_s + key * brdf_sheen(n, v, l, sheen_col, 0.48) * sheen_w;
             }
         }
-        if (glass && !is_water && RM_REAL_WIN && rw_pane_r > 0.0) {
+        if (glass && !is_water && rw_pane_r > 0.0) {
             // (`--real-windows`) as below for the reflection: the sun's own glint keeps its colour
         } else if (glass && !is_water) {
             // Physical low-E coated architectural glazing interference at grazing incidence.
@@ -3786,7 +3843,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // Environment-reflection spectral thin-film (coated low-E architectural glazing & damp/wet road oil slicks)
     // placed AFTER BLEND_GLASS_RT_HOOK so `--glass-rt` reflections receive physical interference shifts,
     // plus brushed-metal multi-scatter energy recovery on sky/canyon IBL reflections.
-    if (glass && !is_water && RM_REAL_WIN && rw_pane_r > 0.0) {
+    if (glass && !is_water && rw_pane_r > 0.0) {
         // (`--real-windows`) this glass has its own measured reflectance; no film of a guessed thickness over it
     } else if (glass && !is_water) {
         let opd_eg = 360.0 + 190.0 * sin(world.x * 0.08 + world.z * 0.07 + world.y * 0.04);
@@ -4097,7 +4154,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let wg_r1 = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 1e-3), 5.0);
         let wg_sg = min((2.0 * wg_r1) / (1.0 + wg_r1), 0.72) * mix(0.86, 1.0, spec_occ);
         lk_rt_fss = mix(lk_rt_fss, min(lk_rt_fss, vec3<f32>(wg_sg)), wg_single) * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt);
-        if (RM_REAL_WIN && rw_pane_r > 0.0) {
+        if (rw_pane_r > 0.0) {
             // (`--real-windows`) what this glass mirrors at this angle (rooms.wgsl `rw_glass_at`)
             lk_rt_fss = vec3<f32>(rw_pane_r * glass_trace_occ(spec_occ) * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt));
         }
@@ -4436,6 +4493,14 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         return vec4<f32>(vec3<f32>(ao4.a), 1.0);
     }
 
+    // Mask both the resolved probes/SSR and the weight handed to the RT
+    // composite. Leave diffuse light, room emission and transmission intact.
+    if (!op_reflect) {
+        direct_s = vec3f(0.);
+        indirect_s = vec3f(0.);
+        lk_rt_fss = vec3f(0.);
+        lk_rt_is_glass = false;
+    }
     if (EO_LIGHT_ENV_ACTIVE && !glass) {
         let le_spec = EO_SURFACE_SPEC_GAIN * select(1.0, EO_FLOOR_SPEC_GAIN, ng.y > 0.65);
         direct_s = direct_s * le_spec;
@@ -4456,7 +4521,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             var op_int_k = mix(1.0, 0.62, op_day_g);
 // sf:OPTICS_PBR&WINDOW_GLASS+
             op_int_k = op_int_k * mix(1.0, 0.34, wg_dirt * op_day_g);
-            if (RM_REAL_WIN) {
+            if (RM_REAL_WIN || op_uses_profile(op_row)) {
                 op_int_k = 1.0; // (`--real-windows`) the room is in the sun's own units already
             }
 // sf:OPTICS_PBR+
@@ -4843,7 +4908,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     var finish_coat_fresnel = 0.;
     var finish_trace_coat = false;
 // sf:end
-    if (glass && m.emissive.w > 0.0) {
+    if (glass && m.emissive.w > 0.0 && op_reflect) {
         // the glass's clearcoat layer (three's PhysicalLightingModel:
         // F0 0.04 on the geometry normal, the base attenuated by
         // 1 - clearcoat x F), its environment read never sharper than the
@@ -5075,11 +5140,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     }
     if (glass) {
-        let fv = glass_schlick(0.04, nv, 5.0);
+        let fv = select(0., glass_schlick(0.04, nv, 5.0), op_reflect);
         alpha = mix(alpha, 1.0, fv);
         var handled_lam_glass = false;
 // sf:OPTICS_PBR+
-        if (lk_laminated_glass && (m.flags & F_BLEND) != 0u && !kitchen && (m.flags & F_THIN_GLASS) == 0u) {
+        if (op_reflect && lk_laminated_glass && (m.flags & F_BLEND) != 0u && !kitchen && (m.flags & F_THIN_GLASS) == 0u) {
             // Physically based dark-tinted laminated architectural float glass (Fillmore Bridge):
             // two-interface dielectric Fresnel reflection + restrained Beer-Lambert daylight tint
             // + subtle frosted ceramic-frit translucency, with ZERO artificial blue night glow
@@ -5114,8 +5179,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             // `1 / alpha` so transparent storefront/lobby glass never loses 70-80% of its reflection at normal incidence.
             var fv_g = clamp(lk_luma(fss), fv, 1.0);
 // sf:WINDOW_GLASS+
-            if (RM_REAL_WIN && rw_pane_r > 0.0) { fv_g = rw_pane_r; }
+            if (rw_pane_r > 0.0) { fv_g = rw_pane_r; }
 // sf:end
+            if (!op_reflect) { fv_g = 0.; }
             alpha = clamp(mix(s.alpha, 1.0, fv_g), 0.08, 1.0);
             lit = lit + (indirect_s + direct_s) * (1.0 / alpha - 1.0);
         }
@@ -5141,11 +5207,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             let thin_conserve = SF_GLASS_RT || SF_AAA_BRDF || SF_OPTICS_PBR;
             alpha = lk_thin_glass_alpha(fv, lk_luma(fss), m.thin_absorption, thin_conserve);
 // sf:WINDOW_GLASS+
-            if (RM_REAL_WIN && m.thin_absorption < 0.02 && !kitchen) {
+            if ((RM_REAL_WIN || op_uses_profile(op_row)) && m.thin_absorption < 0.02 && !kitchen) {
                 // (`--real-windows`) a clear low-iron pane (a market front, a cooler door): both its
                 // faces mirror, and it keeps what the table says (glass_types.rs, `market`). A traced
                 // reflection has both faces in it already: scale from what it was weighed by.
-                let g = rw_glass_at(RW_GT_MARKET, objects[object].lod_group, nv);
+                let g = rw_local(RW_GT_MARKET, objects[object].lod_group, select(-nv, nv, op_front), world, op_window);
                 let whole = g.refl;
                 indirect_s = indirect_s * (whole / max(lk_spec_f, 1e-3));
                 direct_s = direct_s * (whole / max(fv, 1e-3));
@@ -5167,7 +5233,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             // door vision `smoked_glass`, and faregate wings): physically conserved Fresnel
             // reflection (parallax cubemap + soft-shouldered tube glints) + ambient-grounded
             // tempered edge tint, with zero milky diffuse wash or blown-out white bloom blobs.
-            let fv_iv = clamp(lk_luma(fss), fv, 1.0);
+            let fv_iv = select(0., clamp(lk_luma(fss), fv, 1.0), op_reflect);
             let abs_iv = select(clamp(s.alpha, 0.04, 0.75), m.thin_absorption, (m.flags & F_THIN_GLASS) != 0u);
             alpha = clamp(1.0 - (1.0 - fv_iv) * (1.0 - abs_iv), 0.04, 1.0);
 // sf:INTERIOR_VOLUMES&ENCLOSED_LIGHT+
@@ -5299,6 +5365,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:MICRO_SHADOW+
     lk_mat_ao = 1.0; // (`--micro-shadow`) the next surface sets its own
 // sf:end
+    op_face_light = (direct_s + indirect_s) * (1. - lk_fog_out);
     // RT_GI_HOOK
     return vec4<f32>(lit, alpha);
 }

@@ -42,6 +42,7 @@ pub mod sim_source;
 pub mod standards;
 pub mod material_record; // one sourced record per material, or per car's driving settings: value, bounds, unit, source
 pub mod material_live; // the records a running game may change, and their save
+pub mod optics;
 pub mod scoped; // a setting's value for one thing, one asset or material, one place or the world
 pub mod tables; // the crates' data/ tables read at run time, the binaries' built-in copies as fallback (--no-live-data)
 pub mod street_contract; // single-owner shared wire contract types (signs, signals, controls, multimodal)

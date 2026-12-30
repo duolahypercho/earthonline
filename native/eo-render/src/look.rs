@@ -1466,9 +1466,11 @@ pub(crate) const LX_VSM: usize = 59;
 const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
 /// (`--open-windows`, `--insect-screens`) How many windows stand open and wear a screen (window_openings.rs).
 pub(crate) const LX_OPENINGS: usize = LX_GLASS + crate::glass_types::ROWS;
-/// (`--sun-clipmap`) the clipmap's origins and page table, past every other row.
+/// (`--sun-clipmap`) the clipmap's origins and page table after the window openings.
 pub(crate) const LX_CLIP: usize = LX_OPENINGS + crate::window_openings::ROWS;
-pub const LX_LEN: usize = LX_CLIP + crate::virtual_shadow::CLIP_ROWS;
+/// The surface table is independent of the shadow pages, even on regional frames.
+pub(crate) const LX_OPTICS: usize = LX_CLIP + crate::virtual_shadow::CLIP_ROWS;
+pub const LX_LEN: usize = LX_OPTICS + 1;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -1940,6 +1942,8 @@ pub const B_GROUND_LIGHT: u32 = 28;
 /// (256^2 RGBA16F: R=h_micro, GB=precomputed (dh/dx, dh/dz), A=v_micro; liquid.rs `lx_liquid_micro`).
 pub const B_LIQUID_MICRO: u32 = 29;
 const B_FINISH_SHORE: u32 = 30;
+pub(crate) const B_SURFACE_OPTICS: u32 = 31;
+const B_GLASS_BACKDROP: u32 = 32;
 
 /// What group 1 bindings 12-19 hold: a feature's real resources, or the
 /// 1 x 1 stand-ins made once with the look (`LookGpu::lighting_stand_ins`).
@@ -1957,6 +1961,8 @@ pub struct LightingBindings {
     pub light_shadow_atlas: wgpu::TextureView,
     pub light_shadow_table: wgpu::Buffer,
     pub shop_fronts: wgpu::Buffer,
+    pub(crate) surface_optics: wgpu::TextureView,
+    glass_backdrop: Option<wgpu::TextureView>,
     pub skyline_field: wgpu::TextureView,
     finish_shore: Option<wgpu::TextureView>,
     pub liquid_state: wgpu::TextureView,
@@ -1992,6 +1998,8 @@ impl LightingBindings {
             probe_grid: tex("probe-grid-stand-in", d2, 6, f16, wgpu::TextureViewDimension::D2Array),
             // (stage N2) the shop fronts' stand-in is the probe table's (zeros: no fronts; no new allocation).
             shop_fronts: probe_table.clone(),
+            surface_optics: tex("surface-optics-stand-in", d2, 1, wgpu::TextureFormat::Rgba32Float, wgpu::TextureViewDimension::D2),
+            glass_backdrop: None,
             probe_table,
             light_shadow_atlas: tex("light-shadow-stand-in", d2, 1, SHADOW_FORMAT, wgpu::TextureViewDimension::D2Array),
             light_shadow_table: table("light-shadow-table-stand-in"),
@@ -2001,7 +2009,7 @@ impl LightingBindings {
             liquid_phase: tex("liquid-phase-stand-in", d2, 1, f16, wgpu::TextureViewDimension::D2),
             liquid_micro: tex("liquid-micro-stand-in", d2, 1, f16, wgpu::TextureViewDimension::D2),
         };
-        (b, 2 * 2 + 8 + 8 + 8 + 6 * 8 + 2 * 64 + 24)
+        (b, 2 * 2 + 8 + 8 + 8 + 6 * 8 + 2 * 64 + 24 + 16)
     }
 
     fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 8] {
@@ -2204,6 +2212,7 @@ pub struct LookGpu {
     /// group 1 bindings 12-18: the stand-ins (made once) and what is bound now.
     lighting_stand_ins: LightingBindings,
     lighting_bound: Mutex<LightingBindings>,
+    optics_table: Mutex<crate::surface_optics::Table>,
     /// `Look.lx` rows as the lighting features set them (row 0 x is the feature mask, written by `update`).
     lx: Mutex<[[f32; 4]; LX_LEN]>,
     pub(crate) pbr_sources: Mutex<crate::pbr_lighting::Sources>,
@@ -4203,7 +4212,14 @@ fn night_gain(on: bool, f: &LookFrame) -> f32 {
 /// at the edge of what Apple's compiler takes (the props' cut-out) compiles as
 /// before, and with a bit in it holds its code alone, not the code it replaces.
 pub fn sf_select(src: &str) -> String {
-    sf_select_full(src, true, true, true, true, false, WD_ALL, false, false)
+    let mut selected = sf_select_full(src, true, true, true, true, false, WD_ALL, false, false);
+    if crate::surface_optics::enhanced() && let Some(i) = selected.find("const OP_DETAIL: bool = false;") {
+        selected.replace_range(i..i + "const OP_DETAIL: bool = false;".len(), "const OP_DETAIL: bool = true;");
+    }
+    if crate::surface_optics::enabled() && let Some(i) = selected.find("const OP_ON: bool = false;") {
+        selected.replace_range(i..i + "const OP_ON: bool = false;".len(), "const OP_ON: bool = true;");
+    }
+    selected
 }
 
 fn sf_select_with(src: &str, weather_fx_floor: bool, aaa_buildings: bool) -> String {
@@ -5492,7 +5508,7 @@ pub(crate) const BLEND_GLASS_RT_HOOK: &str = r#"    // (`--glass-rt`) inline 3D 
     // Skipped inside sealed interiors (`lk_blend_rt_skip`: `iv.seal_sky > 0.05` or `sm_enc > 0.5`) so
     // stacked underground elevator/balustrade/faregate panes and interior market glass use their already-
     // evaluated parallax interior cubemap IBL with zero wasted outdoor-BVH ray queries or blocky glitches.
-    if (SF_GLASS_RT && glass && (m.flags & F_BLEND) != 0u && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && !lk_blend_rt_skip && rough <= 0.20 && frame.copy_step.z < 0.5) {
+    if (SF_GLASS_RT && glass && (m.flags & F_BLEND) != 0u && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && !lk_blend_rt_skip && op_reflect && rough <= 0.20 && frame.copy_step.z < 0.5) {
         let b_vd = length(world - look.cam_pos.xyz);
         if (b_vd < 220.0) {
             let b_ndv = max(dot(ng, v), 0.0);
@@ -7175,6 +7191,8 @@ impl LookGpu {
                 entry(B_SKYLINE_FIELD, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 // multi-volume interior descriptors (interior_volumes.rs, `lx_interiors`)
                 entry(B_INTERIOR_VOLUMES, fs, sbuf(true)),
+                entry(B_SURFACE_OPTICS, fs, crate::surface_optics::BINDING),
+                entry(B_GLASS_BACKDROP, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 // unified camera-local 2D liquid SWE state (vertex + fragment for water displacement & shading)
                 entry(B_LIQUID_STATE, vf, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 // unified camera-local 4-channel liquid phase memory (wet, film, foam, strand)
@@ -7410,6 +7428,7 @@ impl LookGpu {
             post_binds_live: Mutex::new(None),
             post_hdr_override: Mutex::new(None),
             lighting_bound: Mutex::new(lighting_stand_ins.clone()),
+            optics_table: Mutex::default(),
             lighting_stand_ins,
             lx: Mutex::new([[0.0; 4]; LX_LEN]),
             pbr_sources: Mutex::default(),
@@ -7559,6 +7578,8 @@ impl LookGpu {
                 l17,
                 l18,
                 l19, // (stage N2) the shop fronts
+                wgpu::BindGroupEntry { binding: B_SURFACE_OPTICS, resource: wgpu::BindingResource::TextureView(&lighting.surface_optics) },
+                wgpu::BindGroupEntry { binding: B_GLASS_BACKDROP, resource: wgpu::BindingResource::TextureView(lighting.glass_backdrop.as_ref().unwrap_or(&sky.lamp_map_view)) },
                 wgpu::BindGroupEntry { binding: B_ATMO_VIEW, resource: wgpu::BindingResource::TextureView(sky.atmo_tables().0) },
                 wgpu::BindGroupEntry { binding: B_WINDOW_OPTICS, resource: optics.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: B_LAMP_MAP, resource: wgpu::BindingResource::TextureView(&sky.lamp_map_view) },
@@ -7738,6 +7759,30 @@ impl LookGpu {
         *self.lighting_bound.lock().unwrap() = b;
         crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 2);
         self.rebuild_main_bg();
+    }
+
+    /// A current-frame source for frosted transmission. Never sample the
+    /// render attachment in place. Only allocate when a layer requests frost.
+    pub(crate) fn glass_backdrop(&self, size: (u32,u32), format: wgpu::TextureFormat) -> Option<wgpu::TextureView> {
+        let need = self.optics_table.lock().unwrap().needs_backdrop();
+        let current = self.lighting_bound.lock().unwrap().glass_backdrop.clone();
+        if !need {
+            if current.is_some() { self.edit_lighting(|b,_| b.glass_backdrop = None); }
+            return None;
+        }
+        if current.as_ref().is_some_and(|v| {
+            let t = v.texture();
+            (t.width(), t.height()) == size && t.format() == format
+        }) { return current; }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("frosted glass background"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        self.edit_lighting(|b,_| b.glass_backdrop = Some(view.clone()));
+        Some(view)
     }
 
     /// Change some of bindings 12-18 (`f` edits the bound set) and rebuild once.
@@ -9583,7 +9628,13 @@ impl LookGpu {
             u.deck_room_min = [0.; 4];
             u.deck_room_max = [0.; 4];
         }
-        frame_tail_rows(&mut u.lx, regional, crate::rooms::real_windows(), crate::window_openings::on().then(|| crate::window_openings::rows_now(self.time_of_day())));
+        let need_glass = crate::rooms::real_windows()
+            || (crate::surface_optics::enabled() && eo_data::material_live::scoped_revision() != 0);
+        frame_tail_rows(&mut u.lx, regional, need_glass, crate::window_openings::on().then(|| crate::window_openings::rows_now(self.time_of_day())));
+        let replacement = self.optics_table.lock().unwrap().update(&self.device, queue, &mut u.lx[LX_OPTICS]);
+        if let Some(table) = replacement {
+            self.edit_lighting(|b,_| b.surface_optics = table);
+        }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
                 self.options.shadow_slope_bias || self.options.z_stabilize);

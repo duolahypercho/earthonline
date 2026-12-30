@@ -1170,7 +1170,9 @@ report needs a new directory. It records the input commits and arguments in
 `inputs.json` and the exit output in `result.log`. A failed budget check keeps
 its failing exit code. A play check waits for a ready frame in a private
 offscreen session and exits after eight seconds of play. Use `--settings FILE`
-before the separator to test a copy of a saved profile.
+before the separator to test a copy of a saved profile. Add `--wait-for-worker`
+before the separator to wait for another release to finish. The proof checks
+the clean commit again after the wait. An active game still keeps its slot.
 
 Use `--play --bench` to follow a player route to completion under the
 same lock. The game reads switches directly during a route. The worker

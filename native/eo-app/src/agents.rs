@@ -6564,7 +6564,7 @@ impl AgentRuntime {
                 };
                 let vehicle_source_base = base;
                 // (`--car-damage`) the dented cars as posed, before the list's filters move them
-                self.dent_cars.watched = self.one_car.keys();
+                self.one_car.watch(&mut self.dent_cars.watched);
                 self.dent_cars.find(base, &self.vehicle_slots, &self.extras, &self.dent_extras);
                 // Only stale feed frames can still contain the original traffic car.
                 let remaining;

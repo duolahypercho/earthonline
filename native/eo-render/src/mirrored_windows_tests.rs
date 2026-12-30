@@ -37,9 +37,9 @@ fn play() -> ShaderFeatures {
 }
 
 #[test]
-fn it_is_on_by_itself_and_the_last_switch_wins() {
+fn it_follows_surface_optics_and_the_last_explicit_switch_wins() {
     let a = |s: &[&str]| asked(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-    assert!(a(&[]) && a(&["--mirrored-windows"]) && !a(&["--no-mirrored-windows"]));
+    assert!(!a(&[]) && a(&["--surface-optics"]) && !a(&["--surface-optics", "--no-mirrored-windows"]) && a(&["--mirrored-windows"]) && !a(&["--no-mirrored-windows"]));
     assert!(a(&["--no-mirrored-windows", "--mirrored-windows"]) && !a(&["--mirrored-windows", "--no-mirrored-windows"]));
 }
 

@@ -150,7 +150,8 @@ struct Look {
     // 83-84 (`--open-windows`, `--insect-screens`) the shares that are open and screened (window_openings.rs).
     // (`--true-sources`, true_sources.rs) x 1 with every source out (`lights_out`), y the switch
     sources: vec4<f32>,
-    lx: array<vec4<f32>, 112>,
+    // 85-111 hold shadow pages. Row 112 points to individual surface overrides.
+    lx: array<vec4<f32>, 113>,
 };
 
 // Multi-volume interior lighting descriptor (interior_volumes.rs `InteriorVolume`, 128 B = 8 x vec4<f32>).
@@ -294,6 +295,81 @@ const LX_BIT_LIGHT_SHADOWS: u32 = 16u;
 const LX_BIT_HEADLIGHT_SHADOWS: u32 = 32u;
 const LX_BIT_LIT_FOG: u32 = 64u;
 const LX_BIT_SMOOTH_TIME: u32 = 128u;
+
+// Surface overrides. The look holds only counts and offsets. Row zero means
+// inheritance. The two key arrays use exact integer pairs, including u32::MAX.
+const OP_DETAIL: bool = false;
+const OP_ON: bool = false;
+const OP_START: u32 = 112u;
+@group(1) @binding(31) var op_data: texture_2d<f32>;
+fn op_load(i: u32) -> vec4f {
+    let width = textureDimensions(op_data).x;
+    return textureLoad(op_data, vec2u(i % width, i / width), 0);
+}
+var<private> op_window: u32;
+var<private> op_car: vec2u;
+var<private> op_uv: vec2f;
+var<private> op_front: bool = true;
+// Individual measured glass uses the building profile only on that pane.
+// A sticker or face selector alone must leave the underlying material intact.
+fn op_uses_profile(j: u32) -> bool {
+    if (j == 0u) { return false; }
+    let a = op_load(j + 2u);
+    let b = op_load(j + 3u);
+    let window = (u32(op_load(j + 1u).w) & 4u) != 0u;
+    return a.w >= 0. || b.w >= 0. || (window && (a.z >= 0. || b.x >= 0.));
+}
+
+fn op_reflects(j: u32, front: bool) -> bool {
+    if (j == 0u) { return true; }
+    return (u32(op_load(j + 1u).w) & select(2u, 1u, front)) != 0u;
+}
+fn op_find(first: u32, count: u32, key: vec2u) -> u32 {
+    var lo = 0u;
+    var hi = count;
+    while (lo < hi) {
+        let mid = (lo + hi) / 2u;
+        let j = first + 4u * mid;
+        let found = vec2u(op_load(j).xy);
+        if (all(found == key)) { return j; }
+        if (found.x < key.x || (found.x == key.x && found.y < key.y)) {
+            lo = mid + 1u;
+        } else { hi = mid; }
+    }
+    return 0u;
+}
+fn op_at(world: vec3f, key: u32, car: vec2u, pane: bool) -> u32 {
+    if (!OP_ON) { return 0u; }
+    let h = vec4u(look.lx[OP_START]);
+    if (key != 0u && h.x != 0u) {
+        let j = op_find(1u, h.x, vec2u(key >> 16u, key & 65535u));
+        if (j != 0u && (pane || (u32(op_load(j+1u).w) & 4u) == 0u)) { return j; }
+    }
+    if (car.x != 0u && h.w != 0u) {
+        let j = op_find(h.z, h.w, car);
+        if (j != 0u) {
+            let rect = vec4f(op_load(j).z, op_load(j+1u).xyz);
+            if (rect.w == 0. || (all(op_uv >= rect.xy) && all(op_uv <= rect.zw))) { return j; }
+        }
+    }
+    var j = h.y;
+    var best = 0u;
+    var rank = 1e9;
+    while (j < h.z) {
+        let a = op_load(j);
+        let b = op_load(j+1u);
+        if (a.w == 0.) {
+            j = select(u32(b.w), j+2u, all(world >= a.xyz) && all(world <= b.xyz));
+        } else {
+            if (a.w < rank && (pane || (u32(b.w) & 4u) == 0u) && all(abs(world-a.xyz) <= b.xyz)) {
+                best = j;
+                rank = a.w;
+            }
+            j += 4u;
+        }
+    }
+    return best;
+}
 
 // Unlike feature switches this is a per-view coordinate-space marker.
 fn lk_regional_view() -> bool {

@@ -589,6 +589,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_render::tree_impostors::plant_pictures::set_enabled(a.props && a.props2.tree_impostors && a.props2.plant_pictures);
     eo_render::tree_impostors::park_pictures::set_enabled(a.props && a.props2.eztree && a.props2.tree_impostors && a.props2.park_tree_pictures);
     eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
+    eo_render::props_lib2::tree_volume::set_enabled(a.props && a.props2.eztree && a.props2.tree_volume);
     eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
     eo_render::props_yards::set_room_light(a.props && a.props2.prop_room_light);
     eo_render::props_leaf_glint::set_leaf_glint(a.props && a.props2.leaf_glint);
@@ -1449,6 +1450,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 }
             }
             s if eo_render::far_wear::accepts(s) => {} // read by eo-render (far_wear.rs)
+            s if eo_render::surface_optics::SWITCHES.contains(&s) => {}
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
@@ -6192,6 +6194,8 @@ mod tests {
             .chain(&eo_render::light_list::SWITCHES)
             .chain(&eo_render::true_sources::SWITCHES)
             .chain(&eo_render::landmarks::FLOOD_SWITCHES)
+            .chain(&eo_render::surface_optics::SWITCHES)
+            .chain(&eo_render::mirrored_windows::SWITCHES)
             .chain(&eo_render::glass_runs::SWITCHES)
             .chain(&eo_render::city_bins::old_light::SWITCHES).collect();
         for form in first.into_iter()

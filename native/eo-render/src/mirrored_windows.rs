@@ -1,4 +1,4 @@
-//! (`--mirrored-windows`, on with `--real-windows`, `--window-habits` and `--window-joinery`;
+//! (`--mirrored-windows`, on with `--surface-optics`, `--real-windows`, `--window-habits` and `--window-joinery`;
 //! `--no-mirrored-windows`; lab toggle `mirrored_windows`) A window mirrored in another window is the
 //! window that stands there: its frame, its blind or curtain, the room behind it and its lamps.
 //!
@@ -33,10 +33,10 @@ const SURFACES: [f32; 3] = [0.8, 0.5, 0.2];
 /// `rw_room_light` has the same 1.4 m of wall round it).
 const SILL_M: f32 = 0.9;
 
-/// Resolve the launch request independently of the glass and lighting prerequisites.
+/// A separate window request takes precedence over the surface preset.
 pub fn asked(args: &[String]) -> bool {
     let last = |names: [&str; 2]| args.iter().rev().find(|a| names.contains(&a.as_str())).map(|a| a == names[0]);
-    last(SWITCHES).unwrap_or(true)
+    last(SWITCHES).unwrap_or_else(|| last(crate::surface_optics::SWITCHES).unwrap_or(false))
 }
 
 /// The switch, or the lab's toggle. It needs the windows it mirrors.
@@ -56,7 +56,7 @@ thread_local! {
     static HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Whether the shader can include the same windows on the reflected side.
+/// True when the traced pass can draw the reflected window layers.
 pub fn applies(f: &ShaderFeatures) -> bool {
     let windows = crate::rooms::real_windows() && crate::window_joinery::on();
     #[cfg(test)]
@@ -177,7 +177,7 @@ fn needs(text: &str) -> String {
     let sources: [(&str, &[&str]); 6] = [
         (&hours, &["bh_key", "bh_r", "bh_hour"]),
         (crate::wgsl!("shop_rooms.wgsl"), &["SrFront"]),
-        (crate::wgsl!("window_identity.wgsl"), &["WiWin", "WI_DEPTH", "wi_u", "wi_key2", "wi_along", "wi_find", "wi_painted"]),
+        (crate::wgsl!("window_identity.wgsl"), &["WiWin", "WI_DEPTH", "wi_u", "wi_key2", "wi_along", "wi_address", "WiPane", "wi_decode", "wi_find", "wi_painted"]),
         (&habits, &[
             "WH_BARE", "WH_KINDS", "WH_BY_DAY", "WH_BY_NIGHT", "WH_SHADES", "WH_THROUGH", "WH_LUX", "WH_HOURS",
             "WhCover", "wh_cover", "wh_home_kelvin", "wh_kelvin", "wh_now", "wh_by_day",
@@ -192,7 +192,7 @@ fn needs(text: &str) -> String {
             "FG_NIGHT_WHITE_K", "FG_SOLAR_SCREENS", "FG_SCREEN_COL", "FG_SCREEN_OPEN", "fg_srgb", "fg_kelvin", "fg_lamp", "rm_ss", "rm_filtered",
             "RW_GT_ROW", "RW_GT_HOME", "RW_GT_SHOP", "RW_GT_MARKET", "RW_GT_OFFICE", "RW_GT_TINTED", "RW_GT_MIRROR",
             "RW_TA", "RW_RA", "RW_TE", "RW_RE", "RW_TF", "RW_RF", "RW_TH", "RW_RH", "RW_TI", "RW_RI",
-            "RwGlass", "rw_glass_kind", "rw_glass", "rw_glass_at", "rw_blind_drop", "rw_pleat",
+            "RwGlass", "rw_glass_kind", "rw_glass", "rw_glass_at", "rw_angle", "rw_local", "rw_blind_drop", "rw_pleat",
         ]),
     ];
     let mut out = format!(

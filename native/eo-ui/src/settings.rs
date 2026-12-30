@@ -68,7 +68,7 @@ pub const STRUCTURES_LEVELS: &[&str] = &["off", "on", "tunnels"];
 pub const GRAPHICS_OPTIONS: &[(&str, &str, &[&str])] = &[
     ("lighting", "Lighting and detail", LIGHTING_LEVELS),
     ("shadows", "Sun shadows", TOGGLE_LEVELS),
-    ("reflections", "Live reflections", TOGGLE_LEVELS),
+    ("reflections", "Screen-space reflections", TOGGLE_LEVELS),
     ("postEffects", "Post effects", POST_EFFECT_LEVELS),
     ("crowd", "People", GRAPHICS_LEVELS),
     ("vehicles", "Nearby cars", GRAPHICS_LEVELS),

@@ -318,6 +318,9 @@ pub const SWITCHES: &[Switch] = &[
     row("--full-crowns", "--no-full-crowns", C::Args, L::Leaves, false, false, "eo-props survey_models::leaf_shapes::set_full (main.rs configure_survey_foliage)", "(with --measured-leaves) twigs that hang on each other, limbs as thick as what they carry, and crowns as full as measured city trees'")
         .probe(|a, _| Some(a.props2.full_crowns))
         .calls(&["leaf_shapes::set_full(", "leaf_shapes::full("]),
+    row("--tree-volume", "--no-tree-volume", C::Args, L::Leaves, false, false, "eo-render props_lib2::tree_volume and hlod_trees", "fit leaf geometry to the mask, round the sprays and render distant crowns with depth")
+        .probe(|a, _| Some(a.props2.tree_volume))
+        .calls(&["tree_volume::set_enabled(", "tree_volume::enabled("]),
     row("--species-bark", "--no-species-bark", C::Args, L::Leaves, false, false, "eo-props survey_models::stem::set_species_bark (main.rs configure_survey_foliage)", "(with --leaf-geometry) a welded near stem in the species' scanned bark")
         .probe(|a, _| Some(a.props2.species_bark))
         .calls(&["set_species_bark(", "species_bark("]),

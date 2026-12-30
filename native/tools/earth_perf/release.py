@@ -1244,11 +1244,11 @@ def setup_logging(home: Path, verbose: bool) -> None:
     log.setLevel(logging.DEBUG if verbose else logging.INFO)
 
 
-def take_lock(home: Path):
+def take_lock(home: Path, *, wait=False):
     """An exclusive lock for the whole tick; released by the kernel if the bot dies."""
     f = open(home / "bot.lock", "a+")
     try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(f, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         f.seek(0)
         holder = f.read().strip()

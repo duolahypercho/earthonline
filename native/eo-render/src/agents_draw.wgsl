@@ -2883,6 +2883,20 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     lk_no_contact_shadow = ag_is_car && stable_sh;
 // sf:CAR_DAY_GLASS+
     sky_silvered = ag_silver.x > 0.0;
+    if (OP_ON && sky_silvered) {
+        op_front = dot(in.normal, g.v) >= 0.;
+        let wing = select(2u, 1u, in.local.x >= 0.);
+        op_uv = in.uv;
+        op_car = vec2u(in.agent + 1u, select(wing, 3u, in.glass_pane == 8u));
+        let row = op_at(in.world, 0u, op_car, false);
+        if (row != 0u) {
+            let refl = op_load(row + 2u).z;
+            let tint = op_load(row + 3u).xyz;
+            if (refl >= 0.) { ag_silver = vec3f(refl); }
+            if (tint.x >= 0.) { ag_silver *= tint; }
+            if (!op_reflects(row, op_front)) { ag_silver = vec3f(0.); }
+        }
+    }
 // sf:end
     // (`--people-city-light`) past the frame's lamp lights the ground takes the
     // lamp map's pools (draw.wgsl); so does a person standing on it.
@@ -2915,6 +2929,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         c = vec4<f32>(mix(c.rgb, bore, ts_bore), c.a);
     }
     c = vec4<f32>(c.rgb + far_pool * g.s.albedo * (1.0 - lk_fog_out), c.a);
+    let pane_light = c;
     // Reflected alloy is lit by the current sky and key through the
     // wheel opening. Preserve darkness in covered spaces and at night.
     if (ag_rim_weight > 0.) {
@@ -3226,7 +3241,9 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     }
     // SEAT_RECEIVER_KEEP
 // sf:end
-    return c;
+    // Car finishes add glints after the common lighting pass.
+    if (!op_reflects(op_pane_row, op_front)) { c = pane_light; }
+    return op_film(c, in.clip.xy, ag_fam_blend(g.m.flags));
 }
 
 // ---- (`--car-materials`; SF_CAR_MATERIALS, look.rs `ShaderFeatures`: compiled
@@ -5301,10 +5318,14 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             // a mirror's glass: silvered, so the traced passes get its whole reflection to put
             // the street in (a sharp one for the exact rays, rt_mirror.rs ROUGH), in a cabin too
             let coded = materials[in.material];
-            if (coded.params.w < 0. && ((u32(abs(coded.rough_flatten)) >> 11u) & 63u) == AG_SLOT_MIRROR) {
+            if (role == AG_ROLE_CHROME && ((u32(abs(coded.rough_flatten)) >> 11u) & 63u) == AG_SLOT_MIRROR) {
                 (*g).s.rough = AG_MIRROR_ROUGH;
                 k.cg = AG_MIRROR_R;
-                ag_silver = (*g).s.albedo * AG_MIRROR_R;
+                // The glass record already gives total silver reflectance.
+                // Keep the model's tint without applying its brightness twice.
+                let pigment = (*g).s.albedo;
+                let mirror_tint = pigment / max(max(pigment.r, max(pigment.g, pigment.b)), 1e-6);
+                ag_silver = mirror_tint * k.cg;
                 ag_dg_in = 0.0;
                 ag_dg_sun = 0.0;
                 // nor the far lamps' glints: on glass this smooth their widened lobe drew soft
@@ -6467,6 +6488,14 @@ fn ag_cg_pane(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, a: A
     front = select(front, pane_class <= 2u, one_face);
 // sf:end
 // sf:CAR_GLASS+
+    // Keep the same side/axle fallback as the pane itself on untagged LODs.
+    if (OP_ON) {
+        let end = select(5u, 4u, front);
+        let door = select(8u, 6u, front) + select(1u, 0u, local.x >= 0.);
+        op_uv = in.uv;
+        op_car = vec2u(in.agent + 1u, select(end, door, side));
+        op_front = dot(ag_rotate(a.rot, nout), (*g).v) >= 0.;
+    }
     let screen = front && !side;
     let t0 = select(ag_cg_behind(fr, hs), select(AG_CG_T_FRONT, AG_CG_T_WINDSCREEN, screen), front);
     let nv = saturate(dot((*g).n, (*g).v));

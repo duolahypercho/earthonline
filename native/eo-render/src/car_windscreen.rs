@@ -26,7 +26,9 @@ pub fn set_mirror_cabin(on: bool) {
 }
 
 /// agents_draw.wgsl's silvering of a mirror's glass.
-const MIRROR_AT: &str = "ag_silver = (*g).s.albedo * AG_MIRROR_R;";
+// The live material table rewrites AG_MIRROR_R into a function call.
+// Splice after the shared silver value has been read, in either mode.
+const MIRROR_AT: &str = "ag_silver = mirror_tint * k.cg;";
 const MIRROR_CALL: &str = " ag_rc_mirror(g, in.agent, in.local);";
 
 /// The cars' module with the windscreen and the mirror's cabin in it, each with its switch.
@@ -36,7 +38,7 @@ pub(crate) fn splice(mut source: String) -> String {
     source
 }
 
-fn with_cabin(source: String) -> String {
+pub(super) fn with_cabin(source: String) -> String {
     if source.matches(MIRROR_AT).count() != 1 || !source.contains("fn ag_cg_frame") {
         eprintln!("car-mirror-cabin: the cars' module has no place for it; drawn without");
         return source;
