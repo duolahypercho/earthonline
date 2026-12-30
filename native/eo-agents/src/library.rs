@@ -673,15 +673,9 @@ impl Builder {
                     map.kind == eo_assets::material_extensions::MapKind::MetallicRoughness)));
                 bound = set.bind_named(name, &mut m, workshop).map(|b| (b, source));
             }
-            // VehicleMirror shares chrome's lighting role. Keep its slot even
-            // when the optional finish catalog is off. Preserve the file's
-            // factors, maps and pigment, and leave the finish family unset.
-            if bound.is_none()
-                && let Some(name) = b.material_names.get(i)
-                && crate::automotive::blender_slot(name).0 == "VehicleMirror"
-            {
-                let slot = crate::automotive::SLOTS.iter().position(|s| s.0 == "VehicleMirror").unwrap();
-                m.rough_flatten = ((slot + 1) << 11) as f32;
+            // Hand-built bodies can bypass the GLB cook.
+            if bound.is_none() && let Some(name) = b.material_names.get(i) {
+                crate::automotive::keep_mirror_slot(name, &mut m);
             }
             let maps = b.extension_maps.get(i).map(Vec::as_slice).unwrap_or_default();
             let Some(p) = b.extensions.get(i).filter(|p| **p != Default::default() || !maps.is_empty()) else {

@@ -1120,6 +1120,11 @@ fn cook_model(
     if panels {
         filter_body_panels(&mut out, &mut normals_f);
     }
+    if !finishes {
+        for (name, material) in out.material_names.iter().zip(&mut out.materials) {
+            crate::automotive::keep_mirror_slot(name, material);
+        }
+    }
     Ok(out)
 }
 

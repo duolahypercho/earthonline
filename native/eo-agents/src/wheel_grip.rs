@@ -51,7 +51,7 @@ const LEG_FLESH_M: f32 = 0.15;
 const SEAT_BOX_M: [f32; 3] = [0.236, 0.07, 0.46];
 /// The body this much nearer the wheel than the eased arms ask: the back on the seat back, not in
 /// it, the head clear of its restraint.
-const TORSO_KEEP_M: f32 = 0.014;
+const TORSO_KEEP_M: f32 = 0.011;
 const ELBOW_POLE: [f32; 3] = [0.1, -1.0, 0.1];
 /// The share of the elbow's way taken toward where the forearm would run straight into the hand,
 /// which turns the elbow and leaves the hand where it is.
@@ -61,7 +61,7 @@ const CHIN_BACK_RAD: f32 = 0.3;
 /// The shoulders let down, as they hang on a driver at ease: the elbows with them (rad).
 const SHOULDER_DROP_RAD: f32 = 0.1;
 /// The hands lie this far under the profile's places on the rim (rad): at 9 and 3, not above.
-const RIDE_LOWER_RAD: f32 = 0.02;
+const RIDE_LOWER_RAD: f32 = 0.055;
 /// Upper arms and forearms, left then right: the bone and the joint it runs to.
 const ARM_BONES: [(usize, usize); 4] = [(pp::J_L_UARM, pp::J_L_FARM), (pp::J_L_FARM, pp::J_L_HAND), (pp::J_R_UARM, pp::J_R_FARM), (pp::J_R_FARM, pp::J_R_HAND)];
 /// A knit jacket's sleeve from its bone (m): about 0.11 across on the upper arm, 0.09 along the
