@@ -2255,6 +2255,59 @@ pub fn build_stitched(
     clip_segments_for: Option<&dyn Fn(f64, f64, f64, f64) -> Vec<([f64; 2], [f64; 2])>>,
     carpet_at: &dyn Fn(f64, f64) -> f64,
 ) -> Built {
+    let plan = FloorPlan {
+        architecture: crate::features::ferry_architecture(),
+        interior: crate::features::ferry_interior(),
+        flush_seams: crate::features::ferry_photo_frontage(),
+    };
+    build_plan(level_at, paved_at, clip_segments_for, carpet_at, plan)
+}
+
+/// The shared exterior footway used by both peers. Geometry controls for
+/// decorative facades must never select different floors for two players.
+pub fn walk_surface(
+    level_at: &dyn Fn(f64, f64) -> f64,
+    paved_at: &dyn Fn(f64, f64) -> Option<f64>,
+    clip_segments_for: Option<&dyn Fn(f64, f64, f64, f64) -> Vec<([f64; 2], [f64; 2])>>,
+    carpet_at: &dyn Fn(f64, f64) -> f64,
+) -> crate::promenade::Surfaces {
+    let plan = FloorPlan { architecture: true, interior: true, flush_seams: true };
+    let built = build_plan(level_at, paved_at, clip_segments_for, carpet_at, plan);
+    let mut surfaces = crate::promenade::Surfaces { name: "ferry-building:forecourt", ..Default::default() };
+    for part in built.parts {
+        // The inset glass strip is flush with the adjoining concrete. Its
+        // material is glass so it does not use the footway shader.
+        if !part.footway && part.key != "ribbon-glass:glass-block" {
+            continue;
+        }
+        let m = part.mesh;
+        for t in m.indices.chunks_exact(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| {
+                let start = 3 * t[i] as usize;
+                [m.positions[start], m.positions[start + 1], m.positions[start + 2]]
+            });
+            let ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+            if ny > 0.0 {
+                surfaces.walk.push([a, b, c]);
+            }
+        }
+    }
+    surfaces
+}
+
+struct FloorPlan {
+    architecture: bool,
+    interior: bool,
+    flush_seams: bool,
+}
+
+fn build_plan(
+    level_at: &dyn Fn(f64, f64) -> f64,
+    paved_at: &dyn Fn(f64, f64) -> Option<f64>,
+    clip_segments_for: Option<&dyn Fn(f64, f64, f64, f64) -> Vec<([f64; 2], [f64; 2])>>,
+    carpet_at: &dyn Fn(f64, f64) -> f64,
+    plan: FloorPlan,
+) -> Built {
     let sp = spec();
     let inf = &sp.inferred;
     let s = eo_data::groundscale::scale();
@@ -2299,8 +2352,8 @@ pub fn build_stitched(
     };
     let dt = crate::features::ferry_building_detail().then(|| sp.detail.clone());
     let rl = (dt.is_some() && crate::features::ferry_building_relief()).then(|| sp.relief.clone());
-    let arch_v2 = crate::features::ferry_architecture();
-    let interior_on = crate::features::ferry_interior();
+    let arch_v2 = plan.architecture;
+    let interior_on = plan.interior;
     // SF sidewalk 3-ft scoring pitch read from `CaStandards` (never a hardcoded literal),
     // driving exact strip cuts and per-vertex `kd` tags on `ferry-building:floor:concrete`.
     let sf_scoring_pitch_m = eo_data::CaStandards::bundled()
@@ -4185,7 +4238,7 @@ pub fn build_stitched(
             if ve0 > rib_o1 + 0.02 && ve1 > rib_o1 + 0.02 {
                 // A flush joint with the sidewalk (CBC 11B-303.2), on both build paths; the clipped
                 // path's 10 mm drop only while `features::ferry_photo_frontage` is off.
-                let clipped_drop = if crate::features::ferry_photo_frontage() { APRON_SEAM_DROP_M } else { APRON_SEAM_DROP_PRIOR_CLIPPED_M };
+                let clipped_drop = if plan.flush_seams { APRON_SEAM_DROP_M } else { APRON_SEAM_DROP_PRIOR_CLIPPED_M };
                 let seam_y = |st: &Station| if st.clipped { -clipped_drop } else if st.has_street { -APRON_SEAM_DROP_M } else { 0.0 };
                 let (e0_y, e1_y) = (seam_y(&s0), seam_y(&s1));
                 let v_min_end = ve0.min(ve1);
@@ -4301,7 +4354,7 @@ pub fn build_stitched(
                                 let base_y = level_at(p[0], p[1]);
                                 // 10 mm under the apron inside; on the walk's edge, the apron's flush joint.
                                 let on_seam = local.iter().any(|&sg| crate::plaza::nearest_on_segment(p[0], p[1], sg).0 < 1e-3);
-                                let drop = if on_seam && crate::features::ferry_photo_frontage() { APRON_SEAM_DROP_M } else { APRON_SEAM_DROP_PRIOR_CLIPPED_M };
+                                let drop = if on_seam && plan.flush_seams { APRON_SEAM_DROP_M } else { APRON_SEAM_DROP_PRIOR_CLIPPED_M };
                                 let y = crate::plaza::weld_vertex_y(p[0], p[1], base_y, &clip_segs, paved_at) - drop;
                                 [p[0], y, p[1]]
                             })
@@ -4364,7 +4417,7 @@ pub fn build_stitched(
             ag_us.sort_by(f64::total_cmp);
             ag_us.dedup_by(|a, b_| (*a - *b_).abs() < 0.05);
             let ag_st: Vec<Station> = ag_us.into_iter().map(probe_station).collect();
-            let clipped_drop = if crate::features::ferry_photo_frontage() { APRON_SEAM_DROP_M } else { APRON_SEAM_DROP_PRIOR_CLIPPED_M };
+            let clipped_drop = if plan.flush_seams { APRON_SEAM_DROP_M } else { APRON_SEAM_DROP_PRIOR_CLIPPED_M };
             for pair in ag_st.windows(2) {
                 let (s0, s1) = (pair[0], pair[1]);
                 if !s0.dry || !s1.dry {

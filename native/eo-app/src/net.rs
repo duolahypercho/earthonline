@@ -948,7 +948,8 @@ fn game_world(world: &World, access: bool) -> Result<Arc<GameWorld>> {
     } else {
         ground
     };
-    let decks = eo_net::game::city_decks(&world.paths, &elevation, ground.as_ref(), access)?;
+    let street = world.street.as_ref().map(|s| s.world.as_ref());
+    let decks = eo_net::game::city_decks(&world.paths, &elevation, ground.as_ref(), street, access)?;
     let mut buildings = BuildingSet::from_city(&world.city, lift);
     buildings.open_tunnel_approaches(world.structures.as_deref());
     let buildings = Arc::new(buildings.with_decks(decks));
