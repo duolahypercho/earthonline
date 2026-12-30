@@ -116,8 +116,8 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, fi
     let shown = if fresh { 0.0 } else { veil(c.mem.car.shown, now - c.mem.car.shown_at, d.away) };
     (c.mem.car.shown, c.mem.car.shown_at) = (shown, now);
     // the street's name alone: a district's edge is no news to a driver
-    let name = street.split(" \u{b7} ").next().unwrap_or(street);
-    if fresh || c.context_hud {
+    let name = if c.car_map_header { c.mem.street.as_str() } else { street.split(" \u{b7} ").next().unwrap_or(street) };
+    if fresh || (c.context_hud && !c.car_map_header) {
         c.mem.car.street.clear();
         c.mem.car.street.push_str(name);
         c.mem.car.street_at = if c.context_hud { f64::NEG_INFINITY } else { now };
@@ -166,7 +166,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, fi
 
     // The marked way's next turn, under the street line, while no map carries it on its
     // strip: always from outside, behind the wheel only when near (the car's screen has it too).
-    if let Some(route) = c.route.filter(|_| !(show.map && minimap)) {
+    if let Some(route) = c.route.filter(|_| c.destination.is_some() && !map_names_it) {
         let (turn, metres, into) = route.next_turn(c.hud.player);
         if !first_person || metres < 160.0 {
             next_turn(p, c, turn, metres, into, mph, ey);
