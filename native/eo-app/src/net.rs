@@ -2911,7 +2911,8 @@ mod window {
                 g.ui.hud.heading = (std::f64::consts::PI - p.player.yaw) as f32;
                 g.ui.hud.mode = match p.player.mode {
                     Mode::OnFoot | Mode::Boating(_) | Mode::Cycling(_) => eo_ui::HudMode::OnFoot,
-                    Mode::Driving(i) => eo_ui::HudMode::Drive { speed_kph: (p.player.vehicles[i].forward_speed(&p.cw).abs() * 3.6) as f32 },
+                    // The network player uses the chase camera.
+                    Mode::Driving(i) => eo_ui::HudMode::Drive { first_person: false, speed_kph: (p.player.vehicles[i].forward_speed(&p.cw).abs() * 3.6) as f32 },
                 };
             }
             // The server's shared hour; else the drawn hour follows the clock with `--smooth-time`.

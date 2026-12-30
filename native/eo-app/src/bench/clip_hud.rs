@@ -8,6 +8,20 @@ use eo_ui::{HudMode, HudState, Input, Screen, Ui};
 
 use crate::{Args, World};
 
+// The clip cameras follow keyframes, a mount or a target. None selects
+// the player's first-person camera. Speed still controls map zoom.
+fn clip_mode(kmh: Option<f64>) -> HudMode {
+    kmh.map_or(HudMode::OnFoot, |speed| HudMode::Drive { speed_kph: speed as f32, first_person: false })
+}
+
+#[test]
+fn clip_camera_keeps_navigation_speed_without_driver_instruments() {
+    assert_eq!(clip_mode(None), HudMode::OnFoot);
+    for speed in [0.0, 67.6] {
+        assert_eq!(clip_mode(Some(speed)), HudMode::Drive { speed_kph: speed as f32, first_person: false });
+    }
+}
+
 pub(super) struct Hud {
     ui: Ui,
     off: crate::ui::Offscreen,
@@ -42,7 +56,7 @@ impl Hud {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        let mode = kmh.map_or(HudMode::OnFoot, |v| HudMode::Drive { speed_kph: v as f32 });
+        let mode = clip_mode(kmh);
         self.ui.hud = HudState { player: at.map(|v| v as f32), heading: heading as f32, hour: hour as f32, mode, prompt, ..HudState::default() };
         // the clip's own time, past the HUD's arrival
         let time = 100.0 + f64::from(self.frames) / 30.0;
