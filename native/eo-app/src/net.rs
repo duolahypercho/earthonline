@@ -152,6 +152,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         if let Some(on) = crate::last_switch_in(&raw, "foliage-light") {
             eo_landmarks::features::set_palm_detail(on);
         }
+        crate::configure_tree_volume(&args);
         crate::props::ground_plants::apply(&args);
         eo_render::optics_pbr::set_from_args(&raw);
         eo_render::pbr_pipeline::set_from_args(&raw);
@@ -661,6 +662,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--street-trees" | "--no-street-trees"
             | "--prop-room-light" | "--no-prop-room-light"
             | "--tree-shadow-detail" | "--no-tree-shadow-detail"
+            | "--tree-volume" | "--no-tree-volume"
             | "--boats" | "--no-boats" | "--boat-motion" | "--no-boat-motion" => {
                 a.props2.parse_flag(s);
             }

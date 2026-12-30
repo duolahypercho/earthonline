@@ -667,6 +667,12 @@ fn survey_foliage(a: &Args) -> props::Props2Args {
     p
 }
 
+// The title and connected clients also build the props library, even when
+// they do not load the optional survey model collection.
+fn configure_tree_volume(a: &Args) {
+    eo_render::props_lib2::tree_volume::set_enabled(survey_foliage(a).tree_volume);
+}
+
 fn configure_survey_foliage(a: &Args) -> Result<()> {
     let p = survey_foliage(a);
     // (`--tree-impostors`) read by the far trees' list and the renderer from here on
@@ -677,7 +683,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_render::tree_impostors::plant_pictures::set_enabled(p.plant_pictures);
     eo_render::tree_impostors::park_pictures::set_enabled(p.park_tree_pictures);
     eo_render::props::set_tree_shadow_detail(p.tree_shadow_detail);
-    eo_render::props_lib2::tree_volume::set_enabled(p.tree_volume);
+    configure_tree_volume(a);
     eo_props::crown_light::set_enabled(p.leaf_light);
     eo_render::props_yards::set_room_light(p.prop_room_light);
     eo_render::props_leaf_glint::set_leaf_glint(p.leaf_glint);

@@ -2293,6 +2293,36 @@ mod tests {
     }
 
     #[test]
+    fn connected_and_title_clients_apply_tree_and_reflection_overrides() {
+        crate::switch_census::isolated_test("switch_census::activation::tests::connected_and_title_clients_apply_tree_and_reflection_overrides", || {
+            for mode in ["--ui", "--connect local"] {
+                for (flags, volume, optics, mirrors) in [
+                    ("", false, false, false),
+                    ("--tree-volume --surface-optics", true, true, true),
+                    ("--tree-volume --no-tree-volume --surface-optics --no-surface-optics", false, false, false),
+                    ("--no-tree-volume --tree-volume --no-mirrored-windows --surface-optics", true, true, false),
+                    ("--no-props --tree-volume --mirrored-windows --no-surface-optics", false, false, true),
+                ] {
+                    let start: Vec<String> = mode.split_whitespace().chain(flags.split_whitespace()).map(String::from).collect();
+                    let report = profile(&start).unwrap();
+                    let raw = measured::launch_line(&start, || false).unwrap_or_else(|| start.clone());
+                    let (args, _) = if mode == "--ui" {
+                        crate::ui::census_start(&raw).unwrap()
+                    } else {
+                        crate::net::census_start(&raw).unwrap()
+                    };
+                    crate::configure_tree_volume(&args);
+                    assert_eq!(eo_render::props_lib2::tree_volume::enabled(), volume, "{mode} {flags}");
+                    assert_eq!(report["resolved"]["tree-volume"], volume, "{mode} {flags}");
+                    assert_eq!(report["resolved"]["surface-optics"], optics, "{mode} {flags}");
+                    assert_eq!(report["resolved"]["mirrored-windows"], mirrors, "{mode} {flags}");
+                    assert_eq!(eo_render::mirrored_windows::asked(&raw), mirrors, "{mode} {flags}");
+                }
+            }
+        });
+    }
+
+    #[test]
     fn tree_volume_and_surface_optics_report_the_selected_treatment() {
         crate::switch_census::isolated_test("switch_census::activation::tests::tree_volume_and_surface_optics_report_the_selected_treatment", || {
             for mode in ["--play", "--play-look"] {

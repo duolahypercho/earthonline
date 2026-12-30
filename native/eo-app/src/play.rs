@@ -677,6 +677,8 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
         // choices here, after the quality tier and stored settings have applied.
         if args.props2.photoreal_trees || args.props2.photoreal_impostors || args.props2.natural_leaves {
             crate::configure_survey_foliage(&args)?;
+        } else {
+            crate::configure_tree_volume(&args);
         }
         crate::props::ground_plants::apply(&args);
         eo_kit::typology::set_detail(args.kit_detail);

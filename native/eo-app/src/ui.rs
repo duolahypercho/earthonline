@@ -1271,6 +1271,8 @@ impl Flags {
                 s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
                 s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
                 s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)
+                s if eo_render::mirrored_windows::SWITCHES.contains(&s) => {}
+                s if eo_render::surface_optics::SWITCHES.contains(&s) => {}
                 s if eo_render::pane_mirror::accepts(s) => {} // read by eo-render (pane_mirror.rs)
                 s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
                 s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
@@ -1671,6 +1673,7 @@ pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     let flags = flags?;
     eo_agents::motion::set_enabled(flags.args.people_motions);
     flags.args.lighting_launch.apply_auxiliary(&flags.raw, &flags.args.look);
+    crate::configure_tree_volume(&flags.args);
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
     eo_render::optics_pbr::set_from_args(&flags.raw);
     eo_render::pbr_pipeline::set_from_args(&flags.raw);
