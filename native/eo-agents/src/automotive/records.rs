@@ -223,8 +223,16 @@ fn instance(r: &Record) -> Result<Instance> {
     let name = r.id.rsplit('/').next().filter(|n| !n.is_empty()).ok_or_else(|| anyhow!("no name"))?;
     let detail = detail_name(m);
     for key in r.params.keys() {
-        ensure!(["color", "roughness", "metalness", detail].contains(&key.as_str()), "a {} finish has color, roughness, metalness and {detail}, not {key}", r.master);
+        let surface = key == "surface" && m != Master::Paint;
+        ensure!(surface || ["color", "roughness", "metalness", detail].contains(&key.as_str()), "a {} finish has color, roughness, metalness and {detail}, not {key}", r.master);
     }
+    let surface = match r.params.get("surface") {
+        None => "",
+        Some(p) => match &p.value {
+            eo_assets::material_record::Value::Text(t) if super::surfaces::NAMES.contains(&t.as_str()) => leak(t),
+            v => bail!("surface {v:?}: one of {}", super::surfaces::NAMES.join(", ")),
+        },
+    };
     ensure!(r.wet.is_empty() && r.age.is_empty(), "a finish's wet and age are its master's (car/master/{})", r.master);
     let detail = if m == Master::Paint {
         let f = r.param("finish")?.number()?;
@@ -240,6 +248,7 @@ fn instance(r: &Record) -> Result<Instance> {
         roughness: percent(r, "roughness", 100.0)?,
         metalness: percent(r, "metalness", 100.0)?,
         detail,
+        surface,
     })
 }
 

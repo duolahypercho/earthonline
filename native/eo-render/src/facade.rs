@@ -538,7 +538,7 @@ pub fn set_play_defaults(on: bool) {
     PLAY_DEFAULTS.store(on, Ordering::Relaxed);
 }
 
-fn play_default() -> bool {
+pub(crate) fn play_default() -> bool {
     PLAY_DEFAULTS.load(Ordering::Relaxed)
 }
 

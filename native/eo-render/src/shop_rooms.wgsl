@@ -54,6 +54,16 @@ struct SrRoom {
 // by night; 1 draws them as before.
 var<private> sr_surface: f32 = 1.0;
 
+// A mirror belongs to the first visible wall. Keep the mask with the wall
+// pattern so shelves, bottles, frames and foreground people occlude it.
+var<private> sr_mirrors: bool;
+var<private> sr_mask: f32;
+var<private> sr_gap: f32;
+var<private> sr_point: vec3f;
+var<private> sr_normal: vec3f;
+var<private> sr_return: SrOut;
+var<private> sr_share: f32;
+
 struct SrOut {
     // per unit of the window's radiance (night), and the albedo the pane takes (day)
     night: vec3<f32>,
@@ -572,6 +582,7 @@ fn sr_obj(r: SrRoom, i: u32) -> SrBox {
 // Rows of goods on a shelf face: (u along the shelf, v up from its foot)
 // over `height`; (albedo, glow) where a bottle's glass catches the light.
 fn sr_goods(u: f32, v: f32, height: f32, goods: u32, k: u32, fp: f32) -> vec4<f32> {
+    sr_gap = 0.;
     let pitch = select(select(0.36, 0.42, goods == 1u), 0.3, goods == 4u);
     let rowf = v / pitch;
     let row = floor(rowf);
@@ -601,6 +612,8 @@ fn sr_goods(u: f32, v: f32, height: f32, goods: u32, k: u32, fp: f32) -> vec4<f3
         let by = in_v / max(ph * (1.0 - lip), 1e-3);
         let bw = select(0.42, mix(0.42, 0.14, smoothstep(0.6, 0.75, by)), by > 0.6);
         mask = mask * (1.0 - sr_step(bw, abs(fu - 0.5), fp / wcell));
+        // Visibility through the gap above the shelf lip, independent of bottle colour.
+        sr_gap = (1. - mask) * sr_step(lip, fv, fp / pitch);
         // the light caught down one side of the glass
         glow = mask * (1.0 - smoothstep(0.0, 0.08, abs(fu - 0.36))) * step(by, 0.6) * sr_keep(wcell, fp);
     }
@@ -914,6 +927,7 @@ fn sr_wall(p: vec3<f32>, face: u32, r: SrRoom, fp: f32) -> vec4<f32> {
                 c = mix(vec3<f32>(0.12, 0.11, 0.1), gd.rgb * 1.6, step(0.04, dot(gd.rgb, vec3<f32>(1.0))));
                 let strip = 1.0 - sr_step(0.02, abs(fract((p.y - 0.95) / 0.42) - 0.03) * 0.42, fp);
                 glow = gd.a * SR_GLINT * 1.6 + strip * SR_STRIP + 0.02;
+                sr_mask = sr_gap * (1. - strip);
             } else {
                 let fr = sr_frames(u, p.y, k, 130u, fp);
                 c = mix(c, fr.rgb * 0.7, fr.a);
@@ -926,7 +940,8 @@ fn sr_wall(p: vec3<f32>, face: u32, r: SrRoom, fp: f32) -> vec4<f32> {
             if (mirror_wall && p.y > 0.9 && p.y < 2.1 && p.z > 1.3 && p.z < D - 1.0) {
                 let pz = fract((p.z - 1.95) / 1.55 + 0.5);
                 let in_m = (1.0 - sr_step(0.36, abs(pz - 0.5) * 1.55, fp));
-                // the room reflected: a soft light grey, its fixtures as a brighter band up high
+                sr_mask = in_m;
+                // Distant fallback beyond the fittings' detail range.
                 c = mix(c, vec3<f32>(0.5, 0.52, 0.54), in_m);
                 glow = in_m * SR_GAIN * (0.25 + 0.6 * smoothstep(1.6, 2.1, p.y));
             } else if (back && p.y > 1.0 && p.y < 2.0) {
@@ -940,6 +955,7 @@ fn sr_wall(p: vec3<f32>, face: u32, r: SrRoom, fp: f32) -> vec4<f32> {
         case 9u: {
             // a gym: the mirror wall across the back
             if (back && p.y > 0.3 && p.y < 2.2) {
+                sr_mask = 1.;
                 c = vec3<f32>(0.45, 0.47, 0.5);
                 glow = SR_GAIN * (0.25 + 0.6 * smoothstep(1.7, 2.2, p.y));
             }
@@ -1042,21 +1058,21 @@ fn sr_fitting(b: SrBox, p: vec3<f32>, nrm: vec3<f32>, r: SrRoom, fp: f32) -> vec
 
 // The room seen along `d` (x along the front, y up, z into the room; d.z >
 // 0) from `o` on its glass, `pix` the pixel angle, `dist` the eye's distance.
-fn sr_room(o: vec3<f32>, d_in: vec3<f32>, r: SrRoom, pix: f32, dist: f32) -> SrOut {
+fn sr_cast(o: vec3<f32>, d_in: vec3<f32>, r: SrRoom, pix: f32, dist: f32, secondary: bool) -> SrOut {
     var out: SrOut;
     let W = r.size.x;
     let H = r.size.y;
     let D = r.size.z;
-    let d0 = vec3<f32>(d_in.x, d_in.y, max(d_in.z, 0.02));
+    let d0 = select(vec3f(d_in.xy, max(d_in.z, 0.02)), d_in, secondary);
     let d = select(d0, select(vec3<f32>(-1e-5), vec3<f32>(1e-5), d0 >= vec3<f32>(0.0)), abs(d0) < vec3<f32>(1e-5));
     let inv = 1.0 / d;
     // the box: its side walls, floor and ceiling, its back
     let tx = select(-o.x, W - o.x, d.x > 0.0) * inv.x;
     let ty = select(-o.y, H - o.y, d.y > 0.0) * inv.y;
-    let tz = (D - o.z) * inv.z;
+    let tz = (select(0., D, d.z > 0.) - o.z) * inv.z;
     var t = max(min(min(tx, ty), tz), 0.0);
     var face = 1u;
-    var nrm = vec3<f32>(0.0, 0.0, -1.0);
+    var nrm = vec3<f32>(0.0, 0.0, -sign(d.z));
     if (tx < ty && tx < tz) {
         face = 0u;
         nrm = vec3<f32>(-sign(d.x), 0.0, 0.0);
@@ -1090,7 +1106,7 @@ fn sr_room(o: vec3<f32>, d_in: vec3<f32>, r: SrRoom, pix: f32, dist: f32) -> SrO
                 } else if (enter == tn.y) {
                     nrm = vec3<f32>(0.0, -sign(d.y), 0.0);
                 } else {
-                    nrm = vec3<f32>(0.0, 0.0, -1.0);
+                    nrm = vec3<f32>(0.0, 0.0, -sign(d.z));
                 }
             }
         }
@@ -1099,12 +1115,22 @@ fn sr_room(o: vec3<f32>, d_in: vec3<f32>, r: SrRoom, pix: f32, dist: f32) -> SrO
     let cos_inc = max(abs(dot(normalize(d), nrm)), 0.08);
     let fp = (dist + t * length(d)) * pix / cos_inc;
     var sc = vec4<f32>(0.0);
-    if (mat == 0u) {
+    sr_mask = 0.;
+    if (mat == 0u && face == 1u && d.z < 0.) {
+        // The secondary ray left the shop through its front. There is no
+        // exterior geometry in this procedural room, use the daylight aperture.
+        sc = vec4f(1., 1., 1., 0.);
+    } else if (mat == 0u) {
         sc = sr_wall(p, face, r, fp);
     } else {
         sc = sr_fitting(hit, p, nrm, r, fp);
     }
     let e = sr_light(p, nrm, r);
+    if (sr_mirrors && !secondary) {
+        sr_point = p;
+        sr_normal = nrm;
+        sr_share = sr_mask * detail;
+    }
     // a glossy floor carries the fixtures' streaks
     var sheen = 0.0;
     if (mat == 0u && face == 2u && (r.fit == 0u || r.fit == 5u || r.fit == 6u || r.fit == 7u) && !r.vacant) {
@@ -1134,4 +1160,15 @@ fn sr_room(o: vec3<f32>, d_in: vec3<f32>, r: SrRoom, pix: f32, dist: f32) -> SrO
     let lit_day = select(1.0, 0.25, r.vacant);
     out.day = alb * (e * (0.75 * (1.0 - look.sources.x)) * lit_day + 0.3 * near_win) + vec3<f32>(sc.a * 0.04 * lit_day * (1.0 - look.sources.x));
     return out;
+}
+
+// A single reflected segment. Move its origin inside the shop so the wall
+// cannot occlude itself, and include both segments in the pixel footprint.
+fn sr_room(o: vec3f, d_in: vec3f, r: SrRoom, pix: f32, dist: f32) -> SrOut {
+    let direct = sr_cast(o, d_in, r, pix, dist, false);
+    if (sr_mirrors && sr_share > 0.) {
+        let rd = reflect(vec3f(d_in.xy, max(d_in.z, 0.02)), sr_normal);
+        sr_return = sr_cast(sr_point + sr_normal * 0.001, rd, r, pix, dist + length(sr_point - o), true);
+    }
+    return direct;
 }

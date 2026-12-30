@@ -32,18 +32,69 @@ pub struct Instance {
     /// Paint finish ID, glass absorption, rotor ring strength, surface grain,
     /// weave contrast, light gain, decal coverage or open area in percent.
     pub detail: u8,
+    /// The surface library's picture this finish is grained with ([`surfaces::NAMES`]), "" for none.
+    pub surface: &'static str,
 }
+/// A working vehicle's paint, and one in the colour its own file gives (agents_draw.wgsl).
+pub const M_COMMERCIAL: u32 = 1 << 18;
+pub const M_OWN_PAINT: u32 = 1 << 19;
+
+/// (car-paint.json `car/paint/commercial`) Body `id`'s levels with its paint and livery
+/// marked as a working vehicle's; at 2 its `VehiclePaint` takes its cargo box's white.
+pub(crate) fn commercial_paint<'a>(id: &str, lods: &'a [Option<crate::vehicles::CookedBody>; 3]) -> std::borrow::Cow<'a, [Option<crate::vehicles::CookedBody>; 3]> {
+    let kind = crate::car_paint::records().get("car/paint/commercial").and_then(|r| r.param(id).ok()?.value.components().ok()?.first().copied()).unwrap_or(0.0);
+    let mut lods = std::borrow::Cow::Borrowed(lods);
+    if lods.iter().flatten().any(cabin_parts::one_material) {
+        for body in lods.to_mut().iter_mut().flatten() {
+            cabin_parts::split(id, body);
+        }
+    }
+    let own = lods[0].as_ref().map(cabin_parts::own_colours).unwrap_or_default();
+    if !own.is_empty() {
+        for (level, body) in lods.to_mut().iter_mut().enumerate() {
+            body.iter_mut().for_each(|b| cabin_parts::keep_colours(&own, level > 0, b));
+        }
+    }
+    // the finishes a body's class sells, where its file cannot say them (car-trim.json)
+    if cabin_parts::swaps_trim(id) {
+        lods.to_mut().iter_mut().flatten().for_each(|b| cabin_parts::swap_trim(id, b));
+    }
+    if kind < 1.0 {
+        return lods;
+    }
+    for body in lods.to_mut().iter_mut().flatten() {
+        let white = body.material_names.iter().position(|n| n.starts_with("VehicleLiveryBodyWhite")).map(|i| body.materials[i].base);
+        for (m, name) in body.materials.iter_mut().zip(&body.material_names) {
+            if name.starts_with("VehiclePaint") || name.starts_with("VehicleLivery") {
+                m.flags |= M_COMMERCIAL;
+            }
+            if let Some(white) = white
+                && kind >= 2.0
+                && name.starts_with("VehiclePaint")
+            {
+                m.base = white;
+                m.flags |= M_OWN_PAINT;
+            }
+        }
+    }
+    lods
+}
+
 /// The paints come first in the records (`car/finish/`), then the other finishes.
 pub const PAINT_COUNT: usize = 48;
 
+pub(crate) mod cabin_parts; // one-material cabins split into seats, carpet, headliner
 pub mod cages;
+pub mod choose; // a part's finish chosen by hand (live editor, side panel)
 pub mod decals;
+pub mod detect; // roles and finishes for a car file that is not named our way
 pub mod glass; // (CM5, `--car-glass-master`) the windows: light-through by position and body type
 pub mod dent_stream;
 pub mod high_stop; // (`--car-lamp-master`) the high-mounted stop lamp: a body's own, or one added
 pub mod masks;
 pub mod panel_quality; // ripple and wandering lines on outer panels, for the vehicle checker
 pub mod records;
+pub mod surfaces; // (`--car-surfaces`) the surface library's names and index
 pub mod rebind; // a finish edited while the game runs, on the rows a cooked library bound
 pub(crate) mod registration;
 mod surface;
@@ -55,6 +106,11 @@ pub use surface::*;
 pub fn instances() -> &'static [Instance] {
     let l = records::current();
     &l.catalog[..l.library]
+}
+
+/// Whether a material's name is a role of ours as written (else the cook guesses it).
+pub fn known_material(name: &str) -> bool {
+    registration::Source::Fleet.resolve(name).is_ok()
 }
 
 pub fn find(name: &str) -> Option<&'static Instance> {
@@ -228,7 +284,7 @@ impl Bindings {
             "use --vehicle-paint for the player's paint"
         );
         ensure!(
-            family == catalog().nth(j).unwrap().master
+            choose::same_pass(family, catalog().nth(j).unwrap().master)
                 || (matches!(slot, "VehicleSeatInsert" | "VehicleSeatFabric")
                     && matches!(
                         name,
@@ -302,6 +358,10 @@ fn workshop_paint(m: &mut AgentMaterial, factors: [f32; 2], has_rm: bool) {
 /// `Slot@own` in a material's name: the slot's standard finish in the file's own colour, for the parts
 /// of one slot that differ by colour alone (a dial's face, its marks and its needle).
 pub const OWN_COLOUR: &str = "own";
+
+/// The finish name that makes a `VehicleTaillamp` part a steady amber marker ([`M_MARKER`]).
+pub const MARKER_FINISH: &str = "marker-orange";
+pub use crate::vehicles::M_MARKER;
 
 /// Finishes whose colour is the part's own pigment (not lacquer, glass, light or a mark on the paint).
 fn has_pigment(master: Master) -> bool {
@@ -393,6 +453,30 @@ impl Binding {
                 let peak = m.emissive[..3].iter().copied().fold(0f32, f32::max);
                 let intensity = if peak > 0. { peak } else { 1. };
                 m.emissive[..3].copy_from_slice(&color.map(|c| c * amount * intensity));
+                // A tail lamp part asking for the marker's finish is a front marker: amber (the
+                // side marker record, J578), at its table's candela against the tail lamp's over
+                // each one's lit lens, and no longer a tail or stop lamp.
+                if name == "VehicleTaillamp" && p.name == MARKER_FINISH {
+                    use crate::car_lamps::{Kind, current};
+                    let l = current();
+                    let marker = l.get(Kind::SideMarkerFront);
+                    let ratio = (marker.design_cd.unwrap_or(0.0) / l.number(Kind::SideMarkerFront, "lens_area_m2"))
+                        / (l.get(Kind::Tail).design_cd.unwrap_or(1.0) / l.number(Kind::Tail, "lens_area_m2"));
+                    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                    let tail = catalog.iter().find(|x| x.name == SLOTS[slot].1).map_or(color, |x| hex_linear(x.color));
+                    let amber = marker.rec709_drawn().map(|c| c as f32);
+                    let k = luma(tail) / luma(amber) * ratio as f32 * amount * intensity;
+                    m.emissive[..3].copy_from_slice(&amber.map(|c| c * k));
+                    m.flags = (m.flags & !crate::M_TAIL) | M_MARKER;
+                }
+                // A light bar's module is dark until its warning flashes (agents_draw.wgsl
+                // `ag_warn_emit`): no standing light, and unlit its colour through a dark tint
+                // and back (car/finish/privacy's loss, twice).
+                if name.starts_with("VehicleEmergency") {
+                    let through = 1. - catalog.iter().find(|x| x.name == "privacy").map_or(0, |x| x.detail) as f32 / 100.;
+                    m.emissive[..3].fill(0.);
+                    m.base[..3].copy_from_slice(&color.map(|c| c * through * through));
+                }
             }
             Decal => {
                 // The sign distinguishes body vinyl from fixed artwork. Preserve
@@ -449,6 +533,50 @@ mod tests {
                 });
                 assert!(repaintable, "{id} LOD {lod} has no paintable body");
             }
+        }
+    }
+
+    /// The box truck's cab is marked and takes its cargo box's white; a sedan is left alone.
+    #[test]
+    fn automotive_commercial_paint_by_body() {
+        let glb = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../public/assets/vehicles/studio-cars/boxTruck-lod0.glb")).unwrap();
+        let cooked = crate::vehicles::cook_body_with(&glb, &crate::vehicles::LampColours::from_js(&crate::catalog::AgentsJs::load().unwrap()), false).unwrap();
+        let lods = [Some(cooked), None, None];
+        assert!(matches!(commercial_paint("sedan", &lods), std::borrow::Cow::Borrowed(_)));
+        let out = commercial_paint("boxTruck", &lods);
+        let body = out[0].as_ref().unwrap();
+        let of = |start: &str| body.materials[body.material_names.iter().position(|n| n.starts_with(start)).unwrap()];
+        let (cab, cargo) = (of("VehiclePaint"), of("VehicleLiveryBodyWhite"));
+        assert_eq!(cab.base, cargo.base);
+        assert_eq!(cab.flags & (M_COMMERCIAL | M_OWN_PAINT), M_COMMERCIAL | M_OWN_PAINT);
+        assert_eq!(cargo.flags & (M_COMMERCIAL | M_OWN_PAINT), M_COMMERCIAL);
+        eprintln!("cargo box white {:?}", cargo.base);
+    }
+
+    #[test]
+    fn automotive_marker_finish_makes_a_steady_amber_marker_not_a_tail_lamp() {
+        use crate::M_TAIL;
+        let set = Bindings::default();
+        let part = AgentMaterial { flags: M_TAIL, emissive: [1., 0.02, 0.01, 0.], ..Default::default() };
+        let (mut marker, mut tail) = (part, part);
+        set.bind("VehicleTaillamp@marker-orange", &mut marker);
+        set.bind("VehicleTaillamp", &mut tail);
+        assert_eq!(marker.flags & (M_TAIL | M_MARKER), M_MARKER);
+        assert_eq!(tail.flags & (M_TAIL | M_MARKER), M_TAIL);
+        // J578 amber: green well over blue and a fair share of red, where the tail's red has next to none
+        let [r, g, b, _] = marker.emissive;
+        assert!(r > 0.0 && g > 0.2 * r && g < 0.6 * r && b < 0.1 * r, "amber {r} {g} {b}");
+        assert!(marker.emissive[0] < tail.emissive[0]);
+    }
+
+    #[test]
+    fn automotive_marker_finish_light_bar_modules_are_dark_unlit() {
+        let set = Bindings::default();
+        for (role, top) in [("VehicleEmergencyRed", 0), ("VehicleEmergencyBlue", 2)] {
+            let mut m = AgentMaterial { base: [0.8, 0.8, 0.8, 1.], emissive: [0.4, 0.4, 0.4, 0.], ..Default::default() };
+            set.bind(role, &mut m);
+            assert_eq!(m.emissive[..3], [0.; 3], "{role}");
+            assert!(m.base[top] > 0.02 && m.base[top] < 0.15, "{role} {:?}", m.base);
         }
     }
 
@@ -546,6 +674,10 @@ mod tests {
     /// of its master, from a plain material and from an atlas one. CM2 moved the instances
     /// into the car records; the digest is the one the compiled-in table gave
     /// (9d045aa45), so the records draw the same rows. A record change moves it on purpose.
+    /// Moved on purpose: the light bar's modules are dark unlit, and a tail lamp part with the
+    /// marker's finish binds as an amber marker; finishes that name a surface carry its layer in
+    /// `rough_flatten` from bit 17 (2419 rows of 6977, nothing else in them).
+    /// And the city bus got its own finishes (car/finish-extra/bus-*); the walnut a paler brown.
     pub(crate) fn bind_table() -> Vec<AgentMaterial> {
         let mut rows = vec![];
         for (slot, _) in SLOTS.iter() {
@@ -584,8 +716,7 @@ mod tests {
         let rows = bind_table();
         let digest: String = Sha256::digest(bytemuck::cast_slice::<_, u8>(&rows)).iter().map(|b| format!("{b:02x}")).collect();
         println!("bind table: {} rows, sha256 {digest}", rows.len());
-        // (b4039059... until the underbody became a dirty grey, `car-finishes.json`: nothing else moved)
-        assert_eq!(digest, "3775f1ec65109f779a9a9d8e74cb4f2810196d95011165f175bc708f16598968", "the bound rows changed");
+        assert_eq!(digest, "9cb5740808531b42e656f35683a514327c2f4123a844d4a68a9c4a0cfe0759e0", "the bound rows changed");
     }
 
     #[test]

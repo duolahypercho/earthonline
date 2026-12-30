@@ -23,6 +23,10 @@ pub mod icons;
 pub mod light_switches; // the critic-gated lighting switches: the one table of the tiers that turn each on
 pub mod map;
 pub mod map_palette; // the map marks' palettes, from the design system's tokens (`MapPois::palette`)
+pub mod nav; // (`--car-hud`) a car's centre screen: the streets round it
+mod car_nav;
+pub use car_nav::car_mark_request;
+pub mod route; // (`--car-hud`) the way to a marked place on the city's roads
 pub mod photo; // the photo mode panel
 pub mod pins; // the pause map's place pins: `map::MapPois::places`, drawn and clicked (`Ui::set_map_places`)
 mod screens;
@@ -139,8 +143,8 @@ pub enum PauseTab {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HudMode {
     OnFoot,
-    /// Driving, with the vehicle's speed in km/h (the JS cluster's unit).
-    Drive { speed_kph: f32 },
+    /// The camera is known even when the optional car instruments are disabled.
+    Drive { speed_kph: f32, first_person: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +162,15 @@ pub struct Weapon {
     pub kind: WeaponKind,
     pub magazine: u32,
     pub reserve: u32,
+}
+
+/// Top-left origin, normalized to the current view. The app owns selection.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct InteractionHints {
+    pub anchor: Option<[f32; 2]>,
+    pub dots: Vec<[f32; 2]>,
+    /// Fraction of a deliberate hold. None for a tap.
+    pub hold: Option<f32>,
 }
 
 /// The HUD's input: plain numbers read from the runtime once per frame
@@ -178,12 +191,53 @@ pub struct HudState {
     pub weapon: Option<Weapon>,
     pub objective: Option<(String, String)>,
     pub prompt: Option<(String, String)>,
+    pub interaction: InteractionHints,
     /// Compact cyan-accented station Clipper balance pill shown above/beside the
     /// bottom HUD prompt when active (e.g. `"CLIPPER  $17.60"`). `None` by default
     /// so exterior San Francisco HUD is 100% unchanged.
     pub clipper_badge: Option<String>,
     /// `--hud-sky-r/g/b`.
     pub sky: theme::Color,
+    /// (`--car-hud`) The driven car, for its own HUD set. `None`: the HUD as before.
+    pub drive: Option<DriveHud>,
+}
+
+/// What the car's HUD reads of the driven car, besides the speed and camera in [`HudMode::Drive`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DriveHud {
+    /// The car draws a speedometer of its own the driver reads.
+    pub dials: bool,
+    /// Forward gear from 0 (the car's telemetry), unless `reverse`.
+    pub gear: u8,
+    pub reverse: bool,
+    pub rpm: f32,
+    /// How far the two pedals are down, 0 to 1.
+    pub throttle: f32,
+    pub brake: f32,
+    pub handbrake: bool,
+    /// A loaded tyre spins, drags toward lock or slides sideways past peak grip.
+    pub slip: bool,
+    /// Where the engine's red band starts (the car's driving record).
+    pub redline_rpm: f32,
+    /// The full scale of the car's own engine dial, 0 where it has none.
+    pub dial_full_rpm: f32,
+    /// The lamps the driver has on ([`lamp`] bits).
+    pub lamps: u8,
+    /// The driver is getting in or out: the instruments are away.
+    pub away: bool,
+    /// The car's own heading (0 north, positive east); the host's is the walker's.
+    pub heading: f32,
+}
+
+/// The lamp signs' bits of [`DriveHud::lamps`].
+pub mod lamp {
+    pub const LEFT: u8 = 1;
+    pub const RIGHT: u8 = 2;
+    pub const SIDE: u8 = 4;
+    pub const LOW: u8 = 8;
+    pub const HIGH: u8 = 16;
+    /// (32 is the engine's lamp, car_hud.rs) The flasher's lamp is lit at this moment.
+    pub const FLASH: u8 = 64;
 }
 
 impl Default for HudState {
@@ -200,8 +254,10 @@ impl Default for HudState {
             weapon: None,
             objective: Some(("Explore freely".into(), "San Francisco".into())),
             prompt: None,
+            interaction: InteractionHints::default(),
             clipper_badge: None,
             sky: theme::hud::SKY,
+            drive: None,
         }
     }
 }
@@ -370,6 +426,39 @@ pub(crate) struct HudMemory {
     pub street: String,
     pub street_at: [f32; 2],
     pub readout: HudReadout,
+    pub car: CarHudMemory,
+}
+
+/// When each part of the car's HUD last changed, for its fade.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CarHudMemory {
+    /// Shown speed (rounded, the set unit), gear and view.
+    pub cluster: (i32, u8, bool, bool),
+    pub cluster_at: f64,
+    /// The gear last shown and when it came in.
+    pub gear: (u8, bool),
+    pub gear_at: f64,
+    /// How far the instruments are in, 0 to 1, and when that was so.
+    pub shown: f32,
+    pub shown_at: f64,
+    pub street: String,
+    pub street_at: f64,
+    /// Whether the car HUD was drawn on the last HUD frame.
+    pub seen: bool,
+    /// A street name not yet held long enough to announce, and since when.
+    pub next_street: String,
+    pub next_street_at: f64,
+    pub lamps: u8,
+    pub lamps_at: f64,
+    /// Since when the engine lamp has been on.
+    pub engine_at: Option<f64>,
+    /// The rev needle's angle and its turning speed (car_gauge.rs `swing`).
+    pub needle: f32,
+    pub needle_v: f32,
+    pub needle_at: f64,
+    /// The highest revs lately and when they were reached (car_gauge.rs `peak`).
+    pub peak: f32,
+    pub peak_at: f64,
 }
 
 /// What the HUD drew (`Ui::hud_readout`): counted by eo-app's play window (`play-counters.json`)
@@ -395,10 +484,15 @@ pub struct HudReadout {
 
 pub(crate) const HUD_MAP_SIZE: u32 = 2048;
 pub(crate) const HUD_MAP_S: f32 = 2.0;
+/// (`--car-hud`) The car HUD's map picture is coarser, so that the wide panel's far corners
+/// stay on it (car_gauge.rs).
+pub(crate) const HUD_MAP_CAR_S: f32 = 1.6;
 /// Focusable items with a hover/focus transition, enough for every screen and
 /// settings category tab; an item past the slots would show no hover.
 pub(crate) const HOVER_SLOTS: usize = 64;
 pub(crate) const HUD_MAP_RECENTRE_M: f32 = 200.0;
+/// The same for a driven car's map, which looks further (`car_gauge::zoom`).
+pub(crate) const HUD_MAP_RECENTRE_DRIVE_M: f32 = 100.0;
 
 pub struct Ui {
     hdr: Option<HdrOutput>,
@@ -440,7 +534,13 @@ pub struct Ui {
     /// (eo-app `--play-hud`; off: as before) The clock and the street line get a feathered dark
     /// halo that keeps 4.5:1 text contrast (WCAG 2.2 SC 1.4.3) over the palest play-look sky.
     pub text_halo: bool,
+    context_hud: bool,
+    car_map_header: bool,
     pub(crate) hud_mem: HudMemory,
+    car: Option<car_nav::CarNav>,
+    /// The player chose a HUD of their own (a saved setting, or the menu's row): the car's HUD
+    /// keeps "minimal" only then, not when `--play-hud` set it for walking.
+    hud_picked: bool,
     pub(crate) hits: Vec<Hit>,
     pub(crate) focus: Option<usize>,
     pub(crate) hover: Option<usize>,
@@ -510,6 +610,9 @@ impl Ui {
     /// settings persist (None: in memory only, as with blocked storage).
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, repo_root: Option<&Path>, settings_path: Option<PathBuf>, map: Option<MapInputs<'_>>) -> Ui {
         let settings = settings_path.as_deref().map(Settings::load).unwrap_or_default();
+        let hud_picked = !settings.player.is_default_except_hdr();
+        // (`--car-hud`) the streets and the road graph, built only with the switch on
+        let car = map.as_ref().filter(|_| eo_data::drive_next::on("car-hud")).map(|m| car_nav::CarNav::new(m.city));
         let mut gpu = UiGpu::new(device, queue);
         let map = map.map(|m| {
             let mesh = MapMesh::build_with_pois(m.city, m.tunnels, m.pois);
@@ -517,7 +620,9 @@ impl Ui {
             let mut mg = MapGpu::new(device, queue, &mesh, m.land);
             mg.station_icons = m.pois.is_some_and(|p| p.station_icons);
             mg.palette = m.pois.map_or(Default::default(), |p| p.palette);
-            let hud = mg.target(device, Style::Hud, HUD_MAP_SIZE, HUD_MAP_SIZE, false);
+            // (`--car-hud`) its map is drawn with smooth edges
+            mg.car = eo_data::drive_next::on("car-hud");
+            let hud = mg.target(device, Style::Hud, HUD_MAP_SIZE, HUD_MAP_SIZE, mg.car);
             let hud_image = gpu.add_image(device, &hud.view_tex);
             MapState {
                 gpu: mg,
@@ -563,7 +668,11 @@ impl Ui {
             last_avoid: vec![],
             hud_chrome: true,
             text_halo: false,
+            context_hud: false,
+            car_map_header: false,
             hud_mem: HudMemory::default(),
+            car,
+            hud_picked,
             hits: Vec::with_capacity(64),
             focus: Some(0),
             hover: None,
@@ -728,6 +837,32 @@ impl Ui {
 
     /// The motion clock, seconds (the host passes its frame time).
     /// What the HUD drew so far (`HudReadout`).
+    /// (`--car-hud`) The rows of a car's centre screen (`nav::NavIndex::rows`); empty
+    /// without a map.
+    pub fn car_screen_rows(&self, at: [f32; 2], heading: f32, hour: f32, aspect: f32) -> Vec<[f32; 4]> {
+        let mph = self.settings.player.speed_mph;
+        self.car.as_ref().map_or_else(Vec::new, |c| c.streets.rows(at, heading, hour, aspect, c.route.as_ref().map(|r| (r, mph))))
+    }
+
+    /// (`--car-hud` turned on while the game runs) Build what the car navigates by, once.
+    pub fn car_nav_load(&mut self, city: &eo_data::City) {
+        if self.car.is_none() {
+            self.car = Some(car_nav::CarNav::new(city));
+        }
+    }
+
+    /// The place marked to drive to, and the way there.
+    pub fn car_destination(&self) -> Option<[f32; 2]> {
+        self.car.as_ref().and_then(|c| c.dest)
+    }
+
+    pub fn set_context_hud(&mut self, enabled: bool) {
+        if self.context_hud != enabled {
+            self.context_hud = enabled;
+            self.dirty = true;
+        }
+    }
+
     pub fn hud_readout(&self) -> &HudReadout {
         &self.hud_mem.readout
     }
@@ -861,6 +996,20 @@ impl Ui {
                 moving = true;
             }
         }
+        // A live change also updates the cached HUD of a stationary car.
+        let header = self.hud.drive.is_some() && matches!(self.hud.mode, HudMode::Drive { .. })
+            && eo_data::drive_next::on("car-map-header");
+        self.dirty |= header != self.car_map_header;
+        self.car_map_header = header;
+        // a driven car's maps and compass turn with the car
+        if let Some(d) = self.hud.drive {
+            self.hud.heading = d.heading;
+        }
+        if let Some(car) = self.car.as_mut().filter(|_| self.screen == Screen::Hud) {
+            let previous = (car.dest, car.route.is_some());
+            car.tick(self.hud.player, self.hud.heading, self.now);
+            self.dirty |= previous != (car.dest, car.route.is_some());
+        }
         if self.screen == Screen::Hud && (self.last_hud.as_ref() != Some(&self.hud) || self.tags != self.last_tags || self.tag_avoid != self.last_avoid) {
             self.dirty = true;
         }
@@ -925,12 +1074,19 @@ impl Ui {
     }
 
     /// True when the current screen displays frosted-glass panels that benefit
-    /// from the 1/4-res Dual-Kawase backdrop blur (always `false` on HUD & Title Main).
+    /// from the 1/4-res Dual-Kawase backdrop blur (`false` on Title Main, and on the HUD but
+    /// while a glass instrument is on screen).
     pub fn needs_backdrop_blur(&self) -> bool {
-        self.clipper.is_open()
+        self.instrument_glass()
+            || self.clipper.is_open()
             || self.screen == Screen::Pause
             || (self.screen == Screen::Hud && self.photo.is_some())
             || (self.screen == Screen::Title && self.title_view != TitleView::Main)
+    }
+
+    /// (`--car-hud`) The HUD shows glass instruments: only the picture under them is blurred.
+    fn instrument_glass(&self) -> bool {
+        self.screen == Screen::Hud && self.photo.is_none() && !self.clipper.is_open() && !self.list.panes.is_empty()
     }
 
     /// Clear any cached external backdrop blur state (graceful fallback to deeper glass tint).
@@ -955,17 +1111,31 @@ impl Ui {
         src: &wgpu::Texture,
         src_view: Option<&wgpu::TextureView>,
     ) {
+        self.update_backdrop_timed(device, queue, enc, src, src_view, None);
+    }
+
+    /// Returns whether the instrument glass pass wrote the optional pair of GPU timestamps.
+    pub fn update_backdrop_timed(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder,
+        src: &wgpu::Texture, src_view: Option<&wgpu::TextureView>, timestamps: Option<(&wgpu::QuerySet, u32)>,
+    ) -> bool {
         if !self.needs_backdrop_blur() || (!self.clipper.is_open() && self.screen == Screen::Pause && self.pause_tab == PauseTab::Map) {
-            return;
+            return false;
         }
-        let ok = self.gpu.blur_from_texture(device, queue, enc, src, src_view);
+        let glass = self.instrument_glass();
+        let ok = if glass {
+            self.gpu.blur_panes(device, queue, enc, src, &self.gpu.panes.clone(), timestamps)
+        } else {
+            self.gpu.blur_from_texture(device, queue, enc, src, src_view)
+        };
         self.has_backdrop = ok;
-        self.backdrop_from_scene = ok;
-        if ok {
+        self.backdrop_from_scene = ok && !glass;
+        if ok && !glass {
             self.scene_preview = true;
         }
         self.gpu.globals.screen[3] = if ok { 1.0 } else { 0.0 };
         self.gpu.write_globals(queue);
+        glass && ok && timestamps.is_some()
     }
 
     /// Record the UI pass over `view` (the 3D frame already in it).
@@ -990,9 +1160,9 @@ impl Ui {
             let h = &self.hud;
             let (s, c) = h.heading.sin_cos();
             let pitch = theme::hud::CAM_PITCH_DEG.to_radians();
-            let plate_h = screens::hud_map_size(self.vp).1;
+            let (plate_h, zoom) = screens::hud_map_view(self.vp, h);
             g.radar0 = [h.player[0], h.player[1], s, -c];
-            g.radar1 = [theme::hud::FOCAL_RATIO * plate_h, theme::hud::CAM_HEIGHT_M, theme::hud::CAM_BACK_M, 1.0];
+            g.radar1 = [theme::hud::FOCAL_RATIO * plate_h, theme::hud::CAM_HEIGHT_M * zoom, theme::hud::CAM_BACK_M * zoom, 1.0];
             if let Some(v) = m.hud.current {
                 let span = v.w as f32 / v.s;
                 g.radar2 = [pitch.sin(), pitch.cos(), v.cx - span * 0.5, v.cz - span * 0.5];
@@ -1002,19 +1172,39 @@ impl Ui {
         self.gpu.write_globals(queue);
     }
 
+    // A pin can be valid even if the road graph cannot find a path to it.
+    // Keep the pause map independent of this gameplay-only visibility rule.
+    fn minimap_enabled(&self) -> bool {
+        if self.screen == Screen::Hud && !self.hud_chrome { return false; }
+        if self.context_hud && matches!(self.hud.mode, HudMode::Drive { .. }) {
+            return self.settings.player.hud_visibility != "off";
+        }
+        self.settings.player.show_minimap && (!self.context_hud || self.car_destination().is_some())
+    }
+
     fn update_maps(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder) {
+        if self.screen == Screen::Hud && (!self.hud_chrome || self.context_hud) && !self.minimap_enabled() {
+            return;
+        }
         let layers = self.map_layers;
         let Some(m) = self.map.as_mut() else { return };
         let mut rendered = 0;
         match self.screen {
             Screen::Hud => {
+                // (`--car-hud`) its own cartography; drawn again when the switch changes
+                let car = eo_data::drive_next::on("car-hud");
+                if m.gpu.car != car {
+                    m.gpu.car = car;
+                    m.hud.current = None;
+                }
                 let p = self.hud.player;
+                let far = if self.hud.drive.is_some() { HUD_MAP_RECENTRE_DRIVE_M } else { HUD_MAP_RECENTRE_M };
                 let need = match m.hud.current {
-                    Some(v) => (v.cx - p[0]).abs() > HUD_MAP_RECENTRE_M || (v.cz - p[1]).abs() > HUD_MAP_RECENTRE_M || v.layers != layers,
+                    Some(v) => (v.cx - p[0]).abs() > far || (v.cz - p[1]).abs() > far || v.layers != layers,
                     None => true,
                 };
                 if need {
-                    let v = MapView { cx: p[0].round(), cz: p[1].round(), s: HUD_MAP_S, w: HUD_MAP_SIZE, h: HUD_MAP_SIZE, layers };
+                    let v = MapView { cx: p[0].round(), cz: p[1].round(), s: if car { HUD_MAP_CAR_S } else { HUD_MAP_S }, w: HUD_MAP_SIZE, h: HUD_MAP_SIZE, layers };
                     if m.gpu.render(queue, enc, &mut m.hud, v) {
                         rendered += 1;
                     }
@@ -1149,7 +1339,7 @@ impl Ui {
     /// barely moves before its release marks a pin there; a second close by
     /// soon after asks for the teleport. Dragging pans as before.
     fn map_pin_input(&mut self, input: &Input) -> Option<Event> {
-        if !self.map_teleport || self.screen != Screen::Pause || self.pause_tab != PauseTab::Map {
+        if !(self.map_teleport || self.car.is_some()) || self.screen != Screen::Pause || self.pause_tab != PauseTab::Map {
             self.map_clicks = map::MapClicks::default();
             return None;
         }
@@ -1180,10 +1370,22 @@ impl Ui {
         };
         self.set_map_pin(Some([x, z]));
         self.map_place = place;
-        (click == map::MapClick::Go).then_some(Event::Teleport { x, z })
+        // (`--car-hud`) the click marks the place to drive to; a click on it again takes it away
+        let near = 22.0 / self.pause_view_or_default().2.max(1e-4);
+        if let Some(car) = self.car.as_mut()
+            && click != map::MapClick::Go
+        {
+            let again = car.dest.is_some_and(|d| (d[0] - x).hypot(d[1] - z) < near);
+            car.mark((!again).then_some([x, z]));
+            if car.dest.is_some() {
+                car.tick(self.hud.player, self.hud.heading, self.now);
+            }
+        }
+        (click == map::MapClick::Go && self.map_teleport).then_some(Event::Teleport { x, z })
     }
 
     fn build(&mut self) {
+        let minimap = self.minimap_enabled();
         self.list.clear();
         self.hits.clear();
         let mut p = Painter::new(&mut self.list, &mut self.text, &mut self.scratch);
@@ -1201,6 +1403,9 @@ impl Ui {
             play_defaults: self.play_defaults,
             // Linear highlights behind labels can exceed the color of the glyphs.
             text_halo: self.text_halo || self.hdr.is_some(),
+            context_hud: self.context_hud,
+            car_map_header: self.car_map_header,
+            minimap,
             hdr: self.hdr,
             startup: self.startup.as_ref(),
             settings: &self.settings,
@@ -1228,6 +1433,9 @@ impl Ui {
             pause_view: self.pause_view,
             map_teleport: self.map_teleport,
             map_pin: self.map_pin.filter(|_| self.map_teleport),
+            hud_picked: self.hud_picked,
+            destination: self.car.as_ref().and_then(|c| c.dest),
+            route: self.car.as_ref().and_then(|c| c.route.as_ref()),
             map_places: self.map.as_ref().and_then(|m| m.pois.as_ref()).map_or(&[][..], |p| p.places.as_slice()),
             map_place: self.map_place.filter(|_| self.map_teleport && self.map_pin.is_some()),
             map_pin_layout: &mut self.map_pin_layout,
@@ -1640,11 +1848,15 @@ impl Ui {
                     self.settings.features.preset = Some("custom".into());
                 }
             }
-            "hudVisibility" => cycle_str(&mut self.settings.player.hud_visibility, settings::HUD_VISIBILITY_MODES),
+            "hudVisibility" => {
+                self.hud_picked = true;
+                cycle_str(&mut self.settings.player.hud_visibility, settings::HUD_VISIBILITY_MODES)
+            }
             "perfReadout" => {
                 cycle_str(&mut self.settings.player.perf_readout, settings::PERF_READOUT_MODES);
                 self.settings.performance.show_fps = self.settings.player.perf_readout != "off";
             }
+            "interactionKey" => self.settings.player.interact_with_f = !self.settings.player.interact_with_f,
             "sprintToggle" => self.settings.player.sprint_toggle = !self.settings.player.sprint_toggle,
             "speedMph" => self.settings.player.speed_mph = !self.settings.player.speed_mph,
             _ => {}
@@ -1687,6 +1899,8 @@ impl Ui {
             "ambience" => self.settings.player.ambience_vol = ((self.settings.player.ambience_vol + dir * 0.05).clamp(0.0, 1.0) * 20.0).round() / 20.0,
             "vehicles" => self.settings.player.vehicles_vol = ((self.settings.player.vehicles_vol + dir * 0.05).clamp(0.0, 1.0) * 20.0).round() / 20.0,
             "driveSens" => self.settings.player.drive_sensitivity = ((self.settings.player.drive_sensitivity + dir * 0.05).clamp(0.2, 3.0) * 20.0).round() / 20.0,
+            "headMotion" => self.settings.player.head_motion_pct = ((self.settings.player.head_motion_pct + dir * 5.0).clamp(0.0, 100.0) / 5.0).round() * 5.0,
+            "seatFov" => self.settings.player.seat_fov_deg = (self.settings.player.seat_fov_deg + dir).clamp(45.0, 85.0).round(),
             _ => {}
         }
     }
@@ -1703,6 +1917,8 @@ impl Ui {
             "ambience" => self.settings.player.ambience_vol = ((f * 20.0).round() / 20.0).clamp(0.0, 1.0),
             "vehicles" => self.settings.player.vehicles_vol = ((f * 20.0).round() / 20.0).clamp(0.0, 1.0),
             "driveSens" => self.settings.player.drive_sensitivity = (((0.2 + f * 2.8) * 20.0).round() / 20.0).clamp(0.2, 3.0),
+            "headMotion" => self.settings.player.head_motion_pct = (f * 20.0).round() * 5.0,
+            "seatFov" => self.settings.player.seat_fov_deg = (45.0 + f * 40.0).round(),
             _ => {}
         }
     }
@@ -1728,6 +1944,51 @@ mod tests {
         let inst = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = block_on_ready(inst.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
         block_on_ready(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    #[test]
+    fn instrument_blur_writes_a_gpu_interval() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = block_on_ready(instance.request_adapter(&Default::default())) else {
+            eprintln!("skipping instrument timestamps, no GPU adapter");
+            return;
+        };
+        let features = wgpu::Features::TIMESTAMP_QUERY;
+        if !adapter.features().contains(features) {
+            eprintln!("skipping instrument timestamps, unsupported adapter");
+            return;
+        }
+        let (device, queue) = block_on_ready(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features, ..Default::default()
+        })).unwrap();
+        let mut gpu = draw::UiGpu::new(&device, &queue);
+        let source = device.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width: 640, height: 360, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8UnormSrgb, usage: wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+        });
+        let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None, ty: wgpu::QueryType::Timestamp, count: 4,
+        });
+        let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 16, usage, mapped_at_creation: false,
+        });
+        let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+        let result = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+        let mut enc = device.create_command_encoder(&Default::default());
+        let timer = Some((&queries, 2));
+        assert!(!gpu.blur_panes(&device, &queue, &mut enc, &source, &[], timer));
+        assert!(gpu.blur_panes(&device, &queue, &mut enc, &source, &[[5., 24., 260., 245.]], timer));
+        enc.resolve_query_set(&queries, 2..4, &resolve, 0);
+        enc.copy_buffer_to_buffer(&resolve, 0, &result, 0, 16);
+        queue.submit([enc.finish()]);
+        result.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let bytes = result.slice(..).get_mapped_range().unwrap();
+        let start = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let end = u64::from_le_bytes(bytes[8..].try_into().unwrap());
+        assert!(end >= start && end != 0, "instrument GPU timestamps {start} and {end}");
+        eprintln!("instrument GPU timestamps {start} and {end}");
     }
 
     #[test]
@@ -1970,6 +2231,249 @@ mod tests {
     }
 
     #[test]
+    fn context_minimap_follows_the_destination_across_travel_and_pause() {
+        let Some((device, queue)) = test_device() else { return };
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let city = eo_data::City::load(&paths).unwrap();
+        let mut ui = Ui::new(&device, &queue, None, None, Some(MapInputs {
+            city: &city, land: None, tunnels: false, pois: None, backdrop_centre: [0.0, 0.0],
+        }));
+        ui.car_nav_load(&city);
+        ui.set_context_hud(true);
+        ui.set_screen(Screen::Hud);
+        let frame = |ui: &mut Ui, input: Input| {
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1280, 720, &input);
+            queue.submit([enc.finish()]);
+        };
+        let pause = |ui: &mut Ui, mark: bool| {
+            ui.set_screen(Screen::Pause);
+            ui.set_pause_tab(PauseTab::Map);
+            ui.set_pause_map_view(Some((0.0, 0.0, 1.0)));
+            // First lay out the map pane, then render the target at its measured size.
+            frame(ui, Input::default());
+            frame(ui, Input::default());
+            assert!(ui.map.as_ref().unwrap().pause.is_some());
+            if mark {
+                let mouse = Some([840.0, 360.0]);
+                frame(ui, Input { mouse, click: true, held: true, ..Default::default() });
+                frame(ui, Input { mouse, release: true, ..Default::default() });
+            }
+            ui.set_screen(Screen::Hud);
+            ui.release_pause_map();
+            frame(ui, Input::default());
+        };
+        ui.hud.player = [0.0, 0.0];
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.stats.map_renders, 0);
+        assert_eq!(ui.stats.vertices, 0);
+        pause(&mut ui, false);
+        assert_eq!(ui.hud_readout().frames_with_radar, 0);
+        pause(&mut ui, true);
+        assert_eq!(ui.hud_readout().frames_with_radar, 1);
+        assert!(ui.hud_readout().street_district.is_empty());
+        ui.set_time(30.0);
+        ui.hud.mode = HudMode::Drive { speed_kph: 0.0, first_person: false };
+        ui.hud.drive = Some(DriveHud::default());
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.hud_readout().frames_with_radar, 2);
+        pause(&mut ui, true);
+        assert!(ui.car_destination().is_none());
+        assert_eq!(ui.hud_readout().frames_with_radar, 3);
+        ui.hud_picked = true;
+        ui.settings.player.hud_visibility = "minimal".into();
+        ui.settings.player.show_minimap = false;
+        ui.hud.mode = HudMode::Drive { speed_kph: 0.0, first_person: true };
+        ui.hud.drive = Some(DriveHud { dials: true, ..Default::default() });
+        ui.set_time(45.0);
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.hud_readout().frames_with_radar, 4);
+        assert!(ui.stats.vertices > 0);
+        ui.hud.mode = HudMode::Drive { speed_kph: 65.0, first_person: true };
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.hud_readout().frames_with_radar, 5);
+        ui.settings.player.hud_visibility = "off".into();
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.stats.vertices, 0);
+        ui.settings.player.hud_visibility = "full".into();
+        ui.settings.player.show_minimap = true;
+        ui.hud.mode = HudMode::OnFoot;
+        ui.hud.drive = None;
+        ui.set_time(60.0);
+        frame(&mut ui, Input::default());
+        assert_eq!(ui.stats.vertices, 0);
+        pause(&mut ui, true);
+        ui.hud.player = ui.car_destination().unwrap();
+        frame(&mut ui, Input::default());
+        assert!(ui.car_destination().is_none());
+        assert_eq!(ui.stats.vertices, 0);
+        assert_eq!(ui.hud_readout().frames_with_radar, 6);
+        ui.hud.prompt = Some(("F".into(), "Enter car".into()));
+        frame(&mut ui, Input::default());
+        assert!(ui.stats.vertices > 0);
+        assert_eq!(ui.hud_readout().frames_with_radar, 6);
+    }
+
+    #[test]
+    fn interaction_key_defaults_to_f_and_survives_a_settings_round_trip() {
+        let mut pl: settings::PlayerSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(pl.interaction_key(), "F");
+        pl.interact_with_f = false;
+        let loaded: settings::PlayerSettings = serde_json::from_str(&serde_json::to_string(&pl).unwrap()).unwrap();
+        assert_eq!(loaded.interaction_key(), "E");
+    }
+
+    #[test]
+    fn interaction_discovery_and_focus_follow_the_prompt_setting() {
+        let Some((device, queue)) = test_device() else { return };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        ui.set_context_hud(true);
+        ui.set_screen(Screen::Hud);
+        let frame = |ui: &mut Ui| {
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1280, 720, &Input::default());
+            queue.submit([enc.finish()]);
+            ui.stats.vertices
+        };
+        ui.hud_chrome = false;
+        ui.set_context_hud(false);
+        let idle = frame(&mut ui);
+        assert_eq!(idle, 0);
+        assert!(!ui.minimap_enabled());
+        ui.hud.interaction.dots.push([0.25, 0.4]);
+        let discovery = frame(&mut ui);
+        assert!(discovery > idle);
+        ui.hud.interaction.dots.clear();
+        ui.hud.interaction.anchor = Some([0.5, 0.45]);
+        ui.hud.prompt = Some(("F".into(), "Enter".into()));
+        let tap = frame(&mut ui);
+        assert!(tap > discovery);
+        // A hold adds a track immediately. Filling it must never move the key
+        // or its label, even while the stroke rounds a corner or closes.
+        let glyphs = |ui: &Ui| ui.list.verts.iter().filter(|v| v.mode == draw::MODE_GLYPH)
+            .map(|v| v.pos).collect::<Vec<_>>();
+        ui.hud.interaction.hold = Some(0.0);
+        let track = frame(&mut ui);
+        assert!(track > tap);
+        let fixed = glyphs(&ui);
+        assert!(!fixed.is_empty());
+        for progress in [0.1, 0.25, 0.55, 0.875, 1.0] {
+            ui.hud.interaction.hold = Some(progress);
+            assert!(frame(&mut ui) > track);
+            assert_eq!(glyphs(&ui), fixed);
+        }
+        ui.settings.player.show_prompts = false;
+        ui.hud.interaction.dots.push([0.25, 0.4]);
+        assert_eq!(frame(&mut ui), idle);
+    }
+
+    #[test]
+    fn driving_header_keeps_the_map_fixed_and_only_gives_directions_for_a_route() {
+        let Some((device, queue)) = test_device() else { return };
+        let city = eo_data::City::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+        let geo = eo_data::geo::GeoFrame::of_city(&city.meta);
+        let mut ui = Ui::new(&device, &queue, None, None, Some(MapInputs {
+            city: &city, land: None, tunnels: false, pois: None, backdrop_centre: [0.0, 0.0],
+        }));
+        ui.car_nav_load(&city);
+        ui.set_screen(Screen::Hud);
+        ui.set_context_hud(true);
+        ui.car_map_header = true;
+        ui.vp = Viewport { w: 1280.0, h: 720.0 };
+        ui.hud.mode = HudMode::Drive { speed_kph: 60.0, first_person: false };
+        ui.hud.drive = Some(DriveHud::default());
+        ui.hud.player = geo.plan_xz(37.7649292, -122.41877702).map(|v| v as f32);
+        let dest = geo.plan_xz(37.79905377, -122.41648364).map(|v| v as f32);
+        let frame = |ui: &mut Ui, turn: bool| {
+            ui.set_time(ui.now + 0.1);
+            ui.build();
+            let radar: Vec<_> = ui.list.verts.iter().filter(|v| v.mode == draw::MODE_RADAR).map(|v| v.pos).collect();
+            let y = radar.iter().map(|v| v[1]).reduce(f32::min).unwrap();
+            let text = |lo: f32, hi: f32| ui.list.verts.iter().any(|v| v.mode == draw::MODE_GLYPH
+                && (lo..hi).contains(&v.pos[0]) && v.pos[1] < y && v.pos[1] > y - 60.0);
+            assert!(text(30.0, 125.0), "current street above the map");
+            assert_eq!(text(180.0, 260.0), turn, "distance to the next turn");
+            radar
+        };
+        for _ in 0..6 {
+            ui.set_time(ui.now + 0.1);
+            ui.build();
+        }
+        let idle = frame(&mut ui, false);
+        ui.car.as_mut().unwrap().mark(Some(dest));
+        assert_eq!(frame(&mut ui, false), idle, "pin without a route");
+        ui.car.as_mut().unwrap().tick(ui.hud.player, ui.hud.heading, ui.now);
+        assert!(ui.car.as_ref().unwrap().route.is_some(), "expected a connected driving route");
+        assert_eq!(frame(&mut ui, true), idle);
+        ui.hud.health = 0.5;
+        ui.hud.armour = 0.6;
+        ui.hud.prompt = Some(("F".into(), "Exit".into()));
+        assert_eq!(frame(&mut ui, true), idle);
+        ui.car.as_mut().unwrap().mark(None);
+        assert_eq!(frame(&mut ui, false), idle);
+    }
+
+    #[test]
+    fn driving_camera_switches_keep_navigation_and_clear_the_speedometer_immediately() {
+        let Some((device, queue)) = test_device() else { return };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        ui.set_context_hud(true);
+        ui.set_screen(Screen::Hud);
+        ui.hud_picked = true;
+        let mut now = 0.0;
+        let mut frame = |ui: &mut Ui, first_person| {
+            ui.hud.mode = HudMode::Drive { speed_kph: 67.6, first_person };
+            now += 0.1;
+            ui.set_time(now);
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1280, 720, &Input::default());
+            ui.list.verts.iter().any(|v| v.pos[0] > 850.0 && v.pos[1] > 360.0)
+        };
+        // Both the car HUD and its fallback must follow the camera without a speed change.
+        for drive in [Some(DriveHud { gear: 3, rpm: 2400.0, ..Default::default() }), None] {
+            ui.hud.drive = drive;
+            for visibility in ["full", "minimal"] {
+                ui.settings.player.hud_visibility = visibility.into();
+                for _ in 0..6 {
+                    frame(&mut ui, false);
+                }
+                let before = ui.hud_readout().frames_with_radar;
+                assert!(frame(&mut ui, true));
+                assert!(!frame(&mut ui, false));
+                assert!(frame(&mut ui, true));
+                assert_eq!(ui.hud_readout().frames_with_radar, before + 3);
+            }
+        }
+    }
+
+    #[test]
+    fn context_hud_keeps_time_and_compass_off_walk_and_drive_frames() {
+        let Some((device, queue)) = test_device() else { return };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        ui.set_screen(Screen::Hud);
+        ui.settings.player.show_compass = true;
+        let frame = |ui: &mut Ui| {
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1280, 720, &Input::default());
+        };
+        frame(&mut ui);
+        assert!(ui.hud_readout().compass && !ui.hud_readout().clock.is_empty());
+        ui.set_context_hud(true);
+        frame(&mut ui);
+        assert!(!ui.hud_readout().compass && ui.hud_readout().clock.is_empty());
+        ui.hud.mode = HudMode::Drive { speed_kph: 40.0, first_person: false };
+        ui.hud.drive = Some(DriveHud::default());
+        frame(&mut ui);
+        assert!(!ui.hud_readout().compass && ui.hud_readout().clock.is_empty());
+        assert!(!ui.needs_backdrop_blur());
+        ui.set_context_hud(false);
+        ui.hud.mode = HudMode::OnFoot;
+        ui.hud.drive = None;
+        frame(&mut ui);
+        assert!(ui.hud_readout().compass && !ui.hud_readout().clock.is_empty());
+    }
+
+    #[test]
     fn hud_state_default_has_no_clipper_badge() {
         let hud = HudState::default();
         assert_eq!(hud.clipper_badge, None, "exterior SF HUD must be unchanged by default");
@@ -2051,5 +2555,57 @@ mod tests {
         assert_eq!(ui.clipper_kiosk().mode(), clipper::KioskMode::AddValue);
         assert_eq!(prep(&mut ui, &Input { keys: key::ESCAPE, ..Default::default() }), Some(Event::ClipperClosed));
         assert!(!ui.is_clipper_kiosk_open());
+    }
+
+    /// The player's own ways out of the pause menu, from every tab and every settings page: Esc,
+    /// twice at most, also with the mouse button held and dragging; and one click on Resume.
+    #[test]
+    fn the_player_always_gets_out_of_the_pause_menu() {
+        let Some((device, queue)) = test_device() else {
+            eprintln!("skipping the way out of the pause menu, no GPU adapter");
+            return;
+        };
+        let prep = |ui: &mut Ui, input: &Input| -> Option<Event> {
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1920, 1080, input)
+        };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        let mut tried = 0;
+        for tab in [PauseTab::Map, PauseTab::Journal, PauseTab::Inventory, PauseTab::Garage, PauseTab::Settings, PauseTab::Quit] {
+            for page in PlayerSettingsTab::ALL {
+                if tab != PauseTab::Settings && page != PlayerSettingsTab::Graphics {
+                    continue;
+                }
+                let open = |ui: &mut Ui| {
+                    ui.set_screen(Screen::Hud);
+                    ui.set_screen(Screen::Pause);
+                    ui.set_player_settings_tab(page);
+                    ui.set_pause_tab(tab);
+                    prep(ui, &Input::default());
+                };
+                for dragging in [false, true] {
+                    open(&mut ui);
+                    let mut esc = Input { keys: key::ESCAPE, ..Default::default() };
+                    if dragging {
+                        // on a slider where the page has one, else on the middle of the screen
+                        let at = ui.hits.iter().find(|h| matches!(h.action, Action::PlayerSlider(_) | Action::Volume | Action::Mix(_)))
+                            .map_or([960.0, 540.0], |h| [h.rect.x + 0.5 * h.rect.w, h.rect.y + 0.5 * h.rect.h]);
+                        prep(&mut ui, &Input { mouse: Some(at), click: true, held: true, ..Default::default() });
+                        esc = Input { mouse: Some([at[0] + 9.0, at[1]]), held: true, drag: [9.0, 0.0], ..esc };
+                    }
+                    let out = (0..2).any(|_| prep(&mut ui, &esc) == Some(Event::Resume));
+                    assert!(out, "{tab:?} {page:?} dragging {dragging}: Esc twice does not resume");
+                    prep(&mut ui, &Input { release: true, ..Default::default() });
+                }
+                open(&mut ui);
+                let resume = ui.hits.iter().find(|h| h.action == Action::Resume).unwrap_or_else(|| panic!("{tab:?} {page:?}: no Resume button")).rect;
+                let at = [resume.x + 0.5 * resume.w, resume.y + 0.5 * resume.h];
+                let pressed = prep(&mut ui, &Input { mouse: Some(at), click: true, held: true, ..Default::default() });
+                let released = prep(&mut ui, &Input { mouse: Some(at), release: true, ..Default::default() });
+                assert!([pressed, released].contains(&Some(Event::Resume)), "{tab:?} {page:?}: Resume does not resume");
+                tried += 1;
+            }
+        }
+        println!("out of the pause menu from {tried} pages, by Esc, by Esc while dragging, by Resume");
     }
 }

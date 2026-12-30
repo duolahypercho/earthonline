@@ -1,0 +1,373 @@
+diff --git native/eo-street/src/continuous.rs native/eo-street/src/continuous.rs
+index 7c55fa48512f736121372c1c5f01f61265cb8769..3f4ee04fda6dc684084dd0b690dfee09edb315ff 100644
+--- native/eo-street/src/continuous.rs
++++ native/eo-street/src/continuous.rs
+@@ -28,2 +28,32 @@ pub(crate) fn join(plan: &Plan, city: &StreetCity, geometry: &mut [EntryGeom]) {
+-        let way = &city.segments[ei.road].street_id;
+-        if i == j || way.is_none() || *way != city.segments[ej.road].street_id || ei.half != ej.half
++        let left = &city.segments[ei.road];
++        let right = &city.segments[ej.road];
++        let same_run =
++            left.street_id.is_some() && left.street_id == right.street_id && ei.half == ej.half;
++        if i == j {
++            continue;
++        }
++        // A parking lane can start on the next survey record. The road
++        // gets wider there, yet a continuous outside edge still identifies
++        // the same pavement. Keep both widths and both traffic records.
++        if !same_run
++            && (left.street_name.is_empty()
++                || left.street_name != right.street_name
++                || left.separated
++                || right.separated
++                || ei.highway != ej.highway
++                || ei.lanes != ej.lanes
++                || ei.oneway != ej.oneway
++                || !same_lanes(
++                    left.lane_layout.as_deref(),
++                    right.lane_layout.as_deref(),
++                    a == b,
++                )
++                || !parking_transition(
++                    ei.half,
++                    ei.walks,
++                    left.parking,
++                    ej.half,
++                    ej.walks,
++                    right.parking,
++                    a == b,
++                ))
+@@ -42,0 +73,18 @@ pub(crate) fn join(plan: &Plan, city: &StreetCity, geometry: &mut [EntryGeom]) {
++            if !same_run {
++                let end = if side == 0 { 0 } else { g.stations.len() - 1 };
++                if [e.approach_start, e.approach_end][side].is_some()
++                    || e.driveway_owners[side].is_some()
++                    || g.dep
++                        .iter()
++                        .any(|track| track.get(end).is_some_and(|d| *d != 0.))
++                    || e.kerb_ramps
++                        .iter()
++                        .chain(e.driveway_cuts.iter())
++                        .flatten()
++                        .any(|win| s >= win.flare_lo - 0.2 && s <= win.flare_hi + 0.2)
++                    || g.stations[end].s != s
++                    || !g.datums.get(end).is_some_and(|y| y.is_finite())
++                {
++                    return None;
++                }
++            }
+@@ -51,0 +100,16 @@ pub(crate) fn join(plan: &Plan, city: &StreetCity, geometry: &mut [EntryGeom]) {
++        // Across a width change, require near-collinear runs (under
++        // two degrees) and a shallow joint, never a curb return.
++        if !same_run {
++            let height = |g: &EntryGeom, side| {
++                if side == 0 {
++                    g.datums[0]
++                } else {
++                    g.datums[g.stations.len() - 1]
++                }
++            };
++            if den < 1. + 2.0_f64.to_radians().cos()
++                || (height(&geometry[i], a) - height(&geometry[j], b)).abs() > 0.001
++            {
++                continue;
++            }
++        }
+@@ -56 +120,11 @@ pub(crate) fn join(plan: &Plan, city: &StreetCity, geometry: &mut [EntryGeom]) {
+-        let offset = [nx / den, nz / den];
++        // At a parking transition the wider carriageway owns the end
++        // of the narrower sidewalk. Its cut follows the original terminal
++        // line. Rotating that line to a bisector opens a wedge of bare
++        // ground beside the parking lane. Dock the narrow section to it.
++        let offset = if same_run {
++            [nx / den, nz / den]
++        } else if ei.half > ej.half {
++            [fa.nx, fa.nz]
++        } else {
++            [sign * fb.nx, sign * fb.nz]
++        };
+@@ -106,0 +181,85 @@ pub(crate) fn join(plan: &Plan, city: &StreetCity, geometry: &mut [EntryGeom]) {
++
++// Lateral lane coordinates can all shift together when parking begins.
++// A turn pocket or opposing movement is a different street section.
++fn same_lanes(
++    a: Option<&[crate::city::Lane]>,
++    b: Option<&[crate::city::Lane]>,
++    reverse: bool,
++) -> bool {
++    let (Some(a), Some(b)) = (a, b) else {
++        return false;
++    };
++    if a.is_empty() || a.len() != b.len() || !a.iter().any(|lane| lane.motor) {
++        return false;
++    }
++    let sign = if reverse { -1 } else { 1 };
++    let other = |i| &b[if reverse { b.len() - 1 - i } else { i }];
++    let shift = a[0].lateral - f64::from(sign) * other(0).lateral;
++    a.iter().enumerate().all(|(i, l)| {
++        let r = other(i);
++        l.motor == r.motor
++            && l.role == r.role
++            && l.dir == sign * r.dir
++            && (l.width - r.width).abs() < 0.001
++            && (l.lateral - f64::from(sign) * r.lateral - shift).abs() < 0.001
++    })
++}
++
++fn parking_transition(
++    a: f64,
++    aw: [f64; 2],
++    ap: [f64; 2],
++    b: f64,
++    bw: [f64; 2],
++    bp: [f64; 2],
++    reverse: bool,
++) -> bool {
++    let parking_change = bp[0] + bp[1] - ap[0] - ap[1];
++    parking_change.abs() > 0.01
++        && (2. * (b - a) - parking_change).abs() < 0.001
++        && (0..2).any(|i| {
++            let j = if reverse { 1 - i } else { i };
++            aw[i] > 0. && bw[j] > 0. && (a + aw[i] - b - bw[j]).abs() < 0.001
++        })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_parking_lane_cannot_hide_a_change_in_motor_traffic() {
++        let lane = |dir, lateral| crate::city::Lane {
++            dir,
++            lateral,
++            role: "through".into(),
++            width: 3.05,
++            motor: true,
++        };
++        let old = [lane(1, -3.05), lane(-1, 0.), lane(-1, 3.05)];
++        let mut new = [lane(1, -4.27), lane(-1, -1.22), lane(-1, 1.83)];
++        assert!(same_lanes(Some(&old), Some(&new), false));
++        assert!(!same_lanes(Some(&old), None, false));
++        new[0].dir = -1;
++        assert!(!same_lanes(Some(&old), Some(&new), false));
++        new[0].dir = 1;
++        new[1].lateral += 0.1;
++        assert!(!same_lanes(Some(&old), Some(&new), false));
++        new[1].lateral -= 0.1;
++        new[2].role = "turn".into();
++        assert!(!same_lanes(Some(&old), Some(&new), false));
++    }
++
++    #[test]
++    fn parking_record_needs_matching_outside_edge_and_carriageway() {
++        let join = |half, walks, parking, reverse| {
++            parking_transition(4.575, [4.47, 3.02], [0., 0.], half, walks, parking, reverse)
++        };
++        assert!(join(5.795, [3.25, 2.71], [0., 2.44], false));
++        assert!(join(5.795, [2.71, 3.25], [2.44, 0.], true));
++        assert!(!join(5.795, [2.71, 3.25], [2.44, 0.], false));
++        assert!(!join(5.795, [3.25, 2.71], [0., 0.], false));
++        assert!(!join(5.795, [3.20, 2.71], [0., 2.44], false));
++        assert!(!join(5.845, [3.20, 2.71], [0., 2.44], false));
++    }
++}
+diff --git native/eo-street/src/driveway.rs native/eo-street/src/driveway.rs
+index 17b62e40d23cba620e8042d73964ea51ec9cffd5..53be794e118b96fd83b17cb309632a07d91a8fd3 100644
+--- native/eo-street/src/driveway.rs
++++ native/eo-street/src/driveway.rs
+@@ -328 +328 @@ impl StreetWorld {
+-    fn receiver_paving(&self, owner: usize, key: (i32, i32)) -> (TileMesh, SurfaceTile) {
++    pub(crate) fn receiver_paving(&self, owner: usize, key: (i32, i32)) -> (TileMesh, SurfaceTile) {
+diff --git native/eo-street/src/ground.rs native/eo-street/src/ground.rs
+index 719b41d7519909be75f413765685f2c931bb8848..b0011cf4f86b79164bd35c68cdff14b39bd0a69f 100644
+--- native/eo-street/src/ground.rs
++++ native/eo-street/src/ground.rs
+@@ -2166,0 +2167,4 @@ impl StreetWorld {
++        self.with_walk_landing(x, z, self.walker_street_at(x, z))
++    }
++
++    fn walker_street_at(&self, x: f64, z: f64) -> f64 {
+diff --git native/eo-street/src/lib.rs native/eo-street/src/lib.rs
+index d756cd3de491958accb8f384d9eead8eecf7c1ae..0af8ed4a41b83586cc04789aa17f1b1c8c3f1c8a 100644
+--- native/eo-street/src/lib.rs
++++ native/eo-street/src/lib.rs
+@@ -20,0 +21,2 @@ pub mod city;
++pub mod doorway;
++pub mod passage;
+@@ -24,0 +27 @@ pub mod grounding;
++mod walk_landings;
+@@ -45,0 +49 @@ mod continuous;
++mod service_walk;
+@@ -576,0 +581,20 @@ impl SurfaceTile {
++    // A driver has no independent deck ID at this probe. Accept coincident
++    // seams, but never promote a route under a bridge onto its deck. Use the
++    // highest height and require every face to be road for a road verdict.
++    fn single_level_hit(&self, x: f64, z: f64) -> Option<(Layer, f64)> {
++        let mut hits = self.hits_at(x, z);
++        let (mut layer, mut high) = hits.next()?;
++        if !high.is_finite() || !layer.is_hard_paving() { return None; }
++        let mut low = high;
++        for (kind, y) in hits {
++            if !y.is_finite() || !kind.is_hard_paving() { return None; }
++            high = high.max(y);
++            low = low.min(y);
++            if high - low > 0.015 { return None; }
++            // Layer's fixed order puts Carriageway first, followed by
++            // pedestrian paving. A ramp seam cannot authorize a chassis.
++            if (kind as u8) > (layer as u8) { layer = kind; }
++        }
++        Some((layer, high))
++    }
++
+@@ -733,0 +758 @@ pub struct StreetWorld {
++    doorway_cuts: Arc<doorway::DoorwayCuts>,
+@@ -740,0 +766 @@ pub struct StreetWorld {
++    service_walks: HashMap<usize, Vec<service_walk::Landing>>,
+@@ -755,0 +782 @@ pub struct StreetWorld {
++    walk_landings: walk_landings::WalkLandings,
+@@ -1065,0 +1093 @@ impl StreetWorld {
++            doorway_cuts: Arc::default(),
+@@ -1068,0 +1097 @@ impl StreetWorld {
++            service_walks: HashMap::new(),
+@@ -1078,0 +1108 @@ impl StreetWorld {
++            walk_landings: Default::default(),
+@@ -1200,0 +1231 @@ impl StreetWorld {
++        self.service_walks.clear();
+@@ -1221,0 +1253 @@ impl StreetWorld {
++        self.walk_landings = Default::default();
+@@ -2858,0 +2891 @@ impl StreetWorld {
++        self.walk_landings = Default::default();
+@@ -2871,0 +2905 @@ impl StreetWorld {
++        self.walk_landings = Default::default();
+@@ -2886,0 +2921 @@ impl StreetWorld {
++        self.walk_landings = Default::default();
+@@ -2960,0 +2996,4 @@ impl StreetWorld {
++        self.doorway_cuts.apply(mesh);
++        for passage in &self.doorway_cuts.passages {
++            passage.draw(key, mesh);
++        }
+@@ -3258,0 +3298 @@ impl StreetWorld {
++            doorway_cuts: Arc::default(),
+@@ -3261,0 +3302 @@ impl StreetWorld {
++            service_walks: HashMap::new(),
+@@ -3272,0 +3314 @@ impl StreetWorld {
++            walk_landings: Default::default(),
+@@ -3388,0 +3431,8 @@ impl StreetWorld {
++    /// Query only a resident, drawn surface tile. Return None for a cold
++    /// tile, an analytic proxy, soft ground or ambiguous levels. This never
++    /// cooks a tile. Only an exclusively carriageway sample admits vehicles.
++    pub fn cached_paving_sample(&self, x: f64, z: f64) -> Option<(Layer, f64)> {
++        if self.default_surface_parent.is_some() || !x.is_finite() || !z.is_finite() { return None; }
++        self.surface_cache.get(tile_key(x, z))?.single_level_hit(x, z)
++    }
++
+@@ -3543 +3593,25 @@ mod tests {
+-    fn walker_support_uses_only_drawn_local_relief() {
++    fn single_level_paving_detects_stack_and_invalid_faces_in_either_order() {
++        let tri = |y| [0., y, 0., 1., y, 0., 0., y, 1.];
++        let mut tile = SurfaceTile {
++            tris: vec![tri(0.), tri(0.012)], layers: vec![Layer::Carriageway, Layer::Ramp],
++            origin: [0.; 2], cell: 2., n: 1, grid: vec![vec![0, 1]],
++        };
++        assert_eq!(tile.single_level_hit(0.2, 0.3).unwrap().0, Layer::Ramp);
++        assert!(tile.single_level_hit(0.9, 0.9).is_none());
++        for y in [0., 0.012, -0.012] {
++            tile.tris[1] = tri(y);
++            let sample = tile.single_level_hit(0.2, 0.3).unwrap();
++            assert_eq!(sample.0, Layer::Ramp);
++            assert!((sample.1 - f64::from(y.max(0.))).abs() < 1e-8);
++            tile.grid[0].reverse();
++            assert_eq!(tile.single_level_hit(0.2, 0.3), Some(sample));
++        }
++        for y in [0.016, -0.016, 4., f32::NAN] {
++            tile.tris[1] = tri(y);
++            assert!(tile.single_level_hit(0.2, 0.3).is_none());
++            tile.grid[0].reverse();
++            assert!(tile.single_level_hit(0.2, 0.3).is_none());
++        }
++    }
++
++    fn flat_street() -> StreetWorld {
+@@ -3564 +3638,36 @@ mod tests {
+-        let mut w = StreetWorld::build(o, StreetCity::default(), terrain, BuildingIndex::new(vec![]));
++        StreetWorld::build(o, StreetCity::default(), terrain, BuildingIndex::new(vec![]))
++    }
++
++    #[test]
++    fn cached_paving_requires_a_resident_tile_and_unambiguous_road() {
++        let mut w = flat_street();
++        let key = (0, 0);
++        // Keep only the newest tile to exercise actual eviction without
++        // sleeping or loading a real district.
++        w.surface_cache = tile_cache::TileCache::new(1);
++        assert!(w.cached_paving_sample(0.25, 0.25).is_none());
++        assert!(w.surface_cache.keys().is_empty() && w.mesh_cache.keys().is_empty());
++        for second in [Layer::Carriageway, Layer::Ramp, Layer::Sidewalk,
++                       Layer::CurbTop, Layer::Ground, Layer::Verge] {
++            for layers in [[Layer::Carriageway, second], [second, Layer::Carriageway]] {
++                let mut paving = TileMesh::default();
++                for layer in layers {
++                    paving.tri(layer, [[0., 3., 0.], [0., 3., 1.], [1., 3., 0.]], [[0; 3]; 3]);
++                }
++                let tile = Arc::new(SurfaceTile::build(&[&paving], key));
++                // Footstep/audio queries still resolve equal heights in mesh order.
++                assert_eq!(tile.top_layer(0.25, 0.25), Some(layers[0]));
++                w.surface_cache.insert(key, tile);
++                let expected = second.is_hard_paving().then_some((second, 3.));
++                assert_eq!(w.cached_paving_sample(0.25, 0.25), expected);
++                w.surface_cache.insert((1, 0), Arc::new(SurfaceTile::build(&[], (1, 0))));
++                assert!(w.cached_paving_sample(0.25, 0.25).is_none());
++                assert_eq!(w.surface_cache.keys(), vec![(1, 0)]);
++                assert!(w.mesh_cache.keys().is_empty());
++            }
++        }
++    }
++
++    #[test]
++    fn walker_support_uses_only_drawn_local_relief() {
++        let mut w = flat_street();
+@@ -3573,0 +3683,14 @@ mod tests {
++        // A rotated shop landing covers only its own quad and does
++        // not change future grade probes. A rebuild can move or retire it.
++        let q = [[0.5, 0.5], [1.5, 1.5], [0.5, 2.5], [-0.5, 1.5]];
++        w.set_walk_landing(2, Some((q, base + 0.45)));
++        assert_eq!(w.walker_surface_at(0.5, 1.5), base + 0.45);
++        assert_eq!(w.surface_at(0.5, 1.5, None), base);
++        assert_eq!(w.walker_surface_at(1.4, 0.6), w.surface_at(1.4, 0.6, None));
++        w.set_walk_landing(2, Some((q, base - 0.2)));
++        assert_eq!(w.walker_surface_at(0.5, 1.5), base);
++        w.set_walk_landing(2, Some((q, base + 0.25)));
++        w.set_walk_landing(2, None);
++        assert_eq!(w.walker_surface_at(0.5, 1.5), base);
++        assert!(w.overlay_cache.keys().is_empty());
++
+diff --git native/eo-street/src/mesh.rs native/eo-street/src/mesh.rs
+index 5a7e8be2d141e5a586f3dd0d541f23ba186d8600..4274e7e03a2311c936d7839860ab29d9e8bdde92 100644
+--- native/eo-street/src/mesh.rs
++++ native/eo-street/src/mesh.rs
+@@ -1388,0 +1389 @@ impl StreetWorld {
++        let first = m.positions.len();
+@@ -2261,0 +2263,7 @@ impl StreetWorld {
++        if let Some(landings) = self.service_walks.get(&ei) {
++            for landing in landings {
++                let edge = [g.datums[i], g.datums[i+1]].map(|h|
++                    o.sidewalk_surface_y(h, landing.width, e.half));
++                landing.fit(m, first, a.s, b.s, edge);
++            }
++        }
+@@ -4053 +4061 @@ impl StreetWorld {
+-        if g.crosses_apron(i,j) {
++        if g.crosses_apron(i,j) || self.service_walks.contains_key(&ei) {
+@@ -4123 +4131 @@ impl StreetWorld {
+-        if g.crosses_apron(i,j) {
++        if g.crosses_apron(i,j) || self.service_walks.contains_key(&ei) {
+diff --git native/eo-street/src/world_cache.rs native/eo-street/src/world_cache.rs
+index 54abd56cefc78945d1dcb85431e438e367127f55..4cbe4f935272fda77e4469caed43d24cdc3f2250 100644
+--- native/eo-street/src/world_cache.rs
++++ native/eo-street/src/world_cache.rs
+@@ -454,0 +455,2 @@ world_fields! {
++        service_walks: Default::default(),
++        doorway_cuts: Arc::default(),
+@@ -460,0 +463 @@ world_fields! {
++        walk_landings: Default::default(),

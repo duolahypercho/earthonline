@@ -530,6 +530,32 @@ fn rw_glass_kind(flags: u32, room: u32, office: bool) -> u32 {
     return select(RW_GT_HOME, RW_GT_OFFICE, office || room == 3u || (tv != 0u && tv <= 10u));
 }
 
+// Apply a pane's own values before Fresnel and before accounting for a sash.
+// A supplied transmittance takes precedence over an inherited reflectance.
+fn rw_local(kind: u32, group: u32, cos_v: f32, world: vec3f, key: u32) -> RwGlass {
+    let j = op_at(world, key, vec2u(0u), true);
+    if (j == 0u) { return rw_glass_at(kind, group, abs(cos_v)); }
+    var g = rw_glass(kind, group);
+    let a = op_load(j + 2u);
+    let b = op_load(j + 3u);
+    if (a.z >= 0.) { g.refl = a.z; }
+    if (a.w >= 0.) {
+        g.tv = a.w;
+        if (a.z < 0.) { g.refl = min(g.refl, 1. - g.tv); }
+    }
+    g.tv = min(g.tv, 1. - g.refl);
+    g.f0 = g.refl / (2. - g.refl);
+    if (b.w >= 0.) { g.dirt = b.w; }
+    if (b.x >= 0.) { g.tint = b.xyz; }
+    g = rw_angle(g, kind, group, abs(cos_v));
+    if (!op_reflects(j, cos_v >= 0.)) {
+        g.inside *= 1. - g.refl;
+        g.refl = 0.;
+        g.f0 = 0.;
+    }
+    return g;
+}
+
 // Which set of glass the building has (glass_settings.rs), 0: everyone's. `fa_ages` holds the buildings'
 // own rows, then the set numbers, four a row and the last building's first, then the sets.
 fn rw_glass_set(group: u32) -> u32 {
@@ -562,7 +588,11 @@ fn rw_glass(kind: u32, group: u32) -> RwGlass {
 
 // the pane as seen at `cos_v` to its normal (RW_TA..): `refl`, and `inside` for what it does not reflect
 fn rw_glass_at(kind: u32, group: u32, cos_v: f32) -> RwGlass {
-    var g = rw_glass(kind, group);
+    return rw_angle(rw_glass(kind, group), kind, group, cos_v);
+}
+
+fn rw_angle(base: RwGlass, kind: u32, group: u32, cos_v: f32) -> RwGlass {
+    var g = base;
     let t = fract(f32(group % 4096u) * 0.6180339 + 0.31);
     var kt = RW_TA;
     var kr = RW_RA;
@@ -3296,7 +3326,26 @@ fn rm_shop_pane(f: SrFront, pos: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, distan
     let ro = vec3<f32>(clamp(f.x, 0.0, w), clamp(pos.y - f.floor, 0.0, r.size.y), max(f.z, 0.0));
     // (`--room-depth`) the lit surfaces at the street's exposure (`RD_SHOP_SURFACE`)
     sr_surface = select(1.0, RD_SHOP_SURFACE, SF_ROOM_DEPTH && (skyu.flags.x & SKY_ROOM_DEPTH) != 0u);
-    let room = sr_room(ro, vec3<f32>(dir.x, dir.y, into), r, work.y, distance);
+    sr_mirrors = OP_DETAIL && !r.vacant && (r.fit == 3u || r.fit == 4u || r.fit == 9u);
+    var room = sr_room(ro, vec3<f32>(dir.x, dir.y, into), r, work.y, distance);
+    if (sr_mirrors && sr_share > 0.) {
+        let delta = sr_point - ro;
+        let mirror_pos = pos + vec3f(-n.z, 0., n.x) * delta.x + vec3f(0., delta.y, 0.) - n * delta.z;
+        let row = op_at(mirror_pos, 0u, vec2u(0u), false);
+        var silver = vec3f(0.9);
+        var share = sr_share;
+        if (row != 0u) {
+            let optics = op_load(row + 2u);
+            let tint = op_load(row + 3u).xyz;
+            if (optics.z >= 0.) { silver = vec3f(optics.z); }
+            if (tint.x >= 0.) { silver *= tint; }
+            if (optics.x >= 0.) { share *= 1. - optics.x * optics.x; }
+        }
+        if (!op_reflects(row, true)) { silver = vec3f(0.); }
+        room.day = mix(room.day, sr_return.day * silver, share);
+        room.night = mix(room.night, sr_return.night * silver, share);
+    }
+    sr_mirrors = false;
     sr_surface = 1.0;
     // (seen as the eye adapted to this window sees it: `sr_adapt`)
     let light = select(vec3<f32>(0.0), rm_shop_override.rgb, rm_shop_override.w > 0.0) * sr_adapt(f.lum);
@@ -3841,7 +3890,7 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
         r = rm_office_floor(pos, tangent, dir, local, size, anchored, plane_hash, distance, wl_env, wl_work);
     } else if (trade) {
 // sf:HYBRID_ROOMS+
-        if (rm_hybrid_active()) {
+        if (rm_hybrid_active() && !(OP_DETAIL && !front.vacant && (front.fit == 3u || front.fit == 4u || front.fit == 9u))) {
             r = rm_hybrid_shop_pane(front, pos, dir, distance, env, work);
         } else {
             r = rm_shop_pane(front, pos, n, dir, distance, work);

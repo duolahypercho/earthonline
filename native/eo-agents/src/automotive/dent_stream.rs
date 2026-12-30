@@ -148,6 +148,107 @@ pub fn strongest(cage: &Cage, v: usize) -> [u32; DENT_WEIGHTS] {
     out
 }
 
+/// What lies under the skin moves this much further than the skin does, so that the inner sheets,
+/// trim and seals of a dented panel stay behind it and not show through as dark specks (their
+/// triangles are longer than the skin's, and chord the dent); and how deep under it counts, m.
+const SINK: f64 = 1.25;
+const UNDER_M: [f32; 2] = [0.008, 0.09];
+
+/// Every vertex of `body` that paint facing out covers (`UNDER_M`) moves as that paint does,
+/// `SINK` times as far: the weights of the covering triangle's nearest corner, so that the two
+/// keep their gap whatever the cage says of the sheet itself. Glass covers nothing (a pillar's
+/// trim behind it is seen through it), and the wheels are left alone. The vertices' count.
+pub fn sink_inner(body: &crate::vehicles::CookedBody, words: &mut [[u32; DENT_WEIGHTS]]) -> usize {
+    const CELL: f32 = 0.1;
+    let skin: Vec<bool> = body.material_names.iter().map(|n| n.starts_with("VehiclePaint") || n.starts_with("VehicleLivery")).collect();
+    let (min, max) = (Vec3::from(body.min), Vec3::from(body.max));
+    let height = min.y + 0.4 * (max.y - min.y);
+    let (rear, front) = (min.z + 1.0, (max.z - 1.0).max(min.z + 1.0));
+    // away from the body's long axis, at `p`
+    let out = |p: Vec3| (p - Vec3::new(0.0, height, p.z.clamp(rear, front))).normalize_or_zero();
+    let cell = |p: Vec3| (p / CELL).floor().as_ivec3();
+    let mut grid: HashMap<glam::IVec3, Vec<([Vec3; 3], [usize; 3])>> = HashMap::new();
+    for t in body.opaque.chunks_exact(3) {
+        let at = [0, 1, 2].map(|k| t[k] as usize);
+        let v = at.map(|i| body.vertices[i]);
+        if !skin.get((v[0].tag & 0xffff) as usize).copied().unwrap_or(false) {
+            continue;
+        }
+        let p = v.map(|v| Vec3::from(v.pos));
+        let n = v.iter().fold(Vec3::ZERO, |s, v| s + crate::vehicles::unpack_normal_fine(v.normal)).normalize_or_zero();
+        if n.dot(out((p[0] + p[1] + p[2]) / 3.0)) <= 0.25 {
+            continue;
+        }
+        let (a, b) = (cell(p[0].min(p[1]).min(p[2])), cell(p[0].max(p[1]).max(p[2])));
+        for x in a.x..=b.x {
+            for y in a.y..=b.y {
+                for z in a.z..=b.z {
+                    grid.entry(glam::IVec3::new(x, y, z)).or_default().push((p, at));
+                }
+            }
+        }
+    }
+    // the corner of the paint over `p`, the nearest one
+    let cover = |p: Vec3| -> Option<usize> {
+        let way = out(p);
+        let (from, to) = (p + way * UNDER_M[0], p + way * UNDER_M[1]);
+        let (a, b) = (cell(from.min(to)), cell(from.max(to)));
+        for x in a.x..=b.x {
+            for y in a.y..=b.y {
+                for z in a.z..=b.z {
+                    for (t, at) in grid.get(&glam::IVec3::new(x, y, z)).into_iter().flatten() {
+                        if segment_meets(from, to, *t) {
+                            return (0..3).min_by(|&i, &j| t[i].distance_squared(p).total_cmp(&t[j].distance_squared(p))).map(|k| at[k]);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    };
+    let found: Vec<(usize, usize)> = body.vertices.iter().zip(words.iter()).enumerate()
+        .filter(|(_, (v, _))| !(1..=8).contains(&((v.tag >> 16) & 0xff)))
+        .filter_map(|(i, (v, _))| cover(Vec3::from(v.pos)).map(|c| (i, c)))
+        .filter(|&(_, c)| words[c] != [0; DENT_WEIGHTS])
+        .collect();
+    let sunk: Vec<(usize, [u32; DENT_WEIGHTS])> = found.iter().map(|&(i, c)| (i, heavier(words[c], SINK))).collect();
+    for &(i, w) in &sunk {
+        words[i] = w;
+    }
+    sunk.len()
+}
+
+/// Whether the segment meets the triangle, from either side.
+fn segment_meets(from: Vec3, to: Vec3, t: [Vec3; 3]) -> bool {
+    let (d, e1, e2) = (to - from, t[1] - t[0], t[2] - t[0]);
+    let h = d.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let s = from - t[0];
+    let u = s.dot(h) / det;
+    let q = s.cross(e1);
+    let (v, along) = (d.dot(q) / det, e2.dot(q) / det);
+    u >= -1e-4 && v >= -1e-4 && u + v <= 1.0001 && (0.0..=1.0).contains(&along)
+}
+
+/// `w` with every weight `by` times as much. A weight holds at most `FULL`: what the strongest
+/// has past it goes into the weakest's place, on the same cage point.
+fn heavier(w: [u32; DENT_WEIGHTS], by: f64) -> [u32; DENT_WEIGHTS] {
+    let mut out = w;
+    let mut over = 0;
+    for (k, word) in w.iter().enumerate() {
+        let q = (f64::from(word >> 16) * by).round() as u32;
+        out[k] = word & 0xffff | q.min(FULL) << 16;
+        over += q.saturating_sub(FULL);
+    }
+    if over > 0 {
+        out[DENT_WEIGHTS - 1] = w[0] & 0xffff | over.min(FULL) << 16;
+    }
+    out
+}
+
 /// The words of a vertex at `p` that no cage file holds: the file's own weights there
 /// (scripts/assets/enhance-vehicles/bake_cages.py: the eight nearest cage points, ties by
 /// index, `((R - d) / (R d))^4` with R the ninth's distance), the `DENT_WEIGHTS` strongest
@@ -332,11 +433,15 @@ pub fn body_words(cage: &Cage, prims: &[[u32; 4]]) -> Result<Vec<[u32; DENT_WEIG
     Ok(map.iter().map(|&v| strongest(cage, v as usize)).collect())
 }
 
-/// A coarser level's words, from the finest level's (`words`, one a vertex of `finest`): the
-/// simplifier only picks among the finest level's vertices (vehicles.rs `far_body`), so each
-/// of `level`'s is one of them, and takes its weights. An error when one is not.
+/// A coarser level's words, from the finest level's (`words`, one a vertex of `finest`). Where
+/// the simplifier only picked among the finest level's vertices (vehicles.rs `far_body`), each
+/// of `level`'s is one of them and takes its weights. A level from a file of its own has others
+/// besides: a wheel's stays rigid, one in a finest vertex's place takes its weights, and any
+/// other the nearest finest vertex's (within `NEAR_M`; past that it does not move).
 pub fn level_words(finest: &[crate::AgentVertex], words: &[[u32; DENT_WEIGHTS]], level: &[crate::AgentVertex]) -> Result<Vec<[u32; DENT_WEIGHTS]>> {
     ensure!(finest.len() == words.len(), "{} words for {} vertices", words.len(), finest.len());
+    const NEAR_M: f32 = 0.25;
+    let turning = |v: &crate::AgentVertex| (1..=8).contains(&((v.tag >> 16) & 0xff));
     // the place and the part (a wheel's vertex is rigid where a panel's beside it is not)
     let key = |v: &crate::AgentVertex| (v.pos.map(f32::to_bits), v.tag);
     let mut found: HashMap<_, Option<[u32; DENT_WEIGHTS]>> = level.iter().map(|v| (key(v), None)).collect();
@@ -345,7 +450,41 @@ pub fn level_words(finest: &[crate::AgentVertex], words: &[[u32; DENT_WEIGHTS]],
             slot.get_or_insert(*w);
         }
     }
-    level.iter().map(|v| found[&key(v)].ok_or_else(|| anyhow::anyhow!("a vertex at {:?} is not the finest level's", v.pos))).collect()
+    let cell = |p: [f32; 3]| p.map(|x| (x / NEAR_M).floor() as i32);
+    // the finest level's panel vertices by place, made only when one is not found
+    let mut grid: Option<HashMap<[i32; 3], Vec<usize>>> = None;
+    let out = level.iter().map(|v| {
+        if let Some(w) = found[&key(v)] {
+            return w;
+        }
+        if turning(v) {
+            return [0; DENT_WEIGHTS];
+        }
+        let grid = grid.get_or_insert_with(|| {
+            let mut g: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
+            for (i, f) in finest.iter().enumerate().filter(|(_, f)| !turning(f)) {
+                g.entry(cell(f.pos)).or_default().push(i);
+            }
+            g
+        });
+        let at = Vec3::from(v.pos);
+        let c = cell(v.pos);
+        let mut best = (NEAR_M * NEAR_M, [0; DENT_WEIGHTS]);
+        for x in c[0] - 1..=c[0] + 1 {
+            for y in c[1] - 1..=c[1] + 1 {
+                for z in c[2] - 1..=c[2] + 1 {
+                    for &i in grid.get(&[x, y, z]).into_iter().flatten() {
+                        let d = Vec3::from(finest[i].pos).distance_squared(at);
+                        if d < best.0 {
+                            best = (d, words[i]);
+                        }
+                    }
+                }
+            }
+        }
+        best.1
+    });
+    Ok(out.collect())
 }
 
 /// How far each vertex moves with the drawn words (`strongest`) for cage offsets `moved`.
@@ -566,6 +705,7 @@ pub fn car_block(offsets: &[[f32; 3]], grads: &[[f32; 9]], tyres: &[WheelSolid; 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vehicles::unpack_normal_fine;
 
     fn cage_of(points: usize, words: Vec<u32>, prims: Vec<[u32; 3]>) -> Cage {
         Cage { glb_sha256: [0; 32], cage_sha256: [0; 32], primitives: prims, points: vec![[0.0; 3]; points], k: 8, words, rigid: 0 }
@@ -580,6 +720,17 @@ mod tests {
         assert_eq!(cook_to_cage(&prims, &cage_prims).unwrap(), vec![9, 0, 1, 2, 3, 4]);
         assert!(cook_to_cage(&[[7, 0, 0, 1]], &cage_prims).is_err(), "a primitive the cage lacks");
         assert!(cook_to_cage(&[[5, 0, 0, 2]], &cage_prims).is_err(), "a count that differs");
+    }
+
+    /// A level from a file of its own (another caliper, another seal) is still dented.
+    #[test]
+    fn a_coarse_level_with_vertices_of_its_own_still_takes_weights() {
+        let at = |x: f32, part: u32| crate::AgentVertex { pos: [x, 0.0, 0.0], tag: part << 16, ..Default::default() };
+        let finest = [at(0.0, 0), at(1.0, 0), at(2.0, 1)];
+        let words = [[1, 0, 0, 0], [2, 0, 0, 0], [3, 0, 0, 0]];
+        let level = [at(1.0, 0), at(0.05, 0), at(2.01, 1), at(1.0, 9), at(5.0, 0)];
+        let got: Vec<u32> = level_words(&finest, &words, &level).unwrap().iter().map(|w| w[0]).collect();
+        assert_eq!(got, vec![2, 1, 0, 2, 0]);
     }
 
     #[test]
@@ -652,7 +803,8 @@ mod tests {
     }
 
     /// Every caged body (fleet-v4 and the studio cars), every level of detail: each cooked vertex
-    /// finds its cage vertex, at exactly the cage's rest position; a wheel's vertices are rigid;
+    /// finds its cage vertex, at exactly the cage's rest position (the driver's seat that far drawn
+    /// to the wheel, seat_slide.rs); a wheel's vertices are rigid;
     /// every other vertex's four weights make a full set. And through the library: the studio
     /// compactHatchSport's compacted levels keep each vertex's weights. Skipped (with a line) when
     /// the cages are not fetched.
@@ -699,7 +851,9 @@ mod tests {
                         let rest = rest_vertices(&glb).unwrap();
                         let words = body_words(&cage, &body.prims).unwrap();
                         for (i, (v, &c)) in body.vertices.iter().zip(&map).enumerate() {
-                            assert_eq!(v.pos, rest.positions[c as usize], "{} level {k}: cooked vertex {i} is not cage vertex {c}", l.url);
+                            let at = rest.positions[c as usize];
+                            let slid = Vec3::from(v.pos).distance(Vec3::from(at) + body.seat_slide) < 1e-5;
+                            assert!(v.pos == at || slid, "{} level {k}: cooked vertex {i} at {:?} is not cage vertex {c} at {at:?}", l.url, v.pos);
                             let part = (v.tag >> 16) & 0xff;
                             let sum: u32 = words[i].iter().map(|w| w >> 16).sum();
                             if (1..=8).contains(&part) {
@@ -734,6 +888,7 @@ mod tests {
             let (mut cooked, mut words) = (cooked.clone(), body_words(&cage_list[k], &cooked.prims).unwrap());
             if k < 2 {
                 split_long(&mut cooked, &mut words, &cage_list[0].points, SPLIT_M);
+                sink_inner(&cooked, &mut words);
             }
             let mut at: HashMap<[u32; 3], Vec<usize>> = HashMap::new();
             for (i, v) in cooked.vertices.iter().enumerate() {
@@ -837,6 +992,28 @@ mod tests {
                                 assert!(there.distance(p(&body, 3 * tri + k as u32)) < 1e-5, "{url}: triangle {tri}");
                             }
                         }
+                        // every piece faces as its parent, keeps its material and marks, and its corners'
+                        // normals and coordinates lie between the parent's
+                        for &c in &cuts {
+                            let (tri, parent, at) = cut_at(c);
+                            let corners = |b: &crate::vehicles::CookedBody, i: u32| [0, 1, 2].map(|k| b.vertices[b.opaque[(i + k) as usize] as usize]);
+                            let (old, new) = (corners(&whole, parent), corners(&body, 3 * tri));
+                            let face = |v: [crate::AgentVertex; 3]| (Vec3::from(v[1].pos) - Vec3::from(v[0].pos)).cross(Vec3::from(v[2].pos) - Vec3::from(v[0].pos)).normalize_or_zero();
+                            let cross = |v: [crate::AgentVertex; 3]| (Vec3::from(v[1].pos) - Vec3::from(v[0].pos)).cross(Vec3::from(v[2].pos) - Vec3::from(v[0].pos));
+                            assert!(cross(new).length() < 1e-5 || face(new).dot(face(old)) > 0.999, "{url}: triangle {tri} faces another way: {:?} of {:?}", new.map(|v| v.pos), old.map(|v| v.pos));
+                            for (v, w) in new.iter().zip(at) {
+                                assert!(old.iter().all(|o| o.tag == v.tag), "{url}: triangle {tri}: material or marks");
+                                let mean = (0..3).fold(Vec3::ZERO, |n, j| n + unpack_normal_fine(old[j].normal) * w[j]).normalize_or_zero();
+                                let angle = unpack_normal_fine(v.normal).angle_between(mean).to_degrees();
+                                // (halving in steps and a mean of unit normals differ on a sharply curved parent)
+                                let spread = (0..3).map(|j| unpack_normal_fine(old[j].normal).angle_between(unpack_normal_fine(old[(j + 1) % 3].normal)).to_degrees()).fold(0.0, f32::max);
+                                assert!(angle < 1.5 + 0.1 * spread, "{url}: triangle {tri}: normal {angle} degrees off");
+                                for k in 0..2 {
+                                    let want: f32 = (0..3).map(|j| f32::from(old[j].uv[k]) * w[j]).sum();
+                                    assert!((f32::from(v.uv[k]) - want).abs() <= 8.0, "{url}: triangle {tri}: uv {} for {want}", v.uv[k]);
+                                }
+                            }
+                        }
                         let n = |b: &crate::vehicles::CookedBody| (b.opaque.len() + b.glass.len()) / 3;
                         format!("cut {url}: {} -> {} triangles, longest {was:.2} -> {is:.2} m; weights {off:.4} mm off the file's", n(&whole), n(&body))
                     })
@@ -847,6 +1024,159 @@ mod tests {
         assert_eq!(lines.len(), 15); // with the box truck and the delivery van
         for l in &lines {
             eprintln!("{l}");
+        }
+    }
+
+    /// (`vehicles::mend_normals`) The delivery van's black shards: triangles whose corner
+    /// normals lie on both sides of their face. Its file has them; none is left after the
+    /// mend, nor after the cuts, and no corner moves. Skipped when the body is not fetched.
+    #[test]
+    fn dent_stream_bodies_have_no_triangle_with_normals_on_both_sides() {
+        use crate::catalog::AgentsJs;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let mut studio = AgentsJs::load_fleet(true).unwrap();
+        studio.apply_studio_cars().unwrap();
+        let lamps = crate::vehicles::LampColours::from_js(&studio);
+        let mixed = |b: &crate::vehicles::CookedBody| {
+            b.opaque
+                .chunks_exact(3)
+                .filter(|t| {
+                    let v = [0, 1, 2].map(|k| b.vertices[t[k] as usize]);
+                    let p = v.map(|v| Vec3::from(v.pos));
+                    let face = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+                    let back = v.iter().filter(|v| unpack_normal_fine(v.normal).dot(face) < 0.0).count();
+                    !(1..=8).contains(&((v[0].tag >> 16) & 0xff)) && (back == 1 || back == 2)
+                })
+                .count()
+        };
+        for id in ["deliveryVan", "sedan"] {
+            let l = &studio.vehicles[id].lods[0];
+            let Ok(glb) = crate::catalog::read_verified(&repo, &l.asset()) else {
+                eprintln!("{id} is not fetched; skipped");
+                continue;
+            };
+            let mut body = crate::vehicles::cook_body_opts(&glb, &lamps, true, true).unwrap();
+            let corners = |b: &crate::vehicles::CookedBody| b.opaque.iter().map(|&i| b.vertices[i as usize].pos).collect::<Vec<_>>();
+            let (was, at) = (mixed(&body), corners(&body));
+            let added = crate::vehicles::mend_normals(&mut body);
+            let is = mixed(&body);
+            assert!(corners(&body) == at, "{id}: a corner moved");
+            let points = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [2.0, 0.0, 0.0]];
+            let mut words = vec![[FULL << 16, 0, 0, 0]; body.vertices.len()];
+            split_long(&mut body, &mut words, &points, SPLIT_M);
+            eprintln!("{id}: {was} mixed triangles, {is} after the mend ({added} vertices added), {} after the cuts", mixed(&body));
+            assert!(id != "deliveryVan" || was > 0, "the fault this mends is gone from the file");
+            assert_eq!((is, mixed(&body)), (0, 0), "{id}");
+        }
+    }
+
+    /// Per pixel of one view: 0 other, 1 paint facing the eye, 2 paint facing away, 3 paint
+    /// facing away with eye-facing paint within 5 mm behind it (the dark shard).
+    fn paint_seen(b: &crate::vehicles::CookedBody, eye: Vec3) -> Vec<u8> {
+        const W: usize = 800;
+        const H: usize = 650;
+        let paint: Vec<bool> = b.material_names.iter().map(|n| n.starts_with("VehiclePaint") || n.starts_with("VehicleLivery")).collect();
+        let middle = (Vec3::from(b.min) + Vec3::from(b.max)) * 0.5;
+        let f = (middle - eye).normalize();
+        let r = f.cross(Vec3::Y).normalize();
+        let u = r.cross(f);
+        // the body's bounding sphere fills the height
+        let radius = (Vec3::from(b.max) - middle).length();
+        let fl = H as f32 * 0.5 * (middle - eye).length() / radius;
+        // every pixel a triangle covers, with its depth along the ray
+        let raster = |p: [Vec3; 3], hit: &mut dyn FnMut(usize, f32)| {
+            let s = p.map(|p| {
+                let z = (p - eye).dot(f);
+                (W as f32 / 2.0 + (p - eye).dot(r) / z * fl, H as f32 / 2.0 - (p - eye).dot(u) / z * fl, z)
+            });
+            let area = (s[1].0 - s[0].0) * (s[2].1 - s[0].1) - (s[2].0 - s[0].0) * (s[1].1 - s[0].1);
+            if area.abs() < 1e-9 || s.iter().any(|s| s.2 < 0.1) {
+                return;
+            }
+            let low = |a: f32| a.floor().max(0.0) as usize;
+            for y in low(s[0].1.min(s[1].1).min(s[2].1))..low(s[0].1.max(s[1].1).max(s[2].1) + 1.0).min(H) {
+                for x in low(s[0].0.min(s[1].0).min(s[2].0))..low(s[0].0.max(s[1].0).max(s[2].0) + 1.0).min(W) {
+                    let q = (x as f32 + 0.5, y as f32 + 0.5);
+                    let e = |a: usize, c: usize| ((s[a].0 - q.0) * (s[c].1 - q.1) - (s[c].0 - q.0) * (s[a].1 - q.1)) / area;
+                    let l = [e(1, 2), e(2, 0), e(0, 1)];
+                    if l.iter().all(|&v| v >= -1e-5) {
+                        hit(y * W + x, 1.0 / (l[0] / s[0].2 + l[1] / s[1].2 + l[2] / s[2].2));
+                    }
+                }
+            }
+        };
+        let corners = |t: &[u32]| [0, 1, 2].map(|k| Vec3::from(b.vertices[t[k] as usize].pos));
+        // two nearest of each pixel: (depth, paint, faces the eye)
+        let mut hits = vec![[(f32::MAX, false, false); 2]; W * H];
+        for t in b.opaque.chunks_exact(3) {
+            let p = corners(t);
+            let n = t.iter().fold(Vec3::ZERO, |s, &i| s + unpack_normal_fine(b.vertices[i as usize].normal));
+            let is_paint = paint[(b.vertices[t[0] as usize].tag & 0xffff) as usize];
+            let faces = n.dot(eye - (p[0] + p[1] + p[2]) / 3.0) >= 0.0;
+            raster(p, &mut |i, z| {
+                let px = &mut hits[i];
+                if z < px[0].0 {
+                    px[1] = px[0];
+                    px[0] = (z, is_paint, faces);
+                } else if z < px[1].0 {
+                    px[1] = (z, is_paint, faces);
+                }
+            });
+        }
+        // what lies behind a window is the cabin, not the skin
+        let mut glass = vec![f32::MAX; W * H];
+        for t in b.glass.chunks_exact(3) {
+            raster(corners(t), &mut |i, z| glass[i] = glass[i].min(z));
+        }
+        hits.iter().enumerate()
+            .map(|(i, [a, b])| match (a.1, a.2) {
+                _ if glass[i] < a.0 => 0,
+                (false, _) => 0,
+                (true, true) => 1,
+                (true, false) if b.1 && b.2 && b.0 - a.0 < 0.005 => 3,
+                (true, false) => 2,
+            })
+            .collect()
+    }
+
+    /// (`vehicles::hide_inner_paint`) The delivery van's dark shards: its inner paint sheet lies
+    /// through, or flush under, the outer skin. Every body is looked at from six places: the
+    /// van's dark rays go (4746 -> 9 of 405,381 on the skin at level 0), and on no body does
+    /// the mend open the skin past 0.2% of its rays. Skipped where a body is not fetched.
+    #[test]
+    fn inner_paint_does_not_lie_through_the_skin() {
+        use crate::catalog::AgentsJs;
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let mut js = AgentsJs::load_fleet(true).unwrap();
+        js.apply_studio_cars().unwrap();
+        let lamps = crate::vehicles::LampColours::from_js(&js);
+        let eyes = [[3.3, 1.75, 6.2], [-3.3, 1.75, 6.2], [3.3, 1.75, -6.2], [-3.3, 1.75, -6.2], [0.0, 1.7, 8.0], [7.0, 1.7, 0.0]].map(Vec3::from);
+        for (id, spec) in &js.vehicles {
+            for (level, l) in spec.lods.iter().take(2).enumerate() {
+                let Ok(glb) = crate::catalog::read_verified(&repo, &l.asset()) else {
+                    eprintln!("{id} level {level} is not fetched; skipped");
+                    continue;
+                };
+                let mut body = crate::vehicles::cook_body_opts(&glb, &lamps, true, true).unwrap();
+                crate::vehicles::mend_normals(&mut body);
+                let was: Vec<_> = eyes.iter().map(|&e| paint_seen(&body, e)).collect();
+                let count = body.opaque.len();
+                let hidden = crate::vehicles::hide_inner_paint(&mut body);
+                assert_eq!(body.opaque.len(), count, "{id}: the triangle list must keep its places");
+                let is: Vec<_> = eyes.iter().map(|&e| paint_seen(&body, e)).collect();
+                let of = |v: &[Vec<u8>], k: u8| v.iter().flatten().filter(|&&p| p == k).count();
+                // a ray that met paint turned to it and now meets no paint at all
+                let holes = was.iter().flatten().zip(is.iter().flatten()).filter(|(a, b)| **a == 1 && **b == 0).count();
+                let (before, after, skin) = (of(&was, 3), of(&is, 3), of(&was, 1));
+                eprintln!("inner paint {id} level {level}: dark within 5 mm {before} -> {after} rays ({skin} on the skin), {holes} opened, {hidden} triangles hidden");
+                assert!(holes * 500 <= skin, "{id} level {level}: {holes} rays see through where the skin was");
+                // (a few rays of noise at sheet edges: the exotic coupe's 1 -> 9)
+                assert!(after <= before + 10, "{id} level {level}: {before} -> {after}");
+                if id == "deliveryVan" && level == 0 {
+                    assert!(before > 1000, "the fault this mends is gone from the file");
+                    assert!(after * 50 < before, "{after} of {before} dark rays left");
+                }
+            }
         }
     }
 }

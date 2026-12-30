@@ -42,9 +42,9 @@ pub fn wreck_crush_m(model: TrafficModel) -> f64 {
 impl Crash {
     /// None: the dents leave the driving alone.
     pub fn of(dents: &[Dent], model: TrafficModel, spec: &VehicleSpec) -> Option<Self> {
-        let set = spec.settings.as_ref()?;
+        let set = &spec.settings;
         let behind = matches!(set.car, Car::MidEngineCoupe | Car::CityBus);
-        let into_engine = |d: &&Dent| d.inward.z.abs() > d.inward.x.abs() && (d.inward.z > 0.0) == behind;
+        let into_engine = |d: &&Dent| d.energy_j > 0.0 && d.inward.z.abs() > d.inward.x.abs() && (d.inward.z > 0.0) == behind;
         let crush = dents.iter().filter(into_engine).map(|d| d.depth_m).fold(0.0, f64::max);
         let [from, to] = set.crash_power_crush.map(|share| share * wreck_crush_m(model));
         let power = 1.0 - ((crush - from) / (to - from)).clamp(0.0, 1.0);
@@ -62,10 +62,11 @@ impl Crash {
 impl Vehicle {
     /// Drive by what the car's crash record says, if it or the settings changed.
     pub(crate) fn follow_crash(&mut self, record: Option<&DamageRecord>, model: TrafficModel) {
-        let on = self.spec.settings.is_some_and(|s| s.crash_drive);
+        let on = self.spec.settings.crash_drive;
         let at = record.filter(|_| on).map(|r| (r.rev, settings::revision()));
         if at != self.crash.at {
-            let crash = at.and(record).and_then(|r| Crash::of(&r.dents, model, &self.spec));
+            // (a skin of the moment, which has no energy, is no damage)
+            let crash = at.and(record).and_then(|r| Crash::of(&r.dents.iter().filter(|d| d.energy_j > 0.0).copied().collect::<Vec<_>>(), model, &self.spec));
             if crash != self.crash.crash {
                 eprintln!("crash: {model:?} drives with {crash:?}");
             }

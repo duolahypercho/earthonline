@@ -36,6 +36,8 @@ struct LfLight {
     pad: f32,
 };
 
+// car-beam-fns
+
 @group(0) @binding(0) var<uniform> look: Look;
 @group(0) @binding(1) var<uniform> skyu: Sky;
 @group(0) @binding(2) var<storage, read> lf_lights: array<LfLight>;
@@ -490,7 +492,8 @@ fn lf_light(index: u32, li: LfLight, p: vec3<f32>, to_eye: vec3<f32>, t_eye: f32
         let hl = normalize(vec2<f32>(lt.x, lt.z) + vec2<f32>(1e-6, 0.0));
         let ha = normalize(vec2<f32>(li.dir.x, li.dir.z) + vec2<f32>(1e-6, 0.0));
         shape = vert * smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
-        if (TRUE_SOURCES) {
+        // car-beam-site: shape = car_beam_toward(-lt, li.dir, li.cos_outer, li.cos_inner, li.size, 100.0);
+        if (TRUE_SOURCES && li.size < 0.5) {
             shape = sf_head_lamp_shape(-lt, li.dir); // (head_lamp.rs) the rule's beam
         }
     } else if (li.kind == LF_SHOP_KIND) {

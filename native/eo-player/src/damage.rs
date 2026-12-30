@@ -11,7 +11,9 @@
 //!   the contact before the step and `k` the pair's inverse effective mass there (both bodies'
 //!   mass and world inertia), the impulse takes `P u - k P^2 / 2` out of the pair's kinetic
 //!   energy: for one impulse `P = (1 + e) u / k` that is `(1 - e^2) u^2 / 2k`, the textbook
-//!   loss. Friction's work is not counted (the record is the crush along the normal), nor a
+//!   loss. The rebound stops at the surfaces' restitution. The solver can push overlapping
+//!   bodies apart faster, but that correction returns no energy from the bumper.
+//!   Friction's work is not counted (the record is the crush along the normal), nor a
 //!   step closing slower than `PRESS_SPEED_MPS` (two cars pressing, not striking). Between
 //!   authoritative worlds (the server's peer contact, `vehicle::resolve_peer_contact_hit`) the
 //!   same quantity comes straight from the impulse it applies.
@@ -401,6 +403,9 @@ pub struct DamageBook {
     pub(crate) as_it_folds: bool,
     /// How many of a car's newest dents are still folding.
     folding: BTreeMap<u64, usize>,
+    /// How many of a car's last dents are its skin of this step (`Crumple::skins`), after those
+    /// still folding, and how deep each was.
+    skinned: BTreeMap<u64, Vec<f64>>,
 }
 
 impl DamageBook {
@@ -510,7 +515,7 @@ impl DamageBook {
 
     /// The dents `key`'s front stands at: those still folding are the crash's own.
     pub fn settled(&self, key: u64) -> &[Dent] {
-        let folding = self.folding.get(&key).copied().unwrap_or(0);
+        let folding = self.folding.get(&key).copied().unwrap_or(0) + self.skinned.get(&key).map_or(0, Vec::len);
         self.get(key).map_or(&[], |r| &r.dents[..r.dents.len().saturating_sub(folding)])
     }
 
@@ -578,6 +583,46 @@ impl DamageBook {
                 energy_j: share,
                 width_m: step.width_m,
             });
+        }
+    }
+
+    /// Take the last step's skins off the records: before anything reads or adds a dent.
+    pub(crate) fn unskin(&mut self) -> BTreeMap<u64, Vec<f64>> {
+        let was = std::mem::take(&mut self.skinned);
+        for (key, depths) in &was {
+            if let Some(r) = self.cars.get_mut(key) {
+                r.dents.truncate(r.dents.len().saturating_sub(depths.len()));
+            }
+        }
+        was
+    }
+
+    /// Lay this step's skins on, each springing back no faster than `SKIN_BACK_M` a step.
+    pub(crate) fn skin(&mut self, was: BTreeMap<u64, Vec<f64>>, skins: BTreeMap<u64, Vec<Dent>>, tick: u32) {
+        for (&key, dents) in &skins {
+            let before = was.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+            let r = self.record(key, 0.0, tick);
+            let room = dents.len().min(MAX_DENTS_PER_CAR.saturating_sub(r.dents.len()));
+            let mut depths = vec![];
+            for (i, mut d) in dents.iter().copied().take(room).enumerate() {
+                d.depth_m = d.depth_m.max(before.get(i).map_or(0.0, |was| was - SKIN_BACK_M));
+                depths.push(d.depth_m);
+                r.dents.push(d);
+            }
+            let changed = depths.len() != before.len() || depths.iter().zip(before).any(|(a, b)| (a - b).abs() > 5e-4);
+            if changed {
+                r.rev = r.rev.wrapping_add(1);
+                r.touched = tick;
+            }
+            if !depths.is_empty() {
+                self.skinned.insert(key, depths);
+            }
+        }
+        // a skin that has sprung back shows: its car's record changes once more
+        for key in was.keys().filter(|k| !skins.contains_key(k)) {
+            if let Some(r) = self.cars.get_mut(key) {
+                r.rev = r.rev.wrapping_add(1);
+            }
         }
     }
 
@@ -778,6 +823,9 @@ impl Default for CarDamage {
     }
 }
 
+/// The fastest a skin springs back, m a step (a third of a metre in half a second).
+const SKIN_BACK_M: f64 = 0.012;
+
 impl CarDamage {
     pub fn mode(&self) -> DamageMode {
         self.mode
@@ -873,6 +921,22 @@ impl CarDamage {
         self.taken.retain(|_, k| *k != key);
     }
 
+    /// Forget the player's cars `0..len` but `index`, whose record and names become car 0's.
+    pub(crate) fn keep_only_player_car(&mut self, index: usize, len: usize) {
+        (0..len).filter(|&k| k != index).for_each(|k| self.forget_player_car(k));
+        if index == 0 {
+            return;
+        }
+        let (from, to) = (PLAYER_KEY | index as u64, PLAYER_KEY);
+        if let Some(record) = self.book.repair(from) {
+            self.book.put(to, record);
+        }
+        if let Some(model) = self.adopted.remove(&from) {
+            self.adopted.insert(to, model);
+        }
+        self.taken.values_mut().filter(|k| **k == from).for_each(|k| *k = to);
+    }
+
     /// Take each named car's state before the step.
     pub(crate) fn before_step(&mut self, physics: &mut PhysicsWorld) {
         let (records, book, told) = (self.mode == DamageMode::Record, &self.book, &self.told);
@@ -920,13 +984,23 @@ impl CarDamage {
                 }
             }
         }
+        let mut skins: BTreeMap<u64, Vec<Dent>> = BTreeMap::new();
+        if self.mode == DamageMode::Record {
+            for (collider, dent) in self.crumple.skins(physics) {
+                if let Some(&key) = self.by_collider.get(&collider) {
+                    skins.entry(key).or_default().push(dent);
+                }
+            }
+        }
         self.named.clear();
         self.by_collider.clear();
         if self.mode == DamageMode::Record {
+            let was = self.book.unskin();
             for s in std::mem::take(&mut self.steps) {
                 self.book.feed(self.clock, &s);
             }
             self.book.settle(self.clock);
+            self.book.skin(was, skins, self.clock);
         }
         self.clock = self.clock.wrapping_add(1);
     }
@@ -935,6 +1009,23 @@ impl CarDamage {
     pub fn take_steps(&mut self) -> Vec<PairStep> {
         std::mem::take(&mut self.steps)
     }
+}
+
+/// Points outside this step's solver set may still carry the last step's
+/// impulse. Counting one twice makes a parting pair sound like another blow.
+pub(crate) fn solved_points(manifold: &ContactManifold) -> impl Iterator<Item = &rapier3d::parry::query::TrackedContact<ContactData>> {
+    manifold.data.solver_contacts.iter().filter_map(|c| manifold.points.get(c.contact_indices()[0] as usize))
+}
+
+/// Separate the work of restitution from the solver's positional correction.
+/// Keep the measured impulse itself for force and momentum reports.
+fn lost_energy(p: f64, u: f64, k: f64, a: &Collider, b: &Collider) -> f64 {
+    if u <= PRESS_SPEED_MPS || k <= 0.0 {
+        return 0.0;
+    }
+    let e = CoefficientCombineRule::combine(a.restitution(), b.restitution(), a.restitution_combine_rule(), b.restitution_combine_rule());
+    let physical = p.min((1.0 + f64::from(e)) * u / k);
+    (physical * u - 0.5 * k * physical * physical).max(0.0)
 }
 
 /// One contact pair's step, from Rapier's impulses after it and the bodies before it. `met`:
@@ -947,7 +1038,7 @@ fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Befor
     let mut normal = Vector::ZERO;
     let mut points: Vec<Vector> = Vec::new();
     for manifold in pair.solver_manifolds() {
-        for p in &manifold.points {
+        for p in solved_points(manifold) {
             let j = p.data.impulse;
             if !(j > 0.0) {
                 continue;
@@ -973,7 +1064,7 @@ fn measure(physics: &PhysicsWorld, pair: &ContactPair, (n1, s1): (&Named, &Befor
     let closing = (v1 - v2).dot(normal);
     let k = inverse_mass_at(&s1.mprops, com1, at, normal) + inverse_mass_at(&s2.mprops, com2, at, normal);
     let (p, u, k) = (f64::from(impulse), f64::from(closing), f64::from(k));
-    let energy = if u > PRESS_SPEED_MPS { (p * u - 0.5 * k * p * p).max(0.0) } else { 0.0 };
+    let energy = lost_energy(p, u, k, c1, physics.colliders.get(pair.collider2)?);
     // The width across the push: the contact points' spread along the level line across it.
     let up = Vector::Y;
     let across = normal.cross(up).try_normalize().unwrap_or(Vector::X);
@@ -1022,7 +1113,7 @@ fn measure_world(physics: &PhysicsWorld, pair: &ContactPair, (n, s): (&Named, &B
         if f64::from(on_car.y.abs()) > CARRY_COS {
             continue;
         }
-        for p in &manifold.points {
+        for p in solved_points(manifold) {
             let j = p.data.impulse;
             if !(j > 0.0) {
                 continue;
@@ -1050,7 +1141,7 @@ fn measure_world(physics: &PhysicsWorld, pair: &ContactPair, (n, s): (&Named, &B
     let slid = DVec3::from((-(v + push * closing)).to_array().map(f64::from)) * FIXED_STEP_S;
     let k = inverse_mass_at(&s.mprops, com, at, push);
     let (p, u, k) = (f64::from(impulse), f64::from(closing), f64::from(k));
-    let energy = if u > PRESS_SPEED_MPS { (p * u - 0.5 * k * p * p).max(0.0) } else { 0.0 };
+    let energy = lost_energy(p, u, k, c1, physics.colliders.get(pair.collider2)?);
     let across = push.cross(Vector::Y).try_normalize().unwrap_or(Vector::X);
     let (lo, hi) = points.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), q| (lo.min(q.dot(across)), hi.max(q.dot(across))));
     let b = physics.bodies.get(n.body)?;

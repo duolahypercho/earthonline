@@ -1511,6 +1511,8 @@ struct SceneState {
     built_set: HashSet<RtKey>,
     /// (`--reflected-city`) The far boxes past the detailed scene, for mirror rays alone.
     far_city: crate::reflected_city::FarCity,
+    /// (`--mirrored-windows`) Which building each geometry of a kit tile is.
+    windows: crate::mirrored_windows::Rows,
     table: RangeAlloc,
     /// The static TLAS instances as last built (key order).
     instances: Vec<RtKey>,
@@ -2522,6 +2524,7 @@ impl RtScene {
                 spatial: SpatialGrid::default(),
                 built_set: HashSet::new(),
                 far_city: Default::default(),
+                windows: Default::default(),
                 history_owners: None,
                 table: RangeAlloc::new(entries),
                 instances: vec![],
@@ -3666,11 +3669,17 @@ impl RtScene {
         }
     }
 
+    /// (`--mirrored-windows`) Which buildings the geometries of `key` are, before they are added.
+    pub(crate) fn set_windows(&self, key: RtKey, rows: Vec<((u32, u32), crate::mirrored_windows::Row)>) {
+        self.state.lock().unwrap().windows.set(key, rows);
+    }
+
     /// Forget a source (its BLAS leaves the TLAS at the next encode).
     pub fn remove(&self, key: RtKey) {
         let mut st = self.state.lock().unwrap();
         if let Some(old) = st.entries.remove(&key) {
             Self::retire(&mut st, key, old);
+            st.windows.forget(key);
             if let Some(cache) = &self.surface_cache {
                 cache.register(&self.queue, key, None);
             }
@@ -4162,6 +4171,7 @@ impl RtScene {
                 continue;
             }
             let geos = st.far_city.entries(*k, st.entries[k].geoms.iter().map(|g| [g.base_vertex, g.first_index, g.material, g.kind]).collect());
+            let geos = st.windows.entries(*k, geos);
             let n = geos.len() as u32;
             let Some(at) = st.table.alloc(n) else {
                 tables.push(None);

@@ -60,6 +60,8 @@ const POSITION: &str = "struct AgOut {\n    @builtin(position) clip: vec4<f32>,"
 const STEADY: &str = "struct AgOut {\n    @builtin(position) @invariant clip: vec4<f32>,";
 
 fn steady(src: String) -> String {
+    // (the velocity pass needs it too, so agents_draw.wgsl may declare it itself)
+    if src.contains(STEADY) { return src; }
     assert_eq!(src.matches(POSITION).count(), 1, "agents_draw.wgsl declares its position once");
     src.replacen(POSITION, STEADY, 1)
 }

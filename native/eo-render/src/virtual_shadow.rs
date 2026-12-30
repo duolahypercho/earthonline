@@ -875,7 +875,8 @@ mod tests {
                     let empty = |rows: &[[f32; 4]]| rows.iter().all(|r| *r == [0.; 4]);
                     let table = look::LX_VSM..look::LX_VSM + TABLE_ROWS;
                     let glass_at = table.end..table.end + glass.len();
-                    let open_at = glass_at.end..glass_at.end + openings.len();
+                    assert_eq!(glass_at.end, look::LX_OPTICS);
+                    let open_at = glass_at.end + 1..glass_at.end + 1 + openings.len();
                     assert_eq!((open_at.end, open_at.end + CLIP_ROWS), (look::LX_CLIP, look::LX_LEN));
                     assert_eq!(lx[table.clone()], if regional { [[0.; 4]; TABLE_ROWS] } else { plan.table });
                     if real_windows && !regional {

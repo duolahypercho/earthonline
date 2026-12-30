@@ -1,5 +1,6 @@
-//! The driving settings read from `data/vehicles.json`: with the table as it ships, every car
-//! is what it was when its numbers were constants in the source, bit for bit.
+//! Compare the normal vehicle model against the per-car handling recorded at
+//! 5eab7b9b8 with the driving preset on and the same tire rounding on every
+//! platform. Wire model 0 uses the sedan's reference.
 use eo_data::material_live::Fields;
 use eo_data::material_record::Value;
 use eo_player::traffic_contact::TrafficModel;
@@ -8,6 +9,17 @@ use eo_player::vehicle::{Vehicle, VehicleConfig, VehicleModel, VehicleSpec};
 use eo_player::{BuildingSet, CollisionWorld, GroundProvider, Player, StepInput, SurfaceMesh, TileKey, WeatherPhysics};
 use glam::DVec3;
 use std::sync::{Arc, Mutex, MutexGuard};
+
+#[path = "vehicle_settings/boxed.rs"]
+mod boxed;
+#[path = "vehicle_settings/contact.rs"]
+mod contact;
+#[path = "vehicle_settings/marks.rs"]
+mod marks;
+#[path = "vehicle_settings/stuck.rs"]
+mod stuck;
+#[path = "vehicle_settings/performance.rs"]
+mod performance;
 
 /// The settings are the process's: a test that edits them, or reads what one edits, waits
 /// here, and leaves them as the table has them, also when it fails.
@@ -75,7 +87,7 @@ fn drive(model: VehicleModel) -> Vec<f64> {
     player.enter_vehicle(i);
     let mut out = vec![];
     for tick in 0..720 {
-        let mut input = StepInput::default();
+        let mut input = StepInput { gamepad: true, ..Default::default() };
         match tick {
             0..60 => input.handbrake = true,
             60..260 => input.throttle = 1.0,
@@ -109,7 +121,7 @@ fn drive(model: VehicleModel) -> Vec<f64> {
 }
 
 #[test]
-fn stock_vehicle_settings_are_the_old_constants_bit_for_bit() {
+fn stock_vehicle_settings_match_the_driving_preset_bit_for_bit() {
     let _lock = settings_lock();
     let mut got = vec![];
     for model in PLAYABLE {
@@ -121,50 +133,45 @@ fn stock_vehicle_settings_are_the_old_constants_bit_for_bit() {
 }
 
 #[test]
-fn stock_vehicles_drive_as_the_old_constants_did_bit_for_bit() {
+fn stock_vehicles_drive_like_the_driving_preset_bit_for_bit() {
     let _lock = settings_lock();
+    // Replay the original calibration. The road tests check the production
+    // anti-roll bars and steering return times independently.
+    settings::edit("vehicle/sedan", &Fields::from([
+        ("own_steer_s".into(), Value::Vector(vec![0.1, 0.14, 0.04])),
+        ("own_anti_roll".into(), Value::Vector(vec![0.65, 0.25, 0.6, 0.85])),
+    ])).unwrap();
     let got = PLAYABLE.map(|m| hash(drive(m)));
     assert_eq!(got, DRIVES, "{got:#x?}");
 }
 
-/// The traffic cars were the sedan or the van scaled to their own curb mass, which left them
-/// that car's mass centre and inertia (a bus turned like a van until its route gave it its own).
+/// Each traffic car keeps the recorded handling, mass and axle shares, including
+/// cars that use the same engine but different suspension or steering.
 #[test]
-fn stock_traffic_cars_have_the_old_masses_axles_and_drive() {
+fn stock_traffic_cars_keep_their_masses_axles_and_drive() {
     let _lock = settings_lock();
     use TrafficModel::*;
-    let base = |model| VehicleConfig { model, ..Default::default() }.spec();
-    let (sedan, van) = (base(VehicleModel::Sedan), base(VehicleModel::DeliveryVan));
-    for (model, base, curb_lb, front_torque) in [
-        (Wagon, sedan, 3770., 0.5),
-        (Coupe, sedan, 2815., 0.0),
-        (MidEngineCoupe, sedan, 3199., 0.0),
-        (CompactSuv, sedan, 3542., 1.0),
-        (FullSizeSuv, van, 5534., 0.0),
-        (Minivan, sedan, 3457., 1.0),
-        (Pickup, van, 4465., 0.0),
-        (Taxi, sedan, 3668., 1.0),
-        (PatrolSedan, sedan, 4371., 0.5),
-        (PatrolSuv, sedan, 4672., 0.5),
-        (BoxTruck, van, 8800., 0.0),
-        (CityBus, van, 27730., 0.0),
-    ] {
+    settings::set_own_drive(true);
+    let vehicles = [
+        (Wagon, 3770., 0.5),
+        (Coupe, 2815., 0.0),
+        (MidEngineCoupe, 3199., 0.0),
+        (CompactSuv, 3542., 1.0),
+        (FullSizeSuv, 5534., 0.0),
+        (Minivan, 3457., 1.0),
+        (Pickup, 4465., 0.0),
+        (Taxi, 3668., 1.0),
+        (PatrolSedan, 4371., 0.5),
+        (PatrolSuv, 4672., 0.5),
+        (BoxTruck, 8800., 0.0),
+        (CityBus, 27730., 0.0),
+    ];
+    for ((model, curb_lb, front_torque), expected) in vehicles.into_iter().zip(TRAFFIC) {
         let car = model.reference();
         let set = settings::of(model.car());
-        let ratio = curb_lb * 0.453_592_37 / base.curb_mass_kg;
-        let mut old = base;
-        old.mass_kg *= ratio;
-        old.curb_mass_kg *= ratio;
-        old.rolling_resistance_n *= ratio;
-        old.engine_brake_force_n *= ratio;
-        old.max_suspension_force *= ratio;
-        old.com_offset_z = base.rear_axle_z + set.front_share * base.wheelbase;
-        old.pitch_inertia *= ratio;
-        old.yaw_inertia *= ratio;
-        old.roll_inertia *= ratio;
-        for (i, (a, b)) in spec_values(&car).into_iter().zip(spec_values(&old)).enumerate() {
-            assert!((a - b).abs() <= 1e-12 * b.abs().max(1.0), "{model:?} value {i}: {a}, was {b}");
-        }
+        assert_eq!(hash(spec_values(&car)), expected, "{model:?}");
+        assert_eq!(car.curb_mass_kg, curb_lb * 0.453_592_37, "{model:?}");
+        assert!((car.com_offset_z - (car.rear_axle_z + set.front_share * car.wheelbase)).abs() < 1e-12, "{model:?}");
         assert_eq!(set.front_torque_share, front_torque, "{model:?}");
     }
     let share = |m: TrafficModel| settings::of(m.car()).front_share;
@@ -182,6 +189,8 @@ fn number(name: &str, v: f64) -> Fields {
 fn an_edit_of_every_car_keeps_the_launch_lines_switches() {
     let _settings = settings_lock();
     let now = || settings::of(settings::Car::Sedan);
+    // (the launch line is remembered for the whole run: another test may have asked for folding cars)
+    settings::set_crash_crumple(false);
     settings::set_own_drive(true);
     settings::replace(settings::ALL, &number("crash_crumple", 1.0)).unwrap();
     assert!(now().crash_crumple && now().own_drive);
@@ -308,7 +317,7 @@ fn on_ground(ground: Arc<dyn GroundProvider>, edits: &[(&str, f64)], speed: f64)
 /// Brake hard from 25 m/s with the rack at `steer`: metres to a stop, metres aside, and the
 /// furthest a front wheel got from rolling.
 fn stop(edits: &[(&str, f64)], steer: f64) -> (f64, f64, f64) {
-    stop_from(on_the_flat(edits, 25.0), steer)
+    stop_from(on_ground(Arc::new(Paved), edits, 25.0), steer)
 }
 
 fn stop_from((mut world, mut car): (CollisionWorld, Vehicle), steer: f64) -> (f64, f64, f64) {
@@ -338,6 +347,21 @@ fn bare_ground_holds_a_car_less_than_the_street() {
     eprintln!("stop from 25 m/s: street {street:.1} m then {still:.1} m, bare ground {ground:.1} m then {soft:.1} m");
     assert!((ground / street - 1.0).abs() < 0.03 && (still - street).abs() < 0.01, "{ground} {street} {still}");
     assert!((soft / ground - 2.0).abs() < 0.3, "half the grip, twice as far: {soft} m, {ground} m");
+}
+
+#[test]
+fn lateral_slide_telemetry_tracks_the_road_even_when_the_wheels_roll() {
+    let _lock = settings_lock();
+    let (mut world, mut car) = on_ground(Arc::new(Paved), &[("tyre_slip", 1.0)], 15.0);
+    for across in [0.0f32, 10.0, -10.0, 0.0] {
+        world.physics.bodies[car.body].set_linvel([across, 0.0, 15.0].into(), true);
+        car.pre_step(&mut world, 0.0, 0.0, 0.0, false, true);
+        let t = car.telemetry(&world);
+        assert!(t.wheels.iter().all(|w| w.on_ground && w.slip_mps == 0.0));
+        for w in t.wheels {
+            assert!((w.lateral_slide_mps.abs() - f64::from(across.abs())).abs() < 0.1, "{across}: {w:?}");
+        }
+    }
 }
 
 /// Antilock brakes hold the tyres at their peak, so the sliding tyre changes little with them.
@@ -557,14 +581,20 @@ fn a_new_gearbox_torque_curve_and_steering_curve_take_effect() {
 }
 
 const SPECS: [u64; 21] = [
-    0xda5efe009e14a116, 0xda5efe009e14a116, 0xda5efe009e14a116, 0xb4ee2ac5d5ff2dc8,
-    0x237877ba1a7c63dd, 0x8a25b3139447169b, 0xd0250df6b6454da8, 0xa3472ba2f5e37cbd,
-    0x1ffc7e43ca03f75a, 0x50894629ce459c4d, 0x12dbec5d3b990962, 0x21c61a1b496b7076,
-    0xb4ee2ac5d5ff2dc8, 0x237877ba1a7c63dd, 0x8a25b3139447169b, 0xd0250df6b6454da8,
+    0x40c108cf6027e944, 0x56516fa722459038, 0x5fa8411eb35ac0f9, 0x40c108cf6027e944,
+    0x56516fa722459038, 0x5fa8411eb35ac0f9, 0xd0250df6b6454da8, 0xa3472ba2f5e37cbd,
+    0x1ffc7e43ca03f75a, 0xa9fa3421fc40a658, 0xea31e8a50659d226, 0xee1468a88e16598d,
+    0xf377ae5fec2f1930, 0x9a06c7c57ec8741d, 0xcdc24b59b7ecca07, 0xd0250df6b6454da8,
     0xa3472ba2f5e37cbd, 0x1ffc7e43ca03f75a, 0xcaed4d32294b1900, 0x8be4bff0a946d88a,
     0xd3ff527f9f53c9eb,
 ];
 const DRIVES: [u64; 7] = [
-    0xb21e0e804b6a2b5c, 0x9c88157e263ee595, 0xe72118cf68f40f95, 0xbedc05675e9008a1,
-    0x9c88157e263ee595, 0xe72118cf68f40f95, 0xf73fd38f6772a49a,
+    0x1348fed4da68fb88, 0x1348fed4da68fb88, 0x62f2b49350180543, 0xf7eed1405475e670,
+    0xf74f180c72a9b7cc, 0x62f2b49350180543, 0x1928be5ab02307b3,
+];
+// Traffic uses its own engines in play. Recorded at 5eab7b9b8 with the play switches.
+const TRAFFIC: [u64; 12] = [
+    0xddd066cd4df7affc, 0xf04a8c7d020a2efe, 0xadd8b1c4f567f2e9, 0xb6ed23d7c9bad4a0,
+    0x80b534bad2911bb3, 0xd41739072ca6c3a6, 0x72277c0184f9b20e, 0x258ac37c9facb73a,
+    0xd8f32a73064a9dd4, 0xedf6c3f6701addf0, 0x25628d567c256c21, 0xd4d76380d0f861ce,
 ];

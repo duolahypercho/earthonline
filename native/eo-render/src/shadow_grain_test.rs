@@ -251,7 +251,7 @@ fn sensor_constants_are_the_cameras_and_the_night_meters() {
     // frames a second. The night meter shows its illuminance at its adapted
     // key: EV100 on the incident scale (ISO 2720, C = 250 lx s), at the
     // exposure the meter solves for the cinematic display.
-    let shutter = f64::from(crate::motion_blur::DEFAULT_SHUTTER_SCALE) / 24.;
+    let shutter = f64::from(crate::motion_blur::SHUTTER_OPEN_SHARE) / 24.;
     let ev = night::NIGHT_METER_LUX / night::meter_key_scale() * 100. / eo_look::phys::METER_C;
     assert!((ev.log2() - 2.52).abs() < 0.01, "the night meter's EV100 is {}", ev.log2());
     let hour = night::meter_exposure(night::lamp_units_per_lux(NIGHT[0]), true);

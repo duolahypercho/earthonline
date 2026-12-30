@@ -42,8 +42,8 @@
       "lods": [
         {
           "url": "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb",
-          "sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
-          "bytes": 3428204
+          "sha256": "8bbc3a1426de2fad606935c21aec53cea093182341eb078d512f1c64e372c00f",
+          "bytes": 3434356
         },
         {
           "url": "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb",
@@ -99,8 +99,8 @@
       "lods": [
         {
           "url": "/assets/vehicles/studio-cars/deliveryVan-lod0.glb",
-          "sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
-          "bytes": 6257848
+          "sha256": "29cfe1d03c71817c6e0c96128bfc962a2cc3a9ff05242066ec47b897a5534c6e",
+          "bytes": 6260216
         },
         {
           "url": "/assets/vehicles/studio-cars/deliveryVan-lod1.glb",

@@ -3,6 +3,13 @@ use super::{Bindings, SLOTS, blender_slot};
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Surfaces only the factory fleet may name: the plate's UV pass, the bus sign and the like.
+/// They have no editable preset and are never a fallback for other names.
+pub(super) const FACTORY_SURFACES: [&str; 12] = [
+    "VehiclePlate", "VehiclePole", "VehicleSign", "VehicleVoid", "VehicleBoxAluminium", "VehicleBoxPanel",
+    "VehicleBoxRoof", "VehicleCargoLiner", "VehicleGarnet", "VehicleRuby", "VehiclePrism", "VehicleMetroLens",
+];
+
 #[derive(Clone, Copy)]
 pub(crate) enum Source<'a> {
     Fleet,
@@ -24,6 +31,12 @@ impl Source<'_> {
         (name, preset)
     }
 
+    /// Whether `raw` is meant as a role of ours (then a mistake in it is still refused).
+    fn knows(self, raw: &str) -> bool {
+        let (name, _) = self.role(raw);
+        SLOTS.iter().any(|s| s.0 == name) || FACTORY_SURFACES.contains(&name)
+    }
+
     pub(super) fn resolve(self, raw: &str) -> Result<&str> {
         ensure!(
             !raw.split_once(':')
@@ -31,25 +44,7 @@ impl Source<'_> {
             "place @preset before the surface suffix"
         );
         let (name, preset) = self.role(raw);
-        // Dedicated factory surfaces, including the plate UV pass and bus sign.
-        // They have no editable preset and are never a fallback for other names.
-        if matches!(self, Self::Fleet)
-            && matches!(
-                name,
-                "VehiclePlate"
-                    | "VehiclePole"
-                    | "VehicleSign"
-                    | "VehicleVoid"
-                    | "VehicleBoxAluminium"
-                    | "VehicleBoxPanel"
-                    | "VehicleBoxRoof"
-                    | "VehicleCargoLiner"
-                    | "VehicleGarnet"
-                    | "VehicleRuby"
-                    | "VehiclePrism"
-                    | "VehicleMetroLens"
-            )
-        {
+        if matches!(self, Self::Fleet) && FACTORY_SURFACES.contains(&name) {
             ensure!(preset.is_none(), "factory surface cannot take a preset");
             return Ok(name);
         }
@@ -74,6 +69,8 @@ impl Source<'_> {
         let mut failures = BTreeMap::new();
         let mut total = 0;
         let mut rejected = 0;
+        // A name that is no role at all is not refused: `detect` gives that part one.
+        let mut foreign = 0;
         while let Some(node) = stack.pop() {
             ensure!(!seen[node.index()], "vehicle nodes must form a hierarchy");
             seen[node.index()] = true;
@@ -101,6 +98,7 @@ impl Source<'_> {
                     Ok(role) => {
                         roles.insert(role.to_owned());
                     }
+                    Err(_) if !self.knows(name) => foreign += 1,
                     Err(e) => {
                         rejected += 1;
                         failures.entry(name.to_owned()).or_insert_with(|| {
@@ -123,6 +121,10 @@ impl Source<'_> {
             total,
             failures.into_values().collect::<Vec<_>>().join(" | ")
         );
+        // A car not named our way may lack any part: the audit lists what is missing.
+        if foreign > 0 {
+            return Ok(roles);
+        }
         // The catalogue can also supply a standalone license plate with
         // its own UV sets and map digests. It has no car body or lamp rig.
         if matches!(self, Self::Fleet) && roles.len() == 1 && roles.contains("VehiclePlate") {
@@ -195,11 +197,10 @@ mod tests {
         let valid = workshop.check(&prim(5)).unwrap();
         assert!(valid.contains("VehicleWood") && valid.contains("VehicleTyre"));
         for source in [workshop, Source::Fleet] {
-            for (doc, problem) in [
-                (prim(6), "Material.001"),
-                (prim(7), "incompatible"),
-                (scene(json!({"attributes":{"POSITION":0}})), "unassigned"),
-            ] {
+            // a name that is no role, or no material at all, goes to `detect`
+            assert!(source.check(&prim(6)).is_ok());
+            assert!(source.check(&scene(json!({"attributes":{"POSITION":0}}))).is_ok());
+            for (doc, problem) in [(prim(7), "incompatible")] {
                 let error = source.check(&doc).unwrap_err().to_string();
                 assert!(
                     error.contains(problem) && error.contains("Body") && error.contains("5/6"),
@@ -207,7 +208,6 @@ mod tests {
                 );
             }
         }
-        assert!(workshop.check(&prim(8)).is_err());
         assert!(Source::Workshop("estate-wagon").check(&prim(8)).is_ok());
         assert!(workshop.resolve("VehiclePlate").is_err());
         assert!(Source::Fleet.resolve("VehiclePlate").is_ok());

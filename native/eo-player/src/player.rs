@@ -4,8 +4,8 @@
 //! On foot this is the per-step body of main.js's walk update: the stick
 //! through the camera yaw (nine-way), the walk / run / sprint tiers and the
 //! sprint build (`PLAYER_SPRINT_*`), crouch/aim speed, momentum, the swept
-//! capsule, momentum settle, facing. Driving is the catalogue car with the
-//! drive-feel shaper. Enter/exit uses the vehicle interaction range and the
+//! capsule, momentum settle, facing. Driving uses each car's steering,
+//! transmission and suspension. Enter/exit uses the vehicle interaction range and the
 //! door station of the entry layout.
 //!
 //! Everything here is deterministic for a given input sequence: fixed step,
@@ -49,6 +49,10 @@ pub struct StepInput {
     /// Positive left.
     pub steer: f64,
     pub analog_steer: bool,
+    /// Gamepad sticks and triggers need driver assists. Route followers send
+    /// steering rack and service brake commands directly.
+    #[serde(default)]
+    pub gamepad: bool,
     pub handbrake: bool,
     pub look_behind: bool,
     /// A tap of the interact action: ride a landmark lift from its stop (lift.rs).
@@ -74,6 +78,7 @@ impl StepInput {
             throttle: f.throttle,
             brake: f.brake,
             steer: f.steer,
+            gamepad: f.gamepad,
             analog_steer: f.analog_steer || (f.steer.abs() > 0.0 && f.steer.abs() < 0.999),
             handbrake: f.held(Action::Handbrake),
             look_behind: f.held(Action::LookBehind),
@@ -283,8 +288,12 @@ pub struct Player {
     pub ground_speed: f64,
     pub on_foot_cam: OnFootCamera,
     pub drive_cam: DriveCamera,
+    /// (`--car-head-motion`) the driver's head on the car's motion.
+    pub driver_head: camera::head::DriverHead,
     pub vehicles: Vec<Vehicle>,
     pub bicycles: Vec<crate::bicycle::Bicycle>,
+    /// (`--walk-in-vehicles`, walk_in.rs) the vehicle walked in, and its doors.
+    pub walk_in: crate::walk_in::WalkIn,
     pub(crate) bicycle_transfer: Option<crate::bicycle::Transfer>,
     pub spawn_config: VehicleConfig,
     pub mode: Mode,
@@ -319,6 +328,8 @@ pub struct Player {
     pub(crate) swim_cam: crate::swim::SwimCamera,
     accumulator: f64,
     pub(crate) pending_vehicle_toggle: bool,
+    /// Set only on a targeted tap. Survives frames without a fixed step.
+    pub mount_target: Option<MountTarget>,
     pub(crate) pending_direction_shift: bool,
     /// (`latch_taps`) Jump, interact and lift-floor taps that arrived on a drawn frame with no
     /// fixed step, held for the next step.
@@ -405,8 +416,10 @@ impl Player {
             ground_speed: 0.0,
             on_foot_cam: OnFootCamera::default(),
             drive_cam: DriveCamera::default(),
+            driver_head: Default::default(),
             vehicles: vec![],
             bicycles: vec![],
+            walk_in: Default::default(),
             bicycle_transfer: None,
             spawn_config: VehicleConfig::default(),
             mode: Mode::OnFoot,
@@ -429,6 +442,7 @@ impl Player {
             swim_cam: Default::default(),
             accumulator: 0.0,
             pending_vehicle_toggle: false,
+            mount_target: None,
             pending_direction_shift: false,
             pending_jump: false,
             pending_interact: false,
@@ -532,6 +546,22 @@ impl Player {
                 camera::feel::impact_trauma(start.velocity, velocity, dt) + kerb
             }
         }
+    }
+
+    /// The drive camera at the frame's time: its return to centre and look-behind run on the
+    /// fixed steps, so between them (a picture faster than 60 a second) they are carried on by
+    /// the accumulator's part of a step instead of moving in jumps (`step_blend`; off: as kept).
+    pub fn drawn_drive_cam(&self) -> DriveCamera {
+        let mut cam = self.drive_cam.clone();
+        if self.step_blend {
+            cam.update(self.accumulator.clamp(0.0, tuning::FIXED_STEP_S), cam.look_behind);
+        }
+        cam
+    }
+
+    /// The driver's head at the frame's time, as the car is drawn.
+    pub fn drawn_driver_head(&self) -> camera::head::HeadPose {
+        self.driver_head.drawn(self.step_alpha())
     }
 
     /// (`step_blend`) The part of a fixed step the accumulator holds past the newest step, 0..1:
@@ -720,6 +750,27 @@ impl Player {
         true
     }
 
+    /// Take every car but `i` out of the world, with their bodies and crash records; `i` becomes
+    /// the player's only car, index 0, and stays sat in if it was. How many went.
+    pub fn keep_only(&mut self, world: &mut CollisionWorld, i: usize) -> usize {
+        let len = self.vehicles.len();
+        if i >= len {
+            return 0;
+        }
+        for (k, car) in self.vehicles.iter().enumerate() {
+            if k != i {
+                world.physics.remove_body(car.body);
+            }
+        }
+        world.damage.keep_only_player_car(i, len);
+        let car = self.vehicles.swap_remove(i);
+        self.vehicles = vec![car];
+        if self.mode == Mode::Driving(i) {
+            self.mode = Mode::Driving(0);
+        }
+        len - 1
+    }
+
     /// The feet (on foot, and the body in the seat when driving): what the app's feeds read.
     pub fn position_now(&self) -> DVec3 {
         self.character.feet()
@@ -789,6 +840,7 @@ impl Player {
             i.lift_floor = 0;
             n += 1;
         }
+        if !self.pending_vehicle_toggle { self.mount_target = None; }
         if input.jump && !swimming {
             self.jump_counts.inputs += 1;
             self.jump_counts.inputs_on_stepless_frames += u64::from(n == 0);
@@ -807,6 +859,7 @@ impl Player {
     /// Cancel a deferred F press when a local animation handles the action.
     pub fn clear_vehicle_toggle(&mut self) {
         self.pending_vehicle_toggle = false;
+        self.mount_target = None;
     }
 
     /// (`latch_taps`) Drop latched Jump, interact and lift-floor taps (pause, photo mode, a
@@ -1122,7 +1175,9 @@ impl Player {
         }
         match self.mode {
             Mode::OnFoot => {
-                if self.is_swimming(world) {
+                if self.riding() {
+                    // (`--walk-in-vehicles`) walked in the vehicle's frame, after the physics
+                } else if self.is_swimming(world) {
                     self.swim_step(world, input, dt);
                 } else {
                     floor = self.walk_step(world, input, dt);
@@ -1143,12 +1198,21 @@ impl Player {
                                 if input.shift_direction && !input.vehicle_toggle {
                                     v.toggle_drive_direction(world);
                                 }
-                                (input.throttle, input.brake)
+                                if input.gamepad {
+                                    v.pad_pedals(world, input.throttle, input.brake)
+                                } else {
+                                    (input.throttle, input.brake)
+                                }
                             }
                             _ if input.brake > 0.0 => (0.0, input.brake),
                             _ => v.keyboard_pedals(world, input.keyboard_reverse),
                         };
-                        v.pre_step_with_weather(world, input.steer, throttle, brake, input.handbrake, input.analog_steer, &wx);
+                        let steer = if input.gamepad && input.analog_steer {
+                            input.steer * v.steering_limit(world, true)
+                        } else {
+                            input.steer
+                        };
+                        v.pre_step_with_weather(world, steer, throttle, brake, input.handbrake, input.analog_steer, &wx);
                         v.drive_instruments(world);
                     } else {
                         v.park_with_weather(world, &wx);
@@ -1170,6 +1234,7 @@ impl Player {
         world.step_physics();
         for bike in &mut self.bicycles { bike.sync(world); }
         if let Some(floor) = floor { floor.finish(&mut self.character, world); }
+        self.walk_in_step(world, input, dt);
         match self.mode {
             Mode::Driving(i) => {
                 // The body rides in the seat.
@@ -1177,10 +1242,21 @@ impl Player {
                 self.character.teleport_feet(d);
                 self.momentum.reset();
                 self.drive_cam.update(dt, input.look_behind);
+                if camera::head::motion() {
+                    let b = &world.physics.bodies[self.vehicles[i].body];
+                    let (v, w) = (b.linvel(), b.angvel());
+                    let motion = camera::head::CarMotion {
+                        car: i,
+                        velocity: DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z)),
+                        rotation: self.vehicles[i].pose(world).1,
+                        spin: DVec3::new(f64::from(w.x), f64::from(w.y), f64::from(w.z)),
+                    };
+                    self.driver_head.step(&motion, &camera::head::tune(), dt);
+                }
             }
             Mode::Boating(_) => self.follow_boat(world, dt, input.look_behind),
             Mode::Cycling(i) => self.follow_bicycle(world, i, input.look_behind),
-            Mode::OnFoot => {}
+            Mode::OnFoot => self.driver_head.reset(),
         }
         self.ticks += 1;
     }
@@ -1893,11 +1969,35 @@ impl Player {
         self.vehicles.iter().enumerate().min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(i, _)| i)
     }
 
+    /// Reachable landing for the current outside lift action.
+    pub fn lift_anchor(&self, world: &CollisionWorld) -> Option<DVec3> {
+        if self.lift.is_some() || self.active_shaft_cab(world).is_some() { return None; }
+        let decks = &world.buildings.decks;
+        let feet = self.character.feet();
+        let defs = decks.shafts();
+        let at = if let Some((s, i)) = Self::nearest_shaft_stop(defs, feet) {
+            defs[s].stops[i].feet
+        } else {
+            let (i, up) = Self::tower_stop_near(decks, feet)?;
+            if up { decks.lifts[i].bottom } else { decks.lifts[i].top }
+        };
+        Some(at + DVec3::Y * 1.15)
+    }
+
     /// The nearest car with a clear path to the walker.
     pub fn nearby_vehicle(&self, world: &CollisionWorld) -> Option<usize> {
+        if let Some(target) = self.mount_target {
+            let MountTarget::Car(i) = target else { return None };
+            return self.in_reach(world, i).then_some(i);
+        }
         self.vehicles.iter().enumerate()
             .filter_map(|(i, v)| self.entry_distance(world, v).map(|d| (i, d)))
             .min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+    }
+
+    /// Whether the walker stands at car `i` with a clear path to it, whichever other is nearer.
+    pub fn in_reach(&self, world: &CollisionWorld, i: usize) -> bool {
+        self.vehicles.get(i).is_some_and(|v| self.entry_distance(world, v).is_some())
     }
 
     /// At the end of an entry animation the walker and the selected car may have moved.
@@ -2141,27 +2241,33 @@ impl Player {
         frame_dt: f64,
         aspect: f64,
     ) -> CameraView {
-        let direction = vehicle.rotation * DVec3::Z;
-        let yaw = direction.x.atan2(direction.z);
+        let yaw = self.drive_cam.chase_yaw(vehicle.rotation);
+        let drawn = self.drawn_drive_cam();
         let pose = if self.camera_feel.on {
             // (`--camera-feel`) the boom trails, the lens springs, the aim leads
             if self.drive_feel_body != Some(body) {
                 self.drive_feel.reset();
                 self.drive_feel_body = Some(body);
             }
-            self.drive_cam.pose_feel(&mut self.drive_feel, vehicle.datum, yaw, speed, Some(&vehicle), aspect, frame_dt)
+            self.drive_feel.breathe = true;
+            drawn.pose_feel(&mut self.drive_feel, vehicle.datum, yaw, speed, Some(&vehicle), aspect, frame_dt)
         } else {
-            self.drive_cam.pose(vehicle.datum, yaw, speed, Some(&vehicle), aspect)
+            drawn.pose(vehicle.datum, yaw, speed, Some(&vehicle), aspect)
         };
-        // (other cars too: the lens pulls in front of one behind, never into it)
+        // other vehicles hold the lens off as walls do (its own body left out)
         let mut probe = WorldProbe { world, exclude: Some(body), filter: layer::WORLD | layer::STREET | layer::BOAT | layer::VEHICLE };
         let lens = camera::resolve_camera_collision(&mut probe, pose.pivot, pose.position, camera::drive::MIN_STANDOFF, true);
         let full = (pose.position - pose.pivot).length();
+        let mut eye = lens.position;
         if full > 0.0 {
-            self.drive_cam.note_pull_in(lens.distance / full, frame_dt);
+            let reach = self.drive_cam.ease_reach(lens.distance / full, frame_dt);
+            if reach < 1.0 {
+                eye = pose.pivot + (pose.position - pose.pivot) * reach;
+            }
+            self.drive_cam.note_pull_in(reach, frame_dt);
         }
-        self.last_camera_distance = (lens.position - vehicle.datum).length();
-        CameraView { eye: lens.position, forward: pose.look_dir, fov_deg: pose.fov_deg, body_visible: true, roll: 0.0 }
+        self.last_camera_distance = (eye - vehicle.datum).length();
+        CameraView { eye, forward: pose.look_dir, fov_deg: pose.fov_deg, body_visible: true, roll: 0.0 }
     }
 }
 
@@ -2889,4 +2995,12 @@ mod tests {
         assert_eq!(p.lift_shafts[0].phase, crate::lift::ShaftPhase::Closing);
         assert_eq!(p.lift_shafts[0].target, 0, "E quick-ride wraps from BART (2) to Concourse (0)");
     }
+}
+
+/// The exact mount chosen by the game, independent of which vehicle is closest on a later tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MountTarget {
+    Car(usize),
+    Bicycle(usize),
+    Boat(usize),
 }

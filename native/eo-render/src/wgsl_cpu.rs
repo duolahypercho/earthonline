@@ -570,6 +570,10 @@ impl Shader {
                 let v = of[0].floats();
                 return V::U(u32::from(crate::ambient_bake::f16_bits(v[0])) | u32::from(crate::ambient_bake::f16_bits(v[1])) << 16);
             }
+            Math::Reflect => {
+                let twice = 2.0 * dot(&of[1], &of[0]);
+                return V::vec(&of[0].floats().iter().zip(of[1].floats()).map(|(i, n)| i - twice * n).collect::<Vec<_>>());
+            }
             Math::Normalize => {
                 let l = dot(&of[0], &of[0]).sqrt();
                 return V::vec(&of[0].floats().iter().map(|x| x / l).collect::<Vec<_>>());

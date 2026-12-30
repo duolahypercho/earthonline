@@ -249,15 +249,17 @@ fn ag_ct_lamp_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> vec2<f
             let hr = vec2<f32>(-ha.y, ha.x);
             vert = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
-        if (TRUE_SOURCES) {
+        if (TRUE_SOURCES && li.size < 0.5) {
             return vec2<f32>(sf_head_lamp_shape(l, li.dir), SKY_CINE_SRC_HEADLAMP); // (head_lamp.rs)
         }
-        return vec2<f32>(vert * side * near * near, SKY_CINE_SRC_HEADLAMP);
+        var beam = vert * side * near * near;
+        // car-beam-site: beam = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist);
+        return vec2<f32>(beam, SKY_CINE_SRC_HEADLAMP);
     }
     if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
         return vec2<f32>(sf_rear_lamp_shape(-l, li.dir), 0.5 * sqrt(max(li.size, 0.0))); // (`--car-lamps`) a rear lamp's field
     }
-    if (li.kind >= 3u) {
+    if (li.kind >= 2u) {
         return vec2<f32>(smoothstep(li.cos_outer, li.cos_inner, ca), select(SKY_CINE_SRC_STREET, 0.5 * sqrt(max(li.size, 0.0)), li.kind >= 4u));
     }
     return vec2<f32>(1.0, SKY_CINE_SRC_STREET);
@@ -510,10 +512,12 @@ fn ag_ct_streak_shape(li: SkyLight, l: vec3<f32>) -> vec2<f32> {
         let ha = normalize(vec2<f32>(li.dir.x, li.dir.z) + vec2<f32>(1e-6, 0.0));
         let hr = vec2<f32>(-ha.y, ha.x);
         let side = smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
-        if (TRUE_SOURCES) {
+        if (TRUE_SOURCES && li.size < 0.5) {
             return vec2<f32>(sf_head_lamp_shape(l, li.dir), SKY_CINE_SRC_HEADLAMP); // (head_lamp.rs)
         }
-        return vec2<f32>(max(sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha))), SKY_CINE_SRC_HEADLAMP);
+        var beam = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side;
+        // car-beam-site: beam = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, 100.0);
+        return vec2<f32>(max(beam, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha))), SKY_CINE_SRC_HEADLAMP);
     }
     if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
         return vec2<f32>(sf_rear_lamp_shape(-l, li.dir), 0.5 * sqrt(max(li.size, 0.0))); // (`--car-lamps`) a rear lamp's field

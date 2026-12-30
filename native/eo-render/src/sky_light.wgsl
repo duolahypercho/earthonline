@@ -192,6 +192,8 @@ fn sky_head_glare(glare: f32, dep: f32) -> f32 {
     return mix(glare, SKY_HEAD_STRAY.z, smoothstep(SKY_HEAD_STRAY.x, SKY_HEAD_STRAY.y, -dep));
 }
 
+// car-beam-fns
+
 /// The low beam's vertical and horizontal shape (eo-sky `low_beam_shape`):
 /// `dep` deg below the horizontal, `h` deg right of the axis.
 fn sky_cine_low_beam(dep: f32, h: f32) -> f32 {
@@ -580,7 +582,11 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
                 let beam = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
                 shape = max(beam, SKY_CINE_STREAK_HEAD_LENS) * side * near * near;
             }
-            if (TRUE_SOURCES) {
+// sf:CAR_BEAMS+
+            let cb = car_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578, li.size > 0.5);
+            shape = max(cb, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha))) * side;
+// sf:end
+            if (TRUE_SOURCES && li.size < 0.5) {
                 shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
             }
             src = SKY_CINE_SRC_HEADLAMP;
@@ -763,6 +769,12 @@ var<private> rtg_di_active: bool = false;
 var<private> sky_restir_direct_scale: f32 = 1.0;
 // sf:end
 
+// The surface being shaded is a car mirror's silvered glass (agents_draw.wgsl sets it): it takes
+// no lamp of its own. A mirror has no light on it to show; what stands before it, lamps and all,
+// is what its ray finds. Lit directly, it showed the car's own rear and reversing lamps through
+// the body as a white sheet.
+var<private> sky_silvered: bool;
+
 // --night-irradiance. A lit bay is a one-sided Lambertian disc of the
 // window's area. Integrate the vector irradiance over the disc, divided
 // by pi times its luminance. The normal and radial components follow
@@ -801,7 +813,7 @@ fn sky_lamp_window(r2: f32, dist: f32, y: f32, height: f32) -> f32 {
 }
 
 fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: vec3<f32>, f0: vec3<f32>, rough: f32, ao: f32) -> vec3<f32> {
-    if (lk_regional_view() || !sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5) {
+    if (lk_regional_view() || !sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5 || sky_silvered) {
         return vec3<f32>(0.0);
     }
     let rel = world - skyu.eye.xyz;
@@ -994,10 +1006,15 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:NIGHT_LIGHT+
             }
 // sf:end
-            if (TRUE_SOURCES) {
+// sf:CAR_BEAMS+
+            let right = vec2<f32>(-ha.y, ha.x);
+            let hold = clamp(max(dist, 0.4) / CAR_BEAM_NEAR_M, 0.0, 1.0);
+            shape = car_beam(dep, atan2(dot(hl, right), dot(hl, ha)) * 57.29578, li.size > 0.5) * side * hold * hold;
+// sf:end
+                if (TRUE_SOURCES && li.size < 0.5) {
                 shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
             }
-        } else if (li.kind >= 3u) {
+        } else if (li.kind >= 2u) {
             // A props street light: the JS lamp practical's spot (three.js
             // SpotLight: smoothstep(cos angle, cos (angle (1 - penumbra))));
             // a shop window's light (kind 4, `--shop-light`) its window's lobe the same way.
@@ -1081,6 +1098,8 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
         if (SF_NIGHT_PHOTOMETRY && li.kind == 1u && sky_headlamp_pavement_n.y > 0.0) {
             nl = min(nl, max(dot(sky_headlamp_pavement_n, l), 0.0));
         }
+        // (`--car-lights`) the road sends a headlamp's light back toward its driver
+        // car-beam-site: if (li.kind == 1u && sky_headlamp_pavement_n.y > 0.0) { nl = car_road_retro(nl, dot(v, l)); }
         var d2_eff = d2;
         if (is_neon) {
             // Extended rect/line neon emitter: soft horizon wrap around adjacent masonry

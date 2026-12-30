@@ -15,7 +15,7 @@ fn vote(xy: vec2f, level: u32) {
     for (var l = level; l < 6u; l++) {
         let span = 1.5 * f32(1u << l);
         if (span / (receiver.lx[59].x - 8.) >= receiver.cascade_bias[0].z) { return; }
-        let row = receiver.lx[85u + l / 2u];
+        let row = receiver.lx[86u + l / 2u];
         let origin = select(row.xy, row.zw, (l & 1u) != 0u);
         let cell = floor(xy / span) - origin;
         if (all(cell >= vec2f(0.)) && all(cell < vec2f(8.))) {

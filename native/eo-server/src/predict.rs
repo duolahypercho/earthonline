@@ -36,7 +36,6 @@ pub fn spawn_server(cfg: ServerConfig, game: Arc<GameWorld>, source: Arc<eo_sim:
         .spawn(move || {
             let mut server = Server::start(cfg, game, source).expect("server start");
             ctl.lock().unwrap().addr = Some(server.addr());
-            let dt = Duration::from_secs_f64(1.0 / 60.0);
             let mut next = Instant::now();
             loop {
                 {
@@ -60,13 +59,7 @@ pub fn spawn_server(cfg: ServerConfig, game: Arc<GameWorld>, source: Arc<eo_sim:
                     }
                 }
                 server.tick();
-                next += dt;
-                let now = Instant::now();
-                if next > now {
-                    std::thread::sleep(next - now);
-                } else {
-                    next = now;
-                }
+                next = crate::wait_for_tick(next);
             }
         })
         .expect("spawn server thread")

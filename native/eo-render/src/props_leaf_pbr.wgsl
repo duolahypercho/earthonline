@@ -174,7 +174,13 @@ fn pr_leaf_pbr(in: PrOut, front: bool, fade: bool) -> vec4<f32> {
     let inv = inverseSqrt(max(max(dot(tt, tt), dot(bb, bb)), 1e-20));
     let nm = normalize(tt * inv * ntv.x - bb * inv * ntv.y + n * max(ntv.z, 0.05));
     if (all(nm == nm)) {
+// volume:off+
         sn = nm;
+// volume:on+
+        // Use the same resolved footprint as the cuticle roughness below.
+        // Keep blade relief up close, then follow the rounded spray.
+        sn = normalize(mix(nm, n, smoothstep(0.01, 0.08, max(length(dpx), length(dpy)))));
+// volume:end
     }
     let lnv = dot(sn, v);
     if (lnv < LP_NV_MIN) {
@@ -224,7 +230,11 @@ fn pr_leaf_pbr(in: PrOut, front: bool, fade: bool) -> vec4<f32> {
     s.albedo = albedo;
     s.rough = clamp(rough, 0.03, 1.0);
     s.metal = 0.0;
+// volume:off+
     s.ao = nt.a * select(tone, pow(tone, 1.32), SF_DOLORES_OPTICS);
+// volume:on+
+    s.ao = min(nt.a, tone);
+// volume:end
 // sf:FOLIAGE_PHOTOREAL+
     // (`--foliage-photoreal`) Prevent deep crown interiors from collapsing to dead black while
     // preserving dimensional core-to-shell contrast.
@@ -272,7 +282,15 @@ fn pr_leaf_pbr(in: PrOut, front: bool, fade: bool) -> vec4<f32> {
 // sf:end
     var ao = s.ao;
     if (frame.copy_step.z < 0.5) {
+// volume:off+
         ao = ao * ao_multi_bounce(ao_fetch(in.world).a);
+// volume:on+
+        // The same local occluders are already in the baked leaf mask.
+        // look_light multiplies by screen once more on the reflected side.
+        let screen = ao_multi_bounce(ao_fetch(in.world).a);
+        s.ao /= max(max(screen, s.ao), 1e-3);
+        ao = min(ao, screen);
+// volume:end
     }
     let gain = lk_practical_gain();
     var through = pr_lp_through(t, n, v, in.world, sh, ao);

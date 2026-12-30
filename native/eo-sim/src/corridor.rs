@@ -24,6 +24,9 @@
 //!     spacing, so a still taken a second after a jump has the road's traffic
 //!     on it and not a front advancing from the start; a clock that runs on
 //!     (or moves by less) only changes the arrival rate;
+//!   * the player's cars and the player on foot (`set_obstacles`) are vehicles ahead like any
+//!     other: a mover brakes for one in its lane, stops the minimum gap short of it, and does not
+//!     change into a lane where one stands beside it;
 //!   * a way may continue onto another (`WaySpec::next`, a road whose count
 //!     changes at a junction): at its end a mover goes on along the next way
 //!     at the share of the flow the next way carries on from it (the rest
@@ -37,6 +40,7 @@
 //! layers never draw two cars on one lane; ways the local simulation does
 //! not drive (the caller removes them from its network) draw everywhere.
 
+use crate::vehicles::TrafficObstacle;
 use crate::consts::{ACCEL, DRIVER_PACE_MIN, DRIVER_PACE_SPAN, FOLLOW_DECEL, LOCAL_RECYCLE_RADIUS, MIN_BUMPER_GAP, PED_CRUISE_MAX, PED_CRUISE_MIN, PRESENTED_LENGTH, TRAFFIC_KIND_MIX};
 use crate::output::{CorridorInstance, FLAG_BRAKING, KIND_WALKER_BASE};
 use crate::pedestrians::cadence_for_speed;
@@ -134,6 +138,34 @@ struct Mover {
     change_clock: f64,
 }
 
+/// Something in the road that is not of this layer, as last told: its speed is found from where
+/// it was before.
+#[derive(Clone, Copy, Debug)]
+struct Obstacle {
+    body: TrafficObstacle,
+    /// Its height (m), when its teller knows it.
+    y: Option<f64>,
+    vel: [f64; 2],
+    /// Where it was and when its speed was last taken.
+    from: ([f64; 2], f64),
+}
+
+/// An obstacle on a way: the arc of its middle, metres right of the centreline, its half length
+/// along and half width across, and its speed along.
+#[derive(Clone, Copy, Debug)]
+struct OnWay {
+    s: f64,
+    lat: f64,
+    along: f64,
+    across: f64,
+    v: f64,
+}
+
+/// Half a car's width, for what of a lane an obstacle takes (m).
+const HALF_WIDTH_M: f64 = 0.95;
+/// The hardest a mover brakes for what has come out in front of it (m/s2).
+const HARD_BRAKE_MPS2: f64 = 9.0;
+
 struct Way {
     spec: WaySpec,
     cum: Vec<f64>,
@@ -162,6 +194,7 @@ pub struct Corridors {
     hour: Arc<AtomicU64>,
     pub out: Vec<CorridorInstance>,
     time: f64,
+    obstacles: Vec<Obstacle>,
 }
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
@@ -240,6 +273,65 @@ impl Way {
         (p, heading, pitch, self.spec.hidden[i])
     }
 
+    /// A mover's lateral offset now.
+    fn lat_of(&self, m: &Mover) -> f64 {
+        let t = m.change_t * m.change_t * (3.0 - 2.0 * m.change_t);
+        lerp(m.lat_from, self.spec.lanes[m.lane as usize], t)
+    }
+
+    /// The obstacles that stand on or near this way.
+    fn on_way(&self, obstacles: &[Obstacle]) -> Vec<OnWay> {
+        let widest = self.spec.lanes.iter().fold(0.0f64, |w, l| w.max(l.abs())) + 6.0;
+        obstacles
+            .iter()
+            .filter_map(|o| {
+                let [x, z] = o.body.pos;
+                // the nearest stretch: (distance, arc, right of it, its direction, height)
+                let mut best: Option<(f64, f64, f64, [f64; 2], f64)> = None;
+                for (i, w) in self.spec.points.windows(2).enumerate() {
+                    let (dx, dz) = (w[1][0] - w[0][0], w[1][2] - w[0][2]);
+                    let len = dx.hypot(dz);
+                    if len < 1e-9 {
+                        continue;
+                    }
+                    let dir = [dx / len, dz / len];
+                    let along = (x - w[0][0]) * dir[0] + (z - w[0][2]) * dir[1];
+                    let t = along.clamp(0.0, len);
+                    let away = (x - w[0][0] - dir[0] * t).hypot(z - w[0][2] - dir[1] * t);
+                    if away < widest && best.is_none_or(|b| away < b.0) {
+                        let right = (x - w[0][0]) * -dir[1] + (z - w[0][2]) * dir[0];
+                        best = Some((away, self.cum[i] + t, right, dir, lerp(w[0][1], w[1][1], t / len)));
+                    }
+                }
+                let (_, s, lat, dir, y) = best?;
+                // on a deck above, or a road below
+                if o.y.is_some_and(|at| (at - y).abs() > 3.0) {
+                    return None;
+                }
+                let (sn, cs) = o.body.yaw.sin_cos();
+                let (cos, sin) = ((sn * dir[0] + cs * dir[1]).abs(), (sn * dir[1] - cs * dir[0]).abs());
+                Some(OnWay {
+                    s,
+                    lat,
+                    along: 0.5 * (cos * o.body.length + sin * o.body.width),
+                    across: 0.5 * (sin * o.body.length + cos * o.body.width),
+                    v: (o.vel[0] * dir[0] + o.vel[1] * dir[1]).max(0.0),
+                })
+            })
+            .collect()
+    }
+
+    /// The nearest obstacle ahead of `m` in its way through offsets `lat` and `to`: (bumper gap,
+    /// its speed). One at the mover's own place is the mover's own body, as physics sees it.
+    fn ahead_of(&self, on_way: &[OnWay], m: &Mover, lat: f64, to: f64) -> Option<(f64, f64)> {
+        on_way
+            .iter()
+            .filter(|o| o.s - m.s > 2.0 || o.s > m.s && (o.lat - lat).abs() > 1.0)
+            .filter(|o| (o.lat - lat).abs() < o.across + HALF_WIDTH_M || (o.lat - to).abs() < o.across + HALF_WIDTH_M)
+            .map(|o| (o.s - o.along - (m.s + m.len * 0.5), o.v))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
     fn flow_at(&self, hour: f64) -> f64 {
         // walkers: the hour's own value (the walk opens and closes on the
         // hour; between hours it would leak past the gate's times).
@@ -292,7 +384,27 @@ impl Corridors {
                 ways[j].fed_by.push(wi);
             }
         }
-        Corridors { ways, params, seed, rng: Mulberry32::new(seed.wrapping_add(0x5eed)), next_id: 1, filled_hour: f64::NAN, last_hour: f64::NAN, hour: Arc::new(AtomicU64::new(12f64.to_bits())), out: vec![], time: 0.0 }
+        Corridors { ways, params, seed, rng: Mulberry32::new(seed.wrapping_add(0x5eed)), next_id: 1, filled_hour: f64::NAN, last_hour: f64::NAN, hour: Arc::new(AtomicU64::new(12f64.to_bits())), out: vec![], time: 0.0, obstacles: vec![] }
+    }
+
+    /// What is in the road besides this layer's own, each with its height when known.
+    pub fn set_obstacles(&mut self, bodies: impl IntoIterator<Item = (TrafficObstacle, Option<f64>)>) {
+        let time = self.time;
+        let was = std::mem::take(&mut self.obstacles);
+        self.obstacles = bodies
+            .into_iter()
+            .map(|(body, y)| {
+                let near = |o: &&Obstacle| (o.body.pos[0] - body.pos[0]).hypot(o.body.pos[1] - body.pos[1]);
+                let last = was.iter().filter(|o| near(o) < 4.0 && (o.body.length - body.length).abs() < 0.1).min_by(|a, b| near(a).total_cmp(&near(b)));
+                let (mut vel, mut from) = last.map_or(([0.0; 2], (body.pos, time)), |o| (o.vel, o.from));
+                let dt = time - from.1;
+                if dt >= 0.1 {
+                    vel = [(body.pos[0] - from.0[0]) / dt, (body.pos[1] - from.0[1]) / dt];
+                    from = (body.pos, time);
+                }
+                Obstacle { body, y, vel, from }
+            })
+            .collect();
     }
 
     /// A stopped through-car handed to the local player no longer follows its way.
@@ -512,6 +624,7 @@ impl Corridors {
             }
             let w = &mut self.ways[wi];
             let nl = w.spec.lanes.len();
+            let on_way = if w.spec.travel == Travel::Vehicles { w.on_way(&self.obstacles) } else { vec![] };
             // leaders: per lane, sorted by arc.
             w.movers.sort_by(|a, b| a.lane.cmp(&b.lane).then(b.s.total_cmp(&a.s)));
             let n = w.movers.len();
@@ -527,7 +640,9 @@ impl Corridors {
                         _ => (m.v0 - m.v).clamp(-1.0, 1.0),
                     }
                 } else {
-                    idm_accel(&p, m.v, m.v0, gap)
+                    let lat = w.lat_of(&m);
+                    let behind_one = w.ahead_of(&on_way, &m, lat, w.spec.lanes[m.lane as usize]).map(|(g, v)| idm_accel(&p, m.v, m.v0, Some((g, m.v - v))));
+                    idm_accel(&p, m.v, m.v0, gap).min(behind_one.unwrap_or(f64::INFINITY))
                 };
             }
             // lane changes (vehicles), each mover deciding about once a second.
@@ -558,6 +673,22 @@ impl Corridors {
                                 continue;
                             }
                         }
+                        // nor into the side or the path of what is in that lane
+                        let lane = w.spec.lanes[to as usize];
+                        let in_it = |o: &&OnWay| (o.lat - lane).abs() < o.across + HALF_WIDTH_M;
+                        let shut = on_way.iter().filter(in_it).any(|o| {
+                            let g = m.s - m.len * 0.5 - (o.s + o.along);
+                            let beside = (o.s - m.s).abs() < o.along + m.len * 0.5 + p.min_gap_m;
+                            beside || o.s < m.s && idm_accel(&p, o.v, o.v.max(m.v0), Some((g, o.v - m.v))) < -p.safe_decel
+                        });
+                        if shut {
+                            continue;
+                        }
+                        let theirs = w.ahead_of(&on_way, &m, lane, lane).map(|(g, v)| (g, m.v - v));
+                        let gap_a = match (gap_a, theirs) {
+                            (Some(a), Some(b)) => Some(if a.0 < b.0 { a } else { b }),
+                            (a, b) => a.or(b),
+                        };
                         let gain = idm_accel(&p, m.v, m.v0, gap_a) - acc[i];
                         // keep right: a small bias toward the outer lane (CVC 21650 / 21654, slower traffic right).
                         let bias = if (dl > 0) == (w.spec.lanes[to as usize] > w.spec.lanes[m.lane as usize]) { 0.05 } else { 0.0 };
@@ -576,7 +707,7 @@ impl Corridors {
             }
             for i in 0..n {
                 let m = &mut w.movers[i];
-                let a = acc[i].max(-2.0 * p.decel);
+                let a = acc[i].max(-HARD_BRAKE_MPS2);
                 let v = (m.v + a * dt).max(0.0);
                 let ds = (m.v + v) * 0.5 * dt;
                 m.braking = a < -0.5;
@@ -866,5 +997,65 @@ mod tests {
         assert!((m.iter().sum::<f64>() - 1.0).abs() < 1e-12);
         assert_eq!(m[3], 0.01);
         assert_eq!(m[2], 0.003);
+    }
+
+    fn car(pos: [f64; 2], yaw: f64) -> TrafficObstacle {
+        TrafficObstacle { pos, yaw, length: 4.85, width: 1.84, level: 0 }
+    }
+
+    /// One lane, its flow none, one through car put at `s` at `v`.
+    fn one(s: f64, v: f64) -> Corridors {
+        let mut c = Corridors::new(vec![straight(2000.0, 1, 0.0)], Params::with_time_gap(1.5), 7);
+        c.step(1.0 / 60.0, None);
+        let m = c.new_mover(Travel::Vehicles, &[1.0, 0.0, 0.0, 0.0], v, 0, c.ways[0].spec.lanes[0], s);
+        c.ways[0].movers = vec![Mover { v, v0: v, ..m }];
+        c
+    }
+
+    /// A through car at 50 km/h behind the player's standing car stops with a gap and never
+    /// touches it.
+    #[test]
+    fn a_through_car_stops_behind_the_players_standing_car() {
+        let mut c = one(100.0, 50.0 / 3.6);
+        let (at, ..) = c.ways[0].pose(250.0, c.ways[0].spec.lanes[0]);
+        let (a, b) = (c.ways[0].spec.points[0], c.ways[0].spec.points[1]);
+        let yaw = (b[0] - a[0]).atan2(b[2] - a[2]);
+        let mut least = f64::INFINITY;
+        let mut hardest = 0.0_f64;
+        for _ in 0..3000 {
+            c.set_obstacles([(car([at[0], at[2]], yaw), None)]);
+            let was = c.ways[0].movers[0].v;
+            c.step(1.0 / 60.0, None);
+            let m = c.ways[0].movers[0];
+            hardest = hardest.max((was - m.v) * 60.0);
+            least = least.min(250.0 - 4.85 / 2.0 - (m.s + m.len * 0.5));
+        }
+        let m = c.ways[0].movers[0];
+        println!("stops {least:.2} m behind, braking {hardest:.2} m/s2 at most, {:.2} m/s at the end", m.v);
+        assert!(m.v < 0.05 && (1.0..4.0).contains(&least) && hardest < 5.0, "{least} {hardest} {}", m.v);
+    }
+
+    /// The player's car pulled out 1.5 s ahead of a through car, at a walk: it brakes hard and
+    /// does not pass through.
+    #[test]
+    fn a_through_car_brakes_hard_for_a_car_pulled_out_in_front() {
+        let v = 50.0 / 3.6;
+        let mut c = one(100.0, v);
+        let (a, b) = (c.ways[0].spec.points[0], c.ways[0].spec.points[1]);
+        let yaw = (b[0] - a[0]).atan2(b[2] - a[2]);
+        let lane = c.ways[0].spec.lanes[0];
+        let (mut theirs, mut least, mut hardest) = (100.0 + 1.5 * v + 4.85, f64::INFINITY, 0.0_f64);
+        for _ in 0..900 {
+            theirs += 2.0 / 60.0;
+            let (at, ..) = c.ways[0].pose(theirs, lane);
+            c.set_obstacles([(car([at[0], at[2]], yaw), None)]);
+            let was = c.ways[0].movers[0].v;
+            c.step(1.0 / 60.0, None);
+            let m = c.ways[0].movers[0];
+            hardest = hardest.max((was - m.v) * 60.0);
+            least = least.min(theirs - 4.85 / 2.0 - (m.s + m.len * 0.5));
+        }
+        println!("cut in at 1.5 s: braking {hardest:.2} m/s2, closest {least:.2} m");
+        assert!(hardest > 3.0 && least > 0.3, "{hardest} {least}");
     }
 }

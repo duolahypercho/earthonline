@@ -23,8 +23,6 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 
 [dev-dependencies]
-eo-agents = { path = "../eo-agents" } # tests: the trains' own car meshes (train_cab.rs)
-eo-sim = { path = "../eo-sim" } # tests: the trains' own timetable
 eo-kit = { path = "../eo-kit" } # examples/collision_census: the kit's drawn floor and top against the prisms
 eo-landmarks = { path = "../eo-landmarks" } # tests: the real landmark decks (access.rs)
 eo-props = { path = "../eo-props" } # examples/collision_census: the prop placements, drawn with no collider

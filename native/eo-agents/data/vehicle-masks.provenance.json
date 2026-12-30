@@ -880,40 +880,40 @@
    "body": "deliveryVan",
    "glb": {
     "url": "/assets/vehicles/studio-cars/deliveryVan-lod0.glb",
-    "sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
-    "bytes": 6257848
+    "sha256": "29cfe1d03c71817c6e0c96128bfc962a2cc3a9ff05242066ec47b897a5534c6e",
+    "bytes": 6260216
    },
    "outputs": {
     "maps": {
-     "path": "studio-cars/deliveryVan-lod0.masks.png",
-     "sha256": "3ea4579cc8d91ed4111026bfa5abfd8f92f59980c0edf91d32c18f8a894c571b",
-     "bytes": 20044114
+     "path": "studio-cars/deliveryVan-lod0.seat.masks.png",
+     "sha256": "b246fa898eb98ac987b5cb8268d89d287e59d8e98b39b362b0e79011a28f9a41",
+     "bytes": 20027916
     },
     "uv": {
-     "path": "studio-cars/deliveryVan-lod0.mask-uv.bin",
-     "sha256": "c84090a6d579d7ce34f814c7ebe2e7621da377181db13bbd3ef74d730eabccbc",
+     "path": "studio-cars/deliveryVan-lod0.seat.mask-uv.bin",
+     "sha256": "dc5bfb3e0b10b94aaa05d1fb739df84301951f06d5aa0403c2d7ece0d7ed2ffb",
      "bytes": 1739712
     }
    },
    "uv": {
-    "primitives": 159,
+    "primitives": 162,
     "triangles": 144972,
     "corners": 434916,
     "repeatedVertexTriangles": 0,
     "zeroAreaTriangles": 89,
-    "collapsedSlivers": 347,
-    "largestCollapsedSliverTexels": 1.462,
-    "widestCollapsedSliverTexels": 0.0598,
-    "uvDegenerateTriangles": 95,
-    "uvDegenerateOnNonZeroArea": 7,
+    "collapsedSlivers": 299,
+    "largestCollapsedSliverTexels": 1.4502,
+    "widestCollapsedSliverTexels": 0.0595,
+    "uvDegenerateTriangles": 93,
+    "uvDegenerateOnNonZeroArea": 5,
     "uvCutOutTriangles": 107,
     "uvOverlappingTriangles": 0,
-    "coveredShare": 0.2082,
-    "texelsPerMetre": 159.2
+    "coveredShare": 0.2062,
+    "texelsPerMetre": 158.6
    },
    "channels": {
     "r_ao": {
-     "mean": 0.3457,
+     "mean": 0.3452,
      "p05": 0.0,
      "p95": 1.0
     },
@@ -923,14 +923,14 @@
      "p95": 0.9922
     },
     "b_edge": {
-     "mean": 0.0472,
+     "mean": 0.0466,
      "p05": 0.0,
-     "p95": 0.3675
+     "p95": 0.3622
     },
     "a_dirt": {
-     "mean": 0.3407,
+     "mean": 0.3409,
      "p05": 0.0,
-     "p95": 0.8109
+     "p95": 0.8098
     }
    }
   },
@@ -939,36 +939,36 @@
    "body": "sedanLuxe",
    "glb": {
     "url": "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb",
-    "sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
-    "bytes": 3428204
+    "sha256": "8bbc3a1426de2fad606935c21aec53cea093182341eb078d512f1c64e372c00f",
+    "bytes": 3434356
    },
    "outputs": {
     "maps": {
-     "path": "studio-cars/sedanLuxe-lod0.masks.png",
-     "sha256": "600a3f71b07a5790c097817098be45339f73dd6c44a78b95e652e736bbc89033",
-     "bytes": 21432934
+     "path": "studio-cars/sedanLuxe-lod0.seat.masks.png",
+     "sha256": "308b5b3f486a08dee45bb1b0a2cbadaf4d4c834d53fbfe88f186f44a8fdfb855",
+     "bytes": 21480916
     },
     "uv": {
-     "path": "studio-cars/sedanLuxe-lod0.mask-uv.bin",
-     "sha256": "dc21ad1484ca603a5cd8e2d676101eb747d62c78c4bff8cf64dad65f52be44a4",
+     "path": "studio-cars/sedanLuxe-lod0.seat.mask-uv.bin",
+     "sha256": "135a77f13122d128684ff6b07609e2a66dec292422a6c1c468d26d0321028c06",
      "bytes": 1726260
     }
    },
    "uv": {
-    "primitives": 96,
+    "primitives": 99,
     "triangles": 143851,
     "corners": 431553,
     "repeatedVertexTriangles": 0,
     "zeroAreaTriangles": 1853,
-    "collapsedSlivers": 2540,
-    "largestCollapsedSliverTexels": 0.9226,
-    "widestCollapsedSliverTexels": 0.0637,
+    "collapsedSlivers": 2568,
+    "largestCollapsedSliverTexels": 0.9178,
+    "widestCollapsedSliverTexels": 0.0601,
     "uvDegenerateTriangles": 1880,
     "uvDegenerateOnNonZeroArea": 27,
     "uvCutOutTriangles": 57,
     "uvOverlappingTriangles": 0,
-    "coveredShare": 0.2881,
-    "texelsPerMetre": 213.2
+    "coveredShare": 0.2867,
+    "texelsPerMetre": 212.7
    },
    "channels": {
     "r_ao": {
@@ -977,18 +977,18 @@
      "p95": 0.9922
     },
     "g_cavity": {
-     "mean": 0.2933,
+     "mean": 0.2928,
      "p05": 0.0,
      "p95": 0.9844
     },
     "b_edge": {
-     "mean": 0.0315,
+     "mean": 0.0314,
      "p05": 0.0,
-     "p95": 0.2133
+     "p95": 0.2109
     },
     "a_dirt": {
-     "mean": 0.5003,
-     "p05": 0.0621,
+     "mean": 0.5001,
+     "p05": 0.0618,
      "p95": 1.0
     }
    }

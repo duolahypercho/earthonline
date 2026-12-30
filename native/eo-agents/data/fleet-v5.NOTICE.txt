@@ -1,6 +1,6 @@
 fleet-v5.json: digests, sizes, lengths and tyre radii of the sedan's and the sport sedan's model files (public/assets/vehicles/fleet-v5), for eo-agents' --fleet-v5.
 Built by scripts/assets/pin-fleet-v5.py from the files themselves.
-Output sha256: 1001f302552d809cea67ca8c0381397fa3082ef4f81841eea6a711236e8d5a10 (fleet-v5.json)
+Output sha256: a3028f0c2ac9ae0f47688d2bae14b269186558a6c0f0dfa03a25a5faf54455e3 (fleet-v5.json)
 
 Licence: Apache-2.0 (measurements by Earth Online contributors).
 The models carry their own provenance (<body>.provenance.json beside them). Their design pictures and first body shapes came from AI tools (Tripo H3.5 HD): AI-generated; not to be used for training AI.

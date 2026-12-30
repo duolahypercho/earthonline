@@ -68,7 +68,7 @@ pub const STRUCTURES_LEVELS: &[&str] = &["off", "on", "tunnels"];
 pub const GRAPHICS_OPTIONS: &[(&str, &str, &[&str])] = &[
     ("lighting", "Lighting and detail", LIGHTING_LEVELS),
     ("shadows", "Sun shadows", TOGGLE_LEVELS),
-    ("reflections", "Live reflections", TOGGLE_LEVELS),
+    ("reflections", "Screen-space reflections", TOGGLE_LEVELS),
     ("postEffects", "Post effects", POST_EFFECT_LEVELS),
     ("crowd", "People", GRAPHICS_LEVELS),
     ("vehicles", "Nearby cars", GRAPHICS_LEVELS),
@@ -1416,7 +1416,12 @@ pub struct PlayerSettings {
     pub mute_unfocused: bool,
     pub spatial_audio: bool,
     pub drive_sensitivity: f64,
+    /// (`--car-head-motion`) How much the driver's head moves, percent.
+    pub head_motion_pct: f64,
+    /// The vertical field of view from the driver's seat, degrees.
+    pub seat_fov_deg: f64,
     pub sprint_toggle: bool,
+    pub interact_with_f: bool,
     pub hud_visibility: String,
     pub show_minimap: bool,
     pub show_compass: bool,
@@ -1445,7 +1450,10 @@ impl Default for PlayerSettings {
             mute_unfocused: false,
             spatial_audio: true,
             drive_sensitivity: 1.0,
+            head_motion_pct: 100.0,
+            seat_fov_deg: 55.0,
             sprint_toggle: false,
+            interact_with_f: true,
             hud_visibility: "full".into(),
             show_minimap: true,
             show_compass: true,
@@ -1458,6 +1466,11 @@ impl Default for PlayerSettings {
 }
 
 impl PlayerSettings {
+    pub fn interaction_key(&self) -> &'static str {
+        if self.interact_with_f { "F" } else { "E" }
+    }
+
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -1500,6 +1513,8 @@ impl PlayerSettings {
         self.traffic_density = if self.traffic_density.is_finite() { (self.traffic_density.clamp(0.2, 1.0) * 20.0).round() / 20.0 } else { 0.80 };
         self.ambience_vol = if self.ambience_vol.is_finite() { (self.ambience_vol.clamp(0.0, 1.0) * 20.0).round() / 20.0 } else { 0.85 };
         self.vehicles_vol = if self.vehicles_vol.is_finite() { (self.vehicles_vol.clamp(0.0, 1.0) * 20.0).round() / 20.0 } else { 0.80 };
+        self.head_motion_pct = if self.head_motion_pct.is_finite() { self.head_motion_pct.clamp(0.0, 100.0).round() } else { 100.0 };
+        self.seat_fov_deg = if self.seat_fov_deg.is_finite() { self.seat_fov_deg.clamp(45.0, 85.0).round() } else { 55.0 };
         self.drive_sensitivity = if self.drive_sensitivity.is_finite() { (self.drive_sensitivity.clamp(0.2, 3.0) * 20.0).round() / 20.0 } else { 1.0 };
         self
     }

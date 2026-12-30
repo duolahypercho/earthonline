@@ -85,7 +85,11 @@ const MODELS: usize = (WIDTH as usize - 1) * 128;
 /// A fleet body: police, taxi, delivery van and city bus models, washed on the fleet's intervals
 /// (car-age.json `car/wear/washing` `fleet_interval_days`).
 pub fn fleet_body(id: &str) -> bool {
-    id.starts_with("taxi") || id.starts_with("patrol") || id.starts_with("police") || id == "deliveryVan" || id == "cityBus"
+    // a car with a profile says so itself (`looks.wear`); the old fleet's by its id
+    eo_data::vehicle_profile::get(id).map_or_else(
+        || id.starts_with("taxi") || id.starts_with("patrol") || id.starts_with("police"),
+        |p| p.looks.wear.as_deref() == Some("fleet"),
+    )
 }
 
 /// The textures' finest level on the GPU, as a step down their 4096 chain (2048).

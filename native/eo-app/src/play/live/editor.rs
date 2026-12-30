@@ -1,7 +1,9 @@
 //! A transaction targets fields, not the whole scene. Object transforms are
 //! indivisible. A stale revision may still change a different field.
 use super::*;
+use crate::agents::car_parts;
 use crate::props::placed::Placement;
+use eo_agents::automotive::{SLOTS, choose::{self, Choice}};
 use eo_assets::material_live::LiveRecords;
 use eo_data::scoped::Here;
 use eo_props::ground_plants::{self as ground, areas::Planting};
@@ -78,6 +80,9 @@ pub(super) struct Object {
     /// A vehicle's lit lamps (`LAMPS`); none, as it is placed: all off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lamps: Vec<String>,
+    /// A vehicle's parts chosen by hand, by role: a finish, a colour or both.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parts: BTreeMap<String, String>,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
@@ -121,6 +126,11 @@ pub(super) struct Catalog {
     pub plants: BTreeMap<String, PlantModel>,
     /// Whether this run draws planted areas (`--planted-areas`).
     pub planted_areas: bool,
+    /// By vehicle asset: what each of its roles is finished in as detected; empty for a
+    /// library cooked without finishes.
+    pub parts: BTreeMap<String, BTreeMap<usize, &'static str>>,
+    /// By vehicle asset: the roles of an imported file's part names.
+    pub part_names: BTreeMap<String, BTreeMap<String, usize>>,
 }
 
 impl Catalog {
@@ -128,6 +138,30 @@ impl Catalog {
         if self.plants.is_empty() {
             self.plants = plants.iter().map(|p| (p.asset.clone(), p.clone())).collect();
         }
+    }
+
+    /// The role `name` means on the body `asset`: its slot.
+    pub fn slot(&self, asset: &str, name: &str) -> Result<usize> {
+        ensure!(self.models.contains_key(asset) && asset.starts_with("vehicle/"), "parts are a vehicle's, and {asset} is no vehicle of this run");
+        let slot = self.part_names.get(asset).and_then(|p| p.get(name)).copied().or_else(|| choose::role(name))
+            .with_context(|| format!("{name:?} is no role or part of {asset}, see earth_assets prefix {asset}/parts"))?;
+        let has = self.parts.get(asset).with_context(|| format!("{asset} has no finishes to choose in this run (--vehicle-materials)"))?;
+        ensure!(slot == choose::PAINT || has.contains_key(&slot), "{asset} has no {} part, see earth_assets prefix {asset}/parts", SLOTS[slot].0);
+        Ok(slot)
+    }
+
+    /// The roles of a body: what each is, the finish detected and its group.
+    pub fn part_list(&self, asset: &str) -> Result<Value> {
+        ensure!(self.models.contains_key(asset), "unknown asset {asset}");
+        let parts: Vec<Value> = self.parts.get(asset).into_iter().flatten().map(|(&slot, &finish)| {
+            let names: Vec<&String> = self.part_names.get(asset).into_iter().flatten().filter(|(_, s)| **s == slot).map(|(n, _)| n).collect();
+            let mut v = json!({"role": SLOTS[slot].0, "detected": finish, "group": eo_agents::automotive::find(finish).map(choose::group)});
+            if !names.is_empty() {
+                v["parts"] = json!(names);
+            }
+            v
+        }).collect();
+        Ok(json!({"asset": asset, "parts": parts, "set": "object.<id>.parts.<part or role> or vehicle.<name>.parts.<part or role>: a finish name, a colour, both, or null for the detected one"}))
     }
 
     /// A page of up to 128 asset names with `prefix`, and each plant's and planter's sizes.
@@ -178,6 +212,8 @@ impl Catalog {
             return;
         }
         self.missing.clone_from(&lib.meta.missing);
+        self.part_names = car_parts::part_names();
+        self.parts = choose::body_parts(lib).into_iter().map(|(name, p)| (format!("vehicle/{name}"), p)).collect();
         self.duration = std::array::from_fn(|i| lib.meta.clip_seconds[i].max(0.1) as f64);
         for (name, &idx) in &lib.meta.vehicle_models {
             if lib
@@ -310,6 +346,10 @@ impl Object {
             self.color.len() == 6 && self.color.bytes().all(|b| b.is_ascii_hexdigit()),
             "color must be RRGGBB"
         );
+        for (name, value) in &self.parts {
+            let slot = catalog.slot(&self.asset, name)?;
+            Choice::parse(slot, value).with_context(|| format!("parts.{name}"))?;
+        }
         if let Some(name) = &self.finish {
             ensure!(self.asset.starts_with("vehicle/"), "finish is a vehicle's");
             paint::finish(name)?;
@@ -349,8 +389,8 @@ impl Object {
             "invalid position or yaw"
         );
         ensure!(
-            self.color.eq_ignore_ascii_case("ffffff") && self.finish.is_none() && self.lamps.is_empty() && self.clip.is_none() && self.phase.is_none(),
-            "a plant or planter has no color, finish, lamps, clip or phase"
+            self.color.eq_ignore_ascii_case("ffffff") && self.finish.is_none() && self.lamps.is_empty() && self.parts.is_empty() && self.clip.is_none() && self.phase.is_none(),
+            "a plant or planter has no color, finish, lamps, parts, clip or phase"
         );
         match self.height_m {
             Some(h) => {
@@ -424,6 +464,18 @@ impl Object {
         if let Some(p) = self.paint() {
             p.apply(&mut a);
         }
+        if vehicle && !self.parts.is_empty() {
+            let choices: car_parts::Choices = self.parts.iter().filter_map(|(name, value)| {
+                let slot = catalog.part_names.get(&self.asset).and_then(|p| p.get(name)).copied().or_else(|| choose::role(name))?;
+                Some((slot, Choice::parse(slot, value).ok()?))
+            }).collect();
+            if let Some(&c) = choices.get(&choose::PAINT) {
+                car_parts::paint(&mut a, c);
+            }
+            let coat = (a.clip >> 24) as u8;
+            let code = car_parts::looks().car(&choices, coat);
+            a.clip = (a.clip & 0x00ff_ffff) | (code << 24);
+        }
         // (`--bus-livery`) its colour is a colour: no paint scheme's number in its lowest bits
         if matches!(self.asset.as_str(), "vehicle/cityBus" | "vehicle/localCoupe") && eo_agents::bus_livery::chosen().is_some() {
             a.color = eo_agents::bus_livery::encode(a.color, 0);
@@ -448,6 +500,11 @@ fn sky_fields(look: &LookGpu) -> Patch {
     fields
 }
 
+/// `vehicle.<name>.parts.<role>`: the body and the part.
+fn body_part(key: &str) -> Option<(&str, &str)> {
+    key.strip_prefix(vehicles::KEY)?.split_once(".parts.")
+}
+
 /// Apply any runtime-backed live flags (e.g., `npc_realism`) present in `patch`.
 pub(super) fn apply_runtime_flags(patch: &Patch) -> bool {
     let mut changed = false;
@@ -465,7 +522,7 @@ pub(super) fn apply_runtime_flags(patch: &Patch) -> bool {
 
 /// A field that holds the edits of one record, merged value by value.
 fn is_record(key: &str) -> bool {
-    [materials::KEY, vehicles::KEY, breakaway::KEY, settings::KEY].iter().any(|k| key.starts_with(k))
+    body_part(key).is_none() && [materials::KEY, vehicles::KEY, breakaway::KEY, settings::KEY].iter().any(|k| key.starts_with(k))
 }
 
 pub fn send(look: &mut LookGpu, patch: &Patch) {
@@ -484,6 +541,14 @@ pub fn send(look: &mut LookGpu, patch: &Patch) {
             }
             k if k.starts_with(materials::KEY) => {
                 materials::send(k, v);
+                continue;
+            }
+            k if body_part(k).is_some() => {
+                let (body, part) = body_part(k).expect("matched");
+                if let Some(slot) = choose::role(part) {
+                    let choice = v.as_str().and_then(|v| Choice::parse(slot, v).ok());
+                    car_parts::looks().set_body(body, slot, choice);
+                }
                 continue;
             }
             k if k.starts_with(vehicles::KEY) => {
@@ -617,7 +682,7 @@ impl Scene {
             if k.starts_with(PLANTING) {
                 self.plantings_dirty = true;
             }
-            if (is_record(k) || k.starts_with(PLANTING)) && v.is_null() {
+            if (is_record(k) || k.starts_with(PLANTING) || body_part(k).is_some()) && v.is_null() {
                 self.values.remove(k);
                 continue;
             }
@@ -666,6 +731,14 @@ impl Scene {
                 key if crate::flags::is_live(key) => v.is_boolean(),
                 key if key.starts_with(materials::KEY) => {
                     materials::check(key, v)?;
+                    true
+                }
+                key if body_part(key).is_some() => {
+                    let (body, part) = body_part(key).expect("matched");
+                    let slot = self.catalog.slot(&format!("vehicle/{body}"), part)?;
+                    if !v.is_null() {
+                        Choice::parse(slot, v.as_str().context("a finish name, a colour or both")?).with_context(|| key.to_owned())?;
+                    }
                     true
                 }
                 key if key.starts_with(vehicles::KEY) => {
@@ -885,6 +958,33 @@ impl Scene {
                     crate::flags::live_name(i).unwrap().to_owned(),
                     json!(target),
                 );
+                continue;
+            }
+            // one part of a placed car: its object with that part changed
+            if let Some((id, part)) = key.strip_prefix("object.").and_then(|k| k.split_once(".parts.")) {
+                let object = format!("object.{id}");
+                let mut o = resolved.get(&object).or_else(|| self.values.get(&object)).filter(|o| o.is_object()).cloned()
+                    .with_context(|| format!("{key}: there is no {object}"))?;
+                let asset = o["asset"].as_str().unwrap_or_default().to_owned();
+                let role = SLOTS[self.catalog.slot(&asset, part)?].0;
+                let mut parts = o["parts"].as_object().cloned().unwrap_or_default();
+                if value.is_null() {
+                    parts.remove(role);
+                } else {
+                    parts.insert(role.to_owned(), value.clone());
+                }
+                if parts.is_empty() {
+                    o.as_object_mut().expect("an object").remove("parts");
+                } else {
+                    o["parts"] = Value::Object(parts);
+                }
+                resolved.insert(object, o);
+                continue;
+            }
+            // one part of every car of a body: the role by its own name
+            if let Some((body, part)) = body_part(key) {
+                let role = SLOTS[self.catalog.slot(&format!("vehicle/{body}"), part)?].0;
+                resolved.insert(format!("{}{body}.parts.{role}", vehicles::KEY), value.clone());
                 continue;
             }
             if is_record(key) {

@@ -38,6 +38,12 @@ pub const SWITCHES: &[Switch] = &[
         counters: &["hud.frames_drawn", "hud.frames_with_street_line", "hud.frames_with_clock_halo"],
     },
     Switch {
+        name: "context-hud",
+        step: "HUD",
+        what: "driving instruments and minimap, walking map for marked routes, vehicle prompts and clock in pause",
+        counters: &["hud.frames_drawn", "hud.frames_with_radar"],
+    },
+    Switch {
         name: "jump-assist",
         step: "GA2 F4",
         what: "coyote time and a jump buffer on foot (eo-player `Character::jump_assist`, windows in fixed steps \
@@ -61,6 +67,18 @@ pub fn apply_play_hud(ui: &mut eo_ui::Ui, play_hud: bool) {
     ui.text_halo = play_hud;
 }
 
+/// Resolve the live override only when the scoped settings revision changes.
+pub(crate) fn hud_setting(field: &str, launched: bool) -> bool {
+    hud_number(field, f64::from(u8::from(launched))) >= 0.5
+}
+
+pub(crate) fn hud_number(field: &str, launched: f64) -> f64 {
+    let Ok(mut settings) = crate::scoped_settings::store() else { return launched };
+    settings.set_drawn("ui/hud");
+    let here = crate::scoped_settings::in_city(&settings);
+    settings.resolve_number(field, &here, launched).unwrap_or(launched)
+}
+
 /// (`--tap-script N`, a test tool of the play window, not a look) N scripted Jump taps fed
 /// through the window's own key handler (play/tap_script.rs), then the counters are written
 /// and the window closes.
@@ -73,6 +91,7 @@ pub struct GameSwitches {
     pub latch_taps: bool,
     /// (`--play-hud`) GA3.
     pub play_hud: bool,
+    pub context_hud: bool,
     /// (`--jump-assist`) GA2 F4.
     pub jump_assist: bool,
     /// (`--tap-script N`) the scripted taps of the play window; 0: none.
@@ -112,6 +131,7 @@ impl GameSwitches {
         let slot = match name {
             "latch-taps" => &mut self.latch_taps,
             "play-hud" => &mut self.play_hud,
+            "context-hud" => &mut self.context_hud,
             "jump-assist" => &mut self.jump_assist,
             "vehicle-materials" => &mut self.vehicle_materials,
             "vehicle-workshop" => &mut self.vehicle_workshop,
@@ -128,6 +148,7 @@ impl GameSwitches {
         match name {
             "latch-taps" => Some(self.latch_taps),
             "play-hud" => Some(self.play_hud),
+            "context-hud" => Some(self.context_hud),
             "jump-assist" => Some(self.jump_assist),
             "vehicle-materials" => Some(self.vehicle_materials),
             "vehicle-workshop" => Some(self.vehicle_workshop),

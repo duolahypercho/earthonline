@@ -1804,3 +1804,13 @@ fn npc_planner_requires_explicit_local_opt_in() {
     let capture = main_parse(&["--play-look", "--npc-llm-mind"]);
     assert!(capture.npc.llm_mind && capture.npc.behavior);
 }
+
+/// `--walk-in-vehicles` is on in the play look, off in plain runs, and follows the city bus.
+#[test]
+fn walk_in_vehicles_is_on_in_the_play_look_and_off_in_plain_runs() {
+    assert!(!main_parse(&[]).walk_in_vehicles);
+    assert!(main_parse(&["--play-look"]).walk_in_vehicles);
+    assert!(play(&[]).0.walk_in_vehicles);
+    assert!(!play(&["--no-walk-in-vehicles"]).0.walk_in_vehicles);
+    assert!(!play(&["--no-sf-city-bus"]).0.walk_in_vehicles);
+}

@@ -305,6 +305,28 @@ class StepLedger(unittest.TestCase):
 
 
 class LayerManifest(unittest.TestCase):
+    def test_refresh_updates_only_reviewed_tables_even_with_a_shared_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            native = Path(tmp).resolve()
+            folder = native / "eo-fixture/data"
+            folder.mkdir(parents=True)
+            data = folder / "cars.json"
+            extra = folder / "cars.provenance.json"
+            note = folder / "cars.NOTICE.txt"
+            data.write_text("first")
+            extra.write_text("source")
+            note.write_text("Original measurements. Apache-2.0\n")
+            layers.refresh_notices([data, extra], native)
+            first = note.read_text()
+            old_digest = layers.sha256(data)
+            data.write_text("second")
+            extra.write_text("unreviewed")
+            layers.refresh_notices([data], native)
+            layers.refresh_notices([data], native)
+            self.assertEqual(note.read_text(), first.replace(old_digest, layers.sha256(data)))
+            with self.assertRaises(ValueError):
+                layers.refresh_notices([native / "eo-fixture/data/cars.NOTICE.txt"], native)
+
     def test_a_layer_without_a_notice_and_a_changed_file_are_found(self):
         with tempfile.TemporaryDirectory() as d:
             place = Path(d)

@@ -1,0 +1,38 @@
+{
+  "schema": "eo-vehicle-profile/1",
+  "body": "sedanLuxe",
+  "type": "sedan",
+  "note": "studio-cars luxury sedan; shares the sedan's axles",
+  "abilities": {
+    "interior": true,
+    "enter": true,
+    "carjack": true,
+    "seats": 5
+  },
+  "driving": {
+    "record": "vehicle/sedan_luxe",
+    "sound_set": "i4-turbo",
+    "crash_class": "sedan",
+    "payload_kg": 450,
+    "size_m": [
+      4.85,
+      1.84,
+      1.45
+    ],
+    "wheels_m": [
+      0.34,
+      1.465,
+      -1.355,
+      1.58,
+      1.57
+    ],
+    "clearance_m": 0.205
+  },
+  "looks": {
+    "wear": "private"
+  },
+  "street": {
+    "traffic": {"sedan": 2},
+    "kerb": [2, 4, 5, 4]
+  }
+}

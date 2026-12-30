@@ -21,11 +21,17 @@ mod beach_life;
 mod car_access;
 mod live_surfaces; // the shared material table on the world's own surfaces, by name
 mod scoped_settings; // `--settings-layer`: settings for one thing, material, place or the world
+#[cfg(test)]
+mod reuse_proof; // a copied profile is a new car to every shared system
+mod drive_switches; // `--drive-next` and the DRIVE switches
+mod car_strike; // hits loosen doors and lids, fallen parts are solid
 mod car_full; // `--car-full`: the car look switches together
+mod tyre_fx; // `--car-tyre-fx`: tyre marks, smoke and dust to the renderer
 mod bicycle;
 mod boarding;
 mod house;
 mod house_furnishings; // (`--enterable-houses` + `--house-interior-detail`) realistic stucco-row furnishings & lighting
+mod interaction;
 mod house_interact; // (`--enterable-houses` + `--house-interior-detail`) interactive closed doors, garage wall button, switches, hearth & seats
 mod house_items; // (`--house-plans`) the items a walk-in house's plan places, streamed a house at a time
 mod lamp_faces; // (`--house-plans`) a lamp's glowing face goes out with its light
@@ -289,6 +295,8 @@ pub struct Args {
     pub studio_cars: bool,
     /// (`--fleet-v5`; off in plain runs, on in the play look) the next road cars from their own files (eo-agents `catalog::FLEET_V5`).
     pub fleet_v5: bool,
+    /// (`--walk-in-vehicles`; off in plain runs, on in the play look) F at a standing city bus opens its door; the player walks in and rides. Local play only.
+    pub walk_in_vehicles: bool,
     /// `--sf-city-bus`: the city bus from its own files (eo-agents `catalog::CITY_BUS`).
     pub sf_city_bus: bool,
     /// (`--lounge` / `--no-lounge`; on by default) baked ground-lounging loops (`eo-agents`
@@ -581,6 +589,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
     eo_render::tree_impostors::plant_pictures::set_enabled(a.props && a.props2.tree_impostors && a.props2.plant_pictures);
     eo_render::tree_impostors::park_pictures::set_enabled(a.props && a.props2.eztree && a.props2.tree_impostors && a.props2.park_tree_pictures);
     eo_render::props::set_tree_shadow_detail(a.props2.tree_shadow_detail);
+    eo_render::props_lib2::tree_volume::set_enabled(a.props && a.props2.eztree && a.props2.tree_volume);
     eo_props::crown_light::set_enabled(a.props && a.props2.eztree && a.props2.leaf_light);
     eo_render::props_yards::set_room_light(a.props && a.props2.prop_room_light);
     eo_render::props_leaf_glint::set_leaf_glint(a.props && a.props2.leaf_glint);
@@ -791,6 +800,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
         fleet_v5: false,
+        walk_in_vehicles: false,
         sf_city_bus: false,
         lounge_motions: true, // `--no-lounge` turns off
         props: true, // props
@@ -1435,6 +1445,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 }
             }
             s if eo_render::far_wear::accepts(s) => {} // read by eo-render (far_wear.rs)
+            s if eo_render::surface_optics::SWITCHES.contains(&s) => {}
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
@@ -1659,7 +1670,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--streetscape-verge-banks" | "--no-streetscape-verge-banks"
             | "--streetscape-paint-over" | "--no-streetscape-paint-over"
             | "--smooth-curb-step" | "--no-smooth-curb-step"
-            // (`--camera-feel`, `--no-camera-shake`; opt-in) play.rs reads them into eo-player `Player::camera_feel`
+            // (`--camera-feel`, `--no-camera-shake`; on in play) play.rs reads them into eo-player `Player::camera_feel`
             | "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake" | "--head-bob" | "--no-head-bob"
             | "--real-time-clock" | "--no-real-time-clock"
             | "--no-live-editor"
@@ -1718,6 +1729,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--fleet-v4" | "--no-fleet-v4" => a.fleet_v4 = s == "--fleet-v4",
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
             "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (off in plain runs, on in the play look)
+            "--walk-in-vehicles" | "--no-walk-in-vehicles" => a.walk_in_vehicles = s == "--walk-in-vehicles", // walk into the city bus (off in plain runs, on in the play look)
             // (`--sf-city-bus`; off by default, in every tier and the play look) the new city bus
             "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = sf_city_bus(s)?,
             // (`--bus-livery`; off by default, in every tier and the play look) the new city bus's
@@ -1780,6 +1792,9 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
                 eo_render::agents::set_car_paint_master(s == "--car-paint-master");
                 eo_agents::car_paint::set_colour_shares(s == "--car-paint-master");
             }
+            // (`--car-surfaces`; on in the play look, off in every tier) leather, cloth and plastic
+            // grain from external/vehicle-surfaces (eo-render car_surfaces.rs)
+            "--car-surfaces" | "--no-car-surfaces" => eo_render::car_surfaces::set_car_surfaces(s == "--car-surfaces"),
             // (`--car-damage`; on in the play look, off in every tier) the per-car crash
             // record the authoritative contact step writes (eo-player damage.rs; online, the
             // server's, eo-server damage.rs); `--no-car-damage`: nothing measured, kept or sent
@@ -1793,6 +1808,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // (`--car-own-drive`; off by default, in every tier and the play look) each car's own
             // power, gears, drag and top speed (eo-player vehicle/settings.rs)
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
+            s if eo_data::drive_next::is_flag(s) => {} // the DRIVE switches, after the loop (drive_switches.rs)
             // (`--crash-drive`; off by default, in every tier and the play look; needs
             // `--car-damage`) a hard crash takes power and bends the front end, and a wrecked
             // traffic car stays in the road with its hazards on (eo-player vehicle/wreck.rs).
@@ -1804,6 +1820,10 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             // person whom a car knocks down falls, lies and gets up as a body with joints (eo-player
             // people_joints.rs).
             "--struck-joints" | "--no-struck-joints" => eo_player::people_joints::set_struck_joints(s == "--struck-joints"),
+            // who sits in the cars and how the parked ones are hit (agents/parked.rs)
+            "--all-drivers" | "--no-all-drivers" => agents::parked::set_all_drivers(s == "--all-drivers"),
+            "--parked-knock" | "--no-parked-knock" => agents::parked::set_parked_knock(s == "--parked-knock"),
+            "--parked-occupants" | "--no-parked-occupants" => agents::parked::set_parked_occupants(s == "--parked-occupants"),
             // (`--crash-crumple`; on in the play look, off in every tier; needs
             // `--car-damage`) a car folds up against what it hits (eo-player crumple.rs).
             "--crash-crumple" | "--no-crash-crumple" => eo_player::vehicle::settings::set_crash_crumple(s == "--crash-crumple"),
@@ -2446,6 +2466,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --bus-sign           The city bus's front destination sign as a 16 x 160 LED matrix showing the photographed bus's route (49) from the Muni feed (opt-in; off: the model's own lettering, as before)\n\
     --bus-sign-route R   --bus-sign with the feed route whose route_short_name is R\n\
     --muni-livery        The city bus in the Muni livery measured on a real Muni bus: silver with red bands (opt-in; off: the bus's own paint, as before)\n\
+    --walk-in-vehicles   F at a standing city bus opens its door: walk in, ride, get off when it stands (local play; with --sf-city-bus; off in plain runs, on in the play look; --no-walk-in-vehicles: as before)\n\
     --sf-city-bus        The city bus as the new 40 ft body built from photographs, in its true size (opt-in; refuses until its files are pinned; --no-sf-city-bus: the fleet's bus, as before)\n\
     --bus-livery NAME    The new city bus in one of its paint schemes, or 'mixed': each bus its own, by how many wear each (eo-agents/data/bus-liveries.json; opt-in; with --sf-city-bus; turns --car-materials on; the live settings car/bus change it as the game runs; --no-bus-livery: as before)\n\
     --car-rt-maps        With --car-rt: near cars' paint, glass & bare metal sample each car's traced octahedral map with zero fragment rays (on in --play/--play-look; --no-car-rt-maps: per-pixel --car-rt)\n\
@@ -2460,6 +2481,9 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --car-body-shape     Cars collide as their lower body and cabin, measured on the drawn body: nothing solid over a bonnet or a pickup's bed (opt-in, local play; with --car-materials; --no-car-body-shape: a box to the roof, as before)\n\
     --crash-drive        A hard crash takes engine power and bends the front end, and a wrecked traffic car stays in the road with its hazards on (opt-in, local play; with --car-damage; --no-crash-drive: a crash changes nothing in the driving, as before)\n\
     --no-struck-people   A person whom a car hits can catch on the ground's inner edges and fly metres up, as before 2026-12-24 (default on: they slide, and are thrown as far as measured)\n\
+    --all-drivers        Every driven car within the reach of the cars' near bodies has its driver, not only the nearest eight within 32 m (on in --play/--play-look; --no-all-drivers)\n\
+    --parked-knock       A parked car is hit by a struck car as by yours, and a resident's parked car stays where it was pushed (on in --play/--play-look; --no-parked-knock)\n\
+    --parked-occupants   Parked cars have someone at the wheel too (off everywhere; --no-parked-occupants)\n\
     --struck-joints      A person whom a car knocks down falls and lies as a body with joints, at most six at once, and gets up through a crouch; without a live pose near the camera they stay in one piece (on in --play/--play-look, local play only; --no-struck-joints: one stiff shape, as before)\n\
     --crash-crumple      A car folds up against what it hits, as deep as its dent, and springs back by the speed it hit with; the dent shows as it folds (on in --play/--play-look and in a --connect window; with --car-damage; --no-crash-crumple: it stops in one step, as a box, as before)\n\
     --crash-sound        The cars' crashes and scrapes, made from the blow itself, and tyres that squeal by their own slip (opt-in, local play; --no-crash-sound: a crash is silent, as before)\n\
@@ -2467,8 +2491,22 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --solid-traffic      Trains, cyclists and yard fences a car can hit (opt-in, local play; --no-solid-traffic: cars pass through them, as before)\n\
     --car-tyre-slip      Tyres past their grip: less for a loaded or sliding tyre, brakes that can lock a wheel and power that can spin one where the car has no ABS or traction control (opt-in; --no-car-tyre-slip: every wheel stays at its peak, as before)\n\
     --car-own-drive     Each car's own published power, torque, gears, drag and top speed limiter (opt-in; --no-car-own-drive: a car that uses another's record has that one's, and no limiter, as before)\n\
+    --drive-next        Enable the play driving features in other modes. --no-<name> disables one.\n\
+    --car-openings      Doors, trunk and bonnet as things that open (on in play)\n\
+    --car-pull-out      The scripted pull-out of a driver (on in play)\n\
+    --newest-cars       Only cars whose profile gives them a street share drive and park (on in play)\n\
+    --car-head-motion   The driver's head moves with the car (on in play)\n\
+    --car-eye-flow      First person goes through the door into the seat (on in play)\n\
+    --interaction-hints  Pin prompts to reachable objects (on in play, --no-interaction-hints for bottom prompts)\n\
+    --car-map-header    Street and route guidance above the driving minimap (on in play)\n\
+    --car-hud           The HUD while driving (on in play)\n\
+    --car-lights        The driver's lamp switch and indicators (on in play)\n\
+    --car-sound         The player's car synthesised; N sounds the horn (on in play)\n\
+    --seated-light      The windows' light on people in cars (on in play)\n\
+    --vehicle-check     A car that fails its profile check is not entered (on in play)\n\
     --car-wear           The fleet bodies' baked masks in the car shader: their occlusion on the near cars, faded out over the finest level's range (opt-in; needs the masks fetched; --no-car-wear: as before)\n\
     --car-decals         The cars' stickers in the car shader: plate registration stickers, old SF permits, toll tags, clean-air decals, bumper stickers, taxi and van liveries (on in --play/--play-look, opt-in elsewhere; needs the sticker atlas fetched; --no-car-decals: as before)\n\
+    --car-surfaces       Leather, cloth, plastic, rubber, carbon, wood and brushed metal inside and on the trim take their grain from external/vehicle-surfaces, true to size, within a few metres (on in --play/--play-look, opt-in elsewhere; with --car-materials; --no-car-surfaces: as before)\n\
     --car-full           --car-paint-master, --car-glass-master, --car-lamp-master, --car-wheel-master, --car-wear, --car-damage, --car-decals, --car-day-glass and --car-fleet-finish together; a switch of its own wins, wherever it stands (opt-in; with --car-materials)\n\
     --rt-contact         With a traced scene (--rt-shadows): traced near-field occlusion + contact-true RT sun shadows (on in --play/--play-look; opt-in in quality tiers; --no-rt-contact: off)\n\
     --rt-scene-match     With a traced scene: trace the kit rung the raster draws and the nearest people/animals at their drawn pose (EO_RT_MATCH_PARTS 1 kit, 2 people; off in all presets)\n\
@@ -2542,6 +2580,7 @@ Display, world, capture, streaming & hardware:\n\
             "--tower-glass" | "--no-tower-glass" => {} // read by eo_render::tower_glass
             "--pane-weather" | "--no-pane-weather" => {} // read by eo_render::pane_weather
             "--whole-panes" | "--no-whole-panes" => {} // read by eo_render::whole_panes
+            "--mirrored-windows" | "--no-mirrored-windows" => {} // read by eo_render::mirrored_windows
             "--window-joinery" | "--no-window-joinery" => {} // read by eo_render::window_joinery
             "--insect-screens" | "--no-insect-screens" => {} // read by eo_render::window_openings
             "--open-windows" | "--no-open-windows" => {} // read by eo_render::window_openings
@@ -2657,7 +2696,8 @@ Display, world, capture, streaming & hardware:\n\
     }
     // (`--npc-fade`) smooth screen-space dither fade for live `--npc-life` spawns & building portal transitions
     // (gated on `NPC_LIFE_SIM_MASK` rather than `a.npc.any()` so `--npc-hero` in `--play-look` does not alter crowd shaders).
-    eo_render::agents::set_npc_fade(npc_fade.unwrap_or(a.npc.mask() & quality::NPC_LIFE_SIM_MASK != 0));
+    // (`--car-eye-flow` fades the player's own body where the lens comes close)
+    eo_render::agents::set_npc_fade(npc_fade.unwrap_or(a.npc.mask() & quality::NPC_LIFE_SIM_MASK != 0 || eo_data::drive_next::on("car-eye-flow")));
     // (`--people-contact`, `--people-capsules`) universal NPC soft contact shadows default ON
     // across all tiers (`--no-people-contact` restores prior output cleanly); full 13-capsule
     // shadows on `high`/`hyper`/`--crowd` (`--no-people-capsules` falls back to soft contact).
@@ -2671,6 +2711,7 @@ Display, world, capture, streaming & hardware:\n\
     flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     eo_render::rt_scene::set_rt_underground(eo_render::rt_scene::rt_underground_last_given(raw).unwrap_or(a.look.radiance_cache || rt_pt_any || a.look.trace_authored));
+    crate::drive_switches::launch(raw);
     Ok(a)
 }
 
@@ -6126,6 +6167,8 @@ mod tests {
             .chain(&eo_render::light_list::SWITCHES)
             .chain(&eo_render::true_sources::SWITCHES)
             .chain(&eo_render::landmarks::FLOOD_SWITCHES)
+            .chain(&eo_render::surface_optics::SWITCHES)
+            .chain(&eo_render::mirrored_windows::SWITCHES)
             .chain(&eo_render::glass_runs::SWITCHES)
             .chain(&eo_render::city_bins::old_light::SWITCHES).collect();
         for form in first.into_iter()

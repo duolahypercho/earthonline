@@ -1,0 +1,21 @@
+{
+  "schema": "eo-vehicle-profile/1",
+  "body": "pickup",
+  "type": "pickup",
+  "note": "old fleet file: the 12-25 pickup build is not in the game",
+  "abilities": {
+    "interior": true,
+    "enter": true,
+    "carjack": true,
+    "seats": 5
+  },
+  "driving": {
+    "record": "vehicle/pickup",
+    "sound_set": "v8",
+    "crash_class": "pickup"
+  },
+  "looks": {
+    "wear": "private",
+    "bed_behind_cab_m": 1.3
+  }
+}

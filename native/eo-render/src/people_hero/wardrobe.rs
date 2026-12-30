@@ -62,7 +62,7 @@ pub(super) fn source(on: bool) -> String {
     if !on {
         return format!("{SIGNATURE} {{ return base; }}\n{OWN} {{ return base; }}");
     }
-    let shared = crate::people_surface::wardrobe(crate::wgsl!("../wardrobe.wgsl").to_string(), crate::people_surface::on());
+    let shared = crate::agents::city_wardrobe(crate::wgsl!("../wardrobe.wgsl").to_string(), eo_agents::people_variety::on());
     let (fabric, _) = shared.split_once("// Redistribute the key").expect("wardrobe fabric section");
     let resident = &shared[shared.find("fn resident_dye(").expect("resident fabric section")..];
     let mask = eo_agents::M_RESIDENT_DYE;

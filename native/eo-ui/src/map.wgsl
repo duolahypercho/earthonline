@@ -64,6 +64,41 @@ fn is_water(c: vec2<i32>) -> f32 {
     return select(0.0, 1.0, texel(c) == 80u);
 }
 
+// (the glass driving map) Land without the 10 m steps: each kind's share from the 16 texels
+// round the point under a cubic B-spline, then cut where it is half, a soft but clean edge.
+fn spline(t: f32) -> vec4<f32> {
+    let u = 1.0 - t;
+    return vec4<f32>(u * u * u, 3.0 * t * t * t - 6.0 * t * t + 4.0, 3.0 * u * u * u - 6.0 * u * u + 4.0, t * t * t) / 6.0;
+}
+
+fn smooth_land(c0: vec2<i32>, t: vec2<f32>) -> vec4<f32> {
+    let wx = spline(t.x);
+    let wy = spline(t.y);
+    var park = 0.0;
+    var wood = 0.0;
+    var sand = 0.0;
+    var water = 0.0;
+    for (var j = 0; j < 4; j++) {
+        for (var i = 0; i < 4; i++) {
+            let k = wx[i] * wy[j];
+            switch texel(c0 + vec2<i32>(i - 1, j - 1)) {
+                case 80u: { water += k; }
+                case 30u, 40u, 100u: { park += k; }
+                case 10u, 20u, 90u, 95u: { wood += k; }
+                case 60u: { sand += k; }
+                default: {}
+            }
+        }
+    }
+    // the edge's width: about a pixel and a half of the picture
+    let soft = clamp(1.5 * abs(v.lc.x) / v.view.z, 0.02, 0.2);
+    var col = pal.land[0];
+    col = mix(col, pal.land[2], smoothstep(0.5 - soft, 0.5 + soft, park + wood));
+    col = mix(col, pal.land[4], smoothstep(0.5 - soft, 0.5 + soft, sand));
+    col = mix(col, pal.land[1], smoothstep(0.5 - soft, 0.5 + soft, water));
+    return col;
+}
+
 @fragment
 fn fs_fill(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let world = v.view.xy + (frag.xy - v.size.xy * 0.5) / v.view.z;
@@ -83,6 +118,9 @@ fn fs_fill(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let a = mix(class_color(c00), class_color(c10), s.x);
     let b = mix(class_color(c01), class_color(c11), s.x);
     var col = mix(a, b, s.y);
+    if (v.view.w > 0.5) {
+        col = smooth_land(c0, t);
+    }
 
     // Analytic coastal shoreline glow & deep offshore bay gradient.
     let shore_str = v.size.w;

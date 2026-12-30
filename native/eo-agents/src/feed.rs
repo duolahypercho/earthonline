@@ -1608,6 +1608,11 @@ pub struct Feeder {
     pub drivers: HashMap<u64, usize>,
     /// Close driver candidates are selected on the feed worker at simulation publication rate.
     pub driver_eye: Option<glam::Vec3>,
+    /// (`--all-drivers`) Every driven car within this (m) of `driver_eye` has its driver. None:
+    /// the nearest `MAX_NPC_DRIVERS` within `DRIVER_RADIUS_M`.
+    pub driver_far: Option<f32>,
+    /// (`--parked-occupants`) Parked traffic has someone at the wheel too.
+    pub parked_occupants: bool,
     pub walker_slots: Vec<WalkerSlot>,
     pub vehicle_slots: Vec<VehicleSlot>,
     pub dog_slots: Vec<DogSlot>,
@@ -1932,14 +1937,41 @@ struct DriverCandidate {
     person: Person,
 }
 
-/// Keep at most the nearest eight, before avatar lookup or skinning.
-fn consider_driver(nearest: &mut Vec<DriverCandidate>, id: u64, eye: glam::Vec3, car: GpuAgent, person: Person) {
+fn resident_model(lib: &Library, person: Person) -> Option<(u32, usize)> {
+    let count = lib.meta.resident_count();
+    let key = if person.avatar != AVATAR_DEFAULT {
+        usize::from(person.avatar)
+    } else if let Some(wardrobe) = lib.generator {
+        wardrobe.model(person.outfit, count)
+    } else {
+        let id = format!("citizen-{}", person.id);
+        (eo_sim::rng::keyed_random(&id, "civilian-family") * count as f64) as usize
+    };
+    let pool = lib.meta.resident_pool(key)?;
+    Some((lib.meta.people_models[pool], pool))
+}
+
+/// (`--parked-occupants`) Someone at the wheel of a parked car the feed does not hold (the
+/// street's own, eo-app): the same person for the same `id`, among the everyday outfits.
+pub fn parked_occupant(lib: &Library, car: &GpuAgent, id: u32) -> Option<GpuAgent> {
+    let person = Person::traffic(lib, 0, id);
+    let (_, pool) = resident_model(lib, person)?;
+    let mut body = crate::occupants::seated(lib, car, lib.meta.people_models[pool], person.driver_scale(lib, pool))?;
+    body.color = person.outfit;
+    body.clip = crate::occupants::CABIN_CLIP;
+    Some(body)
+}
+
+/// Keep at most the nearest eight (`far`: all within it), before avatar lookup or skinning.
+#[allow(clippy::too_many_arguments)]
+fn consider_driver(nearest: &mut Vec<DriverCandidate>, id: u64, eye: glam::Vec3, car: GpuAgent, person: Person, far: Option<f32>) {
     use crate::occupants::{DRIVER_RADIUS_M, MAX_NPC_DRIVERS};
+    let (radius, most) = far.map_or((DRIVER_RADIUS_M, MAX_NPC_DRIVERS), |far| (far.max(DRIVER_RADIUS_M), usize::MAX));
     let distance = eye.distance_squared(car.pos.into());
-    if !(distance <= DRIVER_RADIUS_M * DRIVER_RADIUS_M) { return; }
+    if !(distance <= radius * radius) { return; }
     let at = nearest.partition_point(|item| (item.distance, item.person.id) <= (distance, person.id));
-    if at == MAX_NPC_DRIVERS { return; }
-    if nearest.len() == MAX_NPC_DRIVERS { nearest.pop(); }
+    if at == most { return; }
+    if nearest.len() == most { nearest.pop(); }
     nearest.insert(at, DriverCandidate { id, distance, car, person });
 }
 
@@ -2104,7 +2136,7 @@ impl Feeder {
     fn seat_driver(&mut self, lib: &Library, region: usize, vr: &VehicleRichState, rich: Option<&NpcRichState>, car_model: u32, pos: [f32; 3], rotation: [f32; 4], steer: f32, bore: Option<f64>, origin: [f64; 2], out: &mut Vec<GpuAgent>, pending: &mut Vec<PendingPerson>) {
         let cid = vr.seated_driver_citizen_id;
         let driver = Person::resident(lib, region, cid, vr.driver_avatar_override);
-        let Some((model, pool)) = self.citizen_person_model(lib, driver) else { return };
+        let Some((model, pool)) = resident_model(lib, driver) else { return };
         let cabin = lib.cabin(car_model).copied().unwrap_or_default();
         let mut seat = if cabin.driver_seat != [0.0; 3] { Vec3::from(cabin.driver_seat) } else { Vec3::new(0.37, 0.46, 0.04) };
         let wheel = if cabin.steering_wheel != [0.0; 3] { Vec3::from(cabin.steering_wheel) } else { seat + Vec3::new(0.0, 0.46, 0.31) };
@@ -2282,6 +2314,8 @@ impl Feeder {
             last_feet: HashMap::new(),
             drivers: HashMap::new(),
             driver_eye: None,
+            driver_far: None,
+            parked_occupants: false,
             portraits: vec![PortraitFeed::default(); lib.meta.metahuman_actor.as_ref().map_or(0, |c| c.models.len())],
             portrait_slots: vec![],
             walker_slots: vec![],
@@ -2374,20 +2408,6 @@ impl Feeder {
 
     /// Resolve the same registered model for a resident on foot, in a vehicle
     /// or at work. The pool excludes the named portrait and all its other looks.
-    fn citizen_person_model(&self, lib: &Library, person: Person) -> Option<(u32, usize)> {
-        let count = lib.meta.resident_count();
-        let key = if person.avatar != AVATAR_DEFAULT {
-            usize::from(person.avatar)
-        } else if let Some(wardrobe) = lib.generator {
-            wardrobe.model(person.outfit, count)
-        } else {
-            let id = format!("citizen-{}", person.id);
-            (eo_sim::rng::keyed_random(&id, "civilian-family") * count as f64) as usize
-        };
-        let pool = lib.meta.resident_pool(key)?;
-        Some((lib.meta.people_models[pool], pool))
-    }
-
     fn outfit_slots(lib: &Library) -> Vec<usize> {
         // A second cut of the same imported face shares a spacing group.
         let mut slots: Vec<_> = (0..lib.meta.people_models.len()).collect();
@@ -2677,7 +2697,7 @@ impl Feeder {
             let rig = &bike.anchors;
             (bike.index, hex_packed(&paint.hex), f64::from(bike.wheel_radius), f64::from(rig.front_axle[2] - rig.rear_axle[2]) * 0.5)
         } else {
-            let (body, model) = body_hint.body_name()
+            let (body, model) = AgentsJs::hinted(body_hint.body_name())
                 .and_then(|name| lib.model(name).map(|m| (name, m)))
                 .or_else(|| lib.traffic_model(&self.js, self.seed_int, id, kind))?;
             let mut paint = self.js.pick_paint(self.seed_int, id, body);
@@ -2723,7 +2743,7 @@ impl Feeder {
         body.clip = crate::bicycle::VEHICLE_CLIP;
         body.clip_phase = crank;
         out.push(body);
-        if let Some(person) = citizen && let Some((model, pool)) = self.citizen_person_model(lib, person) {
+        if let Some(person) = citizen && let Some((model, pool)) = resident_model(lib, person) {
             let position = glam::Vec3::from(body.pos) + Quat::from_array(body.rot) * glam::Vec3::from(bike.anchors.saddle);
             let scale = if lib.generator.is_some() { person.driver_scale(lib, pool) } else { 1.0 };
             let mut rider = GpuAgent { pos: position.to_array(), rot: body.rot, model, scale,
@@ -2758,7 +2778,7 @@ impl Feeder {
         let k = format!("ambient-{}", id);
         let person = Person::corridor(lib, id);
         let outfit = person.outfit;
-        let (model, f) = self.citizen_person_model(lib, person)?;
+        let (model, f) = resident_model(lib, person)?;
         // `NPC_HEIGHT_SHAPE_RANGE`: height x (1 +- 0.04 shape).
         let shape = height_shape(&k);
         let mut loco = crate::locomotion::LocomotionState::default();
@@ -2803,7 +2823,7 @@ impl Feeder {
                     cs.time = frame.time;
                 }
                 let rot = Quat::from_rotation_y(a.heading) * Quat::from_rotation_x(-a.pitch);
-                let spin = (a.anim as f64 / car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
+                let spin = wheel_angle(a.anim as f64, car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
                 let strobe = fract(frame.time * STROBE_HZ) < 0.5;
                 let flags = pack_vehicle_gpu_flags(a.flags, a.kind, blink, strobe, None, true, 0);
                 let id = (1u64 << 63) | u64::from(a.id);
@@ -2828,8 +2848,8 @@ impl Feeder {
                 };
                 if a.kind == eo_sim::output::KIND_BICYCLE && self.emit_cyclist(lib, &car, body, a.anim, (a.flags & eo_sim::output::FLAG_PARKED == 0).then(|| Person::corridor(lib, a.id)), out) { continue; }
                 out.push(body);
-                if let Some(eye) = self.driver_eye && a.flags & eo_sim::output::FLAG_PARKED == 0 {
-                    consider_driver(drivers, id, eye, *out.last().unwrap(), Person::corridor(lib, a.id));
+                if let Some(eye) = self.driver_eye && (self.parked_occupants || a.flags & eo_sim::output::FLAG_PARKED == 0) {
+                    consider_driver(drivers, id, eye, *out.last().unwrap(), Person::corridor(lib, a.id), self.driver_far);
                 }
             } else if lib.meta.resident_count() != 0 {
                 let route_y = f64::from(y);
@@ -3046,7 +3066,7 @@ impl Feeder {
                 if self.separate {
                     crowd.vehicles.push(self.vehicle_footprint(&lib, car, pos, rotation, [s, c]));
                 }
-                let spin = (a.anim as f64 / car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
+                let spin = wheel_angle(a.anim as f64, car.wheel_radius).rem_euclid(std::f64::consts::TAU) as f32;
                 // (`--npc-life`) a resident's car: its keyfob flash on the hazards, its driver's door open.
                 let (sim_flags, door_open) = match vrich {
                     Some(vr) => (if vr.lock_flash { a.flags | FLAG_HAZARDS } else { a.flags }, vr.driver_door_open.clamp(0.0, 1.0)),
@@ -3089,12 +3109,16 @@ impl Feeder {
                     let drawn = body;
                     if let Some(v) = vrich {
                         if v.seated_driver_citizen_id != ID_NONE {
-                            consider_driver(&mut drivers, id, eye, drawn, Person::resident(&lib, ri, v.seated_driver_citizen_id, v.driver_avatar_override));
+                            consider_driver(&mut drivers, id, eye, drawn, Person::resident(&lib, ri, v.seated_driver_citizen_id, v.driver_avatar_override), self.driver_far);
+                        } else if self.parked_occupants && a.flags & eo_sim::output::FLAG_PARKED != 0
+                            && !r.npc_rich.iter().any(|n| n.vehicle_id == a.id && n.car_access != CarAccessPhase::None) {
+                            // (nobody is getting in or out of it)
+                            consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id), self.driver_far);
                         } else if eye.distance_squared(drawn.pos.into()) <= crate::occupants::DRIVER_RADIUS_M.powi(2) {
                             transferring_cars.insert(a.id, drawn);
                         }
-                    } else if a.flags & eo_sim::output::FLAG_PARKED == 0 && !matches!(a.kind, eo_sim::output::KIND_BICYCLE | eo_sim::output::KIND_MOTORCYCLE) {
-                        consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id));
+                    } else if (self.parked_occupants || a.flags & eo_sim::output::FLAG_PARKED == 0) && !matches!(a.kind, eo_sim::output::KIND_BICYCLE | eo_sim::output::KIND_MOTORCYCLE) {
+                        consider_driver(&mut drivers, id, eye, drawn, Person::traffic(&lib, ri, a.id), self.driver_far);
                     }
                 }
             }
@@ -3224,7 +3248,7 @@ impl Feeder {
                         let k = if ambient && lib.generator.is_some() { format!("ambient-{cid}") } else { format!("citizen-{cid}") };
                         let shape = height_shape(&k);
                         let offset = eo_sim::rng::keyed_random(&k, "civilian-clip") as f32;
-                        let Some((mut m, mut pool)) = self.citizen_person_model(&lib, person).or(assigned) else { continue };
+                        let Some((mut m, mut pool)) = resident_model(&lib, person).or(assigned) else { continue };
                             if former.is_none() && (self.walk_map.is_none() || ambient) && (lib.generator.is_none() || crate::people_variety::on()) && (self.driver_eye.is_none() || nr.vehicle_id == ID_NONE) && nr.avatar_override == AVATAR_DEFAULT && self.separate && lib.meta.people_models.len() > 1 {
                                 (m, pool) = self.crowd_model(ri, [sx, sz], &k, (m, pool));
                             }
@@ -3905,7 +3929,7 @@ impl Feeder {
             }
         }
         for driver in drivers {
-            if let Some((model, pool)) = self.citizen_person_model(&lib, driver.person) {
+            if let Some((model, pool)) = resident_model(&lib, driver.person) {
                 let scale = driver.person.driver_scale(&lib, pool);
                 // Above this distance the hand movement is too small to resolve. Retain
                 // the driver's identity and the neutral seated frame.
@@ -3915,6 +3939,7 @@ impl Feeder {
                     body.color = driver.person.outfit;
                     body.clip = crate::occupants::CABIN_CLIP;
                     body.flags = driver.car.flags & (crate::AGENT_IN_BORE | (crate::BORE_DEPTH_MAX_Q << crate::BORE_DEPTH_SHIFT));
+                    if self.driver_far.is_some() { body.flags |= crate::AGENT_CABIN_WIDE; }
                     self.drivers.insert(driver.id, out.len());
                     out.push(body);
                 }
@@ -4487,6 +4512,18 @@ pub fn player_body_loco(
         clip_phase: out.clip_phase,
         clip: out.clip,
     })
+}
+
+/// The angle (rad) a wheel of radius `radius_m` has turned after rolling `travel_m`: one turn
+/// for each 2 pi r of road, backwards in reverse.
+pub fn wheel_angle(travel_m: f64, radius_m: f64) -> f64 {
+    travel_m / radius_m.max(0.2)
+}
+
+/// The radius (m) the wheels of the body `body` are drawn with.
+pub fn drawn_wheel_radius(lib: &Library, body: &str) -> Option<f64> {
+    let r = f64::from(lib.models.get(lib.model(body)? as usize)?.wheel_radius);
+    (r > 0.0).then_some(r)
 }
 
 /// The player's car: its road datum (bottom of the wheels) and orientation.
@@ -6582,5 +6619,45 @@ mod lamp_flag_tests {
         let mut out_off = vec![];
         feeder_off.build(&frame, &mut out_off);
         assert_eq!(out_off.len(), 80, "corridor_life OFF emits no extra props or dogs");
+    }
+}
+
+#[cfg(test)]
+mod wheel_turn_tests {
+    use super::*;
+
+    /// Every drawn wheel turns once per 2 pi r of road, r being the tyre measured on its mesh.
+    #[test]
+    fn a_wheel_turns_once_per_circumference_of_the_tyre_drawn() {
+        let paths = eo_data::DataPaths::discover().expect("repo data");
+        let cook = crate::library::CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, ..Default::default() };
+        let lib = Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &crate::library::PeopleSource::Off, cook).expect("agent library");
+        let (mut bodies, mut wrong) = (0, vec![]);
+        for (id, &n) in &lib.meta.vehicle_models {
+            let m = &lib.models[n as usize];
+            let Some(&mesh) = m.meshes.iter().find(|&&i| i != crate::NO_MESH) else { continue };
+            let mesh = &lib.meshes[mesh as usize];
+            let mut tyre = [0.0f32; 4];
+            for &i in &lib.indices[mesh.first_index as usize..(mesh.first_index + mesh.index_count) as usize] {
+                let v = &lib.vertices[(i as i64 + i64::from(mesh.base_vertex)) as usize];
+                let part = ((v.tag >> 16) & 255) as usize;
+                if (1..=4).contains(&part) {
+                    let hub = m.wheel[part - 1];
+                    tyre[part - 1] = tyre[part - 1].max((v.pos[1] - hub[1]).hypot(v.pos[2] - hub[2]));
+                }
+            }
+            if tyre.iter().all(|r| *r < 0.1) { continue; }
+            bodies += 1;
+            let used = drawn_wheel_radius(&lib, id).unwrap();
+            let turns_per_m = wheel_angle(1.0, used) / std::f64::consts::TAU;
+            let off = tyre.map(|r| turns_per_m * std::f64::consts::TAU * f64::from(r) - 1.0);
+            eprintln!("{id}: used {used:.3} m, tyres {tyre:.3?}, turns/m {turns_per_m:.3}");
+            // one angle a car: the exotic coupe's larger rear tyres (0.346 m, fronts 0.328) turn
+            // 6 percent fast, and no other tyre more than 1 percent off
+            if off.iter().enumerate().any(|(i, o)| o.abs() > if *id == "exoticCoupe" && i >= 2 { 0.06 } else { 0.01 }) { wrong.push(format!("{id}: {off:.3?}")); }
+        }
+        assert!(bodies >= 8, "{bodies} bodies with wheels");
+        assert!((wheel_angle(-3.0, 0.3) + 10.0).abs() < 1e-12, "backwards in reverse");
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

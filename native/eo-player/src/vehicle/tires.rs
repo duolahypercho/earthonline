@@ -9,6 +9,10 @@ use rapier3d::prelude::*;
 /// Minimum cosine between contact normal and chassis up before Rapier's
 /// `1 / cos` slope projection is treated as a grazing lip/kerb face.
 const GRAZING_MIN_COS: f32 = 0.60;
+/// A torque converter's multiplication at stall (passenger cars: about 1.8 to 2.2).
+const STALL_TORQUE: f64 = 1.9;
+/// The most a traction-controlled car's tread runs ahead of the road while it is held, m/s.
+const STALL_SLIP_MPS: f64 = 4.0;
 
 #[derive(Clone, Copy)]
 struct BrakePatch {
@@ -116,7 +120,7 @@ impl Vehicle {
     ) {
         let dt = tuning::FIXED_STEP_S as f32;
         let s = &self.spec;
-        let drive = s.settings.as_ref().expect("road vehicle has settings");
+        let drive = &s.settings;
         let chassis = &mut world.physics.bodies[self.body];
         // The solver must integrate every commanded impulse, including a held
         // service brake. Letting the chassis go to sleep between those impulses
@@ -126,11 +130,23 @@ impl Vehicle {
         } else if chassis.is_sleeping() {
             return;
         }
-        let wind = weather.effective_wind();
-        let air = chassis.linvel() - Vector::new(wind[0] as f32, 0.0, wind[1] as f32);
-        chassis.apply_impulse(-air * (air.length() * s.aero_factor as f32 * dt), false);
+        // Still-air drag uses the car's own CdA. The weather model adds
+        // the change in headwind and the force on the wider side profile.
+        let velocity = chassis.linvel();
+        let forward = *chassis.rotation() * Vector::Z;
+        let wind_force = weather.vehicle_wind_force_n(
+            glam::DVec3::from_array(velocity.to_array().map(f64::from)),
+            glam::DVec3::from_array(forward.to_array().map(f64::from)),
+            s.width, s.height, s.length,
+        );
+        chassis.apply_impulse(-velocity * (velocity.length() * s.aero_factor as f32 * dt), false);
+        if wind_force != glam::DVec3::ZERO {
+            chassis.apply_impulse(Vector::from_array(wind_force.to_array().map(|v| v as f32)) * dt, false);
+        }
         if drive.downforce_area_m2 != [0.0; 2] {
             // Along the car, so a side wind or a slide does not press it down.
+            let wind = weather.effective_wind();
+            let air = velocity - Vector::new(wind[0] as f32, 0.0, wind[1] as f32);
             let rotation = *chassis.rotation();
             let ahead = f64::from(air.dot(rotation * Vector::Z));
             let pressure = 0.5 * drive.air_density * ahead * ahead;
@@ -141,6 +157,21 @@ impl Vehicle {
         }
 
         // A crash bends the front end (wreck.rs); the lock still limits the wheels.
+        // A crash's stop under the mass centre tips the nose down; a real car's
+        // suspension and crush take most of that, which this body has not got.
+        {
+            let right = *chassis.rotation() * Vector::X;
+            let spin = chassis.angvel();
+            let pitch = spin.dot(right);
+            let most = drive.pitch_rate_max as f32;
+            // The collision limiter must never bleed off angular momentum
+            // in free flight, where there is no road or impact torque.
+            if pitch.abs() > most && (self.controller.wheels().iter().any(|w| w.raycast_info().is_in_contact)
+                || world.physics.narrow_phase.contact_pairs_with(self.collider).any(|p| p.total_impulse_magnitude() > 0.0)) {
+                chassis.set_angvel(spin - right * (pitch - pitch.clamp(-most, most)), false);
+            }
+        }
+
         let crash = self.crash.crash;
         let rack = (c.steer * s.max_steer_rad + crash.map_or(0.0, |c| c.pull_rad)).clamp(-s.max_steer_rad, s.max_steer_rad);
         for (i, w) in self.controller.wheels_mut().iter_mut().enumerate() {
@@ -189,7 +220,29 @@ impl Vehicle {
             let taper = ((gone + speed) / (gone - fade)).clamp(0.0, 1.0);
             wheel_force = wheel_force.min(s.mass_kg * (drive.reverse_accel_mps2 + uphill)) * taper;
         }
-        let force = throttle * wheel_force * power;
+        let mut force = throttle * wheel_force * power;
+        // Held at full forward throttle against something for half a second, the car gives
+        // what a stalled torque converter does and lets the driven wheels spin: it shoves or
+        // smokes, it never just sits. A launch is past this speed long before.
+        let held = throttle > 0.9 && speed.abs() < 0.5;
+        self.stalled = if held { self.stalled.saturating_add(1) } else { 0 };
+        let mut tyres = *drive;
+        if self.stalled > 30 {
+            if drive.automatic {
+                force *= STALL_TORQUE;
+            }
+            tyres.traction_control = false;
+            // what is light enough to push, it pushes (breakaway.rs)
+            let way = *p.bodies[self.body].rotation() * Vector::Z * throttle.signum() as f32;
+            world.breakaway.shove(self.body, way, force.abs().min(0.6 * s.mass_kg * tuning::GRAVITY_MPS2));
+        }
+        // An automatic in gear with both pedals up creeps, and holds on a gentle slope.
+        if drive.automatic && self.transmission.engaged && !self.is_flooded() && c.throttle == 0.0 && c.brake == 0.0 && !c.handbrake && power > 0.0 {
+            let [creep_mps, creep_mps2] = drive.creep;
+            let direction = if self.transmission.reverse_selected { -1.0 } else { 1.0 };
+            let short = (1.0 - direction * speed / creep_mps.max(0.1)).clamp(0.0, 1.0);
+            force += direction * s.mass_kg * creep_mps2 * short * power;
+        }
         self.traction_w = force.abs() * speed.abs().max(2.);
 
         let chassis_mass = p.bodies[self.body].mass();
@@ -210,7 +263,8 @@ impl Vehicle {
             let other = p.colliders[collider].parent();
             others[i] = other;
             if other.is_none() && !p.colliders[collider].collision_groups().memberships.contains(layer::STREET) {
-                footing[i] = drive.bare_ground;
+                // With the sliding tyre, grass and loose ground feel different.
+                footing[i] = if drive.tyre_slip { drive.loose_ground } else { drive.bare_ground };
             }
             let at = hit.contact_point_ws;
             let n = hit.contact_normal_ws;
@@ -365,6 +419,7 @@ impl Vehicle {
                 steer_rad: w.steering.into(),
                 slip_angle_rad: 0.0,
                 slip_mps: now.slip_mps,
+                lateral_slide_mps: 0.0,
                 spring_m: (w.suspension_rest_length - hit.suspension_length).max(0.0).into(),
             };
             if !grounded[i] || loads[i] <= 0.0 {
@@ -406,16 +461,27 @@ impl Vehicle {
             // Smooth engine-braking ramp near zero throttle (avoids step jerk at lift-off).
             let coast = (1.0 - c.throttle.abs() / 0.08).clamp(0.0, 1.0);
             if coast > 0.0 {
-                let speed_ramp = ((speed.abs() - 0.5) / 3.0).clamp(0.0, 1.0);
+                // Below its creeping speed an automatic's converter pushes, not brakes.
+                let held = if drive.automatic { drive.creep[0] } else { 0.5 };
+                let speed_ramp = ((speed.abs() - held) / 3.0).clamp(0.0, 1.0);
                 retarding +=
                     (s.engine_brake_force_n * wheel_share * coast * speed_ramp) as f32;
             }
             let mut brake_imp = retarding * dt;
+            // Heavy rain continually replenishes the film. A hard stop
+            // cannot hold peak dry tread contact throughout the ABS cycle.
+            // Bound the loss by this tyre's configured sliding share.
+            if c.brake > 0.0 && !c.handbrake && drive.abs {
+                let flooded = weather.rain_film() * weather.wetness.clamp(0.0, 1.0);
+                if flooded > 0.0 {
+                    let share = 1.0 - flooded * (1.0 - drive.slide_grip_share);
+                    brake_imp = brake_imp.min(grip_x * share as f32);
+                }
+            }
             // Steering-preserving ABS: under simultaneous service braking and steering
             // at speed, hold longitudinal brake demand just shy of peak grip so lateral
-            // steering authority survives inside the friction ellipse. Straight-line
-            // emergency braking keeps 100% peak grip.
-            if c.brake > 0.0 && !c.handbrake && c.steer.abs() > 1e-3 && speed.abs() > 1.5 {
+            // steering authority survives inside the friction ellipse.
+            if (drive.abs || !drive.tyre_slip) && c.brake > 0.0 && !c.handbrake && c.steer.abs() > 1e-3 && speed.abs() > 1.5 {
                 let steer_frac = (c.steer.abs() as f32).clamp(0.0, 1.0);
                 let speed_blend = ((speed.abs() as f32 - 1.5) / 2.5).clamp(0.0, 1.0);
                 let abs_cap = grip_x * (1.0 - drive.abs_corner_share as f32 * steer_frac * speed_blend);
@@ -433,7 +499,10 @@ impl Vehicle {
                 }
             }
             let drive_j = force as f32 * dt * wheel_share as f32;
-            let slip_angle = lateral.atan2(longitudinal.abs().max(0.1));
+            // Evaluate both nonlinear responses in double precision before rounding to
+            // the solver's f32. Platform atan2f and tanhf can differ by one bit, which
+            // feeds back through the next wheel impulse and changes a replay.
+            let slip_angle = f64::from(lateral).atan2(f64::from(longitudinal.abs().max(0.1))) as f32;
             now.slip_angle_rad = slip_angle.into();
             let mut side_cap = if (c.brake > 0.0 || c.handbrake) && patch_vel.length_squared() < 1.0 {
                 grip_y
@@ -441,10 +510,13 @@ impl Vehicle {
                 // The rear's is the higher: calm in a straight line and at speed.
                 let cornering_stiffness = drive.cornering_stiffness[i / 2] as f32;
                 let mu_eff_y = (friction * mu_y).max(1e-4) as f32;
-                grip_y * (cornering_stiffness * slip_angle.abs() / mu_eff_y).tanh()
+                grip_y * f64::from(cornering_stiffness * slip_angle.abs() / mu_eff_y).tanh() as f32
             };
             let (mut drive_j, mut grip) = (drive_j, [grip_x, grip_y]);
             if drive.tyre_slip {
+                if now.slip_angle_rad.abs() > drive.slide_angle_deg[0].to_radians() {
+                    now.lateral_slide_mps = lateral.into();
+                }
                 let share = if throttle == 0.0 { 0.0 } else { wheel_share };
                 let demand = slip::Demand {
                     drive: drive_j,
@@ -456,9 +528,13 @@ impl Vehicle {
                     turning_kg: drive.turning_kg(s.wheel_radius, self.transmission, share) as f32,
                 };
                 let mut over = now.slip_mps as f32;
-                let answer = slip::step(&mut over, &demand, drive);
+                let answer = slip::step(&mut over, &demand, &tyres);
                 now.slip_mps = over.into();
                 (drive_j, brake_imp, side_cap, grip) = (answer.drive, answer.brake, answer.side, answer.grip);
+                // a car with traction control still breaks its wheels loose here, but not away
+                if self.stalled > 30 && drive.traction_control {
+                    now.slip_mps = now.slip_mps.clamp(-STALL_SLIP_MPS, STALL_SLIP_MPS);
+                }
             }
             w.brake = brake_imp;
             patches[i] = Some(BrakePatch {
@@ -490,72 +566,6 @@ impl Vehicle {
                     if let Some(patch) = patch {
                         patch.solve(wheel, &mut p.bodies, self.body, gravity_step);
                     }
-                }
-            }
-        }
-    }
-
-    pub(super) fn hold_brakes(
-        &mut self,
-        world: &mut CollisionWorld,
-        c: Controls,
-        weather: &WeatherPhysics,
-    ) {
-        if c.brake == 0.0 && !c.handbrake {
-            return;
-        }
-        let p = &mut world.physics;
-        let chassis = &p.bodies[self.body];
-        let gravity_step = mean_gravity_velocity(p);
-        let mut patches = [None; 4];
-        for (patch, wheel) in patches.iter_mut().zip(self.controller.wheels()) {
-            let hit = wheel.raycast_info();
-            let Some(collider) = hit.ground_object else {
-                continue;
-            };
-            let ground = p.colliders[collider].parent();
-            let body = ground.map(|h| &p.bodies[h]);
-            let at = hit.contact_point_ws;
-            let relative = chassis.velocity_at_point(at)
-                - body.map_or(Vector::ZERO, |b| b.velocity_at_point(at));
-            if relative.length_squared() >= 1.0 {
-                continue;
-            }
-            let load = wheel.wheel_suspension_force.min(wheel.max_suspension_force);
-            if load <= 0.0 {
-                continue;
-            }
-            let n = hit.contact_normal_ws;
-            let side = (wheel.axle() - n * wheel.axle().dot(n)).normalize_or_zero();
-            let forward = n.cross(side).normalize_or_zero();
-            let (mu_x, mu_y) =
-                weather.tyre_grip_scale(at.x.into(), at.z.into(), relative.length().into());
-            let grip = self.spec.tyre_friction as f32 * load * p.integration_parameters.dt;
-            *patch = Some(BrakePatch {
-                point: at,
-                ground,
-                forward,
-                side,
-                grip: [
-                    (grip * mu_x as f32).max(1e-7),
-                    (grip * mu_y as f32).max(1e-7),
-                ],
-                drive_impulse: 0.0,
-                brake_limit: wheel.brake,
-                side_limit: f32::INFINITY,
-                effective_mass: [forward, side]
-                    .map(|dir| BrakePatch::effective_mass(chassis, body, at, dir)),
-            });
-        }
-        if patches.iter().all(Option::is_none) {
-            return;
-        }
-        // A locked wheel resists motion at its contact point. An impulse under
-        // one axle also pitches the other, so solve the four patches together.
-        for _ in 0..p.integration_parameters.num_solver_iterations {
-            for (wheel, patch) in self.controller.wheels_mut().iter_mut().zip(&patches) {
-                if let Some(patch) = patch {
-                    patch.solve(wheel, &mut p.bodies, self.body, gravity_step);
                 }
             }
         }

@@ -458,6 +458,8 @@ pub struct Breakaway {
     next: u32,
     revision: u64,
     events: Vec<BreakEvent>,
+    /// The cars held at full throttle this step: their body, which way they push and how hard, N.
+    shoves: Vec<(RigidBodyHandle, Vector, f64)>,
 }
 
 fn inverse_mass_at(body: &RigidBody, at: Vector, axis: Vector) -> f32 {
@@ -528,6 +530,14 @@ impl Breakaway {
         self.tiles.remove(&key);
     }
 
+    /// A car at full throttle that is getting nowhere pushes what it touches with `force_n`
+    /// along `way`: a prop anchored less strongly than that gives, however slowly.
+    pub(crate) fn shove(&mut self, body: RigidBodyHandle, way: Vector, force_n: f64) {
+        if self.on {
+            self.shoves.push((body, way, force_n));
+        }
+    }
+
     /// Break what the cars reach in the step to come.
     pub(crate) fn before_step(&mut self, world: &mut CollisionWorld) {
         let rule = table();
@@ -535,7 +545,7 @@ impl Breakaway {
         let strikers: Vec<(RigidBodyHandle, ColliderHandle, bool)> = world
             .physics
             .active_bodies()
-            .filter(|(_, b)| b.is_dynamic() && b.is_enabled() && f64::from(b.linvel().length()) >= rule.least_speed_mps)
+            .filter(|(h, b)| b.is_dynamic() && b.is_enabled() && (f64::from(b.linvel().length()) >= rule.least_speed_mps || self.shoves.iter().any(|s| s.0 == *h)))
             .filter_map(|(h, b)| {
                 // the part of it that meets fixed solids
                 let meets = |c: &&ColliderHandle| world.physics.colliders.get(**c).is_some_and(|c| c.collision_groups().test(loose_groups()));
@@ -558,6 +568,7 @@ impl Breakaway {
                 }
             }
         }
+        self.shoves.clear();
         while self.live() > MAX_LIVE {
             let longest = (0..self.loose.len()).filter(|&i| !self.loose[i].held).max_by_key(|&i| (self.loose[i].asleep, std::cmp::Reverse(self.loose[i].id)));
             let Some(i) = longest else { break };
@@ -568,7 +579,15 @@ impl Breakaway {
     /// The prop a body reaches first in the step to come, standing or held where it fell. A loose
     /// one in the way of a `heavy` body goes ahead of it: what that is pushed against, it is.
     fn first_hit(&self, physics: &PhysicsWorld, body: RigidBodyHandle, collider: ColliderHandle, heavy: bool) -> Option<Hit> {
-        let b = physics.bodies.get(body)?;
+        let mut b = physics.bodies.get(body)?;
+        // a car that is only pushing has no speed to sweep: feel a little way ahead of it
+        let pushed;
+        if let Some(&(_, way, _)) = self.shoves.iter().find(|s| s.0 == body) {
+            let mut ahead = b.clone();
+            ahead.set_linvel(way * 0.5, false);
+            pushed = ahead;
+            b = &pushed;
+        }
         let mut first: Option<Hit> = None;
         let mut pushing = vec![(collider, 0.0)];
         let mut n = 0;
@@ -651,10 +670,18 @@ impl Breakaway {
         let (Some(gives), Some(car)) = (rule.gives(it.kind), world.physics.bodies.get(body)) else { return false };
         let closing = f64::from(car.velocity_at_point(hit.at).dot(hit.normal));
         let inverse_mass = f64::from(inverse_mass_at(car, hit.at, hit.normal));
-        if closing < rule.least_speed_mps || inverse_mass <= 0.0 {
+        if inverse_mass <= 0.0 {
             return false;
         }
-        let Some(ground_ns) = breaking_impulse(&gives, rule.crush_stiffness_per_kg, f64::from(car.mass()), inverse_mass, closing) else { return false };
+        let shoved = self.shoves.iter().any(|s| s.0 == body && gives.force_n <= s.2);
+        let ground_ns = if closing >= rule.least_speed_mps {
+            let Some(ns) = breaking_impulse(&gives, rule.crush_stiffness_per_kg, f64::from(car.mass()), inverse_mass, closing) else { return false };
+            ns
+        } else if shoved {
+            0.0
+        } else {
+            return false;
+        };
         let Some((body_of_it, collider)) = loose_body(world, it, &gives, &rule) else { return false };
         let (kind, index, home, home_yaw) = (it.kind, it.index, it.pos, it.yaw);
 
@@ -672,7 +699,7 @@ impl Breakaway {
         if let Some(car) = world.physics.bodies.get_mut(body) {
             car.apply_impulse_at_point(-hit.normal * ground_ns as f32, hit.at, true);
         }
-        let left = closing - ground_ns * inverse_mass;
+        let left = (closing - ground_ns * inverse_mass).max(0.0);
         let to_prop = (1.0 + rule.restitution) * left / (inverse_mass + 1.0 / gives.mass_kg);
         if self.events.len() == EVENTS_KEPT {
             self.events.remove(0);

@@ -701,8 +701,12 @@ fn vehicle_transfer_removes_visual_and_cannot_be_duplicated_by_undo() {
     s.transfer("a", &set(key, Value::Null));
     assert!(s.objects.is_empty());
     assert!(s.revert("a", &s.revision(), false, None).is_err());
-    assert!(control::driveable("sedan").is_some());
-    assert!(control::driveable("test").is_none());
+    assert!(eo_player::vehicle::profiled::player_spec("sedan").is_ok());
+    assert!(eo_player::vehicle::profiled::player_spec("test").is_err());
+    // the live editor takes any body whose profile says it can be entered
+    for body in ["wagon", "sedanSport", "patrolSedan", "cityBus"] {
+        assert!(eo_player::vehicle::profiled::player_spec(body).is_ok(), "{body}");
+    }
 }
 
 fn scene() -> Scene {
@@ -1086,6 +1090,26 @@ fn a_worlds_material_takes_a_shared_record_by_name() {
     let page = live_surfaces::page("surface.test-", 0).unwrap();
     assert_eq!((&page["total"], &page["surfaces"][0]["field"]), (&json!(1), &json!("at.material/test-door-pull")));
     assert_eq!(live_surfaces::features()["count"], 1);
+}
+
+#[test]
+fn walking_hud_live_override_follows_the_launch_flag_again_after_undo() {
+    let mut scene = scene();
+    let enabled = |name| crate::game_lane::hud_setting(name, false);
+    assert!(!enabled("ui/hud.context"));
+    let patch = set("at.world", json!({"ui/hud.context": 1, "ui/hud.hold_seconds": 1.25}));
+    let applied = scene.apply("a", &scene.revision(), &patch).unwrap();
+    settings::send(&applied);
+    let active = enabled("ui/hud.context");
+    let duration = || crate::game_lane::hud_number("ui/hud.hold_seconds", crate::interaction::HOLD_SECONDS);
+    let adjusted = duration();
+    let undone = scene.revert("a", &scene.revision(), false, None).unwrap();
+    settings::send(&undone);
+    assert!(active);
+    assert_eq!(adjusted, 1.25);
+    assert_eq!(duration(), 0.75);
+    assert!(!enabled("ui/hud.context"));
+    assert!(crate::game_lane::hud_setting("ui/hud.context", true));
 }
 
 /// Scoped settings are scene edits like the others: merged by value, taken together, undone, read
@@ -1479,4 +1503,67 @@ fn a_planted_area_is_added_changed_and_removed_with_undo() {
     // (by its number: else the redo takes the oldest change undone, the thicker cover)
     s.revert("a", &s.revision(), true, Some(removed)).unwrap();
     assert!(s.plantings().is_empty());
+}
+
+/// A car's parts, by role or by name, on one placed car and on every car of its body: the key
+/// keeps the role's own name, undo takes it back, and what the body cannot take is refused.
+#[test]
+fn a_cars_parts_take_finishes_and_colours_and_undo() {
+    use eo_agents::automotive::choose::{PAINT, role};
+    let mut s = scene();
+    let (seat, dash) = (role("VehicleLeather").unwrap(), role("VehicleInterior").unwrap());
+    s.catalog.parts.insert("vehicle/test".into(), [(PAINT, "metallic-ruby"), (seat, "leather"), (dash, "dash")].into());
+    s.apply("a", &s.revision(), &set("object.car", json!({"asset":"vehicle/test","position":[0,0,1]}))).unwrap();
+    let plain = s.objects["object.car"].instance(&s.catalog, 0.);
+    s.apply("a", &s.revision(), &set("object.car.parts.leather", json!("tan-leather #802010"))).unwrap();
+    s.apply("a", &s.revision(), &set("object.car.parts.Dashboard", json!("walnut"))).unwrap();
+    assert_eq!(s.objects["object.car"].parts, [("VehicleInterior".into(), "walnut".into()), ("VehicleLeather".into(), "tan-leather #802010".into())].into());
+    let chosen = s.objects["object.car"].instance(&s.catalog, 0.);
+    assert!(chosen.clip >> 24 >= 128 && chosen.color == plain.color, "a profile of its own, the same paint");
+    s.apply("a", &s.revision(), &set("object.car.parts.paint", json!("#205087"))).unwrap();
+    assert_eq!(s.objects["object.car"].instance(&s.catalog, 0.).color, 0xff87_5020);
+    for key in ["object.car.parts.paint", "object.car.parts.Dashboard", "object.car.parts.VehicleLeather"] {
+        s.apply("a", &s.revision(), &set(key, Value::Null)).unwrap();
+    }
+    assert!(!serde_json::to_string(&s.values["object.car"]).unwrap().contains("parts"), "as it was placed");
+
+    let all = s.apply("a", &s.revision(), &set("vehicle.test.parts.leather", json!("ivory-leather"))).unwrap();
+    assert_eq!(all.keys().collect::<Vec<_>>(), ["vehicle.test.parts.VehicleLeather"]);
+    s.revert("a", &s.revision(), false, None).unwrap();
+    assert!(!s.values.keys().any(|k| k.starts_with("vehicle.test")));
+    for (key, value, says) in [
+        ("vehicle.test.parts.leather", json!("windscreen"), "another draw pass"),
+        ("vehicle.test.parts.leather", json!("unobtainium"), "unknown finish"),
+        ("vehicle.test.parts.leather", json!(3), "a finish name"),
+        ("vehicle.test.parts.wood", json!("walnut"), "has no VehicleWood"),
+        ("vehicle.test.parts.bumper", json!("walnut"), "no role or part"),
+        ("vehicle.tractor.parts.leather", json!("leather"), "no vehicle"),
+        ("object.gone.parts.leather", json!("leather"), "there is no"),
+        ("object.car.parts.paint", json!("leather"), "takes a paint"),
+    ] {
+        let e = format!("{:#}", s.apply("a", &s.revision(), &set(key, value)).unwrap_err());
+        assert!(e.contains(says), "{key}: {e}");
+    }
+    let list = s.catalog.part_list("vehicle/test").unwrap();
+    assert_eq!(list["parts"].as_array().unwrap().len(), 3);
+}
+
+/// The side panel's part rows: what a part is now with its mark, and the finishes a step either
+/// way goes through, ending where it began.
+#[test]
+fn the_panel_lists_a_cars_parts_and_steps_through_its_finishes() {
+    use eo_agents::automotive::choose::{self, role};
+    let mut s = scene();
+    let seat = role("VehicleLeather").unwrap();
+    s.catalog.parts.insert("vehicle/test".into(), [(seat, "leather")].into());
+    s.apply("a", &s.revision(), &set("object.car", json!({"asset":"vehicle/test","position":[0,0,1]}))).unwrap();
+    let car = |s: &Scene| s.objects["object.car"].clone();
+    assert_eq!(panel::part_row(&s.catalog, &car(&s), seat), ("Leather".into(), "leather (detected)".into()));
+    let first = panel::next_finish(&car(&s), seat, 1);
+    s.apply("player", &s.revision(), &set("object.car.parts.VehicleLeather", first.clone())).unwrap();
+    let name = first.as_str().unwrap();
+    assert_eq!(panel::part_row(&s.catalog, &car(&s), seat).1, format!("{}: {name}", choose::group(eo_agents::automotive::find(name).unwrap())));
+    assert_eq!(panel::next_finish(&car(&s), seat, -1), Value::Null, "back to the detected one");
+    let all = choose::finishes(seat);
+    assert_eq!(panel::next_finish(&{ let mut c = car(&s); c.parts.clear(); c }, seat, -1), json!(all.last().unwrap().name));
 }

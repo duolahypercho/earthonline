@@ -234,14 +234,14 @@ mod choice_tests {
     #[test]
     fn validate_the_clipmap_receivers() {
         use wgpu::naga;
-        assert_eq!(crate::look::LX_CLIP, 85, "look_light.wgsl and virtual_shadow.wgsl read these rows by number");
+        assert_eq!(crate::look::LX_CLIP, 86, "look_light.wgsl and virtual_shadow.wgsl read these rows by number");
         for on in [false, true] {
             CLIP_SCOPED.set(Some(on));
             let f = crate::look::ShaderFeatures { virtual_shadow_maps: true, lx_bits: u32::MAX, ..crate::look::ShaderFeatures::NONE };
             let src = crate::look::with_shader_features(f, crate::look::city_shader_source);
             CLIP_SCOPED.set(None);
             assert_eq!(src.contains("fn lk_clip_shadow("), on);
-            assert_eq!(src.contains("look.lx[88u + i / 16u]"), on);
+            assert_eq!(src.contains("look.lx[89u + i / 16u]"), on);
             assert!(!src.contains("// sf:"));
             let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

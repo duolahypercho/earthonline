@@ -271,6 +271,31 @@ pub const DRAWN_CRUSH_FRACTION: f64 = 0.55;
 /// The same from the side: the zone is a frontal test's, and a door is thinner than a front.
 pub const DRAWN_SIDE_FRACTION: f64 = 0.35;
 
+/// Past its share of the zone a dent still deepens with the energy the body took, by up to this
+/// share of it, evenly between these energies (J): so a 45 mph hit looks worse than a 25 mph one
+/// though both reach the share. An estimate, kept under what lets the inside show.
+pub const DRAWN_ENERGY_SHARE: f64 = 0.15;
+pub const DRAWN_ENERGY_J: [f64; 2] = [200_000.0, 450_000.0];
+
+/// A front wheel bends where a hard hit reaches it: not at all under the first drawn depth (m),
+/// fully from the second. Estimates: at a 0.22 m dent, a town-speed hit, the wheel leans some 9 deg.
+pub const WHEEL_BEND_M: [f64; 2] = [0.08, 0.25];
+
+/// How bent the wheel centred at `wheel` (model frame) is by `dents`, 0 to 1: by the deepest of
+/// those that came at it, from ahead or from its own side.
+pub fn wheel_bend(dents: &[Dent], wheel: DVec3) -> f64 {
+    let [from, to] = WHEEL_BEND_M;
+    dents
+        .iter()
+        .filter(|d| {
+            let ahead = d.inward.z < -0.5 && d.point.z > wheel.z && d.point.x * wheel.x > -0.1;
+            let beside = d.inward.x * wheel.x < -0.5 * wheel.x.abs() && (d.point.z - wheel.z).abs() < 0.6;
+            d.energy_j > 0.0 && (ahead || beside)
+        })
+        .map(|d| ((drawn_depth(d) - from) / (to - from)).clamp(0.0, 1.0))
+        .fold(0.0, f64::max)
+}
+
 /// The share of the zone behind the face that goes back whole, drawn: the skin and what sits
 /// close behind it (the bumper's beam, the lamps' housings), which an even squeeze would press
 /// through each other. The rest of the zone takes the squeeze.
@@ -285,8 +310,20 @@ fn drawn_fraction(d: &Dent) -> f64 {
 /// One dent's drawn depth: at most `DRAWN_DEPTH_M` and its share of its crush zone
 /// (`DRAWN_CRUSH_FRACTION` along the car, `DRAWN_SIDE_FRACTION` across it).
 pub fn drawn_depth(d: &Dent) -> f64 {
+    // a skin of the moment (no energy) gives way as far as it was met
+    if d.energy_j == 0.0 {
+        return d.depth_m.min(DRAWN_DEPTH_M);
+    }
     let zone = if d.zone_m.is_finite() && d.zone_m > 0.0 { d.zone_m * drawn_fraction(d) } else { 0.0 };
-    d.depth_m.min(DRAWN_DEPTH_M).min(zone)
+    let cap = DRAWN_DEPTH_M.min(zone);
+    if d.depth_m <= cap || cap <= 0.0 {
+        return d.depth_m.min(cap);
+    }
+    let [from, to] = DRAWN_ENERGY_J;
+    let hard = ((d.energy_j - from) / (to - from)).clamp(0.0, 1.0);
+    // eased in over the depth just past the cap, so no dent jumps
+    let past = ((d.depth_m - cap) / (0.2 * cap)).clamp(0.0, 1.0);
+    (cap * (1.0 + DRAWN_ENERGY_SHARE * hard * past)).min(d.depth_m).min(DRAWN_DEPTH_M)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -515,7 +552,9 @@ fn pressed(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven, stack: f64) -> Ve
         if n == DVec3::ZERO || !(d.depth_m > 0.0) || !(d.radius_m > 0.0) {
             continue;
         }
-        let folds = (*uneven != Uneven::default()).then(|| Folds::of(uneven, d));
+        // a skin is flat across what met it
+        let skin = d.energy_j == 0.0;
+        let folds = (!skin && *uneven != Uneven::default()).then(|| Folds::of(uneven, d));
         let level = DVec3::Y.cross(n).normalize_or(DVec3::X);
         let squeeze = if folds.is_some() && n.y.abs() < 0.7 { (d.radius_m / TALL_M).min(1.0) } else { 1.0 };
         // Each point's depth behind the dent's centre along its direction, and distance from its axis.
@@ -535,7 +574,7 @@ fn pressed(rest: &[[f32; 3]], dents: &[Dent], uneven: &Uneven, stack: f64) -> Ve
         let whole = stack * zone;
         for ((m, (along, across)), p) in moved.iter_mut().zip(&geo).zip(&pts) {
             let behind = along - face;
-            let dish = falloff(across / d.radius_m);
+            let dish = if skin { falloff((across / d.radius_m - 0.8).max(0.0) / 0.2) } else { falloff(across / d.radius_m) };
             let share = folds.as_ref().map_or(dish, |f| f.at((*p - d.point).dot(level) / (0.5 * d.width_m), dish));
             let target = if behind < zone { d.depth_m * share * (1.0 - (behind - whole).max(0.0) / (zone - whole)) } else { 0.0 };
             let now = m.dot(n);
@@ -972,5 +1011,24 @@ mod tests {
         let e = |m: f64| 0.5 * m * v * v;
         let (d1, d2) = (light.depth_m(e(sedan.test_mass_kg), 1.0), heavy.depth_m(e(2.0 * sedan.test_mass_kg), 1.0));
         assert!((d1 - d2).abs() < 1e-9 && d1 > 0.0, "{d1} {d2}");
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::*;
+
+    #[test]
+    fn a_hard_hit_bends_the_front_wheel_it_reaches() {
+        let dent = |point: DVec3, inward: DVec3, depth: f64| Dent { time_s: 0.0, point, inward, energy_j: 4e4, width_m: 0.8, depth_m: depth, radius_m: 1.0, zone_m: 0.74 };
+        let (left, right) = (DVec3::new(0.8, 0.33, 1.4), DVec3::new(-0.8, 0.33, 1.4));
+        let parking = [dent(DVec3::new(0.0, 0.5, 2.4), DVec3::NEG_Z, 0.05)];
+        assert_eq!(wheel_bend(&parking, left), 0.0);
+        let offset = [dent(DVec3::new(0.6, 0.5, 2.4), DVec3::NEG_Z, 0.7)];
+        assert!(wheel_bend(&offset, left) > 0.9 && wheel_bend(&offset, right) == 0.0);
+        let rear = [dent(DVec3::new(0.0, 0.5, -2.4), DVec3::Z, 0.7)];
+        assert_eq!(wheel_bend(&rear, left), 0.0);
+        let side = [dent(DVec3::new(-0.9, 0.5, 1.4), DVec3::X, 0.7)];
+        assert!(wheel_bend(&side, right) > 0.0 && wheel_bend(&side, left) == 0.0);
     }
 }

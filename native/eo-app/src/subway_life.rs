@@ -24,7 +24,7 @@
 //!    - Every faregate lane registers a solid 72-inch+ (`2.16 m` tall) Rapier
 //!      `MovableBox` collider in `CollisionWorld` so an unticketed player
 //!      physically cannot walk, jump, or squeeze past a closed gate.
-//!    - Pressing `E` at any Clipper TVM or Station Agent Booth opens the
+//!    - Pressing Interact at any Clipper TVM or Station Agent Booth opens the
 //!      interactive Clipper Kiosk Mini-Game overlay (`eo-ui`), crediting the
 //!      player's Clipper balance (`$5 / $10 / $20 / $40`) on completion.
 //!    - Walking within `1.65 m` of any faregate with valid Clipper balance
@@ -33,15 +33,14 @@
 //!      Rapier collider, and smoothly swings both 72-inch polycarbonate doors
 //!      wide open (`0° -> 85°`) via `Renderer::write_vertices`.
 //!    - Walking up to an unpaid faregate without a valid Clipper balance keeps
-//!      the collider strictly locked and prompts `("!", "Clipper Ticket Required — Use Ticket Machine [E]")`.
+//!      the collider strictly locked and prompts `("!", "Clipper Ticket Required — Use Ticket Machine")`.
 //!
-//! 3. **Smooth Contextual Hold-W / Hold-S Bench Sitting**:
-//!    - Near any Muni or BART double-sided bench edge (`<= 1.05 m`), holding
-//!      `W` (pushing toward the bench) or `S` (backing/leaning toward it) for
-//!      `0.35 s` smoothly glides the player to the seat edge (`Approaching`),
+//! 3. **Platform benches**
+//!    - A focused tap within 1.05 m of the edge starts the approach,
+//!      glides the player to the seat edge (Approaching),
 //!      plays a smooth `SitDown` transition (`0.70 s`) with monotonic camera
 //!      eye drop (`0.0 -> 0.44 m`), settles into `Seated` (`SitBench`), and
-//!      smoothly plays `StandUp` (`0.65 s`) stepping clear when `W` is pressed
+//!      smoothly plays `StandUp` (`0.65 s`) stepping clear when Interact is pressed
 //!      again (after a `0.25 s` debounce).
 
 pub(crate) mod destinations;
@@ -93,9 +92,8 @@ const GATE_COLLIDER_HEIGHT_M: f64 = 2.16;
 /// Safe retracted Y offset when a faregate collider is opened for a player (m).
 const GATE_COLLIDER_OPEN_DROP_M: f64 = 50.0;
 
-/// Contextual Hold-W / Hold-S bench sitting timing and geometry constants.
+/// Platform bench timing and geometry.
 pub const BENCH_DETECT_M: f64 = 1.05;
-pub const BENCH_HOLD_TRIGGER_S: f64 = 0.35;
 pub const BENCH_APPROACH_S: f64 = 0.40;
 pub const BENCH_SIT_DOWN_S: f64 = 0.70;
 pub const BENCH_STAND_DEBOUNCE_S: f64 = 0.25;
@@ -3204,7 +3202,7 @@ pub fn build_roster_from_station(
 }
 
 // ---------------------------------------------------------------------------
-// Smooth Contextual Hold-W / Hold-S Platform Bench Sitting State Machine
+// Smooth Contextual Platform Bench Sitting State Machine
 // ---------------------------------------------------------------------------
 
 /// High-level phase of the player's smooth bench-sitting controller.
@@ -3233,17 +3231,12 @@ pub enum PlayerBenchPose {
 /// Per-frame player pose & movement input for `SubwayLife::step_bench_sit`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BenchSitInput {
+    pub interact: bool,
     pub feet: DVec3,
     /// Camera look yaw (radians, `forward = (yaw.sin(), 0, yaw.cos())`).
     pub look_yaw: f64,
     /// Character body facing yaw (radians).
     pub facing_yaw: f64,
-    /// Forward/back stick/key axis (`+1.0` = W held, `-1.0` = S held).
-    pub move_y: f64,
-    /// True if W was newly tapped this frame.
-    pub w_just_pressed: bool,
-    /// True if Jump was newly tapped this frame (also stands up smoothly).
-    pub jump_pressed: bool,
     /// True when on foot, not flying, not in photo mode, not in car access, not riding a lift, not in kiosk UI.
     pub eligible: bool,
 }
@@ -3257,7 +3250,7 @@ pub struct BenchSitStep {
     pub feet_override: Option<DVec3>,
     /// Smoothly rotates character body yaw to face outward from the bench.
     pub facing_yaw_override: Option<f64>,
-    /// Gently turns 1st-person look yaw outward during `Approaching` when sitting via Hold-W.
+    /// Gently turns 1st-person look yaw outward during `Approaching`.
     pub look_yaw_override: Option<f64>,
     /// Smooth camera eye drop in metres (`0.0..=0.44`).
     pub camera_drop_m: f64,
@@ -3269,9 +3262,7 @@ pub struct BenchSitStep {
 
 #[derive(Clone, Debug)]
 enum BenchSitInternal {
-    Standing {
-        hold_timer: f64,
-    },
+    Standing,
     Approaching {
         t: f64,
         start_feet: DVec3,
@@ -3292,7 +3283,6 @@ enum BenchSitInternal {
     },
     Seated {
         elapsed_s: f64,
-        saw_w_release: bool,
         seat_feet: DVec3,
         exit_feet: DVec3,
         outward: [f64; 2],
@@ -3307,19 +3297,21 @@ enum BenchSitInternal {
     },
 }
 
-/// Smooth contextual Hold-W / Hold-S bench sitting state machine.
+/// Smooth contextual bench sitting state machine.
 #[derive(Clone, Debug)]
 pub struct BenchSitState {
     inner: BenchSitInternal,
     hint: Option<(String, String)>,
+    hint_at: Option<DVec3>,
     last_camera_drop_m: f64,
 }
 
 impl Default for BenchSitState {
     fn default() -> Self {
         Self {
-            inner: BenchSitInternal::Standing { hold_timer: 0.0 },
+            inner: BenchSitInternal::Standing,
             hint: None,
+            hint_at: None,
             last_camera_drop_m: 0.0,
         }
     }
@@ -3328,7 +3320,7 @@ impl Default for BenchSitState {
 impl BenchSitState {
     pub fn phase(&self) -> BenchSitPhase {
         match self.inner {
-            BenchSitInternal::Standing { .. } => BenchSitPhase::Standing,
+            BenchSitInternal::Standing => BenchSitPhase::Standing,
             BenchSitInternal::Approaching { .. } => BenchSitPhase::Approaching,
             BenchSitInternal::SittingDown { .. } => BenchSitPhase::SittingDown,
             BenchSitInternal::Seated { .. } => BenchSitPhase::Seated,
@@ -3350,7 +3342,8 @@ impl BenchSitState {
     }
 
     pub fn cancel(&mut self) {
-        self.inner = BenchSitInternal::Standing { hold_timer: 0.0 };
+        self.inner = BenchSitInternal::Standing;
+        self.hint_at = None;
         self.hint = None;
         self.last_camera_drop_m = 0.0;
     }
@@ -3363,8 +3356,9 @@ impl BenchSitState {
             return BenchSitStep::default();
         }
 
+        self.hint_at = None;
         match &mut self.inner {
-            BenchSitInternal::Standing { hold_timer } => {
+            BenchSitInternal::Standing => {
                 self.last_camera_drop_m = 0.0;
                 // Find the nearest Muni/BART bench seating edge within `BENCH_DETECT_M` (1.05 m).
                 let mut best: Option<(&PlatformBenchLayout, f64, f64, f64)> = None;
@@ -3400,60 +3394,53 @@ impl BenchSitState {
                     let backing_toward = dot_toward < -0.20;
 
                     if facing_toward || backing_toward {
-                        self.hint = Some(("W/S".into(), "Hold W or S to Sit on Bench".into()));
-                        let pushing = (facing_toward && input.move_y > 0.45)
-                            || (backing_toward && input.move_y < -0.45);
-                        if pushing {
-                            *hold_timer += dt;
-                            if *hold_timer >= BENCH_HOLD_TRIGGER_S {
-                                let clamped_u = u.clamp(-(b.len_u * 0.5 - 0.38), b.len_u * 0.5 - 0.38);
-                                let seat_feet = DVec3::new(
-                                    b.center[0] + outward[0] * BENCH_SEAT_EDGE_OFFSET_M + b.u_axis[0] * clamped_u,
-                                    b.floor_y,
-                                    b.center[1] + outward[1] * BENCH_SEAT_EDGE_OFFSET_M + b.u_axis[1] * clamped_u,
-                                );
-                                // Step clearly forward at least `0.26 m` AND outside bench collider + player capsule!
-                                let exit_v = (BENCH_SEAT_EDGE_OFFSET_M + BENCH_STAND_STEP_OUT_M)
-                                    .max(b.len_v * 0.5 + 0.38);
-                                let exit_feet = DVec3::new(
-                                    b.center[0] + outward[0] * exit_v + b.u_axis[0] * clamped_u,
-                                    b.floor_y,
-                                    b.center[1] + outward[1] * exit_v + b.u_axis[1] * clamped_u,
-                                );
-                                let outward_yaw = outward[0].atan2(outward[1]);
-                                let start_feet = DVec3::new(input.feet.x, b.floor_y, input.feet.z);
-                                self.hint = None;
-                                self.inner = BenchSitInternal::Approaching {
-                                    t: 0.0,
-                                    start_feet,
-                                    seat_feet,
-                                    exit_feet,
-                                    outward,
-                                    start_facing_yaw: input.facing_yaw,
-                                    start_look_yaw: input.look_yaw,
-                                    outward_yaw,
-                                    turn_look_to_outward: facing_toward,
-                                };
-                                return BenchSitStep {
-                                    controls_locked: true,
-                                    feet_override: Some(start_feet),
-                                    facing_yaw_override: Some(input.facing_yaw),
-                                    look_yaw_override: None,
-                                    camera_drop_m: 0.0,
-                                    eye_seat_offset: DVec3::ZERO,
-                                    visual_pose: PlayerBenchPose::None,
-                                };
-                            }
-                        } else {
-                            *hold_timer = (*hold_timer - dt * 2.5).max(0.0);
+                        self.hint_at = Some(DVec3::new(b.center[0] + b.u_axis[0] * u,
+                            b.floor_y + 0.55, b.center[1] + b.u_axis[1] * u));
+                        self.hint = Some(("F".into(), "Sit".into()));
+                        if input.interact {
+                            let clamped_u = u.clamp(-(b.len_u * 0.5 - 0.38), b.len_u * 0.5 - 0.38);
+                            let seat_feet = DVec3::new(
+                                b.center[0] + outward[0] * BENCH_SEAT_EDGE_OFFSET_M + b.u_axis[0] * clamped_u,
+                                b.floor_y,
+                                b.center[1] + outward[1] * BENCH_SEAT_EDGE_OFFSET_M + b.u_axis[1] * clamped_u,
+                            );
+                            // Step clearly forward at least `0.26 m` AND outside bench collider + player capsule!
+                            let exit_v = (BENCH_SEAT_EDGE_OFFSET_M + BENCH_STAND_STEP_OUT_M)
+                                .max(b.len_v * 0.5 + 0.38);
+                            let exit_feet = DVec3::new(
+                                b.center[0] + outward[0] * exit_v + b.u_axis[0] * clamped_u,
+                                b.floor_y,
+                                b.center[1] + outward[1] * exit_v + b.u_axis[1] * clamped_u,
+                            );
+                            let outward_yaw = outward[0].atan2(outward[1]);
+                            let start_feet = DVec3::new(input.feet.x, b.floor_y, input.feet.z);
+                            self.hint = None;
+                            self.inner = BenchSitInternal::Approaching {
+                                t: 0.0,
+                                start_feet,
+                                seat_feet,
+                                exit_feet,
+                                outward,
+                                start_facing_yaw: input.facing_yaw,
+                                start_look_yaw: input.look_yaw,
+                                outward_yaw,
+                                turn_look_to_outward: facing_toward,
+                            };
+                            return BenchSitStep {
+                                controls_locked: true,
+                                feet_override: Some(start_feet),
+                                facing_yaw_override: Some(input.facing_yaw),
+                                look_yaw_override: None,
+                                camera_drop_m: 0.0,
+                                eye_seat_offset: DVec3::ZERO,
+                                visual_pose: PlayerBenchPose::None,
+                            };
                         }
                     } else {
                         self.hint = None;
-                        *hold_timer = 0.0;
                     }
                 } else {
                     self.hint = None;
-                    *hold_timer = 0.0;
                 }
                 BenchSitStep::default()
             }
@@ -3524,7 +3511,6 @@ impl BenchSitState {
                 if done {
                     self.inner = BenchSitInternal::Seated {
                         elapsed_s: 0.0,
-                        saw_w_release: !(input.move_y > 0.45),
                         seat_feet: sf,
                         exit_feet: ef,
                         outward: ow,
@@ -3544,24 +3530,18 @@ impl BenchSitState {
 
             BenchSitInternal::Seated {
                 elapsed_s,
-                saw_w_release,
                 seat_feet,
                 exit_feet,
                 outward,
                 outward_yaw,
             } => {
                 *elapsed_s += dt;
-                let w_held = input.move_y > 0.45;
-                if !w_held {
-                    *saw_w_release = true;
-                }
                 self.last_camera_drop_m = BENCH_CAMERA_DROP_M;
-                self.hint = Some(("W".into(), "Press W to Stand Up".into()));
+                self.hint = Some(("F".into(), "Stand up".into()));
                 let eye_seat_offset = DVec3::new(-outward[0] * 0.14, 0.0, -outward[1] * 0.14);
 
                 let (sf, ef, ow, oy) = (*seat_feet, *exit_feet, *outward, *outward_yaw);
-                let want_stand = *elapsed_s >= BENCH_STAND_DEBOUNCE_S
-                    && (input.w_just_pressed || (*saw_w_release && w_held) || input.jump_pressed);
+                let want_stand = *elapsed_s >= BENCH_STAND_DEBOUNCE_S && input.interact;
                 if want_stand {
                     self.hint = None;
                     self.inner = BenchSitInternal::StandingUp {
@@ -3609,7 +3589,7 @@ impl BenchSitState {
 
                 if *t >= BENCH_STAND_UP_S {
                     self.last_camera_drop_m = 0.0;
-                    self.inner = BenchSitInternal::Standing { hold_timer: 0.0 };
+                    self.inner = BenchSitInternal::Standing;
                     BenchSitStep {
                         controls_locked: false,
                         feet_override: Some(ef),
@@ -3696,7 +3676,7 @@ impl GateRuntime {
 }
 
 /// Live `--play` controller owning Embarcadero commuters, Clipper balance & kiosk trigger,
-/// automatic walk-up ticketed faregates, smooth Hold-W/S bench sitting, Rapier door
+/// automatic walk-up ticketed faregates, smooth bench sitting, Rapier door
 /// colliders, vertex-animated polycarbonate door leaves, and HUD prompts.
 pub struct SubwayLife {
     live: Option<Vec<GateSample>>,
@@ -3711,6 +3691,7 @@ pub struct SubwayLife {
     fare_charge_cooldown_s: f64,
     toast: Option<(String, String, f64)>,
     active_prompt: Option<(String, String)>,
+    prompt_at: Option<DVec3>,
     bench_sit: BenchSitState,
 }
 
@@ -3718,7 +3699,7 @@ pub struct SubwayLife {
 pub struct StepOutput {
     /// True if `SubwayLife` handled the `E` press (TVM / Agent Booth / Faregate).
     pub consumed_interact: bool,
-    /// True if pressing `E` at a Clipper TVM or Station Agent Booth should open the
+    /// True if pressing Interact at a Clipper TVM or Station Agent Booth should open the
     /// interactive `eo-ui` Clipper Kiosk Mini-Game overlay.
     pub open_clipper_kiosk: bool,
     /// True on the frame a player automatically tapped Clipper at an entry faregate.
@@ -3827,6 +3808,7 @@ impl SubwayLife {
             fare_charge_cooldown_s: 0.0,
             toast: None,
             active_prompt: None,
+            prompt_at: None,
             bench_sit: BenchSitState::default(),
         }
     }
@@ -3847,6 +3829,7 @@ impl SubwayLife {
         let bal_dollars = self.clipper_balance_cents as f64 / 100.0;
         let msg = format!("Clipper Loaded +${added_dollars:.2} (Bal ${bal_dollars:.2}) — Walk Through Any Faregate");
         self.toast = Some(("OK".into(), msg.clone(), TICKET_TOAST_S));
+        self.prompt_at = None;
         self.active_prompt = Some(("OK".into(), msg));
     }
 
@@ -3909,7 +3892,7 @@ impl SubwayLife {
         }
     }
 
-    /// Advance the smooth contextual Hold-W / Hold-S platform bench sitting state machine.
+    /// Advance the smooth contextual platform bench sitting state machine.
     pub fn step_bench_sit(&mut self, dt: f64, input: BenchSitInput) -> BenchSitStep {
         if !self.is_near([input.feet.x, input.feet.z]) && !self.bench_sit.is_active() {
             return BenchSitStep::default();
@@ -3953,6 +3936,13 @@ impl SubwayLife {
     #[allow(dead_code)]
     pub fn gate_collider_open(&self, gate_id: &str) -> Option<bool> {
         self.gates.iter().find(|g| g.layout.id == gate_id).map(|g| g.collider_open)
+    }
+
+    pub fn prompt_anchor(&self) -> Option<(crate::interaction::Target, DVec3)> {
+        use crate::interaction::Target;
+        if self.bench_sit.phase() == BenchSitPhase::Seated { return None; }
+        if self.active_prompt.is_some() { return self.prompt_at.map(|p| (Target::Transit, p)); }
+        self.bench_sit.hint_at.map(|p| (Target::Bench, p))
     }
 
     /// Current contextual HUD prompt `(key_badge, message)`, if any.
@@ -4069,6 +4059,7 @@ impl SubwayLife {
         let mut open_clipper_kiosk = false;
         let mut faregate_tapped = false;
         let mut prompt: Option<(String, String)> = None;
+        self.prompt_at = None;
         let on_concourse = (player_feet.y - conc_y).abs() < 2.2;
 
         if can_interact && on_concourse {
@@ -4095,9 +4086,9 @@ impl SubwayLife {
                     let dz = player_feet.z - tvm.center[1];
                     let d = dx.hypot(dz);
                     let front_dot = dx * tvm.front_dir[0] + dz * tvm.front_dir[1];
-                    (d < TVM_INTERACT_M && front_dot > -0.35).then_some(d)
+                    (d < TVM_INTERACT_M && front_dot > -0.35).then_some((d, tvm.center))
                 })
-                .min_by(f64::total_cmp);
+                .min_by(|a,b| a.0.total_cmp(&b.0));
 
             // Find nearest Station Agent Booth front window within `BOOTH_INTERACT_M`.
             let nearest_booth = self
@@ -4119,11 +4110,13 @@ impl SubwayLife {
                     let d = dx.hypot(dz);
                     let front_dot = (player_feet.x - b.center[0]) * b.front_dir[0]
                         + (player_feet.z - b.center[1]) * b.front_dir[1];
-                    (d < BOOTH_INTERACT_M && front_dot > 0.0).then_some(d)
+                    (d < BOOTH_INTERACT_M && front_dot > 0.0).then_some((d, window_xz))
                 })
-                .min_by(f64::total_cmp);
+                .min_by(|a,b| a.0.total_cmp(&b.0));
 
+            let anchor = |(_, at): (f64, [f64; 2])| DVec3::new(at[0], conc_y + 1.1, at[1]);
             if let Some((gi, gate_dist)) = nearest_gate {
+                self.prompt_at = Some(anchor((gate_dist, self.gates[gi].layout.center)));
                 let g = &mut self.gates[gi];
                 let signed_paid = (player_feet.x - g.layout.center[0]) * g.layout.paid_dir[0]
                     + (player_feet.z - g.layout.center[1]) * g.layout.paid_dir[1];
@@ -4179,7 +4172,7 @@ impl SubwayLife {
                         }
                         prompt = Some((
                             "!".into(),
-                            "Clipper Ticket Required — Use Ticket Machine [E]".into(),
+                            "Clipper Ticket Required — Use Ticket Machine".into(),
                         ));
                     }
                 } else {
@@ -4201,25 +4194,27 @@ impl SubwayLife {
                     }
                 }
             } else if nearest_tvm.is_some()
-                && nearest_booth.is_none_or(|bd| nearest_tvm.unwrap() <= bd)
+                && nearest_booth.is_none_or(|bd| nearest_tvm.unwrap().0 <= bd.0)
             {
+                self.prompt_at = nearest_tvm.map(anchor);
                 let label = if !self.has_clipper_card {
                     "Buy BART / Clipper Ticket"
                 } else {
                     "Reload Clipper Card"
                 };
-                prompt = Some(("E".into(), label.into()));
+                prompt = Some(("F".into(), label.into()));
                 if interact_pressed {
                     open_clipper_kiosk = true;
                     consumed_interact = true;
                 }
             } else if nearest_booth.is_some() {
+                self.prompt_at = nearest_booth.map(anchor);
                 let label = if !self.has_clipper_card {
                     "Ask Agent — Buy Clipper Ticket"
                 } else {
                     "Reload Clipper Card"
                 };
-                prompt = Some(("E".into(), label.into()));
+                prompt = Some(("F".into(), label.into()));
                 if interact_pressed {
                     open_clipper_kiosk = true;
                     consumed_interact = true;
@@ -4232,6 +4227,7 @@ impl SubwayLife {
         let is_locked_warning = prompt.as_ref().is_some_and(|(k, _)| k == "!");
         if !is_locked_warning {
             if let Some((badge, msg, _)) = &self.toast {
+                self.prompt_at = None;
                 prompt = Some((badge.clone(), msg.clone()));
             }
         }
@@ -4452,7 +4448,7 @@ mod tests {
         assert_eq!(life.gate_collider_open(&gate.id), Some(false));
         let prompt = life.hud_prompt().expect("ticket-required prompt shown");
         assert_eq!(prompt.0, "!");
-        assert_eq!(prompt.1, "Clipper Ticket Required — Use Ticket Machine [E]");
+        assert_eq!(prompt.1, "Clipper Ticket Required — Use Ticket Machine");
 
         // 3. Walk to the TVM and press E -> requests Clipper Kiosk Mini-Game overlay!
         let tvm_pos = DVec3::new(
@@ -4461,10 +4457,10 @@ mod tests {
             tvm.center[1] + tvm.front_dir[1] * (tvm.depth * 0.5 + 0.8),
         );
         let _ = life.step(1.0 / 60.0, tvm_pos, true, false, &mut cw);
-        assert_eq!(life.hud_prompt(), Some(("E".into(), "Buy BART / Clipper Ticket".into())));
+        assert_eq!(life.hud_prompt(), Some(("F".into(), "Buy BART / Clipper Ticket".into())));
         let buy = life.step(1.0 / 60.0, tvm_pos, true, true, &mut cw);
         assert!(buy.consumed_interact);
-        assert!(buy.open_clipper_kiosk, "TVM [E] opens the interactive Clipper Kiosk mini-game");
+        assert!(buy.open_clipper_kiosk, "TVM interaction opens the interactive Clipper Kiosk mini-game");
 
         // Completing the Clipper Kiosk mini-game credits $20.00 and shows the underground badge.
         life.credit_clipper(2000, true);
@@ -4807,7 +4803,7 @@ mod tests {
     }
 
     #[test]
-    fn hold_w_and_hold_s_smooth_bench_sit_state_machine() {
+    fn interaction_smooth_bench_sit_state_machine() {
         let bench = PlatformBenchLayout {
             id: "bench-test-0".into(),
             level: -3,
@@ -4821,21 +4817,20 @@ mod tests {
         };
         let benches = [bench.clone()];
 
-        // --- Scenario A: Facing the bench on the +v side and HOLDING W (0.35 s) ---
+        // Approach from the front.
         let mut sm = BenchSitState::default();
         let start_feet = DVec3::new(100.2, bench.floor_y, -200.0 + 0.92);
         // Facing -Z (toward bench from +v side): yaw = PI -> sin(PI)=0, cos(PI)=-1.
         let toward_yaw = std::f64::consts::PI;
         let outward_yaw = 0.0; // +Z outward from bench
 
-        // Standing near edge shows W/S hint.
+        // Standing near the edge offers a tap.
         let s0 = sm.step(
             0.05,
             BenchSitInput {
                 feet: start_feet,
                 look_yaw: toward_yaw,
                 facing_yaw: toward_yaw,
-                move_y: 0.0,
                 eligible: true,
                 ..Default::default()
             },
@@ -4843,24 +4838,24 @@ mod tests {
         );
         assert!(!s0.controls_locked);
         assert_eq!(sm.phase(), BenchSitPhase::Standing);
-        assert_eq!(sm.prompt(), Some(("W/S".into(), "Hold W or S to Sit on Bench".into())));
+        assert_eq!(sm.prompt(), Some(("F".into(), "Sit".into())));
 
-        // Hold W continuously for 0.35 s -> enters Approaching smoothly!
-        for _ in 0..8 {
+        // Only a fresh interaction starts the approach.
+        for tick in 0..8 {
             sm.step(
                 0.05,
                 BenchSitInput {
                     feet: start_feet,
                     look_yaw: toward_yaw,
                     facing_yaw: toward_yaw,
-                    move_y: 1.0,
+                    interact: tick == 7,
                     eligible: true,
                     ..Default::default()
                 },
                 &benches,
             );
         }
-        assert_eq!(sm.phase(), BenchSitPhase::Approaching, "0.35 s Hold-W triggers Approaching");
+        assert_eq!(sm.phase(), BenchSitPhase::Approaching, "tap triggers Approaching");
 
         // Advance Approaching (0.40 s) -> enters SittingDown with outward facing & seat-edge feet!
         let mut last_step = BenchSitStep::default();
@@ -4871,7 +4866,6 @@ mod tests {
                     feet: start_feet,
                     look_yaw: toward_yaw,
                     facing_yaw: toward_yaw,
-                    move_y: 1.0, // even if W stays held lazily!
                     eligible: true,
                     ..Default::default()
                 },
@@ -4892,7 +4886,6 @@ mod tests {
                     feet: seat_pos,
                     look_yaw: outward_yaw,
                     facing_yaw: outward_yaw,
-                    move_y: 1.0, // still holding W from sit trigger
                     eligible: true,
                     ..Default::default()
                 },
@@ -4909,7 +4902,7 @@ mod tests {
         assert_eq!(sm.phase(), BenchSitPhase::Seated);
         assert!((prev_drop - BENCH_CAMERA_DROP_M).abs() < 1e-3, "reaches 0.44 m seated camera drop");
 
-        // Holding W continuously without releasing (even past 0.25 s) must NOT immediately stand up!
+        // No second press, even after the debounce interval.
         for _ in 0..8 {
             let st = sm.step(
                 0.05,
@@ -4917,7 +4910,6 @@ mod tests {
                     feet: seat_pos,
                     look_yaw: outward_yaw,
                     facing_yaw: outward_yaw,
-                    move_y: 1.0,
                     eligible: true,
                     ..Default::default()
                 },
@@ -4925,17 +4917,16 @@ mod tests {
             );
             assert_eq!(st.visual_pose, PlayerBenchPose::Seated);
         }
-        assert_eq!(sm.phase(), BenchSitPhase::Seated, "still seated until W released & pressed again");
-        assert_eq!(sm.prompt(), Some(("W".into(), "Press W to Stand Up".into())));
+        assert_eq!(sm.phase(), BenchSitPhase::Seated, "still seated until the next tap");
+        assert_eq!(sm.prompt(), Some(("F".into(), "Stand up".into())));
 
-        // Release W, then press W again -> transitions smoothly into StandingUp!
+        // A second tap stands up.
         let _ = sm.step(
             0.05,
             BenchSitInput {
                 feet: seat_pos,
                 look_yaw: outward_yaw,
                 facing_yaw: outward_yaw,
-                move_y: 0.0,
                 eligible: true,
                 ..Default::default()
             },
@@ -4947,8 +4938,7 @@ mod tests {
                 feet: seat_pos,
                 look_yaw: outward_yaw,
                 facing_yaw: outward_yaw,
-                move_y: 1.0,
-                w_just_pressed: true,
+                interact: true,
                 eligible: true,
                 ..Default::default()
             },
@@ -4967,7 +4957,6 @@ mod tests {
                     feet: seat_pos,
                     look_yaw: outward_yaw,
                     facing_yaw: outward_yaw,
-                    move_y: 0.0,
                     eligible: true,
                     ..Default::default()
                 },
@@ -4991,23 +4980,23 @@ mod tests {
             exit_pos.z - seat_pos.z
         );
 
-        // --- Scenario B: Back to the bench (facing outward +Z) and HOLDING S (0.35 s) ---
+        // Approach from the back.
         let mut sm_s = BenchSitState::default();
-        for _ in 0..8 {
+        for tick in 0..8 {
             sm_s.step(
                 0.05,
                 BenchSitInput {
                     feet: start_feet,
                     look_yaw: outward_yaw,
                     facing_yaw: outward_yaw,
-                    move_y: -1.0, // holding S backing/leaning toward bench!
+                    interact: tick == 7,
                     eligible: true,
                     ..Default::default()
                 },
                 &benches,
             );
         }
-        assert_eq!(sm_s.phase(), BenchSitPhase::Approaching, "0.35 s Hold-S backing toward bench triggers sit");
+        assert_eq!(sm_s.phase(), BenchSitPhase::Approaching, "a tap beside the bench triggers sit");
     }
 
     #[test]
@@ -5091,11 +5080,11 @@ mod tests {
         let _ = life.step(0.05, booth_front, true, false, &mut cw);
         assert_eq!(
             life.hud_prompt(),
-            Some(("E".into(), "Ask Agent — Buy Clipper Ticket".into()))
+            Some(("F".into(), "Ask Agent — Buy Clipper Ticket".into()))
         );
         let buy = life.step(0.05, booth_front, true, true, &mut cw);
         assert!(buy.consumed_interact);
-        assert!(buy.open_clipper_kiosk, "booth [E] opens Clipper Kiosk mini-game");
+        assert!(buy.open_clipper_kiosk, "booth interaction opens Clipper Kiosk mini-game");
         life.credit_clipper(1000, true);
         assert!(life.has_clipper_card);
         assert!(life.has_clipper_ticket);
@@ -5108,7 +5097,7 @@ mod tests {
         for _ in 0..70 {
             life.step(0.05, booth_front, true, false, &mut cw);
         }
-        assert_eq!(life.hud_prompt(), Some(("E".into(), "Reload Clipper Card".into())));
+        assert_eq!(life.hud_prompt(), Some(("F".into(), "Reload Clipper Card".into())));
     }
 
     #[test]

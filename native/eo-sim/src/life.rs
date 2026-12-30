@@ -4301,7 +4301,22 @@ impl LifeSim {
                 let hold_crime = cdir_crime.is_some_and(|cd| cd.hold_position)
                     || bdir_crime.is_some_and(|bd| bd.hold_position && bd.retreat_from.is_none());
 
-                if hold_crime {
+                // (`--car-pull-out`) Just out of their seat: a few unsteady steps away first.
+                // `former_drivers` is filled by every taken car's driver, hence the switch.
+                let stagger = (crate::crime::pull_out::enabled() && self.former_drivers.contains_key(&self.citizens[idx].id))
+                    .then(|| crate::crime::pull_out::stagger_mps(timer_s))
+                    .flatten();
+                if let Some(speed) = stagger {
+                    let (fx, fz) = if d > 1e-3 { (-dx / d, -dz / d) } else { (1.0, 0.0) };
+                    let (_, next_pos) = steer_local_avoidance(cur, [fx * speed, fz * speed], speed, own_id, dog_id, own_r, all_peds, dt);
+                    let spd = geom::hypot(next_pos[0] - cur[0], next_pos[1] - cur[1]) / dt.max(1e-4);
+                    self.citizens[idx].pos = next_pos;
+                    self.citizens[idx].speed = spd;
+                    if spd > 0.08 {
+                        self.citizens[idx].yaw = (next_pos[0] - cur[0]).atan2(next_pos[1] - cur[1]);
+                    }
+                    self.citizens[idx].gait += std::f64::consts::PI * crate::pedestrians::cadence_for_speed(spd) * dt;
+                } else if hold_crime {
                     self.citizens[idx].speed = (self.citizens[idx].speed - 5.5 * dt).max(0.0);
                     self.citizens[idx].yaw = dx.atan2(dz);
                 } else if effective_confront {

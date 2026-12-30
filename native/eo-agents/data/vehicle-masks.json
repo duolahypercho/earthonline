@@ -210,29 +210,29 @@
    "corners": 430944
   },
   "/assets/vehicles/studio-cars/deliveryVan-lod0.glb": {
-   "glb_sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
+   "glb_sha256": "29cfe1d03c71817c6e0c96128bfc962a2cc3a9ff05242066ec47b897a5534c6e",
    "maps": {
-    "path": "studio-cars/deliveryVan-lod0.masks.png",
-    "sha256": "3ea4579cc8d91ed4111026bfa5abfd8f92f59980c0edf91d32c18f8a894c571b",
-    "bytes": 20044114
+    "path": "studio-cars/deliveryVan-lod0.seat.masks.png",
+    "sha256": "b246fa898eb98ac987b5cb8268d89d287e59d8e98b39b362b0e79011a28f9a41",
+    "bytes": 20027916
    },
    "uv": {
-    "path": "studio-cars/deliveryVan-lod0.mask-uv.bin",
-    "sha256": "c84090a6d579d7ce34f814c7ebe2e7621da377181db13bbd3ef74d730eabccbc",
+    "path": "studio-cars/deliveryVan-lod0.seat.mask-uv.bin",
+    "sha256": "dc5bfb3e0b10b94aaa05d1fb739df84301951f06d5aa0403c2d7ece0d7ed2ffb",
     "bytes": 1739712
    },
    "corners": 434916
   },
   "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb": {
-   "glb_sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
+   "glb_sha256": "8bbc3a1426de2fad606935c21aec53cea093182341eb078d512f1c64e372c00f",
    "maps": {
-    "path": "studio-cars/sedanLuxe-lod0.masks.png",
-    "sha256": "600a3f71b07a5790c097817098be45339f73dd6c44a78b95e652e736bbc89033",
-    "bytes": 21432934
+    "path": "studio-cars/sedanLuxe-lod0.seat.masks.png",
+    "sha256": "308b5b3f486a08dee45bb1b0a2cbadaf4d4c834d53fbfe88f186f44a8fdfb855",
+    "bytes": 21480916
    },
    "uv": {
-    "path": "studio-cars/sedanLuxe-lod0.mask-uv.bin",
-    "sha256": "dc21ad1484ca603a5cd8e2d676101eb747d62c78c4bff8cf64dad65f52be44a4",
+    "path": "studio-cars/sedanLuxe-lod0.seat.mask-uv.bin",
+    "sha256": "135a77f13122d128684ff6b07609e2a66dec292422a6c1c468d26d0321028c06",
     "bytes": 1726260
    },
    "corners": 431553

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Find where each fleet body carries its stickers (Docs/CAR-MATERIALS-PLAN.md, step CM9).
 
-For every finest GLB of fleet-v4 and fleet-v3 this reads the meshes (the default
+For each studio car, fit the fleet's 12 by 6 inch plates before measuring their
+frames. Save each fit against the source digest for the native cook at every LOD.
+For every finest GLB this reads the meshes (the default
 scene's nodes, their transforms, each primitive's material) and writes a frame per
 place a sticker or mark goes: an origin on the surface, `across` (up x normal: the
 right hand of someone outside looking at it), `up` (+y laid on the surface) and the
@@ -47,7 +49,31 @@ def kind(material: str) -> str:
     return "other:" + m
 
 
-def read_glb(path: Path):
+def fit_plate(triangles):
+    """Fit the fleet's 12 x 6 inch face in its mounting plane. Keep its depth and centre."""
+    points = triangles.reshape(-1, 3)
+    target = np.array([12, 6]) * 0.0254
+    # The widest triangle on the face gives the mounting angle even on a bevelled plate.
+    a, b, c = triangles.transpose(1, 0, 2)
+    normals = np.cross(b - a, c - a)
+    n = normals[np.argmax(abs(normals[:, 2]))]
+    n = n / np.linalg.norm(n)
+    across = np.cross([0., 1., 0.], n)
+    across /= np.linalg.norm(across)
+    basis = np.stack([across, np.cross(n, across)])
+    xy = points @ basis.T
+    span = np.ptp(xy, axis=0)
+    if np.allclose(span, target, atol=0.001):
+        return None
+    if not np.isfinite(span).all() or np.any(span < 0.05):
+        raise ValueError(f"Invalid plate face {span}")
+    center = (xy.min(0) + xy.max(0)) / 2
+    delta = basis.T * (target / span - 1)
+    # Store the affine map in body coordinates, column-major for glam.
+    return np.vstack([np.eye(3) + delta @ basis, -delta @ center]).round(9)
+
+
+def read_glb(path: Path, plate_fits=None):
     data = path.read_bytes()
     n = struct.unpack("<I", data[12:16])[0]
     js = json.loads(data[20:20 + n])
@@ -86,7 +112,7 @@ def read_glb(path: Path):
         m = parent @ local(node)
         nodes_at[node.get("name", str(i))] = m[:3, 3]
         if "mesh" in node:
-            for p in js["meshes"][node["mesh"]]["primitives"]:
+            for primitive, p in enumerate(js["meshes"][node["mesh"]]["primitives"]):
                 if p.get("mode", 4) != 4:
                     continue
                 pos = acc(p["attributes"]["POSITION"]).astype(np.float64)
@@ -96,6 +122,11 @@ def read_glb(path: Path):
                 if np.linalg.det(m[:3, :3]) < 0:
                     t = t[:, [0, 2, 1]]
                 name = js["materials"][p["material"]].get("name", "") if "material" in p else ""
+                if plate_fits is not None and kind(name) == "plate":
+                    fit = fit_plate(t)
+                    if fit is not None:
+                        plate_fits.append(dict(node=i, primitive=primitive, transform=fit.tolist()))
+                        t = t @ fit[:3] + fit[3]
                 tris.append(t)
                 mats.extend([kind(name)] * len(t))
         for c in node.get("children", []):
@@ -196,8 +227,8 @@ def clear_panel(tris, mats, origin, direction, band):
     return f
 
 
-def body_frames(path: Path) -> dict:
-    tris, mats, nodes = read_glb(path)
+def body_frames(path: Path, plate_fits=None) -> dict:
+    tris, mats, nodes = read_glb(path, plate_fits)
     lo, hi = tris.reshape(-1, 3).min(0), tris.reshape(-1, 3).max(0)
     mid = (lo + hi) / 2
     far = 10.0
@@ -346,9 +377,20 @@ def body_frames(path: Path) -> dict:
 
 def main() -> int:
     bodies = {}
+    plate_fits = {}
     for s in SETS:
         for p in sorted((REPO / s).glob("*-lod0.glb")):
-            b = body_frames(p)
+            fits = [] if p.parent.name == "studio-cars" else None
+            b = body_frames(p, fits)
+            if fits:
+                plate_fits[hashlib.sha256(p.read_bytes()).hexdigest()] = fits
+            if fits is not None:
+                for lod in (1, 2):
+                    other = p.with_name(p.name.replace("-lod0.", f"-lod{lod}."))
+                    fits = []
+                    read_glb(other, fits)
+                    if fits:
+                        plate_fits[hashlib.sha256(other.read_bytes()).hexdigest()] = fits
             b = {"glb_sha256": hashlib.sha256(p.read_bytes()).hexdigest(), **b}
             bodies["/" + str(p.relative_to(REPO / "public"))] = b
             found = ", ".join(f"{k}({v['on']})" for k, v in b["frames"].items())
@@ -366,6 +408,9 @@ def main() -> int:
         for j, (k, v) in enumerate(fr):
             lines.append(f'   {json.dumps(k)}: {json.dumps(v)}' + ("," if j + 1 < len(fr) else ""))
         lines.append("  }}" + ("," if i + 1 < len(bodies) else ""))
+    lines += [" },", ' "plate_fits": {']
+    for i, (digest, fits) in enumerate(plate_fits.items()):
+        lines.append(f'  "{digest}": {json.dumps(fits)}' + ("," if i + 1 < len(plate_fits) else ""))
     lines += [" }", "}"]
     OUT.write_text("\n".join(lines) + "\n")
     json.loads(OUT.read_text())

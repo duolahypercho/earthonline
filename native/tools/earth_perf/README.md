@@ -59,6 +59,44 @@ No model in the library is a house plant: all were built as outdoor plants.
 The card tree of `--no-eztree` and the bare trunk that stands in for a missing
 palm GLB are not listed, as neither has a size of its own.
 
+### A car file in the game, and its materials
+
+`earth_vehicle_import` brings a `.glb` into the running game as `vehicle/<name>`, with no
+build or restart. The file has +Y up and the nose along +Z; 64 MiB at most, one file or
+up to three levels of detail (finest first), a car 2.5 to 20 m long. Centimetres,
+millimetres or inches are converted; otherwise give `length_m`. It joins at the end of the
+model library, so placed objects and traffic are not touched, and is kept in
+`external/vehicle-import/<name>` (never committed) for the next start. `EO_NO_VEHICLE_IMPORT=1`
+starts without them. No traffic drives it, it is not drivable, its wheels turn only with
+`Wheel_XX` / `Wheel_XX_Spin` nodes, and it is not in the ray-traced scene until a restart.
+
+A worked example:
+
+```json
+earth_vehicle_import {"name": "roadster", "files": ["/Users/me/roadster.glb"], "length_m": 4.2}
+```
+
+The answer has `report.parts` (each material of the file: the role and finish detected, a
+confidence and why) and `roles` (what can be chosen now). A part with no role keeps the
+file's material; import again with `"parts": {"Seat.001": "VehicleLeather"}` to name it.
+Place it and choose finishes:
+
+```json
+earth_apply {"object.r1": {"asset": "vehicle/roadster", "position": [10, 2, -4], "color": "8b1a1a"}}
+earth_apply {"object.r1.parts.VehicleLeather": "tan-leather", "vehicle.roadster.parts.VehicleInterior": "walnut"}
+```
+
+A choice is a finish name, a colour (`"#802020"`), both (`"leather #802020"`), or `null`
+for the detected one. `object.<id>.parts.<part or role>` is one placed car and wins over
+`vehicle.<name>.parts.<part or role>`, every car of that body (any body, not only an
+imported one). A choice holds for a role: parts that share a role change together.
+`earth_assets` with prefix `vehicle/roadster/parts` lists a body's roles and with
+`material/car/` (or `material/car/leather`) the finishes by group. A role takes finishes
+drawn the same way it is: glass, lamps and paint are not put on solid parts. Choices are
+saved by `earth_save` and survive a restart of the shared game; a car the player tuned in
+the garage keeps its own. In the game, F2 lists the same parts on the Objects page, and
+"Import car" on the Create page takes a file from `external/vehicle-import/inbox`.
+
 ### Automatic worktree sync
 
 From `native/` on the shared Mac, start the engine once. Subsequent
@@ -126,6 +164,76 @@ fields and variants. A true process exit releases the old heap and GPU device.
 The next game reads compatible cooked data from disk. The lawn cache treats
 equivalent hardscape draw orders alike and keeps terrain order significant.
 Park variants share verified glTF data and materials within each model load.
+
+### Review and promote a verified commit
+
+Run `tools/one_engine.sh session` in your worktree's `native/` before
+editing. Compare `head`, `base`, `pin` and `verified`. A missing verified
+commit means this host has no completed promotion receipt. Check
+`reported_at` and `state` before using a previous result. The report
+includes local changes, current contributors and the caller's files.
+Use `tools/one_engine.sh status` for all contributors and blocked saves.
+
+Development discovers contributors automatically. For a combined review,
+pass absolute worktree roots. Obtain a fresh token from the session report
+before each change. The watcher applies the selection on its next scan.
+
+```sh
+tools/one_engine.sh session
+tools/one_engine.sh session review "$FIRST" "$SECOND" --expect "$TOKEN"
+tools/one_engine.sh session withdraw "$SECOND" --expect "$TOKEN"
+tools/one_engine.sh session join "$SECOND" --expect "$TOKEN"
+tools/one_engine.sh session review --expect "$TOKEN"
+tools/one_engine.sh session develop --expect "$TOKEN"
+```
+
+An empty review removes all overlays. Confirm that `active`, `blocked`
+and `unavailable` are empty and that the watcher has settled. A blocked
+edit stays in its source worktree. The previous accepted version may be
+live until withdrawn. Return to development to resume discovery.
+
+After GitHub checks, clean release proof and merge, fetch the new main.
+Verify the resulting commit on the clean checkout. In the running managed
+game, finish recording and return to an on-foot scene. With a fresh token,
+run `tools/one_engine.sh session promote "$SHA" --expect "$TOKEN"` where
+`SHA` is the full verified commit at `origin/main`. The build runs in a
+detached checkout. A changed pin, selection, accepted save or target
+requires another review. The supervisor saves the scene, stops the game,
+installs the prepared checkout and verifies the restored frame. It retains
+the old checkout and records the new commit in `sync/verified.json` only
+after restoration. The watcher then recomputes contributors on the new pin.
+Check the session report again before resuming work.
+
+A build failure leaves the running host alone. A failed swap restores the
+previous checkout, patch state and scene. After an interrupted swap,
+restart with `tools/one_engine.sh` to recover from the promotion journal.
+Keep the journal, saved checkout and developer edits intact. If the host
+refuses a path or an unexpected commit, inspect the last session report
+and launcher log before retrying.
+
+### Frozen revision preview
+
+For an owner-selected integration commit that includes package metadata,
+manifest files or tracked data, the managed supervisor supports a temporary
+full-commit preview. Save the current scene and stop the shared engine after
+its jobs and the central release worker are idle. Keep automatic integration
+paused and pause the idle release worker for the preview.
+
+From `native/` in the supervisor's checkout, use the full commit SHA and any
+ordinary play switches required by the test.
+
+```sh
+tools/one_engine.sh --revision <full-commit-sha> --hidden --planet
+```
+
+The launcher owns the normal managed path and engine leases. It builds the
+complete detached revision with its tracked inputs and runs without the
+automatic watcher. When the supervisor stops, its original managed checkout,
+accepted overlays, resident state and saved editor settings are restored.
+The next launch also recovers an interrupted preview. Return to the saved
+scene using `tools/one_engine.sh --resume` and restore the previous release
+worker scheduling state. The preview leaves the original integration pause
+in place.
 
 ### Persistent engine host
 
@@ -228,6 +336,31 @@ revision report. An updated adapter can also read older watcher reports.
   checkout working directory. The shared game is separate. 100% represents
   one core. A partial snapshot can miss processes that exited or denied
   access. CPU usage alone cannot establish the cause of GPU lag.
+
+When an agent submits an `earth_ab` job, `earth_health.requester` identifies
+the caller during the job. Its short client ID matches `earth_status.health.client`.
+The caller can be testing someone else's changes. `active_comparison` names
+the layer being compared by the watcher.
+
+The `checkout` field uses the adapter's working directory. Check its root
+when several clients share a checkout. Shared files can include identical
+changes inherited from main. The watcher still merges compatible edits.
+
+**Measure a subset.** When added shaders prevent restoring the pin, the
+watcher holds the other worktrees fixed and tries removing just the selected
+layer. If a new shader or a layout change prevents that too, it can replace
+the branch's exclusive, pre-existing shaders with their pinned versions, or
+disable a unique lab boolean introduced in the branch. The report names
+the exact inputs. A toggle compares off against live, so an already disabled
+feature can have no effect. A subset cannot establish the cost of the
+whole session. The existing repeat noise and coverage checks still apply.
+
+For an older watcher, call `earth_profile` with `branch` or run
+`tools/one_engine.sh profile BRANCH` from the updated checkout. This queues
+a GPU job, without pictures or a Rust build. Use `earth_ab_status` for its
+job ID and `earth_health` for findings. Requests for the same live branch
+reuse a job while the accepted revision, game and watcher match. Old
+results disappear after a new composition, restart or rejected save.
 
 **Read the cost.** Use `earth_sync_status` or `tools/one_engine.sh status`.
 After five quiet seconds, the watcher runs the combined result and each
@@ -544,7 +677,8 @@ position and simulation history.
 Use `earth_activate` for the same vehicle transfer. `earth_play` accepts
 an `input` object with `duration_ms` up to 1000, optional `forward` and
 `right` axes from -1 to 1, and `turn` in degrees per second. `vehicle` true presses the
-key that enters or leaves the nearest car once, and `handbrake` true holds the handbrake.
+key that enters or leaves the nearest car once, `handbrake` true holds the handbrake,
+and `first_person` true or false sets the camera that F5 toggles.
 A car is driven by one pulse after another: `{"forward":1,"duration_ms":1000}`. One session
 controls the player at a time. Local input takes priority.
 
@@ -1026,3 +1160,69 @@ from `native/` after the release build. It opens a temporary game and
 30 stdio clients, checks edits, play and timing data, and writes previews
 under `bench-out/earth-live-check/`. The low-tier test exercises the
 connection. Budget evidence requires the standard matched runs.
+
+## Manual release checks
+
+For a manual check while the scheduled queue is paused, start from a clean
+commit with the shared game offline. The worker builds that checkout, takes
+the same release and game locks and runs through the launch queue. Each
+report needs a new directory. It records the input commits and arguments in
+`inputs.json` and the exit output in `result.log`. A failed budget check keeps
+its failing exit code. A play check waits for a ready frame in a private
+offscreen session and exits after eight seconds of play. Use `--settings FILE`
+before the separator to test a copy of a saved profile. Add `--wait-for-worker`
+before the separator to wait for another release to finish. The proof checks
+the clean commit again after the wait. An active game still keeps its slot.
+
+Use `--play --bench` to follow a player route to completion under the
+same lock. The game reads switches directly during a route. The worker
+rejects saved profiles, `--switch-report` and paired comparisons for
+that mode. It preserves a failing exit code. On success it verifies
+that `play.json` covers the selection exactly, with frames or tap results
+for each route and no feet below the floor.
+
+Use `--connect local --net-bench` to walk and drive on a local server.
+The worker checks that the client received snapshots and recorded both legs
+of the route. It reads both budgets in `net-client-bench.json`. Either
+failed verdict fails the proof even if the client exits successfully.
+
+Add `--switch-report` to observe sixteen seconds of play. On engines advertising
+`earth_features.paired_renderer_status`, the private worker sets
+`EO_LIVE_WAIT_FOR_AGENTS=1` so the interval starts after the first agent feed
+when agents are enabled. It requests `earth_status` with `include_features`
+and saves the renderer survey and status from that single presented frame.
+An enabled agent renderer must use its full pipeline. If props are still loading,
+the first pair goes under `startup/` and the worker takes another sample.
+Both pairs must belong to the same launch. If the revision advances between
+them, the worker checks the complete event history for automatic hour updates
+and records the interval in `clock.json`. A gap or any other event fails the
+check. Repeat with `--no-smooth-time` to require the exact same revision.
+Older builds use two requests and must agree on the presented revision.
+The report omits the camera and private editor data.
+
+For `--shots` or `--clip`, the worker copies the camera file into the
+report before building. It records the copy's SHA-256 in `inputs.json`,
+runs from that copy and checks it again after the capture.
+The visual gate's `--scene-cards` and the scale check's `--scale-card`
+use cameras built into the recorded commit. Run one mode per report.
+Review each card's manifest for unmet requirements before blind review.
+
+```sh
+tools/one_engine.sh bench proof --report target/proof/bare -- --play --no-external
+tools/one_engine.sh bench proof --report target/proof/observed -- --play --switch-report
+tools/one_engine.sh bench proof --report target/proof/fixed -- --play --switch-report --no-smooth-time
+tools/one_engine.sh bench proof --report target/proof/online -- --connect local --net-bench
+tools/one_engine.sh bench proof --report target/proof/boarding \
+  -- --play --bench --vehicle-entry --boat-interiors --segments car_access,boat_board --capture
+tools/one_engine.sh bench proof --report target/proof/cards \
+  -- --scene-cards --play-look --width 2560 --height 1440
+tools/one_engine.sh bench proof --report target/proof/rail \
+  -- --clip tools/critic/cards/sf-rail.clips.json --play-look
+tools/one_engine.sh bench proof --report target/proof/max -- --bench --check-max
+tools/one_engine.sh bench proof --report target/proof/paired \
+  --against '--bench --play-look --no-lift-interior' -- --bench --play-look --lift-interior
+```
+
+The paired run uses two rounds in A B B A order. To compare commits, add
+`--base-root PATH` pointing to a second clean worktree before the separator.
+The command leaves the scheduler and the shared game's settings alone.

@@ -38,6 +38,10 @@ pub const BUMPER_M: [f64; 2] = [0.4064, 0.508];
 /// A car folded this deep keeps the direction it was hit from: past it Rapier's shortest way out
 /// can be the car's side.
 const HELD_M: f64 = 0.05;
+/// A skin gives way from this overlap, and by this much more than its share of it, m.
+const SKIN_FROM_M: f64 = 0.01;
+const SKIN_MOST_M: f64 = 0.7;
+const SKIN_MARGIN_M: f64 = 0.008;
 /// How far a contact may turn in one step and still be the same one (the cosine of 45 degrees).
 const SAME_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
 /// Force over the deepest crush the class has shown, N/m: nothing more folds.
@@ -151,6 +155,9 @@ struct Crash {
     normal: DVec3,
     /// The last contacts, in each body's frame, with how deep they were.
     touches: Vec<([DVec3; 2], f64)>,
+    /// Where the two met in this step, for the skin ([`Crumple::skins`]): the step, the points on
+    /// each body, and on each the way in.
+    skin: (u32, Vec<[DVec3; 2]>, [DVec3; 2]),
     /// The deepest the first body's surface was pushed: a point of what pushed it and the way in,
     /// in the first body's frame, and how far across it reaches.
     folded: Option<(DVec3, DVec3, f64)>,
@@ -167,7 +174,7 @@ impl Crash {
     /// Not touched yet, before `step`.
     fn new(step: u32) -> Self {
         let never = step.wrapping_sub(2);
-        Self { seen: never, aimed: never, struck: None, normal: DVec3::ZERO, touches: vec![], folded: None, width_m: 0.0, now: (0.0, DVec3::ZERO, 1.0), back: None }
+        Self { seen: never, aimed: never, struck: None, normal: DVec3::ZERO, touches: vec![], folded: None, width_m: 0.0, now: (0.0, DVec3::ZERO, 1.0), back: None, skin: (never, vec![], [DVec3::ZERO; 2]) }
     }
 
     /// Note which way the two push each other in `step`, and where.
@@ -314,7 +321,12 @@ impl Two<'_> {
             let held = DVec3::new(held.x, 0.0, held.z).normalize_or(n);
             // A mesh is more than one thing: what of it carries the car still does.
             let one = |c: &Collider| c.shape().as_trimesh().is_none() && c.shape().as_heightfield().is_none();
-            if if carried { one(c1) && one(c2) } else { n.dot(held) < SAME_COS } {
+            // Keep the same bumper points during a continuous fold. After
+            // rewind the solver may pick another subset of a flat face.
+            let same_wall = !again && !carried && c.struck.is_some() && n.dot(held) > 0.999
+                && self.cars.iter().zip(self.colliders).any(|(car, body)| car.is_none() && body.shape().as_cuboid().is_some());
+            let changed_face = if carried { one(c1) && one(c2) } else { n.dot(held) < SAME_COS };
+            if same_wall || changed_face {
                 if again {
                     return Push::Aside;
                 }
@@ -334,6 +346,27 @@ impl Two<'_> {
         let heights: Vec<f64> = touches.iter().map(|t| model_point(into(pose, t.at[car]), half_height).y).collect();
         let (low, high) = heights.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), y| (l.min(*y), h.max(*y)));
         let up = turned(pose, DVec3::Y, false);
+        // A broad flat wall meets the bumper along a line. A convex solver
+        // can keep three of a face's corners and a centre point, giving one
+        // side twice the force. Use the ends of the contact strip instead.
+        let wall = self.colliders[1 - car];
+        if self.cars[1 - car].is_none() && wall.shape().as_cuboid().is_some()
+            && !kept_up && low <= BUMPER_M[1] && high >= BUMPER_M[0] && touches.len() >= 2
+        {
+            let across = n.cross(DVec3::Y);
+            let by = |t: &Touch| t.at[car].dot(across);
+            let order = |a: &&Touch, b: &&Touch| by(a).total_cmp(&by(b));
+            let left = touches.iter().min_by(order).unwrap();
+            let right = touches.iter().max_by(order).unwrap();
+            if by(right) - by(left) > HELD_M {
+                let y = (0.5 * (BUMPER_M[0] + BUMPER_M[1])).clamp(low, high);
+                let strip = [left, right].map(|t| {
+                    let shift = up * (y - model_point(into(pose, t.at[car]), half_height).y);
+                    Touch { at: t.at.map(|p| p + shift), deep: t.deep }
+                });
+                return Push::Along(n, strip.to_vec());
+            }
+        }
         for (t, y) in touches.iter_mut().zip(&heights) {
             let to = y.clamp(BUMPER_M[0], BUMPER_M[1]).clamp(low, high);
             t.at = t.at.map(|p| p + up * (to - y));
@@ -452,6 +485,7 @@ impl Crumple {
         let was = std::mem::replace(&mut self.bounce, self.force.unwrap_or(set.crash_crumple).then_some(set.crash_bounce)).is_some();
         if !self.on() {
             if was {
+                physics.integration_parameters.warmstart_coefficient = IntegrationParameters::default().warmstart_coefficient;
                 for c in std::mem::take(&mut self.cars).into_keys() {
                     if let Some(c) = physics.colliders.get_mut(ColliderHandle::from_raw_parts(c.0, c.1)) {
                         c.set_active_hooks(ActiveHooks::empty());
@@ -465,12 +499,10 @@ impl Crumple {
         let mut was = std::mem::take(&mut self.cars);
         let crashes = self.crashes.get_mut().unwrap_or_else(|e| e.into_inner());
         was.retain(|h, _| self.late > 0 && crashes.keys().any(|pair| pair.contains(h)));
-        if self.late > 0 {
-            // Rapier starts a contact from the last step's impulses, which a client that goes back
-            // into a crash has not got: while one is under way online, it starts from none.
-            let under_way = crashes.values().any(|c| self.step.wrapping_sub(c.seen) <= 1);
-            physics.integration_parameters.warmstart_coefficient = if under_way { 0.0 } else { IntegrationParameters::default().warmstart_coefficient };
-        }
+        // Previous contact impulses are absent after network rewind. Use
+        // the same starting point locally, including on an already folded face.
+        let under_way = crashes.values().any(|c| self.step.wrapping_sub(c.seen) <= 1);
+        physics.integration_parameters.warmstart_coefficient = if under_way { 0.0 } else { IntegrationParameters::default().warmstart_coefficient };
         for (h, crush, half_height, dents) in cars {
             if physics.colliders.get(h).is_some_and(|c| c.active_hooks() != ActiveHooks::MODIFY_SOLVER_CONTACTS) {
                 physics.colliders[h].set_active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS);
@@ -487,6 +519,51 @@ impl Crumple {
     pub(crate) fn met(&self, a: ColliderHandle, b: ColliderHandle) -> Option<(DVec3, f64)> {
         let crashes = self.crashes.lock().unwrap_or_else(|e| e.into_inner());
         crashes.get(&[a.into_raw_parts(), b.into_raw_parts()]).filter(|c| self.on() && c.seen == self.step).map(|c| (c.now.1, c.width_m))
+    }
+
+    /// (After the step) how far each car's skin must give way where it met something, so that
+    /// nothing shows through nothing: the overlap the solver has left, shared by two cars, all of
+    /// it for one against the world. The depth is the metal's spring of the moment, not a crash's
+    /// lasting dent.
+    pub(crate) fn skins(&self, physics: &PhysicsWorld) -> Vec<(ColliderHandle, Dent)> {
+        let crashes = self.crashes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = vec![];
+        for (pair, crash) in crashes.iter().filter(|(_, c)| c.skin.0 == self.step) {
+            let handles = pair.map(|h| ColliderHandle::from_raw_parts(h.0, h.1));
+            let (Some(a), Some(b)) = (physics.colliders.get(handles[0]), physics.colliders.get(handles[1])) else { continue };
+            // the bodies' places now, after the step
+            let body = [a, b].map(|c| c.parent().and_then(|h| physics.bodies.get(h)).filter(|b| b.is_dynamic()));
+            let (points, inward) = (&crash.skin.1, crash.skin.2);
+            let now = |k: usize, p: DVec3| body[k].map_or(p, |b| out(b.position(), p));
+            let n = -body[0].map_or(inward[0], |b| turned(b.position(), inward[0], false));
+            let deep = points.iter().map(|p| (now(0, p[0]) - now(1, p[1])).dot(n)).fold(0.0, f64::max);
+            // (past any body's overlap it is a fault, never a skin)
+            if !(deep > SKIN_FROM_M) || deep > SKIN_MOST_M || points.is_empty() {
+                continue;
+            }
+            let cars = pair.map(|h| self.cars.get(&h));
+            let share = if cars.iter().all(Option::is_some) { 0.5 } else { 1.0 };
+            let across = n.cross(DVec3::Y).normalize_or_zero();
+            let spread = points.iter().map(|p| now(0, p[0]).dot(across)).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| (l.min(x), h.max(x)));
+            let width = crash.width_m.max(spread.1 - spread.0).max(0.5);
+            for (k, car) in cars.into_iter().enumerate() {
+                let (Some(car), true) = (car, body[k].is_some()) else { continue };
+                let centre = points.iter().map(|p| p[k]).sum::<DVec3>() / points.len() as f64;
+                let depth = deep * share + SKIN_MARGIN_M;
+                list.push((handles[k], Dent {
+                    time_s: 0.0,
+                    point: model_point(centre, car.half_height),
+                    inward: inward[k],
+                    // no energy: a skin, not a dent a crash leaves
+                    energy_j: 0.0,
+                    width_m: width,
+                    depth_m: depth,
+                    radius_m: width,
+                    zone_m: car.crush.max_crush_m.max(1.5 * depth),
+                }));
+            }
+        }
+        list
     }
 
     /// Give back what sprang back, and forget what is over.
@@ -562,6 +639,28 @@ impl PhysicsHooks for Crumple {
         let dt = FIXED_STEP_S;
         let u = two.closing(n, &touches);
         let crash = crashes.entry(pair).or_insert_with(|| Crash::new(self.step));
+        // A triangle edge can supply a speculative point before the
+        // adjoining face supplies the actual bumper contacts. Returning
+        // the entire rebound at that one edge spins a square hit sideways.
+        // Keep one restitution impulse, carried by the touching manifold.
+        if again && crash.touches.iter().all(|(_, deep)| *deep < 0.0)
+            && touches.iter().any(|t| t.deep >= 0.0)
+            && let Some((speed, _, _)) = crash.back
+        {
+            let at = touches.iter().map(|t| t.at[0]).sum::<DVec3>() / touches.len() as f64;
+            crash.back = Some((speed, at, n));
+            crash.aim(&two, n, &touches, self.step);
+        }
+        // in each moving body's own frame (the world's stay where they are): a collider's pose here
+        // may be a part of a mesh's, which the step's end cannot find again
+        let held = |k: usize, p: DVec3| two.bodies[k].filter(|b| b.is_dynamic()).map_or(p, |b| into(b.position(), p));
+        let way = |k: usize, v: DVec3| two.bodies[k].filter(|b| b.is_dynamic()).map_or(v, |b| turned(b.position(), v, true));
+        let points = touches.iter().map(|t| [held(0, t.at[0]), held(1, t.at[1])]);
+        if crash.skin.0 != self.step {
+            crash.skin = (self.step, points.collect(), [way(0, -n), way(1, n)]);
+        } else {
+            crash.skin.1.extend(points);
+        }
         if !again && let Err(was) = two.fold(crash, n, &touches, &u, dt, self.step, bounce) {
             // It moves in what gave way before, or does not reach it yet.
             for ((c, t), w) in rigid.solver_contacts.iter_mut().zip(&touches).zip(&was) {

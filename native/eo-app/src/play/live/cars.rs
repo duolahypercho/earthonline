@@ -1,6 +1,7 @@
 //! The cars near the player in the live editor: what each is and what crashes did to it
 //! (earth_status `player.cars`), putting one back as it was before them (`car.repair`), and
-//! taking the cars that earth_activate placed out again (`car.remove`).
+//! taking cars out again (`car.remove`: those earth_activate placed, or all of the player's),
+//! and putting the player on foot somewhere (`player.place`).
 use super::*;
 use crate::agents::one_car::{CarName, name};
 use eo_player::damage::{DamageMode, PLAYER_KEY};
@@ -9,10 +10,12 @@ use eo_player::world::CollisionWorld;
 
 /// The field that repairs cars. It changes no scene value.
 pub(super) const REPAIR: &str = "car.repair";
-/// The field that takes placed cars out of the game. It changes no scene value.
+/// The field that takes cars out of the game. It changes no scene value.
 pub(super) const REMOVE: &str = "car.remove";
+/// The field that puts the player on foot at [x, z, yaw in degrees]. It changes no scene value.
+pub(super) const PLACE: &str = "player.place";
 /// The cars earth_status lists, the nearest first.
-const LISTED: usize = 12;
+const LISTED: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Cars {
@@ -26,6 +29,11 @@ pub(super) struct Cars {
     placed: Vec<usize>,
     removable: usize,
     remove: bool,
+    /// How many of all the player's cars can go now, and whether all were asked.
+    free: usize,
+    all: bool,
+    /// Where the player was asked to stand: x, z and the yaw in degrees.
+    place_at: Option<[f64; 3]>,
 }
 
 fn describe(player: &eo_player::Player, cw: &CollisionWorld, key: u64, id: String, car: &Vehicle, parked: Option<bool>) -> Value {
@@ -39,8 +47,9 @@ fn describe(player: &eo_player::Player, cw: &CollisionWorld, key: u64, id: Strin
         })
     });
     json!({
-        "car": id, "is": car.spec.car().map(|c| c.record().replacen('/', ".", 1)), "parked": parked,
+        "car": id, "is": car.spec.car().record().replacen('/', ".", 1), "parked": parked,
         "distance_m": (car.datum(cw).distance(player.position(cw)) * 10.0).round() / 10.0, "damage": damage,
+        "at": car.datum(cw).to_array().map(|v| (v * 10.0).round() / 10.0),
     })
 }
 
@@ -50,13 +59,14 @@ impl Cars {
         self.damaged = cw.damage.book.len();
         self.near.clear();
         self.removable = self.last_placed(player);
+        self.free = Self::last_free(player);
         let own = player.own_car(cw);
         for (i, car) in player.vehicles.iter().enumerate() {
             let key = PLAYER_KEY | i as u64;
             let id = if own == Some(i) { Some("player".to_owned()) } else { cw.damage.taken.iter().find(|(_, k)| **k == key).map(|(&id, _)| name(id)) };
-            if let Some(id) = id {
-                self.near.push((key, describe(player, cw, key, id, car, None)));
-            }
+            // (one that was never in traffic: by its place among the player's)
+            let id = id.unwrap_or_else(|| format!("own-{i}"));
+            self.near.push((key, describe(player, cw, key, id, car, None)));
         }
         self.near.extend(cw.contact_traffic.bodies().map(|(id, car, _, parked)| (id, describe(player, cw, id, name(id), car, Some(parked)))));
         self.near.sort_by(|a, b| {
@@ -105,24 +115,77 @@ impl Cars {
         from_the_end.take_while(|&(&i, end)| i == end && player.mode != eo_player::Mode::Driving(i)).count()
     }
 
-    /// Ask for the placed cars to go (`preview`: only say how many would).
-    pub fn remove(&mut self, which: &Value, preview: bool) -> Result<Value> {
-        ensure!(which == "placed", "{REMOVE} is \"placed\": every car that earth_activate placed");
-        ensure!(self.removable > 0, "{REMOVE}: {}", if self.placed.is_empty() { "no car was placed" } else { "the last placed car has the player in it, or the player took another car after it" });
-        self.remove |= !preview;
-        Ok(json!({(if preview { "would_remove" } else { "removed" }): self.removable, "stay": self.placed.len() - self.removable}))
+    /// How many of the player's cars can go: all but the one sat in.
+    fn last_free(player: &eo_player::Player) -> usize {
+        let len = player.vehicles.len();
+        match player.mode {
+            eo_player::Mode::Driving(_) => len.saturating_sub(1),
+            _ => len,
+        }
     }
 
-    /// Take out the placed cars asked for, between two physics steps. How many went.
+    /// Every car but the one sat in goes; that one becomes the only car. How many went.
+    fn keep_seat(&mut self, i: usize, player: &mut eo_player::Player, cw: &mut CollisionWorld, visual: &mut crate::agents::PlayerVisual) -> usize {
+        let len = player.vehicles.len();
+        visual.keep_vehicle(i, len);
+        let n = player.keep_only(cw, i);
+        self.placed = if self.placed.contains(&i) { vec![0] } else { Vec::new() };
+        (0..len).for_each(|k| eo_agents::occupants::openings::live().forget(k));
+        eprintln!("live cars: {n} cars taken out from round the one sat in");
+        n
+    }
+
+    /// Ask for "placed" cars or "all" to go (`preview`: only say how many would).
+    pub fn remove(&mut self, which: &Value, preview: bool) -> Result<Value> {
+        let said = if preview { "would_remove" } else { "removed" };
+        if which == "all" {
+            self.all |= !preview;
+            return Ok(json!({(said): self.free}));
+        }
+        ensure!(which == "placed", "{REMOVE} is \"placed\" (every car that earth_activate placed) or \"all\" (every car of the player's but the one sat in)");
+        ensure!(self.removable > 0, "{REMOVE}: {}", if self.placed.is_empty() { "no car was placed" } else { "the last placed car has the player in it, or the player took another car after it" });
+        self.remove |= !preview;
+        Ok(json!({(said): self.removable, "stay": self.placed.len() - self.removable}))
+    }
+
+    /// Take out the cars asked for, with their bodies and crash records, between two physics
+    /// steps. How many went.
     pub fn take_out(&mut self, player: &mut eo_player::Player, cw: &mut CollisionWorld, visual: &mut crate::agents::PlayerVisual) -> usize {
-        let n = if std::mem::take(&mut self.remove) { self.last_placed(player) } else { 0 };
+        let (placed, all) = (std::mem::take(&mut self.remove), std::mem::take(&mut self.all));
+        if all && let eo_player::Mode::Driving(i) = player.mode && player.vehicles.len() > 1 {
+            return self.keep_seat(i, player, cw, visual);
+        }
+        let n = if all { Self::last_free(player) } else if placed { self.last_placed(player) } else { 0 };
         for _ in 0..n {
-            if player.remove_last_vehicle(cw) && let Some(i) = self.placed.pop() {
+            let i = player.vehicles.len() - 1;
+            if player.remove_last_vehicle(cw) {
+                self.placed.retain(|&p| p != i);
                 visual.forget_vehicle(i);
-                eprintln!("live cars: placed car {i} taken out");
+                eo_agents::occupants::openings::live().forget(i);
+                eprintln!("live cars: car {i} taken out");
             }
         }
         n
+    }
+
+    /// Ask for the player to stand, on foot, at [x, z, yaw in degrees].
+    pub fn place_player(&mut self, at: &Value, preview: bool) -> Result<Value> {
+        let at: [f64; 3] = serde_json::from_value(at.clone()).with_context(|| format!("{PLACE} is [x, z, yaw in degrees]"))?;
+        ensure!(at.iter().all(|v| v.is_finite()) && at[0].abs() < 1e7 && at[1].abs() < 1e7, "{PLACE}: a place on the map");
+        if !preview {
+            self.place_at = Some(at);
+        }
+        Ok(json!({(if preview { "would_place" } else { "placed" }): at}))
+    }
+
+    /// Put the player where asked, on the ground there, out of any car (which stays where it is).
+    pub fn move_player(&mut self, player: &mut eo_player::Player, cw: &mut CollisionWorld) {
+        let Some([x, z, yaw]) = self.place_at.take() else { return };
+        cw.ensure_step_tiles(glam::DVec3::new(x, cw.ground.ground_y(x, z), z));
+        cw.physics.detect_collisions(&(), &());
+        let feet = glam::DVec3::new(x, cw.arrival_y(x, z), z);
+        crate::fly::teleport(player, cw, feet, yaw.to_radians());
+        eprintln!("live cars: player put at {feet:.2}");
     }
 
     /// Carry out the repairs asked for, between two physics steps.
@@ -172,6 +235,7 @@ mod tests {
         }
         let mut cars = Cars::default();
         cars.look(&player, &cw);
+        assert_eq!(cars.status()[1]["car"], "own-1", "a car placed, never in traffic");
         assert!(format!("{:#}", cars.repair(&json!("player"), false).unwrap_err()).contains("--car-damage"));
         cw.damage.set_mode(DamageMode::Record);
         cw.damage.taken.insert(0x77, PLAYER_KEY | 1);
@@ -192,6 +256,53 @@ mod tests {
         assert!(cw.damage.book.is_empty());
         cars.look(&player, &cw);
         assert_eq!(cars.status()[0]["damage"], Value::Null);
+    }
+
+    /// "all" takes every car but the one sat in, with bodies and
+    /// records; `player.place` puts the player on foot out of a car, which stays put.
+    #[test]
+    fn all_cars_go_and_the_player_is_put_where_asked() {
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        cw.load_blocking(DVec3::ZERO, 120.0);
+        let mut player = Player::new(DVec3::new(1.5, 0.0, 0.0), 0.0);
+        let mut visual = crate::agents::PlayerVisual::default();
+        let mut cars = Cars::default();
+        let empty = cw.physics.bodies.len();
+        for x in [4.0, 14.0, 24.0] {
+            let i = player.spawn_vehicle_with_config(&mut cw, VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, DVec3::new(x, 0.0, 0.0), 0.0);
+            cw.damage.book.put(PLAYER_KEY | i as u64, DamageRecord { mass_kg: 1500.0, rev: 1, ..Default::default() });
+        }
+        player.mode = eo_player::Mode::Driving(1);
+        for _ in 0..30 {
+            player.fixed_step(&mut cw, &Default::default());
+        }
+        cars.look(&player, &cw);
+        let left = player.vehicles[1].datum(&cw);
+        assert!(cars.place_player(&json!([1.0]), false).is_err());
+        cars.place_player(&json!([30.0, 8.0, 90.0]), false).unwrap();
+        cars.move_player(&mut player, &mut cw);
+        assert_eq!(player.mode, eo_player::Mode::OnFoot);
+        let feet = player.position(&cw);
+        assert!((feet.x - 30.0).abs() < 0.1 && (feet.z - 8.0).abs() < 0.1 && feet.y.abs() < 0.2, "{feet}");
+        assert!((player.yaw - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        assert!(player.vehicles[1].datum(&cw).distance(left) < 0.5, "the car left stays");
+        player.mode = eo_player::Mode::Driving(1);
+        let sat = player.vehicles[1].datum(&cw);
+        visual.set_vehicle_override(1, "sedan".into(), "#112233".into());
+        cars.look(&player, &cw);
+        assert_eq!(cars.remove(&json!("all"), false).unwrap()["removed"], 2, "older and newer");
+        assert_eq!(cars.take_out(&mut player, &mut cw, &mut visual), 2);
+        assert_eq!((player.vehicles.len(), player.mode), (1, eo_player::Mode::Driving(0)));
+        assert!(player.vehicles[0].datum(&cw).distance(sat) < 0.01 && visual.override_body(0) == Some("sedan"), "the car sat in stays as it was");
+        let keys: Vec<u64> = cw.damage.book.iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, [PLAYER_KEY], "its record is car 0's");
+        player.mode = eo_player::Mode::OnFoot;
+        cars.look(&player, &cw);
+        assert_eq!(cars.remove(&json!("all"), false).unwrap()["removed"], 1);
+        assert_eq!(cars.take_out(&mut player, &mut cw, &mut visual), 1);
+        assert_eq!((player.vehicles.len(), cw.physics.bodies.len(), cw.damage.book.len()), (0, empty, 0));
+        cars.look(&player, &cw);
+        assert_eq!(cars.remove(&json!("all"), false).unwrap()["removed"], 0, "nothing to take is not an error");
     }
 
     /// Placed cars go together, with their bodies, dents and paint. The player's first car stays, and
@@ -219,7 +330,7 @@ mod tests {
         assert!(cars.remove(&json!("placed"), false).is_err(), "the player sits in the last one");
         player.mode = eo_player::Mode::OnFoot;
         cars.look(&player, &cw);
-        assert!(cars.remove(&json!("all"), false).is_err());
+        assert!(cars.remove(&json!("mine"), false).is_err());
         assert_eq!(cars.remove(&json!("placed"), true).unwrap()["would_remove"], 2);
         assert_eq!(cars.take_out(&mut player, &mut cw, &mut visual), 0, "a preview takes none out");
         assert_eq!(cars.remove(&json!("placed"), false).unwrap()["removed"], 2);

@@ -45,7 +45,7 @@ pub fn car_split() -> bool {
 }
 
 /// The lamp flags (agents_draw.wgsl `lamp`).
-pub const LAMP_FLAGS: u32 = M_TAIL | M_BRAKE | M_INDICATOR | M_HEAD | M_DRL | M_REVERSE;
+pub const LAMP_FLAGS: u32 = eo_agents::automotive::M_MARKER | M_TAIL | M_BRAKE | M_INDICATOR | M_HEAD | M_DRL | M_REVERSE;
 /// eo-agents vehicles.rs `M_ROLE_SHIFT` (agents_draw.wgsl `AG_ROLE_SHIFT`).
 const ROLE_SHIFT: u32 = 20;
 const ROLE_GLASS: u32 = 1;
@@ -465,10 +465,12 @@ mod together {
         m
     }
 
-    /// `f` over `jobs` on a few threads (the switches and features are each thread's own).
+    /// `f` over `jobs` on a few threads (the switches and features are each thread's own, but for
+    /// the people's realism, the process's: a test beside these turns it on and off, and two texts
+    /// made one after the other would differ by it without the lock).
     pub(super) fn spread<J: Sync>(jobs: &[J], f: impl Fn(&J) + Sync) {
         let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|s| {
+        crate::agents::with_npc_realism_test_lock(|| std::thread::scope(|s| {
             for _ in 0..4 {
                 s.spawn(|| {
                     while let Some(j) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
@@ -476,7 +478,7 @@ mod together {
                     }
                 });
             }
-        });
+        }));
     }
 
     /// None, each switch, every pair and all seven validate in the cars' module, and with

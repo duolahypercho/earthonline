@@ -285,6 +285,37 @@ def run_env(environ: dict, wt: Path) -> dict:
     return env
 
 
+@contextmanager
+def release_window(home: Path, wrapper: Path):
+    """Give the central worker the single release slot. Never evict a live game."""
+    if wrapper.name != "run-eo.sh":
+        yield
+        return
+    # The router checks both leases against this worker and its children.
+    if not active_tick(home) or (home / "bot.lock").read_text().split()[0] != str(os.getpid()):
+        raise BotError("A release window requires the central worker lease")
+    live = Path.home() / ".cache/earth-online/performance"
+    live.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (live / "release-window.lock").open("a+") as lease:
+        fcntl.flock(lease, fcntl.LOCK_EX)
+        lease.seek(0)
+        lease.truncate()
+        lease.write(str(os.getpid()))
+        lease.flush()
+        try:
+            yield
+        finally:
+            lease.seek(0)
+            lease.truncate()
+            lease.flush()
+
+
+def release_env(home: Path, wt: Path) -> dict:
+    env = run_env(dict(os.environ), wt)
+    env.update(EO_RUN_FINAL="1", EO_CENTRAL_RELEASE=str(os.getpid()), EO_RELEASE_BOT_HOME=str(home))
+    return env
+
+
 def main_key(main_sha: str, bench_args: list[str], machine: str, external: bool) -> str:
     blob = json.dumps([main_sha, list(bench_args), machine, bool(external)])
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
@@ -727,10 +758,7 @@ class Bot:
         if dest.exists():
             shutil.rmtree(dest)
         dest.mkdir(parents=True)
-        env = run_env(dict(os.environ), wt)
-        # The shared launcher admits release proof while the live game is up.
-        # Only the scheduled release path gets this flag, never preview jobs.
-        env["EO_RUN_FINAL"] = "1"
+        env = release_env(self.home, wt)
         # A re-run names its own paths.
         args = [*self.cfg["bench_args"], *switches] if extra and "--segments" in extra else run_args(self.cfg, switches)
         cmd = [str(Path(self.cfg["run_eo"]).expanduser()), str(binary), *args, *(extra or []),
@@ -819,6 +847,10 @@ class Bot:
         """ROUNDS runs of one side; a path another GPU program shared is re-run alone
         once, after that program ends, and spliced in when the re-run was not shared.
         Returns (run dirs for bench_ab, disturbed {run: {path: procs}}, re-run {run: paths})."""
+        with release_window(self.home, Path(self.cfg["run_eo"])):
+            return self.bench_rounds(binary, wt, out, side, head_check, switches)
+
+    def bench_rounds(self, binary, wt, out, side, head_check, switches):
         dirs, disturbed, reruns = [], {}, {}
         for i in range(1, int(self.cfg.get("rounds", ROUNDS)) + 1):
             self.check_pause()
@@ -1212,11 +1244,11 @@ def setup_logging(home: Path, verbose: bool) -> None:
     log.setLevel(logging.DEBUG if verbose else logging.INFO)
 
 
-def take_lock(home: Path):
+def take_lock(home: Path, *, wait=False):
     """An exclusive lock for the whole tick; released by the kernel if the bot dies."""
     f = open(home / "bot.lock", "a+")
     try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(f, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         f.seek(0)
         holder = f.read().strip()

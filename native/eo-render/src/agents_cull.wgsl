@@ -239,6 +239,22 @@ fn ag_tier_by_distance(cls: u32, d: f32) -> u32 {
     return 4u;
 }
 
+// `ag.misc.z` bit 16 (agents.rs `AgParams::misc`, eo-look shadow.rs `near_casters`).
+const AG_NEAR_CASTERS: u32 = 65536u;
+
+// The finest level a body of class `cls` casts from in cascade `c`: a coarser tier per cascade, but
+// for `mine`, the player's own body and car. `live`: the opted-in live player, as in the camera
+// assignment. (`--near-shadows`, `--car-cabin-shadows`) A first cascade drawn a few metres round
+// the player takes everyone in it from the body the camera draws: a coarser one's flat faces
+// stand out of a round sleeve and shade it in blocks.
+fn ag_caster_floor(cls: u32, c: u32, mine: bool, live: bool) -> u32 {
+    let near = c == 0u && (ag.misc.z & AG_NEAR_CASTERS) != 0u;
+    if (cls == 1u) {
+        return select(min(2u + c, 3u), 0u, near || (c == 0u && mine && live));
+    }
+    return select(1u + c, 0u, c == 0u && mine && (near || (ag.misc.z & 64u) != 0u));
+}
+
 fn ag_take(view: u32, mesh: u32, lod: u32) -> u32 {
     let slot = atomicAdd(&ag_counts[view * ag.counts.y + mesh], 1u);
     return (mesh << 23u) | (lod << 21u) | slot; // 9 mesh bits
@@ -297,7 +313,9 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Cabin occupants have their own small feed budget. They consume no street crowd
     // hero slots and the enclosing vehicle casts their exterior shadow.
     if (cls == AG_PERSON && a.clip == AG_CABIN_CLIP) {
-        if ((views & 1u) != 0u && d <= 32.0 && ag_in_camera(s) && !ag_occluded(s.c - vec3<f32>(s.r), s.c + vec3<f32>(s.r))) {
+        // (`--all-drivers`) as far as cars keep their near bodies (LOD 0 and 1)
+        let reach = select(32.0, max(32.0, ag.veh_radius.y), (a.flags & AG_CABIN_WIDE) != 0u);
+        if ((views & 1u) != 0u && d <= reach && ag_in_camera(s) && !ag_occluded(s.c - vec3<f32>(s.r), s.c + vec3<f32>(s.r))) {
             let lod = max(by_distance, select(select(3u, 2u, d < 16.0), 1u, d < 6.0));
             if (lod < 4u) { ag_records[i * AG_VIEWS] = ag_take(0u, m.meshes[lod], lod); }
         }
@@ -386,18 +404,9 @@ fn assign(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (cls == 2u && c > 0u) {
             continue;
         }
-        var floor_lod = 1u + c;
-        if (cls == 1u) {
-            floor_lod = min(2u + c, 3u);
-            // C0 also supplies the virtual sun pages. Only the opted-in
-            // live player bypasses this floor, as in the camera assignment.
-            if (c == 0u && (a.flags & AG_PLAYER) != 0u &&
-                (ag.misc.w >> 16u) == a.model + 1u && ((ag.misc.w >> 1u) & 32767u) == i) {
-                floor_lod = 0u;
-            }
-        } else if (c == 0u && (a.flags & AG_PLAYER) != 0u && (ag.misc.z & 64u) != 0u) {
-            floor_lod = 0u;
-        }
+        // C0 also supplies the virtual sun pages.
+        let live = (ag.misc.w >> 16u) == a.model + 1u && ((ag.misc.w >> 1u) & 32767u) == i;
+        let floor_lod = ag_caster_floor(cls, c, (a.flags & AG_PLAYER) != 0u, live);
         let lod = min(max(by_distance, floor_lod), 3u);
         ag_records[i * AG_VIEWS + 1u + c] = ag_take(1u + c, m.meshes[lod], lod);
     }

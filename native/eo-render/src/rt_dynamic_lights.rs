@@ -38,6 +38,10 @@ pub const MAX_RT_DYNAMIC_VEHICLES: usize = MAX_RT_DYNAMIC_LIGHTS / 2;
 /// Extraction radius around the camera (m).
 pub const RT_DYNAMIC_LIGHT_RADIUS_M: f32 = 80.0;
 
+/// Half the distance between the two lamps a combined emitter stands for, head and rear (m, a car
+/// 1.8 m wide): a mirror draws them as two (rt_mirror.wgsl `rm_lamps`).
+pub const HEAD_HALF_APART_M: f32 = 0.62;
+pub const TAIL_HALF_APART_M: f32 = 0.68;
 /// Combined pair low-beam headlight factor (two low-beam lamps with partial cross-beam overlap).
 pub const HEADLIGHT_PAIR_SCALE: f32 = 1.60;
 /// Low-beam headlight reach (m), matching `sky.rs` `lt.scale.w`.
@@ -392,7 +396,7 @@ impl RtDynamicLightsExtractor {
                         cos_inner: head_cos_inner,
                         kind: RT_HEADLIGHT_KIND,
                         size: 0.0,
-                        pad: 0.0,
+                        pad: HEAD_HALF_APART_M * sc,
                     };
                     self.emitter_len += 1;
                 }
@@ -420,7 +424,7 @@ impl RtDynamicLightsExtractor {
                         cos_inner: tail_cos_inner,
                         kind: RT_TAILLIGHT_KIND,
                         size: tail_lens,
-                        pad: 0.0,
+                        pad: TAIL_HALF_APART_M * sc,
                     };
                     self.emitter_len += 1;
                 }

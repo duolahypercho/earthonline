@@ -19,6 +19,14 @@ pub const MODE_SHADOW: u32 = 5;
 pub const MODE_GLASS: u32 = 6;
 pub const MODE_RRECT_STROKE: u32 = 7;
 pub const MODE_ARC: u32 = 8;
+/// (`--car-hud`) An instrument's glass plate (`Painter::pane`).
+pub const MODE_PANE: u32 = 9;
+
+/// The pane's cool tint and how much of it lies over the picture: thin over a dark one, more
+/// over a pale one, so that its ink keeps 4.5:1 over white (ui.wgsl `MODE_PANE`).
+pub const PANE_TINT: [u8; 3] = [12, 24, 50];
+pub const PANE_OVER_PALE: f32 = 0.55;
+pub const PANE_OVER_DARK: f32 = 0.16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -96,6 +104,8 @@ pub struct DrawList {
     force_new_cmd: bool,
     /// Command count at the backdrop split boundary (for Title self-blur).
     pub backdrop_split: Option<usize>,
+    /// The panes' rectangles (x, y, w, h, px): the only parts of the picture to blur for them.
+    pub panes: Vec<[f32; 4]>,
 }
 
 impl DrawList {
@@ -107,6 +117,7 @@ impl DrawList {
         self.scissor = None;
         self.force_new_cmd = false;
         self.backdrop_split = None;
+        self.panes.clear();
     }
 
     /// Mark the boundary between background commands (to blur into `mip1`) and
@@ -315,6 +326,131 @@ impl<'a> Painter<'a> {
         self.list.quad(0, [mk(x - e, y - e), mk(x + r.w + e, y - e), mk(x + r.w + e, y + r.h + e), mk(x - e, y + r.h + e)]);
     }
 
+    /// (`--car-hud`) An instrument's glass plate: the blurred picture, lifted and richer, under
+    /// a cool tint, bent at the rim, with a lit edge. A circle where `radius` is half its side.
+    pub fn pane(&mut self, r: Rect, radius: f32) {
+        if self.opacity <= 0.0 || r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        let [cr, cg, cb] = PANE_TINT;
+        let col = crate::theme::rgba(cr, cg, cb, PANE_OVER_PALE).premul(1.0);
+        let (x, y) = (r.x + self.dx, r.y + self.dy);
+        let half = [r.w * 0.5, r.h * 0.5];
+        let (cx, cy) = (x + half[0], y + half[1]);
+        let rad = radius.min(half[0]).min(half[1]).max(0.0);
+        let uv = [self.opacity.clamp(0.0, 1.0), (r.h * 0.075).max(5.0)];
+        let mk = |px: f32, py: f32| Vertex { pos: [px, py], uv, local: [px - cx, py - cy], half, color: col, radius: rad, q: PANE_OVER_DARK, mode: MODE_PANE };
+        self.list.quad(0, [mk(x - 1.0, y - 1.0), mk(x + r.w + 1.0, y - 1.0), mk(x + r.w + 1.0, y + r.h + 1.0), mk(x - 1.0, y + r.h + 1.0)]);
+        self.list.panes.push([x, y, r.w, r.h]);
+    }
+
+    /// A line of one piece along `pts` with a cross section: each row is an offset from the
+    /// middle (px) and the colour there. Joints are mitred, so a glow does not clot at them.
+    pub fn ribbon(&mut self, pts: &[[f32; 2]], rows: &[(f32, Color)]) {
+        let (n, k) = (pts.len(), rows.len());
+        if n < 2 || k < 2 || self.opacity <= 0.0 {
+            return;
+        }
+        let normal = |a: [f32; 2], b: [f32; 2]| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.hypot(dy).max(1e-4);
+            [-dy / l, dx / l]
+        };
+        let mut verts = std::mem::take(&mut self.scratch.verts);
+        verts.clear();
+        for i in 0..n {
+            let u = normal(pts[i.saturating_sub(1)], pts[i.max(1)]);
+            let w = normal(pts[i.min(n - 2)], pts[(i + 1).min(n - 1)]);
+            let m = [u[0] + w[0], u[1] + w[1]];
+            let l = m[0].hypot(m[1]);
+            let m = if l < 1e-3 { w } else { [m[0] / l, m[1] / l] };
+            let reach = 1.0 / (m[0] * w[0] + m[1] * w[1]).max(0.5);
+            for &(off, c) in rows {
+                let q = [pts[i][0] + m[0] * off * reach + self.dx, pts[i][1] + m[1] * off * reach + self.dy];
+                verts.push(v(q, self.c(c)));
+            }
+        }
+        let k32 = k as u32;
+        let idx = (0..n as u32 - 1).flat_map(move |i| {
+            (0..k32 - 1).flat_map(move |j| {
+                let a = i * k32 + j;
+                [a, a + 1, a + k32 + 1, a, a + k32 + 1, a + k32]
+            })
+        });
+        self.list.tris(0, &verts, idx);
+        self.scratch.verts = verts;
+    }
+
+    /// (`--car-hud`) A ring sector from angle `a0` to `a1` (0 is 12 o'clock, clockwise) whose
+    /// colour changes along it: `colour(t)`, `t` from 0 at `a0` to 1 at `a1`. `rows` are radii
+    /// from the inside out, each with a share of that colour's alpha. Its ends fade over a
+    /// pixel; so do its two rims.
+    pub fn sector(&mut self, cx: f32, cy: f32, rows: &[(f32, f32)], a0: f32, a1: f32, colour: impl Fn(f32) -> Color) {
+        let n = rows.len();
+        if n < 2 || a1 - a0 <= 1e-3 || self.opacity <= 0.0 {
+            return;
+        }
+        let (cx, cy) = (cx + self.dx, cy + self.dy);
+        let (first, last) = (rows[0], rows[n - 1]);
+        let soft = std::iter::once((first.0 - 0.5, 0.0))
+            .chain(rows.iter().enumerate().map(|(i, &(r, k))| (r + if i == 0 { 0.5 } else if i == n - 1 { -0.5 } else { 0.0 }, k)))
+            .chain(std::iter::once((last.0 + 0.5, 0.0)));
+        // the columns: a step about every 2.5 degrees, and a clear one half a pixel past each end
+        let steps = ((a1 - a0) / 0.044).ceil().max(1.0) as u32;
+        let end = if a1 - a0 < std::f32::consts::TAU - 1e-3 { 0.7 / last.0.max(1.0) } else { 0.0 };
+        let column = |i: u32| match i {
+            0 => (a0 - end, 0.0, 0.0),
+            i if i == steps + 2 => (a1 + end, 1.0, 0.0),
+            i => {
+                let t = (i - 1) as f32 / steps as f32;
+                (a0 + (a1 - a0) * t, t, 1.0)
+            }
+        };
+        let mut verts = std::mem::take(&mut self.scratch.verts);
+        verts.clear();
+        for i in 0..steps + 3 {
+            let (a, t, fade) = column(i);
+            let (s, c) = a.sin_cos();
+            let col = colour(t);
+            for (r, k) in soft.clone() {
+                verts.push(v([cx + s * r, cy - c * r], self.c(col.alpha(k * fade))));
+            }
+        }
+        let k = n as u32 + 2;
+        let idx = (0..steps + 2).flat_map(move |i| {
+            (0..k - 1).flat_map(move |j| {
+                let a = i * k + j;
+                [a, a + 1, a + k + 1, a, a + k + 1, a + k]
+            })
+        });
+        self.list.tris(0, &verts, idx);
+        self.scratch.verts = verts;
+    }
+
+    /// (`--car-hud`) Shadowed text leaning forward: each point of it moved right by `lean` of
+    /// its height over the baseline.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_leaning(&mut self, x: f32, baseline: f32, s: &str, style: TextStyle, color: Color, shadow_alpha: f32, lean: f32) {
+        let from = self.list.verts.len();
+        self.text_shadowed(x, baseline, s, style, color, shadow_alpha);
+        let base = (baseline + self.dy).round();
+        for v in &mut self.list.verts[from..] {
+            v.pos[0] += (base - v.pos[1]) * lean;
+        }
+    }
+
+    /// (`--car-hud`) The car's solid map filling `r`, a touch see-through, its camera's middle
+    /// `shift` px below the middle of `r`, its colours times `light`. Only the two upper corners
+    /// are rounded.
+    pub fn radar_solid(&mut self, r: Rect, radius: f32, image: ImageId, shift: f32, light: f32) {
+        let col = crate::theme::WHITE.premul(self.opacity);
+        let (x, y) = (r.x + self.dx, r.y + self.dy);
+        let half = [r.w * 0.5, r.h * 0.5];
+        let (cx, cy) = (x + half[0], y + half[1]);
+        let mk = |px: f32, py: f32| Vertex { pos: [px, py], local: [px - cx, py - cy], half, color: col, radius, q: light, mode: MODE_RADAR, uv: [2.0, shift] };
+        self.list.quad(image, [mk(x, y), mk(x + r.w, y), mk(x + r.w, y + r.h), mk(x, y + r.h)]);
+    }
+
     /// Analytic AA circular arc (4 vertices). `start_rad = 0` is 12 o'clock (-Y),
     /// sweeping clockwise by `sweep_rad` (radians).
     #[allow(clippy::too_many_arguments)]
@@ -473,6 +609,59 @@ impl<'a> Painter<'a> {
         self.scratch.tri = tri;
     }
 
+    /// A straight line of width `w` at any angle, square ended, its edges smooth.
+    pub fn line(&mut self, a: [f32; 2], b: [f32; 2], w: f32, color: Color) {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dy);
+        if l < 1e-3 || color.a * self.opacity <= 0.0 {
+            return;
+        }
+        let col = self.c(color);
+        let (ux, uy) = (dx / l, dy / l);
+        let half = [l * 0.5, w * 0.5];
+        let (cx, cy) = ((a[0] + b[0]) * 0.5 + self.dx, (a[1] + b[1]) * 0.5 + self.dy);
+        let mk = |x: f32, y: f32| {
+            let (x, y) = (x * (half[0] + 1.0), y * (half[1] + 1.0));
+            Vertex { pos: [cx + ux * x - uy * y, cy + uy * x + ux * y], local: [x, y], half, color: col, radius: 0.0, q: 1.0, mode: MODE_FILL, uv: [0.0; 2] }
+        };
+        self.list.quad(0, [mk(-1.0, -1.0), mk(1.0, -1.0), mk(1.0, 1.0), mk(-1.0, 1.0)]);
+    }
+
+    /// A filled polygon (any simple ring) whose edge fades over one pixel instead of stepping.
+    pub fn outline(&mut self, pts: &[[f32; 2]], color: Color) {
+        let n = pts.len();
+        if n < 3 || color.a * self.opacity <= 0.0 {
+            return;
+        }
+        let area: f32 = (0..n).map(|i| pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1]).sum();
+        let side = area.signum();
+        // each corner moved half a pixel in and out, along both its edges' normals
+        let moved = |i: usize, by: f32| {
+            let normal = |a: [f32; 2], b: [f32; 2]| {
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let l = dx.hypot(dy).max(1e-4);
+                [dy / l * side, -dx / l * side]
+            };
+            let (u, w) = (normal(pts[(i + n - 1) % n], pts[i]), normal(pts[i], pts[(i + 1) % n]));
+            let k = by / (1.0 + u[0] * w[0] + u[1] * w[1]).max(0.25);
+            [pts[i][0] + (u[0] + w[0]) * k + self.dx, pts[i][1] + (u[1] + w[1]) * k + self.dy]
+        };
+        let inner: Vec<[f32; 2]> = (0..n).map(|i| moved(i, -0.5)).collect();
+        let mut tri = std::mem::take(&mut self.scratch.tri);
+        let ear = self.scratch.ear.get_or_insert_with(earcut::Earcut::<f32>::new);
+        ear.earcut(inner.iter().copied(), &[] as &[u32], &mut tri);
+        let col = self.c(color);
+        let mut verts: Vec<Vertex> = inner.iter().map(|q| v(*q, col)).collect();
+        verts.extend((0..n).map(|i| v(moved(i, 0.5), 0)));
+        let m = n as u32;
+        let rim = (0..m).flat_map(|i| {
+            let j = (i + 1) % m;
+            [i, j, m + j, i, m + j, m + i]
+        });
+        self.list.tris(0, &verts, tri.iter().copied().chain(rim));
+        self.scratch.tri = tri;
+    }
+
     /// Scratch point buffer for building a polygon without allocating.
     pub fn take_points(&mut self) -> Vec<[f32; 2]> {
         let mut p = std::mem::take(&mut self.scratch.ring);
@@ -537,13 +726,14 @@ impl<'a> Painter<'a> {
         self.list.quad(image, q);
     }
 
-    /// The radar plate: every pixel back-projected to the ground with a subtle inner edge vignette.
-    pub fn radar(&mut self, r: Rect, radius: f32, image: ImageId) {
+    /// The radar plate: every pixel back-projected to the ground with a subtle inner edge vignette;
+    /// `gain` brightens the map's colours.
+    pub fn radar(&mut self, r: Rect, radius: f32, image: ImageId, gain: f32) {
         let col = crate::theme::WHITE.premul(self.opacity);
         let (x, y) = (r.x + self.dx, r.y + self.dy);
         let half = [r.w * 0.5, r.h * 0.5];
         let (cx, cy) = (x + half[0], y + half[1]);
-        let mk = |px: f32, py: f32| Vertex { pos: [px, py], local: [px - cx, py - cy], half, color: col, radius, q: 1.0, mode: MODE_RADAR, uv: [1.0, 0.0] };
+        let mk = |px: f32, py: f32| Vertex { pos: [px, py], local: [px - cx, py - cy], half, color: col, radius, q: gain, mode: MODE_RADAR, uv: [1.0, 0.0] };
         self.list.quad(image, [mk(x, y), mk(x + r.w, y), mk(x + r.w, y + r.h), mk(x, y + r.h)]);
     }
 
@@ -623,6 +813,23 @@ struct Image {
 }
 
 const BLUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// How far round a pane each step of its blur reaches, px of the frame: what is shown (with
+/// the rim's bend), the half step, the first step and the copy, each wider than the next
+/// reads from it.
+const OUT_PAD: f32 = 20.0;
+const HALF_PAD: f32 = 64.0;
+const DOWN_PAD: f32 = 80.0;
+const COPY_PAD: f32 = 96.0;
+
+/// `pane` grown by `pad` and cut to the frame `size`, whole pixels.
+fn pane_region([x, y, w, h]: [f32; 4], pad: f32, size: [u32; 2]) -> [u32; 4] {
+    let x0 = ((x - pad).floor().max(0.0) as u32).min(size[0]);
+    let y0 = ((y - pad).floor().max(0.0) as u32).min(size[1]);
+    let x1 = ((x + w + pad).ceil().max(0.0) as u32).min(size[0]);
+    let y1 = ((y + h + pad).ceil().max(0.0) as u32).min(size[1]);
+    [x0, y0, x1 - x0, y1 - y0]
+}
 
 /// Self-contained 1/4-res Dual-Kawase backdrop blur + 1/2-res sharp scene preview.
 struct BackdropBlur {
@@ -869,6 +1076,33 @@ impl BackdropBlur {
         pass.draw(0..3, 0..1);
     }
 
+    /// `run_pass` over `cuts` alone (the rest of the target is left black and unused).
+    fn run_cut(
+        enc: &mut wgpu::CommandEncoder, label: &str, target: &wgpu::TextureView,
+        pipe: &wgpu::RenderPipeline, bg: &wgpu::BindGroup, cuts: &[[u32; 4]],
+        timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+    ) {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipe);
+        pass.set_bind_group(0, bg, &[]);
+        for &[x, y, w, h] in cuts {
+            pass.set_scissor_rect(x, y, w, h);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
     fn run_down2_up(&self, enc: &mut wgpu::CommandEncoder) {
         let (_, v1) = self.mip1.as_ref().unwrap();
         let (_, v2) = self.mip2.as_ref().unwrap();
@@ -899,6 +1133,8 @@ pub struct UiGpu {
     blur: BackdropBlur,
     pub preview_image: ImageId,
     pub has_preview: bool,
+    /// The uploaded list's panes (`DrawList::panes`).
+    pub panes: Vec<[f32; 4]>,
     pub cmds: Vec<Cmd>,
     pub backdrop_split: Option<usize>,
     pub globals: Globals,
@@ -1021,6 +1257,7 @@ impl UiGpu {
             blur,
             preview_image: 0,
             has_preview: false,
+            panes: Vec::new(),
             cmds: vec![],
             backdrop_split: None,
             globals: Globals::default(),
@@ -1147,6 +1384,65 @@ impl UiGpu {
         }
     }
 
+    /// Blur only what lies under `panes` (x, y, w, h, px) into the backdrop: the same quarter
+    /// size, scissored, twice down and up for a frosted look. The frame's other parts are not
+    /// read. `false` where the frame cannot be read.
+    pub fn blur_panes(
+        &mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder,
+        src: &wgpu::Texture, panes: &[[f32; 4]], timestamps: Option<(&wgpu::QuerySet, u32)>,
+    ) -> bool {
+        let (w, h) = (src.width(), src.height());
+        if w < 16 || h < 16 || panes.is_empty() || !src.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+            return false;
+        }
+        self.blur.ensure_mips(device, queue, &self.backdrop_layout, &self.sampler, w, h, src.format() == wgpu::TextureFormat::Rgba16Float);
+        self.blur.ensure_copy_src(device, &self.sampler, w, h, src.format());
+        for &pane in panes {
+            let [x, y, rw, rh] = pane_region(pane, COPY_PAD, [w, h]);
+            if rw == 0 || rh == 0 {
+                continue;
+            }
+            let (copy_tex, _) = self.blur.copy_tex.as_ref().unwrap();
+            let origin = wgpu::Origin3d { x, y, z: 0 };
+            enc.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo { origin, ..src.as_image_copy() },
+                wgpu::TexelCopyTextureInfo { origin, ..copy_tex.as_image_copy() },
+                wgpu::Extent3d { width: rw, height: rh, depth_or_array_layers: 1 },
+            );
+        }
+        let cut = |pad: f32, div: u32, size: (u32, u32)| -> Vec<[u32; 4]> {
+            panes
+                .iter()
+                .map(|&p| {
+                    let [x, y, rw, rh] = pane_region(p, pad, [w, h]);
+                    let (x0, y0) = ((x / div).min(size.0), (y / div).min(size.1));
+                    let (x1, y1) = ((x + rw).div_ceil(div).min(size.0), (y + rh).div_ceil(div).min(size.1));
+                    [x0, y0, x1 - x0, y1 - y0]
+                })
+                .filter(|r| r[2] > 0 && r[3] > 0)
+                .collect()
+        };
+        let first = cut(DOWN_PAD, 4, self.blur.mip1_size);
+        let half = cut(HALF_PAD, 8, self.blur.mip2_size);
+        let last = cut(OUT_PAD, 4, self.blur.mip1_size);
+        let (_, v1) = self.blur.mip1.as_ref().unwrap();
+        let (_, v2) = self.blur.mip2.as_ref().unwrap();
+        let b = &self.blur;
+        // One interval covers all five passes, including both trips through mip2.
+        let begin = timestamps.map(|(query_set, i)| wgpu::RenderPassTimestampWrites {
+            query_set, beginning_of_pass_write_index: Some(i), end_of_pass_write_index: None,
+        });
+        let end = timestamps.map(|(query_set, i)| wgpu::RenderPassTimestampWrites {
+            query_set, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(i + 1),
+        });
+        BackdropBlur::run_cut(enc, "eo-ui pane down1", v1, &b.down_pipe, b.bg_down1_copy.as_ref().unwrap(), &first, begin);
+        for stop in [None, end] {
+            BackdropBlur::run_cut(enc, "eo-ui pane down2", v2, &b.down_pipe, b.bg_down2.as_ref().unwrap(), &half, None);
+            BackdropBlur::run_cut(enc, "eo-ui pane up", v1, &b.up_pipe, b.bg_up.as_ref().unwrap(), &last, stop);
+        }
+        true
+    }
+
     /// Render commands `0..split` (the Title screen's full-bleed background) directly
     /// into the 1/4-res `mip1` target and run Dual-Kawase down2 + up for self-contained
     /// Title frosted glass.
@@ -1258,6 +1554,7 @@ impl UiGpu {
         self.cmds.clear();
         self.cmds.extend(list.cmds.iter().filter(|c| c.count > 0).copied());
         self.backdrop_split = list.backdrop_split;
+        self.panes.clone_from(&list.panes);
         self.upload_atlas(queue, text);
     }
 
@@ -1344,6 +1641,27 @@ impl UiGpu {
                 }
             }
             pass.draw_indexed(c.start..c.start + c.count, 0, 0..1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod pane_tests {
+    use super::*;
+
+    #[test]
+    fn a_panes_blur_reaches_round_it_and_stays_on_the_frame() {
+        assert_eq!(pane_region([40.0, 820.0, 259.0, 259.0], 20.0, [1920, 1080]), [20, 800, 299, 280]);
+        assert_eq!(pane_region([1900.0, -40.0, 100.0, 20.0], 0.0, [1920, 1080]), [1900, 0, 20, 0]);
+        // each step reaches further than the one that reads from it
+        assert!(OUT_PAD < HALF_PAD && HALF_PAD < DOWN_PAD && DOWN_PAD < COPY_PAD);
+    }
+
+    #[test]
+    fn the_interface_shaders_are_valid() {
+        for (name, source) in [("ui", include_str!("ui.wgsl")), ("map", include_str!("map.wgsl")), ("blur", include_str!("blur.wgsl"))] {
+            let module = wgpu::naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
+            wgpu::naga::valid::Validator::new(Default::default(), Default::default()).validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
     }
 }

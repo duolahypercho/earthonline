@@ -121,6 +121,19 @@ pub const LOOKS: [&str; 38] = [
     "decal", "reflector",
 ];
 
+/// (`--car-surfaces`) The grain of the car's parts from the vehicles' surface library
+/// (automotive/surfaces.rs): paint's orange peel, moulded and sheet materials,
+/// brushed stainless. A part not named keeps its scan alone.
+pub const SURFACES: [(&str, &str); 19] = [
+    ("shell", "paint-orange-peel"), ("red", "paint-orange-peel"), ("skirt", "paint-orange-peel"),
+    ("mask", "paint-orange-peel"), ("grip", "paint-orange-peel"), ("stainless", "aluminium-brushed"),
+    ("seatframe", "aluminium-brushed"), ("floor", "vinyl-floor-speckle"), ("roof", "plastic-trim-coarse"),
+    ("seat", "plastic-hard-grain"), ("priority", "plastic-hard-grain"), ("lining", "plastic-hard-grain"),
+    ("ceiling", "plastic-hard-grain"), ("white", "plastic-hard-grain"), ("desk", "plastic-soft-grain"),
+    ("dash", "plastic-soft-grain"), ("blacktrim", "plastic-soft-grain"), ("driverseat", "fabric-woven"),
+    ("hazard", "rubber-ribbed"),
+];
+
 /// Colour (sRGB), roughness and metal of each of `LOOKS`. The shader draws from
 /// its own rows. These are for the traced copy of the car, and a test holds the
 /// two together.

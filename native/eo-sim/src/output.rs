@@ -714,6 +714,9 @@ pub enum SimCommand {
         player_pos: [f64; 3],
         player_yaw: f64,
     },
+    /// A wreck nobody sees is cleared away: it leaves the simulation, with no thief and no
+    /// witness. A resident's car stays its owner's.
+    RemoveVehicle { vehicle_id: u32 },
     /// The player physically bumped a walker (from the Rapier contact).
     BumpNpc {
         walker_id: u32,

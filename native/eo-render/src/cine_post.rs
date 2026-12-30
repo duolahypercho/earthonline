@@ -282,7 +282,8 @@ impl CineUniform {
             let day = day_share(sun_alt_deg);
             u.cam1[3] = (2.0 + (CAM_MAX_CUT_EV_DAY_V2 - 2.0) * day) as f32;
             u.cam9[0] = bore_awareness(bore_depth_m);
-            u.cam9[1] = 1.0;
+            // 2: from a car's seat the meter reads through the glass (cine_camera.wgsl)
+            u.cam9[1] = if eo_look::shadow::seat_meter() { 2.0 } else { 1.0 };
         }
         if !allow_legacy_dof {
             u.cam4[3] = 0.0;

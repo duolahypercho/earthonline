@@ -740,7 +740,7 @@ fn the_full_analog_steering_range_reaches_the_rack() {
     for axis in [0.99, 1.0, 0.0, -1.0] {
         raw.gamepad.as_mut().unwrap().axes[0] = axis;
         let step = StepInput::from_frame(&map.resolve(&mut raw, 1.0 / 60.0, false));
-        assert!(step.analog_steer);
+        assert!(step.analog_steer && step.gamepad);
         if axis.abs() == 1.0 {
             assert_eq!(step.steer, -axis);
         }

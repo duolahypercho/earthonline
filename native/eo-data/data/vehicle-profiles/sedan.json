@@ -1,0 +1,41 @@
+{
+  "schema": "eo-vehicle-profile/1",
+  "body": "sedan",
+  "type": "sedan",
+  "note": "fleet-v5 sedan; the reference car",
+  "abilities": {
+    "interior": true,
+    "enter": true,
+    "carjack": true,
+    "seats": 5
+  },
+  "driving": {
+    "record": "vehicle/sedan",
+    "sound_set": "i4",
+    "crash_class": "sedan",
+    "payload_kg": 450,
+    "size_m": [
+      4.85,
+      1.84,
+      1.45
+    ],
+    "wheels_m": [
+      0.34,
+      1.465,
+      -1.355,
+      1.58,
+      1.57
+    ],
+    "clearance_m": 0.205
+  },
+  "looks": {
+    "wear": "private"
+  },
+  "points": {
+    "eye": [0.308, 1.125, -0.22]
+  },
+  "street": {
+    "traffic": {"sedan": 4, "taxi": 1},
+    "kerb": [3, 7, 7, 7]
+  }
+}

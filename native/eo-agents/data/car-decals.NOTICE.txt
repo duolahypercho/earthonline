@@ -2,4 +2,4 @@ Sticker and mark records (eo-agents automotive/decals.rs). Original work of Eart
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: 2b2058a5607395b4f1399495ec7579cfe5fee9031b46b95de799fedd8ce567e3 (car-decals.json)
+Output sha256: 20949ae2f5879ff1ed1b163284a30fa4e2aaa089637c6bcb1d2fe54dfe2b2515 (car-decals.json)

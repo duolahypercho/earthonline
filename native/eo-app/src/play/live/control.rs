@@ -4,7 +4,6 @@ use crate::planet::live::View;
 use eo_player::{
     CollisionWorld, Player,
     input::{Action, InputFrame},
-    vehicle::{VehicleConfig, VehicleModel},
 };
 use std::time::Duration;
 use winit::keyboard::KeyCode;
@@ -115,6 +114,8 @@ pub(super) struct Motion {
     vehicle: bool,
     #[serde(default)]
     handbrake: bool,
+    /// The camera of F5: true the eye of the player or driver, false behind them.
+    first_person: Option<bool>,
     duration_ms: u64,
     planet: Option<PlanetAction>,
 }
@@ -187,13 +188,6 @@ impl LookFrame {
     }
 }
 
-pub(super) fn driveable(body: &str) -> Option<VehicleModel> {
-    use VehicleModel::*;
-    [Sedan, Hatchback, DeliveryVan, EmeraldLuxe]
-        .into_iter()
-        .find(|m| m.body() == body)
-}
-
 impl Control {
     fn schedule(
         slot: &mut Option<Self>,
@@ -217,8 +211,8 @@ impl Control {
             "pitch requires planet look"
         );
         ensure!(
-            !(motion.vehicle || motion.handbrake) || (motion.planet.is_none() && motion.duration_ms > 0),
-            "vehicle and handbrake need a positive duration_ms and no planet action"
+            !(motion.vehicle || motion.handbrake || motion.first_person.is_some()) || (motion.planet.is_none() && motion.duration_ms > 0),
+            "vehicle, handbrake and first_person need a positive duration_ms and no planet action"
         );
         ensure!(
             slot.as_ref()
@@ -354,10 +348,12 @@ impl Control {
 }
 
 // Play advances hour before handling each live request. A planet action may
-// refer to the last presented scene immediately before that clock tick.
-// No ordinary movement or editor operation uses this allowance.
+// refer to the last presented scene immediately before that clock tick, and any input to a
+// scene that nothing but the clock has changed since: at few frames a second a tick falls
+// between every question and its answer, and no order would ever be in time.
+// No editor operation uses this allowance.
 fn current_input(scene: &Scene, revision: &str, args: &Patch) -> bool {
-    if scene.revision() == revision {
+    if scene.revision() == revision || (!args.contains_key("look_frame") && only_hours_since(scene, revision)) {
         return true;
     }
     args.get("planet").is_some_and(Value::is_string) && previous_hour(scene, revision)
@@ -367,6 +363,16 @@ fn previous_hour(scene: &Scene, revision: &str) -> bool {
     scene.version > 0
         && revision == format!("{}-{}", scene.launch, scene.version - 1)
         && game_hour(scene)
+}
+
+/// Whether `revision` is of this launch and every change since is the game's own clock.
+fn only_hours_since(scene: &Scene, revision: &str) -> bool {
+    let Some(at) = revision.strip_prefix(&format!("{}-", scene.launch)).and_then(|v| v.parse::<u64>().ok()) else {
+        return false;
+    };
+    let since: Vec<_> = scene.events.iter().filter(|e| e["id"].as_u64().is_some_and(|id| id > at)).collect();
+    at <= scene.version && since.len() as u64 == scene.version - at
+        && since.iter().all(|e| e["actor"] == "game" && e["kind"] == "external" && e["fields"] == json!(["hour"]))
 }
 
 fn game_hour(scene: &Scene) -> bool {
@@ -589,6 +595,11 @@ impl Session {
         Control::planet_input(&mut self.control, view, Instant::now())
     }
 
+    /// The camera a pulse asked for, once.
+    pub(in crate::play) fn camera_asked(&mut self) -> Option<bool> {
+        self.control.as_mut()?.motion.first_person.take()
+    }
+
     pub(in crate::play) fn input(
         &mut self,
         frame: InputFrame,
@@ -623,13 +634,12 @@ impl Session {
             .objects
             .get(key)
             .context("select a vehicle object")?;
-        let model = obj
-            .asset
-            .strip_prefix("vehicle/")
-            .and_then(driveable)
-            .context("use sedan, compactHatch, deliveryVan or sedanLuxe for player physics")?;
+        let body = obj.asset.strip_prefix("vehicle/").context("select a vehicle object")?.to_owned();
+        if let Err(e) = eo_player::vehicle::profiled::player_spec(&body) {
+            anyhow::bail!("this body is not one the player can drive: {e:#}");
+        }
         ensure!(obj.scale == 1., "restore 1x scale before activating a car");
-        self.vehicles.push((model, obj.clone()));
+        self.vehicles.push((body, obj.clone()));
         // A transfer to gameplay is permanent for this play session. Drop
         // overlapping undo records so redo can never duplicate a physics body.
         self.scene.transfer(actor, &patch);
@@ -649,17 +659,28 @@ impl Session {
         }
         self.cars.carry_out(cw);
         self.activated -= self.cars.take_out(player, cw, visual).min(self.activated);
-        for (model, obj) in self.vehicles.drain(..) {
+        self.cars.move_player(player, cw);
+        for (body, obj) in self.vehicles.drain(..) {
             let pos = glam::Vec3::from(obj.position).as_dvec3();
             let y = cw.surface_below(pos.x, pos.z, pos.y + 0.5);
             let datum = glam::DVec3::new(pos.x, y, pos.z);
-            let config = VehicleConfig {
-                model,
-                ..Default::default()
+            // (checked at activation; a profile that broke since leaves the object unplaced)
+            let spec = match eo_player::vehicle::profiled::player_spec(&body) {
+                Ok(spec) => spec,
+                Err(e) => {
+                    eprintln!("live: {body}: {e:#}");
+                    continue;
+                }
             };
-            let id =
-                player.spawn_vehicle_with_config(cw, config, datum, (obj.yaw as f64).to_radians());
-            visual.set_vehicle_override(id, model.body().into(), format!("#{}", obj.color));
+            // made inside a car that is there, one of the two would be thrown
+            if !cw.car_fits(&spec, datum, (obj.yaw as f64).to_radians()) {
+                eprintln!("live: {body}: not placed, another car is there");
+                continue;
+            }
+            player.vehicles.push(eo_player::vehicle::Vehicle::spawn(cw, spec, datum, (obj.yaw as f64).to_radians()));
+            cw.physics.detect_collisions(&(), &());
+            let id = player.vehicles.len() - 1;
+            visual.set_vehicle_override(id, body, format!("#{}", obj.color));
             if let Some(p) = obj.paint() {
                 visual.paint.put(id, p);
             }
@@ -714,7 +735,7 @@ mod tests {
         assert!(!next.tapped(Action::VehicleToggle) && next.held(Action::Handbrake));
         assert!(!at(200).held(Action::Handbrake));
 
-        for bad in [json!({"vehicle": true, "duration_ms": 0}), json!({"handbrake": true, "duration_ms": 0}),
+        for bad in [json!({"vehicle": true, "duration_ms": 0}), json!({"handbrake": true, "duration_ms": 0}), json!({"first_person": true, "duration_ms": 0}),
                     json!({"vehicle": true, "planet": "look", "turn": 1, "duration_ms": 100})] {
             let bad: Patch = serde_json::from_value(bad).unwrap();
             assert!(Control::schedule(&mut None, "driver", &bad, Some(View::Flight), 0, now).is_err());
@@ -978,9 +999,11 @@ mod tests {
         assert!(!current_input(&scene, "host-1", &tap));
         assert!(!current_input(&scene, "other-2", &tap));
         let regular = Patch::from([("duration_ms".into(), json!(200))]);
-        assert!(!current_input(&scene, "host-2", &regular));
+        assert!(current_input(&scene, "host-2", &regular), "only the clock moved");
+        assert!(!current_input(&scene, "host-1", &regular), "a change that is no longer known");
+        assert!(!current_input(&scene, "host-4", &regular) && !current_input(&scene, "other-2", &regular));
         scene.events.back_mut().unwrap()["fields"] = json!(["hour", "fog"]);
-        assert!(!current_input(&scene, "host-2", &tap));
+        assert!(!current_input(&scene, "host-2", &tap) && !current_input(&scene, "host-2", &regular));
         scene.events.back_mut().unwrap()["fields"] = json!(["hour"]);
         scene.events.back_mut().unwrap()["actor"] = json!("editor");
         assert!(!current_input(&scene, "host-2", &tap));

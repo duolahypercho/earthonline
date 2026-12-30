@@ -4,7 +4,7 @@
 //! before bloom, tone mapping, and `eo-ui` HUD:
 //! - Pass 1 (`mb_vel_tile`, 16x16 tiles): reconstruct per-pixel screen velocity
 //!   (`mb_vel` for moving agents, unjittered `skyu.vp`/`skyu.prev_vp` camera
-//!   motion for static geometry; 180 deg cinema shutter `0.5`, clamped to
+//!   motion for static geometry; 180 deg cinema shutter `0.25` each side, clamped to
 //!   `MB_MAX_PX = 20 px` at 1080p, zeroed on camera cuts `skyu.taa.y < 0.5`).
 //! - Pass 2 (`mb_neighbor_max`): 3x3 tile neighborhood dominant velocity max.
 //! - Pass 3 (`mb_blur`): full-res HDR McGuire/Guertin depth-aware symmetric
@@ -17,8 +17,15 @@ use crate::wheel_blur;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Mutex;
 
-/// Default 180-degree shutter scale (`0.5` of frame interval).
-pub const DEFAULT_SHUTTER_SCALE: f32 = 0.5;
+/// Default 180-degree shutter: open for half the frame interval (exposure = angle / 360 / fps).
+/// The blur gathers from -v to +v, so v is half the way moved while open, a quarter of the
+/// frame's way (McGuire et al. 2012, "A reconstruction filter for plausible motion blur",
+/// eq. 1). It was 0.5 here, which smeared over the whole frame: a 360 degree shutter.
+pub const DEFAULT_SHUTTER_SCALE: f32 = 0.5 * SHUTTER_OPEN_SHARE;
+/// The camera's shutter itself, the share of a frame it is open (180 degrees): what a sensor's
+/// light and noise go by (the night grain's ISO), which the blur's half reach above is not.
+pub const SHUTTER_OPEN_SHARE: f32 = 0.5;
+
 /// `--film-shutter` (on; `--no-film-shutter`): a clip that keeps only every nth drawn frame opens its shutter for
 /// half of a *kept* frame (180 degrees at the written rate), not half of a drawn one (at 60 Hz
 /// written at 30 that is 1/60 s in place of 1/120 s). Play keeps every frame, so nothing moves.
@@ -80,7 +87,7 @@ fn gather_share(true_shutter: bool) -> f32 {
 }
 
 fn scale_for(on: bool, drawn_per_written: u32) -> f32 {
-    DEFAULT_SHUTTER_SCALE * if on { drawn_per_written as f32 } else { 1.0 }
+    SHUTTER_OPEN_SHARE * if on { drawn_per_written as f32 } else { 1.0 }
 }
 
 /// Default maximum blur radius in pixels at 1080p.
@@ -94,7 +101,7 @@ pub const TAPS_HYPER: u32 = 13;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionBlurParams {
     pub enabled: bool,
-    /// Shutter exposure fraction of frame interval (default `0.5` = 180 deg shutter).
+    /// The blur's half length as a share of the frame's way (`0.25` = 180 deg shutter).
     pub shutter_scale: f32,
     /// Maximum blur radius in full-resolution pixels at 1080p (default `20.0`).
     pub max_blur_px: f32,
@@ -636,12 +643,13 @@ pub(crate) mod tests {
     #[test]
     fn the_film_shutter_spans_half_a_written_frame() {
         assert!(accepts("--film-shutter") && accepts("--no-film-shutter") && !accepts("--shutter"));
-        assert_eq!(scale_for(false, 2), DEFAULT_SHUTTER_SCALE);
-        assert_eq!(scale_for(true, 1), DEFAULT_SHUTTER_SCALE);
+        assert_eq!(scale_for(false, 2), SHUTTER_OPEN_SHARE);
+        assert_eq!(scale_for(true, 1), SHUTTER_OPEN_SHARE);
         // 60 Hz drawn, 30 written: open for one whole drawn frame, 1/60 s
         assert_eq!(scale_for(true, 2), 1.0);
         // the gather spans 2 x shutter x motion: halved, the span is the shutter's own
-        assert_eq!(2.0 * scale_for(false, 2) * gather_share(true), DEFAULT_SHUTTER_SCALE);
+        assert_eq!(scale_for(false, 2) * gather_share(true), DEFAULT_SHUTTER_SCALE);
+        assert_eq!(2.0 * DEFAULT_SHUTTER_SCALE, SHUTTER_OPEN_SHARE);
         assert_eq!(gather_share(false), 1.0);
         assert!(accepts("--true-shutter") && accepts("--no-true-shutter"));
         assert!(accepts("--blur-even") && accepts("--no-blur-even"));

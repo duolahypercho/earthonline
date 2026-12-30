@@ -39,6 +39,7 @@ const SF_REF_LOOKDEV = false;
     }
     add("gi_visible_bilinear");
     add("ao_fetch");
+    src += "var<private> ao_travel: vec3<f32>;\n";
     src += r#"
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id: vec3u) {

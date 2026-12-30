@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Earth Online · Transition film</title>
+<style>
+*{box-sizing:border-box}
+body{background:#0d1215;color:#edf3f7;font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums;margin:0}
+main{width:min(1044px,95vw);margin:18px auto}
+header,.row,h2{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,h2{justify-content:space-between}
+small{letter-spacing:1.5px;text-transform:uppercase;font:12px monospace}
+h1{font-size:24px;margin:2px 0}h2{font-size:17px;margin:12px 0 6px}
+small,p,.metrics,a{color:#b3c7d0}p,.metrics,a{font-size:14px;font-weight:400}
+button,select{font:inherit;background:#1d292f;color:inherit;border:1px solid #475963;border-radius:5px;padding:6px 10px;cursor:pointer}
+button:hover,select:hover{background:#314149}
+:focus-visible{outline:2px solid #89e4ff;outline-offset:3px}
+input{accent-color:#89e4ff;vertical-align:middle}
+#play{background:#89e4ff;color:#091c23;min-width:74px;font-weight:600}
+#pin[aria-pressed=true]{border-color:#ffb478;color:#ffb478}
+#panels{display:grid;grid-template-columns:repeat(2,minmax(0,512px));gap:20px}
+#panels.single{grid-template-columns:minmax(0,512px);justify-content:center}
+section:first-child h2{color:#ffb478}section:last-child h2{color:#89e4ff}
+.stage{position:relative;aspect-ratio:1;background:#19252b}
+img,canvas{position:absolute;inset:0;width:100%;height:100%}
+canvas{pointer-events:none}.metrics{margin:7px 0;gap:6px 14px}
+.on{color:#88e9c7}.warning{color:#ffac80}.metrics span{display:block;width:100%}#seek{width:100%;margin:12px 0}
+#readout{margin-left:auto}#error{color:#ffa68f}
+.options{margin-top:13px;border-top:1px solid #324049;padding-top:12px}
+@media(max-width:700px){#panels{gap:8px}.metrics{font-size:12px}.row{gap:8px}#readout{margin-left:0}}
+</style>
+<main>
+<header>
+  <div><small>Earth Online · Motion Studio</small><h1>Transition film</h1></div>
+  <div class="row"><span id="subject"></span>
+    <label>View <select id="view"><option value="both">Both</option><option value="0">Before</option><option value="1">Now</option></select></label>
+    <label>Segment <select id="segments"></select></label>
+  </div>
+</header>
+<div id="panels"></div>
+<template id="panel">
+  <section>
+    <h2><span></span><a download>Native PNG</a></h2>
+    <div class="stage"><img alt=""><canvas width="512" height="512" aria-hidden="true"></canvas></div>
+    <div class="metrics row"><span></span><span></span></div>
+    <div class="metrics motion"></div>
+  </section>
+</template>
+<div id="error" role="alert"></div>
+<input id="seek" type="range" min="0" step="1" value="0" aria-label="Review frame">
+<div class="row">
+  <button id="prev" aria-label="Previous frame">◀</button><button id="play">Play</button><button id="next" aria-label="Next frame">▶</button>
+  <label>Rate <select id="rate"><option value=".125">⅛×</option><option value=".25">¼×</option><option value=".5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
+  <label><input id="loop" type="checkbox" checked> Repeat</label>
+  <output id="readout"></output>
+</div>
+<div class="row options">
+  <label><input id="rig" type="checkbox"> Project 55 joints</label>
+  <label><input id="trail" type="checkbox"> Hand, foot and hip trails</label>
+  <button id="pin" aria-pressed="false">Pin before pose</button>
+</div>
+<p>20 fps · 60 Hz simulation. Contact uses the LOD1 shoe tread. Each foot shows the number of distinct contact points at the heel and forefoot, or the gap in mm.
+Orange flags missing contact during a settled hold. Trails cover the previous quarter second.
+An orange skeleton holds the pinned before pose in both views. Space plays or pauses. Arrow keys step.</p>
+</main>
+<script>
+"use strict";
+const data = __FILM_DATA__;
+const {frames, names, parents} = data;
+const el = id => document.getElementById(id);
+const tracks = [1-data.current, data.current];
+const labels = ['Before','Now'];
+const last = frames.length-1;
+let index = 0, shown = -1, pinned = null, timer = null, request = 0;
+el('subject').textContent = data.subject;
+el('seek').max = last;
+const panels = labels.map(label => {
+  const panel = el('panel').content.firstElementChild.cloneNode(true);
+  panel.querySelector('h2 span').textContent = label;
+  panel.querySelector('a').setAttribute('aria-label', 'Download '+label+' PNG');
+  el('panels').append(panel);
+  return panel;
+});
+const starts = new Map();
+frames.forEach((frame,i) => {
+  if (starts.has(frame.segment)) return;
+  starts.set(frame.segment,i);
+  el('segments').add(new Option(frame.segment.replaceAll('_',' '),i));
+});
+
+function overlay(panel,track) {
+  const c = panel.querySelector('canvas').getContext('2d');
+  c.clearRect(0,0,512,512);
+  if (shown < 0) return;
+  const point = (i,k,j) => frames[i].tracks[k].uv[j].map(v => 512*v);
+  function skeleton(i,k,color) {
+    c.beginPath();
+    parents.forEach((parent,j) => {
+      if (parent === null) return;
+      c.moveTo(...point(i,k,parent));
+      c.lineTo(...point(i,k,j));
+    });
+    c.lineWidth = 3; c.strokeStyle = '#162032'; c.stroke();
+    c.lineWidth = 1.5; c.strokeStyle = color; c.stroke();
+    c.fillStyle = color;
+    names.forEach((name,j) => {
+      c.beginPath();
+      c.arc(...point(i,k,j), /Hand.+/.test(name) ? 1 : 2.5, 0, Math.PI*2);
+      c.fill();
+    });
+  }
+  if (el('trail').checked) {
+    c.lineWidth = 2.5; c.strokeStyle = '#8039cd';
+    for (const name of ['Hips','LeftHand','RightHand','LeftFoot','RightFoot']) {
+      const j = names.indexOf(name);
+      c.beginPath();
+      for (let i = Math.max(0,shown-5); i <= shown; ++i) c.lineTo(...point(i,track,j));
+      c.stroke();
+    }
+  }
+  if (pinned !== null) skeleton(pinned,tracks[0],'#ff9e42');
+  if (el('rig').checked) skeleton(shown,track,'white');
+}
+function redraw() { panels.forEach((p,i) => overlay(p,tracks[i])); }
+
+// Keep a few pairs warm. Swap both images and their measurements together.
+const cache = new Map();
+function images(i) {
+  if (!cache.has(i)) {
+    const tick = String(frames[i].tick).padStart(3,'0');
+    cache.set(i,tracks.map((track,k) => {
+      const img = new Image(512,512);
+      img.alt = labels[k]+' at tick '+frames[i].tick;
+      img.src = data.subject+'/track'+track+'/tick-'+tick+'.png';
+      return img;
+    }));
+  }
+  return cache.get(i);
+}
+async function show(i) {
+  index = Math.max(0,Math.min(last,i));
+  const ticket = ++request, pair = images(index);
+  for (const n of cache.keys()) if (n < index-1 || n > index+4) cache.delete(n);
+  for (let n=index+1; n<=Math.min(index+4,last); ++n) images(n);
+  try {
+    await Promise.all(pair.map(img => img.decode()));
+  } catch {
+    if (ticket !== request) return;
+    pause();
+    el('error').textContent = 'Cannot load the PNG pair at tick '+frames[index].tick+'. Keep the actor folder beside this page.';
+    return;
+  }
+  if (ticket !== request) return;
+  shown = index;
+  const f = frames[shown];
+  el('error').textContent = '';
+  el('seek').value = shown;
+  el('seek').setAttribute('aria-valuetext','Tick '+f.tick);
+  el('segments').value = starts.get(f.segment);
+  el('readout').textContent = 'Tick '+f.tick+' · '+(f.tick/60).toFixed(2)+' s · '+f.speed.toFixed(2)+' m/s · '+f.yaw.toFixed(1)+'°';
+  panels.forEach((panel,k) => {
+    const t = f.tracks[tracks[k]];
+    panel.querySelector('img').replaceWith(pair[k]);
+    panel.querySelector('a').href = pair[k].src;
+    panel.querySelectorAll('.metrics span').forEach((foot,j) => {
+      foot.classList.toggle('on',t.touch[j]);
+      const patch = t.patches?.[j];
+      const held = (f.tick >= 198 && f.tick <= 240) || (f.tick >= 324 && f.tick <= 369);
+      const warn = held && patch && (!patch.heel || !patch.front);
+      const count = (n,gap) => n ? n+' pts' : gap.toFixed(2)+' mm gap';
+      foot.classList.toggle('warning',!!warn);
+      const label = (j ? 'Right' : 'Left')+(t.touch[j] ? ' contact' : ' clear');
+      foot.textContent = label+(patch
+        ? ' · Heel '+count(patch.heel,patch.heel_gap)+' · Forefoot '+count(patch.front,patch.front_gap)
+        : ' · '+t.low[j].toFixed(2)+' mm');
+    });
+    panel.querySelector('.motion').textContent = 'Peak '+names[t.joint]+' '+t.peak.toFixed(1)+'°/s · Bone drift '+t.drift.toFixed(4)+' mm';
+  });
+  redraw();
+}
+function pause() {
+  clearInterval(timer); timer = null; el('play').textContent = 'Play';
+}
+function play() {
+  if (timer !== null) { pause(); return; }
+  if (index === last) show(0);
+  el('play').textContent = 'Pause';
+  timer = setInterval(() => {
+    if (shown !== index) return;
+    if (index === last && !el('loop').checked) { pause(); return; }
+    show((index+1)%frames.length);
+  },50/Number(el('rate').value));
+}
+function seek(i) { pause(); show(i); }
+el('prev').onclick = () => seek(index-1);
+el('next').onclick = () => seek(index+1);
+el('play').onclick = play;
+el('seek').oninput = e => seek(+e.target.value);
+el('segments').onchange = e => seek(+e.target.value);
+el('rate').onchange = () => { if (timer !== null) { pause(); play(); } };
+el('view').onchange = e => {
+  el('panels').classList.toggle('single',e.target.value !== 'both');
+  panels.forEach((panel,i) => { panel.hidden = e.target.value !== 'both' && +e.target.value !== i; });
+};
+el('rig').onchange = el('trail').onchange = redraw;
+el('pin').onclick = () => {
+  if (shown < 0) return;
+  pinned = pinned === null ? shown : null;
+  el('pin').setAttribute('aria-pressed',String(pinned !== null));
+  el('pin').textContent = pinned === null ? 'Pin before pose' : 'Unpin before · tick '+frames[pinned].tick;
+  redraw();
+};
+document.addEventListener('keydown',e => {
+  if (e.target.matches('input,select,button,a') || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.code === 'Space') play();
+  else if (e.key === 'ArrowLeft') seek(index-1);
+  else if (e.key === 'ArrowRight') seek(index+1);
+  else return;
+  e.preventDefault();
+});
+show(0);
+</script>
+</html>

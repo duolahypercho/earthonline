@@ -201,6 +201,10 @@ struct Cap {
     eye: Option<[f32; 3]>,
     target: Option<[f32; 3]>,
     fov: Option<f32>,
+    /// Metres from the eye at which the picture starts; none: the game's own (a seat's view cuts the cabin there).
+    near: Option<f32>,
+    /// The picture is the driver's own view: it takes the cabin's shadows, as the player's does (`--car-cabin-shadows`).
+    seat: bool,
     place_agents: bool,
     aim_car: Option<f32>,
     label: Option<String>,
@@ -244,6 +248,10 @@ struct Job {
     place_agents: bool,
     /// The simulation runs while a view is timed; every run starts from the seed.
     moving: bool,
+    /// (`picture`) each capture is one picture of the new side, not three to compare: a photograph.
+    picture: bool,
+    /// (`settle_s`) the longest wait for a view to load, s, under the game's own limit.
+    settle_s: Option<f64>,
 }
 
 impl Job {
@@ -302,13 +310,15 @@ impl Job {
                         eye: v3("eye"),
                         target: v3("target"),
                         fov: c.get("fov").and_then(Value::as_f64).map(|f| f as f32),
+                        near: c.get("near").and_then(Value::as_f64).map(|m| m.max(0.01) as f32),
+                        seat: c.get("seat").and_then(Value::as_bool).unwrap_or(false),
                         place_agents: c.get("place_agents").and_then(Value::as_bool).unwrap_or(false) || c.get("aim_car").is_some(),
                         aim_car: c.get("aim_car").and_then(Value::as_f64).map(|f| f as f32),
                         label: c.get("label").and_then(Value::as_str).map(str::to_string),
                     })
                 })
                 .collect::<Result<Vec<_>>>()?,
-            _ => segments.iter().map(|&s| Cap { seg: s, frame: 0, eye: None, target: None, fov: None, place_agents: false, aim_car: None, label: None }).collect(),
+            _ => segments.iter().map(|&s| Cap { seg: s, frame: 0, eye: None, target: None, fov: None, near: None, seat: false, place_agents: false, aim_car: None, label: None }).collect(),
         };
         let response = response::Response::parse(v.get("response"))?;
         Ok(Self {
@@ -335,6 +345,8 @@ impl Job {
             hour: job_hour(v)?,
             place_agents: v.get("place_agents").and_then(Value::as_bool).unwrap_or(false) || v.get("hour").is_some(),
             moving: v.get("moving").and_then(Value::as_bool).unwrap_or(false),
+            picture: v.get("picture").and_then(Value::as_bool).unwrap_or(false),
+            settle_s: v.get("settle_s").and_then(Value::as_f64).map(|s| s.clamp(0.5, SETTLE_S.0)),
             weather: v.get("weather").map(|w| crate::ui::parse_weather_mode(w.as_str().context("weather is a name")?)).transpose()?,
         })
     }
@@ -422,6 +434,8 @@ struct Lab {
     deadline: Option<Instant>,
     /// (this job) the traffic was rebuilt from its seed: the live game gets its own back after.
     placed: bool,
+    /// (this job) the longest wait for a view to load, s, when it named one.
+    settle_s: Option<f64>,
     // An isolated shot can move the shared sun clock independently of the renderer.
     shot_calendar: Option<f64>,
     /// loads changed Rust code between two frames (eo-hot)
@@ -542,6 +556,7 @@ impl Lab {
             dropped_lists: Default::default(),
             deadline: None,
             placed: false,
+            settle_s: None,
             shot_calendar: None,
             #[cfg(feature = "engine")]
             swaps: None,
@@ -1532,7 +1547,7 @@ fn note_kit_room(io: &Io, lab: &mut Lab, view: String) {
 fn capture_side(io: &mut Io, lab: &mut Lab, side: &Side, cam: &Camera, frames: usize, png: &Path, place: Option<[f64; 3]>) -> Result<(Vec<u8>, Option<eo_render::scene_light::SceneLight>, f64)> {
     apply_side(io, lab, side, false)?;
     let ctx = io.ctx;
-    let limit = io.settle_s();
+    let limit = lab.settle_s.map_or(io.settle_s(), |s| s.min(io.settle_s()));
     if super::settle_p(ctx, io.renderer, io.world, io.models, Some(&mut *io.props), cam, limit)? >= limit * 1e3 {
         lab.loading.insert(png.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     }
@@ -1661,6 +1676,10 @@ fn capture_camera(io: &mut Io, job: &Job, c: &Cap) -> (Camera, Option<[f64; 3]>,
     if let (Some(e), Some(t)) = (c.eye, c.target) {
         cam = super::look_at(glam::Vec3::from(e), glam::Vec3::from(t), cam.far, cam.aspect, c.fov.unwrap_or(cam.fov_y_deg));
     }
+    cam.near = c.near.unwrap_or(cam.near);
+    if c.eye.is_some() {
+        eo_look::shadow::set_seat_view(c.seat); // a frame of play sets it again for the player's own view
+    }
     let focus = AgentRuntime::focus_of(cam.eye, cam.forward());
     if !c.place_agents {
         return (cam, None, json!(null));
@@ -1679,6 +1698,7 @@ fn capture_camera(io: &mut Io, job: &Job, c: &Cap) -> (Camera, Option<[f64; 3]>,
             let away = away.normalize_or(glam::Vec3::X);
             let eye = p + away * dist + glam::Vec3::Y * 1.5;
             cam = super::look_at(eye, p + glam::Vec3::Y * 0.8, cam.far, cam.aspect, c.fov.unwrap_or(cam.fov_y_deg));
+            cam.near = c.near.unwrap_or(cam.near);
             aimed = json!({ "car": p.to_array(), "eye": eye.to_array() });
         }
     }
@@ -1837,6 +1857,13 @@ fn capture(io: &mut Io, lab: &mut Lab, job: &Job, ci: usize, c: &Cap, out: &Path
     if let Some(r) = &job.response {
         return response_capture(io, lab, job, r, &cam, place, &stem, out);
     }
+    if job.picture {
+        // drawn twice for the same reason as below, kept once
+        let png = out.join(format!("{stem}-new.png"));
+        capture_side(io, lab, &job.new, &cam, job.capture_frames, &png, place)?;
+        capture_side(io, lab, &job.new, &cam, job.capture_frames, &png, place)?;
+        return Ok(json!({ "stem": stem, "picture": png, "camera": { "eye": cam.eye.to_array(), "forward": cam.forward().to_array(), "fov_y_deg": cam.fov_y_deg }, "placed": placed }));
+    }
     // the first picture of a view is the odd one out (streaming and caches still filling): drawn twice, kept once.
     let first = out.join(format!("{stem}-base.png"));
     capture_side(io, lab, &job.base, &cam, job.capture_frames, &first, place)?;
@@ -1934,6 +1961,7 @@ fn run_job(io: &mut Io, lab: &mut Lab, job: &Job, out: &Path, isolated: bool) ->
     let t = Instant::now();
     let segs = io.segs;
     lab.loading.clear();
+    lab.settle_s = job.settle_s;
     lab.kit_room.clear();
     lab.dropped.clear();
     lab.dropped_lists.clear();
@@ -2198,7 +2226,7 @@ mod tests {
                 frames: 32, warmup: 10, rounds: 4, captures: vec![], capture_frames: 48,
                 exit_after: false, allow_ignored: false, in_flight: 2, held: vec![],
                 timing: false, clip: None, shots: Some("city.shots.json".into()), one_side: false, keep_new: false,
-                hour: None, weather: None, place_agents: false, moving: false,
+                hour: None, weather: None, place_agents: false, moving: false, picture: false, settle_s: None,
             }
         }
         let mut j = job();
@@ -2237,7 +2265,7 @@ mod tests {
         j.base.code = Some("code".into());
         assert!(j.isolated_agents(true).is_err());
         j.base.code = None;
-        j.captures.push(Cap { seg: 0, frame: 0, eye: None, target: None, fov: None,
+        j.captures.push(Cap { seg: 0, frame: 0, eye: None, target: None, fov: None, near: None, seat: false,
             place_agents: true, aim_car: None, label: None });
         assert!(j.isolated_agents(true).is_err());
     }

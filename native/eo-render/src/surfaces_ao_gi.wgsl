@@ -11,6 +11,48 @@
 @group(0) @binding(6) var gi_hist: texture_2d<f32>;
 @group(0) @binding(7) var gi_hist_z: texture_2d<f32>;
 @group(0) @binding(8) var gi_samp: sampler;
+// Last frame's agent velocity (uv now - uv before; over 1000 on everything that stands still). Zero where
+// none was ever drawn, and exactly zero is read as standing still.
+@group(0) @binding(13) var gi_vel: texture_2d<f32>;
+// This invocation's pixel on the screen, for `gi_history` and `gi_store`.
+var<private> gi_uv_now: vec2f;
+// A history weight for ground a moving thing just covered or shaded: about 3 frames instead of 10
+// (at 50 km/h and 60 fps a car goes 2.3 m in 10 frames, and its contact shade trailed that far).
+const GI_MOVER_WEIGHT: f32 = 0.35;
+// Screen motion of its own, in full-resolution pixels, past which a velocity texel is a mover.
+const GI_MOVER_PX: f32 = 2.0;
+
+fn gi_vel_at(uv: vec2f) -> vec2f {
+    let dims = vec2i(textureDimensions(gi_vel));
+    return textureLoad(gi_vel, clamp(vec2i(uv * vec2f(dims)), vec2i(0), dims - 1), 0).xy;
+}
+
+fn gi_is_drawn(v: vec2f) -> bool {
+    return abs(v.x) < 1000.0 && any(v != vec2f(0.0));
+}
+
+// Whether this is a still point with something that moves in the world within a metre of it on screen
+// (mostly above it: a car stands over the ground it shades).
+fn gi_ground_by_mover(world: vec3f) -> bool {
+    let was = look.ao_vp * vec4f(world, 1.0);
+    let up = look.ao_vp * vec4f(world + vec3f(0.0, 1.0, 0.0), 1.0);
+    if (gi_is_drawn(gi_vel_at(gi_uv_now)) || was.w <= 1e-4 || up.w <= 1e-4) {
+        return false;
+    }
+    let uv_was = vec2f(was.x / was.w * 0.5 + 0.5, 0.5 - was.y / was.w * 0.5);
+    let full = vec2f(textureDimensions(ao_depth_in));
+    let r = clamp(length((vec2f(up.x / up.w * 0.5 + 0.5, 0.5 - up.y / up.w * 0.5) - uv_was) * full), 8.0, 128.0);
+    let cam_v = gi_uv_now - uv_was;
+    let ring = array<vec2f, 8>(vec2f(0.0, -0.4), vec2f(0.0, -0.9), vec2f(0.0, -1.5), vec2f(-0.7, -0.6),
+                               vec2f(0.7, -0.6), vec2f(-0.9, 0.0), vec2f(0.9, 0.0), vec2f(0.0, 0.4));
+    for (var k = 0; k < 8; k++) {
+        let v = gi_vel_at(gi_uv_now + ring[k] * r / full);
+        if (gi_is_drawn(v) && length((v - cam_v) * full) > GI_MOVER_PX) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // The cumulative cosine-weighted share of the slice from its side -1 edge
 // (n - pi/2) to the angle h (eo-look `cumulative`; `lo` the side -1 arc,
@@ -184,18 +226,26 @@ fn gi_history(world: vec3<f32>) -> vec4<f32> {
     if (clip.w <= 1e-4) {
         return none;
     }
-    let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    var uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+    var at = world;
+    // A drawn car or walker: its history is where its own velocity says, not where the camera's motion puts a
+    // still point. Its depth then is taken as this frame's (right for a followed car; a fast passing one is refused).
+    let v = gi_vel_at(gi_uv_now);
+    if (gi_is_drawn(v)) {
+        uv = gi_uv_now - v;
+        at = look.ao_cam.xyz + (world - look.cam_pos.xyz);
+    }
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return none;
     }
     if (transport_enabled(1024u)) {
-        return gi_stable_history(uv, dot(world - look.ao_cam.xyz, look.ao_fwd.xyz));
+        return gi_stable_history(uv, dot(at - look.ao_cam.xyz, look.ao_fwd.xyz));
     }
 // sf:GI_VISIBILITY&!DRS+
-    let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
+    let expect = dot(at - look.ao_cam.xyz, look.ao_fwd.xyz);
     return gi_visible_bilinear(uv, expect, 0.04 * expect + 0.12, gi_hist, gi_hist_z, gi_samp);
 // sf:GI_VISIBILITY&DRS+
-    let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
+    let expect = dot(at - look.ao_cam.xyz, look.ao_fwd.xyz);
     let alloc_d = textureDimensions(gi_hist_z);
     let active_f = vec2<f32>(drs_ao_dims(alloc_d));
     let alloc_f = max(vec2<f32>(alloc_d), vec2<f32>(1.0));
@@ -205,7 +255,7 @@ fn gi_history(world: vec3<f32>) -> vec4<f32> {
     let dims = vec2<i32>(textureDimensions(gi_hist_z));
     let tp = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
     let z = textureLoad(gi_hist_z, tp, 0).r;
-    let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
+    let expect = dot(at - look.ao_cam.xyz, look.ao_fwd.xyz);
     if (z < 0.0 || abs(z - expect) > 0.04 * expect + 0.12) {
         return none;
     }
@@ -215,7 +265,7 @@ fn gi_history(world: vec3<f32>) -> vec4<f32> {
     let dims = drs_ao_dims(alloc_d);
     let tp = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - 1);
     let z = textureLoad(gi_hist_z, tp, 0).r;
-    let expect = dot(world - look.ao_cam.xyz, look.ao_fwd.xyz);
+    let expect = dot(at - look.ao_cam.xyz, look.ao_fwd.xyz);
     if (z < 0.0 || abs(z - expect) > 0.04 * expect + 0.12) {
         return none;
     }
@@ -237,6 +287,7 @@ fn gi_store(hp: vec2<i32>, raw: vec4<f32>, world: vec3<f32>) {
     var o = vec4<f32>(raw.rgb, clamp(raw.a, 0.0, 1.0));
     if (h.w >= 0.0) {
         o = mix(h, raw, GI_HISTORY_WEIGHT);
+        if (gi_ground_by_mover(world)) { o = mix(h, raw, GI_MOVER_WEIGHT); }
     }
 // sf:CANOPY_LIGHT+
     // (`--canopy-light`) the crowns' cap on the mean, not on the frame's own estimate: a
@@ -268,6 +319,7 @@ fn ao_gi_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 // sf:end
     let px = hp * 2;
+    gi_uv_now = (vec2<f32>(px) + 0.5) / vec2<f32>(dims);
     let c = ao_pos(px, dims);
     let fwd = look.cam_fwd.xyz;
     if (c.w <= 0.0) {

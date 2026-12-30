@@ -1,6 +1,7 @@
 //! The drawer consumes navigation keys only. Movement and the existing
 //! controller keep running while the player edits a scene.
 use super::*;
+use eo_agents::automotive::{SLOTS, choose::{self, Choice}};
 use eo_ui::photo::{PhotoPanel, PhotoRow};
 use winit::keyboard::KeyCode;
 
@@ -14,7 +15,7 @@ fn my_car(row: &str) -> &'static str {
 }
 
 pub(super) const PAGES: &[(&str, &[&str])] = &[
-    ("Create", &["Library", "Asset", "Distance", "Spawn"]),
+    ("Create", &["Library", "Asset", "Distance", "Spawn", "Car file", "Import car"]),
     (
         "Point lights",
         &[
@@ -131,6 +132,37 @@ pub(super) struct Drawer {
     pub message: Option<String>,
     pub keys: VecDeque<KeyCode>,
     pub pointer: VecDeque<PointerAction>,
+    /// The `.glb` chosen for "Import car".
+    pub car_file: Option<std::path::PathBuf>,
+}
+
+/// The rows the Objects page adds for the selected car's parts: `part:<slot>`.
+const PART: &str = "part:";
+
+/// The roles of a placed car that the panel lists.
+fn part_slots(catalog: &editor::Catalog, obj: &editor::Object) -> Vec<usize> {
+    catalog.parts.get(&obj.asset).map(|p| p.keys().copied().collect()).unwrap_or_default()
+}
+
+/// A part's row: its name, and what it is now.
+pub(super) fn part_row(catalog: &editor::Catalog, obj: &editor::Object, slot: usize) -> (String, String) {
+    let role = SLOTS[slot].0;
+    let value = match obj.parts.get(role) {
+        Some(chosen) => match Choice::parse(slot, chosen).ok().and_then(|c| c.finish).and_then(eo_agents::automotive::find) {
+            Some(f) => format!("{}: {chosen}", choose::group(f)),
+            None => chosen.clone(),
+        },
+        None => catalog.parts.get(&obj.asset).and_then(|p| p.get(&slot)).map_or_else(|| "-".into(), |f| format!("{f} (detected)")),
+    };
+    (role.trim_start_matches("Vehicle").to_owned(), value)
+}
+
+/// The choice one step left or right of the part's: the finishes by group, then the detected one.
+pub(super) fn next_finish(obj: &editor::Object, slot: usize, diff: i32) -> Value {
+    let all = choose::finishes(slot);
+    let now = obj.parts.get(SLOTS[slot].0).and_then(|c| Choice::parse(slot, c).ok()).and_then(|c| c.finish);
+    let at = now.and_then(|n| all.iter().position(|p| p.name == n)).map_or(0, |i| i + 1);
+    cycle(at, all.len() + 1, diff).checked_sub(1).map_or(Value::Null, |i| json!(all[i].name))
 }
 
 impl Drawer {
@@ -209,6 +241,7 @@ fn is_button(target: &str) -> bool {
             | "Reset lens"
             | "Play clip"
             | "Turn all on"
+            | "Import car"
             | "Turn all off"
             | "Toggle all"
     )
@@ -221,6 +254,8 @@ impl Session {
         let base = PAGES[idx].1.len();
         if PAGES[idx].0 == "Flags" {
             base + crate::flags::matching(&self.drawer.flag_prefix()).len()
+        } else if PAGES[idx].0 == "Objects" {
+            base + self.selected().map_or(0, |(_, o)| part_slots(&self.scene.catalog, o).len())
         } else {
             base
         }
@@ -234,6 +269,10 @@ impl Session {
         if PAGES[idx].0 == "Flags" {
             let i = *crate::flags::matching(&self.drawer.flag_prefix()).get(row - base.len())?;
             return crate::flags::live_name(i).map(str::to_owned);
+        }
+        if PAGES[idx].0 == "Objects" {
+            let slot = *part_slots(&self.scene.catalog, self.selected()?.1).get(row - base.len())?;
+            return Some(format!("{PART}{slot}"));
         }
         None
     }
@@ -389,6 +428,27 @@ impl Session {
                 return Ok(());
             }
             _ => match target {
+                part if part.starts_with(PART) => {
+                    let slot: usize = part[PART.len()..].parse()?;
+                    let (id, obj) = self.selected().context("Select a car first")?;
+                    (format!("{id}.parts.{}", SLOTS[slot].0), next_finish(obj, slot, diff))
+                }
+                "Car file" => {
+                    let files = import::inbox();
+                    let at = d.car_file.as_ref().and_then(|f| files.iter().position(|x| x == f));
+                    let next = at.map_or(0, |i| cycle(i, files.len(), diff));
+                    self.drawer.car_file = files.get(next).cloned();
+                    ensure!(!files.is_empty(), "Put a .glb in external/vehicle-import/inbox");
+                    return Ok(());
+                }
+                "Import car" => {
+                    ensure!(key == Enter, "Enter imports the car file");
+                    let file = d.car_file.clone().context("Choose a car file first")?;
+                    let ask = import::Ask { name: import::name_of(&file), files: vec![file], ..Default::default() };
+                    self.imports.start(ask)?;
+                    self.drawer.message = None;
+                    return Ok(());
+                }
                 "Place light" => {
                     let [x, y, z] = position;
                     (
@@ -612,6 +672,13 @@ impl Session {
         for r in 0..self.page_len(idx) {
             let field = self.field_at(idx, r).unwrap_or_default();
             let f = field.as_str();
+            if let Some(slot) = f.strip_prefix(PART).and_then(|s| s.parse().ok())
+                && let Some((_, obj)) = self.selected()
+            {
+                let (name, value) = part_row(&s.catalog, obj, slot);
+                rows.push(PhotoRow::new(&name, value, None));
+                continue;
+            }
             let value = match f {
                 "Place light" | "Delete light" => "Enter".into(),
                 "Light" | "East" | "Height" | "South" | "Candela" | "Kelvin" | "Range" => {
@@ -644,6 +711,8 @@ impl Session {
                     })
                     .unwrap_or_else(|| "—".into()),
                 "Distance" => format!("{} m", d.distance),
+                "Car file" => d.car_file.as_ref().and_then(|f| f.file_name()).map_or_else(|| "Left/right".into(), |n| n.to_string_lossy().chars().take(21).collect()),
+                "Import car" => "Enter".into(),
                 "Make drivable" => "Enter".into(),
                 "Frame" => self.frame.to_string(),
                 "Wall ms" => show(&stat["wall_ms"]),

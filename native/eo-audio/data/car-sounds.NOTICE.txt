@@ -1,0 +1,5 @@
+Earth Online contributors authored the synthesis parameters in car-sounds.json for eo-audio/src/car.rs.
+The table records tuning values and estimates. It contains no recordings.
+Licence: Apache-2.0.
+
+Output sha256: 62538094bc1679c636ad351e8eadad6880fd5b62b7b7975c426595b07d80cbac (car-sounds.json)

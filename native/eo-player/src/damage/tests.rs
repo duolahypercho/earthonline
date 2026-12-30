@@ -12,6 +12,25 @@ use std::sync::Arc;
 
 struct LevelRoad;
 
+#[test]
+fn car_damage_counts_partial_compression_but_ignores_excess_solver_rebound() {
+    let surface = |e| ColliderBuilder::ball(1.0).restitution(e).build();
+    let bumper = surface(0.0);
+    let sprung = surface(1.0);
+    // At 4 m/s with 2 kg effective mass, 16 J is available. A partial
+    // impulse of 4 N s leaves the pair closing at 2 m/s, so 4 J remains.
+    let lost = |p, a, b| lost_energy(p, 4.0, 0.5, a, b);
+    assert_eq!(lost(4.0, &bumper, &bumper), 12.0);
+    assert_eq!(lost(8.0, &bumper, &bumper), 16.0);
+    assert_eq!(lost(10.0, &bumper, &bumper), 16.0);
+    // The two surfaces average to half restitution. The 2 m/s rebound
+    // returns 4 J even if a later positional correction pushes harder.
+    assert_eq!(lost(12.0, &bumper, &sprung), 12.0);
+    assert_eq!(lost(14.0, &bumper, &sprung), 12.0);
+    assert_eq!(lost(16.0, &sprung, &sprung), 0.0);
+    assert_eq!(lost_energy(10.0, PRESS_SPEED_MPS, 0.5, &bumper, &bumper), 0.0);
+}
+
 impl GroundProvider for LevelRoad {
     fn ground_y(&self, _: f64, _: f64) -> f64 {
         0.0
@@ -645,7 +664,7 @@ fn dent(model: TrafficModel, point: [f64; 3], inward: DVec3, depth: f64, width: 
 
 /// The sedan's settings with `--crash-drive`, without touching the other tests' table.
 fn crash_drive(car: &mut Vehicle) {
-    car.spec.settings.as_mut().expect("the sedan has settings").crash_drive = true;
+    car.spec.settings.crash_drive = true;
 }
 
 #[test]
@@ -665,7 +684,7 @@ fn crash_drive_takes_power_from_the_engine_end_and_pulls_to_the_hit_side() {
     let rear = |model: TrafficModel, spec: &VehicleSpec| Crash::of(&[dent(model, [0.0, 0.5, -front], DVec3::Z, 0.9, 1.4)], model, spec);
     assert_eq!(rear(SEDAN, &spec), None);
     let mut mid = spec;
-    mid.settings.as_mut().unwrap().car = crate::vehicle::settings::Car::MidEngineCoupe;
+    mid.settings.car = crate::vehicle::settings::Car::MidEngineCoupe;
     assert_eq!(rear(TrafficModel::MidEngineCoupe, &mid).expect("into the engine").power, 0.0);
     // The front left corner (+x) crushed: the car pulls left, and right for the other side.
     let corner = |x: f64| crash(dent(SEDAN, [x, 0.5, front], DVec3::NEG_Z, wreck, 0.4)).expect("bent").pull_rad;

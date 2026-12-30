@@ -99,6 +99,145 @@ fn people_receiver_resident_wardrobe_permutations_validate() {
     }
 }
 
+/// `--seated-light` puts the seat's light in the people's module and its receiver, by no car
+/// switch; off, none of it is there.
+#[test]
+fn people_module_has_the_seat_light_with_its_switch_only() {
+    let marks = ["fn ag_dg_person(", "fn ag_dg_bounce(", "in_cabin"];
+    for full in [false, true] {
+        for restir_di in [false, true] {
+            let f = profile(full, restir_di);
+            for wardrobe in [false, true] {
+                let features = crate::people_hero::HeroPeopleFeatures { people_wardrobe: wardrobe, ..Default::default() };
+                let draw = || crate::people_hero::with_hero_features(features, || forward(f, full));
+                let off = agents::with_seated_light(false, draw);
+                assert!(!off.contains("ag_dg_") && !off.contains("in_cabin") && !off.contains("AG_CG_SEAT"));
+                let (on, receiver) = agents::with_seated_light(true, || {
+                    let on = draw();
+                    let receiver = with_shader_features(f, || super::source(&on))
+                        .unwrap_or_else(|e| panic!("receiver full={full}, DI={restir_di}, wardrobe={wardrobe}: {e:#}"));
+                    (on, receiver)
+                });
+                assert!(marks.iter().all(|m| on.contains(m)) && receiver.contains("ag_receiver_scale(vec3<f32>(seat.x)"));
+                crate::cache_visibility_test::validate(&on);
+                crate::cache_visibility_test::validate(&receiver);
+                agents::depth_first::check(&receiver);
+            }
+        }
+    }
+}
+
+/// A seated person's cloth near the eye: the normal breaks up from place to place (weave and
+/// creases), and the weave is gone where a pixel is too big for it.
+#[test]
+fn seated_cloth_has_weave_and_creases_near_and_no_shimmer_far() {
+    use crate::wgsl_cpu::{Shader, V};
+    let src = agents::with_seated_light(true, || forward(profile(false, false), false));
+    let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
+    let put = |of: V, k: usize, v: V| {
+        let V::L(mut l) = of else { unreachable!() };
+        l[k] = v;
+        V::L(l)
+    };
+    let fields = [("albedo", V::vec(&[0.3, 0.2, 0.1])), ("n", V::vec(&[0.0, 0.6, 0.8])), ("ao", V::F(1.0))];
+    let surface = fields.into_iter().fold(s.zeros("Surface"), |f, (k, v)| put(f, s.member("Surface", k), v));
+    let g = put(s.zeros("AgSurf"), s.member("AgSurf", "s"), surface);
+    let at = |u: f32, px: f32| {
+        let V::L(out) = s.call("ag_dg_cloth", vec![g.clone(), V::vec(&[u, 0.3, 0.1]), V::F(px)]).unwrap() else { unreachable!() };
+        let V::L(of) = out[s.member("AgSurf", "s")].clone() else { unreachable!() };
+        (of[s.member("Surface", "n")].clone().floats(), of[s.member("Surface", "albedo")].clone().floats())
+    };
+    let differ = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>();
+    let (a, b) = (at(0.3, 0.0003), at(0.3005, 0.0003));
+    assert!(differ(&a.0, &b.0) > 0.02, "no weave: {:?} {:?}", a.0, b.0);
+    let (c, d) = (at(0.3, 0.01), at(0.3005, 0.01));
+    assert!(differ(&c.0, &d.0) < differ(&a.0, &b.0) / 3.0 && differ(&c.1, &d.1) < 1e-4, "shimmers far: {:?} {:?}", c, d);
+    // skin near is not one colour; far its pores are gone
+    let skin = |u: f32, px: f32| {
+        let V::L(out) = s.call("ag_dg_skin", vec![g.clone(), V::vec(&[u, 0.3, 0.1]), V::F(px)]).unwrap() else { unreachable!() };
+        let V::L(of) = out[s.member("AgSurf", "s")].clone() else { unreachable!() };
+        of[s.member("Surface", "albedo")].clone().floats()
+    };
+    let (near, far) = (differ(&skin(0.3, 0.0003), &skin(0.301, 0.0003)), differ(&skin(0.3, 0.01), &skin(0.301, 0.01)));
+    assert!(near > 0.002 && far < near / 2.0, "skin: {near} near, {far} far");
+}
+
+/// Validate both seated shaders on every platform. Apple builds also translate
+/// them to Metal. Set `EO_MSL_DIR` to keep the sources for `xcrun metal -c`.
+#[test]
+fn people_seat_light_metal_source() {
+    let f = profile(true, true);
+    agents::with_seated_light(true, || {
+        let forward = forward(f, true);
+        let receiver = with_shader_features(f, || super::source(&forward)).unwrap();
+        for (name, src) in [("people", &forward), ("people-receiver", &receiver)] {
+            let m = wgpu::naga::front::wgsl::parse_str(src).unwrap();
+            let _info = wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
+                .validate(&m).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            #[cfg(target_vendor = "apple")]
+            {
+                use wgpu::naga::back::msl;
+                let opts = msl::Options { lang_version: (2, 4), ..Default::default() };
+                let text = msl::write_string(&m, &_info, &opts, &Default::default()).unwrap().0;
+                if let Some(dir) = std::env::var_os("EO_MSL_DIR") {
+                    std::fs::write(std::path::PathBuf::from(dir).join(format!("{name}.metal")), text).unwrap();
+                }
+            }
+        }
+    });
+}
+
+/// The light on a hand at the wheel by day, in the sun's shadow of the roof, for light, medium and
+/// dark skin: it has a side (toward the windscreen over three times the underside, the window's side
+/// over the far one), neither black nor glaring, and the sky and street's colour whatever the city's
+/// shade round it gave (the shell of a red car).
+#[test]
+fn a_hand_at_the_wheel_is_lit_through_the_windows() {
+    use crate::wgsl_cpu::{Shader, V};
+    let src = agents::with_seated_light(true, || forward(profile(false, false), false));
+    let mut s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
+    s.stub("lk_sh", V::vec(&[0.0; 3]));
+    s.stub("lk_phys", V::F(0.0));
+    s.stub("lk_shadow_tent", V::F(0.0));
+    let put = |of: V, k: usize, v: V| {
+        let V::L(mut l) = of else { unreachable!() };
+        l[k] = v;
+        V::L(l)
+    };
+    // (measured in play, sunny 10:30: the sky lobe up 0.85, 1.02, 1.40; the street's taken warm)
+    let mut look = s.zeros("Look");
+    for (name, v) in [("hemi_sky", [0.85, 1.02, 1.40, 1.0]), ("hemi_ground", [0.34, 0.30, 0.26, 1.0]), ("sun", [0.3, 0.6, 0.7, 0.0])] {
+        look = put(look, s.member("Look", name), V::vec(&v));
+    }
+    s.store(&s.global("look"), look);
+    // (a hand's patch facing `n` in car space, the car's nose to +z, its driver's window to +x)
+    let hand = |albedo: [f32; 3], n: [f32; 3], city: [f32; 3]| {
+        let len = n.iter().map(|c| c * c).sum::<f32>().sqrt();
+        let n = V::vec(&n.map(|c| c / len));
+        let fields = [("albedo", V::vec(&albedo)), ("n", n.clone()), ("ao", V::F(1.0))];
+        let surface = fields.into_iter().fold(s.zeros("Surface"), |f, (k, v)| put(f, s.member("Surface", k), v));
+        let mut g = s.zeros("AgSurf");
+        for (name, v) in [("s", surface), ("n", n.clone()), ("ng", n)] {
+            g = put(g, s.member("AgSurf", name), v);
+        }
+        let share = s.call("ag_dg_seat", vec![]).unwrap();
+        s.call("ag_dg_person", vec![g, V::vec(&city), V::vec(&[0.0, 1.8, 0.0]), share, V::vec(&[0.0, 0.0, 0.0, 1.0])]).unwrap().floats()
+    };
+    let luma = |c: &[f32]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    for (skin, albedo) in [("light", [0.55, 0.38, 0.29]), ("medium", [0.33, 0.21, 0.14]), ("dark", [0.16, 0.095, 0.062])] {
+        let lit = |n: [f32; 3]| {
+            let got = hand(albedo, n, [0.01, 0.01, 0.01]);
+            assert_eq!(got, hand(albedo, n, [0.2, 0.01, 0.01]), "{skin} {n:?}: the paint's colour");
+            eprintln!("hand {skin} {n:?}: {} {got:?}", luma(&got));
+            luma(&got)
+        };
+        let (front, window, far, under) = (lit([0.0, 0.6, 0.8]), lit([1.0, 0.3, 0.0]), lit([-1.0, 0.3, 0.0]), lit([0.0, -1.0, -0.2]));
+        assert!((0.008..0.1).contains(&front), "{skin}: {front}");
+        assert!(front > 3.0 * under && window > 1.4 * far, "{skin}: no lit and shaded side: {front} {window} {far} {under}");
+        assert!(under > 0.0015, "{skin}: a black underside: {under}");
+    }
+}
+
 #[test]
 fn people_receiver_asks_for_pages_through_its_attachment() {
     use crate::{pbr_pipeline as p, virtual_texture as vt};

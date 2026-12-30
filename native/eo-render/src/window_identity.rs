@@ -39,6 +39,19 @@ pub fn wgsl() -> String {
     format!("{WHEN}{}// sf:end\n", crate::shader_src::live_wgsl!("window_identity.wgsl"))
 }
 
+/// The city also needs stable keys when no room simulation reads them.
+/// Reuse the exact same decode and hash without compiling light schedules.
+pub(crate) fn pane_keys_wgsl() -> String {
+    if on() {
+        return String::new();
+    }
+    let hash = taken("", crate::building_hours::DRAWS_WGSL, &["fn bh_key("]);
+    let keys = taken("", crate::shader_src::live_wgsl!("window_identity.wgsl"), &[
+        "fn wi_u(", "fn wi_key2(", "fn wi_along(", "fn wi_address(", "struct WiPane ", "fn wi_decode(",
+    ]);
+    format!("// sf:HYBRID_ROOMS+\n{hash}{keys}// sf:end\n")
+}
+
 /// What the near rooms' shader needs besides: where their glass is kept, and the shops' fronts and
 /// lights as the city's shader reads them, from its own text. `base`: the shader it goes into.
 pub fn near_wgsl(base: &str) -> String {

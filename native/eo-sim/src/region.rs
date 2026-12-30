@@ -837,6 +837,12 @@ impl Region {
                     }
                 }
             }
+            SimCommand::RemoveVehicle { vehicle_id } => {
+                let owned = self.life.as_ref().is_some_and(|life| life.citizens.iter().any(|c| c.owned_car.as_ref().is_some_and(|car| car.vehicle_id == vehicle_id)));
+                if !owned && vehicle_id != ID_NONE {
+                    let _ = self.fleet.remove_by_id(vehicle_id);
+                }
+            }
             SimCommand::BumpNpc { walker_id, player_pos, impulse_speed } => {
                 if let Some(life) = &mut self.life {
                     life.bump_walker(walker_id, player_pos, impulse_speed, time);

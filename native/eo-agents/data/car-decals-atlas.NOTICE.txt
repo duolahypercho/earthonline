@@ -3,4 +3,4 @@ Pin and provenance of the 4096 x 4096 sticker albedo and auxiliary atlases drawn
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
 Output sha256: 44c8d487400c45bc714d16c11588bbc9020be3978d419c6b75262469d598fff3 (car-decals-atlas.json)
-Output sha256: e95310c7ca014f38970f51e34fb83ea75552423c4786da2587475f5688c16f65 (car-decals-atlas.provenance.json)
+Output sha256: 7c47482c2ae3a11264e6f7f98084d52331442cec87ef31bc2cf977249b47ee2d (car-decals-atlas.provenance.json)

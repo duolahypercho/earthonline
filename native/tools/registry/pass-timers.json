@@ -36,7 +36,7 @@
   },
   "native/eo-ui/src/draw.rs": {
    "timed": 0,
-   "conditional": 1,
+   "conditional": 2,
    "untimed": 2,
    "unknown": 0
   },
@@ -1747,12 +1747,19 @@
    "file": "native/eo-ui/src/draw.rs",
    "n": 2,
    "kind": "render",
+   "label": null,
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-ui/src/draw.rs",
+   "n": 3,
+   "kind": "render",
    "label": "eo-ui title bg mip1",
    "timer": "untimed"
   },
   {
    "file": "native/eo-ui/src/draw.rs",
-   "n": 3,
+   "n": 4,
    "kind": "render",
    "label": "eo-ui",
    "timer": "conditional"

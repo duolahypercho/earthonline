@@ -11,6 +11,9 @@ use crate::{Action, DevLogLevel, DevLogsHud, Hit, HudMemory, HudMode, HudState, 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::fmt::Write as _;
 
+mod car_gauge;
+mod car_hud;
+
 pub(crate) struct MapRefs<'a> {
     pub hud_image: ImageId,
     pub pause_image: ImageId,
@@ -27,6 +30,9 @@ pub(crate) struct MapRefs<'a> {
 pub(crate) struct Ctx<'a> {
     /// (`Ui::text_halo`) the clock's and street line's 4.5:1 halos
     pub text_halo: bool,
+    pub context_hud: bool,
+    pub car_map_header: bool,
+    pub minimap: bool,
     pub hdr: Option<crate::HdrOutput>,
     pub vp: Viewport,
     pub t: f32,
@@ -57,6 +63,10 @@ pub(crate) struct Ctx<'a> {
     /// The pause map teleports (`Ui::map_teleport`): its pin, and the host's note on it.
     pub map_teleport: bool,
     pub map_pin: Option<[f32; 2]>,
+    /// (`--car-hud`) The place to drive to and the way there.
+    pub destination: Option<[f32; 2]>,
+    pub hud_picked: bool,
+    pub route: Option<&'a crate::route::Route>,
     /// The places the map pins (`MapPois::places`, `crate::pins`; empty: the map
     /// as before), the one the map pin marks, and where this frame put them
     /// (px), for the clicks.
@@ -113,6 +123,17 @@ pub(crate) fn hud_map_size(vp: Viewport) -> (f32, f32) {
     (w, h)
 }
 
+/// The height of the HUD map's plate and how much further than at rest it looks: a driven car's
+/// own round map (`--car-hud`), else the plate above.
+pub(crate) fn hud_map_view(vp: Viewport, hud: &HudState) -> (f32, f32) {
+    match (hud.mode, hud.drive) {
+        (HudMode::Drive { speed_kph, .. }, Some(_)) => (car_gauge::map_side(vp), car_gauge::zoom(speed_kph)),
+        // (`--car-hud`) on foot the same square panel, so it keeps its shape at the door
+        _ if eo_data::drive_next::on("car-hud") => (car_gauge::map_side(vp), car_gauge::zoom(0.0)),
+        _ => (hud_map_size(vp).1, 1.0),
+    }
+}
+
 /// Balanced San Francisco peninsula overview framing for Pause Map (`ref_pause_map` 1:1)
 /// so Presidio, Golden Gate Park, SoMa, Financial District & bridges sit framed cleanly at 1080p & 720p.
 pub(crate) fn pause_default_view(player: [f32; 2], vp: Viewport, geo: Option<eo_data::geo::GeoFrame>) -> (f32, f32, f32) {
@@ -143,6 +164,9 @@ pub(crate) fn build(p: &mut Painter, c: &mut Ctx) {
             name_tags(p, c);
             if c.chrome {
                 hud_screen(p, c);
+            } else if c.settings.player.hud_visibility != "off" {
+                let (_, ey) = edges(c.vp);
+                hud_prompts(p, c, ey);
             }
         }
     }
@@ -1183,6 +1207,26 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 live: true,
             },
             SettingRow {
+                label: "Head Motion",
+                value: format!("{:.0} %", pl.head_motion_pct),
+                kind: RowKind::Slider,
+                action: Action::PlayerSlider("headMotion"),
+                frac: Some((pl.head_motion_pct / 100.0) as f32),
+                toggle_on: false,
+                desc: "How much the driver's head leans and dips in the first-person view. 0 % keeps it still.",
+                live: true,
+            },
+            SettingRow {
+                label: "Seat Field of View",
+                value: format!("{:.0}\u{b0}", pl.seat_fov_deg),
+                kind: RowKind::Slider,
+                action: Action::PlayerSlider("seatFov"),
+                frac: Some(((pl.seat_fov_deg - 45.0) / 40.0) as f32),
+                toggle_on: false,
+                desc: "Width of the view from the driver's seat.",
+                live: true,
+            },
+            SettingRow {
                 label: "Invert Y-Axis",
                 value: if s.input.invert_y { "ON".into() } else { "OFF".into() },
                 kind: RowKind::Toggle,
@@ -1190,6 +1234,16 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 frac: None,
                 toggle_on: s.input.invert_y,
                 desc: "Reverses vertical camera pitch when moving the mouse up or down.",
+                live: true,
+            },
+            SettingRow {
+                label: "Interact",
+                value: pl.interaction_key().into(),
+                kind: RowKind::Cycle,
+                action: Action::PlayerCycle("interactionKey", 0),
+                frac: None,
+                toggle_on: false,
+                desc: "Use the same key to read signs, use objects, talk, and enter or leave vehicles.",
                 live: true,
             },
             SettingRow {
@@ -1211,17 +1265,17 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 action: Action::PlayerCycle("hudVisibility", 0),
                 frac: None,
                 toggle_on: false,
-                desc: "Switches between full navigation HUD, minimal street whisper, or completely hidden HUD.",
+                desc: "Choose the full interface, minimal prompts and instruments, or a hidden HUD.",
                 live: true,
             },
             SettingRow {
-                label: "Minimap",
+                label: if c.context_hud { "Walking minimap" } else { "Minimap" },
                 value: if pl.show_minimap { "ON".into() } else { "OFF".into() },
                 kind: RowKind::Toggle,
                 action: Action::PlayerToggle("showMinimap"),
                 frac: None,
                 toggle_on: pl.show_minimap,
-                desc: "Shows the bottom-left tilted coastal radar minimap while exploring San Francisco.",
+                desc: if c.context_hud { "Show marked routes on foot. The driving minimap stays on in Full and Minimal." } else { "Show the minimap while exploring." },
                 live: true,
             },
             SettingRow {
@@ -1355,7 +1409,10 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
     let right_x = mx + left_w + col_gap;
     let right_w = (content_w - left_w - col_gap).max(260.0);
 
-    let rows = player_settings_rows(c);
+    let mut rows = player_settings_rows(c);
+    if c.context_hud {
+        rows.retain(|row| row.action != Action::PlayerToggle("showCompass"));
+    }
     let row_count = rows.len().max(1);
     let visible_slots = (row_count as f32).clamp(10.0, 11.0);
     let row_h = ((avail_h / visible_slots).clamp(44.0, 76.0)).floor();
@@ -1588,7 +1645,7 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
             let bindings = [
                 ("WASD", "Move / Drive"),
                 ("Shift", "Sprint"),
-                ("E", "Enter Vehicle"),
+                (c.settings.player.interaction_key(), "Interact"),
                 ("P", "Photo Mode"),
                 ("M", "City Map"),
                 ("Esc", "Pause Menu"),
@@ -1651,8 +1708,8 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
             iy += 20.0;
             let pl = &c.settings.player;
             let modules: [(&str, &str, bool); 6] = [
-                ("Minimap", if pl.show_minimap { "Visible" } else { "Hidden" }, pl.show_minimap),
-                ("Compass", if pl.show_compass { "Visible" } else { "Hidden" }, pl.show_compass),
+                (if c.context_hud { "Walking map" } else { "Minimap" }, if !pl.show_minimap { "Hidden" } else if c.context_hud { "On route" } else { "Visible" }, pl.show_minimap),
+                if c.context_hud { ("Clock", "Pause", true) } else { ("Compass", if pl.show_compass { "Visible" } else { "Hidden" }, pl.show_compass) },
                 ("Speedometer", if pl.speed_mph { "MPH" } else { "KM/H" }, true),
                 ("Key Prompts", if pl.show_prompts { "Enabled" } else { "Hidden" }, pl.show_prompts),
                 ("Perf Readout", pl.perf_readout_label(), pl.perf_readout != "off"),
@@ -1812,6 +1869,12 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
 // 3. Pause Shell & Full-Bleed Interactive Map (1:1 to `ref_pause_map`)
 // ---------------------------------------------------------------------------
 
+fn game_time(hour: f32) -> String {
+    let minute = (hour.rem_euclid(24.0) * 60.0).floor() as u32 % 1440;
+    let h = minute / 60;
+    format!("{}:{:02} {}", (h + 11) % 12 + 1, minute % 60, if h >= 12 { "PM" } else { "AM" })
+}
+
 fn pause_screen(p: &mut Painter, c: &mut Ctx) {
     // Settings inside Pause uses the full-screen frosted-glass Settings studio 1:1.
     if c.pause_tab == PauseTab::Settings {
@@ -1874,6 +1937,19 @@ fn draw_pause_top_nav(p: &mut Painter, c: &mut Ctx) {
     }
     let total = sum + 3.0 * tab_gap;
     let mut tx = (nav_r.x + (nav_r.w - total) * 0.5).max(nav_r.x + 24.0);
+    if c.context_hud {
+        let text = game_time(c.hud.hour);
+        let style = st(Stack::HudSans, 600, nav_h * 0.30);
+        let width = p.text_width(&text, style);
+        let x = nav_r.x + 20.0;
+        let y = if x + width + 12.0 <= tx {
+            nav_r.y + (nav_h - style.size * 1.15) * 0.5
+        } else {
+            nav_r.bottom() + 10.0
+        };
+        let baseline = p.text.baseline(style, y, 1.15);
+        p.text_shadowed(x, baseline, &text, style, CLOCK_INK, 0.90);
+    }
     for (i, (lbl, act, active)) in tabs.into_iter().enumerate() {
         let tw = widths[i];
         let tr = Rect::new(tx, nav_r.y, tw, nav_h);
@@ -2213,6 +2289,19 @@ fn pause_map_fullbleed(p: &mut Painter, c: &mut Ctx) {
     view_cone_layered(p, px, py, c.hud.heading, cone_r);
     p.radial(px, py, 30.0, 30.0, &[(0.0, ds::ACCENT_BRIGHT.alpha(0.50)), (0.5, ds::ACCENT.alpha(0.18)), (1.0, ds::ACCENT.with_a(0.0))]);
     arrow(p, px, py, c.hud.heading, 15.0, theme::hex(0xfff9ee), rgba(14, 18, 26, 0.85));
+
+    // (`--car-hud`) the way to the marked place, and the place
+    if let Some(route) = c.route {
+        let line: Vec<[f32; 2]> = route.points.iter().map(|w| { let [x, y] = to_px(w[0], w[1]); [x, y] }).collect();
+        p.polyline(&line, 7.0, false, rgba(8, 20, 46, 0.85));
+        p.polyline(&line, 4.0, false, ROUTE_INK);
+    }
+    if let Some([wx, wz]) = c.destination {
+        let [x, y] = to_px(wx, wz);
+        p.ellipse(x, y, 9.0, 9.0, 0.0, rgba(14, 18, 26, 0.90));
+        p.ellipse(x, y, 6.5, 6.5, 0.0, ROUTE_INK);
+        p.ellipse(x, y, 2.4, 2.4, 0.0, theme::hex(0xfff9ee));
+    }
 
     // 3b. The pin a click marked: a pinned place is ringed on its badge (`pins::draw`).
     let on_badge = c.map_place.is_some_and(|i| c.map_pin_layout.iter().any(|pl| pl.index == i));
@@ -2991,47 +3080,62 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         c.mem.weapon = wkind;
         c.mem.weapon_at = now;
     }
-    let moved = (hs.player[0] - c.mem.street_at[0]).abs() + (hs.player[1] - c.mem.street_at[1]).abs();
-    if moved > 4.0 || c.mem.street.is_empty() {
-        c.mem.street_at = hs.player;
-        let name = c.map.as_ref().and_then(|m| m.streets.nearest(hs.player[0], hs.player[1], 45.0)).map(|(n, _)| n).unwrap_or("");
-        if c.mem.street != name {
-            c.mem.street.clear();
-            c.mem.street.push_str(name);
+    // The driving header shares the compass's street lookup, but never its district.
+    if !c.context_hud || (c.car_map_header && c.minimap && matches!(hs.mode, HudMode::Drive { .. })) {
+        let moved = (hs.player[0] - c.mem.street_at[0]).abs() + (hs.player[1] - c.mem.street_at[1]).abs();
+        if moved > 4.0 || c.mem.street.is_empty() {
+            c.mem.street_at = hs.player;
+            let name = c.map.as_ref().and_then(|m| m.streets.nearest(hs.player[0], hs.player[1], 45.0)).map(|(n, _)| n).unwrap_or("");
+            if c.mem.street != name {
+                c.mem.street.clear();
+                c.mem.street.push_str(name);
+            }
         }
     }
-
-    // Build `STREET · DISTRICT` string for top-center whisper (e.g. `FOLSOM ST · SOMA`).
-    let district = c
-        .map
-        .as_ref()
-        .map(|m| {
-            let (lat, lon) = m.geo.lat_lon(hs.player[0] as f64, hs.player[1] as f64);
-            sf_district_at(lat, lon)
-        })
-        .unwrap_or("SAN FRANCISCO");
-    let street_district = if c.mem.street.is_empty() {
-        district.to_string()
+    let street_district = if c.context_hud {
+        String::new()
     } else {
-        format!("{} \u{b7} {}", c.mem.street, district)
+        let district = c
+            .map
+            .as_ref()
+            .map(|m| {
+                let (lat, lon) = m.geo.lat_lon(hs.player[0] as f64, hs.player[1] as f64);
+                sf_district_at(lat, lon)
+            })
+            .unwrap_or("SAN FRANCISCO");
+        if c.mem.street.is_empty() {
+            district.to_string()
+        } else {
+            format!("{} \u{b7} {}", c.mem.street, district)
+        }
     };
 
     // What this frame draws, for eo-app's play counters (`Ui::hud_readout`).
     let r = &mut c.mem.readout;
     r.frames += 1;
-    r.frames_with_street_line += u64::from(pl.show_compass && !street_district.is_empty());
-    r.frames_with_radar += u64::from(pl.show_minimap && !minimal);
-    r.compass = pl.show_compass;
+    let compass = !c.context_hud && pl.show_compass;
+    r.frames_with_street_line += u64::from(compass && !street_district.is_empty());
+    r.compass = compass;
+    if c.context_hud {
+        r.clock.clear();
+        r.clock_box = [0.0; 4];
+    }
     if r.street_district != street_district {
         r.street_district.clone_from(&street_district);
     }
 
-    // 1. Top-Center: Floating Translucent Pill Compass + Street/District Whisper (`ref_hud_driving_v2` 1:1).
-    if pl.show_compass {
+    // (`--car-hud`) driving: the car's own set, different behind the wheel and from outside.
+    if let (HudMode::Drive { speed_kph, first_person }, Some(drive)) = (hs.mode, hs.drive) {
+        car_hud::draw(p, c, drive, speed_kph, first_person, &street_district);
+        return;
+    }
+    c.mem.car.seen = false;
+
+    if compass {
         hud_compass_pill(p, c, ey, &street_district);
     }
 
-    // 2. Top-Right: Clean Unboxed Shadowed Clock (`4:35 PM`, zero black box!) + Wanted Stars if active.
+    // Wanted stars stay in the upper right even when the clock moves to pause.
     let right = vp.w - ex;
     let mut ty = ey + 6.0;
     if hs.wanted > 0 {
@@ -3048,84 +3152,50 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         ty += star_h + 8.0;
     }
 
-    let rounded = (hs.hour * 4.0).floor() / 4.0;
-    let whole = rounded.floor() as i32;
-    let minutes = ((rounded - whole as f32) * 60.0).round() as i32;
-    let suffix = if whole >= 12 { "PM" } else { "AM" };
-    let display = (whole + 11) % 12 + 1;
-    c.fmt.clear();
-    let _ = write!(c.fmt, "{display}:{minutes:02} {suffix}");
-    let clock = std::mem::take(c.fmt);
-    let clk_st = st(Stack::HudDisplay, 400, c.len(Len::Clamp(theme::px(15.0), theme::vw(1.15), theme::px(21.0)))).tracking(0.02);
-    let clk_w = p.text_width(&clock, clk_st);
-    let clk_b = p.text.baseline(clk_st, ty, 1.1);
-    let clk_line = clk_st.size * 1.1;
-    if c.text_halo {
-        // (`--play-hud`) the clock on its 4.5:1 halo (`PLAY_TEXT_HALO`)
-        PLAY_TEXT_HALO.draw(p, Rect::new(right - clk_w, ty, clk_w, clk_line), CLOCK_INK, c.hdr);
-        c.mem.readout.frames_with_clock_halo += 1;
-    }
-    c.mem.readout.clock_box = [right - clk_w, ty, clk_w, clk_line];
-    p.text_shadowed(right - clk_w, clk_b, &clock, clk_st, CLOCK_INK, 0.78);
-    if c.mem.readout.clock != clock {
-        c.mem.readout.clock.clone_from(&clock);
-    }
-    *c.fmt = clock;
-
-    // 3. Bottom-Left: Sculpted Rounded Tilted Minimap + Razor-Thin Segmented Seafoam Health Bar (`ref_hud_driving_v2` 1:1).
-    if pl.show_minimap && !minimal {
-        let (mw, mh) = hud_map_size(vp);
-        let bar_h = 6.5f32;
-        let bottom = vp.h - ey;
-        let bar_y = bottom - bar_h;
-        let map_y = bar_y - 9.0 - mh;
-        let x0 = ex;
-
-        let outer = Rect::new(x0, map_y, mw, mh);
-        p.shadow(outer, 16.0, 8.0, 18.0, rgba(2, 4, 8, 0.56));
-        p.rrect(outer, 16.0, rgba(16, 22, 32, 0.86));
-        let inner = outer.inset(3.0, 3.0, 3.0, 3.0);
-        p.rrect(inner, 13.0, hud::MAP_GROUND);
-        if let Some(m) = c.map.as_ref() {
-            p.radar(inner, 13.0, m.hud_image);
+    if !c.context_hud {
+        let rounded = (hs.hour * 4.0).floor() / 4.0;
+        let whole = rounded.floor() as i32;
+        let minutes = ((rounded - whole as f32) * 60.0).round() as i32;
+        let suffix = if whole >= 12 { "PM" } else { "AM" };
+        let display = (whole + 11) % 12 + 1;
+        c.fmt.clear();
+        let _ = write!(c.fmt, "{display}:{minutes:02} {suffix}");
+        let clock = std::mem::take(c.fmt);
+        let clk_st = st(Stack::HudDisplay, 400, c.len(Len::Clamp(theme::px(15.0), theme::vw(1.15), theme::px(21.0)))).tracking(0.02);
+        let clk_w = p.text_width(&clock, clk_st);
+        let clk_b = p.text.baseline(clk_st, ty, 1.1);
+        let clk_line = clk_st.size * 1.1;
+        if c.text_halo {
+            // (`--play-hud`) the clock on its 4.5:1 halo (`PLAY_TEXT_HALO`)
+            PLAY_TEXT_HALO.draw(p, Rect::new(right - clk_w, ty, clk_w, clk_line), CLOCK_INK, c.hdr);
+            c.mem.readout.frames_with_clock_halo += 1;
         }
-        p.rrect_stroke(outer, 16.0, 1.2, rgba(255, 255, 255, 0.22));
-
-        // Player luminous ivory chevron + soft copper forward glow inside minimap.
-        let f = hud::FOCAL_RATIO * mh;
-        let pitch = hud::CAM_PITCH_DEG.to_radians();
-        let below = (hud::CAM_HEIGHT_M / hud::CAM_BACK_M).atan() - pitch;
-        let marker_y = outer.y + outer.h * 0.5 + f * below.tan();
-        let mx = outer.x + outer.w * 0.5;
-        p.radial(mx, marker_y, 20.0, 20.0, &[(0.0, ds::ACCENT.alpha(0.32)), (1.0, ds::ACCENT.with_a(0.0))]);
-        arrow(p, mx, marker_y, 0.0, 9.5, theme::hex(0xfffdf8), rgba(6, 10, 16, 0.86));
-
-        // Razor-thin segmented seafoam-green health bar (+ blue armor split if armour > 0) flush underneath.
-        let has_armour = hs.armour > 0.0;
-        let bw = if has_armour { (mw - 6.0) * 0.5 } else { mw };
-        for (i, (frac, col)) in [(hs.health, theme::hex(0x63d6aa)), (hs.armour, ds::ARMOUR)].into_iter().enumerate() {
-            if i == 1 && !has_armour {
-                continue;
-            }
-            let r = Rect::new(x0 + i as f32 * (bw + 6.0), bar_y, bw, bar_h);
-            p.rrect(r, bar_h * 0.5, rgba(10, 14, 21, 0.58));
-            let fw = bw * frac.clamp(0.0, 1.0);
-            if fw > 1.0 {
-                let low = i == 0 && frac < 0.25;
-                p.rrect(Rect::new(r.x, r.y, fw, bar_h), bar_h * 0.5, if low { ds::CAUTION } else { col });
-            }
-            // Crisp segment notches matching `ref_hud_driving_v2`.
-            let segs = if has_armour { 2 } else { 4 };
-            for seg in 1..segs {
-                let sx = r.x + bw * (seg as f32 / segs as f32);
-                p.rect(Rect::new(sx - 1.0, r.y - 0.5, 2.0, bar_h + 1.0), rgba(10, 14, 21, 0.82));
-            }
+        c.mem.readout.clock_box = [right - clk_w, ty, clk_w, clk_line];
+        p.text_shadowed(right - clk_w, clk_b, &clock, clk_st, CLOCK_INK, 0.78);
+        if c.mem.readout.clock != clock {
+            c.mem.readout.clock.clone_from(&clock);
         }
+        *c.fmt = clock;
+    }
+
+    // 3. Bottom-Left: the minimap and the health bar.
+    if c.minimap && (!minimal || (c.context_hud && matches!(hs.mode, HudMode::Drive { .. }))) {
+        c.mem.readout.frames_with_radar += 1;
+        if eo_data::drive_next::on("car-hud") {
+            let place = std::mem::take(&mut c.mem.street);
+            car_gauge::map(p, c, 0.0, &place, pl.speed_mph, 1.0, ex, ey);
+            c.mem.street = place;
+        } else {
+            hud_minimap(p, c, ex, ey);
+        }
+    } else if c.context_hud && !minimal && (hs.health < 0.999 || hs.armour > 0.0) {
+        hud_bars(p, hs, ex, vp.h - ey - 6.5, hud_map_size(vp).0, 6.5);
     }
 
     // 4. Bottom-Right: Circular Speedometer (Driving) or Minimal Shadowed Weapon Whisper (On-Foot).
     match hs.mode {
-        HudMode::Drive { speed_kph } => {
+        HudMode::Drive { first_person: false, .. } => {}
+        HudMode::Drive { speed_kph, first_person: true } => {
             hud_driving_speedometer(p, c, speed_kph, ex, ey);
         }
         HudMode::OnFoot => {
@@ -3177,13 +3247,196 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         }
     }
 
-    // 5. Center-Bottom Station Clipper Balance Pill (optional) & Contextual Interaction Prompt (`[E] ENTER VEHICLE`).
-    let prompt_visible = pl.show_prompts && hs.prompt.is_some();
+    // 5. The Clipper balance pill and the interaction prompt.
+    hud_prompts(p, c, ey);
+}
+
+const ROUTE_INK: Color = theme::hex(0x3f8cff);
+
+/// Where the tilted minimap draws the ground points `line` (city metres) on a plate `plate_h`
+/// high centred on `mid`: the inverse of the radar's own projection (ui.wgsl). `zoom` as in
+/// [`hud_map_view`]. `None` behind the map's camera.
+fn minimap_points(line: &[[f32; 2]], mid: [f32; 2], plate_h: f32, zoom: f32, player: [f32; 2], heading: f32) -> Vec<Option<[f32; 2]>> {
+    let (s, c) = heading.sin_cos();
+    let (sp, cp) = hud::CAM_PITCH_DEG.to_radians().sin_cos();
+    let focal = hud::FOCAL_RATIO * plate_h;
+    let (back, up) = (hud::CAM_BACK_M * zoom, hud::CAM_HEIGHT_M * zoom);
+    line.iter()
+        .map(|w| {
+            let rel = [w[0] - player[0], w[1] - player[1]];
+            let ahead = rel[0] * s - rel[1] * c;
+            let right = rel[0] * c + rel[1] * s;
+            let q = (ahead + back) / up;
+            let den = sp + q * cp;
+            let b = (cp - q * sp) / den;
+            let under = sp + b * cp;
+            (den > 1e-3 && under > 1e-3).then(|| [mid[0] + right * under / up * focal, mid[1] + b * focal])
+        })
+        .collect()
+}
+
+/// The minimap plate bottom left, with the health (and armour) bar under it.
+fn hud_minimap(p: &mut Painter, c: &mut Ctx, ex: f32, ey: f32) {
+    let vp = c.vp;
+    let hs = c.hud;
+    let (mw, mh) = hud_map_size(vp);
+    let bar_h = 6.5f32;
+    let bottom = vp.h - ey;
+    let bar_y = bottom - bar_h;
+    let map_y = bar_y - 9.0 - mh;
+    let x0 = ex;
+
+    let outer = Rect::new(x0, map_y, mw, mh);
+    p.shadow(outer, 16.0, 8.0, 18.0, rgba(2, 4, 8, 0.56));
+    p.rrect(outer, 16.0, rgba(16, 22, 32, 0.86));
+    let inner = outer.inset(3.0, 3.0, 3.0, 3.0);
+    p.rrect(inner, 13.0, hud::MAP_GROUND);
+    if let Some(m) = c.map.as_ref() {
+        p.radar(inner, 13.0, m.hud_image, 1.0);
+    }
+    p.rrect_stroke(outer, 16.0, 1.2, rgba(255, 255, 255, 0.22));
+    if let Some(route) = c.route {
+        p.set_scissor(Some(inner), [vp.w, vp.h]);
+        let line = minimap_points(&route.points, [outer.x + outer.w * 0.5, outer.y + outer.h * 0.5], mh, 1.0, hs.player, hs.heading);
+        for run in line.split(Option::is_none) {
+            let run: Vec<[f32; 2]> = run.iter().flatten().copied().collect();
+            p.polyline(&run, 6.0, false, rgba(8, 20, 46, 0.80));
+            p.polyline(&run, 3.2, false, ROUTE_INK);
+        }
+        p.set_scissor(None, [vp.w, vp.h]);
+    }
+
+    // Player luminous ivory chevron + soft copper forward glow inside minimap.
+    let f = hud::FOCAL_RATIO * mh;
+    let pitch = hud::CAM_PITCH_DEG.to_radians();
+    let below = (hud::CAM_HEIGHT_M / hud::CAM_BACK_M).atan() - pitch;
+    let marker_y = outer.y + outer.h * 0.5 + f * below.tan();
+    let mx = outer.x + outer.w * 0.5;
+    p.radial(mx, marker_y, 20.0, 20.0, &[(0.0, ds::ACCENT.alpha(0.32)), (1.0, ds::ACCENT.with_a(0.0))]);
+    arrow(p, mx, marker_y, 0.0, 9.5, theme::hex(0xfffdf8), rgba(6, 10, 16, 0.86));
+
+    hud_bars(p, hs, x0, bar_y, mw, bar_h);
+}
+
+fn hud_bars(p: &mut Painter, hs: &HudState, x0: f32, bar_y: f32, mw: f32, bar_h: f32) {
+    // Razor-thin segmented seafoam-green health bar (+ blue armor split if armour > 0) flush underneath.
+    let has_armour = hs.armour > 0.0;
+    let bw = if has_armour { (mw - 6.0) * 0.5 } else { mw };
+    for (i, (frac, col)) in [(hs.health, theme::hex(0x63d6aa)), (hs.armour, ds::ARMOUR)].into_iter().enumerate() {
+        if i == 1 && !has_armour {
+            continue;
+        }
+        let r = Rect::new(x0 + i as f32 * (bw + 6.0), bar_y, bw, bar_h);
+        p.rrect(r, bar_h * 0.5, rgba(10, 14, 21, 0.58));
+        let fw = bw * frac.clamp(0.0, 1.0);
+        if fw > 1.0 {
+            let low = i == 0 && frac < 0.25;
+            p.rrect(Rect::new(r.x, r.y, fw, bar_h), bar_h * 0.5, if low { ds::CAUTION } else { col });
+        }
+        // Crisp segment notches matching `ref_hud_driving_v2`.
+        let segs = if has_armour { 2 } else { 4 };
+        for seg in 1..segs {
+            let sx = r.x + bw * (seg as f32 / segs as f32);
+            p.rect(Rect::new(sx - 1.0, r.y - 0.5, 2.0, bar_h + 1.0), rgba(10, 14, 21, 0.82));
+        }
+    }
+}
+
+/// A hold traces the key clockwise from twelve o'clock. Measure both the
+/// straight sides and rounded corners in pixels so the speed stays constant.
+fn hold_border(p: &mut Painter, key: Rect, radius: f32, progress: f32, color: Color) {
+    let scale = key.h / 24.0;
+    let width = 2.2 * scale;
+    let offset = 3.0 * scale;
+    let expand = |d: f32| key.inset(-d, -d, -d, -d);
+    let outer = offset + width * 0.5;
+    let rim = outer + scale;
+    p.rrect_stroke(expand(rim), radius + rim, rim, rgba(8, 12, 17, 0.85));
+    p.rrect_stroke(expand(outer), radius + outer, width, color.alpha(0.22));
+    if progress <= 0.0 {
+        return;
+    }
+
+    let path = expand(offset);
+    let r = radius + offset;
+    let (x, y, right, bottom) = (path.x, path.y, path.right(), path.bottom());
+    let mid = x + path.w * 0.5;
+    let quarter = FRAC_PI_2 * r;
+    let perimeter = 2.0 * (path.w + path.h - 4.0 * r) + 4.0 * quarter;
+    let mut left = progress.min(1.0) * perimeter;
+    let sides = [
+        ([mid, y], [right - r, y], [right - r, y + r]),
+        ([right, y + r], [right, bottom - r], [right - r, bottom - r]),
+        ([right - r, bottom], [x + r, bottom], [x + r, bottom - r]),
+        ([x, bottom - r], [x, y + r], [x + r, y + r]),
+    ];
+    for (i, (a, b, center)) in sides.into_iter().enumerate() {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let length = dx.abs() + dy.abs();
+        let t = (left / length).min(1.0);
+        p.line(a, [a[0] + dx * t, a[1] + dy * t], width, color);
+        left -= length;
+        if left <= 0.0 {
+            return;
+        }
+        p.arc(center[0], center[1], r + width * 0.5, r - width * 0.5, i as f32 * FRAC_PI_2, left.min(quarter) / r, true, color);
+        left -= quarter;
+        if left <= 0.0 {
+            return;
+        }
+    }
+    p.line([x + r, y], [(x + r + left).min(mid), y], width, color);
+}
+
+/// The Clipper balance pill and the interaction prompt over the bottom edge.
+fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
+    let vp = c.vp;
+    let hs = c.hud;
+    let pl = &c.settings.player;
+    // 5. Center-Bottom Station Clipper Balance Pill (optional) & Contextual Interaction Prompt (`[F] Enter`).
+    let prompt_visible = pl.show_prompts && hs.prompt.is_some() && hs.interaction.anchor.is_none();
     if let Some(badge) = hs.clipper_badge.as_deref() {
         crate::clipper::draw_hud_clipper_badge(p, vp, ey, badge, prompt_visible);
     }
     if pl.show_prompts {
+        let dot = |p: &mut Painter, x, y| {
+            p.ellipse(x, y, 4.1, 4.1, 0.0, rgba(10, 14, 20, 0.58));
+            p.ellipse(x, y, 2.6, 2.6, 0.0, rgba(255, 255, 255, 0.96));
+        };
+        for &[u, v] in &hs.interaction.dots {
+            dot(p, u * vp.w, v * vp.h);
+        }
         if let Some((key, text)) = &hs.prompt {
+            if let Some([u, v]) = hs.interaction.anchor {
+                let (x, y) = (u * vp.w, v * vp.h);
+                let scale = (vp.h / 960.0).clamp(0.88, 1.35);
+                let ks = st(Stack::HudSans, 700, 14.0 * scale);
+                let ps = st(Stack::HudSans, 600, 16.0 * scale);
+                let h = 23.0 * scale;
+                let kt = p.text_width(key, ks);
+                let kw = (kt + 12.0).max(h);
+                let pad = if hs.interaction.hold.is_some() { 6.0 * scale } else { 0.0 };
+                let gap = 7.0 + pad;
+                let width = kw + gap + p.text_width(text, ps);
+                let left = (x - width * 0.5).clamp(5.0 + pad, (vp.w - width - 5.0).max(5.0 + pad));
+                let above = y > h + 24.0;
+                let top = if above { y - h - 17.0 } else { y + 17.0 };
+                let keycap = Rect::new(left, top, kw, h);
+                let white = theme::hex(0xfafaf8);
+                let ink = theme::hex(0x12171d);
+                p.rrect(Rect::new(x - 0.65, if above { y - 14.0 } else { y }, 1.3, 14.0), 0.5, white.alpha(0.8));
+                dot(p, x, y);
+                p.shadow(Rect::new(left, top, width, h), 6.0, 2.0, 10.0, ink.alpha(0.55));
+                p.rrect(keycap, 4.0, white);
+                if let Some(progress) = hs.interaction.hold {
+                    hold_border(p, keycap, 4.0, progress, white);
+                }
+                let kb = p.text.baseline(ks, top + (h - ks.size * 1.1) * 0.5, 1.1);
+                p.text(left + (kw - kt) * 0.5, kb, key, ks, ink);
+                let pb = p.text.baseline(ps, top + (h - ps.size * 1.1) * 0.5, 1.1);
+                p.text_shadowed(keycap.right() + gap, pb, text, ps, white, 0.95);
+                return;
+            }
             let ps = st(Stack::HudSans, 600, c.len(hud::FS_PROMPT)).tracking(0.06).upper();
             let ks = st(Stack::HudMono, 700, 12.0);
             let kw = (p.text_width(key, ks) + 14.0).max(24.0);
@@ -3201,6 +3454,9 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
             let kt = p.text_width(key, ks);
             let kb = p.text.baseline(ks, kr.y + (kh - ks.size * 1.1) * 0.5, 1.1);
             p.text(kr.x + (kw - kt) * 0.5, kb, key, ks, ds::ACCENT_BRIGHT);
+            if let Some(progress) = hs.interaction.hold {
+                hold_border(p, kr, 5.0, progress, ds::ACCENT_BRIGHT);
+            }
             let pb = p.text.baseline(ps, r.y + (ph - ps.size * 1.15) * 0.5, 1.15);
             p.text(kr.right() + 12.0, pb, text, ps, theme::hex(0xf6f4ef));
         }
@@ -3245,7 +3501,7 @@ pub(crate) fn devlogs_overlay(p: &mut Painter, c: &mut Ctx) {
     let ex = c.len(Len::Clamp(theme::px(14.0), theme::vw(1.4), theme::px(24.0)));
     let ey = c.len(Len::Clamp(theme::px(14.0), theme::vh(1.8), theme::px(24.0)));
     // Sit cleanly beneath the top-center compass ribbon when HUD chrome is shown so long lines stay wide and never collide.
-    let top_y = if c.screen == Screen::Hud && c.chrome && c.settings.player.show_compass {
+    let top_y = if c.screen == Screen::Hud && c.chrome && !c.context_hud && c.settings.player.show_compass {
         ey + 78.0
     } else {
         ey
@@ -3258,8 +3514,8 @@ pub(crate) fn devlogs_overlay(p: &mut Painter, c: &mut Ctx) {
     let line_h = 15.0f32;
 
     // Leave room at the bottom for the minimap when in HUD mode.
-    let (_, map_h) = hud_map_size(vp);
-    let bottom_guard = if c.screen == Screen::Hud && c.chrome && c.settings.player.show_minimap {
+    let map_h = if eo_data::drive_next::on("car-hud") { car_gauge::size(vp) } else { hud_map_size(vp).1 };
+    let bottom_guard = if c.screen == Screen::Hud && c.chrome && c.minimap {
         map_h + ey + 34.0
     } else {
         ey + 18.0
@@ -3361,6 +3617,14 @@ pub(crate) fn devlogs_overlay(p: &mut Painter, c: &mut Ctx) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn pause_time_uses_game_minutes_and_wraps_at_midnight() {
+        assert_eq!(game_time(0.0), "12:00 AM");
+        assert_eq!(game_time(12.0), "12:00 PM");
+        assert_eq!(game_time(17.58), "5:34 PM");
+        assert_eq!(game_time(24.0), "12:00 AM");
+    }
+
     /// (`PLAY_TEXT_HALO`, eo-app `--play-hud`) The halo's alpha is derived, not chosen: at the
     /// line box's corner the clock's and the street line's text keep WCAG 2.2's 4.5:1 over
     /// pure white, in linear light and on sRGB-encoded values; 1 % less alpha would not.
@@ -3384,6 +3648,22 @@ mod tests {
             assert!(ratio(t, encoded) >= WCAG_TEXT_MIN, "sRGB blend: {:.2}:1", ratio(t, encoded));
             assert!(ratio(t, h.surround_luminance(text, 1.0, cov * 0.99)) < WCAG_TEXT_MIN, "the alpha is the least, not a margin");
         }
+    }
+
+    #[test]
+    fn the_minimap_draws_the_way_where_the_radar_shows_the_ground() {
+        // the car itself sits where the chevron is drawn
+        let h = 200.0;
+        let pts = minimap_points(&[[10.0, 20.0], [10.0, -40.0], [40.0, 20.0]], [0.0, 0.0], h, 1.0, [10.0, 20.0], 0.0);
+        let below = (hud::CAM_HEIGHT_M / hud::CAM_BACK_M).atan() - hud::CAM_PITCH_DEG.to_radians();
+        let car = pts[0].unwrap();
+        assert!(car[0].abs() < 1e-3 && (car[1] - hud::FOCAL_RATIO * h * below.tan()).abs() < 0.1, "{car:?}");
+        assert!(pts[1].unwrap()[1] < car[1], "north is up");
+        assert!(pts[2].unwrap()[0] > 0.0, "east is right");
+        // looking further, the car keeps its place and the way ahead draws in toward it
+        let far = minimap_points(&[[10.0, 20.0], [10.0, -40.0]], [0.0, 0.0], h, 1.5, [10.0, 20.0], 0.0);
+        assert!((far[0].unwrap()[1] - car[1]).abs() < 0.1);
+        assert!(far[1].unwrap()[1] > pts[1].unwrap()[1]);
     }
 
     #[test]

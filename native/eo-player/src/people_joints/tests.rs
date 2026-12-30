@@ -297,11 +297,25 @@ fn struck_joints_hold_at_a_corner_a_kerb_and_a_van() {
 /// goes into the car.
 #[test]
 fn struck_joints_keep_their_range_from_all_sides() {
+    check_angles(0.0);
+}
+
+/// Small changes in heading can reverse the order of ground and arm contact.
+/// Hold each set of 72 strikes to the same limits, including the worst landing.
+#[test]
+fn struck_joints_keep_their_range_between_compass_points() {
+    for radians in [1e-6, 1e-5, 0.001, 0.01, 0.05] {
+        check_angles(radians);
+        check_angles(-radians);
+    }
+}
+
+fn check_angles(delta: f32) {
     let mut worst = Vec::new();
     for kmh in [20.0, 40.0, 60.0] {
         for eighth in 0..8 {
             for off in [-0.5, 0.0, 0.5] {
-                let heading = eighth as f32 * std::f32::consts::FRAC_PI_4;
+                let heading = eighth as f32 * std::f32::consts::FRAC_PI_4 + delta;
                 let seen = Scene::new(VehicleModel::Sedan, heading, off).strike(kmh, (1.0, 0.0), 2.5);
                 let f = fall(format!("{kmh} km/h, facing {:.0} deg, {off} m off", heading.to_degrees()), &seen, STANDS, 2.5);
                 worst.push([f.past.0, f.over, f.inside.0]);
@@ -314,7 +328,7 @@ fn struck_joints_keep_their_range_from_all_sides() {
         all.sort_by(f32::total_cmp);
         [all[all.len() / 2], all[all.len() * 9 / 10], all[all.len() - 1]]
     });
-    println!("{} strikes: past a range by {past:.1?} deg, by more than 8 for {over:.3?} s, inside the car {inside:.3?} m", worst.len());
+    println!("{} strikes at offset {delta} rad: past a range by {past:.1?} deg, by more than 8 for {over:.3?} s, inside the car {inside:.3?} m", worst.len());
     assert!(past[0] < 8.0 && past[1] < 20.0 && past[2] < PEAK && over[2] < STAYS && inside[1] < 0.05 && inside[2] < 0.12);
 }
 

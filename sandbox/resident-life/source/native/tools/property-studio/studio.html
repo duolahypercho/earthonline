@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Property studio · Earth Online</title>
+<style>/*CSS*/</style></head>
+<body>
+<header><div class="wrap top">
+ <div class="brand"><svg viewBox="0 0 34 34" width="34" height="34" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.55"><circle cx="17" cy="17" r="15"/><ellipse cx="17" cy="17" rx="7.25" ry="15"/><path d="M2 17H32M5 8Q17 14 29 8M5 26Q17 20 29 26"/></svg><span>Earth Online</span><small>NPC sandbox</small></div>
+ <div class="toolbar"><button id="undo" data-testid="undo" title="Undo the last saved edit" disabled>↶&nbsp; Undo</button>
+ <label class="button file">Import<input id="import" data-testid="import" type="file" accept="application/json,.json"></label>
+ <button id="export" data-testid="export">Export JSON&nbsp; ↓</button><button id="publish" class="solid" data-testid="publish" hidden>Save to sandbox</button></div>
+</div></header>
+<main class="wrap">
+<div class="intro"><div><p class="eyebrow" id="world"></p><h1>Property studio</h1></div><p id="description">Assign homes and workplaces, control access and define what residents can do with each object.</p></div>
+<div class="workspace">
+<section class="canvas" aria-label="Building and floor">
+ <div class="pick">
+ <label class="wide">Building<select id="building" data-testid="building"></select></label>
+ <label>Floor<select id="level" data-testid="level"></select></label>
+ <label>Room or area<select id="room" data-testid="room"></select></label>
+ <label>Object<select id="object" data-testid="object"></select></label>
+ <label id="partrow" hidden>Moving part<select id="part" data-testid="part"></select></label>
+ </div>
+ <div class="diagram">
+  <div class="diagramhead"><div><span class="eyebrow" id="floortop">Floor plan</span><h2 id="floorname"></h2></div><div id="floorbuttons" aria-label="View a floor" role="group"></div></div>
+  <div id="plan"></div>
+  <div id="source"></div>
+ </div>
+ <div class="verify">
+  <p class="eyebrow">Access preview</p>
+  <div class="pair"><label>Resident<select id="actor" data-testid="actor"></select></label><label>Action<select id="check-action" data-testid="check-action"></select></label></div>
+  <div id="decision" role="status" data-testid="decision"><strong>Choose a resident</strong></div>
+  <p class="note">This checks permissions against the inventory. The game checks the route, contact, available hands and load when the action starts.</p>
+ </div>
+</section>
+<aside>
+<section class="editor">
+ <div id="trail" class="trail"></div>
+ <div class="selected"><div><p class="eyebrow" id="type"></p><h2 id="target"></h2></div><span id="edited"></span></div>
+ <div class="asset" id="asset"></div>
+ <div class="form">
+  <label>Category<input type="text" id="category" placeholder="Use the source type" maxlength="80"></label>
+  <div class="pair"><label>Owner<select id="owner" data-testid="owner"></select></label>
+  <label>Access<select id="access" data-testid="access"><option value="inherit">Inherit</option><option value="private">Private</option><option value="public">Public</option><option value="locked">Locked</option></select></label></div>
+  <p class="note" id="policy-help"></p>
+  <div id="grants"></div>
+ </div>
+ <section class="actions">
+  <h3>Allowed actions</h3>
+  <div id="actions"></div>
+  <div id="portable" hidden>
+   <div class="pair">
+    <label>Mass in kg<input type="number" data-testid="mass" id="mass" min="0.001" max="200" step="any" placeholder="Required"></label>
+    <label>Hands<select data-testid="hands" id="hands"><option value="1">One</option><option value="2">Two</option></select></label>
+   </div>
+   <p class="note">Grip point in metres from the object's local origin</p>
+   <div class="axes">
+    <label>X<input type="number" data-testid="grip-x" id="grip-x" min="-10" max="10" step="any" placeholder="m"></label>
+    <label>Y<input type="number" data-testid="grip-y" id="grip-y" min="-10" max="10" step="any" placeholder="m"></label>
+    <label>Z<input type="number" data-testid="grip-z" id="grip-z" min="-10" max="10" step="any" placeholder="m"></label>
+   </div>
+   <p id="carry-note" class="warning"></p>
+  </div>
+  <p class="note" id="action-help"></p>
+ </section>
+ <div class="commands"><button id="save" class="solid" data-testid="save">Save tag</button><button id="remove" disabled>Remove tag</button></div>
+ <div id="status" data-testid="status" role="status" aria-live="polite"></div>
+</section>
+<section class="list"><div class="title-row"><h3>Saved tags</h3><span id="total">0</span></div>
+ <div id="saved"></div>
+</section>
+</aside>
+</div>
+<details class="about"><summary>Sources and limits</summary><div id="limits"></div></details>
+</main>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>/*PLAN*/</script>
+<script>/*EDITOR*/</script>
+</body></html>

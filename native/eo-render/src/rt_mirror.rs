@@ -47,7 +47,8 @@ const PROBE_AT: usize = 16;
 /// reflections in front of them read as flat black glass.
 fn launched_in(args: &[String]) -> bool {
     crate::facade::given_switch(args, "--car-sharp-reflections", "--no-car-sharp-reflections")
-        .unwrap_or_else(|| crate::facade::last_switch(args, "--car-full", "--no-car-full"))
+        .or_else(|| crate::facade::given_switch(args, "--car-full", "--no-car-full"))
+        .unwrap_or_else(|| crate::facade::last_switch(args, "--surface-optics", "--no-surface-optics"))
 }
 
 #[cfg(test)]
@@ -144,6 +145,14 @@ pub(super) fn guard(mut body: String) -> String {
 
 const PASS_SKIP: &str = "    if (rm.limits.w != 0u) { past = rm_own_shell(world, n, o, l); }\n    o += l * past;\n    let hit = rt_hit(o, l, 0.0, rr.fwd.w);\n";
 const PASS_LATE: &str = "    if (rm.limits.w == 1u) { past = rm_own_shell(world, n, o, l); }\n    o += l * past;\n    var hit = rt_hit(o, l, 0.0, rr.fwd.w);\n    if (rm.limits.w == 2u && hit.hit && hit.t <= RM_SHELL_REACH) {\n        past = rm_own_shell(world, n, o, l);\n        if (past > 0.0) { o += l * past; hit = rt_hit(o, l, 0.0, rr.fwd.w); }\n    }\n";
+
+/// A car's lamp is listed inside its own body (rt_dynamic_lights.rs: 2.05 m ahead of its middle,
+/// 2.10 behind), and the segment to it ends 2 cm short: the body hid every car's own light from
+/// what a mirror ray met. In this pass's module alone the segment ends up to 0.6 m short.
+const SEGMENT_END: &str = "dist - min(0.02, 0.05 * dist)";
+fn lamps_outside_their_cars(source: String) -> String {
+    source.replacen(SEGMENT_END, "dist - min(0.6, 0.2 * dist)", 1)
+}
 
 /// The mirror pass's own code, after the reflection's.
 pub(crate) fn pass() -> String {
@@ -278,7 +287,7 @@ impl Mirror {
             }
             d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rt-mirror-bgl"), entries: &entries })
         });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_mirror.wgsl"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rt_mirror.wgsl"), source: wgpu::ShaderSource::Wgsl(lamps_outside_their_cars(source).into()) });
         let kernels = [("rm_measure", 0), ("rm_reach", 0), ("rm_list", 0), ("rm_dispatch", 0), ("rm_trace", 1)].map(|(name, own): (&str, usize)| {
             let mut groups = vec![Some(scene.bind_group_layout()), Some(frame), Some(&layouts[own])];
             if let Some(cache) = cache { groups.push(Some(cache)); }

@@ -106,11 +106,13 @@ const AG_FLAG_INCIDENT_SMOKE: u32 = 2048u;
 const AG_FLAG_INCIDENT_DEBRIS: u32 = 4096u;
 const AG_FLAG_EMERGENCY_STROBE: u32 = 8192u;
 const AG_FLAG_PARKED: u32 = 16384u;
+const AG_CAR_EMPTY: u32 = 16386u; // eo_agents::CAR_EMPTY: nobody in it, its lamps and displays dark
 const AG_FLAG_HORN: u32 = 32768u;
 const AG_CABIN_CLIP: u32 = 259u;
 const AG_RIDING_CLIP: u32 = 515u;
 const AG_MOUNTING_BICYCLE_CLIP: u32 = 771u;
 const AG_PLAYER: u32 = 65536u;
+const AG_CABIN_WIDE: u32 = 128u; // eo_agents::AGENT_CABIN_WIDE, on a car's occupant and the player's driver only
 const AG_BLINK_ON: u32 = 131072u;
 // eo-agents AGENT_CORRIDOR: a corridor vehicle, drawn as its box rung past
 // the box tier's radius out to the frustum's far plane.

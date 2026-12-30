@@ -128,6 +128,8 @@ fn every_module(what: &str) {
                     } else {
                         let rays = crate::agents::car_rt_glass_source(&src).expect("the windows' splice point");
                         assert_eq!(rays.contains("ag_dg_open = select(1.0, ag_dg_saw("), day, "{what}: the windows' rays");
+                        // seen from inside its car a pane mirrors the dark cabin: no ray, no open sky
+                        assert_eq!(rays.contains("ag_dg_open *= 0.0;"), day, "{what}: the pane from inside");
                         check(&format!("{what} window rays"), &rays);
                         let rays = with_shader_features(market, || crate::agents::car_rt_glass_source(&src)).expect("the windows' splice point");
                         assert!(rays.contains("= lk_interior_diffuser_d2("), "{what}: the market's lamps");
@@ -135,6 +137,41 @@ fn every_module(what: &str) {
                     }
                 });
             });
+        });
+    });
+}
+
+/// (`--car-surfaces`) Off, the cars' module is its text without the switch's blocks; on, every
+/// module the cars are drawn with compiles, one sample in place of the old noise.
+#[test]
+fn car_surfaces_compile_in_every_module() {
+    const OURS: [&str; 1] = ["// sf:CAR_SURFACES"];
+    let raw = crate::wgsl!("agents_draw.wgsl");
+    let bare = without(raw, &OURS);
+    assert!(raw.contains("ag_car_surface(") && !bare.contains("ag_car_surface("));
+    assert!(!crate::car_surfaces::car_surfaces(), "off by default");
+    let jobs: Vec<(u32, bool)> = [0, ALL].into_iter().flat_map(|b| [(b, true), (b, false)]).collect();
+    spread(&jobs, |&(bits, cars)| {
+        let now = module(bits, cars, features(false));
+        assert!(now == module_of(&bare, bits, cars, features(false)), "{} cars {cars}: off changes the text", name(bits));
+        assert!(!now.contains("ag_sf_"), "{}: off leaves it out", name(bits));
+        crate::car_surfaces::with_car_surfaces(true, || {
+            let src = module(bits, cars, features(false));
+            assert!(src.contains("ag_car_surface(g, in.sf_rest, d.px)") && src.contains("fn ag_sf_per_m("), "{}", name(bits));
+            assert!(!src.contains("st_noise(surface_uv * 520.)") && !src.contains("let creases = abs(st_noise"), "{}: the old grain", name(bits));
+            check(&format!("surfaces {}, cars {cars}", name(bits)), &src);
+        });
+    });
+    crate::car_surfaces::with_car_surfaces(true, || {
+        let role = |r: u32| 1u32 << (Kinds::ROLES + r);
+        let kinds = Kinds(Kinds::PAINT | Kinds::LAMP | Kinds::OPAQUE | role(0) | role(3) | role(4) | role(5) | role(7) | role(8) | role(9) | role(12));
+        let (src, _) = specialise(&module(0, true, features(true)), kinds).expect("specialised");
+        check("surfaces opaque", &src);
+        with_shader_features(features(true), || {
+            let traced = crate::agents::car_rt_source(&src).expect("the --car-rt splice points");
+            check("surfaces traced", &traced);
+            let (input, shade) = crate::car_wear::receiver_entry();
+            check("surfaces receiver", &crate::agents::opaque_receiver_source(&src, input, shade));
         });
     });
 }
@@ -246,7 +283,7 @@ fn a_white_fleet_car_keeps_its_own_finish() {
     assert_eq!(run(3, -5.0), (0, vec![0.45, 0.0, 0.0, -5.0]), "a paint of another family: as it was");
     // and the paint's own rule reads both, whatever the colour
     let text = crate::wgsl!("agents_draw.wgsl");
-    assert!(text.contains("let custom_paint = (family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl;") && text.contains("let finish = max(1u, ag_paint_finish);"));
+    assert!(text.contains("let custom_paint = !works && ((family == 1. && (base.flags & AG_M_PAINT) != 0u) || body_vinyl);") && text.contains("let finish = max(1u, ag_paint_finish);"));
 }
 
 /// A cabin behind glass that passes 0.73 and 0.2 of the light: its sky and lamps by the windows'
@@ -345,6 +382,8 @@ fn a_cabins_receiver_is_scaled_as_its_colour() {
     // after the colour's own scale, before anything is added to it
     let scale = src.find("(c.rgb - cg_fog) * car.cg").unwrap();
     let keep = src.find("ag_receiver_scale(max(car.cg").unwrap();
+    // a mirror's glass gives the rays its whole reflection, after the cabin's scale
+    assert!(src[keep..].contains("if (ag_silver.x > 0.0) { rtg_d = vec4<f32>(ag_silver * (1.0 - lk_fog_out), rtg_d.a); }"));
     assert!(scale < keep && keep < src[scale..].find("cg_direct * cg_sun").unwrap() + scale);
 
     // a shaded seat under a blue sky: a cabin's traced light is a tenth of the map's
@@ -400,7 +439,7 @@ fn a_cabin_keeps_its_windows_light_from_the_traced_passes() {
     let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what}"));
     assert!(at("ag_dg_in = lit.z;") < at("ag_dg_in = select(ag_dg_in, 1.0, in.glass_pane == 8u);"), "every part marked as in the cabin, whatever it is made of");
     assert!(at("(c.rgb - cg_fog) * car.cg") < at("car.cg = ag_dg_traced(car.cg);") && at("car.cg = ag_dg_traced(car.cg);") < at("// CAR_RECEIVER_KEEP"));
-    assert!(at("seat_lit * seat.x") < at("seat = vec3<f32>(0.0, seat.x + seat.y, 1.0);") && at("seat = vec3<f32>(0.0") < at("// SEAT_RECEIVER_KEEP"));
+    assert!(at("ag_dg_person(lit_g, c.rgb") < at("seat = vec3<f32>(1.0 - in_cabin, in_cabin * (share.x + share.y), 1.0);") && at("seat = vec3<f32>(1.0 - in_cabin") < at("// SEAT_RECEIVER_KEEP"));
 }
 
 /// Where the shader gives a cabin's materials their look.
@@ -410,6 +449,77 @@ fn at_role(text: &str) -> usize {
 
 /// From a seat no pane stands between the eye and the dash: the glass colours its light once, on
 /// the way in; from the street twice.
+/// `--seated-light` beside the cars' switches: the cars' and the mixed module still validate,
+/// with the day glass and without it, and the person's light is in them once.
+#[test]
+fn the_seat_light_validates_in_the_cars_and_mixed_modules() {
+    for (day, cars) in [(false, false), (true, false), (false, true), (true, true)] {
+        let src = crate::agents::with_seated_light(true, || with_car_look(day, false, || module(if day { ALL } else { 0 }, cars, features(false))));
+        assert_eq!(src.matches("fn ag_dg_person(").count(), 1, "day {day} cars {cars}");
+        assert_eq!(src.matches("const AG_DG_SEAT_T").count(), 1, "day {day} cars {cars}");
+        crate::cache_visibility_test::validate(&src);
+    }
+}
+
+/// (car-glass/cabin/light seat_sky) A black dash in full shade, seen by its driver beside a sunlit
+/// street: the sky through the windscreen lies on it as matte light and as sheen, a footwell keeps
+/// its dark, and what mirrors a seat or a door has no sheen of the sky.
+#[test]
+fn a_shaded_dash_shows_what_its_windows_give_it() {
+    let src = crate::agents::with_seated_light(true, || with_car_look(true, true, || module(0, true, features(true))));
+    let mut s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
+    s.stub("ag_cg_frame", V::vec(&[0.0, 1.4, 1.0, 0.95]));
+    s.stub("lk_sh", V::vec(&[0.0; 3]));
+    s.stub("lk_phys", V::F(0.0));
+    let put = |of: V, k: usize, v: V| {
+        let V::L(mut l) = of else { unreachable!() };
+        l[k] = v;
+        V::L(l)
+    };
+    let wheel = |x: f32, z: f32| V::vec(&[x, 0.33, z, 0.0]);
+    let model = put(s.zeros("AgModel"), s.member("AgModel", "wheel"), V::L(vec![wheel(0.78, 1.4), wheel(-0.78, 1.4), wheel(0.78, -1.4), wheel(-0.78, -1.4)]));
+    s.store(&s.global("ag_models"), V::L(vec![model]));
+    // (measured in play, sunny 10:30: the sky lobe up 0.85, 1.02, 1.40; the street's taken warm)
+    let mut look = s.zeros("Look");
+    for (name, v) in [("hemi_sky", [0.85, 1.02, 1.40, 1.0]), ("hemi_ground", [0.34, 0.30, 0.26, 1.0])] {
+        look = put(look, s.member("Look", name), V::vec(&v));
+    }
+    s.store(&s.global("look"), look);
+    let agent = put(s.zeros("AgAgent"), s.member("AgAgent", "rot"), V::vec(&[0.0, 0.0, 0.0, 1.0]));
+    let eye = glam::Vec3::new(0.37, 1.18, -0.25);
+    let lum = |c: Vec<f32>| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    // the light a part at `p` facing `n` gives back to the driver, matte and with its sheen
+    let part = |p: [f32; 3], n: [f32; 3], albedo: f32, rough: f32| {
+        let n = glam::Vec3::from(n).normalize();
+        let v = (eye - glam::Vec3::from(p)).normalize();
+        let fields = [("albedo", V::vec(&[albedo; 3])), ("n", V::vec(&n.to_array())), ("ao", V::F(1.0)), ("rough", V::F(rough))];
+        let surface = fields.into_iter().fold(s.zeros("Surface"), |f, (k, v)| put(f, s.member("Surface", k), v));
+        let mut g = s.zeros("AgSurf");
+        for (name, v) in [("s", surface), ("n", V::vec(&n.to_array())), ("v", V::vec(&v.to_array()))] {
+            g = put(g, s.member("AgSurf", name), v);
+        }
+        let vis = s.call("ag_dg_windows", vec![V::vec(&p), V::vec(&n.to_array()), V::U(0)]).unwrap().f();
+        let all = lum(s.call("ag_dg_through", vec![g, V::vec(&p), V::F(vis), agent.clone()]).unwrap().floats());
+        let r = v.reject_from(n) * -1.0 + n * v.dot(n);
+        let out = s.call("ag_dg_leaves", vec![V::vec(&p), V::vec(&r.to_array()), V::F(rough), V::U(0)]).unwrap().f();
+        (all, out, vis)
+    };
+    let top = part([0.0, 0.93, 0.62], [0.0, 1.0, 0.1], 0.045, 0.68);
+    let face = part([-0.2, 0.78, 0.42], [0.0, 0.25, -1.0], 0.045, 0.68);
+    let door = part([0.7, 0.75, 0.0], [-1.0, 0.1, 0.0], 0.045, 0.6);
+    let foot = part([0.37, 0.25, 0.5], [0.0, 1.0, 0.0], 0.045, 0.9);
+    let roof = part([0.2, 1.38, 0.3], [0.0, -1.0, 0.0], 0.045, 0.86);
+    println!("light back to the driver, of the glass and vis: top {top:?} face {face:?} door {door:?} foot {foot:?} roof {roof:?}");
+    // (scene units the play view shows as about 25 to 90 of 255: 0.0014 as 11, 0.076 as 113)
+    let lift = s.named("AG_CG_SEAT_LIFT").f();
+    assert!((0.006..0.05).contains(&(top.0 * lift)), "a dash top: {top:?}");
+    assert!(top.1 > 0.6 && top.0 > 2.0 * face.0, "the sky's sheen lies on the top: {top:?} {face:?}");
+    assert!(face.1 < 0.2 && door.1 < 0.2 && foot.1 < 0.1, "no sky where a seat, a door or the dash is mirrored: {face:?} {door:?} {foot:?}");
+    assert!((0.0008..0.008).contains(&(face.0 * lift)) && (0.0008..0.008).contains(&(door.0 * lift)), "a face and a door still read: {face:?} {door:?}");
+    // (a lining is seen at a low angle too, and mirrors the street ahead)
+    assert!(roof.0 < 0.3 * top.0 && foot.0 < 0.15 * top.0, "a lining and a footwell keep their dark: {roof:?} {foot:?}");
+}
+
 #[test]
 fn a_cabin_seen_from_its_seat_is_tinted_once() {
     let mut s = shader(&[]);
@@ -447,11 +557,16 @@ fn a_cabin_seen_from_its_seat_is_tinted_once() {
         assert!((twice[k] - once[k] * once[k] / lum(&once)).abs() < 2e-3, "seen through the glass again: {twice:?}");
     }
     let text = crate::wgsl!("agents_draw.wgsl");
-    assert!(text.contains("ag_cf_cabin = select(AG_CF_CABIN, AG_CF_GLASS_T, ag_cg_eye_inside(a));") && text.contains("(o.rgb - ff) * ag_cf_cabin + ff"));
+    // (from a seat its dimming alone, no colour: the street through it has none of ours either)
+    assert!(text.contains("ag_cf_cabin = select(AG_CF_CABIN, vec3<f32>(dot(AG_CF_GLASS_T, vec3<f32>(0.2126, 0.7152, 0.0722))), ag_cg_eye_inside(a));") && text.contains("(o.rgb - ff) * ag_cf_cabin + ff"));
     assert!(!text.contains("* AG_CF_CABIN"), "every use by the eye's place");
     // the model's own cabin colours: a dial's white marks, a pale headlining
     let cabin = &text[at_role(text)..];
-    assert!(!cabin[..cabin.find("k.fx.y = 1.0;").unwrap()].contains("s.albedo ="), "no colour of ours over the model's");
+    let cabin = &cabin[..cabin.find("k.fx.y = 1.0;").unwrap()];
+    // (a drawn dial's face and the live screen are pictures of their own, not a colour of ours)
+    let drawn = ["vec3f(0.006), vec3f(0.72), marks.x", "s.albedo = vec3f(0.01);"];
+    let over: Vec<_> = cabin.lines().filter(|l| (l.contains("s.albedo =") || l.contains("s.albedo *=")) && !drawn.iter().any(|d| l.contains(d))).collect();
+    assert!(over.is_empty(), "no colour of ours over the model's: {over:?}");
 }
 
 /// A ray that meets a rear lens sees the lamp the eye sees: its day and night values, its red and

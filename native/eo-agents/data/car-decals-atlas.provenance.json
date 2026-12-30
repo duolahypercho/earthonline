@@ -1,6 +1,6 @@
 {
  "step": "CM9 (Docs/CAR-MATERIALS-PLAN.md)",
- "date": "2026-12-25",
+ "date": "2026-12-25", "rechecked": "2026-12-27: car-decals.json changed two shares only (which vans carry lettering), nothing the art is drawn from; make_art.py --check finds the art as it was drawn, so the atlas stands",
  "generator": "none: every texel is rasterised by build_atlas.py from the SVGs in scripts/assets/car-decals/art, which make_art.py and parcel_brands.py draw from car-decals.json with the stroke fonts in glyphs.py and parcel_letters.py; no image generator, font file, photograph or tracing",
  "licence": "Earth Online's own artwork, under the repository's licence",
  "tools": {
@@ -8,7 +8,7 @@
   "numpy": "2.5.5"
  },
  "inputs": {
-  "native/eo-agents/data/car-decals.json": "2b2058a5607395b4f1399495ec7579cfe5fee9031b46b95de799fedd8ce567e3",
+  "native/eo-agents/data/car-decals.json": "20949ae2f5879ff1ed1b163284a30fa4e2aaa089637c6bcb1d2fe54dfe2b2515",
   "scripts/assets/car-decals/make_art.py": "eb69c8cead8bf714cdd5f644de2a5b1207b8c79fc23258062565f9b037209d76",
   "scripts/assets/car-decals/glyphs.py": "ad532ede5ebb802a66e9d0bf084121cd526a6d41852bf77ef673efef5eb0d285",
   "scripts/assets/car-decals/parcel_brands.py": "03e443b0c93e80dd1c59e9c990fe8d646c13addd120faaf05ef75793da35db12",

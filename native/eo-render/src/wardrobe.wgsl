@@ -223,7 +223,7 @@ fn resident_dye(base: vec3f, code: u32, uv: vec2f) -> vec3f {
     if (code == 0u || !(garment || sleeve)) { return base; }
 
     let slot = code & 15u;
-    var swatch = CLOSET_TOP[slot];
+    var swatch = select(CLOSET_TOP[slot], CLOSET_CITY_TOP[slot], CLOSET_CITY);
     if (slot == 14u) {
         // The fitted tops use the pattern bits for a plain saddle dye.
         // Spread the midtone from pale camel to dark coffee so two
@@ -232,7 +232,8 @@ fn resident_dye(base: vec3f, code: u32, uv: vec2f) -> vec3f {
         swatch = mix(vec3f(0.485, 0.334, 0.146), vec3f(0.117, 0.061, 0.046), shade);
     }
     let top = swatch * (0.64 + 0.05 * f32((code >> 4u) & 15u));
-    let lower = CLOSET_BOTTOM[(code >> 8u) & 7u] * (0.62 + 0.056 * f32((code >> 11u) & 15u));
+    let leg = (code >> 8u) & 7u;
+    let lower = select(CLOSET_BOTTOM[leg], CLOSET_CITY_BOTTOM[leg], CLOSET_CITY) * (0.62 + 0.056 * f32((code >> 11u) & 15u));
     let dye = select(top, lower, garment && uv.x >= 0.75);
     // Compress the spread of the authored swatch values while retaining
     // local thread contrast, including on the lighter sleeve panels.

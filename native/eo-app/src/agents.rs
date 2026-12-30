@@ -47,10 +47,12 @@
 mod corridor;
 mod takeover;
 mod paint;
+pub(crate) mod car_parts;
 mod garage;
 pub(crate) mod live_paint;
 pub(crate) mod bus_livery;
 mod dents;
+pub(crate) mod parked;
 mod struck;
 pub(crate) mod one_car;
 mod vehicle_ground_evidence;
@@ -470,6 +472,12 @@ fn should_clear_lens_agent(
     (a.pos[0] - focus[0] as f32).hypot(a.pos[2] - focus[1] as f32) < r
 }
 
+/// Behind a driver, what the mirrors' rays reach (rt_mirror.rs: 45 m). A car there is seen: with
+/// its lamps taken it stood black in the mirror, with no light on the road and no red tail lamps.
+fn seen_in_mirrors(fwd_d: f64, lat: f64) -> bool {
+    (-45.0..-3.0).contains(&fwd_d) && lat <= 16.0
+}
+
 /// (`--corridor-plaza-arch`, dusk/night) Suppress automotive headlamp emission (`FLAG_PARKED`) on
 /// bicycles and on strictly off-frustum behind-camera / far-side-street vehicles whose 45 m
 /// headlamp spheres do not enter the visible forward view cone. This prevents dozens of unseen
@@ -503,7 +511,7 @@ fn publish_buses(lib: &Library, agents: &[GpuAgent], [x, z]: [f64; 2], hour: f64
     eo_render::room_base::set_moving_lamps("buses", lamps);
 }
 
-fn suppress_offscreen_vehicle_headlights(agents: &mut [GpuAgent], focus: [f64; 3], lib: Option<&Library>) {
+fn suppress_offscreen_vehicle_headlights(agents: &mut [GpuAgent], focus: [f64; 3], lib: Option<&Library>, mirrors: bool) {
     let Some(l) = lib else { return };
     let (cam_fx, cam_fz) = focus[2].sin_cos();
     let bike_model = l.meta.bicycle.as_ref().map(|b| b.index);
@@ -523,7 +531,7 @@ fn suppress_offscreen_vehicle_headlights(agents: &mut [GpuAgent], focus: [f64; 3
         let fwd_d = dx * cam_fx + dz * cam_fz;
         let lat = (dx * cam_fz - dz * cam_fx).abs();
         let in_front_cone = fwd_d >= -3.0 && lat <= fwd_d.max(0.0) * 0.85 + 10.0;
-        if in_front_cone {
+        if in_front_cone || (mirrors && seen_in_mirrors(fwd_d, lat)) {
             continue;
         }
         let car_fwd3 = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
@@ -2849,8 +2857,7 @@ impl TrafficModels {
         // This contact fleet only simulates motor vehicles. An exposed bicycle
         // must never be promoted to a full-size car at close distance.
         if kind == eo_sim::output::KIND_BICYCLE && lib.meta.bicycle.is_some() { return None; }
-        let (body, model) = hint
-            .body_name()
+        let (body, model) = AgentsJs::hinted(hint.body_name())
             .and_then(|name| lib.model(name).map(|m| (name, m)))
             .or_else(|| lib.traffic_model(&self.catalog, SEED_INT, entity, kind))?;
         let chassis = match self.chassis.get(model as usize).copied().flatten() {
@@ -3108,9 +3115,21 @@ fn nearest_npc_in_slots(
     pos: Vec3,
     max_m: f32,
 ) -> Option<(u32, Vec3, f32)> {
+    npcs_in_slots(walker_slots, physical_walkers, drawn, pos, max_m)
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(d, _, id, wpos)| (id, wpos, d))
+}
+
+fn npcs_in_slots(
+    walker_slots: &[eo_agents::feed::WalkerSlot],
+    physical_walkers: &std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>,
+    drawn: &[GpuAgent],
+    pos: Vec3,
+    max_m: f32,
+) -> impl Iterator<Item = (f32, u64, u32, Vec3)> {
     walker_slots
         .iter()
-        .filter_map(|slot| {
+        .filter_map(move |slot| {
             if slot.id >> 63 != 0 {
                 return None;
             }
@@ -3125,8 +3144,6 @@ fn nearest_npc_in_slots(
             let d = (wpos.x - pos.x).hypot(wpos.z - pos.z);
             (d <= max_m).then_some((d, slot.id, (slot.id & 0xffff_ffff) as u32, wpos))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-        .map(|(d, _, id, wpos)| (id, wpos, d))
 }
 
 /// Pure helper for `AgentRuntime::nearest_occupied_traffic_car_within` (moving or stopped regional
@@ -3301,6 +3318,11 @@ pub struct AgentRuntime {
     rail_anchors: Arc<Vec<eo_sim::activities::Attachment>>,
     traffic_obstacle: Option<TrafficObstacle>,
     on_foot_player: Option<TrafficObstacle>,
+    /// The player sits at a wheel (`set_player_entry`): the mirrors show what is behind.
+    player_at_wheel: bool,
+    /// The player's other cars (left or placed): traffic sees one player obstacle, so these go
+    /// with the observed chassis.
+    left_cars: Vec<eo_sim::vehicles::TrafficObservation>,
     /// Someone plays: the crowd meets a player, wherever they stand (a station, an upper floor),
     /// and no one is left out of the picture but who is in the lens. False for a still or a film
     /// camera, before which no one stands.
@@ -3325,8 +3347,12 @@ pub struct AgentRuntime {
     /// the grade-separated roads beside the ground (`--structures`), handed to the feed.
     structures: Option<Arc<eo_structures::StructureWorld>>,
     pub(crate) physical_traffic: eo_agents::feed::TrafficPoses,
+    /// (`--walk-in-vehicles`) the vehicle with open doors, and each doorway's opening.
+    pub(crate) walk_doors: Option<(u64, [f32; 4])>,
     /// (`--crash-drive`) The cars a crash stopped in the road: their hazards flash.
     wrecks: Vec<u64>,
+    /// (`--car-wreck-cleanup`) where each wreck not yet cleared was last.
+    wreck_places: std::collections::BTreeMap<u64, Vec3>,
     vehicle_slots: Vec<eo_agents::feed::VehicleSlot>,
     /// (`--car-damage`) the drawn cars' crash marks, by draw instance (`publish_damage`).
     pub damage_marks: Vec<eo_agents::feed::DamageMark>,
@@ -3377,11 +3403,17 @@ pub struct AgentRuntime {
     scratch: Vec<GpuAgent>,
     /// (live editor) the paint edits, `paint.<body>`
     live_paint: live_paint::LivePaint,
+    /// The cars' parts in the finishes chosen by hand.
+    car_parts: car_parts::CarParts,
     bus_livery: bus_livery::BusLivery,
     /// Instances the caller adds this frame (the player and the player's car).
     pub extras: Vec<GpuAgent>,
     /// Extra scripted people pushed per frame (e.g. Embarcadero commuters from `SubwayLife`).
     extra_people: Vec<GpuAgent>,
+    /// (`--car-openings`) the open doors' poses of the drawn cars (car_access.rs).
+    pub(super) opening_rows: Vec<[f32; 4]>,
+    /// (`--car-hud`) the driven car's centre screen this frame (ui.rs `car_screen_rows`).
+    pub(super) screen_rows: Vec<[f32; 4]>,
     /// (a clip) its own people and animals, drawn whatever the simulation does.
     clip_extras: Vec<GpuAgent>,
     pub(super) hero_rows: Vec<[f32; 4]>,
@@ -3952,6 +3984,19 @@ fn apply_vehicle_poses(
     }
 }
 
+/// (`--walk-in-vehicles`) The open doors on their vehicle's instance (eo-agents `walk_doors`).
+fn apply_walk_doors(agents: &mut [GpuAgent], slots: &[eo_agents::feed::VehicleSlot], doors: Option<(u64, [f32; 4])>) {
+    let Some((id, open)) = doors else { return };
+    for slot in slots.iter().filter(|s| s.id == id) {
+        if let Some(a) = agents.get_mut(slot.index) {
+            a.clip_phase = open[0];
+            for (byte, &o) in open[1..].iter().enumerate().filter(|(_, o)| **o > 0.0) {
+                a.clip = (a.clip & !(0xff << (8 * byte))) | ((o * 255.0).round() as u32) << (8 * byte);
+            }
+        }
+    }
+}
+
 fn surface_level(
     ground: &Ground,
     structures: Option<&eo_structures::StructureWorld>,
@@ -3996,6 +4041,58 @@ fn map_traffic_observations(
             }
         })
         .collect()
+}
+
+/// (The player's cars carry the same flag and stay whole: only a `person` model fades.)
+fn fade_player(extras: &mut [GpuAgent], share: f32, person: impl Fn(u32) -> bool) {
+    if share >= 1.0 {
+        return;
+    }
+    for a in extras.iter_mut().filter(|a| a.flags & eo_agents::AGENT_PLAYER != 0 && person(a.model)) {
+        let alpha = ((a.color >> 24) as f32 * share.clamp(0.0, 1.0)).round() as u32;
+        a.color = (a.color & 0x00ff_ffff) | (alpha << 24);
+    }
+}
+
+/// A wreck nearer than this stays.
+const WRECK_GONE_M: f64 = 120.0;
+
+/// Whether something at `at` is far off and out of the player's sight: not within 70 degrees of
+/// the lens's way, and, behind mirrors, not within 30 degrees of straight back either.
+fn gone_from_sight(eye: glam::DVec3, forward: glam::DVec3, at: glam::DVec3, mirrors: bool) -> bool {
+    let to = (at - eye).with_y(0.0);
+    if to.length() <= WRECK_GONE_M {
+        return false;
+    }
+    let angle = to.angle_between(forward.with_y(0.0)).to_degrees();
+    angle > 70.0 && !(mirrors && angle > 150.0)
+}
+
+/// The cars among `placed` (the live editor's `object.*`), as chassis traffic is to see: a body
+/// with a driver's cabin, at its drawn size. They are pictures with no physics of their own.
+fn placed_car_observations(
+    cabins: &std::collections::BTreeMap<u32, eo_agents::library::DriverCabin>,
+    placed: &[GpuAgent],
+    ground: &Ground,
+    structures: Option<&eo_structures::StructureWorld>,
+) -> Vec<eo_sim::vehicles::TrafficObservation> {
+    placed.iter().filter_map(|a| {
+        let cabin = cabins.get(&a.model)?;
+        let at = glam::Vec3::from_array(a.pos).as_dvec3();
+        let nose = glam::Quat::from_array(a.rot) * glam::Vec3::Z;
+        let level = surface_level(ground, structures, at.x, at.y, at.z);
+        Some(eo_sim::vehicles::TrafficObservation {
+            fleet_id: None,
+            obstacle: TrafficObstacle {
+                pos: [at.x, at.z],
+                yaw: f64::from(nose.x.atan2(nose.z)),
+                length: f64::from((cabin.max[2] - cabin.min[2]) * a.scale),
+                width: f64::from((cabin.max[0] - cabin.min[0]) * a.scale),
+                level,
+            },
+            surface_y: at.y,
+        })
+    }).collect()
 }
 
 fn greeting_target(slots: &[eo_agents::feed::WalkerSlot], feet: glam::DVec3, yaw: f64,
@@ -4216,9 +4313,33 @@ pub(crate) struct LibraryRecipe {
     actor_build: Option<eo_agents::humans::Build>,
     coupe: Option<eo_agents::library::local_coupe::LocalCoupe>,
     rail_ground: Ground,
+    /// The imported cars appended after the load, in the order they joined (a second set of
+    /// the live A/B must have the same models at the same places).
+    imports: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl LibraryRecipe {
+    pub(crate) fn cook_options(&self) -> eo_agents::library::CookOptions {
+        self.cook
+    }
+
+    pub(crate) fn imported(&self) -> Vec<String> {
+        self.imports.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// (`external/vehicle-import`) The cars brought in by hand, at the library's end. One that
+    /// does not cook is left out with the reason.
+    fn append_imports(&self, lib: &mut Library) {
+        use eo_agents::library::imports;
+        let root = self.repo.join(imports::ROOT);
+        for name in self.imported() {
+            match imports::read(&root, &name).and_then(|i| imports::append(lib, &i, self.cook, imports::DETECT)) {
+                Ok(r) => car_parts::name_parts(&r.asset, r.part_slots()),
+                Err(e) => eprintln!("agents: the imported car {name} is not drawn: {e:#}"),
+            }
+        }
+    }
+
     /// The library with `replaced`'s vehicle files in place (none: the start's own load), and
     /// the vehicles' footprints handed to `footprints`.
     /// The library alone, with `replaced`'s vehicle files in place.
@@ -4317,9 +4438,19 @@ impl LibraryRecipe {
             let trains = if crate::trains::enabled() {
                 Some(crate::trains::Network::load(&mut lib, &self.repo, self.cache.as_deref(), self.rail_ground.clone())?)
             } else { None };
+            // Imported cars last: every other model keeps its id, and no traffic draws them.
+            self.append_imports(&mut lib);
             Ok((lib, traffic_models, issue, trains))
         })
     }
+}
+
+/// The imported cars kept in this checkout (`EO_NO_VEHICLE_IMPORT`: none are read).
+fn kept_imports(repo: &std::path::Path) -> Vec<String> {
+    if std::env::var_os("EO_NO_VEHICLE_IMPORT").is_some() {
+        return vec![];
+    }
+    eo_agents::library::imports::kept(&repo.join(eo_agents::library::imports::ROOT))
 }
 
 /// The shader features a library's pipelines are made with. Workshop maps are embedded in the
@@ -4344,6 +4475,33 @@ impl AgentRuntime {
         -> crate::play::resident::world_abi::WorldSnapshot
     {
         self.footing.as_mut().map_or_else(Default::default, |f| f.exchange_prediction(state))
+    }
+
+    /// Draw `lib` from the next frame: its renderer is built here, between two frames, as the
+    /// live A/B builds a second set (bench/lab/library.rs), and takes the old one's place. The
+    /// ray-traced scene keeps the old models until a restart.
+    pub(crate) fn install_library(&mut self, ctx: &GpuContext, renderer: &mut Renderer, lib: Library) -> Result<()> {
+        anyhow::ensure!(renderer.agents.get().is_some(), "the game draws no agents");
+        let mut gpu = eo_render::look::with_shader_features(library_features(&lib), || eo_render::pipeline_threads::defer(|| renderer.agents_set(ctx, &lib, self.opts.car_detail)))?;
+        self.dress_gpu(&gpu);
+        anyhow::ensure!(renderer.swap_agents(&mut gpu), "the game draws no agents");
+        if !lib.strand_grooms.is_empty() {
+            renderer.upload_strand_grooms(&lib.strand_grooms);
+        }
+        self.lib = Some(Arc::new(lib));
+        self.car_parts.renew();
+        self.bus_livery = Default::default();
+        Ok(())
+    }
+
+    /// Keep an imported car's files, and append it to every later load of this run.
+    pub(crate) fn keep_import(&mut self, import: &eo_agents::library::imports::Import) -> Result<()> {
+        let recipe = self.recipe.as_ref().ok_or_else(|| anyhow::anyhow!("this run loads no agent library of its own"))?;
+        eo_agents::library::imports::save(&recipe.repo.join(eo_agents::library::imports::ROOT), import)?;
+        let mut kept = recipe.imports.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|n| *n != import.name);
+        kept.push(import.name.clone());
+        Ok(())
     }
 
     /// What the runtime sets on a new agent renderer: the heroes' budget, the bores' pipelines.
@@ -4449,7 +4607,9 @@ impl AgentRuntime {
             drivers: Default::default(),
             driver_eye: None,
             traffic_obstacle: None,
+            left_cars: vec![],
             on_foot_player: None,
+            player_at_wheel: false,
             played: false,
             shot_crowd: None,
             give_way_at: None,
@@ -4470,7 +4630,9 @@ impl AgentRuntime {
             ground,
             structures: world.structures.clone(),
             physical_traffic: Default::default(),
+            walk_doors: None,
             wrecks: vec![],
+            wreck_places: Default::default(),
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
             dent_cars: Default::default(),
@@ -4508,9 +4670,12 @@ impl AgentRuntime {
             last_corridor_steps: 0,
             scratch: vec![],
             live_paint: live_paint::LivePaint::new(),
+            car_parts: Default::default(),
             bus_livery: Default::default(),
             extras: vec![],
             extra_people: vec![],
+            opening_rows: vec![],
+            screen_rows: vec![],
             clip_extras: vec![],
             hero_rows: vec![],
             workshop_pose: None,
@@ -4650,6 +4815,7 @@ impl AgentRuntime {
             studio_cars: args.studio_cars,
             fleet_v5: args.fleet_v5,
             sf_city_bus: args.sf_city_bus,
+            walk_doors: args.walk_in_vehicles && args.sf_city_bus,
             realistic_gait: eo_agents::motion::realistic_gait(),
             npc_hero_gait: eo_agents::npc_gait::enabled(),
             lounge_motions: args.lounge_motions,
@@ -4661,12 +4827,13 @@ impl AgentRuntime {
             car_damage: eo_player::damage::car_damage(),
             high_stop: eo_render::car_lamp_master::car_lamp_master(),
         };
+        let imports = Arc::new(std::sync::Mutex::new(kept_imports(&repo)));
         let recipe = LibraryRecipe {
             repo, cache, people, cook, opts, portrait_hair,
             metahuman_actor: args.metahuman_actor.clone(),
             metahuman_fit: args.metahuman_fit.clone(),
             metahuman_crowd: args.metahuman_crowd.clone(),
-            actor_style, actor_build, coupe, rail_ground: rt.ground.clone(),
+            actor_style, actor_build, coupe, rail_ground: rt.ground.clone(), imports,
         };
         rt.recipe = Some(recipe.clone());
         let footprints_slot = rt.model_footprints.clone();
@@ -5305,6 +5472,8 @@ impl AgentRuntime {
     /// Drive the local physics bodies from the same fleet snapshots sent to the feed.
     fn sync_traffic_bodies(&mut self, bodies: &mut TrafficBodies, cw: &mut eo_player::CollisionWorld, near: glam::DVec3, speed: f64, weather: eo_player::WeatherPhysics, physical: bool, props: Option<&crate::props::PropsRuntime>) {
         use eo_player::traffic_contact::{ContactTraffic, TrafficTarget};
+        let knock = parked::parked_knock();
+        cw.contact_traffic.set_parked_knock(knock);
         // The first replacement feed can arrive before physics next runs.
         // Release old bodies before matching even identical IDs and models.
         if std::mem::take(&mut self.reset_traffic) {
@@ -5341,7 +5510,8 @@ impl AgentRuntime {
                 let (y, pitch) = eo_agents::feed::car_ground_on_route(
                     ground, structures, level, x, z, [s, c], half_base, a.vehicle_surface_y(),
                 );
-                Some(TrafficTarget { speed: a.speed, model, parked: false, pose: TrafficPose {
+                let parked = knock && a.flags & eo_sim::output::FLAG_PARKED != 0;
+                Some(TrafficTarget { speed: a.speed, model, parked, pose: TrafficPose {
                     id,
                     datum: [x as f32, y as f32, z as f32],
                     yaw: a.heading,
@@ -5358,7 +5528,8 @@ impl AgentRuntime {
                 return None;
             }
             let (chassis, _, model) = models.select(lib, a.id, a.kind)?;
-            Some(TrafficTarget { speed: a.speed, model, parked: false, pose: TrafficPose {
+            let parked = knock && a.flags & eo_sim::output::FLAG_PARKED != 0;
+            Some(TrafficTarget { speed: a.speed, model, parked, pose: TrafficPose {
                 id,
                 datum: a.pos,
                 yaw: a.heading,
@@ -5400,6 +5571,8 @@ impl AgentRuntime {
         feeder.walk_map = self.walk_map.clone();
         feeder.separate = self.opts.crowd;
         feeder.driver_eye = self.driver_eye.filter(|_| self.opts.occupants);
+        feeder.driver_far = parked::driver_reach(self.opts.car_detail);
+        feeder.parked_occupants = parked::parked_occupants() && self.opts.occupants;
         feeder.plazas = self.plazas.lock().unwrap().clone();
         feeder.open_arcades = self.open_arcades.clone();
         feeder.decks = self.decks.clone();
@@ -5595,21 +5768,14 @@ impl AgentRuntime {
     }
 
     /// Use the actual published body and paint, including resident variants.
-    pub fn try_steal_nearby_vehicle(&mut self, player: &mut eo_player::Player, cw: &mut eo_player::CollisionWorld,
+    pub fn try_steal_nearby_vehicle(&mut self, selected: u64, player: &mut eo_player::Player, cw: &mut eo_player::CollisionWorld,
         visual: &mut PlayerVisual, traffic: &mut TrafficBodies, props: &mut crate::props::PropsRuntime,
         mut access: Option<&mut crate::car_access::CarAccess>) -> bool {
         if self.remote_mode || !self.opts.on || player.mode != eo_player::Mode::OnFoot { return false; }
         let Some(lib) = self.lib.as_deref() else { return false };
         let feet = player.character.feet();
         let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
-        let moving = self.vehicle_slots.iter().filter_map(|slot| {
-            if self.sim.is_none() || self.stolen_sim_vehicles.contains(&slot.id) { return None; }
-            Some((slot.id, *drawn.get(slot.index)?))
-        });
-        let parked = self.parked.iter().map(|a| (parked_id(a), *a));
-        let Some(models) = &self.traffic_models else { return false };
-        let choices = takeover::nearby(models, feet, &self.physical_traffic, moving.chain(parked), access.is_some());
-        for mut choice in choices {
+        for mut choice in self.reachable_cars(player, access.is_some()).into_iter().filter(|c| c.id == selected && c.reachable_handle(lib, feet).is_some()) {
             let id = choice.id;
             if self.opts.npc.daily && self.opts.npc.any_sim() && access.is_some() {
                 choice.driver = self.drivers.get(&id).and_then(|&i| drawn.get(i)).copied();
@@ -5703,11 +5869,12 @@ impl AgentRuntime {
         self.physical_traffic.extend(cw.contact_traffic.poses_at(cw, alpha).map(|(id, p, r, v)| (id, (p, r, v))));
         self.wrecks.clear();
         self.wrecks.extend(cw.contact_traffic.wrecks());
-        let observations = map_traffic_observations(
+        let mut observations = map_traffic_observations(
             cw.contact_traffic.active_observations(cw),
             &self.ground,
             self.structures.as_deref(),
         );
+        observations.extend_from_slice(&self.left_cars);
         if let Some(sim) = &self.sim {
             sim.set_traffic_observations(observations);
             self.traffic_observations = None;
@@ -5763,6 +5930,55 @@ impl AgentRuntime {
         }
     }
 
+    /// The player's own body at `share` (0 to 1) of its picture: the shader dithers it away
+    /// (`SF_NPC_FADE`, the colour's high byte). After [`set_player_entry`](Self::set_player_entry).
+    pub fn fade_player(&mut self, share: f32) {
+        let lib = self.lib.as_deref();
+        let person = |model: u32| lib.and_then(|lib| lib.models.get(model as usize)).is_some_and(|m| m.class == eo_agents::CLASS_PERSON);
+        fade_player(&mut self.extras, share, person);
+    }
+
+    /// (`--car-wreck-cleanup`) Take away each wreck that is far off and out of the player's
+    /// sight: off the road, out of the simulation and out of the picture. `eye` and `forward`
+    /// are the lens's; `mirrors`: the player sits behind them.
+    pub fn clear_far_wrecks(&mut self, eye: glam::DVec3, forward: glam::DVec3, mirrors: bool) {
+        if !eo_data::drive_next::on("car-wreck-cleanup") {
+            self.wreck_places.clear();
+            return;
+        }
+        for &id in &self.wrecks {
+            self.wreck_places.entry(id).or_default();
+        }
+        // where each is now: its body while it has one, else its picture
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        for (id, at) in self.wreck_places.iter_mut() {
+            if let Some((p, _, _)) = self.physical_traffic.get(id) {
+                *at = Vec3::from(*p);
+            } else if let Some(car) = self.vehicle_slots.iter().find(|s| s.id == *id).and_then(|s| drawn.get(s.index)) {
+                *at = Vec3::from(car.pos);
+            }
+        }
+        let gone: Vec<u64> = self.wreck_places.iter()
+            .filter(|&(_, at)| *at != Vec3::ZERO && gone_from_sight(eye, forward, at.as_dvec3(), mirrors))
+            .map(|(&id, _)| id).collect();
+        let Some(sim) = &self.sim else { return };
+        for id in gone {
+            self.wreck_places.remove(&id);
+            self.stolen_sim_vehicles.insert(id);
+            self.physical_traffic.remove(&id);
+            sim.remove_traffic_vehicle(id);
+        }
+    }
+
+    /// Traffic is to see the live editor's cars too: those of `extras` from `from` on. After
+    /// [`set_traffic_obstacle`](Self::set_traffic_obstacle), which starts the list afresh.
+    pub fn see_placed_cars(&mut self, from: usize) {
+        if let Some(lib) = self.lib.as_deref() {
+            let placed = self.extras.get(from..).unwrap_or_default();
+            self.left_cars.extend(placed_car_observations(&lib.meta.driver_cabins, placed, &self.ground, self.structures.as_deref()));
+        }
+    }
+
     /// No player any more (a still or a camera's own flight after a played clip).
     pub fn leave_player(&mut self) {
         (self.played, self.on_foot_player, self.traffic_obstacle) = (false, None, None);
@@ -5806,7 +6022,8 @@ impl AgentRuntime {
             f.set_player(feet);
         }
         self.on_foot_player = None;
-        if player.mode == eo_player::Mode::OnFoot && player.character.grounded {
+        // (`--walk-in-vehicles`) a rider is not in the road: the vehicle must not brake for them
+        if player.mode == eo_player::Mode::OnFoot && player.character.grounded && !player.riding() {
             let p = player.character.feet();
             if (p.y - self.ground.y(p.x,p.z)).abs() < 0.85 {
                 let diameter = 2.0 * eo_player::tuning::capsule::RADIUS_M;
@@ -5818,6 +6035,15 @@ impl AgentRuntime {
             let level = surface_level(&self.ground, self.structures.as_deref(), p.x, p.y, p.z);
             TrafficObstacle { pos: [p.x, p.z], yaw: car.yaw(cw), length: car.spec.length, width: car.spec.width, level }
         });
+        self.left_cars = player.vehicles.iter().enumerate().filter(|&(k, _)| k != i).map(|(_, car)| {
+            let p = car.datum(cw);
+            let level = surface_level(&self.ground, self.structures.as_deref(), p.x, p.y, p.z);
+            eo_sim::vehicles::TrafficObservation {
+                fleet_id: None,
+                obstacle: TrafficObstacle { pos: [p.x, p.z], yaw: car.yaw(cw), length: car.spec.length, width: car.spec.width, level },
+                surface_y: p.y,
+            }
+        }).collect();
     }
 
     /// (`AGENT_INTERP`) Whether the feed's builds are drawn at the display time this frame.
@@ -6236,6 +6462,7 @@ impl AgentRuntime {
                     }
                     if !self.physical_traffic.is_empty() {
                         apply_vehicle_poses(&mut self.posed_agents, &self.vehicle_slots, &self.physical_traffic);
+                        apply_walk_doors(&mut self.posed_agents, &self.vehicle_slots, self.walk_doors);
                         let hazards = hazard_flags(self.sim_time);
                         for slot in self.vehicle_slots.iter().filter(|s| self.wrecks.contains(&s.id)) {
                             if let Some(a) = self.posed_agents.get_mut(slot.index) { a.flags |= hazards }
@@ -6287,7 +6514,7 @@ impl AgentRuntime {
                 };
                 let vehicle_source_base = base;
                 // (`--car-damage`) the dented cars as posed, before the list's filters move them
-                self.dent_cars.watched = self.one_car.keys();
+                self.one_car.watch(&mut self.dent_cars.watched);
                 self.dent_cars.find(base, &self.vehicle_slots, &self.extras, &self.dent_extras);
                 // Only stale feed frames can still contain the original traffic car.
                 let remaining;
@@ -6430,8 +6657,21 @@ impl AgentRuntime {
                             car
                         }));
                     }
+                    if parked::parked_occupants() && self.opts.occupants && !self.hide_people
+                        && let (Some(lib), Some(eye)) = (self.lib.as_deref(), self.driver_eye)
+                    {
+                        let cars = self.parked.iter().map(|original| {
+                            let mut car = *original;
+                            if let Some(&(pos, rot, _)) = self.physical_traffic.get(&parked_id(original)) {
+                                (car.pos, car.rot) = (pos, rot);
+                            }
+                            (parked_id(original), car)
+                        });
+                        parked::seat(&mut self.scratch, lib, cars, eye, parked::driver_reach(self.opts.car_detail));
+                    }
                     if night_headlight_cull_on {
-                        suppress_offscreen_vehicle_headlights(&mut self.scratch, focus, self.lib.as_deref());
+                        let mirrors = self.player_at_wheel && eo_render::rt_reflect::mirror::active();
+                        suppress_offscreen_vehicle_headlights(&mut self.scratch, focus, self.lib.as_deref(), mirrors);
                     }
                     // (a clip's `dog_walk`) its walker, dog and lead.
                     self.scratch.extend_from_slice(&self.clip_extras);
@@ -6474,6 +6714,7 @@ impl AgentRuntime {
                 }
                 let list = self.lib.as_deref().and_then(|lib| self.bus_livery.dress(list, lib, |row, rows| g.bus_livery_table(&ctx.queue, row, rows))).unwrap_or(list);
                 let list = self.lib.as_deref().and_then(|lib| self.live_paint.repaint(list, lib)).unwrap_or(list);
+                let list = self.lib.as_deref().and_then(|lib| self.car_parts.dress(list, lib, |i, rows| g.vehicle_profile(&ctx.queue, i, rows))).unwrap_or(list);
                 let marked = self.lib.as_deref().and_then(|lib| self.one_car.mark(list, self.dent_cars.found(), lib));
                 g.set_own_wear(marked.map_or(&[], |m| m.1));
                 let list = marked.map_or(list, |m| m.0);
@@ -6594,7 +6835,9 @@ impl AgentRuntime {
                 if let Some(dents) = self.lib.as_ref().and_then(|l| l.dents.as_ref()).filter(|_| g.dents_on()) {
                     g.set_dents(&ctx.queue, &self.dent_cars.draws(dents, &list[..st.uploaded], focus));
                 }
+                g.upload_car_screen(&ctx.queue, &self.screen_rows);
                 st.upload_bytes = st.uploaded * std::mem::size_of::<GpuAgent>()
+                    + g.upload_openings(&ctx.queue, &self.opening_rows)
                     + g.upload_hero_player(&ctx.queue, &self.hero_rows)
                     + self.workshop_pose.as_ref().map_or(0, |pose| g.upload_instruments(&ctx.queue, pose));
             }
@@ -6854,9 +7097,11 @@ impl AgentRuntime {
     pub fn set_player_entry(&mut self, visual: &mut PlayerVisual, player: &eo_player::Player, cw: &eo_player::CollisionWorld, body_visible: bool, dt: f64, boarding: Option<&crate::boarding::Frame>) {
         self.extras.clear();
         self.dent_extras.clear();
+        self.opening_rows.clear();
         self.hero_rows.clear();
         self.workshop_pose = None;
         self.player_hero_input = None;
+        self.player_at_wheel = matches!(player.mode, eo_player::Mode::Driving(_));
         if let Some(lib) = &self.lib {
             let helm = (self.opts.occupants && body_visible).then(|| crate::boarding::pilot(player, cw)).flatten();
             let placement = boarding.or(helm.as_ref());
@@ -6881,6 +7126,8 @@ impl AgentRuntime {
             let feed_has_player = self.last.as_deref().is_some_and(|l| l.iter().any(|a| a.flags & eo_agents::AGENT_PLAYER != 0));
             let draw_body = body_visible && placement.is_none() && !(unified && feed_has_player);
             visual.instances_with_door(lib, player, cw, draw_body, dt, &mut self.extras, door);
+            // (`--car-openings`) the drawn cars' doors, trunks and bonnets
+            self.opening_rows = crate::car_access::draw_openings(&mut self.extras, &visual.drawn_cars, door);
             // (`--car-damage`) the player's own cars' records: `PLAYER_KEY` and the index
             self.one_car.publish(player.own_car(cw), &cw.damage);
             self.dent_extras.extend(visual.drawn_cars.iter().map(|&(k, i)| (eo_player::damage::PLAYER_KEY | k as u64, i, self.extras[i].model)));
@@ -6899,9 +7146,14 @@ impl AgentRuntime {
             if !lib.meta.people_models.is_empty() {
                 if let Some(frame) = placement {
                     let phase = frame.walk_metres / f64::from(lib.meta.motion.walk_of(0, 0)[0].max(0.3));
-                    if let Some(mut person) = eo_agents::feed::player_body(lib, frame.position.to_array(), 0.0, frame.walk_speed, phase, visual.time) {
+                    if let Some(mut person) = visual.on_the_way(lib, frame, dt)
+                        .or_else(|| eo_agents::feed::player_body(lib, frame.position.to_array(), 0.0, frame.walk_speed, phase, visual.time)) {
                         person.rot = frame.orientation.as_quat().to_array();
                         if let Some(posture) = frame.posture { posture.apply(lib, &mut person); }
+                        // (`--car-openings`) the hand on the part, and the passenger's side mirrored
+                        crate::boarding::pose_body(lib, frame, &mut person, &mut self.hero_rows);
+                        // (`--car-pull-out`) the pulling hands hold; nothing unless a take placed this frame
+                        eo_agents::npc_live_motion::pull_out::hands(lib, &mut person, boarding.and_then(|b| b.driver).map(|d| (d.body, d.posture)), &mut self.hero_rows);
                         self.extras.push(person);
                     }
                 } else if self.opts.occupants && body_visible && let eo_player::Mode::Driving(index) = player.mode {
@@ -6914,7 +7166,8 @@ impl AgentRuntime {
                         && let Some(mut person) = eo_agents::occupants::seated(lib, c, lib.meta.player_model,
                             lib.meta.model_scale(lib.meta.player_model) as f32) {
                         if let Some(g) = lib.generator { person.color = g.player(); }
-                        person.flags = eo_agents::AGENT_PLAYER;
+                        person.flags = eo_agents::AGENT_PLAYER | eo_agents::AGENT_CABIN_WIDE;
+                        crate::play::drive_hands::hold(lib, c, &mut person, &mut self.hero_rows);
                         self.extras.push(person);
                     }
                 }
@@ -6956,6 +7209,12 @@ impl AgentRuntime {
     /// Replace extra scripted people rendered alongside the simulation (e.g. `SubwayLife` commuters).
     pub fn daily_walkers(&self) -> Option<&[eo_agents::feed::WalkerSlot]> {
         self.walk_map.as_ref().map(|_| self.walker_slots.as_slice())
+    }
+
+    pub fn people_in_reach(&self, pos: Vec3, max_m: f32) -> impl Iterator<Item = (u32, Vec3, f32)> {
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        let slots = if self.opts.on && !self.hide_people { self.walker_slots.as_slice() } else { &[] };
+        npcs_in_slots(slots, &self.physical_walkers, drawn, pos, max_m).map(|(d, _, id, at)| (id, at, d))
     }
 
     /// Nearest visible/active regional NPC within `max_m` (horizontal metres) of `pos`.
@@ -7091,110 +7350,23 @@ impl AgentRuntime {
         true
     }
 
-    fn nearest_forward_walker(&self, feet: glam::DVec3, yaw: f64, max_dist_m: f64, min_dot: f64) -> Option<u32> {
-        let (fwd_x, fwd_z) = yaw.sin_cos();
-        self.walker_slots
-            .iter()
-            .filter_map(|s| {
-                let dx = f64::from(s.feet[0]) - feet.x;
-                let dz = f64::from(s.feet[2]) - feet.z;
-                let d = dx.hypot(dz);
-                if d < 0.3 || d > max_dist_m {
-                    return None;
-                }
-                let dot = (dx * fwd_x + dz * fwd_z) / d;
-                (dot > min_dot).then_some((d, (s.id & 0xffff_ffff) as u32))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, id)| id)
-    }
-
-    #[allow(dead_code)]
-    fn nearest_regional_vehicle(&self, feet: glam::DVec3, max_dist_m: f64) -> Option<u32> {
-        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
-        self.vehicle_slots
-            .iter()
-            .filter_map(|slot| {
-                if slot.id >> 63 != 0 || self.stolen_sim_vehicles.contains(&slot.id) {
-                    return None;
-                }
-                let pos = self
-                    .physical_traffic
-                    .get(&slot.id)
-                    .map(|&(p, _, _)| p)
-                    .or_else(|| drawn.get(slot.index).map(|a| a.pos))?;
-                let d = (f64::from(pos[0]) - feet.x).hypot(f64::from(pos[2]) - feet.z);
-                (d <= max_dist_m).then_some((d, (slot.id & 0xffff_ffff) as u32))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, id)| id)
-    }
-
-    pub fn wave_at(&mut self, feet: glam::DVec3, yaw: f64) {
-        if self.hide_people { return; }
-        let target = if let Some(map) = &self.walk_map {
-            greeting_target(&self.walker_slots, feet, yaw, map)
-        } else if self.opts.npc.behavior || self.opts.npc.stories {
-            self.nearest_forward_walker(feet, yaw, 6.5, 0.35)
-        } else {
-            None
-        };
-        if let Some(walker_id) = target
-            && let Some(sim) = &mut self.sim {
-            sim.push_command(eo_sim::output::SimCommand::Greet {walker_id, player_pos: feet.to_array()});
+    /// A wave emote is always possible. Only address the focused, eligible walker.
+    pub fn can_wave_at(&self, id: u32, feet: glam::DVec3, yaw: f64) -> bool {
+        if self.hide_people || self.sim.is_none() { return false; }
+        if let Some(map) = &self.walk_map {
+            return self.walker_slots.iter().find(|s| s.id as u32 == id)
+                .is_some_and(|s| greeting_target(std::slice::from_ref(s), feet, yaw, map) == Some(id));
         }
+        self.opts.npc.behavior || self.opts.npc.stories
     }
 
-    /// (`--npc-stories`) Deliberately shove the nearest forward walker within reach.
-    /// Strict no-op unless `--npc-stories` is active.
-    #[allow(dead_code)]
-    pub fn shove_npc(&mut self, feet: glam::DVec3, yaw: f64) -> Option<u32> {
-        if !self.opts.npc.stories || self.hide_people {
-            return None;
+    pub fn wave_at(&mut self, id: u32, feet: glam::DVec3, yaw: f64) {
+        if self.can_wave_at(id, feet, yaw)
+            && self.people_in_reach(feet.as_vec3(), crate::play::NPC_TALK_RANGE_M).any(|p| p.0 == id)
+            && let Some(sim) = &mut self.sim
+        {
+            sim.push_command(eo_sim::output::SimCommand::Greet { walker_id: id, player_pos: feet.to_array() });
         }
-        let walker_id = self.nearest_forward_walker(feet, yaw, 2.8, 0.20)?;
-        let sim = self.sim.as_mut()?;
-        sim.push_command(eo_sim::output::SimCommand::ShoveNpc {
-            walker_id,
-            player_pos: feet.to_array(),
-            player_yaw: yaw,
-        });
-        Some(walker_id)
-    }
-
-    /// (`--npc-stories`) Strike the nearest forward walker within melee reach.
-    /// Strict no-op unless `--npc-stories` is active.
-    #[allow(dead_code)]
-    pub fn strike_npc(&mut self, feet: glam::DVec3, yaw: f64) -> Option<u32> {
-        if !self.opts.npc.stories || self.hide_people {
-            return None;
-        }
-        let walker_id = self.nearest_forward_walker(feet, yaw, 2.6, 0.20)?;
-        let sim = self.sim.as_mut()?;
-        sim.push_command(eo_sim::output::SimCommand::StrikeNpc {
-            walker_id,
-            player_pos: feet.to_array(),
-            player_yaw: yaw,
-        });
-        Some(walker_id)
-    }
-
-    /// (`--npc-stories`) Attempt to carjack the nearest regional vehicle within door reach.
-    /// Strict no-op unless `--npc-stories` is active.
-    #[allow(dead_code)]
-    pub fn attempt_carjack(&mut self, feet: glam::DVec3, yaw: f64, player_armed: bool) -> Option<u32> {
-        if !self.opts.npc.stories {
-            return None;
-        }
-        let vehicle_id = self.nearest_regional_vehicle(feet, 4.5)?;
-        let sim = self.sim.as_mut()?;
-        sim.push_command(eo_sim::output::SimCommand::AttemptCarjack {
-            vehicle_id,
-            player_pos: feet.to_array(),
-            player_yaw: yaw,
-            player_armed,
-        });
-        Some(vehicle_id)
     }
 
     /// (`--npc-stories`) Initiate a store robbery inside `venue_id`.
@@ -7726,13 +7898,19 @@ impl PlayerVisual {
     pub(crate) fn toggle_coupe_panel(&mut self, player: &eo_player::Player, cw: &eo_player::CollisionWorld, panel: usize) -> Option<String> {
         use eo_player::Mode;
         let pos = player.position(cw);
-        let (index, car) = player.vehicles.iter().enumerate()
+        let (index, _) = player.vehicles.iter().enumerate()
             .filter(|(i, car)| self.vehicle_body(*i, car) == "localCoupe" && match player.mode {
                 Mode::Driving(k) => k == *i,
                 Mode::OnFoot => pos.distance(car.datum(cw)) <= 4.0,
                 _ => false,
             })
             .min_by(|(_, a), (_, b)| pos.distance_squared(a.datum(cw)).total_cmp(&pos.distance_squared(b.datum(cw))))?;
+        self.toggle_panel_at(player, cw, index, panel)
+    }
+
+    pub(crate) fn toggle_panel_at(&mut self, player: &eo_player::Player, cw: &eo_player::CollisionWorld, index: usize, panel: usize) -> Option<String> {
+        let car = player.vehicles.get(index)?;
+        if self.vehicle_body(index, car) != "localCoupe" { return None; }
         if coupe_moving(car, cw) {
             return Some("Stop the coupe first - ".into());
         }
@@ -7814,6 +7992,22 @@ impl PlayerVisual {
         if let Some(v) = self.fitted_chassis.get_mut(idx) {
             *v = None;
         }
+    }
+
+    /// The player's cars are now car `i` alone, as car 0 (`Player::keep_only`), of `len` before.
+    pub fn keep_vehicle(&mut self, i: usize, len: usize) {
+        let body = self.vehicle_overrides.get(i).cloned().flatten();
+        let fitted = self.fitted_chassis.get(i).cloned().flatten();
+        let paint = self.paint.chosen(i);
+        (0..len).for_each(|k| self.paint.reset(k));
+        if let Some(choice) = paint {
+            self.paint.put(0, choice);
+        }
+        self.vehicle_overrides = vec![body];
+        self.fitted_chassis = vec![fitted];
+        self.coupe_panels.clear();
+        self.spins.truncate(1);
+        self.steers.truncate(1);
     }
 
     pub fn vehicle_body<'a>(&'a self, idx: usize, car: &'a eo_player::vehicle::Vehicle) -> &'a str {
@@ -8143,6 +8337,24 @@ impl PlayerVisual {
         self.instances_with_door(lib, player, cw, body_visible, dt, out, None);
     }
 
+    /// The walker of a way to a car or its trunk in the gait of its pace, a walk or a jog; None once
+    /// they stand at it, and with a library that has no such gaits.
+    fn on_the_way(&mut self, lib: &Library, frame: &crate::boarding::Frame, dt: f64) -> Option<GpuAgent> {
+        let mo = &lib.meta.motion;
+        if frame.posture.is_some() || frame.walk_speed <= 0.0 || !(mo.realistic_gait || mo.npc_hero_gait) || !mo.styled() {
+            return None;
+        }
+        // a way begins: from the stand, whatever the last one ended with
+        if frame.walk_metres <= frame.walk_speed * dt * 1.5 {
+            let stance = self.loco.stance_walking;
+            self.loco.reset();
+            self.loco.stance_walking = stance;
+        }
+        let (forward, feet) = (frame.orientation * glam::DVec3::Z, frame.position.to_array());
+        let b = eo_agents::feed::player_body_loco(lib, &mut self.loco, feet, forward.x.atan2(forward.z), frame.walk_speed, false, false, self.time, dt)?;
+        Some(b)
+    }
+
     fn instances_with_door(&mut self, lib: &Library, player: &eo_player::Player, cw: &eo_player::world::CollisionWorld, body_visible: bool, dt: f64, out: &mut Vec<GpuAgent>, door: Option<(usize, f32)>) {
         use eo_net::presence::Emote;
         use eo_player::Mode;
@@ -8323,7 +8535,6 @@ impl PlayerVisual {
         self.drawn_cars.clear();
         for (k, v) in player.vehicles.iter().enumerate() {
             let speed = v.forward_speed(cw);
-            self.spins[k] += speed * dt / v.spec.wheel_radius.max(0.2);
             // (`--no-player-interp`: the newest step) the car at the frame's time
             let (_, rot) = player.drawn_vehicle_pose(k, cw);
             let datum = player.drawn_vehicle_datum(k, cw);
@@ -8335,11 +8546,16 @@ impl PlayerVisual {
             } else {
                 raw_steer
             };
-            let braking = v.controls.brake > 0.0 || v.controls.handbrake;
+            // (a car left with its handbrake on burns no stop lamps)
+            let occupied = player.mode == eo_player::Mode::Driving(k);
+            let braking = occupied && (v.controls.brake > 0.0 || v.controls.handbrake);
             let model = v.spec.config.model;
             self.bind_garage_car(player, k, lib.meta.workshop_id.as_deref());
             let (body, paint) = self.vehicle_overrides.get(k).and_then(|o| o.as_ref())
                 .map_or((model.body(), workshop_or_factory_paint(model, Some(lib))), |(b, p)| (b.as_str(), p.as_str()));
+            // by the drawn tyre: the physics' radius is a reference body's, not this mesh's
+            let radius = eo_agents::feed::drawn_wheel_radius(lib, body).unwrap_or(v.spec.wheel_radius);
+            self.spins[k] += eo_agents::feed::wheel_angle(speed * dt, radius);
             if let Some(mut c) = eo_agents::feed::player_car(lib, body, [datum.x, datum.y, datum.z], [rot.x, rot.y, rot.z, rot.w], self.spins[k], steer, speed, braking, paint) {
                 if body == "localCoupe" && let Some(panels) = self.coupe_panels.get_mut(k) {
                     c.clip = panels.step(coupe_moving(v, cw), dt);
@@ -8350,7 +8566,15 @@ impl PlayerVisual {
                 if let Some(n) = scheme && c.clip >> 24 != 0 {
                     c.color = eo_agents::bus_livery::encode(c.color, self.paint.livery(k).unwrap_or(n));
                 }
+                // the engine's speed for the tachometer (eo-agents cockpit.rs)
+                if body != "localCoupe" {
+                    c.clip = eo_agents::cockpit::clip_with_rpm(c.clip, v.telemetry(cw).engine_rpm);
+                }
                 if v.wrecked() { c.flags |= hazard_flags(self.time) }
+                // (`--car-lights`) the driver's lamp switch and indicators (0 without the switch)
+                eo_player::car_lights::damage(k, cw.damage.book.get(eo_player::damage::PLAYER_KEY | k as u64));
+                c.flags |= eo_player::car_lights::drive(k, f64::from(self.time), occupied, v.telemetry(cw).reverse, raw_steer);
+                if !occupied { c.flags |= eo_agents::CAR_EMPTY }
                 // (`--wheel-travel`) the springs' own travel; the coupe's `clip` is its panels'.
                 if WHEEL_TRAVEL.load(std::sync::atomic::Ordering::Relaxed) && body != "localCoupe" {
                     c.clip |= wheel_travel(v);
@@ -8809,6 +9033,7 @@ mod tests {
             actor_build: None,
             coupe: None,
             rail_ground: Ground::Flat,
+            imports: Default::default(),
         };
         assert_eq!(recipe.metahuman_actor.as_ref().unwrap().checked_root(&recipe.repo).unwrap(), dir);
         assert!(npc.strand_depth_order && npc.eye_chart && npc.inset_shadows && npc.live_pose);
@@ -9652,7 +9877,9 @@ mod tests {
             drivers: Default::default(),
             driver_eye: None,
             traffic_obstacle: None,
+            left_cars: vec![],
             on_foot_player: None,
+            player_at_wheel: false,
             played: false,
             shot_crowd: None,
             give_way_at: None,
@@ -9673,7 +9900,9 @@ mod tests {
             ground: Ground::Flat,
             structures: None,
             physical_traffic: Default::default(),
+            walk_doors: None,
             wrecks: vec![],
+            wreck_places: Default::default(),
             vehicle_slots: Vec::new(),
             damage_marks: Vec::new(),
             dent_cars: Default::default(),
@@ -9711,9 +9940,12 @@ mod tests {
             last_corridor_steps: 0,
             scratch: vec![],
             live_paint: Default::default(),
+            car_parts: Default::default(),
             bus_livery: Default::default(),
             extras: vec![],
             extra_people: vec![],
+            opening_rows: vec![],
+            screen_rows: vec![],
             clip_extras: vec![],
             hero_rows: vec![],
             workshop_pose: None,
@@ -11060,6 +11292,40 @@ mod tests {
     ///   crosswalk guide rails, wayfinding pylons, benches, bay/south café patios, or promenade props.
     /// * Verifies kill-switch parity: turning `--no-corridor-plaza-arch` restores empty zones/paths.
     #[test]
+    fn a_wreck_goes_only_when_far_and_out_of_sight() {
+        let (eye, ahead) = (glam::DVec3::new(0.0, 1.5, 0.0), glam::DVec3::Z);
+        let at = |deg: f64, d: f64| glam::DVec3::new(deg.to_radians().sin() * d, 0.0, deg.to_radians().cos() * d);
+        assert!(!gone_from_sight(eye, ahead, at(180.0, 110.0), false), "near: it stays");
+        assert!(!gone_from_sight(eye, ahead, at(0.0, 500.0), false), "in view: it stays");
+        assert!(!gone_from_sight(eye, ahead, at(65.0, 130.0), false), "at the picture's edge");
+        assert!(gone_from_sight(eye, ahead, at(90.0, 130.0), true) && gone_from_sight(eye, ahead, at(180.0, 130.0), false));
+        assert!(!gone_from_sight(eye, ahead, at(170.0, 130.0), true), "in a mirror: it stays");
+    }
+
+    #[test]
+    fn the_players_body_fades_and_no_one_else_does() {
+        let own = GpuAgent { color: 0xffaa_bbcc, flags: eo_agents::AGENT_PLAYER, ..Default::default() };
+        // the body, someone else, and the player's own car
+        let mut list = [own, GpuAgent { flags: 0, ..own }, GpuAgent { model: 7, ..own }];
+        let person = |model| model != 7;
+        fade_player(&mut list, 1.0, person);
+        assert_eq!(list[0].color, 0xffaa_bbcc);
+        fade_player(&mut list, 0.0, person);
+        assert_eq!(list.map(|a| a.color), [0x00aa_bbcc, 0xffaa_bbcc, 0xffaa_bbcc]);
+    }
+
+    #[test]
+    fn traffic_sees_a_placed_car_at_its_size_and_heading_and_no_prop() {
+        let cabins = std::collections::BTreeMap::from([(7, eo_agents::library::DriverCabin { seat: [0.4, 0.5, 0.0], handle: None, min: [-1.0, 0.0, -2.4], max: [1.0, 1.5, 2.4] })]);
+        let car = |model| GpuAgent { model, pos: [10.0, 0.0, 20.0], rot: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(), scale: 1.0, ..Default::default() };
+        let seen = placed_car_observations(&cabins, &[car(7), car(3)], &Ground::Flat, None);
+        assert_eq!(seen.len(), 1, "a body with no cabin is not a car");
+        let o = seen[0].obstacle;
+        assert_eq!(o.pos, [10.0, 20.0]);
+        assert!((o.length - 4.8).abs() < 1e-5 && (o.width - 2.0).abs() < 1e-5 && (o.yaw - std::f64::consts::FRAC_PI_2).abs() < 1e-5, "{o:?}");
+    }
+
+    #[test]
     fn ferry_corridor_populates_all_six_zones_with_zero_obstacle_clipping() {
         let _world = crate::play::world_lock();
         struct Guard {
@@ -11540,7 +11806,7 @@ mod tests {
             GpuAgent { pos: [102.0, 0.0, 192.0], rot: rot_back, model: 1, flags: 0, ..Default::default() }, // 8 m behind facing away -> SUPPRESS
             GpuAgent { pos: [165.0, 0.0, 220.0], rot: rot_fwd, model: 1, flags: 0, ..Default::default() }, // 65 m off-side driving parallel -> SUPPRESS
         ];
-        suppress_offscreen_vehicle_headlights(&mut cars, focus, Some(&lib));
+        suppress_offscreen_vehicle_headlights(&mut cars, focus, Some(&lib), false);
         assert_eq!(cars[0].flags & eo_render::agents::FLAG_PARKED, 0, "visible car must keep headlights");
         assert_eq!(cars[1].flags & eo_render::agents::FLAG_PARKED, 0, "close behind-camera forward-shining car must keep headlights");
         assert_ne!(cars[2].flags & eo_render::agents::FLAG_PARKED, 0, "distant behind-camera car must suppress off-frustum headlights");
@@ -11886,6 +12152,15 @@ mod tests {
         assert_eq!(shop.0, 1);
         assert!((shop.2 - 3.5).abs() < 1e-4);
         assert!(nearest_commercial_place_within(&places, Vec3::ZERO, 3.0, false).is_none());
+    }
+
+    #[test]
+    fn a_drivers_mirrors_keep_the_lamps_of_the_cars_behind() {
+        assert!(super::seen_in_mirrors(-14.0, 0.4), "the car right behind, past the 12 m kept for all");
+        assert!(super::seen_in_mirrors(-40.0, 7.0), "down the street behind, both lanes");
+        assert!(!super::seen_in_mirrors(-60.0, 0.0), "past the mirrors' reach");
+        assert!(!super::seen_in_mirrors(-20.0, 30.0), "a side street");
+        assert!(!super::seen_in_mirrors(10.0, 30.0), "ahead: the view's own cone decides");
     }
 }
 

@@ -120,7 +120,10 @@ impl Curve {
 /// One car's settings. The record's notes say what each is; pairs are in the table's order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
+    /// The record the numbers stand on.
     pub car: Car,
+    /// The profile whose own numbers are over it (profiled.rs); None: an old fleet car.
+    pub profile: Option<&'static str>,
     pub curb_lb: f64,
     pub front_share: f64,
     pub cg_height_m: f64,
@@ -198,6 +201,13 @@ pub struct Settings {
     pub crash_bounce: Curve,
     /// `vehicle/all`: how unevenly fronts fold (crash_marks.rs `Uneven`).
     pub crash_uneven: [f64; 3],
+    /// `vehicle/all`: the speed (m/s) and the pull (m/s^2) of an automatic
+    /// creeping with both pedals up.
+    pub creep: [f64; 2],
+    /// `vehicle/all`, with `tyre_slip`: `bare_ground` for grass and loose ground.
+    pub loose_ground: [f64; 2],
+    /// `vehicle/all`: the fastest a car pitches, rad/s.
+    pub pitch_rate_max: f64,
 }
 
 /// A record's values, each read once.
@@ -205,19 +215,36 @@ struct Reader<'a> {
     record: &'a Record,
     /// The record its [`ENGINE`] is read from.
     engine: &'a Record,
+    engine_edits: Fields,
     edits: Fields,
     read: BTreeSet<&'static str>,
 }
 
 impl<'a> Reader<'a> {
     fn new(record: &'a Record) -> Self {
-        Self { record, engine: record, edits: Fields::new(), read: BTreeSet::new() }
+        Self { record, engine: record, engine_edits: Fields::new(), edits: Fields::new(), read: BTreeSet::new() }
     }
 
     fn param(&mut self, name: &'static str) -> Result<&'a Param> {
         self.read.insert(name);
-        let lent = ENGINE.contains(&name) && !self.edits.contains_key(name);
-        if lent { self.engine } else { self.record }.param(name)
+        if self.edits.contains_key(name) {
+            return self.record.param(name);
+        }
+        // Borrow the tuned engine as a unit. Suspension, steering and brakes
+        // always come from the car itself.
+        let source = if ENGINE.contains(&name) {
+            if self.engine_edits.contains_key(name) {
+                return self.engine.param(name);
+            }
+            self.engine
+        } else {
+            self.record
+        };
+        let own = format!("own_{name}");
+        if source.params.contains_key(&own) && !source.taken.contains(&own) {
+            return source.param(&own);
+        }
+        source.param(name)
     }
 
     fn number(&mut self, name: &'static str) -> Result<f64> {
@@ -252,7 +279,7 @@ impl<'a> Reader<'a> {
     }
 
     fn done(self) -> Result<()> {
-        let extra: Vec<_> = self.record.params.keys().filter(|k| !self.read.contains(k.as_str())).collect();
+        let extra: Vec<_> = self.record.params.keys().filter(|k| !self.read.contains(k.as_str()) && !k.strip_prefix("own_").is_some_and(|name| self.read.contains(name))).collect();
         ensure!(extra.is_empty(), "{}: nothing reads {extra:?}", self.record.id);
         Ok(())
     }
@@ -270,6 +297,9 @@ struct Shared {
     crash_crumple: bool,
     crash_bounce: Curve,
     crash_uneven: [f64; 3],
+    creep: [f64; 2],
+    loose_ground: [f64; 2],
+    pitch_rate_max: f64,
 }
 
 impl Shared {
@@ -285,6 +315,9 @@ impl Shared {
             crash_crumple: r.switch("crash_crumple")?,
             crash_bounce: r.curve("crash_bounce")?,
             crash_uneven: r.some("crash_uneven")?,
+            creep: r.some("creep")?,
+            loose_ground: r.some("loose_ground")?,
+            pitch_rate_max: r.number("pitch_rate_max")?,
         };
         r.done()?;
         ensure!(s.crash_power_crush[0] < s.crash_power_crush[1], "{ALL}.crash_power_crush: power falls before it is gone");
@@ -306,6 +339,7 @@ impl Settings {
         let ticks = (r.number("shift_s")? / crate::tuning::FIXED_STEP_S).round();
         let s = Self {
             car,
+            profile: None,
             curb_lb: r.number("curb_lb")?,
             front_share: r.number("front_share")?,
             cg_height_m: r.number("cg_height_m")?,
@@ -367,6 +401,9 @@ impl Settings {
             crash_crumple: shared.crash_crumple,
             crash_bounce: shared.crash_bounce,
             crash_uneven: shared.crash_uneven,
+            creep: shared.creep,
+            loose_ground: shared.loose_ground,
+            pitch_rate_max: shared.pitch_rate_max,
         };
         r.done()?;
         let id = &record.id;
@@ -392,21 +429,24 @@ impl Table {
 
     /// Whether the cars can be read with their own engines and with those of the cars they use.
     fn check(set: &RecordSet) -> Result<()> {
-        [false, true].into_iter().try_for_each(|own| Self::build(set, Some(own), |_| Fields::new()).map(|_| ()))
+        [false, true].into_iter().try_for_each(|on| Self::build(set, Some(on), |_| Fields::new()).map(|_| ()))
     }
 
     /// `own` in place of the switch `own_drive`; `edits` are a record's live ones.
-    fn build(set: &RecordSet, own: Option<bool>, edits: impl Fn(&str) -> Fields) -> Result<Self> {
+    fn build(set: &RecordSet, force: Option<bool>, edits: impl Fn(&str) -> Fields) -> Result<Self> {
         let get = |id: &str| set.get(id).with_context(|| format!("no record {id}"));
         let mut shared = Shared::read(get(ALL)?)?;
-        shared.own_drive = own.unwrap_or(shared.own_drive);
+        if let Some(own_drive) = force {
+            shared.own_drive = own_drive;
+        }
         let read = |&(car, id): &(Car, &str)| {
             let record = get(id)?;
             let engine = match &record.uses {
                 Some(used) if !shared.own_drive => get(used)?,
                 _ => record,
             };
-            Settings::read(car, Reader { engine, edits: edits(id), ..Reader::new(record) }, shared)
+            let engine_edits = if engine.id == id { Fields::new() } else { edits(&engine.id) };
+            Settings::read(car, Reader { engine, engine_edits, edits: edits(id), ..Reader::new(record) }, shared)
         };
         let all = CARS.iter().map(read).collect::<Result<Vec<_>>>()?;
         let extra: Vec<_> = set.records.iter().map(|r| r.id.as_str()).filter(|id| *id != ALL && !CARS.iter().any(|(_, c)| c == id)).collect();
@@ -417,6 +457,28 @@ impl Table {
     pub fn of(&self, car: Car) -> &Settings {
         &self.0[car as usize]
     }
+}
+
+/// `base`'s settings as they are now with `over` in place of its values, each checked as a live
+/// edit is. A profile names its engine record explicitly, including on a body
+/// outside the closed player models. Keep that choice when those models share engines.
+pub(super) fn over(base: Car, body: &'static str, over: &Fields) -> Result<Settings> {
+    let records = records();
+    let (_, set) = records.sets().next().context("no vehicle records")?;
+    let get = |id: &str| set.get(id).with_context(|| format!("no record {id}"));
+    let mut shared = Shared::read(get(ALL)?)?;
+    shared.own_drive = true;
+    let mut record = get(base.record())?.clone();
+    for (name, value) in over {
+        let p = record.params.get_mut(name).with_context(|| format!("{body}: no setting {name}"))?;
+        p.accepts(value).with_context(|| format!("{body}: {name}"))?;
+        p.value = value.clone();
+    }
+    let mut edits = records.edits(&record.id);
+    edits.extend(over.clone());
+    let reader = Reader { edits, ..Reader::new(&record) };
+    let settings = Settings::read(base, reader, shared)?;
+    Ok(Settings { profile: Some(body), ..settings })
 }
 
 struct Live {

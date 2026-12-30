@@ -4,6 +4,7 @@ mod bridge;
 mod city_stream;
 mod control;
 mod editor;
+mod import;
 mod frame;
 mod hot;
 mod materials;
@@ -45,6 +46,16 @@ enum Command {
         offset: Option<usize>,
     },
     Features {},
+    VehicleImport {
+        actor: String,
+        action: import::Step,
+        name: String,
+        #[serde(default)]
+        files: Vec<std::path::PathBuf>,
+        length_m: Option<f64>,
+        #[serde(default)]
+        parts: BTreeMap<String, String>,
+    },
     Benchmark {
         actor: String,
         action: hot::bench::Action,
@@ -159,6 +170,14 @@ impl GroveFrames {
     }
 }
 
+/// The cars' finishes by group (those of the groups that start with `group`), with their colours.
+fn finishes(group: &str) -> Value {
+    let groups: serde_json::Map<String, Value> = eo_agents::automotive::choose::by_group().into_iter().filter(|(g, _)| g.starts_with(group))
+        .map(|(g, all)| (g.to_owned(), json!(all.iter().map(|p| json!({"name": p.name, "color": p.color})).collect::<Vec<_>>())))
+        .collect();
+    json!({"finishes": groups, "groups": eo_agents::automotive::choose::GROUPS})
+}
+
 pub(super) struct Session {
     pub(super) offscreen: bool,
     city_return: CityReturn,
@@ -177,13 +196,14 @@ pub(super) struct Session {
     pending: Vec<Pending>,
     actors: BTreeMap<String, Instant>,
     drawer: panel::Drawer,
+    imports: import::Imports,
     frame: u64,
     stats: Value,
     player: Value,
     control: Option<control::Control>,
     look_frame: Option<control::LookFrame>,
     look_hour: Option<f64>,
-    vehicles: Vec<(eo_player::vehicle::VehicleModel, editor::Object)>,
+    vehicles: Vec<(String, editor::Object)>,
     activated: usize,
     cars: cars::Cars,
     city_lights: Option<u32>,
@@ -373,6 +393,7 @@ impl Session {
                 distance: 9,
                 ..Default::default()
             },
+            imports: Default::default(),
             frame: 0,
             stats: Value::Null,
             player: Value::Null,
@@ -498,7 +519,7 @@ impl Session {
                     None
                 };
                 json!({"actor":actor,"offscreen":self.offscreen,"recent_sessions":self.actors.len(),"editable":self.enabled&&!frozen,
-                    "frozen":frozen,"values":self.scene.values,"placement_m":position,"player":self.player,
+                    "frozen":frozen,"screen":crate::ui::screen_report().0,"opened_by":crate::ui::screen_report().1,"values":self.scene.values,"placement_m":position,"player":self.player,
                     "recording":recording,"restart_blocked":restart_blocked,
                     "assets":self.scene.catalog.models.len() + self.scene.catalog.plants.len(),
                     // (plants and planters listed; 0 while the props load, and with --no-props)
@@ -510,6 +531,12 @@ impl Session {
                 offset,
             } => {
                 self.touch(actor)?;
+                if let Some(group) = prefix.as_deref().and_then(|p| p.strip_prefix("material/car/")) {
+                    return Ok(finishes(group));
+                }
+                if let Some(body) = prefix.as_deref().and_then(|p| p.strip_suffix("/parts")) {
+                    return self.scene.catalog.part_list(body);
+                }
                 if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(materials::KEY)) {
                     return materials::page(prefix, offset.unwrap_or_default());
                 }
@@ -528,6 +555,16 @@ impl Session {
                 let mut page = self.scene.catalog.page(prefix.as_deref().unwrap_or(""), offset.unwrap_or_default());
                 page["missing"] = json!(self.scene.catalog.missing);
                 page
+            }
+            Command::VehicleImport { actor, action, name, files, length_m, parts } => {
+                self.touch(actor)?;
+                match action {
+                    import::Step::Start => {
+                        ensure!(self.enabled && !frozen, "an import needs live edit mode, out of pause and photo mode");
+                        self.imports.start(import::Ask { files: files.clone(), name: name.clone(), length_m: *length_m, parts: parts.clone() })?
+                    }
+                    import::Step::Status => self.imports.status(name)?,
+                }
             }
             Command::Features {} => {
                 let mut features = json!({"panels":PAGES,"boolean":crate::flags::names().collect::<Vec<_>>(),"hour":"0 <= hour < 24","fov":"25-110 degrees or null",
@@ -571,6 +608,7 @@ impl Session {
                 "rebuild":"Rust, new pipeline layouts and modules outside hot_reload.shaders require a build or reload."});
                 // (apart: one more entry is past the macro's recursion limit)
                 features["planting.<id>"] = editor::planting_features();
+                features["parts"] = json!({"object.<id>.parts.<part or role>":"a finish name, a colour RRGGBB, both, or null for the detected one; one placed car, and wins over its body's","vehicle.<name>.parts.<part or role>":"the same for every car of a body","list":"earth_assets prefix vehicle/<name>/parts gives a body's roles; prefix material/car/ every finish by group"});
                 features["slow_spots"] = json!("false off; true or a number of ms (0.1-1000, true is 10): write a record where 30 frames in a row take longer (slow_spots.py)");
                 features
             }
@@ -650,10 +688,15 @@ impl Session {
                     return Ok(reply);
                 }
                 self.walk_guard(cmd)?;
+                // closing the screen is the one edit a paused or frozen game takes
+                let closes = *action == Action::Apply && changes.as_ref().is_some_and(crate::ui::closes_a_screen);
                 ensure!(
-                    *action == Action::Preview || (self.enabled && !frozen),
+                    *action == Action::Preview || (self.enabled && (!frozen || closes)),
                     "edits require live edit mode, exit pause or photo mode"
                 );
+                if closes {
+                    crate::ui::ask_close();
+                }
                 let patch = match action {
                     Action::Play if changes.as_ref().is_some_and(|p| p.contains_key("walk_trial")) => {
                         let input = changes.as_ref().context("missing trial request")?;
@@ -701,10 +744,14 @@ impl Session {
                             }
                             return Ok(data);
                         }
-                        if let Some((key, which)) = raw.iter().find(|(k, _)| [cars::REPAIR, cars::REMOVE].contains(&k.as_str())) {
+                        if let Some((key, which)) = raw.iter().find(|(k, _)| [cars::REPAIR, cars::REMOVE, cars::PLACE].contains(&k.as_str())) {
                             ensure!(raw.len() == 1, "{key} is a change of its own");
                             let preview = *action == Action::Preview;
-                            let mut data = if key == cars::REPAIR { self.cars.repair(which, preview)? } else { self.cars.remove(which, preview)? };
+                            let mut data = match key.as_str() {
+                                cars::REPAIR => self.cars.repair(which, preview)?,
+                                cars::REMOVE => self.cars.remove(which, preview)?,
+                                _ => self.cars.place_player(which, preview)?,
+                            };
                             if !preview {
                                 data["revision"] = json!(self.scene.revision());
                                 self.remember(actor, request, fingerprint, &data);

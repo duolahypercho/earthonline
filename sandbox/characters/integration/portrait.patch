@@ -1,0 +1,1189 @@
+diff --git a/sandbox/characters/portrait.rs b/sandbox/characters/portrait.rs
+index 8d5272a657966a2e0840779b6a2da49f3c4701b3..737d84b85d3a17d9b5d3dbc67f77068ceaf9a9a3 100644
+--- a/sandbox/characters/portrait.rs
++++ b/sandbox/characters/portrait.rs
+@@ -4,6 +4,7 @@
+ mod cue;
+ mod response;
+ mod stage;
++mod studio;
+ mod surface;
+
+ use anyhow::{Context, Result, ensure};
+@@ -23,9 +24,38 @@
+ use serde_json::json;
+ use std::{collections::BTreeSet, fs, path::PathBuf, time::Instant};
+
++#[path = "studio_player.rs"]
++mod player;
++
+ #[derive(Deserialize)]
+ #[serde(deny_unknown_fields)]
+ struct Session {
++    // Opt in only for a matching run of consecutive scripted or fixed-root shots.
++    #[serde(default)]
++    studio_level_batch: bool,
++    // Resolved from the same effective card as the private upper-layer fields.
++    #[serde(skip)]
++    batch_upper: Option<[usize; 2]>,
++    #[serde(default)]
++    studio: bool,
++    #[serde(default)]
++    studio_activities: bool,
++    #[serde(default)]
++    studio_poses_only: bool,
++    #[serde(default)]
++    studio_transitions: bool,
++    #[serde(default)]
++    studio_floor: bool,
++    #[serde(default)]
++    studio_markers: bool,
++    #[serde(default)]
++    studio_suit: bool,
++    #[serde(default)]
++    studio_fabric: studio::fabric::Finish,
++    #[serde(default)]
++    studio_group: Option<studio::group::Group>,
++    #[serde(default)]
++    studio_recordings: Vec<PathBuf>,
+     width: u32,
+     height: u32,
+     #[serde(default)]
+@@ -111,6 +141,8 @@
+ #[derive(Deserialize)]
+ #[serde(deny_unknown_fields)]
+ struct Shot {
++    #[serde(default)]
++    take: Option<studio::Take>,
+     name: String,
+     #[serde(default)]
+     game_camera: bool,
+@@ -146,9 +178,54 @@
+     diagnostic_weights: Option<cue::Diagnostic>,
+ }
+
++// A HOLD style can be extracted from multiple takes. Keep the exact
++// selection made during this process's bake, never a ranked default.
++static STUDIO_HOLD: std::sync::OnceLock<std::collections::BTreeMap<String, serde_json::Value>>
++    = std::sync::OnceLock::new();
++
++fn studio_activity_library() -> Result<Library> {
++    let shops = motion::walk_in_shops();
++    motion::set_walk_in_shops(true);
++    let built = Library::motion_only_activities(42);
++    motion::set_walk_in_shops(shops);
++    let (lib, selected) = built?;
++    let m = &lib.meta.motion;
++    for role in motion::SHOP_ROLES {
++        ensure!(m.loops[role.slot].iter().any(|lp| lp.role == role.name),
++            "missing studio shop role {}", role.name);
++    }
++    let manifest = HeroManifest::load()?;
++    let mut sources = std::collections::BTreeMap::new();
++    let specs = &eo_agents::npc_gait::NPC_GAIT_SPECS;
++    for (name, clip) in selected {
++        let spec = specs.iter().find(|s| s.name == name.as_str()).context("unknown HOLD style")?;
++        let index = m.style_index(&name).context("missing baked HOLD style")?;
++        let style = &m.styles[index];
++        ensure!(style.kind == spec.kind, "mismatched HOLD gait for {name}");
++        // HoldNpcCycle records the extracted clip ID. Also accept an already
++        // resolved relative path. Both must identify exactly one allowed BVH.
++        let mut matches = manifest.files.iter().filter(|f| {
++            f.format.as_deref() == Some("hold-bvh") && spec.sources.contains(&f.path.as_str())
++                && (f.path == clip || f.clip.as_deref() == Some(clip.as_str()))
++        });
++        let file = matches.next().with_context(|| format!("unverified HOLD source for {name}"))?;
++        ensure!(matches.next().is_none(), "ambiguous HOLD source for {name}");
++        let source = json!({"loop":name, "clip":file.clip, "path":file.path,
++            "sha256":file.sha256, "revision":manifest.source.revision,
++            "derived":"bake_hold_cycle_for_skeleton", "from_s":style.from_s, "seconds":style.seconds});
++        ensure!(sources.insert(name, source).is_none(), "duplicate HOLD style");
++    }
++    ensure!(sources.len() == specs.len(), "incomplete studio HOLD selection");
++    ensure!(STUDIO_HOLD.get_or_init(|| sources.clone()) == &sources,
++        "HOLD selection changed within one studio session");
++    Ok(lib)
++}
++
+ impl Subject {
+     fn library(&self, spec: &Session) -> Result<Library> {
+-        let palette = if spec.people_motions {
++        let palette = if spec.studio_activities {
++            studio_activity_library()?
++        } else if spec.people_motions {
+             Library::motion_only_packed(42)?
+         } else {
+             Library::motion_only(42)
+@@ -159,6 +236,11 @@
+             true,
+             self.hair.parse::<PortraitHair>()?,
+         )?;
++        if spec.shots.iter().any(|shot| shot.take.as_ref().is_some_and(|s| s.prop_story.is_some()))
++            || spec.studio_group.as_ref().is_some_and(|group| group.needs_handset())
++        {
++            studio::install_prop_stories(&mut lib, spec)?;
++        }
+         if spec.hero_locomotion {
+             ensure!(lib.install_hero_locomotion(None)?, "missing verified hero-motions");
+         }
+@@ -216,6 +298,20 @@
+
+ impl Session {
+     fn validate(&self) -> Result<()> {
++        ensure!(!self.studio_activities || (self.studio && self.people_motions
++            && self.studio_group.is_none() && !self.studio_transitions),
++            "studio_activities requires an individual packed studio take");
++        ensure!(!self.studio_poses_only || (self.studio && !self.surface_only),
++            "pose export requires a studio session");
++        ensure!(!self.studio_floor || (self.studio && !self.studio_transitions
++            && !self.studio_poses_only && !self.surface_only),
++            "the visible floor needs an ordinary studio render");
++        ensure!(!self.studio_transitions || (self.studio && self.live_motion
++            && self.people_motions && !self.hero_locomotion && !self.surface_only),
++            "transitions require the packed live studio");
++        ensure!(self.studio_recordings.is_empty() || (self.studio_transitions
++            && !self.studio_poses_only && self.subjects.len() == 1 && self.studio_recordings.len() <= 2),
++            "transition comparison requires one actor and at most two recordings");
+         ensure!(!self.hero_locomotion || (self.people_motions && !self.live_motion),
+             "hero_locomotion requires people_motions and bypasses the NPC live-motion layer");
+         ensure!(!self.surface_only || !(self.people_motions || self.hero_locomotion),
+@@ -231,6 +327,12 @@
+             !self.subjects.is_empty() && (self.surface_only || !self.shots.is_empty()),
+             "empty session"
+         );
++        if self.studio_markers || self.studio_suit {
++            ensure!(self.studio && !self.studio_transitions && !self.studio_floor
++                && !self.studio_poses_only && !self.surface_only && self.studio_group.is_none(),
++                "surface markers require an individual chroma take");
++        }
++        if let Some(group) = &self.studio_group { group.validate(self)?; }
+         let mut ids = BTreeSet::new();
+         for person in &self.subjects {
+             ensure!(
+@@ -247,6 +349,48 @@
+         }
+         ids.clear();
+         for shot in &self.shots {
++            if self.studio_floor {
++                let take = shot.take.as_ref().context("missing visible floor")?;
++                ensure!(self.shots[0].take.as_ref().is_some_and(|first| take.same_surface(first)),
++                    "a visible floor requires one common profile");
++            }
++            if self.studio_transitions && !self.studio_poses_only {
++                let first = &self.shots[0];
++                ensure!(shot.take.is_none() && shot.speech.is_none() && shot.speech_path.is_none()
++                    && shot.partner.is_none() && shot.diagnostic_weights.is_none()
++                    && shot.speed == 0. && shot.heading_deg == 0.
++                    && shot.hour == first.hour && shot.distance_m == first.distance_m
++                    && shot.overcast == first.overcast,
++                    "the transition path supplies speed, heading and unedited motion under one light");
++            }
++            if let Some(take) = &shot.take {
++                take.validate(self)?;
++                take.validate_story_shot(shot)?;
++                if take.uses_reaction() {
++                    ensure!((0.78..=1.54).contains(&shot.speed)
++                        && shot.partner.is_none() && shot.speech.is_none()
++                        && shot.speech_path.is_none() && !shot.follow_eyes
++                        && shot.diagnostic_weights.is_none(),
++                        "an individual reaction uses the walking controller without a partner");
++                }
++                if let Some(route) = take.level {
++                    ensure!((0.78..=1.54).contains(&shot.speed)
++                        && (!route.scripted() || shot.tick <= 540)
++                        && shot.partner.is_none() && shot.speech.is_none()
++                        && shot.speech_path.is_none() && !shot.follow_eyes,
++                        "unsupported pace, time or partner on level route");
++                }
++                let trial = self.studio_poses_only && !self.studio_transitions
++                    && self.studio_group.is_none() && !self.studio_activities
++                    && (self.hero_locomotion != self.live_motion)
++                    && shot.partner.is_none() && shot.speech.is_none() && shot.speech_path.is_none()
++                    && !shot.follow_eyes && shot.diagnostic_weights.is_none();
++                ensure!(take.valid_stair_cruise(shot.speed, trial),
++                    "interrupted stairs use 0.64 m/s outside fitted CPU trials");
++                ensure!(shot.heading_deg == 0., "terrain follows the forward axis");
++            }
++            ensure!(!self.studio || (shot.full && !shot.under_awning && !self.opaque_check),
++                "studio requires an open full-body shot without depth audit");
+             ensure!(!(shot.follow_eyes && shot.full), "follow_eyes requires a close view");
+             ensure!(
+                 shot.response_probes.len() <= 32
+@@ -303,7 +447,45 @@
+     let frame = phase.fract() * m.slot_frames[slot] as f32;
+     let (label, file, manifest) = if slot == 0 {
+         let index = frame as usize / (m.walk_frames as usize + 1);
+-        let style = &m.styles.get(index).context("missing gait source")?.name;
++        let gait = m.styles.get(index).context("missing gait source")?;
++        let style = &gait.name;
++        if eo_agents::npc_gait::NPC_GAIT_SPECS.iter().any(|s| s.name == style.as_str()) {
++            let mut source = STUDIO_HOLD.get().and_then(|map| map.get(style)).cloned()
++                .context("missing selected HOLD source")?;
++            source["slot"] = json!(slot);
++            source["frame"] = json!(frame);
++            source["phase"] = json!(phase);
++            return Ok(source);
++        }
++        // motion_sources feeds the verified Neutral take to derive_corridor_cycles.
++        if gait.kind.is_sloped() || gait.kind.is_carry() {
++            ensure!(m.corridor_life && m.style_index("Neutral").is_some()
++                && matches!(style.as_str(), "UphillWalk" | "DownhillWalk" | "StairClimb"
++                    | "StairDescend" | "CarryBagRight" | "CarryCoffeeRight"),
++                "unknown corridor gait source for {style}");
++            let manifest = Manifest::styles()?;
++            let file = motion::style_file("Neutral");
++            let entry = manifest.file(&file).context("unverified Neutral gait source")?;
++            return Ok(json!({"slot":slot, "frame":frame, "phase":phase, "loop":style,
++                "derived":"derive_corridor_cycles", "base_loop":"Neutral", "path":file,
++                "sha256":entry.sha256, "revision":manifest.source.revision}));
++        }
++        // The packed sprint is derived from Rushed_FR. Its own name
++        // identifies a cooked cycle, not a separate manifest file.
++        if style == "RushedSprint" {
++            let run = m.style_index("RushedRun").context("missing source for derived sprint")?;
++            let source = baked_source(lib, 0, m.walk_anim(run, 0.))?;
++            return Ok(json!({"slot":slot,"frame":frame,"phase":phase,"loop":style,
++                "derived":"derive_sprint_cycle","run_source":source}));
++        }
++        if let Some((arm, body)) = style.split_once('+') {
++            let component = |part: &str| -> Result<_> {
++                let i = m.style_index(part).context("missing carry gait component")?;
++                baked_source(lib, 0, m.walk_anim(i, 0.))
++            };
++            return Ok(json!({"slot":slot,"frame":frame,"phase":phase,"loop":style,
++                "arm_source":component(arm)?, "body_source":component(body)?}));
++        }
+         let file = motion::GAIT_CLIPS.iter().find(|(s, _, _)| *s == style)
+             .map_or_else(|| motion::style_file(style), |(_, clip, _)| motion::style_clip_file(clip));
+         (style, file, Manifest::styles()?)
+@@ -312,6 +494,24 @@
+             .find(|lp| (lp.first..=lp.first + lp.frames).contains(&(frame as u32)))
+             .context("missing standing source")?;
+         let clip = if m.group_female[0] { &lp.female } else { &lp.male };
++        if let Some(role) = motion::RICH_ROLES.iter().chain(&motion::LOUNGE_ROLES)
++            .chain(&motion::TRANSIT_ROLES).chain(&motion::SHOP_ROLES)
++            .find(|r| r.name == lp.role.as_str())
++        {
++            ensure!(role.slot == slot && role.family == lp.family && role.female == lp.female.as_str()
++                && role.male == lp.male.as_str(), "mismatched activity source for {}", lp.role);
++            let manifest = Manifest::clips()?;
++            let file = motion::clip_file(clip);
++            let entry = manifest.file(&file).context("unverified activity clip")?;
++            let mut source = json!({"slot":slot, "frame":frame, "phase":phase, "loop":lp.role,
++                "path":file, "sha256":entry.sha256, "revision":manifest.source.revision,
++                "from_s":role.start_in(clip), "seconds":lp.seconds});
++            if role.edit != motion::Edit::None {
++                source["derived"] = json!("pose_edit");
++                source["edit"] = json!(format!("{:?}", role.edit));
++            }
++            return Ok(source);
++        }
+         (&lp.role, motion::clip_file(clip), Manifest::clips()?)
+     };
+     let entry = manifest.file(&file).context("unverified motion source")?;
+@@ -319,11 +519,245 @@
+               "path":file, "sha256":entry.sha256, "revision":manifest.source.revision}))
+ }
+
++type StudioSample = (GpuAgent, HeroFrameOutput, serde_json::Value);
++
++// Compare the actual post-switch card, including every upper-layer parameter.
++// Only shot labels and destination ticks may differ. No inferred defaults.
++fn matching_level_shots(spec: &mut Session, bytes: &[u8]) -> Result<bool> {
++    spec.batch_upper = None;
++    if !spec.studio_level_batch || !spec.studio || !spec.live_motion || !spec.people_motions
++        || spec.hero_locomotion || spec.studio_transitions || spec.studio_group.is_some()
++        || spec.surface_only || spec.opaque_check || !spec.studio_recordings.is_empty()
++        || spec.shots.len() < 2
++        || !spec.shots.windows(2).all(|w| w[0].tick.checked_add(1) == Some(w[1].tick))
++        || !spec.shots.iter().all(|shot| {
++            shot.take.as_ref().is_some_and(|take| take.batch_inputs(shot.speed))
++                && shot.full && !shot.follow_eyes && shot.response_probes.is_empty()
++                && shot.speech.is_none() && shot.speech_path.is_none()
++                && shot.partner.is_none() && shot.diagnostic_weights.is_none()
++        })
++    {
++        return Ok(false);
++    }
++    // Session::validate ran first. Compare every effective option, including
++    // the full upper-layer envelope. Resolve clip families after loading the actor.
++    let mut raw: serde_json::Value = serde_json::from_slice(bytes)?;
++    let shots = raw["shots"].as_array_mut().context("missing level shots")?;
++    ensure!(shots.len() == spec.shots.len(), "level shot count changed");
++    if let Some(upper) = shots[0].pointer("/take/upper").filter(|v| !v.is_null()) {
++        if upper.get("source_wave").and_then(serde_json::Value::as_bool) == Some(true) {
++            return Ok(false);
++        }
++        let Some(clip) = upper.get("clip") else { return Ok(false) };
++        let Ok(address) = serde_json::from_value::<[usize; 2]>(clip.clone()) else {
++            return Ok(false);
++        };
++        spec.batch_upper = Some(address);
++    }
++    let mut first = None;
++    for shot in shots {
++        let fields = shot.as_object_mut().context("invalid level shot")?;
++        fields.remove("name");
++        fields.remove("tick");
++        let key = serde_json::to_vec(fields)?;
++        if let Some(base) = &first {
++            if base != &key {
++                return Ok(false);
++            }
++        } else {
++            first = Some(key);
++        }
++    }
++    Ok(true)
++}
++
++#[cfg(test)]
++#[test]
++fn a_solo_cue_owns_its_interval_and_never_borrows_a_partner() {
++    let spec: Session = serde_json::from_value(json!({
++        "studio":true,"live_motion":true,"people_motions":true,
++        "width":960,"height":960,"subjects":[],"shots":[]
++    })).unwrap();
++    let cue = json!({"kind":"WarmGreet","begin":6,"end":21});
++    let row = json!({"biomechanics":true,"level":"steady","reaction":cue});
++    let take: studio::Take = serde_json::from_value(row.clone()).unwrap();
++    take.validate(&spec).unwrap();
++    for t in [-90, -1, 0, 5, 6, 10, 21, 22, 850] {
++        let mut proof = json!({});
++        let v = take.drive_reaction(t,307,Some(&mut proof)).unwrap().unwrap();
++        let expected = if (6..=21).contains(&t) {"WarmGreet"} else {"None"};
++        assert_eq!(format!("{:?}",v.behavior.reaction),expected);
++        assert_eq!(proof["scripted_reaction"],json!({
++            "kind":expected,"requested_kind":"WarmGreet","begin":6,"end":21,"weight":0.,
++            "partner":null,"target":null,"target_tick":null
++        }));
++    }
++    assert!(studio::Take::default().drive_reaction(0,307,None).unwrap().is_none());
++    assert!(take.drive_reaction(0,u64::MAX,None).is_err());
++    for (field, value) in [
++        ("level",json!("left")),("biomechanics",json!(false)),
++        ("elbows",json!([3,0])),("clip",json!([0,1])),
++        ("grade",json!(0.05)),("step",json!(0.15)),
++        ("source_release",json!(true)),("profile_mm",json!([0,12])),
++        ("upper",json!({"clip":[3,3],"weight":0.6,"rate":1.,
++                         "offset":0.,"fade_in":0.,"fade_out":0.,"start_tick":0,"end_tick":90})),
++    ] {
++        let mut bad = row.clone();
++        bad[field] = value;
++        let decoded: studio::Take = serde_json::from_value(bad).unwrap();
++        assert!(decoded.validate(&spec).is_err(), "{field}");
++    }
++    for (field,value) in [
++        ("begin",json!(21)),("end",json!(901)),("target",json!(0)),("target",json!(1)),
++    ] {
++        let mut bad = row.clone();
++        bad["reaction"][field]=value;
++        let decoded: studio::Take = serde_json::from_value(bad).unwrap();
++        assert!(decoded.validate(&spec).is_err(),"{field}");
++    }
++}
++
++#[test]
++fn level_batch_requires_a_single_recipe_and_every_tick() {
++    let shot = json!({"name":"a","tick":214,"speed":1.3,"full":true,
++        "hour":12.,"side_deg":33.,"distance_m":6.,"fov_deg":22.,
++        "take":{"level":"left","biomechanics":true,
++            "upper":{"clip":[3,3],"weight":0.8,"rate":1.,"offset":0.25,
++                "fade_in":0.1,"fade_out":0.2,"start_tick":214,"end_tick":333}}});
++    let mut card = json!({"studio":true,"studio_level_batch":true,"live_motion":true,
++        "people_motions":true,"width":512,"height":512,"subjects":[],"shots":[shot,shot]});
++    card["shots"][1]["name"] = json!("b");
++    card["shots"][1]["tick"] = json!(215);
++    // Exercise the batching gate without loading actors or touching the renderer.
++    let eligible = |c: &serde_json::Value| {
++        let bytes = serde_json::to_vec(c).unwrap();
++        let mut spec: Session = serde_json::from_slice(&bytes).unwrap();
++        matching_level_shots(&mut spec, &bytes).unwrap()
++    };
++    assert!(eligible(&card));
++    for (field, value) in [
++        ("/studio_level_batch", json!(false)),
++        ("/shots/1/tick", json!(214)), ("/shots/1/tick", json!(216)),
++        ("/shots/1/speed", json!(1.18)), ("/shots/1/distance_m", json!(6.5)),
++        ("/shots/1/take/level", json!("right")),
++        ("/shots/1/take/upper/offset", json!(0.2)),
++        ("/shots/1/take/upper/end_tick", json!(334)),
++    ] {
++        let mut changed = card.clone();
++        *changed.pointer_mut(field).unwrap() = value;
++        assert!(!eligible(&changed), "{field}");
++    }
++    for row in card["shots"].as_array_mut().unwrap() {
++        row["take"]["level"] = json!("steady");
++    }
++    assert!(!eligible(&card));
++}
++
++#[cfg(test)]
++#[test]
++fn stationary_batch_requires_an_unedited_prop_free_loop() {
++    use eo_agents::motion::{Family, LoopMeta, MotionMeta};
++    let shot = json!({"name":"a","tick":9,"speed":0.,"full":true,
++        "hour":12.,"side_deg":14.,"distance_m":5.95,"fov_deg":22.,
++        "take":{"clip":[3,0],"fit_registered":true}});
++    let mut registry = MotionMeta::default();
++    for family in [Family::Wave, Family::Call, Family::HoldBag, Family::SitChair,
++                   Family::StandUp, Family::Door, Family::Text, Family::Point] {
++        registry.loops[3].push(LoopMeta { family, frames:60, seconds:1., ..Default::default() });
++    }
++    let eligible = |s: &serde_json::Value| {
++        let mut card = json!({"studio":true,"studio_level_batch":true,"live_motion":true,
++            "people_motions":true,"width":512,"height":512,"subjects":[],"shots":[s,s]});
++        card["shots"][1]["name"] = json!("b");
++        card["shots"][1]["tick"] = json!(10);
++        let bytes = serde_json::to_vec(&card).unwrap();
++        let mut spec: Session = serde_json::from_slice(&bytes).unwrap();
++        matching_level_shots(&mut spec, &bytes).unwrap()
++            && spec.shots[0].take.as_ref().unwrap().batch_families(&registry, spec.batch_upper)
++    };
++    assert!(eligible(&shot));
++    for key in ["source_brake", "source_release", "source_balance", "source_contact",
++                "cycle", "blocked", "biomechanics"] {
++        let mut changed = shot.clone();
++        changed["take"][key] = json!(true);
++        assert!(!eligible(&changed), "{key}");
++    }
++    for (key, value) in [
++        ("grade", json!(0.01)), ("step", json!(0.15)), ("profile_mm", json!([0, 1])),
++        ("pause", json!([10, 24, 20])), ("cycle_ticks", json!(60)),
++        ("reference_pose", json!("saved")), ("elbows", json!([1, 0])),
++        ("knees", json!([0, -2])), ("hips", json!([1, 0])), ("level", json!("steady")),
++        ("clip", json!(null)), ("clip", json!([0,0])), ("clip", json!([3,99])),
++    ] {
++        let mut changed = shot.clone();
++        changed["take"][key] = value;
++        assert!(!eligible(&changed), "{key}");
++    }
++    let mut moving = shot.clone();
++    moving["speed"] = json!(0.0001);
++    assert!(!eligible(&moving));
++    let mut paired = shot.clone();
++    paired["partner"] = json!({"eye_m":[0.5,1.6,1.5],"engagement":0.7});
++    assert!(!eligible(&paired));
++    let mut layered = shot.clone();
++    layered["take"]["upper"] = json!({"clip":[3,7],"weight":0.8,"rate":1.,
++        "offset":0.2,"fade_in":0.1,"fade_out":0.1,"start_tick":9,"end_tick":10});
++    assert!(eligible(&layered));
++    layered["take"]["upper"]["source_wave"] = json!(true);
++    assert!(!eligible(&layered));
++    layered["take"]["upper"]["source_wave"] = json!(false);
++    for i in 1..=6 {
++        let mut prop = shot.clone();
++        prop["take"]["clip"] = json!([3,i]);
++        layered["take"]["upper"]["clip"] = json!([3,i]);
++        assert!(!eligible(&prop) && !eligible(&layered));
++    }
++}
++
++fn level_film(
++    spec: &Session, lib: &Library, model: u32, performance: Performance,
++) -> Result<Option<Vec<StudioSample>>> {
++    if !spec.studio_level_batch || lib.hero_locomotion.is_some() || !lib.meta.motion.styled() {
++        return Ok(None);
++    }
++    if !spec.shots.first().and_then(|s| s.take.as_ref())
++        .is_some_and(|take| take.batch_families(&lib.meta.motion, spec.batch_upper))
++    {
++        return Ok(None);
++    }
++    Ok(Some(perform_history(lib, &spec.shots, model, performance)?))
++}
++
+ fn perform(
+     lib: &Library, shot: &Shot, model: u32, performance: Performance,
+-) -> Result<(GpuAgent, HeroFrameOutput, serde_json::Value)> {
+-    // Run a fixed step history per view. This preserves contact anchors
+-    // while making shots independent of readback time and capture order.
++) -> Result<StudioSample> {
++    perform_history(lib, std::slice::from_ref(shot), model, performance)?
++        .pop().context("empty pose")
++}
++
++fn perform_history(
++    lib: &Library, shots: &[Shot], model: u32, performance: Performance,
++) -> Result<Vec<StudioSample>> {
++    evaluate_history(lib, shots, model, performance, None)
++}
++
++// A walk check observes the same controller in world space on every
++// sample. An ordinary take still collects just its requested shots.
++fn evaluate_history(
++    lib: &Library, shots: &[Shot], model: u32, performance: Performance,
++    recording: Option<&mut studio::continuous::Recorder<'_>>,
++) -> Result<Vec<StudioSample>> {
++    evaluate_with_item(lib, shots, model, performance, recording, None)
++}
++
++// The CPU export and the render evaluate the same fitted sockets. Only
++// the renderer needs the typed emitted instance in addition to its receipt.
++fn evaluate_with_item(
++    lib: &Library, shots: &[Shot], model: u32, performance: Performance,
++    mut recording: Option<&mut studio::continuous::Recorder<'_>>,
++    mut item: Option<&mut Option<GpuAgent>>,
++) -> Result<Vec<StudioSample>> {
++    let shot = shots.first().context("missing studio shot")?;
+     let mut pool = LivePosePool::new(1);
+     let mut gait = LocomotionState::default();
+     gait.seed_phase(performance.stride_phase);
+@@ -339,61 +773,90 @@
+     }
+     let mut controller = HeroLocomotionController::default();
+     let packed = lib.meta.motion.styled();
+-    let mut output = None;
++    let mut frames = Vec::with_capacity(shots.len());
+     let path = shot.speech_path.as_deref()
+         .map(|keys| cue::SpeechTrack::new(keys, shot.tick)).transpose()?;
+     let warmup = 60 + performance.start_tick;
+-    let end = warmup + shot.tick;
++    let through = warmup + recording.as_ref()
++        .map_or_else(|| shots.last().unwrap().tick, |r| r.count - 1);
++    let mut telemetry = Vec::new();
++    // Time-coincident samples on the original clock retain the native
++    // expression. Only an explicitly aligned standalone gait can wrap it.
++    let mut tail = shot.take.as_ref().filter(|_| shot.speech.is_none()
++        && shot.speech_path.is_none() && shot.partner.is_none()
++        && shot.diagnostic_weights.is_none())
++        .and_then(|take| take.face_tail(shot.tick, warmup));
+     let speech = shot.speech.as_ref().map(|s| s.cue()).transpose()?;
+     let heading = f64::from(shot.heading_deg.to_radians());
+-    for tick in 0..=end {
++    for tick in 0..=through {
++        // Scripted paths supply world positions. A stationary clip has no
++        // endpoint-relative travel. Ordinary moving shots always replay alone.
++        let shot = &shots[frames.len()];
++        let end = warmup + shot.tick;
++        let sample = tick == end || (recording.is_some() && tick >= warmup);
+         let t = f64::from(tick) / 60.;
+-        let distance = t * shot.speed;
+-        let along = distance - f64::from(end) * shot.speed / 60.;
++        let travel = shot.travel();
++        // Before a rejected step use the exact cruise sample. Even one
++        // rounding bit in travel can select the other side of a riser.
++        let pause = shot.take.as_ref().filter(|s| {
++            s.pause.is_some_and(|[start, ..]| !s.blocked || shot.tick > start)
++        });
++        let (distance, along, speed, accel) = if let Some(take) = pause {
++            let (z, v, a) = take.route(i64::from(tick) - i64::from(warmup), shot.speed);
++            (z + f64::from(warmup) * shot.speed / 60., z - travel, v, a)
++        } else {
++            let distance = t * shot.speed;
++            (distance, distance - f64::from(end) * shot.speed / 60., shot.speed, 0.)
++        };
++        let ground = |_: f64, z: f64| shot.take.as_ref()
++            .map_or(0., |take| take.ground(z + travel) - take.ground(travel));
+         let feet = [
+             f64::from(shot.center_x()) + along * heading.sin(),
+-            0.,
++            ground(0., along),
+             along * heading.cos(),
+         ];
++        let local_tick = i64::from(tick) - i64::from(warmup);
++        let level = shot.level_sample(local_tick);
++        let (feet, heading, speed) = match level {
++            Some(step) if step.route.scripted() => {
++                (step.position_m, step.heading_rad, step.speed_m_s)
++            }
++            _ => (feet, heading, speed),
++        };
+         let mut agent = if packed {
+-            player_body_loco(lib, &mut gait, feet, heading, shot.speed, false, false, t, 1. / 60.)
++            player_body_loco(lib, &mut gait, feet, heading, speed, false, false, t, 1. / 60.)
+         } else {
+-            player_body(lib, feet, heading, shot.speed, performance.stride_phase + distance / 1.43, t)
++            player_body(lib, feet, heading, speed, performance.stride_phase + distance / 1.43, t)
+         }.context("missing verified body")?;
+         agent.flags = 0;
+         agent.model = model;
+         agent.scale = lib.meta.model_scale(model) as f32;
++        if let Some(take) = &shot.take {
++            take.select(&lib.meta.motion, &mut agent, t, performance.stride_phase,
++                        f64::from(tick.saturating_sub(warmup)) / 60.)?;
++        }
++        let event = shot.take.as_ref().and_then(|take| take.prop_story);
++        let prop_rich = if let Some(event) = event {
++            ensure!(packed && lib.hero_locomotion.is_none() && eo_agents::npc_live_motion::enabled()
++                && recording.is_none() && shots.len() == 1, "expected one live NPC prop take");
++            Some(event.drive(&lib.meta.motion, &mut agent, performance.citizen_key, local_tick, t)?)
++        } else { None };
+         let mut proof = serde_json::Value::Null;
+         let mut override_pose = None;
+         if let Some(hero) = &lib.hero_locomotion {
+-            let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+-            let m = &lib.meta.motion;
+-            let idle = eo_agents::CLIP_IDLE as usize;
+-            let phase = m.clip_phase(idle, 0, t / f64::from(m.player_seconds[idle]));
+-            let rest = sample_baked_slot(lib, mesh.pad[0] as usize, mesh.pad[1] as usize,
+-                                        idle, phase, &hero.bind);
+-            let input = HeroLocoInput {
+-                pos: Vec3::from(agent.pos), yaw: heading as f32, look_yaw: Some(heading as f32),
+-                vel_xz: Some([(shot.speed * heading.sin()) as f32, (shot.speed * heading.cos()) as f32]),
+-                accel_xz: Some([0.; 2]), speed: shot.speed as f32, time: t, scale: agent.scale,
+-                idle_pose: Some(core_pose_from_bip(&rest)), ..Default::default()
++            let step = player::Step {
++                time: t, heading, speed, accel, ground_y: feet[1],
++                fit_walk: shot.take.as_ref().is_some_and(|take| take.fit_walk(shot.speed)),
++                flat: shot.take.as_ref().is_some_and(|take| take.step == 0.),
++                braking: pause.is_some(),
+             };
+-            let (pose, diag) = controller.step(&hero.db, &hero.bind, &input, |_, _| 0.);
++            let (pose, fit, source) = step.solve(
++                lib, &hero.db, &hero.bind, &mut controller, &agent, ground, sample,
++            )?;
++            if fit { pool.fit_player_walk(performance.citizen_key); }
+             override_pose = Some(pose);
+-            if tick == end {
+-                proof = json!({"controller":"hero_locomotion", "regime":format!("{:?}", diag.regime),
+-                               "idle_input":baked_source(lib, idle, phase)?});
+-                if diag.regime != MotionRegime::Idle {
+-                    let span = hero.db.clips.get(diag.clip_idx as usize).context("missing matched clip")?;
+-                    let name = span.name.strip_suffix("_mirror").unwrap_or(&span.name);
+-                    let manifest = HeroManifest::load()?;
+-                    let source = manifest.files.iter().find(|f| f.clip.as_deref() == Some(name))
+-                        .context("unverified hero locomotion clip")?;
+-                    proof["matched"] = json!({"clip":name, "mirrored":span.mirrored, "db_frame":diag.frame,
+-                        "path":source.path, "sha256":source.sha256, "revision":manifest.source.revision});
+-                }
+-            }
+-        } else if packed && tick == end {
++            proof = source;
++        } else if packed && sample {
+             let w = agent.steer - 1.;
+             ensure!((0. ..=1.).contains(&w), "missing explicit gait blend");
+             proof = json!({"controller":"player_body_loco", "walk_weight":w});
+@@ -403,14 +866,30 @@
+             if w > 1e-4 {
+                 proof["second"] = baked_source(lib, 0, agent.anim)?;
+             }
+-        } else if tick == end {
++        } else if sample {
+             proof = json!({"controller":"built_in"});
+         }
++        // Run the entire warmup and prior ticks. A single export after
++        // the cue must have the same arm history as a sequence.
++        let rich = if prop_rich.is_some() {
++            prop_rich
++        } else if let Some(take) = shot.take.as_ref().filter(|take| take.uses_story()) {
++            ensure!(packed && override_pose.is_none() && eo_agents::npc_live_motion::enabled()
++                    && agent.speed == 0. && agent.steer == 1.,
++                    "a solo story needs the live packed NPC Wait controller");
++            Some(take.drive_story(local_tick, performance.citizen_key, agent.rot, t,
++                                  sample.then_some(&mut proof))?)
++        } else if let Some(take) = &shot.take {
++            take.drive_reaction(
++                i64::from(tick) - i64::from(warmup),
++                performance.citizen_key, sample.then_some(&mut proof),
++            )?
++        } else { None };
+         let request = LiveHeroRequest {
+             citizen_key: performance.citizen_key,
+             agent_index: 0,
+             agent: &agent,
+-            rich: None,
++            rich: rich.as_ref(),
+             region_origin: [0.; 2],
+             dist_to_cam: shot.distance_m,
+             seated_wheel_local: None,
+@@ -441,36 +920,115 @@
+         {
+             pool.set_speech_viseme(request.citizen_key, cue);
+         }
+-        let (frame, _) = pool.evaluate(lib, &[request], t, |_, _| 0.);
++        if let Some(take) = &shot.take {
++            if let Some(step) = level {
++                pool.finish_level_step(performance.citizen_key);
++                pool.plan_level_walk(performance.citizen_key, speed as f32, gait.phase, step.departure_s);
++                if sample {
++                    proof["level"] = json!(step);
++                    proof["phase"] = json!(gait.phase);
++                }
++            }
++            if take.fit_registered {
++                pool.fit_registered_motion(performance.citizen_key,take.cycle);
++                if take.flat_cycle_footing() {
++                    pool.coordinate_registered_walk(performance.citizen_key);
++                }
++            }
++            if sample && let Some(clock) = take.clock(&lib.meta.motion, agent.speed) {
++                proof["base_clock"] = clock;
++            }
++            if take.biomechanics {
++                let params = take.gait(&gait, speed);
++                pool.set_gait(performance.citizen_key, params);
++                if sample {
++                    proof["gait"] = json!(params);
++                }
++            }
++            take.stairs(&mut pool, lib, performance.citizen_key,
++                along + travel, travel, shot.speed, (speed, accel),
++                i64::from(tick) - i64::from(warmup), sample.then_some(&mut proof))?;
++            take.layer(&mut pool, lib, performance.citizen_key,
++                i64::from(tick) - i64::from(warmup), sample.then_some(&mut proof))?;
++        }
++        let (mut frame, evaluated) = pool.evaluate(lib, &[request], t, ground);
++        if sample && let Some(event) = event {
++            ensure!(evaluated.len() == 1 && evaluated[0].instance.mesh_slice[3] == 0,
++                "missing fitted prop owner");
++            let rich = rich.as_ref().context("missing prop controller")?;
++            let prop = event.publish(lib, &agent, rich, evaluated[0].live_hands(), &mut proof)?;
++            if let Some(out) = item.as_deref_mut() { *out = prop; }
++        }
++        drop(evaluated);
++        if let Some(fade) = tail.as_mut().filter(|f| f.prior_tick == tick) {
++            fade.sample(&frame)?;
++        }
++        if sample && let Some(fade) = tail.take() {
++            let prior = fade.prior_tick;
++            let weight = fade.apply(&mut frame)?;
++            proof["face_tail"] = json!({"earlier_tick":prior, "weight":weight});
++        }
++        if sample && shot.take.as_ref().is_some_and(|s| s.biomechanics) {
++            proof["recovery"] = json!(pool.last_recovery(performance.citizen_key));
++        }
++        if sample && shot.take.as_ref().is_some_and(|s| s.biomechanics || s.fit_registered) {
++            proof["walk_transfer"] = json!(pool.last_walk_transfer(performance.citizen_key));
++        }
++        if let Some(history) = recording.as_deref_mut() {
++            if sample {
++                history.record(tick, &agent, &mut frame, &proof, gait.phase)?;
++            }
++            continue;
++        }
++        if shot.take.is_some() && tick >= warmup
++            && let Some(sample) = pool.last_live_motion_telemetry(performance.citizen_key)
++        {
++            telemetry.push(sample);
++        }
+         if tick == end {
+-            output = Some((agent, frame, proof));
+-        }
+-    }
+-    let (agent, mut frame, mut proof) = output.context("empty pose")?;
+-    if let Some(control) = &shot.diagnostic_weights {
+-        control.apply(&mut frame)?;
+-    }
+-    ensure!(
+-        frame.instances.len() == 1 && !frame.live_bones.is_empty(),
+-        "no live pose"
+-    );
+-    if let Some(track) = &path {
+-        let q = track.at(shot.tick);
+-        proof["speech_sample"] = json!({
+-            "tick":shot.tick, "hz":60, "visemes":q.visemes,
+-            "jaw":q.jaw_open, "rounding":q.lip_round, "energy":q.vocal_energy,
+-            "stress":q.stress_beat, "valence":q.emotion_valence,
++            if let Some(last) = telemetry.last() {
++                // Each independent replay ends at the stage mark. Audit one
++                // continuous world-space history before optional limb edits.
++                proof["pre_edit_telemetry"] = json!(last);
++                proof["pre_edit_audit"] = json!(eo_agents::npc_live_motion::audit_pose_frames(&telemetry));
++            }
++        } else {
++            continue;
++        }
++        let mut frame = frame;
++        if let Some(control) = &shot.diagnostic_weights {
++            control.apply(&mut frame)?;
++        }
++        ensure!(
++            frame.instances.len() == 1 && !frame.live_bones.is_empty(),
++            "no live pose"
++        );
++        if let Some(take) = &shot.take {
++            take.adjust(eo_agents::pose_pool::live_bind(lib, model).context("missing rig")?, &mut frame);
++        }
++        if let Some(track) = &path {
++            let q = track.at(shot.tick);
++            proof["speech_sample"] = json!({
++                "tick":shot.tick, "hz":60, "visemes":q.visemes,
++                "jaw":q.jaw_open, "rounding":q.lip_round, "energy":q.vocal_energy,
++                "stress":q.stress_beat, "valence":q.emotion_valence,
++            });
++        }
++        proof["performance"] = json!({
++            "citizen_key":performance.citizen_key.to_string(), "start_tick":performance.start_tick,
++            "initial_stride_phase":performance.stride_phase, "sample_tick":end,
++            "walk_anim":agent.anim, "clip":agent.clip, "clip_phase":agent.clip_phase,
++            "partner_eye_world_m":shot.partner.map(|p| p.world(shot)),
++            "listening_engagement":shot.partner.map(|p| p.engagement),
+         });
+-    }
+-    proof["performance"] = json!({
+-        "citizen_key":performance.citizen_key.to_string(), "start_tick":performance.start_tick,
+-        "initial_stride_phase":performance.stride_phase, "sample_tick":end,
+-        "walk_anim":agent.anim, "clip":agent.clip, "clip_phase":agent.clip_phase,
+-        "partner_eye_world_m":shot.partner.map(|p| p.world(shot)),
+-        "listening_engagement":shot.partner.map(|p| p.engagement),
+-    });
+-    proof["pose_rows_sha256"] = json!(eo_assets::glb::sha256_hex(bytemuck::cast_slice(&frame.live_bones)));
+-    Ok((agent, frame, proof))
++        proof["pose_rows_sha256"] = json!(eo_assets::glb::sha256_hex(bytemuck::cast_slice(&frame.live_bones)));
++        if let Some(path) = shot.take.as_ref().and_then(|take| take.reference_pose.as_deref()) {
++            studio::replay(path, lib, model, shot, &mut frame, &mut proof)?;
++        }
++        frames.push((agent, frame, proof));
++    }
++    ensure!(recording.is_some() || frames.len() == shots.len(), "incomplete level shot history");
++    Ok(frames)
+ }
+
+ /// Recover the two globe pivots and the direction of the head from the
+@@ -528,12 +1086,31 @@
+         args.next()
+             .context("expected session JSON and output directory")?,
+     );
++    if file == std::path::Path::new("--studio-steady") {
++        return studio::continuous::run(args);
++    }
++    if file == std::path::Path::new("--studio-library") {
++        let lib = if args.any(|arg| arg == "--studio-activities") {
++            studio_activity_library()?
++        } else {
++            Library::motion_only_packed(42)?
++        };
++        println!("{}", studio::catalogue(&lib.meta.motion));
++        return Ok(());
++    }
+     let out = PathBuf::from(args.next().context("expected output directory")?);
+     ensure!(!out.exists(), "use a fresh session directory");
+     // The renderer reads --clip from argv to retain the camera scatter buffer.
+     let mut clip = false;
++    let mut check_film = false;
++    let mut controls = studio::switches::Controls::default();
+     let overlays = args
+         .filter(|arg| {
++            if controls.option(arg) { return false; }
++            if arg == "--studio-check-film" {
++                check_film = true;
++                return false;
++            }
+             if arg == "--clip" {
+                 clip = true;
+                 return false;
+@@ -550,11 +1127,22 @@
+     if passes.is_empty() {
+         passes.push(None);
+     }
+-    let spec: Session = serde_json::from_slice(&fs::read(&file)?)?;
++    let effective = controls.apply(fs::read(&file)?)?;
++    let mut spec: Session = serde_json::from_slice(&effective)?;
+     spec.validate()?;
++    spec.studio_level_batch = matching_level_shots(&mut spec, &effective)?;
++    ensure!(!check_film || (spec.studio_transitions && !spec.studio_poses_only),
++        "--studio-check-film requires a transition film");
++    ensure!(spec.studio_poses_only || clip
++        || !spec.studio_group.as_ref().is_some_and(|group| group.needs_handset()),
++        "group phone film requires --clip after the output directory");
+     ensure!(!spec.opaque_check || clip, "opaque_check requires --clip after the output directory");
+     fs::create_dir_all(&out)?;
+-    fs::copy(&file, out.join("session.json"))?;
++    fs::write(out.join("session.json"), effective)?;
++    if spec.studio_group.is_some() {
++        ensure!(passes.len() == 1 && passes[0].is_none() && !check_film,
++            "use studio_poses_only for the group rehearsal and no shader overlay");
++    }
+     if spec.surface_only {
+         ensure!(
+             passes.len() == 1 && passes[0].is_none(),
+@@ -579,6 +1167,22 @@
+     });
+     eo_render::agents::set_npc_realism(true);
+     eo_agents::npc_live_motion::set_enabled(spec.live_motion);
++    if spec.studio_poses_only {
++        ensure!(passes.len() == 1 && passes[0].is_none(), "pose export uses no shaders");
++        if let Some(group) = &spec.studio_group {
++            return studio::group::export(&spec, group, &out);
++        }
++        return studio::export_poses(&spec, &out);
++    }
++    if check_film {
++        for person in &spec.subjects {
++            let lib = person.library(&spec)?;
++            let frames = studio::film::prepare(&spec, person, &lib)?;
++            let proofs: Vec<_> = frames.iter().map(|(_, _, proof)| proof).collect();
++            fs::write(out.join(format!("{}.json", person.name)), serde_json::to_vec(&proofs)?)?;
++        }
++        return Ok(());
++    }
+     let mut features = look::ShaderFeatures::NONE;
+     features.npc_hero = true;
+     features.soft_shadows = spec.screen_lighting;
+@@ -595,7 +1199,22 @@
+         "character sandbox on {} ({:?})",
+         ctx.info.name, ctx.info.backend
+     );
+-    let stage = stage::scene(spec.shots.iter().any(|s| s.under_awning));
++    let mut stage = stage::scene(spec.shots.iter().any(|s| s.under_awning));
++    if spec.studio_transitions {
++        studio::floor::grid(&mut stage)?;
++    } else if spec.studio_floor {
++        studio::install_floor(&mut stage, &spec)?;
++    } else if spec.studio {
++        // Keep the sweep outside the camera frustum, including rear views.
++        for v in &mut stage.vertices {
++            v.pos[1] -= 16.;
++        }
++        stage.world_min[1] -= 16.;
++        stage.world_max[1] -= 16.;
++        stage.objects[0] = eo_render::scene::GpuObject::new(
++            eo_render::scene::ObjectKind::Landmark, stage.world_min, stage.world_max,
++            0, stage.indices.len() as u32, 0);
++    }
+     let mut renderer = Renderer::new(&ctx, &stage, stage::FORMAT, 1)?;
+     // Match the screen-based lighting switches that can run on this
+     // small sweep. City probes and ray-traced scene lighting are separate.
+@@ -607,19 +1226,30 @@
+         options.dome_env = true;
+         renderer.look.set_options(&ctx.device, options);
+     }
+-    let target = stage::Target::new(&ctx.device, spec.width, spec.height);
++    let target = stage::Target::new(&ctx.device, spec.width, spec.height,
++        spec.studio && !spec.studio_transitions && !spec.studio_floor);
+     eprintln!(
+         "shared stage ready after {:.2}s",
+         start.elapsed().as_secs_f64()
+     );
++    if let Some(group) = &spec.studio_group {
++        return studio::group::film(&spec, group, &out, &ctx, &mut renderer, &target);
++    }
+     for person in &spec.subjects {
+-        let lib = person.library(&spec)?;
++        let mut lib = person.library(&spec)?;
++        let markers = (spec.studio_suit || spec.studio_markers)
++            .then(|| studio::markers::prepare(&mut lib, spec.studio_suit, spec.studio_fabric)).transpose()?;
+         let cast = lib
+             .meta
+             .metahuman_actor
+             .as_ref()
+             .context("no fitted portrait")?;
+         let model = *cast.models.first().context("empty cast")?;
++        let geometry=if spec.studio {
++            studio::skin_geometry(&lib,model)?
++        } else {
++            serde_json::Value::Null
++        };
+         let hero = lib
+             .meta
+             .hero_models
+@@ -654,18 +1284,63 @@
+             // counters while the sky and exposure history are still cold.
+             // Replay the same short lead-in on each pass without saving it.
+             const LEAD_IN: usize = 4;
+-            let settle = spec.shots.iter().cycle().take(LEAD_IN);
+-            for (index, shot) in settle.chain(&spec.shots).enumerate() {
+-                let (agent, frame, motion) = perform(&lib, shot, model, person.performance)?;
++            let film = if spec.studio_transitions {
++                Some(studio::film::prepare(&spec, person, &lib)?)
++            } else {
++                level_film(&spec, &lib, model, person.performance)?
++            };
++            let count = film.as_ref().map_or(spec.shots.len(), Vec::len);
++            for index in 0..LEAD_IN + count {
++                let sample = index.checked_sub(LEAD_IN).unwrap_or(index % spec.shots.len());
++                let shot = &spec.shots[sample % spec.shots.len()];
++                let track = sample / spec.shots.len();
++                let directory = if spec.studio_transitions {
++                    directory.join(format!("track{track}"))
++                } else {
++                    directory.clone()
++                };
++                if sample % spec.shots.len() == 0 {
++                    fs::create_dir_all(&directory)?;
++                }
++                let mut item = None;
++                let (mut agent, mut frame, motion) = if shot.take.as_ref().is_some_and(|s| s.prop_story.is_some()) {
++                    ensure!(film.is_none(), "prop rehearsals have individual live sockets");
++                    evaluate_with_item(&lib, std::slice::from_ref(shot), model, person.performance,
++                        None, Some(&mut item))?.pop().context("empty prop take")?
++                } else if let Some(frames) = &film {
++                    frames[sample].clone()
++                } else {
++                    perform(&lib, shot, model, person.performance)?
++                };
+                 let bind = cast.actor_bind(model).context("missing fitted bind")?;
+                 let (eyes, forward) = face_frame(bind, &frame)?;
+-                let cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32, eyes)?;
++                let mut cam = camera(&lib, model, shot, spec.width as f32 / spec.height as f32, eyes)?;
++                let mut stage_y = 0.;
++                if shot.scripted_level() {
++                    // The controller has already translated the fitted instance.
++                    // Follow it on either background. Preserve the fixed bearing.
++                    cam.eye += Vec3::from_slice(&frame.instances[0].pos_scale);
++                } else if spec.studio_floor {
++                    studio::on_floor(shot, &mut agent, &mut frame, &mut cam)?;
++                } else if spec.studio && !spec.studio_transitions && !shot.follow_eyes
++                    && let Some(take) = &shot.take
++                {
++                    stage_y = take.stair_stage_y(shot.travel());
++                    cam.eye.y -= stage_y;
++                }
++                if spec.studio_transitions {
++                    // Dolly without yawing through the pivot. The floor stays in world space.
++                    cam.eye += Vec3::from_slice(&frame.instances[0].pos_scale);
++                }
+                 renderer.look.set_time_of_day(shot.hour);
+                 let light = shot.lamp();
+                 let lamps = light.as_slice();
+                 let count = renderer.look.sky.set_lamps(&ctx.queue, lamps);
+                 ensure!(count == lamps.len(), "failed to install street light");
+-                let sky = shot.sky(renderer.look.sky.options());
++                let mut sky = shot.sky(renderer.look.sky.options());
++                if spec.studio_floor {
++                    sky.contact = true;
++                }
+                 renderer.look.set_sky_options(sky);
+                 ensure!(
+                     renderer.look.camera_look_active() == shot.game_camera,
+@@ -678,7 +1353,13 @@
+                     .look
+                     .align_frame_phase(eo_render::CAPTURE_PHASE_PERIOD);
+                 live.set_portrait_view(&cam, None);
+-                let (_, uploaded) = gpu.upload_hero_output(&ctx.queue, &[agent], &frame);
++                let (_, uploaded) = if let Some(prop) = item {
++                    let counts = gpu.upload_hero_output(&ctx.queue, &[agent, prop], &frame);
++                    ensure!(counts == (2, 1), "missing ordinary prop or live owner upload");
++                    counts
++                } else {
++                    gpu.upload_hero_output(&ctx.queue, &[agent], &frame)
++                };
+                 ensure!(uploaded > 0, "empty upload");
+                 let probe = renderer
+                     .hero_probe()
+@@ -740,7 +1421,49 @@
+                     "mesh": actual.mesh_slice, "pose_rows": frame.live_bones.len(),
+                     "strand_jobs": frame.strand_instances.len(), "draws": live.portrait_draws(),
+                 });
+-                if let Some(calls) = depth_calls {
++                if spec.studio {
++                    receipt["replayed_palette"] = json!(shot.take.as_ref().is_some_and(|t| t.reference_pose.is_some()));
++                    if spec.studio_transitions {
++                        receipt["heading_deg"] = motion["heading_deg"].clone();
++                        receipt["speed_m_s"] = motion["speed_m_s"].clone();
++                        receipt["replayed_palette"] = json!(!spec.studio_recordings.is_empty());
++                        receipt["track"] = json!(track);
++                    }
++                    if shot.scripted_level()
++                        && let Some(step) = shot.level_sample(i64::from(shot.tick))
++                    {
++                        receipt["camera_heading_deg"] = json!(shot.heading_deg);
++                        receipt["level_origin_m"] = json!(&frame.instances[0].pos_scale[..3]);
++                        receipt["heading_deg"] = json!(step.heading_rad.to_degrees());
++                        receipt["speed_m_s"] = json!(step.speed_m_s);
++                    }
++                    receipt["studio_floor"] = json!(spec.studio_floor);
++                    receipt["stage_y_m"] = json!(stage_y);
++                    let travel = if spec.studio_floor { 0. } else { shot.travel() };
++                    receipt["joints"] = studio::trace(bind, &frame, &cam, shot.take.as_ref(), travel);
++                    if let Some(markers) = &markers {
++                        receipt["surface_markers"] = markers.observe(
++                            &ctx, live.skinned_vertex_buffer(), &lib, actual.mesh_slice, &frame,
++                            &cam, renderer.look.sky.jitter(), &target.studio_depth(&ctx)?,
++                            renderer.look.render_size(),
++                        )?;
++                    }
++                    if !spec.studio_transitions && cast.portrait_mesh_for(model).is_some() {
++                        // Keep the final pose local so the reviewer can measure
++                        // blended motion, including player poses without NPC telemetry.
++                        receipt["skin_rows"] = json!(&frame.live_bones);
++                        receipt["local_xyzw"] = studio::local_rotations(bind, &frame)?;
++                        receipt["instance_xyzw"] = json!(frame.instances[0].rot);
++                        let rise = shot.take.as_ref().map_or(0., |take| take.ground(travel));
++                        receipt["track_origin_m"] = json!([0., rise, travel]);
++                        receipt["sole"] = studio::drawn_sole(&lib, model, bind, &frame,
++                            shot.take.as_ref(), travel, actual.mesh_slice[0])?;
++                        let key = receipt["sole"]["mesh"].as_str().context("missing studio draw")?;
++                        let skin = geometry[key].clone();
++                        receipt["sole"]["skin_geometry_sha256"]=skin;
++                    }
++                }
++                if let Some(calls) = depth_calls.filter(|_| spec.opaque_check) {
+                     ensure!(actual.mesh_slice[3] == 0, "unexpected portrait upload slot");
+                     receipt["opaque_check"] = target.check_depth(&ctx, &renderer, &cam, calls)?;
+                 }
+@@ -777,6 +1500,7 @@
+                     "input": if shot.speech_path.is_some() {"speech_path"}
+                         else if shot.speech.is_some() {"speech"}
+                         else if shot.diagnostic_weights.is_some() {"diagnostic"}
++                        else if receipt["motion"].get("face_tail").is_some() {"aligned live"}
+                         else {"live"},
+                     "active_morphs":cue::active(&frame),
+                     "eye_target":actual.eye_target, "physiology":actual.physiology,
+diff --git a/sandbox/characters/stage.rs b/sandbox/characters/stage.rs
+index 5d29a7b1bce842b5d84b7f8e33dace9b767c9f66..351573513a3e28e8f4047d93ac02116ca5fab1c3 100644
+--- a/sandbox/characters/stage.rs
++++ b/sandbox/characters/stage.rs
+@@ -78,6 +78,7 @@
+ }
+
+ pub struct Target {
++    matte: Option<super::studio::Matte>,
+     color: wgpu::Texture,
+     targets: Targets,
+     buffer: wgpu::Buffer,
+@@ -85,7 +86,11 @@
+ }
+
+ impl Target {
+-    pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
++    pub(super) fn studio_depth(&self, ctx: &GpuContext) -> Result<Vec<u8>> {
++        self.matte.as_ref().context("no studio depth")?.read_depth(ctx)
++    }
++
++    pub fn new(device: &wgpu::Device, width: u32, height: u32, studio: bool) -> Self {
+         let size = wgpu::Extent3d {
+             width,
+             height,
+@@ -101,7 +106,8 @@
+             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+             view_formats: &[],
+         });
+-        let targets = Targets::new(device, width, height, FORMAT, 1);
++        let mut targets = Targets::new(device, width, height, FORMAT, 1);
++        let matte = studio.then(|| super::studio::Matte::new(device, size, &mut targets.depth));
+         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+             label: Some("portrait readback"),
+             size: u64::from(width * height * 4),
+@@ -109,6 +115,7 @@
+             mapped_at_creation: false,
+         });
+         Self {
++            matte,
+             color,
+             targets,
+             buffer,
+@@ -137,7 +144,7 @@
+             renderer.update(&ctx.queue, cam);
+             let mut enc = ctx.device.create_command_encoder(&Default::default());
+             let mut encode = || renderer.encode(&mut enc, &view, None, &self.targets.depth, None);
+-            if measure_depth && pass + 1 == FRAMES {
++            if (measure_depth || self.matte.is_some()) && pass + 1 == FRAMES {
+                 renderer.set_keep_depth(true);
+                 calls = Some(capture_hero_camera_draws(encode));
+                 renderer.set_keep_depth(false);
+@@ -145,6 +152,9 @@
+                 encode();
+             }
+             if pass + 1 == FRAMES {
++                if let Some(matte) = &self.matte {
++                    matte.copy(&mut enc, &self.targets.depth, self.size);
++                }
+                 enc.copy_texture_to_buffer(
+                     self.color.as_image_copy(),
+                     wgpu::TexelCopyBufferInfo {
+@@ -160,7 +170,11 @@
+             }
+             ctx.queue.submit([enc.finish()]);
+         }
+-        Ok((read_mapped(ctx, &self.buffer)?, calls))
++        let mut rgba = read_mapped(ctx, &self.buffer)?;
++        if let Some(matte) = &self.matte {
++            matte.key(ctx, &mut rgba, self.size.width)?;
++        }
++        Ok((rgba, calls))
+     }
+
+     // Positive and negative controls for the benchmark using one real actor.

@@ -89,7 +89,7 @@ def restore_patch(db, name, values):
     prior = json.loads(row[0])
     delta = {k: v for k, v in prior.items() if values.get(k) != v}
     for k in values.keys() - prior.keys():
-        if k.startswith(("object.", "light.")):
+        if k.startswith(("object.", "light.")) or (k.startswith("vehicle.") and ".parts." in k):
             delta[k] = None
     if len(delta) > 128:
         raise ValueError("Restore exceeds 128 changed fields. No changes applied.")

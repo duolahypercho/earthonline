@@ -9,49 +9,55 @@ pub fn sill_offset(sit: f32) -> Vec3 {
     Vec3::new(0.0, -0.075 * crossing, -0.105 * crossing)
 }
 
-/// The low car and high van references come from the sedan and deliveryVan GLB
-/// handles, door hinges and cushions. The live root follows the marks of the actual car.
+/// The low car and high van references come from the handles, door hinges and front seats of the
+/// sedan and deliveryVan the game draws (vehicle_rig.rs reads the same nodes). The live root follows the marks of the actual car.
 pub(super) fn pose(sk: &BipSkeleton, standing: &Pose, seated: &Pose, high: bool, t: f32) -> Pose {
     if t <= 0.0 { return standing.clone(); }
     if t >= 1.0 { return seated.clone(); }
-    let (handle, hinge, seat) = if high {
-        (Vec3::new(1.00, 1.205, 0.804), Vec3::new(1.006, 0.979, 1.624), Vec3::new(0.46, 0.98, 0.517))
+    let (handle, hinge, seat, swing) = if high {
+        (Vec3::new(0.959, 1.217, 0.646), Vec3::new(0.990, 0.979, 1.555), Vec3::new(0.46, 0.98, 0.64), 1.204)
     } else {
-        (Vec3::new(0.918, 0.888, 0.060), Vec3::new(0.920, 0.843, 0.988), Vec3::new(0.37, 0.46, 0.04))
+        (Vec3::new(0.880, 0.863, 0.041), Vec3::new(0.879, 0.843, 0.962), Vec3::new(0.37, 0.49, -0.10), 1.134)
     };
     let station = (handle + Vec3::new(super::HANDLE_STANDOFF, 0.0, -super::HANDLE_SETBACK)).with_y(0.0);
     let sit = settling(t);
-    let facing = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2 * (1.0 - sit));
-    let root = station.lerp(seat, sit) + sill_offset(sit);
+    let (root, yaw) = super::entry_path(station, seat, 1.0, 1.0, t);
+    let facing = Quat::from_rotation_y(yaw);
     let local = |world: Vec3| facing.inverse() * (world - root);
     let mut pose = pose_edit::blend(sk, standing, seated, sit);
 
-    let latch_load = smooth(0.0, 0.065, t) * (1.0 - smooth(0.21, 0.37, t));
+    let latch_load = smooth(0.0, 0.065, t) * (1.0 - smooth(0.13, 0.22, t));
     let duck = smooth(0.20, 0.40, t) * (1.0 - smooth(0.60, 0.77, t));
     let close = smooth(0.64, 0.79, t) * (1.0 - smooth(0.87, 0.98, t));
     let hip = pose.0[0];
     for p in &mut pose.0 { p.y -= 0.105 * duck; }
     let spine = pose_edit::joint("Bip01 Spine");
-    let lean = Quat::from_rotation_z(-0.17 * close) * Quat::from_rotation_x(0.50 * duck + 0.46 * latch_load);
+    // past the pillar: head and near shoulder lead, bent low and away from it, the hip first on the seat
+    let pillar = smooth(0.34, 0.44, t) * (1.0 - smooth(0.62, 0.74, t));
+    let lean = Quat::from_rotation_z(-0.17 * close + 0.25 * pillar) * Quat::from_rotation_x(0.50 * duck + 0.46 * latch_load + 0.35 * pillar);
     pose_edit::rotate(sk, &mut pose.0, &mut pose.1, spine, hip, lean);
 
-    // The right leg goes through first. The left shoe supports the driver on
-    // the pavement until the hips have started to take weight on the cushion.
-    let start_facing = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
-    for (side, sign, step) in [(Side::Right, -1.0, smooth(0.21, 0.61, t)),
-                               (Side::Left, 1.0, smooth(0.52, 0.82, t))] {
-        let outside = station + start_facing * pose_edit::sole(sk, standing, side);
+    // The legs come in last, the one toward the nose first, once the hips are on the cushion.
+    // outside, the shoes go round under the body as it turns, then stay where they stood in the
+    // doorway while the hips go in
+    let (stood, stood_yaw) = super::entry_path(station, seat, 1.0, 1.0, t.min(0.40));
+    let start_facing = Quat::from_rotation_y(stood_yaw);
+    for (side, sign, step) in [(Side::Right, -1.0, smooth(0.52, 0.68, t)),
+                               (Side::Left, 1.0, smooth(0.70, 0.86, t))] {
+        let turning = smooth(if sign < 0.0 { 0.16 } else { 0.28 }, if sign < 0.0 { 0.28 } else { 0.40 }, t);
+        let outside = stood.with_y(station.y) + start_facing * pose_edit::sole(sk, standing, side)
+            + Vec3::Y * (0.24 * turning * (1.0 - turning));
         let inside = seat + pose_edit::sole(sk, seated, side);
         let lift = if high { 0.30 } else { 0.22 };
         let shoe = outside.lerp(inside, step) + Vec3::Y * (4.0 * step * (1.0 - step) * lift);
-        let weight = smooth(0.16, 0.25, t) * (1.0 - smooth(0.79, 0.86, t));
+        let weight = smooth(0.16, 0.25, t) * (1.0 - smooth(0.84, 0.90, t));
         if weight > 0.0 {
             let target = pose_edit::sole(sk, &pose, side).lerp(local(shoe), weight);
             pose_edit::plant_shoe(sk, &mut pose, side, target, sign);
         }
     }
 
-    let leaf = Quat::from_rotation_y(-1.10 * door_fraction(t));
+    let leaf = Quat::from_rotation_y(-swing * door_fraction(t));
     let open = smooth(0.0, 0.075, t) * (1.0 - smooth(0.20, 0.34, t));
     let arm = Side::Left;
     let wrist = arm.j("Hand");

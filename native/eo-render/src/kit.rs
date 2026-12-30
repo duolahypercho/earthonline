@@ -4549,6 +4549,12 @@ impl KitRuntime {
                     entry.1 = entry.1.min(Vec3::from(f.min));
                     entry.2 = entry.2.max(Vec3::from(f.max));
                 }
+                // (`--mirrored-windows`) which building each geometry is
+                let near = pack.rung == RUNG_NEAR;
+                scene.set_windows(crate::rt_scene::RtKey::Kit(pack.tile, pack.rung), pack.buildings.iter().map(|b| {
+                    let group = self.set.building_group.get(b.building as usize).copied().unwrap_or(NO_GROUP);
+                    ((ar.vertex_base + v + b.vertex_start, ar.index_base + i + b.index_start), crate::mirrored_windows::row(group, b.age[2], near))
+                }).collect());
                 // The pack already owns the exact upload buffers. The plan
                 // follows the same pending/resident/cancellation boundary.
                 let plan = if scene.lumen_surface_cache_active() {

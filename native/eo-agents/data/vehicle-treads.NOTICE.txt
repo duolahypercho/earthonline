@@ -2,7 +2,7 @@ Pin and provenance of the baked tyre tread and sidewall maps and per-body tyre m
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: 0d77398e8b67d51d0f7e71ee6a7bd639652e0d06d21ac3c5b4e3eb5bcf815db9 (vehicle-treads.json)
-Output sha256: f0d5bd965fa6a9a0c593f67e15ed3cf21b8a0edb2c552f65fa2fbf2ad4fe58f6 (vehicle-treads.provenance.json)
+Output sha256: 6422b706bf122fa477a9f82b661ad70474f579337f908b050c7bae3afc1c4d9a (vehicle-treads.json)
+Output sha256: 4a44678bc17df6af4ad81ce11ab6dedeb26c519f815728246230734f9a9356f8 (vehicle-treads.provenance.json)
 
 Measured from or baked on the bodies' own meshes. The body shape of deliveryVan comes from an AI model (see studio-cars.NOTICE.txt): AI-generated; not to be used for training AI.

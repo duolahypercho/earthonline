@@ -4,6 +4,16 @@
   "about": "Live settings with scope (eo-data scoped.rs): each may be set in the running game for one thing, one asset or material, one place or the world, at the scopes it names. A record is one kind of thing anywhere on Earth. A null value leaves each thing its own. The code that draws a kind of thing reads its settings from here and marks its record drawn; nothing else needs editing to add one.",
   "records": [
     {
+      "id": "ui/hud",
+      "master": "setting",
+      "source": "derived: eo-ui screens.rs",
+      "note": "Contextual HUD. Driving instruments and minimap, walking map for marked routes, vehicle prompts and clock in pause.",
+      "params": {
+        "hold_seconds": {"value": null, "kind": "number", "bounds": [0.3, 2.0], "unit": "s", "scopes": ["world"], "note": "Uninterrupted time to confirm theft at the focused target. Default 0.75 seconds."},
+        "context": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "0 off, 1 on, threshold 0.5. Unset follows --context-hud, off by default."}
+      }
+    },
+    {
       "id": "npc/planning",
       "master": "setting",
       "source": "derived: eo-sim life/planner.rs and the four local inference slots",
@@ -70,12 +80,110 @@
       "id": "window/glass",
       "master": "setting",
       "source": "derived: the shared records glass/<kind> (eo-assets materials.json), each with its product's data sheet",
-      "note": "The window glass of a building, a place or the world (--real-windows, eo-render glass_settings.rs), near and far. For one kind of glass only, set it at material/glass/<kind> or material/glass/<kind>@<place>; the kinds are home, shop, market, office, office_tinted, office_mirror. To change what a kind is everywhere, edit its record, material.glass/<kind>. Not reached: panes of models that are no building of the map, such as a market's own front and cooler doors, which take the world's and the record's value.",
+      "note": "Use object/window/<decimal window key> or object/surface/x,y,z/hx,hy,hz (centre and half extents in engine metres) to isolate a single pane. The window glass of a building, a place or the world (--real-windows, eo-render glass_settings.rs), near and far. For one kind of glass only, set it at material/glass/<kind> or material/glass/<kind>@<place>; the kinds are home, shop, market, office, office_tinted, office_mirror. To change what a kind is everywhere, edit its record, material.glass/<kind>. Not reached: panes of models that are no building of the map, such as a market's own front and cooler doors, which take the world's and the record's value.",
       "params": {
-        "tv": {"value": null, "kind": "number", "bounds": [0.01, 1], "unit": "share", "scopes": ["material", "place", "world"], "note": "Daylight the pane lets through, seen head-on. Lower: darker rooms behind it by day. With reflect it adds up to at most 1: the one that is not set gives way, else this one."},
-        "reflect": {"value": null, "kind": "number", "bounds": [0.005, 0.99], "unit": "share", "scopes": ["material", "place", "world"], "note": "What the whole pane mirrors, seen head-on; more at a slant, as glass does. Clear glass 0.08 to 0.14, coated office glass 0.15 to 0.36."},
-        "dirt": {"value": null, "kind": "number", "bounds": [0, 4], "unit": "ratio", "scopes": ["material", "place", "world"], "note": "The film of dirt on the pane. 1: as measured in a city; 0: just washed."},
-        "tint": {"value": null, "kind": "numbers", "count": [3, 3], "bounds": [0, 1], "unit": "share", "scopes": ["material", "place", "world"], "note": "What is left of red, green and blue on the way through. [1, 1, 1]: colourless."}
+        "opacity": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Additional glass film coverage. 0 leaves the pane alone and 1 hides the view behind it. Tint supplies its colour."},
+        "frost": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Diffuse the transmitted image from 0 (unchanged) to 1 (full frost) independently of reflection roughness."},
+        "sides": {"value": null, "kind": "name", "choices": ["both", "front", "back", "none"], "scopes": ["object"], "note": "Reflective faces of one pane. Front faces the authored normal, back faces away. Clear to inherit."},
+        "tv": {"value": null, "kind": "number", "bounds": [0.01, 1], "unit": "share", "scopes": ["object", "material", "place", "world"], "note": "Daylight the pane lets through, seen head-on. Lower: darker rooms behind it by day. With reflect it adds up to at most 1: the one that is not set gives way, else this one."},
+        "reflect": {"value": null, "kind": "number", "bounds": [0.005, 0.99], "unit": "share", "scopes": ["object", "material", "place", "world"], "note": "What the whole pane mirrors, seen head-on; more at a slant, as glass does. Clear glass 0.08 to 0.14, coated office glass 0.15 to 0.36."},
+        "dirt": {"value": null, "kind": "number", "bounds": [0, 4], "unit": "ratio", "scopes": ["object", "material", "place", "world"], "note": "The film of dirt on the pane. 1: as measured in a city; 0: just washed."},
+        "tint": {"value": null, "kind": "numbers", "count": [3, 3], "bounds": [0, 1], "unit": "share", "scopes": ["object", "material", "place", "world"], "note": "What is left of red, green and blue on the way through. [1, 1, 1]: colourless."}
+      }
+    },
+    {
+      "id": "surface/optics",
+      "master": "setting",
+      "source": "derived: individual overrides of the native shader surface and its Fresnel response",
+      "note": "Set at object/window/<window key>, object/surface/x,y,z/hx,hy,hz (centre and positive half extents in world metres) or object/car/<player or player.cars id>/<left, right, cabin, windshield, rear, front-left, front-right, rear-left or rear-right>. The smallest containing box wins. Clear to inherit.",
+      "params": {
+        "opacity": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Additional glass film coverage. 0 leaves the pane alone and 1 hides the view behind it. Tint supplies its colour."},
+        "frost": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Diffuse the transmitted image from 0 (unchanged) to 1 (full frost) independently of reflection roughness."},
+        "sides": {"value": null, "kind": "name", "choices": ["both", "front", "back", "none"], "scopes": ["object"], "note": "Reflective faces of one pane. Front faces the authored normal, back faces away. Clear to inherit."},
+        "uv": {"value": null, "kind": "numbers", "count": [4, 4], "bounds": [0, 1], "unit": "UV0", "scopes": ["object"], "note": "Optional car pane or mirror patch [u_min, v_min, u_max, v_max]. The whole edit follows the asset's UVs. Clear to use the entire part."},
+        "roughness": {"value": null, "kind": "number", "bounds": [0.01, 1], "unit": "GGX roughness", "scopes": ["object"], "note": "A polished mirror is near 0.02. Higher values blur the image."},
+        "metalness": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Use 1 for silver and 0 for dielectric surfaces."},
+        "reflect": {"value": null, "kind": "number", "bounds": [0.005, 0.99], "unit": "share", "scopes": ["object"], "note": "Specular reflectance at normal incidence. On glass this is the whole pane."},
+        "tint": {"value": null, "kind": "numbers", "count": [3, 3], "bounds": [0, 1], "unit": "share", "scopes": ["object"], "note": "Linear RGB surface tint."}
+      }
+    },
+    {
+      "id": "car/cockpit",
+      "master": "setting",
+      "source": "eye over the seat: SAE J941 puts the eyellipse about 0.64 m over the seating reference point, and the box truck's own Eye_FL node is 0.65 m over its seat; near plane: the workshop coupe's cockpit; eye back of the anchor as the SAE J941 eyellipse sits behind the seating reference point on a leaning seat back (estimate 0.12 m; an upright cab keeps the truck's own 0.02 m, drive_eye.rs); field of view: 55 degrees vertical, 86 across at 16:9 (65 made the near cabin small and the horizontal 97 degrees); head and pitch: estimates",
+      "note": "The driver's view of every car (F5 while driving, eo-app play/drive_eye.rs), for all cars or one body.",
+      "params": {
+        "fov_deg": {"value": 55.0, "bounds": [45, 85], "unit": "degrees", "scopes": ["asset", "world"], "note": "Vertical field of view from the seat."},
+        "eye_up_m": {"value": 0.635, "bounds": [0.45, 0.85], "unit": "m", "scopes": ["asset", "world"], "note": "The eye over the body's seat anchor."},
+        "eye_back_m": {"value": 0.12, "bounds": [-0.2, 0.3], "unit": "m", "scopes": ["asset", "world"], "note": "The eye behind the body's seat anchor."},
+        "pitch_down_deg": {"value": 3.0, "bounds": [-5, 20], "unit": "degrees", "scopes": ["asset", "world"], "note": "The resting look below level."},
+        "near_m": {"value": 0.035, "bounds": [0.02, 0.1], "unit": "m", "scopes": ["asset", "world"], "note": "The near plane from the seat: nothing of the cabin is cut."},
+        "head_m_per_mps2": {"value": 0.004, "bounds": [0, 0.008], "unit": "m per m/s^2", "scopes": ["asset", "world"], "note": "How far the head gives under braking and in turns, at most 3 cm. 0: the head is still."},
+        "roll_with_car": {"value": 1.0, "bounds": [0, 1], "unit": "share", "scopes": ["asset", "world"], "note": "1: the head rides the car, the cabin holds still and the horizon tilts with the road. 0: the horizon stays level and the cabin rocks."},
+        "head_strength": {"value": 1.0, "bounds": [0, 1.5], "unit": "share", "scopes": ["asset", "world"], "note": "Comfort: how much the head moves (--car-head-motion). 0: a steady head."},
+        "head_look_deg_per_radps": {"value": 12.0, "bounds": [0, 25], "unit": "degrees per rad/s", "scopes": ["asset", "world"], "note": "How far the eyes lead into a turn, at most 8 degrees."},
+        "head_nod_deg_per_g": {"value": 1.4, "bounds": [0, 4], "unit": "degrees per g", "scopes": ["asset", "world"], "note": "The nod under braking, the tip back under power."},
+        "head_lean_deg_per_g": {"value": 1.8, "bounds": [0, 4], "unit": "degrees per g", "scopes": ["asset", "world"], "note": "The lean of the head into a corner."}
+      }
+    },
+    {
+      "id": "car/drive",
+      "master": "setting",
+      "source": "derived: the launch line",
+      "note": "Live driving features. Unset values follow the launch options.",
+      "params": {
+        "near_shadows": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "history_uncover": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "car_tyre_fx": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "vehicle_check": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "interaction_hints": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 pins actions and discovery dots to reachable objects. 0 uses the bottom prompt. Unset follows --interaction-hints, on in play."},
+        "car_map_header": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 shows the current street and active turn above the fixed driving minimap. 0 restores the footer. Unset follows --car-map-header, on in play."},
+        "car_hud": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "car_pull_out": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "car_sound": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "car_head_motion": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "car_cabin_shadows": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "car_wreck_cleanup": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."},
+        "car_eye_flow": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1 on, 0 off; unset: as launched."}
+      }
+    },
+    {
+      "id": "car/lamps",
+      "master": "setting",
+      "source": "derived: the driver's own switch",
+      "note": "The driver's lamp switch and stalk set from here, for tools that cannot press keys (--car-lights; eo-app drive_switches.rs).",
+      "params": {
+        "head": {"value": null, "kind": "number", "bounds": [0, 4], "unit": "share", "scopes": ["world"], "note": "0 auto, 1 off, 2 side, 3 low, 4 high; unset: the keys'."},
+        "turn": {"value": null, "kind": "number", "bounds": [0, 3], "unit": "share", "scopes": ["world"], "note": "0 none, 1 left, 2 right, 3 hazards; unset: the keys'."}
+      }
+    },
+    {
+      "id": "car/nav",
+      "master": "setting",
+      "source": "derived: the driver's own mark on the map",
+      "note": "The place to drive to, city metres, for tools that cannot click the map (--car-hud; eo-app ui.rs).",
+      "params": {
+        "dest_x": {"value": null, "kind": "number", "bounds": [-30000, 30000], "unit": "m", "scopes": ["world"], "note": "East; unset: the map's click."},
+        "dest_z": {"value": null, "kind": "number", "bounds": [-30000, 30000], "unit": "m", "scopes": ["world"], "note": "South; unset: the map's click."}
+      }
+    },
+    {
+      "id": "car/screen",
+      "master": "setting",
+      "source": "derived: the player's own menus",
+      "note": "Opens a menu screen by number, for tools that cannot press keys (eo-app ui.rs screen_asked).",
+      "params": {
+        "seconds": {"value": null, "kind": "number", "bounds": [1, 3600], "unit": "s", "scopes": ["world"], "note": "How long a screen a tool opened stays; unset: 60. The player's own never closes by itself."},
+        "open": {"value": null, "kind": "number", "bounds": [0, 2], "unit": "share", "scopes": ["world"], "note": "0 close whatever screen is open (taken while paused), 1 the pause map, 2 Settings; unset: the keys'."}
+      }
+    },
+    {
+      "id": "car/hands",
+      "master": "setting",
+      "source": "the usual 9 and 3 o'clock grip; the rim is measured from each body's own cooked wheel",
+      "note": "The driver's own hands on the steering wheel (eo-app play/drive_hands.rs).",
+      "params": {
+        "on": {"value": 1.0, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "1: the arms are posed live, the fingers close round the rim and turn with it. 0: the baked seated pose."}
       }
     },
     {
@@ -122,8 +230,13 @@
         "scrape_level": {"value": 1.0, "bounds": [0, 4], "unit": "ratio", "scopes": ["world"], "note": "The scrapes alone, over level. 1: about -24 dBFS at full_power_w, the level the sound bank's loops are at."},
         "full_energy_j": {"value": 156800, "bounds": [1000, 100000000], "unit": "J", "scopes": ["world"], "source": "derived: 1.6 t x (14 m/s)^2 / 2, a mid-size car into a wall at 50 km/h", "note": "The blow at full level. The level goes with the square root of the energy; less here makes small blows louder."},
         "full_power_w": {"value": 28000, "bounds": [100, 10000000], "unit": "W", "scopes": ["world"], "source": "estimate: 5 kN of press at 14 m/s with the car body's 0.4 friction", "note": "The scrape at full level."},
+        "crash_near_m": {"value": 10, "bounds": [1, 100], "unit": "m", "scopes": ["world"], "source": "derived: the view behind the sedan is 9 m from its front bumper (27 Dec 2026, measured in the game)", "note": "(--car-sound) A crash is at full level inside this, so the driver's own is as hard from behind the car as from the seat. Without the switch: 5."},
         "crash_reach_m": {"value": 700, "bounds": [20, 5000], "unit": "m", "scopes": ["world"], "source": "estimate: a crash carries a few streets", "note": "No crash is heard from farther."},
         "scrape_reach_m": {"value": 200, "bounds": [10, 2000], "unit": "m", "scopes": ["world"], "source": "estimate: a scrape carries along one street", "note": "No scrape is heard from farther."},
+        "duck": {"value": 0.68, "bounds": [0, 1], "unit": "share", "scopes": ["world"], "source": "estimate: about -10 dB, what a film mix gives a crash over its bed; not tuned by ear", "note": "(--car-sound) How much of every other sound but the radio a full blow close by takes away for a moment, so it lands. 0: nothing."},
+        "duck_hold_s": {"value": 0.28, "bounds": [0, 3], "unit": "s", "scopes": ["world"], "source": "estimate: the length of the crunch", "note": "How long the other sounds stay down."},
+        "duck_back_s": {"value": 0.9, "bounds": [0.01, 10], "unit": "s", "scopes": ["world"], "source": "estimate: slow enough not to be heard as a switch", "note": "How long they take to come back."},
+        "punch": {"value": 1.0, "bounds": [0, 3], "unit": "ratio", "scopes": ["world"], "source": "estimate: set by measured level (eo-audio tests/crash.rs), not tuned by ear", "note": "(--car-sound) How dense a blow is: a longer crunch, a heavier thump, its body lifted toward its peak. 0: the plain blow."},
         "glass_mps": {"value": 9.0, "bounds": [0, 100], "unit": "m/s", "scopes": ["world"], "source": "estimate: bumper tests up to 15 km/h leave the glass whole, 56 km/h barrier tests do not", "note": "Glass breaks in a blow that closes faster. All of it from 11 m/s over this."},
         "fold_s": {"value": 0.045, "bounds": [0.005, 0.3], "unit": "s", "scopes": ["world"], "source": "estimate: down to a tenth in 0.1 s, about the length of a barrier test's pulse at any speed", "note": "The time constant of the crunch: how long the metal folds."},
         "shell_loss": {"value": 0.1, "bounds": [0.005, 1], "unit": "share", "scopes": ["world"], "source": "estimate: seats, trim and tyres damp the shell", "note": "Energy the body shell's thump loses in a radian. A mode at f dies in 1 / (pi f loss) s; less rings longer."},

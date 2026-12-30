@@ -15,6 +15,7 @@
 pub const TABLES: &[(&str, &str)] = &[
     ("eo-agents/data/car-calipers.json", include_str!("../../eo-agents/data/car-calipers.json")),
     ("eo-agents/data/car-finishes.json", include_str!("../../eo-agents/data/car-finishes.json")),
+    ("eo-agents/data/vehicle-detect.json", include_str!("../../eo-agents/data/vehicle-detect.json")),
     ("eo-agents/data/car-lamps.json", include_str!("../../eo-agents/data/car-lamps.json")),
     ("eo-agents/data/car-wheels.json", include_str!("../../eo-agents/data/car-wheels.json")),
     ("eo-agents/data/fleet-v5.json", include_str!("../../eo-agents/data/fleet-v5.json")),

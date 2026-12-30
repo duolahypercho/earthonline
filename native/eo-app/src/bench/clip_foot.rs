@@ -236,7 +236,7 @@ pub(super) struct Foot {
     pub(super) rail_s: Option<f64>,
     pilot: Option<DrivePilot>,
     view: CameraView,
-    ray: Option<(DVec3, DVec3)>,
+    last_camera: Option<Camera>,
     step: usize,
     /// Seconds spent in this step, and where the body was a moment ago in it.
     step_s: f64,
@@ -356,7 +356,7 @@ impl Foot {
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
         let (third, step) = spec.initial_view();
-        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], third, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), pressed: false, keys: Default::default(), rail_s: None, pilot: None, view, ray: None, step, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
+        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), prompt: None, troubles: vec![], third, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), pressed: false, keys: Default::default(), rail_s: None, pilot: None, view, last_camera: None, step, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
     }
 
     /// The body held at its start while the houses round it open (a seated one stays seated).
@@ -453,10 +453,10 @@ impl Foot {
                 open(&mut self.doors, feet, &mut self.cw);
             }
         }
+        let selected = interact.then(|| self.selection().target).flatten();
         if let Some(hi) = &mut self.hands {
             if interact && self.player.mode == Mode::OnFoot {
-                if let Some((eye, forward)) = self.ray
-                    && let Some((target, _)) = hi.hovered_target(eye, forward, feet, false)
+                if let Some(crate::interaction::Target::House(target)) = selected
                     && hi.trigger(target, &mut self.player, Some(&mut self.doors), &mut self.cw)
                 {
                     interact = false;
@@ -542,9 +542,7 @@ impl Foot {
         if let Some(world) = world {
             self.frame_camera(world);
         }
-        let feet = self.player.position(&self.cw);
-        let house = self.ray.filter(|_| self.player.mode == Mode::OnFoot).and_then(|(eye, forward)| self.hands.as_ref()?.hud_prompt(eye, forward, feet));
-        self.prompt = crate::play::compute_hud_prompt(&self.player, &self.cw, self.subway.as_ref(), None, false, false).or(house);
+        self.prompt = self.selection().prompt;
     }
 
     /// (`drive`) The room ahead: to the nearest car in the way (moving or standing) and to the
@@ -782,7 +780,7 @@ impl Foot {
             self.doors.upload(kit, io.renderer, &io.ctx.queue);
         }
         let cam = self.camera(io.args.far);
-        self.ray = Some((cam.eye.as_dvec3(), cam.forward().as_dvec3()));
+        self.last_camera = Some(cam);
         if let Some(hi) = &mut self.hands {
             self.visual.house_action = hi.player_action_pose();
             hi.upload(io.renderer, &io.ctx.queue, io.models.stucco_house_light_base, io.models.shop_lights_generation);
@@ -818,6 +816,39 @@ impl Foot {
             Mode::Boating(_) => "boat",
         };
         json!({ "feet": feet.to_array(), "step": self.step, "mode": mode, "body": self.view.body_visible, "prompt": self.prompt, "aboard": self.player.aboard.is_some() })
+    }
+
+    // Use the same camera and target selection for the recorded key and its HUD.
+    fn selection(&self) -> crate::interaction::Selection {
+        use crate::interaction::{Focus, Selection, Target};
+        let player = &self.player;
+        if player.mode != Mode::OnFoot {
+            return Selection::default();
+        }
+        if self.hands.as_ref().is_some_and(|h| h.is_seated()) {
+            return Selection {
+                target: Some(Target::House(crate::house_interact::InteractTarget::StandUp)),
+                prompt: Some(("F".into(), "Stand up".into())),
+                ..Selection::default()
+            };
+        }
+        let cam = self.last_camera.unwrap_or_else(|| self.camera(1000.0));
+        let mut focus = Focus::new(&cam, player, &self.cw);
+        if let Some(prompt) = focus.lifts(player) {
+            return Selection { target: Some(Target::Lift), prompt: Some(prompt), ..Selection::default() };
+        }
+        if let Some(prompt) = self.subway.as_ref().and_then(|s| s.hud_prompt()) {
+            return Selection { target: Some(Target::Transit), prompt: Some(prompt), ..Selection::default() };
+        }
+        focus.mounts(player, &self.access, |_| true);
+        if let Some(hands) = &self.hands {
+            hands.offer(player.position(&self.cw), &mut focus);
+        }
+        focus.finish()
+    }
+
+    pub(super) fn first_person(&self) -> bool {
+        !self.third
     }
 
     /// The HUD's prompt this frame.

@@ -266,6 +266,13 @@ pub fn splice(src: &str) -> Option<String> {
     if spliced == 0 {
         return None;
     }
+    // a bent front wheel: in the pose, after its spin and steer
+    const WHEEL_AT: &str = "            p = q + piv;\n            n = qn;\n";
+    if out.matches(WHEEL_AT).count() == 1 {
+        out = out.replacen(WHEEL_AT, "            ag_dent_wheel(entry, wi, piv, &q, &qn);\n            p = q + piv;\n            n = qn;\n", 1);
+    } else {
+        eprintln!("car dents: the pose's wheel is not where it was; a hit bends no wheel");
+    }
     // (the cracks' glints) the open sky over the glass and the garages' light as look_light left
     // them, where the module has them (`--enclosed-light`'s portals, `--ref-lookdev`'s garages)
     if out.contains("AG_MK_OPEN_SKY") {
@@ -304,6 +311,7 @@ mod tests {
         let shadow = format!("{types}\n{common}\n{}", crate::wgsl!("agents_shadow.wgsl"));
         let spliced = splice(&shadow).expect("the sun shadow stage");
         assert!(spliced.contains("ag_dent(ag_visible[inst], ag_dent_vid, &ag_dent_p, &ag_dent_n);"));
+        assert!(spliced.contains("ag_dent_wheel(entry, wi, piv, &q, &qn);"), "a bent wheel is posed");
         let module = wgpu::naga::front::wgsl::parse_str(&spliced).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&spliced)));
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
             .validate(&module)

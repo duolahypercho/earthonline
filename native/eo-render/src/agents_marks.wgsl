@@ -127,11 +127,13 @@ const AG_MK_DEPOSIT_LIGHTER: vec2<f32> = vec2<f32>(0.1, 0.35);
 // bumper's paint flakes off the face that took the hit (a panel's holds, creased: photographs
 // 30, m07), a lamp's cover cracks and a lamp goes dark; how far behind the face the flaking
 // reaches, m; the chips' size, m, and their share of the bumper at the most (photographs m06,
-// m07: a few big pieces with hard edges).
+// m07: a few big pieces with hard edges); how much of a chip is bare to the plastic (the rest a
+// rim of primer, where the paint broke back further than the layer under it).
 const AG_MK_FLAKE_M: vec2<f32> = vec2<f32>(0.08, 0.2);
 const AG_MK_FLAKE_FACE_M: f32 = 0.12;
 const AG_MK_FLAKE_CELL_M: f32 = 0.09;
-const AG_MK_FLAKE_SHARE: f32 = 0.45;
+const AG_MK_FLAKE_SHARE: f32 = 0.16;
+const AG_MK_FLAKE_CORE: f32 = 0.74;
 const AG_MK_LAMP_CRACK_M: vec2<f32> = vec2<f32>(0.02, 0.05);
 const AG_MK_LAMP_DARK_M: vec2<f32> = vec2<f32>(0.05, 0.1);
 // A cover's pieces gone (the lamp's dark inside seen) at the most, and the inside's colour;
@@ -414,7 +416,7 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
     let nb = normalize(ag_rotate(vec4<f32>(-a.rot.xyz, a.rot.w), (*g).n));
     let px = max(d.px, 0.0015 * distance(in.world, frame.cam_pos.xyz));
     // (`--car-split`: a kind no material of this pipeline has compiles out)
-    let lamp = (ag_fam_role(AG_ROLE_LENS) && role == AG_ROLE_LENS) || (ag_fam_role(AG_ROLE_REFLECTOR) && role == AG_ROLE_REFLECTOR) || (AG_FAM_LAMP && (flags & (AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u);
+    let lamp = (ag_fam_role(AG_ROLE_LENS) && role == AG_ROLE_LENS) || (ag_fam_role(AG_ROLE_REFLECTOR) && role == AG_ROLE_REFLECTOR) || (AG_FAM_LAMP && (flags & (AG_M_MARKER | AG_M_TAIL | AG_M_BRAKE | AG_M_INDICATOR | AG_M_HEAD | AG_M_DRL | AG_M_REVERSE)) != 0u);
     let paint = (AG_FAM_PAINT && (flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
     // the bumper covers: low, ahead of the front axle or behind the rear one
     let y = p.y - (md.wheel[0].y - md.wheel_radius);
@@ -575,12 +577,14 @@ fn ag_mk_surface(g: ptr<function, AgSurf>, k: ptr<function, AgCar>, in: AgOut, d
     s.rough = mix(s.rough, max(s.rough, AG_MK_SCRATCH_ROUGH), scratch);
     sky_coat = sky_coat * (1.0 - scratch);
     // through it, and the paint flaked off the crushed face in chips: the primer on a panel,
-    // the bare plastic on a bumper (some chips down to the primer, greyer)
+    // the bare plastic on a bumper, a rim of primer round it
     // (only paint, or a body part of no role, flakes or is cut through: a plate, a grille or
     // bare trim keeps its face)
     let painted = paint || (ag_fam_role(0u) && role == 0u);
-    let flakes = select(0.0, ag_mk_chips(p.xy + p.zz * vec2<f32>(0.8, -0.5), AG_MK_FLAKE_CELL_M, AG_MK_FLAKE_SHARE * flake * bumper, px, 77u), painted);
-    let bare = mix(AG_MK_PLASTIC, AG_MK_PRIMER, step(0.62, ag_mk_noise((p.xy + p.zz * vec2<f32>(0.8, -0.5)) / (1.5 * AG_MK_FLAKE_CELL_M), 78u)));
+    let chip = p.xy + p.zz * vec2<f32>(0.8, -0.5);
+    let share = select(0.0, AG_MK_FLAKE_SHARE * flake * bumper, painted);
+    let flakes = ag_mk_chips(chip, AG_MK_FLAKE_CELL_M, share, px, 77u);
+    let bare = mix(AG_MK_PRIMER, AG_MK_PLASTIC, ag_mk_chips(chip, AG_MK_FLAKE_CELL_M, AG_MK_FLAKE_CORE * share, px, 77u) / max(flakes, 1e-3));
     let under = mix(AG_MK_PRIMER, mix(AG_MK_PLASTIC_TORN, bare, flakes), bumper);
     let gone = select(0.0, max(through, flakes), painted);
     s.albedo = mix(s.albedo, under, gone);
@@ -682,8 +686,9 @@ fn ag_mk_glass(k: ptr<function, AgCar>, agent: u32, local: vec3<f32>, nout: vec3
     let head = ag_dent_cars[block];
     let n_marks = min(head.y, AG_MK_MAX);
     // a side pane's own place (one decision a pane: tempered glass goes whole): its side, ahead
-    // of or behind the B-pillar, mid height of the glass
-    let side_pane = abs(local.x) > 0.3;
+    // of or behind the B-pillar, mid height of the glass. Which pane by the way it faces, not by
+    // how far out it lies: the rear window is as wide as the car.
+    let side_pane = abs(nout.x) > 0.6;
     let pane = vec3<f32>(sign(local.x) * 0.75, fr.y - 0.25, select(fr.x - 0.5, fr.x + 0.5, local.z >= fr.x));
     var web = 0.0;
     var gone = 0.0;
@@ -732,7 +737,7 @@ fn ag_mk_glass(k: ptr<function, AgCar>, agent: u32, local: vec3<f32>, nout: vec3
             gone = max(gone, step(AG_MK_PANE_GONE_M, ag_mk_crush(m, pane)));
         } else {
             // the rear window: a deep rear crush (pushed forward)
-            gone = max(gone, step(AG_MK_REAR_GONE_M, m.depth) * step(0.8, n.z));
+            gone = max(gone, step(AG_MK_REAR_GONE_M, m.depth) * step(0.8, n.z) * step(nout.z, -0.1));
         }
     }
     if (web > 0.0 && outer) {

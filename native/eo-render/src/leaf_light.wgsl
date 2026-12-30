@@ -26,7 +26,15 @@ fn ll_bounce(sky: f32, r: vec3f, t: vec3f, incident: vec3f) -> vec3f {
 // their absorptance's square root thins the depth (Goudriaan 1977). `r`, `t` the leaf's own.
 fn ll_passed(seen: f32, r: vec3<f32>, t: vec3<f32>) -> vec3<f32> {
     let absorbed = clamp(vec3<f32>(1.0) - r - t, vec3<f32>(0.0), vec3<f32>(1.0));
+// volume:off+
     return pow(vec3<f32>(max(seen, 1e-4)), sqrt(absorbed));
+// volume:on+
+    // The blocked solid angle also sees light reflected by the surrounding
+    // foliage. One diffuse return, bounded by the blocked share. No lift in
+    // enclosed darkness and no change to sun, cast shadows or open sky.
+    let passed = pow(vec3<f32>(max(seen, 1e-4)), sqrt(absorbed));
+    return passed + (vec3f(1.0) - passed) * r * seen;
+// volume:end
 }
 
 // `look_light` multiplies the crown's shade by the screen's (`ao_fetch`), and both hold this tree's

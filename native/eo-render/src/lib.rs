@@ -73,6 +73,7 @@ pub mod light_by_cause; // (`--light-by-cause`)
 pub mod bounce_by_ray; // (`--bounce-by-ray`)
 pub mod one_light_cache; // (`--one-light-cache`)
 pub mod sky_visibility; // (`--one-light-cache` bit 128)
+pub mod lamp_beams; // (`--car-lights`) the headlamps' beams from their lamp records
 pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod true_sources_rooms; // (`--true-sources`, the rooms' share)
 pub mod storey_lamps; // (`--lamps-stay-on-their-storey`)
@@ -80,6 +81,7 @@ pub mod surface_wear; // (`--deck-wear`, `--steel-plates`, `--station-wear`)
 pub mod model_lods; // (`--model-lods`)
 pub mod lens_detail; // (`--lens-detail`)
 pub mod far_wear; // (`--far-roofs`, `--far-walls`)
+pub mod surface_optics;
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
 pub mod fence_boards; // (`--fence-boards-vary`) a wooden fence's boards and joints differ as in photographs
@@ -198,6 +200,8 @@ pub mod car_lamp_master; // (CM6, `--car-lamp-master`) the cars' lamps from thei
 mod own_switch; // (tests) a switch a test sets for its own thread
 pub mod car_wheel_master; // (CM7, `--car-wheel-master`) the wheels from their records and the tyres' maps
 pub mod car_decals; // (`--car-decals`, CM9) the cars' stickers and liveries in the car shader
+pub mod car_surfaces; // (`--car-surfaces`) the interior's and trim's grain, one texture array
+pub mod car_windscreen; // (`--car-windscreen`) dust, glare, the dash's reflection, rain and wipers
 #[cfg(test)]
 mod shade_tone_tests;
 #[cfg(test)]
@@ -228,6 +232,7 @@ pub mod pbr_pipeline; // (Priorities 2-8) unified BRDF, scan colour, hex-tiling,
 pub mod age_model; // (`--age-model`, Priority 4) unified physical weathering, curvature edge-wear & height-based 3-layer blend
 pub mod far_surface; // (`--far-surface`, Priority 5) per-tile baked far-surface ground/street cache ("RVT-lite")
 pub mod mesh_decals; // (`--decals-by-cause`, Priority 6) reversed-Z depth-biased Mesh Decal pass
+pub mod tyre_fx; // (`--car-tyre-fx`) tyre marks, smoke and dust
 pub mod trim_sheet; // (`--trim-sheets`, Priority 8) shared 4K architectural trim sheet shader
 pub mod dof; // subtle real-time gameplay depth of field (`--dof`, Pillar 5)
 pub mod motion_blur; // per-pixel camera & object motion blur (`--motion-blur`, Pillar 5)
@@ -309,6 +314,7 @@ pub mod window_view; // (`--window-view`) the street through a window, seen from
 pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered to the pixel
 #[cfg(test)]
 mod window_suite_tests; // every window switch at once
+pub mod mirrored_windows; // (`--mirrored-windows`) a window mirrored in a window has its frame, its blind and its room
 pub mod whole_panes; // (`--whole-panes`) a window's glass is one smooth sheet, with no joint where no bar stands
 pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
 pub mod room_glass; // (`--room-glass`) a clock's glass mirrors its room, not the sky
@@ -1397,6 +1403,7 @@ pub struct Renderer {
     /// (`--planet-trees`) the regional view's own instances over the props library.
     planet_plants: std::sync::OnceLock<Box<planet::PlantLibrary>>,
     pub mesh_decals: std::sync::OnceLock<mesh_decals::MeshDecalsGpu>,
+    tyre_fx: std::sync::OnceLock<tyre_fx::TyreFxGpu>,
     /// the bridges' wire members (landmarks.rs); their solids are static objects of the table.
     pub landmarks: std::sync::OnceLock<landmarks::LandmarksGpu>,
     /// the CC0 scanned sets, their tables and the street decal grid (group 0 bindings 17-27).
@@ -1936,6 +1943,7 @@ impl Renderer {
                 return Err(anyhow!("{what} buffer {b} B exceeds max_buffer_size {}", limits.max_buffer_size));
             }
         }
+        surface_optics::device_capacity(&limits)?;
         if ob_bytes > limits.max_storage_buffer_binding_size as u64 {
             return Err(anyhow!("object table {ob_bytes} B exceeds max_storage_buffer_binding_size"));
         }
@@ -2984,6 +2992,7 @@ impl Renderer {
             planet: None,
             planet_plants: std::sync::OnceLock::new(),
             mesh_decals: std::sync::OnceLock::new(), // (`--decals-by-cause`) reversed-Z mesh decal pass
+            tyre_fx: std::sync::OnceLock::new(),
             landmarks: std::sync::OnceLock::new(), // landmarks
             cc0: cc0_gpu, // cc0
             view: std::sync::Mutex::new(view_detail::ViewTracker::new(Default::default())),
@@ -4236,6 +4245,15 @@ impl Renderer {
     }
 
     /// (`--decals-by-cause`, Priority 6) Attach and populate authored/cause-driven world Mesh Decals.
+    /// (`--car-tyre-fx`) The rubber and the puffs to draw from now on (empty: none). Nothing is
+    /// made until there is something to draw.
+    pub fn set_tyre_fx(&self, ctx: &GpuContext, marks: &[tyre_fx::Mark], puffs: &[tyre_fx::Puff]) {
+        if self.tyre_fx.get().is_none() && marks.is_empty() && puffs.is_empty() {
+            return;
+        }
+        self.tyre_fx.get_or_init(|| tyre_fx::TyreFxGpu::new(&ctx.device, look::HDR_FORMAT, self.sample_count)).set(&ctx.queue, marks, puffs);
+    }
+
     pub fn set_mesh_decals(&self, ctx: &GpuContext, decals: &[mesh_decals::MeshDecal]) {
         let md = self.mesh_decals.get_or_init(|| {
             mesh_decals::MeshDecalsGpu::new(&ctx.device, look::HDR_FORMAT, self.sample_count)
@@ -4542,6 +4560,10 @@ impl Renderer {
         if let Some(md) = self.mesh_decals.get().filter(|m| m.count() > 0 && pbr_pipeline::decals_by_cause()) {
             let (sun_dir, sun_col, amb_col) = self.look.decal_light();
             md.update_frame(queue, cam.view_proj(), cam.eye, sun_dir, sun_col, amb_col);
+        }
+        if let Some(fx) = self.tyre_fx.get().filter(|f| f.live()) {
+            let (sun_dir, sun_col, amb_col) = self.look.decal_light();
+            fx.update_frame(queue, cam.view_proj(), cam.eye, sun_dir, sun_col, amb_col);
         }
         let city_view = self.planet.is_none();
         if let Some(c) = &self.cluster_draw {
@@ -5681,6 +5703,11 @@ impl Renderer {
             let rooms = if sealed_rooms::wanted() && self.planet.is_none() { self.look.sealing_rooms() } else { Default::default() };
             Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye, tube_lamps, rooms)?))
         });
+        let backdrop = self.look.glass_backdrop(active_size, hdr.texture().format());
+        let capture_backdrop = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView| {
+            let dest = target.texture();
+            enc.copy_texture_to_texture(hdr.texture().as_image_copy(), dest.as_image_copy(), dest.size());
+        };
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
@@ -6056,6 +6083,12 @@ impl Renderer {
                         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
                         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     }
+                    if let Some(fx) = self.tyre_fx.get().filter(|f| on(8) && f.live()) {
+                        fx.draw(&mut pass);
+                        pass.set_bind_group(0, &draw_bg, &[]);
+                        pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                        pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                    }
                     // the sky where nothing opaque was drawn, before the glass.
                     if let Some(v) = preview {
                         self.look.draw_sky_with(&mut pass, v.sky().unwrap_or(&self.look.sky_pipeline));
@@ -6081,6 +6114,30 @@ impl Renderer {
                             c.draw(&mut pass);
                         }
                     }
+                }
+                if std::ptr::eq(pipeline, active_blend) && replay.is_none() && control.is_none()
+                    && let Some(target) = backdrop.as_ref()
+                {
+                    drop(pass);
+                    capture_backdrop(enc, target);
+                    for attachment in attachments.iter_mut().flatten() { attachment.ops.load = wgpu::LoadOp::Load; }
+                    pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("glass over opaque background"), color_attachments: &attachments,
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: active_depth, depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store,
+                            }), stencil_ops: None,
+                        }),
+                        timestamp_writes: None, occlusion_query_set: grass.map(|g| &g.queries), multiview_mask: None,
+                    });
+                    if drs_subrect {
+                        pass.set_viewport(0.0, 0.0, active_size.0 as f32, active_size.1 as f32, 0.0, 1.0);
+                        pass.set_scissor_rect(0, 0, active_size.0, active_size.1);
+                    }
+                    pass.set_bind_group(0, &draw_bg, &[]);
+                    self.look.bind_main(&mut pass);
+                    pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                    pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 if use_blend_rt && std::ptr::eq(pipeline, active_blend) {
                     if let Some(bg) = &blend_rt_draw_bg {
@@ -6172,6 +6229,10 @@ impl Renderer {
             }
             if receivers && !receivers_first {
                 draw_receivers(&mut pass);
+            }
+            // The water pass that normally draws the glass has read-only depth.
+            if last && replay.is_none() && control.is_none() && let Some(a) = self.agents.get() {
+                a.draw_film_depth(&mut pass, &self.look);
             }
             if last && !water_on {
                 if let Some(a) = self.agents.get() {
@@ -6664,6 +6725,7 @@ impl Renderer {
             }
             w.encode_compute(enc, occlusion, ts.map(|(q, b)| (q, b + Q_WATER_FFT)));
             let (front, _) = self.probe.front();
+            if let Some(target) = backdrop.as_ref() { capture_backdrop(enc, target); }
             // The glass in the same pass, after the water (it tests the read-only depth, never writes it).
             w.encode_draw(enc, &self.look, &hdr, active_depth, [&self.probe.cube_views[0], &self.probe.cube_views[1]], front, /* hitch2: both cubes */ ts.map(|(q, b)| (q, b + Q_WATER)), ts.map(|(q, b)| (q, b + Q_WATER_PPR)), |pass| {
                 let glass_bg = if use_blend_rt { blend_rt_draw_bg.as_ref().unwrap_or(&draw_bg) } else { &draw_bg };

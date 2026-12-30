@@ -3,6 +3,8 @@
 // group 2: the agent data. Depth only.
 
 const SF_NPC_FADE: bool = false;
+// No light turns between the spokes beside a driving car (false: the wheels cast as they are drawn).
+const AG_SHADOW_DISC_WHEELS: bool = true;
 
 struct AgShadowView {
     view_proj: mat4x4<f32>,
@@ -20,6 +22,7 @@ fn agent_shadow_vs(
     @location(5) tag: u32,
     @builtin(instance_index) inst: u32,
 ) -> @builtin(position) vec4<f32> {
+    ag_disc_wheels = AG_SHADOW_DISC_WHEELS;
     let pose = ag_pose(ag_visible[inst], pos, normal.xyz, joints, weights, tag);
     if (SF_NPC_FADE) {
         let fade_u = (ag_agents[pose.agent].color >> 24u) & 255u;

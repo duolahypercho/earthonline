@@ -203,6 +203,17 @@ pub struct RawInput {
     pub gamepad: Option<GamepadState>,
 }
 
+impl RawInput {
+    /// A press and release between redraws is still one tap. OS repeat never
+    /// rearms a held interaction or a key cleared on focus loss.
+    pub fn key_down(&mut self, code: String, repeat: bool) {
+        if !repeat {
+            self.down_since.insert(code.clone());
+            self.held.insert(code);
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GamepadState {
     pub axes: [f64; 4],
@@ -226,6 +237,7 @@ pub struct InputFrame {
     pub brake: f64,
     pub steer: f64,
     pub analog_steer: bool,
+    pub gamepad: bool,
 }
 
 impl InputFrame {
@@ -255,6 +267,16 @@ impl ActionMap {
     /// `getState(delta, { aiming })`. Call once per drawn frame; consumes the
     /// mouse motion in `raw`.
     pub fn resolve(&mut self, raw: &mut RawInput, delta: f64, aiming: bool) -> InputFrame {
+        self.resolve_bound(raw, delta, aiming, None)
+    }
+
+    /// Play routes one physical press to the object in focus. Scripted driving and
+    /// replay can still address the low-level vehicle action directly.
+    pub fn resolve_play(&mut self, raw: &mut RawInput, delta: f64, interact_with_f: bool) -> InputFrame {
+        self.resolve_bound(raw, delta, false, Some(interact_with_f))
+    }
+
+    fn resolve_bound(&mut self, raw: &mut RawInput, delta: f64, aiming: bool, primary: Option<bool>) -> InputFrame {
         let mut f = InputFrame::default();
         if self.latch_taps {
             self.edges_between_redraws += raw.down_since.iter().filter(|k| !raw.held.contains(*k)).count() as u64;
@@ -262,7 +284,12 @@ impl ActionMap {
         let pad = raw.gamepad.clone();
         let mut value = std::collections::HashMap::new();
         for a in ALL_ACTIONS {
-            let keyboard = a.default_keys().iter().any(|k| raw.held.contains(*k));
+            let keys: &[&str] = match (primary, a) {
+                (Some(_), Action::VehicleToggle) => continue,
+                (Some(true), Action::Interact) => &["KeyF"],
+                _ => a.default_keys(),
+            };
+            let keyboard = keys.iter().any(|k| raw.held.contains(*k));
             let mut pad_value: f64 = 0.0;
             if let Some(p) = &pad {
                 for &b in a.default_buttons() {
@@ -277,7 +304,7 @@ impl ActionMap {
                     f.just_pressed.insert(a);
                 }
             }
-            if self.latch_taps && a.default_keys().iter().any(|k| raw.down_since.contains(*k)) && !f.just_pressed.contains(&a) {
+            if (self.latch_taps || (primary.is_some() && a == Action::Interact)) && keys.iter().any(|k| raw.down_since.contains(*k)) && !f.just_pressed.contains(&a) {
                 // (`latch_taps`) a press since the last frame: a tap even if already released,
                 // or released and pressed again while the previous frame saw it held
                 f.just_pressed.insert(a);
@@ -297,6 +324,7 @@ impl ActionMap {
         f.brake = if f.pressed.contains(&Action::Brake) { value[&Action::Brake] } else { 0.0 };
         if let Some(pad) = &pad {
             let (lx, ly, lm) = apply_stick_curve(pad.axes[0], pad.axes[1]);
+            f.gamepad = true;
             f.analog_steer = lm > 0.0 || f.steer == 0.0;
             if lm > 0.0 {
                 f.move_x = lx;
@@ -325,5 +353,31 @@ impl ActionMap {
         raw.mouse_dy = 0.0;
         self.previous = f.pressed.clone();
         f
+    }
+}
+
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+
+    #[test]
+    fn interaction_play_binding_has_one_edge_and_no_vehicle_fallthrough() {
+        for (use_f, active, ignored) in [(false, "KeyE", "KeyF"), (true, "KeyF", "KeyE")] {
+            let mut map = ActionMap::default();
+            let mut raw = RawInput::default();
+            raw.held.insert(ignored.into());
+            let idle = map.resolve_play(&mut raw, 0.016, use_f);
+            assert!(!idle.tapped(Action::Interact) && !idle.tapped(Action::VehicleToggle));
+            raw.key_down(active.into(), false);
+            raw.held.remove(active);
+            assert!(map.resolve_play(&mut raw, 0.016, use_f).tapped(Action::Interact));
+            assert!(!map.resolve_play(&mut raw, 0.016, use_f).tapped(Action::Interact));
+            raw.key_down(active.into(), false);
+            let press = map.resolve_play(&mut raw, 0.016, use_f);
+            assert!(press.tapped(Action::Interact) && !press.tapped(Action::VehicleToggle));
+            raw.key_down(active.into(), true);
+            assert!(!map.resolve_play(&mut raw, 0.016, use_f).tapped(Action::Interact));
+        }
     }
 }

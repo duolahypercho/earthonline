@@ -1,9 +1,11 @@
 //! Transfer the car the player actually sees, including displaced parked cars.
-use super::{GpuAgent, Library, PlayerVisual, TrafficBodies, TrafficChassis, TrafficModels};
+use super::{GpuAgent, Library, PlayerVisual, TrafficBodies, TrafficChassis, TrafficModels, parked_id};
 use crate::{boarding::Transfer, car_access::CarAccess};
 use eo_agents::feed::{TrafficPoses, VehicleSlot};
+use eo_agents::npc_live_motion::pull_out::{self, DoorSpec, PullOut, Resist};
+use eo_sim::crime::pull_out::{DoorReaction, Spot, react, unnamed_driver};
 use eo_player::{
-    CollisionWorld, Player,
+    CollisionWorld, Player, character::Character,
     traffic_contact::TrafficModel,
     tuning::VEHICLE_INTERACT_RANGE_M,
     vehicle::{Vehicle, VehicleConfig, VehicleModel},
@@ -67,6 +69,16 @@ pub(super) fn nearby(
 }
 
 impl Choice {
+    pub(super) fn reachable_handle(&self, lib: &Library, feet: DVec3) -> Option<DVec3> {
+        let body = lib.meta.model_names.get(self.car.model as usize)?;
+        if !eo_agents::vehicle_rig::may_enter(lib, body) { return None; }
+        let handle = handle_of(lib, self.car.model)?;
+        let [a, b] = front_doors(handle).map(|p|
+            (Vec3::from_array(self.car.pos) + Quat::from_array(self.car.rot) * p).as_dvec3());
+        let at = if a.distance_squared(feet) <= b.distance_squared(feet) { a } else { b };
+        ((feet + DVec3::Y).distance(at) <= VEHICLE_INTERACT_RANGE_M).then_some(at)
+    }
+
     pub(super) fn claim(
         self,
         lib: &Library,
@@ -74,15 +86,44 @@ impl Choice {
         cw: &mut CollisionWorld,
         visual: &mut PlayerVisual,
         traffic: &mut TrafficBodies,
-        access: Option<&mut CarAccess>,
+        mut access: Option<&mut CarAccess>,
     ) -> bool {
+        // Already at another door this press.
+        if access.as_ref().is_some_and(|a| a.boarding.is_some()) {
+            return false;
+        }
+        // Only a driver from the registered resident pool can be displaced.
+        // Never use a child, the lead or an unregistered model for this action.
+        if self.driver.is_some_and(|d| !(0..lib.meta.resident_count()).any(|i|
+            lib.meta.resident_pool(i).is_some_and(|slot| lib.meta.people_models[slot] == d.model))) {
+            return false;
+        }
         let body = &lib.meta.model_names[self.car.model as usize];
+        // (`--vehicle-check`) a car that fails its profile's check stays in traffic
+        if !eo_agents::vehicle_rig::may_enter(lib, body) {
+            return false;
+        }
+        // (`--car-pull-out`) The door's marks and what this driver does about it.
+        let script = (pull_out::enabled() && self.driver.is_some()).then(|| door_script(lib, self.car.model, self.id)).flatten();
+        // A locked door is only tried: the car is not claimed and stays in traffic.
+        if let Some(take) = script.filter(|take| take.resist == Resist::Locked) && let Some(access) = access.as_deref_mut() {
+            access.boarding = self.try_handle(take, player, cw);
+            eprintln!("take {body}: locked, {}", if access.boarding.is_some() { "the handle is tried" } else { "no way to reach the handle" });
+            return false;
+        }
         let model = TrafficModel::from_body(body);
         let mut spec = match body.as_str() {
             "sedanLuxe" => VehicleConfig { model: VehicleModel::EmeraldLuxe, ..Default::default() }.spec(),
             "compactHatchSport" => VehicleConfig { model: VehicleModel::MetroSport, ..Default::default() }.spec(),
             _ => model.reference(),
         };
+        // a profile with numbers of its own is the car it describes
+        if let Some(own) = eo_data::vehicle_profile::get(body).filter(|p| !p.driving.params.is_empty()) {
+            match eo_player::vehicle::profiled::spec_of(&own, VehicleConfig::default()) {
+                Ok(s) => spec = s,
+                Err(e) => eprintln!("vehicle {body}: {e:#}"),
+            }
+        }
         // (`--car-own-drive`) Its own gears give their speeds only on its own wheels.
         if eo_player::vehicle::settings::own_drive() {
             spec = model.on_body(spec, self.chassis);
@@ -90,17 +131,22 @@ impl Choice {
         let datum = Vec3::from_array(self.car.pos).as_dvec3();
         let forward = Quat::from_array(self.car.rot) * Vec3::Z;
         let yaw = f64::from(forward.x.atan2(forward.z));
-        traffic.handoff(cw, self.id, |cw| {
+        let taken = traffic.handoff(cw, self.id, |cw| {
             let idx = player.vehicles.len();
             let car = Vehicle::spawn_with_bounds(cw, spec, datum, yaw, self.min, self.max);
             player.vehicles.push(car);
             let accepted = if let Some(access) =
-                access.filter(|_| lib.meta.driver_cabins.contains_key(&self.car.model))
+                access.as_deref_mut().filter(|_| lib.meta.driver_cabins.contains_key(&self.car.model))
             {
-                if player.nearby_vehicle(cw) == Some(idx)
-                    && let Some(transfer) = Transfer::start(player, cw, lib, Some(body)).and_then(|t| match self.driver {
-                        Some(body) => t.with_driver(body, player, cw),
+                // this car, also where another of the player's own stands nearer
+                let take = script.and_then(|take| clear_landing(take, player, cw, idx));
+                if player.in_reach(cw, idx)
+                    && let Some(transfer) = Transfer::start_at(player, cw, lib, body, idx).and_then(|t| match self.driver {
+                        Some(body) => t.with_driver(body, player, cw, take.is_some()),
                         None => Some(t),
+                    }).map(|t| match take {
+                        Some(take) => t.with_pull_out(take),
+                        None => t,
                     })
                 {
                     access.boarding = Some(transfer);
@@ -121,8 +167,108 @@ impl Choice {
             visual.paint.bind(idx, format!("traffic/{body}/{:016x}", self.id));
             visual.mark_fitted_chassis(idx, body.clone());
             Some(idx)
-        })
+        });
+        // No room for the two people: the player still tries the handle, so F answers.
+        if !taken && let Some(access) = access.filter(|a| a.boarding.is_none()) {
+            let tried = script.and_then(|take| self.try_handle(take.locked(), player, cw));
+            eprintln!("take {body}: no room at its door, {}", if tried.is_some() { "the handle is tried" } else { "nor to reach the handle" });
+            access.boarding = tried;
+        }
+        taken
     }
+
+    /// The player at this car's front door on their own side of it, trying a handle that does not
+    /// give (the driver's is behind the whole car from the passenger's).
+    fn try_handle(&self, take: PullOut, player: &Player, cw: &CollisionWorld) -> Option<Transfer> {
+        let rotation = Quat::from_array(self.car.rot);
+        let across = rotation.inverse() * (player.character.feet() - Vec3::from_array(self.car.pos).as_dvec3()).as_vec3();
+        let take = if across.x * take.door.side < 0.0 { take.far_door() } else { take };
+        let station = (Vec3::from_array(self.car.pos) + rotation * take.station()).as_dvec3().with_y(player.character.feet().y);
+        let look = (rotation * Vec3::new(-take.door.side, 0.0, 0.0)).as_dvec3();
+        let transfer = Transfer::try_door(player, cw, station, look, take)?;
+        eo_audio::car::lock();
+        Some(transfer)
+    }
+}
+
+/// A body's driver handle in the car's own space (world scale).
+fn handle_of(lib: &Library, model: u32) -> Option<Vec3> {
+    let cabin = lib.meta.driver_cabins.get(&model)?;
+    let scale = eo_data::groundscale::vehicles() as f32;
+    let edge = if lib.models.get(model as usize)?.driver_door[0] < 0.0 { cabin.min[0] } else { cabin.max[0] };
+    Some(Vec3::from_array(cabin.handle.unwrap_or([edge, cabin.seat[1] + 0.43, cabin.seat[2]])) * scale)
+}
+
+/// The driver's handle and its twin on the passenger side: from either the
+/// player means this car, and walks round to the driver.
+fn front_doors(handle: Vec3) -> [Vec3; 2] {
+    [handle, Vec3::new(-handle.x, handle.y, handle.z)]
+}
+
+impl super::AgentRuntime {
+    pub(super) fn reachable_cars(&self, player: &Player, animate: bool) -> Vec<Choice> {
+        if self.remote_mode || !self.opts.on { return Vec::new(); }
+        let Some(models) = self.traffic_models.as_ref() else { return Vec::new() };
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        let moving = self.vehicle_slots.iter().filter_map(|slot| {
+            if self.sim.is_none() || self.stolen_sim_vehicles.contains(&slot.id) { return None; }
+            Some((slot.id, *drawn.get(slot.index)?))
+        });
+        let parked = self.parked.iter().map(|a| (parked_id(a), *a));
+        nearby(models, player.character.feet(), &self.physical_traffic, moving.chain(parked), animate)
+    }
+
+    pub(crate) fn offer_cars(&self, player: &Player, animate: bool, focus: &mut crate::interaction::Focus) {
+        use crate::interaction::{Hint, Target};
+        let Some(lib) = self.lib.as_deref() else { return };
+        let feet = player.character.feet();
+        for c in self.reachable_cars(player, animate) {
+            if let Some(at) = c.reachable_handle(lib, feet) {
+                focus.offer(Target::Traffic(c.id), at, Hint::Direct, || "steal car".into());
+            }
+        }
+    }
+}
+
+/// The pull-out on this body's driver door, for the driver known by the car's key.
+fn door_script(lib: &Library, model: u32, key: u64) -> Option<PullOut> {
+    let cabin = lib.meta.driver_cabins.get(&model)?;
+    let scale = eo_data::groundscale::vehicles() as f32;
+    let [x, y, z, _] = lib.models.get(model as usize)?.driver_door;
+    let hinge = Vec3::new(x, y, z) * scale;
+    let (seat, lo, hi) = (Vec3::from_array(cabin.seat) * scale, Vec3::from_array(cabin.min) * scale, Vec3::from_array(cabin.max) * scale);
+    let side = if hinge.x < 0.0 { -1.0 } else { 1.0 };
+    let edge = if side > 0.0 { hi.x } else { lo.x };
+    // A body with no handle node has one a little behind the seat's shoulder.
+    let handle = cabin.handle.map_or(Vec3::new(edge, seat.y + 0.43, seat.z), |h| Vec3::from_array(h) * scale);
+    let spot = Spot { engine_running: true, lane_clear: false, armed: false };
+    let (door, _) = react(unnamed_driver(key), spot)?;
+    let resist = match door {
+        DoorReaction::GiveUp => Resist::GiveUp,
+        DoorReaction::FightBack => Resist::FightBack,
+        DoorReaction::HoldOn => Resist::HoldOn,
+        // Driving off needs the traffic car to be driven away, which nothing
+        // does yet: that driver locks up and stays.
+        DoorReaction::LockDoor | DoorReaction::DriveOff => Resist::Locked,
+    };
+    let spec = DoorSpec { side, hinge, handle, seat, roof_y: hi.y, half_width: hi.x.max(-lo.x), open_rad: 1.10 };
+    Some(PullOut::new(spec, resist))
+}
+
+/// The take with its driver put down where there is room: footing, and no
+/// wall, pole or other car between the door and the spot.
+fn clear_landing(mut take: PullOut, player: &Player, world: &CollisionWorld, index: usize) -> Option<PullOut> {
+    let car = player.vehicles.get(index)?;
+    let (datum, rotation) = (car.datum(world), car.pose(world).1);
+    let footing = |p: Vec3| player.vehicle_footing(world, index, datum + rotation * p.as_dvec3());
+    take.choose_landing(|from, to| {
+        let (Some(from), Some(to)) = (footing(from), footing(to)) else { return false };
+        let chest = from + DVec3::Y * 0.82;
+        let way = to - from;
+        way.length() < 0.001 || world.sphere_cast(chest, way.normalize(), way.length(),
+            eo_player::tuning::capsule::RADIUS_M, Character::filter(), None).is_none()
+    })?;
+    Some(take)
 }
 
 /// The worker may publish a frame made before the command was consumed.
@@ -173,6 +319,9 @@ mod tests {
             vehicle_poses: true,
             fleet_v4: true,
             studio_cars: true,
+            fleet_v5: true,
+            sf_patrol_sedan: true,
+            sf_city_bus: true,
             ..Default::default()
         };
         let lib = Library::load_opts(
@@ -182,6 +331,9 @@ mod tests {
             opts,
         )
         .unwrap();
+        // the newest sedan (fleet-v5, 430 k triangles), not the old one
+        let sedan = lib.model("sedan").unwrap() as usize;
+        assert!(lib.meshes[lib.models[sedan].meshes[0] as usize].index_count / 3 > 300_000);
         let models = TrafficModels::load(&lib).unwrap();
         assert!(models.catalog.vehicles.len() >= 23);
         for requested in models.catalog.vehicles.keys() {
@@ -295,6 +447,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Between a traffic car with its driver and a car of the player's own that stands nearer, a
+    /// lane's gap apart: F means the traffic car, and it is that one that is entered.
+    #[test]
+    fn takeover_takes_the_car_meant_with_ones_own_nearer() {
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let opts = CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() };
+        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, opts).unwrap();
+        let models = TrafficModels::load(&lib).unwrap();
+        let model = lib.model("sedan").unwrap();
+        let Some(TrafficChassis::Mesh { min, max, .. }) = models.chassis[model as usize] else { panic!("a measured sedan") };
+        let car = GpuAgent { model, rot: Quat::IDENTITY.to_array(), scale: 1.0, ..Default::default() };
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 60.0);
+        let mut player = Player::new(DVec3::new(2.0, 0.0, 0.05), 0.0);
+        let own = Vehicle::spawn_with_bounds(&mut world, TrafficModel::from_body("sedan").reference(), DVec3::new(3.45, 0.0, 0.0), 0.0, min, max);
+        player.vehicles.push(own);
+        let (mut visual, mut traffic, mut access) = (PlayerVisual::default(), TrafficBodies::default(), CarAccess::default());
+        let mut choice = nearby(&models, player.character.feet(), &TrafficPoses::default(), [(72, car)].into_iter(), true).pop().unwrap();
+        choice.driver = Some(car);
+        assert_eq!(player.nearby_vehicle(&world), Some(0), "the player's own is nearer");
+        assert!(choice.claim(&lib, &mut player, &mut world, &mut visual, &mut traffic, Some(&mut access)));
+        complete(access.boarding.take().unwrap(), &mut player, &mut world);
+        assert_eq!(player.mode, Mode::Driving(1));
+    }
+
+    /// Wedged by a locked door, with no room to take a step: the handle is tried from there.
+    #[test]
+    fn takeover_tries_a_locked_door_from_where_one_is_wedged() {
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let opts = CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() };
+        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, opts).unwrap();
+        let model = lib.model("sedan").unwrap();
+        let Some(TrafficChassis::Mesh { min, max, .. }) = TrafficModels::load(&lib).unwrap().chassis[model as usize] else { panic!("a measured sedan") };
+        let take = (0..64).find_map(|key| door_script(&lib, model, key)).unwrap().locked();
+        let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        world.load_blocking(DVec3::ZERO, 60.0);
+        let station = take.station().as_dvec3().with_y(0.0);
+        let out = station.x.signum();
+        let look = DVec3::new(-out, 0.0, 0.0);
+        let mut player = Player::new(station + DVec3::new(0.0, 0.0, 0.5), 0.0);
+        // another car across the step to the door's spot
+        player.vehicles.push(Vehicle::spawn_with_bounds(&mut world, TrafficModel::from_body("sedan").reference(), DVec3::new(station.x + out * 1.1, 0.0, 0.0), 0.0, min, max));
+        world.physics.step();
+        world.physics.step();
+        let feet = player.character.feet();
+        assert!(!crate::boarding::clear_walk(&world, feet, station), "no room for the step");
+        let tried = Transfer::try_door(&player, &world, station, look, take).expect("the handle, from here");
+        let at = tried.frame(&player, &world).unwrap().position;
+        assert!(at.distance(feet) < 0.05, "{at} from {feet}");
+        player.character.teleport_feet(station + DVec3::new(0.0, 0.0, 3.0));
+        assert!(Transfer::try_door(&player, &world, station, look, take).is_none(), "out of reach");
+    }
+
+    /// A locked car walked up to from its passenger's side: the door there is tried, not nothing.
+    #[test]
+    fn takeover_tries_the_door_on_the_side_one_stands_on() {
+        let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let opts = CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() };
+        let lib = Library::load_opts(&repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::Off, opts).unwrap();
+        let models = TrafficModels::load(&lib).unwrap();
+        for body in ["sedan", "wagon", "deliveryVan"] {
+            let model = lib.model(body).unwrap();
+            let car = GpuAgent { model, rot: Quat::IDENTITY.to_array(), scale: 1.0, ..Default::default() };
+            let take = (0..64).find_map(|key| door_script(&lib, model, key)).unwrap().locked();
+            let handle = handle_of(&lib, model).unwrap().as_dvec3();
+            for side in [1.0, -1.0] {
+                let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+                world.load_blocking(DVec3::ZERO, 60.0);
+                let mut player = Player::new(DVec3::new(side * (handle.x.abs() + 1.0), 0.0, handle.z), 0.0);
+                TrafficBodies::default().sync(&mut world, [super::super::TrafficPose { id: 72, datum: car.pos, pitch: 0.0, yaw: 0.0, chassis: models.chassis[model as usize].unwrap() }]);
+                world.physics.step();
+                let choice = nearby(&models, player.character.feet(), &TrafficPoses::default(), [(72, car)].into_iter(), true).pop().unwrap();
+                let tried = choice.try_handle(take, &player, &world).unwrap_or_else(|| panic!("{body} from side {side}: nothing happened"));
+                player.ticks += 180;
+                let at = tried.frame(&player, &world).unwrap().position;
+                assert!(at.x * side > 0.0 && (at.z - handle.z).abs() < 0.6 && at.x.abs() < handle.x.abs() + 0.9, "{body} from side {side}: tried at {at}, its handle {handle}");
+            }
+        }
+    }
+
+    #[test]
+    fn door_pick_counts_either_front_door() {
+        let [driver, passenger] = front_doors(Vec3::new(0.9, 0.9, 0.05));
+        assert_eq!((passenger.x, passenger.y, passenger.z), (-driver.x, driver.y, driver.z));
     }
 
     #[test]

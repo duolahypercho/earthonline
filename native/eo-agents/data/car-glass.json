@@ -147,7 +147,46 @@
       "source": "measured: rays over each fleet body's finest level, eo-agents automotive/glass.rs test car_glass_cabin_sees_this_share_of_the_street",
       "note": "(--car-day-glass) A cabin is lit only by what comes in through its windows: the share of the street, sky and lamps its surfaces see through them, times the glass's transmittance on the way in (car-glass/position, body/privacy, body/film); in a tunnel the same share of the tunnel's own light. The sun is scaled by the glass alone, where its shadow lets it in. The eye's path out is the pane's own. Check: with a 15 klx sky, 0.23 x 0.75 puts 2.6 klx on a surface behind clear glass, 2.4 % of a 110 klx noon, and 0.6 % behind privacy glass of 0.2; Texas Instruments SBAA642A (2024) read 3.9 % at the cockpit display, 0.7 % at the instrument panel and 0.23 % at the back seat of one car at 13:30",
       "params": {
-        "open_share": {"value": 0.23, "bounds": [0.0, 1.0], "wgsl": "AG_CG_OPEN_SHARE", "source": "measured: rays spread as light falls on a matte surface, from the cabin surfaces a standing person sees through the windows, the share that leaves without meeting the body; the mean of 21 fleet bodies 0.23, 0.16 to 0.37", "note": "in place of car/look/cabin sky_share (0.3, an estimate)"}
+        "open_share": {"value": 0.23, "bounds": [0.0, 1.0], "wgsl": "AG_CG_OPEN_SHARE", "source": "measured: rays spread as light falls on a matte surface, from the cabin surfaces a standing person sees through the windows, the share that leaves without meeting the body; the mean of 21 fleet bodies 0.23, 0.16 to 0.37", "note": "in place of car/look/cabin sky_share (0.3, an estimate)"},
+        "seat_fill": {"value": 16.0, "bounds": [0.0, 60.0], "wgsl": "AG_CG_SEAT_FILL", "source": "look: a black dash at about 27 of 255 beside a sunlit road, measured on a press picture of a racing game's cockpit (2026-12-25); a camera set for the street alone shows it at 6", "note": "seen from a seat in the car: how many times its bounced light the cabin shows, as an eye used to the shade sees it; 0: as a camera set for the street does. From outside nothing changes"},
+        "seat_sky": {"value": 1.0, "bounds": [0.0, 2.0], "wgsl": "AG_CG_SEAT_SKY", "source": "derived: 1 is all of it, worked out from the windows (agents_draw.wgsl ag_dg_through). Check: a black dash in shade was 10 of 255 beside a sunlit street; two games' press pictures and day photographs hold 34 to 147", "note": "(--seated-light) seen from a seat in the car by day: the cabin shows no less than this share of the sky and street its windows let onto it, matte and sheen; 0: as before. From outside nothing changes"},
+        "seat_lift": {"value": 2.2, "bounds": [1.0, 6.0], "wgsl": "AG_CG_SEAT_LIFT", "source": "look: hands and trim in the roof's shade readable beside a sunlit street, as in press pictures of two games' first-person driving views (2026-12-26)", "note": "seen from a seat in the car by day: how many times its light through the windows the cabin and the hands on the wheel show, the sun's own light and the screens' aside; 1: as a camera set for the street does. From outside nothing changes"},
+        "seat_open": {"value": 0.3, "bounds": [0.0, 1.0], "wgsl": "AG_CG_SEAT_OPEN", "source": "derived: the windows' share (agents_draw.wgsl ag_dg_windows) at a sedan's wheel, under the windscreen", "note": "the open share of a driver's hands and chest, in place of open_share"},
+        "seat_glass": {"value": 0.75, "bounds": [0.0, 1.0], "wgsl": "AG_DG_SEAT_T", "source": "derived: car-glass/position front, for the people's own shader, which has none of the cars' constants", "note": "(--seated-light) the light-through of the glass the seated one's light comes in by"},
+        "seat_roof_m": {"value": 1.8, "unit": "m", "bounds": [1.0, 4.0], "wgsl": "AG_DG_SEAT_ROOF", "source": "estimate: over a passenger car's roof (1.4 to 1.7 m)", "note": "(--seated-light) where the sun is asked for on the roof over one seated, above the car's ground"},
+        "person_fill": {"value": 3.0, "bounds": [0.0, 60.0], "wgsl": "AG_DG_PERSON_FILL", "source": "look: a hand's shaded side at the wheel, on two games' press pictures (2026-12-26)", "note": "(--seated-light) how many times the cabin's bounced light someone seated shows"},
+        "person_lift": {"value": 1.7, "bounds": [1.0, 6.0], "wgsl": "AG_DG_PERSON_LIFT", "source": "look: hands about 100 of 255 beside a sunlit road, on the same press picture as seat_fill", "note": "(--seated-light) by day how many times the light through the windows someone seated shows, as seat_lift for the cabin round them"}
+      }
+    },
+    {
+      "id": "car-glass/cabin/bounce",
+      "master": "glass",
+      "source": "derived: the split flux method for daylight in rooms (Hopkinson, Petherbridge and Longmore, Daylighting, 1966), agents_draw.wgsl ag_dg_bounce",
+      "note": "(--car-day-glass) The light that bounces inside the cabin, as an average: flux let in times rho over (area times (1 - mean reflectance))",
+      "params": {
+        "rho": {"value": 0.14, "bounds": [0.04, 0.4], "wgsl": "AG_CG_CABIN_RHO", "source": "derived: a 2.6 x 1.5 x 1.2 m box whose roof (0.22 of its surface) is the headlining's #B7B6AE (car-finishes.json car/finish/headliner, 0.47) and whose rest is the mean of the fleet bodies' cabin base colours, area-weighted, 0.047: 0.22 x 0.47 + 0.78 x 0.047"},
+        "glass_inner": {"value": 0.077, "bounds": [0.0, 0.3], "wgsl": "AG_CG_GLASS_INNER", "source": "derived: glass seen from inside, its two faces' 0.04 each with what bounces between, 2 x 0.04 / 1.04"}
+      }
+    },
+    {
+      "id": "car-glass/cabin/mirror",
+      "master": "glass",
+      "source": "49 CFR 571.111 (FMVSS 111) S11: a mirror's reflectance is at least 35 %",
+      "note": "(--car-day-glass) The mirror inside a cabin: this share of the street, seen through the rear window's glass",
+      "params": {
+        "reflectance": {"value": 0.35, "bounds": [0.04, 0.95], "wgsl": "AG_CG_MIRROR_R", "source": "49 CFR 571.111 S11: at least 35 %"},
+        "silvered": {"value": 0.8, "bounds": [0.35, 0.95], "wgsl": "AG_MIRROR_R", "source": "estimate: silvered car mirrors give back some 80 %; 49 CFR 571.111 S11 asks 35 % at least", "note": "a modelled mirror's glass (inside and door mirrors)"},
+        "silvered_rough": {"value": 0.02, "bounds": [0.0, 0.2], "wgsl": "AG_MIRROR_ROUGH", "source": "estimate: float glass, as car/master/glass coat_rough"}
+      }
+    },
+    {
+      "id": "car-glass/cabin/screen",
+      "master": "glass",
+      "source": "estimate: real car screens and clusters (see each value)",
+      "note": "(--car-screens) The live dials and the centre screen",
+      "params": {
+        "day_white": {"value": 0.2, "bounds": [0.0, 1.0], "wgsl": "AG_SCREEN_DAY", "source": "estimate: car screens turn themselves up to about 500 to 800 cd/m2 by day", "note": "a screen's white by day, as a share of a white face under the sky, the ambient and a quarter of the sun"},
+        "dial_sweep_rad": {"value": 4.60767, "unit": "rad", "bounds": [1.0, 6.2], "wgsl": "AG_DIAL_SWEEP", "source": "derived: the printed faces' angle from zero to full (264 degrees), by which agents_common.wgsl turns the needles"}
       }
     },
     {

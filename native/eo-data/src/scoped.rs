@@ -245,6 +245,7 @@ pub struct Scoped {
 impl Scoped {
     /// `layer`, checked. `param` gives the parameter a setting name stands for.
     pub fn new<'p>(layer: Layer, param: impl Fn(&str) -> Option<&'p Param>, find: Option<&Find>) -> Result<Self> {
+        crate::optics::validate(&layer)?;
         let mut places: Vec<Known> = vec![];
         for (text, edits) in &layer.at {
             let scope = Scope::parse(text)?;

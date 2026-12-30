@@ -1,0 +1,404 @@
+"""Run a manual release check on a clean commit through the central worker.
+
+The scheduled PR queue may remain paused. This command never publishes a
+result, changes the worker configuration or stops an active game.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import hashlib
+import math
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+from . import game, release
+
+
+def revision(root):
+    def git(*args):
+        return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+    if Path(git("rev-parse", "--show-toplevel")).resolve() != root or git("status", "--porcelain"):
+        raise ValueError(f"Release proof needs a clean worktree at {root}")
+    return git("rev-parse", "HEAD")
+
+
+def build(root):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("EO_")
+           and k not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR")}
+    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "eo-app"],
+                   cwd=root / "native", env=env, check=True)
+    return root / "native/target/release/eo-app"
+
+
+PLAYER_BENCH = "--play --bench"
+NET_BENCH = "--connect local --net-bench"
+
+
+def mode(args):
+    modes = [arg for arg in args if arg in ("--bench", "--play", "--shots", "--clip", "--scene-cards",
+                                           "--scale-card", "--capture-ui", "--ui-bench")]
+    # The player owns its own offscreen benchmark. It runs a route to
+    # completion and exits without opening the interactive live endpoint.
+    if sorted(modes) == ["--bench", "--play"] and "--switch-report" not in args:
+        modes = [PLAYER_BENCH]
+    network = [arg.split("=", 1)[0] for arg in args if arg.split("=", 1)[0] in
+               ("--connect", "--net-bench", "--net-shots", "--net-capture", "--pair-before")]
+    if network:
+        if (modes or args[:3] != ["--connect", "local", "--net-bench"]
+                or network != ["--connect", "--net-bench"] or "--switch-report" in args):
+            raise ValueError("Network proof requires a single local client benchmark")
+        modes = [NET_BENCH]
+    if len(modes) != 1 or any(x.split("=", 1)[0] in ("--out", "--live-restart", "--resident") for x in args):
+        raise ValueError("Choose a single release check and let the worker set its output directory")
+    return modes.pop()
+
+
+def check_network(report):
+    """The client reports its frame and network budgets even when it exits normally."""
+    result = release.load_json(report / "net-client-bench.json", None)
+    counts = ("frames", "frames_walking", "frames_driving", "snapshots")
+    if not isinstance(result, dict) or any(type(result.get(k)) is not int or result[k] <= 0 for k in counts):
+        raise ValueError("Network proof requires walking, driving and received snapshots")
+    if result["frames_walking"] + result["frames_driving"] != result["frames"]:
+        raise ValueError("Network route does not account for all frames")
+    failed = []
+    samples = None
+    for field, verdict in (("net_main_thread_ms", "net_verdict"), ("frame_total_ms", "frame_verdict")):
+        row = result.get(field)
+        if (not isinstance(row, dict) or type(row.get("n")) is not int or not 0 < row["n"] <= result["frames"]
+                or (samples is not None and samples != row["n"])):
+            raise ValueError(f"Missing or inconsistent {field} samples")
+        samples = row["n"]
+        times = [row.get(k) for k in ("median", "p95", "max")]
+        if (not all(type(t) in (int, float) and math.isfinite(t) and t >= 0 for t in times)
+                or times != sorted(times) or result.get(verdict) not in ("PASS", "FAIL")):
+            raise ValueError(f"Invalid network report for {field}")
+        if result[verdict] == "FAIL":
+            failed.append(field)
+    if failed:
+        raise ValueError(f"Budget exceeded for {', '.join(failed)} in {report}")
+
+
+def check_player_routes(args, report):
+    """An empty or incomplete route list cannot verify a player build."""
+    result = release.load_json(report / "play.json", None)
+    rows = result.get("segments") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"Missing player route results in {report}")
+    seen = set()
+    for row in rows:
+        name = row.get("name") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name.strip() or name in seen:
+            raise ValueError(f"Missing or duplicate player route name in {report}")
+        seen.add(name)
+        below = row.get("frames_feet_under_ground")
+        if type(below) is not int or below != 0:
+            raise ValueError(f"Unverified floor contact on player route {name}")
+        if name == "jump_taps":
+            # This route records input rates in place of rendered frames.
+            rates = row.get("rates")
+            if not isinstance(rates, list) or not rates or not all(
+                    isinstance(r, dict) and r.get("verdict") == "PASS" for r in rates):
+                raise ValueError("Missing or failed tap checks on player route jump_taps")
+        elif type(row.get("frames")) is not int or row["frames"] <= 0:
+            raise ValueError(f"No frames on player route {name}")
+    if "--segments" in args:
+        index = args.index("--segments") + 1
+        if args.count("--segments") != 1 or index >= len(args):
+            raise ValueError("Expected one player route selection")
+        selected = [name.strip() for name in args[index].split(",")]
+        if len(selected) != len(seen) or set(selected) != seen:
+            raise ValueError(f"Expected player routes {selected}, received {sorted(seen)}")
+
+
+def capture_plan(task, args, root, report):
+    """Run from the recorded camera plan even if its author edits it during the build."""
+    index = args.index(task) + 1
+    if index >= len(args) or args[index].startswith("--"):
+        raise ValueError(f"{task} needs a camera file")
+    source = root / "native" / args[index]
+    if not source.is_file():
+        raise ValueError(f"Missing camera file at {source}")
+    target = report / "capture" / f"{task[2:]}.json"
+    target.parent.mkdir()
+    data = source.read_bytes()
+    target.write_bytes(data)
+    run = list(args)
+    run[index] = str(target.resolve())
+    return run, target, hashlib.sha256(data).hexdigest()
+
+
+def revision_failure(live, actor, message, revisions):
+    # The editor writes the simulation hour to its change history, too.
+    # Keep the failure, and distinguish a ticking clock from a changed setting
+    # without recording anyone's operation, camera, filenames or edit values.
+    evidence = sorted(str(r) for r in revisions)
+    try:
+        log = game.request(live, actor, "earth_events", {"after": 0}, timeout=2)
+        clock = [e.get("id") for e in log["events"] if e.get("actor") == "game"
+                 and e.get("kind") == "external" and e.get("fields") == ["hour"]]
+        evidence += [f"automatic hour updates {clock}", f"other events {len(log['events']) - len(clock)}",
+                     f"gap {log.get('gap')}"]
+    except (ValueError, OSError, TypeError, KeyError, StopIteration):
+        evidence.append("history unavailable")
+    return ValueError(f"{message} ({', '.join(evidence)})")
+
+
+def paired_sample(live, actor):
+    """Read the survey and status from one submission, separate from the probe."""
+    reply = game.request(live, actor, "earth_status", {"include_features": True})
+    revision = reply.get("revision")
+    frame = reply.get("presented_frame")
+    if (not isinstance(revision, str) or not revision or revision != reply.get("presented_revision")
+            or type(frame) is not int or frame <= 0):
+        raise ValueError("Status needs a frame matching the presented revision")
+    status = reply.get("rendering")
+    features = reply.get("feature_rendering")
+    if not isinstance(status, dict) or not status or not isinstance(features, dict):
+        raise ValueError("Paired status did not report a renderer")
+    activation = features.get("activation")
+    if not isinstance(activation, dict) or activation.get("revision") != revision:
+        raise ValueError("Feature survey does not match the presented revision")
+    if activation.get("features", {}).get("agents", {}).get("resolved") is True:
+        for renderer in [status, features]:
+            agents = renderer.get("agents")
+            if not isinstance(agents, dict) or agents.get("pipeline") != "full":
+                raise ValueError("The requested full agent renderer is absent or compact")
+    if "city_stream" in status:
+        city = status["city_stream"]
+        if (not isinstance(city, dict) or type(city.get("presented_frame")) is not int
+                or city["presented_frame"] != frame):
+            raise ValueError("City survey does not match the presented frame")
+    return {name: dict(revision=revision, presented_revision=revision, presented_frame=frame,
+                       same_frame=True, rendering=data)
+            for name, data in [("earth_status", status), ("earth_features", features)]}
+
+
+def renderer_sample(live, actor, paired=False):
+    """Keep only observations from the same presented scene."""
+    if paired:
+        return paired_sample(live, actor)
+    sample = {}
+    revisions = set()
+    for name in ("earth_features", "earth_status"):
+        reply = game.request(live, actor, name, {})
+        if name == "earth_features" and reply.get("paired_renderer_status") is True:
+            return paired_sample(live, actor)
+        if not isinstance(reply.get("rendering"), dict) or not reply["rendering"]:
+            raise ValueError(f"{name} did not report a renderer")
+        keys = ("revision", "presented_revision", "presented_frame", "frame", "rendering")
+        sample[name] = {k: reply[k] for k in keys if k in reply}
+        revisions.add(reply.get("revision"))
+        if "presented_revision" in reply:
+            revisions.add(reply["presented_revision"])
+    if len(revisions) != 1 or None in revisions:
+        raise revision_failure(live, actor, "Live renderer reports disagree on the presented revision", revisions)
+    return sample
+
+
+def clock_history(live, actor, first, last):
+    """Verify a single launch and its complete event sequence through both samples."""
+    message = "Play changed scene revision while props were loading"
+    if (first.get("same_frame") is not True or last.get("same_frame") is not True
+            or last["presented_frame"] <= first["presented_frame"]):
+        raise ValueError(f"{message} without two ordered, paired frames")
+
+    def split(value):
+        match = re.fullmatch(r"([0-9a-f]+)-(0|[1-9][0-9]{0,19})", value)
+        if not match:
+            raise ValueError(f"{message} with an invalid revision")
+        return match[1], int(match[2])
+
+    launch, start = split(first["revision"])
+    end_launch, end = split(last["revision"])
+    if launch != end_launch or start >= end:
+        raise ValueError(f"{message} across launches or in reverse order")
+    # The clock may tick again before the event request. Validate that reply's
+    # launch and every event it reports, including any following the sample.
+    log = game.request(live, actor, "earth_events", {"after": 0}, timeout=2)
+    if not isinstance(log, dict) or log.get("gap") is not False:
+        raise ValueError(f"{message} without a complete event history")
+    cursor = log.get("next")
+    events = log.get("events")
+    if (type(cursor) is not int or cursor < end or log.get("revision") != f"{launch}-{cursor}"
+            or not isinstance(events, list) or len(events) != cursor):
+        raise ValueError(f"{message} with an inconsistent event history")
+    for index, event in enumerate(events, 1):
+        if (not isinstance(event, dict) or type(event.get("id")) is not int or event["id"] != index
+                or event.get("actor") != "game" or event.get("kind") != "external"
+                or event.get("fields") != ["hour"]):
+            raise ValueError(f"{message} with a missing or non-clock event at {index}")
+    # Store the evidence without recording edit values, camera or actor identifiers.
+    return dict(first=first["revision"], last=last["revision"], verified_through=cursor,
+                automatic_hour_updates=end - start)
+
+
+def inspect_play(live, report, stopped, duration, allow_clock=False):
+    """Keep first presentation and a later sample if props were still loading."""
+    actor = uuid.uuid4().hex
+    start = time.monotonic()
+    sample = renderer_sample(live, actor)
+    stream = sample["earth_status"]["rendering"].get("city_stream", {})
+    props = stream.get("props", {})
+    if props.get("enabled") and not props.get("settled") and duration:
+        first = report / "startup"
+        first.mkdir()
+        for name, row in sample.items():
+            release.save_json(first / f"{name}.json", row)
+        # Sample once, three quarters through the launch window. Leave the
+        # last quarter for both frame-boundary replies and normal shutdown.
+        if stopped.wait(max(0, start + duration * 0.75 - time.monotonic())):
+            raise ValueError("Play ended before the second renderer observation")
+        later = renderer_sample(live, actor, sample["earth_status"].get("same_frame", False))
+        if sample["earth_status"]["revision"] != later["earth_status"]["revision"]:
+            if not allow_clock:
+                raise revision_failure(live, actor, "Play changed scene revision while props were loading",
+                                       [sample["earth_status"]["revision"], later["earth_status"]["revision"]])
+            history = clock_history(live, actor, sample["earth_status"], later["earth_status"])
+            release.save_json(report / "clock.json", history)
+        sample = later
+    for name, row in sample.items():
+        release.save_json(report / f"{name}.json", row)
+
+
+def play_report(cmd, cwd, env, out, report):
+    # Keep draining the log while the game replies at frame boundaries.
+    with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
+        cmd, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace",
+    ) as process:
+        receipt = None
+        stopped = threading.Event()
+        failed = False
+        try:
+            for line in process.stdout:
+                out.write(line)
+                if line.startswith(("agents: renderer failed:", "props: renderer failed:", "Earth live proof failed:")):
+                    failed = True
+                if receipt is None and line.strip() == "Earth live READY":
+                    receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
+                                            stopped, int(env.get("EO_LIVE_TEST_SECONDS", 0)),
+                                            allow_clock="--no-smooth-time" not in cmd)
+            rc = process.wait()
+        finally:
+            stopped.set()
+        if not rc:
+            if failed:
+                raise ValueError("Play renderer startup failed. See result.log")
+            if receipt is None:
+                raise ValueError("No playable frame for the renderer report")
+            receipt.result()
+        return rc
+
+
+def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False):
+    """Build before reserving the GPU. Keep both halves of an A/B in one window."""
+    task = mode(args)
+    if task in (PLAYER_BENCH, NET_BENCH) and settings is not None:
+        raise ValueError("This benchmark ignores saved settings. Pass explicit switches instead.")
+    if not wrapper.is_file():
+        raise ValueError(f"Missing release queue at {wrapper}")
+    if against is not None and (task != "--bench" or mode(against) != "--bench"):
+        raise ValueError("Paired comparisons require --bench on both sides")
+    if base and against is None:
+        raise ValueError("Specify --against when using --base-root")
+    base = base or root
+    roots = list(dict.fromkeys([root, base]))
+    commits = {str(r): revision(r) for r in roots}
+    report.mkdir(parents=True)
+    inputs = dict(commits=commits, args=args, against=against)
+    if task in ("--shots", "--clip"):
+        args, camera, digest = capture_plan(task, args, root, report)
+        inputs["camera"] = dict(path=str(camera.relative_to(report)), sha256=digest)
+    release.save_json(report / "inputs.json", inputs)
+    if settings:
+        shutil.copyfile(settings, report / "settings.json")
+    binaries = {r: build(r) for r in roots}
+
+    def verify():
+        if any(revision(r) != commits[str(r)] for r in roots):
+            raise ValueError("Release inputs changed during proof")
+        if "camera" in inputs and hashlib.sha256(camera.read_bytes()).hexdigest() != digest:
+            raise ValueError("Recorded camera plan changed during proof")
+
+    verify()
+    worker, owner = release.take_lock(home, wait=wait_for_worker)
+    if worker is None:
+        raise ValueError(f"The central worker is busy ({owner})")
+    with worker, release.release_window(home, wrapper), tempfile.TemporaryDirectory() as live:
+        # A worktree may have changed while another proof held the worker.
+        if wait_for_worker:
+            verify()
+        game = Path.home() / ".cache/earth-online/performance/game.lock"
+        game.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with game.open("a") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            env = release.release_env(home, root)
+            env["EO_UI_SETTINGS"] = str(report / "settings.json")
+            if against is not None:
+                def side(tree, switches):
+                    return shlex.join(["env", f"EO_REPO_ROOT={tree}", str(wrapper),
+                                       str(binaries[tree]), *switches])
+                cmd = [sys.executable, "-I", Path(__file__).parents[1] / "bench_ab.py", "run",
+                       "--no-overlap", "--rounds", "2", "--out", report, "--md",
+                       "--json", report / "comparison.json", "--base", side(base, against),
+                       "--new", side(root, args)]
+            else:
+                cmd = [wrapper, binaries[root], *args]
+                if task == "--play":
+                    env.update(EO_LIVE="read", EO_LIVE_DIR=live, EO_LIVE_OFFSCREEN="1",
+                               EO_LIVE_TEST_SECONDS="16" if "--switch-report" in args else "8")
+                    if "--switch-report" in args:
+                        env["EO_LIVE_WAIT_FOR_AGENTS"] = "1"
+                else:
+                    cmd.extend(["--out", report])
+            log = report / "result.log"
+            with log.open("w") as out:
+                if task == "--play" and "--switch-report" in args:
+                    rc = play_report(cmd, root / "native", env, out, report)
+                else:
+                    rc = subprocess.call(cmd, env=env, cwd=root / "native", stdout=out, stderr=subprocess.STDOUT)
+            verify()
+            if task == PLAYER_BENCH and not rc:
+                check_player_routes(args, report)
+            if task == NET_BENCH and not rc:
+                check_network(report)
+            if task == "--play" and not rc and "Earth live READY" not in log.read_text(errors="replace"):
+                raise ValueError(f"No playable frame recorded in {log}")
+            print(f"Release proof exited {rc}, see {log}")
+            return rc
+
+
+def run(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path.cwd().parent)
+    parser.add_argument("--report", type=Path, required=True, help="new directory outside tracked files")
+    parser.add_argument("--settings", type=Path, help="copy an existing profile into the report")
+    parser.add_argument("--wait-for-worker", action="store_true",
+                        help="wait for the current release to finish, without polling or stopping a game")
+    parser.add_argument("--against", help="base bench arguments, for example '--bench --no-fog'")
+    parser.add_argument("--base-root", type=Path, help="optional clean worktree for the base")
+    parser.add_argument("args", nargs=argparse.REMAINDER)
+    opts = parser.parse_args(argv)
+    home = release.default_home().resolve()
+    home.mkdir(parents=True, exist_ok=True)
+    root = opts.root.resolve()
+    config = release.default_config(home, root)
+    config.update(release.load_json(home / "config.json", {}))
+    try:
+        return execute(home, Path(config["run_eo"]).expanduser().resolve(), root, opts.report.resolve(),
+                       opts.args[1:] if opts.args[:1] == ["--"] else opts.args, opts.settings,
+                       shlex.split(opts.against) if opts.against else None,
+                       opts.base_root.resolve() if opts.base_root else None,
+                       wait_for_worker=opts.wait_for_worker)
+    except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
+        parser.error(str(e))

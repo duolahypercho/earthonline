@@ -146,7 +146,7 @@ pub fn shader_source() -> String {
         crate::look::look_common_source(),
         wgsl(),
         // (`--true-lamp-air`, lamp_air.rs) only with the switch or in the lab
-        crate::lumen_haze::fog(crate::lamp_air::patch(crate::wgsl!("lit_fog.wgsl"), crate::lamp_air::compiled()).into_owned()),
+        crate::lumen_haze::fog(crate::lamp_beams::splice(crate::lamp_air::patch(crate::wgsl!("lit_fog.wgsl"), crate::lamp_air::compiled()).into_owned())),
         crate::light_shadow::use_wgsl(true)
     )
 }

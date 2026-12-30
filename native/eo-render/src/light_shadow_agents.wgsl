@@ -17,6 +17,7 @@ fn ls_agent_vs(@builtin(vertex_index) v: u32) -> LsOut {
     let jw = ls_vtx[w + 5u];
     let joints = vec4<u32>(jw & 255u, (jw >> 8u) & 255u, (jw >> 16u) & 255u, jw >> 24u);
     let weights = unpack4x8unorm(ls_vtx[w + 6u]);
+    ag_disc_wheels = true; // as in the sun's maps (agents_shadow.wgsl)
     let pose = ag_pose(rec.payload, p, n, joints, weights, ls_vtx[w + 7u]);
     return ls_project(rec.tile, pose.world);
 }

@@ -56,9 +56,15 @@ pub mod rig; // where a drawn body's head and hands are (name tags, the selfie's
 pub mod skeleton;
 pub mod automotive;
 pub mod bus_livery; // (`--bus-livery`) the city bus's paint schemes and how a bus carries one
+pub mod cockpit; // the steering wheel and needles that move before the driver
+pub mod wheel_grip; // the seated player's hands on that wheel, posed live
 pub mod car_mix; // (`--car-street-mix`) counted colours and uneven dirt
 pub mod car_paint; // (CM4, `--car-paint-master`) the layered paint's records and the fleet's colour shares
 pub mod car_lamps; // (CM6) the lamps' FMVSS 108 photometry, J578 colours and cover ageing, as records
+pub mod walk_doors; // the door leaves of vehicles a person walks into (`--walk-in-vehicles`)
+pub mod game_people; // the people the game draws, for tests that pose them
+pub mod seat_slide; // the driver's seat drawn up to the wheel, per car
+pub mod vehicle_rig; // a car's profile over its model's nodes: points, openings, lamps, the check
 pub mod vehicles;
 
 use bytemuck::{Pod, Zeroable};
@@ -247,6 +253,14 @@ const _: () = assert!(AGENT_HERO_CLAIMED & (eo_sim::output::FLAG_PARTY | eo_sim:
 
 /// The player (or the player's car): drawn whatever its distance (no cap demotion).
 pub const AGENT_PLAYER: u32 = 1 << 16;
+/// (`--all-drivers`) On a person in a car (`occupants::CABIN_CLIP`) only: drawn as far as cars keep
+/// their near bodies, not just 32 m. On the player's own driver (clip 3) it says that they sit in a
+/// car, for the cabin's light. (On a vehicle this bit is its cornering lamp.)
+pub const AGENT_CABIN_WIDE: u32 = 1 << 7;
+/// A car nobody sits in (`eo_sim::output` `FLAG_PARKED` with `FLAG_STOPPED`): all its lamps, dials
+/// and screens are dark, however near it is and whatever its body does (a parked car near the
+/// player is a physical one, whose speed is never quite 0).
+pub const CAR_EMPTY: u32 = (eo_sim::output::FLAG_PARKED | eo_sim::output::FLAG_STOPPED) as u32;
 /// Turn signal lamps lit this frame (the blink is decided on the CPU clock).
 pub const AGENT_BLINK_ON: u32 = 1 << 17;
 /// In a tunnel's bore (`--structures --tunnels`; the feed's `bore_at` for a

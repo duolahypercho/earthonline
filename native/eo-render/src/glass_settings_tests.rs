@@ -70,6 +70,9 @@ fn shader(t: &Table, all: &Rows) -> Shader {
         part("fn rw_glass_set(", "// sf:WINDOW_SUNLIGHT+"),
         len = crate::look::LX_LEN,
     );
+    let common = include_str!("look_common.wgsl");
+    let optics = common.split_once("const OP_ON: bool = false;").unwrap().1.split_once("// Unlike feature switches").unwrap().0;
+    let src = format!("{src}\nconst OP_ON: bool = true;\n{optics}\n{}", part("fn rw_local(", "// Which set of glass"));
     let s = Shader::new(wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src))));
     let mut lx = vec![[0.0; 4]; crate::look::LX_LEN];
     let first = s.named("RW_GT_ROW").u() as usize;
@@ -118,6 +121,79 @@ fn the_shader_finds_every_buildings_set_and_no_other() {
     short.rows.truncate(3);
     let s = shader(&short, &[[0.5; 4]; ROWS]);
     assert_eq!(s.call("rw_glass_set", vec![V::U(0)]).unwrap().u(), 0);
+}
+
+#[test]
+fn individual_pane_uses_its_building_then_returns_to_it() {
+    let mut s = settings(r#"{"building/b1":{"window/glass.dirt":2},"object/window/4294967295":{"window/glass.reflect":0.8,"window/glass.tv":0.9,"window/glass.tint":[0.5,0.4,0.3]}}"#);
+    let mut t = Table::new(2);
+    t.frames(&mut s, berlin, &street(2), |_| None);
+    let w = shader(&t, &crate::glass_types::of(&s));
+    let V::Ptr(slot, _) = w.global("look") else { panic!() };
+    let write = |rows: Vec<[f32;4]>| {
+        w.store(&V::Ptr(slot,vec![0, crate::look::LX_OPTICS]), V::vec(&rows[0]));
+        w.picture("op_data", 1, rows.iter().map(|row|V::vec(row)).collect());
+    };
+    let read = |key, cosine| {
+        let g = w.call("rw_local", vec![V::U(0), V::U(1), V::F(cosine), V::vec(&[0.;3]), V::U(key)]).unwrap();
+        let v = |name| g.list()[w.member("RwGlass",name)].clone();
+        [v("tv").f(), v("refl").f(), v("dirt").f(), v("tint").floats()[0], v("inside").f()]
+    };
+    let old = read(1,1.);
+    write(crate::surface_optics::pack(s.layer(), &[]));
+    assert_eq!(read(1,1.), old);
+    for c in [1.,0.5,0.02] {
+        let [tv, refl, dirt, tint, inside] = read(u32::MAX,c);
+        assert!((tv-0.2).abs() < 1e-5 && refl >= 0.8 && refl <= 1.);
+        assert_eq!((dirt,tint), (2.,0.5));
+        assert!((0.0..=1.0).contains(&inside));
+    }
+    write(vec![[0.;4]]);
+    assert_eq!(read(u32::MAX,1.), old);
+}
+
+#[test]
+fn a_car_patch_stays_in_its_own_uv_rectangle() {
+    let s = settings(r#"{"object/car/player/windshield":{"surface/optics.uv":[0.2,0.3,0.4,0.5],"surface/optics.opacity":1}}"#);
+    let w = shader(&Table::new(1), &crate::glass_types::of(&s));
+    let rows = crate::surface_optics::pack(s.layer(), &[("player".into(),9)]);
+    let V::Ptr(slot, _) = w.global("look") else { panic!() };
+    w.store(&V::Ptr(slot,vec![0,crate::look::LX_OPTICS]),V::vec(&rows[0]));
+    w.picture("op_data", 1, rows.iter().map(|r|V::vec(r)).collect());
+    for (uv, car, part, active) in [([0.3,0.4],10,4,true), ([0.1,0.4],10,4,false), ([0.3,0.6],10,4,false), ([0.3,0.4],9,4,false), ([0.3,0.4],10,5,false)] {
+        w.store(&w.global("op_uv"),V::vec(&uv));
+        let row = w.call("op_at", vec![V::vec(&[0.,0.,0.]), V::U(0), V::L(vec![V::U(car), V::U(part)]), V::B(true)]).unwrap();
+        assert_eq!(row.u() != 0, active);
+    }
+}
+
+#[test]
+fn face_policy_is_independent_on_both_sides_and_beyond_the_old_table() {
+    let mut at=serde_json::Map::new();
+    for i in 1..=1024u32 {
+        let side=["both","front","back","none"][i as usize%4];
+        at.insert(format!("object/window/{i}"),serde_json::json!({"window/glass.sides":side}));
+        at.insert(format!("object/surface/{i},0,0/0.49,1,1"),serde_json::json!({"surface/optics.sides":side}));
+    }
+    at.insert("object/surface/0,0,0/2048,2,2".into(),serde_json::json!({"surface/optics.sides":"none"}));
+    let s = settings(&serde_json::Value::Object(at).to_string());
+    let w = shader(&Table::new(1), &crate::glass_types::of(&s));
+    let V::Ptr(slot, _) = w.global("look") else { panic!() };
+    let rows=crate::surface_optics::pack(s.layer(), &[]);
+    w.store(&V::Ptr(slot,vec![0,crate::look::LX_OPTICS]),V::vec(&rows[0]));
+    w.picture("op_data", 1, rows.iter().map(|r|V::vec(r)).collect());
+    for id in [1u32,2,3,4,65,66,67,68,1021,1022,1023,1024] {
+        for front in [true,false] {
+            let expect = match id % 4 { 0=>true,1=>front,2=>!front,_=>false };
+            for (x,key) in [(id as f32,0),(3.,id)] {
+                let g=w.call("rw_local",vec![V::U(0),V::U(0),V::F(if front {0.6} else {-0.6}),V::vec(&[x,0.,0.]),V::U(key)]).unwrap();
+                let get=|name| g.list()[w.member("RwGlass",name)].f();
+                assert_eq!(get("refl")>0.,expect,"window {id}, front={front}, key={key}");
+                assert_eq!(get("f0")>0.,expect);
+                assert!(get("inside")>0. && get("tv")>0.);
+            }
+        }
+    }
 }
 
 #[test]

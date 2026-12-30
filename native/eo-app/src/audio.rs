@@ -21,6 +21,10 @@
 //! handed over by [`AudioRuntime::note_impacts`]) is synthesised where it happens (eo-audio
 //! `crash`), and the player's tyres squeal by their own slip where they have one.
 //!
+//! (`--car-sound`, off by default) the player's car is synthesised from its own revs, load,
+//! gear, wheels and place (eo-audio `car`), its character by the vehicle profile's `sound_set`,
+//! heard muffled from its cabin with the city; the bank's engine loops then rest.
+//!
 //!   eo-app --audio-render walk|drive|rain|all [--out DIR] [--seconds 30]
 //!
 //! renders 30 s mixes through the same mixer offline from scripted runs (no
@@ -31,6 +35,8 @@ use crate::World;
 use anyhow::{Result, anyhow};
 use eo_audio::city::{self, CityInput, Director, Menu, Place, PlayerAudio, Surface, Weather};
 use eo_audio::animals::{Animal, AnimalSounds, Kind};
+use eo_agents::occupants::openings;
+use eo_audio::car::{self, CarAudio, CarInput, CarState};
 use eo_assets::material_live::{LiveRecords, scoped_revision};
 use eo_audio::crash::{self, CrashSounds};
 use eo_audio::{Engine, Listener, Output};
@@ -341,6 +347,59 @@ fn tyre_squeal(wheels: &[eo_player::vehicle::WheelTelemetry], speed_mps: f32) ->
     })
 }
 
+/// (`--car-sound`) The body whose profile a car sounds by: `noted` (the body it is drawn
+/// with), else the model's own, when its profile drives by the car's record; else any that does.
+fn sound_set_of(noted: Option<&str>, model: &str, record: &str) -> Option<String> {
+    let all = eo_data::vehicle_profile::all();
+    let mine = |body: &str| all.get(body).filter(|p| p.driving.record == record);
+    noted
+        .and_then(|b| all.get(b))
+        .or_else(|| mine(model))
+        .or_else(|| all.values().find(|p| p.driving.record == record))
+        .and_then(|p| p.driving.sound_set.clone())
+}
+
+/// (`--car-sound`) The player's car as its sound takes it, heard from `eye`; None on foot or in
+/// a car with no mechanical record (the bank's loops serve it). The names are the car's state
+/// and its `sound_set`.
+pub fn car_state(p: &eo_player::Player, cw: &eo_player::world::CollisionWorld, noted: Option<&str>, eye: [f32; 3], surface: Surface, weather: &Weather) -> Option<(CarInput<'static>, Option<String>)> {
+    let eo_player::Mode::Driving(i) = p.mode else { return None };
+    let v = p.vehicles.get(i)?;
+    let kind = v.spec.car();
+    let engine = eo_player::vehicle::settings::of(kind);
+    let t = v.telemetry(cw);
+    let (pos, rot) = v.pose(cw);
+    let vel = v.state(cw).linvel;
+    let nose = rot * glam::DVec3::Z;
+    let side = rot * glam::DVec3::X;
+    let local = rot.inverse() * (glam::Vec3::from(eye).as_dvec3() - pos);
+    let inside = local.x.abs() < v.spec.width * 0.5 && local.y.abs() < v.spec.height * 0.5 + 0.15 && local.z > -v.spec.length * 0.3 && local.z < v.spec.length * 0.2;
+    let state = CarState {
+        rpm: t.engine_rpm as f32,
+        idle_rpm: engine.idle_rpm[0] as f32,
+        redline_rpm: engine.rated_rpm as f32,
+        throttle: v.controls.throttle.abs() as f32,
+        brake: v.controls.brake as f32,
+        handbrake: v.controls.handbrake,
+        gear: t.gear,
+        reverse: t.reverse,
+        shifting: t.shifting,
+        speed_mps: t.speed_mps as f32,
+        lateral_mps: (vel[0] as f64 * side.x + vel[2] as f64 * side.z) as f32,
+        wheels: t.wheels.map(|w| car::Wheel { on_ground: w.on_ground, slip_angle_rad: w.slip_angle_rad as f32, slip_mps: w.slip_mps as f32, spring_m: w.spring_m as f32 }),
+        surface,
+        wetness: weather.wetness,
+        rain_mm_h: weather.rain_mm_h,
+        wind_mps: weather.wind_mps,
+        inside: if inside { 1.0 } else { 0.0 },
+        open: 0.0,
+        horn: false,
+    };
+    let set = sound_set_of(noted, v.spec.config.model.body(), kind.record());
+    let input = CarInput { pos: [pos.x as f32, pos.y as f32, pos.z as f32], vel, forward: nose.as_vec3().to_array(), state, sound_set: None };
+    Some((input, set))
+}
+
 /// A break's numbers count down from the top, clear of the contacts' that `Impacts` counts up.
 fn break_of(b: &eo_player::breakaway::BreakEvent) -> crash::Hit {
     let (pos, impulse_ns, closing_mps) = (b.pos.as_vec3().to_array(), b.ground_ns as f32, b.closing_mps as f32);
@@ -358,7 +417,9 @@ fn hit_of(i: &eo_player::impacts::Impact) -> crash::Hit {
         closing_mps: i.closing_mps as f32,
         struck: match i.struck {
             Struck::Car => crash::Struck::Car,
-            Struck::Building | Struck::Pole | Struck::Prop => crash::Struck::Hard,
+            Struck::Building => crash::Struck::Hard,
+            Struck::Pole => crash::Struck::Pole,
+            Struck::Prop => crash::Struck::Prop,
             Struck::Person => crash::Struck::Soft,
         },
     }
@@ -452,6 +513,12 @@ pub struct AudioRuntime {
     animal_list: Vec<Animal>,
     /// (`--crash-sound`) The cars' crashes and scrapes; None without it.
     crashes: Option<CrashSounds>,
+    /// (`--car-sound`) The player's car; None without it.
+    car: Option<CarAudio>,
+    /// (`--car-sound`) The body the player's car is drawn with, when the game says.
+    player_car: Option<String>,
+    /// (`--car-sound`) Whether the player drove at the last frame.
+    drove: bool,
     /// (a clip's sound) each bank clip's source and licence, by its id.
     licences: std::collections::HashMap<String, (String, String)>,
 }
@@ -955,6 +1022,9 @@ impl AudioRuntime {
                 tune_crash(&mut c);
                 c
             }),
+            car: car::car_sound().then(CarAudio::default), // (kept with the sound off: it drives the rumble)
+            player_car: None,
+            drove: false,
         }
     }
 
@@ -971,9 +1041,43 @@ impl AudioRuntime {
     /// `Impacts::advance`; nothing without the switch.
     pub fn note_impacts(&mut self, impacts: &eo_player::impacts::Impacts) {
         if let Some(c) = &mut self.crashes {
-            impacts.hits().iter().for_each(|i| c.hit(hit_of(i)));
+            // (`--car-sound`) a blow under the player's sills on the fixed world is a kerb
+            let under = self.car.as_ref().map(|car| glam::Vec3::from(car.at()));
+            impacts.hits().iter().for_each(|i| {
+                let mut hit = hit_of(i);
+                if under.is_some_and(|at| hit.struck == crash::Struck::Hard && i.pos.as_vec3().distance(at) < 4.0 && i.pos.y as f32 <= at.y - 0.45) {
+                    hit.struck = crash::Struck::Kerb;
+                }
+                c.hit(hit);
+            });
             impacts.scrapes().iter().for_each(|s| c.rub(rub_of(s)));
         }
+        // (`--car-sound`) a blow within a car's length of the player's shakes the controller
+        if let Some(car) = &mut self.car {
+            let at = glam::Vec3::from(car.at());
+            for i in impacts.hits().iter().filter(|i| i.pos.as_vec3().distance(at) < 4.0) {
+                car.impact(i.impulse_ns as f32, i.closing_mps as f32);
+            }
+        }
+    }
+
+    /// (`--car-sound`) The body the player's car is drawn with: its profile names the sound.
+    pub fn note_player_car(&mut self, body: &str) {
+        if self.car.is_some() && self.player_car.as_deref() != Some(body) {
+            self.player_car = Some(body.to_owned());
+        }
+    }
+
+    /// (`--car-sound`) The horn held or let go.
+    pub fn note_horn(&mut self, on: bool) {
+        if let Some(c) = &mut self.car {
+            c.horn(on);
+        }
+    }
+
+    /// (`--car-sound`) The controller's two motors now; still without the switch.
+    pub fn rumble(&self) -> car::Rumble {
+        self.car.as_ref().map(CarAudio::rumble).unwrap_or_default()
     }
 
     /// (`--audio-cues`) The market's sliding doors began to move (play.rs); nothing without the cues.
@@ -1009,9 +1113,55 @@ impl AudioRuntime {
         self.radio.as_ref().map(|radio| radio.label(&self.engine))
     }
 
+    /// (`--car-sound`) The doors, trunk and bonnet of the player's cars, and the indicator
+    /// relay, taken from their owners once a frame.
+    fn car_events(&mut self, p: &eo_player::Player, cw: &eo_player::world::CollisionWorld) {
+        let Some(car) = &mut self.car else { return };
+        let driven = match p.mode {
+            eo_player::Mode::Driving(i) => Some(i),
+            _ => None,
+        };
+        let (events, open) = {
+            let mut store = openings::live();
+            let open = driven.and_then(|i| store.cars.get(&i)).map_or(0.0, |c| c.parts.iter().fold(0.0, |m: f32, (_, s)| m.max(s.t)));
+            (store.take_events(), open)
+        };
+        car.set_open(open);
+        for (index, slot, event) in events {
+            let Some(v) = p.vehicles.get(index) else { continue };
+            let event = match event {
+                openings::Event::Unlatched => car::DoorEvent::Unlatched,
+                openings::Event::Stopped(speed) => car::DoorEvent::Stopped(speed),
+                openings::Event::Latched(speed) => car::DoorEvent::Latched(speed),
+            };
+            let leaf = match openings::NODES.get(slot) {
+                Some(&"Door_Slide") => car::Leaf::Slide,
+                Some(&"Trunk") => car::Leaf::Trunk,
+                Some(&"Hood") => car::Leaf::Bonnet,
+                _ => car::Leaf::Door,
+            };
+            car.door(&mut self.engine, leaf, event, v.pose(cw).0.as_vec3().to_array());
+        }
+        for tick in eo_player::car_lights::take_ticks() {
+            if driven == Some(tick.car) {
+                car.indicator(&mut self.engine, tick.lamp_on);
+            }
+        }
+    }
+
     /// Once a frame on the render thread.
     pub fn frame(&mut self, f: FrameIn) {
-        if !self.engine.on() {
+        // the switch is live (`car/drive.car_sound`)
+        match (car::car_sound(), &mut self.car) {
+            (true, None) => self.car = Some(CarAudio::default()),
+            (false, Some(c)) => {
+                c.stop(&mut self.engine);
+                self.car = None;
+                self.director.cabin = Default::default();
+            }
+            _ => {}
+        }
+        if !self.engine.on() && self.car.is_none() {
             return;
         }
         let t0 = Instant::now();
@@ -1027,6 +1177,7 @@ impl AudioRuntime {
         self.animal_list.clear();
         let listener = Listener { pos: f.eye, forward: f.forward, up: [0.0, 1.0, 0.0], vel: [0.0; 3] };
         let place = self.place.as_ref().map(|g| g.at(f.eye[0], f.eye[2])).unwrap_or(Place { density: 0.6, water: 0.0, green: 0.0 });
+        let mut car_commands = 0;
         let walkers = match f.agents {
             Some(a) => {
                 if want_animals {
@@ -1074,7 +1225,11 @@ impl AudioRuntime {
                 }
                 if self.time - p.asked > 0.2 {
                     p.asked = self.time;
-                    let ft = pl.character.feet();
+                    // (`--car-sound`) under the car while driving it
+                    let ft = match (&self.car, pl.mode, f.player) {
+                        (Some(_), eo_player::Mode::Driving(i), Some((_, cw))) => pl.vehicles[i].datum(cw),
+                        _ => pl.character.feet(),
+                    };
                     match &p.inline {
                         Some((street, land)) => p.last = surface_of(street.as_deref(), land.as_ref(), ft.x, ft.z),
                         None => {
@@ -1097,6 +1252,46 @@ impl AudioRuntime {
         let mut player = f.player.map(|(p, cw)| player_audio(p, cw, surface)).unwrap_or_default();
         if let PlayerAudio::OnFoot(foot) = &mut player {
             foot.contacts = f.contacts;
+
+        }
+        // (`--car-sound`) the car's own synth instead of the bank's loops, and its cabin
+        if let Some(car) = &mut self.car {
+            let driven = f.player.and_then(|(p, cw)| car_state(p, cw, self.player_car.as_deref(), f.eye, surface, &weather));
+            let dt = f.dt as f32;
+            let drives = driven.is_some();
+            if drives != self.drove {
+                self.drove = drives;
+                let at = match (&driven, &player) {
+                    (Some((c, _)), _) => c.pos,
+                    (None, city::PlayerAudio::OnFoot(foot)) => foot.feet,
+                    _ => f.eye,
+                };
+                car.door_unreported(&mut self.engine, at);
+            }
+            let before = self.engine.pending();
+            if let Some((p, cw)) = f.player {
+                self.car_events(p, cw);
+            }
+            let Some(car) = &mut self.car else { unreachable!() };
+            match &driven {
+                Some((input, set)) => {
+                    let input = CarInput { sound_set: set.as_deref(), ..*input };
+                    car.frame(&mut self.engine, Some(&input), dt);
+                    self.director.cabin = car::cabin(input.state.inside, car.open_fraction());
+                    player = city::PlayerAudio::None;
+                }
+                None => {
+                    if let city::PlayerAudio::OnFoot(foot) = &player {
+                        car.set_near([foot.feet[0], foot.feet[1] + 1.0, foot.feet[2]]);
+                    }
+                    car.frame(&mut self.engine, None, dt);
+                    self.director.cabin = Default::default();
+                }
+            }
+            if f.menu == Menu::Title {
+                car.stop(&mut self.engine);
+            }
+            car_commands = self.engine.pending().saturating_sub(before);
         }
         let input = CityInput {
             dt: f.dt as f32,
@@ -1112,7 +1307,7 @@ impl AudioRuntime {
             volume: self.volume,
         };
         self.house.frame(&mut self.engine, &mut self.director, f.eye, f.dt as f32);
-        let mut n = self.director.frame(&mut self.engine, &input);
+        let mut n = self.director.frame(&mut self.engine, &input) + car_commands;
         if let (Some(an), Some(bank)) = (&mut self.animals, self.engine.bank().cloned()) {
             let before = self.engine.pending();
             an.frame(&mut self.engine, &bank, f.eye, f.dt as f32, &self.animal_list);
@@ -1330,6 +1525,57 @@ mod crash_tests {
             off.render(&mut out, 800);
         }
         (out.iter().fold(0.0, |a: f32, x| a.max(x.abs())), sounds.blows)
+    }
+
+    /// (`--car-sound`) The game's own cars driven by the physics, their state taken as the
+    /// running game takes it and rendered offline: full throttle, off it, then the brake.
+    /// `EO_SOUND_OUT=<folder>` keeps the WAVs.
+    #[test]
+    fn a_driven_car_is_heard_shifting_up() {
+        use eo_player::vehicle::{VehicleConfig, VehicleModel};
+        for (name, model) in [("sedan", VehicleModel::Sedan), ("van", VehicleModel::DeliveryVan)] {
+            let want_set = eo_data::vehicle_profile::get(model.body()).and_then(|p| p.driving.sound_set.clone()).expect("a sound set");
+            let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+            world.load_blocking(glam::DVec3::ZERO, 100.0);
+            let mut player = Player::new(glam::DVec3::ZERO, 0.0);
+            let car = player.spawn_vehicle_with_config(&mut world, VehicleConfig { model, ..Default::default() }, glam::DVec3::ZERO, 0.0);
+            player.enter_vehicle(car);
+            let (mut engine, mut off) = Engine::offline(Arc::new(eo_audio::bank::Bank::from_clips(vec![])), 48_000);
+            let (mut sound, mut out) = (CarAudio::default(), Vec::<f32>::new());
+            let (mut shifts, mut last_gear, mut top_rpm, mut first_rpm) = (0, 0, 0.0f32, 0.0f32);
+            for frame in 0..21 * 60 {
+                let t = frame as f32 / 60.0;
+                let input = StepInput { throttle: if (2.0..15.0).contains(&t) { 1.0 } else { 0.0 }, brake: if t >= 17.0 { 0.6 } else { 0.0 }, ..Default::default() };
+                player.advance(&mut world, &input, 1.0 / 60.0);
+                let at = player.vehicles[car].pose(&world).0.as_vec3().to_array();
+                let (mut heard, set) = car_state(&player, &world, None, at, Surface::Asphalt, &Weather::default()).expect("driving");
+                assert_eq!(set.as_deref(), Some(want_set.as_str()), "{name}");
+                heard.sound_set = set.as_deref();
+                assert_eq!(heard.state.inside, 1.0, "{name}: an eye at the middle of the car is inside it");
+                if frame == 0 {
+                    first_rpm = heard.state.rpm;
+                }
+                if heard.state.gear > last_gear {
+                    shifts += 1;
+                    println!("{name}: {t:5.2} s gear {} at {:.0} km/h, {:.0} rpm", heard.state.gear + 1, heard.state.speed_mps * 3.6, heard.state.rpm);
+                }
+                last_gear = heard.state.gear;
+                top_rpm = top_rpm.max(heard.state.rpm);
+                engine.send(eo_audio::Cmd::Listener(Listener { pos: at, ..Default::default() }));
+                sound.frame(&mut engine, Some(&heard), 1.0 / 60.0);
+                off.render(&mut out, 800);
+            }
+            let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            println!("{name}: {want_set}, {shifts} upshifts, idle {first_rpm:.0} rpm, top {top_rpm:.0} rpm, peak {peak:.3}, {} shots", sound.shots);
+            assert!(shifts >= 2, "{name}: {shifts} shifts");
+            assert!(peak > 0.03 && peak < 0.89, "{name}: peak {peak}");
+            if let Some(dir) = std::env::var_os("EO_SOUND_OUT") {
+                let spec = hound::WavSpec { channels: 2, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+                let mut w = hound::WavWriter::create(std::path::Path::new(&dir).join(format!("game-physics-{name}.wav")), spec).unwrap();
+                out.iter().for_each(|x| w.write_sample((x.clamp(-1.0, 1.0) * 32767.0) as i16).unwrap());
+                w.finalize().unwrap();
+            }
+        }
     }
 
     #[test]

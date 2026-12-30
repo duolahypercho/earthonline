@@ -314,6 +314,7 @@ fn base_args() -> Args {
         studio_cars: false,
         fleet_v5: false,
         sf_city_bus: false,
+        walk_in_vehicles: false,
         lounge_motions: true, // `--no-lounge` turns off
         props: true,
         props2: Default::default(),
@@ -405,6 +406,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-player-contact" => o.presence.contact = false,
             "--traffic-contact" | "--no-traffic-contact" => {} // read when starting the embedded server
             "--npc-daily" | "--no-npc-daily" | "--vehicle-occupants" | "--no-vehicle-occupants" => {}
+            // who sits in the cars and how the parked ones are hit (agents/parked.rs)
+            "--all-drivers" | "--no-all-drivers" => crate::agents::parked::set_all_drivers(s == "--all-drivers"),
+            "--parked-knock" | "--no-parked-knock" => crate::agents::parked::set_parked_knock(s == "--parked-knock"),
+            "--parked-occupants" | "--no-parked-occupants" => crate::agents::parked::set_parked_occupants(s == "--parked-occupants"),
             "--npc-life" | "--no-npc-life" | "--npc-dogs" | "--no-npc-dogs" | "--dog-physics" | "--no-dog-physics" => {}
             // (`--pigeons`, `--crows`) accepted, no effect online: the server runs the simulation, and it has no flocks yet.
             "--pigeons" | "--no-pigeons" | "--crows" | "--no-crows" | "--animal-sounds" | "--no-animal-sounds" => {}
@@ -591,10 +596,13 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--car-tyre-slip" | "--no-car-tyre-slip" => eo_player::vehicle::settings::set_tyre_slip(s == "--car-tyre-slip"),
             // (`--car-own-drive`) each car's own power and top speed, on both sides
             "--car-own-drive" | "--no-car-own-drive" => eo_player::vehicle::settings::set_own_drive(s == "--car-own-drive"),
+            s if eo_data::drive_next::is_flag(s) => {} // the DRIVE switches, after the loop (drive_switches.rs)
             // (`--car-wear`, render-only) the fleet bodies' baked masks (eo-render `car_wear::set_car_wear`)
             "--car-wear" | "--no-car-wear" => eo_render::car_wear::set_car_wear(s == "--car-wear"),
             // (`--car-live-look`, render-only) the cars' look constants from the material buffer (eo-render `car_records::set_live_look`)
             "--car-live-look" | "--no-car-live-look" => eo_render::car_records::set_live_look(s == "--car-live-look"),
+            // (`--car-surfaces`, render-only) the cars' grain (eo-render `car_surfaces::set_car_surfaces`)
+            "--car-surfaces" | "--no-car-surfaces" => eo_render::car_surfaces::set_car_surfaces(s == "--car-surfaces"),
             // (`--car-decals`, render-only) the cars' stickers (eo-render `car_decals::set_car_decals`)
             "--car-decals" | "--no-car-decals" => eo_render::car_decals::set_car_decals(s == "--car-decals"),
             // (`--settings-layer <file>`) scoped settings to start with (scoped_settings.rs)
@@ -775,6 +783,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::landmarks::accepts_flood(s) => {} // read by eo-render (landmarks.rs)
             s if eo_render::lamp_air::accepts(s) => {} // read by eo-render (lamp_air.rs)
             s if eo_render::cloud_form::accepts(s) => {} // read by eo-render (cloud_form.rs)
+            s if eo_render::mirrored_windows::SWITCHES.contains(&s) => {}
+            s if eo_render::surface_optics::SWITCHES.contains(&s) => {}
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
@@ -987,6 +997,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     crate::flags::resolve_cli(raw, &mut a.look);
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;
+    crate::drive_switches::launch(raw);
     Ok((a, o))
 }
 
@@ -1349,7 +1360,9 @@ impl NetSession {
         if let Some((id, record, folding)) = eo_net::car_damage::read_folding(m) {
             let first = eo_net::snapshot::net_id(CLASS_PLAYER_CAR, self.client.player_id() * 16);
             if let Some(car) = id.checked_sub(first).filter(|car| *car < 16) {
-                let dents = record.dents[..record.dents.len() - folding].to_vec();
+                // (a skin of the moment, with no energy, is last and is not sent on)
+                let mut dents: Vec<_> = record.dents.iter().filter(|d| d.energy_j > 0.0).copied().collect();
+                dents.truncate(dents.len().saturating_sub(folding));
                 if let Some(p) = &mut self.pred {
                     p.know_dents(car as usize, dents.clone());
                 }
@@ -1668,9 +1681,9 @@ impl NetSession {
                 CLASS_PLAYER_CAR if local / 16 != mine && self.player_cars => {
                     let Some(lib) = &lib else { continue };
                     let r = self.remote.entry(s.id).or_insert((0.0, 0.0));
-                    r.1 += s.speed * dt / 0.33;
                     let q = eo_server::compose_ypr(s.yaw, s.pitch, s.roll);
                     let model = remote_vehicle_model(s.flags);
+                    r.1 += eo_agents::feed::wheel_angle(s.speed * dt, eo_agents::feed::drawn_wheel_radius(lib, model.body()).unwrap_or(0.34));
                     let paint = crate::agents::player_car_paint(model, PAINTS[s.kind as usize % PAINTS.len()]);
                     if let Some(c) = eo_agents::feed::player_car(lib, model.body(), s.pos, [q.x, q.y, q.z, q.w], r.1, s.steer, s.speed, s.flags & 1 != 0, paint) {
                         agents.dent_extras.push((u64::from(s.id), agents.extras.len(), c.model)); // (`--car-damage`) its record: the network id
@@ -2584,7 +2597,8 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
 
 mod window {
     use super::*;
-    use eo_player::input::{ActionMap, RawInput};
+    use eo_player::input::{Action, ActionMap, RawInput};
+    use crate::interaction::{Interaction, Target, HOLD_SECONDS};
     use std::collections::HashSet;
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
@@ -2621,6 +2635,7 @@ mod window {
         session: NetSession,
         _local: Option<LocalServer>,
         map: ActionMap,
+        interaction: Interaction,
         raw: RawInput,
         lift_floor_requested: u8,
         looking: bool,
@@ -2657,6 +2672,7 @@ mod window {
             session,
             _local: local,
             map: ActionMap::default(),
+            interaction: Interaction::default(),
             raw: RawInput::default(),
             lift_floor_requested: 0,
             looking: false,
@@ -2730,12 +2746,18 @@ mod window {
                 self.lift_floor_requested = 0;
                 s.step(&StepInput::default(), dt);
             } else {
-                let frame = self.map.resolve(&mut self.raw, dt, false);
+                let frame = self.map.resolve_play(&mut self.raw, dt, g.ui.settings.player.interact_with_f);
+                let action = self.interaction.input(frame.tapped(Action::Interact), frame.held(Action::Interact), dt, HOLD_SECONDS);
                 if let Some(p) = s.pred.as_mut() {
                     p.player.look(frame.look_yaw, frame.look_pitch);
                 }
                 let lift_floor = std::mem::take(&mut self.lift_floor_requested);
-                s.step(&StepInput { lift_floor, ..StepInput::from_frame(&frame) }, dt);
+                s.step(&StepInput {
+                    lift_floor,
+                    interact: action == Some(Target::Lift),
+                    vehicle_toggle: action == Some(Target::Ride),
+                    ..StepInput::from_frame(&frame)
+                }, dt);
             }
             let driving = s.pred.as_ref().is_some_and(|p| matches!(p.player.mode, Mode::Driving(_)));
             if let Some(radio) = &mut g.radio {
@@ -2825,25 +2847,21 @@ mod window {
             // a landmark lift ride: the predicted player's fade (the server runs the same ride);
             // photo mode's free camera is not faded, and its frozen input cannot ride (no prompt).
             g.fade.draw(&mut enc, &view, if photo_on { 0.0 } else { s.pred.as_ref().map(|p| p.player.lift_fade()).unwrap_or(0.0) });
-            g.ui.hud.prompt = if photo_on {
-                None
-            } else {
-                s.pred.as_ref().and_then(|p| {
-                    p.player
-                        .lift_hud(&p.cw)
-                        .map(|h| crate::play::format_lift_hud_prompt(&h))
-                        .or_else(|| {
-                            p.player
-                                .lift_prompt(&p.cw)
-                                .map(|pr| ("E".to_string(), crate::fade::prompt_text(&pr)))
-                        })
-                        .or_else(|| {
-                            p.player
-                                .lift_choice(&p.cw)
-                                .map(|(o, n)| ("E".to_string(), crate::fade::choice_text(&o, &n)))
-                        })
-                })
-            };
+            let mut selection = crate::interaction::Selection::default();
+            if !photo_on && let Some(p) = s.pred.as_ref() {
+                let mut focus = crate::interaction::Focus::new(&cam, &p.player, &p.cw);
+                let inside = focus.lifts(&p.player);
+                selection = focus.finish();
+                if inside.is_some() {
+                    selection.target = Some(Target::Lift);
+                    selection.prompt = inside;
+                }
+                // The server owns entry/exit of the assigned vehicle.
+                selection.target.get_or_insert(Target::Ride);
+            }
+            self.interaction.present(&mut selection, g.ui.settings.player.interaction_key(), HOLD_SECONDS);
+            g.ui.hud.prompt = selection.prompt;
+            g.ui.hud.interaction = selection.hints;
             // HUD: the connection state and ping in the objective chip.
             let (title, sub) = s.hud();
             if let Some(p) = s.pred.as_ref() {
@@ -2852,7 +2870,8 @@ mod window {
                 g.ui.hud.heading = (std::f64::consts::PI - p.player.yaw) as f32;
                 g.ui.hud.mode = match p.player.mode {
                     Mode::OnFoot | Mode::Boating(_) | Mode::Cycling(_) => eo_ui::HudMode::OnFoot,
-                    Mode::Driving(i) => eo_ui::HudMode::Drive { speed_kph: (p.player.vehicles[i].forward_speed(&p.cw).abs() * 3.6) as f32 },
+                    // The network player uses the chase camera.
+                    Mode::Driving(i) => eo_ui::HudMode::Drive { first_person: false, speed_kph: (p.player.vehicles[i].forward_speed(&p.cw).abs() * 3.6) as f32 },
                 };
             }
             // The server's shared hour; else the drawn hour follows the clock with `--smooth-time`.
@@ -2924,6 +2943,7 @@ mod window {
             ph.enter(&cam, crate::photo::anchor_of(p.player.position(&p.cw)));
             self.raw.direction_pressed = false;
             self.raw.held.clear();
+            self.raw.down_since.clear();
         }
     }
 
@@ -2962,6 +2982,8 @@ mod window {
                 WindowEvent::Focused(false) => {
                     self.raw.direction_pressed = false;
                     self.raw.held = HashSet::new();
+                    self.raw.down_since.clear();
+                    self.interaction = Interaction::default();
                     self.set_looking(false);
                 }
                 WindowEvent::MouseInput { state, button, .. } => {
@@ -3049,7 +3071,7 @@ mod window {
                                     if photo_on { return; }
                                     self.raw.direction_pressed |= !event.repeat;
                                 }
-                                self.raw.held.insert(name);
+                                self.raw.key_down(name, event.repeat);
                             }
                             ElementState::Released => {
                                 self.raw.held.remove(&name);

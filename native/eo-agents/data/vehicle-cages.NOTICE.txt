@@ -2,7 +2,7 @@ Pin and provenance of the crash cages (eo-agents automotive/cages.rs; Docs/CAR-M
 
 Licence: Apache-2.0 (original work of Earth Online contributors; see each record and provenance file for cited sources).
 
-Output sha256: 8f2959238847fe334018f62129d3c2a015151685273393bbd4efd872eaa1bd30 (vehicle-cages.json)
-Output sha256: 248f0fbfad31ff1f778f2300a9acb45814076d80c12aa6219404b460840aa46f (vehicle-cages.provenance.json)
+Output sha256: b1c64d6cd6651d9ab506c232e81065c3f234e7b3f4ec8a16d9b63decba3bc608 (vehicle-cages.json)
+Output sha256: 82225bfd33611b07eaab6bb6a7f3c4c1d4999a0ca4b28b149922c4417d9c497b (vehicle-cages.provenance.json)
 
 Measured from or baked on the bodies' own meshes. The body shape of deliveryVan comes from an AI model (see studio-cars.NOTICE.txt): AI-generated; not to be used for training AI.

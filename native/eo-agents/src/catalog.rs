@@ -218,7 +218,16 @@ impl AgentsJs {
     /// The catalogue ids a simulation kind (0 sedan, 1 taxi, 2 truck, 3 bus) draws from.
     pub fn pool(&self, kind: u16) -> &[String] {
         let name = eo_sim::vehicle_catalogue::kind_name(kind);
+        if let Some(pool) = eo_data::vehicle_profile::street_fleet().and_then(|f| f.traffic.get(name)) {
+            return pool; // (`--newest-cars`)
+        }
         self.traffic_kind_map.get(name).or_else(|| self.traffic_kind_map.get("sedan")).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    /// The body a resident's car asks for by name; None where `--newest-cars` keeps it off the
+    /// streets (the traffic's own pick then stands in).
+    pub fn hinted(name: Option<&'static str>) -> Option<&'static str> {
+        name.filter(|n| eo_data::vehicle_profile::street_fleet().is_none_or(|f| f.has(n)))
     }
 
     /// `spawnCar` (src/citygen/traffic.js): `pool[floor(keyedRandom(`${seedInt}:${entityId}`, `vehicle-catalogue:${kind}`) * pool.length)]`.
@@ -291,6 +300,15 @@ pub fn read_verified(repo_root: &Path, asset: &AssetRef) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::bus_livery;
+
+    /// `--newest-cars`: each car the profiles put on the streets is in the catalogue.
+    #[test]
+    fn newest_cars_are_all_in_the_catalogue() {
+        let (js, fleet) = (AgentsJs::load().unwrap(), eo_data::vehicle_profile::StreetFleet::of(&eo_data::vehicle_profile::all()));
+        for body in fleet.traffic.values().flatten().chain(fleet.kerb.keys()) {
+            assert!(js.vehicles.contains_key(body) && js.specs.contains_key(body), "{body}");
+        }
+    }
 
     /// `--sf-city-bus` refuses in plain words while its files are not pinned; the overlay names
     /// the body the paint schemes fit, in its own size.

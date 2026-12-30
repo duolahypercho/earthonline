@@ -836,8 +836,8 @@
    "glbs": [
     {
      "url": "/assets/vehicles/studio-cars/deliveryVan-lod0.glb",
-     "sha256": "4e6e401a9ec54ab6cf2b337dfba2bb1d76d1a95e1df261411e37c6d6b1c1a2a3",
-     "bytes": 6257848
+     "sha256": "29cfe1d03c71817c6e0c96128bfc962a2cc3a9ff05242066ec47b897a5534c6e",
+     "bytes": 6260216
     },
     {
      "url": "/assets/vehicles/studio-cars/deliveryVan-lod1.glb",
@@ -852,18 +852,18 @@
    ],
    "outputs": [
     {
-     "path": "studio-cars/deliveryVan-lod0.cage.bin",
-     "sha256": "885896c6b8f03974719eacc8f734cad00beeeec28d757e1d4e79fdd846a88ecf",
-     "bytes": 5266860
+     "path": "studio-cars/deliveryVan-lod0.seat.cage.bin",
+     "sha256": "af495fc6cc3531e21f4410be2cccfa38392579b11daf05b3a78ae74f38d24947",
+     "bytes": 5266896
     },
     {
-     "path": "studio-cars/deliveryVan-lod1.cage.bin",
-     "sha256": "3a6d02f4f8cf03fa8eacda0c408c8b75bb8f0fe69394f26f4fc28923b54f73c5",
+     "path": "studio-cars/deliveryVan-lod1.seat.cage.bin",
+     "sha256": "c508047b5a6a571b13bc603bfaf2ad9e357336a703aa1ecf241fb2b3b56df8c3",
      "bytes": 941724
     },
     {
-     "path": "studio-cars/deliveryVan-lod2.cage.bin",
-     "sha256": "bd776b6970732a50413fbab9f8fd5f9f9741ec89791636c77ed8b27fba058cca",
+     "path": "studio-cars/deliveryVan-lod2.seat.cage.bin",
+     "sha256": "b46fb7c87659a57ced6089a4150a9515d77b7b35316a86aa03fcae4ffbe91a49",
      "bytes": 320064
     }
    ],
@@ -893,8 +893,8 @@
    "glbs": [
     {
      "url": "/assets/vehicles/studio-cars/sedanLuxe-lod0.glb",
-     "sha256": "9e8d2617e758200e75152284042ee16193f9e3acb2cb2836d6eb0cf981e0e4eb",
-     "bytes": 3428204
+     "sha256": "8bbc3a1426de2fad606935c21aec53cea093182341eb078d512f1c64e372c00f",
+     "bytes": 3434356
     },
     {
      "url": "/assets/vehicles/studio-cars/sedanLuxe-lod1.glb",
@@ -909,24 +909,24 @@
    ],
    "outputs": [
     {
-     "path": "studio-cars/sedanLuxe-lod0.cage.bin",
-     "sha256": "22c45c477a89765c0670ebabbdca43e64de8bc08a3118ab84bd6d8c48060354b",
-     "bytes": 3131016
+     "path": "studio-cars/sedanLuxe-lod0.seat.cage.bin",
+     "sha256": "325c3ca466e45259617e7f5872accd15a49d303942374cb0fff6917aa22c0022",
+     "bytes": 3131076
     },
     {
-     "path": "studio-cars/sedanLuxe-lod1.cage.bin",
-     "sha256": "c1d57376467b042d74d2734dcfd235f59346bc0908a0b57880da4dc09c7a30de",
-     "bytes": 584012
+     "path": "studio-cars/sedanLuxe-lod1.seat.cage.bin",
+     "sha256": "e0c431b000a04487b3229c338431fb0a10e0d39f3641143348db3497817a9240",
+     "bytes": 584036
     },
     {
-     "path": "studio-cars/sedanLuxe-lod2.cage.bin",
-     "sha256": "0ad051709473a6398d3afb1ad983ecf5afbebf92d93aa6213084e40f19d48127",
-     "bytes": 182516
+     "path": "studio-cars/sedanLuxe-lod2.seat.cage.bin",
+     "sha256": "03fa9371f3957bfc71acddc912e6b2be9499869e39ade150d399bf867f13dee9",
+     "bytes": 182540
     }
    ],
    "cage": {
-    "points": 670,
-    "surface_points": 436,
+    "points": 672,
+    "surface_points": 438,
     "interior_points": 234,
     "hull_area_m2": 25.7045,
     "hull_triangles": 5432,

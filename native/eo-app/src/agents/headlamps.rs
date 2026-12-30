@@ -143,6 +143,9 @@ pub(super) fn matches_tile(agent: &GpuAgent, model: &GpuModel, heads: [[f32; 3];
     if lamp.x < 0.2 {
         lamp = Vec3::new(0.62, 0.7, model.center[2] + model.radius * 0.85);
     }
+    if let Some(p) = eo_agents::vehicles::head_lamp_place(model) {
+        lamp = Vec3::from_array(p);
+    }
     let origin = Vec3::from_array(agent.pos);
     let tolerance = 1e-4 + 2. * f32::EPSILON * origin.length();
     if !tolerance.is_finite() { return false; }
@@ -185,10 +188,11 @@ impl AgentRuntime {
         let lens = self.on_foot_player.is_none() && self.driver_eye.is_none()
             && self.opts.crowd && !self.opts.npc.any_hero() && eo_landmarks::features::corridor_plaza_arch();
         let ordered = !self.hide_people && self.hide_near.is_empty() && !lens && self.stolen_sim_vehicles.is_empty();
+        let lit = self.lib.as_ref().map_or_else(Vec::new, |l| l.models_with_rear_lamps()); // as the GPU has them
         let published = Published {
             feed: self.last.as_ref(), sequence: self.current_headlamp_sequence(), taken: self.feed_taken,
             step: self.last_steps, corridor_step: self.last_corridor_steps, time: self.sim_time,
-            ordered, slots: &self.vehicle_slots, models: self.lib.as_ref().map_or(&[], |l| l.models.as_slice()),
+            ordered, slots: &self.vehicle_slots, models: &lit,
         };
         published.attach(atlas, winning_frame, steps, held, before, |id| self.physical_traffic.contains_key(&id));
     }
