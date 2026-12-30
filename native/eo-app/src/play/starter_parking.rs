@@ -425,13 +425,25 @@ mod tests {
     #[ignore = "loads the SF city plan and local street collision; run separately in release"]
     fn starter_parking_real_soma_plan_and_wheel_contacts() {
         let _lock = super::super::world_lock();
-        // This ignored fixture must run alone. Resolve the saved HIGH play
-        // profile, applying just its street and parking planner settings.
-        let raw = ["--play", "--play-look", "--quality", "high", "--no-settings-apply"]
-            .map(str::to_owned);
+        // The original replay predates profile-based street fleets. Both fleets
+        // must block the same starter pose and lease a supported, empty stall.
+        for current in [true, false] {
+            check_soma_parking(current);
+        }
+    }
+
+    fn check_soma_parking(current: bool) {
+        let mut raw = ["--play", "--play-look", "--quality", "high", "--no-settings-apply"]
+            .map(str::to_owned).to_vec();
+        if !current {
+            raw.push("--no-newest-cars".to_owned());
+        }
+        let previous_fleet = eo_data::drive_next::on("newest-cars");
         let (args, _, profile) = super::super::parse_full(&raw).unwrap();
+        assert_eq!(eo_data::drive_next::on("newest-cars"), current);
 
         struct RestoreParkingProfile {
+            previous_fleet: bool,
             switches: Vec<(fn(bool), bool)>,
             site_driveways: Vec<eo_street::SiteDriveway>,
         }
@@ -449,9 +461,11 @@ mod tests {
                     set(old);
                 }
                 eo_street::set_site_driveways(std::mem::take(&mut self.site_driveways));
+                eo_data::drive_next::set("newest-cars", self.previous_fleet);
             }
         }
         let mut restore = RestoreParkingProfile {
+            previous_fleet,
             switches: Vec::new(),
             site_driveways: eo_street::site_driveways(),
         };
@@ -546,13 +560,22 @@ mod tests {
         let spec = VehicleSpec::sedan();
         let origin = initial(&spec,feet,-2.8916321710600306);
         let y = cw.surface_beside(feet,origin.pos[0],origin.pos[1]);
+        // A wagon and a sedan sit a few millimetres apart in this same stall.
+        // Check both the stall identity and the exact rendered position.
+        let (body, x, z, ground_y, vehicle_id, free_id) = if current {
+            ("wagon", 1411.4892578125_f32, -1021.2415771484375_f32, 12.23401927947998_f32,
+                0x41af092cecc58bc5_u64, 0xf5c4199a2923fc9f_u64)
+        } else {
+            ("sedan", 1411.4930419921875_f32, -1021.244873046875_f32, 12.234102249145508_f32,
+                0x7679a2c5c2ef5ad3_u64, 0xe369154fcfe838a5_u64)
+        };
         let matching: Vec<_> = parking::rules(&map).entries_near(origin.pos[0],origin.pos[1])
             .iter().flat_map(|&i| parking::plan_entry(&map,i as usize))
-            .filter(|c| c.pos[0] as f32 == 1411.4930419921875_f32 && c.pos[2] as f32 == -1021.244873046875_f32)
+            .filter(|c| c.pos[0] as f32 == x && c.pos[2] as f32 == z)
             .collect();
         assert_eq!(matching.len(),1,"missing or duplicate SoMa parked car: {matching:?}");
         let blue = &matching[0];
-        assert_eq!(blue.spec, "sedan");
+        assert_eq!(blue.spec, body);
         let parked = map.js.spec(&blue.spec).unwrap();
         let (zf,zr,ht) = crate::props::parked_wheel_footprint(Some(parked), 1.);
         let (grounded,_) = crate::props::parked_car_pose(
@@ -562,8 +585,8 @@ mod tests {
         let source = eo_agents::GpuAgent {
             pos:[blue.pos[0] as f32, grounded as f32, blue.pos[2] as f32], ..Default::default()
         };
-        assert_eq!(source.pos[1], 12.234102249145508f32);
-        assert_eq!(crate::agents::parked_id(&source), 0x7679a2c5c2ef5ad3);
+        assert_eq!(source.pos, [x, ground_y, z]);
+        assert_eq!(crate::agents::parked_id(&source), vehicle_id);
         assert_eq!(blue.stall_id, 0x2a3beafa49be6a81);
         assert!(map.plan_tile(eo_street::tile_key(blue.pos[0], blue.pos[2])).parked.iter()
             .any(|c| c.stall_id == blue.stall_id && c.pos == blue.pos));
@@ -571,7 +594,7 @@ mod tests {
         assert_eq!(occupied(&map,&origin,y,spec.height,&[]),Some(true));
         let (id,car) = find_clear_stall(&map,&cw,&origin,feet,&spec,&[]).expect("no supported empty stall");
         assert_ne!(id,blue.stall_id);
-        assert_eq!(id, 0xe369154fcfe838a5);
+        assert_eq!(id, free_id);
         let near = map.legal_stalls_near(origin.pos,eo_player::world::LOAD_RADIUS_M*0.5);
         assert!(near.iter().all(|s| s.static_occupied || s.width < spec.width || s.length < spec.length));
         let stall = map.legal_stalls_near(origin.pos,parking_reach(&origin,feet))
