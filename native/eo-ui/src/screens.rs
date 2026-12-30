@@ -31,6 +31,7 @@ pub(crate) struct Ctx<'a> {
     /// (`Ui::text_halo`) the clock's and street line's 4.5:1 halos
     pub text_halo: bool,
     pub context_hud: bool,
+    pub car_map_header: bool,
     pub minimap: bool,
     pub hdr: Option<crate::HdrOutput>,
     pub vp: Viewport,
@@ -3066,10 +3067,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         c.mem.weapon = wkind;
         c.mem.weapon_at = now;
     }
-    // Place names belong to the full map in the contextual HUD.
-    let street_district = if c.context_hud {
-        String::new()
-    } else {
+    // The driving header shares the compass's street lookup, but never its district.
+    if !c.context_hud || (c.car_map_header && c.minimap && matches!(hs.mode, HudMode::Drive { .. })) {
         let moved = (hs.player[0] - c.mem.street_at[0]).abs() + (hs.player[1] - c.mem.street_at[1]).abs();
         if moved > 4.0 || c.mem.street.is_empty() {
             c.mem.street_at = hs.player;
@@ -3079,7 +3078,10 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
                 c.mem.street.push_str(name);
             }
         }
-
+    }
+    let street_district = if c.context_hud {
+        String::new()
+    } else {
         let district = c
             .map
             .as_ref()
