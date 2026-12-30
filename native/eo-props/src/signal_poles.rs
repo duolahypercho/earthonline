@@ -381,7 +381,7 @@ impl Piece {
 }
 
 /// A sign plate drawn with the plates' own model (`Model::SignPlate`, its face by index):
-/// a Street Name sign under an arm.
+/// A sign plate under a mast arm or on its own support.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plate {
     pub pos: [f64; 3],
@@ -400,7 +400,7 @@ pub struct Hardware {
     /// The pieces added: arm roots and end caps, the heads' mounts, the name signs' brackets,
     /// the push buttons.
     pub added: Vec<Piece>,
-    /// The Street Name signs' plates.
+    /// The mounted sign plates.
     pub plates: Vec<Plate>,
     /// The street lights standing on a mast pole (`Fitting::Luminaire`), by index into the
     /// props: drawn without their post's base, the post inside the pole.
@@ -453,6 +453,27 @@ fn yaw_of_spot(x: f64, z: f64) -> f64 {
 /// inside the housing. Modelling values.
 const PED_REACH_FROM_M: f64 = 0.09;
 const PED_REACH_INTO_M: f64 = 0.05;
+
+impl Hardware {
+    /// One face and, when requested, the same two rear stiffeners for
+    /// freestanding and arm-mounted signs. Use the actual mounted size.
+    fn add_plate(&mut self, pos: [f64; 3], yaw: f64, size: [f64; 2], face: u32, channels: bool) {
+        let [w, h] = size;
+        self.plates.push(Plate { pos, yaw, scale: [w as f32, h as f32, 1.0], face });
+        if !channels {
+            return;
+        }
+        let (s, c) = yaw.sin_cos();
+        let len = (w - 2.0 * SIGN_CHANNEL_IN_M).max(0.1);
+        for dy in [-h / 4.0, h / 4.0] {
+            self.added.push(Piece {
+                part: Part::SignChannel, finish: 0,
+                pos: [pos[0] - s * SIGN_PLATE_T_M, pos[1] + dy, pos[2] - c * SIGN_PLATE_T_M],
+                yaw, scale: [len as f32, 1.0, 1.0],
+            });
+        }
+    }
+}
 
 struct PoleAt {
     i: usize,
@@ -628,12 +649,7 @@ pub fn hardware(props: &[Prop], fittings: &[crate::signals::Fitting], d: &Dims, 
                 // Freestanding Caltrans highway guide (`HWY:*`) & low-clearance (`CLR:*`) plates
                 // carry their real plate `[width, height]` in `gap` and centre world `[x, y, z]` in `arm`.
                 if legend.starts_with("HWY:") || legend.starts_with("CLR:") {
-                    out.plates.push(Plate {
-                        pos: *arm,
-                        yaw: *facing,
-                        scale: [gap[0] as f32, gap[1] as f32, 1.0],
-                        face,
-                    });
+                    out.add_plate(*arm, *facing, *gap, face, o.sign_channels);
                     continue;
                 }
                 let Some(&(_, a)) = arms.iter().find(|(_, a)| (a.pos[0] - arm[0]).hypot(a.pos[2] - arm[2]) < 0.05 && (a.yaw - yaw).abs() < 1e-6) else { continue };
@@ -663,17 +679,7 @@ pub fn hardware(props: &[Prop], fittings: &[crate::signals::Fitting], d: &Dims, 
                 let low = ends.iter().map(|&x| arm_at(a, x)).map(|(up, r)| up - r).fold(f64::INFINITY, f64::min);
                 let top = a.pos[1] + low - SIGN_HANG_M;
                 let p = at(xc);
-                out.plates.push(Plate { pos: [p[0], top - h / 2.0, p[1]], yaw: *facing, scale: [w as f32, h as f32, 1.0], face });
-                // (`--no-sign-channels` off) two stiffener channels across its back, a quarter of
-                // its height in from its top and its bottom, ending short of its edges
-                if o.sign_channels {
-                    let (fs, fc) = facing.sin_cos();
-                    let back = [p[0] - fs * SIGN_PLATE_T_M, p[1] - fc * SIGN_PLATE_T_M];
-                    for dy in [-h / 4.0, h / 4.0] {
-                        let len = (w - 2.0 * SIGN_CHANNEL_IN_M).max(0.1);
-                        out.added.push(Piece { part: Part::SignChannel, finish: 0, pos: [back[0], top - h / 2.0 + dy, back[1]], yaw: *facing, scale: [len as f32, 1.0, 1.0] });
-                    }
-                }
+                out.add_plate([p[0], top - h / 2.0, p[1]], *facing, [w, h], face, o.sign_channels);
                 // two brackets from the arm's axis down to the sign's top, behind its face
                 let (fs, fc) = facing.sin_cos();
                 let f = finish(a.pos[0], a.pos[2]);
@@ -882,6 +888,35 @@ mod tests {
     /// A rising arm (variant 1 + class row): its class's part scaled to its length, its end cap
     /// at its rise, the hanger on its axis over the head, a name sign under it in its gap
     /// with two brackets, a push button on a pole.
+    #[test]
+    fn guide_and_clearance_signs_draw_channels_behind_the_mounted_face() {
+        use crate::signals::Fitting;
+        let d = dims();
+        for (legend, yaw) in [("HWY:TEST", 0.0), ("CLR:TEST", std::f64::consts::FRAC_PI_2)] {
+            let mut ns = NameSigns::default();
+            ns.faces.insert(legend.into(), (42, [2.0, 0.45]));
+            let pos = [3.0, 5.0, 7.0];
+            let size = [3.25, 0.8];
+            let fitting = [Fitting::NameSign { arm: pos, yaw: 0.0, gap: size, facing: yaw, legend: legend.into() }];
+            let off = Options { name_signs: Some(&ns), ..Default::default() };
+            let bare = hardware(&[], &fitting, &d, &off);
+            let mounted = hardware(&[], &fitting, &d, &Options { sign_channels: true, ..off });
+            assert_eq!(bare.plates, [Plate { pos, yaw, scale: [3.25, 0.8, 1.0], face: 42 }]);
+            assert_eq!(bare.plates, mounted.plates);
+            assert!(bare.added.is_empty());
+            assert_eq!(mounted.added.len(), 2);
+            let (s, c) = yaw.sin_cos();
+            for (piece, height) in mounted.added.iter().zip([4.8, 5.2]) {
+                assert_eq!(piece.part, Part::SignChannel);
+                assert_eq!(piece.yaw, yaw);
+                assert_eq!(piece.pos, [3.0 - s * SIGN_PLATE_T_M, height, 7.0 - c * SIGN_PLATE_T_M]);
+                assert_eq!(piece.scale, [(size[0] - 2.0 * SIGN_CHANNEL_IN_M) as f32, 1.0, 1.0]);
+            }
+            let hidden = hardware(&[], &fitting, &d, &Options { sign_channels: true, ..Default::default() });
+            assert!(hidden.plates.is_empty() && hidden.added.is_empty());
+        }
+    }
+
     #[test]
     fn rising_arm_name_sign_and_push_button() {
         use crate::signals::Fitting;
