@@ -1119,6 +1119,20 @@ mod tests {
                     assert_eq!(disabled[name], false, "{mode} {name}");
                 }
                 assert_eq!(disabled["plant-detail"], false);
+                // The world trial also selects the independent plant casting rule.
+                let trial = choices("--world-defaults");
+                assert_eq!(trial["plant-cast-rule"], true);
+                let mut expected = trial;
+                for name in details {
+                    expected[name] = json!(false);
+                }
+                assert_eq!(expected["plant-detail"], true);
+                assert_eq!(choices(&format!("--world-defaults {off}")), expected);
+                expected["plant-cast-rule"] = json!(false);
+                expected["plant-detail"] = json!(false);
+                for last in ["--no-plant-cast-rule", "--no-plant-detail"] {
+                    assert_eq!(choices(&format!("--world-defaults {off} {last}")), expected);
+                }
                 for (parent, children) in [
                     ("props2", &["wires", "wire-gauge", "wire-junctions"][..]),
                     ("street-trees", &["tree-walk-room"]),
