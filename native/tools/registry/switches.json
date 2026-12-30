@@ -9264,11 +9264,13 @@
    "stream": "GA",
    "stream_by": "crate",
    "crates": [
-    "eo-app"
+    "eo-app",
+    "eo-data"
    ],
    "files": [
     "native/eo-app/src/bench/shots.rs",
-    "native/eo-app/src/main.rs"
+    "native/eo-app/src/main.rs",
+    "native/eo-data/src/drive_next.rs"
    ],
    "read": true,
    "read_by": "direct",
