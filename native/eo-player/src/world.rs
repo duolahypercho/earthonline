@@ -987,6 +987,41 @@ struct Queue {
     stop: bool,
 }
 
+/// Collision tiles cooked away from the active player. Only a correction
+/// can admit them, and then the usual fixed step controls insertion order.
+pub struct ArrivalTiles {
+    ground: Arc<dyn GroundProvider>,
+    buildings: Arc<BuildingSet>,
+    tiles: Vec<BuiltTile>,
+}
+
+impl ArrivalTiles {
+    /// Cook the same ring the lockstep server requests. Call on a worker.
+    pub fn cook(ground: Arc<dyn GroundProvider>, buildings: Arc<BuildingSet>, center: DVec3, threads: usize) -> Self {
+        let keys = CollisionWorld::arrival_keys(center, ground.multi_level());
+        let cooker = TileCooker::start(ground.clone(), buildings.clone(), threads);
+        cooker.request(&keys, (center.x, center.z));
+        let tiles = cooker.rx.iter().take(keys.len()).collect();
+        Self { ground, buildings, tiles }
+    }
+
+    /// Never replace live contacts, import a different map or let a rounded
+    /// hint choose tiles outside the authoritative destination.
+    pub fn stage(self, world: &mut CollisionWorld, at: DVec3) {
+        if !Arc::ptr_eq(&self.ground, &world.ground) || !Arc::ptr_eq(&self.buildings, &world.buildings) {
+            return;
+        }
+        let keys = CollisionWorld::arrival_keys(at, world.lockstep && world.multi_level);
+        for tile in self.tiles {
+            if keys.contains(&tile.key) && !world.resident.contains_key(&tile.key)
+                && !world.requested.contains(&tile.key) && !world.pending.iter().any(|b| b.key == tile.key)
+            {
+                world.pending.push(tile);
+            }
+        }
+    }
+}
+
 /// Worker threads that cook requested tiles, nearest first.
 pub struct TileCooker {
     shared: Arc<(Mutex<Queue>, Condvar)>,
@@ -1463,6 +1498,11 @@ impl CollisionWorld {
         out
     }
 
+    fn arrival_keys(center: DVec3, canonical: bool) -> Vec<TileKey> {
+        let radius = if canonical { LOAD_RADIUS_M } else { STEP_RADIUS_M };
+        Self::wanted(center.x, center.z, radius)
+    }
+
     /// Stage a remote arrival in the shared feed. Keep the player's existing
     /// contacts and pending tiles until the authoritative move. A lockstep
     /// world with decks can insert from the whole load ring before the step.
@@ -1471,7 +1511,7 @@ impl CollisionWorld {
         let radius = if canonical { LOAD_RADIUS_M } else { STEP_RADIUS_M };
         let Some(feed) = &self.feed else { return self.tiles_ready(center, radius) };
         let mut ready = true;
-        for key in Self::wanted(center.x, center.z, radius) {
+        for key in Self::arrival_keys(center, canonical) {
             ready &= feed.prefetch(key, (center.x, center.z));
         }
         ready
@@ -2471,6 +2511,29 @@ mod movable_tests {
         fn ground_y(&self, _: f64, _: f64) -> f64 {
             0.0
         }
+    }
+
+    #[test]
+    fn prepared_tiles_only_stage_missing_contacts_for_the_same_map_and_arrival() {
+        let mut cw = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+        cw.lockstep = true;
+        let at = DVec3::new(351., 0., -809.);
+        let batch = || ArrivalTiles::cook(cw.ground.clone(), cw.buildings.clone(), at, 2);
+        let (first, copy, away, later) = (batch(), batch(), batch(), batch());
+        let mut other = CollisionWorld::new(Arc::new(Flat), cw.buildings.clone(), 1);
+        away.stage(&mut other, at);
+        assert!(other.pending.is_empty() && other.resident.is_empty());
+        first.stage(&mut cw, DVec3::ZERO);
+        assert!(cw.pending.is_empty());
+        copy.stage(&mut cw, at);
+        let n = CollisionWorld::wanted(at.x, at.z, STEP_RADIUS_M).len();
+        assert_eq!(cw.pending.len(), n);
+        assert!(cw.resident.is_empty() && cw.requested.is_empty());
+        assert!(cw.tiles_ready(at, STEP_RADIUS_M));
+        assert_eq!(cw.ensure_step_tiles(at), n);
+        later.stage(&mut cw, at);
+        assert_eq!(cw.resident.len(), n);
+        assert!(cw.pending.is_empty());
     }
 
     #[test]

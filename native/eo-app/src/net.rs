@@ -1057,7 +1057,7 @@ fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
 struct TravelLoad {
     target: TravelTarget,
     accepted: bool,
-    ground: Receiver<CollisionWorld>,
+    ground: Receiver<eo_player::world::ArrivalTiles>,
 }
 
 impl TravelLoad {
@@ -1145,8 +1145,6 @@ pub struct NetSession {
     /// The server's sky as drawn this frame, and as last handed to the renderer.
     pub sky_shown: Option<SkyClock>,
     sky_applied: Option<SkyClock>,
-    /// Where this player's cars were spawned (a world rebuilt for an arrival spawns them there first).
-    cars: Vec<[f32; 3]>,
     pending_trip: PendingTrip,
     travel: Option<TravelLoad>,
     pub travel_note: Option<(String, Instant)>,
@@ -1251,7 +1249,6 @@ impl NetSession {
             sky: SkySmoother::default(),
             sky_shown: None,
             sky_applied: None,
-            cars: vec![],
             pending_trip: PendingTrip::default(),
             travel: None,
             travel_note: None,
@@ -1352,26 +1349,26 @@ impl NetSession {
         std::thread::Builder::new()
             .name("eo-net-travel".into())
             .spawn(move || {
-                let mut cw = game.collision_world(2);
-                cw.load_blocking(DVec3::new(x, game.ground.ground_y(x, z), z), eo_player::world::LOAD_RADIUS_M);
-                let _ = tx.send(cw);
+                let at = DVec3::new(x, 0., z);
+                let tiles = eo_player::world::ArrivalTiles::cook(game.ground.clone(), game.buildings.clone(), at, 2);
+                let _ = tx.send(tiles);
             })
             .expect("spawn travel thread");
         self.travel = Some(TravelLoad { target, accepted, ground });
     }
 
-    /// A correction: an arrival by fast travel is adopted in the world loaded
-    /// round it (when it is ready), anything else corrected in place.
+    /// A destination preview supplies contacts only after acceptance and a
+    /// matching correction. The active session keeps its player and cars.
     fn on_correction(&mut self, c: &eo_net::snapshot::Correction) -> Option<f64> {
         let p = self.pred.as_mut()?;
+        if !p.accepts_correction(c.id) {
+            return None;
+        }
         if let (Some(load), Ok(st)) = (&self.travel, read_player_state(&c.state)) {
-            if load.matches_arrival(st.character.position) {
-                let ground = load.ground.try_recv();
+            if st.driving.is_none() && load.matches_arrival(st.character.position) {
+                let tiles = load.ground.try_recv().ok();
                 self.travel = None;
-                if let Ok(mut cw) = ground {
-                    let pl = rebuild_player(&mut cw, &st, &self.cars);
-                    return p.adopt(pl, cw, c);
-                }
+                return p.correct_with_tiles(c, tiles);
             }
         }
         p.correct(c)
@@ -1390,7 +1387,6 @@ impl NetSession {
                     self.pending_trip.cancel(&mut self.next_viewpoint);
                     self.travel = None;
                     self.region_visit = None;
-                    self.cars = a.car_spawns.clone();
                     self.own_dents.clear();
                     // Joining: the collision world around the player is built on a thread.
                     let game = self.game.clone();

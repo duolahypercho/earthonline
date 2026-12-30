@@ -755,3 +755,73 @@ fn a_relocated_car_starts_with_the_same_stationary_tyres_on_both_ends() {
         assert_eq!(car, &peer.vehicles[index]);
     }
 }
+
+/// A storm moves a stationary walker over the joints in the ground.
+/// Changing the order in which the tiles and the car meet the query
+/// pipeline can change the first supporting face and all later steps.
+#[test]
+fn a_storm_at_arrival_keeps_the_walker_and_car_in_lockstep() {
+    use eo_net::game::{arrival_state, step_player_in_weather};
+    use eo_net::predict::Predictor;
+    use eo_net::snapshot::Correction;
+    use eo_net::weather::{RoadWeather, WeatherEpoch};
+    let g = game();
+    let gf = eo_data::geo::GeoFrame::of_city(&g.city.meta);
+    let feed = SharedTiles::start(g.ground.clone(), g.buildings.clone(), 2);
+    let [ox, oz, heading] = eo_server::ServerConfig::default().default_spawn;
+    let weather = WeatherEpoch::new(eo_net::presence::weather_code("storm").unwrap(), 27, 101, 1);
+    let input = NetInput::default();
+    for site in eo_net::presence::viewpoints().unwrap() {
+        for slot in [0, 5, 7] {
+            let [x, z, yaw] = site.arrival(&gf, slot);
+            for ready in [true, false] {
+                let mut sw = CollisionWorld::fed(g.ground.clone(), g.buildings.clone(), feed.clone());
+                sw.lockstep = true;
+                let (mut server, cars) = spawn_player(&mut sw, ox, oz, heading, false);
+                let mut cw = g.collision_world(2);
+                let mut peer = rebuild_player(&mut cw, &server.state(&sw), &cars);
+                for _ in 0..30 {
+                    step_player(&mut server, &mut sw, &input);
+                    step_player(&mut peer, &mut cw, &input);
+                }
+                let mut client = Predictor::new(peer, cw, 30);
+                let dent = eo_player::crash_marks::Dent {
+                    time_s: 0.3, point: DVec3::Z, inward: -DVec3::Z, energy_j: 1400.,
+                    width_m: 0.6, depth_m: 0.04, radius_m: 0.22, zone_m: 0.35,
+                };
+                client.know_dents(0, vec![dent]);
+                assert!(!client.accepts_correction(0));
+                assert!(client.accepts_correction(1));
+                let at = DVec3::new(x as f32 as f64, 0., z as f32 as f64);
+                let arrival = arrival_state(&server, &mut sw, x, z, yaw);
+                server.set_state(&mut sw, &arrival);
+                let mut state = vec![];
+                write_player_state(&server.state(&sw), &mut state);
+                let correction = Correction { id: 1, seq: 30, weather, state };
+                if ready {
+                    let tiles = eo_player::world::ArrivalTiles::cook(g.ground.clone(), g.buildings.clone(), at, 2);
+                    client.correct_with_tiles(&correction, Some(tiles)).unwrap();
+                } else {
+                    client.correct(&correction).unwrap();
+                }
+                assert!(client.correct(&correction).is_none());
+                assert!(!client.accepts_correction(1));
+                assert!(!client.accepts_correction(u16::MAX));
+                assert!(client.accepts_correction(2));
+                assert_eq!(client.stats.corrections, 1);
+                assert_eq!(client.cw.damage.told(eo_player::damage::PLAYER_KEY), &[dent]);
+                let mut storm = RoadWeather::new(weather);
+                assert_eq!(server.state(&sw), client.player.state(&client.cw));
+                for tick in 31..=630 {
+                    step_player_in_weather(&mut server, &mut sw, &input, tick, &mut storm);
+                    step_player_in_weather(&mut client.player, &mut client.cw, &input, tick, &mut client.weather);
+                    assert_eq!(server.state(&sw), client.player.state(&client.cw),
+                        "{} slot {slot} ready {ready} tick {tick}", site.id);
+                    assert_eq!(server.vehicles[0].wheels_in_contact(), 4);
+                    assert_eq!(client.player.vehicles[0].wheels_in_contact(), 4);
+                }
+                assert_eq!(client.cw.damage.told(eo_player::damage::PLAYER_KEY), &[dent]);
+            }
+        }
+    }
+}
