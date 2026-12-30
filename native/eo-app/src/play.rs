@@ -7251,12 +7251,13 @@ mod window {
                     ui.hud.hour = g.renderer.look.time_of_day().rem_euclid(24.0) as f32;
                     ui.hud.mode = match self.player.mode {
                         Mode::Driving(i) => eo_ui::HudMode::Drive {
+                            first_person: self.first_person,
                             speed_kph: (self.player.vehicles[i].forward_speed(&self.cw).abs() * 3.6) as f32,
                         },
                         _ => eo_ui::HudMode::OnFoot,
                     };
                     ui.hud.drive = crate::ui::drive_hud(eo_data::drive_next::on("car-hud"), self.context_hud, &self.player, &self.cw, g.agents.lib.as_deref(),
-                        match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None }, self.first_person,
+                        match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None },
                         g.renderer.look.sky_terms().is_some_and(|t| t.vehicle_lamps > 0.0), boarding.is_some());
                     // (`--car-hud`) the streets on the car's centre screen (the map is read once)
                     if eo_data::drive_next::on("car-hud") {

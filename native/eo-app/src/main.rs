@@ -2431,6 +2431,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --newest-cars       Only cars whose profile gives them a street share drive and park (on in play)\n\
     --car-head-motion   The driver's head moves with the car (on in play)\n\
     --car-eye-flow      First person goes through the door into the seat (on in play)\n\
+    --car-map-header    Street and route guidance above the driving minimap (on in play)\n\
     --car-hud           The HUD while driving (on in play)\n\
     --car-lights        The driver's lamp switch and indicators (on in play)\n\
     --car-sound         The player's car synthesised; N sounds the horn (on in play)\n\
