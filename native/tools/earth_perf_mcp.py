@@ -127,7 +127,8 @@ TOOLS = {t["name"]: t for t in (
     tool("earth_restart", "Restart and restore the shared game. Optional render_flags set advertised launch or live rendering options by field name. require_full refuses compact agent pipelines. Check earth_features.rendering first and earth_status.rendering_change for the result.", ("render_flags", "require_full"),
          render_flags={"type": "object", "minProperties": 1, "maxProperties": 64},
          require_full={"type": "boolean"}),
-    tool("earth_features", "Discover editor fields, live and launch rendering controls, active GPU passes and pipeline fallbacks. Read before editing or capturing."),
+    tool("earth_features", "Discover editor fields, controls, GPU passes and fallbacks. Give a feature name for its launch choice, prerequisites and latest scene evidence. Null means unknown.",
+         ("feature",), feature=ID),
     tool("earth_assets", "Page the loaded model catalog by prefix, e.g. vehicle/, person/, plant/ or planter/. Each page has up to 128 entries. Plants and planters come with details: label, height_m and crown_m [along x, along z] at scale 1, far_picture, draw_distance_m, and a planter's soil_m (height) with soil_radius_m or soil_half_m [x, z], where a plant's foot can stand.",
          ("prefix", "offset"), prefix=ID, offset=SEQ),
     tool("earth_vehicle_import", "Bring a car file into the running game as vehicle/<name>, without a build or restart. files: one .glb, or two or three levels of detail, the finest first (absolute paths; +Y up, nose along +Z, on any ground height). It is checked (64 MiB a file, finite numbers, up axis, a length of 2.5 to 20 m; other units are converted, or give length_m), its parts and wheels are found, and it is kept in external/vehicle-import/<name> for the next start. The answer lists each part with the role and finish detected, confidence and reason, and the roles whose finish can be chosen. parts: {\"<part>\": \"Role\" or \"Role@finish\"} names parts by hand. Without files: the state of an earlier import.",
@@ -289,6 +290,17 @@ WATCHES = {}
 
 
 def call_game(db, home, actor, name, args):
+    if name == "earth_features" and "feature" in args:
+        response = game.request(home, actor, name, {})
+        active = response.get("rendering", {}).get("activation", {})
+        key = args["feature"].removeprefix("--")
+        rows = active.get("features", {})
+        row = rows.get(key) or next((v for v in rows.values() if key in v["aliases"]), None)
+        if not row:
+            if not active:
+                raise ValueError("The running engine has no launch evidence for this session")
+            raise ValueError(f"No play feature named {key}")
+        return dict(revision=active["revision"], quality=active["quality"], feature=row)
     if name == "earth_record_frame":
         return game.recorded_frame(home, actor, args["index"])
     if name == "earth_benchmark_inventory":

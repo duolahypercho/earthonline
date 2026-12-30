@@ -8,6 +8,10 @@
 //! reads warm. The engine's records give a 3000 K lamp as [1, 0.76, 0.5], one stop, partly balanced
 //! already, so the camera takes only the rest.
 //!
+//! Beside `--room-exposure` without `--white-balance` it does nothing: the room's measured balance
+//! is applied in its fixed one's place (hyper_tonemap.wgsl), from a fifth to three fifths of the
+//! cast, as far as this one goes.
+//!
 //! The balance itself is the camera's own (`--white-balance`, cine_camera.wgsl): this only says how
 //! much of what it measures it corrects while the eye is in an interior volume. A station keeps the
 //! balance it was given.
@@ -31,7 +35,41 @@ pub fn degree(f: f64, la: f64) -> f64 {
     f * (1.0 - (1.0 / 3.6) * ((-la - 42.0) / 92.0).exp())
 }
 
+/// The share of the room's lamps' colour an eye or a camera's balance takes out after dark:
+/// `degree` for an average surround (f 1.0) and the adapting field of a 300 lx room (19 cd/m2).
+pub const NIGHT_DEGREE: f64 = 0.85;
+/// A lamp counts for the eye's white within this distance (m).
+pub const LAMP_REACH_M: f32 = 8.0;
+
+/// The colour of the lamps about the eye: each lit lamp's colour by its candela over its squared
+/// distance (1 m added), those inside a room the eye is in (`inside`) alone where there are any.
+pub fn lamps_colour(lamps: &[([f32; 3], [f32; 3], f32)], eye: [f32; 3], inside: impl Fn([f32; 3]) -> bool) -> Option<[f32; 3]> {
+    let mut sums = [[0.0f32; 4]; 2];
+    for &(pos, colour, candela) in lamps {
+        let d2: f32 = (0..3).map(|i| (pos[i] - eye[i]).powi(2)).sum();
+        if candela <= 0.0 || d2 > LAMP_REACH_M * LAMP_REACH_M {
+            continue;
+        }
+        let w = candela / (d2 + 1.0);
+        let s = &mut sums[usize::from(inside(pos))];
+        for i in 0..3 {
+            s[i] += colour[i] * w;
+        }
+        s[3] += w;
+    }
+    let s = if sums[1][3] > 0.0 { sums[1] } else { sums[0] };
+    (s[3] > 0.0 && s[0] > 0.0).then(|| [s[0] / s[3], s[1] / s[3], s[2] / s[3]])
+}
+
+/// The balance toward lamps of this colour: green's and blue's gains over red's (the display pass
+/// holds the luminance). `NIGHT_DEGREE` of the cast, ten to one at most. Paint is not read.
+pub fn lamp_balance(lamp: [f32; 3]) -> [f32; 2] {
+    let gain = |c: f32| (lamp[0] / c.max(lamp[0] * 0.1)).powf(NIGHT_DEGREE as f32);
+    [gain(lamp[1]), gain(lamp[2])]
+}
+
 /// Whether `args` turn it on (neither switch: off; the last of the two wins).
+#[cfg(test)]
 fn on_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| SWITCHES.contains(&a.as_str())).is_some_and(|a| a == SWITCHES[0])
 }
@@ -39,7 +77,7 @@ fn on_in(args: &[String]) -> bool {
 /// `--indoor-white`, or a live A/B job's `indoor_white` (lab.rs).
 pub fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let on = *ON.get_or_init(|| on_in(&std::env::args().collect::<Vec<_>>()));
+    let on = *ON.get_or_init(|| crate::room_base::part(crate::rt_gi::process_args(), SWITCHES[0], SWITCHES[1]));
     crate::lab::toggle_bool("indoor_white", on)
 }
 
@@ -51,6 +89,27 @@ mod tests {
     fn the_switch_is_opt_in_and_the_last_one_wins() {
         let a = |s: &[&str]| on_in(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
         assert!(!a(&[]) && a(&["--indoor-white"]) && !a(&["--indoor-white", "--no-indoor-white"]));
+    }
+
+    /// After dark the balance is by the lamps in the eye's room, 85 %: paint keeps its colour.
+    #[test]
+    fn a_room_at_night_is_balanced_to_its_lamps_not_its_paint() {
+        let la = 300.0 / std::f64::consts::PI / 5.0;
+        assert!((degree(1.0, la) - NIGHT_DEGREE).abs() < 0.01, "{}", degree(1.0, la));
+        let warm = [1.0, 0.664, 0.309];
+        let lamps = [([0.0, 2.5, 0.0], warm, 60.0), ([4.0, 2.5, 0.0], [0.6, 0.8, 1.0], 600.0)];
+        // the neighbour's lamp through the wall does not count
+        let lamp = lamps_colour(&lamps, [0.0, 1.6, 0.0], |p| p[0] < 2.0).unwrap();
+        assert!((0..3).all(|i| (lamp[i] - warm[i]).abs() < 1e-5));
+        assert!(lamps_colour(&lamps, [50.0, 1.6, 0.0], |_| true).is_none());
+        let [g, b] = lamp_balance(lamp);
+        let white = [lamp[0], lamp[1] * g, lamp[2] * b];
+        let linear = (white[0] / white[2]) as f64;
+        assert!((linear - (1.0f64 / 0.309).powf(0.15)).abs() < 1e-3, "{linear}");
+        // a salmon paint keeps its own ratio over the white
+        let salmon = [0.72f32, 0.45, 0.38];
+        let seen = salmon[0] * white[0] / (salmon[2] * white[2]);
+        assert!((seen / (white[0] / white[2]) - salmon[0] / salmon[2]).abs() < 1e-5);
     }
 
     /// What the constants say of a 3000 K lamp follows from CIECAM02 at 300 lx.

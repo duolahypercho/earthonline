@@ -310,20 +310,22 @@ impl RtInteriorLight {
     pub fn from_shop_light(light: &crate::shop_lights::GpuShopLight) -> Option<Self> {
         use crate::shop_lights::{
             INTERIOR_SHADOW_FLAG, INTERIOR_SHADOW_LIGHT_KIND, INTERIOR_TUBE_X_KIND,
-            INTERIOR_TUBE_Y_KIND, INTERIOR_TUBE_Z_KIND,
+            INTERIOR_TUBE_Y_KIND, INTERIOR_TUBE_Z_KIND, INTERIOR_SHADE_KIND,
         };
         let [outer, inner] = match light.kind & 65535 {
             INTERIOR_TUBE_X_KIND => [-0.33, 0.45],
             INTERIOR_TUBE_Y_KIND => [-1.10, -0.40],
             INTERIOR_TUBE_Z_KIND => [-0.30, 0.45],
+            INTERIOR_SHADE_KIND => [-0.01, 0.60],
             _ => return None,
         };
         let direction_length_squared: f32 = light.dir.iter().map(|v| v * v).sum();
-        if !(0.98..=1.02).contains(&direction_length_squared)
+        let bulb = crate::bulb_light::is_bulb(light);
+        if !(bulb || (0.98..=1.02).contains(&direction_length_squared))
             || !light.pos.iter().chain(&light.colour).all(|v| v.is_finite())
             || !light.range.is_finite() || light.range <= 0.0
             || !light.candela.is_finite() || light.candela < 0.0
-            || !light.area.is_finite() || light.area < 0.0
+            || !light.area.is_finite() || (light.area < 0.0 && !bulb)
         {
             return None;
         }
@@ -682,8 +684,19 @@ struct RtWaterParams {
     lights: [f32; 4],
     /// Pairs of world-space corners, only consulted when a sparse history goes dark.
     changes: [[[f32; 4]; 2]; 4],
-    /// `[a lamp face's light this hour over its light by day (sky.rs `lamp_face_gain`), 0, 0, 0]`
+    /// `[a lamp face's light this hour over its light by day (sky.rs `lamp_face_gain`), listed lamps' faces
+    /// (lamps_once.rs `value`), rooms' light (rooms_traced_light.rs `bits`), their cells' means
+    /// (room_bounce_mean.rs `card_word`)]`
     lamps: [f32; 4],
+    /// `[their number, 0, 0, 0]`, then the openings of the rooms about the eye (room_window_rays.rs).
+    openings_n: [f32; 4],
+    openings: [crate::room_window_rays::Opening; crate::room_window_rays::MOST],
+}
+
+/// (tests) Where the openings' number and their table lie in the uniform.
+#[cfg(test)]
+pub(crate) fn water_params_layout() -> (usize, usize) {
+    (std::mem::offset_of!(RtWaterParams, openings_n), std::mem::offset_of!(RtWaterParams, openings))
 }
 
 impl RtWaterParams {
@@ -893,7 +906,7 @@ pub struct RtPersonInstance {
     pub model: u32,
     /// Quantized pose index `0..RT_PERSON_POSES` (0=idle, 1=walk-L, 2=walk-R, 3=sit, 4=talk/phone).
     pub pose: u32,
-    /// Linear RGB multiplier and a 24-bit generated wardrobe code, or zero for ordinary tints.
+    /// Linear RGB multiplier and a 24-bit wardrobe code, or zero for ordinary tints.
     pub color_flags: [f32; 4],
     pub flags: u32,
     /// Its index in the frame's agent buffer (`--rt-scene-match` skips the ones it poses).
@@ -1498,6 +1511,8 @@ struct SceneState {
     built_set: HashSet<RtKey>,
     /// (`--reflected-city`) The far boxes past the detailed scene, for mirror rays alone.
     far_city: crate::reflected_city::FarCity,
+    /// (`--mirrored-windows`) Which building each geometry of a kit tile is.
+    windows: crate::mirrored_windows::Rows,
     table: RangeAlloc,
     /// The static TLAS instances as last built (key order).
     instances: Vec<RtKey>,
@@ -1730,8 +1745,24 @@ pub fn module_source(pass: &str) -> String {
         "const RT_PASS_GI: bool = false;\n"
     };
     let lamp_faces_fallback = if pass_sel.contains("const RT_LAMP_FACES") { "" } else { "const RT_LAMP_FACES: bool = false;\n" };
-    let scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
-    let pass_sel = share_card_lighting(pass_sel, &scene);
+    let mut scene = crate::rt_gi::lumen::scene::shader(selected_scene(), &pass_sel);
+    if crate::canopy::measured() {
+        scene = scene.replacen("const RT_CROWN_MEASURED: bool = false;", "const RT_CROWN_MEASURED: bool = true;", 1);
+    }
+    if eo_sky::shops::signs_lit() {
+        scene = scene.replacen("const RT_SIGNS_LIT: bool = false;", "const RT_SIGNS_LIT: bool = true;", 1).replacen(
+            "const RT_SIGN_DAY_UNITS: f32 = 0.0;",
+            &format!("const RT_SIGN_DAY_UNITS: f32 = {:.6e};", 1.0 / eo_look::phys::lux_per_unit()),
+            1,
+        );
+    }
+    let mut pass_sel = share_card_lighting(pass_sel, &scene);
+    crate::rooms_traced_light::module(&mut pass_sel, &mut scene);
+    crate::ray_turf::module(&pass_sel, &mut scene);
+    crate::room_lamp_body::module(&pass_sel, &mut scene);
+    crate::room_lamp_limit::module(&pass_sel, &mut scene);
+    crate::ray_true_albedo::module(&mut scene);
+    crate::room_base::rays(&mut scene, crate::room_base::asked()); // (`--interior-light`)
     format!(
         "enable wgpu_ray_query;\n{}\n{}\n{}{lamp_faces_fallback}{}\n{}",
         crate::look::look_common_source(),
@@ -1810,7 +1841,7 @@ pub fn static_object_traced(o: &GpuObject) -> bool {
     match o.kind & 255 {
         1 => true,
         6 | 7 | 11 | 12 => role == LOD_STREET_FAR || role == LOD_ALWAYS,
-        9 | 10 => role == LOD_LANDMARK_NEAR || role == LOD_ALWAYS,
+        9 | 10 => role == LOD_LANDMARK_NEAR || role == LOD_ALWAYS || role == crate::scene::LOD_LANDMARK_FINE,
         0 => role == LOD_ALWAYS,
         _ => false,
     }
@@ -2353,6 +2384,8 @@ impl RtScene {
             lights: [0.0, 1.0, crate::sky::FRAME_LIGHT_CAP as f32, 0.0],
             changes: Default::default(),
             lamps: [1.0, 0.0, 0.0, 0.0],
+            openings_n: [0.0; 4],
+            openings: Default::default(),
         };
         let water_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rt-water-params"),
@@ -2491,6 +2524,7 @@ impl RtScene {
                 spatial: SpatialGrid::default(),
                 built_set: HashSet::new(),
                 far_city: Default::default(),
+                windows: Default::default(),
                 history_owners: None,
                 table: RangeAlloc::new(entries),
                 instances: vec![],
@@ -3033,15 +3067,25 @@ impl RtScene {
         self.queue.write_buffer(&self.water_buf, 0, bytemuck::bytes_of(&params));
     }
 
+    /// (`--room-window-rays`) How many openings the shaders have now.
+    pub(crate) fn openings(&self) -> u32 {
+        self.state.lock().unwrap().water_params.openings_n[0] as u32
+    }
+
     /// What a lamp's face gives off this hour over the day's (sky.rs `lamp_face_gain`), for mirrors.
     pub fn sync_lamp_faces(&self, gain: f32) {
-        let once = crate::lamps_once::value() as f32;
+        let lamps = [gain, crate::lamps_once::card_word(), (crate::rooms_traced_light::bits() + crate::thin_cloth::card_word() + crate::ray_turf::card_word()) as f32, (crate::room_bounce_mean::card_word() + crate::room_light_frames::card_word() + crate::room_smooth::card_word()) as f32];
         let mut st = self.state.lock().unwrap();
-        if st.water_params.lamps[0] != gain || st.water_params.lamps[1] != once {
-            st.water_params.lamps[0] = gain;
-            st.water_params.lamps[1] = once;
+        if st.water_params.lamps != lamps {
+            st.water_params.lamps = lamps;
             let at = std::mem::offset_of!(RtWaterParams, lamps) as u64;
             self.queue.write_buffer(&self.water_buf, at, bytemuck::bytes_of(&st.water_params.lamps));
+        }
+        let (n, openings) = crate::room_window_rays::uniform();
+        if (st.water_params.openings_n, st.water_params.openings) != (n, openings) {
+            (st.water_params.openings_n, st.water_params.openings) = (n, openings);
+            let at = std::mem::offset_of!(RtWaterParams, openings_n);
+            self.queue.write_buffer(&self.water_buf, at as u64, &bytemuck::bytes_of(&st.water_params)[at..]);
         }
     }
 
@@ -3625,11 +3669,17 @@ impl RtScene {
         }
     }
 
+    /// (`--mirrored-windows`) Which buildings the geometries of `key` are, before they are added.
+    pub(crate) fn set_windows(&self, key: RtKey, rows: Vec<((u32, u32), crate::mirrored_windows::Row)>) {
+        self.state.lock().unwrap().windows.set(key, rows);
+    }
+
     /// Forget a source (its BLAS leaves the TLAS at the next encode).
     pub fn remove(&self, key: RtKey) {
         let mut st = self.state.lock().unwrap();
         if let Some(old) = st.entries.remove(&key) {
             Self::retire(&mut st, key, old);
+            st.windows.forget(key);
             if let Some(cache) = &self.surface_cache {
                 cache.register(&self.queue, key, None);
             }
@@ -4121,6 +4171,7 @@ impl RtScene {
                 continue;
             }
             let geos = st.far_city.entries(*k, st.entries[k].geoms.iter().map(|g| [g.base_vertex, g.first_index, g.material, g.kind]).collect());
+            let geos = st.windows.entries(*k, geos);
             let n = geos.len() as u32;
             let Some(at) = st.table.alloc(n) else {
                 tables.push(None);
@@ -5002,6 +5053,8 @@ const RT_PASS_GI: bool = false;
             lights: [1.0, 1.0, 1024.0, 1.0],
             changes: [[[8.0, 9.0, 10.0, 0.0], [11.0, 12.0, 13.0, 0.0]]; 4],
             lamps: [1.0, 0.0, 0.0, 0.0],
+            openings_n: [0.0; 4],
+            openings: Default::default(),
         };
         let original = params;
         let clearance = 0.05 * crate::radiance_cache::CASCADE_SPACING[0];
@@ -5674,8 +5727,11 @@ const RT_PASS_GI: bool = false;
                         .unwrap_or_else(|e| panic!("{name} validate ({f:?}): {e:#}"));
                     if name == "rt_shadow_probe" {
                         let (_, ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("RtWaterParams")).expect("RtWaterParams");
-                        let wgpu::naga::TypeInner::Struct { span, .. } = ty.inner else { panic!("RtWaterParams") };
-                        assert_eq!(span as usize, std::mem::size_of::<RtWaterParams>(), "RtWaterParams span");
+                        let wgpu::naga::TypeInner::Struct { span, members } = &ty.inner else { panic!("RtWaterParams") };
+                        // `--room-window-rays` alone adds the rooms' openings at the end (its own tests read those).
+                        let openings = members.iter().any(|m| m.name.as_deref() == Some("openings"));
+                        let whole = if openings { std::mem::size_of::<RtWaterParams>() } else { water_params_layout().0 };
+                        assert_eq!(*span as usize, whole, "RtWaterParams span");
                         let (_, lt_ty) = m.types.iter().find(|(_, t)| t.name.as_deref() == Some("RtLocalLight")).expect("RtLocalLight");
                         let wgpu::naga::TypeInner::Struct { span: lt_span, .. } = lt_ty.inner else { panic!("RtLocalLight") };
                         assert_eq!(lt_span as usize, 64, "RtLocalLight must match SkyLight 64 B layout");

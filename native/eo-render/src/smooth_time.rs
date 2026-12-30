@@ -24,6 +24,14 @@ use eo_sky::SkyTerms;
 use eo_sky::frame::FrameOptions;
 use std::sync::{Arc, Mutex};
 
+/// (eo-app `--clip`, `hour_end`) The hour `t` seconds into a move of `seconds` from `start` to
+/// `end`: a minimum-jerk ease, so the light starts and stops moving without a step. The clock is
+/// not wrapped here (`set_time_of_day_smooth` wraps it), so `end` past 24 runs over midnight.
+pub fn eased_hour(start: f64, end: f64, t: f64, seconds: f64) -> f64 {
+    let x = (t / seconds.max(1e-6)).clamp(0.0, 1.0);
+    start + (end - start) * x * x * x * (x * (6.0 * x - 15.0) + 10.0)
+}
+
 /// Clock time between two keyframes: one clock minute.
 pub const KEY_INTERVAL_H: f64 = 1.0 / 60.0;
 /// Keyframes in a day (the index wraps with the hour).
@@ -358,5 +366,24 @@ mod tests {
         for (i, (x, y)) in a.iter().zip(&b).enumerate().filter(|(i, _)| !(sun..sun + 3).contains(i)) {
             assert!((x - y).abs() <= 1e-6 * x.abs().max(1e-3), "number {i}: {x} vs {y}");
         }
+    }
+}
+
+#[cfg(test)]
+mod eased_hour_tests {
+    use super::eased_hour;
+
+    #[test]
+    fn a_clips_hour_eases_from_start_to_end() {
+        let at = |t: f64| eased_hour(18.95, 19.45, t, 4.0);
+        assert_eq!(at(-1.0), 18.95);
+        assert_eq!(at(0.0), 18.95);
+        assert!((at(2.0) - 19.2).abs() < 1e-9);
+        assert_eq!(at(4.0), 19.45);
+        assert_eq!(at(9.0), 19.45);
+        // slow at the ends, quickest in the middle
+        assert!(at(0.4) - at(0.0) < (at(2.2) - at(1.8)) / 3.0);
+        // over midnight
+        assert!((eased_hour(23.5, 24.5, 1.0, 2.0) - 24.0).abs() < 1e-9);
     }
 }

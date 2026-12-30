@@ -1,4 +1,4 @@
-Reference 02 is an optional, locally cooked test character. Only the
+Reference 02 is an optional, privately cooked MetaHuman reference. Only the
 provenance and verification data in metahuman-actor-manifest.json belong
 in Git. The game and setup-assets.py never download this pack.
 
@@ -30,8 +30,8 @@ output, the cooker's scripts/metahuman directory and its full revision.
     python3 native/tools/metahuman_manifest.py --pack DIR \
         --inventory INVENTORY.json --cooker SCRIPTS_DIR --revision COMMIT
 
-For the supervised game use --human-generator --human-body
---metahuman-actor DIR. Use --strand-hair --strand-depth-order
---people-eye-chart --people-inset-shadows for the close-up comparison.
+The native game discovers the default pack when present. Use --play-look
+--metahuman-actor DIR to require an explicit pack. Add --metahuman-fit DIR
+for a separate matching fit pack and --people-portrait for close detail.
 Confirm the loaded SHA-256 and the live pose via the actor diagnostics
-described in native/README.md. The ordinary cast remains the default.
+described in native/README.md.

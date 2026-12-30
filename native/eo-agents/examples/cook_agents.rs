@@ -5,15 +5,16 @@
 //! `--gltf-maps` cooks the vehicles' glTF materials and maps (`--car-detail`: the far bodies);
 //! `--replace PATH_IN_TREE=FILE` cooks FILE in place of a vehicle file (never cached).
 
+mod characters;
+
 use anyhow::{Context, Result, bail, ensure};
 use eo_agents::catalog::AgentsJs;
 use eo_agents::feed::player_body;
-use eo_agents::library::{CookOptions, Library, PeopleSource};
-use eo_agents::test_characters::Selection;
+use eo_agents::library::{CookOptions, Library};
 use eo_agents::{LODS, NO_MESH};
 use eo_sim::consts::{PRESENTED_LENGTH, PRESENTED_WIDTH};
 use eo_sim::output::{KIND_BUS, KIND_SEDAN, KIND_TAXI, KIND_TRUCK};
-use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
+use glam::{Vec2, Vec3, Vec3Swizzles};
 use serde_json::{Value, json};
 
 fn mesh_bounds(lib: &Library, model: u32, lod: usize, scale: f32) -> Option<(Vec3, Vec3)> {
@@ -65,13 +66,8 @@ fn model_measurements(
 }
 
 fn scale_report(lib: &Library) -> Result<()> {
-    let avatar = if let Some(player) = &lib.test_player {
-        player.instance([0.0; 3], Quat::IDENTITY)
-    } else {
-        player_body(lib, [0.0; 3], 0.0, 0.0, 0.0, 0.0).context(
-            "scale report requires the playable avatar; install the people asset set or pass --test-character",
-        )?
-    };
+    let avatar = player_body(lib, [0.0; 3], 0.0, 0.0, 0.0, 0.0)
+        .context("scale report requires an installed MetaHuman actor or resident collection")?;
     let (min, max) = mesh_bounds(lib, avatar.model, 0, avatar.scale)
         .context("playable avatar has no indexed near mesh")?;
     let height = max.y - min.y;
@@ -140,7 +136,6 @@ fn main() -> Result<()> {
     let mut cache = Some(eo_assets::default_cache_dir());
     let mut opts = CookOptions::default();
     let mut measure = false;
-    let mut test_character = None;
     let mut replaced = std::collections::BTreeMap::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -153,24 +148,12 @@ fn main() -> Result<()> {
                 let (rel, file) = pair.split_once('=').context("--replace takes PATH_IN_TREE=FILE")?;
                 replaced.insert(rel.to_string(), std::path::PathBuf::from(file));
             }
-            "--test-character" => {
-                test_character = Some(
-                    args.next()
-                        .context("--test-character requires an avatar ID")?,
-                )
-            }
             _ => bail!("unknown argument {arg}"),
         }
     }
-    ensure!(
-        measure || test_character.is_none(),
-        "--test-character requires --scale-report"
-    );
-    let people = PeopleSource::from_env();
-    let mut lib = Library::load_replacing(&paths.repo_root, cache.as_deref(), &people, opts, &replaced)?;
-    if let Some(id) = test_character {
-        lib.install_test_player(&Selection::from_env(id, None)?)?;
-    }
+    let packs = characters::Packs::discover(&paths.repo_root)?;
+    let lib = Library::load_replacing(&paths.repo_root, cache.as_deref(), &packs.source(), opts, &replaced)?;
+    let lib = packs.attach(lib)?;
     if measure {
         return scale_report(&lib);
     }

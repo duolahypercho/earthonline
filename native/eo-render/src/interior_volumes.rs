@@ -132,6 +132,33 @@ pub(crate) fn interior_bounds(active: &[InteriorVolume]) -> InteriorBounds {
     rows
 }
 
+/// How far past a room's side to look for what stands there, m.
+const PAST_M: f32 = 0.3;
+/// What rounding leaves between two pieces that meet, m.
+const SEAM_M: f32 = 0.005;
+
+/// The height over a floor that every standing eye is under, m.
+const UNDER_CEILING_M: f32 = 2.2;
+
+/// How far inside the rooms the eye stands, for all that follows the camera indoors (the meter, the
+/// shadows' lift, the white): 0 in none. No step on any way in: a step in from an open side, and
+/// where the eye is under a street (`street`: its height there) down from the top of the highest
+/// room, which the stairs come in by.
+pub fn eye_share(rooms: &[InteriorVolume], eye: [f32; 3], street: Option<f32>) -> f32 {
+    let from_above = |v: &InteriorVolume| street.is_some_and(|y| v.y_bounds_flags[1] < y) && ![0.1, 0.6].iter().any(|up| {
+        let p = [eye[0], v.y_bounds_flags[1] + up, eye[2]];
+        rooms.iter().any(|r| r.contains(p))
+    });
+    // (pieces of one deck end to end: from one into the next is no way out)
+    let share = |(i, v): (usize, &InteriorVolume)| {
+        match v.share_by(eye, |p| rooms.iter().enumerate().any(|(k, r)| k != i && r.contains(p))) {
+            s if s > 0.0 && from_above(v) => s * v.from_above(eye),
+            s => s,
+        }
+    };
+    rooms.iter().enumerate().map(share).fold(0.0, f32::max)
+}
+
 impl InteriorVolume {
     /// Build an oriented interior volume from a ground-floor origin and basis vectors
     /// (`across_xz`, `back_xz`: world XZ per local metre), local extent `[width_x, depth_z]`,
@@ -255,7 +282,7 @@ impl InteriorVolume {
     pub(crate) fn for_lighting(mut self, enclosed: bool) -> Self {
         // Off restores the original canopy record. Only legacy roof-only
         // records infer a sealed box from an exactly opaque roof.
-        if !enclosed && (self.portal_rect[2] as u32 & IV_ROOF_SIDES) != 0 {
+        if !enclosed && (self.portal_rect[2] as u32 & IV_ROOF_SIDES) != 0 && (self.portal_rect[2] as u32 & IV_PORTAL_TRANSLUCENT_ROOF) != 0 {
             self.portal_rect[2] = IV_PORTAL_TRANSLUCENT_ROOF as f32;
         }
         let both = IV_SEAL_SKY | IV_SEAL_SUN;
@@ -274,7 +301,9 @@ impl InteriorVolume {
     }
 
     pub fn with_ambient_floor(mut self, rgb: [f32; 3], base_irrad: f32) -> Self {
-        self.ambient_floor = [rgb[0], rgb[1], rgb[2], base_irrad];
+        // (`--true-sources`) no light under the lamps': true_sources_rooms.rs
+        let base = if crate::true_sources_rooms::on() { 0.0 } else { base_irrad };
+        self.ambient_floor = [rgb[0], rgb[1], rgb[2], base];
         self
     }
 
@@ -324,17 +353,109 @@ impl InteriorVolume {
     /// (`--indoor-meter`) How far the camera's meter takes the light in here for the street's: 0
     /// outside, 1 from a step in from every open side.
     pub fn meter_share(&self, eye: [f32; 3]) -> f32 {
-        if !self.contains(eye) {
+        self.share_by(eye, |_| false)
+    }
+
+    /// The same, where `goes_on` says of a point past one of the open sides whether it is covered too.
+    fn share_by(&self, eye: [f32; 3], goes_on: impl Fn([f32; 3]) -> bool) -> f32 {
+        let [x, z] = self.world_to_local([eye[0], eye[2]]);
+        let [floor, top, ..] = self.y_bounds_flags;
+        let [.., w, d] = self.origin_extent;
+        // (a hair over the sides: two pieces end to end leave no gap between them)
+        let on = |at: f32, end: f32| (-SEAM_M..=end + SEAM_M).contains(&at);
+        if !on(x, w) || !on(z, d) || !(floor..=top).contains(&eye[1]) {
             return 0.0;
         }
+        let (open, step) = self.ways_out();
+        [(IV_PORTAL_FRONT, z, [x, -PAST_M]), (IV_PORTAL_BACK, d - z, [x, d + PAST_M]), (IV_PORTAL_LEFT, x, [-PAST_M, z]), (IV_PORTAL_RIGHT, w - x, [w + PAST_M, z])]
+            .into_iter()
+            .filter(|(side, m, past)| open & side != 0 && *m < step && !self.to_world(*past).is_some_and(|[x, z]| goes_on([x, eye[1], z])))
+            .map(|(_, m, _)| eo_look::math::smoothstep(0.0, f64::from(step), f64::from(m)) as f32)
+            .fold(1.0, f32::min)
+    }
+
+    /// The open sides, and over how many metres in from one the street turns into the room.
+    fn ways_out(&self) -> (u32, f32) {
+        let declared = self.portal_rect[2].max(0.0).round() as u32 & IV_SIDES;
+        if declared != 0 || self.walled() {
+            return (declared, crate::indoor_meter::STEP_M);
+        }
+        // An arcade, a canopy, a deck under a deck: no wall and no door, so every side is a way out,
+        // and one is in it as far as its light is (`weight_for`'s fade).
+        let [.., w, d] = self.origin_extent;
+        (IV_SIDES, self.y_bounds_flags[3].max(crate::indoor_meter::STEP_M).min(w.min(d) * 0.25))
+    }
+
+    /// Local `(lx, lz)` to world XZ: the inverse of `inv_basis`.
+    fn to_world(&self, [lx, lz]: [f32; 2]) -> Option<[f32; 2]> {
+        let [a, b, c, e] = self.inv_basis;
+        let det = a * e - b * c;
+        (det.abs() >= 1e-9).then(|| [self.origin_extent[0] + (e * lx - b * lz) / det, self.origin_extent[1] + (a * lz - c * lx) / det])
+    }
+
+    /// Whether walls close it all round and light and eye leave it by none: both seals whole, no side
+    /// declared open, no roof that lets light in (a station's level).
+    fn walled(&self) -> bool {
+        let both = IV_SEAL_SUN | IV_SEAL_SKY;
+        self.portal_rect[2].max(0.0).round() as u32 == 0 && self.flags() & both == both
+    }
+
+    /// How far down from its top an eye has come in, 0..1: by a stair through the ceiling one is in
+    /// the room only by and by. All of it at a standing eye's height, however low the room.
+    fn from_above(&self, eye: [f32; 3]) -> f32 {
+        let [floor, top, ..] = self.y_bounds_flags;
+        let way = (top - floor - UNDER_CEILING_M).max(0.05);
+        eo_look::math::smoothstep(0.0, f64::from(way), f64::from(top - eye[1])) as f32
+    }
+
+    /// (`--room-exposure`) 0..1: how far an eye at a door is looking into this room: its nearest
+    /// wall within reach (all of it at 2.5 m, none from 6 m) and in the middle of the frame (all
+    /// within 12 deg of `forward`, none past 35). In the room the eye's share counts (the caller takes
+    /// this for what is left of it), so inside an open side it goes on without a step, and past that
+    /// it is none.
+    pub fn doorway_weight(&self, eye: [f32; 3], forward: [f32; 3]) -> f32 {
+        use eo_look::math::smoothstep;
         let [x, z] = self.world_to_local([eye[0], eye[2]]);
         let [.., w, d] = self.origin_extent;
-        let open = self.portal_rect[2].max(0.0).round() as u32;
-        [(IV_PORTAL_FRONT, z), (IV_PORTAL_BACK, d - z), (IV_PORTAL_LEFT, x), (IV_PORTAL_RIGHT, w - x)]
-            .into_iter()
-            .filter(|(side, _)| open & side != 0)
-            .map(|(_, m)| eo_look::math::smoothstep(0.0, f64::from(crate::indoor_meter::STEP_M), f64::from(m)) as f32)
-            .fold(1.0, f32::min)
+        let [floor, top, ..] = self.y_bounds_flags;
+        // over its ceiling there is no door to look in at
+        if w <= 0.0 || d <= 0.0 || (eye[1] > top && (0.0..=w).contains(&x) && (0.0..=d).contains(&z)) {
+            return 0.0;
+        }
+        let (open, step) = self.ways_out();
+        // how the way in goes, across and back: off the wall one stands before, or in from the open
+        // side one has come through
+        let off = [x.clamp(0.0, w) - x, z.clamp(0.0, d) - z];
+        let gap = off[0].hypot(off[1]);
+        let way = if gap > 0.0 {
+            [off[0] / gap, off[1] / gap]
+        } else {
+            let came = [(IV_PORTAL_FRONT, z, [0.0, 1.0]), (IV_PORTAL_BACK, d - z, [0.0, -1.0]), (IV_PORTAL_LEFT, x, [1.0, 0.0]), (IV_PORTAL_RIGHT, w - x, [-1.0, 0.0])]
+                .into_iter()
+                .filter(|(side, m, _)| open & side != 0 && *m < step)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            match came {
+                Some((_, _, way)) => way,
+                None => return 0.0,
+            }
+        };
+        let up = eye[1].clamp(floor, top) - eye[1];
+        let dist = gap.hypot(up);
+        if dist >= 6.0 {
+            return 0.0;
+        }
+        // From afar one looks at the wall's nearest point. At the door that point says nothing (it was
+        // taken for "looking in" whichever way one looked, so the picture jumped on the way out): there
+        // it is the room beyond it.
+        let deep = (step + 1.0) * (1.0 - smoothstep(0.5, 2.0, f64::from(dist)) as f32);
+        let Some([px, pz]) = self.to_world([x + off[0] + way[0] * deep, z + off[1] + way[1] * deep]) else {
+            return 0.0;
+        };
+        let to = [px - eye[0], up, pz - eye[2]];
+        let len = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt().max(1e-6);
+        let facing = (to[0] * forward[0] + to[1] * forward[1] + to[2] * forward[2]) / len;
+        let near = 1.0 - smoothstep(2.5, 6.0, f64::from(dist));
+        (near * smoothstep(35f64.to_radians().cos(), 12f64.to_radians().cos(), f64::from(facing))) as f32
     }
 
     /// CPU mirror of `look_common.wgsl::iv_box_weight`.
@@ -476,10 +597,134 @@ pub fn create_buffer(device: &wgpu::Device) -> wgpu::Buffer {
     })
 }
 
+/// `interior_volumes.wgsl` `iv_sealed_holds`, mirrored.
+#[cfg(test)]
+fn sealed_holds(v: &InteriorVolume, p: [f32; 3], m: f32) -> bool {
+    let (yb, oe, ib) = (v.y_bounds_flags, v.origin_extent, v.inv_basis);
+    if p[1] < yb[0] - m.max(0.05) || p[1] > yb[1] + m + 0.1 || (yb[2].max(0.0).round() as u32 & IV_SEAL_SKY) == 0 {
+        return false;
+    }
+    let d = [p[0] - oe[0], p[2] - oe[1]];
+    let q = [d[0] * ib[0] + d[1] * ib[1], d[0] * ib[2] + d[1] * ib[3]];
+    oe[2] > 0.0 && oe[3] > 0.0 && q[0] >= -m && q[1] >= -m && q[0] <= oe[2] + m && q[1] <= oe[3] + m
+}
+
+/// `iv_through_opening`, mirrored (`IV_ROOM_BASE` is room_base.rs's).
+#[cfg(test)]
+fn through_opening(v: &InteriorVolume, a: [f32; 3], b: [f32; 3]) -> bool {
+    let (yb, oe, ib) = (v.y_bounds_flags, v.origin_extent, v.inv_basis);
+    if yb[2].max(0.0).round() as u32 & crate::room_base::IV_ROOM_BASE == 0 {
+        return false;
+    }
+    let local = |p: [f32; 3]| {
+        let d = [p[0] - oe[0], p[2] - oe[1]];
+        [d[0] * ib[0] + d[1] * ib[1], p[1], d[0] * ib[2] + d[1] * ib[3]]
+    };
+    let (p, q) = (local(a), local(b));
+    let d: [f32; 3] = std::array::from_fn(|k| q[k] - p[k]);
+    let (lo, hi) = ([0.0, yb[0], 0.0], [oe[2], yb[1], oe[3]]);
+    let t: [f32; 3] = std::array::from_fn(|k| if d[k].abs() > 1e-6 { ((if d[k] > 0.0 { hi[k] } else { lo[k] }) - p[k]) / d[k] } else { 2.0 });
+    let out = t[0].min(t[1]).min(t[2]);
+    if out > 1.0 || t[1] <= t[0].min(t[2]) {
+        return false;
+    }
+    let side = if t[2] < t[0] { usize::from(d[2] > 0.0) } else { 2 + usize::from(d[0] > 0.0) };
+    if v.portal_rect[2].max(0.0).round() as u32 & (1 << side) == 0 {
+        return false;
+    }
+    let hit: [f32; 3] = std::array::from_fn(|k| p[k] + d[k] * out.max(0.0));
+    let (span, tall) = (v.haze_params[side] as u32, v.probe_box_max[3] as u32);
+    let along = if side >= 2 { hit[2] / oe[3] } else { hit[0] / oe[2] };
+    let up = (hit[1] - yb[0]) / (yb[1] - yb[0]).max(0.01);
+    along >= (span >> 12) as f32 / 4095.0 && along <= (span & 4095) as f32 / 4095.0
+        && up >= (tall >> 12) as f32 / 4095.0 && up <= (tall & 4095) as f32 / 4095.0
+}
+
+/// `iv_lamp_shares`, mirrored: does `lamp` light a surface at `p`?
+#[cfg(test)]
+pub(crate) fn lamp_shares_space(all: &[InteriorVolume], p: [f32; 3], lamp: [f32; 3], practical: bool) -> bool {
+    let at = |q| all.iter().find(|v| sealed_holds(v, q, 0.05));
+    let same = |a: &InteriorVolume, b: &InteriorVolume| a.probe_box_min[..3] == b.probe_box_min[..3] && a.probe_box_max[..3] == b.probe_box_max[..3];
+    let Some(room) = at(p) else {
+        return !practical || at(lamp).is_none_or(|from| through_opening(from, lamp, p));
+    };
+    all.iter().any(|v| sealed_holds(v, lamp, 0.1) && (same(room, v) || sealed_holds(v, p, 0.05)))
+        || (through_opening(room, p, lamp) && at(lamp).is_none_or(|from| through_opening(from, lamp, p)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use wgpu::naga;
+
+    /// Two sealed 4 x 4 x 2.6 m rooms with a 0.6 m party wall: no lamp crosses a wall.
+    #[test]
+    fn a_lamp_lights_only_its_own_space_through_walls() {
+        let room = |x: f32| InteriorVolume {
+            origin_extent: [x, 0.0, 4.0, 4.0],
+            inv_basis: [1.0, 0.0, 0.0, 1.0],
+            y_bounds_flags: [0.0, 2.6, (IV_SEAL_SUN | IV_SEAL_SKY) as f32, 0.5],
+            probe_box_min: [x, 0.0, 0.0, -1.0],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        let all = [room(0.0), room(4.6)];
+        let floor = [2.0, 0.0, 2.0];
+        let (street, own, porch) = ([2.0, 2.0, -2.0], [2.0, 2.5, 2.0], [2.0, 2.2, -0.15]);
+        assert!(!lamp_shares_space(&all, floor, street, false), "a street lamp 2 m outside gives 0");
+        assert!(!lamp_shares_space(&all, floor, porch, true), "nor a porch lamp");
+        assert!(lamp_shares_space(&all, floor, own, true));
+        assert!(!lamp_shares_space(&all, [4.6, 1.2, 2.0], own, true), "0 on the neighbour's wall");
+        let pavement = [2.0, 0.0, -1.0];
+        assert!(!lamp_shares_space(&all, pavement, own, true), "a room fitting stays in");
+        assert!(lamp_shares_space(&all, pavement, porch, true));
+        assert!(lamp_shares_space(&all, pavement, street, false));
+        let shader = crate::wgsl!("sky_light.wgsl");
+        assert!(shader.contains("!iv_lamp_shares(lamp_room, lamp_parts, lamp_air, li.pos,"));
+    }
+
+    /// The rooms' boxes are read after a lamp's cheap tests, and a surface asks for its room's parts
+    /// once, not once a lamp: 30 boxes and 64 lamps a pixel took a station hall to 260 ms a frame.
+    #[test]
+    fn a_lamp_loop_reads_the_rooms_boxes_last_and_the_parts_once() {
+        const { assert!(MAX_INTERIOR_VOLUMES <= 32) }; // a bit each
+        let s = crate::wgsl!("sky_light.wgsl");
+        let at = |t: &str| s.find(t).unwrap_or_else(|| panic!("{t}"));
+        let gate = at("!iv_lamp_shares(lamp_room, lamp_parts,");
+        assert!(at("if (d2_raw >= r_max * r_max) {") < gate && at("if (!is_neon && dot(n, d) <= 0.0) {") < gate);
+        assert_eq!(s.matches("iv_room_parts(").count(), 1);
+        let shader = crate::wgsl!("interior_volumes.wgsl");
+        let body = shader.split("fn iv_lamp_shares(").nth(1).unwrap().split("\n}").next().unwrap();
+        assert!(!body.contains("iv_count()") && !body.contains("iv_same_room("), "no walk over every box a lamp");
+    }
+
+    /// A wall on the edge of its room's box: rounding alone (a tenth of a millimetre) must not decide
+    /// whose lamp lights a pixel. The air before the wall has one answer, the wall itself has two.
+    #[test]
+    fn a_wall_on_a_rooms_edge_has_one_answer_for_every_pixel() {
+        let shader = crate::wgsl!("interior_volumes.wgsl");
+        let step: f32 = shader.split("const IV_AIR_M: f32 = ").nth(1).unwrap().split(';').next().unwrap().parse().unwrap();
+        assert!(crate::wgsl!("sky_light.wgsl").contains("let lamp_air = iv_air(world, n);"));
+        let room = |x: f32| InteriorVolume {
+            origin_extent: [x, 0.0, 4.0, 4.0],
+            inv_basis: [1.0, 0.0, 0.0, 1.0],
+            y_bounds_flags: [0.0, 2.6, (IV_SEAL_SUN | IV_SEAL_SKY) as f32, 0.5],
+            probe_box_min: [x, 0.0, 0.0, -1.0],
+            ..bytemuck::Zeroable::zeroed()
+        };
+        // two homes with a 0.1 m party wall: the second's side of it, and its outer wall's inner side
+        let all = [room(0.0), room(4.1)];
+        let (next, street) = ([2.0, 2.4, 2.0], [12.0, 6.0, 2.0]);
+        let answers = |x: f32, n: f32, off: f32, lamp| {
+            (-20..=20).map(|k| lamp_shares_space(&all, [x + k as f32 * 1e-4 + n * off, 1.2, 2.0], lamp, false)).collect::<Vec<_>>()
+        };
+        // the drawn wall stands up to the box's margin off the box
+        for drawn in [-0.05f32, 0.0, 0.05] {
+            assert!(answers(4.1 + drawn, 1.0, step, next).iter().all(|&lit| !lit), "party wall {drawn}");
+            assert!(answers(8.1 + drawn, -1.0, step, street).iter().all(|&lit| !lit), "outer wall {drawn}");
+        }
+        let bare = answers(8.15, -1.0, 0.0, street);
+        assert!(bare.contains(&true) && bare.contains(&false), "the fault, without the step");
+    }
 
     #[test]
     fn interior_bounds_cover_rotated_rooms_and_fade_at_every_active_count() {

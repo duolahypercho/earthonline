@@ -264,6 +264,7 @@ fn check_ambient_walker(world: &World, at: DVec2, along: DVec2, slab: &eo_agents
     let mut library = eo_agents::library::Library::default();
     library.models.push(Default::default());
     library.meta.people_models.push(0);
+    library.meta.player_model = u32::MAX;
     let ground = Ground::Street(world.street.as_ref().unwrap().world.clone());
     let mut feeder = Feeder::new(Arc::new(library), ground, None, 17).unwrap();
     feeder.decks = crate::agents::walker_decks(world, false);

@@ -50,15 +50,16 @@ impl Selection {
 }
 
 fn switch(arg: &str) -> Option<(u32, bool)> {
+    match arg {
+        "--light-transport" => return Some((ALL, true)),
+        "--no-light-transport" => return Some((ALL, false)),
+        _ => {}
+    }
     let name = arg.strip_prefix("--")?;
     let (name, on) = name
         .strip_prefix("no-")
         .map_or((name, true), |n| (n, false));
-    let bits = if name == "light-transport" {
-        ALL
-    } else {
-        1 << FEATURES.iter().position(|&f| f == name)?
-    };
+    let bits = 1 << FEATURES.iter().position(|&f| f == name)?;
     Some((bits, on))
 }
 
@@ -82,6 +83,13 @@ pub(crate) struct Plan {
     mask: u32,
     fast: bool,
     per_view: bool,
+}
+
+/// Read the same per-feature mask that specializes the light transport shader.
+pub fn launch_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> {
+    let plan = Plan::parse(args);
+    FEATURES.into_iter().enumerate().map(move |(i, name)| (name, plan.mask & (1 << i) != 0))
+        .chain([("light-transport", plan.mask == ALL), ("transport-fast", plan.fast)])
 }
 
 impl Plan {
@@ -190,6 +198,7 @@ struct Frame { size: vec4u, fade: vec4f, fwd: vec4f }
 const rt = Frame(vec4u(43, 39, 86, 78), vec4f(0.,0.,32.,0.25), vec4f(0.,0.,1.,0.));
 struct Camera { inv_view_proj: mat4x4f }
 const look = Camera(mat4x4f(vec4f(1.,0.,0.,0.), vec4f(0.,1.,0.,0.), vec4f(0.,0.,1.,0.), vec4f(0.,0.,0.,1.)));
+const TRUE_SOURCES = false;
 const RT_NONE = -1.;
 const RT_LUMA_SIGMA = 4.;
 const RT_LUMA_FLOOR = 0.1;

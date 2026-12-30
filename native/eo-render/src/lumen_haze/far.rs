@@ -9,7 +9,7 @@ pub(super) fn fog(text: &mut String) {
     swap(
         text,
         "        lf_state[0] = skyu.flags.y;\n",
-        "        lf_state[0] = skyu.flags.y;\n        lf_state[4] = bitcast<u32>(lhz_haze(vec3f(0.)) * lhz.parts.y);\n",
+        "        lf_state[0] = skyu.flags.y;\n        lf_state[4] = bitcast<u32>(lhz_haze(vec3f(0.)) * lhz.parts.y);\n        // (natural_sky.rs `far_haze_cut`: with no marine bank, less of the clear day's share)\n        if (lhz.parts.w > 0. && skyu.cloud3.x <= .0002) { lf_state[4] = bitcast<u32>(bitcast<f32>(lf_state[4]) * (1. - lhz.parts.w * min(lhz.v.y / max(lhz_ground(), 1e-9), 1.))); }\n",
     );
 }
 

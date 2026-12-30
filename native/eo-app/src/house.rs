@@ -319,7 +319,8 @@ impl Finishes {
         } else {
             None
         };
-        let floor_reflections = if args.house_floor_reflections && args.interior_lighting && photo && furniture && patina {
+        // (a room of traced light holds no captured floor: rooms_traced_light.rs)
+        let floor_reflections = if args.house_floor_reflections && !eo_render::rooms_traced_light::asked() && args.interior_lighting && photo && furniture && patina {
             Some(oak::floor_reflections(root, &dining_dir, &manifest.house_sha256)?)
         } else { None };
         let dining_camera_exposure = if meter_enabled && args.look.blender_camera {
@@ -1231,6 +1232,118 @@ impl House {
     }
     const ROOM_MIN: Vec3 = Vec3::new(0.14, -0.08, 0.50);
     const ROOM_MAX: Vec3 = Vec3::new(6.86, 9.88, 12.86);
+
+    /// (`--rooms-by-traced-light`) The house as one interior volume, open front and back to the
+    /// sky by its glass, with no fixed light: the room rules of the traced light then hold here.
+    pub fn interior_volume(&self) -> Option<eo_render::interior_volumes::InteriorVolume> {
+        use eo_render::interior_volumes::{IV_MICRO_AO, IV_PORTAL_BACK, IV_PORTAL_FRONT, IV_SEAL_SKY, InteriorVolume};
+        let (lo, hi) = (Self::ROOM_MIN, Self::ROOM_MAX);
+        let (w, d) = (self.across.length(), self.back.length());
+        let o = self.point(f64::from(lo.x), 0.0, f64::from(lo.z));
+        let across = self.across / w;
+        let back = self.back / d;
+        let width = f64::from(hi.x - lo.x) * w;
+        if eo_render::room_base::asked() {
+            // the model's own glass says where its walls are cut
+            return self.room_spec().with_openings(&self.glass_triangles()).volume(None);
+        }
+        let volume = InteriorVolume::from_basis(
+            [o.x, o.z],
+            [across.x, across.y],
+            [back.x, back.y],
+            [width, f64::from(hi.z - lo.z) * d],
+            self.floor + f64::from(lo.y) * self.height_scale,
+            self.floor + f64::from(hi.y) * self.height_scale,
+            IV_SEAL_SKY | IV_MICRO_AO,
+        )?;
+        Some(volume.with_portal(0.0, width as f32, IV_PORTAL_FRONT | IV_PORTAL_BACK, 3.5))
+    }
+
+    /// The house as a box of `--interior-light`, before its glass is read.
+    fn room_spec(&self) -> eo_render::room_base::RoomSpec {
+        let (lo, hi) = (Self::ROOM_MIN, Self::ROOM_MAX);
+        let (w, d) = (self.across.length(), self.back.length());
+        let o = self.point(f64::from(lo.x), 0.0, f64::from(lo.z));
+        let across = self.across / w;
+        let back = self.back / d;
+        let width = f64::from(hi.x - lo.x) * w;
+        eo_render::room_base::RoomSpec {
+            origin: [o.x, o.z],
+            across: [across.x, across.y],
+            back: [back.x, back.y],
+            size: [width, f64::from(hi.z - lo.z) * d],
+            floor: self.floor + f64::from(lo.y) * self.height_scale,
+            top: self.floor + f64::from(hi.y) * self.height_scale,
+            open: eo_render::interior_volumes::IV_PORTAL_FRONT | eo_render::interior_volumes::IV_PORTAL_BACK,
+            doorway: [0.0, width],
+            reach: 3.5,
+            ..Default::default()
+        }
+    }
+
+    /// Its windows, a storey each, for the rays aimed at them (`--room-window-rays`).
+    pub fn window_openings(&self) -> Vec<eo_render::room_window_rays::Opening> {
+        let at = |units: f64| self.floor + units * self.height_scale;
+        let storeys = [[at(-0.08), at(10. / 3.)], [at(10. / 3.), at(20. / 3.)], [at(20. / 3.), at(9.88)]];
+        eo_render::room_window_rays::of_walls(&self.room_spec(), &self.glass_triangles(), &storeys)
+    }
+
+    /// The model's glass, a triangle at a time, in the world.
+    fn glass_triangles(&self) -> Vec<Vec<[f64; 3]>> {
+        self.model
+            .parts
+            .iter()
+            .filter(|part| self.model.materials[part.material as usize].name.starts_with("glass"))
+            .flat_map(|part| {
+                let first = part.first_index as usize;
+                self.model.indices[first..first + part.index_count as usize].chunks_exact(3)
+            })
+            .map(|t| t.iter().map(|&i| {
+                let p = self.model.positions[i as usize];
+                self.point(p[0].into(), p[1].into(), p[2].into()).to_array()
+            }).collect())
+            .collect()
+    }
+
+    /// (`--rooms-by-traced-light`) The house's lamps as real lights, from the fixtures its light was
+    /// baked with (fitted-room.provenance.json parcel places): 800 lm over the table, two 300 lm
+    /// range hood lamps over the counter, 450 lm at the porch; 2900 to 3000 K.
+    pub fn lamps(&self) -> Vec<eo_render::shop_lights::GpuShopLight> {
+        use eo_render::shop_lights::{INTERIOR_SHADE_KIND, INTERIOR_TUBE_Y_KIND, in_true_lux, interior_practical};
+        const SPHERE: f64 = 4.0 * std::f64::consts::PI;
+        const DOWN: [f64; 3] = [0.0, 0.0, -1.0];
+        const AIMED: [f64; 3] = [0.0, 1.0, 0.0];
+        // the pendant hangs where the drawn model has it: the fitted room's, or the first one
+        let hung = if self.fitted.is_some() { [3.102, 1.989, 6.522] } else { [2.512, 1.96, 6.97] };
+        let pendant = self.dining_lamp.map_or(hung, |l| [l[0], l[1], l[2]]);
+        let porch = self.porch_light.as_ref().map(|(lamp, _)| lamp.centre());
+        // place in the parcel, candela, kelvin, the glass's radius, how it is aimed
+        let mut list = vec![
+            (pendant, 800.0 / SPHERE, 2900.0, 0.08, DOWN),
+            ([0.472, 1.652, 9.741], 95.0, 3000.0, 0.03, AIMED),
+            ([0.481, 1.652, 9.359], 95.0, 3000.0, 0.03, AIMED),
+        ];
+        list.extend(porch.map(|p| (p, 450.0 / SPHERE, 2800.0, 0.07, DOWN)));
+        list.into_iter()
+            .map(|([x, y, z], candela, kelvin, radius, aim)| {
+                let at = self.point(x.into(), y.into(), z.into()).as_vec3().to_array();
+                // (`--interior-light`) its lamps as the other homes' are coloured
+                let colour = if eo_render::room_base::asked() {
+                    eo_render::room_base::lamp_colour(kelvin)
+                } else {
+                    eo_render::rooms::kelvin_to_linear(kelvin).map(|c| c as f32)
+                };
+                // the pendant hangs in a metal shade: its light leaves downward alone, and it casts
+                // the chairs' shadows
+                if [x, y, z] == pendant {
+                    let shade = in_true_lux(interior_practical(at, [0.0, -1.0, 0.0], colour, 0.0, 8.0, radius, INTERIOR_SHADE_KIND, true));
+                    return eo_render::room_base::fitting(shade, candela * SPHERE * eo_render::room_base::SHADE_OUT);
+                }
+                let light = in_true_lux(interior_practical(at, [0.0, -1.0, 0.0], colour, candela as f32, 8.0, radius, INTERIOR_TUBE_Y_KIND, false));
+                eo_render::bulb_light::bulb(light, aim, radius)
+            })
+            .collect()
+    }
 
     pub fn site_camera(&self) -> Option<eo_render::interior_meter::ExteriorCamera> {
         let mut camera = eo_render::interior_meter::ExteriorCamera::new(

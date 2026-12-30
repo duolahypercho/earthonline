@@ -380,7 +380,7 @@ pub(crate) fn composed(hemisphere: bool, own: &str) -> String {
     if features.dynamic_lighting && features.radiance_cache {
         body = format!("{}\n{}", crate::radiance_cache::sample_wgsl_at(3), body);
     }
-    crate::rt_scene::module_source(&body)
+    crate::mirrored_windows::opaque(crate::rt_scene::module_source(&body)) // (`--mirrored-windows`) what a mirrored window looks like
 }
 
 fn target(device: &wgpu::Device, label: &str, size: (u32, u32), format: wgpu::TextureFormat) -> wgpu::TextureView {
@@ -874,7 +874,8 @@ impl RtReflect {
                 })
                 .unwrap_or([0.0; 4]),
             prev_height,
-            params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, cfg.max_frames],
+            // (`--still-settle`) four times the frames: a still surface's agreeing light (rt_reflect.wgsl `rr_temporal`)
+            params: [cfg.origin_m, cfg.origin_per_m, cfg.hit_sky, cfg.max_frames * if crate::room_light_frames::still_settle() { 4.0 } else { 1.0 }],
             limits: [cfg.fade_start_m, cfg.fade_end_m, cfg.max_rough, cfg.clamp],
             sky_flags: [clouds_on, phys_on, beam, if glass_on { 1.0 } else { 0.0 }],
             atmo_gain,
@@ -1009,6 +1010,12 @@ pub(crate) fn reads_cells(source: &str) -> String {
         bounce = rc_sample_irradiance(o + h.t * d, h.n, -d);
     }
 ");
+    let no_cell = crate::rooms_traced_light::no_cell();
+    if !no_cell.is_empty() {
+        const AFTER: &str = "    let coverage = select(clamp(bounce.a, 0.0, 1.0), 0.0, (h.flags & RT_HF_WATER) != 0u);\n";
+        crate::rt_waves::swap(&mut s, AFTER, &format!("{no_cell}{AFTER}"));
+    }
+    crate::mirrored_windows::past_the_cells(&mut s);
     crate::rt_gi::lumen::hit_cache::hits_read_cells(&mut s, "rr.cam.xyz");
     s
 }

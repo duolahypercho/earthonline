@@ -910,6 +910,29 @@ fn rt_covered_hit(o: vec3f, d: vec3f, tmin: f32, tmax: f32, flags: u32) -> RayIn
     return rayQueryGetCommittedIntersection(&rq);
 }
 
+// sf:end
+// sf:end
+// sf:end
+// (`--true-sources`) The share of the sky a ray keeps through a single street tree's crown in leaf:
+// the mean of the measured beam's 1.3 to 5.3 % (canopy.rs `BEAM_TRANSMISSIVITY_IN_LEAF`, Konarska
+// et al. 2014). A ray that hit a crown (`flags`) and passes over every leaf face to the sky brings it.
+const RT_CROWN_SKY: f32 = 0.033;
+fn rt_crown_sky(o: vec3<f32>, d: vec3<f32>, reach: f32, flags: u32) -> f32 {
+    if (!TRUE_SOURCES || (flags & RT_HF_FOLIAGE) == 0u) { return 0.0; }
+// sf:SOURCE_LIGHTING+
+    var rq: ray_query;
+    rayQueryInitialize(&rq, rt_acc, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, RT_MASK_SCENE, 0.0, reach, o, d));
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && !rt_leaf_face(c.instance_custom_data, c.geometry_index, c.primitive_index)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    if (rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_TRIANGLE) { return RT_CROWN_SKY; }
+// sf:end
+    return 0.0;
+}
+
 // sf:SOURCE_LIGHTING+
 fn rt_leaf_face(custom: u32, geo: u32, tri: u32) -> bool {
     if ((custom & RT_DYN_BIT) == 0u) { return false; }
@@ -923,8 +946,13 @@ fn rt_leaf_face(custom: u32, geo: u32, tri: u32) -> bool {
     return (rt_dyn[RT_DYN_VERT_BASE_W + i0 * 5u + 4u] >> 24u) == RT_DYN_VTAG_FOLIAGE;
 }
 
+// (`--canopy-shade`; set by `rt_scene.rs module_source`) A leaf face is a gap or a leaf, not an
+// even veil: 18 % of it is open (the threshold, on this noise), so a ray through a crown's two faces
+// keeps 3.3 % on average, the measured beam (canopy.rs `BEAM_TRANSMISSIVITY_IN_LEAF`).
+const RT_CROWN_MEASURED: bool = false;
 fn rt_crown_transmission(p: vec3f) -> f32 {
     let density = 0.60 * rt_vnoise3(p * 2.4) + 0.40 * rt_vnoise3(p * 6.8 + vec3f(13.7, 29.1, 7.3));
+    if (RT_CROWN_MEASURED) { return 1.0 - smoothstep(0.364, 0.404, density); }
     return mix(0.18, 0.56, smoothstep(0.28, 0.78, density));
 }
 
@@ -1781,6 +1809,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             let leaf_n = normalize(n + vec3<f32>((n_leaf - 0.5) * 0.68 + (n_gap - 0.5) * 0.36, (n_cluster - 0.5) * 0.44, (n_j - 0.5) * 0.68 + (n_gap - 0.5) * 0.36));
             r.n = select(leaf_n, -leaf_n, dot(leaf_n, d) > 0.0);
             r.albedo = clamp(grad_rgb * inst_col * dapple_mul, vec3<f32>(0.008), vec3<f32>(0.22));
+            if (TRUE_SOURCES) { r.albedo = grad_rgb * inst_col * dapple_mul; r.albedo *= min(1.0, 0.1 / max(dot(r.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5)); } // (`--true-sources`)
 // sf:end
             r.flags = RT_HF_FOLIAGE;
         } else if (vtag == RT_DYN_VTAG_VEHICLE_PAINT) {
@@ -1888,7 +1917,9 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
     r.flags = m_hit.flags & 0x00ffffffu;
     r.flags = r.flags & (~(RT_HF_PERSON | RT_HF_NEON_SIGN | RT_HF_BACKFACE));
 // sf:RT_REFINE+
-    r.emissive = rt_own_light(m_hit);
+    // (`lights_out`) a material's light is a lamp's, a sign's or a screen's: out for the
+        // rays as for the drawn picture
+        r.emissive = rt_own_light(m_hit) * (1.0 - look.sources.x);
 // sf:end
     // Decode kit facade neon & backlit signs (`draw.wgsl` `fc_glow` / `sgn_sign`) from packed
     // vertex normal word 3 so glowing neon blade/fascia signs reflect vividly on wet streets and glass.
@@ -1900,7 +1931,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             let paint = pow(unpack4x8unorm(colour).rgb, vec3<f32>(2.2));
             let pm = max(max(paint.r, paint.g), max(paint.b, 1e-4));
             let neon_c = pow(paint / pm, vec3<f32>(1.28)) * max(pm, 0.65);
-            r.emissive = select(paint * 0.95, neon_c * 2.25, is_neon);
+            r.emissive = rt_sign_light(select(paint * 0.95, neon_c * 2.25, is_neon), select(210.0, 250.0, is_neon));
             r.flags = r.flags | RT_HF_NEON_SIGN;
         } else if (vn0.w < -0.003) {
             var sc = u32((i32(round(vn0.y * 127.0)) + 127) * 127 + (-i32(round(vn0.w * 127.0)) - 1));
@@ -1915,13 +1946,13 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
             // Lettered-sign vertex colour carries UV/cell bytes, not RGB albedo; restore dark board albedo.
             r.albedo = select(vec3<f32>(0.08, 0.085, 0.095), vec3<f32>(0.028, 0.032, 0.042), s_mode == 3u || s_field >= 36u);
             if (s_mode == 3u) {
-                r.emissive = rt_sgn_neon_col(s_ink, s_cell, s_field) * 2.20;
+                r.emissive = rt_sign_light(rt_sgn_neon_col(s_ink, s_cell, s_field) * 2.20, 36.0);
                 r.flags = r.flags | RT_HF_NEON_SIGN;
             } else if (s_mode == 1u) {
-                r.emissive = ink_c * 1.15;
+                r.emissive = rt_sign_light(ink_c * 1.15, 70.0);
                 r.flags = r.flags | RT_HF_NEON_SIGN;
             } else if (s_mode == 2u) {
-                r.emissive = mix(vec3<f32>(0.78, 0.74, 0.66), ink_c, 0.45) * 0.95;
+                r.emissive = rt_sign_light(mix(vec3<f32>(0.78, 0.74, 0.66), ink_c, 0.45) * 0.95, 200.0);
                 r.flags = r.flags | RT_HF_NEON_SIGN;
             }
         }
@@ -1962,7 +1993,7 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
 // sf:UV0_MAPS-
         let is_tex_em = (m_hit.flags & RT_F_TEXTURED) != 0u;
 // sf:end
-        r.emissive = rt_extract_material_emissive(m_hit, r.albedo, n.y, is_tex_em);
+        r.emissive = rt_extract_material_emissive(m_hit, r.albedo, n.y, is_tex_em) * (1.0 - look.sources.x);
     }
     // Modelled panes keep their painted tint and glass response. Neither
     // they nor their masonry and trim receive a synthetic office grid at night.
@@ -2144,6 +2175,9 @@ fn rt_local_vis(o: vec3<f32>, l: vec3<f32>, max_t: f32) -> f32 {
 // above horizontal so trees, walls, and upper car panels stay dark night), with (2.5 / dep)^2
 // foreground carpet roll-off and (dist / 6.5)^2 near-field clamp.
 fn rt_headlight_shape(l: vec3<f32>, dir: vec3<f32>, cos_outer: f32, cos_inner: f32, dist: f32) -> f32 {
+    if (TRUE_SOURCES) {
+        return sf_head_lamp_shape(l, dir); // (head_lamp.rs) the rule's beam
+    }
     let dep = asin(clamp(l.y, -1.0, 1.0)) * 57.29578;
     var vert = 1.0;
     if (dep < 0.6) {
@@ -2178,6 +2212,14 @@ fn rt_lamp_segment(origin: vec3f, head: vec3f) -> vec4f {
     let dist = sqrt(max(dot(delta, delta), 1e-8));
     return vec4f(delta / dist, dist - min(0.02, 0.05 * dist));
 }
+// sf:BULB_LIGHT+
+// (`--bulb-light`) the same, up to a bulb's own glass `glass` metres round it
+fn rt_bulb_segment(origin: vec3f, head: vec3f, glass: f32) -> vec4f {
+    let delta = head - origin;
+    let dist = sqrt(max(dot(delta, delta), 1e-8));
+    return vec4f(delta / dist, dist - max(min(0.02, 0.05 * dist), glass));
+}
+// sf:end
 // sf:SOURCE_LIGHTING+
 // Zero in the deterministic reflection path. Probe updates provide an
 // independent frame/ray sequence without changing their emission calibration.
@@ -2188,6 +2230,9 @@ struct RtLamp {
     power: f32,
     rgb: vec3f,
     tint: u32,
+// sf:SOURCE_LIGHTING&BULB_LIGHT+
+    glass: f32,
+// sf:SOURCE_LIGHTING+
 }
 struct RtLampSet {
     key: RtLamp,
@@ -2214,8 +2259,13 @@ fn rt_lamp_precedes(a: RtLamp, b: RtLamp) -> bool {
 // contributors are exact, including mixed visibility and different colors.
 // For more lights, importance-sample only the remainder. Use emitter
 // coordinates, never the receiver's grid cell or the shortened ray endpoint.
+// sf:SOURCE_LIGHTING&!BULB_LIGHT+
 fn rt_offer_lamp(lamps: ptr<function, RtLampSet>, pos: vec3f, rgb: vec3f, color: vec3f, seed: u32) {
     var a = RtLamp(pos, lk_luma(rgb), rgb, pack4x8unorm(vec4f(color / max(max(color.r, color.g), max(color.b, 1e-6)), 1.)));
+// sf:SOURCE_LIGHTING&BULB_LIGHT+
+fn rt_offer_lamp(lamps: ptr<function, RtLampSet>, pos: vec3f, rgb: vec3f, color: vec3f, seed: u32, glass: f32) {
+    var a = RtLamp(pos, lk_luma(rgb), rgb, pack4x8unorm(vec4f(color / max(max(color.r, color.g), max(color.b, 1e-6)), 1.)), glass);
+// sf:SOURCE_LIGHTING+
     if (a.power <= 0.) { return; }
     if (rt_lamp_precedes(a, (*lamps).key)) {
         let b = (*lamps).key;
@@ -2247,7 +2297,11 @@ fn rt_offer_lamp(lamps: ptr<function, RtLampSet>, pos: vec3f, rgb: vec3f, color:
 
 fn rt_lamp_visible(a: RtLamp, p: vec3f, h: RtHit, v: vec3f, spec: ptr<function,vec3f>) -> vec3f {
     if (a.power <= 0.) { return vec3f(0.); }
+// sf:SOURCE_LIGHTING&!BULB_LIGHT+
     let ray = rt_lamp_segment(p, a.pos);
+// sf:SOURCE_LIGHTING&BULB_LIGHT+
+    let ray = rt_bulb_segment(p, a.pos, a.glass);
+// sf:SOURCE_LIGHTING+
     let dir = ray.xyz;
     let rgb = a.rgb * rt_local_vis(p, dir, ray.w);
 // sf:SOURCE_LIGHTING&SURFACE_LIGHTING+
@@ -2285,7 +2339,8 @@ fn rt_mark_practical(li: RtLocalLight, count: u32, seen: ptr<function,vec2u>) {
 // a physical source. Signal streaks and pavement bounce are not emitters.
 fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<function,vec3f>) -> vec4f {
     let max_l = min(u32(rt_water.lights.z + 0.5), 1024u);
-    let frame_count = min(rt_local_count[0], max_l);
+    // (`lights_out`, true_sources.rs) no listed lamp
+    let frame_count = select(min(rt_local_count[0], max_l), 0u, look.sources.x > 0.5);
 // sf:SOURCE_LIGHTING&INTERIOR_PBR+
     let interior_weight = rt_in_interior_lights(p);
     let extra = select(0u, min(u32(rt_int.light_scale.w + 0.5), 64u), interior_weight > 0.);
@@ -2482,7 +2537,10 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
         let contrib = rt_lcol * rt_atten;
 // sf:end
 // sf:SOURCE_LIGHTING+
+// sf:SOURCE_LIGHTING&!BULB_LIGHT+
         rt_offer_lamp(&lamps, rt_lamp_head(li), contrib, li.color, light_seed);
+// sf:SOURCE_LIGHTING&BULB_LIGHT+
+        rt_offer_lamp(&lamps, rt_lamp_head(li), contrib, li.color, light_seed, max(-li.size, 0.));
 // sf:SOURCE_LIGHTING-
         sum = sum + contrib;
         if (select_lamps && li.kind != 5u) {
@@ -2630,13 +2688,39 @@ fn rt_emitted(h: RtHit) -> vec3f {
 
 // What a material gives off along a ray. A lamp's face shows in a mirror or a pane; to a ray that
 // gathers light it is dark, since its lamp already lights the scene.
+// (`--shop-signs-lit`; rt_scene.rs sets both) a sign a ray meets shines in the cd/m2 draw.wgsl
+// gives it: `k` turns this file's gain into cd/m2; written in the day's units, lamps.x the night's.
+const RT_SIGNS_LIT: bool = false;
+const RT_SIGN_DAY_UNITS: f32 = 0.0;
+fn rt_sign_light(e: vec3<f32>, k: f32) -> vec3<f32> {
+    if (RT_SIGNS_LIT) { return e * (k * RT_SIGN_DAY_UNITS * rt_water.lamps.x * (1.0 - look.sources.x)); }
+    return e * (1.0 - look.sources.x);
+}
+
+// (`--lamps-once-mirrors`, lamps_once.rs) The roughness of the surface whose reflection ray is out;
+// 0 for a pane, paint and every other mirror.
+var<private> rt_mirror_rough: f32 = 0.0;
+
+// How much of a lamp's face that ray sees: all of it off a mirror, none off a rough surface, whose
+// highlight the lamp of the list draws itself. A rare ray on a small bright face was both a second
+// count of that lamp and a white spot that came and went.
+fn rt_lamp_seen() -> f32 {
+    if (fract(rt_water.lamps.y) < 0.1) { return 1.0; }
+    return 1.0 - smoothstep(0.05, 0.15, rt_mirror_rough);
+}
+
+// A screen hit cannot say whether it is a lamp: a bright one seen by a rough surface asks the ray.
+fn rt_lamp_glint(rgb: vec3<f32>) -> bool {
+    return rt_lamp_seen() < 1.0 && dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * max(look.key.w, 0.15) > 4.0;
+}
+
 fn rt_own_light(m: RtMat) -> vec3<f32> {
     let own = max(m.emissive.rgb, vec3<f32>(0.0));
     // (`--listed-lamps-once`) lamps_once.rs: its lamp is in the list
     if (((m.flags & RT_F_LISTED_LAMP) != 0u && rt_water.lamps.y > .5)
-        || ((m.flags & RT_F_ADDED_LAMP) != 0u && rt_water.lamps.y > 1.5)) { return select(vec3<f32>(0.0), own, RT_LAMP_FACES); }
+        || ((m.flags & RT_F_ADDED_LAMP) != 0u && rt_water.lamps.y > 1.5)) { return select(vec3<f32>(0.0), own * rt_lamp_seen(), RT_LAMP_FACES); }
     if ((m.flags & RT_F_TRUE_NITS) == 0u) { return own; }
-    return select(vec3<f32>(0.0), own * rt_water.lamps.x, RT_LAMP_FACES);
+    return select(vec3<f32>(0.0), own * (rt_water.lamps.x * rt_lamp_seen()), RT_LAMP_FACES);
 }
 
 // (`--rt-emissive-bounce`) Extract physical linear HDR emissive radiance from a static
@@ -2682,8 +2766,13 @@ fn rt_hit_emissive(h: RtHit, diffuse_bounce: bool) -> vec3<f32> {
     }
     let em = max(h.emissive, vec3<f32>(0.0));
     let max_c = max(em.r, max(em.g, em.b));
-    if (max_c <= 0.001) {
-        return vec3<f32>(0.0);
+    if (max_c <= 0.001 || look.sources.x > 0.5) {
+        return vec3<f32>(0.0); // (`lights_out`: a lamp's face sends nothing)
+    }
+    // (`--true-sources`) a lamp sends a ray what its face shows: no clamp and no gain. A face the
+    // lamp list stands for gives the ray nothing already (lamps_once, room_lamp_body).
+    if (TRUE_SOURCES) {
+        return em;
     }
     if (diffuse_bounce) {
         var gain = RT_EMISSIVE_BOUNCE_GAIN;
@@ -2784,9 +2873,9 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
     // lc:before-direct
     let nl_raw = dot(h.n, l);
 // sf:PHOTOREAL-
-    let nl = select(max(nl_raw, 0.0), max(nl_raw * 0.58 + 0.42, 0.0), is_foliage);
+    let nl = select(max(nl_raw, 0.0), max(nl_raw * 0.58 + 0.42, 0.0), is_foliage && !TRUE_SOURCES);
 // sf:PHOTOREAL+
-    let nl = select(max(nl_raw, 0.0), max(nl_raw * 0.84 + 0.16, 0.0), is_foliage);
+    let nl = select(max(nl_raw, 0.0), max(nl_raw * 0.84 + 0.16, 0.0), is_foliage && !TRUE_SOURCES);
 // sf:end
     var sun_keep = 1.0;
     var sun_vis = 0.0;
@@ -2798,7 +2887,7 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
                 // Soft porous canopy transmission: crowns transmit scattered sunlight instead of
                 // collapsing to black when a neighbouring lobe clips the shadow ray.
 // sf:!PHOTOREAL&!SOURCE_LIGHTING&!ENCLOSED_LIGHT+
-                sun_vis = mix(0.32, 1.0, sun_vis);
+                sun_vis = mix(select(0.32, 0.0, TRUE_SOURCES), 1.0, sun_vis);
 // sf:PHOTOREAL|SOURCE_LIGHTING|ENCLOSED_LIGHT+
                 sun_vis = mix(0.0, 1.0, sun_vis);
 // sf:end
@@ -2825,7 +2914,7 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
 // sf:!PHOTOREAL&!SOURCE_LIGHTING&!ENCLOSED_LIGHT+
         let trans = pow(max(dot(d, l), 0.0), 3.0) * 0.14 + 0.03;
         e = e + look.key.xyz * (trans * max(sun_vis, 0.30) * day_sun) * vec3<f32>(1.00, 1.04, 0.88);
-        e = e + rt_rig_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * (0.08 * day_sun);
+        e = e + rt_rig_irradiance(vec3<f32>(0.0, 1.0, 0.0)) * (select(0.08, 0.0, TRUE_SOURCES) * day_sun);
 // sf:PHOTOREAL|SOURCE_LIGHTING|ENCLOSED_LIGHT+
         // Gate chlorophyll translucency strictly on real `sun_vis` (zero glow in
         // canyon shadow) and zero extra upper-sky lift so reflected canopies stay deep forest-olive.

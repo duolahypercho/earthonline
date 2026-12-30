@@ -25,6 +25,7 @@
 
 use super::swim_water::SwimWaterFeed;
 use super::{GpuState, PlayOpts, StepInput, percentile, player_view, summary, to_camera};
+use crate::bench::{FrameTimer, frame_times};
 use crate::{Args, World};
 use anyhow::{Context, Result, anyhow};
 use eo_player::{CollisionWorld, Mode, Player};
@@ -306,89 +307,12 @@ impl Pilot {
     }
 }
 
-// Time every rendered swim frame, including long routes. Resolve complete
-// chunks in submission order before reusing the queries. Map once at the end.
-struct SwimTimer {
-    queries: [eo_render::wgpu::QuerySet; 2],
-    resolved: eo_render::wgpu::Buffer,
-    written: usize,
-}
-
-impl SwimTimer {
-    const COUNT: u32 = eo_render::QUERIES_PER_FRAME;
-    const CHUNK: usize = (4096 / Self::COUNT) as usize;
-
-    fn new(ctx: &eo_render::GpuContext, frames: usize) -> Option<Self> {
-        use eo_render::wgpu;
-        if !ctx.timestamps || frames == 0 { return None; }
-        let queries = std::array::from_fn(|_| ctx.device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("swim-frame-times"), ty: wgpu::QueryType::Timestamp,
-            count: Self::CHUNK as u32 * Self::COUNT,
-        }));
-        let resolved = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("resolved-swim-times"),
-            size: frames.div_ceil(Self::CHUNK) as u64 * crate::bench::ts_chunk_stride(Self::COUNT),
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        Some(Self { queries, resolved, written: 0 })
-    }
-
-    fn slot(&self, frame: usize) -> (&eo_render::wgpu::QuerySet, u32) {
-        (&self.queries[(frame / Self::CHUNK) % 2], (frame % Self::CHUNK) as u32 * Self::COUNT)
-    }
-
-    // Metal may still be writing the last end-of-pass timestamp when the
-    // resolve is encoded in the same submission. As in the main bench, the
-    // pacer has finished frame i - 2. Only resolve complete sets through it.
-    fn resolve_completed(&mut self, enc: &mut eo_render::wgpu::CommandEncoder, completed: usize) {
-        while self.written < completed {
-            let n = (completed - self.written).min(Self::CHUNK);
-            let offset = (self.written / Self::CHUNK) as u64 * crate::bench::ts_chunk_stride(Self::COUNT);
-            enc.resolve_query_set(self.slot(self.written).0, 0..n as u32 * Self::COUNT, &self.resolved, offset);
-            self.written += n;
-        }
-    }
-
-    fn resolve_ready(&mut self, enc: &mut eo_render::wgpu::CommandEncoder, frame: usize) {
-        let complete = frame.saturating_sub(1) / Self::CHUNK;
-        self.resolve_completed(enc, complete * Self::CHUNK);
-    }
-
-    // The caller has waited for all submitted frames, including the last
-    // partial set and any full set still awaiting its second frame of delay.
-    fn read(&mut self, ctx: &eo_render::GpuContext, frames: usize) -> Result<Vec<u64>> {
-        if self.written < frames {
-            let mut enc = ctx.device.create_command_encoder(&Default::default());
-            self.resolve_completed(&mut enc, frames);
-            eo_render::pace::submit(&ctx.queue, [enc.finish()]);
-        }
-        crate::bench::read_resolved(ctx, &self.resolved, frames.div_ceil(Self::CHUNK), Self::COUNT, crate::bench::ts_chunk_stride(Self::COUNT))
-    }
-}
-
-// Match the standard benchmark's conservative CPU + GPU definition. Never
-// silently drop a missing GPU sample or align it with another frame.
-fn frame_times(cpu: &[f64], stamps: &[u64], period_ns: f64) -> Option<(Vec<f64>, Vec<f64>)> {
-    let mut gpu = Vec::with_capacity(cpu.len());
-    let mut total = Vec::with_capacity(cpu.len());
-    for (i, &ms) in cpu.iter().enumerate() {
-        let offset = i * SwimTimer::COUNT as usize;
-        let q = stamps.get(offset..offset + 10)?;
-        if q[0] == 0 || q[9] <= q[0] { return None; }
-        let gpu_ms = (q[9] - q[0]) as f64 * period_ns * 1e-6;
-        gpu.push(gpu_ms);
-        total.push(ms + gpu_ms);
-    }
-    Some((gpu, total))
-}
-
 #[cfg(test)]
 #[test]
 fn swim_frame_times_pair_every_gpu_frame_with_its_own_cpu_time() {
-    let count = SwimTimer::CHUNK + 1;
-    let mut timestamps = vec![0; count * SwimTimer::COUNT as usize];
-    for frame in timestamps.chunks_mut(SwimTimer::COUNT as usize) {
+    let count = crate::bench::TS_FRAMES + 1;
+    let mut timestamps = vec![0; count * eo_render::QUERIES_PER_FRAME as usize];
+    for frame in timestamps.chunks_mut(eo_render::QUERIES_PER_FRAME as usize) {
         frame[0] = 1;
         frame[9] = 3_000_001;
     }
@@ -397,7 +321,7 @@ fn swim_frame_times_pair_every_gpu_frame_with_its_own_cpu_time() {
     let (_, total) = frame_times(&cpu, &timestamps, 1.).unwrap();
     assert_eq!(total[0], 4.);
     assert_eq!(total[count - 1], crate::bench::FRAME_BUDGET_MS);
-    timestamps[SwimTimer::COUNT as usize] = 0;
+    timestamps[eo_render::QUERIES_PER_FRAME as usize] = 0;
     assert!(frame_times(&cpu, &timestamps, 1.).is_none());
 }
 
@@ -407,8 +331,10 @@ fn swim_timer_reads_every_end_timestamp_across_set_reuse() {
     use eo_render::{GpuContext, GpuOptions, wgpu};
     let opts = GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).expect("a GPU adapter is required");
-    let frames = SwimTimer::CHUNK * 3 + 1;
-    let mut timer = SwimTimer::new(&ctx, frames).expect("a GPU adapter with timestamps is required");
+    // The old connected drive allocated a 33rd Metal set after 32 full sets.
+    // Stop short of the requested cap and leave the final set partially full.
+    let frames = (wgpu::QUERY_SET_MAX_QUERIES / eo_render::QUERIES_PER_FRAME) as usize * 33 + 1;
+    let mut timer = FrameTimer::new(&ctx, frames + crate::bench::TS_FRAMES).expect("a GPU adapter with timestamps is required");
     let color = ctx.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("swim-timer-test"),
         size: wgpu::Extent3d { width: 256, height: 256, depth_or_array_layers: 1 },
@@ -440,7 +366,8 @@ fn swim_timer_reads_every_end_timestamp_across_set_reuse() {
     let stamps = timer.read(&ctx, frames).unwrap();
     let (gpu, _) = frame_times(&vec![0.; frames], &stamps, ctx.queue.get_timestamp_period().into()).expect("lost a GPU frame");
     assert_eq!(gpu.len(), frames);
-    let starts = stamps.chunks_exact(SwimTimer::COUNT as usize).take(frames).map(|q| q[0]).collect::<Vec<_>>();
+    assert_eq!(stamps.len(), frames * eo_render::QUERIES_PER_FRAME as usize);
+    let starts = stamps.chunks_exact(eo_render::QUERIES_PER_FRAME as usize).take(frames).map(|q| q[0]).collect::<Vec<_>>();
     assert!(starts.windows(2).all(|pair| pair[0] < pair[1]), "stale query after reuse");
 }
 
@@ -557,7 +484,7 @@ pub(super) fn run(
     let mut subs: Vec<eo_render::wgpu::SubmissionIndex> = vec![];
     let mut pacer = eo_render::pace::WaitPacer::new(args.perf.submit_pacing);
     let mut player_ms = vec![];
-    let mut timer = gpu_state.as_ref().and_then(|g| SwimTimer::new(&g.0, frames));
+    let mut timer = gpu_state.as_ref().and_then(|g| FrameTimer::new(&g.0, frames));
     let mut local_steps = 0usize;
     let mut frame_cpu_ms = vec![];
     let mut log = vec![];
@@ -664,7 +591,7 @@ pub(super) fn run(
                 rt.parked = p.parked_agents(rt.lib.as_deref(), cam.eye).to_vec();
             }
             if let Some(rt) = agents_rt.as_mut() {
-                rt.set_player_with_car_access(visual, &player, &cw, view.body_visible, dt, None);
+                rt.set_player(visual, &player, &cw, view.body_visible, dt);
                 let d = cam.forward();
                 rt.pump(ctx, renderer, [pos.x, pos.z, f64::from(d.x.atan2(d.z))], dt);
             }
@@ -728,7 +655,7 @@ pub(super) fn run(
         "drift": flags & tr::DRIFT != 0, "wake_feedback": flags & tr::WAKES != 0,
         "sediment": flags & tr::SEDIMENT != 0, "local_window_steps": local_steps,
     });
-    let timings = if let (Some(t), Some((ctx, ..))) = (&mut timer, gpu_state.as_ref()) {
+    let timings = if let (Some(t), Some((ctx, ..))) = (timer, gpu_state.as_ref()) {
         let stamps = t.read(ctx, steps)?;
         frame_times(&frame_cpu_ms, &stamps, ctx.queue.get_timestamp_period().into())
     } else { None };

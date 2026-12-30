@@ -97,6 +97,8 @@ launch!(
 pub(super) struct Targets {
     pub bytes: u64,
     pub atlas: wgpu::TextureView,
+    /// (`--room-window-rays`) the group that writes the rows below the probes, in what the gather reads.
+    pub windows: Option<wgpu::BindGroup>,
     /// The atlas after the filter, and the group that makes it.
     pub filtered: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub trace: wgpu::BindGroup,
@@ -314,6 +316,8 @@ pub(super) struct Pass {
     pub filter: Option<probe_filter::Filter>,
     /// (`--probe-aim-rays`) the ray waves with each probe's rays aimed (aim.rs).
     pub aim: Option<aim::Aim>,
+    /// (`--room-window-rays`) a ray a probe at a window of its room (room_window_rays.rs).
+    pub windows: Option<wgpu::ComputePipeline>,
     layout: wgpu::BindGroupLayout,
 }
 
@@ -381,6 +385,7 @@ impl Pass {
             })
         };
         let cull = speed::Experiment::probe_cull();
+        let windows = (crate::room_window_rays::built() && source.contains("fn wr_left(")).then(|| pipeline(crate::room_window_rays::kernel(source)));
         let trace = pipeline(source.to_owned());
         let culled = cull.build().then(|| pipeline(window(speed::culled_trace(source.to_owned()))));
         let waves = crate::rt_waves::build().then(|| {
@@ -394,6 +399,7 @@ impl Pass {
             waves,
             filter: None,
             aim: None,
+            windows,
             layout,
         }
     }
@@ -415,7 +421,7 @@ impl Pass {
         if cfg!(test) { store |= wgpu::TextureUsages::COPY_DST; }
         // A half-resolution size may correspond to an odd full-resolution
         // size. Include that last column and row only when actually needed.
-        let atlas_size = (size.0.div_ceil(16) * 8, size.1.div_ceil(16) * 8);
+        let atlas_size = crate::room_window_rays::atlas_size((size.0.div_ceil(16) * 8, size.1.div_ceil(16) * 8));
         let atlas = super::target(
             d,
             "Lumen incident radiance",
@@ -438,11 +444,20 @@ impl Pass {
             let group = filter.group(d, &atlas, &view);
             (view, group)
         });
+        let windows = self.windows.as_ref().filter(|_| extra.is_empty()).map(|_| {
+            let view = filtered.as_ref().map_or(&atlas, |(view, _)| view);
+            d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Lumen window rays"),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(view) }],
+            })
+        });
         let bytes = u64::from(atlas_size.0) * u64::from(atlas_size.1) * 8 * (1 + u64::from(filtered.is_some()));
         Targets {
             bytes,
             atlas,
             filtered,
+            windows,
             trace: ordinary,
             full: size,
             waves: Default::default(),

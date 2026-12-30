@@ -231,6 +231,24 @@ impl KitSet {
         Self { tiles, tile_of_key, building_group, group_base, groups, base_y, palette_base, palette, palette_index, palette_glass, buildings, excluded: n_excluded, streets: None }
     }
 
+    /// A landmark draws building `b` in the kit's place: its plot stays in the tiles (cached
+    /// packs keep their groups), but nothing of the kit's stands there.
+    pub fn a_landmark_draws(&self, b: u32) -> bool {
+        self.building_group
+            .get(b as usize)
+            .filter(|&&g| g != NO_GROUP)
+            .and_then(|g| self.groups.get((g - self.group_base) as usize))
+            .is_some_and(|g| g.kind == GROUP_KIND_CLAIMED)
+    }
+
+    /// The houses the kit draws in the tiles `keys`: what doors open and rooms are planned for.
+    pub fn houses_in(&self, keys: impl Iterator<Item = (i32, i32)>) -> Vec<u32> {
+        keys.filter_map(|key| self.tile_of_key.get(&key))
+            .flat_map(|&t| self.tiles[t as usize].buildings.iter().copied())
+            .filter(|&b| !self.a_landmark_draws(b))
+            .collect()
+    }
+
     /// Camera to the tile's footprint rectangle, in the ground plane.
     pub fn tile_distance(&self, t: usize, cam: Vec3) -> f32 {
         let tile = &self.tiles[t];
@@ -1452,6 +1470,93 @@ fn append_stoop_plinths(
     }
 }
 
+/// Strip oak's face width, 2 1/4 in, and a fir floor's.
+const OAK_STRIP_M: f64 = 0.057;
+const FIR_STRIP_M: f64 = 0.080;
+
+/// A building near a pane: its index, footprint and top.
+type Hood = (u32, Vec<[f64; 2]>, f64);
+/// How near a neighbour's wall (or the bay that stands out from it) makes a pane a lot-line one.
+const LOT_LINE_M: f64 = 0.45;
+
+/// (`--interior-light`) Whether the glazing at `center` facing `normal` looks into a neighbour
+/// right beside it: no window stands there, on a lot line or behind the next house's bay. Kept
+/// as glass it showed, from the room, the other house's painted window at a hand's width: a
+/// mosaic of squares. Only a neighbour ahead of the pane counts, not one beside it (a front
+/// window at the corner of its own house looks past its neighbour's front).
+fn abuts(center: [f64; 3], normal: [f32; 3], own: u32, hoods: &[Hood]) -> bool {
+    let (nx, nz) = (f64::from(normal[0]), f64::from(normal[2]));
+    let len = nx.hypot(nz);
+    if len < 0.8 {
+        return false;
+    }
+    let (nx, nz) = (nx / len, nz / len);
+    let c = [center[0], center[2]];
+    [0.2, 0.5, 0.8].iter().any(|d| {
+        let p = [c[0] + nx * d, c[1] + nz * d];
+        hoods.iter().any(|(b, ring, top)| {
+            if *b == own || center[1] > *top {
+                return false;
+            }
+            let (mut near, mut at, mut inside) = (f64::MAX, p, false);
+            for (i, a) in ring.iter().enumerate() {
+                let e = ring[(i + 1) % ring.len()];
+                let (dx, dz) = (e[0] - a[0], e[1] - a[1]);
+                let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz).max(1e-12)).clamp(0.0, 1.0);
+                let q = [a[0] + t * dx, a[1] + t * dz];
+                let far = (p[0] - q[0]).hypot(p[1] - q[1]);
+                if far < near {
+                    (near, at) = (far, q);
+                }
+                if (a[1] > p[1]) != (e[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / dz * dx {
+                    inside = !inside;
+                }
+            }
+            let to = [at[0] - c[0], at[1] - c[1]];
+            inside || near <= LOT_LINE_M && to[0] * nx + to[1] * nz > 0.5 * to[0].hypot(to[1])
+        })
+    })
+}
+
+/// (`--interior-light`) A strip floor over `[s0, s1, w0, w1]`, the boards along `w` (from the
+/// street to the back, as these houses lay them): 2 1/4 inch strip oak, the city's common floor,
+/// or fir at 80 mm, in boards of 0.4 to 1.8 m with joints under a millimetre and no gap. Each
+/// piece `[s0, s1, w0, w1]` with its tint; they cover the floor once.
+fn strip_floor([s0, s1, w0, w1]: [f64; 4], width: f64, tint: u32) -> Vec<([f64; 4], u32)> {
+    const JOINT_M: f64 = 0.0008;
+    let shade = |k: f64| {
+        let c = |shift: u32| ((f64::from((tint >> shift) & 255) * k).round() as u32).min(255) << shift;
+        c(16) | c(8) | c(0)
+    };
+    let hash = |a: u64, b: u64| {
+        let mut x = a.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ b.wrapping_mul(0xc2b2_ae3d_27d4_eb4f);
+        x ^= x >> 29;
+        x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        ((x >> 11) & 0xffff) as f64 / 65536.0
+    };
+    let joint = shade(0.55);
+    let mut out = Vec::new();
+    let strips = ((s1 - s0) / width).ceil().max(1.0) as u64;
+    for i in 0..strips {
+        let a = s0 + i as f64 * width;
+        let b = (a + width).min(s1);
+        let edge = (a + JOINT_M).min(b);
+        out.push(([a, edge, w0, w1], joint));
+        let (mut at, mut board) = (w0, 0u64);
+        // the first board starts where the strip's last one was cut
+        let mut long = 0.4 + 1.4 * hash(i, 0);
+        while at < w1 - 1e-9 {
+            let end = (at + long).min(w1);
+            let seam = (end - JOINT_M).max(at);
+            out.push(([edge, b, at, seam], shade(0.9 + 0.18 * hash(i, board + 1))));
+            out.push(([edge, b, seam, end], joint));
+            (at, board) = (end, board + 1);
+            long = 0.4 + 1.4 * hash(i, board + 101);
+        }
+    }
+    out
+}
+
 /// A glass triangle against a `fixed` plan's lined panes (boxes on the door's basis): `None`
 /// outside them all, else whether it is the pane's face turned away from the plan's `middle` (s, w).
 fn lined_glass(panes: &[crate::enterable::BasisBox], middle: [f64; 2], center: [f64; 3], normal: [f32; 3]) -> Option<bool> {
@@ -1483,6 +1588,15 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
     let mut st = CookStats::default();
     let fallback = *set.palette_index.get("painted-stucco").unwrap_or(&0);
     let skirt_pal = *set.palette_index.get("concrete-precast").unwrap_or(&fallback);
+    // (`--interior-light`) the tile's footprints, for the lot-line panes
+    let hoods: Vec<Hood> = if crate::room_base::asked() {
+        t.buildings.iter().map(|&b| {
+            let r = &kc.records[b as usize];
+            (b, r.polygon.iter().map(|p| [p.x, p.z]).collect(), f64::from(set.base_y[b as usize]) + r.height)
+        }).collect()
+    } else {
+        vec![]
+    };
     for &b in &t.buildings {
         let i = b as usize;
         let (base_y, skirt, apron) = match &set.streets {
@@ -1527,8 +1641,7 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
         // Never plan or emit Tier A rooms for landmark-claimed buildings (skyline towers,
         // 21 Beaver St., Bay Market, etc. marked `GROUP_KIND_CLAIMED`): `cull.wgsl` never
         // draws their kit mesh, so emitting kit rooms would float boxes through the landmark.
-        let is_claimed = g != NO_GROUP
-            && set.groups.get((g - set.group_base) as usize).is_some_and(|gr| gr.kind == GROUP_KIND_CLAIMED);
+        let is_claimed = set.a_landmark_draws(b);
         let hybrid = crate::hybrid_rooms::enabled() && !is_claimed;
         let mut planned = planned;
         // (`--walk-in-shops`) the sign over a walk-in shop's door says what is inside
@@ -1682,6 +1795,11 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
             let mut matched_rooms = vec![false; interior_plan.as_ref().map_or(0, |p| p.rooms.len())];
             let mut tier_a_indices: Vec<u32> = Vec::new();
             let mut plan_pane_indices: Vec<u32> = Vec::new();
+            // (`--interior-light`) the panes against a neighbour, drawn as this building's wall
+            let mut blind: Vec<u32> = Vec::new();
+            let wall = planned.plan.material("wall").map(str::to_owned);
+            let wall_pal = wall.as_deref().and_then(|w| set.palette_index.get(eo_kit::pipeline::base_material_name(w))).copied().unwrap_or(skirt_pal);
+            let wall_rgb = wall.as_deref().and_then(eo_kit::pipeline::material_tint).unwrap_or(0xd8d2c4);
             // (a `fixed` plan, near rung) the panes with a lined hole, and the plan's middle (s, w).
             // Without `--hybrid-rooms` there is no clear kit glass, and they stay as they are.
             let lined = exit_inner.as_ref().filter(|_| hybrid && k == 0).and_then(|inner| {
@@ -1791,12 +1909,34 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                         ft_top = Some(ft_top.map_or(t, |a| a.max(t)));
                     }
                 }
+                // (`--interior-light`) no glazing against a neighbour: those faces become wall
+                let glazed = crate::rooms::kit_glass_room(base) != 0 || base.starts_with("glass-");
+                let mut indices = std::borrow::Cow::Borrowed(&sink.indices);
+                if glazed && !hoods.is_empty() {
+                    let mut kept = Vec::with_capacity(sink.indices.len());
+                    for tri in sink.indices.chunks_exact(3) {
+                        let at = [0, 1, 2].map(|k| sink.positions[tri[k] as usize]);
+                        let center: [f64; 3] = std::array::from_fn(|a| (at[0][a] + at[1][a] + at[2][a]) / 3.0);
+                        if !abuts(center, sink.normals[tri[0] as usize], b, &hoods) {
+                            kept.extend_from_slice(tri);
+                            continue;
+                        }
+                        for &ix in tri {
+                            let mut v = pack.vertices[(vertex_start + first_vertex + ix) as usize];
+                            v.color = pack_palette_color(wall_rgb, wall_pal);
+                            v.normal &= 0x00ff_ffff;
+                            blind.push(pack.vertices.len() as u32 - vertex_start);
+                            pack.vertices.push(v);
+                        }
+                    }
+                    indices = std::borrow::Cow::Owned(kept);
+                }
                 let is_tier_a_glass = !tier_a_openings.is_empty() && (crate::rooms::kit_glass_room(base) != 0 || base.starts_with("glass-"));
                 let is_lined_glass = lined.is_some() && (crate::rooms::kit_glass_room(base) != 0 || base.starts_with("glass-"));
                 if !is_tier_a_glass && !is_lined_glass {
-                    pack.indices.extend(sink.indices.iter().map(|ix| ix + first_vertex));
+                    pack.indices.extend(indices.iter().map(|ix| ix + first_vertex));
                 } else {
-                    for tri in sink.indices.chunks_exact(3) {
+                    for tri in indices.chunks_exact(3) {
                         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                         let (p0, p1, p2) = (sink.positions[i0], sink.positions[i1], sink.positions[i2]);
                         let center = [
@@ -1859,6 +1999,10 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                 if count > 0 {
                     splits.push((split_start, count, pal));
                 }
+                if !blind.is_empty() {
+                    splits.push((pack.indices.len() as u32, blind.len() as u32, wall_pal));
+                    pack.indices.append(&mut blind);
+                }
             }
             // (`--enterable-houses`) the door's groups end right after `mesh.groups`, BEFORE
             // any interior geometry is appended — otherwise swinging the front door rotates the
@@ -1898,12 +2042,14 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                     };
                     if detail {
                         // Structural subfloor top on upper storeys (covered by per-room finishes where rooms sit).
-                        let subfloor_col = pack_palette_color(0xcfa87e, pal_oak);
+                        // (`--interior-light`) no siding's boards on a floor
+                        let pal_sub = if crate::room_base::asked() { pal_plaster } else { pal_oak };
+                        let subfloor_col = pack_palette_color(0xcfa87e, pal_sub);
                         for (fk, (y, polys)) in inner.floors.iter().enumerate() {
                             if fk == 0 {
                                 continue;
                             }
-                            let idx = by_pal.entry(pal_oak).or_default();
+                            let idx = by_pal.entry(pal_sub).or_default();
                             for poly in polys {
                                 flat_face(poly, *y as f32, true, subfloor_col, &mut iv, idx);
                             }
@@ -1932,6 +2078,20 @@ pub fn cook_tile(ctx: &CookContext, tile: u32) -> ([Pack; 2], CookStats) {
                                 crate::enterable::FloorMaterial::SealedConcrete => (pal_concrete, 0xbcb8b0),
                             };
                             let lift = if r.storey == 0 { 0.004 } else { 0.003 };
+                            // (`--interior-light`) wood floors are laid in strips: the wall's
+                            // siding, which they borrowed, is a deck of wide boards with gaps
+                            let width = match r.floor_mat {
+                                crate::enterable::FloorMaterial::OakHardwood => Some(OAK_STRIP_M),
+                                crate::enterable::FloorMaterial::FirHardwood => Some(FIR_STRIP_M),
+                                _ => None,
+                            };
+                            if let Some(width) = width.filter(|_| crate::room_base::asked()) {
+                                for ([a, b, e, f], tint) in strip_floor(r.rect, width, rgb) {
+                                    let quad = [c(a, e), c(b, e), c(b, f), c(a, f)];
+                                    flat_face(&quad, (r.floor_y + lift) as f32, true, pack_palette_color(tint, pal_plaster), &mut iv, by_pal.entry(pal_plaster).or_default());
+                                }
+                                continue;
+                            }
                             let col = pack_palette_color(rgb, pal);
                             flat_face(&quad, (r.floor_y + lift) as f32, true, col, &mut iv, by_pal.entry(pal).or_default());
                         }
@@ -2198,8 +2358,9 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             if !crate::enterable_plans::fixed_plans().is_empty() {
                 h.update(b"house-lined-glass-v1");
                 h.update(b"fixed-plan-own-lamps-v2");
-                h.update(b"fixed-plan-clear-shell-v4"); // v3: no ledge of the front over a bay's board. v4: walls where the rooms end, not on a 4 cm grid
-                h.update(b"fixed-plan-panel-doors-v1");
+                // v3: no ledge of the front over a bay's board. v4: walls where the rooms end, not on a 4 cm grid. v5: that board reaches the panes
+                h.update(b"fixed-plan-clear-shell-v5");
+                h.update(b"fixed-plan-panel-doors-v2"); // v2: an exit's leaf has sloped mouldings
             }
             // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
             for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
@@ -2208,9 +2369,17 @@ pub fn inputs_key_with(repo_root: &Path, palette: &[String], streets: bool, stre
             // a walk-in shop's own door and sign, by its trade (bump with `shopfront_door`'s rule)
             for t in crate::enterable_plans::fixed_plans().iter().filter_map(|p| crate::shopfront_door::trade(&p.id)) {
                 h.update(format!("walk-in-trade-v1 {t:?}").as_bytes());
+            }
+            // (`--true-sources`) the car parks' lamps at their design light
+            if crate::true_sources::on() {
+                h.update(b"garage-design-lux-75");
+            }
+            // (`--interior-light`) strip floors, and no glazing against a neighbour
+            if crate::room_base::asked() {
+                h.update(b"rooms-strip-floor-lot-glass-v1");
             }
             if crate::enterable::house_interior_detail() {
-                h.update(b"house-interior-detail-v10");
+                h.update(b"house-interior-detail-v13");
                 if let Some(fb) = crate::enterable::furnished_building() {
                     h.update(&fb.to_le_bytes());
                 }
@@ -2378,13 +2547,18 @@ impl PackArrival {
         {
             return Err("invalid kit vertex allocation or upload length".into());
         }
+        let run = |offset: u32, count: u32| -> Result<(u64, Vec<Vertex>), String> {
+            let end = offset.checked_add(count).ok_or("door outside upload bytes")?;
+            let bytes = self.vbytes.get(offset as usize * size..end as usize * size).ok_or("door outside upload bytes")?;
+            Ok((u64::from(arena.vertex_base + alloc.vertex + offset), bytemuck::pod_collect_to_vec(bytes)))
+        };
         let mut spans = Vec::new();
-        for b in self.pack.buildings.iter().filter(|b| b.door_count > 0) {
-            let offset = b.vertex_start + b.door_first;
-            let bytes = self.vbytes.get(offset as usize * size..(offset + b.door_count) as usize * size)
-                .ok_or("door outside upload bytes")?;
-            let first = u64::from(arena.vertex_base + alloc.vertex + offset);
-            spans.push((b.building, DoorSpan { first, closed: bytemuck::pod_collect_to_vec(bytes) }));
+        for b in &self.pack.buildings {
+            let items = self.stats.fits.iter().filter(|f| f.swings && f.building == b.building).map(|f| run(f.vertex_start, f.vertex_count)).collect::<Result<Vec<_>, _>>()?;
+            if b.door_count > 0 || !items.is_empty() {
+                let (first, closed) = run(b.vertex_start + b.door_first, b.door_count)?;
+                spans.push((b.building, DoorSpan { first, closed, items }));
+            }
         }
         Ok(spans)
     }
@@ -2487,6 +2661,19 @@ struct PlanPanes {
     share: u8,
 }
 
+/// Hangs `door` from its other side where building `b` holds a `fixed` home that lies mirrored in
+/// it, as the cook does: for the fitted leaf, which is posed anew on each arrival.
+pub(crate) fn hang_as_the_home_wants(ctx: &CookContext, b: u32, base_y: f64, door: &eo_kit::doors::FrontDoor, planned: &mut eo_kit::pipeline::Planned) {
+    let archetype = planned.classified.archetype;
+    if !enterable_houses() || ctx.set.streets.is_none() || crate::enterable::furnished_building() == Some(b) || !crate::enterable_plans::fixed_plans().iter().any(|p| p.archetype == archetype) {
+        return;
+    }
+    let ring: Vec<[f64; 2]> = eo_street::grounding::open_ring(&ctx.city.records[b as usize].polygon.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
+    if crate::enterable::interior_of(planned, door, base_y, &ring, b).plan_pose.is_some_and(|p| p.mirror) {
+        eo_kit::doors::hang_from_other_side(&mut planned.plan, door, |p| crate::shopfront_door::swings_with(door, p));
+    }
+}
+
 /// Load a pack from the cache, or cook its tile (both rungs) and cache both.
 pub fn load_pack(ctx: &CookContext, tile: u32, rung: u8) -> PackArrival {
     let mut arrival = load_boxes(ctx, tile, rung);
@@ -2552,6 +2739,13 @@ impl RangeAlloc {
             free.insert(0, capacity);
         }
         Self { free, capacity, used: 0, peak: 0 }
+    }
+    /// Where `alloc` would put `n`, without taking it.
+    pub fn first_fit(&self, n: u32) -> Option<u32> {
+        if n == 0 {
+            return Some(0);
+        }
+        self.free.iter().find(|(_, len)| **len >= n).map(|(&at, _)| at)
     }
     pub fn alloc(&mut self, n: u32) -> Option<u32> {
         if n == 0 {
@@ -2706,6 +2900,8 @@ pub struct DoorSpan {
     /// The leaf's first vertex in the vertex buffer (a vertex index, not bytes).
     pub first: u64,
     pub closed: Vec<Vertex>,
+    /// (`--front-fittings`) the library items on the leaf, each like the two above.
+    pub items: Vec<(u64, Vec<Vertex>)>,
 }
 
 #[derive(Default)]
@@ -2719,6 +2915,15 @@ type WorkerPack = (PackArrival, crate::cluster_draw::kit::Upload, u32);
 const LIVE_ORDER: usize = 0;
 const SORT_KEYS: usize = 1;
 const LOCK_ADMISSION: usize = 2;
+
+/// Whether a pack the view decides about is wanted: held by the view, and, while a
+/// pack in view waits for room in its part of the arena (`short`), seen itself. One
+/// already refused for room stays wanted (it waits, deferred). A pack out of view gives
+/// its room to one in view only: given up for another out of view, it was asked for again
+/// as soon as that one had its room, that one was given up in turn, and the frame never settled.
+fn view_wants(held: bool, short: bool, seen: bool, deferred: bool) -> bool {
+    held && (!short || seen || deferred)
+}
 
 /// A live host resumes its previous streaming policy even if a shot unwinds.
 /// A fixed-camera settle can nest inside a clip's sorted-key scope.
@@ -2778,6 +2983,8 @@ pub struct KitRuntime {
     /// resident packs the last `update` found no longer wanted (evicted
     /// EVICTIONS_PER_FRAME a frame): what an earlier camera left behind.
     pub stale_resident: usize,
+    /// The one line saying the arena is too small has been written.
+    short_logged: bool,
     /// the near packs' own part of the arena (None: one arena for
     /// both rungs, as before). Reconsider blocked packs after a release or
     /// a new deferral in that part (near, mid).
@@ -2885,6 +3092,22 @@ mod pressure_tests {
             half_h: 0.6, t: 0., hold_s: 0., blind: false,
         };
         (rt, cone)
+    }
+
+    /// A landmark's plot opened as a house lost the landmark's own walls: in an open house only
+    /// that house's shell meets a body, and it walked through the Ferry Building's desk and piers.
+    #[test]
+    fn a_plot_a_landmark_draws_is_no_house_to_open() {
+        let (rt, _) = fixture_with(&[0.0], |set| {
+            set.tile_of_key.insert((0, 0), 0);
+            set.tiles[0].buildings = vec![0, 1, 2];
+            set.group_base = 100;
+            set.building_group = vec![100, 101, 102];
+            let group = |kind| GpuLodGroup { center: [0.0; 3], radius: 10.0, ready: 0, detailed: 0, kind, level: 0 };
+            set.groups = vec![group(GROUP_KIND_KIT), group(GROUP_KIND_CLAIMED), group(GROUP_KIND_KIT)];
+        });
+        assert_eq!(rt.set.houses_in([(0, 0), (5, 5)].into_iter()), [0, 2]);
+        assert!(rt.set.a_landmark_draws(1) && !rt.set.a_landmark_draws(0));
     }
 
     #[test]
@@ -3006,6 +3229,12 @@ mod pressure_tests {
 
     #[test]
     fn plan_panes_are_an_object_of_their_own_that_starts_painted_and_lets_rays_through() {
+        // (`--interior-light`) an enterable house's other clear glass too, and no other building's
+        let house = PackBuilding { door_count: 2, tier_a_index_count: 9, plan_pane_index_count: 6, ..Default::default() };
+        let shut = PackBuilding { door_count: 0, ..house.clone() };
+        assert_eq!([ray_clear(&house, true, 12), ray_clear(&house, false, 12)], [21, 6]);
+        // (`--front-fittings`) a house whose leaf is a fitted item has none in its pack, and has rooms all the same
+        assert_eq!([enterable(&house, &[]), enterable(&shut, &[]), enterable(&shut, &[shut.building]), enterable(&shut, &[shut.building + 1])], [true, false, true, false]);
         let b = PackBuilding { vertex_count: 3, index_count: 12, tier_a_index_count: 9, plan_pane_index_count: 6, ..Default::default() };
         let pack = Pack {
             rung: RUNG_NEAR,
@@ -3020,7 +3249,7 @@ mod pressure_tests {
         assert!(Pack::decode(&bad.encode()).is_err());
 
         let groups = [GpuLodGroup { center: [0.; 3], radius: 1., ready: 0, detailed: 2, kind: GROUP_KIND_KIT, level: 2 }];
-        let (geoms, ..) = build_rt_geoms(&pack.buildings, &[0], &groups, 0, 0, 0, 0).unwrap();
+        let (geoms, ..) = build_rt_geoms(&pack.buildings, &[0], &groups, 0, 0, 0, 0, &[], None, &[]).unwrap();
         assert_eq!(geoms[0].index_count, 6);
 
         let (mut rt, _) = fixture_with(&[-10.], |set| {
@@ -3432,7 +3661,7 @@ impl KitRuntime {
     /// (`--shared-kit-room`) Room for a waiting pack of `size` by putting out
     /// resident mid packs that are farther from the eye than it and ranked
     /// below it, the lowest ranked first. Near packs are never put out, and
-    /// nothing is unless the free space and all such mids together can hold it.
+    /// nothing is unless it opens a place the pack fits in.
     /// `victims`: (rank, distance, tile, ranges), lowest ranked first; a taken
     /// one leaves the list. At most `left` are taken a frame: a pack that needs
     /// more waits for the next, and `Trade::Gathering` keeps the freed room for it.
@@ -3446,36 +3675,43 @@ impl KitRuntime {
         evict: &mut impl FnMut(&mut Self, (u32, u8), Alloc),
     ) -> Trade {
         let may = |v: &(f32, f32, u32, Alloc)| v.0 > rank && v.1 > distance;
-        let free = [self.vtx.capacity - self.vtx.used, self.idx.capacity - self.idx.used, self.obj.capacity - self.obj.used];
-        let mut could = free.map(u64::from);
-        for v in victims.iter().filter(|v| may(v)) {
-            for (sum, have) in could.iter_mut().zip(v.3.size()) {
-                *sum += u64::from(have);
+        // Nothing is put out unless it really makes room. The free ranges have to lie
+        // together, so that is tried on a copy of the lists, lowest ranked first: put out
+        // for a pack that then did not fit, they came back into their own places and were
+        // put out again, and the city loaded them for ever at a still camera.
+        let mut room = [self.vtx.clone(), self.idx.clone(), self.obj.clone()];
+        let ranges = |a: &Alloc| [(a.vertex, a.vertices), (a.index, a.indices), (a.object, a.objects)];
+        let mut tried = Vec::new();
+        let mut at = None;
+        for (k, v) in victims.iter().enumerate().filter(|(_, v)| may(v)) {
+            for (list, (start, n)) in room.iter_mut().zip(ranges(&v.3)) {
+                list.free(start, n);
+            }
+            tried.push(k);
+            if let [Some(v), Some(i), Some(o)] = std::array::from_fn(|p| room[p].first_fit(size[p])) {
+                at = Some([v, i, o]);
+                break;
             }
         }
-        if could.iter().zip(size).any(|(&have, need)| have < u64::from(need)) {
-            return Trade::No;
-        }
-        let mut at = 0;
-        while at < victims.len() {
-            if !may(&victims[at]) {
-                at += 1;
-                continue;
-            }
+        let Some(at) = at else { return Trade::No };
+        // only those lying in the place found
+        tried.retain(|&k| ranges(&victims[k].3).iter().zip(at.iter().zip(size)).any(|(&(s, n), (&to, need))| s < to + need && to < s + n));
+        // (lowest ranked first; each one taken moves the later ones down the list)
+        for (taken, &k) in tried.iter().enumerate() {
             if *left == 0 {
                 return Trade::Gathering;
             }
-            let (_, _, tile, a) = victims.remove(at);
+            let (_, _, tile, a) = victims.remove(k - taken);
             self.slots.insert((tile, RUNG_MID), Slot::Deferred(a.size()));
             evict(self, (tile, RUNG_MID), a);
             self.stats.packs_evicted += 1;
             *left -= 1;
-            // (free ranges have to lie together)
             if let Some(ranges) = self.alloc_ranges(false, size) {
                 return Trade::Room(ranges);
             }
         }
-        Trade::No
+        // the place found was already free in part and held by none of these
+        self.alloc_ranges(false, size).map_or(Trade::No, Trade::Room)
     }
 
     /// give the near packs (rung 0) their own part of the arena,
@@ -3660,6 +3896,7 @@ impl KitRuntime {
             hold: Default::default(),
             near_out_of_view: 0,
             stale_resident: 0,
+            short_logged: false,
             near_pool: None,
             shared: false,
             refill: [false; 2],
@@ -3778,36 +4015,24 @@ impl KitRuntime {
         self.capture_ready.pop().or_else(|| if locked { None } else { self.rx.try_recv().ok() })
     }
 
-    /// Requests and evictions for the camera, then arrivals into upload jobs.
-    /// Per-tile work only (the tiles around the camera).
-    pub fn update(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, uploads: &mut UploadQueue, cam: Vec3) {
-        self.updates += 1;
-        if let Some(config) = renderer.cluster_draw.as_ref().and_then(|c| c.kit_config.as_ref()) {
-            self.cluster_config.get_or_init(|| config.clone());
-        }
-        crate::hitch::try_set(&self.camera, cam); // never wait for a worker's lock
-        // the mid packs stay radial; a near pack is wanted only while
-        // its tile is in the widened view (or was, within the hold).
-        let cone = renderer.view_cone();
-        let order = self.capture_order.load(Ordering::Acquire);
-        let locked = order == LOCK_ADMISSION;
-        if locked {
-            *self.view.lock().unwrap() = cone;
-        } else {
-            crate::hitch::try_set(&self.view, cone);
-        }
+    /// The packs this camera wants (`wanted_scratch`); no GPU, no workers.
+    fn want(&mut self, cam: Vec3, cone: Option<&crate::view_detail::ViewCone>, r: KitRadii, old_mid_drop: f32) -> [bool; 2] {
         self.near_out_of_view = 0;
         // While a pack waits, that part of the arena is under pressure:
         // near packs out of view are not held, and mid packs
         // past their load radius are not kept.
         let split = self.near_pool.is_some();
-        let mut pressure = [false; 2];
+        let (mut pressure, mut short) = ([false; 2], [false; 2]);
         for (k, s) in &self.slots {
             if matches!(s, Slot::Deferred(_)) {
-                pressure[Self::pool_of(split, k.1)] = true;
+                let pool = Self::pool_of(split, k.1);
+                pressure[pool] = true;
+                short[pool] = short[pool] || cone.as_ref().is_some_and(|c| {
+                    let (mn, mx) = self.set.tile_box(k.0 as usize, &self.tile_y);
+                    c.sees_box(mn, mx)
+                });
             }
         }
-        let r = self.radii;
         let reach = (r.mid_drop as f64 / KIT_TILE_M).ceil() as i32 + 1;
         let (cx, cz) = tile_key(cam.x as f64, cam.z as f64);
         self.wanted_scratch.clear();
@@ -3836,13 +4061,17 @@ impl KitRuntime {
                     continue;
                 }
                 for (rung, load, drop) in [(RUNG_NEAR, r.near_load, r.near_drop), (RUNG_MID, r.mid_load, r.mid_drop)] {
-                    let under = pressure[Self::pool_of(split, rung)];
+                    let pool = Self::pool_of(split, rung);
+                    let under = pressure[pool];
                     if d <= load || (d <= drop && !(under && rung == RUNG_MID) && self.slots.contains_key(&(t, rung))) {
-                        if let (RUNG_NEAR, Some(c)) = (rung, cone.as_ref()) {
+                        // Past the old distance a mid pack too is wanted only in view: turning toward
+                        // it shows its cell of the far layer until it is in.
+                        if let (true, Some(c)) = (rung == RUNG_NEAR || d > old_mid_drop, cone) {
                             let (mn, mx) = self.set.tile_box(t as usize, &self.tile_y);
                             let held = self.hold.wanted(c, t, mn, mx);
-                            if !held || (under && !c.sees_box(mn, mx)) {
-                                self.near_out_of_view += 1;
+                            let deferred = matches!(self.slots.get(&(t, rung)), Some(Slot::Deferred(_)));
+                            if !view_wants(held, short[pool], c.sees_box(mn, mx), deferred) {
+                                self.near_out_of_view += usize::from(rung == RUNG_NEAR);
                                 continue;
                             }
                         }
@@ -3851,11 +4080,15 @@ impl KitRuntime {
                 }
             }
         }
-        if let Some(c) = cone.as_ref() {
+        if let Some(c) = cone {
             self.hold.prune(c);
         }
-        // Evict and cancel what is no longer wanted (resident packs: at most
-        // EVICTIONS_PER_FRAME a frame, the rest stay drawn one more frame).
+        pressure
+    }
+
+    /// The slots no longer wanted (resident ones at most `EVICTIONS_PER_FRAME`, the rest
+    /// stay drawn one more frame), and how many resident ones are stale.
+    fn unwanted(&mut self, order: usize) -> (Vec<(u32, u8)>, usize) {
         let mut evictable = 0;
         let mut gone = Vec::new();
         let stale = self.slots.keys().filter(|k| !self.wanted_scratch.contains(*k)).copied();
@@ -3869,6 +4102,37 @@ impl KitRuntime {
             gone.push(k);
         });
         self.stale_resident = evictable;
+        (gone, evictable)
+    }
+
+    /// Requests and evictions for the camera, then arrivals into upload jobs.
+    /// Per-tile work only (the tiles around the camera).
+    pub fn update(&mut self, renderer: &crate::Renderer, queue: &wgpu::Queue, uploads: &mut UploadQueue, cam: Vec3) {
+        self.updates += 1;
+        if let Some(config) = renderer.cluster_draw.as_ref().and_then(|c| c.kit_config.as_ref()) {
+            self.cluster_config.get_or_init(|| config.clone());
+        }
+        crate::hitch::try_set(&self.camera, cam); // never wait for a worker's lock
+        // the mid packs stay radial; a near pack is wanted only while
+        // its tile is in the widened view (or was, within the hold).
+        let cone = renderer.view_cone();
+        let order = self.capture_order.load(Ordering::Acquire);
+        let locked = order == LOCK_ADMISSION;
+        if locked {
+            *self.view.lock().unwrap() = cone;
+        } else {
+            crate::hitch::try_set(&self.view, cone);
+        }
+        // (`--lens-detail`) the bands the level pass draws with stand `out` metres farther
+        // out; the load and drop margins stay.
+        let far = renderer.reach.now();
+        let (old, out) = (self.radii, [0, 2].map(|k| crate::lens_detail::farther(renderer.kit_radii[k], far)));
+        let r = KitRadii { near_load: old.near_load + out[0], near_drop: old.near_drop + out[0], mid_load: old.mid_load + out[1], mid_drop: old.mid_drop + out[1] };
+        let pressure = self.want(cam, cone.as_ref(), r, old.mid_drop);
+        let split = self.near_pool.is_some();
+        // Evict and cancel what is no longer wanted (resident packs: at most
+        // EVICTIONS_PER_FRAME a frame, the rest stay drawn one more frame).
+        let (gone, evictable) = self.unwanted(order);
         if !gone.is_empty() {
             self.gone_scratch.clear();
             self.gone_scratch.extend(gone.iter().copied());
@@ -3919,6 +4183,13 @@ impl KitRuntime {
             });
         }
         self.outbox.flush(&self.pending); // try_lock only
+        if !self.short_logged && self.settled() {
+            let waiting = self.slots.values().filter(|s| matches!(s, Slot::Deferred(_))).count();
+            if waiting > 0 {
+                self.short_logged = true;
+                eprintln!("kit: the arena holds less than the view wants: {waiting} packs wait and are drawn coarser");
+            }
+        }
         if locked && !self.collect_capture_wave(cam, cone.as_ref()) {
             return;
         }
@@ -4248,6 +4519,7 @@ impl KitRuntime {
             self.omitted_pending.insert((pack.tile, pack.rung), omitted);
         }
         if let Some(scene) = ray_scene {
+            let fitted_leaves: Vec<u32> = a.stats.fits.iter().filter(|f| f.swings).map(|f| f.building).collect();
             // (`--rt-gi`) one geometry per active (non-claimed) building, its FULL contiguous range
             // in the arena (opaque + Tier A outward glass panes) so opposing windows stay solid in
             // RT reflections while claimed landmarks (Conservatory, Windmills, Ferry Building,
@@ -4260,6 +4532,9 @@ impl KitRuntime {
                 ar.vertex_base + v,
                 ar.index_base + i,
                 self.set.palette_base,
+                if self.split_materials { &[] } else { &a.opaque_glass_counts },
+                self.split_materials.then_some(self.set.palette_glass.as_slice()),
+                &fitted_leaves,
             ) {
                 // (`--front-fittings`) the items are traced with their tile
                 entry.0.extend(a.stats.fits.iter().filter(|f| !f.blend).map(|f| crate::rt_scene::RtGeom {
@@ -4274,6 +4549,12 @@ impl KitRuntime {
                     entry.1 = entry.1.min(Vec3::from(f.min));
                     entry.2 = entry.2.max(Vec3::from(f.max));
                 }
+                // (`--mirrored-windows`) which building each geometry is
+                let near = pack.rung == RUNG_NEAR;
+                scene.set_windows(crate::rt_scene::RtKey::Kit(pack.tile, pack.rung), pack.buildings.iter().map(|b| {
+                    let group = self.set.building_group.get(b.building as usize).copied().unwrap_or(NO_GROUP);
+                    ((ar.vertex_base + v + b.vertex_start, ar.index_base + i + b.index_start), crate::mirrored_windows::row(group, b.age[2], near))
+                }).collect());
                 // The pack already owns the exact upload buffers. The plan
                 // follows the same pending/resident/cancellation boundary.
                 let plan = if scene.lumen_surface_cache_active() {
@@ -4306,10 +4587,7 @@ impl KitRuntime {
                 if b.room_count == 0 {
                     continue;
                 }
-                let g = self.set.building_group[b.building as usize];
-                let claimed = g != NO_GROUP
-                    && self.set.groups.get((g - self.set.group_base) as usize).is_some_and(|gr| gr.kind == GROUP_KIND_CLAIMED);
-                if claimed {
+                if self.set.a_landmark_draws(b.building) {
                     continue;
                 }
                 let s = b.room_start as usize;
@@ -4797,6 +5075,37 @@ impl Drop for KitRuntime {
     }
 }
 
+/// (`--interior-light`) Whether real rooms stand behind a building's windows: a house with a
+/// front door that opens. Its leaf is in the pack, or (`--front-fittings`) hangs as a fitted item
+/// of its own, and then the pack holds no leaf (`fitted_leaves`: those buildings).
+fn enterable(b: &PackBuilding, fitted_leaves: &[u32]) -> bool {
+    b.door_count > 0 || fitted_leaves.contains(&b.building)
+}
+
+/// The indices at a building's tail that no ray meets.
+fn ray_clear(b: &PackBuilding, enterable: bool, solid_panes: u32) -> u32 {
+    if enterable { b.tier_a_index_count.max(b.plan_pane_index_count) + solid_panes } else { b.plan_pane_index_count }
+}
+
+/// The runs of a building's indices (`first`, `count`, from the pack's start) that a ray meets
+/// when its glass stands in one run a palette slot (`--glass-by-material`): every run but the
+/// glass, neighbours joined. `None`: the runs do not make up the whole, so no run is left out.
+fn runs_without_glass(b: &PackBuilding, glass: &[bool]) -> Option<Vec<(u32, u32)>> {
+    let opaque = b.index_count.saturating_sub(b.tier_a_index_count.max(b.plan_pane_index_count));
+    let is_glass = |pal: u8| glass.get(usize::from(pal)).copied().unwrap_or(false);
+    if b.splits.iter().map(|r| r.1).sum::<u32>() < opaque || !b.splits.iter().any(|r| is_glass(r.2)) {
+        return None;
+    }
+    let mut out: Vec<(u32, u32)> = vec![];
+    for &(first, count, _) in b.splits.iter().filter(|r| !is_glass(r.2) && r.1 > 0) {
+        match out.last_mut() {
+            Some(last) if last.0 + last.1 == first => last.1 += count,
+            _ => out.push((first, count)),
+        }
+    }
+    Some(out)
+}
+
 /// Build RT acceleration-structure geometries for a kit tile pack while excluding
 /// buildings claimed by hand-built landmarks (`GROUP_KIND_CLAIMED`), so cached kit
 /// packs never inject invisible opaque shells into `--rt-shadows`/`--rt-reflect`/`--rt-gi`.
@@ -4808,10 +5117,17 @@ fn build_rt_geoms(
     vertex_base: u32,
     index_base: u32,
     palette_base: u32,
+    // each building's solid panes, the run before its clear glass (`into_upload_for_glass`; none
+    // where the glass is not split off)
+    solid_panes: &[u32],
+    // (`--glass-by-material`) which palette slots are glass, where a building's runs are one a slot
+    split_glass: Option<&[bool]>,
+    // the buildings whose front door's leaf hangs as a fitted item (`enterable`)
+    fitted_leaves: &[u32],
 ) -> Option<(Vec<crate::rt_scene::RtGeom>, Vec3, Vec3)> {
     let (mut mn, mut mx) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     let mut geoms = Vec::with_capacity(buildings.len());
-    for b in buildings {
+    for (bi, b) in buildings.iter().enumerate() {
         let g = building_group.get(b.building as usize).copied().unwrap_or(NO_GROUP);
         let claimed = g != NO_GROUP
             && g.checked_sub(group_base)
@@ -4822,12 +5138,27 @@ fn build_rt_geoms(
         }
         mn = mn.min(Vec3::from(b.min));
         mx = mx.max(Vec3::from(b.max));
+        let rooms = crate::room_base::asked() && enterable(b, fitted_leaves);
+        // (`--interior-light`) an enterable house's glass in runs of its own is left out run by run
+        if let Some(runs) = split_glass.filter(|_| rooms).and_then(|g| runs_without_glass(b, g)) {
+            geoms.extend(runs.into_iter().filter(|r| r.1 >= 3).map(|(first, count)| crate::rt_scene::RtGeom {
+                base_vertex: vertex_base + b.vertex_start,
+                vertex_count: b.vertex_count,
+                first_index: index_base + first,
+                index_count: count / 3 * 3,
+                material: palette_base,
+                kind: ObjectKind::Kit as u32,
+            }));
+            continue;
+        }
         geoms.push(crate::rt_scene::RtGeom {
             base_vertex: vertex_base + b.vertex_start,
             vertex_count: b.vertex_count,
             first_index: index_base + b.index_start,
             // a `fixed` plan's panes, the last indices, let rays through
-            index_count: b.index_count.saturating_sub(b.plan_pane_index_count) / 3 * 3,
+            // (`--interior-light`) and so do an enterable house's clear windows, or its rooms get
+            // no daylight by the rays
+            index_count: b.index_count.saturating_sub(ray_clear(b, rooms, solid_panes.get(bi).copied().unwrap_or(0))) / 3 * 3,
             material: palette_base,
             kind: ObjectKind::Kit as u32,
         });
@@ -5071,7 +5402,7 @@ mod window_depth_tests {
         ];
         let building_group = [group_base, group_base + 1];
 
-        let (geoms, mn, mx) = build_rt_geoms(&[b_claimed.clone(), b_active], &building_group, &groups, group_base, 1000, 2000, 7)
+        let (geoms, mn, mx) = build_rt_geoms(&[b_claimed.clone(), b_active], &building_group, &groups, group_base, 1000, 2000, 7, &[], None, &[])
             .expect("active kit building remains traced");
         assert_eq!(geoms.len(), 1, "claimed landmark must be excluded from Kit RT BLAS");
         assert_eq!(geoms[0].base_vertex, 1012);
@@ -5080,7 +5411,7 @@ mod window_depth_tests {
         assert_eq!(mx, Vec3::new(-3480.0, 82.0, 520.0));
 
         // Tile containing ONLY claimed landmarks must return None (never empty/inverted bounds).
-        assert!(build_rt_geoms(&[b_claimed], &building_group, &groups, group_base, 1000, 2000, 7).is_none());
+        assert!(build_rt_geoms(&[b_claimed], &building_group, &groups, group_base, 1000, 2000, 7, &[], None, &[]).is_none());
     }
 }
 
@@ -5099,5 +5430,113 @@ mod lined_glass_tests {
         assert_eq!((tri(-8.96, -1.0), tri(-8.94, 1.0)), (Some(true), Some(false)));
         assert_eq!(tri(-0.5, 1.0), None, "glass off the lined panes");
         assert_eq!(lined_glass(&[], middle, [11.5, 4.5, 19.96], [0.0, 0.0, 1.0]), None, "no fixed plan");
+    }
+}
+
+#[cfg(test)]
+mod still_camera_tests;
+
+#[cfg(test)]
+mod short_arena_tests {
+    use super::view_wants;
+
+    /// Packs of one size, all held by the view; `room` of them fit. Frames run as `update`
+    /// does: decide what is wanted, forget the rest, ask for the new, admit or defer.
+    /// How often a pack was still asked for after thirty frames. `by_view`: only a waiting pack in view counts as short.
+    fn frames(room: usize, seen: &[bool], by_view: bool) -> usize {
+        #[derive(Clone, Copy, PartialEq)]
+        enum S { None, Deferred, Resident }
+        let mut slots = vec![S::None; seen.len()];
+        let mut asked = 0;
+        for frame in 0..60 {
+            let short = (0..seen.len()).any(|k| slots[k] == S::Deferred && (seen[k] || !by_view));
+            let wanted: Vec<bool> = (0..seen.len()).map(|k| view_wants(true, short, seen[k], slots[k] == S::Deferred)).collect();
+            for k in 0..seen.len() {
+                if !wanted[k] {
+                    slots[k] = S::None;
+                }
+            }
+            // what is in view first, as the workers and the refill take them
+            for k in (0..seen.len()).filter(|&k| seen[k]).chain((0..seen.len()).filter(|&k| !seen[k])) {
+                let free = room - slots.iter().filter(|s| **s == S::Resident).count();
+                if wanted[k] && (slots[k] == S::None || (slots[k] == S::Deferred && free > 0)) {
+                    if slots[k] == S::None && frame >= 30 {
+                        asked += 1;
+                    }
+                    slots[k] = if free > 0 { S::Resident } else { S::Deferred };
+                }
+            }
+        }
+        assert!((0..seen.len()).filter(|&k| seen[k] && slots[k] == S::Resident).count() == room.min(seen.iter().filter(|s| **s).count()), "what is in view has its room");
+        asked
+    }
+
+    #[test]
+    fn a_wanted_set_larger_than_the_arena_settles() {
+        let seen = [false, true, false, true, true];
+        assert!(frames(4, &seen, false) > 0, "two packs out of view take turns for one place");
+        for room in 1..=5 {
+            assert_eq!(frames(room, &seen, true), 0, "room {room}");
+            assert_eq!(frames(room, &[false; 6], true), 0, "none in view, room {room}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod split_glass_ray_tests {
+    use super::{PackBuilding, runs_without_glass};
+
+    /// A house with its runs one a palette slot: the glass runs go, the walls before and after
+    /// them stay joined, and the clear panes at the tail are not met at all.
+    #[test]
+    fn a_houses_split_glass_is_left_out_of_the_rays() {
+        let glass = [false, true, false];
+        let b = PackBuilding { index_start: 100, index_count: 66, tier_a_index_count: 6,
+            splits: vec![(100, 30, 0), (130, 6, 1), (136, 12, 2), (148, 12, 0)], ..Default::default() };
+        assert_eq!(runs_without_glass(&b, &glass), Some(vec![(100, 30), (136, 24)]));
+        assert_eq!(runs_without_glass(&b, &[false; 3]), None, "no glass: the one run as before");
+        let short = PackBuilding { splits: vec![(100, 6, 1)], ..b };
+        assert_eq!(runs_without_glass(&short, &glass), None, "runs that do not make the whole are left alone");
+    }
+}
+
+#[cfg(test)]
+mod lot_line_tests {
+    use super::{FIR_STRIP_M, OAK_STRIP_M, abuts, strip_floor};
+
+    /// 37th Avenue's short lot: the end of its bay stands at x -6701.6, the neighbour's front
+    /// wall 0.3 m behind the glass and its corner just past the lot line.
+    #[test]
+    fn a_pane_against_the_neighbour_is_wall_and_a_front_window_is_not() {
+        let neighbour = vec![[-6701.8, 3973.3], [-6701.1, 3985.6], [-6708.6, 3985.9], [-6709.3, 3972.9], [-6705.3, 3972.7], [-6705.2, 3973.4]];
+        let hoods = [(7, neighbour, 47.0)];
+        assert!(abuts([-6701.62, 43.8, 3973.0], [-1.0, 0.0, 0.0], 3, &hoods));
+        // a front window right at the corner looks past the neighbour's front, and one above its roof sees sky
+        assert!(!abuts([-6701.4, 43.8, 3972.45], [0.07, 0.0, -0.997], 3, &hoods));
+        assert!(!abuts([-6699.0, 43.8, 3972.5], [0.07, 0.0, -0.997], 3, &hoods));
+        assert!(!abuts([-6701.62, 48.0, 3973.0], [-1.0, 0.0, 0.0], 3, &hoods));
+        // its own footprint is no neighbour
+        assert!(!abuts([-6701.62, 43.8, 3973.0], [-1.0, 0.0, 0.0], 7, &hoods));
+    }
+
+    #[test]
+    fn a_floor_is_laid_in_narrow_strips_with_hairline_joints() {
+        for width in [OAK_STRIP_M, FIR_STRIP_M] {
+            let rect = [0.28, 3.55, 0.28, 4.01];
+            let pieces = strip_floor(rect, width, 0xd4ae82);
+            // the pieces cover the floor once: no gap for the dark under it
+            let area: f64 = pieces.iter().map(|(p, _)| (p[1] - p[0]) * (p[3] - p[2])).sum();
+            assert!((area - (rect[1] - rect[0]) * (rect[3] - rect[2])).abs() < 1e-6, "{area}");
+            let joint = pieces[0].1;
+            for (p, tint) in &pieces {
+                let (across, along) = (p[1] - p[0], p[3] - p[2]);
+                assert!(across <= width + 1e-9 && (*tint == joint || along <= 1.8 + 1e-9));
+                if *tint == joint {
+                    assert!(across.min(along) <= 0.0008 + 1e-9, "a joint under a millimetre");
+                }
+            }
+            let strips = ((rect[1] - rect[0]) / width).ceil() as usize;
+            assert!(pieces.len() > strips * 4 && pieces.len() < strips * 24, "{}", pieces.len());
+        }
     }
 }

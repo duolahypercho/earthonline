@@ -1,7 +1,7 @@
 //! Offscreen benchmark: fixed camera paths, no window, no vsync.
 
 use crate::models::{ModelRuntime, make_renderer};
-use crate::{Args, World, load_world};
+use crate::{Args, World};
 use anyhow::{Context, Result, anyhow};
 use eo_render::camera::Camera;
 use eo_render::{COUNTER_WORDS, GpuContext, GpuOptions, QUERIES_PER_FRAME, Renderer, Targets, hitch, read_mapped, wgpu};
@@ -131,6 +131,8 @@ pub(crate) fn look_at(eye: Vec3, at: Vec3, far: f32, aspect: f32, fov: f32) -> C
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod submissions;
 mod city_lists;
+mod frame_timer;
+pub(crate) use frame_timer::{FrameTimer, frame_times};
 mod fig_bench; // explicit approach and zoom over tree 190157
 pub(crate) mod fix3_shots;
 pub(crate) mod landmarks_bench; // landmarks
@@ -150,6 +152,10 @@ mod depth_probe; // the scale card's read of the scene depth
 #[allow(unused_imports)]
 pub(crate) use depth_probe::{read as fig_scene_depth, read_view as fig_layer_depth};
 mod clip; // moving clips along camera paths (`--clip FILE.json`)
+mod clip_drive; // (`player_car`) the player's own car in a clip
+mod clip_foot; // (`player`) one person playing: walk, doors, car, camera as in play
+mod clip_lane; // (`drive`) the right-hand lane and its lights, from the traffic's own lanes
+mod clip_hud; // (`hud`) the game's HUD on a clip's frames
 pub(crate) mod lab; // A/B jobs in one loaded world: the shared live game (`EO_LIVE_AB=1`) or a bench (`EO_LAB_DIR`)
 pub(crate) mod shots; // offscreen geo-referenced shots (`--shots FILE.json`); play.rs's tests read `look_digest`
 
@@ -542,7 +548,7 @@ const fn timestamp_frames(frame: u32, lighting: u32, props: u32) -> usize {
     (wgpu::QUERY_SET_MAX_QUERIES / busiest) as usize
 }
 
-const TS_FRAMES: usize = timestamp_frames(
+pub(crate) const TS_FRAMES: usize = timestamp_frames(
     QUERIES_PER_FRAME,
     eo_render::lighting::QUERIES_PER_FRAME,
     eo_render::props::QUERIES_PER_FRAME,
@@ -762,7 +768,7 @@ fn optics_json(look: &eo_render::look::LookOptions, rt_live: bool, photo_dof: Op
     optics
 }
 
-const CAVEAT: &str = "Slice renderer only: the game's Blender-built building exteriors (hash-verified GLBs, kit materials baked as the JS bakes them), the kit (archetype) buildings planned by a Rust port of the JS planner (near rung 0, mid rung 2, footprint boxes far), extruded footprints for anything not yet streamed, (slice 4) the street surface ported from the JS street-surface-v2 (carriageway, gutters, kerbs, kerb ramps, footways, frontage, banks, junction pads, corner returns, lane paint, crosswalks, limit lines) near and flat strips far, buildings on their street-front floor with a foundation skirt, 8 m terrain with a coarse far level, a sea plane; the JS game's light rig, analytic sky, distance fog, 3 sun shadow cascades, HDR + ACES + grade (eo-look). No AO, bloom, clouds, interiors, landmarks, pedestrian-only paths and plazas, street furniture, vegetation or physics; (agents) the simulated cars and people (eo-sim, the JS game's traffic bodies and the Rocketbox people) are drawn unless --no-agents. This is NOT the game's frame time.";
+const CAVEAT: &str = "Slice renderer only: the game's Blender-built building exteriors (hash-verified GLBs, kit materials baked as the JS bakes them), the kit (archetype) buildings planned by a Rust port of the JS planner (near rung 0, mid rung 2, footprint boxes far), extruded footprints for anything not yet streamed, (slice 4) the street surface ported from the JS street-surface-v2 (carriageway, gutters, kerbs, kerb ramps, footways, frontage, banks, junction pads, corner returns, lane paint, crosswalks, limit lines) near and flat strips far, buildings on their street-front floor with a foundation skirt, 8 m terrain with a coarse far level, a sea plane; the JS game's light rig, analytic sky, distance fog, 3 sun shadow cascades, HDR + ACES + grade (eo-look). No AO, bloom, clouds, interiors, landmarks, pedestrian-only paths and plazas, street furniture, vegetation or physics; (agents) the simulated cars and people (eo-sim, the JS game's traffic bodies and the MetaHuman residents) are drawn unless --no-agents. This is NOT the game's frame time.";
 
 /// Stream around `cam` until everything it wants is resident (or `timeout_s`).
 fn settle(ctx: &GpuContext, renderer: &Renderer, world: &World, models: &mut ModelRuntime, cam: &Camera, timeout_s: f64) -> Result<f64> {
@@ -893,7 +899,8 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         args
     };
     eprintln!("hitch: render thread priority {} (raised: {raised}); thread cycles per ms {:.0}", hitch::thread_priority(), hitch::cycles_per_ms());
-    let mut world = load_world(args)?;
+    // (with play's own solids: a clip's player walks among the walls the game has)
+    let mut world = crate::load_world_with_footways(args, crate::agents::crowd_on(), true)?;
     if let Some(s) = &world.street {
         let _ = CAPTURE_BUILDINGS.set(s.world.clone()); // say when a camera stands inside a building
     }
@@ -1105,15 +1112,11 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         for crate::props::CapturePose { name, camera: cam, player, vehicles } in poses {
             let refresh_player = player.is_some() || !agents.extras.is_empty() || previous_staged;
             agents.extras.clear();
-            agents.clear_test_pose();
             if let Some(p) = player {
-                if args.test_character.is_some() {
-                    anyhow::ensure!(agents.lib.as_ref().is_some_and(|lib| lib.test_player.is_some()),
-                        "requested test character failed to load: {:?}", agents.errors);
-                }
                 let body = agents.capture_player(p.feet, p.yaw, p.time)?;
                 let lib = agents.lib.as_ref().expect("capture has an agent library");
-                let height = lib.test_player.as_ref().map(|p| p.height).or_else(|| lib.meta.family_heights.first().copied());
+                let height = lib.meta.people_models.iter().position(|&model| model == body.model)
+                    .and_then(|pool| lib.meta.family_heights.get(pool).copied());
                 agents.extras.push(body);
                 println!("scale reference {name}: {} at {:?}, model height {height:?} m, drawn scale {} (drawn height {:?} m)", lib.meta.model_names[body.model as usize], p.feet, body.scale, height.map(|h| h * body.scale));
             }
@@ -2328,6 +2331,9 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
         if let Some(c) = crate::cluster_scene::stats(&renderer) {
             report["cluster_geometry"] = c;
         }
+        if let Some(c) = renderer.city_clusters_status() {
+            report["city_clusters"] = c; // (`--city-clusters`) what it drew, not only that it was asked for
+        }
         if let Some(c) = renderer.radiance_cache() {
             report["radiance_cache"] = c.stats().json(c.target_bytes());
         }
@@ -2862,7 +2868,6 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     out["photo_finish"] = crate::quality::photo_finish_json(args); // the camera, the air, the lens (`--photo-finish`)
     out["facade_clutter"] = crate::quality::facade_clutter_json(args); // fire escapes, awnings, signs (`--facade-clutter`)
     out["shop_light"] = crate::quality::shop_light_json(args, eo_render::shop_lights::census().as_ref()); // lit shop windows (`--shop-light`)
-    out["shop_patrons"] = serde_json::json!(eo_render::look::shader_features().shop_patrons); // the shop rooms' people by the hour (`--shop-patrons`, with `--shop-light`)
     out["look_profile"] = crate::quality::look_profile_json(args); // the look profile (`--look cinematic`)
     out["grade_retune"] = serde_json::json!(eo_render::look::shader_features().grade_retune); // the cinematic grade's retuned day and golden hours (`--grade-retune`)
     let photo_dof = renderer.photo_mode.params().map(|p| p.dof.is_some() && renderer.photo_mode.options.dof);
@@ -3403,6 +3408,10 @@ mod budget_tests {
 
     #[test]
     fn play_budget_rejects_non_finite_and_non_positive_overrides() {
+        crate::switch_census::isolated_test("bench::budget_tests::play_budget_rejects_non_finite_and_non_positive_overrides", check_play_budget);
+    }
+
+    fn check_play_budget() {
         let parse = |ms: &str| crate::parse_args_from(&["--bench".into(), "--play-look".into(), "--budget-ms".into(), ms.into()]);
         for invalid in ["NaN", "inf", "-1", "0"] {
             assert!(parse(invalid).is_err(), "accepted {invalid}");

@@ -188,6 +188,11 @@ pub const THIN_FLOOR: f32 = 0.12;
 /// its levels keep the true distance, so the near ones cost what the scrub's do).
 pub const YARD_PLANT_BIT: u32 = 1 << 20;
 pub const YARD_REACH: f32 = 0.75;
+/// A headland shrub seen from far off (`--headland-scrub`, eo-landmarks `headland`) carries this
+/// bit in its `variant` word: its distance counts `FAR_SCRUB_REACH` of the true one for its draw
+/// distance and thinning, so a scrub mound drawn to 165 m stands to about 800 m.
+pub const FAR_SCRUB_BIT: u32 = 1 << 21;
+pub const FAR_SCRUB_REACH: f32 = 0.2;
 
 /// WGSL appended to props_types.wgsl: the vegetation range and its thinning
 /// (the same numbers as `THIN`, so the cull, colour and shadow passes agree).
@@ -195,6 +200,7 @@ pub fn thin_wgsl() -> String {
     let mut s = format!("const PR_VEG_BASE: u32 = {VEG_BASE}u;\nconst PR_VEG_COUNT: u32 = {COUNT}u;\nconst PR_BOAT_COUNT: u32 = {}u;\nconst PR_VEG_TREES: u32 = {}u;\nconst PR_VEG_GRASS: u32 = {}u;\nconst PR_VEG_ROCK: u32 = {}u;\nconst PR_VEG_MEADOW: u32 = {}u;\n", eo_props::boats::BODIES.len(), V_SHRUB - V_TREE, V_GRASS - V_TREE, V_ROCK - V_TREE, V_MEADOW - V_TREE);
     s += &format!("const PR_VEG_FORK: u32 = {V_FORK}u;\nconst PR_VEG_FLOOR: f32 = {THIN_FLOOR:?};\nconst PR_VEG_GRASS_CELL_MEAN: f32 = {GRASS_CELL_MEAN:?};\n");
     s += &format!("const PR_YARD_PLANT: u32 = {YARD_PLANT_BIT}u;\nconst PR_YARD_REACH: f32 = {YARD_REACH:?};\n");
+    s += &format!("const PR_FAR_SCRUB: u32 = {FAR_SCRUB_BIT}u;\nconst PR_FAR_SCRUB_REACH: f32 = {:?};\n", if eo_landmarks::headland::bluffs_on() { 0.11 } else { FAR_SCRUB_REACH });
     s += &format!("const PR_PARK_TREE_FORMS: bool = {};\n", crate::park_tree_mesh::wind_forms());
     // the third grass pass's break-up (`--no-meadow-breakup`): props_types.wgsl
     // `pr_lod_dist`, props_draw.wgsl's lobed mat rims.
@@ -1924,7 +1930,12 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
                         ids[k] = out.finish();
                     }
                     Some(m) => {
-                        lit_tree_mesh(&mut out.b, m, m_bark, m_leaf, f32::INFINITY, light.as_ref());
+                        // (`--crown-rim`) the trees' crowns open at their edges; not the shrubs'
+                        let opened = (model < V_SHRUB && crate::crown_rim::on()).then(|| crate::crown_rim::open(m, id));
+                        let opened = opened.as_ref().unwrap_or(m);
+                        // (`--leaf-size`) a tree's near cards at a leaf's size
+                        let small = (k == 0 && model < V_SHRUB && (crate::twig_groups::on() || crate::leaf_size::on())).then(|| if crate::twig_groups::on() { crate::twig_groups::group(opened) } else { crate::leaf_size::split(opened) });
+                        lit_tree_mesh(&mut out.b, small.as_ref().unwrap_or(opened), m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[k] = out.finish();
                     }
                     None => out.missing.push(format!("coastal species {id} {tier}: not cooked")),
@@ -1948,6 +1959,8 @@ pub(crate) fn cook_with(out: &mut Out, ez: Option<&eo_props::eztree::EzLibrary>,
             for (lod, tier) in ["near", "coarse", "distant"].into_iter().enumerate() {
                 match crate::park_tree_mesh::forked(species, tier) {
                     Ok(tree) => {
+                        let tree = if crate::crown_rim::on() { crate::crown_rim::open(&tree, species) } else { tree };
+                        let tree = match lod { 0 if crate::twig_groups::on() => crate::twig_groups::group(&tree), 0 if crate::leaf_size::on() => crate::leaf_size::split(&tree), _ => tree };
                         lit_tree_mesh(&mut out.b, &tree, m_bark, m_leaf, f32::INFINITY, light.as_ref());
                         ids[lod] = out.finish();
                     }

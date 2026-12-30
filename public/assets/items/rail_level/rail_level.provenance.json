@@ -1,23 +1,23 @@
 {
- "version": "front-rail_level-v1",
+ "version": "front-rail_level-v2",
  "title": "rail_level",
  "author": "this project",
  "page": "not published: original model",
  "licence": "CC0-1.0",
  "front": "+Z",
  "changes": [
-  "modelled from scratch: wrought iron, flat hand rail, alternate twisted bars, one foot; black paint, chipped, rust at the feet",
+  "modelled from scratch: welded iron rail, 42 mm pipe hand rail, square balusters, one post with foot plate; thick black paint, runs, chips, rust",
   "The texture set wrought_iron is shared by every item that names it; it was painted from all the sources listed for that set."
  ],
  "pivotAnchor": "floor centre: walking surface under the middle of the piece",
  "assets": {
   "rail_level_lod1": {
-   "path": "external/household-items/rail_level/rail_level_lod1.glb",
-   "sha256": "0bbcb0179f9d0484d4d2cc59bda8572626a3b1a5aab4d7fe3824a515a53cbcaf",
-   "bytes": 1414444,
-   "triangles": 2536,
-   "sourceSha256": "0bbcb0179f9d0484d4d2cc59bda8572626a3b1a5aab4d7fe3824a515a53cbcaf",
-   "sourceBytes": 1414444
+   "path": "external/household-items/rail_level/rail_level_lod1-498accac.glb",
+   "sha256": "498accac7b924f354264361aa714b5c557f4b450db7e34dfad47da0c6660e3d8",
+   "bytes": 1414160,
+   "triangles": 1600,
+   "sourceSha256": "498accac7b924f354264361aa714b5c557f4b450db7e34dfad47da0c6660e3d8",
+   "sourceBytes": 1414160
   }
  },
  "sourceFiles": [
@@ -91,8 +91,10 @@
  "sourceFilesChecked": true,
  "generator": {
   "scripts": {
-   "lib.py": "f0f3e4f2c18a97ac5867173007f457ccd0d9a23b749724197f37ba087592f8db",
-   "rails.py": "73fa731335400fca1bf64f6ac8710ef58609f6392178e27ca269fdc6dfe17094"
+   "lib.py": "c4758d0cbb962cf9ed12da43447c411304e94b95cb8b451cba576020bd49e9cc",
+   "common.py": "2afee0aed3f34811ac2dc62ca90c9f5875b13ca3f5a934f6369d631f91f3ce78",
+   "ao.py": "3410423039ac99ea9e37c9ccd6717719ca6b9c0f5244fa68398439876dc2b665",
+   "rails.py": "83f92f66adafb488951eaf5af868a3038fdb5e614f54865bc421d51956cc89a7"
   }
  },
  "original": {

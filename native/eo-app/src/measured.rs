@@ -3,18 +3,21 @@
 //! On 2026-12-24 the owner had the finished windows, plants, cars, Lumen, haze and light shafts
 //! turned on together.
 //!
-//! Many crates read the process's own command line, so the list goes there: `main` starts the same
-//! program again in place (same process id) with the words that are missing. Every reader then
-//! sees what a launch with the whole line sees, and that is what the measurements ran with.
+//! Many crates read the process command line directly. Apply the same completed
+//! arguments to all of them before starting the engine. Unix replaces this
+//! process. On Windows the launcher waits and returns the game’s exit code.
 //! A word of its own wins: `--no-<name>` leaves that one out, and those that need it.
 //! `--no-measured-defaults` leaves out all of them.
 
 /// Set on the completed line, so that it is completed once.
 const DONE: &str = "--measured-defaults";
 const OFF: &str = "--no-measured-defaults";
+/// The combined world proposals are a review profile until the individual checks pass.
+const WORLD_ON: &str = "--world-defaults";
+const WORLD_OFF: &str = "--no-world-defaults";
 
 pub fn accepts(s: &str) -> bool {
-    s == DONE || s == OFF
+    s == DONE || s == OFF || s == WORLD_ON || s == WORLD_OFF
 }
 
 /// (name, the names it does nothing without)
@@ -48,7 +51,6 @@ const WINDOWS: &[Row] = &[
     ("insect-screens", &["open-windows"]),
     ("window-joinery", &["real-windows"]),
     ("pane-weather", &["real-windows"]),
-    ("room-people", &["real-windows"]),
     ("window-habits", &["real-windows"]),
     ("tower-glass", &["real-windows"]),
     ("facade-sun", &["tower-glass"]),
@@ -210,12 +212,11 @@ const ENGINE: &[Row] = &[
     ("metahuman-trace-pose", &[]),
     ("foliage-velocity", &[]),
     ("material-parallax", &[]),
-    ("human-generator", &[]),
-    ("human-body", &[]),
     ("npc-hero", &[]),
     ("strand-hair", &[]),
     ("strand-depth-order", &[]),
     ("people-eye-chart", &[]),
+    ("people-portrait", &[]),
     ("people-inset-shadows", &[]),
     ("stable-car-shadows", &[]),
     ("virtual-texturing", &[]),
@@ -290,11 +291,238 @@ const ENGINE: &[Row] = &[
     ("runs-from-sills", &[]),
 ];
 
-/// What a tier without ray tracing leaves alone.
-const TRACED: [&[Row]; 2] = [LIGHT, ENGINE];
+/// The world as the film shows it: walls, windows, roofs and crowns, the night's colours and lamps,
+/// water, clouds, plants, streets and people. Together, as the film's pictures were judged.
+/// (Not here: what takes a value or a scene of its own, and what only a written film needs.)
+const WORLD: &[Row] = &[
+    ("cc0-4k", &[]),
+    ("cinematic-reflections", &[]),
+    ("water-waves", &[]),
+    ("water-profiles", &[]),
+    ("clear-water", &[]),
+    ("wave-optics", &[]),
+    ("night-sky", &[]),
+    ("palace-cinematic", &[]),
+    ("palace-garden", &["palace-cinematic"]),
+    ("muni-lrv4", &[]),
+    ("rail-riders", &[]),
+    ("rail-finish", &[]),
+    ("rail-lighting", &[]),
+    ("vehicle-occupants", &[]),
+    ("still-water", &[]),
+    ("lit-rain", &[]),
+    ("standing-water", &[]),
+    ("clean-puddles", &[]),
+    ("puddle-shore", &[]),
+    ("wet-optics", &[]),
+    ("long-reflections", &[]),
+    ("rain-beads", &[]),
+    ("deck-wear", &[]),
+    ("steel-plates", &[]),
+    ("station-wear", &[]),
+    ("pave-wear", &[]),
+    ("dry-ground", &[]),
+    ("bridge-chamfers", &[]),
+    ("road-age", &[]),
+    ("natural-twilight", &[]),
+    ("fog-billows", &[]),
+    ("true-sky-level", &[]),
+    ("lamp-white-balance", &[]),
+    ("dusk-contrast", &[]),
+    ("low-sun-balance", &[]),
+    ("station-rider-light", &[]),
+    ("lamp-pool-gaps", &[]),
+    ("real-low-beam", &[]),
+    ("lamp-lens-spill", &[]),
+    ("far-roofs", &[]),
+    ("far-walls", &[]),
+    ("house-paints", &[]),
+    ("window-rule", &[]),
+    ("eave-lamps", &[]),
+    ("shop-interiors", &[]),
+    ("wall-weather", &[]),
+    ("real-crowns", &[]),
+    ("victorian-detail", &[]),
+    ("ground-banks", &[]),
+    ("headland-scrub", &[]),
+    ("bed-variety", &[]),
+    ("crown-gaps", &[]),
+    ("crown-form", &[]),
+    ("people-loose", &[]),
+    ("car-street-mix", &[]),
+    ("far-car-lights", &[]),
+    ("platform-riders", &[]),
+    ("people-variety", &[]),
+    ("busy-streets", &[]),
+    ("facade-orders", &[]),
+    ("lamp-optics", &[]),
+    ("turf-sward", &[]),
+    ("scattered-undersides", &[]),
+    ("crown-rim", &[]),
+    ("park-soil-tone", &[]),
+    ("tree-stature", &[]),
+    ("evening-shops", &[]),
+    ("zip-barrier", &[]),
+    ("wavy-glass", &[]),
+    ("ferry-dark-doors", &[]),
+    ("window-depth", &[]),
+    ("gutter-pan", &[]),
+    ("leaf-size", &[]),
+    ("garage-aprons", &[]),
+    ("bridge-flow", &[]),
+    ("leaf-glow", &[]),
+    ("lawn-patches", &[]),
+    ("kerb-marks", &[]),
+    ("wave-reflections", &[]),
+    ("bay-colour", &[]),
+    ("sea-patches", &[]),
+    ("shed-walls", &[]),
+    ("tower-roofs", &[]),
+    ("roof-bitumen", &[]),
+    ("open-crown", &["real-crowns"]),
+    ("true-glass", &[]),
+    ("far-city", &[]),
+    ("tower-records", &[]),
+    ("tower-heights", &[]),
+    ("true-roofs", &[]),
+    ("wall-palette-v2", &[]),
+    ("wall-variance", &["wall-palette-v2"]),
+    ("side-walls", &[]),
+    ("deep-fins", &[]),
+    ("night-colors", &[]),
+    ("city-lights", &["night-colors"]),
+    ("far-shore-lights", &[]),
+    ("animal-coats", &[]),
+    ("umbrella-hold", &[]),
+    ("people-city-light", &[]),
+    ("beach-life", &[]),
+    ("water-life", &[]),
+    ("car-damage", &[]),
+    ("skid-marks", &[]),
+    ("tyre-smoke", &[]),
+    ("road-dust", &[]),
+    ("impact-sparks", &[]),
+    ("glass-pieces", &["car-damage"]),
+    ("wheel-travel", &[]),
+    ("water-line", &[]),
+    ("lamps-come-on", &[]),
+    ("lamp-leaves", &[]),
+    ("twig-groups", &[]),
+    ("underwater-habitats", &[]),
+    ("kelp-forest", &[]),
+    ("reef-life", &[]),
+    ("fish-life", &[]),
+    ("bed-ripples", &[]),
+    ("sea-clarity", &[]),
+    ("dive-meter", &[]),
+    ("dive-shafts", &[]),
+    ("blur-even", &[]),
+    ("surf-strip", &[]),
+    ("beach-marks", &[]),
+    ("wild-slopes", &[]),
+    ("hill-cover", &[]),
+    ("hill-relief", &[]),
+    ("hair-break", &[]),
+    ("sun-exposure", &[]),
+    ("true-sunset", &[]),
+    ("tree-individual", &[]),
+    ("night-exposure", &[]),
+    ("far-sun-shade", &[]),
+    ("shop-signs-lit", &[]),
+    ("night-balance", &[]),
+    ("fog-sea", &[]),
+    ("foam-lace", &[]),
+    ("iron-covers", &[]),
+    ("crown-shade", &[]),
+    ("people-alive", &[]),
+    ("people-surface", &[]),
+    ("camera-stops-cars", &[]),
+    ("victorian-fronts", &[]),
+    ("tower-variety", &[]),
+    ("far-lamp-light", &[]),
+    ("dusk-clouds", &[]),
+    ("paint-weather", &[]),
+    ("stucco-age", &[]),
+    ("palace-tones", &[]),
+    ("bluff-relief", &[]),
+    ("bluff-plants", &[]),
+    ("edge-history", &[]),
+    ("true-lamp-air", &[]),
+    ("break-peel", &[]),
+    ("cloud-form", &[]),
+    ("cable-fittings", &[]),
+    ("night-tenants", &[]),
+    ("night-occupancy", &["window-rule"]),
+    ("night-steady", &[]),
+    ("sun-footprint", &[]),
+    ("sun-one-answer", &[]),
+    ("lamp-top-shadows", &[]),
+    ("true-crowns", &[]),
+    ("lens-detail", &[]),
+    ("city-clusters", &["city-bins"]),
+    // The repairs of 2026-12-28, judged together in the running game against the same shots before
+    // them. (`--history-sharp` is not here: with it fine detail flashes, README.)
+    ("true-sources", &[]),
+    ("true-floods", &[]),
+    ("carried-history", &[]),
+    ("canopy-shade", &[]),
+    ("true-layers", &[]),
+    ("thin-fade", &[]),
+    ("filtered-joints", &[]),
+    ("shop-depth", &[]),
+    ("ground-floors", &["shop-depth"]),
+    ("office-panes", &["window-rule"]),
+    ("home-evenings", &["window-rule"]),
+    ("one-window-rule", &["window-rule"]),
+    ("porch-lamps", &[]),
+    ("true-wet-streaks", &[]),
+    ("aerial-ocean", &[]),
+    ("dive-motes", &[]),
+    ("dive-radiance", &[]),
+    ("swim-current", &[]),
+    ("swim-entry", &[]),
+    ("swim-rocks", &[]),
+    ("swim-surge", &[]),
+    ("swim-waves", &[]),
+    ("underwater-gi-atten", &[]),
+    ("water-bubbles", &[]),
+    ("water-detail", &[]),
+    ("water-lean", &[]),
+    ("water-physics", &[]),
+    ("water-wind-texture", &[]),
+    ("arbor-fit", &[]),
+    ("canopy-light", &[]),
+    ("grown-trees", &[]),
+    ("leaf-litter", &[]),
+    ("leaf-palette", &[]),
+    ("leaf-sky-wrap", &[]),
+    ("leaf-tint", &[]),
+    ("leaf-venation", &[]),
+    ("natural-grass", &[]),
+    ("palace-lawn-layers", &["palace-garden"]),
+    ("palace-turf-cover", &["palace-lawn-layers"]),
+    ("palm-leaf-albedo", &[]),
+    ("palm-leaf-light", &[]),
+    ("pane-leaf-depth", &[]),
+    ("plant-cast-rule", &[]),
+    ("street-tree-pack", &[]),
+    ("street-trees", &[]),
+    ("sward-light", &[]),
+    ("tree-basins", &[]),
+    ("tree-tone", &[]),
+    ("tree-walk-room", &[]),
+    ("verge-bark", &[]),
+];
 
-fn rows() -> impl Iterator<Item = &'static Row> {
-    [FASTER, WINDOWS, PLANTS, CARS, CAMERA, LIGHT, ENGINE].into_iter().flatten()
+/// What a tier without ray tracing leaves alone.
+const TRACED: [&[Row]; 3] = [LIGHT, ENGINE, WORLD];
+
+pub(crate) fn rows() -> impl Iterator<Item = &'static Row> {
+    [FASTER, WINDOWS, PLANTS, CARS, CAMERA, LIGHT, ENGINE, WORLD].into_iter().flatten()
+}
+
+pub(crate) fn trial(name: &str) -> bool {
+    WORLD.iter().any(|r| r.0 == name)
 }
 
 /// `--quality low` and `medium` keep their own light and geometry.
@@ -311,9 +539,13 @@ pub(crate) fn completed(raw: &[String]) -> Option<Vec<String>> {
         return None;
     }
     let mut on: Vec<&str> = Vec::new();
-    let mut words = vec![DONE.to_string()];
+    let mut words = Vec::new();
     let small = small(raw);
+    let world = crate::last_switch_in(raw, "world-defaults") == Some(true);
     for (name, needs) in rows() {
+        if !world && trial(name) {
+            continue;
+        }
         if small && TRACED.iter().any(|t| t.iter().any(|r| r.0 == *name)) {
             continue;
         }
@@ -327,28 +559,50 @@ pub(crate) fn completed(raw: &[String]) -> Option<Vec<String>> {
             words.push(format!("--{name}"));
         }
     }
+    // The marker separates the inserted launch defaults from user choices.
+    words.push(DONE.to_string());
     words.extend_from_slice(raw);
     Some(words)
 }
 
-/// First in `main`: does not return where the line is completed.
-#[cfg(unix)]
-pub fn start_completed() {
-    use std::os::unix::process::CommandExt;
-    let mut raw: Vec<String> = std::env::args().skip(1).collect();
-    if raw.is_empty() && crate::play::local_drive_enabled() {
-        raw.push("--play".into()); // (play.rs `startup_args`: a start without words is this play)
+/// `line` (or `raw` where nothing was completed) with `--interior-light` where play and bench
+/// have it by default (room_base.rs `by_default`) and what it stands on (`completion`); `None`
+/// where the line is already whole.
+fn with_needs(raw: &[String], mut line: Option<Vec<String>>) -> Option<Vec<String>> {
+    if crate::last_switch_in(raw, "world-defaults") == Some(true)
+        && eo_render::room_base::by_default(line.as_deref().unwrap_or(raw), line.is_some())
+    {
+        line.get_or_insert_with(|| raw.to_vec()).insert(0, eo_render::room_base::SWITCHES[0].into());
     }
-    let Some(line) = completed(&raw) else { return };
-    let e = match std::env::current_exe() {
-        Ok(exe) => std::process::Command::new(exe).args(line).exec(),
-        Err(e) => e,
-    };
-    eprintln!("the measured defaults are off: {e}"); // (the game runs as it was asked)
+    let (words, refused) = eo_render::room_base::completion(line.as_deref().unwrap_or(raw));
+    refused.iter().for_each(|r| eprintln!("{r}"));
+    if words.is_empty() {
+        return line;
+    }
+    let mut line = line.unwrap_or_else(|| raw.to_vec());
+    line.splice(0..0, words);
+    Some(line)
 }
 
-#[cfg(not(unix))]
-pub fn start_completed() {}
+pub(crate) fn launch_line(raw: &[String], local_drive: impl FnOnce() -> bool) -> Option<Vec<String>> {
+    let play = [String::from("--play")];
+    let raw = if raw.is_empty() && local_drive() { &play[..] } else { raw };
+    with_needs(raw, completed(raw))
+}
+
+pub fn start_completed() -> std::io::Result<()> {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let Some(line) = launch_line(&raw, crate::play::local_drive_enabled) else { return Ok(()) };
+    let mut game = std::process::Command::new(std::env::current_exe()?);
+    game.args(line);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(game.exec())
+    }
+    #[cfg(not(unix))]
+    std::process::exit(game.status()?.code().unwrap_or(1))
+}
 
 #[cfg(test)]
 mod tests {
@@ -359,20 +613,54 @@ mod tests {
     }
 
     #[test]
+    fn daily_residents_preserve_explicit_vehicle_entry_and_its_alias() {
+        for (tail, expected) in [
+            ("--no-car-door-animation", false),
+            ("--vehicle-entry --no-car-door-animation", false),
+            ("--no-car-door-animation --vehicle-entry", true),
+            ("--car-door-animation --no-vehicle-entry", false),
+        ] {
+            let mut raw = launch_line(&line(&format!("--play {tail}")), || false).unwrap();
+            crate::play::apply_population_default(&mut raw);
+            assert_eq!(crate::play::parse_args(&raw).unwrap().vehicle_entry, expected, "{tail}");
+        }
+    }
+
+    #[test]
+    fn launch_expands_once_for_installed_cars_and_room_prerequisites() {
+        assert!(launch_line(&[], || false).is_none());
+        assert_eq!(launch_line(&[], || true), launch_line(&line("--play"), || false));
+        for start in ["--play", "--play --world-defaults", "--play-look --world-defaults",
+                      "--bench --world-defaults", "--play --interior-light", "--play --world-defaults --no-interior-light"] {
+            let raw = line(start);
+            let expanded = launch_line(&raw, || unreachable!()).unwrap();
+            assert!(expanded.ends_with(&raw), "{start}");
+            assert!(launch_line(&expanded, || unreachable!()).is_none(), "{start} would restart twice");
+            if raw.iter().any(|x| x == "--no-interior-light") {
+                assert!(!expanded.iter().any(|x| x == "--interior-light"));
+            }
+        }
+    }
+
+    #[test]
     fn measured_defaults_are_words_play_accepts_in_both_forms() {
         // Parsing a completed launch mutates process settings such as the live paint switch.
         crate::switch_census::isolated_test("measured::tests::measured_defaults_are_words_play_accepts_in_both_forms", check_play_parser);
     }
 
     fn check_play_parser() {
+        let mut unknown = Vec::new();
         for (name, needs) in rows() {
             for word in [format!("--{name}"), format!("--no-{name}")] {
-                crate::play::parse_full_for_test(&[line("--play"), vec![word.clone()]].concat()).unwrap_or_else(|e| panic!("{word}: {e:#}"));
+                if crate::play::parse_full_for_test(&[line("--play"), vec![word.clone()]].concat()).is_err() {
+                    unknown.push(word);
+                }
             }
             let at = |n: &str| rows().position(|r| r.0 == n);
             assert!(needs.iter().all(|n| at(n) < at(name) && at(n).is_some()), "{name} stands before what it needs");
             assert_eq!(rows().filter(|r| r.0 == *name).count(), 1, "{name} twice");
         }
+        assert!(unknown.is_empty(), "play does not know {unknown:?}");
         crate::play::parse_full_for_test(&completed(&line("--play --quality high")).unwrap()).unwrap();
     }
 
@@ -384,11 +672,15 @@ mod tests {
     }
 
     fn check_capture_parser() {
+        let mut unknown = Vec::new();
         for (name, _) in rows() {
             for word in [format!("--{name}"), format!("--no-{name}")] {
-                crate::parse_args_from(&[line("--play-look"), vec![word.clone()]].concat()).unwrap_or_else(|e| panic!("{word} with --play-look: {e:#}"));
+                if crate::parse_args_from(&[line("--play-look"), vec![word.clone()]].concat()).is_err() {
+                    unknown.push(word);
+                }
             }
         }
+        assert!(unknown.is_empty(), "--play-look does not know {unknown:?}");
         for start in ["--play-look", "--play-look --quality high"] {
             crate::parse_args_from(&completed(&line(start)).unwrap()).unwrap_or_else(|e| panic!("{start}: {e:#}"));
         }
@@ -402,7 +694,28 @@ mod tests {
     #[test]
     fn measured_defaults_complete_a_play_line_once_and_leave_the_players_words() {
         let full = completed(&line("--play")).unwrap();
-        assert_eq!(full.len(), rows().count() + 2);
+        assert_eq!(full.len(), rows().count() - WORLD.len() + 2);
+        for (name, _) in WORLD {
+            assert!(!full.contains(&format!("--{name}")), "{name} entered normal play");
+        }
+        let trial = completed(&line("--play --world-defaults")).unwrap();
+        assert_eq!(trial.len(), rows().count() + 3);
+        for (name, _) in rows() {
+            assert!(trial.contains(&format!("--{name}")), "{name} missing from the trial");
+        }
+        for independent in ["tree-collection", "tree-nursery", "veg-baseline", "leaf-query-cards-only", "lawn-depth-first"] {
+            assert!(!trial.contains(&format!("--{independent}")));
+        }
+        assert!(completed(&trial).is_none());
+        let off = completed(&line("--play --world-defaults --no-world-defaults")).unwrap();
+        assert_eq!(&off[..full.len()], &full);
+        let one_off = completed(&line("--play --no-world-defaults --world-defaults --no-cc0-4k")).unwrap();
+        assert!(!one_off.contains(&"--cc0-4k".to_string()));
+        assert!(one_off.contains(&"--water-waves".to_string()));
+        for name in ["palace-cinematic", "palace-garden"] {
+            let without = completed(&line(&format!("--play --world-defaults --no-{name}"))).unwrap();
+            assert!(!without.iter().any(|word| matches!(word.as_str(), "--palace-lawn-layers" | "--palace-turf-cover")));
+        }
         assert_eq!(full.last().unwrap(), "--play", "the player's words stay last, where they win");
         assert!(completed(&full).is_none(), "completed once");
         for other in ["", "--bench", "--play --bench", "--play --no-play-look", "--play --no-measured-defaults", "--connect local --play"] {

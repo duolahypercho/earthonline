@@ -1,5 +1,5 @@
-//! (`--room-people`, `--window-habits`) One window is one window at every distance: who is in it,
-//! where they stand, its lamps and their colour, its covering and its television.
+//! (`--window-habits`) One window is one window at every distance.
+//! Its lamps, their colour, coverings and television follow the same schedule.
 //!
 //! Behind a pane the city draws a painted room (rooms.wgsl); within 56 m of the eye some rooms are
 //! real ones (hybrid_rooms.rs), planned on the processor, with draws of their own. All the two have
@@ -15,12 +15,12 @@
 use crate::hybrid_rooms::HrInstance;
 use crate::kit::{KitSet, Pack};
 
-/// Either switch: the shaders ask for the window.
+/// The shaders ask for the window when window habits are enabled.
 pub fn on() -> bool {
-    crate::room_people::on() || crate::window_habits::on()
+    crate::window_habits::on()
 }
 
-/// Whether the near rooms are given their glass: with either switch, and in the lab, where one can
+/// Whether the near rooms are given their glass, including the lab where the switch can
 /// be turned on later.
 pub fn kept() -> bool {
     on() || crate::lab::enabled()
@@ -29,9 +29,9 @@ pub fn kept() -> bool {
 /// The most panes one near room keeps (hybrid_rooms_draw.wgsl `hr_look` counts them in 8 bits).
 pub const MOST_PANES: usize = 255;
 
-const WHEN: &str = "// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+\n";
+const WHEN: &str = "// sf:HYBRID_ROOMS&WINDOW_HABITS+\n";
 
-/// window_identity.wgsl, for both shaders (nothing without either switch).
+/// window_identity.wgsl, for both shaders.
 pub fn wgsl() -> String {
     if !on() {
         return String::new();
@@ -190,23 +190,19 @@ mod tests {
     use crate::kit::{CookContext, KitSet, cook_tile};
     use crate::look::{self, ShaderFeatures};
     use crate::wgsl_cpu::{Shader, V};
-    use crate::{hybrid_rooms, room_people, window_habits};
+    use crate::{hybrid_rooms, window_habits};
     use std::sync::Arc;
-
-    fn both<T>(on: bool, f: impl FnOnce() -> T) -> T {
-        room_people::with(on, || window_habits::with(on, f))
-    }
 
     #[test]
     fn nothing_is_added_without_a_switch_or_without_the_rooms() {
-        both(false, || assert!(!on() && wgsl().is_empty() && near_wgsl("").is_empty()));
+        window_habits::with(false, || assert!(!on() && wgsl().is_empty() && near_wgsl("").is_empty()));
         let none = ShaderFeatures { hybrid_rooms: false, ..ShaderFeatures::ALL };
-        both(true, || look::with_shader_features(none, || assert_eq!(look::sf_select(&(wgsl() + &near_wgsl(""))), "")));
+        window_habits::with(true, || look::with_shader_features(none, || assert_eq!(look::sf_select(&(wgsl() + &near_wgsl(""))), "")));
         // what the shader has already is not taken a second time
         assert_eq!(taken("const A: u32 = 2u;", "const A: u32 = 1u;\nfn b() {\n}\n", &["const A:", "fn b("]), "fn b() {\n}\n");
     }
 
-    /// The numbers window_identity.wgsl and room_people.wgsl `rp_behind` share with the painted rooms.
+    /// The numbers window_identity.wgsl shares with the painted rooms.
     #[test]
     fn the_painted_rooms_are_still_measured_this_way() {
         let rooms = include_str!("rooms.wgsl");
@@ -255,7 +251,7 @@ mod tests {
 
     /// Two real tiles, homes over shops and offices: every clear pane of every near room, asked from
     /// outside by the shader of the painted room behind it and by that of the near room, gives the
-    /// same window, and with it the same people, lamps, covering and television. But for the few
+    /// same window, and with it the same lamps, covering and television. But for the few
     /// panes over whose width the packed frame (an eighth of a metre) crosses into the next cell.
     #[test]
     fn a_window_is_the_same_painted_and_near() {
@@ -272,7 +268,7 @@ mod tests {
             inputs_key: String::new(),
         };
         let features = ShaderFeatures { hybrid_rooms: true, window_sunlight: true, window_glass: true, ..ShaderFeatures::ALL };
-        let (city_src, near_src) = both(true, || look::with_shader_features(features, || (look::city_shader_source(), hybrid_rooms::draw_source())));
+        let (city_src, near_src) = window_habits::with(true, || look::with_shader_features(features, || (look::city_shader_source(), hybrid_rooms::draw_source())));
         let painted = evening("city", &city_src);
         let mut near = evening("near rooms", &near_src);
         near.stub("rm_shop_light", V::vec(&SHOP_LAMP));
@@ -285,7 +281,7 @@ mod tests {
         };
 
         let (mut windows, mut split, mut points, mut other) = (0, 0, 0, 0);
-        let (mut kinds, mut people, mut lit) = ([0; 4], 0, 0);
+        let (mut kinds, mut lit) = ([0; 4], 0);
         for (lat, lon) in [(37.791312, -122.407034), (37.797100, -122.402670)] {
             let key = eo_data::geo::GeoFrame::of_city(&city.meta).plan_xz(lat, lon).map(|m| (m / crate::kit::KIT_TILE_M).floor() as i32);
             let tile = *set.tile_of_key.get(&(key[0], key[1])).expect("the tile");
@@ -367,25 +363,14 @@ mod tests {
                         same("wh_kelvin", vec![kind.clone(), lamp.clone()]);
                         same("wh_by_day", vec![kind, lamp.clone()]);
                         same("wh_screen", vec![lamp, win(&here, "lit"), size]);
-                        let dir = V::vec(&[0.1, -0.1, 1.0]);
-                        let of = |s: &Shader, w: &V| s.call("rp_behind", vec![w.clone(), dir.clone(), V::F(12.0)]).unwrap();
-                        let (a, z) = (of(&painted, &there), of(&near, &here));
-                        for name in ["size", "pane", "key", "kind", "lit", "dusk", "cell"] {
-                            assert_eq!(part(&painted, &a, "RpRoom", name), part(&near, &z, "RpRoom", name), "{name}");
-                        }
-                        let expect = same("rp_expect", vec![z.clone()]);
-                        for place in 0..3 {
-                            let who = same("rp_body", vec![z.clone(), key.clone(), V::U(place), expect.clone(), V::F(0.0)]);
-                            people += usize::from(part(&near, &who, "RpBody", "a").f() > 0.5);
-                        }
                     }
                     windows += usize::from(asked);
                     split += usize::from(differs);
                 }
             }
         }
-        println!("{windows} half panes, {split} of them split; {points} points, {other} of another window; homes, shops, offices, lobbies {kinds:?}; {lit} lit, {people} people seen");
-        assert!(windows > 300 && kinds[0] > 0 && kinds[1] > 0 && lit > 0 && people > 0);
+        println!("{windows} half panes, {split} of them split; {points} points, {other} of another window; homes, shops, offices, lobbies {kinds:?}; {lit} lit");
+        assert!(windows > 300 && kinds[0] > 0 && kinds[1] > 0 && lit > 0);
         // (these points of the whole city's cooked packs, counted apart from this code: 2.7 % and 1.4 %)
         assert!(split * 20 < windows && other * 33 < points, "{split} of {windows}, {other} of {points}");
     }

@@ -464,11 +464,11 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
+    crate::room_edge_light::gather(crate::room_shared_weights::specialize(crate::room_window_rays::specialize(crate::thin_cloth::specialize(crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    )))))
+    )))))))))
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -644,6 +644,7 @@ impl RtGi {
         } else {
             shader_source()
         };
+        let source = crate::room_smooth::atrous(crate::room_light_frames::temporal(source));
         let temporal_source = history.as_ref().map(|_| lumen::history::source(source.clone()));
         let near_source = temporal_source.as_ref().filter(|_| crate::rt_near::build())
             .map(|code| crate::rt_near::temporal(code.clone()));
@@ -1123,6 +1124,7 @@ impl RtGi {
                 j[0] += 2.0 * lumen::probe_filter::code();
                 j[1] += crate::even_classes::code();
                 j[1] += crate::class_turns::code();
+                j[1] += crate::room_shared_weights::code();
                 j
             },
         };
@@ -1207,6 +1209,18 @@ impl RtGi {
                 pass.set_bind_group(0, scene.bind_group(), &[]);
                 pass.set_bind_group(1, frame, &[]);
                 filter.encode(&mut pass, group, (size_full.0.div_ceil(16), size_full.1.div_ceil(16)));
+            }
+            // (`--room-window-rays`) into the rows below the probes, which the filter leaves alone
+            if let Some((aimed, group)) = pipeline.windows.as_ref().zip(lp.windows.as_ref()).filter(|_| scene.openings() > 0) {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Lumen window rays"), timestamp_writes: crate::pass_stamps::stamp("Lumen window rays").compute() });
+                pass.set_bind_group(0, scene.bind_group(), &[]);
+                pass.set_bind_group(1, frame, &[]);
+                if let Some(bg) = cache {
+                    pass.set_bind_group(3, bg, &[]);
+                }
+                pass.set_pipeline(aimed);
+                pass.set_bind_group(2, group, &[]);
+                pass.dispatch_workgroups(size_full.0.div_ceil(16).div_ceil(8), size_full.1.div_ceil(16).div_ceil(8), 1);
             }
             let split = self.fallback_list.as_ref().zip(t.fallback_list.as_ref())
                 .filter(|(f, _)| f.experiment.active());
@@ -1299,6 +1313,38 @@ mod bench;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`--true-sources`) a 5x5 binomial pass with no brightness stop (the first a-trous pass) over
+    /// a field with one spike keeps the mean; the old trace cap (18 at exposure key 1) lost it.
+    #[test]
+    fn the_true_first_pass_keeps_a_spikes_light() {
+        const N: i32 = 17;
+        let field = |h: i32, y: i32| if (h, y) == (N / 2, N / 2) { 500.0f64 } else { 0.1 };
+        let k = [0.0625, 0.25, 0.375, 0.25, 0.0625];
+        let mut total = 0.0;
+        for y in 0..N {
+            for h in 0..N {
+                let (mut sum, mut w_sum) = (0.0, 0.0);
+                for dy in -2..=2i32 {
+                    for dx in -2..=2i32 {
+                        if (0..N).contains(&(h + dx)) && (0..N).contains(&(y + dy)) {
+                            let w = k[(dx + 2) as usize] * k[(dy + 2) as usize];
+                            sum += field(h + dx, y + dy) * w;
+                            w_sum += w;
+                        }
+                    }
+                }
+                total += sum / w_sum;
+            }
+        }
+        let rest = (N * N - 1) as f64 * 0.1;
+        let (kept, capped) = (total / (rest + 500.0), (rest + 18.0) / (rest + 500.0));
+        println!("kept: {kept:.4} under --true-sources, {capped:.4} with the old trace cap");
+        assert!((kept - 1.0).abs() < 1e-3 && capped < 0.1);
+        let shader = crate::wgsl!("rt_gi.wgsl");
+        assert_eq!(shader.matches("1.0, TRUE_SOURCES && step == 1)").count(), 2);
+        assert_eq!(shader.matches("!TRUE_SOURCES && ").count(), 3);
+    }
 
     #[test]
     fn uniforms_match_their_wgsl_structs() {

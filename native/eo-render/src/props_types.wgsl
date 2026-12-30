@@ -140,6 +140,9 @@ fn pr_is_veg(model: u32) -> bool {
 // count (its levels keep the true one): PR_YARD_REACH for a yard plant (its `variant` carries
 // PR_YARD_PLANT, vegetation_models.rs `YARD_PLANT_BIT`), 1 for everything else.
 fn pr_reach(i: PrInstance) -> f32 {
+    if (pr_is_veg(i.model) && (i.variant & PR_FAR_SCRUB) != 0u) {
+        return PR_FAR_SCRUB_REACH; // a headland shrub seen from far off (`--headland-scrub`)
+    }
     return select(1.0, PR_YARD_REACH, pr_is_veg(i.model) && (i.variant & PR_YARD_PLANT) != 0u);
 }
 

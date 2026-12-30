@@ -33,6 +33,7 @@ pub mod filbert_steps; // Telegraph Hill Filbert Street Steps (`--no-filbert-ste
 pub mod fillmore_geary_detail; // Fillmore St Bridge & Geary Blvd underpass 1:1 architecture (`--no-fillmore-geary-detail`)
 pub mod floating_docks;
 pub mod geometry;
+pub mod headland; // (`--headland-scrub`) coastal headlands seen from far off
 pub mod hill_rock; // the hill rock outcrops and blocks (the coarse vegetation layer's third part)
 pub mod golden_gate;
 pub mod ground_cover;
@@ -40,6 +41,7 @@ pub mod grove; // the groves round Coit and Sutro towers
 pub mod inland_water; // all 72 SF inland water bodies (lakes, lagoons, ponds, reservoirs, basins)
 pub mod lift_car; // a lift car's interior as a transit lift's is finished (`--no-lift-interior`)
 pub mod lights;
+pub mod night_balance; // (`--night-balance`) landmark lights held to a ratio of the street's
 pub mod market_street_detail; // Market Street corridor photorealism & 1:1 SF streetscape (`--no-market-street-detail`)
 pub mod palace;
 pub mod palms;

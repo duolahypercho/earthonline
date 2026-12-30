@@ -698,6 +698,28 @@ mod tests {
         assert!((w[0] - 1.0).abs() < 2e-3 && (w[1] - 1.0).abs() < 2e-3 && (w[2] - 1.0).abs() < 2e-3, "{w:?}");
     }
 
+    /// The placed lamps' light on three carriageways: a primary and a secondary street take the
+    /// 12 to 17 lux a major road is lit to (ANSI/IES RP-8), a residential one its local 4.
+    #[test]
+    fn three_streets_are_lit_to_their_classes() {
+        for (highway, width, walk, band) in [("primary", 20.0, 4.0, (12.0, 17.0)), ("secondary", 16.0, 4.0, (12.0, 17.0)), ("residential", 10.0, 3.0, (3.0, 6.0))] {
+            let points = [[0.0, 0.0], [800.0, 0.0]];
+            let s = SegmentIn { highway, width, sidewalk_left: walk, sidewalk_right: walk, points: &points };
+            let lamps = place_street_lamps(&[s], |_, _| 0.0);
+            let (mut sum, mut n) = (0.0, 0.0);
+            for i in 0..200 {
+                for j in 0..10 {
+                    let at = [200.0 + 2.0 * i as f64, width * ((j as f64 + 0.5) / 10.0 - 0.5)];
+                    sum += lamps.iter().map(|l| street_lamp_lux(l, (l.pos[0] - at[0]).hypot(l.pos[2] - at[1]))).sum::<f64>();
+                    n += 1.0;
+                }
+            }
+            let avg = sum / n;
+            println!("{highway}: {} lamps in 800 m, {avg:.1} lux", lamps.len());
+            assert!(avg > band.0 && avg < band.1, "{highway}: {avg}");
+        }
+    }
+
     #[test]
     fn lamps_follow_the_js_spacing_and_sides() {
         let pts = [[0.0, 0.0], [200.0, 0.0]];

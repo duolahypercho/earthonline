@@ -20,6 +20,7 @@ pub(crate) mod ground_plants; // (`--basin-plants` .. `--wall-ivy`) the street's
 pub(crate) mod lidar_trees; // (`--no-lidar-trees`) the hill parks' trees from the USGS 3DEP lidar (eo-hills trees)
 pub(crate) mod grove_trees; // (`--grove-trees`) the Mount Sutro and Pioneer Park groves as the coastal tree models
 mod surveyed;
+pub(crate) use surveyed::tree_stature_accepts;
 mod grown_palms; // (`--grown-palms`) which grown palm stands for each palm the city draws
 pub(crate) mod placed; // plants and planters placed by hand (the live editor), in the same instance arena
 mod fig;
@@ -836,6 +837,21 @@ impl TiFacts {
     }
 }
 
+/// A landmark's bed plant as the switchback beds keep theirs (the same meshes, `kind` their slot).
+fn corridor_bed(p: &eo_landmarks::russian_hill_detail::CorridorPlant) -> eo_props::switchback_plants::SwitchbackPlant {
+    use eo_props::switchback_plants::SwitchbackPlantKind as K;
+    const KINDS: [K; 8] = [K::HedgeBoxwoodSeg, K::HedgeBoxwoodCorner, K::HydrangeaRose, K::HydrangeaLavender, K::HydrangeaCream, K::HydrangeaMauve, K::HillsideEvergreenShrub, K::HillsidePerennialBush];
+    eo_props::switchback_plants::SwitchbackPlant { kind: KINDS[(p.kind as usize).min(7)], pos: p.pos, yaw: p.yaw, scale: p.scale, tint: p.tint, grad: p.grad, seed: p.seed, terrace_id: 0, crown_radius_m: 0.0, is_hedge: p.is_hedge }
+}
+
+/// (`--bed-variety`) A bed's plant as it is drawn and the spent bit for its `variant`; None: a gap.
+fn bed_plant(p: eo_props::switchback_plants::SwitchbackPlant) -> Option<(eo_props::switchback_plants::SwitchbackPlant, u32)> {
+    if !eo_props::bed_variety::on() {
+        return Some((p, 0));
+    }
+    eo_props::bed_variety::vary(&p).map(|(p, spent)| (p, if spent { eo_props::bed_variety::SPENT_BIT } else { 0 }))
+}
+
 /// A tree prop's render model, scale and (`--arbor`) tint jitter, as the instances take them
 /// (`cook`'s `Model::Tree` arm with the ez trees).
 fn tree_model(facts: &LibFacts, p: &eo_props::Prop) -> Option<(u32, [f32; 3], f32)> {
@@ -1510,6 +1526,8 @@ pub struct PropsRuntime {
     /// (`--npc-life`) The legal kerb stalls residents' cars hold: the parked cars
     /// planned in them are left out, so live and static cars never overlap. Empty without it.
     occupied_stalls: HashSet<u64>,
+    /// Where the player's cars were put (corners in plan): no parked car stands there.
+    stand_down: Vec<[[f64; 2]; 4]>,
     /// Slots emptied by the player, retained across tile eviction and camera cuts.
     taken_parked: HashSet<u64>,
     /// (`--gas-station`) Grounded fueling/charging station vehicles (empty unless `--gas-station`).
@@ -1679,6 +1697,13 @@ impl LooseProps {
     }
 }
 
+/// A parked car's paint as the agent record holds it (red lowest); with
+/// `--car-street-mix`, by the counted colours and weathered (eo-agents car_mix.rs).
+fn parked_color(c: &ParkedCar) -> u32 {
+    let rgb = if eo_agents::car_mix::street_mix() { eo_agents::car_mix::parked(&c.spec, c.stall_id, c.paint) } else { c.paint };
+    (rgb >> 16 & 255) | ((rgb >> 8 & 255) << 8) | ((rgb & 255) << 16) | (255 << 24)
+}
+
 /// Resolve the actual body shown at a parking spot even in a partial asset checkout.
 pub(crate) fn parked_model(lib: &eo_agents::library::Library, spec: &str) -> Option<u32> {
     // (`--newest-cars`) a place that names a car kept off the streets shows the everyday one
@@ -1738,6 +1763,7 @@ impl PropsRuntime {
             parked_cam: None,
             parked_dirty: true,
             occupied_stalls: HashSet::new(),
+            stand_down: Vec::new(),
             taken_parked: HashSet::new(),
             gas_station_cars: vec![],
             parked: vec![],
@@ -3247,7 +3273,7 @@ impl PropsRuntime {
         }
         let r = &mut self.rings[ring as usize - 1];
         let c = if fine { vegetation::FINE_CELL_M as f32 } else { eo_street::STREET_TILE_M as f32 };
-        let (load, drop) = if fine { (vegetation::FINE_LOAD_M, vegetation::FINE_DROP_M) } else { (hill_rock::MID_LOAD_M, hill_rock::MID_DROP_M) };
+        let (load, drop) = if fine { (vegetation::FINE_LOAD_M, vegetation::FINE_DROP_M) } else { { let [l, d] = hill_rock::mid_reach_m(); (l, d) } };
         let reach = (drop / c).ceil() as i32 + 1;
         let (cx, cz) = ((eye.x / c).floor() as i32, (eye.z / c).floor() as i32);
         r.wanted_scratch.clear();
@@ -3374,6 +3400,13 @@ impl PropsRuntime {
 
     /// (`--npc-life`) The legal kerb stalls residents' cars hold now; the parked
     /// cars are rebuilt only when the set changes (never without the switch).
+    /// The player's car is put at (x, z) heading `yaw`, `length` by `width` m: the parked cars in
+    /// that place stand down, drawn and solid, for the run.
+    pub fn stand_down(&mut self, x: f64, z: f64, yaw: f64, length: f64, width: f64) {
+        self.stand_down.push(eo_props::parking_rules::vehicle_footprint(length, width, x, z, yaw, 0.4));
+        self.parked_dirty = true;
+    }
+
     pub fn set_occupied_stalls(&mut self, stalls: &HashSet<u64>) {
         if self.occupied_stalls != *stalls {
             self.occupied_stalls.clone_from(stalls);
@@ -3429,6 +3462,13 @@ impl PropsRuntime {
                     if !self.occupied_stalls.is_empty() && self.occupied_stalls.contains(&c.stall_id) {
                         continue; // (`--npc-life`) a resident's car holds this stall
                     }
+                    if !self.stand_down.is_empty() {
+                        // (a parked car's size, taken generously)
+                        let there = eo_props::parking_rules::vehicle_footprint(4.9, 2.0, c.pos[0], c.pos[2], c.yaw, 0.0);
+                        if self.stand_down.iter().any(|put| eo_props::parking_rules::quads_overlap(put, &there)) {
+                            continue;
+                        }
+                    }
                     let d = ((c.pos[0] - eye.x as f64).powi(2) + (c.pos[2] - eye.z as f64).powi(2)).sqrt();
                     if d <= far {
                         cars.push((d, g));
@@ -3464,7 +3504,7 @@ impl PropsRuntime {
                 pos: [c.pos[0] as f32, g.y, c.pos[2] as f32],
                 model,
                 rot: g.rot,
-                color: (c.paint >> 16 & 255) | ((c.paint >> 8 & 255) << 8) | ((c.paint & 255) << 16) | (255 << 24),
+                color: parked_color(c),
                 flags: eo_agents::CAR_EMPTY,
                 anim: 0.0,
                 steer: 0.0,
@@ -3491,7 +3531,7 @@ impl PropsRuntime {
                 pos: [c.pos[0] as f32, g.y, c.pos[2] as f32],
                 model,
                 rot: g.rot,
-                color: (c.paint >> 16 & 255) | ((c.paint >> 8 & 255) << 8) | ((c.paint & 255) << 16) | (255 << 24),
+                color: parked_color(c),
                 flags: eo_agents::CAR_EMPTY,
                 anim: 0.0,
                 steer: 0.0,
@@ -3871,7 +3911,8 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     let planned = world.street.tiles.contains_key(&key)
         || !world.tunnel_lights(key).is_empty()
         || eo_props::embarcadero_props::has_ferry_hero_tile(key);
-    let TilePlacement { mut props, mut parked, lights, fittings, trees: settled } = if planned { world.plan_tile(key) } else { TilePlacement::default() }; // mut
+    let TilePlacement { mut props, mut parked, lights, fittings, trees: settled, walk_room_feet } =
+        if planned { world.plan_tile(key) } else { TilePlacement::default() };
     if planned {
         // (`--garage-structures` with `--lot-cars`) the cars on the garages' decks
         parked.extend(crate::garage_cars::cars_in_tile(&world, key));
@@ -4008,6 +4049,10 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         let (x0, z0) = (key.0 as f64 * t, key.1 as f64 * t);
         let before = plants.len();
         eo_landmarks::vegetation::plant_coarse_with(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), v.switches, &v.extra(), &mut plants);
+        // (`--headland-scrub`) the coast's far-seen shrubs and its outcrops
+        if eo_landmarks::headland::on() {
+            eo_landmarks::headland::dress(x0, z0, x0 + t, z0 + t, &|x, z| v.site(x, z), v.switches, &mut plants);
+        }
         // (`--measured-canopy`) no stand's tree where a green's own trees were measured
         lidar_trees::drop_where_measured(&mut plants, before, lidar_trees::canopy());
         v.plant_palace(x0, z0, t, &props, &mut plants);
@@ -4126,10 +4171,13 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     // lush flowering terrace bushes, and uphill hillside flank evergreens + Arbor 2 canopy trees
     // (O(1) no-op on non-switchback tiles and when switchbacks are off).
     if world.street.switchbacks_active() {
+        let mut bedded = false;
         for sp in eo_props::switchback_plants::plan_tile(world, key)
             .into_iter()
             .chain(eo_props::switchback_plants::plan_flank_bank_tile(world, key))
         {
+            bedded = true;
+            let Some((sp, spent)) = bed_plant(sp) else { continue };
             let name = if sp.is_hedge {
                 "switchback border hedge"
             } else {
@@ -4141,10 +4189,29 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 yaw: sp.yaw,
                 scale: sp.scale,
                 model: lib2::SWITCHBACK_PLANT_BASE + sp.kind as u32,
-                variant: sp.seed & 255,
+                variant: sp.seed & 255 | spent,
                 lamp: vegetation::pack_tint(sp.tint),
                 slope: 0.0,
                 pad: vegetation::pack_grad(sp.grad),
+            });
+        }
+        // (`--ground-banks`) the banks beside a switchback's beds planted low, as the slope is
+        // (only on a tile with beds: elsewhere a bank is a street's own, left as ground)
+        for at in if bedded { world.street.ground_bank_places(key) } else { vec![] } {
+            let (ix, iz) = ((at[0] * 100.0).round() as i64, (at[2] * 100.0).round() as i64);
+            let h = |salt: u32| eo_landmarks::vegetation::hash(ix, iz, salt) as f32;
+            let wide = 0.6 + 0.8 * h(951);
+            let v = 0.75 + 0.3 * h(952);
+            *extra_counts.entry("bank ground cover").or_insert(0) += 1;
+            instances.push(GpuPropInstance {
+                pos: [at[0] as f32, at[1] as f32 - 0.08, at[2] as f32],
+                yaw: h(953) * std::f32::consts::TAU,
+                scale: [wide, 0.22 + 0.3 * h(954), wide],
+                model: lib2::SWITCHBACK_PLANT_BASE + eo_props::switchback_plants::SwitchbackPlantKind::HillsideEvergreenShrub as u32,
+                variant: (h(955) * 255.0) as u32,
+                lamp: vegetation::pack_tint([v, v, 0.9 * v]),
+                slope: 0.0,
+                pad: vegetation::pack_grad([0.0, 0.0]),
             });
         }
         let existing_trees: Vec<[f64; 2]> = props
@@ -4208,6 +4275,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     // (empty when `--no-russian-hill-detail`; Lombard skips when `--switchback-streets` is on).
     if let Some(rh_plants) = facts.russian_hill_plants.get(&key) {
         for sp in rh_plants {
+            let Some((sp, spent)) = bed_plant(corridor_bed(sp)) else { continue };
             let name = if sp.is_hedge { "russian-hill border hedge" } else { "russian-hill garden bush" };
             *extra_counts.entry(name).or_insert(0) += 1;
             instances.push(GpuPropInstance {
@@ -4215,7 +4283,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 yaw: sp.yaw,
                 scale: sp.scale,
                 model: lib2::SWITCHBACK_PLANT_BASE + sp.kind as u32,
-                variant: sp.seed & 255,
+                variant: sp.seed & 255 | spent,
                 lamp: vegetation::pack_tint(sp.tint),
                 slope: 0.0,
                 pad: vegetation::pack_grad(sp.grad),
@@ -4228,6 +4296,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     // (same `CorridorPlant` pattern as `russian_hill_plants`, empty when `--no-fillmore-geary-detail`).
     if let Some(fg_plants) = facts.fillmore_geary_plants.get(&key) {
         for sp in fg_plants {
+            let Some((sp, spent)) = bed_plant(corridor_bed(sp)) else { continue };
             let name = if sp.is_hedge { "fillmore-geary planter hedge" } else { "fillmore-geary parapet shrub" };
             *extra_counts.entry(name).or_insert(0) += 1;
             instances.push(GpuPropInstance {
@@ -4235,7 +4304,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 yaw: sp.yaw,
                 scale: sp.scale,
                 model: lib2::SWITCHBACK_PLANT_BASE + sp.kind as u32,
-                variant: sp.seed & 255,
+                variant: sp.seed & 255 | spent,
                 lamp: vegetation::pack_tint(sp.tint),
                 slope: 0.0,
                 pad: vegetation::pack_grad(sp.grad),
@@ -4280,6 +4349,9 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
             continue;
         }
         *counts.entry(p.model).or_insert(0) += 1;
+        if matches!(p.model, Model::Tree | Model::Palm) && walk_room_feet.contains(&[p.pos[0], p.pos[2]]) {
+            *extra_counts.entry("walk room trees").or_insert(0) += 1;
+        }
         let slope = match p.model {
             Model::TactilePad => (p.variant as f32 - 1000.0) / 1000.0,
             Model::TreeBasin => eo_props::basins::slope_of(p.variant) as f32,
@@ -4295,6 +4367,9 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 let replacement = fig::model(facts, &rows, p, fig_owner == Some(pi));
                 replacement.unwrap_or_else(|| {
                     let (model, scale, tint) = tree_model(facts, p).expect("non-empty street model library");
+                    if model >= lib2::arbor_models::ARBOR_BASE && facts.arbor.as_ref().is_some_and(|a| a.fit) {
+                        *extra_counts.entry("fitted arbor trees").or_insert(0) += 1;
+                    }
                     arbor_tint = tint;
                     (model, scale)
                 })
@@ -4629,7 +4704,15 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         *extra_counts.entry("overhead sign plate (model)").or_insert(0) += sign_plates.len();
         instances.extend(sign_plates);
         if p2.wires {
+            use eo_props::overhead::{TrolleyGauge, WireKind};
+            *extra_counts.entry("junction contacts").or_insert(0) += oh.junction_contacts;
+            let gauge = eo_props::overhead::wire_gauge().then(TrolleyGauge::get);
             for w in &oh.wires {
+                if w.kind == WireKind::Contact && w.points.len() >= 2
+                    && gauge.is_some_and(|g| w.radius_m == g.contact_r as f32)
+                {
+                    *extra_counts.entry("gauge contact wires").or_insert(0) += 1;
+                }
                 for pair in w.points.windows(2) {
                     wires.push(GpuWireSeg { a: pair[0], radius: w.radius_m, b: pair[1], kind: w.kind as u32 });
                 }

@@ -304,7 +304,7 @@ fn decode_webp(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
 mod geometry_tests {
     use super::*;
     use anyhow::{Context, ensure};
-    use eo_data::external::{PEOPLE, PEOPLE_MOTIONS};
+    use eo_data::external::PEOPLE_MOTIONS;
     use glam::{DVec2, DVec3};
     use std::collections::BTreeSet;
     use std::fs;
@@ -414,7 +414,7 @@ mod geometry_tests {
     #[test]
     fn optional_meshopt_geometry() -> Result<()> {
         let repo = eo_data::DataPaths::discover()?.repo_root;
-        for set in [PEOPLE, PEOPLE_MOTIONS] {
+        for set in [PEOPLE_MOTIONS] {
             let roots = [set.resolve(None, Some(&repo)), set.root()];
             let mut dirs: BTreeSet<_> = roots.into_iter().flatten().filter(|p| p.is_dir()).collect();
             let (mut files, mut primitives) = (0, 0);

@@ -1,0 +1,809 @@
+{
+ "note": "Outside-lit buildings and marks for --city-lights (tools/night_lights.py writes them into eo-render rooms.wgsl). basis: photo = seen in the Twin Peaks night photograph (Flickr, kept out of the tree); inferred = a plain floodlight or LED dressing with no source read. y0_m, y1_m: metres above the ground at (x, z), ground from sf-elevation. Colours turn with the date through the row's list. Kinds: crown (whole band), flood (facade from below), strip (vertical lines), beacon (red aviation).",
+ "rows": [
+  {
+   "name": "City Hall fronts, plain evening",
+   "x": 4,
+   "z": -140,
+   "radius_m": 140,
+   "ground_m": 16.8,
+   "y0_m": 0,
+   "y1_m": 28,
+   "kind": "flood",
+   "cd": 8,
+   "colours": [
+    "warm"
+   ],
+   "basis": "published: soft white",
+   "source": "https://www.sf.gov/information--about-city-halls-exterior-lighting",
+   "when": "plain",
+   "model": true
+  },
+  {
+   "name": "City Hall fronts, holidays",
+   "x": 4,
+   "z": -140,
+   "radius_m": 140,
+   "ground_m": 16.8,
+   "y0_m": 0,
+   "y1_m": 28,
+   "kind": "flood",
+   "cd": 9,
+   "colours": [
+    "green"
+   ],
+   "basis": "INFERRED for 2026: as the dome, 2019 schedule",
+   "source": "https://www.sf.gov/information--2019-lighting-schedule",
+   "when": "holiday",
+   "model": true
+  },
+  {
+   "name": "Palace of Fine Arts rotunda and colonnade",
+   "x": -2550,
+   "z": -2756,
+   "radius_m": 75,
+   "ground_m": 1.4,
+   "y0_m": 0,
+   "y1_m": 50,
+   "kind": "flood",
+   "cd": 8,
+   "colours": [
+    "amber",
+    "amber",
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit at night; the research read no source",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Grace Cathedral front",
+   "x": 513,
+   "z": -1531,
+   "radius_m": 48,
+   "ground_m": 91.0,
+   "y0_m": 0,
+   "y1_m": 55,
+   "kind": "flood",
+   "cd": 5,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: soft floodlight; its sourced light is the rose window",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ghirardelli Square outlines",
+   "x": -326,
+   "z": -3088,
+   "radius_m": 45,
+   "ground_m": 3.0,
+   "y0_m": 14,
+   "y1_m": 14.1,
+   "kind": "crown",
+   "cd": 250,
+   "colours": [
+    "warm"
+   ],
+   "basis": "published; colour inferred",
+   "source": "https://www.sfchronicle.com/entertainment/article/bay-area-holiday-lights-2025-21127082.php"
+  },
+  {
+   "name": "One Rincon Hill South Tower crown",
+   "x": 2391,
+   "z": -888,
+   "radius_m": 40,
+   "ground_m": 20,
+   "y0_m": 176,
+   "y1_m": 190,
+   "kind": "crown",
+   "cd": 60,
+   "colours": [
+    "amber"
+   ],
+   "basis": "published",
+   "source": "https://en.wikipedia.org/wiki/One_Rincon_Hill"
+  },
+  {
+   "name": "Coit Tower",
+   "x": 1193,
+   "z": -2698,
+   "radius_m": 35,
+   "ground_m": 89.9,
+   "y0_m": 0,
+   "y1_m": 66,
+   "kind": "flood",
+   "cd": 10,
+   "colours": [
+    "warm",
+    "green",
+    "red",
+    "blue",
+    "orange",
+    "white"
+   ],
+   "basis": "published event colours; white default inferred",
+   "source": "https://en.wikipedia.org/wiki/Coit_Tower",
+   "model": true
+  },
+  {
+   "name": "Chase Center (no lighting found)",
+   "x": 2806,
+   "z": 1114,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "San Francisco Museum of Modern Art (no lighting found)",
+   "x": 1658,
+   "z": -876,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "Saints Peter and Paul Church (no lighting found)",
+   "x": 805,
+   "z": -2605,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "Palace of Fine Arts (no lighting found)",
+   "x": -2552,
+   "z": -2756,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "Fairmont San Francisco (no lighting found)",
+   "x": 854,
+   "z": -1636,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "InterContinental Mark Hopkins (no lighting found)",
+   "x": 793,
+   "z": -1500,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "The Westin St. Francis (no lighting found)",
+   "x": 910,
+   "z": -1077,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "Hobart Building (no lighting found)",
+   "x": 1562,
+   "z": -1277,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "Pacific Gas and Electric Company General Office Building (no lighting found)",
+   "x": 1991,
+   "z": -1589,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "War Memorial Opera House (no lighting found)",
+   "x": -109,
+   "z": -66,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "555 California Street (no lighting found)",
+   "x": 1375,
+   "z": -1559,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "101 California Street (no lighting found)",
+   "x": 1887,
+   "z": -1644,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "181 Fremont (no lighting found)",
+   "x": 2116,
+   "z": -1294,
+   "radius_m": 35,
+   "ground_m": 0,
+   "y0_m": 0,
+   "y1_m": 1,
+   "kind": "crown",
+   "cd": 0,
+   "colours": [
+    "white"
+   ],
+   "basis": "not found",
+   "source": "-",
+   "when": "both"
+  },
+  {
+   "name": "Salesforce crown, any evening",
+   "x": 1980,
+   "z": -1302,
+   "radius_m": 34,
+   "ground_m": 3.7,
+   "y0_m": 281,
+   "y1_m": 326,
+   "kind": "crown",
+   "cd": 80,
+   "colours": [
+    "purple",
+    "blue",
+    "teal",
+    "pink",
+    "white"
+   ],
+   "basis": "published: full colour, changing nightly",
+   "source": "https://en.wikipedia.org/wiki/Salesforce_Tower",
+   "when": "plain",
+   "model": true
+  },
+  {
+   "name": "Salesforce violet top, holidays",
+   "x": 1980,
+   "z": -1302,
+   "radius_m": 34,
+   "ground_m": 3.7,
+   "y0_m": 303,
+   "y1_m": 326,
+   "kind": "crown",
+   "cd": 90,
+   "colours": [
+    "purple"
+   ],
+   "basis": "photo (2023-12-02)",
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "when": "holiday",
+   "model": true
+  },
+  {
+   "name": "Salesforce blue band, holidays",
+   "x": 1980,
+   "z": -1302,
+   "radius_m": 34,
+   "ground_m": 3.7,
+   "y0_m": 281,
+   "y1_m": 303,
+   "kind": "crown",
+   "cd": 60,
+   "colours": [
+    "blue"
+   ],
+   "basis": "photo (2023-12-02)",
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "when": "holiday",
+   "model": true
+  },
+  {
+   "name": "Ferry Building arcade and facade 1",
+   "x": 2351,
+   "z": -1883,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ferry Building arcade and facade 2",
+   "x": 2324,
+   "z": -1906,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ferry Building arcade and facade 3",
+   "x": 2298,
+   "z": -1928,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ferry Building arcade and facade 4",
+   "x": 2272,
+   "z": -1950,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ferry Building arcade and facade 5",
+   "x": 2246,
+   "z": -1973,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "Ferry Building arcade and facade 6",
+   "x": 2220,
+   "z": -1995,
+   "radius_m": 33,
+   "ground_m": 1.5,
+   "y0_m": 0,
+   "y1_m": 17,
+   "kind": "flood",
+   "cd": 7,
+   "colours": [
+    "warm"
+   ],
+   "basis": "INFERRED: floodlit warm white as the building is at night; no photograph read",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  },
+  {
+   "name": "399 Fremont roof loop",
+   "x": 2402,
+   "z": -1010,
+   "radius_m": 28,
+   "ground_m": 3.0,
+   "y0_m": 130,
+   "y1_m": 130.1,
+   "kind": "crown",
+   "cd": 300,
+   "colours": [
+    "green",
+    "red",
+    "blue",
+    "white",
+    "purple"
+   ],
+   "basis": "published",
+   "source": "https://www.sfchronicle.com/bayarea/article/San-Francisco-s-skyline-has-a-holiday-glow-14933293.php"
+  },
+  {
+   "name": "140 New Montgomery floodlit top",
+   "x": 1706,
+   "z": -966,
+   "radius_m": 24,
+   "ground_m": 4.0,
+   "y0_m": 95,
+   "y1_m": 133,
+   "kind": "flood",
+   "cd": 8,
+   "colours": [
+    "white"
+   ],
+   "basis": "published; colour inferred",
+   "source": "https://en.wikipedia.org/wiki/140_New_Montgomery"
+  },
+  {
+   "name": "Transamerica spire, any evening",
+   "x": 1462,
+   "z": -1898,
+   "radius_m": 22,
+   "ground_m": 4.0,
+   "y0_m": 195,
+   "y1_m": 260,
+   "kind": "strip",
+   "cd": 80,
+   "colours": [
+    "white"
+   ],
+   "basis": "published: lit, colour by event; white inferred",
+   "source": "https://lobsintl.com/project/transamerica-pyramid-center/",
+   "when": "plain"
+  },
+  {
+   "name": "Transamerica blue wing, holidays",
+   "x": 1462,
+   "z": -1898,
+   "radius_m": 22,
+   "ground_m": 4.0,
+   "y0_m": 195,
+   "y1_m": 250,
+   "kind": "strip",
+   "cd": 100,
+   "colours": [
+    "blue"
+   ],
+   "basis": "photo (2023-12-02)",
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "when": "holiday"
+  },
+  {
+   "name": "City Hall drum and colonnade",
+   "x": 14,
+   "z": -141,
+   "radius_m": 22,
+   "ground_m": 16.8,
+   "y0_m": 32,
+   "y1_m": 52,
+   "kind": "flood",
+   "cd": 14,
+   "colours": [
+    "warm"
+   ],
+   "basis": "photo (2023-12-02): the drum is lit white under the coloured dome; heights INFERRED from the model",
+   "source": "https://www.sf.gov/information--2019-lighting-schedule",
+   "when": "both",
+   "model": true,
+   "ribs": 32
+  },
+  {
+   "name": "City Hall dome, plain evening",
+   "x": 14,
+   "z": -141,
+   "radius_m": 20,
+   "ground_m": 16.8,
+   "y0_m": 52,
+   "y1_m": 86,
+   "kind": "flood",
+   "cd": 12,
+   "colours": [
+    "warm"
+   ],
+   "basis": "published: soft white",
+   "source": "https://www.sf.gov/information--about-city-halls-exterior-lighting",
+   "when": "plain",
+   "model": true,
+   "ribs": 16
+  },
+  {
+   "name": "City Hall dome, holidays",
+   "x": 14,
+   "z": -141,
+   "radius_m": 20,
+   "ground_m": 16.8,
+   "y0_m": 52,
+   "y1_m": 86,
+   "kind": "flood",
+   "cd": 12,
+   "colours": [
+    "red"
+   ],
+   "basis": "INFERRED for 2026: the city's 2019 schedule lights 4-25 December red and green; no 2026 page read for 21 December",
+   "source": "https://www.sf.gov/information--2019-lighting-schedule",
+   "when": "holiday",
+   "model": true,
+   "ribs": 16
+  },
+  {
+   "name": "Transamerica violet beacon, holidays",
+   "x": 1462,
+   "z": -1898,
+   "radius_m": 12,
+   "ground_m": 4.0,
+   "y0_m": 250,
+   "y1_m": 262,
+   "kind": "crown",
+   "cd": 150,
+   "colours": [
+    "purple"
+   ],
+   "basis": "photo (2023-12-02)",
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "when": "holiday"
+  },
+  {
+   "name": "Ferry Building clock tower",
+   "x": 2268,
+   "z": -1929,
+   "radius_m": 12,
+   "ground_m": 1.5,
+   "y0_m": 16,
+   "y1_m": 75,
+   "kind": "flood",
+   "cd": 14,
+   "colours": [
+    "warm"
+   ],
+   "basis": "photo",
+   "source": "https://commons.wikimedia.org/wiki/File:Market_Street,_San_Francisco,_night_view.jpg",
+   "model": false
+  },
+  {
+   "name": "Ferry Building clock faces",
+   "x": 2268,
+   "z": -1929,
+   "radius_m": 9,
+   "ground_m": 1.5,
+   "y0_m": 49,
+   "y1_m": 57,
+   "kind": "crown",
+   "cd": 45,
+   "colours": [
+    "white"
+   ],
+   "basis": "INFERRED: the four dials are lit",
+   "source": "INFERRED",
+   "when": "both",
+   "model": false
+  }
+ ],
+ "streets": [
+  {
+   "name": "Broadway",
+   "a": [
+    851,
+    -2155
+   ],
+   "b": [
+    1718,
+    -2293
+   ],
+   "share": 0.45
+  },
+  {
+   "name": "Grant Avenue (Chinatown)",
+   "a": [
+    1088,
+    -2192
+   ],
+   "b": [
+    1234,
+    -1252
+   ],
+   "share": 0.45
+  },
+  {
+   "name": "Columbus Avenue",
+   "a": [
+    500,
+    -2737
+   ],
+   "b": [
+    1389,
+    -1964
+   ],
+   "share": 0.3
+  },
+  {
+   "name": "Mission Street (the Mission)",
+   "a": [
+    -43,
+    1201
+   ],
+   "b": [
+    82,
+    2848
+   ],
+   "share": 0.3
+  },
+  {
+   "name": "Powell Street (Union Square)",
+   "a": [
+    936,
+    -1345
+   ],
+   "b": [
+    1032,
+    -720
+   ],
+   "share": 0.35
+  },
+  {
+   "name": "Eddy Street",
+   "a": [
+    18,
+    -565
+   ],
+   "b": [
+    886,
+    -703
+   ],
+   "share": 0.3
+  },
+  {
+   "name": "Turk Street",
+   "a": [
+    35,
+    -462
+   ],
+   "b": [
+    758,
+    -577
+   ],
+   "share": 0.3
+  },
+  {
+   "name": "Taylor Street",
+   "a": [
+    676,
+    -1092
+   ],
+   "b": [
+    796,
+    -465
+   ],
+   "share": 0.25
+  },
+  {
+   "name": "Geary Street",
+   "a": [
+    403,
+    -943
+   ],
+   "b": [
+    1165,
+    -1065
+   ],
+   "share": 0.3
+  }
+ ]
+}

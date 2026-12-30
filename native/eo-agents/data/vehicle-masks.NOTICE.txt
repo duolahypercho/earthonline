@@ -4,3 +4,5 @@ Licence: Apache-2.0 (original work of Earth Online contributors; see each record
 
 Output sha256: c97b3efe7d14a5847fed60f228a38ea76fdc9e98b53b6f83fc56c7b417dc5f46 (vehicle-masks.json)
 Output sha256: 7b32c86940958e005345c95a8381b2e0014ce1b958fd017bf5bf5069dd03ff24 (vehicle-masks.provenance.json)
+
+Measured from or baked on the bodies' own meshes. The body shape of deliveryVan comes from an AI model (see studio-cars.NOTICE.txt): AI-generated; not to be used for training AI.

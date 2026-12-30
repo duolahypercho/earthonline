@@ -775,11 +775,15 @@ fn build_hydrangea_bush(b: &mut Builder, mats: &SwitchbackMats, pal: &HydrangeaP
     }
 
     // 4. Lush crowning mophead hydrangea blossom heads framed by upper leaves!
+    // (`--bed-variety`) the plant is grown larger there, so its heads are made smaller to come out
+    // 15-20 cm across, and more of them to keep the mound covered
+    let tended = eo_props::bed_variety::on();
     let n_umbels = if lod == 0 {
         pal.umbel_count_near
     } else {
         pal.umbel_count_far
     };
+    let n_umbels = if tended { n_umbels * 3 / 2 } else { n_umbels };
     for k in 0..n_umbels {
         let f = (k as f32 + 0.5) / n_umbels as f32;
         let az = k as f32 * GOLDEN_ANGLE + rng.sym(0.28);
@@ -788,7 +792,7 @@ fn build_hydrangea_bush(b: &mut Builder, mats: &SwitchbackMats, pal: &HydrangeaP
         let dome_y = h * (0.94 - 0.42 * f) + rng.sym(0.06);
         let pos = Vec3::new(az.cos() * ring_r, dome_y.clamp(h * 0.34, h * 1.04), az.sin() * ring_r);
         let out_n = (pos - Vec3::new(0.0, h * 0.25, 0.0)).normalize_or_zero();
-        let umbel_r = rng.range(0.088, 0.126) * if lod == 0 { 1.0 } else { 1.16 };
+        let umbel_r = rng.range(0.088, 0.126) * if lod == 0 { 1.0 } else { 1.16 } * if tended { 0.7 } else { 1.0 };
 
         // 2 crisp framing sepal-leaves tucked directly beneath each blossom cluster.
         let frame_leaves = if lod == 0 { 2 } else { 1 };

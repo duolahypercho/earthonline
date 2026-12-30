@@ -1,4 +1,4 @@
-use eo_agents::{GpuAgent, feed::{Feeder, Ground}, library::{CookOptions, Library},
+use eo_agents::{GpuAgent, feed::{Feeder, Ground}, library::{CookOptions, Library, PeopleSource},
     occupants::{CABIN_CLIP, MAX_NPC_DRIVERS, Posture}, pose_edit::joint, rig};
 use eo_sim::{output::{AVATAR_DEFAULT, AgentBuffer, AgentInstance, CarAccessPhase, FLAG_PARKED, ID_NONE,
     KIND_SEDAN, KIND_WALKER_BASE, NpcRichState, VehicleBodyHint, VehicleRichState}, world::Frame};
@@ -6,11 +6,31 @@ use glam::Vec3;
 use std::{sync::{Arc, OnceLock}, time::Instant};
 
 fn library() -> Option<Arc<Library>> {
-    static LIBRARY: std::sync::OnceLock<Arc<Library>> = std::sync::OnceLock::new();
-    Some(LIBRARY.get_or_init(|| {
+    static LIB: OnceLock<Option<Arc<Library>>> = OnceLock::new();
+    LIB.get_or_init(|| {
+        let source = PeopleSource::MetaHuman;
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        Arc::new(eo_agents::game_people::library(&repo, CookOptions { fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }).unwrap())
-    }).clone())
+        let lib = Library::load_opts(&repo, Some(&repo.join("native/cache")), &source,
+            CookOptions { vehicle_poses: true, fleet_v4: true, studio_cars: true, fleet_v5: true, sf_patrol_sedan: true, sf_city_bus: true, ..Default::default() }).unwrap();
+        let mut lib = if let Some(root) = eo_data::external::METAHUMAN_ACTOR.root().filter(|p| p.join("cast.json").is_file()) {
+            crate::hero_rig::attach_actor(lib, &root)
+        } else {
+            let mut lib = lib;
+            lib.meta.player_model = eo_agents::game_people::motion_fixture(&mut lib).unwrap();
+            lib
+        };
+        let crowd = eo_data::external::Set { env: "EO_METAHUMAN_CROWD", dir: "metahuman-crowd" };
+        if let Some(root) = crowd.root().filter(|p| p.join("cast.json").is_file()) {
+            lib = lib.with_local_crowd(&root, eo_agents::PortraitHair::Source, false, Some(42)).unwrap();
+        } else {
+            let slot = lib.meta.people_models.len();
+            eo_agents::game_people::motion_fixture(&mut lib).unwrap();
+            lib.meta.resident_slots = Some(vec![slot]);
+        }
+        assert!(lib.meta.resident_count() > 0);
+        assert!(lib.meta.vehicle_poses && !lib.meta.people_models.is_empty(), "{:?}", lib.meta.people_fallback);
+        Some(Arc::new(lib))
+    }).clone()
 }
 
 fn person<'a>(lib: &Library, instances: &'a [GpuAgent]) -> &'a GpuAgent {

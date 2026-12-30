@@ -256,6 +256,10 @@ fn wire_overlay_fs(in: PrWireOverlayOut) -> @location(0) vec4<f32> {
         let ext = exp(-(ap_k + fog_k * 0.5) * dist);
         let horizon = lk_sky_dome(normalize(vec3<f32>(ray.x, max(ray.y, 0.02), ray.z)));
         c = mix(horizon, base, clamp(ext, 0.0, 1.0));
+        if (skyu.lamps.w > 0.0) {
+            // (`thin_fog`) by its coverage, as the bridges' cables: the dome's colour drew a far wire blue in a warm haze.
+            return vec4<f32>(mix(c, base, skyu.lamps.w), clamp(cov * mix(1.0, ext, skyu.lamps.w), 0.0, 1.0));
+        }
     } else {
         let vd = dot(in.world - look.cam_pos.xyz, look.cam_fwd.xyz);
         let fog = lk_smooth(look.fog.x, look.fog.y, vd);

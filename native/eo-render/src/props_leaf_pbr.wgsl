@@ -296,7 +296,8 @@ fn pr_leaf_pbr(in: PrOut, front: bool, fade: bool) -> vec4<f32> {
     let fp_fres = 0.035 + 0.965 * pow(1.0 - clamp(dot(sn, v), 0.0, 1.0), 5.0);
     let fp_sky_c = (look.hemi_sky.xyz * 0.72 + look.ambient.xyz * 0.38) * vec3<f32>(0.88, 0.95, 1.08);
     let fp_sheen = fp_sky_c * (0.30 * fp_fres * fp_up * smoothstep(0.24, 0.88, s.ao) * (1.0 - 0.50 * s.rough) * fp_day / LK_PI);
-    through = through + fp_sss + fp_gnd + fp_mb + fp_sheen;
+    // (`--true-sources`) these were light counted a second time
+    if (!TRUE_SOURCES) { through = through + fp_sss + fp_gnd + fp_mb + fp_sheen; }
 // sf:end
 // sf:CLUMP_SWARD+
     // Restrain daytime multi-bounce lime washout on arbor canopies so backlit tree crowns

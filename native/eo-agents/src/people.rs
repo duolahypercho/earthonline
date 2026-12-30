@@ -13,6 +13,35 @@
 //! blend clips. What the table cannot do: per-person procedural layers (foot
 //! IK, activity arm overlays, look-at).
 
+mod groom;
+pub use groom::{EOHAIR_MAGIC, EOHAIR_VERSION, parse_eohair, write_eohair};
+
+/// A shared head/body layer has a zero upper word. Distinct layers
+/// store the body page plus one so zero remains unambiguous.
+#[inline]
+pub const fn pack_hd_layer(skin_layer: u32, body_layer: u32) -> u32 {
+    if skin_layer == u32::MAX {
+        u32::MAX
+    } else if body_layer == skin_layer {
+        skin_layer & 0xffff
+    } else {
+        (skin_layer & 0xffff) | (((body_layer + 1) & 0xffff) << 16)
+    }
+}
+
+/// Unpack `HeroInstanceData::rig_info[2]` back into `(skin_layer, body_layer)`.
+#[inline]
+pub const fn unpack_hd_layer(packed: u32) -> (u32, u32) {
+    if packed == u32::MAX {
+        (u32::MAX, u32::MAX)
+    } else {
+        let skin = packed & 0xffff;
+        let hi = (packed >> 16) & 0xffff;
+        let body = if hi > 0 { hi - 1 } else { skin };
+        (skin, body)
+    }
+}
+
 use crate::AgentVertex;
 use glam::{Quat, Vec3};
 
@@ -46,19 +75,17 @@ pub struct Atlas {
     pub bc_levels: u32,
 }
 
-/// High-resolution (1024x1024 or 2048x2048) head + hair + body texture layer cooked
-/// directly from Rocketbox's native 2048px WebP maps without atlas downsampling
-/// (`--people-hd-head`).
+/// High-resolution head, hair and body textures with separate mip chains.
 ///
-/// Each map is a concatenated BC mip chain from `res` down to 4 px:
+/// Each BC mip chain runs down to 4 px. Groom charts are capped at 2048 px.
 /// - `head_albedo_bc3`: BC3 sRGB head color (RGB) + facial zone oiliness/mask (A)
 /// - `head_normal_bc5`: BC5 tangent-space head normal XY
 /// - `hair_albedo_bc3`: BC3 sRGB hair/lash color (RGB) + coverage-preserved soft alpha (A)
 /// - `hair_aux_bc3`:    BC3 linear hair aux (R=soft opacity, G=flow_u, B=flow_v, A=root_to_tip)
 /// - `body_albedo_bc3`: BC3 sRGB native body/cloth color (RGB) + exposed body-skin mask (A: 1=skin, 0=cloth)
 /// - `body_normal_bc5`: BC5 tangent-space native body/cloth normal XY
-/// - `skin_aux_bc3`:    BC3 linear Unified DNA skin aux (R=roughness, G=cavity AO, B=SSS thickness, A=melanin/hemoglobin bias; empty on Rocketbox)
-/// - `wrinkle_normal_bc5`: BC5 tangent-space Unified DNA expression wrinkle tension normal XY (empty on Rocketbox)
+/// - `skin_aux_bc3`:    BC3 linear skin auxiliary data (R=roughness, G=cavity AO, B=SSS thickness, A=melanin/hemoglobin bias)
+/// - `wrinkle_normal_bc5`: BC5 tangent-space expression wrinkle tension normal XY
 #[derive(Clone, Debug, Default)]
 pub struct HdHeadLayer {
     pub res: u32,
@@ -69,9 +96,9 @@ pub struct HdHeadLayer {
     pub hair_aux_bc3: Vec<u8>,
     pub body_albedo_bc3: Vec<u8>,
     pub body_normal_bc5: Vec<u8>,
-    /// Optional 4K/2K skin auxiliary map (`roughness_cavity_sss.png`, Unified DNA; empty on Rocketbox).
+    /// Optional 4K/2K skin auxiliary map (`roughness_cavity_sss.png`).
     pub skin_aux_bc3: Vec<u8>,
-    /// Optional 4K/2K dynamic expression wrinkle tension normal map (`wrinkle_normal.png`, Unified DNA; empty on Rocketbox).
+    /// Optional 4K/2K dynamic expression wrinkle tension normal map (`wrinkle_normal.png`).
     pub wrinkle_normal_bc5: Vec<u8>,
     /// Optional body/wardrobe map side length when different from `res` (`0` = same as `res`).
     pub body_res: u32,
@@ -80,57 +107,71 @@ pub struct HdHeadLayer {
 impl HdHeadLayer {
     /// Decode level-0 `head_albedo_bc3` to RGBA8 sRGB (`res * res * 4` bytes).
     pub fn head_albedo_rgba0(&self) -> Vec<u8> {
-        let n = crate::rocketbox::bc_level_bytes(0, self.res);
+        let n = crate::skeleton::bc_level_bytes(0, self.res);
         if self.head_albedo_bc3.len() < n || self.res == 0 {
             return vec![];
         }
-        crate::rocketbox::bc_level_rgba(0, &self.head_albedo_bc3[..n], self.res)
+        crate::skeleton::bc_level_rgba(0, &self.head_albedo_bc3[..n], self.res)
     }
 
     /// Decode level-0 `head_normal_bc5` to RGBA8 tangent normal (`res * res * 4` bytes).
     pub fn head_normal_rgba0(&self) -> Vec<u8> {
-        let n = crate::rocketbox::bc_level_bytes(1, self.res);
+        let n = crate::skeleton::bc_level_bytes(1, self.res);
         if self.head_normal_bc5.len() < n || self.res == 0 {
             return vec![];
         }
-        crate::rocketbox::bc_level_rgba(1, &self.head_normal_bc5[..n], self.res)
+        crate::skeleton::bc_level_rgba(1, &self.head_normal_bc5[..n], self.res)
     }
 
-    /// Decode level-0 `hair_albedo_bc3` to RGBA8 sRGB (`res * res * 4` bytes).
+    // Hair is bound on the source groom chart. Body resolution is
+    // independent of the head. Read only the first level in either chain.
+    fn decode_level(data: &[u8], format: usize, res: u32) -> Vec<u8> {
+        if res == 0 {
+            return Vec::new();
+        }
+        let n = crate::skeleton::bc_level_bytes(format, res);
+        let Some(level) = data.get(..n) else { return Vec::new() };
+        crate::skeleton::bc_level_rgba(format, level, res)
+    }
+
     pub fn hair_albedo_rgba0(&self) -> Vec<u8> {
-        let n = crate::rocketbox::bc_level_bytes(0, self.res);
-        if self.hair_albedo_bc3.len() < n || self.res == 0 {
-            return vec![];
-        }
-        crate::rocketbox::bc_level_rgba(0, &self.hair_albedo_bc3[..n], self.res)
+        Self::decode_level(&self.hair_albedo_bc3, 0, self.res.min(2048))
     }
 
-    /// Decode level-0 `hair_aux_bc3` to RGBA8 linear (`R=opacity, G=flow_u, B=flow_v, A=root_to_tip`).
     pub fn hair_aux_rgba0(&self) -> Vec<u8> {
-        let n = crate::rocketbox::bc_level_bytes(0, self.res);
-        if self.hair_aux_bc3.len() < n || self.res == 0 {
-            return vec![];
-        }
-        crate::rocketbox::bc_level_rgba(0, &self.hair_aux_bc3[..n], self.res)
+        Self::decode_level(&self.hair_aux_bc3, 0, self.res.min(2048))
     }
 
-    /// Decode level-0 `body_albedo_bc3` to RGBA8 sRGB (`RGB` = color, `A` = exposed body-skin mask).
+    fn body_size(&self) -> u32 {
+        if self.body_res == 0 { self.res } else { self.body_res }
+    }
+
     pub fn body_albedo_rgba0(&self) -> Vec<u8> {
-        let n = crate::rocketbox::bc_level_bytes(0, self.res);
-        if self.body_albedo_bc3.len() < n || self.res == 0 {
-            return vec![];
-        }
-        crate::rocketbox::bc_level_rgba(0, &self.body_albedo_bc3[..n], self.res)
+        Self::decode_level(&self.body_albedo_bc3, 0, self.body_size())
     }
 
-    /// Decode level-0 `body_normal_bc5` to RGBA8 tangent normal (`res * res * 4` bytes).
     pub fn body_normal_rgba0(&self) -> Vec<u8> {
-        let n = crate::rocketbox::bc_level_bytes(1, self.res);
-        if self.body_normal_bc5.len() < n || self.res == 0 {
-            return vec![];
-        }
-        crate::rocketbox::bc_level_rgba(1, &self.body_normal_bc5[..n], self.res)
+        Self::decode_level(&self.body_normal_bc5, 1, self.body_size())
     }
+}
+
+#[test]
+fn portrait_detail_maps_keep_their_own_resolution() {
+    let mut layer = HdHeadLayer {
+        res: 16, body_res: 8, body_albedo_bc3: vec![0; 80], body_normal_bc5: vec![0; 64],
+        ..Default::default()
+    };
+    assert_eq!(layer.body_albedo_rgba0().len(), 8 * 8 * 4);
+    let normals = layer.body_normal_rgba0();
+    assert_eq!(normals.len(), 8 * 8 * 4);
+    assert!(normals.chunks_exact(4).all(|p| p[3] == 255));
+    layer.body_normal_bc5.pop();
+    assert!(layer.body_normal_rgba0().is_empty());
+    layer.body_res = 0;
+    assert!(layer.body_albedo_rgba0().is_empty());
+    layer.res = 8;
+    assert_eq!(layer.body_albedo_rgba0().len(), 8 * 8 * 4);
+
 }
 
 /// Per-person hero metadata stored in `Library::meta.hero_models` (indexed by model or lookup).
@@ -145,24 +186,18 @@ pub struct HeroModelMeta {
     pub hd_head_layer: u32,
     /// True if at least one vertex of this LOD0 mesh has sparse morph deltas.
     pub has_morphs: bool,
-    /// True if this model uses a dedicated Hero Close-Up Cast head/hair mesh.
-    pub is_hero_cast: bool,
-    /// True for male Rocketbox avatars (enables subtle jaw/upper-lip chromophore & stubble relief).
+    /// Male presentation recorded by the actor manifest.
     pub is_male: bool,
     /// Dominant upper-body cloth weave hint (`0=cotton, 1=knit, 2=denim, 3=wool`).
     pub cloth_kind: u8,
     /// Age / wrinkle maturity tier (`0=young, 1=adult, 2=mature, 3=elder`).
     pub age_wrinkle: u8,
-    /// True if this avatar carries 3D jaw/chin/upper-lip stubble shells.
-    pub has_stubble: bool,
-    /// True if this avatar carries subtle organic sun-freckles across nose & upper cheeks.
-    pub has_freckles: bool,
-    /// Sampled linear scalp/hair RGB (`[0.018..0.72]`) driving 3D micro-groom & fur/stubble color.
+    /// Linear scalp and hair RGB supplied by the installed actor.
     pub hair_rgb: [f32; 3],
     /// Sampled cheek melanin index (`0` = fairest pale .. `255` = deepest melanin) for adaptive SSS/specular.
     pub skin_melanin: u8,
-    /// Sampled natural iris atlas index (`0..=7`: brown, hazel, blue, green, dark-brown, amber,
-    /// steel-blue, warm-chestnut; `255` = unset fallback to procedural facial eye color).
+    /// Source material key in the cast manifest. Values 0 through 7 are
+    /// reserved for pack compatibility. The chart supplies the eye colour.
     #[serde(default = "default_iris_unset")]
     pub iris_color_idx: u8,
     /// Bind-space left eye center (xyz) and approximate eyeball radius (w), metres.
@@ -171,18 +206,12 @@ pub struct HeroModelMeta {
     pub eye_right: [f32; 4],
     /// Bind-space head center (xyz) and face height (w), metres.
     pub head_center: [f32; 4],
-    /// True if this model was cooked from the Unified Digital-Human DNA pipeline.
-    #[serde(default)]
-    pub is_human_dna: bool,
-    /// First index in `Library::indices` of `prim 0` (`dna_face_skin`) for `.eohair` strand root skinning.
+    /// First index in `Library::indices` of the face surface for `.eohair` strand root skinning.
     #[serde(default)]
     pub face_first_index: u32,
-    /// Triangle count of `prim 0` (`dna_face_skin`) for `.eohair` sanity checks.
+    /// Triangle count of the face surface for `.eohair` sanity checks.
     #[serde(default)]
     pub face_tri_count: u32,
-    /// Index into `HumanDnaCatalog::identities` (`u16::MAX` on Rocketbox).
-    #[serde(default = "default_u16_unset")]
-    pub dna_identity_idx: u16,
     /// Default `.eohair` groom indices (`[scalp, eyebrow, eyelash, facial_hair]`, `u32::MAX` = none).
     #[serde(default = "default_grooms_unset")]
     pub default_grooms: [u32; 4],
@@ -190,10 +219,6 @@ pub struct HeroModelMeta {
 
 fn default_iris_unset() -> u8 {
     255
-}
-
-fn default_u16_unset() -> u16 {
-    u16::MAX
 }
 
 fn default_grooms_unset() -> [u32; 4] {
@@ -241,7 +266,7 @@ impl Clip {
 /// (`--people-contact`) The joint that poses each of a person's contact
 /// anchors, in eo-render's order (people_contact.wgsl `PC_JOINTS`): the left
 /// shoe's heel and toe halves (both on the foot: the shoe is stiff), the
-/// right shoe's, the shins, the thighs and the pelvis (`rocketbox::JOINTS`
+/// right shoe's, the shins, the thighs and the pelvis (`skeleton::JOINTS`
 /// indices: L Foot 49, R Foot 53, L Calf 48, R Calf 52, L Thigh 47, R Thigh
 /// 51, Pelvis 0).
 pub const CONTACT_JOINTS: [usize; 9] = [49, 49, 53, 53, 48, 52, 47, 51, 0];
@@ -252,8 +277,8 @@ const CONTACT_CARRIERS: [&[usize]; 9] = [&[49, 50], &[49, 50], &[53, 54], &[53, 
 const CONTACT_HALF: [i8; 9] = [-1, 1, -1, 1, 0, 0, 0, 0, 0];
 
 /// Pick the best mesh slot for fitting a person model's contact/capsule anchors:
-/// prefers the near tier (LOD 1, matching Rocketbox crowds), falling back to
-/// LOD 0/2/3 so single-LOD or synthetic person models still get grounded anchors.
+/// prefers the near tier (LOD 1), falling back to
+/// LOD 0/2/3 so single-LOD models still get grounded anchors.
 fn person_anchor_mesh(lib: &crate::library::Library, m: crate::GpuModel) -> Option<crate::GpuMesh> {
     [1usize, 0, 2, 3]
         .into_iter()
@@ -324,7 +349,7 @@ pub fn add_contact_anchors(lib: &mut crate::library::Library) {
 /// capsules, in eo-render's order (people_capsules.wgsl `PK_JOINTS`): the
 /// shoes (heel to toe, on the feet), the shins, the thighs, the hips, the
 /// chest, the head and neck, the upper arms, the forearms with the hands
-/// (`rocketbox::JOINTS` indices).
+/// (`skeleton::JOINTS` indices).
 pub const CAPSULE_JOINTS: [usize; 13] = [49, 53, 48, 52, 47, 51, 0, 2, 5, 10, 29, 11, 30];
 /// The vertices each capsule stands for: those carried most by these joints.
 const CAPSULE_CARRIERS: [&[usize]; 13] = [
@@ -450,7 +475,7 @@ mod tests {
     use super::*;
     use crate::{AgentVertex, CLASS_CREATURE, CLASS_PERSON, CLASS_VEHICLE, GpuAgent, GpuMesh, GpuModel, NO_MESH};
 
-    fn synthetic_person_mesh(lib: &mut crate::library::Library) -> u32 {
+    fn contact_fixture(lib: &mut crate::library::Library) -> u32 {
         let base_vertex = lib.vertices.len() as i32;
         let first_index = lib.indices.len() as u32;
         let pts: &[(u8, [f32; 3])] = &[
@@ -494,10 +519,10 @@ mod tests {
         // Model 0: vehicle (must stay untouched)
         lib.models.push(GpuModel { class: CLASS_VEHICLE, meshes: [0, NO_MESH, NO_MESH, NO_MESH], ..Default::default() });
         // Model 1: standard multi-LOD person (LOD 1 populated)
-        let m1 = synthetic_person_mesh(&mut lib);
+        let m1 = contact_fixture(&mut lib);
         lib.models.push(GpuModel { class: CLASS_PERSON, meshes: [m1, m1, NO_MESH, NO_MESH], ..Default::default() });
         // Model 2: LOD0-only person (LOD 1 = NO_MESH; must still get anchors via fallback)
-        let m2 = synthetic_person_mesh(&mut lib);
+        let m2 = contact_fixture(&mut lib);
         lib.models.push(GpuModel { class: CLASS_PERSON, meshes: [m2, NO_MESH, NO_MESH, NO_MESH], ..Default::default() });
         // Model 3: creature (must stay untouched)
         lib.models.push(GpuModel { class: CLASS_CREATURE, meshes: [m1, NO_MESH, NO_MESH, NO_MESH], ..Default::default() });

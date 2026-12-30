@@ -224,3 +224,118 @@ fn rail_lrv4_traced_car_takes_its_second_level_leaves_and_map_colours() {
         assert_eq!(tag(doors[1].unwrap()[0].unwrap()), expected(128. / 255., 0.));
     });
 }
+
+/// (`--interior-light`) The light rail car the rays trace, its panes left out: from the aisle
+/// most ways end on the car and a good share leave by the windows; with the panes in, few do.
+#[test]
+fn rail_lrv4_rays_leave_by_its_windows() {
+    let root = eo_kit::repo_root().expect("repo root");
+    let mut lib = Library::default();
+    let car = rail_lrv4::install(&mut lib, &root, None, true).unwrap();
+    let m = lib.models[car as usize];
+    let gm = [1usize, 2, 0].iter().find_map(|&k| lib.meshes.get(m.meshes[k] as usize)).expect("its traced level");
+    let tris = |first: u32, count: u32| -> Vec<[Vec3; 3]> {
+        lib.indices[first as usize..(first + count) as usize]
+            .chunks_exact(3)
+            .map(|t| [0, 1, 2].map(|k| Vec3::from(lib.vertices[(gm.base_vertex + t[k] as i32) as usize].pos)))
+            .collect()
+    };
+    let walls = tris(gm.first_index, gm.index_count);
+    let panes = tris(gm.glass_first, gm.glass_count);
+    let meets = |tris: &[[Vec3; 3]], o: Vec3, d: Vec3| {
+        tris.iter().any(|t| {
+            let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+            let p = d.cross(e2);
+            let det = e1.dot(p);
+            if det.abs() < 1e-12 {
+                return false;
+            }
+            let s = o - t[0];
+            let (u, q) = (s.dot(p) / det, s.cross(e1));
+            let v = d.dot(q) / det;
+            u >= 0.0 && v >= 0.0 && u + v <= 1.0 && e2.dot(q) / det > 0.02
+        })
+    };
+    let n = 300;
+    for z in [-5.3, 4.5] {
+        let (mut by_wall, mut by_pane) = (0, 0);
+        for i in 0..n {
+            let h = 1.0 - 2.0 * (i as f32 + 0.5) / n as f32;
+            let (r, a) = ((1.0 - h * h).sqrt(), i as f32 * 2.399_963);
+            let (o, d) = (Vec3::new(0.0, 2.2, z), Vec3::new(r * a.cos(), h, r * a.sin()));
+            if !meets(&walls, o, d) {
+                by_pane += usize::from(meets(&panes, o, d));
+                by_wall += 1;
+            }
+        }
+        let out = by_wall as f64 / n as f64;
+        eprintln!("light rail car at z {z}: {:.0} % of the ways leave, {by_pane} of them by a pane", out * 100.0);
+        assert!((0.06..0.45).contains(&out) && by_pane * 10 > by_wall * 6, "{z}: {out}, {by_pane} of {by_wall}");
+    }
+}
+
+/// (`--interior-light`) Measured in the station before it: the car's white side at 0.87 linear
+/// beside a platform floor at 0.05. White paint beside concrete in one light is about 3 times it.
+#[test]
+fn rail_in_a_station_stands_at_the_stations_level() {
+    let src = crate::wgsl!("../agents_draw.wgsl");
+    let level = |name: &str| -> f64 {
+        let (_, rest) = src.split_once(&format!("const {name}: f32 = ")).unwrap();
+        rest.split_once(';').unwrap().0.parse().unwrap()
+    };
+    let (hall, cabin) = (level("AG_RAIL_HALL_LEVEL"), level("AG_RAIL_CABIN_LEVEL"));
+    let ratio = 0.87 * hall / 0.05;
+    assert!(ratio > 2.5 && ratio < 4.0, "{ratio}");
+    assert!(cabin > hall && cabin < 2.0 * hall, "the saloon a little brighter, not glaring");
+    assert!((20_000.0..=40_000.0).contains(&eo_sky::photometry::LOW_BEAM_PEAK_CD));
+    assert_eq!(eo_agents::rail::CAR, 1, "sky_lights.wgsl reads pad.x 1 as rolling stock");
+}
+
+/// (`--true-sources`) With every source at zero nothing of the rail's, a rider's or a
+/// station's own stands: the authored rail light, the dim riders' lift and the saloon's
+/// painted glow are passed by, and a room has no floor of light.
+#[test]
+fn true_sources_leave_no_light_of_their_own() {
+    let src = crate::wgsl!("../agents_draw.wgsl");
+    for gate in [
+        "if (rail_agent.anim > 0.0 && !TRUE_SOURCES) {",
+        "if (subway_rider && !TRUE_SOURCES) {",
+        "y > -2.5 || TRUE_SOURCES",
+        "if (!TRUE_SOURCES) {\n                    g.s.albedo *= 0.54;",
+    ] {
+        assert!(src.contains(gate), "{gate}");
+    }
+    let bore = crate::wgsl!("../structures.wgsl");
+    assert!(bore.contains("select(0.0, skyu.twi.w, on) * (1.0 - look.sources.x);"));
+    let room = crate::interior_volumes::InteriorVolume::from_basis([0.0; 2], [1.0, 0.0], [0.0, 1.0], [10.0; 2], 0.0, 4.0, 0)
+        .unwrap()
+        .with_ambient_floor([1.0; 3], 0.2);
+    let [r, g, b, base] = crate::room_base::sources_only(room).ambient_floor;
+    assert_eq!([r * base, g * base, b * base], [0.0; 3]);
+    assert!(base > 0.0);
+}
+
+/// A train below ground has its low beam on at any hour, in the station's units.
+#[test]
+fn a_train_below_ground_has_its_beam_on_by_day() {
+    let src = crate::wgsl!("../sky_lights.wgsl");
+    assert!(src.contains("let below = beams && a.anim > 0.0;"));
+    assert!(src.contains("const LT_BELOW_BEAM: f32 = 20000.0 * 6.2e-5;"));
+    assert!((crate::room_base::units_per_nit() / 6.2e-5 - 1.0).abs() < 0.02);
+    assert_eq!(eo_sky::photometry::LOW_BEAM_PEAK_CD, 20_000.0);
+}
+
+/// Only the leading cab has headlamps: its beam, and its lens alone shines white.
+#[test]
+fn only_the_leading_car_has_headlamps() {
+    assert_eq!(eo_agents::rail::LEAD, 8_388_608);
+    assert!(crate::wgsl!("../sky_lights.wgsl").contains("(a.clip & LT_RAIL_LEAD) == 0u"));
+    assert!(crate::wgsl!("../agents_draw.wgsl").contains("if ((a.clip & 8388608u) == 0u) { front = vec3f(0.); }"));
+}
+
+/// A boat's single shell seen from its cabin is its liner, not its outside paint.
+#[test]
+fn a_boats_hull_seen_from_its_cabin_is_its_liner() {
+    let src = crate::wgsl!("../props_draw.wgsl");
+    assert!(src.contains("inst.model < PR_BOAT_END && pr_indoors(frame.cam_pos.xyz)"));
+}

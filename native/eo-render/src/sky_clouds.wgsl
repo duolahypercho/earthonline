@@ -42,6 +42,7 @@
 // B: illuminated mass (mips 1..3 = 3D neighbor-lobe bounce), A: side/lower hemisphere visibility.
 @group(0) @binding(28) var cl_light3d: texture_3d<f32>;
 @group(0) @binding(29) var cl_light3d_out: texture_storage_3d<rgba8unorm, write>;
+@group(0) @binding(30) var cl_lab_form: texture_3d<f32>;
 
 const CL_GROUND_LIGHT_RES: f32 = 256.0;
 const CL_GROUND_LIGHT_TEXEL: f32 = 12.5;
@@ -2209,6 +2210,21 @@ fn cs_shear_xz(p_xz: vec2<f32>, h: f32, st: f32) -> vec2<f32> {
     return p_xz + skyu.cloud2.xy - wdir * (h * h * mix(lean, 65.0, st));
 }
 
+// Seed 18's shelf and turrets occupy y = -0.3..4.25 km of the source
+// [-1.75, 5.75] km box. Fit them inside the local condensation level and
+// ceiling. Two staggered scales break up rows. Both repeat exactly at the
+// 51.2 km wind wrap (20 and 30 periods, rotated by a 3-4-5 triangle).
+fn cs_lab_cumulus(xz: vec2<f32>, hc: f32, cover: f32, billow: f32) -> f32 {
+    let y = (1.35 + 4.85 * hc) / 7.5;
+    let uv = vec2<f32>(0.8 * xz.x - 0.6 * xz.y, 0.6 * xz.x + 0.8 * xz.y) / 2560.0;
+    let a = textureSampleLevel(cl_lab_form, vol_rep, vec3<f32>(uv.x, y, uv.y), 0.0).r;
+    let b = textureSampleLevel(cl_lab_form, vol_rep, vec3<f32>(1.5 * uv.y + 0.37, y, 1.5 * uv.x + 0.61), 0.0).r;
+    // The field stores signed distances over ±0.84 km. Erode the outer
+    // lobes as coverage falls, leaving fine motion to cs_boundary_detail.
+    let shape = (max(a, b) - 0.5) * 1.68 + 0.18 * (billow - 0.5);
+    return cs_smin(shape, cover - 0.24, 0.18);
+}
+
 /// Sculpted convective macro-SDF (`d > 0` inside cloud, `d = 0` at surface, `d < 0` in clear air):
 ///  * Enforces physical rising-thermal buoyancy widest near the LCL base (`hc ~ 0.12..0.28`) and
 ///    monotonically tapering upward into pyramidal shoulders & multi-headed turrets (zero mushroom
@@ -2321,6 +2337,13 @@ fn cs_macro_sdf(p: vec3<f32>, fp: f32, lod: f32) -> vec4<f32> {
     let ceil_sdf = (0.988 - hc) * 3.0;
     d_cu = cs_smin(d_cu, floor_sdf, 0.22);
     d_cu = min(d_cu, ceil_sdf);
+
+    let lab_weight = 4.0 * fract(skyu.cirrus.z);
+    if (lab_weight > 0.0) {
+        let lab = cs_lab_cumulus(sub_p, hc01, cov_w, sub_lobe);
+        let clipped = min(cs_smin(lab, floor_sdf, 0.22), ceil_sdf);
+        d_cu = mix(d_cu, clipped, lab_weight);
+    }
 
     // One continuous, smoothly undulating 3D storm ceiling (`06_storm_deck.jpg`, `06_storm_sf.jpg`):
     // sweeping wind-curved convective storm rolls dip low over rain shafts while soft pewter troughs

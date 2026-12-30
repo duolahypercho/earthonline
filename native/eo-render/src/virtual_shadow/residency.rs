@@ -3,11 +3,20 @@
 //! Each physical slot has a cached city tile and a fresh pose tile below it.
 
 pub(super) const SLOTS: usize = 8;
+pub(super) const LEVELS: usize = 6;
+/// The two levels' cells, and every level's.
 pub(super) const CELLS: usize = 128;
+pub(super) const ALL_CELLS: usize = LEVELS * 64;
 pub(super) const BORDER: u32 = 4;
 pub(super) const SPANS: [f32; 2] = [6., 12.];
 pub(super) const ROWS: usize = 12;
 pub(super) type Table = [[f32; 4]; ROWS];
+/// (`--sun-clipmap`) page spans, metres; a level's texel is its span over the page's inside.
+pub(super) const CLIP_SPANS: [f32; LEVELS] = [1.5, 3., 6., 12., 24., 48.];
+/// Three rows of origins, then four cells a component for every level.
+pub(crate) const CLIP_ROWS: usize = 3 + ALL_CELLS / 16;
+pub(super) type ClipTable = [[f32; 4]; CLIP_ROWS];
+pub(super) type Origin = [[i32; 2]; LEVELS];
 pub(super) type Matrix = [[f32; 4]; 4];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -18,7 +27,7 @@ pub(super) struct Key {
 }
 
 impl Key {
-    fn from_cell(cell: usize, origin: [[i32; 2]; 2]) -> Self {
+    fn from_cell(cell: usize, origin: Origin) -> Self {
         let level = cell / 64;
         let [x, y] = origin[level];
         Self {
@@ -28,7 +37,7 @@ impl Key {
         }
     }
 
-    fn cell(self, origin: [[i32; 2]; 2]) -> Option<usize> {
+    fn cell(self, origin: Origin) -> Option<usize> {
         let [x, y] = origin[self.level];
         let (a, b) = (self.x - x, self.y - y);
         ((0..8).contains(&a) && (0..8).contains(&b))
@@ -41,7 +50,7 @@ impl Key {
         let mut m = frame.vp;
         let k = (tile - 2 * BORDER) as f32 / tile as f32;
         for axis in 0..2 {
-            let scale = 2. * k / SPANS[self.level];
+            let scale = 2. * k / frame.spans()[self.level];
             for (row, v) in m.iter_mut().zip(frame.axes[axis]) {
                 row[axis] = v * scale;
             }
@@ -59,16 +68,24 @@ pub(super) struct Frame {
     pub forward: [f32; 3],
     pub copy_step: f32,
     pub sloped: bool,
+    /// (`--sun-clipmap`) six levels (`CLIP_SPANS`) in place of two (`SPANS`).
+    pub clip: bool,
 }
 
 impl Frame {
-    pub fn origin(self) -> [[i32; 2]; 2] {
-        SPANS.map(|span| {
-            self.axes.map(|axis| {
+    pub fn spans(&self) -> &'static [f32] {
+        if self.clip { &CLIP_SPANS } else { &SPANS }
+    }
+
+    pub fn origin(self) -> Origin {
+        let mut origin = [[0; 2]; LEVELS];
+        for (o, &span) in origin.iter_mut().zip(self.spans()) {
+            *o = self.axes.map(|axis| {
                 let p = axis[0] * self.eye[0] + axis[1] * self.eye[1] + axis[2] * self.eye[2];
                 (p / span).floor() as i32 - 4
-            })
-        })
+            });
+        }
+        origin
     }
 
     pub fn cut(self, last: Self) -> bool {
@@ -132,19 +149,19 @@ impl Frame {
         self,
         side: u32,
         rect: [u32; 4],
-        old_origin: [[i32; 2]; 2],
-        counts: &mut [u32; CELLS],
+        old_origin: Origin,
+        counts: &mut [u32],
     ) -> Excluded {
         let bounds = self.c0_bounds(side, rect);
         let mut excluded = Excluded { invalid: bounds.is_none(), ..Default::default() };
         let origin = self.origin();
-        for (i, n) in counts.iter_mut().enumerate().filter(|(_, n)| **n > 0) {
+        for (i, n) in counts.iter_mut().take(self.spans().len() * 64).enumerate().filter(|(_, n)| **n > 0) {
             let key = Key::from_cell(i, old_origin);
             if key.cell(origin).is_none() {
                 continue;
             }
             if let Some([lo, hi]) = bounds {
-                let span = f64::from(SPANS[key.level]);
+                let span = f64::from(self.spans()[key.level]);
                 let pad = span * f64::from(BORDER) / f64::from(side / 4 - 2 * BORDER);
                 let a = glam::DVec2::new(f64::from(key.x), f64::from(key.y)) * span;
                 if a.x - pad > hi.x || a.x + span + pad < lo.x
@@ -184,6 +201,7 @@ pub(super) struct Cache {
 
 pub(super) struct Plan {
     pub table: Table,
+    pub clip: ClipTable,
     pub pages: Vec<Allocation>,
     pub requests: usize,
     pub evictions: usize,
@@ -198,7 +216,7 @@ impl Cache {
         let mut dropped = 0;
         for slot in &mut self.slots {
             let Some((key, _)) = *slot else { continue };
-            let span = SPANS[key.level];
+            let span = self.source.map_or(&SPANS[..], |(f, _)| f.spans())[key.level];
             // the page's gutter, and 1 cm for rounding
             let pad = span * BORDER as f32 / (tile - 2 * BORDER) as f32 + 0.01;
             let touched = boxes.iter().any(|b| {
@@ -233,8 +251,8 @@ impl Cache {
         frame: Frame,
         epoch: u64,
         tile: u32,
-        old_origin: [[i32; 2]; 2],
-        counts: &[u32; CELLS],
+        old_origin: Origin,
+        counts: &[u32],
     ) -> Plan {
         let source = if self.keep { Frame { vp: [[0.; 4]; 4], eye: [0.; 3], forward: [0.; 3], ..frame } } else { frame };
         if self.source != Some((source, epoch)) {
@@ -252,7 +270,8 @@ impl Cache {
         self.clock += 1;
         let origin = frame.origin();
         let mut votes = Vec::with_capacity(CELLS);
-        for (i, &n) in counts.iter().enumerate().filter(|(_, n)| **n > 0) {
+        // (cells past the frame's levels hold no key)
+        for (i, &n) in counts.iter().take(frame.spans().len() * 64).enumerate().filter(|(_, n)| **n > 0) {
             let key = Key::from_cell(i, old_origin);
             if let Some(cell) = key.cell(origin) {
                 let hit = self
@@ -270,10 +289,11 @@ impl Cache {
         votes.sort_unstable();
         let mut plan = Plan {
             table: [[0.; 4]; ROWS],
+            clip: [[0.; 4]; CLIP_ROWS],
             pages: Vec::with_capacity(SLOTS),
             requests: votes.len(),
             evictions: 0,
-            receivers: counts.iter().sum(),
+            receivers: counts.iter().take(frame.spans().len() * 64).sum(),
             covered: 0,
         };
         votes.truncate(SLOTS);
@@ -286,12 +306,19 @@ impl Cache {
             }
         }
         let tile_px = tile as f32;
-        plan.table[0] = [tile_px, 0., SPANS[0], SPANS[1]]; // y receives the GPU overflow mask
+        // y receives the GPU overflow mask; z under 2 m tells the request pass the clipmap is on
+        plan.table[0] = [tile_px, 0., frame.spans()[0], frame.spans()[1]];
         for a in 0..2 {
             let [x, y, z] = frame.axes[a];
             plan.table[1 + a] = [x, y, z, 0.];
             plan.table[3][2 * a] = origin[a][0] as f32;
             plan.table[3][2 * a + 1] = origin[a][1] as f32;
+        }
+        if frame.clip {
+            for (l, o) in origin.iter().enumerate() {
+                plan.clip[l / 2][l % 2 * 2] = o[0] as f32;
+                plan.clip[l / 2][l % 2 * 2 + 1] = o[1] as f32;
+            }
         }
         for (_, key, cell, n, hit) in votes {
             let slot = hit.unwrap_or_else(|| {
@@ -309,7 +336,12 @@ impl Cache {
             });
             plan.covered += n;
             // Four 4-bit physical addresses per exact f32 integer; zero misses.
-            plan.table[4 + cell / 16][cell / 4 % 4] += ((slot + 1) << ((cell % 4) * 4)) as f32;
+            let word = ((slot + 1) << ((cell % 4) * 4)) as f32;
+            if frame.clip {
+                plan.clip[3 + cell / 16][cell / 4 % 4] += word;
+            } else {
+                plan.table[4 + cell / 16][cell / 4 % 4] += word;
+            }
         }
         plan
     }
@@ -345,6 +377,7 @@ mod tests {
             ],
             copy_step: 0.,
             sloped: false,
+            clip: false,
         }
     }
     #[test]
@@ -651,5 +684,47 @@ mod tests {
             let p = cache.plan(f, 1, 768, f.origin(), &[100; CELLS]);
             assert_eq!((p.requests, p.pages.len(), p.covered), (128, 8, 800));
         }
+    }
+}
+
+#[cfg(test)]
+mod clipmap_tests {
+    use super::*;
+
+    fn clip_frame() -> Frame {
+        Frame { vp: [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 0.25, 0.], [0., 0., 0.5, 1.]], axes: [[1., 0., 0.], [0., 1., 0.]],
+            eye: [0.; 3], forward: [0., 0., -1.], copy_step: 0., sloped: false, clip: true }
+    }
+
+    #[test]
+    fn every_level_has_cells_and_its_own_origin() {
+        let f = Frame { eye: [100., -50., 0.], ..clip_frame() };
+        let o = f.origin();
+        for (l, span) in CLIP_SPANS.iter().enumerate() {
+            assert_eq!(o[l], [(100. / span).floor() as i32 - 4, (-50. / span).floor() as i32 - 4]);
+        }
+        let mut counts = [0; ALL_CELLS];
+        counts[5 * 64 + 36] = 4;
+        counts[36] = 9;
+        let mut cache = Cache::default();
+        let plan = cache.plan(f, 1, 1024, o, &counts);
+        assert_eq!(plan.pages.len(), 2);
+        let at = |cell: usize| (plan.clip[3 + cell / 16][cell / 4 % 4] as usize >> (cell % 4 * 4)) & 15;
+        assert!(at(36) != 0 && at(5 * 64 + 36) != 0 && at(36) != at(5 * 64 + 36));
+        assert!(plan.table[4..].iter().flatten().all(|&w| w == 0.), "the two-level rows stay empty");
+        assert_eq!(plan.clip[2], [o[4][0] as f32, o[4][1] as f32, o[5][0] as f32, o[5][1] as f32]);
+    }
+
+    #[test]
+    fn a_cached_page_keeps_its_slot_under_a_still_camera() {
+        let f = clip_frame();
+        let mut counts = [0; ALL_CELLS];
+        counts[2 * 64 + 36] = 3;
+        let mut cache = Cache::default();
+        let first = cache.plan(f, 1, 1024, f.origin(), &counts);
+        let again = cache.plan(f, 1, 1024, f.origin(), &counts);
+        assert!(first.pages[0].redraw && !again.pages[0].redraw);
+        assert_eq!(first.pages[0].slot, again.pages[0].slot);
+        assert_eq!(first.clip, again.clip);
     }
 }

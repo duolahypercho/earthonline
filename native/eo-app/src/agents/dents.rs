@@ -98,11 +98,11 @@ pub struct DentCars {
 impl DentCars {
     /// The records of `book` with a mark (copied when their revision changed).
     pub fn publish(&mut self, book: &DamageBook) {
-        let marked = |r: &DamageRecord| !r.dents.is_empty() || !r.hits.is_empty();
-        self.records.retain(|k, _| book.get(*k).is_some_and(marked));
+        let marked = |k, r: &DamageRecord| !r.dents.is_empty() || !r.hits.is_empty() || !book.elastic_skin(k).is_empty();
+        self.records.retain(|k, _| book.get(*k).is_some_and(|r| marked(*k, r)));
         for (k, r) in book.iter() {
-            if marked(r) && self.records.get(&k).is_none_or(|old| old.rev != r.rev) {
-                self.records.insert(k, r.clone());
+            if marked(k, r) && self.records.get(&k).is_none_or(|old| old.rev != r.rev) {
+                self.records.insert(k, book.draw_record(k).expect("record from this book"));
             }
         }
         self.blocks.retain(|k, _| self.records.contains_key(k));

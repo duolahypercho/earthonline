@@ -92,6 +92,15 @@ fn prop_shadow_vs(
     return out;
 }
 
+const PR_S_SPRIG_SHUT: bool = false;
+
+fn pr_sprig_hash(at: vec2<u32>) -> f32 {
+    var h = at.x * 374761393u + at.y * 668265263u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    h = h ^ (h >> 16u);
+    return f32(h & 0x00ffffffu) / 16777216.0;
+}
+
 @fragment
 fn prop_shadow_cut_fs(in: PrShadowOut) {
     let m = pr_materials[in.material];
@@ -103,7 +112,18 @@ fn prop_shadow_cut_fs(in: PrShadowOut) {
         return;
     }
     var a = 1.0;
-    if ((m.flags & PR_S_BIG) != 0u) {
+    if (PR_S_SPRIG_SHUT && (m.flags & PR_S_BIG) != 0u && m.layer == 0 && (m.flags & PR_LEAF) != 0u) {
+        // (`--canopy-shade`; canopy.rs `SPRIG_MIP`, `SPRIG_CUT`) a sprig's card stops the sun
+        // inside its outline: the atlas's fifth mip, cut low. The drawn leaf is as it was.
+        a = textureSampleLevel(pr_big, pr_sampler, in.uv, m.layer, 5.0).a * 10.5;
+        // (canopy/sprig_cover.rs) the form's cover: that share of the atlas's places shut (above
+        // zero) or opened, so every form of a tree passes the sun alike.
+        let cover = m.rough_flatten / 0.49;
+        if (cover != 0.0) {
+            let at = vec2<u32>(fract(in.uv) * 64.0);
+            if (pr_sprig_hash(at) < abs(cover)) { a = select(0.0, 1.0, cover > 0.0); }
+        }
+    } else if ((m.flags & PR_S_BIG) != 0u) {
         a = textureSampleLevel(pr_big, pr_sampler, in.uv, m.layer, 1.0).a;
     } else if ((m.flags & 8192u) == 0u) {
         // Sample full 512px mip 0 on park botanical cutouts for razor-sharp lacy palm/shrub shadows.

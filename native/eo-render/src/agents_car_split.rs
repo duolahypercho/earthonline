@@ -565,10 +565,31 @@ mod together {
         // then its long triangles' cuts (`dent_stream::split_long`)
         assert!(plain.dents.is_none() && plain.indices.len() < lib.indices.len());
         let model = lib.meta.vehicle_models["localCoupe"] as usize;
-        let own = |l: &Library| l.meshes[l.models[model].meshes[0] as usize].base_vertex as usize;
-        let count = plain.meshes.iter().map(|m| m.base_vertex as usize).filter(|b| *b > own(&plain)).min().unwrap_or(plain.vertices.len()) - own(&plain);
-        let run = |l: &Library| bytemuck::cast_slice::<_, u8>(&l.vertices[own(l)..own(l) + count]).to_vec();
-        assert!(run(&plain) == run(&lib), "the finest level's own vertices");
+        // the finest level's triangles, each as its corners' bytes. The dents' cook packs a mesh's
+        // vertices in the order its triangles first use them, so their places in the buffer move
+        // with the cuts: what is drawn is compared, not where it is stored.
+        type Tri = [Vec<u8>; 3];
+        let triangles = |l: &Library| -> Vec<(Tri, [glam::Vec3; 3])> {
+            let m = &l.meshes[l.models[model].meshes[0] as usize];
+            l.indices[m.first_index as usize..(m.first_index + m.index_count) as usize]
+                .chunks_exact(3)
+                .map(|t| {
+                    let v = [0, 1, 2].map(|k| l.vertices[(m.base_vertex as i64 + i64::from(t[k])) as usize]);
+                    (v.map(|v| bytemuck::bytes_of(&v).to_vec()), v.map(|v| glam::Vec3::from(v.pos)))
+                })
+                .collect()
+        };
+        let (was, is) = (triangles(&plain), triangles(&lib));
+        let corners: std::collections::HashSet<&Vec<u8>> = is.iter().flat_map(|t| &t.0).collect();
+        let lost = was.iter().flat_map(|t| &t.0).filter(|v| !corners.contains(v)).count();
+        assert_eq!(lost, 0, "the finest level's own vertices");
+        let kept: std::collections::HashSet<&Tri> = is.iter().map(|t| &t.0).collect();
+        let short = |p: &[glam::Vec3; 3]| (0..3).all(|k| p[k].distance(p[(k + 1) % 3]) <= eo_agents::automotive::dent_stream::SPLIT_M);
+        let changed = was.iter().filter(|t| short(&t.1) && !kept.contains(&t.0)).count();
+        assert_eq!(changed, 0, "a triangle with no long edge is drawn as it was");
+        let area = |t: &[(Tri, [glam::Vec3; 3])]| t.iter().map(|(_, p)| f64::from((p[1] - p[0]).cross(p[2] - p[0]).length()) * 0.5).sum::<f64>();
+        let (a0, a1) = (area(&was), area(&is));
+        assert!((a1 - a0).abs() < 1e-4 * a0, "the cuts add no surface and take none: {a0} m2, {a1} m2");
         assert_eq!(lib.meta.vehicle_lods["localCoupe"][0].url, kit.lods()[0].url);
         let masks = &lib.meta.vehicle_masks["localCoupe"];
         assert_eq!((masks.model as usize, masks.lod0_url.as_str()), (model, kit.lods()[0].url.as_str()));

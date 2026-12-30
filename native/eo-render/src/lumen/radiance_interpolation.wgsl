@@ -96,7 +96,8 @@ fn rc_eval_cascade(c:u32, world:vec3f, n:vec3f, v:vec3f)->vec4f {
         let coord=base+q;
         let slot=rc_toroidal_coord(coord+rc.scroll_offset[c].xyz,dims);
         let state=rc_probe_state[rc_probe_flat_idx(c,slot)].published;
-        if(state.w<.5){continue;}
+        // (-1 revoked by motion, -4 kept from under a mover: still the last whole irradiance)
+        if(state.w<.5 && state.w!=-1. && state.w!=-4.){continue;}
         let pos=os.xyz + vec3f(coord)*os.w + state.xyz;
         if(!lrc_connected(world,pos)){continue;}
         let delta=pos-sample_pos;

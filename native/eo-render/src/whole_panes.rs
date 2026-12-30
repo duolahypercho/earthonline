@@ -103,6 +103,10 @@ mod tests {
                 s += &line(&common, &format!("const {k}"));
             }
             s += &func(&common, "glass_pane_slope");
+            // (`--wavy-glass`, off) `rm_pane_normal` names its constants
+            for k in ["GW_ON", "GW_TILT", "GW_BEND"] {
+                s += &line(&rooms, &format!("const {k}"));
+            }
             for name in ["rm_draw", "rm_cell_draw", "rm_pane_draw", "rm_ss", "rm_pane_normal"] {
                 s += &func(&rooms, name);
             }

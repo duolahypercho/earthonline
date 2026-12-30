@@ -33,9 +33,9 @@ struct FlParams {
 @group(2) @binding(2) var<storage, read> fl_claims: array<u32>;
 
 // The near gather marks individual source indices, not a distance band.
-// The short binding has only the indirect header when FX cannot run.
+// The short binding has only the counts, reaches and bins when FX cannot run.
 fn fl_has_core(index: u32) -> bool {
-    let word = 8u + (index >> 5u);
+    let word = 138u + (index >> 5u); // after sky_lights.wgsl LT_HIST_WORD + 2 LT_BINS
     return word < arrayLength(&fl_claims) && (fl_claims[word] & (1u << (index & 31u))) != 0u;
 }
 
@@ -102,6 +102,34 @@ fn far_lamp_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
     let trans = 1.0 - lk_smooth(look.fog.x, look.fog.y, vd);
     let area = 3.14159265 * r_m * r_m * 0.317;
     out.rad = ls_led(l.color) * lu_tint(seed, units) * (intensity / max(area, 1e-4)) * trans * fade; // (lighting, `--light-shadows`: SF's LED lamps; as given otherwise)
+    // (`--lamp-optics`, natural_sky.rs `lamp_level`) compressed past 1.2 bloom thresholds so the
+    // far lamp keeps its colour; a brighter one draws a little larger
+    if (skyu.lamps.x > 0.0) {
+        // no two street lamps look alike from far off: the city's own 18,500 are 3000 K LED
+        // (SFPUC), others still high-pressure sodium (the share 0.3 is inferred), each at its own
+        // strength, and a fifth are mostly behind a tree or a roof edge (inferred)
+        if (skyu.fog2.z > 0.0) {
+            // (`--night-colors`) the district's lamp, a fifth of them another (a replaced head, a
+            // private or park light; inferred)
+            var tint = sky_district_lamp(l.pos.xz);
+            if (lu_u01(seed ^ 40503u) < 0.2) {
+                tint = sky_lamp_type(lu_u01(seed ^ 1640531535u));
+            }
+            out.rad = tint * dot(out.rad, vec3<f32>(0.2126, 0.7152, 0.0722));
+        } else if (lu_u01(seed ^ 1640531535u) < 0.3) {
+            out.rad = vec3<f32>(2.1, 0.78, 0.10) * (dot(out.rad, vec3<f32>(0.2126, 0.7152, 0.0722)) * skyu.lamps.x) + out.rad * (1.0 - skyu.lamps.x);
+        }
+        let own = exp2(mix(-1.6, 0.6, lu_u01(seed ^ 2545933u))) * select(1.0, 0.25, lu_u01(seed ^ 58349u) < 0.2);
+        out.rad = out.rad * mix(1.0, own, skyu.lamps.x);
+        let level = dot(out.rad, vec3<f32>(0.2126, 0.7152, 0.0722)) / max(skyu.bloom.x, 1e-20);
+        if (level > 1.2) {
+            // (`--night-colors` eases it: compressed this hard, the hundreds of lamps of an avenue
+            // seen end on added up to a thin line)
+            out.rad = out.rad * mix(1.0, 1.2 * pow(level / 1.2, mix(0.2, 0.55, skyu.fog2.z)) / level, skyu.lamps.x);
+        }
+        let size = mix(1.0, clamp(0.75 + 0.1 * log2(max(level, 1e-3) / 1.2), 0.7, 1.6), skyu.lamps.x);
+        out.clip = frame.view_proj * vec4<f32>(l.pos + (right * c.x + up * c.y) * r_m * size, 1.0);
+    }
     return out;
 }
 

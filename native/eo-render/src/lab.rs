@@ -482,6 +482,12 @@ mod tests {
         assert_eq!(toggle_u32("rest_skip", 0), 0x21);
         assert!(toggle_bool("on", false));
         assert_eq!(toggle_u32("missing", 7), 7);
+        let sky = crate::sky::SkyOptions::default();
+        set_toggles(Some(HashMap::from([("cloud_lab".into(), "true".into())])));
+        let on = sky.with_lab_overrides();
+        assert_eq!(on, crate::sky::SkyOptions { cloud_lab: true, ..sky });
+        set_toggles(Some(HashMap::from([("cloud_lab".into(), "false".into())])));
+        assert_eq!(on.with_lab_overrides(), sky);
         set_toggles(None);
         assert_eq!(toggle("rest_skip"), std::env::var("EO_LAB_REST_SKIP").ok());
     }
@@ -560,6 +566,7 @@ pub const NOT_REBUILT: &[(&str, &[&str])] = &[
     ("rt_sharc.wgsl", &["the SHaRC radiance cache"]),
     ("rt_sharc_sample.wgsl", &["the SHaRC radiance cache"]),
     ("lab_smoke.wgsl", &["the lab's depth inspector"]),
+    ("car_fx.wgsl", &["a driven car's marks, smoke, dust, sparks and glass"]),
     // parts left out of the lab
     ("sky_cloud_noise.wgsl", &["the clouds' noise volumes"]),
     ("sky_fx.wgsl", &["the lamps' sprites, glare, glitter and rain"]),
@@ -625,6 +632,8 @@ const CITY: &[&str] = &["the model preview"];
 /// the test scenes (tests/lab_rebuild.rs) do not have: agents, far trees, rocks, lawns, the far
 /// layer, ocean life, far shore, decals, lamp shadows, the cinematic look, traced extras.
 pub const REBUILT_ELSEWHERE: &[&str] = &[
+    "mirrored_windows.wgsl",
+    "whole_panes.wgsl",
     "agents_car_paint.wgsl",
     "agents_dents.wgsl",
     "agents_marks.wgsl",
@@ -752,7 +761,6 @@ pub const REBUILT_ELSEWHERE: &[&str] = &[
     "people_skin_morph.wgsl",
     "hybrid_rooms_draw.wgsl",
     "hybrid_rooms_cull.wgsl",
-    "room_people.wgsl",
     "window_habits.wgsl",
     "window_identity.wgsl",
     "far_shadow_cull.wgsl",

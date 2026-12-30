@@ -56,6 +56,25 @@ var<workgroup> rdi_tile_min: array<vec3<f32>, 64>;
 var<workgroup> rdi_tile_max: array<vec3<f32>, 64>;
 var<workgroup> rdi_tile_lights: array<u32, 64>;
 var<workgroup> rdi_tile_count: atomic<u32>;
+// (light_list.rs `ranked`) a tile's candidates by their light at its middle, in half stops
+var<workgroup> rdi_tile_hist: array<atomic<u32>, 64>;
+var<workgroup> rdi_tile_cut: u32;
+// the cut bin's own light in 32 steps, and the first step left out: a whole half stop dropped at
+// once left neighbouring tiles with different lamps, drawn as square blocks
+var<workgroup> rdi_tile_sub: array<atomic<u32>, 32>;
+var<workgroup> rdi_tile_sub_cut: u32;
+
+fn rdi_tile_step(li: RtLocalLight, mid: vec3<f32>) -> u32 {
+    let d = li.pos - mid;
+    let e = li.intensity / (dot(d, d) + 1.0);
+    return min(u32(fract(clamp((16.0 - log2(max(e, 1e-9))) * 2.0, 0.0, 63.0)) * 32.0), 31u);
+}
+
+fn rdi_tile_bin(li: RtLocalLight, mid: vec3<f32>) -> u32 {
+    let d = li.pos - mid;
+    let e = li.intensity / (dot(d, d) + 1.0);
+    return u32(clamp((16.0 - log2(max(e, 1e-9))) * 2.0, 0.0, 63.0));
+}
 
 // Group 1: per-frame inputs (uniform + full-res G-buffer & depth).
 @group(1) @binding(0) var<uniform> rdi: RestirUniform;
@@ -102,7 +121,8 @@ fn rdi_flat_idx(hp: vec2<u32>) -> u32 {
 
 fn rdi_light_count() -> u32 {
     let max_l = min(u32(rt_water.lights.z + 0.5), 1024u);
-    return min(rt_local_count[0], max_l);
+    // (`lights_out`, true_sources.rs) no listed lamp: the reservoirs find none and empty
+    return select(min(rt_local_count[0], max_l), 0u, look.sources.x > 0.5);
 }
 
 // rdi:ordered-begin
@@ -413,7 +433,12 @@ fn rdi_visibility_ray(world: vec3<f32>, n: vec3<f32>, view_dist: f32, li: RtLoca
     let origin = rdi_shadow_origin(world, n, l_raw, view_dist, raw_dist);
     let delta = head - origin;
     let dist = sqrt(max(dot(delta, delta), 1e-8));
+// sf:BULB_LIGHT-
     let pad = min(0.06, 0.05 * dist);
+// sf:BULB_LIGHT+
+    // (`--bulb-light`) up to a bulb's own glass
+    let pad = max(min(0.06, 0.05 * dist), -li.size);
+// sf:end
     let max_t = dist - pad;
     if (max_t <= 0.02) {
         return 1.0;
@@ -560,6 +585,8 @@ fn restir_initial(
     if (tid == 0u) {
         atomicStore(&rdi_tile_count, 0u);
     }
+    atomicStore(&rdi_tile_hist[tid], 0u);
+    if (tid < 32u) { atomicStore(&rdi_tile_sub[tid], 0u); }
     workgroupBarrier();
 
     // 64-thread parallel tree reduction to `rdi_tile_min[0]` / `rdi_tile_max[0]`.
@@ -576,15 +603,74 @@ fn restir_initial(
     let tile_max = rdi_tile_max[0];
     let tile_has_surf = tile_min.x <= tile_max.x;
     let n_lights = rdi_light_count();
+    let tile_mid = 0.5 * (tile_min + tile_max);
     if (tile_has_surf && n_lights > 0u) {
         for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
             let li = rdi_light_at(l_idx);
             if (!rdi_light_eligible(li)) {
                 continue;
             }
-            let closest = clamp(li.pos, tile_min, tile_max);
-            let d = li.pos - closest;
+            let d = li.pos - clamp(li.pos, tile_min, tile_max);
             if (dot(d, d) < li.range * li.range) {
+                atomicAdd(&rdi_tile_hist[rdi_tile_bin(li, tile_mid)], 1u);
+            }
+        }
+    }
+    workgroupBarrier();
+    if (tid == 0u) {
+        var cum = 0u;
+        var cut = 64u;
+        for (var b = 0u; b < 64u; b = b + 1u) {
+            let v = atomicLoad(&rdi_tile_hist[b]);
+            if (cum + v > RDI_TILE_MAX_LIGHTS) {
+                cut = b;
+                break;
+            }
+            cum = cum + v;
+        }
+        // a first bin larger than the list keeps what it can
+        rdi_tile_cut = select(cut, 64u, cum == 0u);
+    }
+    let cut = workgroupUniformLoad(&rdi_tile_cut);
+    if (tile_has_surf && n_lights > 0u) {
+        for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
+            let li = rdi_light_at(l_idx);
+            if (!rdi_light_eligible(li)) {
+                continue;
+            }
+            let d = li.pos - clamp(li.pos, tile_min, tile_max);
+            if (dot(d, d) < li.range * li.range && rdi_tile_bin(li, tile_mid) == cut) {
+                atomicAdd(&rdi_tile_sub[rdi_tile_step(li, tile_mid)], 1u);
+            }
+        }
+    }
+    workgroupBarrier();
+    if (tid == 0u) {
+        var cum = 0u;
+        for (var b = 0u; b < min(cut, 64u); b = b + 1u) {
+            cum = cum + atomicLoad(&rdi_tile_hist[b]);
+        }
+        var sub = 0u;
+        for (var k = 0u; k < 32u; k = k + 1u) {
+            let v = atomicLoad(&rdi_tile_sub[k]);
+            if (cum + v > RDI_TILE_MAX_LIGHTS) {
+                break;
+            }
+            cum = cum + v;
+            sub = k + 1u;
+        }
+        rdi_tile_sub_cut = sub;
+    }
+    let sub_cut = workgroupUniformLoad(&rdi_tile_sub_cut);
+    if (tile_has_surf && n_lights > 0u) {
+        for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
+            let li = rdi_light_at(l_idx);
+            if (!rdi_light_eligible(li)) {
+                continue;
+            }
+            let d = li.pos - clamp(li.pos, tile_min, tile_max);
+            let bin = rdi_tile_bin(li, tile_mid);
+            if (dot(d, d) < li.range * li.range && (bin < cut || (bin == cut && rdi_tile_step(li, tile_mid) < sub_cut))) {
                 let slot = atomicAdd(&rdi_tile_count, 1u);
                 if (slot < RDI_TILE_MAX_LIGHTS) {
                     rdi_tile_lights[slot] = l_idx;
@@ -1026,7 +1112,9 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
     // `max(3x3_neighbor_mean * 3.5, 0.5)` before bilateral weighting and output.
     let l0_raw = lk_luma(c0.rgb);
     let nb_mean_luma = select(l0_raw, nb_luma_sum / nb_luma_count, nb_luma_count > 0.0);
-    let luma_cap = max(nb_mean_luma * 3.5, 0.5);
+    // (`--true-sources`) no cap and no brightness stop: both throw light away. The 5x5
+    // over matching geometry spreads a spike among its neighbours and keeps the mean.
+    let luma_cap = select(max(nb_mean_luma * 3.5, 0.5), 3.0e38, TRUE_SOURCES);
     let c0_scale = select(1.0, luma_cap / max(l0_raw, 1e-6), l0_raw > luma_cap);
     let c0_clamped = vec4<f32>(c0.rgb * c0_scale, c0.a);
 
@@ -1061,7 +1149,7 @@ fn restir_bilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
             let w_spatial = kern5[dx + 2] * kern5[dy + 2];
             let w_norm = pow(ndot, 32.0);
             let w_depth = exp(-rel_depth / max(rdi.tuning.y * 0.5, 1e-4));
-            let w_luma = exp(-abs(lq - nb_mean_luma) / luma_sigma);
+            let w_luma = select(exp(-abs(lq - nb_mean_luma) / luma_sigma), 1.0, TRUE_SOURCES);
             let w = w_spatial * w_norm * w_depth * w_luma;
             sum_rgb = sum_rgb + cq.rgb * w;
             sum_a = sum_a + cq.a * w;

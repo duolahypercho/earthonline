@@ -14,7 +14,7 @@ use std::sync::Mutex;
 /// One cell of the leaf, over height and length.
 const CELL: f32 = 0.03;
 /// Air kept round the body.
-const AIR: f32 = 0.02;
+pub const AIR: f32 = 0.02;
 /// The most the trunk gives: a slide over planted feet and a turn of the chest.
 const SHIFT_M: f32 = 0.09;
 const TURN_RAD: f32 = 0.35;
@@ -163,7 +163,11 @@ impl Leaf {
     fn jamb_push(&self, p: Vec3, radius: f32, back: f32, inside: f32) -> Vec3 {
         // (a little more: the rows are blended, the drawn edge is not)
         let radius = radius + 0.01;
-        let Some((skin, rear)) = self.edge(p.y) else { return Vec3::ZERO };
+        // A wrist can straddle the bottom row of the jamb as the driver
+        // ducks. Keep the whole joint clear while it crosses that edge.
+        let Some((skin, rear)) = [p.y, p.y + radius, p.y - radius].into_iter()
+            .filter_map(|y| self.edge(y))
+            .max_by(|a, b| a.1.total_cmp(&b.1)) else { return Vec3::ZERO };
         let (inward, outward) = (p.x - (skin - JAMB_IN - radius), skin - JAMB_OUT + radius - p.x);
         let (forward, behind) = (rear + radius - p.z, p.z - (rear - back - radius));
         // one fixed way for each side of the door, as far as the nearer face that way: a choice

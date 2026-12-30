@@ -734,9 +734,18 @@ fn window_bays(length: f64, storeys: usize, windows: &[WallWindow]) -> Option<Ve
 /// `plan_building`, but each wall in `walls` (by the frame's edge) has the windows listed for it
 /// in place of its archetype's. A wall whose list does not fit it stays as it was.
 pub fn plan_building_with(rec: &LoadedRecord, world: &KitWorld, self_id: u32, base_y: f64, walls: &BTreeMap<usize, Vec<WallWindow>>) -> Option<Planned> {
-    let c = classify_loaded(rec)?;
+    let mut c = classify_loaded(rec)?;
     let (mut frame, front, street_returns) = resolve_frame(rec, &c, world, self_id)?;
     mark_lot_line_walls(&mut frame, Some(&world.occlusion), self_id, c.height);
+    // (`--tower-records`, tower_top.rs) the top of a tower's height is its top form's
+    let top = (crate::typology::records() && rec.pcg.is_none() && c.archetype == crate::classify::DOWNTOWN_TOWER && c.height >= 40.0).then(|| {
+        let key = c.record_id.strip_prefix("sf-building-").unwrap_or(&c.record_id);
+        let form = crate::typology::recorded_top(key).unwrap_or_else(|| crate::tower_top::Top::unlisted(c.year_built, f64::from(c.seed as u32 % 997) / 997.0));
+        (form, form.height(c.height))
+    });
+    if let Some((_, h)) = top {
+        c.height -= h;
+    }
     if let Some(site) = &rec.pcg {
         let (spec, plan) = site.elevation(&c, &frame, base_y, &world.occlusion, self_id)?;
         return Some(Planned { classified: c, frame, front, street_returns, spec, plan, stripped: vec![] });
@@ -772,8 +781,16 @@ pub fn plan_building_with(rec: &LoadedRecord, world: &KitWorld, self_id: u32, ba
     if crate::frontage_fit::current(&rec.id).is_some() {
         set(&mut spec, "frontageKey", json!(rec.id));
     }
+    let clad = crate::sheds_roofs::paint(&mut spec, c.seed as u32); // (`--shed-walls`) metal walls painted
     let mut plan = plan_elevation(&spec, &frame, base_y);
     archetypes::detail_for(c.archetype, &mut plan, &frame, &spec);
+    if crate::facade_orders::enabled() {
+        crate::facade_orders::add(&mut plan, &frame, &c); // (`--facade-orders`) base, piers, courses, penthouse by age
+    }
+    if let Some((form, h)) = top {
+        crate::tower_top::add(&mut plan, &frame, form, h);
+    }
+    crate::sheds_roofs::add(&mut plan, &frame, &c, clad); // (`--shed-walls`, `--tower-roofs`)
     if !garage {
         crate::shop_ground::add(&mut plan, &frame, &spec);
     }
@@ -986,7 +1003,7 @@ pub fn drawn_materials(planned: &Planned, rung: u32) -> DrawnMaterials {
     }
     // the roof colour measured from aerial imagery, when a table is installed (none: as before).
     if !fg_authored {
-        if let Some(m) = eo_data::roof_colours::table().and_then(|t| t.get(plan.id.strip_prefix("sf-building-").unwrap_or(&plan.id))) {
+        if let Some(m) = crate::roof_measured::measure_of(plan.id.strip_prefix("sf-building-").unwrap_or(&plan.id)) {
             crate::roof_measured::apply(&mut materials, &mut tints, &m, !skip && finish.is_some());
         }
     }
@@ -1066,13 +1083,16 @@ pub(crate) fn emit_rung(
     // (a part that moves, `apart`, touches nothing for good)
     let others = (crate::mesh::edge_bevel_enabled() && crate::free_edges::enabled())
         .then(|| crate::free_edges::Neighbours::new(parts.iter().filter(|p| !apart(p))));
+    let side = crate::side_walls::finish(planned, &drawn);
     for part in &parts {
-        let name = drawn.materials.get(&part.slot).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| wall.clone());
+        let name = crate::side_walls::name_for(planned, part, side.as_deref())
+            .or_else(|| drawn.materials.get(&part.slot).cloned().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| wall.clone());
         let mesh = if apart(part) { &mut aside } else { &mut out };
         let k = match mesh.groups.iter().position(|g| g.0 == name) {
             Some(k) => k,
             None => {
-                let tint = drawn.tints.get(&name).copied();
+                let tint = drawn.tints.get(&name).copied().or_else(|| name.contains('@').then(|| material_tint(&name)).flatten());
                 mesh.groups.push((name.clone(), tint, Sink::default()));
                 mesh.groups.len() - 1
             }

@@ -471,3 +471,93 @@ pub fn build_street_tree_geometry(variant: usize, coarse: bool, distant: bool, m
     let source = build_ez_tree(id, tier, 0).map_err(|e| anyhow!("{id} {tier}: {e:#}"))?;
     street_form_of(id, &source, coarse, distant)
 }
+
+/// The share of the sun's beam each street form lets through its crown, as the shadow paths draw
+/// it: every leaf triangle passes what its atlas cell leaves open, wood stops all. Run by name:
+/// `cargo test -p eo-props --lib crown_beam -- --nocapture`.
+#[cfg(test)]
+mod crown_beam_tests {
+    use super::*;
+
+    fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+    fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+    fn dot(a: [f64; 3], b: [f64; 3]) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+
+    /// (mean share, share of rays nothing touched, share of rays under 1 % through)
+    fn beam(m: &EzMesh, altitude_deg: f64, leaves: bool) -> (f64, f64, f64) {
+        let d = EzData::get().unwrap();
+        let at = |i: u32| m.positions[i as usize].map(f64::from);
+        // each triangle with the share it passes
+        let tris: Vec<([f64; 3], [f64; 3], [f64; 3], f64)> = m.indices.chunks_exact(3).filter_map(|t| {
+            let leaf = t.iter().any(|&v| m.part[v as usize] == 1);
+            if leaf && !leaves { return None; }
+            let pass = if leaf {
+                let uv = t.iter().fold([0.0, 0.0], |a, &v| [a[0] + f64::from(m.uvs[v as usize][0]) / 3.0, a[1] + f64::from(m.uvs[v as usize][1]) / 3.0]);
+                let cell = d.cells.iter().find(|(_, r)| uv[0] >= r.u0.min(r.u1) && uv[0] <= r.u0.max(r.u1) && uv[1] >= r.v0.min(r.v1) && uv[1] <= r.v0.max(r.v1));
+                1.0 - cell.and_then(|(id, _)| d.leaf_opaque_fraction.get(id)).copied().unwrap_or(0.5)
+            } else { 0.0 };
+            Some((at(t[0]), sub(at(t[1]), at(t[0])), sub(at(t[2]), at(t[0])), pass))
+        }).collect();
+        // the crown's core, from the leaves' own bounds
+        let leaf_points: Vec<[f64; 3]> = m.indices.iter().filter(|&&v| m.part[v as usize] == 1).map(|&v| at(v)).collect();
+        let bound = |k: usize| leaf_points.iter().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[k]), a.1.max(p[k])));
+        let (x, y, z) = (bound(0), bound(1), bound(2));
+        let centre = [(x.0 + x.1) / 2.0, (y.0 + y.1) / 2.0, (z.0 + z.1) / 2.0];
+        let radius = [(x.1 - x.0) / 2.0, (y.1 - y.0) / 2.0, (z.1 - z.0) / 2.0];
+        let (mut sum, mut clear, mut dark, mut n) = (0.0, 0usize, 0usize, 0usize);
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut draw = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as f64 / (1u64 << 53) as f64 };
+        for azimuth in [0.3f64, 1.9, 3.5, 5.1] {
+            let h = altitude_deg.to_radians();
+            let dir = [h.cos() * azimuth.cos(), h.sin(), h.cos() * azimuth.sin()];
+            let mut taken = 0;
+            while taken < 300 {
+                // a point in the inner 70 % of the crown: the ray through it is one "under the crown"
+                let q = [2.0 * draw() - 1.0, 2.0 * draw() - 1.0, 2.0 * draw() - 1.0];
+                if dot(q, q) > 1.0 { continue; }
+                taken += 1;
+                let p = [centre[0] + 0.7 * radius[0] * q[0], centre[1] + 0.7 * radius[1] * q[1], centre[2] + 0.7 * radius[2] * q[2]];
+                let o = [p[0] - 100.0 * dir[0], p[1] - 100.0 * dir[1], p[2] - 100.0 * dir[2]];
+                let mut through = 1.0;
+                let mut touched = false;
+                for &(a, e1, e2, pass) in &tris {
+                    let pv = cross(dir, e2);
+                    let det = dot(e1, pv);
+                    if det.abs() < 1e-12 { continue; }
+                    let tv = sub(o, a);
+                    let u = dot(tv, pv) / det;
+                    if !(0.0..=1.0).contains(&u) { continue; }
+                    let qv = cross(tv, e1);
+                    let v = dot(dir, qv) / det;
+                    if v < 0.0 || u + v > 1.0 { continue; }
+                    touched = true;
+                    through *= pass;
+                    if through < 1e-4 { break; }
+                }
+                sum += through;
+                clear += usize::from(!touched);
+                dark += usize::from(through < 0.01);
+                n += 1;
+            }
+        }
+        (sum / n as f64, clear as f64 / n as f64, dark as f64 / n as f64)
+    }
+
+    #[test]
+    fn crown_beam_shares_of_the_street_forms() {
+        let mode = StreetTreeMode::default();
+        let count = street_tree_variant_count(0, mode).unwrap();
+        for variant in 0..count {
+            let near = build_street_tree_geometry(variant, false, false, mode).unwrap();
+            let window = build_street_tree_geometry(variant, true, false, mode).unwrap();
+            let far = build_street_tree_geometry(variant, true, true, mode).unwrap();
+            // (noon on 27 December stands at 29 degrees in San Francisco; 5 is the last low sun)
+            for altitude in [29.0, 5.0] {
+                let [a, b, c] = [&near, &window, &far].map(|t| beam(&t.mesh, altitude, true));
+                let bare = beam(&near.mesh, altitude, false).0;
+                println!("{variant} {} {altitude} deg: near {:.1} % (clear {:.1}), window/shadow {:.1} % (clear {:.1}), far {:.1} % (clear {:.1}), bare {:.0} %",
+                    near.species, 100.0 * a.0, 100.0 * a.1, 100.0 * b.0, 100.0 * b.1, 100.0 * c.0, 100.0 * c.1, 100.0 * bare);
+            }
+        }
+    }
+}

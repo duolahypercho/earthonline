@@ -3,7 +3,7 @@
 //! and **Fillmore Street & Geary Boulevard** (underpass, Fillmore Bridge,
 //! Muni 22/38 transit stops, and Japantown frontage).
 //!
-//! Uses only verified Rocketbox MIT avatars, 100STYLE CC-BY-4.0 / Rocketbox
+//! Uses verified MetaHuman residents, 100STYLE CC-BY-4.0 and native
 //! motions (including the corridor slope/stair/carry locomotion cycles and
 //! Round 4 transit poses with `--no-lounge` fallback), shipped verified
 //! handheld props (`public/assets/props/handheld/`), and the shipped
@@ -25,7 +25,7 @@
 
 use crate::play::resident::{self, world_abi::{WorldInput, WorldSnapshot}};
 use eo_agents::corridor_life::{
-    SF_CASUAL_AVATARS, SF_COMMUTER_AVATARS, SF_JOGGER_AVATARS, enabled, resolve_avatar_pool,
+    enabled,
     slope_pace_factor,
 };
 use eo_agents::feed::{
@@ -621,11 +621,17 @@ fn standing_pose(lib: &Library, fam: Family, key: &str, time_s: f64, phase_off: 
 /// Deterministic natural height variation around the avatar's real-stature scale (`±3.5%`).
 fn person_scale(lib: &Library, pool_idx: usize, key: &str) -> f32 {
     let shape = eo_sim::rng::keyed_random(key, "corridor-height") * 2.0 - 1.0;
-    ((1.0 + 0.035 * shape) * lib.meta.person_scale(pool_idx)) as f32
+    ((1.0 + 0.035 * shape) * lib.meta.model_scale(lib.meta.people_models[pool_idx])) as f32
 }
 
 /// Emit a moving corridor pedestrian (with optional handheld prop) into `out` and `placed`.
 #[allow(clippy::too_many_arguments)]
+/// The wardrobe's outfit for the person `key` (the generated cast draws its
+/// clothes from `color`; without one they are the bare white base cloth).
+pub(crate) fn clothes(lib: &Library, key: &str) -> u32 {
+    lib.generator.map_or(u32::MAX, |g| g.park((eo_sim::rng::keyed_random(key, "clothes") * 262_143.0) as usize))
+}
+
 fn emit_walker(
     lib: &Library,
     ground: &Ground,
@@ -666,7 +672,7 @@ fn emit_walker(
         pos: [wx as f32, wy as f32, wz as f32],
         model,
         rot: Quat::from_rotation_y(yaw).to_array(),
-        color: 0xffffffff,
+        color: clothes(lib, key),
         flags: 0,
         anim,
         // Keep `steer: 0.0` (never `1.0`, which `agents_common.wgsl` decodes as explicit
@@ -728,7 +734,7 @@ fn emit_standing(
         pos: [wx as f32, wy as f32, wz as f32],
         model,
         rot: Quat::from_rotation_y(yaw).to_array(),
-        color: 0xffffffff,
+        color: clothes(lib, key),
         flags: 0,
         anim: 0.0,
         steer: 0.0,
@@ -786,6 +792,43 @@ fn clear_dog_pos(
         return Some(cand);
     }
     None
+}
+
+/// `color`'s outfit (the shader reads `!color`: wardrobe.wgsl `dress_cloth`)
+/// with its trousers dark blue (bits 8..10: 2) and its shoes the darkest
+/// (bits 15..19: 0), whose sole is pale.
+fn in_jeans(color: u32) -> u32 {
+    let code = (!color & 0x00ff_ffff & !(7 << 8 | 31 << 15)) | 2 << 8;
+    !code
+}
+
+#[cfg(test)]
+#[test]
+fn the_staged_walker_wears_jeans_and_dark_shoes() {
+    for color in [0u32, 0xff12_3456, 0xffff_ffff] {
+        let code = !in_jeans(color) & 0x00ff_ffff;
+        assert_eq!(((code >> 8) & 7, (code >> 15) & 31, code & 0xff), (2, 0, !color & 0xff));
+    }
+}
+
+/// (a clip's `dog_walk`) One walker with a leashed bulldog, `speed` m/s from
+/// `from` toward `to` (surveyed x, z), `t` seconds after the clip starts.
+pub(crate) fn dog_walk(lib: &Library, ground: &Ground, decks: Option<&Decks>, focus: [f64; 3], (from, to, speed): ([f64; 2], [f64; 2], f64), t: f64, out: &mut Vec<GpuAgent>) {
+    let (dx, dz) = (to[0] - from[0], to[1] - from[1]);
+    let len = dx.hypot(dz).max(0.01);
+    let fwd = [dx / len, dz / len];
+    let travel = (speed * t).min(len);
+    let pos = [from[0] + fwd[0] * travel, from[1] + fwd[1] * travel];
+    let casual = crate::dolores_visitors::casual_pool(lib);
+    let yaw = yaw_toward(fwd[0], fwd[1]);
+    let style = lib.meta.motion.style_index("Neutral").unwrap_or(0);
+    let moving = if travel < len { speed } else { 0.0 };
+    let mut placed = Vec::new();
+    if let Some(owner) = emit_walker(lib, ground, decks, focus, &casual, 0, "clip-dogwalker", pos, yaw, moving, travel, style, None, false, 0.0, &mut placed, out) {
+        // the staged walker is seen close: dark blue jeans and dark running shoes
+        out[owner].color = in_jeans(out[owner].color);
+        emit_leashed_dog(lib, ground, decks, focus, owner, pos, fwd, [-fwd[1], fwd[0]], 0.56, yaw, moving, travel, false, out);
+    }
 }
 
 /// Emit a skinned French bulldog trotting beside its owner on an 8-segment catenary leash.
@@ -879,8 +922,7 @@ fn append_embarcadero(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let joggers = resolve_avatar_pool(lib, SF_JOGGER_AVATARS);
-    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
     let jog_a = style_prefer_vicon(lib, &["HoldRunEasyJog", "HoldRunTempoJog"], &["NeutralJog", "ProudJog", "Rushed"]);
     let jog_b = style_prefer_vicon(lib, &["HoldRunTempoJog", "HoldRunEasyJog"], &["ProudJog", "NeutralJog", "Rushed"]);
     let walk_stroll = style_prefer_vicon(lib, &["HoldWalkStroll", "HoldWalkEveryday"], &["Neutral"]);
@@ -906,7 +948,7 @@ fn append_embarcadero(
         let (pos, fwd, _, travel, _) = ping_pong_along(&pts, speed, time_s, seed_f, 3.0);
         let key = format!("emb-jogger-{i}");
         emit_walker(
-            lib, ground, decks, focus, &joggers, i, &key, pos,
+            lib, ground, decks, focus, &residents, i, &key, pos,
             yaw_toward(fwd[0], fwd[1]), speed, travel, style, None, true, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -935,7 +977,7 @@ fn append_embarcadero(
             };
             // Allow couples to stay 0.72 m abreast while still avoiding unrelated crowd overlap.
             emit_walker(
-                lib, ground, decks, focus, &casual, slot, &key, raw,
+                lib, ground, decks, focus, &residents, slot, &key, raw,
                 yaw, speed, travel, st, prop, true, 0.62, placed, out,
             );
         }
@@ -953,7 +995,7 @@ fn append_embarcadero(
         let (pos, fwd, _, travel, _) = ping_pong_along(&pts, speed, time_s, seed_f, 2.0);
         let key = format!("emb-stroller-{i}");
         emit_walker(
-            lib, ground, decks, focus, &casual, 8 + i, &key, pos,
+            lib, ground, decks, focus, &residents, 8 + i, &key, pos,
             yaw_toward(fwd[0], fwd[1]), speed, travel, st, prop, true, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -969,7 +1011,7 @@ fn append_embarcadero(
         let yaw = yaw_toward(fwd[0], fwd[1]);
         let key = format!("emb-dogwalker-{di}");
         if let Some(owner_idx) = emit_walker(
-            lib, ground, decks, focus, &casual, 14 + di, &key, pos,
+            lib, ground, decks, focus, &residents, 14 + di, &key, pos,
             yaw, speed, travel, walk_stroll, None, true, CROWD_CLEAR_M, placed, out,
         ) {
             emit_leashed_dog(lib, ground, decks, focus, owner_idx, pos, fwd, right, 0.56, yaw, speed, travel, true, out);
@@ -996,7 +1038,7 @@ fn append_embarcadero(
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         let key = format!("emb-tourist-{ti}");
         emit_standing(
-            lib, ground, decks, focus, &casual, 18 + ti, &key, raw,
+            lib, ground, decks, focus, &residents, 18 + ti, &key, raw,
             yaw, fam, time_s, prop, true, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1077,7 +1119,7 @@ fn emit_ferry_interior_person(
         pos: [wx as f32, wy as f32, wz as f32],
         model,
         rot: Quat::from_rotation_y(yaw).to_array(),
-        color: 0xffffffff,
+        color: clothes(lib, key),
         flags: 0,
         anim: 0.0,
         steer: 0.0,
@@ -1109,8 +1151,7 @@ fn append_ferry_interior_life(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
-    let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
     let bay_u = eo_props::embarcadero_props::market_stall_bay_u;
 
     // 1. 12 Working Shop Vendors behind open procedural 1F counters, 4K stall side passes & carved open-back NE Info Kiosk
@@ -1134,7 +1175,7 @@ fn append_ferry_interior_life(
     ];
     let vendor_slots: [usize; 12] = [0, 3, 4, 7, 10, 12, 13, 15, 17, 19, 21, 9];
     for (vi, &(key, u, v, lu, lv, fam, prop)) in vendors.iter().enumerate() {
-        let pool = if vi % 2 == 0 { &commuters } else { &casual };
+        let pool = &residents;
         emit_ferry_interior_person(
             lib, ground, decks, focus, pool, vendor_slots[vi], key, u, v, lu, lv, false, fam, time_s, prop, 0.55, placed, out,
         );
@@ -1164,8 +1205,8 @@ fn append_ferry_interior_life(
         ("flower-w10-browse", 81.95, -17.85, 81.95, -16.12, Family::Photo, Some(HeldPropKind::Phone), false, 14),
         ("flower-e10-browse", 80.90, -25.15, 80.90, -26.88, Family::Idle, Some(HeldPropKind::GroceryBag), false, 19),
     ];
-    for &(key, u, v, lu, lv, fam, prop, use_commuter, slot) in &gourmet_life {
-        let pool = if use_commuter { &commuters } else { &casual };
+    for &(key, u, v, lu, lv, fam, prop, _use_commuter, slot) in &gourmet_life {
+        let pool = &residents;
         emit_ferry_interior_person(
             lib, ground, decks, focus, pool, slot, key, u, v, lu, lv, false, fam, time_s, prop, 0.58, placed, out,
         );
@@ -1193,7 +1234,7 @@ fn append_ferry_interior_life(
     ];
     for &(key, u, v, lu, lv, fam, prop, slot) in &bistro_patrons {
         emit_ferry_interior_person(
-            lib, ground, decks, focus, &casual, slot, key, u, v, lu, lv, false, fam, time_s, prop, 0.58, placed, out,
+            lib, ground, decks, focus, &residents, slot, key, u, v, lu, lv, false, fam, time_s, prop, 0.58, placed, out,
         );
     }
 
@@ -1208,8 +1249,8 @@ fn append_ferry_interior_life(
         ("mezz-oak-chat-b",   108.35, -21.75, 108.35, -20.45, Family::Listen, None, 14),
         ("mezz-east-portico", 99.60,  -26.85, 100.40, -21.50, Family::Idle, None, 19),
     ];
-    for (mi, &(key, u, v, lu, lv, fam, prop, slot)) in mezz_visitors.iter().enumerate() {
-        let pool = if mi % 2 == 0 { &casual } else { &commuters };
+    for &(key, u, v, lu, lv, fam, prop, slot) in &mezz_visitors {
+        let pool = &residents;
         emit_ferry_interior_person(
             lib, ground, decks, focus, pool, slot, key, u, v, lu, lv, true, fam, time_s, prop, 0.62, placed, out,
         );
@@ -1227,7 +1268,7 @@ fn append_market_street(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
     let walk_rushed = style_prefer_vicon(lib, &["HoldWalkBrisk", "HoldWalkConfident"], &["Rushed", "Proud", "Neutral"]);
     let walk_proud = style_prefer_vicon(lib, &["HoldWalkConfident", "HoldWalkEveryday"], &["Proud", "Neutral"]);
     let walk_neutral = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkStroll"], &["Neutral"]);
@@ -1261,7 +1302,7 @@ fn append_market_street(
         let raw = [pos[0] + right[0] * sp.lateral_m, pos[1] + right[1] * sp.lateral_m];
         let key = format!("mkt-commuter-{i}");
         emit_walker(
-            lib, ground, decks, focus, &commuters, i, &key, raw,
+            lib, ground, decks, focus, &residents, i, &key, raw,
             yaw_toward(fwd[0], fwd[1]), sp.speed, travel, sp.style, sp.prop, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1286,7 +1327,7 @@ fn append_market_street(
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         let key = format!("mkt-waiter-{wi}");
         emit_standing(
-            lib, ground, decks, focus, &commuters, 11 + wi, &key, raw,
+            lib, ground, decks, focus, &residents, 11 + wi, &key, raw,
             yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1299,7 +1340,7 @@ fn append_market_street(
         let key = format!("mkt-pair-{si}");
         let (st, prop) = if si == 0 { (walk_coffee, Some(HeldPropKind::CoffeeCup)) } else { (walk_neutral, None) };
         emit_walker(
-            lib, ground, decks, focus, &commuters, 20 + si, &key, raw,
+            lib, ground, decks, focus, &residents, 20 + si, &key, raw,
             yaw, 1.26, travel, st, prop, false, 0.62, placed, out,
         );
     }
@@ -1316,7 +1357,7 @@ fn append_russian_hill(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
     let uphill_st = style_or(lib, &["UphillWalk", "Neutral"]);
     let downhill_st = style_or(lib, &["DownhillWalk", "Neutral"]);
     let flat_st = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkStroll"], &["Neutral"]);
@@ -1346,7 +1387,7 @@ fn append_russian_hill(
         };
         let yaw = yaw_toward(fwd[0], fwd[1]);
         if let Some(owner_idx) = emit_walker(
-            lib, ground, decks, focus, &casual, slot, key, pos,
+            lib, ground, decks, focus, &residents, slot, key, pos,
             yaw, cur_speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
         ) {
             if with_dog {
@@ -1388,7 +1429,7 @@ fn append_russian_hill(
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         let key = format!("rh-spot-{si}");
         emit_standing(
-            lib, ground, decks, focus, &casual, 11 + si, &key, raw,
+            lib, ground, decks, focus, &residents, 11 + si, &key, raw,
             yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1452,7 +1493,7 @@ fn append_filbert_steps(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
     let climb_st = style_or(lib, &["StairClimb", "UphillWalk", "Neutral"]);
     let descend_st = style_or(lib, &["StairDescend", "DownhillWalk", "Neutral"]);
     let flat_st = style_prefer_vicon(lib, &["HoldWalkStroll", "HoldWalkEveryday"], &["Neutral"]);
@@ -1472,7 +1513,7 @@ fn append_filbert_steps(
         let yaw = yaw_toward(fwd[0], fwd[1]);
         let y_clear = stair_tread_clearance_m(local_grade, decks.is_some()) as f32;
         if let Some(person_idx) = emit_walker(
-            lib, ground, decks, focus, &casual, slot, key, raw,
+            lib, ground, decks, focus, &residents, slot, key, raw,
             yaw, speed, travel, st, prop, true, 0.72, placed, out,
         ) {
             if y_clear > 0.0 {
@@ -1513,7 +1554,7 @@ fn append_filbert_steps(
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         let key = format!("fs-landing-{li}");
         emit_standing(
-            lib, ground, decks, focus, &casual, 18 + li, &key, raw,
+            lib, ground, decks, focus, &residents, 18 + li, &key, raw,
             yaw, fam, time_s, prop, true, 0.70, placed, out,
         );
     }
@@ -1530,8 +1571,7 @@ fn append_valencia(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
-    let joggers = resolve_avatar_pool(lib, SF_JOGGER_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
     let jog_easy = style_prefer_vicon(lib, &["HoldRunEasyJog", "HoldRunTempoJog"], &["Jog", "Neutral"]);
     let walk_stroll = style_prefer_vicon(lib, &["HoldWalkStroll", "HoldWalkEveryday"], &["Neutral"]);
     let walk_everyday = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkConfident"], &["Neutral"]);
@@ -1542,7 +1582,7 @@ fn append_valencia(
     // 1. Morning/afternoon Mission jogger on Valencia west sidewalk.
     let (jpos, jfwd, _, jtrav, _) = ping_pong_along(VALENCIA_WEST, 2.38, time_s, 0.19, 3.0);
     emit_walker(
-        lib, ground, decks, focus, &joggers, 0, "val-jogger-0", jpos,
+        lib, ground, decks, focus, &residents, 0, "val-jogger-0", jpos,
         yaw_toward(jfwd[0], jfwd[1]), 2.38, jtrav, jog_easy, None, false, CROWD_CLEAR_M, placed, out,
     );
 
@@ -1559,7 +1599,7 @@ fn append_valencia(
         let (pos, fwd, _, travel, _) = ping_pong_along(pts, speed, time_s, seed_f, 3.0);
         let key = format!("val-walk-{i}");
         emit_walker(
-            lib, ground, decks, focus, &casual, i, &key, pos,
+            lib, ground, decks, focus, &residents, i, &key, pos,
             yaw_toward(fwd[0], fwd[1]), speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1571,7 +1611,7 @@ fn append_valencia(
         let raw = [cc[0] + cright[0] * (side * 0.36), cc[1] + cright[1] * (side * 0.36)];
         let (st, prop) = if si == 0 { (walk_coffee, Some(HeldPropKind::CoffeeCup)) } else { (walk_everyday, None) };
         emit_walker(
-            lib, ground, decks, focus, &casual, 8 + si, &format!("val-couple-{si}"), raw,
+            lib, ground, decks, focus, &residents, 8 + si, &format!("val-couple-{si}"), raw,
             cyaw, 1.14, ctrav, st, prop, false, 0.58, placed, out,
         );
     }
@@ -1580,7 +1620,7 @@ fn append_valencia(
     let (dpos, dfwd, dright, dtrav, _) = ping_pong_along(VALENCIA_WEST, 1.06, time_s, 0.77, 4.0);
     let dyaw = yaw_toward(dfwd[0], dfwd[1]);
     if let Some(owner_idx) = emit_walker(
-        lib, ground, decks, focus, &casual, 12, "val-dogwalker-0", dpos,
+        lib, ground, decks, focus, &residents, 12, "val-dogwalker-0", dpos,
         dyaw, 1.06, dtrav, walk_stroll, None, false, CROWD_CLEAR_M, placed, out,
     ) {
         emit_leashed_dog(lib, ground, decks, focus, owner_idx, dpos, dfwd, dright, 0.44, dyaw, 1.06, dtrav, false, out);
@@ -1598,7 +1638,7 @@ fn append_valencia(
     for (si, &(raw, look_raw, fam, prop)) in spots.iter().enumerate() {
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         emit_standing(
-            lib, ground, decks, focus, &casual, 14 + si, &format!("val-spot-{si}"), raw,
+            lib, ground, decks, focus, &residents, 14 + si, &format!("val-spot-{si}"), raw,
             yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1615,8 +1655,7 @@ fn append_alamo_square(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
-    let joggers = resolve_avatar_pool(lib, SF_JOGGER_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
     let jog_easy = style_prefer_vicon(lib, &["HoldRunEasyJog", "HoldRunTempoJog"], &["Jog", "Neutral"]);
     let jog_tempo = style_prefer_vicon(lib, &["HoldRunTempoJog", "HoldRunEasyJog"], &["Jog", "Neutral"]);
     let walk_stroll = style_prefer_vicon(lib, &["HoldWalkStroll", "HoldWalkEveryday"], &["Neutral"]);
@@ -1634,7 +1673,7 @@ fn append_alamo_square(
     {
         let (pos, fwd, _, travel, _) = ping_pong_along(pts, speed, time_s, seed_f, 3.0);
         emit_walker(
-            lib, ground, decks, focus, &joggers, ji, &format!("alamo-jog-{ji}"), pos,
+            lib, ground, decks, focus, &residents, ji, &format!("alamo-jog-{ji}"), pos,
             yaw_toward(fwd[0], fwd[1]), speed, travel, st, None, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1675,7 +1714,7 @@ fn append_alamo_square(
         };
         let yaw = yaw_toward(fwd[0], fwd[1]);
         if let Some(owner_idx) = emit_walker(
-            lib, ground, decks, focus, &casual, hi, &format!("alamo-walk-{hi}"), pos,
+            lib, ground, decks, focus, &residents, hi, &format!("alamo-walk-{hi}"), pos,
             yaw, cur_speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
         ) {
             if with_dog {
@@ -1697,7 +1736,7 @@ fn append_alamo_square(
     for (si, &(raw, look_raw, fam, prop)) in spots.iter().enumerate() {
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         emit_standing(
-            lib, ground, decks, focus, &casual, 10 + si, &format!("alamo-spot-{si}"), raw,
+            lib, ground, decks, focus, &residents, 10 + si, &format!("alamo-spot-{si}"), raw,
             yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1714,8 +1753,7 @@ fn append_north_beach(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
-    let joggers = resolve_avatar_pool(lib, SF_JOGGER_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
     let jog_easy = style_prefer_vicon(lib, &["HoldRunEasyJog", "HoldRunTempoJog"], &["Jog", "Neutral"]);
     let walk_stroll = style_prefer_vicon(lib, &["HoldWalkStroll", "HoldWalkEveryday"], &["Neutral"]);
     let walk_everyday = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkConfident"], &["Neutral"]);
@@ -1726,7 +1764,7 @@ fn append_north_beach(
     // 1. Morning jogger along Washington Square perimeter.
     let (jpos, jfwd, _, jtrav, _) = ping_pong_along(WASH_SQ_NORTH, 2.40, time_s, 0.25, 3.0);
     emit_walker(
-        lib, ground, decks, focus, &joggers, 2, "nb-jogger-0", jpos,
+        lib, ground, decks, focus, &residents, 2, "nb-jogger-0", jpos,
         yaw_toward(jfwd[0], jfwd[1]), 2.40, jtrav, jog_easy, None, false, CROWD_CLEAR_M, placed, out,
     );
 
@@ -1741,7 +1779,7 @@ fn append_north_beach(
     for (i, &(pts, speed, seed_f, st, prop)) in specs.iter().enumerate() {
         let (pos, fwd, _, travel, _) = ping_pong_along(pts, speed, time_s, seed_f, 3.0);
         emit_walker(
-            lib, ground, decks, focus, &casual, i, &format!("nb-walk-{i}"), pos,
+            lib, ground, decks, focus, &residents, i, &format!("nb-walk-{i}"), pos,
             yaw_toward(fwd[0], fwd[1]), speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1752,7 +1790,7 @@ fn append_north_beach(
     for (si, side) in [-1.0f64, 1.0f64].into_iter().enumerate() {
         let raw = [cc[0] + cright[0] * (side * 0.36), cc[1] + cright[1] * (side * 0.36)];
         emit_walker(
-            lib, ground, decks, focus, &casual, 7 + si, &format!("nb-couple-{si}"), raw,
+            lib, ground, decks, focus, &residents, 7 + si, &format!("nb-couple-{si}"), raw,
             cyaw, 1.10, ctrav, if si == 0 { walk_coffee } else { walk_stroll },
             if si == 0 { Some(HeldPropKind::CoffeeCup) } else { None }, false, 0.58, placed, out,
         );
@@ -1760,7 +1798,7 @@ fn append_north_beach(
     let (dpos, dfwd, dright, dtrav, _) = ping_pong_along(WASH_SQ_NORTH, 1.04, time_s, 0.68, 3.5);
     let dyaw = yaw_toward(dfwd[0], dfwd[1]);
     if let Some(owner_idx) = emit_walker(
-        lib, ground, decks, focus, &casual, 10, "nb-dogwalker-0", dpos,
+        lib, ground, decks, focus, &residents, 10, "nb-dogwalker-0", dpos,
         dyaw, 1.04, dtrav, walk_stroll, None, false, CROWD_CLEAR_M, placed, out,
     ) {
         emit_leashed_dog(lib, ground, decks, focus, owner_idx, dpos, dfwd, dright, 0.44, dyaw, 1.04, dtrav, false, out);
@@ -1778,7 +1816,7 @@ fn append_north_beach(
     for (si, &(raw, look_raw, fam, prop)) in spots.iter().enumerate() {
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         emit_standing(
-            lib, ground, decks, focus, &casual, 12 + si, &format!("nb-spot-{si}"), raw,
+            lib, ground, decks, focus, &residents, 12 + si, &format!("nb-spot-{si}"), raw,
             yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1795,8 +1833,7 @@ fn append_nob_hill(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
-    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
     let uphill_st = style_or(lib, &["UphillWalk", "Neutral"]);
     let downhill_st = style_or(lib, &["DownhillWalk", "Neutral"]);
     let walk_everyday = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkConfident"], &["Neutral"]);
@@ -1814,7 +1851,7 @@ fn append_nob_hill(
         (TAYLOR_HILL, 1.20, 0.31, Some(HeldPropKind::CoffeeCup), false, false),
         (TAYLOR_HILL, 1.26, 0.80, None, false, true),
     ];
-    for (hi, &(pts, base_speed, seed_f, prop, with_dog, is_commuter)) in hill_specs.iter().enumerate() {
+    for (hi, &(pts, base_speed, seed_f, prop, with_dog, _is_commuter)) in hill_specs.iter().enumerate() {
         let total = polyline_len(pts).max(1.0);
         let [x0, z0] = plan(*pts.first().unwrap());
         let [x1, z1] = plan(*pts.last().unwrap());
@@ -1842,7 +1879,7 @@ fn append_nob_hill(
         } else {
             walk_everyday
         };
-        let pool = if is_commuter { &commuters } else { &casual };
+        let pool = &residents;
         let yaw = yaw_toward(fwd[0], fwd[1]);
         if let Some(owner_idx) = emit_walker(
             lib, ground, decks, focus, pool, hi, &format!("nob-hill-{hi}"), pos,
@@ -1866,7 +1903,7 @@ fn append_nob_hill(
     for (si, &(raw, look_raw, fam, prop)) in spots.iter().enumerate() {
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         emit_standing(
-            lib, ground, decks, focus, &commuters, 10 + si, &format!("nob-spot-{si}"), raw,
+            lib, ground, decks, focus, &residents, 10 + si, &format!("nob-spot-{si}"), raw,
             yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -1883,8 +1920,7 @@ fn append_union_square(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
-    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
     let walk_brisk = style_prefer_vicon(lib, &["HoldWalkBrisk", "HoldWalkConfident"], &["Rushed", "Neutral"]);
     let walk_confident = style_prefer_vicon(lib, &["HoldWalkConfident", "HoldWalkEveryday"], &["Proud", "Neutral"]);
     let walk_everyday = style_prefer_vicon(lib, &["HoldWalkEveryday", "HoldWalkStroll"], &["Neutral"]);
@@ -1903,9 +1939,9 @@ fn append_union_square(
         (UNION_SQ_STOCKTON, 1.50, 0.36, walk_bag, Some(HeldPropKind::Briefcase), true),
         (UNION_SQ_STOCKTON, 1.32, 0.81, walk_coffee, Some(HeldPropKind::CoffeeCup), false),
     ];
-    for (i, &(pts, speed, seed_f, st, prop, is_commuter)) in specs.iter().enumerate() {
+    for (i, &(pts, speed, seed_f, st, prop, _is_commuter)) in specs.iter().enumerate() {
         let (pos, fwd, _, travel, _) = ping_pong_along(pts, speed, time_s, seed_f, 3.0);
-        let pool = if is_commuter { &commuters } else { &casual };
+        let pool = &residents;
         emit_walker(
             lib, ground, decks, focus, pool, i, &format!("usq-walk-{i}"), pos,
             yaw_toward(fwd[0], fwd[1]), speed, travel, st, prop, false, CROWD_CLEAR_M, placed, out,
@@ -1918,7 +1954,7 @@ fn append_union_square(
     for (si, side) in [-1.0f64, 1.0f64].into_iter().enumerate() {
         let raw = [cc[0] + cright[0] * (side * 0.38), cc[1] + cright[1] * (side * 0.38)];
         emit_walker(
-            lib, ground, decks, focus, &commuters, 10 + si, &format!("usq-pair-{si}"), raw,
+            lib, ground, decks, focus, &residents, 10 + si, &format!("usq-pair-{si}"), raw,
             cyaw, 1.24, ctrav, if si == 0 { walk_coffee } else { walk_everyday },
             if si == 0 { Some(HeldPropKind::CoffeeCup) } else { None }, false, 0.60, placed, out,
         );
@@ -1937,7 +1973,7 @@ fn append_union_square(
     for (si, &(raw, look_raw, fam, prop)) in spots.iter().enumerate() {
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         emit_standing(
-            lib, ground, decks, focus, &commuters, 14 + si, &format!("usq-spot-{si}"), raw,
+            lib, ground, decks, focus, &residents, 14 + si, &format!("usq-spot-{si}"), raw,
             yaw, fam, time_s, prop, false, CROWD_CLEAR_M, placed, out,
         );
     }
@@ -2238,9 +2274,7 @@ fn append_fillmore_geary(
     placed: &mut Vec<[f32; 2]>,
     out: &mut Vec<GpuAgent>,
 ) {
-    let casual = resolve_avatar_pool(lib, SF_CASUAL_AVATARS);
-    let commuters = resolve_avatar_pool(lib, SF_COMMUTER_AVATARS);
-    let joggers = resolve_avatar_pool(lib, SF_JOGGER_AVATARS);
+    let residents = crate::subway_life::commuter_pool(lib);
 
     let walk_neutral = style_or(lib, &["Neutral"]);
     let walk_proud = style_or(lib, &["Proud", "Neutral"]);
@@ -2311,63 +2345,63 @@ fn append_fillmore_geary(
     // West South bench pair (facing East toward Fillmore St roadway — crisp in 06-fillmore-bridge-ped!)
     if let Some(p) = resolve_bridge_bench([-1202.04, -697.97], w_bench_s0, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &commuters, 0, "fg-br-muni22-seat-0", p,
+            lib, ground, decks, focus, &residents, 0, "fg-br-muni22-seat-0", p,
             yaw_face_road_from_w, Family::SitBench, time_s, Some(HeldPropKind::CoffeeCup), BRIDGE_SEAT_CLEAR_M, placed, out,
         );
     }
     if let Some(p) = resolve_bridge_bench([-1201.87, -696.88], w_bench_s1, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &commuters, 1, "fg-br-muni22-seat-1", p,
+            lib, ground, decks, focus, &residents, 1, "fg-br-muni22-seat-1", p,
             yaw_face_road_from_w, Family::SitBenchPhone, time_s, Some(HeldPropKind::Phone), BRIDGE_SEAT_CLEAR_M, placed, out,
         );
     }
     // West North bench commuter + East North & South bench commuters
     if let Some(p) = resolve_bridge_bench([-1203.56, -707.70], w_bench_n0, west_outward, &[1.85, 1.45, 1.05, 0.70, 0.35]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &casual, 10, "fg-br-muni22-seat-wn", p,
+            lib, ground, decks, focus, &residents, 10, "fg-br-muni22-seat-wn", p,
             yaw_face_road_from_w, Family::SitBenchPhone, time_s, Some(HeldPropKind::Phone), BRIDGE_SEAT_CLEAR_M, placed, out,
         );
     }
     if let Some(p) = resolve_bridge_bench([-1179.52, -700.94], e_bench_s0, east_outward, &[2.50, 2.00, 1.50, 1.00, 0.50]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &commuters, 11, "fg-br-muni22-seat-es", p,
+            lib, ground, decks, focus, &residents, 11, "fg-br-muni22-seat-es", p,
             yaw_face_road_from_e, Family::SitBench, time_s, None, BRIDGE_SEAT_CLEAR_M, placed, out,
         );
     }
     if let Some(p) = resolve_bridge_bench([-1181.13, -711.22], e_bench_n0, east_outward, &[2.50, 2.00, 1.50, 1.00, 0.50]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &casual, 12, "fg-br-muni22-seat-en", p,
+            lib, ground, decks, focus, &residents, 12, "fg-br-muni22-seat-en", p,
             yaw_face_road_from_e, Family::SitBenchPhone, time_s, Some(HeldPropKind::Phone), BRIDGE_SEAT_CLEAR_M, placed, out,
         );
     }
     // Standing Muni 22 commuters & NextMuni arrival totem checkers (strictly in outer shelter bay!)
     if let Some(p) = probe_bridge_deck_offset(ground, decks, w_stop_d, west_outward, &[1.45, 1.15, 0.85]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &casual, 3, "fg-br-muni22-stand-1", p,
+            lib, ground, decks, focus, &residents, 3, "fg-br-muni22-stand-1", p,
             yaw_face_road_from_w, Family::PhoneBrowse, time_s, Some(HeldPropKind::Phone), BRIDGE_CLEAR_M, placed, out,
         );
     }
     if let Some(p) = probe_bridge_deck_offset(ground, decks, w_totem_check, west_outward, &[1.55, 1.20, 0.85, 0.45]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &commuters, 13, "fg-br-muni22-totem-w", p,
+            lib, ground, decks, focus, &residents, 13, "fg-br-muni22-totem-w", p,
             yaw_north, Family::Wait, time_s, Some(HeldPropKind::Briefcase), BRIDGE_CLEAR_M, placed, out,
         );
     }
     if let Some(p) = probe_bridge_deck_offset(ground, decks, e_stop_a, east_outward, &[2.15, 1.75, 1.35, 0.95]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &commuters, 4, "fg-br-muni22-stand-2", p,
+            lib, ground, decks, focus, &residents, 4, "fg-br-muni22-stand-2", p,
             yaw_face_road_from_e, Family::Call, time_s, Some(HeldPropKind::Phone), BRIDGE_CLEAR_M, placed, out,
         );
     }
     if let Some(p) = probe_bridge_deck_offset(ground, decks, e_stop_b, east_outward, &[2.15, 1.75, 1.35, 0.95]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &casual, 5, "fg-br-muni22-stand-3", p,
+            lib, ground, decks, focus, &residents, 5, "fg-br-muni22-stand-3", p,
             yaw_face_road_from_e, Family::Wait, time_s, Some(HeldPropKind::GroceryBag), BRIDGE_CLEAR_M, placed, out,
         );
     }
     if let Some(p) = probe_bridge_deck_offset(ground, decks, e_totem_check, east_outward, &[2.35, 1.85, 1.35, 0.85]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &casual, 14, "fg-br-muni22-totem-e", p,
+            lib, ground, decks, focus, &residents, 14, "fg-br-muni22-totem-e", p,
             yaw_north, Family::PhoneBrowse, time_s, Some(HeldPropKind::Phone), BRIDGE_CLEAR_M, placed, out,
         );
     }
@@ -2385,7 +2419,7 @@ fn append_fillmore_geary(
     // Photographer facing straight west over Geary Blvd underpass (`04-geary-underpass` hero view!).
     if let Some(p) = probe_bridge_deck_offset(ground, decks, w_rail_photo, west_outward, &[1.75, 1.40, 1.05, 0.70]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &casual, 7, "fg-br-rail-photo-0", p,
+            lib, ground, decks, focus, &residents, 7, "fg-br-rail-photo-0", p,
             yaw_toward(west_outward[0], west_outward[1]), Family::Photo, time_s, Some(HeldPropKind::Phone), BRIDGE_CLEAR_M, placed, out,
         );
     }
@@ -2393,14 +2427,14 @@ fn append_fillmore_geary(
     if let Some(p1) = probe_bridge_deck_offset(ground, decks, w_rail_talk, west_outward, &[1.75, 1.40, 1.05, 0.70]) {
         let look_w = [p1[0] + west_outward[0] * 4.0 + 0.4, p1[1] + west_outward[1] * 4.0 + 3.0];
         emit_bridge_standing(
-            lib, ground, decks, focus, &casual, 15, "fg-br-rail-wtalk-0", p1,
+            lib, ground, decks, focus, &residents, 15, "fg-br-rail-wtalk-0", p1,
             yaw_toward(look_w[0] - p1[0], look_w[1] - p1[1]), Family::Talk, time_s, Some(HeldPropKind::CoffeeCup), BRIDGE_CLEAR_M, placed, out,
         );
     }
     if let Some(p2) = probe_bridge_deck_offset(ground, decks, w_rail_listen, west_outward, &[1.75, 1.40, 1.05, 0.70]) {
         let look_w = [p2[0] + west_outward[0] * 4.0 - 0.4, p2[1] + west_outward[1] * 4.0 - 3.0];
         emit_bridge_standing(
-            lib, ground, decks, focus, &commuters, 16, "fg-br-rail-wlisten-0", p2,
+            lib, ground, decks, focus, &residents, 16, "fg-br-rail-wlisten-0", p2,
             yaw_toward(look_w[0] - p2[0], look_w[1] - p2[1]), Family::Listen, time_s, None, BRIDGE_CLEAR_M, placed, out,
         );
     }
@@ -2408,20 +2442,20 @@ fn append_fillmore_geary(
     if let Some(p1) = probe_bridge_deck_offset(ground, decks, e_rail_talk, east_outward, &[2.65, 2.25, 1.85, 1.35]) {
         let look_e = [p1[0] + east_outward[0] * 4.0 + 0.5, p1[1] + east_outward[1] * 4.0 + 3.0];
         emit_bridge_standing(
-            lib, ground, decks, focus, &casual, 8, "fg-br-rail-talk-0", p1,
+            lib, ground, decks, focus, &residents, 8, "fg-br-rail-talk-0", p1,
             yaw_toward(look_e[0] - p1[0], look_e[1] - p1[1]), Family::Talk, time_s, Some(HeldPropKind::CoffeeCup), BRIDGE_CLEAR_M, placed, out,
         );
     }
     if let Some(p2) = probe_bridge_deck_offset(ground, decks, e_rail_listen, east_outward, &[2.65, 2.25, 1.85, 1.35]) {
         let look_e = [p2[0] + east_outward[0] * 4.0 - 0.5, p2[1] + east_outward[1] * 4.0 - 3.0];
         emit_bridge_standing(
-            lib, ground, decks, focus, &casual, 9, "fg-br-rail-listen-0", p2,
+            lib, ground, decks, focus, &residents, 9, "fg-br-rail-listen-0", p2,
             yaw_toward(look_e[0] - p2[0], look_e[1] - p2[1]), Family::Listen, time_s, None, BRIDGE_CLEAR_M, placed, out,
         );
     }
     if let Some(p3) = probe_bridge_deck_offset(ground, decks, e_rail_photo, east_outward, &[2.65, 2.25, 1.85, 1.35]) {
         emit_bridge_standing(
-            lib, ground, decks, focus, &casual, 18, "fg-br-rail-ephoto-0", p3,
+            lib, ground, decks, focus, &residents, 18, "fg-br-rail-ephoto-0", p3,
             yaw_toward(east_outward[0], east_outward[1]), Family::Photo, time_s, Some(HeldPropKind::Phone), BRIDGE_CLEAR_M, placed, out,
         );
     }
@@ -2437,19 +2471,18 @@ fn append_fillmore_geary(
         seed_f: f64,
         style: usize,
         prop: Option<HeldPropKind>,
-        commuter_pool: bool,
     }
     let bridge_walkers = [
-        BridgeWalkSpec { path: FILLMORE_BRIDGE_WEST_WALK, inward_dir: west_inward, inward_m: 0.45, speed: 1.28, seed_f: 0.12, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup), commuter_pool: true },
-        BridgeWalkSpec { path: FILLMORE_BRIDGE_WEST_WALK, inward_dir: west_inward, inward_m: -0.35, speed: 1.42, seed_f: 0.54, style: walk_bag, prop: Some(HeldPropKind::Briefcase), commuter_pool: true },
-        BridgeWalkSpec { path: FILLMORE_BRIDGE_WEST_WALK, inward_dir: west_inward, inward_m: 0.35, speed: 1.18, seed_f: 0.80, style: walk_bag, prop: Some(HeldPropKind::GroceryBag), commuter_pool: false },
-        BridgeWalkSpec { path: FILLMORE_BRIDGE_EAST_WALK, inward_dir: east_inward, inward_m: -0.45, speed: 1.34, seed_f: 0.22, style: walk_phone, prop: Some(HeldPropKind::Phone), commuter_pool: true },
-        BridgeWalkSpec { path: FILLMORE_BRIDGE_EAST_WALK, inward_dir: east_inward, inward_m: -1.15, speed: 1.16, seed_f: 0.68, style: walk_pockets, prop: None, commuter_pool: false },
+        BridgeWalkSpec { path: FILLMORE_BRIDGE_WEST_WALK, inward_dir: west_inward, inward_m: 0.45, speed: 1.28, seed_f: 0.12, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup) },
+        BridgeWalkSpec { path: FILLMORE_BRIDGE_WEST_WALK, inward_dir: west_inward, inward_m: -0.35, speed: 1.42, seed_f: 0.54, style: walk_bag, prop: Some(HeldPropKind::Briefcase) },
+        BridgeWalkSpec { path: FILLMORE_BRIDGE_WEST_WALK, inward_dir: west_inward, inward_m: 0.35, speed: 1.18, seed_f: 0.80, style: walk_bag, prop: Some(HeldPropKind::GroceryBag) },
+        BridgeWalkSpec { path: FILLMORE_BRIDGE_EAST_WALK, inward_dir: east_inward, inward_m: -0.45, speed: 1.34, seed_f: 0.22, style: walk_phone, prop: Some(HeldPropKind::Phone) },
+        BridgeWalkSpec { path: FILLMORE_BRIDGE_EAST_WALK, inward_dir: east_inward, inward_m: -1.15, speed: 1.16, seed_f: 0.68, style: walk_pockets, prop: None },
     ];
     for (i, sp) in bridge_walkers.iter().enumerate() {
         let (pos, fwd, _, travel, _) = ping_pong_along(sp.path, sp.speed, time_s, sp.seed_f, 2.2);
         let raw = [pos[0] + sp.inward_dir[0] * sp.inward_m, pos[1] + sp.inward_dir[1] * sp.inward_m];
-        let pool = if sp.commuter_pool { &commuters } else { &casual };
+        let pool = &residents;
         let key = format!("fg-br-walker-{i}");
         emit_bridge_walker(
             lib, ground, decks, focus, pool, 6 + i, &key, raw,
@@ -2491,7 +2524,7 @@ fn append_fillmore_geary(
                 (walk_proud, None)
             };
             emit_bridge_walker(
-                lib, ground, decks, focus, &casual, 12 + pi * 2 + si, &key, raw,
+                lib, ground, decks, focus, &residents, 12 + pi * 2 + si, &key, raw,
                 yaw, speed, travel, st, prop, 0.88, placed, out,
             );
         }
@@ -2502,7 +2535,7 @@ fn append_fillmore_geary(
         let (pos, fwd, _, travel, _) = ping_pong_along(FILLMORE_BRIDGE_EAST_WALK, 2.75, time_s, 0.44, 2.2);
         let raw = [pos[0] - east_inward[0] * 0.15, pos[1] - east_inward[1] * 0.15];
         emit_bridge_walker(
-            lib, ground, decks, focus, &joggers, 0, "fg-br-jogger-0", raw,
+            lib, ground, decks, focus, &residents, 0, "fg-br-jogger-0", raw,
             yaw_toward(fwd[0], fwd[1]), 2.75, travel, jog_a, None, BRIDGE_CLEAR_M, placed, out,
         );
     }
@@ -2513,7 +2546,7 @@ fn append_fillmore_geary(
         let raw = [pos[0] + west_inward[0] * 0.10, pos[1] + west_inward[1] * 0.10];
         let yaw = yaw_toward(fwd[0], fwd[1]);
         if let Some(owner_idx) = emit_bridge_walker(
-            lib, ground, decks, focus, &casual, 17, "fg-br-dogwalker-0", raw,
+            lib, ground, decks, focus, &residents, 17, "fg-br-dogwalker-0", raw,
             yaw, 1.06, travel, walk_neutral, None, BRIDGE_CLEAR_M, placed, out,
         ) {
             emit_bridge_leashed_dog(
@@ -2528,12 +2561,12 @@ fn append_fillmore_geary(
     // ======================================================================
     // 1. Ground-level standing & seated vignettes (Muni 38/38R WB/EB stops,
     //    4 Fillmore x Geary corners, The Fillmore auditorium, Japantown / Japan Center).
-    for (si, &(key, raw, look_raw, fam, prop, use_commuter)) in FILLMORE_GEARY_GROUND_SPOTS.iter().enumerate() {
+    for (si, &(key, raw, look_raw, fam, prop, _use_commuter)) in FILLMORE_GEARY_GROUND_SPOTS.iter().enumerate() {
         let [wx, wz] = plan(raw);
         if !fg_ground_sidewalk_clear(ground, raw, wx, wz) {
             continue;
         }
-        let pool = if use_commuter { &commuters } else { &casual };
+        let pool = &residents;
         let yaw = yaw_toward(look_raw[0] - raw[0], look_raw[1] - raw[1]);
         emit_standing(
             lib, ground, decks, focus, pool, 8 + si, key, raw,
@@ -2549,21 +2582,20 @@ fn append_fillmore_geary(
         seed_f: f64,
         style: usize,
         prop: Option<HeldPropKind>,
-        commuter_pool: bool,
     }
     let frontage_walkers = [
-        FrontageWalkSpec { path: FG_NW_GEARY_WB_WALK, speed: 1.22, seed_f: 0.14, style: walk_bag, prop: Some(HeldPropKind::GroceryBag), commuter_pool: false },
-        FrontageWalkSpec { path: FG_NW_GEARY_WB_WALK, speed: 1.36, seed_f: 0.45, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup), commuter_pool: true },
-        FrontageWalkSpec { path: FG_NW_GEARY_WB_WALK, speed: 1.18, seed_f: 0.78, style: walk_pockets, prop: None, commuter_pool: false },
-        FrontageWalkSpec { path: FG_NE_GEARY_WB_WALK, speed: 1.24, seed_f: 0.19, style: walk_bag, prop: Some(HeldPropKind::GroceryBag), commuter_pool: false },
-        FrontageWalkSpec { path: FG_NE_GEARY_WB_WALK, speed: 1.32, seed_f: 0.55, style: walk_phone, prop: Some(HeldPropKind::Phone), commuter_pool: true },
-        FrontageWalkSpec { path: FG_NE_GEARY_WB_WALK, speed: 2.65, seed_f: 0.82, style: jog_a, prop: None, commuter_pool: false },
-        FrontageWalkSpec { path: FG_SW_GEARY_EB_WALK, speed: 1.26, seed_f: 0.24, style: walk_pockets, prop: None, commuter_pool: false },
-        FrontageWalkSpec { path: FG_SW_GEARY_EB_WALK, speed: 1.34, seed_f: 0.68, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup), commuter_pool: true },
-        FrontageWalkSpec { path: FG_SE_GEARY_EB_WALK, speed: 1.38, seed_f: 0.30, style: walk_bag, prop: Some(HeldPropKind::Briefcase), commuter_pool: true },
-        FrontageWalkSpec { path: FG_SE_GEARY_EB_WALK, speed: 1.20, seed_f: 0.72, style: walk_bag, prop: Some(HeldPropKind::GroceryBag), commuter_pool: false },
-        FrontageWalkSpec { path: FG_NW_FILLMORE_WALK, speed: 1.28, seed_f: 0.27, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup), commuter_pool: false },
-        FrontageWalkSpec { path: FG_NE_FILLMORE_WALK, speed: 1.20, seed_f: 0.78, style: walk_proud, prop: None, commuter_pool: false },
+        FrontageWalkSpec { path: FG_NW_GEARY_WB_WALK, speed: 1.22, seed_f: 0.14, style: walk_bag, prop: Some(HeldPropKind::GroceryBag) },
+        FrontageWalkSpec { path: FG_NW_GEARY_WB_WALK, speed: 1.36, seed_f: 0.45, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup) },
+        FrontageWalkSpec { path: FG_NW_GEARY_WB_WALK, speed: 1.18, seed_f: 0.78, style: walk_pockets, prop: None },
+        FrontageWalkSpec { path: FG_NE_GEARY_WB_WALK, speed: 1.24, seed_f: 0.19, style: walk_bag, prop: Some(HeldPropKind::GroceryBag) },
+        FrontageWalkSpec { path: FG_NE_GEARY_WB_WALK, speed: 1.32, seed_f: 0.55, style: walk_phone, prop: Some(HeldPropKind::Phone) },
+        FrontageWalkSpec { path: FG_NE_GEARY_WB_WALK, speed: 2.65, seed_f: 0.82, style: jog_a, prop: None },
+        FrontageWalkSpec { path: FG_SW_GEARY_EB_WALK, speed: 1.26, seed_f: 0.24, style: walk_pockets, prop: None },
+        FrontageWalkSpec { path: FG_SW_GEARY_EB_WALK, speed: 1.34, seed_f: 0.68, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup) },
+        FrontageWalkSpec { path: FG_SE_GEARY_EB_WALK, speed: 1.38, seed_f: 0.30, style: walk_bag, prop: Some(HeldPropKind::Briefcase) },
+        FrontageWalkSpec { path: FG_SE_GEARY_EB_WALK, speed: 1.20, seed_f: 0.72, style: walk_bag, prop: Some(HeldPropKind::GroceryBag) },
+        FrontageWalkSpec { path: FG_NW_FILLMORE_WALK, speed: 1.28, seed_f: 0.27, style: walk_coffee, prop: Some(HeldPropKind::CoffeeCup) },
+        FrontageWalkSpec { path: FG_NE_FILLMORE_WALK, speed: 1.20, seed_f: 0.78, style: walk_proud, prop: None },
     ];
     for (wi, sp) in frontage_walkers.iter().enumerate() {
         let (pos, fwd, _, travel, _) = ping_pong_along(sp.path, sp.speed, time_s, sp.seed_f, 3.0);
@@ -2571,7 +2603,7 @@ fn append_fillmore_geary(
         if !fg_ground_sidewalk_clear(ground, pos, wx, wz) {
             continue;
         }
-        let pool = if sp.commuter_pool { &commuters } else { &casual };
+        let pool = &residents;
         let key = format!("fg-frontage-walk-{wi}");
         emit_walker(
             lib, ground, decks, focus, pool, 14 + wi, &key, pos,
@@ -2592,7 +2624,7 @@ pub fn append_people(
     time_s: f64,
     out: &mut Vec<GpuAgent>,
 ) {
-    if !enabled() || lib.meta.people_models.is_empty() {
+    if !enabled() || lib.meta.resident_count() == 0 {
         return;
     }
 
@@ -2611,6 +2643,22 @@ pub fn append_people(
     for corridor in active {
         (corridor.append)(lib, ground, decks, focus, time_s, &mut placed, out);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_residents(repo: &std::path::Path, cook: eo_agents::library::CookOptions) -> Option<Library> {
+    use eo_agents::library::PeopleSource;
+    let crowd = eo_data::external::Set { env: "EO_METAHUMAN_CROWD", dir: "metahuman-crowd" };
+    let Some(root) = crowd.root().filter(|p| p.join("cast.json").is_file()) else {
+        eprintln!("skipped: the optional MetaHuman resident pack is absent");
+        return None;
+    };
+    let lib = Library::load_opts(repo, Some(&eo_assets::default_cache_dir()), &PeopleSource::MetaHuman, cook)
+        .expect("load the native rig")
+        .with_local_crowd(&root, eo_agents::PortraitHair::Source, false, Some(42))
+        .expect("load the verified resident pack");
+    assert!(lib.meta.resident_count() > 0);
+    Some(lib)
 }
 
 #[cfg(test)]
@@ -2760,12 +2808,8 @@ mod tests {
 
     #[test]
     fn all_four_corridors_emit_grounded_people_props_and_dogs_on_real_sf_data() {
-        let people = eo_agents::library::PeopleSource::from_env();
-        if matches!(people, eo_agents::library::PeopleSource::Off) {
-            eprintln!("corridor_life: no Rocketbox copy in external/people; skipped");
-            return;
-        }
         let paths = eo_data::DataPaths::discover().expect("repo paths");
+
         let city = eo_data::City::load(&paths).expect("sf-city.json.gz");
         let elev = eo_data::ElevationGrid::load(&paths).expect("sf-elevation.bin.gz");
         let ground = Ground::Elevation(std::sync::Arc::new(elev));
@@ -2784,13 +2828,7 @@ mod tests {
             npc_hero_gait: true,
             ..Default::default()
         };
-        let lib = eo_agents::library::Library::load_opts(
-            &paths.repo_root,
-            Some(&eo_assets::default_cache_dir()),
-            &people,
-            cook,
-        )
-        .expect("cook agent library with corridor_life");
+        let Some(lib) = test_residents(&paths.repo_root, cook) else { return };
         assert!(lib.meta.motion.corridor_life);
         assert!(lib.meta.motion.uphill_style.is_some());
         assert!(lib.meta.motion.downhill_style.is_some());
@@ -2889,12 +2927,10 @@ mod tests {
                         a.speed
                     );
                 }
-                // Curated SF avatars must never include traditional robes, neon outliers, or sports uniforms.
-                let mname = lib.meta.model_names.get(a.model as usize).map(String::as_str).unwrap_or("");
-                assert!(
-                    eo_agents::corridor_life::is_everyday_sf_avatar(mname),
-                    "{name}: unexpected avatar {mname}"
-                );
+                assert!((0..lib.meta.resident_count()).any(|key|
+                    lib.meta.resident_pool(key).is_some_and(|pool| lib.meta.people_models[pool] == a.model)),
+                    "{name}: unexpected resident model {}", a.model);
+                assert_ne!(a.model, lib.meta.player_model);
             }
         }
 
@@ -3202,11 +3238,7 @@ mod tests {
 
     #[test]
     fn fillmore_geary_emits_bridge_deck_and_frontage_life_with_no_lounge_fallback() {
-        let people = eo_agents::library::PeopleSource::from_env();
-        if matches!(people, eo_agents::library::PeopleSource::Off) {
-            eprintln!("corridor_life: no Rocketbox copy in external/people; skipped");
-            return;
-        }
+
         let paths = eo_data::DataPaths::discover().expect("repo paths");
         let city = eo_data::City::load(&paths).expect("sf-city.json.gz");
         let elev = eo_data::ElevationGrid::load(&paths).expect("sf-elevation.bin.gz");
@@ -3248,13 +3280,7 @@ mod tests {
                 lounge_motions: lounge_on,
                 ..Default::default()
             };
-            let lib = eo_agents::library::Library::load_opts(
-                &paths.repo_root,
-                Some(&eo_assets::default_cache_dir()),
-                &people,
-                cook,
-            )
-            .expect("cook agent library for Fillmore/Geary");
+            let Some(lib) = test_residents(&paths.repo_root, cook) else { return };
 
             // Check `standing_pose` handles all bridge/bus-stop families cleanly with or without lounge.
             for fam in [

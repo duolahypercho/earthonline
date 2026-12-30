@@ -223,7 +223,7 @@ pub fn decks_of(set: &eo_landmarks::access::AccessSet) -> eo_player::Decks {
         d[0].atan2(d[1])
     };
     eo_player::Decks {
-        parts: set.decks.iter().map(|d| eo_player::DeckPart { name: d.id.clone(), walk: d.walk.clone(), barrier: d.barrier.clone(), ..Default::default() }).collect(),
+        parts: set.decks.iter().map(|d| eo_player::DeckPart { name: d.id.clone(), walk: d.walk.clone(), barrier: d.barrier.clone(), guard: d.guard.clone(), ..Default::default() }).collect(),
         cuts: set.decks.iter().flat_map(|d| d.cuts.iter()).map(|c| eo_player::PrismCut { centre: c.centre, radius_m: c.radius_m, y0: c.y0, y1: c.y1 }).collect(),
         lifts: set
             .lifts()

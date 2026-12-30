@@ -1,25 +1,27 @@
-//! cook (or read from the cache) the agent library with the Rocketbox
-//! people and print what each avatar became; `--sheet DIR` also writes each
-//! avatar's atlas (256 px level) as a PNG for review.
+//! Inspect the verified MetaHuman library. Use EO_METAHUMAN_ACTOR for the lead,
+//! EO_METAHUMAN_FIT for its optional fit, and EO_METAHUMAN_CROWD for residents.
 //!
 //!   cargo run --release -p eo-agents --example people_cook [-- --no-cache] [--sheet DIR]
 
-use eo_agents::library::{Library, PeopleSource};
+mod characters;
+
+use eo_agents::library::Library;
 
 fn main() -> anyhow::Result<()> {
     let paths = eo_data::DataPaths::discover()?;
     let args: Vec<String> = std::env::args().collect();
     let no_cache = args.iter().any(|a| a == "--no-cache");
     let cache = (!no_cache).then(eo_assets::default_cache_dir);
-    let people = PeopleSource::from_env();
+    let packs = characters::Packs::discover(&paths.repo_root)?;
+    let people = packs.source();
     let t = std::time::Instant::now();
-    let lib = Library::load_with(&paths.repo_root, cache.as_deref(), &people)?;
+    let lib = packs.attach(Library::load_with(&paths.repo_root, cache.as_deref(), &people)?)?;
     let m = &lib.meta;
     println!(
         "people {:?}: {} ({}), {} models, {} meshes, {:.2} M vertices, {:.2} M triangles, bones {:.2} MB ({} people groups, people tables {:.2} MB), {} atlases at {} px ({:.1} MB), {} in {:.0} ms (people cook {:.0} ms)",
         people,
         m.people_source,
-        m.people_fallback.as_deref().unwrap_or("drawn"),
+        m.people_fallback.as_deref().unwrap_or(if m.people_models.is_empty() { "no actors" } else { "drawn" }),
         lib.models.len(),
         lib.meshes.len(),
         lib.vertices.len() as f64 / 1e6,
@@ -49,9 +51,6 @@ fn main() -> anyhow::Result<()> {
     for miss in &m.missing {
         println!("missing: {miss}");
     }
-    for (role, ids) in &m.reserved {
-        println!("reserved {role}: {}", ids.join(", "));
-    }
     // the slots and what fills them.
     let mo = &m.motion;
     println!(
@@ -73,70 +72,41 @@ fn main() -> anyhow::Result<()> {
     for n in mo.notes.iter().chain(&mo.fallback) {
         println!("motion note: {n}");
     }
-    // `--check-all`: cook every person in the manifest (the pool, the uniforms, the
-    // children, the reserve) and report each tier that fails the checks.
     if args.iter().any(|a| a == "--check-all") {
-        if let Some(root) = eo_agents::rocketbox::root_from_env() {
-            let m = eo_agents::rocketbox::Manifest::load()?;
-            let mut bad = 0;
-            for a in &m.avatars {
-                match eo_agents::rocketbox::cook_avatar(&root, &m, a) {
-                    Ok(av) => {
-                        let tris: Vec<usize> = av.tiers.iter().map(|t| t.indices.len() / 3).collect();
-                        println!("  check {:<24} {:<26} ok, height {:.2} m, triangles {:?}, {:.0} ms{}", a.id, a.role, av.height, tris, av.cook_ms, if av.notes.is_empty() { String::new() } else { format!(" NOTES: {}", av.notes.join("; ")) });
-                        bad += usize::from(!av.notes.is_empty());
-                    }
-                    Err(e) => {
-                        bad += 1;
-                        println!("  check {:<24} {:<26} FAILED: {e:#}", a.id, a.role);
-                    }
-                }
-            }
-            println!("checked {} people: {} with a refused file or tier", m.avatars.len(), bad);
+        anyhow::ensure!(!m.people_models.is_empty(), "no MetaHuman pack installed");
+        for &id in &m.people_models {
+            let model = lib.models[id as usize];
+            anyhow::ensure!(model.class == eo_agents::CLASS_PERSON && model.joints as usize == eo_agents::skeleton::JOINTS.len(),
+                "invalid model {id}");
+            anyhow::ensure!(model.meshes.iter().all(|&mesh| lib.triangles(mesh) > 0), "missing tier for model {id}");
         }
+        println!("checked all {} imported models", m.people_models.len());
     }
-    // `--sheet-ids a,b,c DIR`: cook those people (pool or not) and write their atlases.
-    if let Some(i) = args.iter().position(|a| a == "--sheet-ids") {
-        let ids: Vec<String> = args.get(i + 1).map(|s| s.split(',').map(|x| x.to_string()).collect()).unwrap_or_default();
-        let dir = std::path::PathBuf::from(args.get(i + 2).cloned().unwrap_or_else(|| ".".into()));
-        std::fs::create_dir_all(&dir)?;
-        if let Some(root) = eo_agents::rocketbox::root_from_env() {
-            let m = eo_agents::rocketbox::Manifest::load()?;
-            for a in m.avatars.iter().filter(|a| ids.contains(&a.id)) {
-                let av = eo_agents::rocketbox::cook_avatar(&root, &m, a)?;
-                let r = av.atlas.res >> 2;
-                let off: usize = (0..2).map(|l| eo_agents::rocketbox::bc_level_bytes(0, av.atlas.res >> l)).sum();
-                let rgba = eo_agents::rocketbox::bc_level_rgba(0, &av.atlas.bc[0][off..off + eo_agents::rocketbox::bc_level_bytes(0, r)], r);
-                let f = std::io::BufWriter::new(std::fs::File::create(dir.join(format!("atlas-{}.png", a.id)))?);
-                let mut e = png::Encoder::new(f, r, r);
-                e.set_color(png::ColorType::Rgba);
-                e.set_depth(png::BitDepth::Eight);
-                e.write_header()?.write_image_data(&rgba)?;
-            }
-        }
-    }
-    if let Some(i) = args.iter().position(|a| a == "--sheet") {
-        let dir = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_else(|| ".".into()));
-        std::fs::create_dir_all(&dir)?;
-        for (layer, a) in lib.atlases.iter().enumerate() {
-            if a.bc[0].is_empty() {
+    let sheets = if let Some(i) = args.iter().position(|a| a == "--sheet-ids") {
+        Some((args.get(i + 2), Some(args.get(i + 1).ok_or_else(|| anyhow::anyhow!("expected IDs and directory"))?)))
+    } else {
+        args.iter().position(|a| a == "--sheet").map(|i| (args.get(i + 1), None))
+    };
+    if let Some((dir, ids)) = sheets {
+        let dir = std::path::Path::new(dir.ok_or_else(|| anyhow::anyhow!("expected sheet directory"))?);
+        std::fs::create_dir_all(dir)?;
+        for h in &m.hero_models {
+            let name = &m.model_names[h.model as usize];
+            if ids.is_some_and(|list| !list.split(',').any(|id| id == name.as_str() || id.parse::<u32>() == Ok(h.model))) {
                 continue;
             }
-            // Level 2 (256 px) of the basecolor.
-            let off: usize = (0..2).map(|l| eo_agents::rocketbox::bc_level_bytes(0, a.res >> l)).sum();
-            let r = a.res >> 2;
-            let rgba = eo_agents::rocketbox::bc_level_rgba(0, &a.bc[0][off..off + eo_agents::rocketbox::bc_level_bytes(0, r)], r);
-            let name = lib.materials.iter().position(|mt| mt.layer == layer as i32).and_then(|mi| {
-                lib.models.iter().enumerate().find(|(_, md)| md.class == eo_agents::CLASS_PERSON && md.meshes[0] != eo_agents::NO_MESH && (lib.vertices[lib.meshes[md.meshes[0] as usize].base_vertex as usize].tag & 0xffff) as usize == mi).map(|(k, _)| m.model_names[k].clone())
-            });
-            let p = dir.join(format!("atlas-{layer:02}-{}.png", name.unwrap_or_default()));
-            let f = std::io::BufWriter::new(std::fs::File::create(&p)?);
-            let mut e = png::Encoder::new(f, r, r);
+            let Some(hd) = lib.hd_heads.get(h.hd_head_layer as usize) else { continue };
+            let side = hd.res.min(256);
+            let off: usize = (0..(hd.res / side).ilog2()).map(|l| eo_agents::skeleton::bc_level_bytes(0, hd.res >> l)).sum();
+            let size = eo_agents::skeleton::bc_level_bytes(0, side);
+            let rgba = eo_agents::skeleton::bc_level_rgba(0, &hd.head_albedo_bc3[off..off + size], side);
+            let file = std::io::BufWriter::new(std::fs::File::create(dir.join(format!("head-{}.png", h.model)))?);
+            let mut e = png::Encoder::new(file, side, side);
             e.set_color(png::ColorType::Rgba);
             e.set_depth(png::BitDepth::Eight);
             e.write_header()?.write_image_data(&rgba)?;
         }
-        println!("wrote atlases to {}", dir.display());
+        println!("wrote head maps to {}", dir.display());
     }
     Ok(())
 }

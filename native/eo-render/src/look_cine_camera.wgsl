@@ -712,6 +712,19 @@ fn cam_lens(pos: vec2<f32>, dims: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
 /// frame's vertical field gives, at f-number `cam4.w`, focused at the meter's
 /// `focus` (dioptres): (f^2 / N) |1/S - 1/D| on the sensor.
 fn cam_coc(a: f32, dims: vec2<f32>) -> f32 {
+    // (eo-app --clip, `focus_m` / `f_number`) the clip's own lens: the thin lens focused at
+    // `cine.bloom.z` dioptres at f-number `-cine.bloom.w`, the frame 36 mm wide (photo mode's
+    // reckoning of focal lengths), at most 14 px across on a 1080-line frame.
+    if (cine.bloom.w < 0.0) {
+        if (!(a >= 2.0)) {
+            return 0.0;
+        }
+        let dioptres = select(1.0 / max(a - 2.0, 0.05), 0.0, a > 60000.0);
+        let high_mm = 36.0 * dims.y / dims.x;
+        let lens_mm = 0.5 * high_mm / max(skyu.cluster.z, 1e-3);
+        let px = lens_mm * lens_mm / -cine.bloom.w * 0.001 / high_mm * dims.y * abs(dioptres - cine.bloom.z);
+        return min(px, 14.0 * dims.y / 1080.0);
+    }
     // sf:PORTRAIT_DOF+
     // (`--npc-hero`) the portrait focus: on the nearest hero's eyes (`cine.bloom.z`, dioptres)
     // at its f-number (`cine.bloom.w`), the head and its plane held sharp (no blur within a
@@ -1294,6 +1307,12 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         }
         if (cine.cam7.w > 0.0) {
             wbg = wbg * clamp(cine.cam7.xyz, vec3<f32>(0.5), vec3<f32>(2.0));
+        }
+        // (`--low-sun-balance`, natural_sky.rs) on surfaces (the sky's alpha is 65504) a
+        // camera's preset in place of the hour's warm one
+        if (skyu.extra2.w > 0.0 && centre.a < 60000.0) {
+            let hour = select(vec3<f32>(1.0), clamp(cine.cam7.xyz, vec3<f32>(0.5), vec3<f32>(2.0)), cine.cam7.w > 0.0);
+            wbg = wbg * mix(vec3<f32>(1.0), skyu.extra2.xyz / hour, skyu.extra2.w);
         }
         c = c * wbg;
         // the hour's saturation as the camera's colour rendering (about the colour's luminance;

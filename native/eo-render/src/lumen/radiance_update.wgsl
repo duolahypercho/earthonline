@@ -10,13 +10,26 @@ fn lrc_observe(i:u32) {
     // lrc:observe
 }
 
+// A state with a whole value in the atlas: traced, revoked by motion (-1), or kept (-4).
+fn lrc_held(w:f32)->bool{return w>=.5||w==-1.||w==-4.;}
+// The share of a new trace a held probe takes. `rc.params.x` is one frame's share
+// (radiance_host.rs `ease`). A revoked probe is traced again the next frame; any other comes
+// round after all the probes have.
+fn lrc_ease(w:f32)->f32{
+    let one=rc.params.x;
+    if(!(one>0.)){return 1.;}
+    if(w==-1.){return one;}
+    return 1.-pow(max(1.-one,0.),ceil(16128./max(f32(rc.update_counts.x),1.)));
+}
+
+// (movers do not move a probe: a car driving past would empty its history each time)
 fn lrc_clearance(o:vec3f,limit:f32)->f32 {
     var nearest=limit;
     for(var i=0u;i<6u;i++){
         var d=vec3f(0.);
         d[i/2u]=select(-1.,1.,(i&1u)!=0u);
         let h=rt_hit_ex(o,d,0.,limit,false,limit+1.);
-        if(h.hit){nearest=min(nearest,h.t);}
+        if(h.hit&&!h.lrc_dynamic){nearest=min(nearest,h.t);}
     }
     return nearest;
 }
@@ -112,7 +125,16 @@ fn rc_trace(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:
         return;
     }
     if(!h.hit){lrc_observe(33u);}
-    let lighting=rc_sanitize_rgb(lrc_radiance(h,o,d));
+    var lighting=rc_sanitize_rgb(lrc_radiance(h,o,d));
+    // (`--true-sources`) the sky through a crown: what a miss along the ray brings, its share.
+    if(h.hit){
+        let through=rt_crown_sky(o,d,rc.frame_rot.w,h.flags);
+        if(through>0.){
+            var sky=h;
+            sky.hit=false;
+            lighting+=through*rc_sanitize_rgb(lrc_radiance(sky,o,d));
+        }
+    }
     // Finite sentinel for the visibility class in RGBA16F. Occlusion
     // moments use the actual world-space horizon.
     rc_ray_scratch[out]=vec4f(lighting,select(65504.,h.t,h.hit));
@@ -136,7 +158,19 @@ fn rc_blend_irr(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index
     // Normalize the stored depth before the RGBA16F write, using the exact
     // same conversion as revalidation even on a truncating texture store.
     value.w=unpack2x16float(pack2x16float(vec2f(value.w,0.))).x;
-    rc_irr_scratch[wid.x*128u+i]=vec4f(rc_sanitize_rgb(sum*(LK_PI/max(weight,1e-8))),select(1.,2.,dynamic_hit));
+    var irr=rc_sanitize_rgb(sum*(LK_PI/max(weight,1e-8)));
+    // A held probe eases to its new light: a step in a probe was a flash on every surface by it.
+    // A new cell, and every cell after a lamp switch or a jump, holds nothing and takes it whole.
+    let entry=rc_update_list[wid.x];
+    let was=rc_probe_state[rc_probe_flat_idx(entry.x,entry.yzw)].published.w;
+    if(lrc_held(was)){
+        let dims=rc.dims_pad[entry.x].xyz;
+        let at=vec2i(vec2u(entry.z*dims.x+entry.y,entry.w)*10u+vec2u(i%8u,i/8u)+1u);
+        let a=lrc_ease(was);
+        irr=mix(textureLoad(rc_irr_tex,at,i32(entry.x),0).rgb,irr,a);
+        value=vec4f(mix(textureLoad(rc_irr_tex,at,i32(entry.x+RC_CASCADES),0).rgb,value.rgb,a),value.w);
+    }
+    rc_irr_scratch[wid.x*128u+i]=vec4f(irr,select(1.,2.,dynamic_hit));
     rc_irr_scratch[wid.x*128u+64u+i]=value;
 }
 
@@ -168,7 +202,19 @@ fn rc_blend_vis(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index
         // Zero means unallocated, -1 revoked by motion, -2 backfacing,
         // -3 too close. A successful fresh trace always starts at age one.
         let absent=select(-3.,-2.,back>=7u);
-        probe.published.w=select(absent,min(max(0.,probe.published.w)+1.,255.),valid);
+        var moved=0u;
+        let masks=rc_stage_u.update_counts.x*64u+wid.x*2u;
+        for(var q=0u;q<2u;q++){
+            let bits=vec2u(rc_ray_in[masks+q].xy);
+            moved+=countOneBits(bits.x)+countOneBits(bits.y);
+        }
+        // Something moving sits on the probe (24 of its 64 rays, or enough to spoil the trace):
+        // it keeps its last clear value (-4; the commit writes nothing) until a clear one.
+        if(lrc_held(probe.published.w)&&(moved>=24u||(!valid&&moved>0u))){
+            probe.published.w=-4.;
+        }else{
+            probe.published.w=select(absent,min(max(0.,probe.published.w)+1.,255.),valid);
+        }
 // sf:DYNAMIC_LIGHTING+
         probe.queued=probe.published;
 // sf:end

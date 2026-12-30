@@ -10,7 +10,7 @@ pub const FENESTRATED_WALL_SLOT: &str = "fenestrated:wall";
 pub const LOD_DISTANCE_M: [f64; 3] = [65.0, 170.0, 470.0];
 
 const LOD1_DROP: &[&str] = &[
-    "mullion", "transom", "dentil", "jamb", "corbel", "bay-sash", "fire-escape-rail", "fire-escape-ladder", "slat", "blade-bracket", "gate-picket",
+    "shed-rib", "bmu-rail", "vic-fret", "order-joint", "mullion", "transom", "dentil", "jamb", "corbel", "bay-sash", "fire-escape-rail", "fire-escape-ladder", "slat", "blade-bracket", "gate-picket",
     "roof-solar-rack", "shop-detail", "sign-lamp",
     // (`--garage-ceiling`) a garage storey's services under its soffit: past 65 m, inside and dark
     "ceiling-pipe", "pipe-coupling", "pipe-hanger", "ceiling-conduit", "junction-box",
@@ -21,12 +21,14 @@ const LOD1_DROP: &[&str] = &[
 /// transoms, casings (`jamb`), bay sashes, corbels, and fire-escape rails across
 /// LOD1 (65-170 m) so street & hillside buildings keep crisp sculpted depth.
 const LOD1_DETAIL_DROP: &[&str] = &[
+    "shed-rib", "bmu-rail", "vic-fret", "order-joint",
     "dentil", "fire-escape-ladder", "slat", "blade-bracket", "gate-picket",
     "roof-solar-rack", "shop-detail", "sign-lamp", "stoop-tread", "roller-hardware", "sill-drip",
     "ceiling-pipe", "pipe-coupling", "pipe-hanger", "ceiling-conduit", "junction-box",
     "garage-litter", "garage-prop",
 ];
 const LOD2_EXTRA_DROP: &[&str] = &[
+    "vic-casing", "vic-curtain",
     "frame", "sill", "cornice-bracket", "window-head", "window-surround", "door-frame", "recess", "door-leaf", "stall-riser", "threshold", "signband", "blade-sign",
     "sign-text", "canopy-rod", "fire-escape", "gate-rail", "gate-post", "roof-vent", "roof-plant-detail", "roof-curb", "roof-solar-step",
     "deck-marking", "ceiling-beam",
@@ -37,6 +39,7 @@ const LOD2_EXTRA_DROP: &[&str] = &[
 /// canopies, awnings, rooftop water tanks, penthouses, HVAC yards, chimneys, and
 /// parapet rails stay while fine sub-decimeter trim is dropped.
 const LOD2_DETAIL_EXTRA_DROP: &[&str] = &[
+    "vic-casing", "vic-curtain",
     "frame", "mullion", "transom", "bay-sash", "window-blind", "door-leaf", "threshold", "signband", "blade-sign", "sign-text", "canopy-rod",
     "fire-escape-rail", "gate-rail", "gate-post", "roof-vent", "roof-plant-detail", "roof-solar-step",
     "pier-bevel", "bmu-track", "roof-deck-rail", "stoop-rail", "stoop-tread", "roller-hardware", "porch-lantern",

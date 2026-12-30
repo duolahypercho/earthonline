@@ -327,6 +327,8 @@ struct Green {
     /// green, inland water. Wild cover (scrub, heath, grassland, wetland,
     /// wood: the dunes behind a beach) and an enclosing park are not.
     own_ground: bool,
+    /// A vegetated `leisure=park` no larger than [`MOWN_PARK_MAX_M2`].
+    small_park: bool,
 }
 
 /// Share of a `leisure=park`'s area covered by interior `landuse=grass` polygons above which
@@ -334,6 +336,12 @@ struct Green {
 /// park rather than wild hill grassland (Mission Dolores Park is ~0.53; Bernal, McLaren, Twin
 /// Peaks, Corona Heights and Glen Canyon are 0.00).
 const TENDED_PARK_GRASS_SHARE: f64 = 0.35;
+
+/// (`--turf-sward`) A `leisure=park` no larger than this (m2) with vegetated ground and none of
+/// its points under a wood, scrub or rock is a neighbourhood green kept mown, though no
+/// `landuse=grass` is mapped inside it (the Marina Green, 30,700 m2). JUDGED: the wild hill parks
+/// that must stay wild (Bernal, Corona Heights, Twin Peaks, Glen Canyon) are all larger.
+const MOWN_PARK_MAX_M2: f64 = 40_000.0;
 
 /// OSM way id of Mission Dolores Park in `sf-lots-parks.json.gz` (bounded by 18th, 20th,
 /// Church and Dolores Streets; `plaza::load_areas` prefixes `"osm-green-"`).
@@ -645,14 +653,14 @@ impl GroundCover {
         let Self { greens, cells: _, beaches, beach_cells: _, dolores_park } = self;
         greens.len().hash(&mut h);
         for g in greens {
-            let Green { ring, holes, min, max, order, tone, beds, tree_class, meadow, tended_lawn, dolores_playground, market_vacant_parcel, own_ground } = g;
+            let Green { ring, holes, min, max, order, tone, beds, tree_class, meadow, tended_lawn, dolores_playground, market_vacant_parcel, own_ground, small_park } = g;
             pts(&mut h, ring);
             holes.len().hash(&mut h);
             for r in holes {
                 pts(&mut h, r);
             }
             pts(&mut h, &[*min, *max]);
-            (order.0, order.1.to_bits(), tone, beds, tree_class, meadow, tended_lawn, dolores_playground, market_vacant_parcel, own_ground).hash(&mut h);
+            (order.0, order.1.to_bits(), tone, beds, tree_class, meadow, tended_lawn, dolores_playground, market_vacant_parcel, own_ground, small_park).hash(&mut h);
         }
         beaches.len().hash(&mut h);
         for (ring, a, b) in beaches {
@@ -720,6 +728,7 @@ impl GroundCover {
                 dolores_playground,
                 market_vacant_parcel,
                 own_ground: g.kind != "park" && (tone.is_none() || TENDED.contains(&g.kind.as_str())),
+                small_park: g.kind == "park" && g.ground == "vegetated" && ring_area(&g.polygon) <= MOWN_PARK_MAX_M2,
             });
         }
         // An enclosing urban park whose mapped `landuse=grass` lawns cover a large share of
@@ -751,7 +760,7 @@ impl GroundCover {
                     mx[k] = mx[k].max(p[k]);
                 }
             }
-            list.push(Green { ring: w.polygon.clone(), holes: w.holes.clone(), min: mn, max: mx, order: (2, 0.0), tone: Some("water"), beds: false, tree_class: 0, meadow: false, tended_lawn: false, dolores_playground: false, market_vacant_parcel: false, own_ground: true });
+            list.push(Green { ring: w.polygon.clone(), holes: w.holes.clone(), min: mn, max: mx, order: (2, 0.0), tone: Some("water"), beds: false, tree_class: 0, meadow: false, tended_lawn: false, dolores_playground: false, market_vacant_parcel: false, own_ground: true, small_park: false });
         }
         let mut cells: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
         for (i, g) in list.iter().enumerate() {
@@ -872,6 +881,12 @@ impl GroundCover {
     /// [`Self::sward_lawn_at`] with the park's map `park`.
     pub fn sward_lawn_at_with(&self, park: Option<&crate::park_verge_life::SwardMap>, x: f64, z: f64) -> bool {
         self.tended_lawn_at(x, z) || park.is_some_and(|m| m.at(x, z))
+    }
+
+    /// (`--turf-sward`) The open grass of a small neighbourhood park ([`MOWN_PARK_MAX_M2`]):
+    /// the topmost green here is the park itself, drawn grass.
+    pub fn small_park_lawn_at(&self, x: f64, z: f64) -> bool {
+        self.tone_name_at(x, z) == Some("grass") && self.top(x, z).is_some_and(|g| g.small_park && !g.meadow)
     }
 
     /// Whether (x, z) lies inside Mission Dolores Park (`w23871270`).
@@ -1189,6 +1204,14 @@ mod mown_grass_tests {
         }
         assert!(!c.sward_lawn_at_with(None, 20.0, 50.0), "no map: the park's lawn is not the sward's");
         assert!(c.sward_lawn_at_with(None, 220.0, 20.0), "no map: the tended lawn still is");
+    }
+
+    #[test]
+    fn a_small_vegetated_park_has_a_mown_lawn_and_a_large_one_does_not() {
+        let park = |id: &str, x: f64, side: f64| Area { polygon: vec![[x, 0.0], [x + side, 0.0], [x + side, side], [x, side]], ..area(id, "park", 0.0, 0.0) };
+        let c = GroundCover::new(&[park("osm-green-small", 0.0, 170.0), park("osm-green-large", 1000.0, 300.0)], &[], &[]);
+        assert!(c.small_park_lawn_at(80.0, 80.0));
+        assert!(!c.small_park_lawn_at(1100.0, 100.0), "a hill park stays as it was");
     }
 
     #[test]

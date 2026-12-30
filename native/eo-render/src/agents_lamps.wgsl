@@ -210,6 +210,13 @@ fn lt_signal_lights(a: LtAgent, m: LtModel, parked: bool) {
             for (var s = 0; s < n; s = s + 1) {
                 let left = select(turn_l, s == 0, hazards);
                 l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(select(-rp.x, rp.x, left), rp.y, rp.z) * a.scale);
+                if (skyu.extra.w > 0.0) {
+                    l.pos += lt_rotate(a.rot, vec3<f32>(0.0, 0.0, -0.12) * a.scale);
+                    l.cos_outer = 0.17;
+                    l.cos_inner = 0.87;
+                    l.kind = 3u;
+                    l.size = 0.0;
+                }
                 if (lt_visible(l.pos, l.range)) {
                     lt_push(l);
                 }

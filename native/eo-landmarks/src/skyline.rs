@@ -526,6 +526,40 @@ pub fn facade_rows() -> Vec<[f32; 16]> {
     facade_rows_at(crate::towers_level()).iter().map(|r| std::array::from_fn(|k| r[k])).collect()
 }
 
+/// (`--long-reflections`) Over `landmarks` as built: the lit crowns and
+/// rooflines added to `mirror`, and the moored vessels' anchor lights.
+pub fn reflection_points(landmarks: &[Landmark], mut mirror: Vec<LandmarkLight>) -> (Vec<LandmarkLight>, Vec<LandmarkLight>) {
+    let mut anchors = Vec::new();
+    let sea = crate::LandmarksJs::get().sea_level_y;
+    for l in landmarks {
+        let (lo, hi) = (l.box_min, l.box_max);
+        let (x, z) = (f64::from(lo[0] + hi[0]) * 0.5, f64::from(lo[2] + hi[2]) * 0.5);
+        let wide = f64::from((hi[0] - lo[0]).min(hi[2] - lo[2]));
+        if l.id.starts_with("waterfront-vessel-") {
+            // (in the columns' list too, where it shines all ways)
+            anchors.push(crate::lights::anchor_light([x, sea + 9.0, z]));
+            mirror.push(crate::lights::anchor_light([x, sea + 9.0, z]));
+        } else if l.id == "salesforce-tower" {
+            // Day for Night: the top storeys behind the perforated screen
+            // (0.36 open), the wash's mean luminance `ledWashCd`.
+            let tall = 25.0;
+            mirror.push(crate::lights::crown_point([x, f64::from(hi[1]) - tall * 0.6, z], 0xc8d4ff, led_luminance()[0], 0.36 * tall * 30.0));
+        } else if let Some(e) = data().buildings.iter().find(|e| e.id == l.id && e.accent_edges.is_some()) {
+            let mode = e.accent_edges.as_deref().unwrap_or("");
+            let (style, tone) = match mode {
+                "embarcadero" => ("sf-embarcadero-edge-glow", 0xd8d3c8),
+                "crown-cyan" => ("sf-crown-edge-cyan", 0xcddae0),
+                _ => ("sf-crown-edge-warm", 0xdcd8ce),
+            };
+            let Some(f) = data().facades.get(style) else { continue };
+            let roof = l.stats["roofY"].as_f64().unwrap_or(f64::from(hi[1]));
+            // one face's width of the strip, under a metre tall
+            mirror.push(crate::lights::crown_point([x, roof, z], tone, f.window_cd, wide * 0.95));
+        }
+    }
+    (mirror, anchors)
+}
+
 /// v3: the crown sculpture's colour wash and its figures' peak, cd/m2 (`night`).
 pub fn led_luminance() -> [f64; 2] {
     let n = data().night.clone().unwrap_or(Value::Null);
@@ -1412,6 +1446,28 @@ fn emit_shaft_span(
 
 /// Emit expressed vertical structural ribs / corner piers along `ring` between `y0` and `y1`.
 fn emit_ribs(ms: &mut TowerMeshes, ring: &[[f64; 2]], y0: f64, y1: f64, r: &Ribs, default_stone: Rgb) {
+    emit_ribs_as(ms, ring, y0, y1, r, default_stone, deep_fins());
+}
+
+/// Fins this deep shade their bays and read as stripes from across the city.
+const DEEP_FIN_M: f64 = 0.6;
+
+/// `--deep-fins` (off by default): a tower whose fins stand `DEEP_FIN_M` or
+/// more proud keeps every one of them, at its own size, in the far mesh too
+/// (the far mesh otherwise keeps about three a face, and the front reads flat).
+pub fn deep_fins() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::args().fold(false, |v, a| match a.as_str() {
+            "--deep-fins" => true,
+            "--no-deep-fins" => false,
+            _ => v,
+        })
+    })
+}
+
+fn emit_ribs_as(ms: &mut TowerMeshes, ring: &[[f64; 2]], y0: f64, y1: f64, r: &Ribs, default_stone: Rgb, deep: bool) {
+    let deep = deep && r.depth_m >= DEEP_FIN_M && !r.corners_only;
     if y1 <= y0 + 1.0 || ring.len() < 3 {
         return;
     }
@@ -1421,7 +1477,8 @@ fn emit_ribs(ms: &mut TowerMeshes, ring: &[[f64; 2]], y0: f64, y1: f64, r: &Ribs
     let push_col = |near: &mut MeshArrays, far: &mut MeshArrays, px: f64, pz: f64, yaw: f64, w: f64, d: f64, to_far: bool| {
         near.box_(px, pz, y0, y1, w * 0.5, d * 0.5, yaw, col, crate::geometry::ALL);
         if to_far {
-            far.box_(px, pz, y0, y1, (w * 0.55).max(0.55), (d * 0.55).max(0.45), yaw, col, crate::geometry::NO_BOTTOM);
+            let (fw, fd) = if deep { (w, d) } else { ((w * 0.55).max(0.55), (d * 0.55).max(0.45)) };
+            far.box_(px, pz, y0, y1, fw * if deep { 0.5 } else { 1.0 }, fd * if deep { 0.5 } else { 1.0 }, yaw, col, crate::geometry::NO_BOTTOM);
         }
     };
     let (near, far) = if r.metal { (&mut ms.metal_near, &mut ms.metal_far) } else { (&mut ms.roof_near, &mut ms.roof_far) };
@@ -1453,7 +1510,7 @@ fn emit_ribs(ms: &mut TowerMeshes, ring: &[[f64; 2]], y0: f64, y1: f64, r: &Ribs
             let px = p[0] + dx * t + nx * (r.depth_m * 0.42);
             let pz = p[1] + dz * t + nz * (r.depth_m * 0.42);
             let is_corner = k == 0 || k == count;
-            let keep_far = r.to_far && (is_corner || (len >= 22.0 && k % far_stride == 0));
+            let keep_far = r.to_far && (deep || is_corner || (len >= 22.0 && k % far_stride == 0));
             push_col(near, far, px, pz, yaw, r.width_m, r.depth_m, keep_far);
         }
     }
@@ -3412,6 +3469,8 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
                         let (sh, seg) = crate::shopfront::split(r.ground.lobby.as_deref(), r.ground.units, r.ground.frontage_m, r.use_.use_.as_deref());
                         (sh, seg, format!("lobby {}, {} units, use {}", r.ground.lobby.as_deref().unwrap_or("none"), r.ground.units, r.use_.use_.as_deref().unwrap_or("none")))
                     }
+                    // (`--ground-floors`) a shop only where the record says one
+                    None if ground_floors() => (0.0, 0.0, "no record: a lobby".to_string()),
                     None => (1.0, 0.0, "no record: a shop".to_string()),
                 };
                 b.landmark.draws.retain(|dr| dr.key != "shop-glass" && dr.key != "lobby-glass");
@@ -3468,6 +3527,12 @@ pub fn build_all(repo_root: &std::path::Path, height_at: &(dyn Fn(f64, f64) -> O
         if let Some(fb_night) = build_ferry_night_illumination(height_at) {
             out.push(fb_night);
         }
+    }
+    if true_layers() {
+        out.iter_mut().for_each(separate_layers);
+    }
+    if thin_fade() {
+        out.iter_mut().for_each(split_thin);
     }
     Ok((out, lights))
 }
@@ -4466,5 +4531,313 @@ mod record_height_tests {
         let drum_pca = PlanFrame::from_ring(&drum_12);
         let drum_aligned = PlanFrame::from_ring_aligned(&drum_12);
         assert!((drum_aligned.yaw() - drum_pca.yaw()).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod deep_fin_tests {
+    use super::*;
+
+    #[test]
+    fn deep_fins_are_all_kept_far_and_shallow_ones_are_as_before() {
+        let ring = [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]];
+        let far = |depth: f64, deep: bool| {
+            let r: Ribs = serde_json::from_value(serde_json::json!({ "spacingM": 3.6, "widthM": 0.68, "depthM": depth, "toFar": true })).unwrap();
+            let mut ms = TowerMeshes::new("t");
+            emit_ribs_as(&mut ms, &ring, 0.0, 100.0, &r, [0.5; 3], deep);
+            (ms.roof_near.triangles(), ms.roof_far.triangles())
+        };
+        let ((near, few), (same, all)) = (far(0.68, false), far(0.68, true));
+        assert!(near == same && all > 2 * few, "{near} {same} {few} {all}");
+        assert_eq!(far(0.3, false), far(0.3, true));
+    }
+}
+
+/// `--true-layers` (off by default): where two tower surfaces of unlike colour
+/// face the same way within 5 mm of one plane, the later one is moved 12 mm out,
+/// so which of them shows no longer changes with the frame's jitter.
+pub fn true_layers() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--true-layers" || *a == "--no-true-layers").is_some_and(|a| a == "--true-layers")
+}
+
+type P3 = [f64; 3];
+fn d3(a: P3, b: P3) -> P3 { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+fn dt3(a: P3, b: P3) -> f64 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+fn cr3(a: P3, b: P3) -> P3 { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+
+/// The triangles of `meshes` reaching over `above` that lie on an earlier one of
+/// unlike colour or mesh (same facing, within 5 mm, centre inside it):
+/// (mesh, triangle, unit normal, area m²).
+pub fn close_faces(meshes: &[&crate::geometry::Frozen], above: f64) -> Vec<(usize, usize, P3, f64)> {
+    struct Tri { p: [P3; 3], n: P3, c: [f32; 3], mesh: usize, tri: usize, area: f64 }
+    let mut tris = Vec::new();
+    for (mesh, m) in meshes.iter().enumerate() {
+        for (tri, t) in m.indices.chunks_exact(3).enumerate() {
+            let p = [0, 1, 2].map(|k| [0, 1, 2].map(|a| m.positions[t[k] as usize * 3 + a] as f64));
+            let x = cr3(d3(p[1], p[0]), d3(p[2], p[0]));
+            let l = dt3(x, x).sqrt();
+            if l < 1e-6 || p.iter().all(|v| v[1] < above) {
+                continue;
+            }
+            let c = [0, 1, 2].map(|a| m.colors.get(t[0] as usize * 3 + a).copied().unwrap_or(0.0));
+            tris.push(Tri { p, n: x.map(|v| v / l), c, mesh, tri, area: 0.5 * l });
+        }
+    }
+    let key = |v: P3| v.map(|a| (a / 8.0).floor() as i64);
+    let mut grid: std::collections::HashMap<[i64; 3], Vec<usize>> = Default::default();
+    for (i, t) in tris.iter().enumerate() {
+        let lo = key([0, 1, 2].map(|a| t.p.iter().map(|v| v[a]).fold(f64::MAX, f64::min)));
+        let hi = key([0, 1, 2].map(|a| t.p.iter().map(|v| v[a]).fold(f64::MIN, f64::max)));
+        if (0..3).map(|a| hi[a] - lo[a] + 1).product::<i64>() > 4000 {
+            continue;
+        }
+        for x in lo[0]..=hi[0] {
+            for y in lo[1]..=hi[1] {
+                for z in lo[2]..=hi[2] {
+                    grid.entry([x, y, z]).or_default().push(i);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, a) in tris.iter().enumerate() {
+        let q = [0, 1, 2].map(|k| (a.p[0][k] + a.p[1][k] + a.p[2][k]) / 3.0);
+        let hit = grid.get(&key(q)).is_some_and(|near| {
+            near.iter().any(|&j| {
+                let b = &tris[j];
+                let unlike = a.mesh != b.mesh || (0..3).any(|k| (a.c[k] - b.c[k]).abs() > 0.02);
+                // the larger of the pair stays where it is
+                if j == i || !unlike || (a.area, i) > (b.area, j) || dt3(a.n, b.n) < 0.999 || dt3(d3(q, b.p[0]), b.n).abs() > 0.005 {
+                    return false;
+                }
+                (0..3).all(|k| dt3(cr3(d3(b.p[(k + 1) % 3], b.p[k]), d3(q, b.p[k])), b.n) >= -1e-6)
+            })
+        });
+        if hit {
+            out.push((a.mesh, a.tri, a.n, a.area));
+        }
+    }
+    out
+}
+
+/// `--true-layers`' rule over a tower's near meshes.
+pub fn separate_layers(lm: &mut Landmark) {
+    let near: Vec<usize> = (0..lm.draws.len()).filter(|&i| !matches!(lm.draws[i].role, crate::set::Role::Far)).collect();
+    let found = close_faces(&near.iter().map(|&i| &lm.draws[i].mesh).collect::<Vec<_>>(), f64::MIN);
+    let mut moved = std::collections::HashSet::new();
+    for (mesh, tri, n, _) in found {
+        let m = &mut lm.draws[near[mesh]].mesh;
+        for k in 0..3 {
+            let v = m.indices[tri * 3 + k] as usize;
+            if moved.insert((mesh, v)) {
+                for a in 0..3 {
+                    m.positions[v * 3 + a] += (n[a] * 0.012) as f32;
+                }
+            }
+        }
+    }
+}
+
+/// `--thin-fade` (off by default): a tower's members narrower than
+/// `FINE_WIDTH_M` are drawn only while that width covers a pixel; past it they
+/// are left out, so the tone behind stands instead of a line the frame's jitter
+/// hits or misses. The rule is by geometry, for every skyline tower: a part
+/// (triangles joined by edges) whose every triangle is narrower than the width
+/// is a member; a thin face of a thicker part stays, so no hole opens.
+pub fn thin_fade() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--thin-fade" || *a == "--no-thin-fade").is_some_and(|a| a == "--thin-fade")
+}
+
+/// The width under which a part is a thin member (m); eo-render cull.wgsl
+/// draws such parts to the distance where this covers a pixel.
+pub const FINE_WIDTH_M: f64 = 0.3;
+
+/// Per triangle of `m`: it belongs to a thin member.
+pub fn thin_parts(m: &crate::geometry::Frozen) -> Vec<bool> {
+    let n = m.indices.len() / 3;
+    let pos = |v: u32| [0, 1, 2].map(|a| m.positions[v as usize * 3 + a] as f64);
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut up: Vec<usize> = (0..n).collect();
+    let mut edges: std::collections::HashMap<([i64; 3], [i64; 3]), usize> = Default::default();
+    let mut wide = vec![false; n];
+    for (i, t) in m.indices.chunks_exact(3).enumerate() {
+        let p = [pos(t[0]), pos(t[1]), pos(t[2])];
+        let x = cr3(d3(p[1], p[0]), d3(p[2], p[0]));
+        let longest = [(0, 1), (1, 2), (2, 0)].iter().map(|&(a, b)| dt3(d3(p[a], p[b]), d3(p[a], p[b])).sqrt()).fold(0.0, f64::max);
+        wide[i] = longest > 0.0 && dt3(x, x).sqrt() / longest >= FINE_WIDTH_M;
+        let q = p.map(|v| v.map(|c| (c * 200.0).round() as i64));
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let key = if q[a] <= q[b] { (q[a], q[b]) } else { (q[b], q[a]) };
+            match edges.entry(key) {
+                std::collections::hash_map::Entry::Occupied(o) => {
+                    let (r, s) = (root(&mut up, i), root(&mut up, *o.get()));
+                    up[r] = s;
+                }
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(i);
+                }
+            }
+        }
+    }
+    let mut part_wide = vec![false; n];
+    for i in 0..n {
+        if wide[i] {
+            let r = root(&mut up, i);
+            part_wide[r] = true;
+        }
+    }
+    (0..n).map(|i| !part_wide[root(&mut up, i)]).collect()
+}
+
+/// `--thin-fade`'s split: each opaque near draw's thin members into a draw of
+/// its own, its key ending `-fine` (eo-render landmarks.rs gives it the fine role).
+pub fn split_thin(lm: &mut Landmark) {
+    let mut fine = Vec::new();
+    for d in &mut lm.draws {
+        if matches!(d.role, crate::set::Role::Far) || d.key.contains("glass") || d.material.env_class.contains("glass") || d.material.env_class.contains("emissive") {
+            continue;
+        }
+        let thin = thin_parts(&d.mesh);
+        if !thin.contains(&true) {
+            continue;
+        }
+        if !thin.contains(&false) {
+            d.key = format!("{}-fine", d.key);
+            continue;
+        }
+        let (mut keep, mut out) = (Vec::new(), Vec::new());
+        for (i, t) in d.mesh.indices.chunks_exact(3).enumerate() {
+            if thin[i] { out.extend_from_slice(t) } else { keep.extend_from_slice(t) }
+        }
+        let mut part = d.clone();
+        part.key = format!("{}-fine", d.key);
+        part.mesh.indices = out;
+        d.mesh.indices = keep;
+        fine.push(part);
+    }
+    lm.draws.extend(fine);
+}
+
+/// `--ground-floors` (eo-render far_wear.rs): an arcade with no record is a lobby, not a shop.
+fn ground_floors() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--ground-floors" || *a == "--no-ground-floors").is_some_and(|a| a == "--ground-floors")
+}
+
+/// (still-camera crawl, 12-27) Which tower meshes can change from frame to
+/// frame under the jitter: surfaces of unlike colour closer than 5 mm (the
+/// reversed-Z float depth and f32 positions step under 1 mm at 4000 m), and
+/// metal members narrower than 0.3 m (under a pixel from about 400 m), which a
+/// jittered pixel centre hits or misses. Prints the counts over every tower
+/// record; `cargo test -- --nocapture tower_layers`.
+#[cfg(test)]
+mod tower_layer_audit {
+    use super::*;
+
+    /// (area of surfaces lying on one another, m²; length of thin members, m)
+    fn measure(meshes: &[&crate::geometry::Frozen], above: f64) -> (f64, f64) {
+        let mut thin = 0.0;
+        for m in meshes {
+            for t in m.indices.chunks_exact(3) {
+                let p = [0, 1, 2].map(|k| [0, 1, 2].map(|a| m.positions[t[k] as usize * 3 + a] as f64));
+                let x = cr3(d3(p[1], p[0]), d3(p[2], p[0]));
+                let l = dt3(x, x).sqrt();
+                let longest = [(0, 1), (1, 2), (2, 0)].iter().map(|&(a, b)| dt3(d3(p[a], p[b]), d3(p[a], p[b])).sqrt()).fold(0.0, f64::max);
+                if p.iter().any(|v| v[1] >= above) && l > 1e-6 && l / longest < 0.3 {
+                    thin += longest / 2.0; // two triangles a strip
+                }
+            }
+        }
+        (close_faces(meshes, above).iter().map(|f| f.3).sum(), thin)
+    }
+
+    #[test]
+    fn tower_layers_at_risk_over_all_tower_records() {
+        eo_data::groundscale::pin(1.0);
+        let paths = eo_data::DataPaths::discover().unwrap();
+        let g = eo_data::ElevationGrid::load(&paths).unwrap();
+        let (all, _) = build_all(&paths.repo_root, &|x, z| g.sample(x, z)).unwrap();
+        let (mut towers, mut layered, mut thin) = (0, Vec::new(), Vec::new());
+        let (mut after, mut left) = (0, 0.0);
+        for lm in &all {
+            if lm.box_max[1] - lm.box_min[1] < 60.0 {
+                continue;
+            }
+            towers += 1;
+            let near: Vec<_> = lm.draws.iter().filter(|d| !matches!(d.role, crate::set::Role::Far)).map(|d| &d.mesh).collect();
+            let (c, t) = measure(&near, lm.box_min[1] as f64 + 40.0);
+            let mut fixed = lm.clone();
+            separate_layers(&mut fixed);
+            let near: Vec<_> = fixed.draws.iter().filter(|d| !matches!(d.role, crate::set::Role::Far)).map(|d| &d.mesh).collect();
+            let (c2, _) = measure(&near, lm.box_min[1] as f64 + 40.0);
+            if c2 > 2.0 {
+                after += 1;
+                left += c2;
+            }
+            if c > 2.0 {
+                layered.push((lm.id.clone(), c.round()));
+            }
+            if t > 100.0 {
+                thin.push((lm.id.clone(), t.round()));
+            }
+        }
+        println!("AUDIT skyline towers over 60 m: {towers}; unlike surfaces within 5 mm: {} {layered:?}; over 100 m of members under 0.3 m: {} {thin:?}", layered.len(), thin.len());
+        println!("AUDIT with --true-layers: {after} towers left, {left:.0} m2");
+        let (mut towers_left, mut before, mut remain) = (0, 0.0, 0.0);
+        for lm in &all {
+            if lm.box_max[1] - lm.box_min[1] < 60.0 {
+                continue;
+            }
+            let above = lm.box_min[1] as f64 + 40.0;
+            let mut cut = lm.clone();
+            split_thin(&mut cut);
+            let near = |l: &Landmark| l.draws.iter().filter(|d| !matches!(d.role, crate::set::Role::Far) && !d.key.ends_with("-fine")).map(|d| d.mesh.clone()).collect::<Vec<_>>();
+            let (a, b) = (near(lm), near(&cut));
+            let (_, ta) = measure(&a.iter().collect::<Vec<_>>(), above);
+            let (_, tb) = measure(&b.iter().collect::<Vec<_>>(), above);
+            before += ta;
+            remain += tb;
+            towers_left += usize::from(tb > 100.0);
+        }
+        println!("AUDIT with --thin-fade: thin edge {before:.0} m before, {remain:.0} m after, {towers_left} towers over 100 m");
+        let js = crate::data::LandmarksJs::get();
+        for id in crate::towers::BUILDING_IDS {
+            let entry = &js.registry[id];
+            let ground = entry.ground.sampled(&|_, _| Some(0.0));
+            let o = crate::towers2::build_opened(id, &js.buildings[id], &ground, false).unwrap();
+            let near: Vec<_> = o.groups.iter().map(|(_, m)| m).collect();
+            let (c, t) = measure(&near, 40.0);
+            println!("AUDIT {id}: close {c:.0} m2, thin {t:.0} m");
+            if id == "salesforce-tower" {
+                let o = crate::towers3::salesforce4_mesh(&js.buildings[id], &ground, false, true);
+                let near: Vec<_> = o.groups.iter().map(|(_, m)| m).collect();
+                let (c, t) = measure(&near, 40.0);
+                println!("AUDIT {id} with --true-crowns: close {c:.0} m2, thin {t:.0} m");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod thin_part_tests {
+    #[test]
+    fn a_rod_is_a_thin_member_and_a_beam_keeps_its_narrow_faces() {
+        let mut m = crate::geometry::MeshArrays::new("t");
+        // a 0.1 m rod and a 0.1 x 2 m fin, 10 m tall
+        for (x, w, d) in [(0.0, 0.1, 0.1), (5.0, 0.1, 2.0)] {
+            m.box_(x, 0.0, 0.0, 10.0, w, d, 0.0, [0.5; 3], crate::geometry::Faces { top: false, bottom: false });
+        }
+        let f = m.freeze();
+        let thin = super::thin_parts(&f);
+        assert_eq!(thin.iter().filter(|&&t| t).count(), 8, "{thin:?}");
+        assert!(thin[..8].iter().all(|&t| t));
     }
 }

@@ -314,6 +314,98 @@ fn verify_shared_traffic(h: Harness) {
     assert!(compared.0 > 100 && compared.1 > 100, "too few shared entities compared: {compared:?}");
 }
 
+/// Compare the identities the two clients would draw, including the
+/// named cast flag. Store each birth once, regardless of frame count.
+fn shared_births(a: &NetClient, b: &NetClient) -> HashMap<u32, bool> {
+    let start = Instant::now();
+    let mut births = HashMap::new();
+    let mut by_id = HashMap::new();
+    let mut ticks = 0;
+    let mut last_tick = 0;
+    while start.elapsed() < Duration::from_secs(8) {
+        std::thread::sleep(Duration::from_millis(6));
+        let Some(view) = a.view(Instant::now()) else { continue };
+        let tick = view.b.header.tick;
+        if tick <= last_tick { continue }
+        let Some(other) = b.view_at(tick as f64) else { continue };
+        if other.a.header.tick != tick { continue }
+        let peer = net_id(CLASS_PLAYER, b.player_id());
+        if !view.b.entities.iter().any(|e| e.0 == peer) { continue }
+        last_tick = tick;
+        ticks += 1;
+        let theirs: HashMap<_, _> = other.a.entities.iter().copied().collect();
+        let mut seen = std::collections::HashSet::new();
+        for &(id, state) in view.b.entities.iter() {
+            if class_of(id) != CLASS_WALKER { continue }
+            let Some(other_state) = theirs.get(&id) else { continue };
+            let left = eo_net::snapshot::show(id, &state);
+            let right = eo_net::snapshot::show(id, other_state);
+            let birth = left.walker_look.expect("missing recipe origin");
+            assert_eq!(right.walker_look, Some(birth));
+            assert_eq!(left.cast_page, right.cast_page);
+            assert!(seen.insert(birth), "duplicate birth {birth:#x} at tick {tick}");
+            if let Some(old) = by_id.insert(id, birth) {
+                assert_eq!(old, birth, "a walker changed identity");
+            }
+            if let Some(old) = births.insert(birth, left.cast_page) {
+                assert_eq!(old, left.cast_page);
+            }
+        }
+        if ticks >= 20 && births.len() >= 10 && births.values().any(|&cast| cast) {
+            break;
+        }
+    }
+    println!("{ticks} common ticks, {} unique births, {} cast", births.len(), births.values().filter(|&&cast| cast).count());
+    assert!(ticks >= 20 && births.len() >= 10 && births.values().any(|&cast| cast));
+    births
+}
+
+#[test]
+fn resident_origins_survive_rejoin_and_reversed_join_order() {
+    let mut sessions = Vec::new();
+    println!("protocol {}", eo_net::proto::PROTOCOL_VERSION);
+    for (first, second) in [("ada", "bo"), ("bo", "ada")] {
+        let h = Harness::with_config(ServerConfig { resident_origins: true, ..Default::default() });
+        let join = |name: &str| {
+            let client = NetClient::connect(ClientConfig::new(h.addr, &format!("dev:{name}"))).unwrap();
+            let start = Instant::now();
+            while client.view(Instant::now()).is_none() {
+                assert!(start.elapsed() < Duration::from_secs(10), "no snapshot for {name}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            client
+        };
+        let a = join(first);
+        let mut b = join(second);
+        println!("joined {first} then {second}");
+        let before = shared_births(&a, &b);
+        b.disconnect();
+        let b = join(second);
+        println!("rejoined {second}");
+        let after = shared_births(&a, &b);
+        drop((a, b));
+        h.stop();
+        let common = before.iter().filter(|(birth, _)| after.contains_key(birth)).count();
+        println!("rejoin overlap {common}");
+        assert!(common >= 10);
+        for (birth, cast) in &before {
+            if let Some(role) = after.get(birth) {
+                assert_eq!(role, cast);
+            }
+        }
+        sessions.push(before);
+    }
+    let mut matched = 0;
+    for (birth, cast) in &sessions[0] {
+        if let Some(role) = sessions[1].get(birth) {
+            assert_eq!(role, cast);
+            matched += 1;
+        }
+    }
+    println!("restart overlap {matched}");
+    assert!(matched >= 10);
+}
+
 /// a client on another ground plan (street size) is refused at
 /// its request, before the server keeps anything for it; one on the server's
 /// own is challenged as usual.
@@ -398,7 +490,7 @@ fn a_client_with_other_structures_is_refused() {
 #[test]
 fn friends_share_names_emotes_the_sky_and_a_fast_trip() {
     use eo_net::presence::{Emote, unpack_anim, viewpoints};
-    use eo_net::proto::{TravelReply, TravelResult, msg, read_roster};
+    use eo_net::proto::{TravelReply, TravelResult, TravelTarget, msg, read_roster};
     let h = Harness::start();
     let a_spawn = *SPAWN;
     let b_spawn = [SPAWN[0] + 5.0, SPAWN[1] + 1.0, -1.5708];
@@ -429,6 +521,8 @@ fn friends_share_names_emotes_the_sky_and_a_fast_trip() {
     let replies: Vec<TravelReply> = b.reliable.iter().filter_map(|m| TravelReply::read(m)).collect();
     assert!(replies.iter().any(|r| r.result == TravelResult::Unknown), "an unknown viewpoint is refused: {replies:?}");
     let ok = replies.iter().find(|r| r.result == TravelResult::Accepted).expect("the trip to Coit Tower is accepted");
+    let targets: Vec<_> = b.reliable.iter().filter_map(|m| TravelTarget::read(m)).collect();
+    assert_eq!(targets, [TravelTarget { viewpoint: coit, arrival: ok.arrival }]);
     let feet = b.pred.as_ref().unwrap().player.character.feet();
     let d = (feet.x - ok.arrival[0] as f64).hypot(feet.z - ok.arrival[1] as f64);
     assert!(d < 0.5, "bo stands {d:.2} m from the arrival point, due {}, received {:?}, own {:?}, applied {}, link {:?}",
@@ -446,6 +540,9 @@ fn friends_share_names_emotes_the_sky_and_a_fast_trip() {
     assert!(apart > 0.8 && apart < 12.0, "the two arrive {apart:.2} m apart");
     // The emote ended with the trip, and no input was lost on the way.
     assert_eq!(unpack_anim(e.1.anim).0, Emote::None);
+    for player in [&a, &b] {
+        assert_eq!(player.net.status().reconnects, 0, "fast travel must keep both players connected");
+    }
     let st = h.stop();
     println!("presence: names, a wave, one sky, a trip of {:.0} m; server {st}", (feet.x - b_spawn[0]).hypot(feet.z - b_spawn[1]));
 }

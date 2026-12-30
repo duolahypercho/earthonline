@@ -20,14 +20,18 @@ fn source_wet_streak_gpu_respects_visible_lamp_power_and_atlas_coverage() {
 @group(0) @binding(2) var lk_shadow_cmp: sampler_comparison;
 @group(0) @binding(3) var lk_ao: texture_2d<f32>;
 var<private> lx_light_shadow_table: array<vec4f, 6>;
-struct Rig { lights: vec4u, night: vec4f, eye: vec4f, cluster: vec4f, res: vec4f }
+struct Rig { lights: vec4u, night: vec4f, eye: vec4f, cluster: vec4f, res: vec4f, more2: vec4f }
 var<private> skyu: Rig;
-var<private> sky_clusters: array<u32, 35>;
+var<private> sky_clusters: array<u32, 67>;
 var<private> sky_lights: array<SkyLight, 1>;
-const SKY_CLUSTER_CAP = 32u;
+const SKY_CLUSTER_CAP = 64u;
 const LK_PI = 3.14159265359;
 const SF_PHOTOREAL = true;
 const SF_WET_OPTICS = true;
+const SF_STANDING_WATER = false;
+const TRUE_SOURCES = false;
+const SKY_TRUE_STREAK_ALPHA = 0.05;
+fn sky_film_cover(w: f32) -> f32 { return w; }
 const SKY_W2_FULL = false;
 const SKY_WR_FULL = false;
 const SKY_W2_RING_LOBE = vec2f(0.);
@@ -51,6 +55,8 @@ const NT_SIGNAL_V = 1.;
 const NT_SIGNAL_H = 1.;
 fn nt_lobe(l: vec3f, d: vec3f, a: f32, b: f32) -> f32 { return 0.; }
 fn sf_rear_lamp_shape(l: vec3f, d: vec3f) -> f32 { return 0.; }
+// (only with TRUE_SOURCES, off here; head_lamp.rs has its own tests)
+fn sf_head_lamp_shape(l: vec3f, d: vec3f) -> f32 { return 0.; }
 "#;
         src += crate::light_shadow::use_wgsl(atlas).split_once("fn ls_led(").unwrap().0;
         for line in sky.lines().filter(|s| [
@@ -91,7 +97,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     skyu.res = vec4f(vec2f(textureDimensions(lk_ao)),0.,0.);
     skyu.lights = vec4u(1u);
     skyu.night = vec4f(select(0.,1.,i==10u));
-    sky_clusters[33] = 1u;
+    sky_clusters[65] = 1u;
     var li: SkyLight;
     li.pos = vec3f(0.,3.,4.);
     li.dir = vec3f(0.,-0.6,-0.8);

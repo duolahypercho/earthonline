@@ -114,6 +114,12 @@ fn lf_feed(@builtin(global_invocation_id) gid: vec3<u32>) {
     let e = rc_sample_irradiance(c.xyz + lf.cam.xyz, n, normalize(-c.xyz));
     let w = clamp(e.a, 0.0, 1.0) * lf.params.x;
     // lf-proof: lf_record(hp, c.w, e.a, w);
+// sf:INTERIOR_VOLUMES_ALL+
+    if (TRUE_SOURCES && rt_iv_eval(c.xyz + lf.cam.xyz).seal_sky > 0.5) {
+        textureStore(lf_ao_out, hp, lf_inside(c.xyz + lf.cam.xyz, n, e, src.a));
+        return;
+    }
+// sf:end
     if (w <= 0.0) {
         textureStore(lf_ao_out, hp, src);
         return;
@@ -123,4 +129,22 @@ fn lf_feed(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vis = select(1.0, clamp(lk_luma(e.rgb) / max(lo, 1e-6), 0.0, 1.0), lo > 1e-6);
     let bounce = max(e.rgb - eo * vis, vec3<f32>(0.0)) * (src.a / LK_PI);
     textureStore(lf_ao_out, hp, vec4<f32>(mix(src.rgb, bounce, w), mix(src.a, src.a * vis, w)));
+}
+
+// (`--true-sources`) A surface in a room takes the cache's light and nothing from the sky. `e` is
+// already the valid probes' own, the finer grid before the coarser. Where no probe is known, one
+// short ray along the normal asks the surface it meets; a ray that meets none brings nothing.
+// The alpha, the share of open sky, is zero.
+fn lf_inside(world: vec3<f32>, n: vec3<f32>, e: vec4<f32>, open: f32) -> vec4<f32> {
+    var light = e.rgb;
+    if (!(e.a > 0.0)) {
+        light = vec3<f32>(0.0);
+        let start = world + n * 0.02;
+        let h = rt_hit(start, n, 0.0, 4.0);
+        if (h.hit) {
+            let far = rc_sample_irradiance(start + n * h.t + h.n * 0.02, h.n, -n);
+            if (far.a > 0.0) { light = h.albedo * far.rgb; }
+        }
+    }
+    return vec4<f32>(max(light, vec3<f32>(0.0)) * (open / LK_PI), 0.0);
 }

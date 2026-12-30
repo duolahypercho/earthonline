@@ -1,5 +1,5 @@
 {
- "version": "front-garage_door-v1",
+ "version": "front-garage_door-v2",
  "title": "garage_door",
  "author": "this project",
  "page": "not published: original model",
@@ -12,12 +12,12 @@
  "pivotAnchor": "floor centre; the face of the leaf is at z = 0 in GLB, trim stands 45 mm proud (+Z)",
  "assets": {
   "garage_door_lod1": {
-   "path": "external/household-items/garage_door/garage_door_lod1.glb",
-   "sha256": "68358500a584ef97a9b12cb690b549c647957dc5b9cc7ba3331574061199a384",
-   "bytes": 1681748,
-   "triangles": 4176,
-   "sourceSha256": "68358500a584ef97a9b12cb690b549c647957dc5b9cc7ba3331574061199a384",
-   "sourceBytes": 1681748
+   "path": "external/household-items/garage_door/garage_door_lod1-8b323406.glb",
+   "sha256": "8b32340667f42e627cf37dc25eae2c3e58c3f64abb271b2ca2086ce0b5f1ea8a",
+   "bytes": 1788688,
+   "triangles": 3736,
+   "sourceSha256": "8b32340667f42e627cf37dc25eae2c3e58c3f64abb271b2ca2086ce0b5f1ea8a",
+   "sourceBytes": 1788688
   }
  },
  "sourceFiles": [
@@ -212,8 +212,10 @@
  "sourceFilesChecked": true,
  "generator": {
   "scripts": {
-   "lib.py": "f0f3e4f2c18a97ac5867173007f457ccd0d9a23b749724197f37ba087592f8db",
-   "door.py": "62d31027ef34a73923cf4e070a2f50d4a0fb09ef1b13bc6a54b89ba22c175848"
+   "lib.py": "eb2d62efce779327b67a136c2d4cdd203e776eba3c7c2e47d58a861c8f09b3d4",
+   "common.py": "2afee0aed3f34811ac2dc62ca90c9f5875b13ca3f5a934f6369d631f91f3ce78",
+   "ao.py": "3410423039ac99ea9e37c9ccd6717719ca6b9c0f5244fa68398439876dc2b665",
+   "door.py": "be760236a935bac0e8964327215471a9a0e95f7387b65046d00c285ab4bad135"
   }
  },
  "original": {

@@ -285,7 +285,7 @@ fn fb_night(object: u32, cell: vec2<i32>, cov: f32, office: bool, a: f32) -> vec
             }
             let mean_col = select(vec3<f32>(1.00, 0.84, 0.66), vec3<f32>(0.78, 0.92, 1.12), bld_t < 0.45);
             let level = mix(0.32 + 0.78 * fb_h(object, vec2<i32>(run_id, cell.y), 10u), 0.62, a_run) * 0.72;
-            return mix(col, mean_col, a_run) * (cov * k * level * skyu.bloom_w2.z * 25.0 / LK_PI * dusk);
+            return mix(col, mean_col, a_run) * (cov * k * level * skyu.bloom_w2.z * 25.0 / LK_PI * dusk) * (1.0 - look.sources.x);
         }
 // sf:end
         // whole floors lit by the office share, a few late windows on a dark floor.
@@ -310,7 +310,7 @@ fn fb_night(object: u32, cell: vec2<i32>, cov: f32, office: bool, a: f32) -> vec
 // sf:end
     let k = mix(lit, occ, a);
     let level = mix(0.6 + 0.8 * fb_h(object, cell, 10u), 1.0, a);
-    return mix(col, mean_col, a) * (cov * k * level * skyu.bloom_w2.z * 25.0 / LK_PI * dusk);
+    return mix(col, mean_col, a) * (cov * k * level * skyu.bloom_w2.z * 25.0 / LK_PI * dusk) * (1.0 - look.sources.x);
 }
 
 // Draw the facade on a far box's wall or roof. `n` faces the camera, `du`
@@ -622,6 +622,11 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
     // The street's canyon: the lowest storeys see less sky.
     (*s).ao = (*s).ao * mix(0.78, 1.0, smoothstep(0.0, 12.0, y));
     var emit = fb_night(in.object, cell, cov, office && cls != FB_ROW_BAYS, a);
+    if (WL_ON && look.rooms_env.x > 0.0 && sky_on(skyu.flags.x, SKY_LIGHTS) && cov > 0.0 && frame.copy_step.z < 0.5) {
+        // (`--window-rule`) the far box's windows by the one rule
+        let wl_w = wl_window(objects[in.object].lod_group, (*s).n, in.world, fract(in.world.y / WL_STOREY_M), office, look.rooms_env, look.rooms_work);
+        emit = wl_w.light * (wl_w.on * cov * skyu.bloom_w2.z * 25.0 / LK_PI * look.rooms_env.x);
+    }
     if (SF_PHOTOREAL && cov > 0.01 && look.rooms_env.x > 0.0 && sky_on(skyu.flags.x, SKY_LIGHTS)) {
         // Subtle ceiling-to-sill interior luminance gradient + partial horizontal/vertical blinds
         // on distant night tower panes (card6 Pin 6) so lit windows read as occupied office floors
@@ -720,6 +725,9 @@ fn fb_apply(s: ptr<function, Surface>, in: VOut, n: vec3<f32>, v: vec3<f32>, dpx
             op_rough = min(op_rough, 0.24);
             aaa_metal = max(aaa_metal, 0.72);
             aaa_f0 = clamp(max(aaa_f0 * 1.75, vec3<f32>(0.26, 0.30, 0.34)), vec3<f32>(0.14), vec3<f32>(0.44));
+            if (TG_ON) {
+                aaa_f0 = min(aaa_f0, vec3<f32>(TG_COATED));
+            }
         } else if (wall_top > 12.0) {
             let plinth_fb = 1.0 - smoothstep(4.0, 9.0, y);
             op_rough = mix(op_rough, 0.34, plinth_fb * 0.65);

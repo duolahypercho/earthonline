@@ -91,6 +91,11 @@ impl Lamp {
         self.colour.map(|c| c * self.radiance * self.calibration)
     }
 
+    /// The lamp's middle in parcel units.
+    pub(super) fn centre(&self) -> [f32; 3] {
+        self.new_centre
+    }
+
     pub(super) fn camera(&self, house: &House) -> (Vec3, f32) {
         let [x, y, z] = self.new_centre;
         (

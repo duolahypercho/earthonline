@@ -186,6 +186,15 @@ impl SceneLight {
         eo_look::phys::lux_per_unit()
     }
 
+    /// Scene units a lamp's lux has at this sun, over the daylight's: 1 while the sun is up,
+    /// the night rig's scale at night (some 1,600; eo-sky `emitter_units_per_lux`, what
+    /// sky.rs gives a room's lamps). `cd_per_unit` is the daylight's, so a lamp-lit face at
+    /// night is `luminance / this` cd/m2.
+    pub fn lamp_unit_over_day(sun_alt_deg: f64) -> f64 {
+        let night = eo_sky::night_photometry::lamp_units_per_lux(sun_alt_deg);
+        eo_sky::night_photometry::emitter_units_per_lux(night, eo_sky::night::lamps_on(sun_alt_deg)) * eo_sky::photometry::lux_per_unit()
+    }
+
     /// Write a PFM (little-endian float RGB, rows bottom to top as the format
     /// asks) in cd/m2.
     pub fn write_pfm(&self, path: &std::path::Path) -> anyhow::Result<()> {
@@ -217,6 +226,7 @@ impl SceneLight {
         // inverted, no compensation): mid grey (cd/m2) = 0.6 x 0.18 x k / exposure, EV100 = log2(L S / K).
         let ev100_of = |e: f64| if e > 0.0 { Some(((0.6 * 0.18 * k / e) * 100.0 / eo_look::phys::METER_K).log2()) } else { None };
         let gain = self.cam_state.map(|s| s[1] as f64).filter(|g| g.is_finite() && *g > 0.0);
+        let lamp = Self::lamp_unit_over_day(self.sun_alt_deg);
         serde_json::json!({
             "switch": SWITCH,
             "file": "the .scene.pfm beside this record: linear RGB in cd/m2 (renderer radiance x cd_per_unit), rows bottom to top (PFM)",
@@ -234,6 +244,9 @@ impl SceneLight {
                 "k_shadow": s[5], "k_high": s[6], "lo": s[7],
             })),
             "frames_noted": self.frames_noted,
+            // lamp-lit faces in cd/m2: the night frame counts a lamp's lux `lamp_unit_over_day` times
+            "lamp_unit_over_day": lamp,
+            "luminance_cd_m2_by_lamps": { "p50": pct(0.5) / lamp, "p90": pct(0.9) / lamp, "p99": pct(0.99) / lamp },
             "luminance_cd_m2": { "p01": pct(0.01), "p10": pct(0.10), "p50": pct(0.5), "p90": pct(0.9), "p99": pct(0.99), "n": lum.len() },
         })
     }
@@ -249,6 +262,24 @@ mod tests {
         assert!(!in_args(&s(&["--play-look"])));
         assert!(in_args(&s(&["--play-look", SWITCH])));
         assert!(!in_args(&s(&[SWITCH, "--no-scene-light-capture"])));
+    }
+
+    /// A lamp of `c` candela over a floor `d` m under it gives the same lux by day and by
+    /// night: its scene units differ by the frame's own unit, which the record takes out.
+    #[test]
+    fn scene_light_lamps_give_the_same_lux_by_day_and_night() {
+        let (c, d) = (127.0, 2.6);
+        let lux = |alt: f64| {
+            let night = eo_sky::night_photometry::lamp_units_per_lux(alt);
+            let units = c * eo_sky::night_photometry::emitter_units_per_lux(night, eo_sky::night::lamps_on(alt)) / (d * d);
+            units * eo_sky::photometry::lux_per_unit() / SceneLight::lamp_unit_over_day(alt)
+        };
+        for alt in [60.0, 10.0, 2.0, -5.0, -17.0] {
+            assert!((lux(alt) - c / (d * d)).abs() < 1e-6 * c, "{alt}: {} lx", lux(alt));
+        }
+        // by day the daylight's own unit; at night three orders over it
+        assert!((SceneLight::lamp_unit_over_day(60.0) - 1.0).abs() < 1e-9);
+        assert!((1000.0..2500.0).contains(&SceneLight::lamp_unit_over_day(-17.0)));
     }
 
     #[test]

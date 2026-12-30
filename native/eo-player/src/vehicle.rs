@@ -495,6 +495,14 @@ impl Vehicle {
         }
     }
 
+    /// The car already under way at `speed_mps` along its nose (a clip's `speed_kmh`).
+    pub fn launch(&self, world: &mut CollisionWorld, speed_mps: f64) {
+        let (_, r) = self.pose(world);
+        let v = r * DVec3::Z * speed_mps;
+        let b = &mut world.physics.bodies[self.body];
+        b.set_linvel(Vector::new(v.x as f32, v.y as f32, v.z as f32), true);
+    }
+
     pub fn pose(&self, world: &CollisionWorld) -> (DVec3, DQuat) {
         let b = &world.physics.bodies[self.body];
         let p = b.translation();

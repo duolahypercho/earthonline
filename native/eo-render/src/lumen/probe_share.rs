@@ -7,6 +7,7 @@
 //! and ray origins once, into threadgroup memory, and the receivers read those.
 //! The values are the same ones, so every output keeps its bits.
 
+use crate::room_edge_light::FACED;
 use crate::rt_waves::swap;
 
 /// `lp_select`'s reading of one probe, and what it becomes.
@@ -23,6 +24,7 @@ const SELECT_SHARED: &str = "        let kept = lg_probe[lg_index(stencil.tile[i
             valid[i] = 1.;
         }
 ";
+const FACED_SHARED: &str = "            valid[i] = max(pow(max(dot(lg_face[lg_index(stencil.tile[i])].xyz, normal), 0.), 4.), 1e-6);\n";
 /// `lp_supported`'s ray to one probe.
 const RAY: &str = "        let normal = normalize(textureLoad(rt_gb_n, p, 0).xyz * 2. - 1.);
         let q = rt_pos(p).xyz;
@@ -81,11 +83,20 @@ fn lg_prepare(gid: vec2u) {
 /// reading it, so its pipeline does not zero that memory first.
 pub(crate) fn source(listing: &str) -> String {
     let mut s = listing.to_owned();
-    swap(&mut s, SELECT, SELECT_SHARED);
+    let mut shared = SHARED.to_owned();
+    if s.contains(FACED) {
+        // (`--room-edge-light`) the probe's facing too, kept with its position
+        const VALID: &str = "            valid[i] = 1.;\n";
+        swap(&mut s, &SELECT.replace(VALID, FACED), &SELECT_SHARED.replace(VALID, FACED_SHARED));
+        swap(&mut shared, "var<private> lg_first", "var<workgroup> lg_face: array<vec4f, 9>;\nvar<private> lg_first");
+        swap(&mut shared, "    }\n    workgroupBarrier();", "        lg_face[lane] = vec4f(normalize(gn.xyz * 2. - 1.), 0.);\n    }\n    workgroupBarrier();");
+    } else {
+        swap(&mut s, SELECT, SELECT_SHARED);
+    }
     swap(&mut s, RAY, RAY_SHARED);
     swap(&mut s, TEXEL, TEXEL_SHARED);
     swap(&mut s, PREPARE, "    lg_prepare(gid.xy);\n");
-    s.push_str(SHARED);
+    s.push_str(&shared);
     crate::rt_gi::lumen::jitter::appended(s)
 }
 

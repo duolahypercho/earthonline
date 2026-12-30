@@ -1,0 +1,27 @@
+{
+ "schema": "eo-material-records/1",
+ "set": "rail-levels",
+ "about": "Trains, not car paint: the fixed levels the rail's own lighting is brought to inside a station (--interior-light). They stand for light and are INTERIORS' to replace under --true-sources.",
+ "records": [
+  {
+   "id": "rail/light/station-levels",
+   "master": "emissive",
+   "note": "The share of the rail path's own light kept inside a station's hall and a car's saloon there",
+   "params": {
+    "hall_level": {"value": 0.2, "wgsl": "AG_RAIL_HALL_LEVEL", "source": "estimate: the station round the train is lit at about a fifth of the rail path's level"},
+    "cabin_level": {"value": 0.32, "wgsl": "AG_RAIL_CABIN_LEVEL", "source": "estimate: a saloon behind its own lamps stays somewhat brighter than its hall"}
+   }
+  },
+  {
+   "id": "rail/light/lamp-faces",
+   "master": "emissive",
+   "note": "Under --true-sources, below ground: what a train's lamp face, sign or screen sends out (commit 5f25a5602)",
+   "params": {
+    "units_per_cd": {"value": 6.2e-5, "wgsl": "AG_UNITS_PER_CD", "source": "engine scale, not a measurement: 1 / lux_per_unit, the station lamps' and lit faces' own (room_base units_per_nit); 0.028 made every face 451 times its lamps"},
+    "saloon_nits": {"value": 1030.0, "unit": "cd/m2", "wgsl": "AG_SALOON_NITS", "source": "computed: L = flux / (pi area) = 12 x 1800 lm / (pi x 6.65 m2) = 1034, rounded; the lamp count, lumens and diffuser area are estimates, not published figures"},
+    "headlamp_nits": {"value": 60000.0, "unit": "cd/m2", "wgsl": "AG_HEADLAMP_NITS", "source": "computed from estimates: 20,000 cd dipped to 0.3 in a station over 0.1 m2 of lens; none of the three is a published figure"},
+    "sign_nits": {"value": 300.0, "unit": "cd/m2", "wgsl": "AG_SIGN_NITS", "source": "estimate: the lit pixels of a destination sign or screen"}
+   }
+  }
+ ]
+}

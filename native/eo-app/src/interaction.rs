@@ -161,6 +161,26 @@ pub fn controlled_car(
     }
 }
 
+/// Bind the tap to this mount until the next simulation tick. A failed
+/// recheck must never substitute a nearer car.
+pub(crate) fn select_mount(
+    focused: Option<Target>,
+    player: &mut Player,
+    access: &mut crate::car_access::CarAccess,
+    entry: bool,
+) -> bool {
+    let mount = match focused {
+        Some(Target::Mount(mount)) => mount,
+        Some(Target::Part(i, k)) if entry => {
+            access.selected_part = Some((i, k));
+            MountTarget::Car(i)
+        }
+        _ => return false,
+    };
+    player.mount_target = Some(mount);
+    true
+}
+
 #[derive(Default)]
 pub(crate) struct Selection {
     pub target: Option<Target>,
@@ -264,22 +284,21 @@ impl<'a> Focus<'a> {
         hit: Option<f64>,
         label: impl FnOnce() -> String,
     ) {
-        let uv = project(self.projection, at - self.eye);
-        if self.spatial && uv.is_none() {
+        // Changing the label layout must not keep a hold armed behind the camera.
+        let Some(uv) = project(self.projection, at - self.eye) else {
             return;
-        }
-        let uv = uv.unwrap_or([-1., -1.]);
+        };
         let miss = ((uv[0] - 0.5) * self.aspect).hypot(uv[1] - 0.5);
         let radius = match target {
             Target::Mount(_) | Target::Traffic(_) | Target::Bus(..) | Target::Occupied(_) => 0.31,
             Target::Bench | Target::Bed | Target::Lift | Target::Person(_) => 0.25,
             _ => 0.18,
         };
-        let aimed = !self.spatial || hit.is_some() || miss <= radius;
+        let aimed = hit.is_some() || miss <= radius;
         if !aimed && matches!(hint, Hint::Direct) {
             return;
         }
-        if !self.clear(self.hand, at) || (self.spatial && !self.clear(self.eye, at)) {
+        if !self.clear(self.hand, at) || !self.clear(self.eye, at) {
             return;
         }
         self.candidates.push(Candidate {
@@ -344,6 +363,78 @@ impl<'a> Focus<'a> {
         } else {
             Some(prompt)
         }
+    }
+
+    /// Resolve only actions that the player can perform now. The winning
+    /// identity and the prompt travel together to input and to the HUD.
+    pub fn resolve(
+        mut self,
+        player: &Player,
+        house: Option<&crate::house_interact::HouseInteraction>,
+        station: Option<&crate::subway_life::SubwayLife>,
+        offer: impl FnOnce(&mut Self) -> Option<(String, String)>,
+    ) -> Selection {
+        if player.mode != eo_player::Mode::OnFoot || player.aboard.is_some() {
+            return Selection::default();
+        }
+        if house.is_some_and(|h| h.is_seated()) {
+            return Selection {
+                target: Some(Target::House(InteractTarget::StandUp)),
+                prompt: Some(("F".into(), "Stand up".into())),
+                ..Default::default()
+            };
+        }
+        if player.riding() {
+            return Selection {
+                target: Some(Target::Ride),
+                prompt: player
+                    .walk_in_prompt(self.world)
+                    .map(|p| ("F".into(), p.into())),
+                ..Default::default()
+            };
+        }
+        if station.is_some_and(|s| s.bench_sit_phase() == crate::subway_life::BenchSitPhase::Seated)
+        {
+            return Selection {
+                target: Some(Target::Bench),
+                prompt: Some(("F".into(), "Stand up".into())),
+                ..Default::default()
+            };
+        }
+        if let Some(prompt) = self.lifts(player) {
+            return Selection {
+                target: Some(Target::Lift),
+                prompt: Some(prompt),
+                ..Default::default()
+            };
+        }
+        if let Some(station) = station
+            && let Some((key, label)) = station.hud_prompt()
+        {
+            if let Some((target, at)) = station.prompt_anchor() {
+                if target == Target::Bench {
+                    self.offer(target, at, Hint::Discover, || "Sit".into());
+                } else {
+                    self.offer_control(target, at, Hint::Discover, &key, None, || label);
+                }
+            } else {
+                return Selection {
+                    prompt: Some((key, label)),
+                    ..Default::default()
+                };
+            }
+        }
+        // A status message that replaces a prompt must also remove its target.
+        if let Some(message) = house
+            .and_then(|h| h.feedback())
+            .or_else(|| offer(&mut self))
+        {
+            return Selection {
+                prompt: Some(message),
+                ..Default::default()
+            };
+        }
+        self.finish()
     }
 
     pub fn finish(mut self) -> Selection {
@@ -668,5 +759,145 @@ mod tests {
         assert_eq!(pick(-2., -1.2), Some(traffic));
         assert_eq!(pick(-1., -1.5), Some(own));
         assert_eq!(pick(0.9, -1.5), Some(traffic));
+    }
+
+    #[test]
+    fn interaction_action_and_prompt_use_one_target_in_both_presentations() {
+        for spatial in [false, true] {
+            let (mut world, mut player, mut cam) = scene();
+            player.spawn_vehicle(&mut world, -1.75, 0., 0.);
+            let id = player.spawn_vehicle(&mut world, 2.4, 0., 0.);
+            cam.yaw = std::f32::consts::FRAC_PI_2;
+            let mut state = Interaction::default();
+            let mut access = crate::car_access::CarAccess::default();
+            let mut focus = Focus::new(&cam, &player, &world);
+            focus.spatial = spatial;
+            let mut shown = focus.resolve(&player, None, None, |focus| {
+                focus.mounts(&player, &access, |_| true);
+                None
+            });
+            state.present(&mut shown, "E", HOLD_SECONDS);
+            assert_eq!(shown.prompt, Some(("E".into(), "Enter".into())));
+            assert_eq!(shown.hints.anchor.is_some(), spatial);
+            assert_eq!(shown.target, Some(Target::Mount(MountTarget::Car(id))));
+            let tap = state.input(true, false, 0., HOLD_SECONDS);
+            assert!(select_mount(tap, &mut player, &mut access, true));
+            assert_eq!(controlled_car(shown.target, &player, &world), Some(id));
+            player.advance(
+                &mut world,
+                &StepInput {
+                    vehicle_toggle: true,
+                    ..Default::default()
+                },
+                0.,
+            );
+            player.advance(&mut world, &StepInput::default(), 0.02);
+            assert_eq!(player.mode, Mode::Driving(id));
+        }
+    }
+
+    #[test]
+    fn interaction_status_consumes_a_hold_without_exposing_a_hidden_target() {
+        let (world, player, cam) = scene();
+        let mut state = Interaction::default();
+        let target = Target::Traffic(47);
+        present(&mut state, target);
+        assert_eq!(state.input(true, true, 0., HOLD_SECONDS), None);
+        let mut focus = Focus::new(&cam, &player, &world);
+        focus.enable_spatial();
+        let mut shown = focus.resolve(&player, None, None, |f| {
+            f.offer(target, DVec3::new(0., 1.1, -1.), Hint::Direct, || {
+                "steal car".into()
+            });
+            Some(("!".into(), "Locked".into()))
+        });
+        state.present(&mut shown, "F", HOLD_SECONDS);
+        assert_eq!(shown.prompt, Some(("!".into(), "Locked".into())));
+        assert_eq!(shown.target, None);
+        assert_eq!(shown.hints, InteractionHints::default());
+        assert_eq!(state.input(true, true, 0., HOLD_SECONDS), None);
+        present(&mut state, target);
+        assert_eq!(
+            state.input(false, true, HOLD_SECONDS * 2., HOLD_SECONDS),
+            None
+        );
+    }
+
+    #[test]
+    fn interaction_rejects_a_stale_mount_even_with_another_in_reach() {
+        let (mut world, mut player, mut cam) = scene();
+        player.spawn_vehicle(&mut world, -1.75, 0., 0.);
+        let id = player.spawn_vehicle(&mut world, 2.4, 0., 0.);
+        cam.yaw = std::f32::consts::FRAC_PI_2;
+        let mut access = crate::car_access::CarAccess::default();
+        let mut focus = Focus::new(&cam, &player, &world);
+        focus.enable_spatial();
+        let mut selected = focus.resolve(&player, None, None, |f| {
+            f.mounts(&player, &access, |_| true);
+            None
+        });
+        assert_eq!(selected.target, Some(Target::Mount(MountTarget::Car(id))));
+        let mut state = Interaction::default();
+        state.present(&mut selected, "F", HOLD_SECONDS);
+        player.character.teleport_feet(-DVec3::X * 3.5);
+        assert!(player.in_reach(&world, 0));
+        assert!(!player.in_reach(&world, id));
+        assert_eq!(controlled_car(selected.target, &player, &world), None);
+        let tap = state.input(true, false, 0., HOLD_SECONDS);
+        assert!(select_mount(tap, &mut player, &mut access, true));
+        player.advance(
+            &mut world,
+            &StepInput {
+                vehicle_toggle: true,
+                ..Default::default()
+            },
+            0.02,
+        );
+        assert_eq!(player.mode, Mode::OnFoot);
+        assert!(player.mount_target.is_none());
+        assert!(!select_mount(
+            Some(Target::Traffic(4)),
+            &mut player,
+            &mut access,
+            true
+        ));
+        assert!(player.mount_target.is_none());
+    }
+
+    #[test]
+    fn interaction_looking_away_cancels_the_hold_in_both_presentations() {
+        let (world, player, mut cam) = scene();
+        for spatial in [false, true] {
+            let mut state = Interaction::default();
+            let mut resolve = |yaw| {
+                cam.yaw = yaw;
+                let mut focus = Focus::new(&cam, &player, &world);
+                focus.spatial = spatial;
+                focus.resolve(&player, None, None, |f| {
+                    f.offer(
+                        Target::Traffic(17),
+                        DVec3::new(0., 1.1, -1.),
+                        Hint::Direct,
+                        || "steal car".into(),
+                    );
+                    None
+                })
+            };
+            let mut here = resolve(0.);
+            state.present(&mut here, "F", HOLD_SECONDS);
+            assert_eq!(here.hints.hold, Some(0.));
+            assert_eq!(state.input(true, true, 0., HOLD_SECONDS), None);
+            assert_eq!(
+                state.input(false, true, HOLD_SECONDS * 0.9, HOLD_SECONDS),
+                None
+            );
+            let mut away = resolve(std::f32::consts::PI);
+            state.present(&mut away, "F", HOLD_SECONDS);
+            assert!(away.target.is_none() && away.prompt.is_none());
+            assert_eq!(state.input(false, true, HOLD_SECONDS, HOLD_SECONDS), None);
+            state.present(&mut here, "F", HOLD_SECONDS);
+            assert_eq!(here.hints.hold, Some(0.));
+            assert_eq!(state.input(false, true, HOLD_SECONDS, HOLD_SECONDS), None);
+        }
     }
 }

@@ -54,6 +54,10 @@ Use `python3 scripts/setup-assets.py --help` for the current sets, environment
 overrides and vehicle playtest preset. Radio is opt-in.
 See [optional assets](native/README.md#optional-assets) for their sources.
 
+Visible human characters use privately installed, verified MetaHuman packs.
+The optional asset setup installs reusable motion tracks. See the
+[character installation guide](native/README.md#metahuman-characters).
+
 The source binaries of the asset pipelines (Blender scenes and similar)
 are in a separate optional store that the game never reads. If you work on
 those pipelines, restore what you need with Node.js from the repository root. For example,
@@ -72,7 +76,7 @@ See [Docs/ASSET-STORE.md](Docs/ASSET-STORE.md).
 | `native/` | The Cargo workspace: the game, its crates and tests ([native/README.md](native/README.md)) |
 | `public/data/sf/` | The San Francisco data the game loads, each file with a `NOTICE` |
 | `public/assets/` | Shipped models and textures, each with a provenance file |
-| `external/` | The optional open assets, downloaded by `scripts/setup-assets.py`; git-ignored, never committed |
+| `external/` | Optional open assets and privately installed character packs. Git-ignored, never committed. |
 | `artifacts/` | Provenance and the lock file of the off-repository asset store |
 | `scripts/` | The optional-asset setup (`setup-assets.py`), asset-store, Blender building and vehicle tooling, and the street-standards table |
 | `Docs/` | Data pipeline, street standards, asset store and quality-gate documents |
