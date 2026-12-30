@@ -36,10 +36,9 @@ impl Launch {
         launch
     }
 
-    /// The resident parser applies groups in argument order. A later hero
-    /// preset also clears earlier opt-ins outside its nine default parts.
-    fn resident_request(&self, name: &str) -> Option<(usize, &'static str, bool)> {
-        let (group, included) = match name {
+    /// The hero preset also clears earlier opt-ins outside its nine default parts.
+    fn resident_group(name: &str) -> Option<(&'static str, bool)> {
+        Some(match name {
             "npc-behavior" | "npc-live-motion" | "npc-voice" | "npc-realism" | "npc-stories" =>
                 ("npc-living", true),
             "people-live-pose" | "people-hd-head" | "people-morphs" | "people-sss"
@@ -48,9 +47,20 @@ impl Launch {
             "people-inset-shadows" | "people-eye-chart" | "people-wardrobe" | "people-portrait"
             | "strand-hair" | "strand-depth-order" => ("npc-hero", false),
             _ => return None,
-        };
+        })
+    }
+
+    fn resident_request(&self, name: &str) -> Option<(usize, &'static str, bool)> {
+        let (group, included) = Self::resident_group(name)?;
         let &(pos, enabled) = self.explicit.get(group)?;
         Some((pos, group, included && enabled))
+    }
+
+    fn inactive_members(&self, group: &str) -> Vec<&str> {
+        self.resolved.iter().filter_map(|(name, &on)| {
+            let (parent, included) = Self::resident_group(name)?;
+            (parent == group && included && !on).then_some(name.as_str())
+        }).collect()
     }
 }
 
@@ -291,6 +301,9 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
         let choices: Vec<_> = alternatives.iter().filter_map(Value::as_str).collect();
         let shadows: Vec<_> = excludes.iter().filter_map(Value::as_str)
             .filter(|&n| state(n).0 == Some(true)).collect();
+        let inactive = if requested == Some(true) && current == Some(false) && matches!(name, "npc-living" | "npc-hero") {
+            start.inactive_members(name)
+        } else { Vec::new() };
         let reason = if source == "explicit" && launch_request == Some(false) && current != Some(true) {
             json!("explicitly disabled")
         } else if let Some(reason) = launch["inactive"][name].as_str() {
@@ -301,6 +314,8 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
             json!(format!("disabled by {}", shadows.join(", ")))
         } else if !choices.is_empty() && choices.iter().all(|n| state(n).0 == Some(false)) {
             json!(format!("requires one of {}", choices.join(", ")))
+        } else if !inactive.is_empty() {
+            json!(format!("group incomplete with {} off", inactive.join(", ")))
         } else if current == Some(false) {
             json!(format!("disabled by {source}"))
         } else { Value::Null };
@@ -315,6 +330,9 @@ fn explain(start: &Launch, registry: &Value, groups: &Value, rendering: &Value, 
             "resolved":current, "initialized":item["initialized"], "scene_eligible":null,
             "last_effect":null, "fallback":item["fallback"], "inactive_reason":reason
         });
+        if !inactive.is_empty() {
+            row["inactive_members"] = json!(inactive);
+        }
         if let Some(parents) = launch["implied_by"][name].as_array() {
             row["implied_by"] = json!(parents);
             row["required_by"] = json!(parents.iter().filter_map(Value::as_str)
@@ -437,7 +455,7 @@ mod tests {
         crate::switch_census::isolated_test("switch_census::activation::runtime::tests::resident_groups_report_the_last_request_without_enabling_inference", || {
             let props = Props { on: false, loaded: false, regional: false, models: &Default::default(),
                 counts: HashMap::new(), revision: "scene-8" };
-            let switches = ["npc-behavior", "npc-live-motion", "npc-voice", "npc-realism",
+            let switches = ["npc-living", "npc-hero", "npc-behavior", "npc-live-motion", "npc-voice", "npc-realism",
                 "npc-stories", "npc-llm-mind", "people-eyes", "people-hair-hq", "people-portrait"]
                 .map(|feature| json!({"feature":feature}));
             let registry = json!({"switches":switches});
@@ -461,6 +479,11 @@ mod tests {
             }
             assert_ne!(f["npc-llm-mind"]["requested_by"], "npc-living");
             assert_eq!(f["npc-llm-mind"]["resolved"], false);
+            assert_eq!(f["npc-living"]["requested"], true);
+            assert_eq!(f["npc-living"]["resolved"], false);
+            assert_eq!(f["npc-living"]["inactive_members"], json!(["npc-voice"]));
+            assert!(f["npc-living"]["inactive_reason"].as_str().unwrap().contains("npc-voice"));
+            assert_eq!(f["npc-hero"]["inactive_members"], json!(["people-hair-hq"]));
             for (name, on) in [("people-eyes", true), ("people-portrait", false)] {
                 assert_eq!(f[name]["requested_by"], "npc-hero");
                 assert_eq!(f[name]["launch_request"], on);
@@ -468,12 +491,21 @@ mod tests {
             }
             let f = observe(&["--play", "--npc-voice", "--no-npc-living", "--npc-stories",
                 "--no-npc-hero", "--people-eyes"]);
+            assert_eq!(f["npc-living"]["inactive_reason"], "explicitly disabled");
+            assert!(f["npc-living"]["inactive_members"].is_null());
             assert_eq!(f["npc-voice"]["requested_by"], "npc-living");
             assert_eq!(f["npc-voice"]["resolved"], false);
             for name in ["npc-stories", "people-eyes"] {
                 assert_eq!(f[name]["requested_by"], "explicit");
                 assert_eq!(f[name]["resolved"], true);
             }
+            let quiet = observe(&["--play", "--npc-living", "--no-npc-voice", "--no-npc-llm-mind"]);
+            assert_eq!(quiet["npc-living"]["inactive_members"], json!(["npc-voice"]));
+            assert_eq!(quiet["npc-stories"]["resolved"], true);
+            let full = observe(&["--play", "--no-npc-voice", "--npc-living"]);
+            assert_eq!(full["npc-living"]["resolved"], true);
+            assert!(full["npc-living"]["inactive_members"].is_null());
+            assert!(full["npc-living"]["inactive_reason"].is_null());
         });
     }
 
