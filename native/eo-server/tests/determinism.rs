@@ -283,6 +283,9 @@ impl GroundProvider for SlowCook {
     fn arrival_road_y(&self, x: f64, z: f64, near_y: f64) -> Option<f64> {
         self.0.arrival_road_y(x, z, near_y)
     }
+    fn arrival_soil_y(&self, x: f64, z: f64) -> Option<f64> {
+        self.0.arrival_soil_y(x, z)
+    }
     fn multi_level(&self) -> bool {
         self.0.multi_level()
     }

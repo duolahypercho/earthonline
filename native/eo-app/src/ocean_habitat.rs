@@ -163,6 +163,9 @@ impl GroundProvider for SeaGround {
     fn arrival_road_y(&self, x: f64, z: f64, near_y: f64) -> Option<f64> {
         self.land.arrival_road_y(x, z, near_y)
     }
+    fn arrival_soil_y(&self, x: f64, z: f64) -> Option<f64> {
+        self.land.arrival_soil_y(x, z).filter(|_| self.water_column(x, z).is_none())
+    }
     fn arrival_on_ground_skirt(&self, x: f64, z: f64, y: f64) -> bool {
         self.land.arrival_on_ground_skirt(x, z, y)
     }
@@ -212,6 +215,9 @@ impl GroundProvider for InlandWaterGround {
     fn arrival_road_y(&self, x: f64, z: f64, near_y: f64) -> Option<f64> {
         self.land.arrival_road_y(x, z, near_y)
     }
+    fn arrival_soil_y(&self, x: f64, z: f64) -> Option<f64> {
+        self.land.arrival_soil_y(x, z).filter(|_| self.water_column(x, z).is_none())
+    }
     fn arrival_on_ground_skirt(&self, x: f64, z: f64, y: f64) -> bool {
         self.land.arrival_on_ground_skirt(x, z, y)
     }
@@ -233,6 +239,38 @@ impl GroundProvider for InlandWaterGround {
     fn terrain_cut(&self, x: f64, z: f64) -> Option<f64> {
         self.land.terrain_cut(x, z)
     }
+}
+
+#[test]
+fn map_arrivals_keep_the_land_height_only_outside_a_lake_or_sea() {
+    struct Bank;
+    impl GroundProvider for Bank {
+        fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 }
+        fn arrival_soil_y(&self, _: f64, _: f64) -> Option<f64> { Some(6.0) }
+    }
+    let lake = eo_landmarks::plaza::Area {
+        id: "test-basin".into(),
+        kind: "lake".into(),
+        ground: String::new(),
+        surface: String::new(),
+        polygon: vec![[-40., -40.], [40., -40.], [40., 40.], [-40., 40.]],
+        holes: vec![],
+    };
+    let inland = eo_landmarks::InlandWater::from_areas(vec![lake], None, &|_, _| Some(1.), false).unwrap();
+    let basin = InlandWaterGround { land: Arc::new(Bank), inland: Arc::new(inland) };
+    assert!(basin.water_column(0., 0.).is_some());
+    assert_eq!(basin.arrival_soil_y(0., 0.), None);
+    assert_eq!(basin.arrival_soil_y(60., 0.), Some(6.));
+    let beach = SeaGround {
+        land: Arc::new(basin),
+        sea: SeaFloor::Habitat(Arc::new(|p| {
+            (p.x > 100.).then_some(Site { floor: SEA - 8., shore: 5., beach: 0., pacific: 0., offshore: false })
+        })),
+    };
+    assert!(beach.water_column(120., 0.).is_some());
+    assert_eq!(beach.arrival_soil_y(120., 0.), None);
+    assert_eq!(beach.arrival_soil_y(0., 0.), None);
+    assert_eq!(beach.arrival_soil_y(60., 0.), Some(6.));
 }
 
 pub fn swim_ground(world: &crate::World, land: Arc<dyn GroundProvider>) -> Arc<dyn GroundProvider> {
