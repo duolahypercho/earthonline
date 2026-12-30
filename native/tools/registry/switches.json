@@ -5527,6 +5527,7 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-app/src/switches.rs",
     "native/eo-render/src/natural_sky.rs"
    ],
    "read": true,
