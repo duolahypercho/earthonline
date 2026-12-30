@@ -1473,12 +1473,20 @@ fn ft_surface(input: FtOut) -> FtOut {
     let a = vec3f(u.x,0.0,u.y);
     let b = vec3f(-u.y,0.0,u.x);
     let variation = fract(input.seed * vec4f(0.371,0.712,0.219,0.873));
-    var hit = ft_lobe(o,d,0.18*a+vec3f(0.0,0.24,0.0),vec3f(0.62,0.75,0.62));
+    // Warp the whole cluster, never discard the nearest lobe after it
+    // has hidden another one. A gap can then expose the sky only where
+    // the ray misses every part of the crown.
+    let plane = o - d * (dot(o,d)/dot(d,d));
+    let coord = plane.xy + vec2f(0.47,-0.73)*plane.z + variation.xy;
+    let edge = st_noise(coord*7.0);
+    let fine = st_noise(coord*27.0);
+    let warped = o + plane * (0.14*edge + 0.06*fine - 0.08);
+    var hit = ft_lobe(warped,d,0.13*a+vec3f(0.0,0.24,0.0),vec3f(0.69,0.74,0.69));
     let arms = array<vec3f,4>(a,b,-a,-b);
     for (var j=0u; j<4u; j++) {
-        let radius = 0.37 + 0.18 * variation[(j+1u)%4u];
-        let centre = arms[j]*(0.98-radius) + vec3f(0.0,0.56*variation[j]-0.37,0.0);
-        let side = ft_lobe(o,d,centre,vec3f(radius,0.61,radius));
+        let radius = 0.47 + 0.13 * variation[(j+1u)%4u];
+        let centre = arms[j]*(0.95-radius) + vec3f(0.0,0.49*variation[j]-0.32,0.0);
+        let side = ft_lobe(warped,d,centre,vec3f(radius,0.59,radius));
         if (side.w < hit.w) { hit = side; }
     }
     // Taper upwards. The trunk reaches the ground at its full width.
@@ -1495,14 +1503,12 @@ fn ft_surface(input: FtOut) -> FtOut {
     // Generic forms have no atlas. Supply the surface to both lighting
     // profiles using the otherwise unused view and normal channels.
     out.ring = normalize(select(vec3f(0.0,1.0,0.0),hit.xyz/axes,found));
-    // Sample in tree space so the gaps between sprays stay with the tree
-    // during an orbit. Only break up the contour at grazing angles.
-    let uv = local.xy + vec2f(0.47,-0.73)*local.z + variation.xy;
-    let cluster = st_noise(uv*7.0);
-    let sprig = st_noise(uv*27.0);
-    let light = clamp(0.48*cluster + 0.36*sprig + 0.16*max(out.ring.y,0.0),0.0,1.0);
-    let covered = found && (bark || dot(out.ring,-ray) > 0.54 - 0.68*light);
-    out.view = vec3f(-3.0,select(0.0,select(1.0,-1.0,bark),covered),light);
+    if (found && !bark) {
+        let outer = normalize(local/axes + vec3f(0.0,1e-5,0.0));
+        out.ring = normalize(mix(out.ring, outer, 0.68));
+    }
+    let light = clamp(0.48*edge + 0.36*fine + 0.16*max(out.ring.y,0.0),0.0,1.0);
+    out.view = vec3f(-3.0,select(0.0,select(1.0,-1.0,bark),found),light);
     out.uv = vec2f(dot(local,input.right),local.y*0.38+0.62);
     return out;
 }
