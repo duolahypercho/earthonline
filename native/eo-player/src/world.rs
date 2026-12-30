@@ -153,9 +153,9 @@ pub trait GroundProvider: Send + Sync {
     }
     /// Mapped carriageway nearest this elevation for an arrival with no height hint.
     fn arrival_road_y(&self, _x: f64, _z: f64, _near_y: f64) -> Option<f64> { None }
-    /// Height of exposed soil built above the terrain. A map arrival must
+    /// Graded paving or exposed soil above the terrain. A map arrival must
     /// confirm the support against the resident collision mesh.
-    fn arrival_soil_y(&self, _x: f64, _z: f64) -> Option<f64> { None }
+    fn arrival_grade_y(&self, _x: f64, _z: f64) -> Option<f64> { None }
     /// True when an arrival probe at `(x, z, y)` only met an earth/ground skirt
     /// (no street, sidewalk, or deck paving at that level), so an elevated
     /// graded approach overhead should still be checked.
@@ -2038,7 +2038,7 @@ impl CollisionWorld {
     }
 
     /// A map arrival has no previous level. Prefer a mapped road, then
-    /// exposed graded soil above the normal ground probe. Existing walkers
+    /// a verified grade above the normal ground probe. Existing walkers
     /// and parked cars with a known floor use level-relative probes instead.
     pub fn arrival_y(&self, x: f64, z: f64) -> f64 {
         let local = self.surface_y(x, z);
@@ -2048,13 +2048,13 @@ impl CollisionWorld {
             .flatten();
         let support = road.or_else(|| {
             if !on_floor { return None; }
-            let soil = self.ground.arrival_soil_y(x, z)?;
+            let grade = self.ground.arrival_grade_y(x, z)?;
             if self.open_ground_at(x, z).is_some() || self.is_underground(x, z, local)
                 || self.ground.terrain_cut(x, z).is_some()
             {
                 return None;
             }
-            Some(soil)
+            Some(grade)
         });
         let Some(y) = support.filter(|y| *y > local) else { return local };
         let margin = tuning::kerb::GROUND_CONTACT_TOLERANCE_M;
@@ -2488,7 +2488,7 @@ mod movable_tests {
         struct Bank;
         impl GroundProvider for Bank {
             fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 }
-            fn arrival_soil_y(&self, _: f64, _: f64) -> Option<f64> { Some(5.0) }
+            fn arrival_grade_y(&self, _: f64, _: f64) -> Option<f64> { Some(5.0) }
             fn terrain_cut(&self, x: f64, _: f64) -> Option<f64> { (x > 6.0).then_some(0.0) }
             fn surface_tile(&self, key: TileKey) -> Option<SurfaceMesh> {
                 if key != TileKey::of(4.0, 4.0) { return None; }

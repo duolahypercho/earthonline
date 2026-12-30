@@ -151,7 +151,7 @@ impl GroundProvider for StreetGround {
         self.world.carriageway_near(x, z, near_y)
     }
 
-    fn arrival_soil_y(&self, x: f64, z: f64) -> Option<f64> {
+    fn arrival_grade_y(&self, x: f64, z: f64) -> Option<f64> {
         if !self.world.has_switchback_candidate_tile(eo_street::tile_key(x, z)) {
             return None;
         }
