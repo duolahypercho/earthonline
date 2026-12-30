@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 183,
+  "sites": 184,
   "timed": 17,
-  "conditional": 134,
+  "conditional": 135,
   "untimed": 31,
   "unknown": 1
  },
@@ -264,7 +264,7 @@
   },
   "native/eo-render/src/lib.rs": {
    "timed": 4,
-   "conditional": 6,
+   "conditional": 7,
    "untimed": 0,
    "unknown": 1
   },
@@ -842,48 +842,55 @@
   {
    "file": "native/eo-render/src/lib.rs",
    "n": 5,
-   "kind": "compute",
-   "label": "hzb+cull-late",
+   "kind": "render",
+   "label": "glass over opaque background",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/lib.rs",
    "n": 6,
    "kind": "compute",
+   "label": "hzb+cull-late",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/lib.rs",
+   "n": 7,
+   "kind": "compute",
    "label": "occlusion off",
    "timer": "timed"
   },
   {
    "file": "native/eo-render/src/lib.rs",
-   "n": 7,
+   "n": 8,
    "kind": "compute",
    "label": "water off",
    "timer": "timed"
   },
   {
    "file": "native/eo-render/src/lib.rs",
-   "n": 8,
+   "n": 9,
    "kind": "render",
    "label": "post-resolve-wires-overlay",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/lib.rs",
-   "n": 9,
+   "n": 10,
    "kind": "compute",
    "label": "post-resolve-wires-overlay (off)",
    "timer": "timed"
   },
   {
    "file": "native/eo-render/src/lib.rs",
-   "n": 10,
+   "n": 11,
    "kind": "render",
    "label": "landmark-wires-overlay",
    "timer": "conditional"
   },
   {
    "file": "native/eo-render/src/lib.rs",
-   "n": 11,
+   "n": 12,
    "kind": "compute",
    "label": "landmark-wires-overlay (off)",
    "timer": "timed"
