@@ -152,10 +152,16 @@ impl GroundProvider for StreetGround {
     }
 
     fn arrival_soil_y(&self, x: f64, z: f64) -> Option<f64> {
-        if !self.world.has_switchback_candidate_tile(eo_street::tile_key(x, z))
-            || self.world.paved_at(x, z).is_some()
-        {
+        if !self.world.has_switchback_candidate_tile(eo_street::tile_key(x, z)) {
             return None;
+        }
+        // At a graded bend the whole walk can be high above the terrain.
+        // A kerb may share the point with its sidewalk. Separate floors
+        // still need the caller's level or an explicit mapped road.
+        let heights = self.world.paved_heights(x, z);
+        if let Some(top) = heights.iter().copied().reduce(f64::max) {
+            return heights.iter().all(|&y| top - y <= crate::tuning::capsule::MAX_STEP_HEIGHT_M)
+                .then_some(top);
         }
         self.world.overlay_height(x, z)
     }

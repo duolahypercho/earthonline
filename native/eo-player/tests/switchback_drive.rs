@@ -306,3 +306,26 @@ fn map_arrival_and_walking_meet_the_same_raised_ground_at_graded_bends() {
         assert!((arrival - walking).abs() < 0.001, "spawn at {arrival} below walkable soil at {walking} near {feet:?}");
     }
 }
+
+#[test]
+fn map_arrivals_meet_the_raised_walk_and_verge_beside_the_rail() {
+    let paths = eo_data::DataPaths::discover().unwrap();
+    let city = eo_data::City::load(&paths).unwrap();
+    let elevation = Arc::new(eo_data::ElevationGrid::load(&paths).unwrap());
+    let mut options = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    options.real_switchbacks = true;
+    let street = Arc::new(StreetGround::build_with_options(&city, elevation, None, options).unwrap());
+    street.world.prebuild_streetscape_topology(Some(&city));
+    let mut world = CollisionWorld::new(street.clone(), Arc::new(BuildingSet::empty()), 2);
+    let z = 2188.667;
+    for (x, layer) in [(1375.465, eo_street::Layer::Sidewalk), (1374.465, eo_street::Layer::Verge)] {
+        let height = street.world.paved_at(x, z).unwrap();
+        assert_eq!(street.world.paved_layer_at(x, z), Some(layer));
+        world.load_blocking(DVec3::new(x, height, z), 8.);
+        assert!(height > world.floor_y(x, z) + 3.);
+        let walking = world.surface_below(x, z, height + 0.2);
+        assert!((walking - height).abs() < 0.001);
+        let arrival = world.arrival_y(x, z);
+        assert!((arrival - walking).abs() < 0.001, "map arrival at {arrival} below {layer:?} at {walking}");
+    }
+}
