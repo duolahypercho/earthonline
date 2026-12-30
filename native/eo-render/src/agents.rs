@@ -1554,6 +1554,14 @@ pub(crate) fn compact_agent_source(people: bool, cars_only: bool) -> String {
     })
 }
 
+/// Glass needs the colour pass's exact coverage, including UV cutouts and
+/// damage. Keep it on the ordinary material layout for depth. A lookup in
+/// the shared city atlas reads the feedback table even without a vote.
+pub(crate) fn film_depth_source(draw: impl FnOnce() -> String) -> Option<String> {
+    use crate::pbr_pipeline::{BIT_VIRTUAL_TEXTURES, mask, with_mask};
+    crate::virtual_texture::shared_city().then(|| with_mask(mask() & !BIT_VIRTUAL_TEXTURES, draw))
+}
+
 #[cfg(test)]
 pub(crate) fn physical_materials_test_source() -> String {
     format!(
@@ -2054,6 +2062,7 @@ struct CarRtPipes {
 /// and, in the resident lab, again from the shader sources in force (`AgentsGpu::lab_draws_build`).
 pub(crate) struct LabAgentDraws {
     module: wgpu::ShaderModule,
+    film_module: Option<wgpu::ShaderModule>,
     cars_src: Option<String>,
     /// (`--car-split`) the glass list's own module source (`cars_src` is then the opaque list's).
     cars_glass_src: Option<String>,
@@ -2199,6 +2208,7 @@ pub struct AgentsGpu {
     /// and those pipelines (opaque, glass; `enable_car_rt`, None if they could not be made).
     car_rt_init: Option<CarRtInit>,
     car_rt: std::sync::OnceLock<Option<CarRtPipes>>,
+    film_module: Option<wgpu::ShaderModule>,
     film_depth: std::sync::OnceLock<wgpu::RenderPipeline>,
     /// (the resident lab) the draw builder and the traced scene's layout the cars' traced
     /// pipelines were made with; None / empty outside the lab.
@@ -3651,25 +3661,30 @@ impl AgentsGpu {
             move |compact: bool, scoped: bool| -> Result<LabAgentDraws> {
                 crate::look::with_shader_features(sf, || {
                     let d = &d;
-                    let mut draw_src = crate::look::with_shader_features(draw_features, || format!(
-                        "{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
-                        // the city's full set but the single probe's lookups (their frame never names one; lighting: room for the probe grid)
-                        agents_city_source(),
-                        people_shading_wgsl(), // (`--people-shading`, `--people-bounce`) compiled out without them
-                        car_wgsl(), // (`--car-panels`, `--car-lamps`) the vehicles' generated constants
-                        crate::wgsl!("agents_types.wgsl"),
-                        crate::wgsl!("agents_common.wgsl"),
-                        rail_variant(draw_source(people), has_rail),
-                        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), // sky
-                        if contact_on { format!("\n{}", crate::look::sf_select(crate::wgsl!("agents_contact.wgsl"))) } else { String::new() }, // (`--car-contact`) only with it
-                        people_contact_wgsl(), // (`--people-contact`) only with it
-                        people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
-                    ));
-                    if npc_fade() {
-                        draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
-                    }
-                    draw_src = specialize_npc_realism(draw_src);
-                    let draw_src = crate::car_wear::module(crate::agents_dents::splice_if(draw_src, dents_on)); // (`--car-damage`) the dents, then (`--car-wear`) its `enable` first
+                    let draw_source_for_pass = || {
+                        let mut draw_src = crate::look::with_shader_features(draw_features, || format!(
+                            "{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
+                            // the city's full set but the single probe's lookups (their frame never names one; lighting: room for the probe grid)
+                            agents_city_source(),
+                            people_shading_wgsl(), // (`--people-shading`, `--people-bounce`) compiled out without them
+                            car_wgsl(), // (`--car-panels`, `--car-lamps`) the vehicles' generated constants
+                            crate::wgsl!("agents_types.wgsl"),
+                            crate::wgsl!("agents_common.wgsl"),
+                            rail_variant(draw_source(people), has_rail),
+                            crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), // sky
+                            if contact_on { format!("\n{}", crate::look::sf_select(crate::wgsl!("agents_contact.wgsl"))) } else { String::new() }, // (`--car-contact`) only with it
+                            people_contact_wgsl(), // (`--people-contact`) only with it
+                            people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
+                        ));
+                        if npc_fade() {
+                            draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
+                        }
+                        draw_src = specialize_npc_realism(draw_src);
+                        crate::car_wear::module(crate::agents_dents::splice_if(draw_src, dents_on)) // (`--car-damage`) the dents, then (`--car-wear`) its `enable` first
+                    };
+                    let draw_src = draw_source_for_pass();
+                    let film_module = film_depth_source(draw_source_for_pass)
+                        .map(|src| crate::pipeline_threads::module(d, Some(draw_module_label()), &src));
                     let draw_module = crate::pipeline_threads::module(&d, Some(draw_module_label()), &draw_src);
                     let pipes = AgentPipes { device: d.clone(), module: draw_module.clone(), layout: draw_layout.clone(), sample_count, debug_ids, glass_pairs: glass_pairs.clone() };
                     // Cars (`AG_PIPE = 1u`) never enter subway stations or interior-volume buildings (garages
@@ -3992,6 +4007,7 @@ impl AgentsGpu {
                     };
                     Ok(LabAgentDraws {
                         module: draw_module,
+                        film_module,
                         cars_src,
                         cars_glass_src,
                         opaque,
@@ -4036,7 +4052,7 @@ impl AgentsGpu {
         })?;
         eprintln!("agents: car receiver ready={}, eligible={receive}, restir_di={}, compact={compact}", draws.receiver.is_some(), sf.restir_di);
         let lab_build: Option<LabAgentBuild> = crate::lab::enabled().then(|| (compact, sf, Box::new(build_draws) as _));
-        let LabAgentDraws { module: draw_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, receiver_by_kind, people_receiver, people_pipes, split_alt, solid_depth, receiver_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
+        let LabAgentDraws { module: draw_module, film_module, cars_src: cars_draw_src, cars_glass_src, opaque, glass, receiver, receiver_by_kind, people_receiver, people_pipes, split_alt, solid_depth, receiver_depth, contact, velocity, velocity_glass, people_contact: people_contact_pipe, shadow, shadow_sloped, cull, cull_c, .. } = draws;
         let pipes = AgentPipes { device: d.clone(), module: draw_module, layout: draw_layout, sample_count, debug_ids, glass_pairs };
         // (`--car-rt`) the cars' own module (`AG_PIPE` 1) kept for their traced pipelines (`enable_car_rt`).
         // With `--car-rt-maps`, the cars' maps (agents_car_rt.rs) and the cars' group 2 with them (bindings 6-8).
@@ -4247,6 +4263,7 @@ impl AgentsGpu {
             bore_live: AtomicBool::new(false),
             car_rt_init,
             car_rt: std::sync::OnceLock::new(),
+            film_module,
             film_depth: std::sync::OnceLock::new(),
             lab_build,
             lab_rt_bgl: std::sync::OnceLock::new(),
@@ -5082,8 +5099,10 @@ impl AgentsGpu {
         };
         let bore = p.bore.map(|b| r(&mut self.bore, std::sync::OnceLock::from(b)).into_inner().expect("a bore set is built only when the agents have one"));
         let car_rt = p.car_rt.map(|c| r(&mut self.car_rt, std::sync::OnceLock::from(Some(c))).into_inner().flatten().expect("traced cars rebuilt only when the agents have them"));
+        self.film_depth.take();
         LabAgentDraws {
             module: r(&mut self.pipes.module, p.module),
+            film_module: r(&mut self.film_module, p.film_module),
             cars_src,
             cars_glass_src,
             opaque: r(&mut self.opaque, p.opaque),
@@ -5683,7 +5702,8 @@ impl AgentsGpu {
                 format, blend: None, write_mask: wgpu::ColorWrites::empty(),
             });
             let targets = [masked(crate::look::HDR_FORMAT), masked(IDS_FORMAT)];
-            p.make_for_targets(&p.layout, &p.module, "agent-film-depth", "agent_film_depth",
+            let module = self.film_module.as_ref().unwrap_or(&p.module);
+            p.make_for_targets(&p.layout, module, "agent-film-depth", "agent_film_depth",
                 false, &targets[..1 + usize::from(p.debug_ids)])
         });
         pass.set_pipeline(pipeline);

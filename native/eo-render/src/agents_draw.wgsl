@@ -2243,7 +2243,7 @@ fn pl_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> f32 {
         if (TRUE_SOURCES) {
             shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
         }
-    } else if (li.kind >= 3u) {
+    } else if (li.kind >= 2u) {
         shape = smoothstep(li.cos_outer, li.cos_inner, ca);
     }
     return li.intensity * shape * w * w / d2;
@@ -6945,6 +6945,7 @@ fn agent_fs(in: AgOut /* CAR_WEAR_IN */) -> @location(0) vec4<f32> {
     return ag_shade(in);
 }
 
+// sf:SHARED_CITY_VT-
 // The glass list is grouped by mesh. Only completely covered fragments
 // can occlude other meshes before the transparent colour pass. Reuse the
 // colour shader's coverage, including cutouts, pane identities and UVs.
@@ -6957,6 +6958,7 @@ fn agent_film_depth(in: AgOut /* CAR_WEAR_IN */) -> @location(0) vec4f {
     }
     return c;
 }
+// sf:end
 
 // (`agent_solid`) The depth of the solid part (its colour is not written).
 @fragment
@@ -7006,8 +7008,12 @@ fn ag_rail_lit() -> bool {
 const AG_RAIL_HALL_LEVEL: f32 = 0.2;
 const AG_RAIL_CABIN_LEVEL: f32 = 0.32;
 
+fn ag_rail_interior(flags: u32) -> bool {
+    return (flags & 131072u) != 0u;
+}
+
 fn ag_rail_covered(hall: f32, cabin: bool) -> f32 {
-    if ((ag.misc.z & 65536u) == 0u) {
+    if (!ag_rail_interior(ag.misc.z)) {
         return 1.;
     }
     return mix(1., select(AG_RAIL_HALL_LEVEL, AG_RAIL_CABIN_LEVEL, cabin), saturate(hall));
@@ -7861,7 +7867,7 @@ fn ag_rail_platform(g: AgSurf, a: AgAgent, local: vec3f, world: vec3f, variance:
             let reflected = (scene+bankRad*4.35+rear*2.45)*f;
             // (`--interior-light`) a pane has no colour of its own to speak of:
             // its albedo lit as paint veiled the cab and the riders in milk
-            let veil = select(1., 0.05, (ag.misc.z & 65536u) != 0u);
+            let veil = select(1., 0.05, ag_rail_interior(ag.misc.z));
             rgb = reflected/max(alpha,0.04)+g.s.albedo*exposure*lights*veil+emission;
         } else {
             let reflected = (scene+bankRad*mix(8.2,4.7,g.s.metal))*fresnel;

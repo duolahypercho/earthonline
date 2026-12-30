@@ -998,8 +998,8 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         // the median: the window, sun patches and lamps do not count) is put 2.5 stops (a room
         // of 2 cd/m2) to 1.5 stops (12 cd/m2 and up) under 1 on the room's curve, and the balance
         // takes a fifth of a mild cast of its mid-tones to three fifths of a strong one.
-        let room_w = clamp(cine.cam10.x, 0.0, 1.0);
-        if (room_w > 0.0 && total > 0.5) {
+        let share_now = clamp(cine.cam10.x, 0.0, 1.0);
+        if (share_now > 0.0 && total > 0.5) {
             // the median of the frame's blocks, every one counting once
             let blocks = f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 4u]));
             var below = 0.0;
@@ -1050,8 +1050,8 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 if (cine.cam10.y > 0.0) {
                     room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;
                 }
-                corr = mix(corr, room_ev, room_w);
-                lift_limit = mix(lift_limit, max(lift_limit, CAM_ROOM_MOST_EV), room_w);
+                corr = mix(corr, room_ev, share_now);
+                lift_limit = mix(lift_limit, max(lift_limit, CAM_ROOM_MOST_EV), share_now);
             }
             let rn = f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 3u]));
             if (!SF_CAM_WB && rn > 8.0 * CAM_ROOM_SCALE) {
@@ -1114,7 +1114,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         }
         if (CAM_CALIBRATED_NIGHT && SF_NIGHT_PHOTOMETRY && look.fog.z > 0.) {
             // Apply once, after both the room and the entrance have metered.
-            let manual = room_w > 0. && cine.cam10.y > 0.;
+            let manual = share_now > 0. && cine.cam10.y > 0.;
             if (CAM_NIGHT_ADAPTATION) {
                 corr = cam_adapted_correction(corr, skyu.atmo.y, manual);
             } else {
@@ -1142,23 +1142,23 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     // (`--night-exposure`) about a second either way: a passing car does not pump it
                     rate = mix(rate, CAM_NIGHT_RATE, night_w);
                     rate = mix(rate, CAM_DOOR_RATE, door_w);
-                    rate = mix(rate, CAM_ROOM_RATE, room_w);
+                    rate = mix(rate, CAM_ROOM_RATE, share_now);
                     ev = st.ev + eff * (1.0 - exp(-dt * rate));
                 }
             } else {
-                ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * mix(mix(CAM_ADAPT_RATE, CAM_NIGHT_RATE, night_w), CAM_ROOM_RATE, room_w)));
+                ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * mix(mix(CAM_ADAPT_RATE, CAM_NIGHT_RATE, night_w), CAM_ROOM_RATE, share_now)));
             }
         }
-        let in_cut_room = cine.cam11.x > 0.0 && (room_w > 0.0 || st.room_prev > 0.0);
+        let in_cut_room = cine.cam11.x > 0.0 && (share_now > 0.0 || st.room_prev > 0.0);
         var crossing = select(st.crossing, 0.0, cut || !(st.crossing == st.crossing));
         if (cut && (in_cut_room || cine.cam11.w > 1.5)) {
             crossing = -CAM_SETTLE_S;
         }
-        if (!cut && crossing >= 0.0 && in_cut_room && cam_crossed_door(st.room_prev, room_w)) {
+        if (!cut && crossing >= 0.0 && in_cut_room && cam_crossed_door(st.room_prev, share_now)) {
             crossing = CAM_CROSSING_S;
         }
         // (a held exposure is the exposure at once)
-        if (room_w > 0.0 && cine.cam10.y > 0.0) {
+        if (share_now > 0.0 && cine.cam10.y > 0.0) {
             ev = target_ev;
         } else if (!cut && crossing < 0.0) {
             // settling after a cut
@@ -1173,12 +1173,12 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             crossing = max(0.0, crossing - dt);
         }
         st.crossing = crossing;
-        let stayed_inside = room_w > .5 && st.room_prev > .5;
-        st.room_prev = room_w;
+        let stayed_inside = share_now > .5 && st.room_prev > .5;
+        st.room_prev = share_now;
         // Looking away from the opening releases the target immediately. Keep the
         // previous exposure in range while it converges to that darker scene.
         let prev_gain = select(1.0, max(st.gain, 1e-6), st.init > 0.5 && st.gain > 0.0 && st.gain == st.gain);
-        let rel = clamp(ev - ev_hour, -max(history_limit, max(4.0 * night_w, 4.0 * room_w)), lift_limit);
+        let rel = clamp(ev - ev_hour, -max(history_limit, max(4.0 * night_w, 4.0 * share_now)), lift_limit);
         st.ev = ev_hour + rel;
         st.gain = exp2(rel);
         if (SF_CAM_SUNLIT) {
