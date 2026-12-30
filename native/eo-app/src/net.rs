@@ -1067,6 +1067,29 @@ impl TravelLoad {
     }
 }
 
+/// Keep the request open through loading until the server accepts or refuses it.
+/// A second tap must not discard the ground being prepared for the first.
+#[derive(Default)]
+struct PendingTrip(Option<u16>);
+
+impl PendingTrip {
+    fn request(&mut self, index: usize) -> Option<Vec<u8>> {
+        if self.0.is_some() {
+            return None;
+        }
+        let viewpoint = u16::try_from(index).ok()?;
+        self.0 = Some(viewpoint);
+        let [lo, hi] = viewpoint.to_le_bytes();
+        Some(vec![msg::TRAVEL, lo, hi])
+    }
+
+    fn reply(&mut self, viewpoint: u16) {
+        if self.0 == Some(viewpoint) {
+            self.0 = None;
+        }
+    }
+}
+
 /// The online client's per-frame work on the render thread.
 pub struct NetSession {
     pub client: NetClient,
@@ -1114,6 +1137,7 @@ pub struct NetSession {
     sky_applied: Option<SkyClock>,
     /// Where this player's cars were spawned (a world rebuilt for an arrival spawns them there first).
     cars: Vec<[f32; 3]>,
+    pending_trip: PendingTrip,
     travel: Option<TravelLoad>,
     pub travel_note: Option<(String, Instant)>,
     pub viewpoints: Vec<Viewpoint>,
@@ -1218,6 +1242,7 @@ impl NetSession {
             sky_shown: None,
             sky_applied: None,
             cars: vec![],
+            pending_trip: PendingTrip::default(),
             travel: None,
             travel_note: None,
             viewpoints: eo_net::presence::viewpoints().unwrap_or_default(),
@@ -1240,9 +1265,13 @@ impl NetSession {
     }
 
     /// Ask the server for a fast trip to viewpoint `i` (it may refuse).
-    pub fn travel(&mut self, i: usize) {
-        let i = i as u16;
-        self.client.command(vec![msg::TRAVEL, i as u8, (i >> 8) as u8]);
+    pub fn travel(&mut self, i: usize) -> bool {
+        if self.client.status().phase != Phase::Connected {
+            return false;
+        }
+        let Some(command) = self.pending_trip.request(i) else { return false };
+        self.client.command(command);
+        true
     }
 
     /// The next landmark viewpoint, in turn (the window's T key).
@@ -1251,8 +1280,9 @@ impl NetSession {
             return;
         }
         let i = self.next_viewpoint % self.viewpoints.len();
-        self.next_viewpoint += 1;
-        self.travel(i);
+        if self.travel(i) {
+            self.next_viewpoint += 1;
+        }
     }
 
     fn on_reliable(&mut self, m: &[u8]) {
@@ -1287,6 +1317,7 @@ impl NetSession {
             return;
         }
         if let Some(r) = TravelReply::read(m) {
+            self.pending_trip.reply(r.viewpoint);
             let name = self.viewpoints.get(r.viewpoint as usize).map(|v| v.name.clone()).unwrap_or_else(|| format!("viewpoint {}", r.viewpoint));
             if r.result != TravelResult::Accepted {
                 if self.travel.as_ref().is_some_and(|t| !t.accepted && t.target.viewpoint == r.viewpoint) {
@@ -1346,6 +1377,7 @@ impl NetSession {
         for ev in self.client.take_events() {
             match ev {
                 Event::Accepted(a) => {
+                    self.pending_trip = PendingTrip::default();
                     self.travel = None;
                     self.region_visit = None;
                     self.cars = a.car_spawns.clone();
@@ -3462,6 +3494,21 @@ mod net_shots {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn fast_travel_repeated_taps_wait_for_the_requested_viewpoint() {
+        let mut trip = super::PendingTrip::default();
+        assert_eq!(trip.request(0x132), Some(vec![super::msg::TRAVEL, 0x32, 1]));
+        assert!(trip.request(0x132).is_none());
+        assert!(trip.request(0x133).is_none());
+        trip.reply(0x133);
+        assert!(trip.request(0x133).is_none());
+        trip.reply(0x132);
+        assert_eq!(trip.request(0x133), Some(vec![super::msg::TRAVEL, 0x33, 1]));
+        trip.reply(0x133);
+        assert!(trip.request(usize::MAX).is_none());
+        assert!(trip.request(0).is_some());
+    }
 
     #[test]
     fn a_destination_hint_can_never_move_the_client() {
