@@ -948,10 +948,40 @@ impl StreetWorld {
         py > p_hi + 0.01 || (p_hi - p_lo > 1.0 && py > p_lo + 0.05 && py < p_hi - 0.05)
     }
 
+    // Use the same triangles as the height queries, once per surface tile.
+    fn for_paving_faces(
+        s: &super::SurfaceTile,
+        bounds: ([f64; 2], [f64; 2]),
+        mut visit: impl FnMut(Layer, [[f64; 2]; 3]),
+    ) {
+        use eo_streetscape::geom2d::{bbox, bboxes_overlap};
+        let cell = |p: [f64; 2]| [0, 1].map(|i| ((p[i] - s.origin[i]) / s.cell).floor() as isize);
+        let [x0, z0] = cell(bounds.0);
+        let [x1, z1] = cell(bounds.1);
+        if x0 < 0 || z0 < 0 || x1 >= s.n as isize || z1 >= s.n as isize {
+            return;
+        }
+        let mut ids = Vec::new();
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                ids.extend_from_slice(&s.grid[z as usize * s.n + x as usize]);
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let f = &s.tris[id as usize];
+            let ring = [0, 3, 6].map(|k| [f[k] as f64, f[k + 2] as f64]);
+            if bboxes_overlap(bounds, bbox(&ring), 0.) {
+                visit(s.layers[id as usize], ring);
+            }
+        }
+    }
+
     // A chord between two snapped corners can pass above the actual verge in
     // between. Subtract the paved footprint and keep just the open ground.
     fn close_verge_gap(&self, key: (i32, i32), tri: [[f64; 3]; 3], walk: bool, out: &mut Vec<[[f64; 3]; 3]>) {
-        use eo_streetscape::geom2d::{bbox, bboxes_overlap, poly_difference, triangulate_polygon};
+        use eo_streetscape::geom2d::{bbox, poly_difference, triangulate_polygon};
         let ring = tri.map(|[x, _, z]| [x, z]);
         let bounds = bbox(&ring);
         // Clip against the walkable triangles used by the paving height queries.
@@ -960,27 +990,7 @@ impl StreetWorld {
         // sidewalk triangles of every tile touched by the corner.
         let mut clips = Vec::new();
         let mut clip_against = |s: &super::SurfaceTile| {
-            let cell = |p: [f64; 2]| [0, 1].map(|i| ((p[i] - s.origin[i]) / s.cell).floor() as isize);
-            let [x0, z0] = cell(bounds.0);
-            let [x1, z1] = cell(bounds.1);
-            if x0 < 0 || z0 < 0 || x1 >= s.n as isize || z1 >= s.n as isize {
-                return;
-            }
-            let mut ids = Vec::new();
-            for z in z0..=z1 {
-                for x in x0..=x1 {
-                    ids.extend_from_slice(&s.grid[z as usize * s.n + x as usize]);
-                }
-            }
-            ids.sort_unstable();
-            ids.dedup();
-            clips.extend(ids
-                .into_iter()
-                .filter_map(|id| {
-                    let f = &s.tris[id as usize];
-                    let p = [0, 3, 6].map(|k| [f[k] as f64, f[k + 2] as f64]);
-                    bboxes_overlap(bounds, bbox(&p), 0.).then(|| p.to_vec())
-                }));
+            Self::for_paving_faces(s, bounds, |_, ring| clips.push(ring.to_vec()));
         };
         clip_against(&s);
         if walk {
@@ -1052,11 +1062,16 @@ impl StreetWorld {
 
     /// Where the junction meets a lower bank, close just the exposed side.
     /// Test both sides along the edge to leave driveways, cuts and open water alone.
-    fn junction_face(&self, [a, b, soil]: [[f64; 3]; 3], [ha, hb]: [f64; 2]) -> Option<([[f64; 3]; 4], [f64; 2])> {
+    fn junction_faces(
+        &self,
+        [a, b, soil]: [[f64; 3]; 3],
+        [ha, hb]: [f64; 2],
+        faces: &mut Vec<([[f64; 3]; 4], [f64; 2])>,
+    ) {
         let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
         let len = dx.hypot(dz);
         if len <= EDGE_TUCK_M {
-            return None;
+            return;
         }
         let normal = [dz / len, -dx / len];
         let side = (soil[0] - a[0]) * normal[0] + (soil[2] - a[2]) * normal[1];
@@ -1072,11 +1087,55 @@ impl StreetWorld {
                 || self.buildings.contains(x, z)
                 || self.shore_pressed(x, z)
             {
-                return None;
+                return;
             }
         }
-        let top = |p: [f64; 3], h| [p[0] - tx, h, p[2] - tz];
-        Some(([top(a, ha), top(b, hb), b, a], out))
+        // The top lies just inside the road. Each triangle can have a
+        // different pitch. A single straight line between the two corners
+        // can stand proud of the paving or leave daylight underneath.
+        use eo_streetscape::geom2d::{bbox, intersect_segments};
+        let [start, end] = [a, b].map(|p| [p[0] - tx, p[2] - tz]);
+        let bounds = bbox(&[start, end]);
+        let [lo, hi] = [bounds.0, bounds.1].map(|[x, z]| crate::tile_key(x, z));
+        let mut cuts = Vec::new();
+        for z in lo.1..=hi.1 {
+            for x in lo.0..=hi.0 {
+                Self::for_paving_faces(&self.surface_tile((x, z)), bounds, |layer, ring| {
+                    if layer != Layer::Carriageway {
+                        return;
+                    }
+                    for i in 0..3 {
+                        if let Some((_, t, _)) = intersect_segments(start, end, ring[i], ring[(i + 1) % 3], 0.) {
+                            cuts.push(t);
+                        }
+                    }
+                });
+            }
+        }
+        cuts.sort_unstable_by(f64::total_cmp);
+        let plan = |t: f64| [start[0] + t * dx, start[1] + t * dz].map(|v| v as f32);
+        // Adjacent triangles can share a cut. Keep the original ends and
+        // split only where the stored mesh can represent two distinct edges.
+        let foot_plan = |t: f64| [a[0] + t * dx, a[2] + t * dz].map(|v| v as f32);
+        let same = |r, l| plan(r) == plan(l) || foot_plan(r) == foot_plan(l);
+        cuts.retain(|&t| !same(0., t) && !same(1., t));
+        cuts.dedup_by(|r, l| same(*r, *l));
+        cuts.push(1.);
+        let at = |t: f64| {
+            let [x, z] = plan(t).map(f64::from);
+            let edge = ha + t * (hb - ha);
+            let foot = [0, 1, 2].map(|i| a[i] + t * (b[i] - a[i]));
+            let height = self.carriageway_near(x, z, edge)
+                .filter(|&h| (h - edge).abs() < self.o.curb_face_height && h > foot[1])
+                .unwrap_or(edge);
+            ([x, height, z], foot)
+        };
+        let mut previous = at(0.);
+        for t in cuts {
+            let next = at(t);
+            faces.push(([previous.0, next.0, next.1, previous.1], out));
+            previous = next;
+        }
     }
 
     fn build_overlay_grid(&self, key: (i32, i32)) -> Option<OverlayGrid> {
@@ -2199,9 +2258,8 @@ impl StreetWorld {
                                     let mid = |q: usize| (pos[a][q] + pos[b][q]) * 0.5;
                                     if junctions.iter().any(|h| inside_convex(h, mid(0), mid(2), NODE_CAP_MARGIN_M))
                                         && let (Some(ha), Some(hb)) = (road_top(a), road_top(b))
-                                        && let Some(face) = self.junction_face([pos[a], pos[b], pos[c]], [ha, hb])
                                     {
-                                        verge_faces.push(face);
+                                        self.junction_faces([pos[a], pos[b], pos[c]], [ha, hb], &mut verge_faces);
                                     }
                                 }
                             }

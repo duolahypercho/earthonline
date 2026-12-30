@@ -1005,6 +1005,24 @@ fn a_switchback_junction_has_a_face_between_the_road_and_the_lower_bank() {
         for p in &mut section.positions {
             p.swap(1, 2);
         }
+        // Sample the actual pavement at bends in the road profile. The
+        // wall should stop at the road in either street configuration.
+        let drawn = w.drawn_mesh((10, 17));
+        for (x, z) in [(1360.26, 2205.94), (1360.55, 2205.695), (1362.12, 2204.371), (1363.2, 2203.462)] {
+            let road = drawn.layers.iter().enumerate()
+                .filter(|(_, layer)| **layer == Layer::Carriageway)
+                .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(&drawn, t, x, z))
+                .min_by(f64::total_cmp)
+                .expect("road above the exposed bank");
+            for (height, count) in [(road - 0.001, 1), (road + 0.001, 0)] {
+                let hits = section.layers.iter().enumerate()
+                    .filter(|(_, layer)| **layer == Layer::CurbFace)
+                    .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(&section, t, x, height))
+                    .filter(|&d| (d - z).abs() < 0.05)
+                    .count();
+                assert_eq!(hits, count, "edge at ({x}, {height}, {z}), road={road}, streetscape={whole_city}");
+            }
+        }
         for (x, y, z) in [
             (1361.51, 52.09, 2204.88), (1361.94, 51.94, 2204.51),
             // Follow the exposed edge until the bank reaches the road.
