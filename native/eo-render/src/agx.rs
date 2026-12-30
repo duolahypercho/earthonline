@@ -23,7 +23,14 @@ fn choose(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     })
 }
 
+#[cfg(test)]
+thread_local! { pub(crate) static TEST_GLOBAL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
+
 pub fn requested() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_GLOBAL.get() {
+        return on;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| choose(std::env::args()))
 }

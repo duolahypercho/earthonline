@@ -288,6 +288,16 @@ fn cam_night_toe(x: vec3<f32>, toe: f32) -> vec3<f32> {
 /// restrained flare + full `--anamorphic-lens` HDR streaks -> ISO sensor noise ->
 /// unified C1 sensitometric AgX + neutral-safe Oklab color -> sRGB -> dither.
 // sf:ROOM_AGX+
+fn cam_room_agx(xr: vec3f) -> vec3f {
+    // The meter targets a display median of .1005 at night and .151
+    // by day. Re-key the input to AgX at those same points without
+    // moving exposure for any pixel beyond the window. EV100 held
+    // manually is already in scene-linear units.
+    let daylight = smoothstep(-6., 0., degrees(asin(clamp(skyu.atmo.y, -1., 1.))));
+    let patch_share = clamp(1. - cam_state.k_shadow, 0., 1.);
+    let key = mix(mix(.443, .453, patch_share), mix(.475, .484, patch_share), daylight);
+    return to_srgb(agx_linear(xr * select(key, 1., cine.cam10.y > 0.)));
+}
 // Resolve stores radial distance + 2 in A. Use the air pass's room union,
 // including open interior doors. Leave the view through the glass alone.
 fn cam_room_surface(pos: vec2f, dims: vec2f, depth: f32) -> bool {
@@ -539,14 +549,7 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         }
 // sf:ROOM_AGX+
         if (cam_room_surface(pos, dims, centre.a)) {
-            // The meter targets a display median of .1005 at night and .151
-            // by day. Re-key the input to AgX at those same points without
-            // moving exposure for any pixel beyond the window. EV100 held
-            // manually is already in scene-linear units.
-            let daylight = smoothstep(-6., 0., degrees(asin(clamp(skyu.atmo.y, -1., 1.))));
-            let patch_share = clamp(1. - cam_state.k_shadow, 0., 1.);
-            let key = mix(mix(.443, .453, patch_share), mix(.475, .484, patch_share), daylight);
-            d = mix(d, to_srgb(agx_linear(xr * select(key, 1., cine.cam10.y > 0.))), room_w);
+            d = mix(d, cam_room_agx(xr), room_w);
         } else {
 // sf:end
         // over 1 (about three stops over the walls) the shoulder takes the light at 0.7 of its

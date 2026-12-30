@@ -171,9 +171,17 @@ mod tests {
             crate::lumen_haze::with_launched(true, || {
                 for rooms in [false, true] {
                     crate::room_air::with(rooms, || {
+                        let prev = crate::agx::TEST_GLOBAL.replace(Some(false));
                         let post = crate::cine_post::shader_source();
                         assert_eq!(post.contains("fn cam_room_agx"), rooms);
+                        assert_eq!(post.contains("cam_room_agx(xr)"), rooms);
                         valid(&post);
+                        crate::agx::TEST_GLOBAL.set(Some(true));
+                        let global = crate::cine_post::shader_source();
+                        crate::agx::TEST_GLOBAL.set(prev);
+                        assert!(global.contains("fn agx_linear"));
+                        assert!(!global.contains("fn cam_room_agx"));
+                        valid(&global);
                         valid(&crate::sky::resolve_source(&crate::look::look_common_source()));
                     });
                 }

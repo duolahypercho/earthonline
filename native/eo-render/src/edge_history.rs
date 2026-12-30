@@ -53,7 +53,7 @@ const DIST_TEST: &str = "smoothstep(0.14, 0.35, rel_err) * smoothstep(0.25, 1.2,
 const LEFT: &str = "geom_disocc = max(geom_disocc, smoothstep(0.35, 1.5, speed));";
 
 /// (where the `--tsr` path has the pixel's result, and where its distance is stored)
-const STORED: &str = "*out_conf = vec2<f32>(new_conf, new_lock);";
+const STORED: &str = "*out_conf = vec2<f32>(new_conf,";
 const SKY: &str = "select(65504.0, min(2.0 + dist, 65000.0), dist >= 0.0)";
 
 /// sky_resolve.wgsl with the edges' rule (`on`), or as it is.
@@ -66,7 +66,8 @@ pub(crate) fn patch(resolve: &str, on: bool) -> Cow<'_, str> {
     debug_assert!(kept == 3 || kept == 0, "sky_resolve.wgsl lost an edge-history anchor");
     let text = resolve
         .replace(LEFT, "geom_disocc = max(geom_disocc, max(smoothstep(0.35, 1.5, speed), eh_left(ha, dist, best_d, prev_lock)));")
-        .replace(STORED, "*out_conf = vec2<f32>(new_conf, new_lock);\n        eh_ring = eh_on() && best_d > 0.0 && moving > EH_STILL;")
+        // Preserve the moving-object marker used to uncover the previous frame.
+        .replace(STORED, &format!("eh_ring = eh_on() && best_d > 0.0 && moving > EH_STILL;\n        {STORED}"))
         .replace(SKY, "select(select(65504.0, EH_RING, eh_ring), min(2.0 + dist, 65000.0), dist >= 0.0)")
         .replace(CLASS, "if (prev_sky != cur_sky && !eh_class(prev_sky, best_d, d_min, moving)) {")
         .replace(DIST_ARM, "} else if (!cur_sky && !prev_sky) {")

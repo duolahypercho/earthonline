@@ -321,6 +321,12 @@ fn furnace() {
         // the card reads the word from a float
         let word = (MOST << SHIFT) + ((1 << SHIFT) - 1);
         assert_eq!((word as f32 as u32, word >> SHIFT), (word, MOST));
-        assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--room"));
+        for name in SWITCHES {
+            assert!(accepts(name));
+            // A prefix alone must never enable room smoothing.
+            for (end, _) in name.char_indices() {
+                assert!(!accepts(&name[..end]));
+            }
+        }
     }
 }
