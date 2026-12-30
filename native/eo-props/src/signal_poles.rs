@@ -457,14 +457,12 @@ const PED_REACH_INTO_M: f64 = 0.05;
 impl Hardware {
     /// One face and, when requested, the same two rear stiffeners for
     /// freestanding and arm-mounted signs. Use the actual mounted size.
-    fn add_plate(&mut self, pos: [f64; 3], yaw: f64, size: [f64; 2], face: u32, channels: bool) {
+    fn add_plate(&mut self, pos: [f64; 3], yaw: f64, size: [f64; 2], face: u32, channel_span: Option<f64>) {
         let [w, h] = size;
         self.plates.push(Plate { pos, yaw, scale: [w as f32, h as f32, 1.0], face });
-        if !channels {
-            return;
-        }
+        let Some(span) = channel_span else { return };
         let (s, c) = yaw.sin_cos();
-        let len = (w - 2.0 * SIGN_CHANNEL_IN_M).max(0.1);
+        let len = (span - 2.0 * SIGN_CHANNEL_IN_M).max(0.1);
         for dy in [-h / 4.0, h / 4.0] {
             self.added.push(Piece {
                 part: Part::SignChannel, finish: 0,
@@ -649,7 +647,17 @@ pub fn hardware(props: &[Prop], fittings: &[crate::signals::Fitting], d: &Dims, 
                 // Freestanding Caltrans highway guide (`HWY:*`) & low-clearance (`CLR:*`) plates
                 // carry their real plate `[width, height]` in `gap` and centre world `[x, y, z]` in `arm`.
                 if legend.starts_with("HWY:") || legend.starts_with("CLR:") {
-                    out.add_plate(*arm, *facing, *gap, face, o.sign_channels);
+                    let [w, h] = *gap;
+                    let span = if legend.starts_with("CLR:") {
+                        // The clearance artwork cuts a diamond out of its square.
+                        // Its width at the outer edge of the web limits the rail.
+                        let reach = crate::sign_atlas::art::CLEARANCE_DIAMOND_RADIUS * h;
+                        let outer = h / 4.0 + d.sign_channel_m[0] / 2.0;
+                        2.0 * w * (reach - outer) / h
+                    } else {
+                        w
+                    };
+                    out.add_plate(*arm, *facing, *gap, face, o.sign_channels.then_some(span));
                     continue;
                 }
                 let Some(&(_, a)) = arms.iter().find(|(_, a)| (a.pos[0] - arm[0]).hypot(a.pos[2] - arm[2]) < 0.05 && (a.yaw - yaw).abs() < 1e-6) else { continue };
@@ -679,7 +687,7 @@ pub fn hardware(props: &[Prop], fittings: &[crate::signals::Fitting], d: &Dims, 
                 let low = ends.iter().map(|&x| arm_at(a, x)).map(|(up, r)| up - r).fold(f64::INFINITY, f64::min);
                 let top = a.pos[1] + low - SIGN_HANG_M;
                 let p = at(xc);
-                out.add_plate([p[0], top - h / 2.0, p[1]], *facing, [w, h], face, o.sign_channels);
+                out.add_plate([p[0], top - h / 2.0, p[1]], *facing, [w, h], face, o.sign_channels.then_some(w));
                 // two brackets from the arm's axis down to the sign's top, behind its face
                 let (fs, fc) = facing.sin_cos();
                 let f = finish(a.pos[0], a.pos[2]);
@@ -910,7 +918,15 @@ mod tests {
                 assert_eq!(piece.part, Part::SignChannel);
                 assert_eq!(piece.yaw, yaw);
                 assert_eq!(piece.pos, [3.0 - s * SIGN_PLATE_T_M, height, 7.0 - c * SIGN_PLATE_T_M]);
-                assert_eq!(piece.scale, [(size[0] - 2.0 * SIGN_CHANNEL_IN_M) as f32, 1.0, 1.0]);
+                let usable = if legend.starts_with("CLR:") {
+                    let edge = (height - pos[1]).abs() + d.sign_channel_m[0] / 2.0;
+                    let x = piece.scale[0] as f64 / 2.0;
+                    assert!(x / size[0] + edge / size[1] < crate::sign_atlas::art::CLEARANCE_DIAMOND_RADIUS);
+                    size[0] * (0.96 - 2.0 * edge / size[1])
+                } else {
+                    size[0]
+                };
+                assert_eq!(piece.scale, [(usable - 2.0 * SIGN_CHANNEL_IN_M) as f32, 1.0, 1.0]);
             }
             let hidden = hardware(&[], &fitting, &d, &Options { sign_channels: true, ..Default::default() });
             assert!(hidden.plates.is_empty() && hidden.added.is_empty());
