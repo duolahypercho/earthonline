@@ -3342,6 +3342,52 @@ fn hud_bars(p: &mut Painter, hs: &HudState, x0: f32, bar_y: f32, mw: f32, bar_h:
     }
 }
 
+/// A hold traces the key clockwise from twelve o'clock. Measure both the
+/// straight sides and rounded corners in pixels so the speed stays constant.
+fn hold_border(p: &mut Painter, key: Rect, radius: f32, progress: f32, color: Color) {
+    let scale = key.h / 24.0;
+    let width = 2.2 * scale;
+    let offset = 3.0 * scale;
+    let expand = |d: f32| key.inset(-d, -d, -d, -d);
+    let outer = offset + width * 0.5;
+    let rim = outer + scale;
+    p.rrect_stroke(expand(rim), radius + rim, rim, rgba(8, 12, 17, 0.85));
+    p.rrect_stroke(expand(outer), radius + outer, width, color.alpha(0.22));
+    if progress <= 0.0 {
+        return;
+    }
+
+    let path = expand(offset);
+    let r = radius + offset;
+    let (x, y, right, bottom) = (path.x, path.y, path.right(), path.bottom());
+    let mid = x + path.w * 0.5;
+    let quarter = FRAC_PI_2 * r;
+    let perimeter = 2.0 * (path.w + path.h - 4.0 * r) + 4.0 * quarter;
+    let mut left = progress.min(1.0) * perimeter;
+    let sides = [
+        ([mid, y], [right - r, y], [right - r, y + r]),
+        ([right, y + r], [right, bottom - r], [right - r, bottom - r]),
+        ([right - r, bottom], [x + r, bottom], [x + r, bottom - r]),
+        ([x, bottom - r], [x, y + r], [x + r, y + r]),
+    ];
+    for (i, (a, b, center)) in sides.into_iter().enumerate() {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let length = dx.abs() + dy.abs();
+        let t = (left / length).min(1.0);
+        p.line(a, [a[0] + dx * t, a[1] + dy * t], width, color);
+        left -= length;
+        if left <= 0.0 {
+            return;
+        }
+        p.arc(center[0], center[1], r + width * 0.5, r - width * 0.5, i as f32 * FRAC_PI_2, left.min(quarter) / r, true, color);
+        left -= quarter;
+        if left <= 0.0 {
+            return;
+        }
+    }
+    p.line([x + r, y], [(x + r + left).min(mid), y], width, color);
+}
+
 /// The Clipper balance pill and the interaction prompt over the bottom edge.
 fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
     let vp = c.vp;
@@ -3369,8 +3415,10 @@ fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
                 let h = 23.0 * scale;
                 let kt = p.text_width(key, ks);
                 let kw = (kt + 12.0).max(h);
-                let width = kw + 7.0 + p.text_width(text, ps);
-                let left = (x - width * 0.5).clamp(5.0, (vp.w - width - 5.0).max(5.0));
+                let pad = if hs.interaction.hold.is_some() { 6.0 * scale } else { 0.0 };
+                let gap = 7.0 + pad;
+                let width = kw + gap + p.text_width(text, ps);
+                let left = (x - width * 0.5).clamp(5.0 + pad, (vp.w - width - 5.0).max(5.0 + pad));
                 let above = y > h + 24.0;
                 let top = if above { y - h - 17.0 } else { y + 17.0 };
                 let keycap = Rect::new(left, top, kw, h);
@@ -3381,15 +3429,12 @@ fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
                 p.shadow(Rect::new(left, top, width, h), 6.0, 2.0, 10.0, ink.alpha(0.55));
                 p.rrect(keycap, 4.0, white);
                 if let Some(progress) = hs.interaction.hold {
-                    p.rrect(Rect::new(left, top + h + 2.0, kw, 3.0), 1.5, ink.alpha(0.8));
-                    if progress > 0.0 {
-                        p.rrect(Rect::new(left, top + h + 2.0, kw * progress, 3.0), 1.5, white);
-                    }
+                    hold_border(p, keycap, 4.0, progress, white);
                 }
                 let kb = p.text.baseline(ks, top + (h - ks.size * 1.1) * 0.5, 1.1);
                 p.text(left + (kw - kt) * 0.5, kb, key, ks, ink);
                 let pb = p.text.baseline(ps, top + (h - ps.size * 1.1) * 0.5, 1.1);
-                p.text_shadowed(keycap.right() + 7.0, pb, text, ps, white, 0.95);
+                p.text_shadowed(keycap.right() + gap, pb, text, ps, white, 0.95);
                 return;
             }
             let ps = st(Stack::HudSans, 600, c.len(hud::FS_PROMPT)).tracking(0.06).upper();
@@ -3409,8 +3454,8 @@ fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
             let kt = p.text_width(key, ks);
             let kb = p.text.baseline(ks, kr.y + (kh - ks.size * 1.1) * 0.5, 1.1);
             p.text(kr.x + (kw - kt) * 0.5, kb, key, ks, ds::ACCENT_BRIGHT);
-            if let Some(progress) = hs.interaction.hold && progress > 0.0 {
-                p.rrect(Rect::new(kr.x, kr.bottom() + 1.0, kw * progress, 2.0), 1.0, ds::ACCENT_BRIGHT);
+            if let Some(progress) = hs.interaction.hold {
+                hold_border(p, kr, 5.0, progress, ds::ACCENT_BRIGHT);
             }
             let pb = p.text.baseline(ps, r.y + (ph - ps.size * 1.15) * 0.5, 1.15);
             p.text(kr.right() + 12.0, pb, text, ps, theme::hex(0xf6f4ef));
