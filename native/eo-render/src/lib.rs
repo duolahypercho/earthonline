@@ -5700,9 +5700,13 @@ impl Renderer {
                     && base_lists.iter().any(|&(pipeline, _, _)| std::ptr::eq(pipeline, active_blend))
             });
             let mut glass_end = glass_backdrop.and_then(|_| {
+                let (query_set, _) = tsw?;
                 let writes = tw.as_mut()?;
+                if !std::ptr::eq(writes.query_set, query_set) {
+                    return None; // A diagnostic capture owns its own queries.
+                }
                 Some(wgpu::RenderPassTimestampWrites {
-                    query_set: writes.query_set,
+                    query_set,
                     beginning_of_pass_write_index: None,
                     end_of_pass_write_index: Some(writes.end_of_pass_write_index.take()?),
                 })
