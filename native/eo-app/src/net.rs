@@ -3506,6 +3506,17 @@ mod tests {
     use super::parse;
 
     #[test]
+    fn a_destination_hint_can_never_move_the_client() {
+        let (_, ground) = std::sync::mpsc::channel();
+        let target = super::TravelTarget { viewpoint: 6, arrival: [40., -20., 0.] };
+        let mut load = super::TravelLoad { target, ground, accepted: false };
+        assert!(!load.matches_arrival([40., 10., -20.]));
+        load.accepted = true;
+        assert!(!load.matches_arrival([40., 10., -23.]));
+        assert!(load.matches_arrival([40., 10., -20.]));
+    }
+
+    #[test]
     fn fast_travel_repeated_taps_wait_for_the_requested_viewpoint() {
         let mut next = 0;
         let mut trip = super::PendingTrip::default();
@@ -3556,17 +3567,6 @@ mod tests {
         trip.cancel(&mut next);
         assert_eq!(next, 1);
         assert!(trip.request(1, next).is_some());
-    }
-
-    #[test]
-    fn a_destination_hint_can_never_move_the_client() {
-        let (_, ground) = std::sync::mpsc::channel();
-        let target = super::TravelTarget { viewpoint: 6, arrival: [40., -20., 0.] };
-        let mut load = super::TravelLoad { target, ground, accepted: false };
-        assert!(!load.matches_arrival([40., 10., -20.]));
-        load.accepted = true;
-        assert!(!load.matches_arrival([40., 10., -23.]));
-        assert!(load.matches_arrival([40., 10., -20.]));
     }
 
     #[test]
