@@ -21,11 +21,12 @@ const fn at_launch(name: &'static str) -> Switch {
     Switch { name, live: false }
 }
 
-pub const SWITCHES: [Switch; 21] = [
+pub const SWITCHES: [Switch; 22] = [
     live("car-wreck-cleanup"), // a wreck out of sight and far off goes
     live("vehicle-check"),
     live("car-hud"),
     live("car-map-header"),
+    live("interaction-hints"),
     at_launch("seated-light"),
     at_launch("car-openings"), // the cars are cooked with their parts
     live("car-pull-out"),
@@ -61,7 +62,7 @@ pub fn from_args<'a>(args: impl IntoIterator<Item = &'a str>, name: &str) -> boo
         match arg {
             UMBRELLA => preset = true,
             "--play" | "--connect" => play = true,
-            "--capture-ui" | "--ui-bench" if matches!(name, "car-hud" | "car-map-header") => look = true,
+            "--capture-ui" | "--ui-bench" if matches!(name, "car-hud" | "car-map-header" | "interaction-hints") => look = true,
             "--bench" => bench = true,
             "--play-look" => look = true,
             "--no-play-look" | "--no-measured-defaults" => disabled = true,
@@ -110,6 +111,8 @@ mod tests {
     fn driving_map_header_follows_the_driving_hud_in_captures() {
         for mode in ["--capture-ui", "--ui-bench", "--play"] {
             assert!(from_args([mode], "car-map-header"));
+            assert!(from_args([mode], "interaction-hints"));
+            assert!(!from_args([mode, "--no-interaction-hints"], "interaction-hints"));
             assert!(!from_args([mode, "--no-car-map-header"], "car-map-header"));
             assert!(from_args([mode, "--no-car-map-header"], "car-hud"));
         }

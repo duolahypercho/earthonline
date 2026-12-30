@@ -3335,12 +3335,44 @@ fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
     let hs = c.hud;
     let pl = &c.settings.player;
     // 5. Center-Bottom Station Clipper Balance Pill (optional) & Contextual Interaction Prompt (`[E] ENTER VEHICLE`).
-    let prompt_visible = pl.show_prompts && hs.prompt.is_some();
+    let prompt_visible = pl.show_prompts && hs.prompt.is_some() && hs.interaction.anchor.is_none();
     if let Some(badge) = hs.clipper_badge.as_deref() {
         crate::clipper::draw_hud_clipper_badge(p, vp, ey, badge, prompt_visible);
     }
     if pl.show_prompts {
+        let dot = |p: &mut Painter, x, y| {
+            p.ellipse(x, y, 4.1, 4.1, 0.0, rgba(10, 14, 20, 0.58));
+            p.ellipse(x, y, 2.6, 2.6, 0.0, rgba(255, 255, 255, 0.96));
+        };
+        for &[u, v] in &hs.interaction.dots {
+            dot(p, u * vp.w, v * vp.h);
+        }
         if let Some((key, text)) = &hs.prompt {
+            if let Some([u, v]) = hs.interaction.anchor {
+                let (x, y) = (u * vp.w, v * vp.h);
+                let scale = (vp.h / 960.0).clamp(0.88, 1.35);
+                let ks = st(Stack::HudSans, 700, 14.0 * scale);
+                let ps = st(Stack::HudSans, 600, 16.0 * scale);
+                let h = 23.0 * scale;
+                let kt = p.text_width(key, ks);
+                let kw = (kt + 12.0).max(h);
+                let width = kw + 7.0 + p.text_width(text, ps);
+                let left = (x - width * 0.5).clamp(5.0, (vp.w - width - 5.0).max(5.0));
+                let above = y > h + 24.0;
+                let top = if above { y - h - 17.0 } else { y + 17.0 };
+                let keycap = Rect::new(left, top, kw, h);
+                let white = theme::hex(0xfafaf8);
+                let ink = theme::hex(0x12171d);
+                p.rrect(Rect::new(x - 0.65, if above { y - 14.0 } else { y }, 1.3, 14.0), 0.5, white.alpha(0.8));
+                dot(p, x, y);
+                p.shadow(Rect::new(left, top, width, h), 6.0, 2.0, 10.0, ink.alpha(0.55));
+                p.rrect(keycap, 4.0, white);
+                let kb = p.text.baseline(ks, top + (h - ks.size * 1.1) * 0.5, 1.1);
+                p.text(left + (kw - kt) * 0.5, kb, key, ks, ink);
+                let pb = p.text.baseline(ps, top + (h - ps.size * 1.1) * 0.5, 1.1);
+                p.text_shadowed(keycap.right() + 7.0, pb, text, ps, white, 0.95);
+                return;
+            }
             let ps = st(Stack::HudSans, 600, c.len(hud::FS_PROMPT)).tracking(0.06).upper();
             let ks = st(Stack::HudMono, 700, 12.0);
             let kw = (p.text_width(key, ks) + 14.0).max(24.0);

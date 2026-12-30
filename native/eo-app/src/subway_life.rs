@@ -3286,6 +3286,7 @@ enum BenchSitInternal {
 pub struct BenchSitState {
     inner: BenchSitInternal,
     hint: Option<(String, String)>,
+    hint_at: Option<DVec3>,
     last_camera_drop_m: f64,
 }
 
@@ -3294,6 +3295,7 @@ impl Default for BenchSitState {
         Self {
             inner: BenchSitInternal::Standing { hold_timer: 0.0 },
             hint: None,
+            hint_at: None,
             last_camera_drop_m: 0.0,
         }
     }
@@ -3325,6 +3327,7 @@ impl BenchSitState {
 
     pub fn cancel(&mut self) {
         self.inner = BenchSitInternal::Standing { hold_timer: 0.0 };
+        self.hint_at = None;
         self.hint = None;
         self.last_camera_drop_m = 0.0;
     }
@@ -3337,6 +3340,7 @@ impl BenchSitState {
             return BenchSitStep::default();
         }
 
+        self.hint_at = None;
         match &mut self.inner {
             BenchSitInternal::Standing { hold_timer } => {
                 self.last_camera_drop_m = 0.0;
@@ -3374,6 +3378,8 @@ impl BenchSitState {
                     let backing_toward = dot_toward < -0.20;
 
                     if facing_toward || backing_toward {
+                        self.hint_at = Some(DVec3::new(b.center[0] + b.u_axis[0] * u,
+                            b.floor_y + 0.55, b.center[1] + b.u_axis[1] * u));
                         self.hint = Some(("W/S".into(), "Hold W or S to Sit on Bench".into()));
                         let pushing = (facing_toward && input.move_y > 0.45)
                             || (backing_toward && input.move_y < -0.45);
@@ -3697,6 +3703,7 @@ pub struct SubwayLife {
     fare_charge_cooldown_s: f64,
     toast: Option<(String, String, f64)>,
     active_prompt: Option<(String, String)>,
+    prompt_at: Option<DVec3>,
     bench_sit: BenchSitState,
 }
 
@@ -3820,6 +3827,7 @@ impl SubwayLife {
             fare_charge_cooldown_s: 0.0,
             toast: None,
             active_prompt: None,
+            prompt_at: None,
             bench_sit: BenchSitState::default(),
         }
     }
@@ -3840,6 +3848,7 @@ impl SubwayLife {
         let bal_dollars = self.clipper_balance_cents as f64 / 100.0;
         let msg = format!("Clipper Loaded +${added_dollars:.2} (Bal ${bal_dollars:.2}) — Walk Through Any Faregate");
         self.toast = Some(("OK".into(), msg.clone(), TICKET_TOAST_S));
+        self.prompt_at = None;
         self.active_prompt = Some(("OK".into(), msg));
     }
 
@@ -3947,6 +3956,13 @@ impl SubwayLife {
     #[allow(dead_code)]
     pub fn gate_collider_open(&self, gate_id: &str) -> Option<bool> {
         self.gates.iter().find(|g| g.layout.id == gate_id).map(|g| g.collider_open)
+    }
+
+    pub fn prompt_anchor(&self) -> Option<(crate::interaction::Target, DVec3)> {
+        use crate::interaction::Target;
+        if self.bench_sit.phase() == BenchSitPhase::Seated { return None; }
+        if self.active_prompt.is_some() { return self.prompt_at.map(|p| (Target::Transit, p)); }
+        self.bench_sit.hint_at.map(|p| (Target::Bench, p))
     }
 
     /// Current contextual HUD prompt `(key_badge, message)`, if any.
@@ -4063,6 +4079,7 @@ impl SubwayLife {
         let mut open_clipper_kiosk = false;
         let mut faregate_tapped = false;
         let mut prompt: Option<(String, String)> = None;
+        self.prompt_at = None;
         let on_concourse = (player_feet.y - conc_y).abs() < 2.2;
 
         if can_interact && on_concourse {
@@ -4089,9 +4106,9 @@ impl SubwayLife {
                     let dz = player_feet.z - tvm.center[1];
                     let d = dx.hypot(dz);
                     let front_dot = dx * tvm.front_dir[0] + dz * tvm.front_dir[1];
-                    (d < TVM_INTERACT_M && front_dot > -0.35).then_some(d)
+                    (d < TVM_INTERACT_M && front_dot > -0.35).then_some((d, tvm.center))
                 })
-                .min_by(f64::total_cmp);
+                .min_by(|a,b| a.0.total_cmp(&b.0));
 
             // Find nearest Station Agent Booth front window within `BOOTH_INTERACT_M`.
             let nearest_booth = self
@@ -4113,11 +4130,13 @@ impl SubwayLife {
                     let d = dx.hypot(dz);
                     let front_dot = (player_feet.x - b.center[0]) * b.front_dir[0]
                         + (player_feet.z - b.center[1]) * b.front_dir[1];
-                    (d < BOOTH_INTERACT_M && front_dot > 0.0).then_some(d)
+                    (d < BOOTH_INTERACT_M && front_dot > 0.0).then_some((d, window_xz))
                 })
-                .min_by(f64::total_cmp);
+                .min_by(|a,b| a.0.total_cmp(&b.0));
 
+            let anchor = |(_, at): (f64, [f64; 2])| DVec3::new(at[0], conc_y + 1.1, at[1]);
             if let Some((gi, gate_dist)) = nearest_gate {
+                self.prompt_at = Some(anchor((gate_dist, self.gates[gi].layout.center)));
                 let g = &mut self.gates[gi];
                 let signed_paid = (player_feet.x - g.layout.center[0]) * g.layout.paid_dir[0]
                     + (player_feet.z - g.layout.center[1]) * g.layout.paid_dir[1];
@@ -4195,8 +4214,9 @@ impl SubwayLife {
                     }
                 }
             } else if nearest_tvm.is_some()
-                && nearest_booth.is_none_or(|bd| nearest_tvm.unwrap() <= bd)
+                && nearest_booth.is_none_or(|bd| nearest_tvm.unwrap().0 <= bd.0)
             {
+                self.prompt_at = nearest_tvm.map(anchor);
                 let label = if !self.has_clipper_card {
                     "Buy BART / Clipper Ticket"
                 } else {
@@ -4208,6 +4228,7 @@ impl SubwayLife {
                     consumed_interact = true;
                 }
             } else if nearest_booth.is_some() {
+                self.prompt_at = nearest_booth.map(anchor);
                 let label = if !self.has_clipper_card {
                     "Ask Agent — Buy Clipper Ticket"
                 } else {
@@ -4226,6 +4247,7 @@ impl SubwayLife {
         let is_locked_warning = prompt.as_ref().is_some_and(|(k, _)| k == "!");
         if !is_locked_warning {
             if let Some((badge, msg, _)) = &self.toast {
+                self.prompt_at = None;
                 prompt = Some((badge.clone(), msg.clone()));
             }
         }

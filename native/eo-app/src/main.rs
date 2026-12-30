@@ -32,6 +32,7 @@ mod bicycle;
 mod boarding;
 mod house;
 mod house_furnishings; // (`--enterable-houses` + `--house-interior-detail`) realistic stucco-row furnishings & lighting
+mod interaction;
 mod house_interact; // (`--enterable-houses` + `--house-interior-detail`) interactive closed doors, garage wall button, switches, hearth & seats
 mod house_items; // (`--house-plans`) the items a walk-in house's plan places, streamed a house at a time
 mod lamp_faces; // (`--house-plans`) a lamp's glowing face goes out with its light
@@ -2431,6 +2432,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --newest-cars       Only cars whose profile gives them a street share drive and park (on in play)\n\
     --car-head-motion   The driver's head moves with the car (on in play)\n\
     --car-eye-flow      First person goes through the door into the seat (on in play)\n\
+    --interaction-hints  Pin prompts to reachable objects (on in play, --no-interaction-hints for bottom prompts)\n\
     --car-map-header    Street and route guidance above the driving minimap (on in play)\n\
     --car-hud           The HUD while driving (on in play)\n\
     --car-lights        The driver's lamp switch and indicators (on in play)\n\

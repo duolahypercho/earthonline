@@ -2729,25 +2729,15 @@ mod window {
             // a landmark lift ride: the predicted player's fade (the server runs the same ride);
             // photo mode's free camera is not faded, and its frozen input cannot ride (no prompt).
             g.fade.draw(&mut enc, &view, if photo_on { 0.0 } else { s.pred.as_ref().map(|p| p.player.lift_fade()).unwrap_or(0.0) });
-            g.ui.hud.prompt = if photo_on {
-                None
-            } else {
-                s.pred.as_ref().and_then(|p| {
-                    p.player
-                        .lift_hud(&p.cw)
-                        .map(|h| crate::play::format_lift_hud_prompt(&h))
-                        .or_else(|| {
-                            p.player
-                                .lift_prompt(&p.cw)
-                                .map(|pr| ("E".to_string(), crate::fade::prompt_text(&pr)))
-                        })
-                        .or_else(|| {
-                            p.player
-                                .lift_choice(&p.cw)
-                                .map(|(o, n)| ("E".to_string(), crate::fade::choice_text(&o, &n)))
-                        })
-                })
-            };
+            let mut selection = crate::interaction::Selection::default();
+            if !photo_on && let Some(p) = s.pred.as_ref() {
+                let mut focus = crate::interaction::Focus::new(&cam, &p.player, &p.cw);
+                let inside = focus.lifts(&p.player);
+                selection = focus.finish();
+                selection.prompt = inside.or(selection.prompt);
+            }
+            g.ui.hud.prompt = selection.prompt;
+            g.ui.hud.interaction = selection.hints;
             // HUD: the connection state and ping in the objective chip.
             let (title, sub) = s.hud();
             if let Some(p) = s.pred.as_ref() {

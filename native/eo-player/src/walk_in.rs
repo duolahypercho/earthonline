@@ -382,6 +382,13 @@ impl Player {
         true
     }
 
+    pub fn walk_in_anchor(&self, world: &CollisionWorld) -> Option<(u64, usize, DVec3)> {
+        if !self.walk_in.on || self.riding() { return None; }
+        let (body, i) = self.offered(world)?;
+        let o = &body.shapes.openings[i];
+        Some((body.id, i, body.world(DVec3::new(o.x, o.sill_y + 1.0, (o.z[0] + o.z[1]) * 0.5))))
+    }
+
     /// What the enter key would do here, for the HUD.
     pub fn walk_in_prompt(&self, world: &CollisionWorld) -> Option<&'static str> {
         if !self.walk_in.on {

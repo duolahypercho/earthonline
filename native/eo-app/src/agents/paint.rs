@@ -332,27 +332,10 @@ impl PlayerVisual {
     pub(crate) fn open_paint(
         &mut self,
         player: &eo_player::Player,
-        cw: &eo_player::CollisionWorld,
+        i: usize,
         lib: Option<&eo_agents::library::Library>,
     ) -> bool {
-        use eo_player::Mode;
-        let pos = player.position(cw);
-        let Some((i, v)) = player
-            .vehicles
-            .iter()
-            .enumerate()
-            .filter(|(k, v)| match player.mode {
-                Mode::Driving(index) => index == *k,
-                Mode::OnFoot => pos.distance(v.datum(cw)) <= 4.,
-                _ => false,
-            })
-            .min_by(|(_, a), (_, b)| {
-                pos.distance_squared(a.datum(cw))
-                    .total_cmp(&pos.distance_squared(b.datum(cw)))
-            })
-        else {
-            return false;
-        };
+        let Some(v) = player.vehicles.get(i) else { return false };
         self.bind_garage_car(player, i, lib.and_then(|l| l.meta.workshop_id.as_deref()));
         let original = self
             .vehicle_overrides

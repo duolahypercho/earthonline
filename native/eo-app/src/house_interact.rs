@@ -30,7 +30,6 @@ const INTERIOR_DOOR_SWING_S: f64 = 0.48;
 const ENTRY_GATE_SWING_S: f64 = 0.58;
 const ENTRY_GATE_APPROACH_M: f64 = 1.85;
 const GARAGE_DOOR_TRAVEL_S: f64 = 3.10;
-const RAY_REACH_M: f64 = 3.60;
 const PROXIMITY_REACH_M: f64 = 1.95;
 const APPROACH_LEAVE_M: f64 = 2.40;
 const BODY_M: f64 = eo_player::tuning::capsule::RADIUS_M;
@@ -1024,31 +1023,7 @@ impl HouseInteraction {
         }
     }
 
-    /// Pick the hovered interactive element via 3D raycast from `(cam_eye, cam_fwd)` (used for
-    /// direct left-click interaction AND crosshair HUD prompts), with an optional proximity fallback
-    /// for pressing `E` while standing next to a door, wall button, switch, or seat.
-    pub fn hovered_target(
-        &self,
-        cam_eye: DVec3,
-        cam_fwd: DVec3,
-        player_feet: DVec3,
-        ray_only: bool,
-    ) -> Option<(InteractTarget, String)> {
-        let dir = cam_fwd.normalize_or(DVec3::Z);
-        let mut best: Option<(f64, InteractTarget)> = None;
-        let mut consider_ray = |target: InteractTarget, lo: [f64; 3], hi: [f64; 3], priority_bias: f64| {
-            let center = DVec3::new((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5);
-            if center.distance(player_feet + DVec3::Y * 1.1) > RAY_REACH_M + 0.85 {
-                return;
-            }
-            if let Some(t) = ray_aabb(cam_eye, dir, lo, hi, RAY_REACH_M) {
-                let score = t - priority_bias;
-                if best.is_none_or(|b| score < b.0) {
-                    best = Some((score, target));
-                }
-            }
-        };
-
+    fn visit_targets(&self, mut consider_ray: impl FnMut(InteractTarget, [f64; 3], [f64; 3], f64)) {
         // Wall button gets a slight priority bias so clicking it on the wall is effortless!
         if let Some(wb) = &self.dyn_data.wall_button {
             consider_ray(InteractTarget::GarageWallButton, wb.pick_min, wb.pick_max, 0.35);
@@ -1092,88 +1067,73 @@ impl HouseInteraction {
             consider_ray(InteractTarget::GarageDoorHint, gd.pick_min, gd.pick_max, -0.20);
         }
 
-        if let Some((_, tgt)) = best {
-            return Some((tgt, self.label_for(tgt)));
-        }
-
-        if self.seated.is_some() {
-            return Some((InteractTarget::StandUp, self.label_for(InteractTarget::StandUp)));
-        }
-
-        if ray_only {
-            return None;
-        }
-
-        // Proximity fallback for pressing `E` while standing next to an interactive object
-        let body_mid = player_feet + DVec3::Y * 1.10;
-        let fwd_xz = DVec3::new(dir.x, 0.0, dir.z).normalize_or(DVec3::Z);
-        let mut best_prox: Option<(f64, InteractTarget)> = None;
-        let mut consider_prox = |target: InteractTarget, pos: [f64; 3], max_d: f64, bonus: f64| {
-            let p = DVec3::from_array(pos);
-            let d = p.distance(body_mid);
-            if d > max_d || (p.y - body_mid.y).abs() > 1.35 {
-                return;
-            }
-            let to_xz = DVec3::new(p.x - body_mid.x, 0.0, p.z - body_mid.z).normalize_or(fwd_xz);
-            let facing = to_xz.dot(fwd_xz);
-            if d > 0.70 && facing < 0.05 {
-                return;
-            }
-            let score = d - bonus - facing * 0.25;
-            if best_prox.is_none_or(|b| score < b.0) {
-                best_prox = Some((score, target));
-            }
-        };
-        if let Some(wb) = &self.dyn_data.wall_button {
-            consider_prox(InteractTarget::GarageWallButton, wb.world_pos, 1.95, 0.45);
-        }
-        if let Some(hp) = self.entry_gate_handle_world() {
-            consider_prox(InteractTarget::EntryGate, [hp.x as f64, hp.y as f64, hp.z as f64], PROXIMITY_REACH_M + 0.30, 0.28);
-        }
-        if let Some(fd) = &self.dyn_data.front_door {
-            consider_prox(InteractTarget::FrontDoor, fd.handle_world, PROXIMITY_REACH_M, 0.25);
-        }
-        for i in 0..self.dyn_data.interior_doors.len() {
-            let hp = self.interior_door_handle_world(i);
-            consider_prox(InteractTarget::InteriorDoor(i), [hp.x as f64, hp.y as f64, hp.z as f64], PROXIMITY_REACH_M, 0.25);
-        }
-        for (i, sw) in self.dyn_data.light_switches.iter().enumerate() {
-            consider_prox(InteractTarget::LightSwitch(i), sw.world_pos, 1.55, 0.18);
-        }
-        for (i, lamp) in self.dyn_data.lamps.iter().enumerate() {
-            consider_prox(InteractTarget::Lamp(i), lamp.world_pos, 1.65, 0.15);
-        }
-        if let Some(fp) = &self.dyn_data.fireplace {
-            consider_prox(InteractTarget::Fireplace, fp.world_pos, 1.95, 0.15);
-        }
-        for (i, seat) in self.dyn_data.seats.iter().enumerate() {
-            consider_prox(InteractTarget::Seat(i), seat.seat_feet, 1.45, 0.0);
-        }
-        for l in &self.front_leaves {
-            consider_prox(InteractTarget::PlanFrontDoor(l.building), l.handle.to_array(), PROXIMITY_REACH_M, 0.25);
-        }
-        for (i, part) in self.parts.iter().enumerate() {
-            if part.spec.opened_by != OpenedBy::Approach && !part.hidden {
-                consider_prox(InteractTarget::Part(i), part.handle().to_array(), PROXIMITY_REACH_M, 0.25);
-            }
-        }
-        best_prox.map(|(_, t)| (t, self.label_for(t)))
     }
 
-    /// On-screen HUD prompt `(badge, label)` for live `--play`.
-    pub fn hud_prompt(&self, cam_eye: DVec3, cam_fwd: DVec3, player_feet: DVec3) -> Option<(String, String)> {
-        if let Some((target, label)) = self.hovered_target(cam_eye, cam_fwd, player_feet, false) {
-            let badge = match target {
-                InteractTarget::GarageDoorHint => "!".to_string(),
-                InteractTarget::StandUp => "E / WASD".to_string(),
-                _ => "Click / E".to_string(),
+    fn reachable(&self, feet: DVec3, mut visit: impl FnMut(InteractTarget, DVec3, [f64;3], [f64;3], f64)) {
+        use InteractTarget::*;
+        if self.is_seated() { return; }
+        let hand = feet + DVec3::Y * 1.1;
+        self.visit_targets(|target, lo, hi, priority| {
+            if target == GarageDoorHint { return; } // automatic, use the wall button
+            let (lo, hi) = (DVec3::from(lo), DVec3::from(hi));
+            let at = match target {
+                Part(i) => self.parts[i].handle(),
+                EntryGate => self.entry_gate_handle_world().unwrap().as_dvec3(),
+                InteriorDoor(i) => self.interior_door_handle_world(i).as_dvec3(),
+                FrontDoor => {
+                    let door = self.dyn_data.front_door.as_ref().unwrap();
+                    let pivot = DVec3::from(door.hinge);
+                    pivot + DQuat::from_rotation_y(self.front_door_angle) * (DVec3::from(door.handle_world) - pivot)
+                }
+                PlanFrontDoor(id) => self.front_leaves.iter().find(|l| l.building == id).unwrap().handle,
+                _ => (lo + hi) * 0.5,
             };
-            return Some((badge, label));
-        }
-        if let Some((msg, _)) = &self.toast {
-            return Some(("!".to_string(), msg.clone()));
-        }
-        None
+            let reach = match target {
+                Seat(_) => 1.45,
+                LightSwitch(_) => 1.55,
+                Lamp(_) => 1.65,
+                EntryGate => PROXIMITY_REACH_M + 0.30,
+                _ => PROXIMITY_REACH_M,
+            };
+            if at.distance_squared(hand) <= reach * reach { visit(target, at, lo.to_array(), hi.to_array(), priority); }
+        });
+    }
+
+    pub fn in_reach(&self, feet: DVec3, wanted: InteractTarget) -> bool {
+        if wanted == InteractTarget::StandUp { return self.is_seated(); }
+        let mut found = false;
+        self.reachable(feet, |target, _, _, _, _| found |= target == wanted);
+        found
+    }
+
+    pub fn offer(&self, feet: DVec3, focus: &mut crate::interaction::Focus) {
+        use crate::interaction::{Hint, Target};
+        let (eye, dir) = focus.ray();
+        self.reachable(feet, |target, at, lo, hi, priority| {
+            let hit = ray_aabb(eye, dir, lo, hi, eye.distance(at) + 1.0).map(|t| t - priority);
+            focus.offer_aimed(Target::House(target), at, Hint::Discover, "E", hit, || self.label_for(target));
+        });
+    }
+
+    pub fn feedback(&self) -> Option<(String, String)> {
+        self.toast.as_ref().map(|(msg, _)| ("!".into(), msg.clone()))
+    }
+
+    #[cfg(test)]
+    fn hovered_target(&self, eye: DVec3, dir: DVec3, feet: DVec3) -> Option<(InteractTarget, String)> {
+        use eo_player::world::{BuildingSet, GroundProvider};
+        use std::sync::Arc;
+        struct Flat;
+        impl GroundProvider for Flat { fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 } }
+        let world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::new(vec![], 0.0)), 1);
+        let player = eo_player::Player::new(feet, 0.0);
+        let cam = eo_render::camera::Camera::new(eye.as_vec3(), dir.x.atan2(-dir.z) as f32, dir.y.asin() as f32, 16./9.);
+        let mut focus = crate::interaction::Focus::new(&cam, &player, &world);
+        focus.enable_spatial();
+        self.offer(feet, &mut focus);
+        let result = focus.finish();
+        let crate::interaction::Target::House(target) = result.target? else { return None };
+        Some((target, result.prompt?.1))
     }
 
     /// Execute an interaction triggered by Left-Click or `E`.
@@ -2015,9 +1975,10 @@ mod tests {
         let eye = DVec3::new(0.4, 1.35, -2.0);
         let fwd = DVec3::new(1.0, -0.02, 0.0).normalize();
         let feet = DVec3::new(0.4, 0.0, -2.0);
-        let hit = hi.hovered_target(eye, fwd, feet, true);
+        let hit = hi.hovered_target(eye, fwd, feet);
         assert_eq!(hit.as_ref().map(|h| h.0), Some(InteractTarget::GarageWallButton));
 
+        assert!(hi.hovered_target(eye, fwd, feet - DVec3::X * 2.0).is_none());
         hi.press_garage_wall_button();
         assert!(hi.garage_is_open());
         assert!(matches!(hi.player_action_pose(), PlayerActionPose::Reach { kind: ReachKind::WallButton, .. }));
@@ -2046,7 +2007,7 @@ mod tests {
         let eye = DVec3::new(6.82, 1.35, 1.30);
         let fwd = DVec3::new(0.0, -0.05, -1.0).normalize();
         let feet = DVec3::new(6.82, 0.0, 1.30);
-        let hit = hi.hovered_target(eye, fwd, feet, true);
+        let hit = hi.hovered_target(eye, fwd, feet);
         assert_eq!(hit.as_ref().map(|h| h.0), Some(InteractTarget::EntryGate));
         assert_eq!(hit.as_ref().map(|h| h.1.as_str()), Some("Open Entry Gate"));
 

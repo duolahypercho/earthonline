@@ -2959,9 +2959,21 @@ fn nearest_npc_in_slots(
     pos: Vec3,
     max_m: f32,
 ) -> Option<(u32, Vec3, f32)> {
+    npcs_in_slots(walker_slots, physical_walkers, drawn, pos, max_m)
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(d, _, id, wpos)| (id, wpos, d))
+}
+
+fn npcs_in_slots(
+    walker_slots: &[eo_agents::feed::WalkerSlot],
+    physical_walkers: &std::collections::HashMap<u64, eo_player::people_contact::WalkerPose>,
+    drawn: &[GpuAgent],
+    pos: Vec3,
+    max_m: f32,
+) -> impl Iterator<Item = (f32, u64, u32, Vec3)> {
     walker_slots
         .iter()
-        .filter_map(|slot| {
+        .filter_map(move |slot| {
             if slot.id >> 63 != 0 {
                 return None;
             }
@@ -2976,8 +2988,6 @@ fn nearest_npc_in_slots(
             let d = (wpos.x - pos.x).hypot(wpos.z - pos.z);
             (d <= max_m).then_some((d, slot.id, (slot.id & 0xffff_ffff) as u32, wpos))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-        .map(|(d, _, id, wpos)| (id, wpos, d))
 }
 
 /// Pure helper for `AgentRuntime::nearest_occupied_traffic_car_within` (moving or stopped regional
@@ -5345,22 +5355,14 @@ impl AgentRuntime {
     }
 
     /// Use the actual published body and paint, including resident variants.
-    pub fn try_steal_nearby_vehicle(&mut self, player: &mut eo_player::Player, cw: &mut eo_player::CollisionWorld,
+    pub fn try_steal_nearby_vehicle(&mut self, selected: u64, player: &mut eo_player::Player, cw: &mut eo_player::CollisionWorld,
         visual: &mut PlayerVisual, traffic: &mut TrafficBodies, props: &mut crate::props::PropsRuntime,
         mut access: Option<&mut crate::car_access::CarAccess>) -> bool {
         if self.remote_mode || !self.opts.on || player.mode != eo_player::Mode::OnFoot { return false; }
         let Some(lib) = self.lib.as_deref() else { return false };
         let feet = player.character.feet();
         let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
-        let moving = self.vehicle_slots.iter().filter_map(|slot| {
-            if self.sim.is_none() || self.stolen_sim_vehicles.contains(&slot.id) { return None; }
-            Some((slot.id, *drawn.get(slot.index)?))
-        });
-        let parked = self.parked.iter().map(|a| (parked_id(a), *a));
-        let Some(models) = &self.traffic_models else { return false };
-        let mut choices = takeover::nearby(models, feet, &self.physical_traffic, moving.chain(parked), access.is_some());
-        takeover::by_handle(&mut choices, lib, player); // the door the player faces, not the nearest bodywork
-        for mut choice in choices {
+        for mut choice in self.reachable_cars(player, access.is_some()).into_iter().filter(|c| c.id == selected) {
             let id = choice.id;
             if self.opts.npc.daily && self.opts.npc.any_sim() && access.is_some() {
                 choice.driver = self.drivers.get(&id).and_then(|&i| drawn.get(i)).copied();
@@ -6744,6 +6746,12 @@ impl AgentRuntime {
         self.walk_map.as_ref().map(|_| self.walker_slots.as_slice())
     }
 
+    pub fn people_in_reach(&self, pos: Vec3, max_m: f32) -> impl Iterator<Item = (u32, Vec3, f32)> {
+        let drawn = self.last.as_deref().map_or(&[][..], |a| a.as_slice());
+        let slots = if self.opts.on && !self.hide_people { self.walker_slots.as_slice() } else { &[] };
+        npcs_in_slots(slots, &self.physical_walkers, drawn, pos, max_m).map(|(d, _, id, at)| (id, at, d))
+    }
+
     /// Nearest visible/active regional NPC within `max_m` (horizontal metres) of `pos`.
     /// Returns `(walker_id, world_pos, distance_m)`.
     pub fn nearest_npc_within(&self, pos: Vec3, max_m: f32) -> Option<(u32, Vec3, f32)> {
@@ -7529,13 +7537,19 @@ impl PlayerVisual {
     pub(crate) fn toggle_coupe_panel(&mut self, player: &eo_player::Player, cw: &eo_player::CollisionWorld, panel: usize) -> Option<String> {
         use eo_player::Mode;
         let pos = player.position(cw);
-        let (index, car) = player.vehicles.iter().enumerate()
+        let (index, _) = player.vehicles.iter().enumerate()
             .filter(|(i, car)| self.vehicle_body(*i, car) == "localCoupe" && match player.mode {
                 Mode::Driving(k) => k == *i,
                 Mode::OnFoot => pos.distance(car.datum(cw)) <= 4.0,
                 _ => false,
             })
             .min_by(|(_, a), (_, b)| pos.distance_squared(a.datum(cw)).total_cmp(&pos.distance_squared(b.datum(cw))))?;
+        self.toggle_panel_at(player, cw, index, panel)
+    }
+
+    pub(crate) fn toggle_panel_at(&mut self, player: &eo_player::Player, cw: &eo_player::CollisionWorld, index: usize, panel: usize) -> Option<String> {
+        let car = player.vehicles.get(index)?;
+        if self.vehicle_body(index, car) != "localCoupe" { return None; }
         if coupe_moving(car, cw) {
             return Some("Stop the coupe first - ".into());
         }
