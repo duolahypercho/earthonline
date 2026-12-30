@@ -1008,7 +1008,16 @@ fn a_switchback_junction_has_a_face_between_the_road_and_the_lower_bank() {
         // Sample the actual pavement at bends in the road profile. The
         // wall should stop at the road in either street configuration.
         let drawn = w.drawn_mesh((10, 17));
-        for (x, z) in [(1360.26, 2205.94), (1360.55, 2205.695), (1362.12, 2204.371), (1363.2, 2203.462)] {
+        let bends = [(1360.26, 2205.94), (1360.55, 2205.695), (1362.12, 2204.371), (1363.2, 2203.462)];
+        // Both ends can disappear where the last two ground samples are
+        // under paving. Probe 2 cm into the road along the surveyed edge.
+        let (x0, z0) = (1359.791748046875_f64, 2206.310546875_f64);
+        let (dx, dz) = (1364.454345703125 - x0, 2202.37744140625 - z0);
+        let len = dx.hypot(dz);
+        let ends = [0.05, 0.18, 0.32, 4.8, 5.25, 5.8, 6.04, 6.07].map(|s| {
+            (x0 + (dx * s - dz * 0.02) / len, z0 + (dz * s + dx * 0.02) / len)
+        });
+        for (x, z) in bends.into_iter().chain(ends) {
             let road = drawn.layers.iter().enumerate()
                 .filter(|(_, layer)| **layer == Layer::Carriageway)
                 .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(&drawn, t, x, z))
