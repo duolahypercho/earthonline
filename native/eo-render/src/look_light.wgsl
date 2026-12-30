@@ -1608,11 +1608,11 @@ var<private> op_face_light: vec3f;
 
 fn op_film(c: vec4f, pixel: vec2f, transparent: bool) -> vec4f {
     if (op_pane_row == 0u) { return c; }
-    let bits = u32(op_data[op_pane_row + 1u].w);
+    let bits = u32(op_load(op_pane_row + 1u).w);
     if (bits < 8u) { return c; }
     let opacity = f32((bits >> 3u) & 255u) / 255.;
     let frost = f32(bits >> 11u) / 255.;
-    let dye = op_data[op_pane_row + 3u].xyz;
+    let dye = op_load(op_pane_row + 3u).xyz;
     let film = select(vec3f(0.36), dye, dye.x >= 0.) *
         (look.hemi_sky.rgb + look.hemi_ground.rgb) * (0.5 / LK_PI);
     if (!transparent) {
@@ -1838,8 +1838,8 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     let op_reflect = op_reflects(op_row, op_front);
     op_pane_row = select(0u, op_row, (m.flags & F_GLASS) != 0u || op_car.y >= 4u);
     if (op_row != 0u) {
-        let op = op_data[op_row + 2u];
-        let tint = op_data[op_row + 3u].xyz;
+        let op = op_load(op_row + 2u);
+        let tint = op_load(op_row + 3u).xyz;
         if (op.x >= 0.) { s.rough = op.x; }
         if (op.y >= 0.) { s.metal = op.y; }
         if (tint.x >= 0. && !op_coated) { s.albedo *= tint; }
@@ -1955,8 +1955,8 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     // lr:thin if (lr_sheet) { f0 = vec3f(lr_sheet_f0(-m.params.z)); }
     if (op_row != 0u && !op_coated) {
-        let op_r = op_data[op_row + 2u].z;
-        let op_tint = op_data[op_row + 3u].xyz;
+        let op_r = op_load(op_row + 2u).z;
+        let op_tint = op_load(op_row + 3u).xyz;
         if (op_r >= 0.) { f0 = vec3f(op_r); }
         if (op_tint.x >= 0. && (op_r >= 0. || s.metal < 0.5)) { f0 *= op_tint; }
     }

@@ -3622,7 +3622,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     }
     let water_opt = op_at(world, 0u, vec2u(0u), false);
     var roughness = clamp(sqrt(sqrt(alpha2)), 0.02, 0.95);
-    if (water_opt != 0u && op_data[water_opt + 2u].x >= 0.) { roughness = op_data[water_opt + 2u].x; }
+    if (water_opt != 0u && op_load(water_opt + 2u).x >= 0.) { roughness = op_load(water_opt + 2u).x; }
 
     // --- Fresnel and the reflected sky (raised by the unresolved slope, the
     // below-horizon share faded to the dark sea).
@@ -4507,8 +4507,8 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         return s;
     }
     if (water_opt != 0u) {
-        let r0 = op_data[water_opt + 2u].z;
-        let tint = op_data[water_opt + 3u].xyz;
+        let r0 = op_load(water_opt + 2u).z;
+        let tint = op_load(water_opt + 3u).xyz;
         if (r0 >= 0.) { fres = mix(r0, 1., pow(1. - dot_nv, 5.)); }
         if (tint.x >= 0.) { dome *= tint; }
         if (!op_reflects(water_opt, v.y >= 0.)) { fres = 0.; }

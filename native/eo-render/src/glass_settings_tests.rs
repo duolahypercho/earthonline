@@ -132,7 +132,7 @@ fn individual_pane_uses_its_building_then_returns_to_it() {
     let V::Ptr(slot, _) = w.global("look") else { panic!() };
     let write = |rows: Vec<[f32;4]>| {
         w.store(&V::Ptr(slot,vec![0, crate::look::LX_OPTICS]), V::vec(&rows[0]));
-        w.store(&w.global("op_data"), V::L(rows.iter().map(|row|V::vec(row)).collect()));
+        w.picture("op_data", 1, rows.iter().map(|row|V::vec(row)).collect());
     };
     let read = |key, cosine| {
         let g = w.call("rw_local", vec![V::U(0), V::U(1), V::F(cosine), V::vec(&[0.;3]), V::U(key)]).unwrap();
@@ -159,7 +159,7 @@ fn a_car_patch_stays_in_its_own_uv_rectangle() {
     let rows = crate::surface_optics::pack(s.layer(), &[("player".into(),9)]);
     let V::Ptr(slot, _) = w.global("look") else { panic!() };
     w.store(&V::Ptr(slot,vec![0,crate::look::LX_OPTICS]),V::vec(&rows[0]));
-    w.store(&w.global("op_data"), V::L(rows.iter().map(|r|V::vec(r)).collect()));
+    w.picture("op_data", 1, rows.iter().map(|r|V::vec(r)).collect());
     for (uv, car, part, active) in [([0.3,0.4],10,4,true), ([0.1,0.4],10,4,false), ([0.3,0.6],10,4,false), ([0.3,0.4],9,4,false), ([0.3,0.4],10,5,false)] {
         w.store(&w.global("op_uv"),V::vec(&uv));
         let row = w.call("op_at", vec![V::vec(&[0.,0.,0.]), V::U(0), V::L(vec![V::U(car), V::U(part)]), V::B(true)]).unwrap();
@@ -181,7 +181,7 @@ fn face_policy_is_independent_on_both_sides_and_beyond_the_old_table() {
     let V::Ptr(slot, _) = w.global("look") else { panic!() };
     let rows=crate::surface_optics::pack(s.layer(), &[]);
     w.store(&V::Ptr(slot,vec![0,crate::look::LX_OPTICS]),V::vec(&rows[0]));
-    w.store(&w.global("op_data"), V::L(rows.iter().map(|r|V::vec(r)).collect()));
+    w.picture("op_data", 1, rows.iter().map(|r|V::vec(r)).collect());
     for id in [1u32,2,3,4,65,66,67,68,1021,1022,1023,1024] {
         for front in [true,false] {
             let expect = match id % 4 { 0=>true,1=>front,2=>!front,_=>false };

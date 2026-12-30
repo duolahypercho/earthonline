@@ -1933,7 +1933,7 @@ pub struct LightingBindings {
     pub light_shadow_atlas: wgpu::TextureView,
     pub light_shadow_table: wgpu::Buffer,
     pub shop_fronts: wgpu::Buffer,
-    pub(crate) surface_optics: wgpu::Buffer,
+    pub(crate) surface_optics: wgpu::TextureView,
     glass_backdrop: Option<wgpu::TextureView>,
     pub skyline_field: wgpu::TextureView,
     finish_shore: Option<wgpu::TextureView>,
@@ -1970,7 +1970,7 @@ impl LightingBindings {
             probe_grid: tex("probe-grid-stand-in", d2, 6, f16, wgpu::TextureViewDimension::D2Array),
             // (stage N2) the shop fronts' stand-in is the probe table's (zeros: no fronts; no new allocation).
             shop_fronts: probe_table.clone(),
-            surface_optics: probe_table.clone(),
+            surface_optics: tex("surface-optics-stand-in", d2, 1, wgpu::TextureFormat::Rgba32Float, wgpu::TextureViewDimension::D2),
             glass_backdrop: None,
             probe_table,
             light_shadow_atlas: tex("light-shadow-stand-in", d2, 1, SHADOW_FORMAT, wgpu::TextureViewDimension::D2Array),
@@ -1981,7 +1981,7 @@ impl LightingBindings {
             liquid_phase: tex("liquid-phase-stand-in", d2, 1, f16, wgpu::TextureViewDimension::D2),
             liquid_micro: tex("liquid-micro-stand-in", d2, 1, f16, wgpu::TextureViewDimension::D2),
         };
-        (b, 2 * 2 + 8 + 8 + 8 + 6 * 8 + 2 * 64 + 24)
+        (b, 2 * 2 + 8 + 8 + 8 + 6 * 8 + 2 * 64 + 24 + 16)
     }
 
     fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 8] {
@@ -7120,7 +7120,7 @@ impl LookGpu {
                 entry(B_SKYLINE_FIELD, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 // multi-volume interior descriptors (interior_volumes.rs, `lx_interiors`)
                 entry(B_INTERIOR_VOLUMES, fs, sbuf(true)),
-                entry(B_SURFACE_OPTICS, fs, sbuf(true)),
+                entry(B_SURFACE_OPTICS, fs, crate::surface_optics::BINDING),
                 entry(B_GLASS_BACKDROP, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 // unified camera-local 2D liquid SWE state (vertex + fragment for water displacement & shading)
                 entry(B_LIQUID_STATE, vf, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
@@ -7505,7 +7505,7 @@ impl LookGpu {
                 l17,
                 l18,
                 l19, // (stage N2) the shop fronts
-                wgpu::BindGroupEntry { binding: B_SURFACE_OPTICS, resource: lighting.surface_optics.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: B_SURFACE_OPTICS, resource: wgpu::BindingResource::TextureView(&lighting.surface_optics) },
                 wgpu::BindGroupEntry { binding: B_GLASS_BACKDROP, resource: wgpu::BindingResource::TextureView(lighting.glass_backdrop.as_ref().unwrap_or(&sky.lamp_map_view)) },
                 wgpu::BindGroupEntry { binding: B_ATMO_VIEW, resource: wgpu::BindingResource::TextureView(sky.atmo_tables().0) },
                 wgpu::BindGroupEntry { binding: B_WINDOW_OPTICS, resource: optics.as_entire_binding() },

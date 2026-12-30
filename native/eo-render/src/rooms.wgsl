@@ -532,8 +532,8 @@ fn rw_local(kind: u32, group: u32, cos_v: f32, world: vec3f, key: u32) -> RwGlas
     let j = op_at(world, key, vec2u(0u), true);
     if (j == 0u) { return rw_glass_at(kind, group, abs(cos_v)); }
     var g = rw_glass(kind, group);
-    let a = op_data[j + 2u];
-    let b = op_data[j + 3u];
+    let a = op_load(j + 2u);
+    let b = op_load(j + 3u);
     if (a.z >= 0.) { g.refl = a.z; }
     if (a.w >= 0.) {
         g.tv = a.w;
@@ -3399,8 +3399,8 @@ fn rm_shop_pane(f: SrFront, pos: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, distan
         var silver = vec3f(0.9);
         var share = sr_share;
         if (row != 0u) {
-            let optics = op_data[row + 2u];
-            let tint = op_data[row + 3u].xyz;
+            let optics = op_load(row + 2u);
+            let tint = op_load(row + 3u).xyz;
             if (optics.z >= 0.) { silver = vec3f(optics.z); }
             if (tint.x >= 0.) { silver *= tint; }
             if (optics.x >= 0.) { share *= 1. - optics.x * optics.x; }

@@ -6356,7 +6356,7 @@ fn shade(in: VOut) -> vec4<f32> {
             let reflection=.5*(rs*rs+rp*rp);
             var share = 2.*reflection/(1.+reflection);
             if (op_pane_row != 0u) {
-                let own = op_data[op_pane_row + 2u].z;
+                let own = op_load(op_pane_row + 2u).z;
                 if (own >= 0.) { share = own + (1.-own)*pow(1.-cos_i,5.); }
                 if (!op_reflects(op_pane_row, outward)) { share = 0.; }
             }
@@ -6378,7 +6378,7 @@ fn shade(in: VOut) -> vec4<f32> {
             let plate = mix(vec3<f32>(dot(captured, vec3<f32>(0.2126,0.7152,0.0722))), captured, 0.83);
             let reflected = plate / max(vec3<f32>(0.15),vec3<f32>(1.0)-0.79*plate);
             var f0 = 0.042;
-            if (op_pane_row != 0u) { f0 = max(0., select(f0, op_data[op_pane_row+2u].z, op_data[op_pane_row+2u].z >= 0.)); }
+            if (op_pane_row != 0u) { f0 = max(0., select(f0, op_load(op_pane_row+2u).z, op_load(op_pane_row+2u).z >= 0.)); }
             let fresnel = select(0., f0 + (1.-f0)*pow(1.0-clamp(dot(n,v),0.0,1.0),5.0), op_reflects(op_pane_row, outward));
             let alpha = fresnel + (1.0-fresnel)*0.047;
             return op_film(vec4f(reflected*fresnel/alpha,alpha),in.clip.xy,true);

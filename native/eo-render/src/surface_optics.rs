@@ -250,10 +250,31 @@ pub fn stage(settings: &eo_data::material_live::Store) {
     }
 }
 
+// The full ray-traced glass layout already uses all 29 Metal fragment
+// buffers. One unfiltered RGBA32F texel preserves each four-float row.
+pub(crate) const BINDING: wgpu::BindingType = wgpu::BindingType::Texture {
+    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+    view_dimension: wgpu::TextureViewDimension::D2,
+    multisampled: false,
+};
+
+fn extent(count: u32, side: u32) -> wgpu::Extent3d {
+    let width = count.next_power_of_two().min(side);
+    let height = count.div_ceil(width).next_power_of_two().min(side);
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    }
+}
+
+fn max_side(limits: &wgpu::Limits) -> u32 {
+    // 4096² texels reach the last exactly representable f32 row count.
+    limits.max_texture_dimension_2d.min(4096)
+}
+
 pub(crate) fn device_capacity(limits: &wgpu::Limits) -> anyhow::Result<()> {
-    let bytes = MAX_BYTES
-        .min(limits.max_storage_buffer_binding_size as u64)
-        .min(limits.max_buffer_size);
+    let bytes = 16 * u64::from(max_side(limits)).pow(2);
     CAPACITY.store(bytes, std::sync::atomic::Ordering::Release);
     if enabled() && scoped_revision() != 0 {
         check_capacity(store().layer())?;
@@ -284,12 +305,30 @@ pub fn check_capacity(layer: &Layer) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// At most a partial first scanline, full scanlines and a partial last one.
+fn spans(mut first: u32, end: u32, stride: u32) -> impl Iterator<Item = (u32, u32, u32)> {
+    std::iter::from_fn(move || {
+        if first >= end {
+            return None;
+        }
+        let width = (stride - first % stride).min(end - first);
+        let height = if width == stride {
+            (end - first) / stride
+        } else {
+            1
+        };
+        let start = first;
+        first += width * height;
+        Some((start, width, height))
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct Table {
     revision: Option<u64>,
     generation: u64,
     index: Index,
-    bound: Option<wgpu::Buffer>,
+    bound: Option<wgpu::Texture>,
     rejected: bool,
 }
 
@@ -303,7 +342,7 @@ impl Table {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         header: &mut Row,
-    ) -> Option<wgpu::Buffer> {
+    ) -> Option<wgpu::TextureView> {
         if !enabled() {
             return None;
         }
@@ -339,39 +378,64 @@ impl Table {
         }
         let mut new = None;
         if changed || moved {
-            let bytes = rows.len() as u64 * 16;
-            // Row indices travel in exact f32 integers. Check the negotiated device
-            // limit before allocation, never install a truncated set of overrides.
-            let max = (device.limits().max_storage_buffer_binding_size as u64)
-                .min(MAX_BYTES)
-                .min(device.limits().max_buffer_size);
-            self.rejected = bytes > max;
+            let side = max_side(&device.limits());
+            self.rejected = rows.len() > side as usize * side as usize;
             if self.rejected {
                 eprintln!(
-                    "surface optics needs {bytes} bytes, available binding size {max}. Using inherited materials."
+                    "surface optics exceeds the device texture size. Using inherited materials."
                 );
                 return None;
             }
-            if self.bound.as_ref().is_none_or(|b| b.size() < bytes) {
-                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            let count = rows.len() as u32;
+            if self
+                .bound
+                .as_ref()
+                .is_none_or(|t| t.width() * t.height() < count)
+            {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("individual surface settings"),
-                    size: bytes.next_power_of_two().min(max),
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
+                    size: extent(count, side),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba32Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
                 });
-                self.bound = Some(buffer.clone());
-                new = Some(buffer);
+                new = Some(texture.create_view(&Default::default()));
+                self.bound = Some(texture);
             }
             let first = if changed || new.is_some() {
                 0
             } else {
                 self.index.fixed
             };
-            if first < rows.len() {
-                queue.write_buffer(
-                    self.bound.as_ref().unwrap(),
-                    first as u64 * 16,
-                    bytemuck::cast_slice(&rows[first..]),
+            let texture = self.bound.as_ref().unwrap();
+            // Moving cars replace only the tail, even when it straddles a scanline.
+            for (offset, width, height) in spans(first as u32, count, texture.width()) {
+                let end = offset + width * height;
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: offset % texture.width(),
+                            y: offset / texture.width(),
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&rows[offset as usize..end as usize]),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width * 16),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
                 );
             }
         }
@@ -385,6 +449,31 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optics_upload_preserves_every_texel_and_skips_unchanged_rows() {
+        for side in [7, 64, 4096] {
+            for count in [1, side - 1, side, side + 1, side * side - 1, side * side] {
+                let size = extent(count, side);
+                assert!(
+                    size.width <= side && size.height <= side && size.width * size.height >= count
+                );
+                for start in [0, 1, count / 3, count - 1, count] {
+                    let mut cursor = start;
+                    for (pos, w, h) in spans(start, count, size.width) {
+                        assert_eq!(cursor, pos);
+                        assert!(
+                            pos % size.width + w <= size.width
+                                && pos / size.width + h <= size.height
+                        );
+                        assert!(h == 1 || w == size.width);
+                        cursor += w * h;
+                    }
+                    assert_eq!(cursor, count);
+                }
+            }
+        }
+    }
+
     #[test]
     fn moving_cars_update_only_the_tail_and_release_their_slots() {
         let layer = Layer {

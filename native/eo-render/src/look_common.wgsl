@@ -292,7 +292,11 @@ const LX_BIT_SMOOTH_TIME: u32 = 128u;
 const OP_DETAIL: bool = false;
 const OP_ON: bool = false;
 const OP_START: u32 = 83u;
-@group(1) @binding(31) var<storage, read> op_data: array<vec4f>;
+@group(1) @binding(31) var op_data: texture_2d<f32>;
+fn op_load(i: u32) -> vec4f {
+    let width = textureDimensions(op_data).x;
+    return textureLoad(op_data, vec2u(i % width, i / width), 0);
+}
 var<private> op_window: u32;
 var<private> op_car: vec2u;
 var<private> op_uv: vec2f;
@@ -301,15 +305,15 @@ var<private> op_front: bool = true;
 // A sticker or face selector alone must leave the underlying material intact.
 fn op_uses_profile(j: u32) -> bool {
     if (j == 0u) { return false; }
-    let a = op_data[j + 2u];
-    let b = op_data[j + 3u];
-    let window = (u32(op_data[j + 1u].w) & 4u) != 0u;
+    let a = op_load(j + 2u);
+    let b = op_load(j + 3u);
+    let window = (u32(op_load(j + 1u).w) & 4u) != 0u;
     return a.w >= 0. || b.w >= 0. || (window && (a.z >= 0. || b.x >= 0.));
 }
 
 fn op_reflects(j: u32, front: bool) -> bool {
     if (j == 0u) { return true; }
-    return (u32(op_data[j + 1u].w) & select(2u, 1u, front)) != 0u;
+    return (u32(op_load(j + 1u).w) & select(2u, 1u, front)) != 0u;
 }
 fn op_find(first: u32, count: u32, key: vec2u) -> u32 {
     var lo = 0u;
@@ -317,7 +321,7 @@ fn op_find(first: u32, count: u32, key: vec2u) -> u32 {
     while (lo < hi) {
         let mid = (lo + hi) / 2u;
         let j = first + 4u * mid;
-        let found = vec2u(op_data[j].xy);
+        let found = vec2u(op_load(j).xy);
         if (all(found == key)) { return j; }
         if (found.x < key.x || (found.x == key.x && found.y < key.y)) {
             lo = mid + 1u;
@@ -330,12 +334,12 @@ fn op_at(world: vec3f, key: u32, car: vec2u, pane: bool) -> u32 {
     let h = vec4u(look.lx[OP_START]);
     if (key != 0u && h.x != 0u) {
         let j = op_find(1u, h.x, vec2u(key >> 16u, key & 65535u));
-        if (j != 0u && (pane || (u32(op_data[j+1u].w) & 4u) == 0u)) { return j; }
+        if (j != 0u && (pane || (u32(op_load(j+1u).w) & 4u) == 0u)) { return j; }
     }
     if (car.x != 0u && h.w != 0u) {
         let j = op_find(h.z, h.w, car);
         if (j != 0u) {
-            let rect = vec4f(op_data[j].z, op_data[j+1u].xyz);
+            let rect = vec4f(op_load(j).z, op_load(j+1u).xyz);
             if (rect.w == 0. || (all(op_uv >= rect.xy) && all(op_uv <= rect.zw))) { return j; }
         }
     }
@@ -343,8 +347,8 @@ fn op_at(world: vec3f, key: u32, car: vec2u, pane: bool) -> u32 {
     var best = 0u;
     var rank = 1e9;
     while (j < h.z) {
-        let a = op_data[j];
-        let b = op_data[j+1u];
+        let a = op_load(j);
+        let b = op_load(j+1u);
         if (a.w == 0.) {
             j = select(u32(b.w), j+2u, all(world >= a.xyz) && all(world <= b.xyz));
         } else {

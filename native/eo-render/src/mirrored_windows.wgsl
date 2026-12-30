@@ -217,11 +217,11 @@ fn mw_seen(pane: vec4f, bytes: vec2f, whole: vec2f, flags: u32, room: u32, row: 
     w.light = lamp * (lit + glow) * glass.inside * glass.tint * clear;
     let coating = op_at(p, win.key, vec2u(0u), true);
     if (coating != 0u) {
-        let bits = u32(op_data[coating+1u].w);
+        let bits = u32(op_load(coating+1u).w);
         let film = f32((bits >> 3u) & 255u) / 255.;
         let frost = f32(bits >> 11u) / 255.;
         let blocked = film + (1.-film) * frost;
-        let dye = op_data[coating+3u].xyz;
+        let dye = op_load(coating+3u).xyz;
         let backing = select(vec3f(0.36), dye, dye.x >= 0.);
         w.albedo = mix(w.albedo, paint * frame.x + backing * clear, blocked);
         w.light *= 1.-blocked;

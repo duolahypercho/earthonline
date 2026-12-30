@@ -211,7 +211,7 @@ struct HybridSsrBound {
 
 #[derive(Clone, PartialEq, Eq)]
 struct FrameBgKey {
-    optics: wgpu::Buffer,
+    optics: wgpu::TextureView,
     depth: wgpu::Texture,
     gb_n: wgpu::Texture,
     skyline: wgpu::Texture,
@@ -478,9 +478,7 @@ impl RtReflect {
             frame_entries.extend(screen::layout_entries(12));
             screen::Frame::unavailable(device)
         });
-        frame_entries.push(e(crate::look::B_SURFACE_OPTICS, wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None,
-        }));
+        frame_entries.push(e(crate::look::B_SURFACE_OPTICS, crate::surface_optics::BINDING));
         let bgl_frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-reflect-bgl-frame"),
             entries: &frame_entries,
@@ -823,7 +821,7 @@ impl RtReflect {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&self.sky_sampler) },
                 wgpu::BindGroupEntry { binding: 8, resource: tv(&skyline_view) },
                 wgpu::BindGroupEntry { binding: 9, resource: tv(&prev_hdr) },
-                wgpu::BindGroupEntry { binding: crate::look::B_SURFACE_OPTICS, resource: key.optics.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: crate::look::B_SURFACE_OPTICS, resource: tv(&key.optics) },
             ];
             if let Some(hzb) = screen_bound { entries.extend(hzb.entries(12)); }
             if let Some((ao_z, ssr_samp)) = &hybrid_views {

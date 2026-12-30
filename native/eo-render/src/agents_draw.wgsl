@@ -2724,8 +2724,8 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         op_car = vec2u(in.agent + 1u, select(wing, 3u, in.glass_pane == 8u));
         let row = op_at(in.world, 0u, op_car, false);
         if (row != 0u) {
-            let refl = op_data[row + 2u].z;
-            let tint = op_data[row + 3u].xyz;
+            let refl = op_load(row + 2u).z;
+            let tint = op_load(row + 3u).xyz;
             if (refl >= 0.) { ag_silver = vec3f(refl); }
             if (tint.x >= 0.) { ag_silver *= tint; }
             if (!op_reflects(row, op_front)) { ag_silver = vec3f(0.); }
