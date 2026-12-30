@@ -189,18 +189,6 @@ impl Choice {
     }
 }
 
-/// Which door `F` is for, from each one's distance to its handle and whether
-/// it is in front of the player: the nearest, one behind counting a metre more.
-#[cfg(test)]
-fn traffic_beats(own: Option<(f64, bool)>, traffic: Option<(f64, bool)>) -> bool {
-    let score = |(distance, ahead): (f64, bool)| distance + if ahead { 0.0 } else { 1.0 };
-    match (own, traffic) {
-        (None, _) => true,
-        (Some(_), None) => false,
-        (Some(own), Some(traffic)) => score(traffic) < score(own),
-    }
-}
-
 /// A body's driver handle in the car's own space (world scale).
 fn handle_of(lib: &Library, model: u32) -> Option<Vec3> {
     let cabin = lib.meta.driver_cabins.get(&model)?;
@@ -234,7 +222,7 @@ impl super::AgentRuntime {
         let feet = player.character.feet();
         for c in self.reachable_cars(player, animate) {
             if let Some(at) = c.reachable_handle(lib, feet) {
-                focus.offer(Target::Traffic(c.id), at, Hint::Direct, "F", || "Enter".into());
+                focus.offer(Target::Traffic(c.id), at, Hint::Direct, || "steal car".into());
             }
         }
     }
@@ -543,16 +531,6 @@ mod tests {
     fn door_pick_counts_either_front_door() {
         let [driver, passenger] = front_doors(Vec3::new(0.9, 0.9, 0.05));
         assert_eq!((passenger.x, passenger.y, passenger.z), (-driver.x, driver.y, driver.z));
-    }
-
-    #[test]
-    fn door_pick_takes_the_nearest_handle_in_front() {
-        assert!(traffic_beats(None, None));
-        assert!(!traffic_beats(Some((1.0, true)), None));
-        assert!(traffic_beats(Some((2.0, true)), Some((1.2, true))));
-        assert!(!traffic_beats(Some((1.0, true)), Some((1.5, true))));
-        // A car left behind the back does not beat the door in front.
-        assert!(traffic_beats(Some((0.9, false)), Some((1.5, true))));
     }
 
     #[test]

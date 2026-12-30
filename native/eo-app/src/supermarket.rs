@@ -2352,7 +2352,7 @@ impl Supermarket {
         if !self.contains_feet(feet) { return; }
         for i in 0..self.layout.shelf_slots.len() {
             if let Some((_, at)) = self.nearby_shelf(feet, i) {
-                focus.offer(Target::Shelf(i), at, Hint::Discover, "E", || "Inspect shelf".into());
+                focus.offer(Target::Shelf(i), at, Hint::Discover, || "Inspect shelf".into());
             }
         }
     }

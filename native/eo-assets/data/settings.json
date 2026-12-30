@@ -9,6 +9,7 @@
       "source": "derived: eo-ui screens.rs",
       "note": "Contextual HUD. Driving instruments and minimap, walking map for marked routes, vehicle prompts and clock in pause.",
       "params": {
+        "hold_seconds": {"value": null, "kind": "number", "bounds": [0.3, 2.0], "unit": "s", "scopes": ["world"], "note": "Uninterrupted time to confirm theft at the focused target. Default 0.75 seconds."},
         "context": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["world"], "note": "0 off, 1 on, threshold 0.5. Unset follows --context-hud, off by default."}
       }
     },

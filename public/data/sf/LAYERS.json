@@ -2667,8 +2667,8 @@
   {
    "layer": "native/eo-assets/data/settings.json",
    "files": 1,
-   "bytes": 35788,
-   "sha256": "89a0021b1236fc002d4b087b90f71963882b688e3617d75792e34e6e46df3a2f",
+   "bytes": 35995,
+   "sha256": "d3b04ca290b4d414b45466b3f787805d695f2834108ee52463bd745aa67f1758",
    "notice": "native/eo-assets/data/settings.NOTICE.txt",
    "licences": [
     "Apache-2.0"

@@ -1237,6 +1237,16 @@ fn player_settings_rows(c: &Ctx) -> Vec<SettingRow> {
                 live: true,
             },
             SettingRow {
+                label: "Interact",
+                value: pl.interaction_key().into(),
+                kind: RowKind::Cycle,
+                action: Action::PlayerCycle("interactionKey", 0),
+                frac: None,
+                toggle_on: false,
+                desc: "Use the same key to read signs, use objects, talk, and enter or leave vehicles.",
+                live: true,
+            },
+            SettingRow {
                 label: "Sprint Mode",
                 value: if pl.sprint_toggle { "Toggle".into() } else { "Hold".into() },
                 kind: RowKind::Cycle,
@@ -1635,7 +1645,7 @@ fn player_settings_screen(p: &mut Painter, c: &mut Ctx, in_pause: bool) {
             let bindings = [
                 ("WASD", "Move / Drive"),
                 ("Shift", "Sprint"),
-                ("E", "Enter Vehicle"),
+                (c.settings.player.interaction_key(), "Interact"),
                 ("P", "Photo Mode"),
                 ("M", "City Map"),
                 ("Esc", "Pause Menu"),
@@ -3337,7 +3347,7 @@ fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
     let vp = c.vp;
     let hs = c.hud;
     let pl = &c.settings.player;
-    // 5. Center-Bottom Station Clipper Balance Pill (optional) & Contextual Interaction Prompt (`[E] ENTER VEHICLE`).
+    // 5. Center-Bottom Station Clipper Balance Pill (optional) & Contextual Interaction Prompt (`[F] Enter`).
     let prompt_visible = pl.show_prompts && hs.prompt.is_some() && hs.interaction.anchor.is_none();
     if let Some(badge) = hs.clipper_badge.as_deref() {
         crate::clipper::draw_hud_clipper_badge(p, vp, ey, badge, prompt_visible);
@@ -3370,6 +3380,12 @@ fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
                 dot(p, x, y);
                 p.shadow(Rect::new(left, top, width, h), 6.0, 2.0, 10.0, ink.alpha(0.55));
                 p.rrect(keycap, 4.0, white);
+                if let Some(progress) = hs.interaction.hold {
+                    p.rrect(Rect::new(left, top + h + 2.0, kw, 3.0), 1.5, ink.alpha(0.8));
+                    if progress > 0.0 {
+                        p.rrect(Rect::new(left, top + h + 2.0, kw * progress, 3.0), 1.5, white);
+                    }
+                }
                 let kb = p.text.baseline(ks, top + (h - ks.size * 1.1) * 0.5, 1.1);
                 p.text(left + (kw - kt) * 0.5, kb, key, ks, ink);
                 let pb = p.text.baseline(ps, top + (h - ps.size * 1.1) * 0.5, 1.1);
@@ -3393,6 +3409,9 @@ fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
             let kt = p.text_width(key, ks);
             let kb = p.text.baseline(ks, kr.y + (kh - ks.size * 1.1) * 0.5, 1.1);
             p.text(kr.x + (kw - kt) * 0.5, kb, key, ks, ds::ACCENT_BRIGHT);
+            if let Some(progress) = hs.interaction.hold && progress > 0.0 {
+                p.rrect(Rect::new(kr.x, kr.bottom() + 1.0, kw * progress, 2.0), 1.0, ds::ACCENT_BRIGHT);
+            }
             let pb = p.text.baseline(ps, r.y + (ph - ps.size * 1.15) * 0.5, 1.15);
             p.text(kr.right() + 12.0, pb, text, ps, theme::hex(0xf6f4ef));
         }

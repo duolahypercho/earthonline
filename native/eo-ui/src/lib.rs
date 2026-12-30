@@ -169,6 +169,8 @@ pub struct Weapon {
 pub struct InteractionHints {
     pub anchor: Option<[f32; 2]>,
     pub dots: Vec<[f32; 2]>,
+    /// Fraction of a deliberate hold. None for a tap.
+    pub hold: Option<f32>,
 }
 
 /// The HUD's input: plain numbers read from the runtime once per frame
@@ -1854,6 +1856,7 @@ impl Ui {
                 cycle_str(&mut self.settings.player.perf_readout, settings::PERF_READOUT_MODES);
                 self.settings.performance.show_fps = self.settings.player.perf_readout != "off";
             }
+            "interactionKey" => self.settings.player.interact_with_f = !self.settings.player.interact_with_f,
             "sprintToggle" => self.settings.player.sprint_toggle = !self.settings.player.sprint_toggle,
             "speedMph" => self.settings.player.speed_mph = !self.settings.player.speed_mph,
             _ => {}
@@ -2312,6 +2315,15 @@ mod tests {
     }
 
     #[test]
+    fn interaction_key_defaults_to_f_and_survives_a_settings_round_trip() {
+        let mut pl: settings::PlayerSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(pl.interaction_key(), "F");
+        pl.interact_with_f = false;
+        let loaded: settings::PlayerSettings = serde_json::from_str(&serde_json::to_string(&pl).unwrap()).unwrap();
+        assert_eq!(loaded.interaction_key(), "E");
+    }
+
+    #[test]
     fn interaction_discovery_and_focus_follow_the_prompt_setting() {
         let Some((device, queue)) = test_device() else { return };
         let mut ui = Ui::new(&device, &queue, None, None, None);
@@ -2334,7 +2346,10 @@ mod tests {
         ui.hud.interaction.dots.clear();
         ui.hud.interaction.anchor = Some([0.5, 0.45]);
         ui.hud.prompt = Some(("F".into(), "Enter".into()));
-        assert!(frame(&mut ui) > discovery);
+        let tap = frame(&mut ui);
+        assert!(tap > discovery);
+        ui.hud.interaction.hold = Some(0.55);
+        assert!(frame(&mut ui) > tap);
         ui.settings.player.show_prompts = false;
         ui.hud.interaction.dots.push([0.25, 0.4]);
         assert_eq!(frame(&mut ui), idle);

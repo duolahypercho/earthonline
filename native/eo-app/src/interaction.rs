@@ -22,6 +22,124 @@ pub(crate) enum Target {
     Person(u32),
     Store(u32),
     Shelf(usize),
+    Sign(Sign),
+    Ride,
+}
+
+impl Target {
+    fn requires_hold(self) -> bool {
+        matches!(self, Self::Traffic(_) | Self::Occupied(_) | Self::Store(_))
+    }
+
+    pub fn vehicle(self) -> bool {
+        matches!(
+            self,
+            Self::Mount(_)
+                | Self::Part(..)
+                | Self::Traffic(_)
+                | Self::Occupied(_)
+                | Self::Bus(..)
+                | Self::Ride
+        )
+    }
+}
+
+pub const HOLD_SECONDS: f64 = 0.75;
+
+/// Only a fresh press can arm a hold. Losing focus, releasing, or completing
+/// consumes that press, even when a different object is now in the same spot.
+#[derive(Default)]
+pub struct Interaction {
+    pub focused: Option<Target>,
+    pending: Option<(Target, f64)>,
+    reading: Option<Sign>,
+}
+
+impl Interaction {
+    pub fn input(&mut self, pressed: bool, down: bool, dt: f64, threshold: f64) -> Option<Target> {
+        let target = self.focused;
+        if pressed || !down {
+            self.pending = None;
+        }
+        if pressed {
+            let action = target?;
+            if !action.requires_hold() {
+                if let Target::Sign(sign) = action {
+                    self.reading = (self.reading != Some(sign)).then_some(sign);
+                }
+                return Some(action);
+            }
+            if down {
+                self.pending = Some((action, 0.0));
+            }
+            return None;
+        }
+        let (armed, elapsed) = self.pending.as_mut()?;
+        if Some(*armed) != target {
+            self.pending = None;
+            return None;
+        }
+        *elapsed += dt.max(0.0);
+        if *elapsed < threshold {
+            return None;
+        }
+        self.pending = None;
+        target
+    }
+
+    pub fn present(&mut self, selected: &mut Selection, key: &str, threshold: f64) {
+        if self.focused != selected.target {
+            self.pending = None;
+            self.reading = None;
+        }
+        self.focused = selected.target;
+        let (Some(target), Some((badge, label))) = (selected.target, selected.prompt.as_mut())
+        else {
+            return;
+        };
+        if matches!(target, Target::Lift | Target::Transit) && badge != "F" {
+            // The lift's numbered floor selector and walk-up instructions remain available.
+            *label = label.replace("(F: ride)", &format!("({key}: ride)"));
+            return;
+        }
+        *badge = key.into();
+        if let Target::Sign(sign) = target
+            && self.reading == Some(sign)
+        {
+            *label = sign.text.into();
+        }
+        if target.requires_hold() {
+            *label = format!("Hold to {label}");
+            selected.hints.hold = Some(
+                self.pending
+                    .map_or(0.0, |(_, t)| (t / threshold).clamp(0., 1.) as f32),
+            );
+        }
+    }
+}
+
+/// A sign keeps its identity across tile uploads. The text is the printed face,
+/// never a rule inferred from nearby curbs or a player's location.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sign {
+    pub at: [u32; 3],
+    pub text: &'static str,
+}
+
+pub(crate) fn lift_prompt(player: &Player, world: &CollisionWorld) -> Option<(String, String)> {
+    player
+        .lift_hud(world)
+        .map(|h| crate::play::format_lift_hud_prompt(&h))
+        .or_else(|| {
+            player
+                .lift_prompt(world)
+                .map(|p| ("F".into(), crate::fade::prompt_text(&p)))
+        })
+        .or_else(|| {
+            player
+                .lift_choice(world)
+                .map(|(o, n)| ("F".into(), crate::fade::choice_text(&o, &n)))
+        })
 }
 
 pub fn controlled_car(
@@ -118,15 +236,8 @@ impl<'a> Focus<'a> {
 
     /// Submit only an actionable, physically reachable object. Camera distance
     /// is never a substitute for the provider's reach check.
-    pub fn offer(
-        &mut self,
-        target: Target,
-        at: DVec3,
-        hint: Hint,
-        key: &str,
-        label: impl FnOnce() -> String,
-    ) {
-        self.offer_aimed(target, at, hint, key, None, label)
+    pub fn offer(&mut self, target: Target, at: DVec3, hint: Hint, label: impl FnOnce() -> String) {
+        self.offer_aimed(target, at, hint, None, label)
     }
 
     pub fn ray(&self) -> (DVec3, DVec3) {
@@ -134,6 +245,17 @@ impl<'a> Focus<'a> {
     }
 
     pub fn offer_aimed(
+        &mut self,
+        target: Target,
+        at: DVec3,
+        hint: Hint,
+        hit: Option<f64>,
+        label: impl FnOnce() -> String,
+    ) {
+        self.offer_control(target, at, hint, "F", hit, label)
+    }
+
+    pub fn offer_control(
         &mut self,
         target: Target,
         at: DVec3,
@@ -188,7 +310,6 @@ impl<'a> Focus<'a> {
                 Target::Mount(MountTarget::Bicycle(i)),
                 at,
                 Hint::Direct,
-                "F",
                 || "Ride".into(),
             );
         }
@@ -197,7 +318,7 @@ impl<'a> Focus<'a> {
                 continue;
             }
             if let Some((k, at, label)) = access.part_hint(player, world, i) {
-                self.offer(Target::Part(i, k), at, Hint::Direct, "F", || label.into());
+                self.offer(Target::Part(i, k), at, Hint::Direct, || label.into());
             } else if ready(i) {
                 let datum = car.datum(world);
                 let rotation = car.pose(world).1;
@@ -205,34 +326,20 @@ impl<'a> Focus<'a> {
                 let half = car.spec.width * 0.5;
                 let at = datum + rotation * DVec3::new(local.x.signum() * half, 1.0, 0.0);
                 if at.distance(self.hand) <= eo_player::tuning::VEHICLE_INTERACT_RANGE_M {
-                    self.offer(
-                        Target::Mount(MountTarget::Car(i)),
-                        at,
-                        Hint::Direct,
-                        "F",
-                        || "Enter".into(),
-                    );
+                    self.offer(Target::Mount(MountTarget::Car(i)), at, Hint::Direct, || {
+                        "Enter".into()
+                    });
                 }
             }
         }
     }
 
     pub fn lifts(&mut self, player: &Player) -> Option<(String, String)> {
-        let prompt = player
-            .lift_hud(self.world)
-            .map(|h| crate::play::format_lift_hud_prompt(&h))
-            .or_else(|| {
-                player
-                    .lift_prompt(self.world)
-                    .map(|p| ("E".into(), crate::fade::prompt_text(&p)))
-            })
-            .or_else(|| {
-                player
-                    .lift_choice(self.world)
-                    .map(|(o, n)| ("E".into(), crate::fade::choice_text(&o, &n)))
-            })?;
+        let prompt = lift_prompt(player, self.world)?;
         if let Some(at) = player.lift_anchor(self.world) {
-            self.offer(Target::Lift, at, Hint::Discover, &prompt.0, || prompt.1);
+            self.offer_control(Target::Lift, at, Hint::Discover, &prompt.0, None, || {
+                prompt.1
+            });
             None
         } else {
             Some(prompt)
@@ -318,7 +425,6 @@ mod tests {
                 Target::Door,
                 DVec3::new(x, 1.1, -1.2),
                 Hint::Discover,
-                "E",
                 || "Open".into(),
             );
         }
@@ -333,13 +439,9 @@ mod tests {
         let mut f = Focus::new(&cam, &player, &world);
         f.spatial = true;
         let mut offer = |x, hint, id| {
-            f.offer(
-                Target::Shelf(id),
-                DVec3::new(x, 1.1, -1.),
-                hint,
-                "E",
-                || "Inspect".into(),
-            )
+            f.offer(Target::Shelf(id), DVec3::new(x, 1.1, -1.), hint, || {
+                "Inspect".into()
+            })
         };
         offer(0.6, Hint::Direct, 0);
         offer(-0.6, Hint::Discover, 1);
@@ -351,7 +453,6 @@ mod tests {
             Target::Door,
             DVec3::new(0., 1.1, 1.),
             Hint::Discover,
-            "E",
             || "Open".into(),
         );
         let result = f.finish();
@@ -370,10 +471,21 @@ mod tests {
         let mut f = Focus::new(&cam, &player, &world);
         f.spatial = true;
         f.mounts(&player, &Default::default(), |_| true);
-        let chosen = f.finish();
+        let mut chosen = f.finish();
+        let mut state = Interaction::default();
+        state.present(&mut chosen, "F", HOLD_SECONDS);
         assert_eq!(chosen.target, Some(Target::Mount(MountTarget::Car(id))));
         assert_eq!(chosen.prompt, Some(("F".into(), "Enter".into())));
-        let Some(Target::Mount(mount)) = chosen.target else {
+        let mut raw = eo_player::input::RawInput::default();
+        raw.held.insert("KeyF".to_owned());
+        let frame = eo_player::input::ActionMap::default().resolve_play(&mut raw, 0.01, true);
+        use eo_player::input::Action::Interact;
+        let Some(Target::Mount(mount)) = state.input(
+            frame.tapped(Interact),
+            frame.held(Interact),
+            0.01,
+            HOLD_SECONDS,
+        ) else {
             panic!()
         };
         player.mount_target = Some(mount);
@@ -435,5 +547,126 @@ mod tests {
         );
         assert_eq!(player.mode, Mode::OnFoot);
         assert!(player.mount_target.is_none());
+    }
+
+    fn present(state: &mut Interaction, target: Target) -> Selection {
+        let mut choice = Selection {
+            target: Some(target),
+            prompt: Some(("F".into(), "use".into())),
+            ..Default::default()
+        };
+        state.present(&mut choice, "F", HOLD_SECONDS);
+        choice
+    }
+
+    #[test]
+    fn interaction_tap_dispatches_once_and_never_repeats() {
+        let mut state = Interaction::default();
+        for target in [
+            Target::Person(8),
+            Target::Shelf(1),
+            Target::Bed,
+            Target::Bench,
+            Target::Door,
+            Target::Transit,
+            Target::Lift,
+            Target::Bus(3, 1),
+            Target::Mount(MountTarget::Bicycle(4)),
+            Target::Mount(MountTarget::Boat(2)),
+            Target::Mount(MountTarget::Car(7)),
+            Target::Part(7, 2),
+            Target::Ride,
+            Target::House(InteractTarget::StandUp),
+        ] {
+            let selected = present(&mut state, target);
+            assert_eq!(selected.hints.hold, None);
+            assert_eq!(state.input(true, true, 0., HOLD_SECONDS), Some(target));
+            assert_eq!(state.input(false, true, 1., HOLD_SECONDS), None);
+            assert_eq!(state.input(false, false, 0., HOLD_SECONDS), None);
+            assert_eq!(state.input(true, false, 0., HOLD_SECONDS), Some(target));
+        }
+    }
+
+    #[test]
+    fn interaction_theft_requires_a_continuous_hold_on_one_identity() {
+        let mut state = Interaction::default();
+        for target in [Target::Traffic(1), Target::Occupied(2), Target::Store(3)] {
+            let choice = present(&mut state, target);
+            assert_eq!(choice.prompt.unwrap().1, "Hold to use");
+            assert_eq!(choice.hints.hold, Some(0.));
+            assert_eq!(state.input(true, false, 1., HOLD_SECONDS), None);
+            assert_eq!(state.input(true, true, 0., HOLD_SECONDS), None);
+            assert_eq!(state.input(false, true, 0.375, HOLD_SECONDS), None);
+            assert_eq!(present(&mut state, target).hints.hold, Some(0.5));
+            assert_eq!(state.input(false, false, 1., HOLD_SECONDS), None);
+            assert_eq!(present(&mut state, target).hints.hold, Some(0.));
+            assert_eq!(state.input(true, true, 0., HOLD_SECONDS), None);
+            assert_eq!(state.input(false, true, 0.74, HOLD_SECONDS), None);
+            assert_eq!(state.input(false, true, 0.02, HOLD_SECONDS), Some(target));
+            assert_eq!(state.input(false, true, 2., HOLD_SECONDS), None);
+        }
+    }
+
+    #[test]
+    fn interaction_switching_targets_or_losing_focus_consumes_the_press() {
+        let mut state = Interaction::default();
+        for next in [Some(Target::Traffic(8)), Some(Target::Person(2)), None] {
+            present(&mut state, Target::Traffic(7));
+            assert_eq!(state.input(true, true, 0., HOLD_SECONDS), None);
+            assert_eq!(state.input(false, true, 0.70, HOLD_SECONDS), None);
+            state.present(
+                &mut Selection {
+                    target: next,
+                    ..Default::default()
+                },
+                "F",
+                HOLD_SECONDS,
+            );
+            assert_eq!(state.input(false, true, 0.2, HOLD_SECONDS), None);
+            present(&mut state, Target::Traffic(7));
+            assert_eq!(state.input(false, true, 1., HOLD_SECONDS), None);
+        }
+    }
+
+    #[test]
+    fn interaction_read_sign_toggles_and_closes_on_focus_loss() {
+        let target = Target::Sign(Sign {
+            at: [0; 3],
+            text: "No parking",
+        });
+        let mut state = Interaction::default();
+        present(&mut state, target);
+        for text in ["No parking", "use", "No parking"] {
+            assert_eq!(state.input(true, false, 0., HOLD_SECONDS), Some(target));
+            assert_eq!(present(&mut state, target).prompt.unwrap().1, text);
+        }
+        state.present(&mut Selection::default(), "F", HOLD_SECONDS);
+        assert_eq!(present(&mut state, target).prompt.unwrap().1, "use");
+    }
+
+    #[test]
+    fn door_pick_takes_the_nearest_handle_in_front() {
+        let (world, player, cam) = scene();
+        let own = Target::Mount(MountTarget::Car(0));
+        let traffic = Target::Traffic(17);
+        let pick = |own_z, traffic_z| {
+            let mut f = Focus::new(&cam, &player, &world);
+            f.enable_spatial();
+            f.offer(own, DVec3::new(0., 1.1, own_z), Hint::Direct, || {
+                "Enter".into()
+            });
+            f.offer(
+                traffic,
+                DVec3::new(0., 1.1, traffic_z),
+                Hint::Direct,
+                || "steal car".into(),
+            );
+            f.finish().target
+        };
+        assert_eq!(pick(1., 1.), None);
+        assert_eq!(pick(-1., 1.), Some(own));
+        assert_eq!(pick(-2., -1.2), Some(traffic));
+        assert_eq!(pick(-1., -1.5), Some(own));
+        assert_eq!(pick(0.9, -1.5), Some(traffic));
     }
 }

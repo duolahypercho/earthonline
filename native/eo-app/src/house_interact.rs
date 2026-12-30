@@ -1111,7 +1111,7 @@ impl HouseInteraction {
         let (eye, dir) = focus.ray();
         self.reachable(feet, |target, at, lo, hi, priority| {
             let hit = ray_aabb(eye, dir, lo, hi, eye.distance(at) + 1.0).map(|t| t - priority);
-            focus.offer_aimed(Target::House(target), at, Hint::Discover, "E", hit, || self.label_for(target));
+            focus.offer_aimed(Target::House(target), at, Hint::Discover, hit, || self.label_for(target));
         });
     }
 
@@ -1136,7 +1136,7 @@ impl HouseInteraction {
         Some((target, result.prompt?.1))
     }
 
-    /// Execute an interaction triggered by Left-Click or `E`.
+    /// Execute the action selected by the shared interaction resolver.
     pub fn trigger(
         &mut self,
         target: InteractTarget,

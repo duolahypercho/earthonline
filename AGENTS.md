@@ -154,6 +154,13 @@ Only offer working actions. The resolver handles projection, occlusion, focus
 and dot spacing. The UI draws its snapshot. Keep status messages, automatic
 triggers and controls already in use separate from object selection.
 
+Use the shared Interact binding (F by default) for all primary actions.
+Ordinary actions take a tap. Put theft and other actions that need deliberate
+confirmation in `Target::requires_hold`. Use `Interaction::present` for the
+key, label and progress, and `Interaction::input` for activation. A release,
+lost focus or change of target cancels the hold. Do not implement per-object
+timers, key bindings or click handlers.
+
 Resolve once per view. Route each input to the displayed identity, revalidate
 that exact target and consume a refused action. Never fall through to a
 different object. Do not add a second nearest-object search in input code,
