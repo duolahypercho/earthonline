@@ -1687,7 +1687,6 @@ pub(crate) fn drive_hud(
     cw: &eo_player::world::CollisionWorld,
     lib: Option<&eo_agents::library::Library>,
     drawn: Option<&str>,
-    first_person: bool,
     dusk: bool,
     away: bool,
 ) -> Option<eo_ui::DriveHud> {
@@ -1727,7 +1726,6 @@ pub(crate) fn drive_hud(
         lamps: lamps.unwrap_or(0) | if engine_fault(v) { 32 } else { 0 },
         // (the walker's yaw stays as it was at the door: the car's own nose)
         heading: (std::f64::consts::PI - v.yaw(cw)) as f32,
-        first_person,
         away,
         dials,
         gear: t.gear,
@@ -2508,7 +2506,7 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                 ui.set_screen(Screen::Hud);
                 if name == "hud-drive" {
                     // 42 MPH (~67.6 km/h) driving west down Bush Street / Financial District at 4:35 PM!
-                    ui.hud.mode = HudMode::Drive { speed_kph: 67.6 };
+                    ui.hud.mode = HudMode::Drive { speed_kph: 67.6, first_person: false };
                     ui.hud.drive = eo_data::drive_next::on("car-hud").then(|| eo_ui::DriveHud {
                         dials: true, gear: 3, rpm: 2400.0, redline_rpm: eo_agents::cockpit::redline_rpm("sedan"),
                         dial_full_rpm: eo_agents::cockpit::RPM_FULL, heading: ui.hud.heading, ..Default::default()
@@ -2560,10 +2558,10 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     ui.hud.heading = b.heading_deg.to_radians() as f32;
                     ui.hud.hour = b.hour as f32;
                     if let Some([speed_kph, rpm, gear, first, lamps, health, armour, redline_rpm]) = b.drive {
-                        ui.hud.mode = HudMode::Drive { speed_kph };
+                        ui.hud.mode = HudMode::Drive { speed_kph, first_person: first > 0.5 };
                         (ui.hud.health, ui.hud.armour) = (health, armour);
                         let heading = ui.hud.heading;
-                        ui.hud.drive = Some(eo_ui::DriveHud { away: false, first_person: first > 0.5, dials: true, gear: gear.max(0.0) as u8, reverse: gear < 0.0, rpm, throttle: 0.0, brake: 0.0, handbrake: false, slip: false, redline_rpm, dial_full_rpm: eo_agents::cockpit::RPM_FULL, lamps: lamps as u8, heading });
+                        ui.hud.drive = Some(eo_ui::DriveHud { away: false, dials: true, gear: gear.max(0.0) as u8, reverse: gear < 0.0, rpm, throttle: 0.0, brake: 0.0, handbrake: false, slip: false, redline_rpm, dial_full_rpm: eo_agents::cockpit::RPM_FULL, lamps: lamps as u8, heading });
                     }
                 } else {
                     cam_kind = Some("street");
@@ -2937,14 +2935,14 @@ fn bench(args: &Args, process_start: Instant) -> Result<()> {
     all_pass &= p;
     results.push(j);
 
-    // 1b. (`--car-hud`) The driving HUD over the same walk at a car's pace: the map turning and
+    // 1b. (`--car-hud`) The first-person driving HUD over the same walk at a car's pace: the map turning and
     //     the speed and revs changing every frame.
     let on_foot = ui.hud.clone();
     let mut step = |ui: &mut Ui, i: usize, _in: &mut Input| {
         let along = 12.0 / 60.0 * i as f32;
         ui.hud.player = [start_xz[0] + dir.x * along, start_xz[1] + dir.z * along];
         ui.hud.heading = heading + std::f32::consts::TAU * i as f32 / total;
-        ui.hud.mode = HudMode::Drive { speed_kph: 30.0 + (i % 60) as f32 };
+        ui.hud.mode = HudMode::Drive { speed_kph: 30.0 + (i % 60) as f32, first_person: true };
         let rpm = 900.0 + (i % 90) as f32 * 60.0;
         ui.hud.drive = Some(eo_ui::DriveHud { dials: true, gear: 2, rpm, redline_rpm: 6000.0, dial_full_rpm: eo_agents::cockpit::RPM_FULL, lamps: eo_ui::lamp::LOW | eo_ui::lamp::LEFT, heading: ui.hud.heading, ..Default::default() });
         ui.set_time(clock.elapsed().as_secs_f64());

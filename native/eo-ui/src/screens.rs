@@ -126,7 +126,7 @@ pub(crate) fn hud_map_size(vp: Viewport) -> (f32, f32) {
 /// own round map (`--car-hud`), else the plate above.
 pub(crate) fn hud_map_view(vp: Viewport, hud: &HudState) -> (f32, f32) {
     match (hud.mode, hud.drive) {
-        (HudMode::Drive { speed_kph }, Some(_)) => (car_gauge::map_side(vp), car_gauge::zoom(speed_kph)),
+        (HudMode::Drive { speed_kph, .. }, Some(_)) => (car_gauge::map_side(vp), car_gauge::zoom(speed_kph)),
         // (`--car-hud`) on foot the same square panel, so it keeps its shape at the door
         _ if eo_data::drive_next::on("car-hud") => (car_gauge::map_side(vp), car_gauge::zoom(0.0)),
         _ => (hud_map_size(vp).1, 1.0),
@@ -3110,8 +3110,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     }
 
     // (`--car-hud`) driving: the car's own set, different behind the wheel and from outside.
-    if let (HudMode::Drive { speed_kph }, Some(drive)) = (hs.mode, hs.drive) {
-        car_hud::draw(p, c, drive, speed_kph, &street_district);
+    if let (HudMode::Drive { speed_kph, first_person }, Some(drive)) = (hs.mode, hs.drive) {
+        car_hud::draw(p, c, drive, speed_kph, first_person, &street_district);
         return;
     }
     c.mem.car.seen = false;
@@ -3179,7 +3179,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
 
     // 4. Bottom-Right: Circular Speedometer (Driving) or Minimal Shadowed Weapon Whisper (On-Foot).
     match hs.mode {
-        HudMode::Drive { speed_kph } => {
+        HudMode::Drive { first_person: false, .. } => {}
+        HudMode::Drive { speed_kph, first_person: true } => {
             hud_driving_speedometer(p, c, speed_kph, ex, ey);
         }
         HudMode::OnFoot => {

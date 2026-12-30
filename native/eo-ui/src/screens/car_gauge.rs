@@ -474,15 +474,22 @@ pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: 
     }
 
     pedals(p, cx, cy, r, throttle, d.brake, ink, coral);
-    // at the dial's foot, only while it is so: the handbrake, else a sliding tyre
-    let fy = cy + r * 0.862;
+}
+
+/// The handbrake and slip warnings keep their position with or without the dial.
+pub(super) fn tyre_warning(p: &mut Painter, c: &Ctx, d: &DriveHud, ex: f32, ey: f32) {
+    let r = size(c.vp) * 0.5;
+    let cx = c.vp.w - ex - r;
+    let fy = c.vp.h - ey - r * 0.138;
+    let night = lit_by(c.hud.hour).max(NIGHT_LEAST);
     if d.handbrake {
+        let coral = dimmed(ds::CAUTION, night);
         p.ellipse(cx, fy, r * 0.068, r * 0.068, 1.6, coral);
         let s = st(Stack::HudSans, 850, (r * 0.095).max(8.0));
         let w = p.text_width("P", s);
         p.text(cx - w * 0.5, fy + r * 0.034, "P", s, coral);
     } else if d.slip {
-        leaning(p, cx, fy + r * 0.036, "SLIP", st(Stack::HudSans, 850, (r * 0.108).max(9.0)), dim(AMBER), 0.6);
+        leaning(p, cx, fy + r * 0.036, "SLIP", st(Stack::HudSans, 850, (r * 0.108).max(9.0)), dimmed(AMBER, night), 0.6);
     }
 }
 

@@ -1,8 +1,5 @@
-//! (`--car-hud`) The HUD while driving: the round map and the rev dial (car_gauge.rs) in the two
-//! lower corners, behind the wheel and from outside, with wanted stars, prompts, the next turn
-//! and, from outside, the clock. "Minimal" keeps speed, gear and prompts, and behind the wheel
-//! only what the car's own dials cannot show; "off" draws nothing (handled by the caller). A part
-//! that has not changed fades back, and returns on the frame it changes.
+//! Driving HUD. Navigation and warnings work in both cameras. Only the driver's view
+//! shows speed, gear and revs. Minimal relies on the dashboard when it has a speed dial.
 
 use super::*;
 use crate::DriveHud;
@@ -33,11 +30,13 @@ pub(super) struct Parts {
 
 /// `full` is the HUD visibility "full" (else "minimal").
 pub(super) fn parts(full: bool, first_person: bool, dials: bool) -> Parts {
-    if !full {
-        // a car with no speedometer of its own still tells its speed
-        return Parts { speed_and_gear: !first_person || !dials, ..Parts::default() };
+    Parts {
+        speed_and_gear: first_person && (full || !dials),
+        revs: first_person && full,
+        map: full,
+        clock: full && !first_person,
+        street_stays: full && !first_person,
     }
-    Parts { speed_and_gear: true, revs: true, map: true, clock: !first_person, street_stays: !first_person }
 }
 
 /// Above every car's idle (700 to 780 rpm, `idle_rpm` and `own_idle_rpm` in vehicles.json): the
@@ -88,12 +87,12 @@ const SETTLE_S: f64 = 1.2;
 const HOLD_S: f64 = 4.0;
 const OVER_S: f64 = 0.8;
 
-pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, street: &str) {
+pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, first_person: bool, street: &str) {
     let pl = &c.settings.player;
     // "minimal" set by `--play-hud` for walking is not the driver's choice
     let full = pl.hud_visibility != "minimal" || !c.hud_picked;
     let (compass, minimap, mph) = (!c.context_hud && pl.show_compass, c.minimap, pl.speed_mph);
-    let mut show = parts(full, d.first_person, d.dials);
+    let mut show = parts(full, first_person, d.dials);
     show.map |= c.context_hud;
     show.clock &= !c.context_hud;
     let (ex, ey) = edges(c.vp);
@@ -101,7 +100,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     let speed = (speed_kph * if mph { 0.621371 } else { 1.0 }).max(0.0).round() as i32;
 
     // What changed since the last frame. Getting in counts as a change of everything.
-    let key = (speed, d.gear, d.reverse, d.first_person);
+    let key = (speed, d.gear, d.reverse, first_person);
     let fresh = !c.mem.car.seen;
     c.mem.car.seen = true;
     if fresh || c.mem.car.cluster != key {
@@ -149,14 +148,14 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     let map_names_it = show.map && minimap;
     c.mem.readout.frames_with_street_line += u64::from(map_names_it && !shown_street.is_empty());
     let street_a = fade(street_age, HOLD_S, OVER_S, if show.street_stays { 0.55 } else { 0.0 });
-    let street = if d.first_person { shown_street.clone() } else { district.map_or(shown_street.clone(), |d| format!("{shown_street} \u{b7} {d}")) };
+    let street = if first_person { shown_street.clone() } else { district.map_or(shown_street.clone(), |d| format!("{shown_street} \u{b7} {d}")) };
     let street = street.as_str();
     if compass && !map_names_it && street_a > 0.0 && !street.is_empty() {
         c.mem.readout.frames_with_street_line += 1;
         p.opacity = street_a;
         let size = c.len(Len::Clamp(theme::px(16.0), theme::vw(1.15), theme::px(26.0)));
         let s = st(Stack::HudDisplay, 600, size).tracking(0.08).upper();
-        let line = if d.first_person { street.to_string() } else { format!("{} \u{b7} {street}", cardinal(c.hud.heading)) };
+        let line = if first_person { street.to_string() } else { format!("{} \u{b7} {street}", cardinal(c.hud.heading)) };
         let w = p.text_width(&line, s);
         let x = c.vp.w * 0.5 - w * 0.5;
         car_gauge::plate(p, Rect::new(x - size * 0.7, ey - size * 0.2, w + size * 1.4, size * 1.55), car_gauge::corner(c.vp));
@@ -169,7 +168,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     // strip: always from outside, behind the wheel only when near (the car's screen has it too).
     if let Some(route) = c.route.filter(|_| !(show.map && minimap)) {
         let (turn, metres, into) = route.next_turn(c.hud.player);
-        if !d.first_person || metres < 160.0 {
+        if !first_person || metres < 160.0 {
             next_turn(p, c, turn, metres, into, mph, ey);
         }
     }
@@ -193,7 +192,7 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
         c.mem.car.lamps_at = if fresh { f64::NEG_INFINITY } else { now };
     }
     let lamp_age = now - c.mem.car.lamps_at;
-    if !d.first_person && !show.revs {
+    if !first_person {
         let a = fade(lamp_age, 3.0, OVER_S, 0.0);
         if a > 0.0 {
             p.opacity = a;
@@ -270,6 +269,13 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
         } else {
             cluster(p, c, &d, speed, mph, ex, ey);
         }
+        p.opacity = 1.0;
+    }
+
+    // Keep active warnings visible even when the chase camera hides the dial.
+    if full && (d.handbrake || d.slip) {
+        p.opacity = cluster_a;
+        car_gauge::tyre_warning(p, c, &d, ex, ey);
         p.opacity = 1.0;
     }
 
@@ -408,12 +414,14 @@ mod tests {
     }
 
     #[test]
-    fn the_full_hud_has_both_instruments_in_every_view_and_the_minimal_one_trusts_the_dials() {
+    fn only_the_drivers_view_shows_speed_and_minimal_uses_the_dashboard_when_available() {
         assert_eq!(parts(true, true, true), Parts { speed_and_gear: true, revs: true, map: true, ..Parts::default() });
         assert_eq!(parts(false, true, true), Parts::default());
         assert_eq!(parts(false, true, false), Parts { speed_and_gear: true, ..Parts::default() });
-        assert_eq!(parts(true, false, true), Parts { speed_and_gear: true, revs: true, map: true, clock: true, street_stays: true });
-        assert_eq!(parts(false, false, true), Parts { speed_and_gear: true, ..Parts::default() });
+        for dials in [false, true] {
+            assert_eq!(parts(true, false, dials), Parts { map: true, clock: true, street_stays: true, ..Parts::default() });
+            assert_eq!(parts(false, false, dials), Parts::default());
+        }
     }
 
     #[test]
