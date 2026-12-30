@@ -151,10 +151,15 @@ pub(crate) fn starter(
     parking.keep_walk_clear(feet.x, feet.z);
     let sources = map.and_then(ParkingSources::online);
     let spec = &car.spec;
+    // A fallback starter can fit the ground and still block the player's
+    // first steps. Sweep the walking capsule one car length ahead before
+    // reserving that pose. Marked parking keeps its own access checks.
+    let diameter = 2. * eo_player::tuning::capsule::RADIUS_M;
+    let forward = [feet.x + yaw.sin() * spec.length * 0.5, feet.z + yaw.cos() * spec.length * 0.5];
     let clear = |at: DVec3, rot: DQuat| {
-        let Some(sources) = &sources else { return true };
-        bounds(at, rot, spec.length, spec.width, spec.height)
-            .is_some_and(|body| sources.clear_for(&body, at.to_array(), None, feet, spec.height))
+        let Some(body) = bounds(at, rot, spec.length, spec.width, spec.height) else { return false };
+        !body.area.intersects(forward, yaw, spec.length + diameter, diameter)
+            && sources.as_ref().is_none_or(|s| s.clear_for(&body, at.to_array(), None, feet, spec.height))
     };
     let at = car.datum(cw);
     if car.parking_pose(cw, at, yaw).is_some()
