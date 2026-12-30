@@ -848,3 +848,63 @@ fn the_online_walkers_stand_on_the_drawn_forecourt_and_sidewalk() {
         assert!((height - y).abs() < 0.001, "slot {slot} stands at {y} instead of {height}");
     }
 }
+
+/// On a full arrival the car stays behind. A new peer has never loaded
+/// that street. Both must see the same wheel support and the same impact
+/// when the car drives off its original block into the wall ahead.
+#[test]
+fn returning_to_a_parked_car_replays_the_first_impact_after_reconnecting() {
+    use eo_net::game::{ArrivalParking, arrival_with_parking};
+    let g = game();
+    let mut sw = g.collision_world(2);
+    let [x, z, yaw] = eo_server::ServerConfig::default().default_spawn;
+    let (mut owner, cars) = spawn_player(&mut sw, x, z, yaw, false);
+    for _ in 0..30 {
+        step_player(&mut owner, &mut sw, &NetInput::default());
+    }
+    let parked = owner.vehicles[0].datum(&sw);
+    assert_eq!(owner.vehicles[0].wheels_in_contact(), 4);
+    let frame = eo_data::geo::GeoFrame::of_city(&g.city.meta);
+    let target = eo_net::presence::viewpoints().unwrap()[0].arrival(&frame, 0);
+    let mut full = ArrivalParking::default();
+    let radius = (eo_player::world::STEP_RADIUS_M / 2.).ceil() as i32;
+    for i in -radius..=radius {
+        for j in -radius..=radius {
+            full.keep_walk_clear(target[0] + 2. * i as f64, target[1] + 2. * j as f64);
+        }
+    }
+    let arrival = arrival_with_parking(&owner, &mut sw, target, &mut full);
+    owner.set_state(&mut sw, &arrival);
+    assert_eq!(owner.vehicles[0].datum(&sw), parked);
+    let mut bytes = Vec::new();
+    write_player_state(&owner.state(&sw), &mut bytes);
+    let mut cw = g.collision_world(2);
+    let mut peer = rebuild_player(&mut cw, &read_player_state(&bytes).unwrap(), &cars);
+    for _ in 0..30 {
+        step_player(&mut owner, &mut sw, &NetInput::default());
+        step_player(&mut peer, &mut cw, &NetInput::default());
+        assert_eq!(owner.vehicles[0].datum(&sw), parked);
+        assert_eq!(owner.vehicles[0].wheels_in_contact(), 0);
+        assert_eq!(peer.vehicles[0].wheels_in_contact(), 0);
+        assert_eq!(owner.state(&sw), peer.state(&cw));
+    }
+
+    owner.enter_vehicle(0);
+    peer.enter_vehicle(0);
+    let go = NetInput::quantize(&eo_player::StepInput { keyboard_forward: true, ..Default::default() }, yaw);
+    let mut hit = false;
+    for tick in 1..=120 {
+        step_player(&mut owner, &mut sw, &go);
+        step_player(&mut peer, &mut cw, &go);
+        let car = &owner.vehicles[0];
+        if tick == 1 {
+            assert_eq!(car.wheels_in_contact(), 4);
+            assert_eq!(peer.vehicles[0].wheels_in_contact(), 4);
+        }
+        hit |= sw.physics.narrow_phase.contact_pairs_with(car.collider)
+            .any(|pair| pair.has_any_active_contact() && pair.total_impulse_magnitude() > 0.);
+        assert_eq!(owner.state(&sw), peer.state(&cw), "driving tick {tick}");
+    }
+    assert!(owner.vehicles[0].datum(&sw).distance(parked) > 1.);
+    assert!(hit, "the replay never hit the wall");
+}
