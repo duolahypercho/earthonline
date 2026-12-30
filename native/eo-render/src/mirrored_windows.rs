@@ -175,7 +175,7 @@ fn needs(text: &str) -> String {
     let sources: [(&str, &[&str]); 6] = [
         (&hours, &["bh_key", "bh_r", "bh_hour"]),
         (crate::wgsl!("shop_rooms.wgsl"), &["SrFront"]),
-        (crate::wgsl!("window_identity.wgsl"), &["WiWin", "WI_DEPTH", "wi_u", "wi_key2", "wi_along", "wi_find", "wi_painted"]),
+        (crate::wgsl!("window_identity.wgsl"), &["WiWin", "WI_DEPTH", "wi_u", "wi_key2", "wi_along", "wi_address", "WiPane", "wi_decode", "wi_find", "wi_painted"]),
         (&habits, &[
             "WH_BARE", "WH_KINDS", "WH_BY_DAY", "WH_BY_NIGHT", "WH_SHADES", "WH_THROUGH", "WH_LUX", "WH_HOURS",
             "WhCover", "wh_cover", "wh_home_kelvin", "wh_kelvin", "wh_now", "wh_by_day",

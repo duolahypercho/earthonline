@@ -9533,7 +9533,9 @@ impl LookGpu {
         }
         // A missing page pass (including a cold frame) must see only cascades.
         u.lx[LX_VSM..].fill([0.; 4]);
-        if crate::rooms::real_windows() {
+        if crate::rooms::real_windows()
+            || (crate::surface_optics::enabled() && eo_data::material_live::scoped_revision() != 0)
+        {
             u.lx[LX_GLASS..LX_OPTICS].copy_from_slice(&crate::glass_types::rows(regional));
         }
         let replacement = self.optics_table.lock().unwrap().update(&self.device, queue, &mut u.lx[LX_OPTICS]);

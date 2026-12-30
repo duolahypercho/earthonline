@@ -2280,7 +2280,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
                 direct_s = direct_s + key * brdf_sheen(n, v, l, sheen_col, 0.48) * sheen_w;
             }
         }
-        if (glass && !is_water && RM_REAL_WIN && rw_pane_r > 0.0) {
+        if (glass && !is_water && rw_pane_r > 0.0) {
             // (`--real-windows`) as below for the reflection: the sun's own glint keeps its colour
         } else if (glass && !is_water) {
             // Physical low-E coated architectural glazing interference at grazing incidence.
@@ -3559,7 +3559,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // Environment-reflection spectral thin-film (coated low-E architectural glazing & damp/wet road oil slicks)
     // placed AFTER BLEND_GLASS_RT_HOOK so `--glass-rt` reflections receive physical interference shifts,
     // plus brushed-metal multi-scatter energy recovery on sky/canyon IBL reflections.
-    if (glass && !is_water && RM_REAL_WIN && rw_pane_r > 0.0) {
+    if (glass && !is_water && rw_pane_r > 0.0) {
         // (`--real-windows`) this glass has its own measured reflectance; no film of a guessed thickness over it
     } else if (glass && !is_water) {
         let opd_eg = 360.0 + 190.0 * sin(world.x * 0.08 + world.z * 0.07 + world.y * 0.04);
@@ -3863,7 +3863,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         let wg_r1 = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 1e-3), 5.0);
         let wg_sg = min((2.0 * wg_r1) / (1.0 + wg_r1), 0.72) * mix(0.86, 1.0, spec_occ);
         lk_rt_fss = mix(lk_rt_fss, min(lk_rt_fss, vec3<f32>(wg_sg)), wg_single) * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt);
-        if (RM_REAL_WIN && rw_pane_r > 0.0) {
+        if (rw_pane_r > 0.0) {
             // (`--real-windows`) what this glass mirrors at this angle (rooms.wgsl `rw_glass_at`)
             lk_rt_fss = vec3<f32>(rw_pane_r * glass_trace_occ(spec_occ) * (1.0 - (WG_FILM_REFL * 0.30) * wg_dirt));
         }
@@ -4219,7 +4219,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             var op_int_k = mix(1.0, 0.62, op_day_g);
 // sf:OPTICS_PBR&WINDOW_GLASS+
             op_int_k = op_int_k * mix(1.0, 0.34, wg_dirt * op_day_g);
-            if (RM_REAL_WIN) {
+            if (RM_REAL_WIN || op_uses_profile(op_row)) {
                 op_int_k = 1.0; // (`--real-windows`) the room is in the sun's own units already
             }
 // sf:OPTICS_PBR+
@@ -4854,7 +4854,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             // `1 / alpha` so transparent storefront/lobby glass never loses 70-80% of its reflection at normal incidence.
             var fv_g = clamp(lk_luma(fss), fv, 1.0);
 // sf:WINDOW_GLASS+
-            if (RM_REAL_WIN && rw_pane_r > 0.0) { fv_g = rw_pane_r; }
+            if (rw_pane_r > 0.0) { fv_g = rw_pane_r; }
 // sf:end
             if (!op_reflect) { fv_g = 0.; }
             alpha = clamp(mix(s.alpha, 1.0, fv_g), 0.08, 1.0);
@@ -4882,7 +4882,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             let thin_conserve = SF_GLASS_RT || SF_AAA_BRDF || SF_OPTICS_PBR;
             alpha = lk_thin_glass_alpha(fv, lk_luma(fss), m.thin_absorption, thin_conserve);
 // sf:WINDOW_GLASS+
-            if (RM_REAL_WIN && m.thin_absorption < 0.02 && !kitchen) {
+            if ((RM_REAL_WIN || op_uses_profile(op_row)) && m.thin_absorption < 0.02 && !kitchen) {
                 // (`--real-windows`) a clear low-iron pane (a market front, a cooler door): both its
                 // faces mirror, and it keeps what the table says (glass_types.rs, `market`). A traced
                 // reflection has both faces in it already: scale from what it was weighed by.

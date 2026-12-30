@@ -312,6 +312,7 @@ impl Table {
             let mut settings = store();
             settings.add_settings().expect("native settings");
             settings.set_drawn(optics::RECORD);
+            settings.set_drawn(optics::WINDOW);
             self.revision = Some(settings.scoped_revision());
             self.index = STAGED
                 .lock()

@@ -107,12 +107,12 @@ pub(crate) fn check_optics(scope: &str, name: &str) -> Result<()> {
                 ensure!(crate::agents::one_car::CarName::parse(id).is_some(), "{scope}: use a car id from player.cars");
             }
             eo_data::optics::Target::Window(_) => {
-                ensure!(eo_render::window_habits::on() && eo_render::rooms::real_windows() && available("hybrid-rooms") && available("window-glass"), "{scope}: window keys need --window-habits, --real-windows, --hybrid-rooms and --window-glass");
+                ensure!(available("hybrid-rooms") && available("window-glass"), "{scope}: window keys need hybrid rooms and window glass");
             }
             _ => {}
         }
     }
-    if name.starts_with("window/glass.") {
+    if name.starts_with("window/glass.") && !scope.starts_with("object/") {
         ensure!(eo_render::rooms::real_windows(), "{scope}: window/glass needs --real-windows");
     }
     Ok(())
@@ -148,6 +148,16 @@ pub(crate) fn load(path: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn individual_glass_works_without_room_schedule_flags() {
+        for scope in ["object/window/12345", "object/surface/1,2,3/1,1,1"] {
+            for field in ["sides", "frost", "opacity", "reflect", "tint", "tv", "dirt"] {
+                check_optics(scope, &format!("window/glass.{field}")).unwrap();
+            }
+        }
+        check_optics("object/car/player/front-left", "surface/optics.frost").unwrap();
+    }
 
     /// A block named by its own middle is the same block, in the city the game ships.
     #[test]

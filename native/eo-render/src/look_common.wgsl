@@ -297,6 +297,16 @@ var<private> op_window: u32;
 var<private> op_car: vec2u;
 var<private> op_uv: vec2f;
 var<private> op_front: bool = true;
+// Individual measured glass uses the building profile only on that pane.
+// A sticker or face selector alone must leave the underlying material intact.
+fn op_uses_profile(j: u32) -> bool {
+    if (j == 0u) { return false; }
+    let a = op_data[j + 2u];
+    let b = op_data[j + 3u];
+    let window = (u32(op_data[j + 1u].w) & 4u) != 0u;
+    return a.w >= 0. || b.w >= 0. || (window && (a.z >= 0. || b.x >= 0.));
+}
+
 fn op_reflects(j: u32, front: bool) -> bool {
     if (j == 0u) { return true; }
     return (u32(op_data[j + 1u].w) & select(2u, 1u, front)) != 0u;
