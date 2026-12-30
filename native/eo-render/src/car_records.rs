@@ -539,6 +539,15 @@ mod tests {
     /// at the row `look_rows` puts it in; no constant expression holds one; the later
     /// splices still find their places; the cars' module and the mixed one validate.
     #[test]
+    fn live_glass_keeps_the_inside_mirror_cabin() {
+        let source = live_source(include_str!("agents_draw.wgsl").to_owned(), &[]);
+        assert!(source.contains("ag_live_ag_mirror_r()"));
+        let draw = crate::car_windscreen::with_cabin(source);
+        assert_eq!(draw.matches("ag_rc_mirror(g, in.agent, in.local)").count(), 1);
+        assert!(draw.contains("fn ag_rc_mirror("));
+    }
+
+    #[test]
     fn car_records_live_look_reads_every_constant_from_the_table() {
         use crate::look::{ShaderFeatures, with_shader_features};
         assert!(!live_look(), "off by default");

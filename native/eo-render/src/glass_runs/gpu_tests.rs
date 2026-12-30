@@ -226,6 +226,10 @@ fn the_pane_in_front_is_drawn_last_gpu() {
         let cam = |z: f32, yaw: f32| Camera::new(Vec3::new(0.1, 1.4, z), yaw, 0.0, SIZE.0 as f32 / SIZE.1 as f32);
         for (name, cam, front) in [("through the door", cam(0.0, 0.0), true), ("from behind the shelf", cam(-7.0, std::f32::consts::PI), false)] {
             let by_hand: Vec<u32> = if front { bottles.iter().copied().chain([door]).collect() } else { [door].into_iter().chain(bottles.iter().copied()).collect() };
+            // Let the camera's probe finish once. Releasing it between comparisons advances
+            // the six-face capture even when the pane order is identical.
+            frame(&ctx, &r, &cam, 8);
+            hold(&r, true);
             let draw = |order: Option<Vec<u32>>| {
                 {
                     let mut p = g.panes.lock().unwrap();
@@ -233,10 +237,7 @@ fn the_pane_in_front_is_drawn_last_gpu() {
                     p.sorted_for = None;
                 }
                 frame(&ctx, &r, &cam, 8);
-                hold(&r, true);
-                let picture = frame(&ctx, &r, &cam, 8).swap_remove(1).0;
-                hold(&r, false);
-                picture
+                frame(&ctx, &r, &cam, 8).swap_remove(1).0
             };
             // (the light of the scene settles over the first draws: the same order twice is the control)
             let (mut own, mut settling) = (draw(None), vec![]);
@@ -272,6 +273,7 @@ fn the_pane_in_front_is_drawn_last_gpu() {
             let other = draw(Some(by_hand.iter().rev().copied().collect()));
             println!("{name}: the wrong order {:?} {:?}", off(&own, &other), place(&own, &other));
             let wrong = draw(Some(by_hand.iter().rev().copied().collect()));
+            hold(&r, false);
             assert_eq!(off(&own, &hand).0, 0, "{name}: the frame's order is not back to front");
             assert!(off(&own, &wrong).0 > 100, "{name}: the order cannot be seen, {} values differ", off(&own, &wrong).0);
         }
@@ -279,4 +281,114 @@ fn the_pane_in_front_is_drawn_last_gpu() {
     ASKED.set(None);
     crate::lab::set_toggles(None);
     crate::lab::keep_builders(false);
+}
+
+/// Keep a single, consistently oriented plane, so the two eyes see opposite
+/// faces of exactly the same triangles. Exercise live uploads and clearing.
+#[test]
+#[ignore = "requires a ray-query GPU and exclusive live settings"]
+fn glass_sides_from_both_eyes_gpu() {
+    use eo_data::{material_live::store, scoped::Layer};
+    let _toggles = crate::lab::test_toggles();
+    let Some(ctx) = crate::rt_scene::test_context() else { return };
+    store().add_settings().unwrap();
+    struct Reset(Layer);
+    impl Drop for Reset {
+        fn drop(&mut self) { store().set_layer(std::mem::take(&mut self.0)).unwrap(); }
+    }
+    let _reset = Reset(store().layer().clone());
+    let mut c = City::default();
+    c.add(ObjectKind::Terrain, COLOUR, &[([-200., -1., -200.], [200., 0., 200.], 0xff80_8080)]);
+    for z in [-9., 3.] {
+        for k in 0..7 {
+            let x = k as f32 - 3.;
+            c.add(ObjectKind::Building, COLOUR, &[([x, 0., z], [x + 0.55, 2. + (k % 3) as f32, z + 0.25], 0xff40_60a0 + k * 0x0010_0803)]);
+        }
+    }
+    let first = c.objects.len() as u32;
+    let pane = c.add(ObjectKind::Model, PANE, &[([-1.5, 0.2, -3.02], [1.5, 2.6, -3.], 0xffd0_e0e0)]);
+    pane.kind |= BLEND_BIT;
+    pane.first_index += pane.index_count - 6;
+    pane.index_count = 6;
+    let materials = materials();
+    let features = ShaderFeatures { glass_rt: true, rt_gi: true, rt_reflect: true, ..ShaderFeatures::NONE };
+    crate::rt_scene::with_test_ray_queries(|| look::with_shader_features(features, || {
+        let r = Renderer::from_init(&ctx, &RendererInit {
+            vertices: &c.vertices, indices: &c.indices, objects: &c.objects, extra_vertices: 0, extra_indices: 0,
+            materials: &materials, groups: &[], hlod_enter_m: 0.0, hlod_exit_m: 0.0, kit_layers: 1, kit_res: 1,
+            color_format: wgpu::TextureFormat::Rgba8UnormSrgb, sample_count: 1, multiplier: 1, debug_ids: false,
+            blend_first_object: first,
+        }).unwrap();
+        r.look.set_time_of_day(13.);
+        for (eye, z, yaw) in [("front", 0., 0.), ("back", -6., std::f32::consts::PI)] {
+            let cam = Camera::new(Vec3::new(0.1, 1.4, z), yaw, 0., SIZE.0 as f32 / SIZE.1 as f32);
+            let render = || crate::city_bins::gpu_tests::frame_colour(&ctx, &r, &cam, 8);
+            render();
+            hold(&r, true);
+            let picture = |side: &str| {
+                let mut layer = Layer::default();
+                if side != "inherit" {
+                    let scope = if side == "patch" { "object/surface/0,1.4,-3/0.4,0.3,0.05" }
+                        else { "object/surface/0,1.4,-3/1.51,1.21,0.05" };
+                    let fields = match side {
+                        "frost" => serde_json::json!({"surface/optics.sides":"none", "surface/optics.frost":1.0}),
+                        "opaque" | "patch" => serde_json::json!({"surface/optics.sides":"none", "surface/optics.opacity":1.0}),
+                        _ => serde_json::json!({"surface/optics.sides":side}),
+                    };
+                    layer.at = serde_json::from_value(serde_json::json!({(scope):fields})).unwrap();
+                }
+                if side == "front" || side == "back" {
+                    // Force a growing binding and keep the pane under test in
+                    // the same spatial tree as thousands of unrelated edits.
+                    let offscreen = layer.at.values().next().unwrap().clone();
+                    for i in 1..=4096 {
+                        layer.at.insert(format!("object/surface/{},30,-3/0.5,1,0.1", i*2), offscreen.clone());
+                    }
+                }
+                crate::surface_optics::check_capacity(&layer).unwrap();
+                {
+                    let mut settings = store();
+                    settings.set_layer(layer).unwrap();
+                    crate::surface_optics::stage(&settings);
+                }
+                let pixels = render();
+                if let Some(dir) = std::env::var_os("EO_GLASS_TEST_IMAGES") {
+                    let path = std::path::Path::new(&dir).join(format!("{eye}-{side}.png"));
+                    let mut enc = png::Encoder::new(std::fs::File::create(path).unwrap(), SIZE.0, SIZE.1);
+                    enc.set_color(png::ColorType::Rgba);
+                    enc.write_header().unwrap().write_image_data(&pixels).unwrap();
+                }
+                pixels
+            };
+            let both = picture("both");
+            let none = picture("none");
+            let matching = picture(eye);
+            let other = picture(if eye == "front" { "back" } else { "front" });
+            let frost = picture("frost");
+            let opaque = picture("opaque");
+            let patch = picture("patch");
+            let clear = picture("inherit");
+            hold(&r, false);
+            let changed = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a,b)| a != b).count();
+            println!("{eye}: {} pixels change between both and none", changed(&both, &none));
+            assert!(changed(&both, &none) > 100, "{eye}: no visible reflection");
+            assert_eq!(changed(&both, &matching), 0, "{eye}: enabled side");
+            assert_eq!(changed(&none, &other), 0, "{eye}: disabled side");
+            assert_eq!(changed(&both, &clear), 0, "{eye}: clear");
+            // Horizontal edge energy of the buildings behind the middle of the pane.
+            let edges = |pixels: &[u8]| -> u64 {
+                let mut energy = 0u64;
+                for y in 100..250 {
+                    for x in 175..465 {
+                        let i = 4 * (y * SIZE.0 as usize + x);
+                        energy += u64::from(pixels[i].abs_diff(pixels[i + 4])).pow(2);
+                    }
+                }
+                energy
+            };
+            println!("{eye}: clear {}, frosted {}, opaque {}", edges(&none), edges(&frost), edges(&opaque));
+            assert!(edges(&opaque) < edges(&frost) && edges(&frost) < edges(&none));
+            assert!(changed(&both, &patch) > 100 && changed(&both, &patch) < changed(&both, &opaque) / 4);
+        }
+    }));
 }

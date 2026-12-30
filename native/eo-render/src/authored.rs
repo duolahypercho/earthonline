@@ -423,14 +423,15 @@ impl MaterialTable {
         // Non-kit glass is made transparent by dressScene (`glass*` prefix) or tagged via `:glass`;
         // BLEND is the glTF's own alpha mode. Bind `F_GLASS` so `look_light.wgsl` applies Fresnel
         // clearcoat and glass reflections instead of flat alpha blending.
+        let silver = crate::surface_optics::enabled() && eo_assets::material_tags::is_mirror(&m.name);
         let glass_tag = is_glass_material_name(&m.name, AlphaMode::Opaque);
-        let blend = m.alpha_mode == AlphaMode::Blend
+        let blend = !silver && (m.alpha_mode == AlphaMode::Blend
             || m.name.starts_with("glass")
-            || (glass_tag && m.base_color[3] < 0.99);
-        let is_glass = glass_tag
+            || (glass_tag && m.base_color[3] < 0.99));
+        let is_glass = !silver && (glass_tag
             || m.name.starts_with("glass")
-            || is_glass_material_name(&m.name, m.alpha_mode);
-        let metallic = if is_bare_metallic_tag(&m.name) && m.metallic < 0.5 {
+            || is_glass_material_name(&m.name, m.alpha_mode));
+        let metallic = if silver { 1.0 } else if is_bare_metallic_tag(&m.name) && m.metallic < 0.5 {
             0.85
         } else {
             m.metallic
@@ -456,7 +457,7 @@ impl MaterialTable {
                 if m.alpha_mode == AlphaMode::Mask { if m.base_color[3] < m.alpha_cutoff { 0.0 } else { 1.0 } } else if blend { m.base_color[3] } else { 1.0 },
             ],
             emissive: [m.emissive[0] * s, m.emissive[1] * s, m.emissive[2] * s, 0.0],
-            params: [m.roughness, metallic, 0.0, 0.0],
+            params: [if silver { m.roughness.min(0.04) } else { m.roughness }, metallic, 0.0, 0.0],
             layer: -1,
             flags,
             rough_flatten: 0.0,
@@ -1646,15 +1647,18 @@ impl Uv0HeroLibrary {
         let lit = if nits { F_TRUE_NITS } else { 0 };
         let s = if nits { mat.emissive_strength / eo_look::phys::lux_per_unit() as f32 } else { mat.emissive_strength };
         let emissive = [mat.emissive[0] * s, mat.emissive[1] * s, mat.emissive[2] * s, 0.0];
-        let glass_like = is_glass_material_name(&mat.name, mat.alpha_mode);
-        let metallic = if mat.orm.is_none() && is_bare_metallic_tag(&mat.name) && mat.metallic < 0.5 {
+        let silver = crate::surface_optics::enabled() && eo_assets::material_tags::is_mirror(&mat.name);
+        let alpha = if silver { AlphaMode::Opaque } else { mat.alpha_mode };
+        let roughness = if silver && mat.orm.is_none() { 0.04 } else { mat.roughness.clamp(0.04, 1.0) };
+        let glass_like = is_glass_material_name(&mat.name, alpha);
+        let metallic = if silver && mat.orm.is_none() { 1. } else if mat.orm.is_none() && is_bare_metallic_tag(&mat.name) && mat.metallic < 0.5 {
             0.85
         } else {
             mat.metallic.clamp(0.0, 1.0)
         };
 
         if !has_any_map {
-            let blend = mat.alpha_mode == AlphaMode::Blend;
+            let blend = alpha == AlphaMode::Blend;
             let mut flags = lit | if blend { F_BLEND } else { 0 };
             if glass_like {
                 flags |= F_GLASS;
@@ -1667,7 +1671,7 @@ impl Uv0HeroLibrary {
                     if blend { mat.base_color[3].clamp(0.0, 1.0) } else { 1.0 },
                 ],
                 emissive,
-                params: [mat.roughness.clamp(0.04, 1.0), metallic, 0.0, 0.0],
+                params: [roughness, metallic, 0.0, 0.0],
                 layer: -1,
                 flags,
                 rough_flatten: 0.0,
@@ -1681,7 +1685,7 @@ impl Uv0HeroLibrary {
         let albedo = match &mat.albedo {
             Some(img) => {
                 let mut resized = img.resize_rgba(res);
-                if mat.alpha_mode == AlphaMode::Mask && resized.rgba.chunks_exact(4).any(|p| p[3] < 128) {
+                if alpha == AlphaMode::Mask && resized.rgba.chunks_exact(4).any(|p| p[3] < 128) {
                     resized.dilate_alpha_rgb(4);
                 }
                 resized.rgba
@@ -1696,7 +1700,7 @@ impl Uv0HeroLibrary {
         let orm = match &mat.orm {
             Some(img) => img.resize_rgba(res).rgba,
             None => {
-                let r = (mat.roughness.clamp(0.04, 1.0) * 255.0).round() as u8;
+                let r = (roughness * 255.0).round() as u8;
                 let m = (metallic * 255.0).round() as u8;
                 flat_rgba_u8([255, r, m, 255], eo_assets::kit::HIGH_RES)
             }
@@ -1723,7 +1727,7 @@ impl Uv0HeroLibrary {
             layer_idx
         };
 
-        let (flags, base_a) = match mat.alpha_mode {
+        let (flags, base_a) = match alpha {
             AlphaMode::Opaque => (F_UV0_MAPS | if glass_like { F_GLASS } else { 0 }, 1.0),
             AlphaMode::Mask => (F_UV0_MAPS | F_ALPHA_MASK, mat.alpha_cutoff.clamp(0.05, 0.95)),
             AlphaMode::Blend => (
@@ -1735,7 +1739,7 @@ impl Uv0HeroLibrary {
             base: [mat.base_color[0], mat.base_color[1], mat.base_color[2], base_a],
             emissive,
             params: [
-                mat.roughness.clamp(0.04, 1.0),
+                roughness,
                 metallic,
                 if has_normal { 1.0 } else { 0.0 },
                 1.0,

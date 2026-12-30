@@ -77,6 +77,7 @@ pub mod lamp_beams; // (`--car-lights`) the headlamps' beams from their lamp rec
 pub mod lamps_once; // (`--listed-lamps-once`)
 pub mod storey_lamps; // (`--lamps-stay-on-their-storey`)
 pub mod model_lods; // (`--model-lods`)
+pub mod surface_optics;
 pub mod glass_runs; // (`--glass-by-material`)
 pub mod seamless_detail; // (`--seamless-detail`) no light grid where the close-range grain repeats
 pub mod fence_boards; // (`--fence-boards-vary`) a wooden fence's boards and joints differ as in photographs
@@ -241,6 +242,7 @@ pub mod window_view; // (`--window-view`) the street through a window, seen from
 pub mod window_joinery; // (`--window-joinery`) the frame round a pane, filtered to the pixel
 #[cfg(test)]
 mod window_suite_tests; // every window switch at once
+pub mod mirrored_windows; // (`--mirrored-windows`) a window mirrored in a window has its frame, its blind and its room
 pub mod whole_panes; // (`--whole-panes`) a window's glass is one smooth sheet, with no joint where no bar stands
 pub mod pane_weather; // (`--pane-weather`) rain on window glass, and condensation inside it
 pub mod room_glass; // (`--room-glass`) a clock's glass mirrors its room, not the sky
@@ -1853,6 +1855,7 @@ impl Renderer {
                 return Err(anyhow!("{what} buffer {b} B exceeds max_buffer_size {}", limits.max_buffer_size));
             }
         }
+        surface_optics::device_capacity(&limits)?;
         if ob_bytes > limits.max_storage_buffer_binding_size as u64 {
             return Err(anyhow!("object table {ob_bytes} B exceeds max_storage_buffer_binding_size"));
         }
@@ -5582,6 +5585,11 @@ impl Renderer {
             let rooms = if sealed_rooms::wanted() && self.planet.is_none() { self.look.sealing_rooms() } else { Default::default() };
             Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye, tube_lamps, rooms)?))
         });
+        let backdrop = self.look.glass_backdrop(active_size, hdr.texture().format());
+        let capture_backdrop = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView| {
+            let dest = target.texture();
+            enc.copy_texture_to_texture(hdr.texture().as_image_copy(), dest.as_image_copy(), dest.size());
+        };
         let city_pass = |enc: &mut wgpu::CommandEncoder, late: bool, last: bool, part: CityPart, tsw: Option<(&wgpu::QuerySet, u32)>, replay: Option<(&reload::Targets, &reload::Version)>, control: Option<&ClassPipelines>| {
             // Reuse the real early/late lists and camera for private raster previews.
             // No second cull, simulation tick, temporal write or shared target.
@@ -5985,6 +5993,30 @@ impl Renderer {
                         self.look.bind_main(&mut pass);
                         l.draw(&mut pass, active_depth);
                     }
+                }
+                if std::ptr::eq(pipeline, active_blend) && replay.is_none() && control.is_none()
+                    && let Some(target) = backdrop.as_ref()
+                {
+                    drop(pass);
+                    capture_backdrop(enc, target);
+                    for attachment in attachments.iter_mut().flatten() { attachment.ops.load = wgpu::LoadOp::Load; }
+                    pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("glass over opaque background"), color_attachments: &attachments,
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: active_depth, depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store,
+                            }), stencil_ops: None,
+                        }),
+                        timestamp_writes: None, occlusion_query_set: grass.map(|g| &g.queries), multiview_mask: None,
+                    });
+                    if drs_subrect {
+                        pass.set_viewport(0.0, 0.0, active_size.0 as f32, active_size.1 as f32, 0.0, 1.0);
+                        pass.set_scissor_rect(0, 0, active_size.0, active_size.1);
+                    }
+                    pass.set_bind_group(0, &draw_bg, &[]);
+                    self.look.bind_main(&mut pass);
+                    pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                    pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 }
                 if use_blend_rt && std::ptr::eq(pipeline, active_blend) {
                     if let Some(bg) = &blend_rt_draw_bg {
@@ -6565,6 +6597,7 @@ impl Renderer {
             }
             w.encode_compute(enc, occlusion, ts.map(|(q, b)| (q, b + Q_WATER_FFT)));
             let (front, _) = self.probe.front();
+            if let Some(target) = backdrop.as_ref() { capture_backdrop(enc, target); }
             // The glass in the same pass, after the water (it tests the read-only depth, never writes it).
             w.encode_draw(enc, &self.look, &hdr, active_depth, [&self.probe.cube_views[0], &self.probe.cube_views[1]], front, /* hitch2: both cubes */ ts.map(|(q, b)| (q, b + Q_WATER)), ts.map(|(q, b)| (q, b + Q_WATER_PPR)), |pass| {
                 let glass_bg = if use_blend_rt { blend_rt_draw_bg.as_ref().unwrap_or(&draw_bg) } else { &draw_bg };

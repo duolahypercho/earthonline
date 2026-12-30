@@ -140,7 +140,9 @@ pub(crate) fn cook(out: &mut Out, extras: &LibExtras, m_bark: u32, m_leaf: u32, 
         None
     };
     let close = eo_props::survey_models::leaf_geometry().then(eo_props::survey_models::close_meshes).transpose()?;
-    append(out, extras, m_bark, m_leaf, barks.as_ref(), models, close)
+    let fits = (super::tree_volume::enabled() && eo_props::survey_models::natural_leaves() && eo_props::survey_models::leaf_shapes::measured())
+        .then(|| super::tree_volume::Fit::survey(&big_layers[SPRAY_LAYER]));
+    append(out, extras, m_bark, m_leaf, barks.as_ref(), models, close, fits.as_ref())
 }
 
 pub(crate) const CLOSE_EDGE_M: f32 = 12.0;
@@ -176,6 +178,7 @@ pub(crate) fn complete_close_slots(models: &[GpuPropModel], count: usize, mesh_c
 pub(crate) fn append(
     out: &mut Out, extras: &LibExtras, m_bark: u32, m_leaf: u32, barks: Option<&Barks>, models: &[SurveyModel],
     mut close: Option<impl Iterator<Item = Result<(usize, EzMesh)>>>,
+    fits: Option<&[super::tree_volume::Fit; 15]>,
 ) -> Result<()> {
     let base = SURVEY_BASE as usize;
     ensure!(out.models.len() <= base, "survey tree slots overlap existing props");
@@ -251,6 +254,10 @@ pub(crate) fn append(
             }
             if let Some(light) = &light {
                 super::leaf_light::pack(&mut out.b.v[start..], mesh, light);
+            }
+            if let Some(fits) = fits.filter(|_| !botanical && model.transmission_class != 0) {
+                let first = start + mesh.user.wood_vertex_count as usize;
+                super::tree_volume::survey(&mut out.b.v[first..], fits, lod != 2);
             }
             ids[lod] = out.finish();
         }
@@ -337,7 +344,7 @@ mod tests {
         assert_eq!(out.layers[0][0].len(), (ALBEDO_RES * ALBEDO_RES * 4) as usize);
         assert_eq!(out.layers[0][1].len(), (AUX_RES * AUX_RES * 4) as usize);
         assert_eq!(out.layers[0][2].len(), (AUX_RES * AUX_RES * 4) as usize);
-        append(&mut out, &LibExtras::default(), 4, 9, Some(&barks), &models, None::<std::iter::Empty<_>>)?;
+        append(&mut out, &LibExtras::default(), 4, 9, Some(&barks), &models, None::<std::iter::Empty<_>>, None)?;
         let g = out.meshes[0];
         let (wood, leaf) = (out.v[g.base_vertex as usize], out.v[g.base_vertex as usize + 5]);
         assert_eq!((wood.material, leaf.material), (0, 9));
@@ -443,7 +450,7 @@ mod tests {
             missing: &mut vec![],
         };
         let flags = LibExtras { tree_impostors: true, tree_crowns: true, ..Default::default() };
-        append(&mut out, &flags, 4, 9, None, &models, None::<std::iter::Empty<_>>).unwrap();
+        append(&mut out, &flags, 4, 9, None, &models, None::<std::iter::Empty<_>>, None).unwrap();
         assert_eq!(out.meshes.len(), 6);
         assert_eq!(out.models.len(), SURVEY_BASE as usize + 2);
         assert_eq!(out.models[SURVEY_BASE as usize - 1].meshes, [NONE; 4]);
@@ -468,7 +475,7 @@ mod tests {
         close.positions[4][0] = 12.;
         let stream = natural.iter().map(|m| Ok((m.row, close.clone())));
         out.models.clear();
-        append(&mut out, &flags, 4, 9, None, &natural, Some(stream)).unwrap();
+        append(&mut out, &flags, 4, 9, None, &natural, Some(stream), None).unwrap();
         assert!(complete_close_slots(out.models, 2, out.meshes.len()));
         assert!(!complete_close_slots(out.models, 3, out.meshes.len()));
         assert!(!complete_close_slots(out.models, 2, out.meshes.len() - 1));
@@ -486,6 +493,6 @@ mod tests {
         assert_eq!((v[0].material, v[5].material), (4, 10));
         assert_eq!((f32::from_bits(v[0].pad), f32::from_bits(v[5].pad)), (0., -1.6));
         out.models.clear();
-        assert!(append(&mut out, &flags, 4, 9, None, &natural, Some(std::iter::once(Ok((390, close))))).is_err());
+        assert!(append(&mut out, &flags, 4, 9, None, &natural, Some(std::iter::once(Ok((390, close)))), None).is_err());
     }
 }

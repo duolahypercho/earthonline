@@ -122,6 +122,10 @@ pub(crate) fn cook(out: &mut Out, repo: &std::path::Path, x: &LibExtras, m_bark:
     // a shared far form is one mesh
     let mut shared: Vec<(*const eo_props::arbor::ArborForm, u32)> = vec![];
     for t in TAXA {
+        let fits = super::tree_volume::enabled().then(|| {
+            let layer = &out.layers[layers[t as usize] as usize][0];
+            super::tree_volume::Fit::arbor(layer, cards.tile as usize)
+        });
         for v in 0..VARIANTS {
             let mut ids = [NONE; 3];
             for (k, level) in [Level::Near, Level::Mid, Level::Far].into_iter().enumerate() {
@@ -132,7 +136,12 @@ pub(crate) fn cook(out: &mut Out, repo: &std::path::Path, x: &LibExtras, m_bark:
                     continue;
                 }
                 // (the form's card layers onto the species' leaf materials: one layer a species)
+                let start = out.b.v.len() + f.mesh.user.wood_vertex_count as usize;
                 arbor_mesh(&mut out.b, f, m_bark, &leaf[t as usize..=t as usize], f32::INFINITY);
+                if let Some(fits) = &fits {
+                    let leaves = &mut out.b.v[start..];
+                    super::tree_volume::arbor(leaves, fits, leaves.len() == f.cards * 6);
+                }
                 ids[k] = out.finish();
                 if level == Level::Far {
                     shared.push((key, ids[k]));

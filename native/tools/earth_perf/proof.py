@@ -300,7 +300,7 @@ def play_report(cmd, cwd, env, out, report):
         return rc
 
 
-def execute(home, wrapper, root, report, args, settings=None, against=None, base=None):
+def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     task = mode(args)
     if task in (PLAYER_BENCH, NET_BENCH) and settings is not None:
@@ -331,10 +331,13 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
             raise ValueError("Recorded camera plan changed during proof")
 
     verify()
-    worker, owner = release.take_lock(home)
+    worker, owner = release.take_lock(home, wait=wait_for_worker)
     if worker is None:
         raise ValueError(f"The central worker is busy ({owner})")
     with worker, release.release_window(home, wrapper), tempfile.TemporaryDirectory() as live:
+        # A worktree may have changed while another proof held the worker.
+        if wait_for_worker:
+            verify()
         game = Path.home() / ".cache/earth-online/performance/game.lock"
         game.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with game.open("a") as lease:
@@ -380,6 +383,8 @@ def run(argv):
     parser.add_argument("--root", type=Path, default=Path.cwd().parent)
     parser.add_argument("--report", type=Path, required=True, help="new directory outside tracked files")
     parser.add_argument("--settings", type=Path, help="copy an existing profile into the report")
+    parser.add_argument("--wait-for-worker", action="store_true",
+                        help="wait for the current release to finish, without polling or stopping a game")
     parser.add_argument("--against", help="base bench arguments, for example '--bench --no-fog'")
     parser.add_argument("--base-root", type=Path, help="optional clean worktree for the base")
     parser.add_argument("args", nargs=argparse.REMAINDER)
@@ -393,6 +398,7 @@ def run(argv):
         return execute(home, Path(config["run_eo"]).expanduser().resolve(), root, opts.report.resolve(),
                        opts.args[1:] if opts.args[:1] == ["--"] else opts.args, opts.settings,
                        shlex.split(opts.against) if opts.against else None,
-                       opts.base_root.resolve() if opts.base_root else None)
+                       opts.base_root.resolve() if opts.base_root else None,
+                       wait_for_worker=opts.wait_for_worker)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))
