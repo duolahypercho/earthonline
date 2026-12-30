@@ -507,6 +507,21 @@ def submit_snapshot(home, name, base, new, segments, rounds=2, keep_new=False, t
     return enqueue(home, status, source, name, args, before, after)
 
 
+def client_id(actor):
+    """A short public label for a connection, separate from its private ownership token."""
+    return hashlib.sha256(actor.encode()).hexdigest()[:12] if actor else None
+
+
+def requester(home, job):
+    key = job.partition(" ")[0]
+    if NAME.fullmatch(key):
+        try:
+            return json.loads((home / "ab/notes" / f"{key}.json").read_text()).get("requester")
+        except (OSError, ValueError):
+            pass
+    return None
+
+
 def enqueue(home, status, source, name, args, before, after):
     base, base_notes, base_files = before
     new, new_notes, new_files = after
@@ -546,7 +561,15 @@ def enqueue(home, status, source, name, args, before, after):
             notes.append("the engine's own shaders changed on disk after it started (" + ", ".join(stale[:5]) + "): both sides use the new text")
     (Path(home) / "ab" / "out").mkdir(exist_ok=True)
     (Path(home) / "ab" / "notes").mkdir(exist_ok=True)
-    (Path(home) / "ab" / "notes" / f"{unique}.json").write_text(json.dumps(dict(notes=notes, new_files=new_files, base_files=base_files)))
+    metadata = dict(notes=notes, new_files=new_files, base_files=base_files)
+    if args.get("_client"):
+        owner = dict(client=args["_client"])
+        try:
+            owner["checkout"] = game.worktree()
+        except ValueError:
+            pass
+        metadata["requester"] = owner
+    (Path(home) / "ab" / "notes" / f"{unique}.json").write_text(json.dumps(metadata))
     os.replace(tmp, queue / f"{time.time():.3f}-{unique}.json")
     return dict(job=unique, state="queued", ahead=max(0, len(list(queue.glob("*.json"))) - 1), new_files=new_files, base_files=base_files, notes=notes)
 
@@ -934,7 +957,7 @@ def apply_plan(home, source, plan, say=print, restart=False, on_restart=None):
     return answer
 
 
-def stale(home, shaders, code=False):
+def stale(home, shaders, code=False, *, generation=False):
     """Answer the waiting jobs whose shader folders hold one of `shaders` (their text is of the engine
     before) or, with `code`, that bring Rust code laid out for the engine before."""
     for path in (Path(home) / "ab" / "queue").glob("*.json"):
@@ -943,7 +966,7 @@ def stale(home, shaders, code=False):
             dirs = [Path(job[s]["dir"]) for s in ("base", "new") if job[s].get("dir")]
             hit = sorted(s for s in shaders if any((d / s).is_file() for d in dirs))
             hit += ["Rust code"] * (code and any(job[s].get("code") for s in ("base", "new")))
-            if job["name"].startswith("sync-"):
+            if generation or job["name"].startswith("sync-"):
                 hit.append("shared generation")
             if not hit:
                 continue

@@ -92,8 +92,10 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     let pl = &c.settings.player;
     // "minimal" set by `--play-hud` for walking is not the driver's choice
     let full = pl.hud_visibility != "minimal" || !c.hud_picked;
-    let (compass, minimap, mph) = (pl.show_compass, pl.show_minimap, pl.speed_mph);
-    let show = parts(full, d.first_person, d.dials);
+    let (compass, minimap, mph) = (!c.context_hud && pl.show_compass, c.minimap, pl.speed_mph);
+    let mut show = parts(full, d.first_person, d.dials);
+    show.map |= c.context_hud;
+    show.clock &= !c.context_hud;
     let (ex, ey) = edges(c.vp);
     let now = c.now;
     let speed = (speed_kph * if mph { 0.621371 } else { 1.0 }).max(0.0).round() as i32;
@@ -116,10 +118,10 @@ pub(super) fn draw(p: &mut Painter, c: &mut Ctx, d: DriveHud, speed_kph: f32, st
     (c.mem.car.shown, c.mem.car.shown_at) = (shown, now);
     // the street's name alone: a district's edge is no news to a driver
     let name = street.split(" \u{b7} ").next().unwrap_or(street);
-    if fresh {
+    if fresh || c.context_hud {
         c.mem.car.street.clear();
         c.mem.car.street.push_str(name);
-        c.mem.car.street_at = now;
+        c.mem.car.street_at = if c.context_hud { f64::NEG_INFINITY } else { now };
         c.mem.car.next_street.clear();
     } else if c.mem.car.street == name {
         c.mem.car.next_street.clear();
@@ -285,6 +287,7 @@ fn next_turn(p: &mut Painter, c: &mut Ctx, turn: Turn, metres: f32, into: &str, 
     let (value, unit) = say(metres, mph);
     let text = match turn {
         Turn::Arrive => format!("{value} {unit} \u{b7} destination"),
+        _ if c.context_hud => format!("{value} {unit}"),
         _ => format!("{value} {unit} \u{b7} {}", crate::nav::short(into)),
     };
     let tw = p.text_width(&text, s);

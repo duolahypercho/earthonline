@@ -4,6 +4,8 @@
 //! a machined rim, the revs as a lit sweep with a needle, shift lights over a large leaning
 //! speed, the gear, the pedals and the lamps in the ring's opening. Every edge is drawn by the
 //! interface's own smooth shapes, so nothing steps.
+//! With the contextual HUD the dial opens onto the scene and the map only reserves
+//! space below the streets when there is a route or a status bar to display.
 
 use super::*;
 use crate::{DriveHud, lamp};
@@ -233,35 +235,78 @@ fn pedals(p: &mut Painter, cx: f32, cy: f32, r: f32, throttle: f32, brake: f32, 
     p.arc(cx, cy, r1, r0, left, span * brake.clamp(0.0, 1.0), false, red);
 }
 
-/// The revs, speed, gear and lamps. `gear_age` is the time since the gear changed, s, `needle`
-/// the needle's angle, `peak` the marker's revs, `shown` how far the glass is in.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: bool, gear: &str, gear_age: f64, engine: bool, needle: f32, peak: f32, shown: f32, ex: f32, ey: f32) {
-    let side = size(c.vp);
-    let r = side * 0.5;
-    let (cx, cy) = (c.vp.w - ex - r, c.vp.h - ey - r);
-    let opacity = p.opacity;
-    p.opacity = shown;
-    glass(p, Rect::new(cx - r, cy - r, side, side), r);
-    p.opacity = opacity;
-    // a dish darker than the pane, deepest in the middle, so the figures keep their contrast
-    let k = |a: f32| rgba(STRIP.0, STRIP.1, STRIP.2, a);
-    p.radial(cx, cy, r * 0.945, r * 0.945, &[(0.0, k(FACE_DEEP)), (0.72, k(0.52)), (0.96, k(FACE)), (1.0, k(0.20))]);
-    rim(p, cx, cy, r);
+/// A soft backing for the open dial. The active arc, peak and red zone use
+/// the same scale as the cockpit tachometer. Each long tick is 1,000 rpm.
+fn open_arc(p: &mut Painter, cx: f32, cy: f32, r: f32, d: &DriveHud, needle: f32, peak: f32, night: f32) {
+    let shade = |a| rgba(5, 10, 16, a);
+    p.radial(cx, cy, r * 1.45, r * 1.45, &[
+        (0.0, shade(0.86)), (0.44, shade(0.81)), (0.62, shade(0.69)),
+        (0.72, shade(0.38)), (0.84, shade(0.12)), (1.0, shade(0.0)),
+    ]);
+    let red = d.redline_rpm.max(1000.0);
+    let full = full_scale(d, red);
+    let limit = ring_angle(red, full);
+    let end = START + SWEEP;
+    let hot = ((d.rpm / red - 0.76) / 0.20).clamp(0.0, 1.0);
+    let accent = dimmed(lerp_c(WAY, ds::ACCENT_BRIGHT, hot), night);
+    let coral = dimmed(ds::CAUTION, night);
+    let fill = if shift_now(d.rpm, red) { coral } else { accent };
+    let ink = dimmed(IVORY, night);
+    p.arc(cx, cy, r * 0.919, r * 0.849, START, SWEEP, false, shade(0.52));
+    p.arc(cx, cy, r * 0.895, r * 0.873, START, limit - START, false, ink.alpha(0.48));
+    p.arc(cx, cy, r * 0.906, r * 0.862, limit, end - limit, false, coral);
+    if needle > START {
+        p.arc(cx, cy, r * 0.910, r * 0.858, START, needle - START, false, fill);
+    }
+    for i in 0..=(full / 500.0) as usize {
+        let rpm = i as f32 * 500.0;
+        let angle = ring_angle(rpm, full);
+        let tick = if rpm >= red { coral } else { ink };
+        if i % 2 == 0 {
+            mark(p, cx, cy, r * 0.933, r, angle, r * 0.017, tick);
+        } else {
+            mark(p, cx, cy, r * 0.933, r * 0.964, angle, r * 0.011, tick.alpha(0.65));
+        }
+    }
+    if peak > d.rpm + 150.0 {
+        mark(p, cx, cy, r * 0.846, r * 0.922, ring_angle(peak, full), r * 0.018, ink);
+    }
+    mark(p, cx, cy, r * 0.805, r * 0.955, needle, r * 0.035, ink);
+}
 
+/// Speed has no leading zeros. The gear and units keep their positions
+/// through changes in the number of digits, including a two-digit gear.
+fn readout(p: &mut Painter, cx: f32, cy: f32, r: f32, speed: i32, mph: bool, gear: &str, glow: f32, ink: Color) {
+    let digits = speed.clamp(0, 999).to_string();
+    let mut big = st(Stack::HudDisplay, 800, r * 0.75).stretch(82);
+    big.size *= (r * 1.44 / p.text_width(&digits, big).max(1.0)).min(1.0);
+    leaning(p, cx, cy + big.size * 0.33, &digits, big, ink, 0.85);
+
+    let gy = cy + r * 0.51;
+    let gx = cx - r * 0.25;
+    let badge = Rect::new(gx - r * 0.155, gy - r * 0.14, r * 0.31, r * 0.28);
+    let tint = if gear == "R" { AMBER } else { WAY };
+    p.rrect(badge, r * 0.048, lerp_c(tint, ink, glow));
+    let mut gs = st(Stack::HudDisplay, 850, r * 0.27).stretch(90);
+    gs.size *= (r * 0.265 / p.text_width(gear, gs).max(1.0)).min(1.0);
+    leaning(p, gx, gy + gs.size * 0.36, gear, gs, WAY_DARK, 0.0);
+    let us = st(Stack::HudSans, 750, (r * 0.124).max(10.0)).tracking(0.12);
+    centred(p, cx + r * 0.21, gy, if mph { "MPH" } else { "KM/H" }, us, ink);
+}
+
+fn glass_arc(p: &mut Painter, cx: f32, cy: f32, r: f32, now: f64, d: &DriveHud, needle: f32, peak: f32, night: f32) {
     let red = d.redline_rpm.max(1000.0);
     let full = full_scale(d, red);
     let red_a = ring_angle(red, full);
     let end = START + SWEEP;
     // at night the light inks come down a little, so that the dial does not glare
-    let night = lit_by(c.hud.hour).max(NIGHT_LEAST);
     let dim = |col: Color| dimmed(col, night);
     let (ink, amber, coral) = (dim(IVORY), dim(ds::ACCENT_BRIGHT), dim(ds::CAUTION));
     let hot = dim(ring_colour(d.rpm, red));
     let shifting = shift_now(d.rpm, red);
-    let lit = !shifting || (c.now * 8.0) as i64 % 2 == 0;
+    let lit = !shifting || (now * 8.0) as i64 % 2 == 0;
     // at the limiter the needle trembles faintly
-    let needle = needle + if shifting { 0.009 * (c.now * 145.0).sin() as f32 } else { 0.0 };
+    let needle = needle + if shifting { 0.009 * (now * 145.0).sin() as f32 } else { 0.0 };
     // near the red line the glass takes a slight red glow round its rim
     if shifting {
         p.radial(cx, cy, r * 0.99, r * 0.99, &[(0.0, ds::CAUTION.alpha(0.0)), (0.66, ds::CAUTION.alpha(0.0)), (0.93, ds::CAUTION.alpha(0.22)), (1.0, ds::CAUTION.alpha(0.0))]);
@@ -327,6 +372,38 @@ pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: 
     };
     p.outline(&blade(r * 0.012), rgba(4, 7, 12, 0.75));
     p.outline(&blade(0.0), dim(if shifting { RED_INK } else { theme::hex(0xffffff) }));
+}
+
+/// The revs, speed, gear and lamps. `gear_age` is the time since the gear changed, s, `needle`
+/// the needle's angle, `peak` the marker's revs, `shown` how far the glass is in.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: bool, gear: &str, gear_age: f64, engine: bool, needle: f32, peak: f32, shown: f32, ex: f32, ey: f32) {
+    let side = size(c.vp);
+    let r = side * 0.5;
+    let (cx, cy) = (c.vp.w - ex - r, c.vp.h - ey - r);
+    let night = lit_by(c.hud.hour).max(NIGHT_LEAST);
+    if c.context_hud {
+        open_arc(p, cx, cy, r, d, needle, peak, night);
+    } else {
+        let opacity = p.opacity;
+        p.opacity = shown;
+        glass(p, Rect::new(cx - r, cy - r, side, side), r);
+        p.opacity = opacity;
+        // a dish darker than the pane, deepest in the middle, so the figures keep their contrast
+        let k = |a: f32| rgba(STRIP.0, STRIP.1, STRIP.2, a);
+        p.radial(cx, cy, r * 0.945, r * 0.945, &[(0.0, k(FACE_DEEP)), (0.72, k(0.52)), (0.96, k(FACE)), (1.0, k(0.20))]);
+        rim(p, cx, cy, r);
+
+    }
+    let red = d.redline_rpm.max(1000.0);
+    let dim = |col: Color| dimmed(col, night);
+    let (ink, amber, coral) = (dim(IVORY), dim(ds::ACCENT_BRIGHT), dim(ds::CAUTION));
+    let shifting = shift_now(d.rpm, red);
+    let lit = !shifting || (c.now * 8.0) as i64 % 2 == 0;
+    let throttle = d.throttle.clamp(0.0, 1.0);
+    if !c.context_hud {
+        glass_arc(p, cx, cy, r, c.now, d, needle, peak, night);
+    }
 
     // the shift lights, an arc of slashes over the speed: only near the red line
     if let Some(n) = shift_lights(d.rpm, red) {
@@ -345,43 +422,55 @@ pub(super) fn dial(p: &mut Painter, c: &mut Ctx, d: &DriveHud, speed: i32, mph: 
             }
             p.arc(cx, cy, r * 0.508, r * 0.442, a - 0.063, 0.126, false, if on { col } else { rgba(150, 165, 190, 0.24) });
         }
+    } else if c.context_hud {
+        let rpm = format!("{:.0} RPM", d.rpm);
+        centred(p, cx, cy - r * 0.52, &rpm, st(Stack::HudSans, 650, (r * 0.105).max(9.0)).tracking(0.06), dim(PALE));
     }
 
-    // the speed, large, heavy and leaning; the unit small under it
-    let big = st(Stack::HudDisplay, 830, r * 0.60).stretch(76);
-    figures(p, cx, cy + r * 0.185, speed, big, ink);
-    let us = st(Stack::HudSans, 700, (r * 0.100).max(10.0)).tracking(0.16);
-    centred(p, cx, cy + r * 0.310, if mph { "MPH" } else { "KM/H" }, us, dim(PALE));
-
-    // the gear in a cut key: on the frame it changes it jumps larger and flashes copper
     let k = (1.0 - gear_age as f32 / GEAR_S as f32).clamp(0.0, 1.0);
-    let gy = cy + r * 0.600;
-    let snap = 1.0 + 0.22 * k;
-    let (hw, hh, cut) = (r * 0.160 * snap, r * 0.180 * snap, r * 0.065 * snap);
-    let key = [[cx - hw + cut, gy - hh], [cx + hw, gy - hh], [cx + hw, gy + hh - cut], [cx + hw - cut, gy + hh], [cx - hw, gy + hh], [cx - hw, gy - hh + cut]];
-    p.outline(&key, lerp_c(rgba(235, 242, 252, 0.13), amber.alpha(0.95), k));
-    p.polyline(&key, 1.3, true, lerp_c(rgba(210, 222, 240, 0.60), amber, k));
-    let gs = st(Stack::HudDisplay, 850, r * 0.37 * snap).stretch(90);
-    let gc = dim(gear_ink(k, d.reverse));
-    leaning(p, cx, gy + r * 0.130 * snap, gear, gs, gc, if k > 0.6 { 0.0 } else { 0.6 });
+    if c.context_hud {
+        readout(p, cx, cy, r, speed, mph, gear, k, ink);
+    } else {
+        // the speed, large, heavy and leaning; the unit small under it
+        let big = st(Stack::HudDisplay, 830, r * 0.60).stretch(76);
+        figures(p, cx, cy + r * 0.185, speed, big, ink);
+        let us = st(Stack::HudSans, 700, (r * 0.100).max(10.0)).tracking(0.16);
+        centred(p, cx, cy + r * 0.310, if mph { "MPH" } else { "KM/H" }, us, dim(PALE));
 
+        // the gear in a cut key: on the frame it changes it jumps larger and flashes copper
+        let gy = cy + r * 0.600;
+        let snap = 1.0 + 0.22 * k;
+        let (hw, hh, cut) = (r * 0.160 * snap, r * 0.180 * snap, r * 0.065 * snap);
+        let key = [[cx - hw + cut, gy - hh], [cx + hw, gy - hh], [cx + hw, gy + hh - cut], [cx + hw - cut, gy + hh], [cx - hw, gy + hh], [cx - hw, gy - hh + cut]];
+        p.outline(&key, lerp_c(rgba(235, 242, 252, 0.13), amber.alpha(0.95), k));
+        p.polyline(&key, 1.3, true, lerp_c(rgba(210, 222, 240, 0.60), amber, k));
+        let gs = st(Stack::HudDisplay, 850, r * 0.37 * snap).stretch(90);
+        let gc = dim(gear_ink(k, d.reverse));
+        leaning(p, cx, gy + r * 0.130 * snap, gear, gs, gc, if k > 0.6 { 0.0 } else { 0.6 });
+    }
+
+    let gy = cy + r * if c.context_hud { 0.51 } else { 0.60 };
+    let offset = if c.context_hud { 0.56 } else { 0.305 };
     // one row beside the gear: head lamps, left, right, engine
     let flash = d.lamps & lamp::FLASH != 0;
     for (bit, dir) in [(lamp::LEFT, -1.0f32), (lamp::RIGHT, 1.0)] {
         let col = if d.lamps & bit != 0 && flash { GREEN } else { IVORY.alpha(0.22) };
-        turn_arrow(p, cx + dir * r * 0.305, gy, r * 0.078, dir, col);
+        if !c.context_hud || (d.lamps & bit != 0 && flash) {
+            turn_arrow(p, cx + dir * r * offset, gy, r * 0.078, dir, col);
+        }
     }
+    let (outer, lamp_y) = if c.context_hud { (0.55, cy - r * 0.455) } else { (0.465, gy) };
     let beam = match d.lamps {
         l if l & lamp::HIGH != 0 => Some((BLUE, 0.0)),
         l if l & (lamp::LOW | lamp::SIDE) != 0 => Some((GREEN, 0.35)),
         _ => None,
     };
     if let Some((col, slant)) = beam {
-        beam_sign(p, cx - r * 0.465, gy - r * 0.02, r * 0.062, slant, col);
+        beam_sign(p, cx - r * outer, lamp_y - r * 0.02, r * 0.062, slant, col);
     }
     if engine {
         let e = r * 0.110;
-        engine_icon(p, cx + r * 0.465 - e * 0.76, gy - e * 0.55, e, AMBER);
+        engine_icon(p, cx + r * outer - e * 0.76, lamp_y - e * 0.55, e, AMBER);
     }
 
     pedals(p, cx, cy, r, throttle, d.brake, ink, coral);
@@ -569,26 +658,45 @@ fn foot_plate(p: &mut Painter, r: Rect, radius: f32, col: Color) {
     p.outline(&pts, col);
 }
 
+/// Keep the whole marker on the map, including at a rounded corner.
+fn marker_bounds(map: Rect, radius: f32, inset: f32) -> (Rect, f32) {
+    (map.inset(inset, inset, inset, inset), (radius - inset).max(0.0))
+}
+
 /// The map: the streets round the car, the marked way, north, and under it a dark strip with
 /// the street's name (`place`), the next turn and the driver's health and armour. `shown` is how
 /// far the panel is in. On foot the same panel, at `speed_kph` 0.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph: bool, shown: f32, ex: f32, ey: f32) {
     let hs = c.hud;
+    let walking = c.context_hud && matches!(hs.mode, HudMode::OnFoot);
     let s = size(c.vp);
     let wide = width(s);
-    let (x, y) = (ex, c.vp.h - ey - s);
     let radius = corner(c.vp);
+    let has_bars = hs.health < 0.999 || hs.armour > 0.0;
+    // Keep the projection and zoom stable. Slide the map down to a rounded lip
+    // when there is no route, leaving just enough space for active bars.
+    let footer = if c.context_hud && c.destination.is_none() && c.route.is_none() {
+        if has_bars { (s * 0.10).round() } else { radius }
+    } else {
+        strip_h(s)
+    };
+    let panel_h = map_side(c.vp) + footer;
+    let (x, y) = (ex, c.vp.h - ey - panel_h);
+    let panel = Rect::new(x, y, wide, panel_h);
     let ink = p.opacity;
     let dim = lit_by(hs.hour);
     let mr = map_rect(x, y, s);
     let shift = mr.h * LOW;
     p.opacity = shown;
+    if c.context_hud && !walking {
+        p.shadow(panel, radius, s * 0.015, s * 0.035, rgba(0, 0, 0, 0.42));
+    }
     match c.map.as_ref() {
         Some(m) => p.radar_solid(mr, radius, m.hud_image, shift, dim),
         None => p.rrect(mr, radius, rgba(PLAIN.0, PLAIN.1, PLAIN.2, PLAIN.3)),
     }
-    let strip = Rect::new(x, mr.bottom(), wide, y + s - mr.bottom());
+    let strip = Rect::new(x, mr.bottom(), wide, footer);
     foot_plate(p, strip, radius, rgba(PLAIN.0, PLAIN.1, PLAIN.2, PLAIN.3));
     p.opacity = ink;
 
@@ -598,7 +706,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     let car_at = [mid[0], mid[1] + hud::FOCAL_RATIO * mr.h * below.tan()];
     if let Some(route) = c.route {
         let line = minimap_points(&route.points, mid, mr.h, z, hs.player, hs.heading);
-        let w = s * 0.046;
+        let w = s * if c.context_hud { 0.030 } else { 0.046 };
         for run in runs(&line, mr.inset(3.0, 3.0, 3.0, 0.0)) {
             let run = rounded(run, w * 3.2);
             // the way, crisp in its dark edge
@@ -609,14 +717,18 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
 
     let k = s * 0.052;
     let car = |g: f32| [[0.0, -1.0 - g], [0.76 + g, 0.80 + g], [0.0, 0.38 + g * 0.8], [-0.76 - g, 0.80 + g]].map(|q| [car_at[0] + q[0] * k, car_at[1] + q[1] * k]);
-    p.outline(&car(0.26), rgba(5, 9, 15, 0.95));
-    p.outline(&car(0.0), dimmed(theme::hex(0xffffff), dim.max(0.86)));
+    if walking {
+        arrow(p, car_at[0], car_at[1], 0.0, k, IVORY, rgba(5, 9, 15, 0.95));
+    } else {
+        p.outline(&car(0.26), rgba(5, 9, 15, 0.95));
+        p.outline(&car(0.0), dimmed(theme::hex(0xffffff), dim.max(0.86)));
+    }
 
     // north rides the panel's edge line (under the map, the strip's line)
-    let edge = mr;
     let nr = (s * 0.043).max(7.5);
     let turned = -hs.heading;
-    let north = on_round(mid, edge, radius, turned);
+    let (edge, round) = marker_bounds(mr, radius, if c.context_hud { nr + 2.0 } else { 0.0 });
+    let north = on_round(mid, edge, round, turned);
     // the marked place: on the ground when it is in sight, else pinned to the same edge toward
     // it, giving way to north
     if let Some(to) = c.destination {
@@ -624,7 +736,7 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
         let room = mr.inset(gr + 3.0, gr + 3.0, gr + 3.0, gr + 3.0);
         let seen = minimap_points(&[to], mid, mr.h, z, hs.player, hs.heading)[0].filter(|q| room.contains(*q));
         let a = (to[0] - hs.player[0]).atan2(hs.player[1] - to[1]) - hs.heading;
-        let [gx, gy] = seen.unwrap_or_else(|| beside(mid, edge, radius, a, north, gr + nr + 2.0));
+        let [gx, gy] = seen.unwrap_or_else(|| beside(mid, edge, round, a, north, gr + nr + 2.0));
         for (q, col) in [(1.0, WAY_DARK), (0.84, dimmed(IVORY, dim.max(0.86))), (0.58, dimmed(WAY, dim))] {
             p.ellipse(gx, gy, gr * q, gr * q, 0.0, col);
         }
@@ -633,13 +745,13 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
     p.ellipse(north[0], north[1], nr, nr, 1.4, dimmed(rgba(255, 255, 255, 0.85), dim));
     centred(p, north[0], north[1], "N", st(Stack::HudSans, 700, (nr * 1.25).max(9.0)), ds::ACCENT_BRIGHT);
     // one thin dark line round the whole panel
-    p.rrect_stroke(Rect::new(x, y, wide, s), radius, 1.2, rgba(0, 0, 0, 0.65));
+    p.rrect_stroke(panel, radius, 1.2, rgba(0, 0, 0, 0.65));
 
     // the strip's words
     let pad = (s * 0.062).round();
     let bar_h = (s * 0.030).round().max(5.0);
-    let bar_y = y + s - bar_h - (s * 0.022).round().max(3.0);
-    let ty = (strip.y + bar_y) * 0.5 + 0.5;
+    let bar_y = panel.bottom() - bar_h - (s * 0.022).round().max(3.0);
+    let ty = if c.context_hud && !has_bars { strip.y + strip.h * 0.5 } else { (strip.y + bar_y) * 0.5 + 0.5 };
     let t = (s * 0.064).max(12.0);
     let ts = st(Stack::HudSans, 600, t);
     // the next turn, right
@@ -656,7 +768,18 @@ pub(super) fn map(p: &mut Painter, c: &mut Ctx, speed_kph: f32, place: &str, mph
         right -= t * 1.0;
     }
     // the street's name, left: a little smaller where it is long, then cut
-    if !place.is_empty() {
+    if c.context_hud && let Some(to) = c.destination {
+        let distance = c.route.map_or_else(
+            || (to[0] - hs.player[0]).hypot(to[1] - hs.player[1]),
+            |route| route.left_m(hs.player),
+        );
+        let (value, unit) = say(distance, mph);
+        let text = format!("{value} {unit} left");
+        if p.text_width(&text, ts) <= right - x - pad {
+            let b = p.text.baseline(ts, ty - t * 0.55, 1.1);
+            p.text_shadowed(x + pad, b, &text, ts, IVORY, 0.5);
+        }
+    } else if !c.context_hud && !place.is_empty() {
         let room = right - (x + pad);
         let mut name = crate::nav::short(place);
         let mut fit = ts;
@@ -770,6 +893,17 @@ mod tests {
         assert_eq!(speed_cells(36), (*b"036", 1));
         assert_eq!(speed_cells(104), (*b"104", 0));
         assert_eq!(speed_cells(4000), (*b"999", 0));
+    }
+
+    #[test]
+    fn walking_map_keeps_the_entire_marker_inside_at_every_heading() {
+        let map = map_rect(0.0, 0.0, 238.0);
+        let mid = [map.w * 0.5, map.h * 0.56];
+        let (edge, round) = marker_bounds(map, 5.0, 12.0);
+        for degrees in 0..360 {
+            let point = on_round(mid, edge, round, (degrees as f32).to_radians());
+            assert!(map.inset(11.0, 11.0, 11.0, 11.0).contains(point));
+        }
     }
 
     #[test]

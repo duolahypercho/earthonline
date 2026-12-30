@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from . import ab, discovery, game, health, restart
+from . import ab, discovery, game, health, profile, restart
 from .sync import Integration, digest, read_file, save, vehicle_files
 
 ERRORS = (ValueError, OSError, subprocess.SubprocessError)
@@ -50,7 +50,14 @@ class Monitor:
                 label = "live"
             else:
                 label = "skipped" if item.skipped else "idle"
-            items[root] = dict(branch=item.branch, since=item.since, error=error, state=label,
+            files = {}
+            for name in sorted(item.files.keys() | (accepted.files.keys() if accepted else set())):
+                last = accepted.files.get(name) if accepted else None
+                files[name] = dict(state="accepted" if last and item.files.get(name) == last else label,
+                                   active=last is not None)
+            files.update({name: dict(state="skipped", active=False) for name in item.skipped})
+            items[root] = dict(branch=item.branch, since=item.since, head=item.head, dirty=item.dirty,
+                               files=files, error=error, state=label,
                                live_files=sorted(accepted.files) if accepted else [],
                                observed_files=sorted(item.files), skipped=item.skipped)
         report = dict(
@@ -59,6 +66,12 @@ class Monitor:
             revision=current.revision, sessions=items, notes=self.notes, benchmarks=self.results,
             last_restart=current.last_restart, restart_reason=current.restart_reason,
             segments=self.segments, rounds=self.rounds, harness_sha256=self.harness, **more)
+        from .sessions import version
+        report["selection"] = version(current.state)
+        verified = read_file(current.state / "verified.json")
+        if verified:
+            import json
+            report["verified"] = json.loads(verified)["commit"]
         report["health"] = health.worktrees(report)
         if self.results and not self.archived and not self.pending and self.active is None and state == "watching":
             history = current.state / "reports"
@@ -80,7 +93,9 @@ class Monitor:
             return
         root = self.pending.pop(0)
         key = root or "combined"
-        if root and len(self.engine.layers) == 1 and "job" in self.results["combined"]:
+        if (root and len(self.engine.layers) == 1 and "job" in self.results["combined"]
+                and not (self.results["combined"]["comparison"].startswith("combined timing only")
+                         and any(profile.inputs(self.engine, root)))):
             # Identical inputs, including the assigned worktree. Reuse the measured run.
             session = dict(self.results["combined"])
             if session["comparison"].startswith("combined timing only"):
@@ -96,6 +111,8 @@ class Monitor:
         try:
             job, comparison = self.engine.submit(root, self.segments, self.rounds)
             self.results[key] = dict(state="queued", job=job["job"], comparison=comparison)
+            if job.get("inputs"):
+                self.results[key]["inputs"] = job["inputs"]
             if job.get("coverage_warning"):
                 self.results[key]["warnings"] = [job["coverage_warning"]]
             self.active = key
@@ -240,7 +257,19 @@ def watch(home, repo, segments, rounds):
         try:
             while not stop.is_set():
                 try:
-                    monitor.tick(source.scan())
+                    if (state / "promotion.json").exists():
+                        stop.wait(1)
+                        continue
+                    pin = (state / "baseline").read_text().strip()
+                    if pin != baseline:
+                        if ab.git(engine, "rev-parse", "HEAD").decode().strip() != pin:
+                            raise ValueError("Managed tree changed without a verified pin")
+                        source = discovery.Discovery(repo, engine, pin, state)
+                        monitor = Monitor(Integration(home, pin), segments, rounds)
+                        baseline = pin
+                    observed = source.scan()
+                    monitor.engine.selection = source.selection
+                    monitor.tick(observed)
                 except ERRORS as exc:
                     monitor.publish("waiting", error=str(exc))
                 stop.wait(1)

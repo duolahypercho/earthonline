@@ -11,7 +11,7 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import earth_perf_mcp as mcp
-from earth_perf import ab, discovery, hot, monitor, sync, sync_client
+from earth_perf import ab, discovery, hot, monitor, sessions, sync, sync_client
 
 
 SHADER = "native/eo-render/src/sky.wgsl"
@@ -58,8 +58,70 @@ class SharedEngine(unittest.TestCase):
 
     def settle(self):
         for _ in range(2):
-            self.watcher.tick(self.discovery.scan())
+            observed = self.discovery.scan()
+            self.engine.selection = self.discovery.selection
+            self.watcher.tick(observed)
         return sync_client.status(self.home)
+
+    def test_review_admits_only_named_worktrees_then_withdraws_one_without_losing_edits(self):
+        (self.state / "baseline").write_text(self.base)
+        (self.a / SHADER).write_bytes(A)
+        (self.b / SHADER).write_bytes(B)
+        before = sessions.status(self.home, self.a)
+        self.assertEqual(before["changes"], [" M " + SHADER])
+        chosen = sessions.change(self.home, self.repo, "review", [self.a, self.b], before["token"])
+        self.assertEqual(chosen["review"], [str(self.a), str(self.b)])
+        with self.assertRaisesRegex(ValueError, "Stale session"):
+            sessions.change(self.home, self.repo, "review", [], before["token"])
+        report = self.settle()
+        self.assertEqual((self.tree / SHADER).read_bytes(), BOTH)
+        self.assertEqual(report["sessions"][str(self.b)]["files"][SHADER]["state"], "accepted")
+        self.assertEqual(report["sessions"][str(self.b)]["dirty"], [SHADER])
+        sessions.change(self.home, self.repo, "withdraw", [self.b], sessions.version(self.state)["token"])
+        self.settle()
+        self.assertEqual((self.tree / SHADER).read_bytes(), A)
+        sessions.change(self.home, self.repo, "review", [], sessions.version(self.state)["token"])
+        self.assertEqual(self.settle()["sessions"], {})
+        self.assertEqual((self.tree / SHADER).read_bytes(), BASE)
+        self.assertEqual((self.b / SHADER).read_bytes(), B)
+        sessions.change(self.home, self.repo, "develop", [], sessions.version(self.state)["token"])
+        self.settle()
+        self.assertEqual((self.tree / SHADER).read_bytes(), BOTH)
+
+    def test_stale_watcher_cannot_overwrite_a_new_save_or_different_pin(self):
+        (self.state / "baseline").write_text(self.base)
+        old = sync.Integration(self.home, self.base)
+        (self.a / SHADER).write_bytes(A)
+        self.settle()
+        with self.assertRaisesRegex(ValueError, "Stale engine"):
+            old.apply({})
+        (self.state / "baseline").write_text("1" * 40)
+        with self.assertRaisesRegex(ValueError, "Stale engine"):
+            self.engine.apply({})
+        self.assertEqual((self.tree / SHADER).read_bytes(), A)
+
+    def test_returning_worktree_drops_the_already_merged_file(self):
+        (self.a / SHADER).write_bytes(A)
+        (self.repo / SHADER).write_bytes(A)
+        self.git(self.repo, "commit", "-am", "merged shader")
+        pin = self.git(self.repo, "rev-parse", "HEAD")
+        (self.state / "baseline").write_text(pin)
+        self.git(self.tree, "merge", "--ff-only", pin)
+        scan = discovery.Discovery(self.repo, self.tree, pin, self.state).scan()
+        self.assertEqual(scan[str(self.a)].files, {})
+        info = sessions.status(self.home, self.a)
+        self.assertEqual((info["behind"], info["base"], info["head"]), (1, self.base, self.base))
+        self.assertEqual((self.a / SHADER).read_bytes(), A)
+
+    def test_one_conflicting_save_identifies_both_writers(self):
+        (self.a / SHADER).write_bytes(A)
+        self.settle()
+        (self.b / SHADER).write_bytes(BASE.replace(b"sky", b"night"))
+        info = self.settle()["sessions"][str(self.b)]
+        self.assertEqual(info["state"], "blocked")
+        self.assertIn(str(self.a), info["error"])
+        self.assertIn(str(self.b), info["error"])
+        self.assertEqual((self.tree / SHADER).read_bytes(), A)
 
     def job(self):
         self.watcher.tick(self.discovery.scan())
@@ -71,6 +133,45 @@ class SharedEngine(unittest.TestCase):
     def side(self, job, key):
         folder = job[key]["dir"]
         return (Path(folder) / "sky.wgsl" if folder else self.tree / SHADER).read_bytes()
+
+    def test_targeted_profile_is_shared_and_expires_after_the_next_save(self):
+        (self.a / SHADER).write_bytes(A)
+        self.settle()
+        request = dict(branch=str(self.a))
+        job = mcp.call(None, self.home, "actor", "earth_profile", request)
+        again = mcp.call(None, self.home, "another", "earth_profile", request)
+        self.assertEqual(again["job"], job["job"])
+        queued, = (self.home / "ab/queue").glob("*.json")
+        self.assertEqual(self.side(json.loads(queued.read_text()), "base"), BASE)
+        queued.unlink()
+        folder = self.home / "ab/out" / job["job"]
+        folder.mkdir()
+        frame = dict(base=3, new=6, delta=3, proves_ms=1, clear=True)
+        segment = dict(gpu_frame_ms=frame, gpu_serial_ms={}, late_to_water_serial_ms={},
+                       canary_sky_bloom_plus_ao_ms={})
+        sync.save(folder / "result.json", dict(name=job["job"], status="ok", segments={"walk": segment}))
+        report = sync_client.status(self.home)
+        regression, = report["health"]["regressions"]
+        self.assertEqual(regression["inputs"], [SHADER])
+        self.assertEqual(regression["delta_ms"], 3)
+        self.assertEqual(regression["scope"], "live shader subset")
+        (self.a / SHADER).write_bytes(B)
+        changed = self.settle()
+        self.assertNotIn("profiles", changed)
+        self.assertFalse(changed["health"]["regressions"])
+
+    def test_profile_refuses_shared_inputs_and_reports_checkout_overlap(self):
+        from earth_perf import health
+        (self.a / SHADER).write_bytes(A)
+        (self.b / SHADER).write_bytes(B)
+        report = self.settle()
+        with patch.object(mcp.game, "worktree", return_value=str(self.a)):
+            info = health.checkout(report)
+        self.assertEqual(info["shared_files"], 1)
+        self.assertIn(str(self.b), info["shared_examples"][SHADER][0])
+        with self.assertRaisesRegex(ValueError, "No exclusive"):
+            mcp.call(None, self.home, "actor", "earth_profile", dict(branch=str(self.a)))
+        self.assertFalse(list((self.home / "ab/queue").glob("*.json")))
 
     def test_two_sessions_share_one_swap_and_three_frozen_comparisons(self):
         (self.a / SHADER).write_bytes(A)
