@@ -1355,10 +1355,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--cine-camera" | "--no-cine-camera" => {
                 let on = s == "--cine-camera";
                 a.look.sky.cine_camera = on;
-                let keep = a.look.sky.cam_bits
-                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE
-                       | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER);
-                a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | keep } else { 0 };
+                a.look.sky.cam_bits = eo_render::cine_post::camera_preset_bits(a.look.sky.cam_bits, on);
             }
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
             "--cinematic-reflections" | "--no-cinematic-reflections" => a.look.cinematic_reflections = s == "--cinematic-reflections",
@@ -2360,9 +2357,11 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --cinematic-surfaces Global material, reflection and daylight lens response (--no-cinematic-surfaces restores the prior look)\n\
     --cine-camera        Cinematic camera response, tone, white balance, halation, flare & photo mode (--look, --photo-finish, --no-photo-mode,\n\
                          --taa, --tsr, --cmaa2, --metalfx, --aniso-16x, --procedural-aa, --taa-polish, --render-scale <0.5..=2.0>, --taau, --ssaa [1.0..=2.0], --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
-    --anamorphic         Oval bokeh and lens ghosts (default in --play and --play-look)\n\
+    --agx / --no-agx     Native AgX display transform (default on, verified color table or analytic fit)\n\
+    --anamorphic         Optional oval bokeh and lens ghosts for cinematic shots and photo mode\n\
     --lens-streaks       A long level line through each bright lamp under --anamorphic, in place of short spikes (off)\n\
-    --no-anamorphic      Restore the standard aperture and diffraction\n\
+    --no-anamorphic      Restore the standard aperture and diffraction (default)\n\
+    --anamorphic-lens    Optional cylindrical horizontal flare, off by default\n\
     --no-close-camera    Restore the wider walking camera and scene autofocus in --play\n\
     --no-player-focus    Use scene autofocus with the close walking camera in --play\n\
     --hyper-tonemap      Unified global exposure, sensitometric AgX & neutral-safe Oklab color (on in --play / --play-look; --no-hyper-tonemap: off)\n\
@@ -6870,7 +6869,7 @@ mod tests {
         assert_eq!(a.look.nature, eo_render::look::NATURE_ALL);
         assert!(a.underwater_habitats && a.look.ocean_life && a.look.ocean_reef && a.look.coastal_habitat && a.cove_detail && a.look.water_optics && a.look.dive_exposure);
         assert_eq!((a.look.car_materials, a.look.car_contact, a.look.car_reflections, a.look.car_finish), (1, 1, 1, 1));
-        assert!(a.look.sky.cine_camera && a.look.sky.cam_bits == eo_render::cine_post::CAM_BITS_ALL);
+        assert!(a.look.sky.cine_camera && a.look.sky.cam_bits == (eo_render::cine_post::CAM_BITS_ALL & !eo_render::cine_post::CAM_BIT_ANAMORPHIC));
         assert!(a.props2.tree_keep && a.props2.tree_sizes && a.props2.tree_species && a.props2.tree_basins);
         assert_ne!(a.look.water_features & eo_render::water::FEAT_WIND, 0);
         assert_eq!(a.look.water_parts_off, 0);

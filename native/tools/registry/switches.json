@@ -9,7 +9,7 @@
   "kill_only": 317,
   "opt_in_only": 158,
   "both_forms": 1324,
-  "play_look_on": 279,
+  "play_look_on": 278,
   "refused": 31,
   "other_program": 25,
   "accepted_unread": 28,
@@ -896,6 +896,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
@@ -903,7 +904,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": "on",
+   "play_look_default": "off",
    "added": "2026-12-13",
    "added_commit": "d03fba70",
    "parser": {
@@ -936,6 +937,7 @@
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/flags.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",

@@ -5574,7 +5574,14 @@ impl Renderer {
         let wire_overlay = city_view && !ug.no_sky_portal && !self.debug_ids && depth.texture().sample_count() == 1 && self.landmarks.get().is_some_and(|l| l.overlay());
         // (`--taa-polish`) draw unjittered tent-CDF street + bridge wires onto non-history `post_hdr`
         // AFTER `sky-resolve` and BEFORE DoF / Motion Blur / `sky-bloom` (never touching `t.hist[parity]`).
-        let post_resolve_wires = city_view && allow_scale && self.look.taa_polish_active() && self.look.sky.options().any_post();
+        // The overlay projects a steady wire but tests it against jittered depth.
+        // Through an opening even a stationary frame can alternate between
+        // foreground and sky. Draw street wires with their occluders so the
+        // temporal resolve sees one coverage sample for both.
+        let post_resolve_wires = city_view && allow_scale && self.look.taa_polish_active()
+            && self.look.sky.options().any_post()
+            && !(temporal_stability::motion_coverage() && room_air::on()
+                && self.look.in_interior_volume(*self.last_eye.lock().unwrap()));
         let resolved_scalp = self.agents.get().filter(|_| city_view).and_then(|a| a.resolved_scalp());
         let keep_depth = keep_depth || wire_overlay || post_resolve_wires || resolved_scalp.is_some();
         // photo mode's depth of field reads it after the sky passes.

@@ -1679,10 +1679,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--cine-camera" | "--no-cine-camera" => {
                 let on = s == "--cine-camera";
                 a.look.sky.cine_camera = on;
-                let keep = a.look.sky.cam_bits
-                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE
-                       | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER);
-                a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | keep } else { 0 };
+                a.look.sky.cam_bits = eo_render::cine_post::camera_preset_bits(a.look.sky.cam_bits, on);
             }
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
             "--cinematic-reflections" | "--no-cinematic-reflections" => a.look.cinematic_reflections = s == "--cinematic-reflections",
@@ -2157,6 +2154,7 @@ pub fn play_look_defaults(raw: &[String], a: &mut Args, g: &mut PlayGlobals) {
     play_look_defaults_with(a, g, &mut |on, off, group| match group {
         Some(grp) if grp == ROUND3 => group_flag_default(raw, on, off, grp.0, grp.1, false),
         Some((g_on, g_off)) => group_flag_default(raw, on, off, g_on, g_off, true),
+        None if on == "--anamorphic" => flag_default(raw, on, off, false),
         None if on == "--dof" => flag_default(
             raw, on, off,
             flag_default(raw, "--portrait-dof", "--no-portrait-dof", false)
@@ -2211,7 +2209,7 @@ pub(crate) fn play_look_default_table() -> Vec<(String, String, bool)> {
         let on_by_default = match group {
             Some(grp) if grp == ROUND3 => group_flag_default(&raw, on, off, grp.0, grp.1, false),
             Some((g_on, g_off)) => group_flag_default(&raw, on, off, g_on, g_off, true),
-            None if on == "--dof" => false,
+            None if matches!(on, "--dof" | "--anamorphic") => false,
             None => flag_default(&raw, on, off, true),
         };
         rows.push((on.to_string(), off.to_string(), on_by_default));
@@ -3208,6 +3206,9 @@ fn on_foot_eye_view(player: &Player, eye: bool, view: CameraView) -> CameraView 
     if player.mode == Mode::OnFoot && eye {
         let crouch_drop = 2. * (eo_player::tuning::capsule::CENTER_FROM_FEET_M - player.character.half_extent_y());
         CameraView {
+            // Keep the first-person lens independent of chase distance,
+            // sprint and the wider indoor shoulder framing.
+            fov_deg: eo_player::camera::on_foot::WALK_FOV,
             // (`--no-player-interp`: the feet at the newest step) the eye over the body as drawn
             eye: player.drawn_feet() + DVec3::Y * (f64::from(crate::bench::EYE_HEIGHT_M) - crouch_drop),
             forward: DVec3::new(player.yaw.sin() * player.pitch.cos(), -player.pitch.sin(), player.yaw.cos() * player.pitch.cos()),

@@ -237,10 +237,11 @@ struct RtIvSample {
     weight: f32,
     ambient: vec3<f32>,
     controls_sky: bool,
+    edit_reach: f32,
 };
 
 fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
-    var out = RtIvSample(0.0, 0.0, 0.0, vec3<f32>(0.0), false);
+    var out = RtIvSample(0.0, 0.0, 0.0, vec3<f32>(0.0), false, 0.0);
     if (look.lx[21].w < 0.5) {
         return out;
     }
@@ -296,6 +297,7 @@ fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
                 sun_k = clamp(v.portal_rect.y, 0.0, 1.0);
             }
             out.weight = wt;
+            out.edit_reach = length(vec3f(w, y1 - y0, d)) + fade;
             out.seal_sun = wt * sun_k;
             out.seal_sky = wt * sky_k;
 // sf:INTERIOR_VOLUMES_ALL&ENCLOSED_LIGHT+

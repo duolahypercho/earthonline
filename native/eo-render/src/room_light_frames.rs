@@ -142,6 +142,15 @@ const STILL: &str = "24.";
 
 const MOMENTS_IN_ROOMS: &str = "mix(mom.yz, vec2<f32>(gs, gs * gs), 1.0 / select(n, min(n, RLF_RECENT), rlf > 0.))";
 
+// A distant streamed block may subtend a large angle outside but cannot
+// fill an enclosed receiver's hemisphere. Keep the long diffuse history
+// beyond the room diagonal plus its fade. Never shorten a traced ray.
+pub(crate) const EDIT_REACH: &str = "
+fn rlf_edit_reach(ray: f32, seal: f32, diagonal: f32) -> f32 {
+    return select(ray, min(ray, diagonal), seal > .5);
+}
+";
+
 const SAME: &str = "
 // (`--room-light-frames`) last frame's sample `q` lies on this pixel's own plane, one pixel away at most.
 fn rlf_same(uv: vec2f, q: vec2i, c: vec3f, world: vec3f, g: vec4f) -> bool {
@@ -163,7 +172,7 @@ pub(crate) fn temporal(mut s: String) -> String {
     swap(&mut s, START, &START.replace("    if (", "    var rlf = 0.;\n    if ("));
     let limit = LIMITS.into_iter().find(|l| s.contains(l)).expect("the history's limit");
     let still = limit.strip_prefix("let limit = select(").and_then(|l| l.strip_suffix(", select(")).unwrap();
-    swap(&mut s, limit, &format!("rlf = rlf_frames(world);\n                        let limit = select(max({still}, rlf - 1.), select("));
+    swap(&mut s, limit, &format!("let limit = select(max({still}, rlf - 1.), select("));
     swap(&mut s, COUNT, "    let n = min(mom.x + select(1., .5, rlf > 0. && mom.x >= 16.), max(rt.params.w, rlf));\n");
     let clamp = CLAMPS.into_iter().find(|c| s.contains(c)).expect("the history's clamp");
     swap(&mut s, clamp, &format!("if (!(rlf > 0.)) {{ {clamp}"));
@@ -171,11 +180,18 @@ pub(crate) fn temporal(mut s: String) -> String {
         swap(&mut s, REUSE, &REUSE.replace(';', " || rlf_same(uv, lp_center, c.xyz, world, g);"));
         s.push_str(SAME);
     }
-    swap(&mut s, ENOUGH, "if (cnt >= 6. || rlf_frames(world) > 0.) {");
+    swap(&mut s, ENOUGH, "if (cnt >= 6. || rlf > 0.) {");
+    swap(&mut s, "rt_changed_near(world, g.xyz, rt.fwd.w)", "edited_here");
     // (a pixel that shares its probes with hardly any other)
-    swap(&mut s, MEAN, &format!("                if (cnt < 3.) {{
-                    rlf = rlf_frames(world);
-                    if (rlf > 0. && rt_changed_near(world, g.xyz, rt.fwd.w)) {{ mom.x = min(mom.x, select(3., 0., mom.y <= 1e-6)); }}
+    swap(&mut s, MEAN, &format!("                rlf = rlf_frames(world);
+                var reach = rt.fwd.w;
+                if (rlf > 0. && rt_water.lights.w > 0.) {{
+                    let room = rt_iv_eval(world + g.xyz * .01);
+                    reach = rlf_edit_reach(reach, room.seal_sky, room.edit_reach);
+                }}
+                let edited_here = rt_changed_near(world, g.xyz, reach);
+                if (cnt < 3. && rlf > 0. && edited_here) {{
+                    mom.x = min(mom.x, select(3., 0., mom.y <= 1e-6));
                 }}\n{MEAN}"));
     let from = s.find(&format!("{{ {clamp}")).unwrap();
     let end = from + s[from..].find(";\n").unwrap() + 1;
@@ -184,6 +200,7 @@ pub(crate) fn temporal(mut s: String) -> String {
     textureStore(rt_out_a, hp, rlf_held(mix(hist, cur, 1.0 / n), recent, sky_luma, n, rlf, gid.xy));\n"));
     swap(&mut s, MOMENTS, "recent");
     let [from, to] = TURN;
+    s.push_str(EDIT_REACH);
     s.push_str(&format!("
 // (`--room-light-frames`; room_light_frames.rs)
 fn rlf_frames(p: vec3f) -> f32 {{

@@ -120,6 +120,9 @@ pub(crate) fn resolve(mut s: String) -> String {
     if !built() {
         return s;
     }
+    // The raw resolve has no room uniform. Enable the read only when
+    // this pass also supplies the binding through reach_source().
+    s = s.replace("// ra:coverage ", "");
     let found = AIR.iter().filter(|(at, to)| {
         // (with the space before it no line is the end of another)
         let at = format!(" {at}");

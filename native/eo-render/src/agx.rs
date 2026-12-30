@@ -1,6 +1,6 @@
 //! One display transform for the base, photo and cinematic post passes.
-//! The optional table comes from the owner's Blender distribution. Runtime
-//! needs only a verified pack and the native shader, never Blender or OCIO.
+//! Native by default. Prefer the verified reference table and use the shared
+//! analytic fit when the optional pack is missing. Both run entirely on the GPU.
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
@@ -15,15 +15,17 @@ const SHA: &str = "e707a36f3e90ee79bc342332febf91334c02ce3974cac700ece00ca9d4507
 const BINDING: u32 = 12;
 const COUNT: usize = 57 * 57 * 57;
 
+fn choose(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    args.into_iter().fold(true, |current, arg| match arg.as_ref() {
+        "--agx" => true,
+        "--no-agx" => false,
+        _ => current,
+    })
+}
+
 pub fn requested() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::args()
-            .filter(|arg| SWITCHES.contains(&arg.as_str()))
-            .last()
-            .as_deref()
-            == Some(SWITCHES[0])
-    })
+    *ON.get_or_init(|| choose(std::env::args()))
 }
 
 fn decode(bytes: &[u8]) -> Result<Vec<[f32; 4]>, &'static str> {
@@ -73,7 +75,7 @@ fn table() -> Option<&'static [[f32; 4]]> {
             Some(rgb)
         }
         Err(e) => {
-            eprintln!("AgX inactive ({e}), retaining the current camera. Run native/tools/import_agx.py with your color management directory.");
+            eprintln!("AgX: using the native analytic fit ({e}). Run native/tools/import_agx.py with your color management directory.");
             None
         }
     }).as_deref()
@@ -83,6 +85,11 @@ fn table() -> Option<&'static [[f32; 4]]> {
 thread_local! { pub(crate) static FORCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 pub fn enabled() -> bool {
+    requested()
+}
+
+/// Whether this process has the verified reference transform and its GPU buffer.
+pub fn reference_table() -> bool {
     #[cfg(test)]
     if FORCE.get() {
         return true;
@@ -90,12 +97,12 @@ pub fn enabled() -> bool {
     table().is_some()
 }
 
-pub(crate) fn shader() -> &'static str {
-    if enabled() {
-        crate::wgsl!("agx.wgsl")
-    } else {
-        "const AGX_ACTIVE = false;\nfn agx_linear(c: vec3f) -> vec3f { return c; }\n"
+pub(crate) fn shader() -> String {
+    if reference_table() {
+        return crate::wgsl!("agx.wgsl").to_owned();
     }
+    // Keep the fit available to the legacy room-only path with --no-agx.
+    format!("const AGX_ACTIVE = {};\n{}", enabled(), crate::wgsl!("agx_fit.wgsl"))
 }
 
 pub(crate) fn upload(device: &wgpu::Device) -> Option<wgpu::Buffer> {
@@ -111,7 +118,7 @@ pub(crate) fn upload(device: &wgpu::Device) -> Option<wgpu::Buffer> {
 pub(crate) fn layout(
     mut entries: Vec<wgpu::BindGroupLayoutEntry>,
 ) -> Vec<wgpu::BindGroupLayoutEntry> {
-    if enabled() {
+    if reference_table() {
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: BINDING,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -156,6 +163,15 @@ mod tests {
     }
 
     #[test]
+    fn agx_defaults_do_not_depend_on_camera_or_display() {
+        for mode in ["--play", "--play-look", "--connect", "--hdr", "--no-hdr", "--photo-mode", "--cine-camera"] {
+            assert!(choose([mode]));
+            assert!(!choose(["--agx", "--no-agx", mode]));
+            assert!(choose(["--no-agx", mode, "--agx"]));
+        }
+    }
+
+    #[test]
     fn agx_rejects_invalid_color_pack() {
         assert!(decode(b"LUT_3D_SIZE 57\n0 0 0").is_err());
     }
@@ -165,9 +181,11 @@ mod tests {
         use crate::look::{self, ShaderFeatures};
         FORCE.set(true);
         crate::sun_rule::DAYLIGHT_TEST.set(true);
-        for hyper_tonemap in [false, true] {
+        for (hyper_tonemap, anamorphic) in [(false, false), (true, false), (false, true), (true, true)] {
             let f = ShaderFeatures {
                 camera: true,
+                camera_bits: if anamorphic { crate::cine_post::CAM_BITS_ALL } else { crate::cine_post::camera_preset_bits(0, true) },
+                anamorphic,
                 cinematic: true,
                 hyper_tonemap,
                 interior_volumes: true,

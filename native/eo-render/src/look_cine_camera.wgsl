@@ -1349,7 +1349,18 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     var d: vec3<f32>;
     if (AGX_ACTIVE) {
         let gain = select(1., cam_state.gain, cam_state.init > .5 && cam_state.gain > 0.);
-        return finish_agx(c * (e0 * gain), pos);
+        let exposure = e0 * gain;
+        var sensor = c * exposure;
+        // Optional lens effects belong to the exposed image before the
+        // display transform. The Hyper camera has its own return above.
+// sf:ANAMORPHIC_FLARE+
+        let spikes = select(.42, .32, SF_CAM_ANAMORPHIC);
+        sensor += (cam_flare(pos, dims) + spikes * cam_spikes(pos, dims)) * (wbg * vig);
+// sf:end
+        if (SF_CAM_ANAMORPHIC) {
+            sensor += cam_anamorphic(pos, pos / dims, dims, exposure) * (wbg * vig);
+        }
+        return finish_agx(sensor, pos);
     }
     var exposed: vec3<f32>;
     if (SF_ONE_CAMERA) {

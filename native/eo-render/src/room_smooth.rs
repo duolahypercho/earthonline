@@ -16,7 +16,10 @@
 //!
 //! A surface with few frames behind it (the camera walking) takes a mean half as wide again, with
 //! a looser likeness, so a probe's one bright ray (a lamp met by chance) does not stand as a disc.
-//! From 48 frames on it is as above, so a still picture is the same.
+//! At the viewport edge only visible taps count toward plane coverage. While a turn
+//! reveals a surface, narrow the filter across a clipped axis and limit the advantage of
+//! its older neighbours. Keep the full width along the edge so the noise still averages out.
+//! Their samples never become the new pixel's temporal history.
 //!
 //! In a model on the lab's linear pictures of a closed dining room (8 half-resolution pixels a
 //! step) the patches fall from 7.3 to 4.0 % on the back wall (the offline render of that room has
@@ -80,12 +83,34 @@ pub(crate) fn card_word() -> u32 {
 
 const RESULT: &str = "    let r = select(c0, sum / wsum, wsum > 1e-6);\n";
 
+const FOOTPRINT: &str = "
+struct RsFootprint {
+    falloff: vec2f,
+    entry: f32,
+    balance: f32,
+}
+fn rs_footprint(to_edge: vec2i, step: i32) -> RsFootprint {
+    // At the edge of the view a one-sided mean pulls light from
+    // further inside the frame. Shorten it only across that edge.
+    let span = vec2f(to_edge) / f32(step);
+    let taper = 1. - smoothstep(vec2f(0.), vec2f(4.), span);
+    let falloff = vec2f(.125) + .45 * taper;
+    let rim = max(taper.x, taper.y);
+    let entry = 1. - smoothstep(3., 4., min(span.x, span.y));
+    // Limit the pull of older, brighter samples on the visible side.
+    // At the boundary an eight-frame tap weighs at most 1.45 times
+    // a fresh one, before distance and geometry.
+    return RsFootprint(falloff, entry, .65 * rim);
+}
+";
+
 /// The filter's source.
 pub(crate) fn atrous(mut s: String) -> String {
     if !(built() && crate::look::shader_features().interior_volumes_active()) {
         return s;
     }
     swap(&mut s, RESULT, "    var r = select(c0, sum / wsum, wsum > 1e-6);\n    if (last) { r = rs_room(hp, g0, p0, r); }\n");
+    s.push_str(FOOTPRINT);
     s.push_str(&format!("
 // (`--room-smooth`; room_smooth.rs) `g` the pixel's normal and depth, `p` it from the eye, `r`
 // what the filter gave it.
@@ -97,6 +122,9 @@ fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
     let young = 1. - smoothstep(8., 48., textureLoad(rt_in_c, hp, 0).x);
     step = min(step + i32(f32(step) * .5 * young), {MOST});
     let alike = mix(.6, 2., young);
+    let dims = vec2i(rt.size.xy);
+    let to_edge = min(hp, dims - 1 - hp);
+    let footprint = rs_footprint(to_edge, step);
     let sky = textureLoad(rt_in_sky, hp, 0).x;
     let own = rt_guide(r, sky);
     let plane = .01 + .004 * g.w;
@@ -112,9 +140,18 @@ fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
     for (var dy = -4; dy <= 4; dy++) {{
         for (var dx = -4; dx <= 4; dx++) {{
             let q = hp + vec2i(dx, dy) * step;
-            let spread = exp(-f32(dx * dx + dy * dy) / 8.);
+            let delta2 = vec2f(f32(dx * dx), f32(dy * dy));
+            var spread = exp(-dot(delta2, footprint.falloff));
+            var confidence = 1.;
+            if (footprint.entry > 0.) {{
+                if (any(q < vec2i(0)) || any(q >= dims)) {{ continue; }}
+                var age = 1.;
+                if (young > 0.) {{ age = textureLoad(rt_in_c, q, 0).x; }}
+                let weights = rt_room_tap(q, dims, step, footprint.entry * young, age);
+                spread *= weights.x;
+                confidence = mix(weights.y, 1., footprint.balance);
+            }}
             reach += spread;
-            if (any(q < vec2i(0)) || any(q >= vec2i(rt.size.xy))) {{ continue; }}
             let gq = textureLoad(rt_in_b, q, 0);
             if (gq.w < 0.) {{ continue; }}
             let c = textureLoad(rt_in_a, q, 0);
@@ -123,7 +160,7 @@ fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
             own_plane += spread * same;
             if (dy == 0) {{ row += vec2f(spread * same, spread); }}
             if (dx == 0) {{ column += vec2f(spread * same, spread); }}
-            let w = spread * same * exp(-abs(light - own) / max(alike * max(own, light), 1e-4));
+            let w = spread * same * confidence * exp(-abs(light - own) / max(alike * max(own, light), 1e-4));
             sum += c * w;
             wsum += w;
         }}
@@ -186,6 +223,96 @@ mod tests {
         let narrowed = weights.iter().map(|w| w * w).sum::<f32>().sqrt() / weights.iter().sum::<f32>();
         println!("a riser's wide mean: share {:.2} -> {:.2}; independent noise along it x {narrowed:.2}", riser.0, riser.1);
         assert!(narrowed < 0.5);
+    }
+
+    #[test]
+    fn a_turn_limits_light_borrowed_across_the_edge_but_keeps_the_tangent_on_gpu() {
+        let source = crate::wgsl!("rt_gi.wgsl");
+        let start = source.find("fn rt_room_tap(").unwrap();
+        let end = start + source[start..].find("\n}").unwrap() + 2;
+        let src = FOOTPRINT.to_owned() + &source[start..end] + r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+// Sample a unit ramp on a flat wall. Only the first column is new.
+fn ramp(h: vec2i) -> vec4f {
+    let dims = vec2i(129);
+    let f = rs_footprint(min(h, dims - h - 1), 8);
+    var total = vec4f(0.);
+    var sum = 0.;
+    for (var y = -4; y <= 4; y++) {
+        for (var x = -4; x <= 4; x++) {
+            let delta = vec2i(x,y);
+            let q = h + 8 * delta;
+            if (any(q < vec2i(0)) || any(q >= dims)) { continue; }
+            let d = vec2f(delta);
+            let age = select(8., 1., q.x < 8 || q.x >= dims.x - 8);
+            let t = rt_room_tap(q, dims, 8, f.entry, age);
+            let w = exp(-dot(d*d, f.falloff)) * t.x * mix(t.y, 1., f.balance);
+            total += w * vec4f(d, d*d);
+            sum += w;
+        }
+    }
+    return total / sum;
+}
+@compute @workgroup_size(1)
+fn furnace() {
+    let left = ramp(vec2i(4,64));
+    let right = ramp(vec2i(124,64));
+    let middle = ramp(vec2i(64));
+    let top = ramp(vec2i(64,4));
+    results[0] = vec4f(left.xy, right.xy);
+    results[1] = vec4f(left.w, top.z, middle.z, top.y);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 1, 1) else {
+            return;
+        };
+        let [left, ly, right, ry, along, across, centre, top] = rows[0];
+        // Less than one sample of bias. The old kernel shifted by about 1.8.
+        assert!((0.0..1.0).contains(&left) && (left + right).abs() < 1e-4, "{:?}", rows[0]);
+        assert!(ly.abs() + ry.abs() < 1e-4 && (0.0..1.0).contains(&top));
+        assert!(centre > 3. && (along - centre).abs() + (across - centre).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_flat_wall_keeps_coverage_at_the_viewport_boundary_on_gpu() {
+        let source = crate::wgsl!("rt_gi.wgsl");
+        let start = source.find("fn rt_room_tap(").unwrap();
+        let end = start + source[start..].find("\n}").unwrap() + 2;
+        let mut src = source[start..end].to_string();
+        src += r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+fn coverage(h: vec2i, wall: bool) -> f32 {
+    let dims = vec2i(128);
+    var plane = 0.;
+    var available = 0.;
+    for (var y = -4; y <= 4; y++) {
+        for (var x = -4; x <= 4; x++) {
+            let q = h + vec2i(x,y) * 8;
+            let tap = rt_room_tap(q, dims, 8, 1., 1.);
+            let w = tap.x * exp(-f32(x*x + y*y) / 8.);
+            available += w;
+            if (wall || all(q == h)) { plane += w; }
+        }
+    }
+    return smoothstep(.35, .85, plane / available);
+}
+@compute @workgroup_size(1)
+fn furnace() {
+    results[0] = vec4f(coverage(vec2i(64), true), coverage(vec2i(0,64), true),
+        coverage(vec2i(127), true), coverage(vec2i(127), false));
+    let dims = vec2i(128);
+    let p = vec2i(16,64);
+    let young = rt_room_tap(p, dims, 8, 1., 1.);
+    let old = rt_room_tap(p, dims, 8, 1., 12.);
+    let stable = rt_room_tap(p, dims, 8, 0., 1.);
+    results[1] = vec4f(rt_room_tap(vec2i(-1,64), dims, 8, 1., 8.).x,
+        young.x - old.x, select(0.,1.,young.y < old.y), stable.y);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 1, 1) else {
+            return;
+        };
+        assert_eq!(rows[0], [1., 1., 1., 0., 0., 0., 1., 1.]);
     }
 
     #[test]

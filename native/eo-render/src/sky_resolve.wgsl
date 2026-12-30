@@ -1472,6 +1472,55 @@ fn rs_out(c: vec3<f32>, dist: f32) -> vec4<f32> {
     return vec4<f32>(c, 1.0);
 }
 
+// sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
+// One wind vector belongs to one leaf, not to every layer visible
+// through its cutout. Only integrate layers that travel together to
+// within a pixel. A passing object or a near branch needs its own history.
+fn rs_leaf_support(wind_px: f32, parallax_px: f32, velocity_gap: f32, reactive: f32) -> f32 {
+    let separation = max(wind_px, parallax_px);
+    return (1. - smoothstep(.25, 1., separation)) * (1. - max(velocity_gap, reactive));
+}
+// sf:TSR&MOTION_COVERAGE+
+// The history exception can recover a thin line missed by a jitter
+// phase at rest. Once the footprint moves a pixel, the old colour
+// must fit the current 3x3 range in every channel. In particular, two
+// surfaces can have the same luminance but different chroma.
+fn rs_room_sample(old: vec3f, low: vec3f, high: vec3f, speed: f32) -> vec3f {
+    return mix(old, clamp(old, low, high), smoothstep(.1, 1., speed));
+}
+
+// Pixel separation in the previous image between the near and far
+// layers on the same ray. Scale the far point by the reverse-depth
+// ratio before projecting. Rotation alone leaves the layers aligned.
+fn rs_parallax_px(near_clip: vec4f, travel_clip: vec4f, spread: f32, dims: vec2f) -> f32 {
+    let far_clip = near_clip - travel_clip * spread;
+    if (min(near_clip.w, far_clip.w) <= 1e-4) { return 1.; }
+    let delta = near_clip.xy / near_clip.w - far_clip.xy / far_clip.w;
+    return length(delta * .5 * dims);
+}
+
+// A thin feature can miss the entire current neighbourhood for one
+// jitter phase. Only relax clipping on a tracked surface. Release the
+// history when even the neighbourhood range cannot explain a light change.
+fn rs_room_history(old_y: f32, low: f32, high: f32, speed: f32, confidence: f32, valid: f32) -> f32 {
+    let outside = abs(old_y - clamp(old_y, low, high));
+    let change = outside / max(max(old_y, high), 1e-5);
+    let reliable = valid * smoothstep(.25, .75, confidence);
+    let motion = smoothstep(.1, 2., speed);
+    let feature = smoothstep(.05, .35, (high - low) / max(high, 1e-5));
+    let limit = mix(mix(.45, .9, feature), .12, motion);
+    return reliable * (1. - smoothstep(limit, limit * 1.5, change));
+}
+
+// With no reliable history at a moving silhouette, reconstruct a
+// slightly wider pixel from the same nine taps. Preserve unit gain
+// and the jitter centroid at every phase, including half-pixel shifts.
+fn rs_motion_weight(ij: vec2f, phase: vec2f) -> f32 {
+    let v = phase * phase + 0.43;
+    let w = select(.5 * (v + ij * phase), 1. - v, ij == vec2f(0.));
+    return w.x * w.y;
+}
+
 // sf:TSR&STABLE_EDGES+
 // Reconstruct a native pixel from its jittered samples with a separable
 // quadratic B-spline. Weights sum to one and their centroid is the jitter,
@@ -2057,6 +2106,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         var u_acc = vec3<f32>(0.0);
 // sf:TSR&STABLE_EDGES+
         var coverage_delta = vec3f(0.);
+// sf:TSR&MOTION_COVERAGE+
+        var motion_delta = vec3f(0.);
+// sf:TSR&STABLE_EDGES+
         var edge_direction = vec2f(0.);
         let native_aa = !taau_on && !ssaa_on;
 // sf:TSR+
@@ -2119,6 +2171,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                 let ij = vec2f(f32(ox), f32(oy));
                 edge_direction += ij * s.x;
                 coverage_delta += rs_coverage_weight(ij, jit_px) * (sn_rgb - center_scene);
+// sf:TSR&MOTION_COVERAGE+
+                motion_delta += rs_motion_weight(ij, jit_px) * (sn_rgb - center_scene);
+// sf:TSR&STABLE_EDGES+
             }
 // sf:TSR+
             m1 = m1 + s;
@@ -2137,6 +2192,16 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                 c_cur = c;
             }
         }
+// sf:TSR&MOTION_COVERAGE+
+        var room_pixel = false;
+// sf:TSR&MOTION_COVERAGE&ROOM_AIR+
+        // A fresh strip exposed by a pan has no previous sample. Resolve
+        // its jittered footprint before either history rejection path.
+        // ra:coverage room_pixel = native_aa && ra.count.x > .5;
+        if (room_pixel) {
+            c_cur = max(c_cur + coverage_delta, vec3f(0.));
+        }
+// sf:TSR+
         // Frame 0 / camera cut: reset confidence and lock cleanly to 0, output clean reconstructed frame.
         if (skyu.taa.y < 0.5) {
             *out_conf = vec2<f32>(0.0, 0.0);
@@ -2146,7 +2211,8 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             return rs_out(max(c_cur, vec3<f32>(0.0)), dist);
 // sf:TSR+
         }
-        let v = textureLoad(rs_vel, best_p, 0).xy;
+        let nearest_velocity = textureLoad(rs_vel, best_p, 0);
+        let v = nearest_velocity.xy;
         let vc_vel = textureLoad(rs_vel, p, 0).xy;
         var reactive = 0.0;
 // sf:TSR&MOTION_VECTORS+
@@ -2178,20 +2244,18 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             prev_world = esc_prev_point(prev_world, skyu.wet.w, skyu.taa.w);
         }
 // sf:TSR+
+// sf:TSR+
+        var pc = skyu.prev_vp * vec4f(prev_world, 1.);
+        var cc = skyu.vp * vec4f(cam_world, 1.);
 // sf:TSR&MOTION_COVERAGE+
         // Subtract the eyes before projection. With world coordinates in
         // kilometres, subtracting two clip positions loses subpixel motion
         // at nearby walls. Only x, y and w of these projections are used.
-        var pc = skyu.prev_vp * vec4f(prev_world, 1.);
-        var cc = skyu.vp * vec4f(cam_world, 1.);
         if (native_aa) {
             let travel = (skyu.eye.xyz - skyu.prev_eye.xyz) + (prev_world - cam_world);
             pc = skyu.prev_vp * vec4f(best_rel + travel, 0.);
             cc = skyu.vp * vec4f(best_rel, 0.);
         }
-// sf:TSR&!MOTION_COVERAGE+
-        let pc = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
-        let cc = skyu.vp * vec4<f32>(cam_world, 1.0);
 // sf:TSR+
         let cam_proj_ok = pc.w > 1e-4 && cc.w > 1e-4;
         let pc_w = select(1.0, pc.w, abs(pc.w) > 1e-4);
@@ -2211,8 +2275,29 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             let obj_v = select(v, v - cam_v, cam_proj_ok);
             moving = smoothstep(0.15, 0.75, length(obj_v * hist_dims));
         }
+// sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
+        var leaf = 0.;
+        if (native_aa && nearest_velocity.z > .5 && v.x < 1000. && cam_proj_ok) {
+            let wind_px = length((v - cam_v) * hist_dims);
+            let gap = select(0., length((vc_vel - v) * hist_dims), vc_vel.x < 1000.);
+            let travel = skyu.eye.xyz - skyu.prev_eye.xyz;
+            let spread = (best_d - d_min) / max(best_d, 1e-5);
+            let parallax = length(travel) * hist_dims.y * spread / max(pc.w, 1e-4);
+            leaf = rs_leaf_support(wind_px, parallax, smoothstep(.25, 1., gap), reactive);
+            // The nearest leaf can change at each jitter phase. Its
+            // subpixel sway must not advect the gaps and sky with it.
+            prev_uv = mix(prev_uv, uv - cam_v, leaf);
+            moving *= 1. - leaf;
+        }
+// sf:TSR+
         if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
             *out_conf = vec2<f32>(0.0, 0.0);
+// sf:TSR&MOTION_COVERAGE+
+            // Fresh pixels at either side of a turn have no previous footprint.
+            if (native_aa) {
+                let edge = (best_d - d_min) / max(best_d, 1e-5);
+                c_cur = max(c + mix(coverage_delta, motion_delta, smoothstep(.03, .25, edge)), vec3f(0.));
+            }
 // sf:TSR&MOTION_VECTORS+
             return rs_out(rs_vel_debug(max(c_cur, vec3<f32>(0.0)), p, dims), dist);
 // sf:TSR&!MOTION_VECTORS+
@@ -2264,6 +2349,15 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             }
         }
 
+// sf:TSR&MOTION_COVERAGE+
+        // Velocity dilation follows the nearest layer. Do not carry
+        // that layer onto the background when they move apart.
+        if (native_aa && depth_edge > .02 && cam_proj_ok) {
+            let translation = skyu.prev_vp * vec4f(skyu.eye.xyz - skyu.prev_eye.xyz, 0.);
+            let gap = rs_parallax_px(pc, translation, depth_edge, hist_dims);
+            geom_disocc = max(geom_disocc, smoothstep(.25, 1., gap));
+        }
+// sf:TSR+
         // Sample 5-tap Catmull-Rom history (and glass reflection history when compiled in).
         var h_raw = rs_ycocg(rs_tm(rs_history(prev_uv)));
 // sf:TSR&GLASS_REPROJECT+
@@ -2276,6 +2370,13 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         let clamp_err = length((h_raw - mu) / max(sigma + vec3<f32>(0.025), vec3<f32>(0.025)));
         let color_disocc = smoothstep(2.6, 5.2, clamp_err) * smoothstep(0.35, 2.0, speed + moving * 2.0);
 
+// sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
+        // A jittered ray can alternate between the canopy and its
+        // background during a pan. A colour outside both layers still
+        // invalidates the match, as does velocity disagreement.
+        leaf *= 1. - max(vel_disc, color_disocc);
+        geom_disocc = max(vel_disc * .75, geom_disocc * (1. - leaf));
+// sf:TSR+
         // Effective thin-detail lock (active only on stable, non-disoccluded, non-reactive pixels).
         let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - max(moving, geom_disocc));
         let lock_eff = prev_lock * still_w * (1.0 - color_disocc) * (1.0 - smoothstep(0.05, 0.25, reactive));
@@ -2301,10 +2402,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         if (native_aa) {
             // A moving subpixel edge can take any coverage between the two
             // visible surfaces. Preserve that range for validated history.
+            var subtle = false;
 // sf:TSR&STABLE_EDGES&EDGE_COVERAGE+
-            let subtle = true;
-// sf:TSR&STABLE_EDGES&!EDGE_COVERAGE+
-            let subtle = false;
+            subtle = true;
 // sf:TSR&STABLE_EDGES+
             let support = rs_edge_support(edge_direction, c_min.x, c_max.x, max(max(reactive, moving), geom_disocc), subtle);
             edge_support = support * smoothstep(.30, .75, prev_conf) * (1. - color_disocc);
@@ -2328,8 +2428,26 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             let valid = 1. - max(max(reactive, moving), max(color_disocc, geom_disocc));
             let quiet = 1. - smoothstep(.20, .50, (c_max.x - c_min.x) / max(c_max.x, 1e-6));
             valid_pan = pan * valid * quiet * (1. - smoothstep(.04, .15, depth_edge));
-            let recon = max(support, valid_pan);
-            c_cur = max(c_cur + coverage_delta * recon, vec3f(0.));
+// sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
+            valid_pan = max(valid_pan, leaf * valid);
+            lo = mix(lo, min(lo, c_min), leaf);
+            hi = mix(hi, max(hi, c_max), leaf);
+// sf:TSR&MOTION_COVERAGE+
+            // A narrow high-contrast line can lose a whole sample
+            // even when the layer behind it is at a similar depth.
+            // Widen the current footprint during motion in either case.
+            let split = max(geom_disocc, moving) * smoothstep(.03, .25, depth_edge);
+            let spatial = max(split, hf) * pan;
+            if (room_pixel) {
+                c_cur = max(c + mix(coverage_delta, motion_delta, spatial), vec3f(0.));
+                // Thin features can have opposing gradients inside one
+                // footprint. Geometry, motion and colour still veto reuse.
+                valid_pan = valid;
+                lo = mix(lo, min(lo, c_min), valid);
+                hi = mix(hi, max(hi, c_max), valid);
+            } else {
+                c_cur = max(c_cur + mix(coverage_delta * max(support, valid_pan), motion_delta, spatial), vec3f(0.));
+            }
             let history = valid_pan * smoothstep(.25, .75, prev_conf);
             edge_support = max(edge_support, history);
             // The box can collapse to zero on smooth paint when the
@@ -2357,6 +2475,17 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         // A chroma outlier cannot drag otherwise valid luma to the
         // centre of the current box. Stay inside all three bounds.
         h = mix(h, clamp(h_raw, lo, hi), valid_pan);
+        var room_reuse = 0.;
+        if (room_pixel) {
+            room_reuse = rs_room_history(h_raw.x, c_min.x, c_max.x, speed, prev_conf, valid_pan);
+            // With a stationary view, an edge can alternate between two
+            // unrelated depths. Trust the matched layer for that phase.
+            let boundary = max(smoothstep(.05, .25, depth_edge), prev_lock);
+            let fixed = 1. - smoothstep(.1, .6, max(speed, length(cam_v * hist_dims)));
+            let safe = 1. - smoothstep(.05, .3, max(moving, reactive));
+            room_reuse = max(room_reuse, boundary * fixed * safe * smoothstep(.2, .6, prev_conf));
+            h = mix(h, rs_room_sample(h_raw, c_min, c_max, speed), room_reuse);
+        }
 // sf:TSR+
         let clip_disocc = smoothstep(1.35, 3.0, mx) * smoothstep(0.25, 1.5, speed + moving * 1.5);
         let color_shift = max(color_disocc, clip_disocc * 0.75);
@@ -2399,6 +2528,14 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         // Cover a full native jitter cycle on stable edges. Keep history
         // warmup, disocclusion and the reactive mask authoritative.
         a = mix(a, min(a, 1. / 16.), edge_support);
+// sf:TSR&MOTION_COVERAGE+
+        // Average several jitter cycles only at rest. Keep normal
+        // warmup, disocclusion and motion response during a pan.
+        let settled = room_reuse * (1. - smoothstep(.1, 1., speed));
+        a = mix(a, min(a, 1. / 32.), settled);
+// sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
+        let quiet_leaf = leaf * smoothstep(.3, .8, prev_conf) * (1. - smoothstep(.1, 1., speed));
+        a = mix(a, min(a, .02), quiet_leaf);
 // sf:TSR+
         a = mix(a, 0.85, geom_disocc);
         a = max(a, 1.0 / (skyu.taa.y + 1.0));

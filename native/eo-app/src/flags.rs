@@ -268,7 +268,11 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["far_shade_by_ray"] = json!(eo_render::far_shade_by_ray::on());
     status["room_diffuse"] = json!(eo_render::bounce_by_ray::room_diffuse());
     status["agx"] = json!({"requested": eo_render::agx::requested(), "active": eo_render::agx::enabled(),
-        "view": "AgX", "display": "sRGB", "look": "None", "grid": 57, "interpolation": "tetrahedral"});
+        "view": "AgX", "display": "sRGB", "look": "None", "reference_table": eo_render::agx::reference_table()});
+    if eo_render::agx::reference_table() {
+        status["agx"]["grid"] = json!(57);
+        status["agx"]["interpolation"] = json!("tetrahedral");
+    }
     status["interior_daylight"] = json!(eo_render::sun_rule::interior_daylight());
     status["calibrated_night"] = json!(eo_render::natural_sky::calibrated_night());
     status["neutral_agx"] = json!(eo_render::natural_sky::neutral_agx());
@@ -521,6 +525,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--fit-front-to-slope".into(), "--no-fit-front-to-slope".into()));
     registered.insert(("--frontage-walk-tone".into(), "--no-frontage-walk-tone".into()));
     registered.insert(("--lens-streaks".into(), "--no-lens-streaks".into()));
+    registered.insert(("--anamorphic".into(), "--no-anamorphic".into()));
+    registered.insert(("--anamorphic-lens".into(), "--no-anamorphic-lens".into()));
     registered.insert(("--indoor-finish".into(), "--no-indoor-finish".into()));
     registered.insert(("--local-light-updates".into(), "--no-local-light-updates".into()));
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
@@ -692,12 +698,16 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["room-diffuse"]["requires"] = json!(["interior volumes", "--lumen-hit-cache and --bounce-by-ray"]);
     status["launch_switches"]["room-diffuse"]["restart_required"] = json!(true);
     status["launch_switches"]["room-diffuse"]["default"] = json!(false);
-    status["launch_switches"]["agx"]["requires"] = json!(["verified AgX_Base_sRGB.cube in external/agx or EO_AGX_ROOT"]);
+    status["launch_switches"]["agx"]["optional"] = json!("verified AgX_Base_sRGB.cube in external/agx or EO_AGX_ROOT, otherwise native fit");
     status["launch_switches"]["agx"]["restart_required"] = json!(true);
-    status["launch_switches"]["agx"]["default"] = json!(false);
+    status["launch_switches"]["agx"]["default"] = json!(true);
+    for key in ["anamorphic", "anamorphic-lens"] {
+        status["launch_switches"][key]["default"] = json!(false);
+        status["launch_switches"][key]["restart_required"] = json!(true);
+    }
     for (key, requirements) in [
         ("calibrated-night", "night photometry, automatic camera for gain control"),
-        ("neutral-agx", "Hyper camera with verified AgX"),
+        ("neutral-agx", "Hyper camera with AgX enabled"),
         ("canopy-bounce", "leaf lighting on near and distant trees"),
         ("night-adaptation", "calibrated night with night photometry and automatic metering"),
         ("shade-transport", "bulb lighting with fabric shades on physical lamps"),
@@ -1474,6 +1484,9 @@ mod tests {
         assert!(pairs.contains(&("--interior-volumes".into(), "--no-interior-volumes".into())));
         for [on, off] in [
             eo_render::gi_contact::SWITCHES,
+            eo_render::agx::SWITCHES,
+            ["--anamorphic", "--no-anamorphic"],
+            ["--anamorphic-lens", "--no-anamorphic-lens"],
             eo_render::natural_sky::NEUTRAL_AGX,
             eo_render::natural_sky::CANOPY_BOUNCE,
             eo_render::natural_sky::NIGHT_ADAPTATION,

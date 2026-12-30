@@ -194,6 +194,7 @@ pub(crate) fn guarded_composite(source: &mut String) {
         }}"
     );
     source.replace_range(a..b, &defended);
+    *source = source.replace("// lp:edge ", "");
     source.push_str(crate::wgsl!("support.wgsl"));
 }
 

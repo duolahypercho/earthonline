@@ -4449,6 +4449,7 @@ fn sf_select_receiver(
         "NEUTRAL_AGX" => crate::natural_sky::neutral_agx(),
         "EDGE_COVERAGE" => crate::temporal_stability::coverage(),
         "STABLE_INDIRECT" => f.interior_volumes_active() && crate::temporal_stability::indirect(),
+        "ROOM_AIR" => crate::room_air::built(),
         "ROOM_AGX" => crate::cine_post::room_agx(f),
         "INTERIOR_DAYLIGHT" => f.interior_volumes_active() && crate::sun_rule::interior_daylight(),
         // (`--path-trace`, `--realtime-pt`) real-time path tracing passes

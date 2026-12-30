@@ -886,6 +886,16 @@ pub const CAM_BIT_ADAPT_GLARE: u32 = 1 << 15;
 /// Opt-in compensation for lifted daylight midtones on the Hyper display path.
 pub const CAM_BIT_DAYLIGHT_SHOULDER: u32 = 1 << 16;
 pub const CAM_BITS_ALL: u32 = CAM_BIT_TONE | CAM_BIT_WB | CAM_BIT_HALATION | CAM_BIT_SHARPEN | CAM_BIT_FLARE | CAM_BIT_RESOLVE | CAM_BIT_PRINT | CAM_BIT_HUE | CAM_BIT_METER | CAM_BIT_CHROMA | CAM_BIT_WB_LUMA | CAM_BIT_SUNLIT | CAM_BIT_SHADE_BAL | CAM_BIT_ANAMORPHIC;
+
+/// Selecting the cinematic camera enables its color and exposure controls.
+/// The cylindrical optics are independent of this preset, in either CLI order.
+pub fn camera_preset_bits(previous: u32, on: bool) -> u32 {
+    if !on {
+        return 0;
+    }
+    let keep = CAM_BIT_ANAMORPHIC | CAM_BIT_SHADE_EXPOSURE | CAM_BIT_ADAPT_GLARE | CAM_BIT_DAYLIGHT_SHOULDER;
+    (CAM_BITS_ALL & !CAM_BIT_ANAMORPHIC) | (previous & keep)
+}
 /// (`--camera-chroma`) the profile's chroma gain about luminance (INFERRED: 0.061 / 0.051,
 /// rounded down so the shaded leaves, 0.025 against 0.027, are not pushed past the photos).
 pub const CAM_HUE_CHROMA: f64 = 1.15;
@@ -3852,9 +3862,7 @@ mod tests {
     /// steps must stay ordered and warm and cool samples must keep their hue.
     #[test]
     fn interior_daylight_gpu_room_agx() {
-        let shader = crate::wgsl!("hyper_tonemap.wgsl");
-        let body = &shader[shader.find("fn cam_room_agx(").unwrap()..];
-        let mut src = body[..body.find("\n}").unwrap() + 2].to_owned();
+        let mut src = crate::wgsl!("agx_fit.wgsl").to_owned();
         src += r#"
 @group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
 @compute @workgroup_size(1)
@@ -3862,8 +3870,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let swatch = array(vec3f(.18), vec3f(.65,.29,.12), vec3f(.1,.17,.32),
                        vec3f(.8,.85,1.), vec3f(2.1,1.9,.83), vec3f(4.), vec3f(.01));
     let ramp = .18 * exp2(-11. + 19. * f32(id.x) / 511.);
-    results[2u * id.x] = vec4f(cam_room_agx(swatch[id.x % 7u]), 1.);
-    results[2u * id.x + 1u] = vec4f(cam_room_agx(vec3f(ramp)), 1.);
+    results[2u * id.x] = vec4f(agx_linear(swatch[id.x % 7u]), 1.);
+    results[2u * id.x + 1u] = vec4f(agx_linear(vec3f(ramp)), 1.);
 }
 "#;
         let Some(rows) = crate::metal_energy_tests::read_grid(src, 512, 1) else { return };

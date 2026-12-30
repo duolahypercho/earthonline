@@ -288,27 +288,6 @@ fn cam_night_toe(x: vec3<f32>, toe: f32) -> vec3<f32> {
 /// restrained flare + full `--anamorphic-lens` HDR streaks -> ISO sensor noise ->
 /// unified C1 sensitometric AgX + neutral-safe Oklab color -> sRGB -> dither.
 // sf:ROOM_AGX+
-// Scene-linear Rec.709 to display-linear sRGB. Analytic fit to Blender 5.3's
-// AgX Base sRGB (Look None). Inset before the log shaper, fit the neutral
-// response over -10..+6.5 EV about 18% grey, undo the 2.4 display encoding,
-// then restore chroma. No creative look or second highlight shoulder.
-fn cam_room_agx(rgb: vec3f) -> vec3f {
-    let inset = mat3x3f(
-        vec3f(.557302, .118294, .094532),
-        vec3f(.344853, .756902, .187597),
-        vec3f(.097845, .124804, .717871));
-    let outset = mat3x3f(
-        vec3f(1.889731, -.228642, -.197845),
-        vec3f(-.739178, 1.286297, -.253891),
-        vec3f(-.150553, -.057655, 1.451736));
-    let ev = log2(max(inset * rgb, vec3f(1e-8)) / .18);
-    let t = clamp((ev + 1.75) / 8.25, vec3f(-1.), vec3f(1.));
-    let u = t * t;
-    let even = ((((1.504877 * u - 4.536430) * u + 5.332276) * u - 3.176278) * u + 1.100676) * u + .276704;
-    let odd = ((((1.774948 * u - 5.153290) * u + 5.458359) * u - 2.341468) * u - .036502) * u + .799621;
-    return saturate(outset * pow(saturate(even + t * odd), vec3f(2.4)));
-}
-
 // Resolve stores radial distance + 2 in A. Use the air pass's room union,
 // including open interior doors. Leave the view through the glass alone.
 fn cam_room_surface(pos: vec2f, dims: vec2f, depth: f32) -> bool {
@@ -567,7 +546,7 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
             let daylight = smoothstep(-6., 0., degrees(asin(clamp(skyu.atmo.y, -1., 1.))));
             let patch_share = clamp(1. - cam_state.k_shadow, 0., 1.);
             let key = mix(mix(.443, .453, patch_share), mix(.475, .484, patch_share), daylight);
-            d = mix(d, to_srgb(cam_room_agx(xr * select(key, 1., cine.cam10.y > 0.))), room_w);
+            d = mix(d, to_srgb(agx_linear(xr * select(key, 1., cine.cam10.y > 0.))), room_w);
         } else {
 // sf:end
         // over 1 (about three stops over the walls) the shoulder takes the light at 0.7 of its

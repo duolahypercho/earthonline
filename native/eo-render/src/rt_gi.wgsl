@@ -715,6 +715,16 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // writes c, the view depth (RT_NONE where there is no result).
 // ---------------------------------------------------------------------------
 
+// A viewport boundary has no geometry. Fade a tap in over one sample
+// spacing as it becomes visible. Count plane coverage separately from
+// confidence so a new wall doesn't look like an occluder.
+fn rt_room_tap(q: vec2i, dims: vec2i, stride: i32, young: f32, age: f32) -> vec2f {
+    let edge = min(q, dims - 1 - q);
+    let visible = smoothstep(0., f32(stride), f32(min(edge.x, edge.y)) + .5);
+    let support = clamp(age, 1., 8.) / 8.;
+    return vec2f(mix(1., visible, young), mix(1., support, young));
+}
+
 fn rt_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
     // the camera-relative point at view depth vd along this texel's ray.
     let dims = vec2<f32>(rt.size.zw);

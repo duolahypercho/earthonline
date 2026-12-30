@@ -103,6 +103,158 @@ fn rc_sh(n: vec3<f32>) -> vec3<f32> {
     return max(e, vec3<f32>(0.0));
 }
 
+// sf:LIGHT_FIELD&STABLE_INDIRECT+
+// A one-pixel bevel can fall entirely between two rows of GI samples.
+// Estimate support from full-rate normals, independently of the even/odd
+// pixel that happened to supply this frame's half-rate light.
+fn rc_edge_support(n: vec3f, l: vec3f, r: vec3f, u: vec3f, d: vec3f) -> vec2f {
+    let x = vec2f(dot(n, l), dot(n, r));
+    let y = vec2f(dot(n, u), dot(n, d));
+    let agreement = min(min(x.x, x.y), min(y.x, y.y));
+    let edge = 1. - smoothstep(.4, .92, agreement);
+    // Extend the search only for a narrow face between parallel surfaces.
+    let tx = min(dot(l, r), 1. - max(x.x, x.y));
+    let ty = min(dot(u, d), 1. - max(y.x, y.y));
+    return vec2f(edge, smoothstep(.6, .9, max(tx, ty)));
+}
+
+fn rc_edge_weight(n: vec3f, other: vec3f, delta: vec3f, thin: f32) -> f32 {
+    // Metric bounds. An ordinary corner stays on one plane. On an
+    // unresolved ridge use a short same-facing estimate like rc_room_edge.
+    let facing = smoothstep(.95, .99, dot(n, other));
+    let off = abs(dot(delta, n));
+    let dist = length(delta);
+    let plane = mix(.012, .08, thin);
+    let reach = mix(.08, .22, thin);
+    let limit = (1. - smoothstep(.8 * plane, plane, off)) * (1. - smoothstep(.7 * reach, reach, dist));
+    return facing * limit * exp(-dist / mix(.045, .14, thin));
+}
+
+// A resolved narrow face has a different normal on *both* sides of
+// its short axis. At an ordinary corner one side is still the receiver.
+// Return the degree of isolation across x and y separately.
+fn rc_strip_support(n: vec3f, l: vec3f, r: vec3f, u: vec3f, d: vec3f) -> vec2f {
+    let same = vec2f(max(dot(n, l), dot(n, r)), max(dot(n, u), dot(n, d)));
+    return 1. - smoothstep(vec2f(.65), vec2f(.95), same);
+}
+
+// Along a plane's projected contour the ray/normal dot product
+// is constant. Step along its major axis without crossing the bevel.
+fn rc_strip_offset(i: i32, j: i32, gradient: vec2f, vertical: bool) -> vec2i {
+    let g = select(gradient.yx, gradient, vertical);
+    let slope = clamp(-g.y / select(1., g.x, abs(g.x) > 1e-7), -1., 1.);
+    let offset = vec2i(i + i32(round(slope * f32(j))), j);
+    return select(offset.yx, offset, vertical);
+}
+
+// Interleave columns along the face. Sparse rows five cells apart
+// alias sloping receivers as they move across the half-resolution grid.
+// Opposite taps stay paired and the gather still costs 13 x 5 taps.
+fn rc_strip_tap(i: i32, j: i32, gradient: vec2f, vertical: bool) -> vec2i {
+    return rc_strip_offset(i, 2 * j + i, gradient, vertical);
+}
+
+// Follow the face for up to the existing unresolved-ridge reach, but
+// keep the 12 mm plane tolerance of a resolved edge.
+fn rc_strip_weight(n: vec3f, other: vec3f, delta: vec3f) -> f32 {
+    let facing = smoothstep(.95, .99, dot(n, other));
+    let plane = 1. - smoothstep(.006, .012, abs(dot(delta, n)));
+    let dist = length(delta);
+    return facing * plane * (1. - smoothstep(.15, .21, dist)) * exp(-dist / .12);
+}
+
+// A receiver that traced its own rays has no shared probe key. The
+// guarded GI filter passes those samples through, even when they lie
+// between parallel faces and the normal tests see no silhouette.
+fn rc_isolated_receiver(interior: bool, key: f32, owned: bool) -> bool {
+    return interior && key == 0. && owned;
+}
+
+// A probe interpolates up to four estimates. Favor those samples only
+// after the plane and normal tests. Keep geometric coverage separate so
+// a single distant sample cannot fill a gap by itself.
+fn rc_indirect_confidence(isolated: bool, has_probe: bool) -> f32 {
+    return select(1., 4., isolated && has_probe);
+}
+
+fn rc_indirect_resolve(base: vec3f, sum: vec3f, weight: f32, coverage: f32, edge: f32, isolated: bool) -> vec3f {
+    let strength = select(edge, 1., isolated);
+    return mix(base, sum / max(weight, 1e-5), strength * smoothstep(.25, 1.5, coverage));
+}
+
+fn rc_edge_irradiance(p: vec2i, at: vec3f, n: vec3f, kind: f32, base: vec3f, interior: bool) -> vec3f {
+    let fd = vec2i(rc_view.size.zw);
+    if (kind < .5 || kind >= RC_GLASS_ALPHA || any(p < vec2i(1)) || any(p >= fd - 1)) {
+        return base;
+    }
+    let support = rc_edge_support(n,
+        textureLoad(rc_gb_n, p - vec2i(1, 0), 0).xyz * 2. - 1.,
+        textureLoad(rc_gb_n, p + vec2i(1, 0), 0).xyz * 2. - 1.,
+        textureLoad(rc_gb_n, p - vec2i(0, 1), 0).xyz * 2. - 1.,
+        textureLoad(rc_gb_n, p + vec2i(0, 1), 0).xyz * 2. - 1.);
+    var strip = vec2f(0.);
+    // Check three half-resolution GI cells to either side. Only rooms
+    // use the wider search. Preserve the border and exterior resolve.
+    if (interior && all(p >= vec2i(6)) && all(p < fd - 6)) {
+        strip = rc_strip_support(n,
+            textureLoad(rc_gb_n, p - vec2i(6, 0), 0).xyz * 2. - 1.,
+            textureLoad(rc_gb_n, p + vec2i(6, 0), 0).xyz * 2. - 1.,
+            textureLoad(rc_gb_n, p - vec2i(0, 6), 0).xyz * 2. - 1.,
+            textureLoad(rc_gb_n, p + vec2i(0, 6), 0).xyz * 2. - 1.);
+    }
+    let narrow = max(strip.x, strip.y);
+    let hd = vec2i(rc_view.size.xy);
+    let center = min(p / 2, hd - 1);
+    // Probe keys describe the sample at 2*center. Only apply that key
+    // to a receiver it owns. Gaps use the geometric checks above.
+    // lp:edge let owner = textureLoad(rc_gi_z, center, 0);
+    // lp:edge let owned = lp_owns(owner.w, vec2u(p), vec2u(fd));
+    // lp:edge let linked = owner.z > 0. && owned;
+    var isolated = false;
+    // lp:edge isolated = rc_isolated_receiver(interior, owner.z, owned);
+    let edge = max(support.x, narrow);
+    if (!isolated && edge <= 0.) { return base; }
+    let gradient = vec2f(dot(n, look.inv_view_proj[0].xyz), -dot(n, look.inv_view_proj[1].xyz)) / vec2f(fd);
+
+    // The usual two-cell radius can stay entirely inside a rejected
+    // probe footprint. Expand only on a resolved plane. Strips and
+    // subpixel ridges already have their own directional search.
+    let stride = select(1, 3, support.y > .5);
+    var sum = vec3f(0.);
+    var weight = 0.;
+    var coverage = 0.;
+    let width = select(2, 5, isolated && narrow <= 0. && stride == 1);
+    let extent = select(width, 6, narrow > 0.);
+    for (var j = -extent; j <= extent; j++) {
+        for (var i = -width; i <= width; i++) {
+            var q = center + stride * vec2i(i, j);
+            if (narrow > 0.) {
+                q = center + rc_strip_tap(i, j, gradient, strip.x >= strip.y);
+            }
+            if (any(q < vec2i(0)) || any(q >= hd)) { continue; }
+            let g = textureLoad(rc_gb_n, q * 2, 0);
+            let other = g.xyz * 2. - 1.;
+            if (abs(g.a - kind) > .1 || dot(n, other) <= .95) { continue; }
+            let z = textureLoad(rc_gi_z, q, 0);
+            if (!(z.x > 0.)) { continue; }
+            // lp:edge if (linked && any(q != center) && !lp_common(owner.z, z.z, vec2u(fd))) { continue; }
+            // Sample positions in rt_gi come from full pixel 2q.
+            let uv = (vec2f(q * 2) + .5) / vec2f(fd);
+            let ray = (look.inv_view_proj * vec4f(uv * vec2f(2., -2.) + vec2f(-1., 1.), 1., 1.)).xyz;
+            let delta = ray * (z.x / max(dot(ray, look.cam_fwd.xyz), 1e-6)) - at;
+            var w = rc_edge_weight(n, other, delta, support.y);
+            if (narrow > 0.) { w = rc_strip_weight(n, other, delta); }
+            coverage += w;
+            // lp:edge w *= rc_indirect_confidence(isolated, z.z > 0.);
+            sum += w * textureLoad(rc_gi, q, 0).rgb;
+            weight += w;
+        }
+    }
+    // Fade back to the normal resolve as support runs out.
+    return rc_indirect_resolve(base, sum, weight, coverage, edge, isolated);
+}
+// sf:end
+
 // surfaces_ao_use.wgsl `ao_multi_bounce`.
 fn rc_multi_bounce(v: f32) -> f32 {
     let al = 0.7;
@@ -699,6 +851,17 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let ao = 1.0;
 // sf:end
             var e_eff = e;
+// sf:LIGHT_FIELD&STABLE_INDIRECT+
+            var room = false;
+// sf:LIGHT_FIELD&STABLE_INDIRECT&INTERIOR_VOLUMES_ALL+
+            room = in_box > .5;
+// sf:LIGHT_FIELD&STABLE_INDIRECT+
+            e_eff = rc_edge_irradiance(p, rel, n, gn.a, e, room);
+// sf:LIGHT_FIELD&STABLE_INDIRECT&SURFACE_LIGHTING+
+            // Rough reflections reuse this incident light. Keep the
+            // directional response and avoid reintroducing the raw sample.
+            if (room) { broad = vec4f(e_eff * s.directional / LK_PI, s.w); }
+// sf:end
 // sf:UNDERWATER_GI_ATTEN+
             e_eff = rc_underwater_gi_atten(rel + look.cam_pos.xyz, n, e_eff, in_box);
 // sf:end

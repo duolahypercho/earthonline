@@ -161,11 +161,14 @@ fn display_dither(display: vec3<f32>, pos: vec2<f32>) -> vec3<f32> {
     return clamp(display + vec3<f32>(n * amp), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-// AgX Base sRGB is a complete SDR display transform. Only convert for
-// the target framebuffer and dither. Do not apply an HDR shoulder over it.
+// AgX supplies the SDR base once. Preserve scene highlights for the
+// calibrated FP16 display path without encoding or dithering them as sRGB.
 fn finish_agx(exposed: vec3f, pos: vec2f) -> vec4f {
-    let encoded = display_dither(to_srgb(agx_linear(exposed)), pos);
-    return finish_output(encoded, vec3f(0.));
+    let graded = agx_linear(exposed);
+    if (look.display_headroom > 0.) {
+        return vec4f(display_linear(graded, exposed, look.display_headroom) * look.post2.z, 1.);
+    }
+    return finish_output(display_dither(to_srgb(graded), pos), exposed);
 }
 
 fn finish_dither(display: vec3<f32>, pos: vec4<f32>, exposed: vec3<f32>) -> vec4<f32> {
