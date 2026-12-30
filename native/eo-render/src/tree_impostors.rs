@@ -190,7 +190,10 @@ fn source_raw(fallback: bool, late_discard: bool, full: bool, leaf_light: bool, 
     ));
     let src = by_size_select(&crate::props::marker_select(&full_far_select(&src, full), "ll", leaf_light), size);
     let src = crate::props::marker_select(&src, "pp", plants);
-    if leaf_light { format!("{src}{}", crate::wgsl!("leaf_light.wgsl")) } else { src }
+    if leaf_light {
+        let light = crate::props::marker_select(crate::wgsl!("leaf_light.wgsl"), "volume", crate::props_lib2::tree_volume::enabled());
+        format!("{src}{light}")
+    } else { src }
 }
 
 /// `src` with its `cp:` blocks and their constants (`--park-tree-pictures`); without the switch, as it was.

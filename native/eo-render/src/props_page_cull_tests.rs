@@ -98,7 +98,7 @@ fn surveyed() -> Vec<Surveyed> {
         sources: &mut vec![],
         missing: &mut vec![],
     };
-    survey_models::append(&mut out, &LibExtras::default(), BARK, BARK + 1, None, &three, None::<std::iter::Empty<_>>).expect("cooked");
+    survey_models::append(&mut out, &LibExtras::default(), BARK, BARK + 1, None, &three, None::<std::iter::Empty<_>>, None).expect("cooked");
     drop(out);
     (0..3u32)
         .map(|k| {

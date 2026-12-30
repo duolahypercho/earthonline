@@ -38,6 +38,30 @@ fn wi_along(ng: vec3<f32>) -> vec3<f32> {
     return normalize(vec3<f32>(-n.z, 0.0, n.x) + vec3<f32>(1e-5, 0.0, 0.0));
 }
 
+// The pane key exists even in scenes without room occupants or schedules.
+fn wi_address(code: vec2u, corner: vec3f, ng: vec3f, group: u32) -> u32 {
+    let steps = code & vec2u(127u);
+    if (max(steps.x, steps.y) >= 127u || min(steps.x, steps.y) == 0u) { return 0u; }
+    let size = vec2f(steps) / 8.;
+    let a = dot(corner, wi_along(ng));
+    return max(bh_key(wi_key2(bh_key(group, 211u), a / size.x, corner.y / size.y), code.x | (code.y << 8u)), 1u);
+}
+
+struct WiPane {
+    code: vec2u,
+    corner: vec3f,
+    local: vec2f,
+}
+
+fn wi_decode(pane: vec4f, pos: vec3f, ng: vec3f) -> WiPane {
+    let b = u32(round(pane.z * 255.0));
+    let nw = round(pane.w * 127.0);
+    let tall = u32(abs(nw));
+    let local = pane.xy * vec2<f32>(f32(b & 127u), f32(tall)) / 8.0;
+    let corner = pos - wi_along(ng) * local.x - vec3<f32>(0.0, local.y, 0.0);
+    return WiPane(vec2u(b, tall | select(0u, 128u, nw < 0.0)), corner, local);
+}
+
 // The window at a point of the glass. `code`: the bytes of its frame (rooms.rs `bake`: width and
 // shop, height and office) and the glass's kind; `corner` its lower left corner in the world, `local`
 // the point from there; `front` its shop front, `light` that shop's light (w 1 on, -1 none found, 0
@@ -61,7 +85,7 @@ fn wi_find(
     let size = vec2<f32>(f32(steps.x), f32(steps.y)) / 8.0;
     let a = dot(corner, wi_along(ng));
     // cells as large as the window, so that two side by side are never one
-    w.key = max(bh_key(wi_key2(bh_key(group, 211u), a / size.x, corner.y / size.y), code.x | (code.y << 8u)), 1u);
+    w.key = wi_address(code.xy, corner, ng, group);
     // a wide window in stretches of about 3.6 m, as `rm_room` cuts it
     let cells = select(1.0, max(floor(size.x / 3.6 + 0.5), 1.0), size.x >= 4.8);
     let wide = size.x / cells;
@@ -128,10 +152,6 @@ fn wi_find(
 
 // The same from a kit pane's own bytes, as `rm_kit_pane` reads them at `pos`.
 fn wi_painted(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, glass: u32, group: u32, base_y: f32, front: SrFront, light: vec4<f32>) -> WiWin {
-    let b = u32(round(pane.z * 255.0));
-    let nw = round(pane.w * 127.0);
-    let tall = u32(abs(nw));
-    let local = pane.xy * vec2<f32>(f32(b & 127u), f32(tall)) / 8.0;
-    let corner = pos - wi_along(ng) * local.x - vec3<f32>(0.0, local.y, 0.0);
-    return wi_find(vec3<u32>(b, tall | select(0u, 128u, nw < 0.0), glass), corner, local, ng, group, base_y, front, light);
+    let p = wi_decode(pane, pos, ng);
+    return wi_find(vec3u(p.code, glass), p.corner, p.local, ng, group, base_y, front, light);
 }

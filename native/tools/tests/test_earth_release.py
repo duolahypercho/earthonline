@@ -122,6 +122,36 @@ class Release(unittest.TestCase):
         self.cfg.update(external=str(ext), run_eo=sys.executable)
         return release.Bot(self.cfg), base
 
+    def test_waiting_manual_proof_rechecks_commit_after_worker_handoff(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        waiting = Event()
+        take = release.take_lock
+
+        def handoff(home, *, wait):
+            self.assertTrue(wait)
+            waiting.set()
+            return take(home, wait=wait)
+
+        with ThreadPoolExecutor(max_workers=1) as executor, patch.object(proof, "build"), \
+                patch.object(release, "take_lock", handoff), patch.object(Path, "home", return_value=self.root), \
+                patch.object(proof.subprocess, "call") as launch:
+            with take(self.home)[0]:
+                pending = executor.submit(proof.execute, self.home, wrapper, self.repo,
+                                          self.root / "queued", ["--play"], wait_for_worker=True)
+                self.assertTrue(waiting.wait(5))
+                self.assertFalse(pending.done())
+                (self.repo / "native/input").write_text("changed during wait")
+            with self.assertRaisesRegex(ValueError, "clean worktree|inputs changed"):
+                pending.result(timeout=5)
+            launch.assert_not_called()
+        self.assertFalse(release.active_tick(self.home))
+
     def test_manual_proof_holds_both_leases_and_keeps_the_scheduled_queue_paused(self):
         self.make_repo()
         self.git("restore", "native/input")

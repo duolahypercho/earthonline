@@ -1437,6 +1437,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
+            s if eo_render::surface_optics::SWITCHES.contains(&s) => {}
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
             s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
             s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
@@ -1901,7 +1902,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::reflected_city::SWITCHES.contains(&s) => {}
             s if eo_render::tower_glass::SWITCHES.contains(&s) => {}
             s if eo_render::pane_weather::SWITCHES.contains(&s) => {}
-            s if eo_render::window_joinery::SWITCHES.contains(&s) || eo_render::whole_panes::SWITCHES.contains(&s) => {}
+            s if eo_render::window_joinery::SWITCHES.contains(&s) || eo_render::whole_panes::SWITCHES.contains(&s) || eo_render::mirrored_windows::SWITCHES.contains(&s) => {}
             s if eo_render::window_openings::SCREEN_SWITCHES.contains(&s) => {}
             s if eo_render::window_openings::OPEN_SWITCHES.contains(&s) => {}
             "--scene-light-capture" | "--no-scene-light-capture" | "--one-camera" | "--no-one-camera" | "--sensor-noise" | "--no-sensor-noise" | "--camera-colour" | "--no-camera-colour" | "--camera-curve" | "--no-camera-curve" => {}
@@ -9334,6 +9335,15 @@ mod play_defaults_tests {
             let offsets = tri.map(signed);
             assert!(offsets.iter().all(|s| *s > street.width / 2.) || offsets.iter().all(|s| *s < -street.width / 2.), "{offsets:?}");
         }
+    }
+
+    #[test]
+    fn tree_volume_is_opt_in_and_reversible() {
+        let on = |flags: &[&str]| parse_full(&raw(flags)).unwrap().0.props2.tree_volume;
+        assert!(!on(&["--play"]));
+        assert!(on(&["--play", "--tree-volume"]));
+        assert!(!on(&["--play", "--tree-volume", "--no-tree-volume"]));
+        assert!(on(&["--bench", "--play-look", "--tree-volume"]));
     }
 
     #[test]

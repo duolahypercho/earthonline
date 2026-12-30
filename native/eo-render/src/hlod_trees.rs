@@ -568,6 +568,10 @@ pub fn draw_shader_source(fallback: bool, late_discard: bool) -> String {
 /// left out once the impostors draw (the `ti:` block, its flag `ft_ti` at binding 4). Off: the
 /// text as before, byte for byte.
 pub fn draw_shader_source_with(fallback: bool, late_discard: bool, impostors: bool) -> String {
+    volume_source(fallback, late_discard, impostors, crate::props_lib2::tree_volume::enabled())
+}
+
+fn volume_source(fallback: bool, late_discard: bool, impostors: bool, volume: bool) -> String {
     let ti = if impostors { format!("const FT_IMPOSTOR: u32 = {SPECIES_IMPOSTOR}u;\n@group(2) @binding(4) var<uniform> ft_ti: vec4<f32>;\n") } else { String::new() };
     let index = if fallback {
         "@group(2) @binding(3) var<storage, read> ft_list: array<u32>;\nfn ft_index(ii: u32) -> u32 { return ft_list[ii]; }\n"
@@ -575,6 +579,7 @@ pub fn draw_shader_source_with(fallback: bool, late_discard: bool, impostors: bo
         "fn ft_index(ii: u32) -> u32 { return ii; }\n"
     };
     let wgsl = crate::props::marker_select(&WGSL, "ti", impostors);
+    let wgsl = crate::props::marker_select(&wgsl, "volume", volume);
     let size_count = eo_landmarks::vegetation::FAR_TREE_SIZE.len();
     let sizes = eo_landmarks::vegetation::FAR_TREE_SIZE.map(|(h, r)| format!("vec2<f32>({h:.3}, {r:.3})")).join(", ");
     crate::look::sf_select(&format!(
