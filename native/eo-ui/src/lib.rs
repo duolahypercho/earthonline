@@ -2348,8 +2348,20 @@ mod tests {
         ui.hud.prompt = Some(("F".into(), "Enter".into()));
         let tap = frame(&mut ui);
         assert!(tap > discovery);
-        ui.hud.interaction.hold = Some(0.55);
-        assert!(frame(&mut ui) > tap);
+        // A hold adds a track immediately. Filling it must never move the key
+        // or its label, even while the stroke rounds a corner or closes.
+        let glyphs = |ui: &Ui| ui.list.verts.iter().filter(|v| v.mode == draw::MODE_GLYPH)
+            .map(|v| v.pos).collect::<Vec<_>>();
+        ui.hud.interaction.hold = Some(0.0);
+        let track = frame(&mut ui);
+        assert!(track > tap);
+        let fixed = glyphs(&ui);
+        assert!(!fixed.is_empty());
+        for progress in [0.1, 0.25, 0.55, 0.875, 1.0] {
+            ui.hud.interaction.hold = Some(progress);
+            assert!(frame(&mut ui) > track);
+            assert_eq!(glyphs(&ui), fixed);
+        }
         ui.settings.player.show_prompts = false;
         ui.hud.interaction.dots.push([0.25, 0.4]);
         assert_eq!(frame(&mut ui), idle);
