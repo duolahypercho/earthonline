@@ -190,6 +190,7 @@ pub struct HudState {
     pub mode: HudMode,
     pub weapon: Option<Weapon>,
     pub objective: Option<(String, String)>,
+    /// Action key and label. An empty key centres a status line without an input badge.
     pub prompt: Option<(String, String)>,
     pub interaction: InteractionHints,
     /// Compact cyan-accented station Clipper balance pill shown above/beside the

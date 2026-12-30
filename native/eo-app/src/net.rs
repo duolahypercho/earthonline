@@ -1062,6 +1062,15 @@ struct TravelLoad {
 }
 
 impl TravelLoad {
+    /// Loading a destination takes no input. Real interactions still take precedence.
+    fn loading_hint(&self, viewpoints: &[Viewpoint]) -> Option<(String, String)> {
+        if self.accepted {
+            return None;
+        }
+        let name = viewpoints.get(self.target.viewpoint as usize)?.name.trim();
+        (!name.is_empty()).then(|| (String::new(), format!("Loading {name}")))
+    }
+
     fn matches_arrival(&self, position: [f64; 3]) -> bool {
         let at = self.target.arrival;
         self.accepted && (position[0] - at[0] as f64).hypot(position[2] - at[1] as f64) < 3.0
@@ -2555,6 +2564,7 @@ mod window {
         /// photo mode (P), None with `--no-photo-mode`; the server's world runs on under it.
         photo: Option<crate::photo::PhotoMode>,
         session: NetSession,
+        hud: bool,
         _local: Option<LocalServer>,
         map: ActionMap,
         interaction: Interaction,
@@ -2592,6 +2602,7 @@ mod window {
             gfx: None,
             photo: crate::photo::enabled().then(|| crate::photo::PhotoMode::new(true, args.time_of_day)),
             session,
+            hud: o.hud,
             _local: local,
             map: ActionMap::default(),
             interaction: Interaction::default(),
@@ -2635,6 +2646,9 @@ mod window {
             let pois = crate::map_pois::build(&self.world.paths, &self.world.city);
             let mut ui = eo_ui::Ui::new(&ctx.device, &ctx.queue, Some(&self.world.paths.repo_root), None, Some(eo_ui::MapInputs { city: &self.world.city, tunnels: crate::structures::options(&self.world).is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: [self.spawn[0] as f32, self.spawn[1] as f32] }));
             ui.set_screen(eo_ui::Screen::Hud);
+            if !self.hud {
+                ui.settings.player.hud_visibility = "off".into();
+            }
             let pacer = eo_render::pace::WaitPacer::new(self.args.perf.submit_pacing);
             let probe = TagProbe::new(&ctx.device);
             let fade = crate::fade::Fade::new(&ctx.device, format);
@@ -2782,6 +2796,13 @@ mod window {
                 selection.target.get_or_insert(Target::Ride);
             }
             self.interaction.present(&mut selection, g.ui.settings.player.interaction_key(), HOLD_SECONDS);
+            if !photo_on && selection.prompt.is_none() && selection.hints.anchor.is_none()
+                && let Some(load) = &s.travel
+                && eo_data::drive_next::on("interaction-hints")
+                && s.client.status().phase == Phase::Connected
+            {
+                selection.prompt = load.loading_hint(&s.viewpoints);
+            }
             g.ui.hud.prompt = selection.prompt;
             g.ui.hud.interaction = selection.hints;
             // HUD: the connection state and ping in the objective chip.
@@ -3496,6 +3517,19 @@ mod net_shots {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn travel_hint_names_the_destination_only_while_loading() {
+        let (_, ground) = std::sync::mpsc::channel();
+        let target = super::TravelTarget { viewpoint: 0, arrival: [40., -20., 0.] };
+        let mut load = super::TravelLoad { target, ground, accepted: false };
+        let mut places = eo_net::presence::viewpoints().unwrap();
+        assert!(load.loading_hint(&[]).is_none());
+        places[0].name = "  Grand Hotel  ".into();
+        assert_eq!(load.loading_hint(&places), Some((String::new(), "Loading Grand Hotel".into())));
+        load.accepted = true;
+        assert!(load.loading_hint(&places).is_none());
+    }
 
     #[test]
     fn a_destination_hint_can_never_move_the_client() {
