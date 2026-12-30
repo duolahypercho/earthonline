@@ -595,3 +595,163 @@ fn a_covered_parking_space_keeps_arrival_exit_and_jump_on_the_same_floor() {
     }
     assert!(hit_ceiling && server.character.grounded, "jump must strike the roof and land");
 }
+
+/// A fast-travel correction starts with the old spawn in the connection
+/// record. The server and the client must agree after the car is parked.
+#[test]
+fn fast_travel_parks_clear_of_the_kerb_and_replays_both_axles() {
+    let g = game();
+    let frame = eo_data::geo::GeoFrame::of_city(&g.city.meta);
+    let tiles = SharedTiles::start(g.ground.clone(), g.buildings.clone(), 2);
+    let [ox, oz, heading] = eo_server::ServerConfig::default().default_spawn;
+    let mut checked = 0;
+    for site in eo_net::presence::viewpoints().unwrap() {
+        for slot in [0, 7, 9, 11] {
+            let [x, z, yaw] = site.arrival(&frame, slot);
+            let mut sw = CollisionWorld::fed(g.ground.clone(), g.buildings.clone(), tiles.clone());
+            let (mut server, cars) = spawn_player(&mut sw, ox, oz, heading, false);
+            let mut cw = g.collision_world(2);
+            let input = NetInput::default();
+            for _ in 0..30 {
+                step_player(&mut server, &mut sw, &input);
+            }
+            let arrival = eo_net::game::arrival_state(&server, &mut sw, x, z, yaw);
+            server.set_state(&mut sw, &arrival);
+            let mut bytes = Vec::new();
+            write_player_state(&server.state(&sw), &mut bytes);
+            let mut client = rebuild_player(&mut cw, &read_player_state(&bytes).unwrap(), &cars);
+            let feet = server.character.feet();
+            assert!((feet.x - x).hypot(feet.z - z) < 0.001);
+            let parked = server.vehicles[0].datum(&sw);
+            assert!(parked.distance(feet) < eo_player::world::STEP_RADIUS_M);
+            for tick in 1..=120 {
+                step_player(&mut server, &mut sw, &input);
+                step_player(&mut client, &mut cw, &input);
+                let car = &server.vehicles[0];
+                assert_eq!(server.state(&sw), client.state(&cw), "{} slot {slot}, tick {tick}", site.id);
+                assert_eq!(car.wheels_in_contact(), 4, "{} slot {slot}, tick {tick}", site.id);
+                assert_eq!(client.vehicles[0].wheels_in_contact(), 4);
+                assert!(car.datum(&sw).distance(parked) < car.spec.design_gap());
+                assert!(server.character.grounded);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 16);
+}
+
+/// One server tick may put several players on the same viewpoint.
+/// Each car must have room for its fitted body and the arriving walkers.
+#[test]
+fn a_group_parks_around_the_walkers_and_replays_the_loaded_fleet() {
+    use eo_net::game::{ArrivalParking, arrival_with_parking, spawn_configured_player};
+    use eo_player::vehicle::{VehicleConfig, VehicleModel};
+    let g = game();
+    let frame = eo_data::geo::GeoFrame::of_city(&g.city.meta);
+    let tiles = SharedTiles::start(g.ground.clone(), g.buildings.clone(), 2);
+    let [ox, oz, heading] = eo_server::ServerConfig::default().default_spawn;
+    let mut checked = 0;
+    for site in eo_net::presence::viewpoints().unwrap() {
+        let mut parking = ArrivalParking::default();
+        let targets: Vec<_> = (0..12).map(|k| site.arrival(&frame, k)).collect();
+        for &[x, z, _] in &targets {
+            parking.keep_walk_clear(x, z);
+        }
+        let mut cars_here = Vec::<(DVec3, f64)>::new();
+        for (slot, &at) in targets.iter().enumerate() {
+            let model = VehicleModel::from_code([1, 2, 3, 5, 6, 0][slot % 6]).unwrap();
+            let cargo_kg = match model {
+                VehicleModel::DeliveryVan => 1420,
+                VehicleModel::Hatchback | VehicleModel::MetroSport => 320,
+                _ => 370,
+            };
+            let spec = VehicleConfig { model, occupants_kg: 80, cargo_kg }.validated().unwrap();
+            let mut sw = CollisionWorld::fed(g.ground.clone(), g.buildings.clone(), tiles.clone());
+            let (mut server, cars) = spawn_configured_player(&mut sw, ox, oz, heading, false, spec);
+            let arrival = arrival_with_parking(&server, &mut sw, at, &mut parking);
+            server.set_state(&mut sw, &arrival);
+            let mut bytes = Vec::new();
+            write_player_state(&server.state(&sw), &mut bytes);
+            let mut cw = g.collision_world(2);
+            let mut client = rebuild_player(&mut cw, &read_player_state(&bytes).unwrap(), &cars);
+            let car = &server.vehicles[0];
+            let pose = car.datum(&sw);
+            let radius = 0.5 * car.spec.length.hypot(car.spec.width);
+            let clear = |p: DVec3| {
+                assert!((at[0] - p.x).hypot(at[1] - p.z) + radius < eo_player::world::STEP_RADIUS_M);
+                for &(other, extent) in &cars_here {
+                    assert!((p.x - other.x).hypot(p.z - other.z) > radius + extent);
+                }
+                for &[x, z, _] in &targets {
+                    assert!((x - p.x).hypot(z - p.z) > radius + eo_player::tuning::capsule::RADIUS_M);
+                }
+            };
+            clear(pose);
+            for tick in 1..=120 {
+                step_player(&mut server, &mut sw, &NetInput::default());
+                step_player(&mut client, &mut cw, &NetInput::default());
+                assert_eq!(server.state(&sw), client.state(&cw), "{} slot {slot}, tick {tick}", site.id);
+                assert_eq!(server.vehicles[0].wheels_in_contact(), 4, "{} slot {slot}, tick {tick}", site.id);
+                assert_eq!(client.vehicles[0].wheels_in_contact(), 4);
+                clear(server.vehicles[0].datum(&sw));
+            }
+            cars_here.push((server.vehicles[0].datum(&sw), radius));
+            checked += 1;
+        }
+    }
+    assert!(checked >= 48);
+}
+
+/// The destination has no dry place for a vehicle. The walker can still
+/// travel. The existing car stays at its last safe position.
+#[test]
+fn an_arrival_without_a_parking_surface_does_not_sink_the_car() {
+    use eo_player::world::BuildingSet;
+    struct Bank;
+    impl GroundProvider for Bank {
+        fn ground_y(&self, _: f64, _: f64) -> f64 { 0. }
+        fn water_column(&self, x: f64, z: f64) -> Option<(f64, f64)> {
+            (x > 0. && (x - 500.).hypot(z) > 1.).then_some((0., 2.))
+        }
+    }
+    let mut cw = CollisionWorld::new(Arc::new(Bank), Arc::new(BuildingSet::empty()), 1);
+    let (player, _) = spawn_player(&mut cw, -40., 0., 0., false);
+    let original = player.vehicles[0].state(&cw);
+    let arrival = eo_net::game::arrival_state(&player, &mut cw, 500., 0., 0.);
+    assert_eq!(arrival.character.position[0], 500.);
+    assert_eq!(arrival.vehicles, [original]);
+    assert!(arrival.character.grounded && arrival.driving.is_none());
+}
+
+/// Rebuilding the client uses the transmitted state. Wheel slip belongs
+/// to a tyre contact at the old site and is absent from that message.
+#[test]
+fn a_relocated_car_starts_with_the_same_stationary_tyres_on_both_ends() {
+    use eo_player::world::BuildingSet;
+    struct Flat;
+    impl GroundProvider for Flat {
+        fn ground_y(&self, _: f64, _: f64) -> f64 { 0. }
+    }
+    let mut world = CollisionWorld::new(Arc::new(Flat), Arc::new(BuildingSet::empty()), 1);
+    let (mut player, _) = spawn_player(&mut world, -40., 0., 0., false);
+    player.spawn_vehicle(&mut world, -44., -6., 0.);
+    let mut driving = player.state(&world);
+    for car in &mut driving.vehicles {
+        car.wheel_slip = [1., -1., 2., -2.];
+        car.linvel = [0., 0., 1.];
+    }
+    player.set_state(&mut world, &driving);
+    let arrival = eo_net::game::arrival_state(&player, &mut world, 20., 10., 0.);
+    let mut bytes = vec![];
+    write_player_state(&arrival, &mut bytes);
+    let peer = read_player_state(&bytes).unwrap();
+    assert_eq!(arrival.vehicles.len(), 2);
+    for (index, car) in arrival.vehicles.iter().enumerate() {
+        assert_eq!(car.translation[0], 16.);
+        assert_eq!(car.translation[2], 10. - index as f32 * 6.);
+        assert!(car.handbrake);
+        assert_eq!(car.linvel, [0.; 3]);
+        assert_eq!(car.wheel_slip, [0.; 4]);
+        assert_eq!(car, &peer.vehicles[index]);
+    }
+}

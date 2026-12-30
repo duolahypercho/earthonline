@@ -305,13 +305,76 @@ pub fn rebuild_player(cw: &mut CollisionWorld, state: &eo_player::PlayerState, c
     player
 }
 
-/// The state a player has on arriving by fast travel at (x, z) facing `yaw`:
-/// standing on the walkable surface there, still, on foot and off any lift, its cars parked
-/// beside it in a row (4 m to its left, then 6 m apart behind), wheels on the
-/// ground. The tiles there are made resident first (the stream asked for
-/// them when the trip was accepted), and the broad phase is brought up to
-/// date so the surface below can be found (no dynamics step is taken).
+/// Space kept free while landing a group. A session's collision world
+/// contains its own cars, so reserve other players before choosing a spot.
+/// The horizontal radius covers every heading while cars settle.
+#[derive(Default)]
+pub struct ArrivalParking {
+    spaces: Vec<(f64, f64, f64)>,
+}
+
+impl ArrivalParking {
+    pub fn keep_walk_clear(&mut self, x: f64, z: f64) {
+        self.spaces.push((x, z, eo_player::tuning::capsule::RADIUS_M));
+    }
+
+    pub fn keep_player_clear(&mut self, player: &Player, cw: &CollisionWorld) {
+        let at = player.position(cw);
+        self.keep_walk_clear(at.x, at.z);
+        for car in &player.vehicles {
+            let at = car.datum(cw);
+            self.spaces.push((at.x, at.z, 0.5 * car.spec.length.hypot(car.spec.width)));
+        }
+    }
+
+    fn place(&mut self, car: &eo_player::vehicle::Vehicle, cw: &CollisionWorld,
+             feet: DVec3, yaw: f64, index: usize) -> Option<(DVec3, glam::DQuat)> {
+        let radius = 0.5 * car.spec.length.hypot(car.spec.width);
+        let mut try_at = |x: f64, z: f64| {
+            if self.spaces.iter().any(|&(a, b, r)| (a - x).hypot(b - z) < radius + r)
+                || (x - feet.x).hypot(z - feet.z) + radius > pworld::STEP_RADIUS_M
+            {
+                return None;
+            }
+            let datum = DVec3::new(x, cw.surface_beside(feet, x, z), z);
+            let pose = car.parking_pose(cw, datum, yaw)?;
+            self.spaces.push((x, z, radius));
+            Some(pose)
+        };
+        // Preserve the original row wherever it fits. Else search outward
+        // from the same distance, alternating sides of the original bearing.
+        let [x, z, _] = car_spawn(feet.x, feet.z, yaw, false);
+        let back = 6. * index as f64;
+        if let Some(pose) = try_at(x - yaw.sin() * back, z - yaw.cos() * back) {
+            return Some(pose);
+        }
+        let mut ring = 4.;
+        while ring + radius <= pworld::STEP_RADIUS_M {
+            for turn in [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8] {
+                if index == 0 && ring == 4. && turn == 0 { continue; }
+                let angle = yaw + f64::from(turn) * std::f64::consts::FRAC_PI_8;
+                if let Some(pose) = try_at(feet.x - angle.cos() * ring, feet.z + angle.sin() * ring) {
+                    return Some(pose);
+                }
+            }
+            ring += 2.;
+        }
+        None
+    }
+}
+
+/// Land on the walkable surface, on foot and off any lift. The first
+/// choice for each car is 4 m to the left, then 6 m behind the previous
+/// car. A blocked space needs another spot on the same resident ground.
 pub fn arrival_state(player: &Player, cw: &mut CollisionWorld, x: f64, z: f64, yaw: f64) -> eo_player::PlayerState {
+    arrival_with_parking(player, cw, [x, z, yaw], &mut ArrivalParking::default())
+}
+
+/// The server shares the reservations for arrivals due together. The
+/// correction carries the chosen poses, so a client never has to infer them.
+pub fn arrival_with_parking(player: &Player, cw: &mut CollisionWorld, [x, z, yaw]: [f64; 3],
+                            parking: &mut ArrivalParking) -> eo_player::PlayerState {
+    parking.keep_walk_clear(x, z);
     let here = DVec3::new(x, cw.ground.ground_y(x, z), z);
     cw.ensure_step_tiles(here);
     cw.physics.detect_collisions(&(), &());
@@ -331,12 +394,10 @@ pub fn arrival_state(player: &Player, cw: &mut CollisionWorld, x: f64, z: f64, y
     // an arrival ends a landmark lift ride (its move would take the body back).
     s.lift = None;
     for (k, v) in s.vehicles.iter_mut().enumerate() {
-        let spec = v.config.spec();
-        let c = car_spawn(x, z, yaw, false);
-        let back = 6.0 * k as f64;
-        let (cx, cz) = (c[0] - yaw.sin() * back, c[1] - yaw.cos() * back);
-        let datum = DVec3::new(cx, cw.surface_beside(feet, cx, cz), cz);
-        let (centre, rot) = spec.ground_pose(cw, datum, yaw);
+        // No safe spot in the loaded area: keep the car where it was.
+        let Some((centre, rot)) = parking.place(&player.vehicles[k], cw, feet, yaw, k) else {
+            continue;
+        };
         v.translation = centre.as_vec3().to_array();
         v.rotation = rot.as_quat().to_array();
         v.linvel = [0.0; 3];
@@ -347,6 +408,8 @@ pub fn arrival_state(player: &Player, cw: &mut CollisionWorld, x: f64, z: f64, y
         v.steer_normalized = 0.0;
         v.controls = [0.0; 3];
         v.handbrake = true;
+        // Slip is local to the previous tread contact and absent from the wire.
+        v.wheel_slip = [0.; 4];
     }
     s
 }

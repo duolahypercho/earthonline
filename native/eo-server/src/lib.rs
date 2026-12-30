@@ -40,7 +40,7 @@ pub mod tiles;
 use eo_net::auth::{Account, Authenticator, DevTokens};
 use eo_net::bits::{ByteReader, PutLe};
 use eo_net::conn::Connection;
-use eo_net::game::{GameWorld, arrival_state, check_of, spawn_configured_player, step_player_in_weather};
+use eo_net::game::{ArrivalParking, GameWorld, arrival_with_parking, check_of, spawn_configured_player, step_player_in_weather};
 use eo_net::presence::{Emote, SkyClock, Viewpoint, flag, pack_anim};
 use eo_net::interest::{Grid, Radii};
 use eo_net::link::{Conditions, Link};
@@ -104,6 +104,8 @@ pub struct ServerConfig {
     /// Seconds between two fast-travel trips of one player.
     pub travel_cooldown_s: f64,
 }
+
+const ARRIVAL_SLOTS: u32 = 12;
 
 impl ServerConfig {
     /// Whether cars fold: they do by the record they leave.
@@ -300,11 +302,6 @@ impl Session {
     /// Run the inputs that arrived, in sequence (tokens limit a client to real time plus a burst).
     fn run(&mut self, now: Instant, gap_s: f64, tick: u32, weather_tick: u32, sky: SkyClock) {
         let t0 = Instant::now();
-        if let Some((_, at, due)) = self.travel {
-            if tick.wrapping_sub(due) < 0x8000_0000 {
-                self.arrive(at, tick);
-            }
-        }
         self.tokens = (self.tokens + 1.0).min(30.0);
         let mut ran = 0;
         while self.tokens >= 1.0 {
@@ -374,8 +371,8 @@ impl Session {
 
     /// Land a fast-travel trip: the arrival state (on the ground there, still,
     /// the cars beside), sent to the client as a whole-state correction.
-    fn arrive(&mut self, at: [f64; 3], tick: u32) {
-        let s = arrival_state(&self.player, &mut self.cw, at[0], at[1], at[2]);
+    fn arrive(&mut self, at: [f64; 3], tick: u32, parking: &mut ArrivalParking) {
+        let s = arrival_with_parking(&self.player, &mut self.cw, at, parking);
         self.player.set_state(&mut self.cw, &s);
         self.travel = None;
         self.last_travel = Some(tick);
@@ -736,7 +733,7 @@ impl Server {
                         if result == TravelResult::Accepted {
                             let k = self.arrivals[vi as usize];
                             self.arrivals[vi as usize] = k.wrapping_add(1);
-                            let at = self.viewpoints[vi as usize].arrival(&self.gf, k % 12);
+                            let at = self.viewpoints[vi as usize].arrival(&self.gf, k % ARRIVAL_SLOTS);
                             let s = &mut self.sessions[i];
                             s.preparing = Some(Destination { viewpoint: vi, at, requested: tick });
                             s.emote = Emote::None;
@@ -748,6 +745,31 @@ impl Server {
                 }
             }
             self.sessions[i].prepare_arrival(tick);
+        }
+    }
+
+    /// All sessions about to land share one set of occupied spaces. Reserve
+    /// their choices in session order before parallel prediction resumes.
+    fn land_trips(&mut self) {
+        let tick = self.tick;
+        let due = |s: &Session| {
+            s.online && s.travel.is_some_and(|(_, _, t)| tick.wrapping_sub(t) < 0x8000_0000)
+        };
+        if !self.sessions.iter().any(due) { return; }
+
+        let mut parking = ArrivalParking::default();
+        for s in self.sessions.iter().filter(|s| s.online && !due(s)) {
+            parking.keep_player_clear(&s.player, &s.cw);
+        }
+        for s in self.sessions.iter_mut().filter(|s| due(s)) {
+            let (viewpoint, at, _) = s.travel.unwrap();
+            // The next friend may arrive a few ticks later. Leave the
+            // walkable ring open while parking this session's car.
+            for k in 0..ARRIVAL_SLOTS {
+                let [x, z, _] = self.viewpoints[viewpoint as usize].arrival(&self.gf, k);
+                parking.keep_walk_clear(x, z);
+            }
+            s.arrive(at, tick, &mut parking);
         }
     }
 
@@ -838,6 +860,7 @@ impl Server {
         }
         self.pump_joining();
         self.commands();
+        self.land_trips();
         if self.cfg.folds() {
             damage::tell(&self.damage, &mut self.sessions);
         }

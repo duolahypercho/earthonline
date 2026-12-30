@@ -347,6 +347,57 @@ impl Vehicle {
         Self::spawn_chassis(world, spec, pose, offset, half)
     }
 
+    /// A stationary car needs support at both axles. The body must also
+    /// clear the surroundings when the suspension settles under load.
+    pub fn parking_pose(&self, world: &CollisionWorld, datum: DVec3, yaw: f64) -> Option<(DVec3, DQuat)> {
+        let s = &self.spec;
+        let margin = 0.5 * s.length.hypot(s.width);
+        for dx in [-margin, margin] {
+            for dz in [-margin, margin] {
+                if !world.is_resident(datum.x + dx, datum.z + dz) {
+                    return None;
+                }
+            }
+        }
+        let (centre, rot) = s.ground_pose_excluding(world, datum, yaw, Some(self.body));
+        let gap = s.design_gap();
+        let travel = s.suspension_free_length() - gap;
+        // A single wheel on a ledge can be within full suspension travel
+        // yet lose contact as the opposite corner takes the weight.
+        let tolerance = tuning::kerb::GROUND_CONTACT_TOLERANCE_M.min(travel);
+        for (axle, track) in [(s.front_axle_z, s.track_front), (s.rear_axle_z, s.track_rear)] {
+            for side in [-0.5, 0.5] {
+                let tread = datum + rot * DVec3::new(side * track, 0., axle);
+                let hit = world.raycast(tread + DVec3::Y * gap, DVec3::NEG_Y, 2. * gap,
+                    layer::STREET | layer::WORLD, Some(self.body))?;
+                let support = &world.physics.colliders[hit.collider];
+                let floor = support.collision_groups().memberships.contains(layer::STREET)
+                    || support.shape().as_heightfield().is_some();
+                if !floor || (hit.point.y - tread.y).abs() > tolerance
+                    || hit.normal.y < tuning::capsule::MAX_SLOPE_DEGREES.to_radians().cos()
+                    || world.ground.water_column(tread.x, tread.z).is_some_and(|(_, water)| water > hit.point.y)
+                {
+                    return None;
+                }
+            }
+        }
+        // Use the fitted collider, including any offset relative to the body.
+        // A high kerb between the wheels can pass all four probes.
+        let shape = &world.physics.colliders[self.collider];
+        let local = *shape.position_wrt_parent()?;
+        let filter = QueryFilter::default().groups(shape.collision_groups()).exclude_rigid_body(self.body);
+        let drop = travel.min((s.sill_y - tuning::kerb::GROUND_CONTACT_TOLERANCE_M).max(0.));
+        for down in [0., drop] {
+            let at = centre - rot * (DVec3::Y * down);
+            let body = Pose::from_parts(Vector::from_array(at.as_vec3().to_array()),
+                Rotation::from_array(rot.as_quat().to_array()));
+            if world.physics.intersect_shape(body * local, shape.shape(), filter).next().is_some() {
+                return None;
+            }
+        }
+        Some((centre, rot))
+    }
+
     /// Spawn with the chassis collider sized to measured road-datum mesh bounds
     /// `(min, max)` (in scaled metres) so the physical hitbox matches the drawn body.
     pub fn spawn_with_bounds(

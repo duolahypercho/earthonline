@@ -446,6 +446,20 @@ fn friends_share_names_emotes_the_sky_and_a_fast_trip() {
     let fa = a.pred.as_ref().unwrap().player.character.feet();
     let apart = (fa.x - feet.x).hypot(fa.z - feet.z);
     assert!(apart > 0.8 && apart < 12.0, "the two arrive {apart:.2} m apart");
+    let parked = |player: &Player| {
+        let prediction = player.pred.as_ref().unwrap();
+        let car = &prediction.player.vehicles[0];
+        assert_eq!(car.wheels_in_contact(), 4);
+        (car.datum(&prediction.cw), 0.5 * car.spec.length.hypot(car.spec.width))
+    };
+    let (pa, ra) = parked(&a);
+    let (pb, rb) = parked(&b);
+    assert!((pa.x - pb.x).hypot(pa.z - pb.z) > ra + rb, "parked cars overlap at {pa:?} and {pb:?}");
+    for (car, radius) in [(pa, ra), (pb, rb)] {
+        for visitor in [fa, feet] {
+            assert!((car.x - visitor.x).hypot(car.z - visitor.z) > radius + eo_player::tuning::capsule::RADIUS_M);
+        }
+    }
     // The emote ended with the trip, and no input was lost on the way.
     assert_eq!(unpack_anim(e.1.anim).0, Emote::None);
     for player in [&a, &b] {
