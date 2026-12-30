@@ -1609,9 +1609,9 @@
     ],
     "owner": "eo-ui",
     "decision": "conditional",
-    "condition": "The player drives with the HUD enabled.",
-    "reason": "The instrument display follows the active driver and HUD settings.",
-    "test": "native/eo-ui/src/screens/car_hud.rs#the_full_hud_has_both_instruments_in_every_view_and_the_minimal_one_trusts_the_dials"
+    "condition": "The player drives with the HUD enabled. Speed and gear appear only in first person.",
+    "reason": "The full first-person HUD also shows revs. Minimal mode uses the dashboard when present and supplies speed and gear when it is missing. Navigation and warnings remain available in chase view.",
+    "test": "native/eo-ui/src/screens/car_hud.rs#only_the_drivers_view_shows_speed_and_minimal_uses_the_dashboard_when_available"
   },
   {
     "features": [
