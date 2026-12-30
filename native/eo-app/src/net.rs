@@ -1077,6 +1077,29 @@ impl TravelLoad {
     }
 }
 
+fn refusal_message(place: &str, result: TravelResult) -> Option<String> {
+    Some(match result {
+        TravelResult::Accepted => return None,
+        TravelResult::Unknown => "This destination is unavailable".into(),
+        TravelResult::Busy => format!("{place} is busy. Try again"),
+        TravelResult::Cooldown => "Wait a moment before travelling again".into(),
+        TravelResult::Driving => "Leave your car to fast travel".into(),
+    })
+}
+
+fn travel_prompt(
+    load: Option<&TravelLoad>,
+    places: &[Viewpoint],
+    refusal: Option<&(String, Instant)>,
+    now: Instant,
+) -> Option<(String, String)> {
+    if let Some(trip) = load {
+        return trip.loading_hint(places);
+    }
+    let (text, at) = refusal?;
+    (now.saturating_duration_since(*at).as_secs_f64() < 4.0).then(|| (String::new(), text.clone()))
+}
+
 /// Keep a trip open through loading. Only a matching reply releases it.
 /// Save the T key's position so a temporary refusal can be retried.
 #[derive(Default)]
@@ -1287,6 +1310,7 @@ impl NetSession {
             return false;
         }
         let Some(command) = self.pending_trip.request(i, self.next_viewpoint) else { return false };
+        self.travel_note = None;
         self.client.command(command);
         true
     }
@@ -1336,14 +1360,14 @@ impl NetSession {
         if let Some(r) = TravelReply::read(m) {
             self.pending_trip.reply(r.viewpoint, r.result, &mut self.next_viewpoint);
             let name = self.viewpoints.get(r.viewpoint as usize).map(|v| v.name.clone()).unwrap_or_else(|| format!("viewpoint {}", r.viewpoint));
-            if r.result != TravelResult::Accepted {
+            if let Some(reason) = refusal_message(&name, r.result) {
                 if self.travel.as_ref().is_some_and(|t| !t.accepted && t.target.viewpoint == r.viewpoint) {
                     self.travel = None;
                 }
-                self.travel_note = Some((format!("{name}: refused ({:?})", r.result), Instant::now()));
+                self.travel_note = Some((reason, Instant::now()));
                 return;
             }
-            self.travel_note = Some((format!("Travelling to {name}"), Instant::now()));
+            self.travel_note = None;
             self.load_destination(TravelTarget { viewpoint: r.viewpoint, arrival: r.arrival }, true);
         }
     }
@@ -1396,6 +1420,7 @@ impl NetSession {
                 Event::Accepted(a) => {
                     self.pending_trip.cancel(&mut self.next_viewpoint);
                     self.travel = None;
+                    self.travel_note = None;
                     self.region_visit = None;
                     self.own_dents.clear();
                     // Joining: the collision world around the player is built on a thread.
@@ -1888,10 +1913,8 @@ impl NetSession {
     }
 
     pub fn hud(&self) -> (String, String) {
-        if let Some((note, at)) = &self.travel_note {
-            if at.elapsed().as_secs_f64() < 4.0 {
-                return ("Fast travel".to_string(), note.clone());
-            }
+        if let Some((_, text)) = travel_prompt(self.travel.as_ref(), &self.viewpoints, self.travel_note.as_ref(), Instant::now()) {
+            return ("Fast travel".to_string(), text);
         }
         let st = self.client.status();
         let title = match st.phase {
@@ -2797,11 +2820,10 @@ mod window {
             }
             self.interaction.present(&mut selection, g.ui.settings.player.interaction_key(), HOLD_SECONDS);
             if !photo_on && selection.prompt.is_none() && selection.hints.anchor.is_none()
-                && let Some(load) = &s.travel
                 && eo_data::drive_next::on("interaction-hints")
                 && s.client.status().phase == Phase::Connected
             {
-                selection.prompt = load.loading_hint(&s.viewpoints);
+                selection.prompt = travel_prompt(s.travel.as_ref(), &s.viewpoints, s.travel_note.as_ref(), Instant::now());
             }
             g.ui.hud.prompt = selection.prompt;
             g.ui.hud.interaction = selection.hints;
@@ -3517,6 +3539,34 @@ mod net_shots {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn a_busy_arrival_explains_the_retry_without_claiming_an_action_key() {
+        use super::{TravelLoad, TravelResult, TravelTarget, refusal_message, travel_prompt};
+        use std::time::{Duration, Instant};
+
+        let mut places = eo_net::presence::viewpoints().unwrap();
+        places[0].name = "Waterfront".into();
+        let now = Instant::now();
+        assert_eq!(refusal_message("Waterfront", TravelResult::Accepted), None);
+        for (code, text) in [
+            (TravelResult::Busy, "Waterfront is busy. Try again"),
+            (TravelResult::Cooldown, "Wait a moment before travelling again"),
+            (TravelResult::Driving, "Leave your car to fast travel"),
+            (TravelResult::Unknown, "This destination is unavailable"),
+        ] {
+            let notice = (refusal_message("Waterfront", code).unwrap(), now);
+            assert_eq!(travel_prompt(None, &places, Some(&notice), now), Some((String::new(), text.into())));
+            assert_eq!(travel_prompt(None, &places, Some(&notice), now + Duration::from_secs(4)), None);
+
+            let (_, ground) = std::sync::mpsc::channel();
+            let target = TravelTarget { viewpoint: 0, arrival: [0.; 3] };
+            let mut load = TravelLoad { target, ground, accepted: false };
+            assert_eq!(travel_prompt(Some(&load), &places, Some(&notice), now), Some((String::new(), "Loading Waterfront".into())));
+            load.accepted = true;
+            assert!(travel_prompt(Some(&load), &places, Some(&notice), now).is_none());
+        }
+    }
 
     #[test]
     fn travel_hint_names_the_destination_only_while_loading() {
