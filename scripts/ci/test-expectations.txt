@@ -118,10 +118,6 @@ fails      eo-structures  test:integration  joins::full_city_highways_and_bridge
 fails      eo-structures  test:integration  joins::the_joins_rescue_what_they_should_lose_nothing_and_leave_the_street_no_worse  # no carriageway at the Saint Charles Avenue probe
 fails      eo-structures  test:integration  real_data::the_city_meshes_clear_their_crossings_stand_off_paving_and_meet_their_streets  # no structure over the Eisenhower Highway crossing of chain 107
 
-# An open fault on every machine (the owner's choice, 2026-12-28): to be fixed with US plates
-# in the five studio cars, not left.
-fails      eo-agents      test:integration  car_decals::sticker_frames_lie_on_their_bodies  # five studio cars have plates of European size, not 12 x 6 in
-
 # Open faults on the runner that pass on the Mac (the owner's choice, 2026-12-25): to be
 # fixed, not left. The Linux game may really load the station on another layout.
 fails      eo-app         bin:eo-app        station::tests::listed_lamps_once_marks_the_installed_stations_tubes_and_nothing_else  # the station art was built on another layout than this deck's
@@ -323,6 +319,7 @@ needs-gpu  eo-render  test:integration  shader_features::unified_reflect_and_win
 needs-gpu  eo-render  test:integration  shop_lights_gpu::a_crowded_cluster_keeps_its_street_lamps_and_drops_shops
 needs-gpu  eo-render  test:integration  shop_lights_gpu::an_open_shop_lights_the_sidewalk_in_front_of_its_window
 needs-gpu  eo-render  test:integration  shop_lights_gpu::open_shops_are_gathered_and_closed_ones_by_their_security_light
+needs-gpu  eo-render  test:integration  shop_rooms::mirrors_show_the_room_only_inside_the_exposed_glass
 needs-gpu  eo-render  test:integration  shop_rooms::every_trade_draws_a_lit_room_with_things_in_it
 needs-gpu  eo-render  test:integration  shop_rooms::the_rooms_find_the_same_front_as_the_placement
 needs-gpu  eo-render  test:integration  sky::a_street_lamp_lights_the_ground_at_night_only
