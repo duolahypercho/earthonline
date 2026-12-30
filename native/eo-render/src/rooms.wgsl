@@ -530,10 +530,10 @@ fn rw_glass_kind(flags: u32, room: u32, office: bool) -> u32 {
 // A supplied transmittance takes precedence over an inherited reflectance.
 fn rw_local(kind: u32, group: u32, cos_v: f32, world: vec3f, key: u32) -> RwGlass {
     let j = op_at(world, key, vec2u(0u), true);
-    if (j == 0u) { return rw_glass_at(kind, group, cos_v); }
+    if (j == 0u) { return rw_glass_at(kind, group, abs(cos_v)); }
     var g = rw_glass(kind, group);
-    let a = look.lx[j + 2u];
-    let b = look.lx[j + 3u];
+    let a = op_data[j + 2u];
+    let b = op_data[j + 3u];
     if (a.z >= 0.) { g.refl = a.z; }
     if (a.w >= 0.) {
         g.tv = a.w;
@@ -543,7 +543,13 @@ fn rw_local(kind: u32, group: u32, cos_v: f32, world: vec3f, key: u32) -> RwGlas
     g.f0 = g.refl / (2. - g.refl);
     if (b.w >= 0.) { g.dirt = b.w; }
     if (b.x >= 0.) { g.tint = b.xyz; }
-    return rw_angle(g, kind, group, cos_v);
+    g = rw_angle(g, kind, group, abs(cos_v));
+    if (!op_reflects(j, cos_v >= 0.)) {
+        g.inside *= 1. - g.refl;
+        g.refl = 0.;
+        g.f0 = 0.;
+    }
+    return g;
 }
 
 // Which set of glass the building has (glass_settings.rs), 0: everyone's. `fa_ages` holds the buildings'
@@ -3384,7 +3390,7 @@ fn rm_shop_pane(f: SrFront, pos: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, distan
     sr_shop_dusk = look.rooms_env.x;
     sr_shop_hour = select(-1.0, work.w / 3600.0, work.w > 0.0);
     // sf:end
-    sr_mirrors = OP_ON && !r.vacant && (r.fit == 3u || r.fit == 4u || r.fit == 9u);
+    sr_mirrors = OP_DETAIL && !r.vacant && (r.fit == 3u || r.fit == 4u || r.fit == 9u);
     var room = sr_room(ro, vec3<f32>(dir.x, dir.y, into), r, work.y, distance);
     if (sr_mirrors && sr_share > 0.) {
         let delta = sr_point - ro;
@@ -3393,12 +3399,13 @@ fn rm_shop_pane(f: SrFront, pos: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, distan
         var silver = vec3f(0.9);
         var share = sr_share;
         if (row != 0u) {
-            let optics = look.lx[row + 2u];
-            let tint = look.lx[row + 3u].xyz;
+            let optics = op_data[row + 2u];
+            let tint = op_data[row + 3u].xyz;
             if (optics.z >= 0.) { silver = vec3f(optics.z); }
             if (tint.x >= 0.) { silver *= tint; }
             if (optics.x >= 0.) { share *= 1. - optics.x * optics.x; }
         }
+        if (!op_reflects(row, true)) { silver = vec3f(0.); }
         room.day = mix(room.day, sr_return.day * silver, share);
         room.night = mix(room.night, sr_return.night * silver, share);
     }
@@ -3921,7 +3928,7 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
         r = rm_office_floor(pos, tangent, dir, local, size, anchored, plane_hash, distance, env, work);
     } else if (trade) {
 // sf:HYBRID_ROOMS+
-        if (rm_hybrid_active() && !(OP_ON && !front.vacant && (front.fit == 3u || front.fit == 4u || front.fit == 9u))) {
+        if (rm_hybrid_active() && !(OP_DETAIL && !front.vacant && (front.fit == 3u || front.fit == 4u || front.fit == 9u))) {
             r = rm_hybrid_shop_pane(front, pos, dir, distance, env, work);
         } else {
             r = rm_shop_pane(front, pos, n, dir, distance, work);

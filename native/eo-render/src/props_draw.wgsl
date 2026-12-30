@@ -5223,6 +5223,7 @@ fn pr_shade(in: PrOut, front: bool, allow_cut: bool) -> vec4<f32> {
             m.flags |= F_GLASS;
         }
     }
+    op_front = dot(in.normal, v) >= 0.;
     var c = look_light(s, m, v, in.world, n_light, 0u);
 // sf:SOURCE_LIGHTING+
     sky_retroreflector = false;

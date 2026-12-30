@@ -97,9 +97,10 @@ pub(crate) fn start() -> Option<&'static Layer> {
 pub(crate) fn check_optics(scope: &str, name: &str) -> Result<()> {
     if !eo_data::optics::relevant(name) { return Ok(()) }
     if let Some(id) = scope.strip_prefix("object/") {
-        ensure!(eo_render::surface_optics::enabled(), "{scope}: restart with --surface-optics for individual surface settings");
-        let raw = std::env::args().collect::<Vec<_>>();
-        let available = |feature: &str| crate::last_switch_in(&raw, feature) != Some(false);
+        ensure!(eo_render::surface_optics::enabled(), "{scope}: remove --no-surface-optics and restart to use individual surface settings");
+        static ARGS: OnceLock<Vec<String>> = OnceLock::new();
+        let raw = ARGS.get_or_init(|| std::env::args().collect());
+        let available = |feature: &str| crate::last_switch_in(raw, feature) != Some(false);
         match eo_data::optics::target(id)? {
             eo_data::optics::Target::Car { id, .. } => {
                 ensure!(available("car-day-glass") && available("car-materials") && available("agents"), "{scope}: car parts need --car-day-glass, --car-materials and agents");
@@ -132,7 +133,11 @@ pub(crate) fn load(path: &str) -> Result<()> {
                 check_optics(scope, name)?;
             }
         }
-        store()?.set_layer(layer.clone())?;
+        eo_render::surface_optics::check_capacity(&layer)?;
+        let mut settings = store()?;
+        if settings.set_layer(layer.clone())? {
+            eo_render::surface_optics::stage(&settings);
+        }
         Ok(layer)
     };
     let layer = read().with_context(|| format!("--settings-layer {}", path.display()))?;

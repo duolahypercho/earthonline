@@ -82,6 +82,7 @@ pub(super) fn check(values: &Patch, patch: &Patch, catalog: &editor::Catalog) ->
             }
         }
     }
+    eo_render::surface_optics::check_capacity(&next)?;
     s.check_layer(next)
 }
 
@@ -92,7 +93,10 @@ pub(super) fn send(patch: &Patch) {
     let set = || -> Result<bool> {
         let mut s = store()?;
         let next = layer(&s.layer().at.iter().map(|(scope, e)| (format!("{KEY}{scope}"), json!(e))).collect(), patch)?;
-        s.set_layer(next)
+        eo_render::surface_optics::check_capacity(&next)?;
+        let changed = s.set_layer(next)?;
+        if changed { eo_render::surface_optics::stage(&s); }
+        Ok(changed)
     };
     if let Err(e) = set() {
         eprintln!("live settings: {e:#}");
@@ -195,8 +199,10 @@ pub(super) fn features() -> Value {
         "assets": "an asset's id is its earth_assets key, e.g. at.asset/vehicle/sedan {\"car/body.color\":\"#205087\",\"car/body.finish\":\"metallic\"}",
         "surface_optics": {
             "enabled": eo_render::surface_optics::enabled(),
-            "restart": "--surface-optics",
-            "limit": eo_data::optics::LIMIT,
+            "disable_at_launch": "--no-surface-optics",
+            "additional_detail": eo_render::surface_optics::enhanced(),
+            "detail_at_launch": "--surface-optics",
+            "sides": ["both","front","back","none"],
             "profiles": eo_data::optics::GLASS,
             "car_parts": eo_data::optics::PARTS,
             "targets": ["at.object/window/<decimal key>", "at.object/car/<player or player.cars id>/<part>", "at.object/surface/x,y,z/hx,hy,hz"],

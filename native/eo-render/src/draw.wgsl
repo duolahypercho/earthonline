@@ -5196,6 +5196,7 @@ fn shade(in: VOut) -> vec4<f32> {
     // the room behind kit glazing (rooms.wgsl; kit/materials.js: by day
     // the pane's colour mixes to the room's albedo by its share and gives up
     // 70 % of its metalness there, by night the lit room is its emission).
+    op_front = dot(n_in, v) >= 0.;
     let room = (m.flags >> 8u) & 7u;
     // the normal the light takes as the surface's own (a `--facade-glass` pane's: its bow and tilt).
     var glass_canyon = false;
@@ -5287,7 +5288,7 @@ fn shade(in: VOut) -> vec4<f32> {
                     lk_win_f0 = RM_PANE_IGU_F0;
                     lk_pane_clear = true;
                 }
-                var rw_g = rw_local(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v), in.world, op_window);
+                var rw_g = rw_local(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, select(-1., 1., op_front) * abs(dot(n_light, v)), in.world, op_window);
                 if (WO_ON) { rw_g = wo_glass(rw_g, abs(dot(ng_out, v))); }
                 if (RM_REAL_WIN) {
                     // (`--real-windows`) what this kind of glass keeps, and mirrors (glass_types.rs)
@@ -5485,7 +5486,7 @@ fn shade(in: VOut) -> vec4<f32> {
                 if (RM_REAL_WIN) {
                     // (`--real-windows`) the pane as its kind of glass is (glass_types.rs): lit through it,
                     // seen back through it, and mirroring what that glass mirrors
-                    var g = rw_local(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, dot(n_light, v), in.world, op_window);
+                    var g = rw_local(rw_glass_kind(m.flags, room, in.aux.y < 0.0), objects[in.object].lod_group, select(-1., 1., op_front) * abs(dot(n_light, v)), in.world, op_window);
                     if (WO_ON) { g = wo_glass(g, abs(dot(ng_out, v))); }
                     rm_emit = ((r.night - rw_film_rad) * g.inside
                         + rm_ws_day_rad * (ws_scale * g.tv * g.inside / rw_tv_used)) * g.tint + rw_film_rad * g.dirt;

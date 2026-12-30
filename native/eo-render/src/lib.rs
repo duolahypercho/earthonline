@@ -1855,6 +1855,7 @@ impl Renderer {
                 return Err(anyhow!("{what} buffer {b} B exceeds max_buffer_size {}", limits.max_buffer_size));
             }
         }
+        surface_optics::device_capacity(&limits)?;
         if ob_bytes > limits.max_storage_buffer_binding_size as u64 {
             return Err(anyhow!("object table {ob_bytes} B exceeds max_storage_buffer_binding_size"));
         }

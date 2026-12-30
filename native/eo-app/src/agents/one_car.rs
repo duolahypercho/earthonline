@@ -72,7 +72,9 @@ fn edits(s: &LiveRecords) -> anyhow::Result<Vec<(CarName, Shown)>> {
 pub(super) struct OneCar {
     seen: u64,
     edits: Vec<(CarName, Shown)>,
-    optics: Vec<(CarName, String)>,
+    optics: BTreeMap<CarName, String>,
+    by_key: BTreeMap<u64, Vec<String>>,
+    remap: bool,
     /// The player's car's key, and the traffic cars the player took.
     player: Option<u64>,
     taken: BTreeMap<u64, u64>,
@@ -83,17 +85,20 @@ pub(super) struct OneCar {
 
 impl OneCar {
     pub fn publish(&mut self, player: Option<usize>, damage: &CarDamage) {
-        self.player = player.map(|i| PLAYER_KEY | i as u64);
-        if !self.edits.is_empty() || !self.optics.is_empty() {
+        let player = player.map(|i| PLAYER_KEY | i as u64);
+        self.remap |= self.player != player || self.taken != damage.taken;
+        self.player = player;
+        if self.taken != damage.taken {
             self.taken.clone_from(&damage.taken);
         }
     }
 
     /// The keys of the cars with an edit, read again when an edit changed; empty without one.
-    pub fn keys(&mut self) -> Vec<u64> {
+    pub fn watch(&mut self, watched: &mut Vec<u64>) {
         let now = scoped_revision();
         if self.seen != now {
             self.seen = now;
+            self.remap = true;
             self.optics.clear();
             let read = crate::scoped_settings::store().and_then(|s| {
                 if eo_render::surface_optics::enabled() {
@@ -101,9 +106,8 @@ impl OneCar {
                         if !e.values.keys().any(|k| eo_data::optics::relevant(k)) { continue }
                         if let Some((id, _)) = scope.strip_prefix("object/car/").and_then(|id| id.split_once('/'))
                             && let Some(car) = CarName::parse(id)
-                            && !self.optics.iter().any(|(c,_)| *c == car)
                         {
-                            self.optics.push((car, id.to_owned()));
+                            self.optics.entry(car).or_insert_with(|| id.to_owned());
                         }
                     }
                     eo_render::surface_optics::visible_cars(Vec::new());
@@ -113,18 +117,27 @@ impl OneCar {
             self.edits = read.inspect_err(|e| eprintln!("one car's wear: {e:#}")).unwrap_or_default();
             self.rows.clear();
         }
-        self.edits.iter().map(|(car, _)| car).chain(self.optics.iter().map(|(car,_)| car))
-            .filter_map(|car| car.key(self.player, &self.taken)).collect()
+        if !self.remap { return }
+        self.remap = false;
+        self.by_key.clear();
+        for (car, id) in &self.optics {
+            if let Some(key) = car.key(self.player, &self.taken) {
+                self.by_key.entry(key).or_default().push(id.clone());
+            }
+        }
+        watched.clear();
+        watched.extend(self.by_key.keys().copied());
+        watched.extend(self.edits.iter().filter_map(|(car,_)| car.key(self.player, &self.taken)));
+        watched.sort_unstable();
+        watched.dedup();
     }
 
     /// `list` with the edited cars among `found` (key and place in it) marked, and the table's rows
     /// for them; None without an edit.
     pub fn mark(&mut self, list: &[GpuAgent], found: &[(u64, usize)], lib: &Library) -> Option<(&[GpuAgent], &[OwnWear])> {
         if !self.optics.is_empty() {
-            let visible = self.optics.iter().filter_map(|(car, id)| {
-                let key = car.key(self.player, &self.taken)?;
-                let (_, i) = found.iter().find(|(k,i)| *k == key && *i < list.len())?;
-                Some((id.clone(), *i))
+            let visible = found.iter().filter(|(_, i)| *i < list.len()).flat_map(|(key, i)| {
+                self.by_key.get(key).into_iter().flatten().map(move |id| (id.clone(), *i))
             }).collect();
             eo_render::surface_optics::visible_cars(visible);
         }
@@ -169,6 +182,28 @@ mod tests {
         assert!(check("object/car/player", "car/wear.dirt").is_ok() && check("object/car/2a", "car/wear.age").is_ok());
         assert!(check("object/house/2a", "car/wear.dirt").is_err() && check("object/car/taxi", "car/wear.dirt").is_err());
         assert!(check("object/house/2a", "interior/item.x").is_ok() && check("world", "car/wear.dirt").is_ok());
+    }
+
+    #[test]
+    fn optical_watches_follow_the_player_and_a_taken_car() {
+        let mut one = OneCar { seen: scoped_revision(), remap: true, ..Default::default() };
+        one.optics.insert(CarName::Player, "player".into());
+        for key in 1..=4096 {
+            one.optics.insert(CarName::Id(key), name(key));
+        }
+        let mut watched = Vec::new();
+        one.watch(&mut watched);
+        assert_eq!(watched, (1..=4096).collect::<Vec<_>>());
+        let mut damage = CarDamage::default();
+        damage.taken.insert(42, PLAYER_KEY);
+        one.publish(Some(0), &damage);
+        one.watch(&mut watched);
+        assert_eq!(watched.len(), 4096);
+        assert!(watched.binary_search(&42).is_err());
+        assert_eq!(one.by_key[&PLAYER_KEY], ["player", "2a"]);
+        one.publish(None, &damage);
+        one.watch(&mut watched);
+        assert_eq!(one.by_key[&PLAYER_KEY], ["2a"]);
     }
 
     /// An edit marks its own car alone and names its row; without one there is nothing to upload.

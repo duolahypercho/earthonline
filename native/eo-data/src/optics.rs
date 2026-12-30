@@ -14,7 +14,7 @@ pub const GLASS: [&str; 6] = [
 ];
 pub const RECORD: &str = "surface/optics";
 pub const WINDOW: &str = "window/glass";
-pub const LIMIT: usize = 64;
+
 pub const PARTS: [&str; 9] = [
     "left",
     "right",
@@ -119,7 +119,7 @@ pub fn check_scope(scope: &Scope<'_>, name: &str) -> Result<()> {
 
 /// Run before any layer is installed, including saved layers and undo.
 pub(crate) fn validate(layer: &Layer) -> Result<()> {
-    let mut targets = Vec::new();
+    let mut boxes = std::collections::HashSet::new();
     for (text, e) in &layer.at {
         if !e.values.keys().any(|name| relevant(name)) {
             continue;
@@ -130,19 +130,22 @@ pub(crate) fn validate(layer: &Layer) -> Result<()> {
         }
         if let Some((Reach::Object, id)) = scope.of {
             let t = target(id)?;
-            for field in ["tint", "reflect"] {
+            for field in ["tint", "reflect", "sides"] {
                 ensure!(
                     !(e.values.contains_key(&format!("{RECORD}.{field}"))
                         && e.values.contains_key(&format!("{WINDOW}.{field}"))),
                     "{text}: specify {field} in only one optical record"
                 );
             }
-            ensure!(!targets.contains(&t), "{text}: duplicate optical target");
-            targets.push(t);
-            ensure!(
-                targets.len() <= LIMIT,
-                "at most {LIMIT} individual optical overrides can be active"
-            );
+            // Window and car names are already canonical map keys. Numeric box
+            // aliases, including negative zero, must not bypass duplicate detection.
+            if let Target::Surface { center, half } = t {
+                let bits = |v: f32| if v == 0. { 0 } else { v.to_bits() };
+                ensure!(
+                    boxes.insert((center.map(bits), half.map(bits))),
+                    "{text}: duplicate optical target"
+                );
+            }
         }
     }
     Ok(())
@@ -181,11 +184,26 @@ mod tests {
             assert!(s.set_layer(layer(bad)).is_err(), "{bad}");
             assert_eq!(s.layer(), &before);
         }
+        for value in ["both", "front", "back", "none", "outside"] {
+            let own = Layer {
+                at: serde_json::from_value(serde_json::json!({
+                    "object/window/12345": {"window/glass.sides":value},
+                    "object/car/player/left": {"surface/optics.sides":value}
+                }))
+                .unwrap(),
+                ..Default::default()
+            };
+            assert_eq!(s.check_layer(own).is_ok(), value != "outside");
+        }
         let mut many = Layer::default();
-        for key in 1..=LIMIT {
+        for key in 1..=4096 {
             many.at.extend(layer(&format!("object/window/{key}")).at);
         }
+        many.at.extend(layer("object/surface/0,0,0/1,1,1").at);
         s.check_layer(many.clone()).unwrap();
+        let mut alias = many.clone();
+        alias.at.extend(layer("object/surface/-0,0,0/1.0,1,1").at);
+        assert!(s.check_layer(alias).is_err());
         many.at.extend(layer("object/car/player/right").at);
         assert!(s.check_layer(many).is_err());
     }
