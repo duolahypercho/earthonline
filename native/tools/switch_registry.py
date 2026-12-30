@@ -914,8 +914,25 @@ def blame_dates(sites: dict[str, list[dict]]) -> dict[tuple[str, int], tuple[str
     return out
 
 
+def check_editor_backend(launch: dict) -> None:
+    """Check the native socket backend before comparing or writing the shared registry."""
+    unix = os.name == "posix"
+    for name, profile in launch["profiles"].items():
+        if "--play" not in profile.get("arguments", ()):
+            continue
+        resolved = profile["resolved"]
+        for key in ("live-editor", "hot-reload"):
+            if resolved.get(key) is not unix:
+                raise SystemExit(f"launch.profiles.{name}.resolved.{key} expected {unix}, got {resolved.get(key)!r}")
+            # The checked-in registry uses the Unix values. Raw requests, including
+            # inspect and the live game, always report the actual native values.
+            resolved[key] = True
+
+
 def run_census(eo_app: CensusSource, names: list[str]) -> dict:
-    return census_request(eo_app, "\n".join(names) + "\n")
+    census = census_request(eo_app, "\n".join(names) + "\n")
+    check_editor_backend(census["launch"])
+    return census
 
 
 def census_request(eo_app: CensusSource, request: str, *, cwd: Path | None = None) -> dict:
@@ -948,6 +965,7 @@ def check_package_profiles(binary: Path) -> None:
     # An empty name list asks the game to resolve every fresh profile without
     # starting a renderer, a network connection or an optional service.
     actual = census_request(binary, "", cwd=binary.parent)["launch"]
+    check_editor_backend(actual)
 
     def check(want, got, path):
         if isinstance(want, dict) and isinstance(got, dict):

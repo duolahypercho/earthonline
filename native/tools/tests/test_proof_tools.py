@@ -109,6 +109,50 @@ class SwitchRegistry(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "aliases"):
                     registry.check_package_profiles(binary)
 
+    def test_editor_socket_is_platform_specific_but_every_profile_stays_exact(self):
+        from unittest import mock
+        import copy
+
+        data = json.loads((registry.OUT_DIR / "switches.json").read_text(encoding="utf-8"))["launch"]
+        play = {"play", "low", "medium", "high", "hyper", "shared", "trial"}
+        self.assertEqual(set(data["profiles"]), play | {"bare", "capture", "connected", "title"})
+        self.assertEqual({n for n, p in data["profiles"].items() if "--play" in p["arguments"]}, play)
+        keys = ("live-editor", "hot-reload")
+        binary = ROOT / "eo-app"
+        for backend in ("nt", "posix"):
+            host = copy.deepcopy(data)
+            for name in play:
+                for key in keys:
+                    self.assertIs(data["profiles"][name]["resolved"][key], True)
+                    host["profiles"][name]["resolved"][key] = backend == "posix"
+
+            def request(*args, **kwargs):
+                return {"launch": copy.deepcopy(host)}
+
+            with mock.patch.object(registry, "os") as platform, \
+                 mock.patch.object(registry, "census_request", side_effect=request):
+                platform.name = backend
+                registry.check_package_profiles(binary)
+                self.assertEqual(registry.run_census(binary, [])["launch"], data)
+                for name in sorted(play):
+                    resolved = host["profiles"][name]["resolved"]
+                    for key in keys:
+                        correct = resolved.pop(key)
+                        for invalid in (None, not correct, int(correct)):
+                            if invalid is not None:
+                                resolved[key] = invalid
+                            with self.subTest(backend=backend, name=name, key=key, value=invalid):
+                                with self.assertRaisesRegex(SystemExit, f"{name}.*{key}"):
+                                    registry.check_package_profiles(binary)
+                        resolved[key] = correct
+                host["profiles"]["bare"]["resolved"]["hot-reload"] = False
+                with self.assertRaisesRegex(SystemExit, "bare.*hot-reload"):
+                    registry.check_package_profiles(binary)
+                del host["profiles"]["bare"]["resolved"]["hot-reload"]
+                host["profiles"]["play"]["resolved"]["car-own-drive"] = False
+                with self.assertRaisesRegex(SystemExit, "play.*car-own-drive"):
+                    registry.check_package_profiles(binary)
+
     def test_release_parser_test_uses_a_private_request_and_fails_on_missing_output(self):
         from unittest import mock
         import subprocess

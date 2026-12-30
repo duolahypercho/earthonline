@@ -433,7 +433,17 @@ mod tests {
             }
         }
         let _guard = crate::house_furnishings::house_plan_guard();
-        let launch = activation::profiles().unwrap();
+        let mut launch = activation::profiles().unwrap();
+        // Validate the socket backend before comparing with the portable registry.
+        // Raw launch reports still describe the current platform.
+        for (name, profile) in launch["profiles"].as_object_mut().unwrap() {
+            if profile["arguments"].as_array().unwrap().iter().any(|arg| arg == "--play") {
+                for key in ["live-editor", "hot-reload"] {
+                    assert_eq!(profile["resolved"][key], cfg!(unix), "{name}.{key}");
+                    profile["resolved"][key] = Value::Bool(true);
+                }
+            }
+        }
         for (key, value) in launch.as_object().unwrap() {
             if reg["launch"][key] != *value {
                 wrong.push(format!("launch {key} differs from the fresh mode parsers"));

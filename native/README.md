@@ -1279,6 +1279,12 @@ parser's verdict or a play-look default differs from the recorded one.
 holds, and which of them its census lists as read by nothing. It says what
 the registry records, not that a switch's code ran.
 
+The seven play profiles use the local editor socket on macOS and Linux.
+Windows has no editor socket, so both `live-editor` and `hot-reload` resolve
+to false there. The package and parser checks require both values to match
+the host before comparing all 11 profiles with the shared Unix registry.
+The game's launch report always shows the values for its own platform.
+
 Run `python3 tools/switch_registry.py inspect -- --play` to inspect a
 launch without loading a city. The tool uses the shared engine's offline
 census command. Standalone builds also accept
