@@ -1,5 +1,6 @@
 """Exercise the engine's release workflow with local Git and a stand-in GPU."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -156,6 +157,372 @@ class Release(unittest.TestCase):
         self.assertEqual(marker.read_text(), "paused")
         self.assertEqual(json.loads((report / "inputs.json").read_text())["commits"][str(self.repo)],
                          self.git("rev-parse", "HEAD"))
+
+    def test_captures_use_the_recorded_plan_even_when_the_original_changes(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        original = self.root / "camera route.json"
+        for task in ("--shots", "--clip"):
+            old = b'[{"name":"door"}]'
+            original.write_bytes(old)
+            report = self.root / task[2:]
+            args = [task, str(original), "--play-look"]
+
+            def game(cmd, **kwargs):
+                original.write_bytes(b'[]')
+                self.assertEqual(cmd[-2:], ["--out", report])
+                plan = Path(cmd[cmd.index(task) + 1])
+                self.assertEqual(plan.read_bytes(), old)
+                inputs = json.loads((report / "inputs.json").read_text())
+                self.assertEqual(inputs["args"], args)
+                self.assertEqual(inputs["camera"]["sha256"], hashlib.sha256(old).hexdigest())
+                self.assertEqual(report / inputs["camera"]["path"], plan)
+                return 0
+
+            with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                    patch.object(subprocess, "call", side_effect=game):
+                self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), 0)
+                self.assertEqual(args[1], str(original))
+        for invalid in (["--clip", "a", "--bench"], ["--shots", "a", "--clip", "b"],
+                        ["--clip", "a", "--clip", "b"]):
+            with self.assertRaisesRegex(ValueError, "single release check"):
+                proof.mode(invalid)
+
+    def test_player_bench_is_one_offscreen_route_with_its_own_verdict(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        args = ["--play", "--bench", "--segments", "car_access,boat_board", "--capture"]
+        report = self.root / "player"
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                patch.object(subprocess, "call", return_value=7) as launch:
+            self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), 7)
+        self.assertEqual(launch.call_args.args[0][2:], [*args, "--out", report])
+        self.assertNotIn("EO_LIVE", launch.call_args.kwargs["env"])
+        inputs = json.loads((report / "inputs.json").read_text())
+        self.assertEqual(inputs["args"], args)
+        self.assertEqual(inputs["commits"][str(self.repo)], self.git("rev-parse", "HEAD"))
+        for extra in (["--play"], ["--bench"], ["--shots", "a"], ["--switch-report"],
+                      ["--clip", "a"], ["--out", "other"], ["--out=other"]):
+            with self.assertRaises(ValueError):
+                proof.mode(args + extra)
+        for kw in ({"settings": self.repo / "settings.json"}, {"against": ["--bench"]}):
+            with self.assertRaises(ValueError):
+                proof.execute(self.home, wrapper, self.repo, self.root / "unused", args, **kw)
+        self.assertFalse((self.root / "unused").exists())
+
+    def test_network_run_uses_only_the_local_offscreen_mode(self):
+        args = ["--connect", "local", "--net-bench", "--bots", "4"]
+        self.assertEqual(proof.mode(args), proof.NET_BENCH)
+        for extra in (["--play"], ["--bench"], ["--net-capture"], ["--net-shots", "a"],
+                      ["--out", "elsewhere"], ["--switch-report"], ["--connect", "elsewhere"],
+                      ["--connect=elsewhere"], ["--net-bench"], ["--pair-before", "elsewhere"]):
+            with self.assertRaises(ValueError):
+                proof.mode(args + extra)
+        for other in (["--connect", "elsewhere", "--net-bench"], ["--net-bench"], ["--connect", "local"]):
+            with self.assertRaises(ValueError):
+                proof.mode(other)
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                patch.object(subprocess, "call", side_effect=[7, 0]) as launch:
+            report = self.root / "client"
+            self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), 7)
+            self.assertEqual(launch.call_args.args[0][2:], [*args, "--out", report])
+            self.assertNotIn("EO_LIVE", launch.call_args.kwargs["env"])
+            with self.assertRaisesRegex(ValueError, "snapshots"):
+                proof.execute(self.home, wrapper, self.repo, self.root / "empty", args)
+
+    def test_network_proof_checks_both_legs_and_both_engine_verdicts(self):
+        row = dict(median=0.2, p95=0.3, max=0.5, n=76)
+        result = dict(frames=100, frames_walking=33, frames_driving=67, snapshots=83,
+                      net_main_thread_ms=row, frame_total_ms=row, net_verdict="PASS", frame_verdict="PASS")
+        def check(**changes):
+            release.save_json(self.root / "net-client-bench.json", dict(result, **changes))
+            proof.check_network(self.root)
+        check()
+        for missing in result:
+            with self.assertRaises(ValueError):
+                check(**{missing: None})
+        for bad in [dict(frames=120), dict(snapshots=False), dict(frames_driving=0), dict(frames_walking=0),
+                    dict(frame_total_ms=dict(row, n=50)), dict(net_main_thread_ms=dict(row, n=0)),
+                    dict(net_main_thread_ms=dict(row, p95=-1)), dict(frame_total_ms=dict(row, max=0.1))]:
+            with self.assertRaises(ValueError):
+                check(**bad)
+        for key in ("net_verdict", "frame_verdict"):
+            with self.assertRaisesRegex(ValueError, "Budget exceeded"):
+                check(**{key: "FAIL"})
+
+    def test_player_routes_must_cover_exactly_the_recorded_selection(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        args = ["--play", "--bench", "--segments", "car_access, boat_board"]
+        car = {"name": "car_access", "frames": 40, "frames_feet_under_ground": 0}
+        boat = dict(car, name="boat_board")
+        for num, rows in enumerate([None, [], [car], [boat, boat], [boat, car, dict(car, name="swim_cove")],
+                                    [boat, dict(car, frames=0)], [boat, dict(car, frames=True)],
+                                    [boat, dict(car, frames_feet_under_ground=1)], [boat, car]]):
+            folder = self.root / str(num)
+
+            def run(*_args, **_kwargs):
+                if rows is not None:
+                    (folder / "play.json").write_text(json.dumps({"segments": rows}))
+                return 0
+
+            with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                    patch.object(subprocess, "call", side_effect=run):
+                if rows == [boat, car]:
+                    self.assertEqual(proof.execute(self.home, wrapper, self.repo, folder, args), 0)
+                else:
+                    with self.assertRaisesRegex(ValueError, "player route"):
+                        proof.execute(self.home, wrapper, self.repo, folder, args)
+
+    def test_tap_route_proves_input_rates_in_place_of_frames(self):
+        args = ["--play", "--bench", "--segments", "jump_taps"]
+        row = {"name": "jump_taps", "frames_feet_under_ground": 0}
+        for verdicts in [[], ["PASS", "FAIL"], ["PASS", "PASS"]]:
+            row["rates"] = [{"verdict": v} for v in verdicts]
+            (self.root / "play.json").write_text(json.dumps({"segments": [row]}))
+            if verdicts == ["PASS", "PASS"]:
+                proof.check_player_routes(args, self.root)
+                with self.assertRaisesRegex(ValueError, "player route"):
+                    proof.check_player_routes(args + ["--segments", "jump_taps"], self.root)
+            else:
+                with self.assertRaisesRegex(ValueError, "player route"):
+                    proof.check_player_routes(args, self.root)
+
+    def test_scene_cards_use_the_built_in_route_and_one_output_directory(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        report = self.root / "cards"
+        args = ["--scene-cards", "--play-look", "--width", "2560", "--height", "1440"]
+        with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                patch.object(subprocess, "call", return_value=0) as launch:
+            self.assertEqual(proof.execute(self.home, wrapper, self.repo, report, args), 0)
+        self.assertEqual(launch.call_args.args[0][2:], [*args, "--out", report])
+        inputs = json.loads((report / "inputs.json").read_text())
+        self.assertEqual(inputs["args"], args)
+        self.assertNotIn("camera", inputs)
+        self.assertEqual(proof.mode(["--scale-card", "--play-look"]), "--scale-card")
+        for extra in (["--shots", "route.json"], ["--clip", "route.json"], ["--scale-card"],
+                      ["--scene-cards"], ["--bench"], ["--out", "elsewhere"]):
+            with self.assertRaisesRegex(ValueError, "single release check"):
+                proof.mode(args + extra)
+
+    def test_capture_detects_edits_to_its_recorded_copy_before_launch(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        report = self.root / "proof"
+        def edit(root):
+            (report / "capture/clip.json").write_text("other")
+        with patch.object(proof, "build", side_effect=edit), patch.object(subprocess, "call") as game:
+            with self.assertRaisesRegex(ValueError, "camera plan changed"):
+                proof.execute(self.home, wrapper, self.repo, report, ["--clip", "input"])
+            game.assert_not_called()
+
+    def test_play_report_reads_only_the_private_renderer_and_requires_a_frame(self):
+        live = self.root / "private"
+        env = dict(os.environ, EO_LIVE_DIR=str(live))
+        renderer = {"activation": {"tested": {"resolved": True}}}
+        def run(text):
+            cmd = [sys.executable, "-I", "-c", f"print({text!r})"]
+            with (self.root / "result.log").open("w") as out:
+                return proof.play_report(cmd, self.root, env, out, self.root)
+
+        with patch.object(proof.game, "request", return_value={
+                "revision": "test", "rendering": renderer, "unrelated": "private"}) as ask:
+            with self.assertRaisesRegex(ValueError, "No playable frame"):
+                run("waiting for Earth live READY")
+            ask.assert_not_called()
+            self.assertEqual(run("Earth live READY\nEarth live READY"), 0)
+            self.assertEqual(ask.call_count, 2)
+            actor = ask.call_args_list[0].args[1]
+            # The game's Live::touch accepts precisely 32 ASCII hex digits.
+            self.assertRegex(actor, r"^[a-f0-9]{32}\Z")
+            for call, name in zip(ask.call_args_list, ("earth_features", "earth_status")):
+                self.assertEqual(call.args, (live, actor, name, {}))
+                self.assertEqual(json.loads((self.root / f"{name}.json").read_text()),
+                                 {"revision": "test", "rendering": renderer})
+            self.assertEqual(run("Earth live READY"), 0)
+            self.assertNotEqual(actor, ask.call_args.args[1])
+            ask.return_value = {"rendering": {}}
+            with self.assertRaisesRegex(ValueError, "did not report a renderer"):
+                run("Earth live READY")
+            for failed in ("agents: renderer failed:", "props: renderer failed:", "Earth live proof failed:"):
+                ask.return_value = {"revision": "test", "rendering": renderer}
+                with self.assertRaisesRegex(ValueError, "renderer startup failed"):
+                    run(f"Earth live READY\n{failed} Validation Error")
+
+    def test_play_keeps_streaming_and_resident_readings_separate(self):
+        def reply(frame, props):
+            stream = {"props": {"enabled": True, "settled": props}}
+            return {"revision": "scene", "presented_revision": "scene", "presented_frame": frame,
+                    "rendering": {"city_stream": stream}, "camera": "private"}
+
+        stopped = Mock()
+        stopped.wait.return_value = False
+        incoming = [reply(1, False), reply(3, False), reply(150, True), reply(153, True)]
+        with patch.object(proof.game, "request", side_effect=incoming) as ask:
+            proof.inspect_play(self.root / "private", self.root, stopped, 16)
+            self.assertEqual(ask.call_count, 4)
+            self.assertEqual(len({c.args[1] for c in ask.call_args_list}), 1)
+            stopped.wait.assert_called_once()
+        for file, frame in [("startup/earth_features", 1), ("startup/earth_status", 3),
+                            ("earth_features", 150), ("earth_status", 153)]:
+            row = json.loads((self.root / f"{file}.json").read_text())
+            self.assertEqual(row["presented_frame"], frame)
+            self.assertNotIn("camera", row)
+        with patch.object(proof.game, "request", return_value=reply(160, True)) as ask:
+            proof.inspect_play(self.root / "private", self.root, stopped, 16)
+            self.assertEqual(ask.call_count, 2)
+            stopped.wait.assert_called_once()
+
+    def test_play_pairs_survey_and_status_on_one_presented_frame(self):
+        hello = {"paired_renderer_status": True, "revision": "previous", "rendering": {"unrelated": True}}
+        def reply(frame, settled):
+            return dict(revision="a-3", presented_revision="a-3", presented_frame=frame,
+                        rendering={"city_stream": dict(presented_frame=frame, props=dict(enabled=True, settled=settled))},
+                        feature_rendering={"activation": {"revision": "a-3"}}, camera="private")
+        stopped = Mock()
+        stopped.wait.return_value = False
+        with patch.object(proof.game, "request", side_effect=[hello, reply(8, False), reply(222, True)]) as ask:
+            proof.inspect_play(self.root / "private", self.root, stopped, 16)
+            self.assertEqual([c.args[2:] for c in ask.call_args_list], [
+                ("earth_features", {}), ("earth_status", {"include_features": True}),
+                ("earth_status", {"include_features": True})])
+        for path, frame in [(self.root / "startup", 8), (self.root, 222)]:
+            for name, key in [("earth_features", "feature_rendering"), ("earth_status", "rendering")]:
+                row = json.loads((path / f"{name}.json").read_text())
+                self.assertEqual(row["presented_frame"], frame)
+                self.assertEqual(row["presented_revision"], "a-3")
+                self.assertEqual(row["rendering"], reply(frame, frame == 222)[key])
+                self.assertNotIn("camera", row)
+
+    @staticmethod
+    def clock_replies():
+        def sample(rev, frame, settled):
+            stream = dict(presented_frame=frame, props=dict(enabled=True, settled=settled))
+            return dict(revision=rev, presented_revision=rev, presented_frame=frame,
+                        rendering=dict(city_stream=stream), feature_rendering={"activation": {"revision": rev}})
+        events = [dict(id=i, actor="game", kind="external", fields=["hour"]) for i in (1, 2, 3)]
+        return [dict(paired_renderer_status=True), sample("abc-1", 12, False), sample("abc-2", 125, True),
+                dict(revision="abc-3", gap=False, events=events, next=3)]
+
+    def test_play_allows_verified_hour_progress_only_between_paired_samples(self):
+        stopped = Mock()
+        stopped.wait.return_value = False
+        with patch.object(proof.game, "request", side_effect=self.clock_replies()) as ask:
+            proof.inspect_play(self.root, self.root, stopped, 16, allow_clock=True)
+        self.assertEqual(ask.call_args.args[2:], ("earth_events", {"after": 0}))
+        self.assertEqual(len({c.args[1] for c in ask.call_args_list}), 1)
+        self.assertEqual(json.loads((self.root / "clock.json").read_text()),
+                         dict(first="abc-1", last="abc-2", verified_through=3, automatic_hour_updates=1))
+        for folder, rev, frame in [(self.root / "startup", "abc-1", 12), (self.root, "abc-2", 125)]:
+            for name in ("earth_features", "earth_status"):
+                row = json.loads((folder / f"{name}.json").read_text())
+                self.assertEqual((row["revision"], row["presented_revision"], row["presented_frame"]),
+                                 (rev, rev, frame))
+
+    def test_play_report_keeps_the_fixed_clock_strict(self):
+        env = dict(os.environ, EO_LIVE_DIR=str(self.root / "private"), EO_LIVE_TEST_SECONDS="16")
+        cmd = [sys.executable, "-I", "-c", "print('Earth live READY')"]
+        for flags, allowed in [([], True), (["--no-smooth-time"], False)]:
+            with patch.object(proof, "inspect_play") as inspect, (self.root / "result.log").open("w") as out:
+                self.assertEqual(proof.play_report(cmd + flags, self.root, env, out, self.root), 0)
+                inspect.assert_called_once()
+                self.assertIs(inspect.call_args.kwargs["allow_clock"], allowed)
+
+    def test_play_fixed_clock_rejects_even_verified_hour_progress(self):
+        stopped = Mock()
+        stopped.wait.return_value = False
+        with patch.object(proof.game, "request", side_effect=self.clock_replies()):
+            with self.assertRaisesRegex(ValueError, "changed scene revision"):
+                proof.inspect_play(self.root, self.root, stopped, 16, allow_clock=False)
+        self.assertFalse((self.root / "clock.json").exists())
+        self.assertFalse((self.root / "earth_status.json").exists())
+
+    def test_clock_proof_rejects_edits_relaunches_gaps_and_unpaired_samples(self):
+        _, first, last, log = self.clock_replies()
+        first["same_frame"] = last["same_frame"] = True
+        def reject(a=first, b=last, history=log):
+            with patch.object(proof.game, "request", return_value=history):
+                with self.assertRaisesRegex(ValueError, "changed scene revision"):
+                    proof.clock_history(self.root, "test", a, b)
+        reject(a=dict(first, same_frame=False))
+        reject(b=dict(last, same_frame=False))
+        reject(b=dict(last, presented_frame=12))
+        for rev in ("def-2", "abc-1", "abc-0", "abc-02", "abc", "other"):
+            reject(b=dict(last, revision=rev))
+        for change in [dict(revision="def-3"), dict(gap=True), dict(gap=0), dict(next=4),
+                       dict(next=True), dict(events=None), dict(events=log["events"][1:]),
+                       dict(next=1, revision="abc-1", events=log["events"][:1])]:
+            reject(history=dict(log, **change))
+        for index in range(3):
+            for change in [dict(actor="editor"), dict(kind="apply"), dict(id=True),
+                           dict(id=0), dict(id=4), dict(fields=["hour", "fog"]), dict(fields=[])]:
+                events = log["events"].copy()
+                events[index] = dict(events[index], **change)
+                reject(history=dict(log, events=events))
+
+    def test_paired_sample_checks_the_requested_agent_pipeline(self):
+        activation = dict(revision="a-3", features={"agents": {"resolved": True}})
+        reply = dict(revision="a-3", presented_revision="a-3", presented_frame=4,
+                     rendering={"agents": {"pipeline": "full"}},
+                     feature_rendering={"agents": {"pipeline": "full"}, "activation": activation})
+        with patch.object(proof.game, "request", return_value=reply):
+            self.assertEqual(proof.paired_sample(self.root, "test")["earth_status"]["presented_frame"], 4)
+            for view in ("rendering", "feature_rendering"):
+                for bad in (None, {"pipeline": "compact"}):
+                    reply[view]["agents"] = bad
+                    with self.assertRaisesRegex(ValueError, "full agent renderer"):
+                        proof.paired_sample(self.root, "test")
+                reply[view]["agents"] = {"pipeline": "full"}
+            activation["features"]["agents"]["resolved"] = False
+            reply["rendering"]["agents"] = reply["feature_rendering"]["agents"] = None
+            self.assertIsNone(proof.paired_sample(self.root, "test")["earth_status"]["rendering"]["agents"])
+
+    def test_paired_sample_never_falls_back_on_missing_or_stale_data(self):
+        hello = {"paired_renderer_status": True, "rendering": {"gpu": True}, "revision": "a-1"}
+        good = dict(revision="a-1", presented_revision="a-1", presented_frame=2,
+                    rendering={"city_stream": {"presented_frame": 2}},
+                    feature_rendering={"activation": {"revision": "a-1"}})
+        for change in [dict(presented_revision="a-2"), dict(presented_frame=True), dict(presented_frame=0),
+                       dict(rendering={"city_stream": {"presented_frame": 1}}), dict(feature_rendering=None),
+                       dict(feature_rendering={"activation": {"revision": "a-2"}}), dict(rendering={})]:
+            with patch.object(proof.game, "request", side_effect=[hello, dict(good, **change)]):
+                with self.assertRaises(ValueError):
+                    proof.inspect_play(self.root, self.root, Mock(), 16)
+                self.assertFalse((self.root / "earth_status.json").exists())
+
+    def test_play_rejects_a_stale_frame_or_two_different_revisions(self):
+        a = {"revision": "a", "presented_revision": "a", "rendering": {"gpu": True}}
+        for b in [dict(a, presented_revision="b"), dict(a, revision="b", presented_revision="b")]:
+            with patch.object(proof.game, "request", side_effect=[a, b]):
+                with self.assertRaisesRegex(ValueError, "presented revision"):
+                    proof.inspect_play(self.root, self.root, Mock(), 16)
+                self.assertFalse((self.root / "earth_features.json").exists())
+
+    def test_play_cannot_relabel_another_scene_as_finished_streaming(self):
+        first = {"revision": "first", "rendering": {"city_stream": {"props": {"enabled": True}}}}
+        later = dict(first, revision="later")
+        stopped = Mock()
+        stopped.wait.return_value = False
+        with patch.object(proof.game, "request", side_effect=[first, first, later, later]):
+            with self.assertRaisesRegex(ValueError, "changed scene revision"):
+                proof.inspect_play(self.root, self.root, stopped, 16)
+            self.assertTrue((self.root / "startup/earth_status.json").exists())
+            self.assertFalse((self.root / "earth_status.json").exists())
 
     def test_manual_proof_rejects_local_edits_drift_and_missing_frames(self):
         self.make_repo()

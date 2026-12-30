@@ -142,6 +142,7 @@ class Result:
     output: str = ""
     alone: str = ""  # a flaky test's result when it ran again alone
     peak_mib: float | None = None  # the process's largest memory while this test ran
+    oom_kills: int = 0  # cgroup kills during an isolated test, including its children
 
 
 @dataclass
@@ -155,6 +156,7 @@ class Run:
     peak_mib: float | None = None
     threads: int | None = None
     oom: bool = False
+    oom_kills: int = 0
 
 
 def read_expectations(path: Path) -> tuple[list[Expect], dict[tuple[str, str], int], list[Expect]]:
@@ -255,8 +257,13 @@ def build(cargo_args: list[str], native: Path) -> tuple[list[Binary], float, boo
     return binaries, time.monotonic() - t0, built_all
 
 
-def test_env(b: Binary) -> dict[str, str]:
+def test_env(b: Binary, *, city_scale: bool = False) -> dict[str, str]:
     env = dict(os.environ)
+    if city_scale and sys.platform == "linux" and env.get("GITHUB_ACTIONS") == "true":
+        # A single city fixture can exhaust a 13.3 GiB job even when run
+        # alone. Return allocations >= 128 KiB to Linux sooner and cap
+        # glibc arenas at two. Keep the build and ordinary tests unchanged.
+        env.update(MALLOC_ARENA_MAX="2", MALLOC_MMAP_THRESHOLD_="131072", MALLOC_TRIM_THRESHOLD_="131072")
     # Stable libtest reads RUSTC_BOOTSTRAP at run time to accept its JSON
     # output; the binaries were built without it.
     env["RUSTC_BOOTSTRAP"] = "1"
@@ -357,10 +364,10 @@ def rss_mib(pid: int) -> float | None:
     return None
 
 
-def spawn(cmd: list[str], b: Binary) -> subprocess.Popen:
+def spawn(cmd: list[str], b: Binary, *, city_scale: bool = False) -> subprocess.Popen:
     for attempt in range(SPAWN_TRIES):
         try:
-            return subprocess.Popen(cmd, cwd=b.cwd, env=test_env(b), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            return subprocess.Popen(cmd, cwd=b.cwd, env=test_env(b, city_scale=city_scale), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     start_new_session=True, preexec_fn=killable)
         except OSError as e:
             if e.errno != errno.ENOMEM or attempt + 1 == SPAWN_TRIES:
@@ -370,7 +377,8 @@ def spawn(cmd: list[str], b: Binary) -> subprocess.Popen:
     raise AssertionError("unreachable")
 
 
-def run_binary(b: Binary, timeout: float, threads: int | None, names: list[str] | None = None, label: str = "") -> Run:
+def run_binary(b: Binary, timeout: float, threads: int | None, names: list[str] | None = None,
+               label: str = "", *, city_scale: bool = False) -> Run:
     cmd = [b.exe, "-Z", "unstable-options", "--format", "json", "--report-time"]
     if threads:
         cmd += ["--test-threads", str(threads)]
@@ -382,7 +390,7 @@ def run_binary(b: Binary, timeout: float, threads: int | None, names: list[str] 
     ooms = oom_kills()
     started: dict[str, float] = {}
     peaks: dict[str, float] = {}
-    proc = spawn(cmd, b)
+    proc = spawn(cmd, b, city_scale=city_scale)
     t0 = time.monotonic()
     assert proc.stdout is not None
     deadline = t0 + timeout
@@ -417,6 +425,8 @@ def run_binary(b: Binary, timeout: float, threads: int | None, names: list[str] 
     if timed_out:
         os.killpg(proc.pid, signal.SIGKILL)
         run.note = f"killed after {timeout:.0f} s"
+    sel.close()
+    proc.stdout.close()
     # wait4 gives this binary's own peak memory (KiB on Linux, bytes on macOS).
     _, status, usage = os.wait4(proc.pid, 0)
     proc.returncode = run.exit_code = os.waitstatus_to_exitcode(status)
@@ -426,15 +436,38 @@ def run_binary(b: Binary, timeout: float, threads: int | None, names: list[str] 
     run.seconds = time.monotonic() - t0
     for name, at in started.items():
         run.tests.append(Result(b, name, "hung", time.monotonic() - at, "still running when the binary ended", peak_mib=peaks.get(name)))
-    if run.exit_code and run.exit_code < 0 and not timed_out:
+    killed = run.exit_code < 0 and not timed_out
+    if killed:
         run.note = f"ended by signal {-run.exit_code}"
+    if killed or city_scale:
         after = oom_kills()
         if ooms is not None and after is not None and after > ooms:
-            run.oom = True
-            run.note += " (out of memory: the kernel killed it at the cgroup's limit)"
+            run.oom_kills = after - ooms
+            run.oom = killed
+            run.note = (run.note + f" (out of memory, cgroup kill count {run.oom_kills})").strip()
             print(f"    cgroup memory: {memory_stat()}", flush=True)
     print(f"    {b.key}: {run.seconds:.1f} s, peak {run.peak_mib:.0f} MiB{', ' + run.note if run.note else ''}", flush=True)
     return run
+
+
+def run_city_test(run: Run, name: str, timeout: float) -> None:
+    """Keep one result even if the test's child dies before it can report."""
+    b = run.binary
+    one = run_binary(b, min(timeout, ALONE_TIMEOUT_S), 1, [name], label=" city-scale, alone", city_scale=True)
+    run.seconds += one.seconds
+    run.peak_mib = max(run.peak_mib or 0.0, one.peak_mib or 0.0)
+    if not one.suite_seen or len(one.tests) != 1 or one.tests[0].name != name:
+        message = f"no exact result for {name} ({one.note or f'exit {one.exit_code}'})"
+        result = Result(b, name, "failed", one.seconds, message, peak_mib=one.peak_mib)
+    else:
+        result = one.tests[0]
+        if one.exit_code and result.status == "ok":
+            result.status = "failed"
+            result.output = f"test process exited with status {one.exit_code} after reporting success"
+    result.oom_kills = one.oom_kills
+    if one.oom_kills:
+        result.status = "failed"
+    run.tests.append(result)
 
 
 def handle_line(line: str, run: Run, started: dict[str, float], peaks: dict[str, float]) -> None:
@@ -520,7 +553,11 @@ def check(runs: list[Run], expects: list[Expect], mine: set[tuple[str, str, str]
             key = (b.package, b.target, t.name)
             seen.add(key)
             e = by_key.get(key)
-            if t.status == "ignored":
+            if t.oom_kills:
+                counts["unexpected"] += 1
+                problems.append(f"{b.key} {t.name}: out of memory during the isolated run "
+                                f"(cgroup kill count {t.oom_kills}). {first_panic(t.output)}".strip())
+            elif t.status == "ignored":
                 counts["ignored"] += 1
             elif t.status == "ok":
                 counts["passed"] += 1
@@ -608,7 +645,7 @@ def summary_md(title, runs, skipped, problems, notes, counts, build_s, run_s, ex
 def run_record(r: Run) -> dict:
     return {"package": r.binary.package, "target": r.binary.target, "seconds": r.seconds, "exit_code": r.exit_code,
             "peak_mib": r.peak_mib, "threads": r.threads, "note": r.note,
-            "tests": [{"name": t.name, "status": t.status, "seconds": t.seconds, "peak_mib": t.peak_mib,
+            "tests": [{"name": t.name, "status": t.status, "seconds": t.seconds, "peak_mib": t.peak_mib, "oom_kills": t.oom_kills,
                        "message": first_panic(t.output) if t.status != "ok" else "", "alone": t.alone} for t in r.tests]}
 
 
@@ -803,14 +840,7 @@ def main() -> int:
             if run.oom:
                 finish_after_kill(run, group, args.timeout)
         for nm in alone:
-            # A city-scale test in its own process: its memory is its own.
-            one = run_binary(b, min(args.timeout, ALONE_TIMEOUT_S), 1, [nm], label=" city-scale, alone")
-            run.tests += one.tests
-            run.seconds += one.seconds
-            run.peak_mib = max(run.peak_mib or 0.0, one.peak_mib or 0.0)
-            if not one.suite_seen:
-                run.tests = [x for x in run.tests if x.name != nm]
-                run.tests.append(Result(b, nm, "failed", one.seconds, f"its process ended without a result ({one.note or f'exit {one.exit_code}'})", peak_mib=one.peak_mib))
+            run_city_test(run, nm, args.timeout)
         for r in run.tests:
             if r.status in ("failed", "hung") and (b.package, b.target, r.name) in flaky:
                 again = run_binary(b, args.timeout, 1, [r.name], label=f" {r.name} alone")
