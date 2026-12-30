@@ -911,3 +911,68 @@ fn returning_to_a_parked_car_replays_the_first_impact_after_reconnecting() {
     assert!(owner.vehicles[0].datum(&sw).distance(parked) > 1.);
     assert!(hit, "the replay never hit the wall");
 }
+
+#[test]
+fn a_fresh_driving_join_replays_the_first_wall_contact() {
+    use eo_net::proto::Accept;
+    use eo_player::vehicle::{VehicleConfig, VehicleModel};
+
+    let g = game();
+    let tiles = SharedTiles::start(g.ground.clone(), g.buildings.clone(), 2);
+    let [x, z, yaw] = eo_server::ServerConfig::default().default_spawn;
+    for model in [VehicleModel::Hatchback, VehicleModel::EmeraldLuxe, VehicleModel::MetroSport] {
+        let config = VehicleConfig { model, cargo_kg: 0, occupants_kg: 80 };
+        let mut world = CollisionWorld::fed(g.ground.clone(), g.buildings.clone(), tiles.clone());
+        let (mut server, car_spawns) = eo_net::game::spawn_configured_player(&mut world, x, z, yaw, true, config);
+        let start = server.state(&world);
+        assert_eq!(start.driving, Some(0));
+        let mut state = Vec::new();
+        write_player_state(&start, &mut state);
+        let mut bytes = Vec::new();
+        Accept {
+            connection: 1, player_id: 1, resume_key: 2, tick_hz: 60, snapshot_hz: 20,
+            server_tick: 0, input_seq: 0, weather: Default::default(), state, car_spawns,
+            resumed: false, folds: false,
+        }.write(&mut bytes);
+        let (_, mut packet) = eo_net::proto::peek(&bytes).unwrap();
+        let accepted = Accept::read(&mut packet).unwrap();
+        let (mut client, mut local) = g.join_player(&accepted).unwrap();
+        assert_eq!(client.state(&local), start);
+        for tick in 1..=60 {
+            let input = NetInput::default();
+            step_player(&mut server, &mut world, &input);
+            step_player(&mut client, &mut local, &input);
+            assert_eq!(client.state(&local), server.state(&world), "{model:?}, tick {tick}");
+        }
+    }
+}
+
+#[test]
+fn a_join_uses_the_packet_if_a_settled_car_does_not_match() {
+    let g = game();
+    let [x, z, yaw] = eo_server::ServerConfig::default().default_spawn;
+    let mut original = g.collision_world(1);
+    let (player, car_spawns) = spawn_player(&mut original, x, z, yaw, true);
+    let mut state = player.state(&original);
+    state.vehicles[0].linvel[0] += 1.0;
+    let mut bytes = Vec::new();
+    write_player_state(&state, &mut bytes);
+    for resumed in [false, true] {
+        let mut expected = g.collision_world(2);
+        eo_net::game::fold_cars(&mut expected);
+        let mut reference = rebuild_player(&mut expected, &state, &car_spawns);
+        let a = eo_net::proto::Accept {
+            connection: 1, player_id: 1, resume_key: 2, tick_hz: 60, snapshot_hz: 20,
+            server_tick: 0, input_seq: 0, weather: Default::default(), state: bytes.clone(),
+            car_spawns: car_spawns.clone(), resumed, folds: true,
+        };
+        let (mut client, mut local) = g.join_player(&a).unwrap();
+        assert_eq!(client.state(&local), state);
+        for tick in 1..=30 {
+            let input = NetInput::default();
+            step_player(&mut reference, &mut expected, &input);
+            step_player(&mut client, &mut local, &input);
+            assert_eq!(client.state(&local), reference.state(&expected), "resume {resumed}, tick {tick}");
+        }
+    }
+}

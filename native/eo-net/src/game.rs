@@ -113,6 +113,40 @@ impl GameWorld {
         cw.lockstep = true;
         cw
     }
+
+    /// Construct the prediction world from the server's acceptance packet.
+    pub fn join_player(&self, accepted: &crate::proto::Accept) -> Result<(Player, CollisionWorld)> {
+        let state = crate::wire::read_player_state(&accepted.state)?;
+        let fresh = || {
+            let mut world = self.collision_world(2);
+            if accepted.folds {
+                fold_cars(&mut world);
+            }
+            world
+        };
+        // A car that starts against a wall has contacts from settling its
+        // suspension. They affect the next impulse but are not in the packet.
+        // Reproduce them only for a fresh driving start that matches exactly.
+        if !accepted.resumed && accepted.input_seq == 0 && state.ticks == SETTLE_STEPS
+            && state.driving == Some(0)
+            && let ([spawn], [car]) = (&accepted.car_spawns[..], &state.vehicles[..])
+        {
+            let [x, z, yaw] = spawn.map(f64::from);
+            let [px, _, pz] = state.character.position;
+            if yaw.is_finite() && (x - px).hypot(z - pz) < pworld::LOAD_RADIUS_M {
+                let mut trial = fresh();
+                let (player, _) = spawn_configured_player(&mut trial, x, z, yaw, true, car.config);
+                if player.state(&trial) == state {
+                    return Ok((player, trial));
+                }
+            }
+        }
+        // Coordinates on the wire can round. A mismatch must leave no
+        // contacts, damage or tiles from the trial in the restored world.
+        let mut world = fresh();
+        let player = rebuild_player(&mut world, &state, &accepted.car_spawns);
+        Ok((player, world))
+    }
 }
 
 /// How long after a crash has settled its dents count for the car, on a server and its clients
@@ -288,6 +322,8 @@ pub fn car_spawn(x: f64, z: f64, yaw: f64, driving: bool) -> [f64; 3] {
     if driving { [x, z, yaw] } else { [x - yaw.cos() * 4.0, z + yaw.sin() * 4.0, yaw] }
 }
 
+const SETTLE_STEPS: u64 = 30;
+
 /// Spawn a player standing at (x, z) facing `yaw` with a car beside it, or
 /// sitting in it (`driving`). Loads the collision tiles around it first.
 pub fn spawn_player(cw: &mut CollisionWorld, x: f64, z: f64, yaw: f64, driving: bool) -> (Player, Vec<[f32; 3]>) {
@@ -304,7 +340,7 @@ pub fn spawn_configured_player(cw: &mut CollisionWorld, x: f64, z: f64, yaw: f64
     player.spawn_vehicle(cw, c[0], c[1], c[2]);
     if driving {
         // Settle the car on its springs, then get in.
-        for _ in 0..30 {
+        for _ in 0..SETTLE_STEPS {
             player.fixed_step(cw, &eo_player::StepInput::default());
         }
         player.try_enter(cw);

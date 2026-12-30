@@ -47,7 +47,7 @@ use crate::{Args, World, load_world};
 use anyhow::{Result, anyhow};
 use eo_agents::remote::{RemoteBody, RemoteInput, emote_family};
 use eo_net::client::{ClientConfig, Event, NetClient, Phase};
-use eo_net::game::{GameWorld, rebuild_player};
+use eo_net::game::GameWorld;
 use eo_net::presence::{Emote, SkyClock, SkySmoother, Viewpoint, flag, unpack_anim};
 use eo_net::proto::{TravelReply, TravelResult, TravelTarget, msg, read_roster};
 use eo_net::link::Conditions;
@@ -1396,12 +1396,7 @@ impl NetSession {
                         .name("eo-net-join".into())
                         .spawn(move || {
                             let r = (|| -> Result<(Player, CollisionWorld, u32, eo_net::weather::WeatherEpoch)> {
-                                let s = read_player_state(&a.state).map_err(|e| anyhow!("{e}"))?;
-                                let mut cw = game.collision_world(2);
-                                if a.folds {
-                                    eo_net::game::fold_cars(&mut cw);
-                                }
-                                let p = rebuild_player(&mut cw, &s, &a.car_spawns);
+                                let (p, cw) = game.join_player(&a)?;
                                 Ok((p, cw, a.input_seq, a.weather))
                             })();
                             let _ = tx.send(r);

@@ -7,11 +7,10 @@
 
 use crate::{Server, ServerConfig};
 use eo_net::client::{ClientConfig, Event, NetClient, Phase};
-use eo_net::game::{GameWorld, rebuild_player};
+use eo_net::game::GameWorld;
 use eo_net::link::Conditions;
 use eo_net::predict::Predictor;
 use eo_net::proto::SpawnHint;
-use eo_net::wire::read_player_state;
 use eo_player::{Mode, StepInput};
 use glam::DVec3;
 use serde_json::json;
@@ -192,12 +191,7 @@ pub fn run_with_config(game: &Arc<GameWorld>, source: &Arc<eo_sim::native::Nativ
             match ev {
                 Event::Accepted(a) => {
                     // Joining: build the local physics world (a loading step, not a frame).
-                    let state = read_player_state(&a.state)?;
-                    let mut cw = game.collision_world(2);
-                    if a.folds {
-                        eo_net::game::fold_cars(&mut cw);
-                    }
-                    let player = rebuild_player(&mut cw, &state, &a.car_spawns);
+                    let (player, cw) = game.join_player(&a)?;
                     script = Some(Script::new(route.clone(), [a.car_spawns[0][0] as f64, a.car_spawns[0][1] as f64]));
                     pred = Some(Predictor::with_weather(player, cw, a.input_seq, a.weather));
                     connect_ms = t_connect.elapsed().as_secs_f64() * 1e3;
