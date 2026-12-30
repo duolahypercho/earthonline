@@ -1005,7 +1005,11 @@ fn a_switchback_junction_has_a_face_between_the_road_and_the_lower_bank() {
         for p in &mut section.positions {
             p.swap(1, 2);
         }
-        for (x, y, z) in [(1361.51, 52.09, 2204.88), (1361.94, 51.94, 2204.51)] {
+        for (x, y, z) in [
+            (1361.51, 52.09, 2204.88), (1361.94, 51.94, 2204.51),
+            // Follow the exposed edge until the bank reaches the road.
+            (1362.42, 51.85, 2204.09), (1362.72, 52.125, 2203.84), (1363.2, 52.38, 2203.44),
+        ] {
             let hits = section.layers.iter().enumerate()
                 .filter(|(_, layer)| **layer == Layer::CurbFace)
                 .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(&section, t, x, y))

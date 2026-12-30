@@ -2170,6 +2170,20 @@ impl StreetWorld {
                 edge_layer[q] == Some(Layer::Carriageway)
                     && drop > rise && drop <= self.o.verge_max_drop && !kerb_at[q].is_finite()
             };
+            // At the tip of a bank the opposite vertex can be snapped from
+            // under the paving. Recover the road height at that final point.
+            let road_top = |q: usize| {
+                let [x, y, z] = pos[q];
+                let h = match edge_layer[q] {
+                    Some(Layer::Carriageway) => edge_ph[q],
+                    None if was_under[q] && !under[q] => {
+                        let (h, Layer::Carriageway) = self.low_paving_layer(x, z)? else { return None };
+                        h
+                    }
+                    _ => return None,
+                };
+                (h > y && h - y <= self.o.verge_max_drop && !kerb_at[q].is_finite()).then_some(h)
+            };
             for j in 0..ncell {
                 for i in 0..ncell {
                     let cell = j * ncell + i;
@@ -2179,12 +2193,13 @@ impl StreetWorld {
                             if !junctions.is_empty() {
                                 for k in 0..3 {
                                     let [a, b, c] = [0, 1, 2].map(|r| ids[(k + r) % 3]);
-                                    if !exposed(a) || !exposed(b) {
+                                    if !exposed(a) && !exposed(b) {
                                         continue;
                                     }
                                     let mid = |q: usize| (pos[a][q] + pos[b][q]) * 0.5;
                                     if junctions.iter().any(|h| inside_convex(h, mid(0), mid(2), NODE_CAP_MARGIN_M))
-                                        && let Some(face) = self.junction_face([pos[a], pos[b], pos[c]], [edge_ph[a], edge_ph[b]])
+                                        && let (Some(ha), Some(hb)) = (road_top(a), road_top(b))
+                                        && let Some(face) = self.junction_face([pos[a], pos[b], pos[c]], [ha, hb])
                                     {
                                         verge_faces.push(face);
                                     }
