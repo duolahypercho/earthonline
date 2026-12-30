@@ -271,7 +271,7 @@ impl Session {
         // A preview can warm up the client immediately. The walking space
         // can still be occupied before landing, even on a warm trip.
         if tick == destination.requested {
-            self.conn.send_reliable(proto::TravelTarget { viewpoint, arrival: at.map(|v| v as f32) }.write());
+            self.conn.send_reliable_twice(proto::TravelTarget { viewpoint, arrival: at.map(|v| v as f32) }.write());
         }
         if !self.cw.prefetch_arrival(DVec3::new(at[0], 0., at[1])) {
             return;
@@ -818,7 +818,7 @@ impl Server {
                 let [x, z, _] = self.viewpoints[viewpoint as usize].arrival(&self.gf, k);
                 parking.keep_walk_clear(x, z);
             }
-            s.conn.send_reliable_twice(TravelReply {
+            s.conn.send_before_payload(TravelReply {
                 result: TravelResult::Accepted, viewpoint, arrival: at.map(|v| v as f32), tick,
             }.write());
             s.arrive(at, tick, &mut parking);
@@ -1313,7 +1313,13 @@ impl Server {
             let you = net_id(CLASS_PLAYER, s.player_id);
             grid.query(s.pos.x, s.pos.z, &radii, |id| s.rep.holds(id), &mut desired, Some(you));
             let own = Own { ack_input: s.last_seq, check: check_of(s.last_seq, &s.player, &s.cw) };
-            let correction = if s.client_applied != s.corr_id { s.correction.clone() } else { None };
+            // Never send a new position ahead of the ordered confirmation.
+            // The rest of the snapshot still reaches a player who is loading.
+            let correction = if s.client_applied != s.corr_id && s.conn.payload_ready() {
+                s.correction.clone()
+            } else {
+                None
+            };
             let (echo_ms, hold_ms) = s.ping_echo.map(|(e, at)| (e, at.elapsed().as_millis().min(65535) as u16)).unwrap_or((0, 0));
             let header = SnapHeader { tick, sim_time, own, correction, you, echo_ms, hold_ms, sky, ..Default::default() };
             let (body, st) = s.rep.build(header, &desired, budget);

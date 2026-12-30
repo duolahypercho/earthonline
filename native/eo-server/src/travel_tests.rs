@@ -274,3 +274,105 @@ fn a_parked_vehicle_diverts_the_request_and_a_late_car_prevents_landing() {
     assert_eq!(s.stats.arrivals, 0);
     assert!(s.online && !s.travelling() && s.last_travel.is_none());
 }
+
+fn travel_packet(server: &mut Server) -> Vec<u8> {
+    let mut packet = Vec::new();
+    server.sessions[0].conn.begin_packet(&mut packet);
+    packet
+}
+
+fn ack_reliable(server: &mut Server, peer: &mut Connection) {
+    let mut packet = Vec::new();
+    peer.begin_packet(&mut packet);
+    server.sessions[0].conn.receive(&mut ByteReader::new(&packet)).unwrap().unwrap();
+}
+
+// Read the actual snapshot and its ordered messages even if the car state
+// spans several packets. This client does not acknowledge snapshot baselines.
+fn travel_snapshot(server: &mut Server, socket: &std::net::UdpSocket, peer: &mut Connection)
+    -> (Vec<Vec<u8>>, Option<eo_net::snapshot::Correction>)
+{
+    server.replicate(true);
+    let mut body = Vec::new();
+    let mut messages = Vec::new();
+    let mut buffer = [0; 2048];
+    let mut next = 0;
+    loop {
+        let (n, _) = socket.recv_from(&mut buffer).unwrap();
+        let (kind, mut packet) = proto::peek(&buffer[..n]).unwrap();
+        if kind != proto::Kind::Snapshot { continue; }
+        assert_eq!(packet.u64().unwrap(), server.sessions[0].connection);
+        let (_, mut batch) = peer.receive(&mut packet).unwrap().unwrap();
+        messages.append(&mut batch);
+        let seq = packet.u32().unwrap();
+        assert_eq!(packet.u8().unwrap(), next);
+        let total = packet.u8().unwrap();
+        body.extend_from_slice(packet.rest());
+        next += 1;
+        if next == total {
+            let decoded = eo_net::snapshot::Store::default().decode(&body).unwrap();
+            assert_eq!(decoded.header.seq, seq);
+            return (messages, decoded.header.correction.clone());
+        }
+    }
+}
+
+#[test]
+fn a_lost_destination_cannot_let_the_position_overtake_travel_confirmation() {
+    let (mut server, sockets) = arrival_group(1, 12.);
+    let mut peer = Connection::new();
+    server.sessions[0].inbox.push(vec![proto::msg::TRAVEL, 0, 0]);
+    server.commands();
+    let (_, at, due) = server.sessions[0].travel.unwrap();
+    let first = travel_packet(&mut server);
+    let _missing = travel_packet(&mut server);
+    server.tick = due;
+    server.land_trips();
+    let (mut messages, early) = travel_snapshot(&mut server, &sockets[0], &mut peer);
+    assert!(early.is_none(), "the destination has not been acknowledged");
+    assert!(server.sessions[0].correction.is_some());
+    messages.extend(peer.receive(&mut ByteReader::new(&first)).unwrap().unwrap().1);
+    ack_reliable(&mut server, &mut peer);
+    server.tick += 1;
+    let (later, landed) = travel_snapshot(&mut server, &sockets[0], &mut peer);
+    messages.extend(later);
+    let events: Vec<_> = messages.iter().filter_map(|m| {
+        if let Some(target) = proto::TravelTarget::read(m) {
+            assert_eq!(target.arrival, at.map(|v| v as f32));
+            return Some("preview");
+        }
+        let reply = TravelReply::read(m)?;
+        assert_eq!(reply.result, TravelResult::Accepted);
+        assert_eq!(reply.arrival, at.map(|v| v as f32));
+        Some("accepted")
+    }).collect();
+    assert_eq!(events, ["preview", "accepted"]);
+    assert_eq!(landed.unwrap().id, server.sessions[0].corr_id);
+}
+
+#[test]
+fn a_landing_still_includes_its_reply_after_two_packets_are_lost() {
+    let (mut server, sockets) = arrival_group(1, 12.);
+    let mut peer = Connection::new();
+    server.sessions[0].inbox.push(vec![proto::msg::TRAVEL, 0, 0]);
+    server.commands();
+    let (_, at, due) = server.sessions[0].travel.unwrap();
+    let first = travel_packet(&mut server);
+    peer.receive(&mut ByteReader::new(&first)).unwrap().unwrap();
+    ack_reliable(&mut server, &mut peer);
+    assert_eq!(server.sessions[0].conn.reliable_pending(), 0);
+    server.tick = due;
+    server.land_trips();
+    let lost = [travel_packet(&mut server), travel_packet(&mut server)];
+    let (messages, landed) = travel_snapshot(&mut server, &sockets[0], &mut peer);
+    assert_eq!(landed.unwrap().id, server.sessions[0].corr_id);
+    let replies: Vec<_> = messages.iter().filter_map(|m| TravelReply::read(m)).collect();
+    assert_eq!(replies, [TravelReply {
+        viewpoint: 0, arrival: at.map(|v| v as f32), result: TravelResult::Accepted, tick: due,
+    }]);
+    for data in lost.iter().rev() {
+        assert!(peer.receive(&mut ByteReader::new(data)).unwrap().unwrap().1.is_empty());
+    }
+    ack_reliable(&mut server, &mut peer);
+    assert_eq!(server.sessions[0].conn.reliable_pending(), 0);
+}
