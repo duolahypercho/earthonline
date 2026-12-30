@@ -6905,6 +6905,19 @@ fn agent_fs(in: AgOut /* CAR_WEAR_IN */) -> @location(0) vec4<f32> {
     return ag_shade(in);
 }
 
+// The glass list is grouped by mesh. Only completely covered fragments
+// can occlude other meshes before the transparent colour pass. Reuse the
+// colour shader's coverage, including cutouts, pane identities and UVs.
+@fragment
+fn agent_film_depth(in: AgOut /* CAR_WEAR_IN */) -> @location(0) vec4f {
+    // CAR_WEAR_FS
+    let c = ag_shade(in);
+    if (op_pane_row == 0u || ((u32(op_load(op_pane_row + 1u).w) >> 3u) & 255u) != 255u) {
+        discard;
+    }
+    return c;
+}
+
 // (`agent_solid`) The depth of the solid part (its colour is not written).
 @fragment
 fn agent_fs_depth() -> @location(0) vec4<f32> {
