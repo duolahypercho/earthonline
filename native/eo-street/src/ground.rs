@@ -293,13 +293,15 @@ pub struct OverlayGrid {
     /// this tile draws: their tops' triangles and their kerb faces (each with
     /// its outward direction).
     pub island_tris: Vec<[[f64; 3]; 3]>,
+    /// Open ground clipped to graded verge edges. Rendering and height queries use the same faces.
+    verge_tris: Vec<[[f64; 3]; 3]>,
     pub island_faces: Vec<([[f64; 3]; 4], [f64; 2])>,
 }
 
 impl crate::tile_cache::HeapBytes for OverlayGrid {
     fn heap_bytes(&self) -> usize {
         use crate::tile_cache::vec_bytes;
-        std::mem::size_of::<Self>() + vec_bytes(&self.pos) + vec_bytes(&self.nrm) + vec_bytes(&self.drawn) + vec_bytes(&self.kerb) + vec_bytes(&self.plaza_stitch) + vec_bytes(&self.island_tris) + vec_bytes(&self.island_faces)
+        std::mem::size_of::<Self>() + vec_bytes(&self.pos) + vec_bytes(&self.nrm) + vec_bytes(&self.drawn) + vec_bytes(&self.kerb) + vec_bytes(&self.plaza_stitch) + vec_bytes(&self.island_tris) + vec_bytes(&self.verge_tris) + vec_bytes(&self.island_faces)
     }
 }
 
@@ -933,6 +935,96 @@ impl StreetWorld {
             }
         }
         best
+    }
+
+    fn cuts_paving(&self, px: f64, py: f64, pz: f64) -> bool {
+        let hs = self.paved_heights(px, pz);
+        if hs.is_empty() {
+            return false;
+        }
+        let p_hi = hs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let p_lo = hs.iter().copied().fold(f64::INFINITY, f64::min);
+        py > p_hi + 0.01 || (p_hi - p_lo > 1.0 && py > p_lo + 0.05 && py < p_hi - 0.05)
+    }
+
+    // A chord between two snapped corners can pass above the actual verge in
+    // between. Subtract the paved footprint and keep just the open ground.
+    fn close_verge_gap(&self, key: (i32, i32), tri: [[f64; 3]; 3], out: &mut Vec<[[f64; 3]; 3]>) {
+        use eo_streetscape::geom2d::{bbox, bboxes_overlap, poly_difference, triangulate_polygon};
+        let ring = tri.map(|[x, _, z]| [x, z]);
+        let bounds = bbox(&ring);
+        // Clip against the walkable triangles used by the paving height queries.
+        let s = self.surface_tile(key);
+        let cell = |p: [f64; 2]| [0, 1].map(|i| ((p[i] - s.origin[i]) / s.cell).floor() as isize);
+        let [x0, z0] = cell(bounds.0);
+        let [x1, z1] = cell(bounds.1);
+        if x0 < 0 || z0 < 0 || x1 >= s.n as isize || z1 >= s.n as isize {
+            return;
+        }
+        let mut ids = Vec::new();
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                ids.extend_from_slice(&s.grid[z as usize * s.n + x as usize]);
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let clips: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let f = &s.tris[id as usize];
+                let p = [0, 3, 6].map(|k| [f[k] as f64, f[k + 2] as f64]);
+                bboxes_overlap(bounds, bbox(&p), 0.).then(|| p.to_vec())
+            })
+            .collect();
+        if clips.is_empty() {
+            return;
+        }
+        let lift = |[x, z]: [f64; 2]| {
+            if self.cut_floor(x, z).is_some() || self.shore_pressed(x, z) || self.buildings.contains(x, z) {
+                return None;
+            }
+            let y = tri_height(&tri, x, z)?;
+            // At the foot of a kerb both the kerb and the graded soil can share
+            // an edge. Keep the lower soil contact without lifting the old plane.
+            let mut h = self.low_paving(x, z).unwrap_or(y);
+            for (layer, surface) in s.hits_at(x, z) {
+                if layer == Layer::Verge && (surface - y).abs() <= self.o.verge_max_drop {
+                    h = h.min(surface);
+                }
+            }
+            if (h - y).abs() > self.o.verge_max_drop {
+                return None;
+            }
+            let height = h.min(y);
+            (height.is_finite() && height >= self.carpet_y(x, z)).then_some([x, height, z])
+        };
+        for shape in poly_difference(&ring, &clips) {
+            let (points, faces) = triangulate_polygon(&shape.outer, &shape.holes);
+            for f in faces {
+                let [Some(a), Some(b), Some(c)] = f.map(|i| lift(points[i])) else {
+                    continue;
+                };
+                let area = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+                if area.abs() < MIN_TRI_AREA2 {
+                    continue;
+                }
+                let span = a[1].max(b[1]).max(c[1]) - a[1].min(b[1]).min(c[1]);
+                if self.o.underpass_bridge_fix && span > 1.5 {
+                    continue;
+                }
+                let pokes = GAP_SAMPLES.iter().any(|bc| {
+                    let at = |k: usize| bc[0] * a[k] + bc[1] * b[k] + bc[2] * c[k];
+                    if self.o.underpass_bridge_fix && span > 0.6 && self.cuts_paving(at(0), at(1), at(2)) {
+                        return true;
+                    }
+                    self.low_paving(at(0), at(2)).is_some_and(|p| at(1) > p + 0.005)
+                });
+                if !pokes {
+                    out.push([a, b, c]);
+                }
+            }
+        }
     }
 
     fn build_overlay_grid(&self, key: (i32, i32)) -> Option<OverlayGrid> {
@@ -1756,9 +1848,11 @@ impl StreetWorld {
         for (p, l) in pos.iter_mut().zip(&lower) {
             p[1] -= l;
         }
+        let graded_bends = blend && self.has_switchback_candidate_tile(key);
         // the triangles that may be drawn: none of their vertices under the
         // paving (or a gap's), not folded
         let mut drawable = vec![[false; 2]; gcell * gcell];
+        let mut verge_tris = Vec::new();
         let mut nacc = vec![[0.0f64; 3]; ge * ge];
         for j in 0..gcell {
             for i in 0..gcell {
@@ -1776,6 +1870,22 @@ impl StreetWorld {
                     if u[0] * v[2] - u[2] * v[0] > -MIN_TRI_AREA2 {
                         continue;
                     }
+                    let close_gap = |out: &mut Vec<_>| {
+                        let r = R as usize;
+                        // The margin contributes to normals only. Its neighbour owns the face.
+                        if graded_bends && (r..r + side - 1).contains(&i) && (r..r + side - 1).contains(&j) {
+                            let ids = tri.map(|(a, b)| b * ge + a);
+                            if ids.iter().any(|&k| edge_layer[k] == Some(Layer::Verge))
+                                && ids.iter().filter(|&&k| edge_ph[k].is_finite()).count() >= 2
+                                && !ids.iter().any(|&k| under[k] || kerb_at[k].is_finite())
+                                && [p0, p1, p2]
+                                    .iter()
+                                    .any(|p| p[1] - self.carpet_y(p[0], p[2]) > SHOW_M)
+                            {
+                                self.close_verge_gap(key, [p0, p1, p2], out);
+                            }
+                        }
+                    };
                     // Suppress overlay triangles bridging vertically across a retained drop
                     // between parallel grade-separated roads (sawtooth grass teeth across
                     // retaining walls / frontage edges).
@@ -1787,22 +1897,23 @@ impl StreetWorld {
                             was_under[idx] || edge_ph[idx].is_finite() || kerb_at[idx].is_finite()
                         });
                         if y_max - y_min > 1.5 && near_paving {
+                            // A verge can end against a kerb on a different grade.
+                            // Keep only pieces outside the paving that pass the same drop test.
+                            if tri
+                                .iter()
+                                .all(|&(a, b)| matches!(edge_layer[b * ge + a], None | Some(Layer::Verge | Layer::CurbTop)))
+                            {
+                                close_gap(&mut verge_tris);
+                            }
                             continue;
                         }
                         if y_max - y_min > 0.6 && near_paving {
                             let cuts_paving = GAP_SAMPLES.iter().any(|bc| {
-                                let px = bc[0] * p0[0] + bc[1] * p1[0] + bc[2] * p2[0];
-                                let py = bc[0] * p0[1] + bc[1] * p1[1] + bc[2] * p2[1];
-                                let pz = bc[0] * p0[2] + bc[1] * p1[2] + bc[2] * p2[2];
-                                let hs = self.paved_heights(px, pz);
-                                if hs.is_empty() {
-                                    return false;
-                                }
-                                let p_hi = hs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                                let p_lo = hs.iter().copied().fold(f64::INFINITY, f64::min);
-                                py > p_hi + 0.01 || (p_hi - p_lo > 1.0 && py > p_lo + 0.05 && py < p_hi - 0.05)
+                                let at = |k: usize| bc[0] * p0[k] + bc[1] * p1[k] + bc[2] * p2[k];
+                                self.cuts_paving(at(0), at(1), at(2))
                             });
                             if cuts_paving {
+                                close_gap(&mut verge_tris);
                                 continue;
                             }
                         }
@@ -1829,6 +1940,7 @@ impl StreetWorld {
                             self.low_paving(px, pz).is_some_and(|p| py > p + tol)
                         });
                         if pokes {
+                            close_gap(&mut verge_tris);
                             continue;
                         }
                     }
@@ -1967,7 +2079,7 @@ impl StreetWorld {
                 cut[k] = self.cut_floor(p[0], p[2]).is_some();
             }
         }
-        if !any && island_tris.is_empty() {
+        if !any && island_tris.is_empty() && verge_tris.is_empty() {
             return None;
         }
         let ncell = side - 1;
@@ -1997,6 +2109,7 @@ impl StreetWorld {
             kerb,
             plaza_stitch: out_plaza,
             island_tris,
+            verge_tris,
             island_faces,
         })
     }
@@ -2127,12 +2240,12 @@ impl StreetWorld {
     /// The street ground as `ground_overlay` draws it at (x, z) (`overlay_grid`),
     /// None where the terrain tiles draw the ground (or the street ground is off).
     pub fn overlay_height(&self, x: f64, z: f64) -> Option<f64> {
-        // a traced island's top (its owner tile, or a neighbour's)
+        // Clipped ground and island tops may extend into a neighbouring tile.
         let k0 = crate::tile_key(x, z);
         for dj in -1..=1 {
             for di in -1..=1 {
                 let Some(g) = self.overlay_grid((k0.0 + di, k0.1 + dj)) else { continue };
-                for t in &g.island_tris {
+                for t in g.island_tris.iter().chain(&g.verge_tris) {
                     if let Some(y) = tri_height(t, x, z) {
                         return Some(y);
                     }
@@ -2276,8 +2389,8 @@ impl StreetWorld {
                 }
             }
         }
-        // the traced islands: their tops (the lattice's winding) and kerb faces
-        for t in &g.island_tris {
+        // Clipped ground and island tops use the lattice winding, followed by island kerbs.
+        for t in g.island_tris.iter().chain(&g.verge_tris) {
             let (u, v) = ([t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]], [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]]);
             let mut nr = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
             if nr[1] < 0.0 {

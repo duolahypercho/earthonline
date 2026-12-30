@@ -715,6 +715,29 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
     // And verify Vermont St z = 2176.0 cross-tile continuity < 5 mm!
     let v_top = w_on.drawn_mesh((10, 16));
     let v_bot = w_on.drawn_mesh((10, 17));
+    // Where a snapped chord crosses the verge, the soil used to disappear down to
+    // the terrain under the street. Test both sides of the tile boundary and the
+    // kerb at the lower bend. A second layer or an invisible floor also fails.
+    for (mesh, x, z) in [
+        (&v_top, 1355.933, 2164.422),
+        (&v_top, 1357.796, 2175.040),
+        (&v_bot, 1358.133, 2176.613),
+        (&v_bot, 1361.469, 2185.329),
+        (&v_bot, 1361.966, 2186.666),
+        (&v_bot, 1364.808, 2197.730),
+        (&v_bot, 1366.304, 2197.137),
+        (&v_bot, 1359.898, 2199.162),
+    ] {
+        let faces: Vec<_> = mesh.layers.iter().enumerate()
+            .filter(|(_, layer)| **layer == Layer::Ground)
+            .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(mesh, t, x, z))
+            .collect();
+        assert_eq!(faces.len(), 1, "expected one ground surface at ({x}, {z}), got {faces:?}");
+        let ground = w_on.ground_at(x, z);
+        assert_eq!(ground.class, eo_street::GroundClass::StreetGround, "at ({x}, {z})");
+        assert!((faces[0] - ground.y).abs() < 0.001, "contact disagrees with soil at ({x}, {z})");
+        assert!(ground.y > w_on.carpet_y(x, z), "exposed buried terrain at ({x}, {z})");
+    }
     let v_seam_pts = |m: &eo_street::TileMesh, sk: SurfaceKind| -> Vec<[f32; 3]> {
         m.positions
             .iter()
