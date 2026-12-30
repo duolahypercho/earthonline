@@ -5377,7 +5377,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:MICRO_SHADOW+
     lk_mat_ao = 1.0; // (`--micro-shadow`) the next surface sets its own
 // sf:end
-    op_face_light = (direct_s + indirect_s) * (1. - lk_fog_out);
+    if (op_pane_row != 0u) {
+        op_face_light = (direct_s + indirect_s) * (1. - lk_fog_out);
+    }
     // RT_GI_HOOK
     return vec4<f32>(lit, alpha);
 }

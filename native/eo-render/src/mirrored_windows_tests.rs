@@ -63,6 +63,23 @@ fn a_tile_s_buildings_follow_its_geometries() {
     assert_eq!(rows.entries(key, geos.clone()), geos);
 }
 
+/// Opaque reflections share the surface table with the raster passes.
+/// The light field has its own group 1 layout.
+#[test]
+fn reflections_bind_the_pane_table_and_the_light_field_does_not() {
+    with(true, || with_shader_features(play(), || {
+        let slots = |src: String| {
+            let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            module.global_variables.iter().filter_map(|(_, v)| {
+                let slot = v.binding.as_ref()?;
+                (slot.group == 1 && slot.binding == crate::look::B_SURFACE_OPTICS).then(|| v.name.clone().unwrap())
+            }).collect::<Vec<_>>()
+        };
+        assert!(slots(crate::light_field::shader_source()).is_empty());
+        assert_eq!(slots(crate::rt_reflect::shader_source()), ["op_data"]);
+    }));
+}
+
 /// The opaque panes' pass, on and off, and once it reads the light cache's cells.
 #[test]
 fn the_opaque_panes_pass_validates_in_both_forms() {
