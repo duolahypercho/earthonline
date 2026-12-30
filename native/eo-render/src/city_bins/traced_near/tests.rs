@@ -140,6 +140,21 @@ fn drop_replaced_light_keeps_a_shader_it_does_not_know_whole() {
 }
 
 #[test]
+fn changed_pane_light_or_film_keeps_the_whole_shader() {
+    with_shader_features(play(), || {
+        let whole = list_source(look::CITY_GENERAL, true);
+        for (before, after) in [
+            ("op_face_light = (direct_s + indirect_s)", "op_face_light = (direct_s + indirect_s * 0.5)"),
+            ("return op_film(lit, in.clip.xy,", "return op_film(lit * 2.0, in.clip.xy,"),
+        ] {
+            let changed = whole.replacen(before, after, 1);
+            assert_ne!(whole, changed, "{before}");
+            assert!(try_source(&changed, Dropped::Both).is_err(), "{after}");
+        }
+    });
+}
+
+#[test]
 fn drop_replaced_light_follows_every_stage_that_touches_old_light() {
     with_shader_features(play(), || {
         let list = list_source(look::CITY_GENERAL, true);
