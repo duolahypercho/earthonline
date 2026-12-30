@@ -77,6 +77,25 @@ impl Site {
         }
     }
 
+    /// The three roofs' eaves on both faces (the roofs `add` builds), the lamps
+    /// just under the rafters and inside the drip line.
+    fn eaves(&self) -> Vec<crate::lights::Eave> {
+        let side = (INNER + OUTER) * 0.5;
+        // (centre along the gate, eave height, half span, half depth), as `roof`'s own arguments.
+        [(-side, 4.18, 1.30, 0.93), (side, 4.18, 1.30, 0.93), (0., 5.98, 4.08, 1.53)]
+            .into_iter()
+            .flat_map(|(x, y, r, depth): (f64, f64, f64, f64)| {
+                [-1.0, 1.0].map(|dir| {
+                    let z = dir * (depth - 0.35);
+                    crate::lights::Eave {
+                        a: self.world([x - (r - 0.3), y - 0.34, z]),
+                        b: self.world([x + (r - 0.3), y - 0.34, z]),
+                    }
+                })
+            })
+            .collect()
+    }
+
     fn barriers(&self) -> Surfaces {
         let mut barrier = vec![];
         for (x, foot, top) in self.piers() {
@@ -153,6 +172,9 @@ pub fn add(set: &mut LandmarkSet, ground: &dyn Fn(f64, f64) -> f64) {
         site.finish(gilt, None, 0.45, 0.44),
     ]);
     set.promenade_surfaces.push(site.barriers());
+    if crate::lights::eave_lamps_on() {
+        set.lights.extend(crate::lights::eave_lamps(&site.eaves()));
+    }
 }
 
 fn brackets(m: &mut MeshArrays, x: f64, y: f64) {
@@ -560,6 +582,14 @@ fn plaque(wood: &mut MeshArrays, metal: &mut MeshArrays) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_gate_hangs_lamps_under_every_eave() {
+        let site = Site::new(&|_, _| 8.0);
+        let lamps = crate::lights::eave_lamps(&site.eaves());
+        assert!((12..=30).contains(&lamps.len()), "{}", lamps.len());
+        assert!(lamps.iter().all(|l| l.pos[1] > 8.0 + 3.0 && l.pos[1] < 8.0 + 6.0 && l.intensity > 0.0 && l.base[1] > l.pos[1]), "hidden under the eave");
+    }
+
     #[test]
     fn chinatown_gate_keeps_three_open_passages_on_a_slope() {
         let floor = |x: f64, z: f64| 23.0 - 0.06 * (x - 1214.0) - 0.02 * (z + 1400.);

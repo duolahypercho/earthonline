@@ -143,7 +143,7 @@ const LT_TILE_WORDS: u32 = 2048u;
 const LT_SPRITE_REACH: f32 = 4000.0;
 const LT_SPRITE_CAP: u32 = 32768u;
 
-const LT_CAP: u32 = 32u;
+const LT_CAP: u32 = 64u;
 const LT_VEHICLE: u32 = 0u;
 const LT_PERSON: u32 = 1u;
 
@@ -160,9 +160,27 @@ const LT_FLAG_ADDED_LAMPS: u32 = 32u;
 const LT_FLAG_ALL_INDOORS: u32 = 64u;
 // (`--lamps-stay-on-their-storey`; storey_lamps.rs)
 const LT_FLAG_STOREYS: u32 = 128u;
+// (`--interior-light`) the rail's lamps: see `lights_agents`
+const LT_FLAG_RAIL_BEAMS: u32 = 256u;
+const LT_RAIL: u32 = 0x5241494cu; // eo_agents::rail::RAIL
+const LT_STATION_BEAM: f32 = 0.3;
+// A train below ground runs with its lamps on at any hour: 20,000 cd of low beam in the
+// units of the lamps in lux (as the lens's face). 512: `lights_out`.
+const LT_FLAG_RAIL_OUT: u32 = 512u;
+const LT_BELOW_BEAM: f32 = 20000.0 * 6.2e-5; // 1 / lux_per_unit, as the faces and saloon lamps
+const LT_RAIL_LEAD: u32 = 8388608u; // eo_agents::rail::LEAD
+// (`--true-sources`) only what has lamps gives lamp light: see `lt_carries_lamps`
+const LT_FLAG_LAMP_OWNERS: u32 = 1024u;
 
 fn lt_props_flags() -> u32 {
     return u32(max(lt.props.y, 0.0) + 0.5);
+}
+
+/// eo_agents `GpuModel::carries_lamps`, of a model of the vehicles' class: a road vehicle on its
+/// wheels, or a rail car. The class is every rigid body: a phone, a bag or a contact patch under
+/// someone's feet each threw two headlamps and two tail lamps.
+fn lt_carries_lamps(m: LtModel) -> bool {
+    return (lt_props_flags() & LT_FLAG_LAMP_OWNERS) == 0u || m.wheel_radius > 0.05 || (m.skeleton == LT_RAIL && m.pad.x == 1u);
 }
 
 fn lt_neon_on() -> bool {
@@ -208,7 +226,55 @@ fn lt_powered(l: SkyLight) -> bool {
 }
 // sf:end
 
-fn lt_push(l: SkyLight) {
+// (`--stable-light-list`, light_list.rs; on) Which lights are kept when a list is full must not
+// depend on the order the GPU's threads arrive in (it changes every frame, and the pools flashed).
+// Every asking light is counted by its distance from the eye; `lights_rank` finds the reach at
+// which the list is full and eases it; the next gather keeps what lies inside it, fading over the
+// last 15 %. Words of the counter: 8 and 9 the frame's and the sprites' reach (kept over frames;
+// 0: all), then 64 bins of each.
+const LT_STABLE: bool = true;
+const LT_REACH_WORD: u32 = 8u;
+const LT_HIST_WORD: u32 = 10u;
+const LT_BINS: u32 = 64u;
+const LT_BINS_PER_OCTAVE: f32 = 6.0;
+const LT_BIN_FROM_M: f32 = 8.0;
+const LT_FRAME_MARGIN: u32 = 64u;
+const LT_SPRITE_MARGIN: u32 = 1024u;
+const LT_FADE_FROM: f32 = 0.85;
+
+/// Counts a light `d` metres off in list `which` and returns its share: 1 inside the reach, fading
+/// to 0 (left out) at it.
+fn lt_reach_share(which: u32, d: f32) -> f32 {
+    let bin = u32(clamp(log2(max(d, LT_BIN_FROM_M) / LT_BIN_FROM_M) * LT_BINS_PER_OCTAVE, 0.0, f32(LT_BINS - 1u)));
+    atomicAdd(&lt_count[LT_HIST_WORD + which * LT_BINS + bin], 1u);
+    let r = bitcast<f32>(atomicLoad(&lt_count[LT_REACH_WORD + which]));
+    if (!(r > 0.0)) {
+        return 1.0;
+    }
+    return 1.0 - smoothstep(LT_FADE_FROM * r, r, d);
+}
+
+/// The next frame's reach of list `which`, holding `cap` lights: in at once, out by 2 % a frame.
+fn lt_reach_update(which: u32, cap: u32) {
+    var cum = 0u;
+    var target_m = 65536.0;
+    for (var b = 0u; b < LT_BINS; b = b + 1u) {
+        let v = atomicLoad(&lt_count[LT_HIST_WORD + which * LT_BINS + b]);
+        if (cum + v > cap) {
+            let part = f32(cap - cum) / f32(v);
+            target_m = LT_BIN_FROM_M * exp2((f32(b) + part) / LT_BINS_PER_OCTAVE);
+            break;
+        }
+        cum = cum + v;
+    }
+    let was = bitcast<f32>(atomicLoad(&lt_count[LT_REACH_WORD + which]));
+    let prev = select(65536.0, was, was > 0.0);
+    let next = select(min(target_m, prev * 1.02 + 0.5), target_m, target_m < prev);
+    atomicStore(&lt_count[LT_REACH_WORD + which], bitcast<u32>(select(next, 0.0, next >= 65000.0)));
+}
+
+fn lt_push(light: SkyLight) {
+    var l = light;
 // sf:SOURCE_LIGHTING&GARAGE_LIGHTS+
     // Deck volumes carry a precomputed irradiance density in size and
     // geometry in color. Their zero intensity is intentional.
@@ -216,11 +282,33 @@ fn lt_push(l: SkyLight) {
 // sf:SOURCE_LIGHTING&!GARAGE_LIGHTS+
     if (!lt_powered(l)) { return; }
 // sf:end
+    // Past the cap a light is lost in arrival order, so the far ones take a ticket
+    // (word 2) and stop at the cap less `LT_NEAR_KEEP`: the last places are the near
+    // lights', whatever order the dispatches run in (eo-render `light_list`).
+    if (LT_STABLE) {
+        let share = lt_reach_share(0u, distance(l.pos, skyu.eye.xyz));
+        if (share <= 0.0) {
+            return;
+        }
+        l.intensity = l.intensity * share;
+    } else if (distance(l.pos, skyu.eye.xyz) > LT_NEAR_M) {
+        if (atomicAdd(&lt_count[2], 1u) >= lt.counts.z - LT_NEAR_KEEP) {
+            return;
+        }
+    }
     let i = atomicAdd(&lt_count[0], 1u);
     if (i < lt.counts.z) {
         lt_frame[i] = l;
     }
 }
+
+// Lights within this of the eye, and the places of the list kept for them.
+const LT_NEAR_M: f32 = 80.0;
+const LT_NEAR_KEEP: u32 = 256u;
+// Word 3 of the counter is not cleared between frames: the last list's length,
+// or `LT_HOLD` for the one frame that keeps the last list.
+const LT_HOLD: u32 = 0xffffffffu;
+const LT_HOLD_OVER: u32 = 16u;
 
 /// (lighting, `--light-shadows`) A street lamp of the JS role (its colour's
 /// chromaticity is the role's 0xffc46a) in SF's 3000 K LED colour at the same
@@ -234,6 +322,17 @@ fn lt_led(c: vec3<f32>) -> vec3<f32> {
         return c;
     }
     return lt.led.xyz * dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+/// (`--lamp-white-balance`, natural_sky.rs) The camera's balance toward the lamps, the lamp's
+/// luminance kept.
+fn lt_white(c: vec3<f32>) -> vec3<f32> {
+    if (skyu.lamp_wb.w <= 0.0) {
+        return c;
+    }
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let b = c * skyu.lamp_wb.xyz;
+    return b * (dot(c, lw) / max(dot(b, lw), 1e-9));
 }
 
 fn lt_bit(word: u32, bit: u32) -> bool {
@@ -386,7 +485,7 @@ var<private> lt_static_id: u32;
 fn lt_claim_core() {
     if (lt_static_id == 0u) { return; }
     let index = lt_static_id - 1u;
-    let word = 8u + (index >> 5u);
+    let word = LT_HIST_WORD + 2u * LT_BINS + (index >> 5u);
     if (word < arrayLength(&lt_count)) {
         atomicOr(&lt_count[word], 1u << (index & 31u));
     }
@@ -456,10 +555,16 @@ fn lt_emit(l: SkyLight, head: vec3<f32>, cutoff: bool, lantern: bool, in_map: bo
             let m = lt_view(vec3<f32>(head.x, 2.0 * SKY_SEA_Y - head.y, head.z));
             shown = m.z > 0.3 && abs(m.x) <= m.z * skyu.cluster.z * skyu.cluster.w + l.range && abs(m.y) <= m.z * skyu.cluster.z + l.range;
         }
+        var sprite_share = 1.0;
+        if (shown && LT_STABLE) {
+            sprite_share = lt_reach_share(1u, distance(l.pos, skyu.eye.xyz));
+            shown = sprite_share > 0.0;
+        }
         if (shown) {
             let k = atomicAdd(&lt_count[1], 1u);
             if (k < LT_SPRITE_CAP) {
                 var s = l;
+                s.intensity = s.intensity * sprite_share;
                 // bit 0: shaded by the clusters (no pool decal); bit 1: by the water (its glitter in the sea).
                 var pooled = near && v.z - reach <= skyu.cluster.y;
 // sf:SOURCE_LIGHTING+
@@ -607,6 +712,17 @@ fn lights_lamps(@builtin(global_invocation_id) gid: vec3<u32>) {
         l.color = lt_led(l.color);
     }
     l.color = l.color * lu_tint(seed, units); // (`--lamp-units`) its colour bin
+    l.color = lt_white(l.color);
+    if (skyu.fog2.z > 0.0 && l.kind == 0u) {
+        // (`--night-colors`) a near street lamp is its district's, as the far ones (sky_common.wgsl)
+        // a third of a district's heads are another lamp (a replaced head, a private one; inferred):
+        // gold and white stand side by side on one street
+        var tint = sky_district_lamp(l.pos.xz);
+        if (lu_u01(seed ^ 977u) < 0.35) {
+            tint = sky_lamp_type(lu_u01(seed ^ 1313u));
+        }
+        l.color = tint * dot(l.color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    }
     lt_emit(l, l.pos, l.kind == 0u, false, l.kind == 0u);
     if (LT_LAMP_BOUNCE && l.kind == 0u) {
         lt_bounce(l.pos, l.size, l.intensity, l.color); // (`--lamp-bounce`) its pool (`size`: the head's height)
@@ -713,6 +829,17 @@ fn lights_props(@builtin(global_invocation_id) gid: vec3<u32>) {
         lt_cine_lamp(&l, p.pos, h, select(4u, 3u, warm), p.kind == LT_MODEL_HISTORIC);
     }
     l.color = l.color * lu_tint(p.pad1, units); // (`--lamp-units`) its colour bin
+    if (!tunnel) {
+        l.color = lt_white(l.color);
+    }
+    // (the modern street heads; a historic globe or banner head keeps its own warm white)
+    if (skyu.fog2.z > 0.0 && !tunnel && (p.kind == LT_MODEL_COBRA || p.kind == LT_MODEL_EMBARCADERO)) {
+        var tint = sky_district_lamp(p.pos.xz);
+        if (lu_u01(p.pad1 ^ 977u) < 0.35) {
+            tint = sky_lamp_type(lu_u01(p.pad1 ^ 1313u));
+        }
+        l.color = tint * dot(l.color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    }
     // (`--luminaires`: its sprite keeps its core over the fixture drawn with its glass lit:
     // the lamp seen through a lantern's clear panes, a cobra head's lens's glare)
     let lantern = LUM_ON && (skyu.flags.x & LUM_BIT) != 0u && !tunnel && (p.kind == LT_MODEL_HISTORIC || p.kind == LT_MODEL_BANNER);
@@ -736,12 +863,29 @@ fn lights_props(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(64)
 fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
-    if (lt.counts.w == 0u || i >= lt.counts.y || lt.scale.y <= 0.0) {
+    let rail_on = (lt_props_flags() & LT_FLAG_RAIL_BEAMS) != 0u;
+    // (by day only the trains below ground have lamps on)
+    if (lt.counts.w == 0u || i >= lt.counts.y || (lt.scale.y <= 0.0 && !rail_on)) {
         return;
     }
     let a = lt_agents[i];
     let m = lt_models[a.model];
-    if (m.model_class != LT_VEHICLE) {
+    if (m.model_class != LT_VEHICLE || !lt_carries_lamps(m)) {
+        return;
+    }
+    // (`--interior-light`) The track, tunnel and station pieces are rail models of the
+    // vehicles' class, and each threw two headlamps along the wall and the bed: only
+    // rolling stock (`pad.x` 1) has lamps. In a station (`anim` 1 to 2, the platform
+    // ramp) a train dips them.
+    let beams = (lt_props_flags() & LT_FLAG_RAIL_BEAMS) != 0u && m.skeleton == LT_RAIL;
+    // and of a train only the leading cab: the end that faces its travel
+    if (beams && (m.pad.x != 1u || (a.clip & LT_RAIL_LEAD) == 0u)) {
+        return;
+    }
+    let dip = select(1.0, mix(1.0, LT_STATION_BEAM, clamp(a.anim - 1.0, 0.0, 1.0)), beams);
+    // `anim` is over 0 exactly where the car is below ground, in a bore or a station
+    let below = beams && a.anim > 0.0;
+    if (lt.scale.y <= 0.0 && !below) {
         return;
     }
     // A parked car (explicit LT_FLAG_PARKED, or legacy stopped/zero-speed)
@@ -754,7 +898,9 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         lt_signal_lights(a, m, true);
         return;
     }
-    lt_signal_lights(a, m, false);
+    if (lt.scale.y > 0.0) {
+        lt_signal_lights(a, m, false);
+    }
     // The headlamps: at the body's own lenses (agents_lamps.wgsl `lt_head_lamp_at`);
     // aimed 14 m ahead and 1.15 m down (vehicle-presentation.js VEHICLE_LIGHTS),
     // cone 0.42 rad, penumbra 0.55.
@@ -766,7 +912,7 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     var outer = 0.42;
     var inner = 0.42 * 0.45;
     var high = 0.0;
-    var beams = 2;
+    var headlamp_count = 2;
 // sf:CAR_BEAMS+
     // (`--car-lights`) the beam's shape holds its own sides: a wide cone only ends it; a
     // driver's car whose switch is off or on the side lamps throws no beam
@@ -774,10 +920,10 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
     inner = 0.5;
     high = select(0.0, 1.0, (a.flags & LT_CAR_HIGH) != 0u);
     if ((a.flags & (LT_CAR_DRIVEN | LT_CAR_LOW | LT_CAR_HIGH | LT_CAR_AUTO)) == LT_CAR_DRIVEN) {
-        beams = 0;
+        headlamp_count = 0;
     }
 // sf:end
-    for (var s = 0; s < beams; s = s + 1) {
+    for (var s = 0; s < headlamp_count; s = s + 1) {
         let side = select(-1.0, 1.0, s == 0);
 // sf:CAR_BEAMS+
         // a broken headlamp throws nothing (bit 24 left, 25 right)
@@ -787,7 +933,10 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
         var l: SkyLight;
         l.pos = a.pos + lt_rotate(a.rot, vec3<f32>(side * lat, up, fwd) * a.scale);
-        l.intensity = lt.scale.y;
+        l.intensity = lt.scale.y * (1.0 - skyu.extra.z) * dip; // (`--real-low-beam`, natural_sky.rs)
+        if (below) {
+            l.intensity = select(LT_BELOW_BEAM * dip, 0.0, (lt_props_flags() & LT_FLAG_RAIL_OUT) != 0u);
+        }
         l.color = vec3<f32>(1.0, 0.96, 0.88) / 0.9667;
         l.range = lt.scale.w;
         l.dir = axis;
@@ -803,6 +952,9 @@ fn lights_agents(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (lt_visible(l.pos + axis * l.range * 0.5, l.range * 0.6)) {
             lt_push(l);
         }
+    }
+    if (lt.scale.y <= 0.0) {
+        return;
     }
     lt_rear_lamps(a, m); // (`--car-lamps`, agents_lamps.wgsl; nothing without it)
     // (round 2 integration) a car's rear lamps are lit once: by `--car-lamps` (each body's own
@@ -900,6 +1052,7 @@ fn lt_car_signal_spill(a: LtAgent, m: LtModel, head: vec3<f32>) {
 const SHOP_INT_TUBE_Z: u32 = 32769u;
 const SHOP_INT_TUBE_X: u32 = 32770u;
 const SHOP_INT_TUBE_Y: u32 = 32771u;
+const SHOP_INT_SHADE: u32 = 32772u;
 const SHOP_INT_SHADOW_FLAG: u32 = 65536u;
 const INTERIOR_SHADOW_LIGHT_KIND: u32 = 11u;
 
@@ -943,6 +1096,9 @@ fn lt_interior_shop(p: ShopLamp) {
     if (base_kind == SHOP_INT_TUBE_Y) {
         l.cos_outer = -1.10;
         l.cos_inner = -0.40;
+    } else if (base_kind == SHOP_INT_SHADE) {
+        l.cos_outer = -0.01;
+        l.cos_inner = 0.60;
     } else if (base_kind == SHOP_INT_TUBE_X) {
         l.cos_outer = -0.33;
         l.cos_inner = 0.45;
@@ -1082,7 +1238,7 @@ fn lights_shops(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i < min(u32(lt.shops.x), arrayLength(&lt_shops))) {
         let tube = lt_shops[i];
         let kind = tube.kind & ~SHOP_INT_SHADOW_FLAG;
-        if (kind == SHOP_INT_TUBE_X || kind == SHOP_INT_TUBE_Y || kind == SHOP_INT_TUBE_Z) {
+        if (kind == SHOP_INT_TUBE_X || kind == SHOP_INT_TUBE_Y || kind == SHOP_INT_TUBE_Z || kind == SHOP_INT_SHADE) {
             // The tag identifies the fixture. Its direction only shapes the
             // beam. An inactive tagged tube cannot become a shop window.
             if (tube.span >= 24.0) { lt_interior_shop(tube); }
@@ -1372,6 +1528,17 @@ var<workgroup> ltr_more: array<vec2<u32>, 64>;
 fn lights_rank(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     if (lid == 0u) {
         ltr_n = min(atomicLoad(&lt_count[0]), lt.counts.z);
+        // A list that comes out empty right after a full one is a dropout, not a dark
+        // street: that frame keeps the last list (its lights and cells still stand).
+        let last = atomicLoad(&lt_count[3]);
+        let hold = ltr_n == 0u && last != LT_HOLD && last > LT_HOLD_OVER;
+        atomicStore(&lt_count[3], select(ltr_n, LT_HOLD, hold));
+        if (LT_STABLE) {
+            lt_reach_update(0u, lt.counts.z - LT_FRAME_MARGIN);
+            lt_reach_update(1u, LT_SPRITE_CAP - LT_SPRITE_MARGIN);
+            // for the surfaces: the far pool takes over from this reach (look_light.wgsl)
+            lt_clusters[arrayLength(&lt_clusters) - 1u] = atomicLoad(&lt_count[LT_REACH_WORD]);
+        }
     }
     let n = workgroupUniformLoad(&ltr_n);
     if (n == 0u) {
@@ -1414,8 +1581,8 @@ var<workgroup> ltc_hits: array<u32, 64>;
 // Overflow only. Merge the best 32 with at most one 64-light batch.
 // Each candidate refers to a rank in lt_order. The atlas keeps its
 // original priority and shadow cache keys whatever this cell chooses.
-var<workgroup> ltc_candidates: array<u32, 96>;
-var<workgroup> ltc_keys: array<u32, 96>;
+var<workgroup> ltc_candidates: array<u32, 128>;
+var<workgroup> ltc_keys: array<u32, 128>;
 
 fn lt_cell_key(k: u32, lo: vec3f, hi: vec3f) -> u32 {
     let l = lt_frame[lt_order[k]];
@@ -1477,9 +1644,12 @@ fn lt_cell_trim(lid: u32, count: u32, lo: vec3f, hi: vec3f) {
 @compute @workgroup_size(64)
 fn lights_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
     if (lid == 0u) {
-        ltr_n = min(atomicLoad(&lt_count[0]), lt.counts.z);
+        ltr_n = select(min(atomicLoad(&lt_count[0]), lt.counts.z), LT_HOLD, atomicLoad(&lt_count[3]) == LT_HOLD);
     }
     let n = workgroupUniformLoad(&ltr_n);
+    if (n == LT_HOLD) {
+        return;
+    }
     let g = skyu.lights.yzw;
     let c = wid.x;
     let tx = c % g.x;
@@ -1487,7 +1657,8 @@ fn lights_cluster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocati
     let tz = c / (g.x * g.y);
     let near = skyu.cluster.x;
     let far = skyu.cluster.y;
-    let z0 = near * pow(far / near, f32(tz) / f32(g.z));
+    // (the first slice reaches back to the lens: a hand or a head nearer than `near` is lit too)
+    let z0 = select(near * pow(far / near, f32(tz) / f32(g.z)), 0.0, tz == 0u);
     let z1 = near * pow(far / near, f32(tz + 1u) / f32(g.z));
     let x0 = -1.0 + 2.0 * f32(tx) / f32(g.x);
     let x1 = -1.0 + 2.0 * f32(tx + 1u) / f32(g.x);

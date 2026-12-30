@@ -218,6 +218,7 @@ pub(super) struct Session {
 }
 
 struct ResumePose {
+    layer: Option<eo_data::scoped::Layer>,
     feet: glam::DVec3,
     yaw: f64,
     pitch: Option<f64>,
@@ -265,7 +266,12 @@ fn resume_pose(path: &std::path::Path) -> Result<ResumePose> {
 fn decode_resume_pose(bytes: &[u8]) -> Result<ResumePose> {
     // Retain the original validation of the entire snapshot, including
     // unused fields. Raw values alone skip range and nesting checks.
-    serde_json::from_slice::<Value>(bytes)?;
+    let snapshot = serde_json::from_slice::<Value>(bytes)?;
+    let layer = snapshot["values"].as_object().map(|fields| {
+        let scoped = fields.iter().filter(|(key, _)| key.starts_with(settings::KEY))
+            .map(|(key, value)| (key.clone(), value.clone())).collect();
+        settings::layer(&Patch::new(), &scoped)
+    }).transpose()?;
     let snap: SnapshotFields<'_> = serde_json::from_slice(bytes)?;
     let raw_player = snap.get("player").context("snapshot needs player")?;
     let player: SnapshotFields<'_> = serde_json::from_str(raw_player.get())?;
@@ -293,6 +299,7 @@ fn decode_resume_pose(bytes: &[u8]) -> Result<ResumePose> {
         .and_then(|values| snapshot_field::<bool>(&values, "paused"))
         .filter(|_| on_foot);
     Ok(ResumePose {
+        layer,
         startup_pause,
         feet: glam::DVec3::from_array(feet),
         yaw,
@@ -406,7 +413,13 @@ impl Session {
                 .map(|n| n.parse())
                 .transpose()?,
             resume: match std::env::var_os("EO_LIVE_RESUME") {
-                Some(p) if !p.is_empty() => Some(resume_pose(p.as_ref())?),
+                Some(p) if !p.is_empty() => {
+                    let mut pose = resume_pose(p.as_ref())?;
+                    if let Some(layer) = pose.layer.take() {
+                        crate::scoped_settings::resume(layer)?;
+                    }
+                    Some(pose)
+                }
                 _ => None,
             },
         }))
@@ -1197,6 +1210,10 @@ impl Session {
                 Command::Features {} => {
                     p.data["rendering"] =
                         crate::flags::rendering(renderer, &self.scene.catalog.models);
+                    crate::switch_census::activation::attach(
+                        &mut p.data["rendering"], city_sources.1, &self.scene.revision(),
+                        renderer.planet_scene().is_some(),
+                    );
                 }
                 Command::Edit { .. } => {
                     if let (Some(w), Some(fields)) = (&written, p.data["applied"].as_object())

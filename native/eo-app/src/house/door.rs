@@ -26,26 +26,10 @@ pub struct Door {
 }
 
 impl Door {
-    pub fn new(
-        house: &House,
-        scene: &Scene,
-        vertex_base: usize,
-        collision: &mut CollisionWorld,
-    ) -> Result<Self> {
+    /// The leaf's vertices as built (the first vertex of each part and its own), for a door made
+    /// after the scene's vertices have gone to the renderer (`World::release_scene_geometry`).
+    pub fn rest(house: &House, scene: &Scene, vertex_base: usize) -> Result<Vec<(usize, Vec<Vertex>)>> {
         let spec = &house.door;
-        let [lo, hi] = spec.bounds;
-        let hinge = house.point(spec.hinge[0], spec.hinge[1], spec.hinge[2]);
-        let center = house.point(
-            (lo[0] + hi[0]) * 0.5,
-            (lo[1] + hi[1]) * 0.5,
-            (lo[2] + hi[2]) * 0.5,
-        );
-        let half = DVec3::new(
-            (hi[0] - lo[0]) * house.across.length(),
-            (hi[1] - lo[1]) * house.height_scale,
-            (hi[2] - lo[2]) * house.back.length(),
-        ) * 0.5;
-        let yaw = -house.across.y.atan2(house.across.x);
         let mut spans = Vec::new();
         let mut found = std::collections::HashSet::new();
         for part in &house.model.parts {
@@ -62,13 +46,41 @@ impl Door {
             let high = *indices.iter().max().unwrap() as usize;
             let first = vertex_base + low as usize;
             let closed = scene.vertices[first..=vertex_base + high].to_vec();
-            spans.push(LeafSpan { first, live: closed.clone(), closed });
+            spans.push((first, closed));
         }
         ensure!(
             !spans.is_empty() && found.len() == spec.materials.len(),
             "front door meshes missing from the verified house"
         );
-        Ok(Self {
+        Ok(spans)
+    }
+
+    pub fn new(
+        house: &House,
+        scene: &Scene,
+        vertex_base: usize,
+        collision: &mut CollisionWorld,
+    ) -> Result<Self> {
+        Ok(Self::from_rest(house, Self::rest(house, scene, vertex_base)?, collision))
+    }
+
+    pub fn from_rest(house: &House, rest: Vec<(usize, Vec<Vertex>)>, collision: &mut CollisionWorld) -> Self {
+        let spec = &house.door;
+        let [lo, hi] = spec.bounds;
+        let hinge = house.point(spec.hinge[0], spec.hinge[1], spec.hinge[2]);
+        let center = house.point(
+            (lo[0] + hi[0]) * 0.5,
+            (lo[1] + hi[1]) * 0.5,
+            (lo[2] + hi[2]) * 0.5,
+        );
+        let half = DVec3::new(
+            (hi[0] - lo[0]) * house.across.length(),
+            (hi[1] - lo[1]) * house.height_scale,
+            (hi[2] - lo[2]) * house.back.length(),
+        ) * 0.5;
+        let yaw = -house.across.y.atan2(house.across.x);
+        let spans = rest.into_iter().map(|(first, closed)| LeafSpan { first, live: closed.clone(), closed }).collect();
+        Self {
             hinge,
             closed_center: center,
             closed_tip: house.point(lo[0], (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5),
@@ -79,7 +91,12 @@ impl Door {
             collider: MovableBox::new(collision, half, center, yaw),
             fraction: 0.,
             opening: false,
-        })
+        }
+    }
+
+    /// (a clip's `house_door`) Start the leaf opening (or shutting), with nobody at it.
+    pub fn swing(&mut self, open: bool) {
+        self.opening = open;
     }
 
     fn angle(fraction: f64) -> f64 {

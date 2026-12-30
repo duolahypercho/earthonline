@@ -530,3 +530,33 @@ fn crows_spawn_only_in_crow_habitat_roost_in_trees_and_fly_patrols() {
     assert!(n_crows > 0 && n_pigeons > 0, "both species active ({n_crows} crows, {n_pigeons} pigeons)");
     assert!(both.birds() <= MAX_BIRDS);
 }
+
+/// (a clip's `flock`) A flock asked for at a point stands there and goes up
+/// when the clip's scare reaches it.
+#[test]
+fn a_staged_flock_stands_where_asked_and_goes_up() {
+    let mut p = Pigeons::new(city(), 7);
+    let at = centre_of(30.0, 30.0);
+    let near = [at[0], GROUND_Y, at[1]];
+    let h = p.handle();
+    h.set_staged(Some((near, 24)));
+    let mine = |p: &Pigeons| p.out.iter().copied().filter(|b| b.flock == eo_sim::fauna::STAGED_FLOCK).collect::<Vec<_>>();
+    let run_at = |p: &mut Pigeons, seconds: f64| {
+        for _ in 0..(seconds * 60.0) as usize {
+            p.begin(Some(at), std::iter::empty());
+            p.step(1.0 / 60.0);
+            p.write_output();
+        }
+    };
+    run_at(&mut p, 0.5);
+    let birds = mine(&p);
+    assert_eq!(birds.len(), 24);
+    assert!(birds.iter().all(|b| b.on_ground() && (b.pos[0] as f64 - at[0]).hypot(b.pos[2] as f64 - at[1]) < 4.0));
+    h.set_player(Some([at[0] + 1.0, GROUND_Y, at[1]]));
+    run_at(&mut p, 1.0);
+    let up = mine(&p).iter().filter(|b| !b.on_ground()).count();
+    assert!(up >= 18, "{up} of 24 in the air a second after the scare");
+    h.set_staged(None);
+    run_at(&mut p, 0.1);
+    assert!(mine(&p).is_empty());
+}

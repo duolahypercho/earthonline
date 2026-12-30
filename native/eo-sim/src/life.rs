@@ -112,7 +112,7 @@ pub enum Occupation {
     Unemployed,
 }
 
-/// Life stage (children use child Rocketbox avatars, attend `School`, never own cars).
+/// Life stage (children attend `School` and never own cars).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AgeGroup {
     #[default]
@@ -3745,7 +3745,7 @@ impl LifeSim {
 
         // Equip contextual handheld prop when leaving.
         let rain = self.rain_intensity > 0.15;
-        let has_umbrella = !self.enable_behavior || self.behavior.carries_umbrella(cid);
+        let has_umbrella = if self.enable_behavior { self.behavior.carries_umbrella(cid) } else { cid % 6 != 0 };
         let prev_prop = self.citizens[idx].held_prop;
         self.citizens[idx].held_prop = if rain && has_umbrella {
             HeldPropKind::Umbrella
@@ -3847,7 +3847,7 @@ impl LifeSim {
         // Materialized citizen stepping.
         let social = self.citizens[idx].last_social;
         let cid_for_umb = self.citizens[idx].id;
-        let allow_umbrella = (!self.enable_behavior || self.behavior.carries_umbrella(cid_for_umb))
+        let allow_umbrella = (if self.enable_behavior { self.behavior.carries_umbrella(cid_for_umb) } else { cid_for_umb % 6 != 0 })
             && !(self.enable_stories && self.citizens[idx].profile.is_unhoused);
         if self.rain_intensity > 0.15
             && allow_umbrella
@@ -4599,6 +4599,8 @@ impl LifeSim {
         } else {
             self.citizens[idx].cruise_speed * social.speed_scale
         };
+        // people step out in rain
+        let walk_speed = if self.rain_intensity > 0.15 { walk_speed * 1.15 } else { walk_speed };
         let behavior_lat_shift = if self.enable_behavior { bdir.lateral_shift_m } else { 0.0 };
         let own_id = self.citizens[idx].walker_id;
         let dog_id = self.citizens[idx].dog.as_ref().map(|d| d.walker_id);

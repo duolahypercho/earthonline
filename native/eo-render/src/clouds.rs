@@ -83,7 +83,15 @@ pub struct VolCloudNoise {
     bake: Vec<(wgpu::ComputePipeline, wgpu::BindGroup, [u32; 3])>,
 }
 
+// Cloud Lab's build-time cumulus scaffold (cloud_lab.rs). One byte per voxel.
+const LAB_SIZE: wgpu::Extent3d = wgpu::Extent3d { width: 112, height: 80, depth_or_array_layers: 112 };
+const LAB_FIELD: &[u8; (LAB_SIZE.width * LAB_SIZE.height * LAB_SIZE.depth_or_array_layers) as usize] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/cumulus.r8"));
+
 pub struct CloudGpu {
+    lab_field: wgpu::Texture,
+    lab_ready: std::sync::Once,
+    pub(crate) lab_view: wgpu::TextureView,
     noise: CloudNoise,
     vol_noise: VolCloudNoise,
     pub(crate) base_view: wgpu::TextureView,
@@ -323,6 +331,17 @@ impl CloudGpu {
         eo_look::sun::arm_calendar();
         let noise = CloudNoise::new(d);
         let vol_noise = VolCloudNoise::new(d);
+        let lab_field = d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cloud-lab-cumulus"),
+            size: LAB_SIZE,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let lab_view = lab_field.create_view(&Default::default());
         let su = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
         let blue = tex2(d, "clouds-blue-noise", BLUE_RES as u32, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
         let shadow = tex2(d, "clouds-shadow-map", SHADOW_RES, wgpu::TextureFormat::Rgba16Float, su);
@@ -356,7 +375,7 @@ impl CloudGpu {
         let samp = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
         let shadow_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("clouds-shadow-bgl"),
-            entries: &[entry(0, ubuf), entry(1, ubuf), entry(3, t2), entry(5, samp), entry(12, samp), entry(14, t2), entry(15, t3(true)), entry(17, t2), entry(21, st2(wgpu::TextureFormat::Rgba16Float)), entry(23, t3(true)), entry(24, t2)],
+            entries: &[entry(0, ubuf), entry(1, ubuf), entry(3, t2), entry(5, samp), entry(12, samp), entry(14, t2), entry(15, t3(true)), entry(17, t2), entry(21, st2(wgpu::TextureFormat::Rgba16Float)), entry(23, t3(true)), entry(24, t2), entry(30, t3(true))],
         });
         let shadow_layout = layout("clouds-shadow-layout", &shadow_bgl);
         let shadow_pipe = compute("clouds-shadow", &shadow_layout, inp.module, "cl_shadow_main");
@@ -384,6 +403,7 @@ impl CloudGpu {
                 wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(&shadow_view) },
                 wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&vol_detail_view) },
                 wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&vol_weather_view) },
+                wgpu::BindGroupEntry { binding: 30, resource: wgpu::BindingResource::TextureView(&lab_view) },
             ],
         });
         let ground_light_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -397,6 +417,7 @@ impl CloudGpu {
                 entry(17, t2),
                 entry(23, t3(true)),
                 entry(24, t2),
+                entry(30, t3(true)),
                 entry(27, st2(wgpu::TextureFormat::Rgba16Float)),
             ],
         });
@@ -415,6 +436,7 @@ impl CloudGpu {
                 wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&curl_view) },
                 wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&vol_detail_view) },
                 wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&vol_weather_view) },
+                wgpu::BindGroupEntry { binding: 30, resource: wgpu::BindingResource::TextureView(&lab_view) },
                 wgpu::BindGroupEntry { binding: 27, resource: wgpu::BindingResource::TextureView(&ground_light_view) },
             ],
         });
@@ -432,6 +454,7 @@ impl CloudGpu {
                 entry(18, t2),
                 entry(23, t3(true)),
                 entry(24, t2),
+                entry(30, t3(true)),
                 entry(25, st2(wgpu::TextureFormat::Rgba16Float)),
                 entry(28, t3(true)),
             ],
@@ -455,6 +478,7 @@ impl CloudGpu {
                 wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&shadow_view) },
                 wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&vol_detail_view) },
                 wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&vol_weather_view) },
+                wgpu::BindGroupEntry { binding: 30, resource: wgpu::BindingResource::TextureView(&lab_view) },
                 wgpu::BindGroupEntry { binding: 25, resource: wgpu::BindingResource::TextureView(&refl_mip0) },
                 wgpu::BindGroupEntry { binding: 28, resource: wgpu::BindingResource::TextureView(&rad_view) },
             ],
@@ -490,6 +514,7 @@ impl CloudGpu {
                 entry(17, t2),
                 entry(23, t3(true)),
                 entry(24, t2),
+                entry(30, t3(true)),
                 entry(29, st3(wgpu::TextureFormat::Rgba8Unorm)),
             ],
         });
@@ -508,6 +533,7 @@ impl CloudGpu {
                 wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&curl_view) },
                 wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&vol_detail_view) },
                 wgpu::BindGroupEntry { binding: 24, resource: wgpu::BindingResource::TextureView(&vol_weather_view) },
+                wgpu::BindGroupEntry { binding: 30, resource: wgpu::BindingResource::TextureView(&lab_view) },
                 wgpu::BindGroupEntry { binding: 29, resource: wgpu::BindingResource::TextureView(&rad_mip0) },
             ],
         });
@@ -532,7 +558,8 @@ impl CloudGpu {
                 (bg, [(RAD_XZ >> m).max(1), (RAD_Y >> m).max(1), (RAD_XZ >> m).max(1)])
             })
             .collect();
-        let bytes = (BASE_RES as u64).pow(3) * 4 * 8 / 7
+        let bytes = LAB_FIELD.len() as u64
+            + (BASE_RES as u64).pow(3) * 4 * 8 / 7
             + (DETAIL_RES as u64).pow(3) * 4 * 8 / 7
             + (CURL_RES as u64).pow(2) * 4
             + (VOL_DETAIL_RES as u64).pow(3) * 4 * 8 / 7
@@ -543,6 +570,9 @@ impl CloudGpu {
             + (REFL_RES as u64).pow(2) * 8 * 4 / 3
             + (RAD_XZ as u64) * (RAD_Y as u64) * (RAD_XZ as u64) * 4 * 8 / 7;
         Self {
+            lab_field,
+            lab_ready: std::sync::Once::new(),
+            lab_view,
             detail_view: noise.detail.create_view(&Default::default()),
             noise,
             vol_noise,
@@ -577,6 +607,18 @@ impl CloudGpu {
             rad_down_bgs,
             bytes,
         }
+    }
+
+    /// The sky, its shadow, light cache and reflections all sample this same field.
+    pub(crate) fn upload_lab_once(&self, queue: &wgpu::Queue) {
+        self.lab_ready.call_once(|| {
+            queue.write_texture(
+                self.lab_field.as_image_copy(),
+                LAB_FIELD,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(LAB_SIZE.width), rows_per_image: Some(LAB_SIZE.height) },
+                LAB_SIZE,
+            );
+        });
     }
 
     /// The blue-noise tile, once (with the frame's first uniform upload).
@@ -760,6 +802,14 @@ pub fn blue_noise(n: usize, seed: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_lab_matches_the_reference_cumulus() {
+        // SHA-256 of Cloud Lab buildForm("cumulus", 18).data, revision in THIRD_PARTY_NOTICES.md.
+        use sha2::{Digest, Sha256};
+        let hex = Sha256::digest(LAB_FIELD).iter().map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!(hex, "fcca218d91ffe13df0048a9dbff10edd98c67c6c859945461f86d3b73a5c59ca");
+    }
 
     #[test]
     fn incremental_cloud_radiance_mips_cover_every_changed_box() {

@@ -103,6 +103,10 @@ struct Node {
     links: Vec<Link>,
     tilt: [f32; 4],
     entrance: bool,
+    /// Clear floor beside this point, off its own walks: where people wait for a player to pass.
+    beside: Vec<Point>,
+    /// On a stretch with no room to pass (a fare gate): nobody stops to talk here.
+    lane: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -140,6 +144,8 @@ impl Site {
             links: vec![],
             tilt: [0., 0., 0., 1.],
             entrance: false,
+            beside: vec![],
+            lane: false,
         });
         i
     }
@@ -221,6 +227,52 @@ impl Site {
                 });
             }
         }
+        for i in 0..self.nodes.len() {
+            self.nodes[i].beside = self.floor_beside(i, &clear);
+            for j in 0..self.nodes[i].links.len() {
+                let l = self.nodes[i].links[j];
+                let (a, b) = (self.nodes[i].feet, self.nodes[l.to].feet);
+                if l.ride.is_none() && l.shoulders == [None; 2] && (b[0] - a[0]).hypot(b[2] - a[2]) >= 0.75 {
+                    self.nodes[i].lane = true;
+                    self.nodes[l.to].lane = true;
+                }
+            }
+        }
+    }
+    /// Clear spots beside node `i`, nearest first, a body and a player's width from every walk
+    /// that touches it and a body's width from each other.
+    fn floor_beside(&self, i: usize, clear: &impl Fn(Point, Point) -> bool) -> Vec<Point> {
+        const ROOM_M: f64 = 0.85;
+        let n = &self.nodes[i];
+        if n.entrance || n.links.iter().any(|l| l.ride.is_some()) {
+            return vec![];
+        }
+        let a = n.feet;
+        let mut spots: Vec<Point> = vec![];
+        let ways: Vec<Point> = (n.links.iter().map(|l| l.to))
+            .chain((0..self.nodes.len()).filter(|&j| self.nodes[j].links.iter().any(|l| l.to == i)))
+            .map(|j| self.nodes[j].feet)
+            .collect();
+        for r in [0.9, 1.15, 1.4, 1.75] {
+            for k in 0..16 {
+                let turn = f64::from(k) * std::f64::consts::TAU / 16.;
+                let p = [a[0] + r * turn.cos(), a[1], a[2] + r * turn.sin()];
+                let off = |b: &Point| {
+                    let d = [b[0] - a[0], b[2] - a[2]];
+                    let q = [p[0] - a[0], p[2] - a[2]];
+                    let t = ((q[0] * d[0] + q[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-8)).clamp(0., 1.);
+                    (q[0] - t * d[0]).hypot(q[1] - t * d[1])
+                };
+                if spots.len() < 4
+                    && spots.iter().all(|s| (s[0] - p[0]).hypot(s[2] - p[2]) > 0.75)
+                    && ways.iter().all(|b| off(b) > ROOM_M)
+                    && clear(a, p)
+                {
+                    spots.push(p);
+                }
+            }
+        }
+        spots
     }
     /// Pick a supported waiting spot outside the swept walking lanes. Only
     /// isolated, stationary starts may move. A connected node defines a route.
@@ -386,7 +438,19 @@ pub struct Visit {
     // step or a brief shuffle forward in a crowd is not an open path.
     best_distance: f64,
     avoid: Option<usize>,
+    /// The last points passed, newest last: the way back out of a lane.
+    came: VecDeque<usize>,
+    /// On the way back to a point with floor beside it, or waiting there, for the player.
+    aside: Option<Aside>,
     pub performance: Performance,
+}
+/// Out of a player's way, where the path itself has no room to pass.
+#[derive(Debug, Clone, Copy)]
+struct Aside {
+    /// The point the walk goes on from.
+    node: usize,
+    /// Where they stand beside it, once back at it.
+    spot: Option<Point>,
 }
 impl Visit {
     pub(crate) fn new(site: Arc<Site>, slot: usize) -> Self {
@@ -409,6 +473,8 @@ impl Visit {
             waiting: 0.,
             best_distance: f64::INFINITY,
             avoid: None,
+            came: VecDeque::new(),
+            aside: None,
             performance,
         }
     }
@@ -495,6 +561,52 @@ impl Visit {
             dog.gait = c.gait;
         }
     }
+    /// Back along the way they came to a point with clear floor beside it, off the path, and on
+    /// again when the player has gone by.
+    fn stand_aside(&mut self, c: &mut Citizen, player: Option<Point>, others: &[(u32, Point)], dt: f64) {
+        const GONE_M: f64 = 1.7;
+        let Some(mut aside) = self.aside else { return };
+        let node = &self.site.nodes[aside.node];
+        let far = |p: Point, q: Point| (p[1] - q[1]).abs() > 0.9 || (p[0] - q[0]).hypot(p[2] - q[2]) > GONE_M;
+        let here = [c.pos[0], c.y, c.pos[1]];
+        let gone = player.is_none_or(|p| far(p, here) && far(p, node.feet));
+        // (the player went another way, or by: on from here)
+        let goal = aside.spot.filter(|_| !gone).unwrap_or(node.feet);
+        let d = [goal[0] - here[0], goal[2] - here[2]];
+        let length = d[0].hypot(d[1]);
+        let step = (1.1 * dt).min(length);
+        self.performance = Performance { pose: Pose::Wait, entrance: node.entrance, ..Default::default() };
+        let meets = others.iter().any(|&(id, p)| {
+            let to = [p[0] - here[0], p[2] - here[2]];
+            id != c.walker_id && (p[1] - here[1]).abs() < 0.72 && to[0].hypot(to[1]) < 0.5 && to[0] * d[0] + to[1] * d[1] > 0.
+        });
+        if length > 1e-6 && !meets {
+            c.pos = [here[0] + d[0] * step / length, here[2] + d[1] * step / length];
+            c.y += (goal[1] - here[1]) * step / length;
+            c.speed = step / dt.max(1e-6);
+            c.gait += std::f64::consts::PI * crate::pedestrians::cadence_for_speed(c.speed) * dt;
+            self.performance.pose = Pose::Walk;
+        }
+        // facing the walk, or the player they wait for
+        let look = if step < length { Some(d) } else { player.filter(|_| !gone).map(|p| [p[0] - here[0], p[2] - here[2]]) };
+        if let Some(v) = look.filter(|v| v[0].hypot(v[1]) > 0.05) {
+            c.yaw += crate::geom::normalize_angle(v[0].atan2(v[1]) - c.yaw).clamp(-4.5 * dt, 4.5 * dt);
+        }
+        if step >= length {
+            if gone {
+                self.at = aside.node;
+                self.path.clear();
+                self.came.clear();
+                (self.waiting, self.best_distance, self.aside) = (0., f64::INFINITY, None);
+                return;
+            }
+            // the first spot nobody has taken
+            let free = |s: &&Point| others.iter().all(|&(id, p)| id == c.walker_id || (p[0] - s[0]).hypot(p[2] - s[2]) > 0.6);
+            aside.spot = aside.spot.or_else(|| node.beside.iter().find(free).or(node.beside.first()).copied());
+        }
+        self.aside = Some(aside);
+    }
+
     /// Use only shoulders checked against the actual floor by the site.
     /// Give way diagonally if a pure lateral step would clip someone. Prefer
     /// the smallest retreat that lets the oncoming walker pass.
@@ -583,7 +695,11 @@ impl Visit {
         let ride = self.path.front().is_some_and(|l| l.ride.is_some());
         let action = self.left > 0. || n.links.is_empty();
         c.speed = 0.;
-        if !ride && !(action && n.pose.anchored()) && dir.hold_position {
+        if self.aside.is_some() {
+            self.stand_aside(c, player, others, dt);
+            return;
+        }
+        if !ride && !(action && n.pose.anchored()) && dir.hold_position && !n.lane {
             if dir.desired_yaw.is_finite() {
                 c.yaw = turn(c.yaw, dir.desired_yaw);
             }
@@ -659,6 +775,15 @@ impl Visit {
                     std::f64::consts::PI * crate::pedestrians::cadence_for_speed(c.speed) * dt;
                 self.performance.pose = Pose::Walk;
             }
+            // A lane with no room to pass: back out of it and let the player through, and so
+            // does who stands behind them in it.
+            if self.waiting > 0.6 && link.ride.is_none() && player.is_some_and(|p| approach(p, 2.6)) {
+                let back = std::iter::once(self.at).chain(self.came.iter().rev().copied());
+                if let Some(node) = back.take(3).find(|&i| !self.site.nodes[i].beside.is_empty()) {
+                    self.aside = Some(Aside { node, spot: None });
+                    return;
+                }
+            }
             // If a two-way path is too narrow to pass, retrace it to the
             // last junction and choose a different route. Stagger decisions
             // so two people do not repeatedly reverse on the same tick.
@@ -690,6 +815,14 @@ impl Visit {
         if step >= length {
             self.waiting = 0.;
             self.best_distance = f64::INFINITY;
+            if link.ride.is_some() {
+                self.came.clear(); // (nobody walks back up a moving stair)
+            } else {
+                self.came.push_back(self.at);
+                if self.came.len() > 3 {
+                    self.came.pop_front();
+                }
+            }
             self.at = link.to;
             self.path.pop_front();
             if eo_data::places::PlaceKind::is_open_hours(goal.hours, hour) {

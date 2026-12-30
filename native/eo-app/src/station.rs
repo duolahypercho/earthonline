@@ -292,6 +292,15 @@ impl StationLights {
         self
     }
 
+    /// Where a level's space ends: at the floor of the level above it where only the slab lies
+    /// between (its edge stands open to the escalators' well). In the gap the slab's edge belonged to
+    /// no level: the sky lit it, and below the concourse, where the sun casts no shadows, the sun.
+    fn top_of(&self, level: &StationVolumeSpec) -> f64 {
+        const SLAB_M: f64 = 1.5;
+        let over = self.volumes.iter().map(|v| v.floor_y).filter(|f| (0.0..SLAB_M).contains(&(f - level.ceil_y)));
+        over.fold(None, |a: Option<f64>, f| Some(a.map_or(f, |a| a.min(f)))).unwrap_or(level.ceil_y)
+    }
+
     /// Convert the 3 station level descriptors (Concourse `-1`, Muni `-2`, BART `-3`) into GPU `InteriorVolume`s.
     pub fn interior_volumes(&self) -> Vec<eo_render::interior_volumes::InteriorVolume> {
         use eo_render::interior_volumes::{
@@ -300,6 +309,22 @@ impl StationLights {
         self.volumes
             .iter()
             .filter_map(|v| {
+                // (`--interior-light`) a level under the street: closed, clear air (the authored haze is a
+                // radiance on the indoor scale: beside lamps in lux, a blue veil), no fixed fill
+                if eo_render::room_base::asked() && v.seal_sun && v.seal_sky {
+                    let room = eo_render::room_base::RoomSpec {
+                        origin: v.origin_xz,
+                        across: v.across_xz,
+                        back: v.back_xz,
+                        size: v.extent_xz,
+                        floor: v.floor_y,
+                        top: self.top_of(v),
+                        closed: true,
+                        tubes: v.tube_spec,
+                        ..Default::default()
+                    };
+                    return room.volume(None).map(|r| r.with_probe_box(v.probe_box_min, v.probe_box_max, v.probe_slot));
+                }
                 let mut flags = 0u32;
                 if v.seal_sun {
                     flags |= IV_SEAL_SUN;
@@ -357,7 +382,20 @@ impl StationLights {
                     "tube_y" => INTERIOR_TUBE_Y_KIND,
                     _ => INTERIOR_TUBE_Z_KIND,
                 };
-                let mut lamp = interior_practical(l.pos, l.dir, l.color_rgb, l.candela, l.range_m, l.half_len_m, tube_kind, l.shadow);
+                // (`--lamps-stay-on-their-storey`) out of the trough of the storey above it
+                let mut pos = l.pos;
+                if eo_render::storey_lamps::launched() {
+                    pos[1] = eo_render::storey_lamps::under_floor(pos[1], self.volumes.iter().map(|v| v.floor_y as f32));
+                }
+                let mut lamp = interior_practical(pos, l.dir, l.color_rgb, l.candela, l.range_m, l.half_len_m, tube_kind, l.shadow);
+                // (`--interior-light`) a fluorescent row's lumens by its length
+                // and 4,000 K: the list's tubes are cool white (linear blue over green up to 1.09),
+                // which left the grey concrete blue
+                if eo_render::room_base::asked() {
+                    let lumens = eo_render::room_base::ROW_LM_PER_M * f64::from(2.0 * l.half_len_m);
+                    lamp = eo_render::room_base::fitting(lamp, lumens);
+                    lamp.colour = eo_render::room_base::lamp_colour(4000.0);
+                }
                 // (`--listed-lamps-once`) a lamp made from a face: lit only at value 2
                 // (sky_lights.wgsl reads the mark; the indoor scale is the list's)
                 if l.id.starts_with(ADDED) {
@@ -366,7 +404,7 @@ impl StationLights {
                 // (`--lamps-stay-on-their-storey`) `open`: where its light stops below
                 if eo_render::storey_lamps::launched() {
                     let floors = self.volumes.iter().map(|v| v.floor_y as f32);
-                    lamp.open = eo_render::storey_lamps::cut_height(l.pos[1], floors);
+                    lamp.open = eo_render::storey_lamps::cut_height(pos[1], floors);
                 }
                 lamp
             })
@@ -593,6 +631,20 @@ fn build_layout(
         7.62
     };
     let half_w = [conc_half_w, plat_half_w];
+    // the openings over each platform storey (the wells and voids of the floor above), from the box's corner
+    let open = [-1, -2].map(|l| {
+        let mut out = [[0.0f32; 4]; eo_render::station::OPENINGS];
+        let boxes = b.openings_in_floor(l, [axis[0] as f64, axis[1] as f64], [across[0] as f64, across[1] as f64]);
+        for (o, r) in out.iter_mut().zip(boxes) {
+            *o = [(r[0] - u_min) as f32, (r[1] - u_min) as f32, (r[2] - v_mid) as f32, (r[3] - v_mid) as f32];
+        }
+        out
+    });
+    // each platform's deck across the box from its centre line: past it no floor is painted, only the bed's
+    let shipped = eo_render::station::StationLayout::default().deck;
+    let [muni, bart] = [(-2, shipped[0]), (-3, shipped[1])].map(|(l, or)| {
+        b.platform_across(l, [across[0] as f64, across[1] as f64]).map_or(or, |(lo, hi)| [(lo - v_mid) as f32, (hi - v_mid) as f32])
+    });
     let lvl = |k: i32, fallback: f32| b.level_y.get(&k).map_or(fallback, |&y| y as f32);
     let y_conc = lvl(-1, (b.datum_y - 5.8) as f32);
     let y_muni = lvl(-2, y_conc - 5.28);
@@ -609,6 +661,8 @@ fn build_layout(
         level_y: [y_conc, y_muni, y_bart],
         ceil_y: [c_conc, c_muni, c_bart],
         trackbed_y: [tb_muni, tb_bart],
+        deck: [muni, bart],
+        open,
     };
     let mut o_lo = [f32::MAX; 2];
     let mut o_hi = [f32::MIN; 2];
@@ -647,6 +701,25 @@ fn transmission(bytes: &[u8]) -> Result<BTreeMap<String, f32>> {
         }
     }
     Ok(out)
+}
+
+/// The units a lit face is drawn in: the lamps' own, which under `--interior-light` are
+/// lux's (0.028 to a candela without it).
+fn face_units() -> f32 {
+    if eo_render::room_base::asked() { eo_render::room_base::units_per_nit() } else { UNITS_PER_CD }
+}
+
+/// (`--true-sources`) `m` glowing at its kind's luminance, in its own colour.
+fn at_true_level(m: &mut eo_assets::glb::CookedMaterial) {
+    let [r, g, b] = m.emissive;
+    let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if m.emissive_strength <= 0.0 || luminance <= 0.0 {
+        return;
+    }
+    // the one table (eo-render authored.rs); the station's other glows are painted: posters,
+    // sign faces with no lamp, the shaft
+    let nits = eo_render::authored::lit_face_nits(&m.name).unwrap_or(0.0);
+    m.emissive_strength = nits * face_units() / luminance;
 }
 
 /// A glTF material as the station's own entry (never a kit or city material of the same
@@ -757,7 +830,8 @@ fn mark_listed_faces(model: &mut CookedModel, resolved: &mut Vec<u32>, ls: &mut 
         // a lamp's face by its radiance: what no lamp stands for gets one (value 2)
         let m = &model.materials[part.material as usize];
         let radiance = (0.2126 * m.emissive[0] + 0.7152 * m.emissive[1] + 0.0722 * m.emissive[2]) * m.emissive_strength;
-        let lamp_face = radiance >= LAMP_RADIANCE;
+        let units = if eo_render::true_sources::on() { face_units() } else { UNITS_PER_CD };
+        let lamp_face = radiance >= LAMP_RADIANCE * units / UNITS_PER_CD;
         let emissive = Vec3::from(m.emissive);
         let mut give = |flag: u32, suffix: &str, first: u32, count: u32, parts: &mut Vec<eo_assets::glb::CookedPart>| {
             if count == 0 {
@@ -819,7 +893,8 @@ fn add_lamps(model: &CookedModel, faces: &[([Vec3; 3], f32, bool)], chroma: Vec3
     let Some(volume) = ls.volumes.first() else { return };
     let flat = |a: [f64; 2]| Vec3::new(a[0] as f32, 0.0, a[1] as f32).normalize_or_zero();
     let (across, back) = (flat(volume.across_xz), flat(volume.back_xz));
-    let listed: f32 = ls.lights.iter().map(|l| l.candela * UNITS_PER_CD * TUBE_SR).sum();
+    let units = if eo_render::true_sources::on() { face_units() } else { UNITS_PER_CD };
+    let listed: f32 = ls.lights.iter().map(|l| l.candela * units * TUBE_SR).sum();
     let mean = listed / ls.lights.len().max(1) as f32;
     let found = fixtures(&open, across, back);
     let added: f32 = found.iter().map(|f| f.flux).sum();
@@ -840,7 +915,7 @@ fn add_lamps(model: &CookedModel, faces: &[([Vec3; 3], f32, bool)], chroma: Vec3
             half_len_m: f.half_len,
             range_m: f.reach(mean),
             color_rgb: chroma.to_array(),
-            candela: f.flux / (TUBE_SR * UNITS_PER_CD),
+            candela: f.flux / (TUBE_SR * units),
             shadow: false,
         });
     }
@@ -995,6 +1070,10 @@ impl Station {
             .enumerate()
             .filter_map(|(i, m)| is_moving_esc_material(&m.name).then_some(i as u32))
             .collect();
+        // (`--true-sources`) before the materials and the lamps of faces are made from them
+        if eo_render::true_sources::on() {
+            model.materials.iter_mut().for_each(at_true_level);
+        }
         let tr = transmission(&bytes)?;
         let resolved: Vec<u32> = model
             .materials
@@ -1042,6 +1121,11 @@ impl Station {
                 let mut emissive = entry.emissive.unwrap_or_else(|| kind.default_emissive());
                 if kind == eo_render::station::SignKind::Led {
                     emissive = emissive.max(LED_SIGN_HDR_MIN_EMISSIVE);
+                }
+                // (`--true-sources`) the manifest's numbers are a look, not a luminance: an
+                // internally lit transit sign is 100 to 600 cd/m2
+                if eo_render::true_sources::on() {
+                    emissive = eo_render::station::sign_nits(kind) * eo_render::room_base::units_per_nit();
                 }
                 ensure!(emissive >= 0.0 && emissive <= 20.0, "{}: '{}' bad emissive {emissive}", signs_manifest.display(), entry.material);
                 let Some(mat_idx) = model.materials.iter().position(|m| m.name == entry.material) else {
@@ -1319,6 +1403,52 @@ impl Station {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Between two levels lies only the slab, and its edge stands open to the escalators' well: every
+    /// height from the lowest floor to the concourse's ceiling belongs to a level.
+    #[test]
+    fn no_height_between_the_levels_belongs_to_the_street() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../public/assets/stations/embarcadero/embarcadero-lights.json");
+        let lights: StationLights = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let levels: Vec<_> = lights.volumes.iter().map(|v| (v.floor_y, lights.top_of(v))).collect();
+        let (lo, hi) = levels.iter().fold((f64::MAX, f64::MIN), |a, l| (a.0.min(l.0), a.1.max(l.1)));
+        let mut y = lo;
+        while y < hi {
+            assert!(levels.iter().any(|l| (l.0..=l.1).contains(&y)), "{y} m lies in no level of {levels:?}");
+            y += 0.02;
+        }
+    }
+
+    /// From the street down the stair to the lowest platform, and at every step between: what follows
+    /// the camera indoors comes on by and by. It came on in one picture at the concourse's ceiling,
+    /// and the shadows on the stair went black.
+    #[test]
+    fn the_way_down_from_the_street_is_no_step() {
+        let spec: StationLights = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../public/assets/stations/embarcadero/embarcadero-lights.json")).unwrap()).unwrap();
+        let rooms: Vec<_> = spec.volumes.iter().map(|v| eo_render::room_base::RoomSpec {
+            origin: v.origin_xz, across: v.across_xz, back: v.back_xz, size: v.extent_xz, floor: v.floor_y, top: spec.top_of(v), closed: true, ..Default::default()
+        }.volume(None).unwrap()).collect();
+        let c = &spec.volumes[0];
+        // (the middle of the plan, inside every level's)
+        let mid = |k: usize| (c.origin_xz[k] + c.across_xz[k] * c.extent_xz[0] / 2.0 + c.back_xz[k] * c.extent_xz[1] / 2.0) as f32;
+        // (the concourse lies 5.8 m under the street, `subway_deck`)
+        let street = Some((c.floor_y + 5.8) as f32);
+        let share = |y: f64| eo_render::interior_volumes::eye_share(&rooms, [mid(0), y as f32, mid(1)], street);
+        let (top, bottom) = (c.ceil_y + 2.5, spec.volumes[2].floor_y + 1.0);
+        let steps = ((top - bottom) / 0.01) as usize;
+        let mut last = 0.0;
+        for i in 0..=steps {
+            let y = top - i as f64 * 0.01;
+            let s = share(y);
+            // (a stair is walked down at under 1 cm a picture)
+            assert!(s >= last && s - last < 0.02, "at {y:.2}: {last} to {s}");
+            last = s;
+        }
+        assert_eq!((share(top), share(c.floor_y + 1.7), last), (0.0, 1.0, 1.0));
+        // a room on the street has no way in through its ceiling: the lens under it is in the room
+        let high = [mid(0), (c.ceil_y - 0.1) as f32, mid(1)];
+        assert_eq!(eo_render::interior_volumes::eye_share(&rooms, high, None), 1.0);
+    }
 
     #[test]
     fn a_baked_vertex_carries_its_mark_and_its_code() {

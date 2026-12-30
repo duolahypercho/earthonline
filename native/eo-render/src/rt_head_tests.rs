@@ -126,6 +126,10 @@ fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
     let count = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("fixture light count"), contents: bytemuck::bytes_of(&2u32), usage: wgpu::BufferUsages::STORAGE,
     });
+    // (all zero: every lamp counts, `sources.x` 0)
+    let look = d.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("fixture look"), size: crate::look::LOOK_UNIFORM_BYTES as u64, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false,
+    });
     let result = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
     let staging = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
     for (source, dynamic, gi) in [
@@ -145,6 +149,7 @@ fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
         let scene = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None, layout: &pipe.get_bind_group_layout(0),
             entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: tlas.as_binding() },
                 wgpu::BindGroupEntry { binding: 17, resource: count.as_entire_binding() },
             ],

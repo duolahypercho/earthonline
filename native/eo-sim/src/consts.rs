@@ -132,6 +132,9 @@ pub const GROUP_SIZE: [u32; 2] = [2, 3];
 // along it. These are model choices within those observations, not measured
 // constants of San Francisco's walkers.
 
+/// (`--people-loose`) The share of street walkers already stopped when they
+/// appear, so that a street just met is not all walking. A model choice.
+pub const LOOSE_STOPPED_SHARE: f64 = 0.22;
 /// Between neighbours' centres walking abreast (a body's breadth, about
 /// 0.45 m, and a hand's room between shoulders), metres.
 pub const GROUP_ABREAST_M: f64 = 0.75;
@@ -507,6 +510,28 @@ pub struct FootActivity {
     /// Elevated floor height offset above local ground/1F datum in metres (`0.0` at grade —
     /// bit-for-bit baseline; `> 0.0` for multi-level mezzanines and viewing balconies).
     pub deck_height_m: f32,
+    /// The walk is inside a market hall (its people follow its shops' hours).
+    pub hall: bool,
+}
+
+/// How full a market hall of food shops and counters is (0..1), by the hour:
+/// open from about 7:00, busiest at lunch, most shops shutting 18:00 to 19:00,
+/// a few restaurants after that (the Ferry Building's posted hours, rounded).
+pub fn hall_footfall(hour: f64) -> f64 {
+    const TABLE: [f64; 24] = [
+        0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.03, 0.20, 0.45, 0.60, 0.80, 1.00, 1.00, 1.00, 1.00, 0.80, 0.80, 0.85, 0.55,
+        0.28, 0.12, 0.05, 0.03, 0.02,
+    ];
+    let h = hour.rem_euclid(24.0);
+    let (i, k) = (h as usize % 24, h.fract());
+    TABLE[i] * (1.0 - k) + TABLE[(i + 1) % 24] * k
+}
+
+#[test]
+fn people_alive_a_hall_empties_as_its_shops_shut() {
+    assert_eq!(hall_footfall(12.0), 1.0);
+    assert!(hall_footfall(18.75) < 0.4 && hall_footfall(18.75) > hall_footfall(21.0));
+    assert!(hall_footfall(3.0) < 0.05);
 }
 
 /// The stretches `FootActivity::shop_fronts` divides a walking line into.
@@ -569,7 +594,20 @@ pub fn footway_density_with(class_weight: f64, a: FootActivity, hour: f64, eveni
             flow += (CROWD_FLOW_MEZZANINE_PPH * gallery + CROWD_FLOW_MEZZANINE_EVENING_PPH * night_footfall(hour)) * weight;
         }
     }
+    if a.hall && crate::region::WALKER_MANNERS.load(std::sync::atomic::Ordering::Relaxed) {
+        flow *= hall_footfall(hour);
+    }
     flow / (3600.0 * PED_CRUISE_MODE)
+}
+
+/// (`--busy-streets`) How many times the walkers a walk carries: up to 2.5 for
+/// one fronted by shops along most of its length, in the shops' hours (a busy
+/// city street such as Grant Avenue or Market Street carries 1,500-2,000
+/// walkers an hour, the crowd's model about 700). 1 where under half the front
+/// is shops. A model value.
+pub fn busy_gain(a: FootActivity, hour: f64) -> f64 {
+    let shops = ((f64::from(a.shops) - 0.4) / 0.4).clamp(0.0, 1.0);
+    1.0 + 1.5 * shops * shop_footfall(hour)
 }
 
 /// (`--people-evening`) A neighbourhood commercial street's footfall (0..1)
@@ -611,6 +649,9 @@ pub struct CrowdDensity {
     /// (eo-app `--people-evening`; false as before) the walk-in shops' flow
     /// by a commercial street's day (`shop_footfall`).
     pub evening: bool,
+    /// (eo-app `--busy-streets`; false as before) the shop streets' crowds
+    /// thicker in their busy hours (`busy_gain`).
+    pub busy: bool,
 }
 
 impl CrowdDensity {
@@ -623,6 +664,7 @@ impl CrowdDensity {
             max_bodies: CROWD_MAX_BODIES,
             scale,
             evening: false,
+            busy: false,
         }
     }
 }

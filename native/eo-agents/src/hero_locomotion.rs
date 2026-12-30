@@ -255,7 +255,7 @@ pub(crate) fn solve_soft_leg_ik(pose: &mut BipPose, thigh: usize, calf: usize, f
 // ------------------------------------------------------------------ Gait-Aware Athletic Hand Articulation
 
 /// Compute orthonormal `(fingers_dir, thumb_side_lat, palm_normal)` basis for left or right hand
-/// (matches `pose_pool::hand_local_basis` exactly on the Rocketbox 55-joint Bip01 rig).
+/// (matches `pose_pool::hand_local_basis` on the shared 55-joint rig).
 fn loco_hand_basis(pose: &BipPose, right: bool) -> (Vec3, Vec3, Vec3) {
     let (hand, fbase, sign) = if right {
         (J_R_HAND, J_R_FINGER0, 1.0f32)
@@ -542,10 +542,10 @@ pub struct HeroLocoInput {
     pub scale: f32,
     pub crouching: bool,
     pub airborne: bool,
-    /// Optional native standing idle pose (from Rocketbox neutral idle clip).
+    /// Optional native standing idle pose from the sampled neutral track.
     pub idle_pose: Option<CorePose>,
     /// Pelvis height ratio when evaluating onto a different proportion group's bind
-    /// (e.g. a `--player-dna` archetype whose bind pelvis height differs from `hl.bind`);
+    /// (e.g. a fitted actor whose bind pelvis height differs from `hl.bind`);
     /// `1.0` for the primary player skeleton.
     pub pelvis_y_scale: f32,
 }
@@ -696,6 +696,11 @@ impl Default for HeroLocomotionController {
 }
 
 impl HeroLocomotionController {
+    /// Which feet (left, right) the clip being played has on the ground.
+    pub fn contacts(&self) -> [bool; 2] {
+        [self.feet[0].was_contact, self.feet[1].was_contact]
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }

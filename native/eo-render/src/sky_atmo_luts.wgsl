@@ -225,10 +225,13 @@ fn at_sp_params() -> AtSpParams {
         // Clean Pacific maritime coastal air (AOD_550 ~ 0.009, shallow marine layer ~0.72 km)
         // and California coastal spring Chappuis ozone peak (~440 DU): prevents bleached midday
         // horizon haze and wide golden-hour Mie glare while sharpening Belt of Venus & blue hour.
-        m_scat = m_scat * mix(1.0, 0.15, clean_w);
-        m_abs = m_abs * mix(1.0, 0.16, clean_w);
-        h_m = max(h_m * mix(1.0, 0.66, clean_w), 0.05);
-        oz_scale = oz_scale * mix(1.0, 1.48, clean_w);
+        // (`--natural-twilight`, `natural.x`) a real evening keeps its haze: more of the
+        // weather's aerosol and less extra ozone, so the low sky greys as it does in photos.
+        let nat = skyu.natural.x;
+        m_scat = m_scat * mix(1.0, mix(0.15, skyu.lamps.y, nat), clean_w);
+        m_abs = m_abs * mix(1.0, mix(0.16, skyu.lamps.y, nat), clean_w);
+        h_m = max(h_m * mix(1.0, mix(0.66, 0.9, nat), clean_w), 0.05);
+        oz_scale = oz_scale * mix(1.0, mix(1.48, 1.12, nat), clean_w);
     }
     let sp_b = max(skyu.atmo_s.b, 0.1);
     let sp_r = max(skyu.atmo_s.r, 0.1);
@@ -281,7 +284,9 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
     // twilight, Belt of Venus, blue hour, and 12 km stratosphere (`strat_w`), kept natural (`1.04`)
     // in ground-level clear daylight so coastal air never clips red to neon cyan.
     let boost_base = 1.44 + 0.06 * day_w + 0.10 * sunset_w + 0.14 * twi_w;
-    let boost = mix(boost_base, 1.04, day_ground);
+    // (`--natural-twilight`) the low sun's chroma close to the tables' own
+    let nat = skyu.natural.x;
+    let boost = mix(mix(boost_base, 1.04, day_ground), 1.08, nat);
     let c_exp = max(vec3<f32>(l0) + (c_in - vec3<f32>(l0)) * boost, vec3<f32>(0.015 * l0));
     var c = c_exp * (l0 / max(dot(c_exp, lw), 1e-12));
 
@@ -312,15 +317,22 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
         let hor_mie = exp(-el / 0.155);
         let sun_cos = max(cth, 0.0);
         let sun_mie = pow(sun_cos, 2.0) * 0.65 + pow(sun_cos, 6.0) * 0.35;
-        let desat_w = clamp(0.20 + 0.50 * hor_mie + 0.42 * sun_mie, 0.0, 0.85);
+        // (`--true-sky-level`, `natural.z`) none of the lift; the whitening stays nearly whole, or the
+        // darker sky reads too deep a blue
+        let real = skyu.natural.z;
+        let desat_w = clamp(0.20 + 0.50 * hor_mie + 0.42 * sun_mie, 0.0, 0.85) * (1.0 - 0.1 * real);
         let air_white = vec3<f32>(l_pre) * vec3<f32>(0.975, 0.996, 1.028);
         let cd0 = mix(c_bal, air_white, desat_w);
         // Luminous airy daytime sky brightness (V ~ 0.82..0.94 under AgX + street exposure,
         // matching real unedited Ferry Bldg, Market & Kearny, and Golden Gate daylight photos).
         let day_lift = mix(1.62, 1.78, smoothstep(0.02, 0.38, el)) * (1.0 + 0.14 * sun_mie);
-        let cd = cd0 * ((l_pre * day_lift) / max(dot(cd0, lw), 1e-12));
+        let cd = cd0 * ((l_pre * mix(day_lift, 1.0, real)) / max(dot(cd0, lw), 1e-12));
         c = mix(c, cd, day_ground);
     }
+    // (`--true-sky-level`) the glow round a sun that is up rolled off beyond its own surround
+    // (about 35 degrees down to 8), so a whole side of the sky does not burn.
+    let glow_w = smoothstep(0.55, 0.82, cth) * (1.0 - smoothstep(0.985, 0.998, cth)) * smoothstep(-0.02, 0.12, sun_y);
+    c = c * (1.0 - 0.4 * skyu.natural.z * glow_w);
 
     // 3) Sunset fiery tangerine-coral horizon + clean cobalt-indigo upper twilight (03).
     if (sunset_w > 0.001) {
@@ -334,7 +346,7 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
             * mix(vec3<f32>(1.0), vec3<f32>(0.70, 0.88, 1.34), up_off);
         let sun_hold = mix(1.0, 0.78, hor_sun * (1.0 - smoothstep(0.04, 0.15, el)));
         let cs = cs0 * ((l_pre * sun_hold) / max(dot(cs0, lw), 1e-12));
-        c = mix(c, cs, sunset_w);
+        c = mix(c, cs, sunset_w * (1.0 - 0.88 * nat));
     }
 
     // 4) Deep Blue Hour Chappuis coastal sapphire (07, sun < -3.5 deg), softening western ember.
@@ -345,10 +357,44 @@ fn at_sp_agx_grade(c_in: vec3<f32>, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -
         let cb0 = c * mix(vec3<f32>(1.0), vec3<f32>(0.24, 0.98, 1.52), not_afterglow);
         let ember_hold = mix(1.0, 0.36, ember_w);
         let cb = cb0 * ((l_pre * ember_hold) / max(dot(cb0, lw), 1e-12));
-        c = mix(c, cb, blue_hr_w);
+        c = mix(c, cb, blue_hr_w * (1.0 - 0.7 * nat));
     }
 
-    return max(mix(c_in, c, cw), vec3<f32>(0.0));
+    // (`--natural-twilight`) evening haze greys the whole low sky: photographed sunset horizons
+    // read saturation 0.05..0.12, the tables with their grades 0.3..0.6.
+    c = mix(c, vec3<f32>(dot(c, lw)), 0.3 * nat * sunset_w * (1.0 - twi_w));
+    // (`--natural-twilight`, `natural.w`) through twilight only the red and magenta band is
+    // calmed (red over green), and the upper sky is kept blue: the ozone's share of the
+    // evening, which photographs keep through the blue hour.
+    // (after sunset not towards the sun: the evening there is orange)
+    let eve = skyu.natural.w * max(sunset_w, twi_w) * (1.0 - twi_w * smoothstep(-0.1, 0.8, cth));
+    if (eve > 0.0) {
+        let warm = smoothstep(0.02, 0.30, (c.r - c.g) / max(max(c.r, c.b), 1e-9));
+        // toward a soft rose at the same light, not toward grey: a greyed orange reads brown,
+        // and photographs show pink to violet over the earth's shadow
+        let rose = vec3<f32>(1.16, 0.88, 1.08);
+        c = mix(c, rose * (dot(c, lw) / dot(rose, lw)), 0.45 * eve * warm);
+        let blue = c * vec3<f32>(0.72, 0.94, 1.14);
+        let up = skyu.natural.w * twi_w * smoothstep(0.08, 0.35, el);
+        c = mix(c, blue * (dot(c, lw) / max(dot(blue, lw), 1e-12)), up);
+    }
+
+    return max(at_dusk_cool(mix(c_in, c, cw), cth, sun_y), vec3<f32>(0.0));
+}
+
+// (`--true-sunset`, `more2.w`) from the sun 4 deg up only the sky toward it is warm: the earth's
+// shadow, the zenith and the sides are blue to grey with at most a soft pink. Red over 1.15 of
+// green or 1.1 of blue is bent back away from the sun, luminance kept. The city's walls take
+// this sky's light, so it is also what keeps them from glowing salmon.
+fn at_dusk_cool(c: vec3<f32>, cth: f32, sun_y: f32) -> vec3<f32> {
+    let w = skyu.more2.w * (1.0 - smoothstep(0.0, 0.07, sun_y)) * (1.0 - smoothstep(-0.2, 0.85, cth));
+    let cap = min(1.15 * c.g, 1.1 * c.b);
+    if (!(w > 0.0) || !(c.r > cap)) {
+        return c;
+    }
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let held = vec3<f32>(mix(c.r, cap + 0.15 * (c.r - cap), w), c.g, c.b);
+    return held * (dot(c, lw) / max(dot(held, lw), 1e-12));
 }
 
 /// Smooth refracted solar-disc limb visibility (`0..1`, strictly ascending smoothstep for Metal).
@@ -969,6 +1015,54 @@ fn at_view_march_spectral(r: f32, dir: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     return at_sp_to_rgb(AtSpec3(lum0, lum1, lum2));
 }
 
+// (`--natural-twilight`, `lamps.z`) Opposite a sun just under the horizon: the earth's shadow, a
+// dark blue-grey band whose top stands about as high as the sun is down; over it the belt of Venus,
+// rose, soft edged; above that the tables' own deep blue (Wikipedia "Belt of Venus": the pink glow
+// to some 10-20 degrees, the shadow's wedge under it; antisolar hills and sky in Twin Peaks sunset
+// photographs). The two colours and their shares of the light are set by eye (inferred). The curve
+// is in elevation alone, with no test of the texel's colour, so it has no edge.
+const AT_BELT_TOP: f32 = 0.30;
+// the elevation whose sky light the two bands are measured against
+const AT_BELT_REF: f32 = 0.19;
+fn at_twilight_belt(lum: vec3<f32>, r: f32, dir: vec3<f32>, sun: vec3<f32>, el_h: f32) -> vec3<f32> {
+    let w = skyu.lamps.z * (1.0 - smoothstep(-0.02, 0.025, sun.y)) * smoothstep(-0.14, -0.08, sun.y);
+    let el = max(asin(clamp(dir.y, -1.0, 1.0)) - el_h, 0.0);
+    let flat_len = length(dir.xz);
+    if (!(w > 0.0) || el >= AT_BELT_TOP || flat_len < 1e-4) {
+        return lum;
+    }
+    let h = dir.xz / flat_len;
+    let anti = -dot(h, sun.xz / max(length(sun.xz), 1e-4));
+    let away = smoothstep(-0.55, 0.35, anti);
+    if (away <= 0.0) {
+        return lum;
+    }
+    let top_el = el_h + AT_BELT_REF;
+    let top_dir = vec3<f32>(h.x * cos(top_el), sin(top_el), h.y * cos(top_el));
+    var top = at_view_march_spectral(r, top_dir, sun);
+    if (at_fit_on()) {
+        top = top * at_fit_gain(r, top_dir, sun, top);
+    }
+    top = at_sp_agx_grade(top, top_dir, sun, el_h);
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let l_top = dot(top, lw);
+    // the shadow's top, by the sun's depression (radians); the belt's middle over it
+    let edge = max(-asin(clamp(sun.y, -1.0, 1.0)), 0.0) + 0.018;
+    let shadow_c = vec3<f32>(0.76, 0.98, 1.60);
+    // (`--true-sunset`) the belt is a soft, narrow pink: at (1.55, 0.84, 1.12) over 17 deg it
+    // stood salmon round half the sky and lit every wall with it
+    let soft = skyu.more2.w;
+    let rose_c = mix(vec3<f32>(1.55, 0.84, 1.12), vec3<f32>(1.12, 0.96, 1.10), soft);
+    let shadow = shadow_c * (0.55 * l_top / dot(shadow_c, lw));
+    let rose = rose_c * (1.02 * l_top / dot(rose_c, lw));
+    // (eased over some 6 degrees each: at 2.5 the rose stood on the blue with a ruled edge)
+    var c = mix(shadow, rose, smoothstep(edge - 0.035, edge + 0.075, el));
+    c = mix(c, lum, smoothstep(edge + 0.04, min(edge + mix(0.19, 0.12, soft), AT_BELT_TOP), el));
+    // strongest opposite the sun, fading to the tables' own towards the sides
+    let strength = mix(0.55, 1.0, smoothstep(-0.1, 0.9, anti));
+    return mix(lum, c, w * away * strength);
+}
+
 @compute @workgroup_size(8, 8)
 fn at_view_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = textureDimensions(at_out);
@@ -986,6 +1080,7 @@ fn at_view_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             lum = lum * at_fit_gain(r, dir, sun, lum);
         }
         lum = at_sp_agx_grade(lum, dir, sun, el_h);
+        lum = at_twilight_belt(lum, r, dir, sun, el_h);
         textureStore(at_out, vec2<i32>(gid.xy), vec4<f32>(lum, 1.0));
         return;
     }

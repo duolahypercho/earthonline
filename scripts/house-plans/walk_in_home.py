@@ -34,6 +34,8 @@ FRONT_LEAF = 0.96                 # the front door's leaf, both fronts
 GARAGE_DOOR = 2.70                # DOELGER_GARAGE_WIDTH_M
 BAY_DEPTH = 0.50                  # near the bay's panes at its shallowest and deepest
 BAY_SILL, BAY_HEAD = 0.55, 2.55   # 0.52 / 2.58 and half of the sash
+# eo-render level_bay_boards: the panes' sill (0.52 and half of the sash, 60 mm canted, 52 mm barrel) and 2 mm
+LEDGE_TOP = {FAMILY: 0.552, FAMILY + '-tunnel': 0.548}
 BAY_STOOL = 0.046                 # add_doelger_bay_interior_jambs: how far its sill board stands into the room
 BLIND_TOP = 2.07                  # the bedroom window's head (the facade's rear windows: not found)
 # fit_doelger_stair: 14 treads and the landing; the tunnel adds its flat vestibule
@@ -128,7 +130,7 @@ SIZES = {
     'range': (0.762, 0.680, 1.170),
     'cabinet_low_long': (2.440, 0.520, 0.680),
     'television_tube_small': (0.600, 0.471, 0.457),
-    'desk_lamp_jointed': (0.386, 0.614, 1.480),   # with the cord, which hangs to the floor
+    'desk_lamp_jointed': (0.392, 0.614, 1.510),   # with the cord, which hangs to the floor
     'table_wood_plain': (1.134, 0.706, 0.800),
     'ceiling_lamp_globe': (0.432, 0.432, 0.592),
     'ceiling_socket_bulb_pull_chain': (0.110, 0.110, 0.165),
@@ -139,8 +141,8 @@ SIZES = {
     'throw_blanket_dark_fringed': (1.247, 0.876, 0.752),   # shares the couch's origin
     'armchair_wood_leather_worn': (0.820, 0.987, 1.023),
     'rug_worn_bordered': (2.412, 1.714, 0.020),
-    'curtain_faded_gathered': (0.460, 0.111, 2.276),
-    'curtain_faded_drawn': (0.991, 0.105, 2.278),
+    'curtain_faded_gathered': (0.460, 0.107, 2.274),
+    'curtain_faded_drawn': (0.991, 0.103, 2.274),
     'curtain_rod_long': (4.190, 0.142, 0.043),
     'counter_short': (0.457, 0.635, 0.140),    # the top over one drawer base
     'cabinet_filler': (0.153, 0.088, 0.876),   # a counter less the sink cabinet, halved
@@ -153,7 +155,7 @@ SIZES = {
     'laundry_line': (3.060, 0.875, 1.946),
     'area_drain': (0.159, 0.159, 0.008),
     'grill': (0.533, 0.514, 0.914),
-    'bed_double_slept_in': (1.636, 1.965, 1.050),
+    'bed_double_slept_in': (1.626, 1.969, 1.050),
     'coat_on_hook': (0.549, 0.124, 0.880),
     'table_lamp_cloth_shade': (0.380, 0.382, 0.641),
     'cord_lamp_to_socket': (0.075, 0.159, 0.448),  # shares the lamp's origin
@@ -181,7 +183,7 @@ SIZES = {
     'chair_wood_ladderback_blue': (0.503, 0.520, 0.993),
     'nightstand_painted': (0.505, 0.509, 0.616),
     'picture_frame_white_wide': (0.752, 0.033, 0.500),
-    'cardboard_box_taped': (0.516, 0.387, 0.342),
+    'cardboard_box_taped': (0.523, 0.386, 0.350),
     'basket_wicker_shallow': (0.383, 0.295, 0.117),
     'broom_push_leaning': (0.416, 0.567, 1.198),
     'alarm_clock_twin_bell': (0.132, 0.067, 0.174),
@@ -208,8 +210,9 @@ SIZES = {
     # what people leave about, each a group made as one piece
     'things_coffee_table': (0.675, 0.391, 0.163),
     'bookcase_low_filled': (0.934, 0.300, 1.141),
-    'frames_wall_mixed': (1.174, 0.028, 0.696),
+    'frames_wall_mixed': (1.168, 0.028, 0.667),
     'things_cabinet_top': (0.630, 0.338, 0.191),
+    'things_window_ledge': (2.359, 0.382, 0.356),
     'cord_extension_floor': (1.733, 0.136, 0.029),
     'slippers_cloth_pair': (0.326, 0.298, 0.062),
     'things_counter_back': (0.433, 0.192, 0.287),
@@ -221,18 +224,27 @@ SIZES = {
     'bin_swing_top': (0.299, 0.249, 0.619),
     'mat_woven_small': (0.773, 0.465, 0.050),
     'wall_clock_steel': (0.321, 0.047, 0.321),
-    'plant_broadleaf_small': (0.748, 0.723, 0.853),
-    'plant_leafy_tall': (0.585, 0.702, 1.347),
-    'jacket_over_chair': (0.532, 0.356, 0.738),   # shares the white chair's origin
+    'plant_broadleaf_small': (0.720, 0.683, 0.789),
+    'plant_leafy_tall': (0.577, 0.608, 1.349),
+    'jacket_over_chair': (0.521, 0.364, 0.725),   # shares the white chair's origin
     'bag_cloth_slumped': (0.434, 0.406, 0.485),
     'laundry_basket_full': (0.663, 0.495, 0.398),
     'towel_dish_on_hook': (0.299, 0.127, 0.711),
     'towel_hand_crumpled': (0.289, 0.233, 0.048),
     'outlet_plate_with_plug_cord': (0.636, 0.054, 0.373),
     'ceiling_light_dining': (0.330, 0.330, 0.158),
-    'wall_calendar_paper': (0.279, 0.013, 0.432),
+    'wall_calendar_paper': (0.282, 0.023, 0.440),
     'papers_table_pile': (0.503, 0.375, 0.095),
     'picture_frame_thin_print': (0.435, 0.016, 0.564),
+    # inner doors and their frames; origin: middle of the doorway, floor, the wall face it swings to
+    'room_door_32': (0.815, 0.156, 2.015),
+    'room_door_28': (0.713, 0.156, 2.015),
+    'door_frame_081_a': (0.940, 0.159, 2.094),
+    'door_frame_081_b': (0.941, 0.159, 2.094),
+    'door_frame_071': (0.840, 0.159, 2.094),
+    'door_frame_092': (1.048, 0.159, 2.094),
+    'door_frame_100': (1.128, 0.159, 2.093),
+    'door_frame_180': (1.929, 0.159, 2.094),
 }
 CABINET_BACK = 0.305              # floor cabinets and tops: origin to their back
 RANGE_BACK = 0.33
@@ -248,7 +260,7 @@ BOUNDS = {
     'fridge': (-0.438, FRIDGE_BACK, 0.0), 'mini_blind_122x107': (-0.045, 0.0, -0.537),
     'hose_wall_reel': (-0.250, 0.0, -0.279), 'throw_blanket_dark_fringed': (-0.388, 0.488, 0.093),
     'cabinet_filler': (-0.286, -0.198, 0.0), 'furnace_grille': (-0.035, 0.0, -0.835),
-    'bed_double_slept_in': (-0.980, 0.985, 0.0), 'laundry_line': (-0.448, 0.427, 0.0),
+    'bed_double_slept_in': (-0.984, 0.985, 0.0), 'laundry_line': (-0.448, 0.427, 0.0),
     'laundry_basket_full': (-0.261, 0.234, 0.0), 'coat_on_hook': (-0.124, 0.0, -0.857),
     'ladder': (-0.062, 0.454, 0.0), 'grill': (-0.278, 0.236, 0.0),
     'cord_lamp_to_socket': (0.055, 0.214, -0.432), 'outlet_plate': (-0.0074, 0.0, -0.057),
@@ -257,18 +269,27 @@ BOUNDS = {
     'toilet_roll_holder': (-0.133, 0.0, -0.078),
     'ceiling_lamp_globe': (-0.216, 0.216, -0.592), 'ceiling_socket_bulb_pull_chain': (-0.055, 0.055, -0.165),
     'floor_oak_dining': (-1.908, 1.788, 0.0), 'floor_oak_hall_long': (-2.508, 2.388, 0.0),
-    'frames_wall_mixed': (-0.028, -0.001, -0.348), 'cord_extension_floor': (-0.138, -0.002, 0.0),
+    'frames_wall_mixed': (-0.028, 0.0, -0.333), 'cord_extension_floor': (-0.138, -0.002, 0.0),
     'toaster_two_slot': (-0.100, 0.140, 0.0), 'things_sink_side': (-0.222, 0.209, 0.0),
     'things_beside_stove': (-0.244, 0.195, 0.0), 'things_cutting_board': (-0.092, 0.077, 0.0),
+    'things_window_ledge': (0.033, 0.415, 0.0),
     'papers_magnets_panel': (-0.012, -0.001, -0.388), 'wall_clock_steel': (-0.047, 0.0, -0.160),
-    'jacket_over_chair': (0.018, 0.374, 0.262), 'towel_dish_on_hook': (-0.127, 0.0, -0.688),
+    'jacket_over_chair': (-0.011, 0.353, 0.253), 'towel_dish_on_hook': (-0.127, 0.0, -0.688),
     'bag_cloth_slumped': (-0.115, 0.291, 0.0),
     'outlet_plate_with_plug_cord': (-0.0545, -0.0000, -0.3164),
     'ceiling_light_dining': (-0.1650, 0.1650, -0.1580),
-    'wall_calendar_paper': (-0.0134, 0.0001, -0.2160),
-    'papers_table_pile': (-0.2038, 0.1715, -0.0000), 'desk_lamp_jointed': (-0.3085, 0.3054, -0.5875),
+    'wall_calendar_paper': (-0.0229, 0.0001, -0.2201),
+    'papers_table_pile': (-0.2038, 0.1715, -0.0000), 'desk_lamp_jointed': (-0.3288, 0.2851, -0.6765),
     'picture_frame_thin_print': (-0.0157, -0.0000, -0.2819),
-    'plant_broadleaf_small': (-0.278, 0.445, 0.0), 'plant_leafy_tall': (-0.328, 0.374, 0.0),
+    'plant_broadleaf_small': (-0.269, 0.414, 0.0), 'plant_leafy_tall': (-0.254, 0.354, 0.0),
+    'room_door_32': (-0.0957, 0.0607, 0.0),
+    'room_door_28': (-0.0957, 0.0607, 0.0),
+    'door_frame_081_a': (-0.1394, 0.0195, 0.0),
+    'door_frame_081_b': (-0.1394, 0.0195, 0.0),
+    'door_frame_071': (-0.1395, 0.0195, 0.0),
+    'door_frame_092': (-0.1394, 0.0195, 0.0),
+    'door_frame_100': (-0.1394, 0.0195, 0.0),
+    'door_frame_180': (-0.1392, 0.0193, 0.0),
 }
 LAID_Z = 0.003                    # a laid floor's underside: the game's plain floor face lies this high
 LAID_TOP = LAID_Z + 0.002         # thin things lie on it
@@ -437,6 +458,19 @@ UNIT_PARTS['table_lamp_cloth_shade'] = [
     ('switch', {'type': 'turn', 'pivot': [0.02, 0, 0.372], 'axis': [1, 0, 0], 'open_deg': 90.0},
      [0.046, 0.0, 0.372], 'Turn lamp on', 0.3, 'living_light', 'switch_entry_toggle')]
 # hard/out/switch_plate/parts.json
+# things/doors/out/<door>/parts.json; the leaf is centred on its own width (an item is never mirrored)
+for _door, _leaf in (('room_door_32', 0.807), ('room_door_28', 0.705)):
+    UNIT_PARTS[_door] = [
+        ('leaf', {'type': 'hinge', 'pivot': [round(-_leaf / 2 - 0.002, 4), 0.005, 0.0], 'axis': [0, 0, 1], 'open_deg': 92.0},
+         [round(_leaf / 2 - 0.065, 4), 0.05, 0.93], 'Open door', 0.9)]
+DOOR_CLEAR = 0.01                 # under a leaf
+FRAMED = ('interior', 'open_passage')
+# the frame a doorway takes, by its width, or by its name where two alike would stand side by side
+FRAMES = {DOOR_W: 'door_frame_081_a', 0.711: 'door_frame_071', 0.92: 'door_frame_092', 1.0: 'door_frame_100', 1.8: 'door_frame_180',
+          'bedroom_door': 'door_frame_081_b', 'stair_door': 'door_frame_081_b'}
+# how the people who live here leave them, 0 shut to 1; the way to the kitchen stands open
+LEFT_OPEN = {'bath_door': 0.72, 'closet_door': 0.09, 'kitchen_door': 1.0, 'bedroom_door': 0.58}
+
 TOGGLE = ({'type': 'hinge', 'pivot': [0, -0.0022, 0], 'axis': [1, 0, 0], 'open_deg': -48.0}, [0, -0.0155, -0.0075])
 
 # hard/out/fridge/parts.json and lamps.json
@@ -502,6 +536,8 @@ def door(id_, frm, to, at, width, axis, face, kind='interior', into=None, height
          'axis': axis, 'wall_faces_m': [r(face), r(face + PART)], 'height_m': height}
     if into:
         d['swing_into'] = into
+    if kind in FRAMED:
+        d['style'] = 'plain'         # its boards are the frame's (things/frames), not the game's
     return d
 
 
@@ -598,6 +634,25 @@ def furnish(front):
         put(id_, asset, 1, room_, x, y, z, yaw)
         units.append((id_, asset))
 
+    # a frame in every inner doorway and a leaf where it has a door, flush with the face of the wall on
+    # the side it swings to
+    for k, storey in enumerate(levels(front)):
+        for d in storey['doors']:
+            if d['type'] not in FRAMED:
+                continue
+            into = d.get('swing_into', d['to'])
+            rect = next(q['rect'] for q in storey['rooms'] if q['id'] == into)
+            i = 0 if d['axis'] == 'x' else 1
+            inward = (rect[i] + rect[i + 2]) / 2 > d['at'][i]
+            at = list(d['at'])
+            at[i] = d['wall_faces_m'][1 if inward else 0]
+            yaw = {(1, True): 0.0, (0, False): 90.0, (1, False): 180.0, (0, True): -90.0}[(i, inward)]
+            put('frame_' + d['id'], FRAMES.get(d['id']) or FRAMES[d['width_m']], k, into, *at, 0.0, yaw)
+            if d['type'] == 'interior':
+                asset = 'room_door_32' if d['width_m'] == DOOR_W else 'room_door_28'
+                put('room_' + d['id'], asset, k, into, *at, DOOR_CLEAR, yaw)
+                units.append(('room_' + d['id'], asset))
+
     # the oak floors (`finishes`), board by board over the plain ones; symmetric left and right, for mirrored houses
     dining_x = (HALL_X1 + PART + STAIR_X0 - PART) / 2
     put('floor_living', 'floor_oak_living', 1, 'living', (FRONT_X0 + X1) / 2, (X0 + LIVING_Y1) / 2, LAID_Z)
@@ -656,22 +711,23 @@ def furnish(front):
     put('tv_cabinet', 'cabinet_low_long', 1, 'living', stand_x, 2.68, yaw=90.0)
     put('tv', 'television_tube_small', 1, 'living', stand_x, 2.25, top, 93.0)
     put('cabinet_things', 'things_cabinet_top', 1, 'living', stand_x, 2.90, top, 90.0)
-    # clamped on the cabinet's far end: the jaw's underside, 0.089 over the lamp's origin, lies on the top
-    put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 2.68 + SIZES['cabinet_low_long'][0] / 2 - 0.006, top - 0.089)
+    # on its round foot (0.18 across) at the cabinet's far end, the cord down behind the cabinet
+    put('cabinet_lamp', 'desk_lamp_jointed', 1, 'living', stand_x, 2.68 + SIZES['cabinet_low_long'][0] / 2 - 0.11, top)
     put('armchair', 'armchair_wood_leather_worn', 1, 'living', HALL_X1 + 0.62, 4.12, yaw=38.0)
     put('window_chair', 'chair_wood_white', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
     put('window_jacket', 'jacket_over_chair', 1, 'living', FRONT_X0 + 1.02, 1.45, yaw=148.0)
     put('window_plant_tall', 'plant_leafy_tall', 1, 'living', FRONT_X0 + 0.39, 0.80, LAID_TOP, 25.0)
     put('window_plant', 'plant_broadleaf_small', 1, 'living', front.bay_x + 0.55, 0.78, LAID_TOP, 200.0)
+    # its origin lies on the wall's inner face, everything behind it on the bay's board
+    put('ledge_things', 'things_window_ledge', 1, 'living', front.bay_x, EXT, LEDGE_TOP[front.id], 180.0)
     # one rod over the window, a curtain pushed to its left end and one left half drawn on the right
     rod = SIZES['curtain_rod_long']
     folds = max(SIZES[a][1] for a in ('curtain_faded_gathered', 'curtain_faded_drawn'))
     rod_y = r(EXT + BAY_STOOL + 0.015 + folds / 2)   # the folds hang clear of the sill board
     put('curtain_rod', 'curtain_rod_long', 1, 'living', front.bay_x, rod_y, ROD_Z)
     for id_, asset, side in (('curtain_left', 'curtain_faded_gathered', -1), ('curtain_right', 'curtain_faded_drawn', 1)):
-        w, _, h = SIZES[asset]
-        x = front.bay_x + side * (rod[0] / 2 - 0.045 - w / 2)
-        put(id_, asset, 1, 'living', x, rod_y, ROD_Z + rod[2] - h)
+        x = front.bay_x + side * (rod[0] / 2 - 0.045 - SIZES[asset][0] / 2)
+        put(id_, asset, 1, 'living', x, rod_y, ROD_Z - 2.236)   # its rings lie on the rod (`rod` in its meta.json)
     # entry: the front door's swing takes most of it
     put('entry_basket', 'basket_wicker_shallow', 1, 'entry', X0 + 0.16, front.entry_y1 - 0.22, yaw=94.0)
     put('entry_boots', 'boots_rubber_pair', 1, 'entry', X0 + 0.17, front.entry_y0 + 0.19, yaw=74.0)
@@ -764,7 +820,7 @@ def furnish(front):
     put('bedroom_cord', 'outlet_plate_with_plug_cord', 1, 'bedroom', X1 - 0.30 - 0.60, Y1, OUTLET_Z)
     put('bedroom_outlet', 'outlet_plate', 1, 'bedroom', window_x - 0.50, Y1, OUTLET_Z)
     put('garage_box_a', 'cardboard_box_taped', 0, 'garage', X1 - 0.34, Y1 - 0.40, yaw=98.0)
-    put('garage_box_b', 'cardboard_box_taped', 0, 'garage', X1 - 0.31, Y1 - 0.43, 0.342, 76.0)
+    put('garage_box_b', 'cardboard_box_taped', 0, 'garage', X1 - 0.36, Y1 - 1.01, yaw=76.0)   # beside it: an open flap carries nothing
     put('garage_dustpan', 'dustpan_painted', 0, 'garage', X1 - 0.90, Y1 - 0.30, yaw=31.0)
     # fixtures: switches and ceiling lamps
     put('switch_entry', 'switch_plate', 1, 'entry', X0, front.entry_y0 + 0.55, SWITCH_H, 90.0)
@@ -793,6 +849,10 @@ def furnish(front):
         x, y, z = at[owner]
         lamps.append({'id': id_, 'level': level[owner], 'at': [x, y, r(z + lift)], 'color': WARM_2700K, 'candela': candela,
                       'radius_m': BULB_R, 'belongs_to': owner})
+    # left on: the table lamp and the dining room, which gets its daylight through another room
+    for lamp in lamps:
+        if lamp['id'] in ('living_light', 'dining_light'):
+            lamp['lit'] = True
 
     # the fridge's own bulb, lit by its fresh-food door
     fx, fy, fz = at['fridge']
@@ -805,11 +865,14 @@ def furnish(front):
     for id_, asset in units:
         own = {p[0] for p in UNIT_PARTS[asset]}
         for node, motion, handle, prompt, seconds, *drives in UNIT_PARTS[asset]:
-            part = {'id': f'{id_}_{node}', 'level': 1, 'placement': id_, 'nodes': [node], 'motion': motion,
+            level_ = next(q['level'] for q in placements if q['id'] == id_)
+            part = {'id': f'{id_}_{node}', 'level': level_, 'placement': id_, 'nodes': [node], 'motion': motion,
                     'handle': handle, 'prompt': prompt, 'seconds': seconds,
                     'collider': motion['type'] != 'turn' and node != 'lever'}
             if drives:
                 part['drives'] = [f'{id_}_{d}' if d in own else d for d in drives]
+            if LEFT_OPEN.get(id_.removeprefix('room_')):
+                part['open_at_first'] = LEFT_OPEN[id_.removeprefix('room_')]
             parts.append(part)
     # the wall switch and the lamp's own work each other, so either one turns it off
     for plate, *works in (('switch_entry', 'living_light', 'living_table_lamp_switch'), ('switch_hall', 'hall_light'),

@@ -1,15 +1,17 @@
-// write native/assets/rocketbox-motions-manifest.json and
+// write native/assets/people-motions-manifest.json and
 // native/assets/100style-manifest.json from local copies of CodePawl's
-// `rocketbox-motions-glb` (objects/ tier: the Microsoft Rocketbox in-place
-// clips, MIT) and `100style-glb` (skeleton/ tier, forward walks and runs: The 100STYLE
-// Dataset - Ian Mason, CC BY 4.0). Hashes every file the copies hold and
-// checks each clip's row in the copy's metadata.jsonl (licence, upstream
-// source); nothing in the copies is executed, paths are checked.
+// `rocketbox-motions-glb` (objects/ tier: Microsoft Rocketbox in-place clips,
+// MIT) and `100style-glb` (skeleton/ tier: forward walks and runs from The
+// 100STYLE Dataset - Ian Mason, CC BY 4.0). The installed in-place clips are
+// joint tracks extracted by scripts/motion_only.py. This tool hashes each
+// source file and cooked clip and checks each clip's metadata row (licence,
+// upstream source); nothing in the copies is executed, paths are checked.
 //
 //   node native/tools/write-motion-manifests.mjs <rocketbox-motions-copy> <hf-revision-sha> <100style-copy> <hf-revision-sha> [out-dir]
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const [rbRoot, rbRev, stRoot, stRev, outArg] = process.argv.slice(2);
@@ -39,7 +41,7 @@ const UPSTREAM = 'https://github.com/microsoft/Microsoft-Rocketbox';
 const UPSTREAM_COMMIT = '0943055db6ec570bcef9f2c8b41c9e5467c808f9';
 const UPSTREAM_PATH = 'Assets/Animations/all_animations_max_motextr_static';
 const RB_CREDIT = 'Microsoft Rocketbox Avatar Library (https://github.com/microsoft/Microsoft-Rocketbox), Copyright (c) 2020 Microsoft, MIT License.';
-const RB_CHANGES = 'Converted from FBX to GLB in Blender 5.2. Each clip is baked onto the Bip01 skeleton of one Rocketbox avatar (hipoly mesh, 3ds Max materials rebuilt as PBR with colour and normal maps, textures at most 1024 px) and also exported as the bare 121-joint Bip01 skeleton with no mesh. Clip timing and joint rotations are unchanged. Then meshopt-compressed web files, a mobile tier and an uncompressed engine tier.';
+const RB_CHANGES = 'Converted from FBX to GLB in Blender 5.2, preserving clip timing and joint rotations, with meshopt compression in the objects tier.';
 {
   const rows = rowsOf(rbRoot);
   const byFile = new Map(rows.map((r) => [r.files && r.files.web, r]));
@@ -59,19 +61,19 @@ const RB_CHANGES = 'Converted from FBX to GLB in Blender 5.2. Each clip is baked
       ...extra,
     });
   };
-  for (const f of ['LICENSES.md', 'README.md', 'metadata.jsonl']) add(f, { what: 'dataset' });
+  add('LICENSES.md', { what: 'dataset' });
   for (const rel of walk(rbRoot, 'objects')) {
     const r = byFile.get(rel);
     if (!r) throw new Error(`${rel}: not in metadata.jsonl`);
     if (r.license !== 'MIT') throw new Error(`${r.id}: licence ${r.license}`);
     const m = /\/blob\/([0-9a-f]{40})\/(Assets\/.+)$/.exec(r.source_url || '');
     if (!m || m[1] !== UPSTREAM_COMMIT || !m[2].startsWith(UPSTREAM_PATH + '/')) throw new Error(`${r.id}: source ${r.source_url}`);
-    add(rel, { clip: r.id, gender: r.gender, seconds: r.seconds, frames: r.frames, fps: r.fps, cast_avatar: r.avatar, upstream_file: m[2] });
+    add(rel, { clip: r.id, gender: r.gender, seconds: r.seconds, frames: r.frames, fps: r.fps, upstream_file: m[2] });
   }
   const clips = files.filter((f) => f.clip).length;
-  if (clips !== 326) console.warn(`warning: ${clips} clips (the pack has 326)`);
+  if (clips !== 326) throw new Error(`warning: ${clips} clips (the pack has 326)`);
   const manifest = {
-    schema: 'earthonline-motion-manifest-v1',
+    schema: 'earthonline-motion-manifest-v2',
     source: {
       dataset: `https://huggingface.co/datasets/${RB_DATASET}`,
       revision: rbRev,
@@ -85,12 +87,15 @@ const RB_CHANGES = 'Converted from FBX to GLB in Blender 5.2. Each clip is baked
     },
     credit: RB_CREDIT,
     changes_made: RB_CHANGES,
-    local_changes: 'Cooked at load by native/eo-agents/src/motion.rs and rocketbox.rs: windows of the standing clips (motion::ROLES) played on each Rocketbox avatar\'s own Bip01 nodes (rotations; the pelvis travel scaled by the root height), the seam cross-faded, sampled into the baked joint-matrix tables. The downloaded files are not modified.',
+    local_changes: 'scripts/motion_only.py retains only joint rest transforms and animation tracks, copying the encoded data verbatim. The manifest pins both upstream and local sizes and SHA-256 digests. Native motion.rs and skeleton.rs retarget the tracks onto the measured bind.',
     files,
   };
-  const out = path.join(outDir, 'rocketbox-motions-manifest.json');
-  fs.writeFileSync(out, JSON.stringify(manifest, null, 1) + '\n');
-  console.log(`wrote ${out}: ${files.length} files (${clips} clips), ${(files.reduce((a, f) => a + f.bytes, 0) / 1e6).toFixed(1)} MB`);
+  const out = path.join(outDir, 'people-motions-manifest.json');
+  const helper = path.join(here, '..', '..', 'scripts', 'motion_only.py');
+  const cooked = execFileSync('python3', ['-B', helper, rbRoot], { input: JSON.stringify(manifest) });
+  const installed = JSON.parse(cooked);
+  fs.writeFileSync(out, JSON.stringify(installed, null, 1) + '\n');
+  console.log(`wrote ${out}: ${installed.files.length} files (${clips} clips), ${(installed.files.reduce((a, f) => a + f.bytes, 0) / 1e6).toFixed(1)} MB`);
 }
 
 // ---------------------------------------------------------------- 100STYLE walks and runs
@@ -138,7 +143,7 @@ const ST_CHANGES = "Trimmed with the dataset's Frame_Cuts.csv, converted from ce
     },
     credit: ST_CREDIT,
     changes_made: ST_CHANGES,
-    local_changes: 'Cooked at load by native/eo-agents/src/motion.rs and rocketbox.rs: one gait cycle cut from each forward walk or run, made in place and looped, retargeted onto the Rocketbox Bip01 skeletons (world rotation changes from the source T-pose; hips travel scaled by the leg length; relaxed fingers from a Rocketbox idle), sampled into the baked joint-matrix tables. The downloaded files are not modified.',
+    local_changes: 'Cooked by native/eo-agents/src/motion.rs and library.rs: the native cook cuts and loops gait cycles, retargets them to the shared Bip01 rig, and samples the poses into joint-matrix tables for the verified MetaHuman models. The downloaded files are not modified.',
     files,
   };
   const out = path.join(outDir, '100style-manifest.json');

@@ -379,7 +379,10 @@ fn probe_state_bytes() -> u64 {
 pub fn sample_wgsl_at(group: u32) -> String {
     // read through `wgsl!` so a disk-shaders build takes the file from EO_SHADER_DIR
     let source = crate::look::sf_select(crate::wgsl!("radiance_cache_sample.wgsl"));
-    let source = native::sample(source);
+    let mut source = native::sample(source);
+    if crate::true_sources::on() {
+        source = crate::probe_seal::seal(source);
+    }
     if group == 3 { source } else { source.replace("@group(3)", &format!("@group({group})")) }
 }
 
@@ -1605,11 +1608,11 @@ impl RadianceCache {
         });
         let bgl_commit_irr = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rc-bgl-commit-irr"),
-            entries: &[ce(0, ubuf), ce(3, sbuf_ro), ce(9, sbuf_ro), ce(11, store_arr)],
+            entries: &[ce(0, ubuf), ce(2, sbuf_rw), ce(3, sbuf_ro), ce(9, sbuf_ro), ce(11, store_arr)],
         });
         let bgl_commit_vis = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rc-bgl-commit-vis"),
-            entries: &[ce(0, ubuf), ce(3, sbuf_ro), ce(10, sbuf_ro), ce(12, store_arr)],
+            entries: &[ce(0, ubuf), ce(2, sbuf_rw), ce(3, sbuf_ro), ce(10, sbuf_ro), ce(12, store_arr)],
         });
 
         let be = |binding: u32, resource| wgpu::BindGroupEntry { binding, resource };
@@ -1672,6 +1675,7 @@ impl RadianceCache {
             layout: &bgl_commit_irr,
             entries: &[
                 be(0, uniform_buf.as_entire_binding()),
+                be(2, probe_state_buf.as_entire_binding()),
                 be(3, update_list_buf.as_entire_binding()),
                 be(9, irr_scratch_buf.as_entire_binding()),
                 be(11, wgpu::BindingResource::TextureView(&irr_view)),
@@ -1682,6 +1686,7 @@ impl RadianceCache {
             layout: &bgl_commit_vis,
             entries: &[
                 be(0, uniform_buf.as_entire_binding()),
+                be(2, probe_state_buf.as_entire_binding()),
                 be(3, update_list_buf.as_entire_binding()),
                 be(10, vis_scratch_buf.as_entire_binding()),
                 be(12, wgpu::BindingResource::TextureView(&vis_view)),
@@ -1901,6 +1906,7 @@ impl RadianceCache {
         probe_ts: crate::lighting::Ts<'_>,
     ) {
         let snap = LightingSnapshot::from_look(look, camera_pos, underground);
+        native::FRAME_S.store((look.sky.frame_dt() as f32).to_bits(), std::sync::atomic::Ordering::Relaxed);
         let lights = self.lumen_radiance_cache_active().then(|| look.sky.options().lights);
         self.encode_observed(queue, enc, camera_pos, rt_scene, frame_idx, Some(snap), None, lights, probe_ts);
     }
@@ -2060,7 +2066,8 @@ impl RadianceCache {
                 camera_pos.extend(2. * crate::rt_gi::RtGiConfig::default().reach_m).to_array()
             } else { frame_rotation_quat(frame_idx) },
             params: [
-                adaptive_step.hysteresis,
+                // (the native cache has no per-frame hysteresis: this is its ease-in)
+                if native.is_some() { native::ease(f32::from_bits(native::FRAME_S.load(std::sync::atomic::Ordering::Relaxed))) } else { adaptive_step.hysteresis },
                 self.config.normal_bias.max(0.0),
                 self.config.view_bias.max(0.0),
                 self.config.bounce_gain.clamp(0.0, 0.95),

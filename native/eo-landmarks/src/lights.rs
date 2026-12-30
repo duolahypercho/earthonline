@@ -317,6 +317,61 @@ pub(crate) fn aviation(at: [f64; 2], top_y: f64) -> LandmarkLight {
     light([at[0], top_y + 0.6, at[1]], [at[0], top_y, at[1]], unit_luminance(AVIATION_RED_SRGB), AVIATION_RED_CD, 160.0, PI / 2.0, 0.0)
 }
 
+/// Candela of the steady red obstruction lamp (FAA L-810: 32.5 cd).
+pub const OBSTRUCTION_RED_CD: f64 = 32.5;
+
+/// The obstruction lamps of a building `height` m tall on `base_y` (FAA AC
+/// 70/7460-1): none under 46 m; to 61 m a steady lamp at two far corners of the
+/// roof; over it flashing lamps of 2,000 cd peak there (their phase in a
+/// negative penumbra, read by `sky_lamps`) and steady markers at mid height.
+/// Each a lamp on a 0.6 m pole that lights no wall.
+pub fn tower_beacons(ring: &[[f64; 2]], base_y: f64, height: f64, phase: f64) -> Vec<LandmarkLight> {
+    if height <= 45.7 || ring.len() < 3 {
+        return Vec::new();
+    }
+    let n = ring.len() as f64;
+    let c = ring.iter().fold([0.0, 0.0], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n]);
+    let from = |q: [f64; 2]| ring.iter().copied().max_by(|a, b| (a[0] - q[0]).hypot(a[1] - q[1]).total_cmp(&(b[0] - q[0]).hypot(b[1] - q[1]))).unwrap_or(c);
+    let a = from(c);
+    let corners = [a, from(a)];
+    let lamp = |at: [f64; 2], y: f64, cd: f64| {
+        // 0.3 m in from the corner
+        let d = (at[0] - c[0]).hypot(at[1] - c[1]).max(1e-6);
+        let p = [at[0] - (at[0] - c[0]) / d * 0.3, at[1] - (at[1] - c[1]) / d * 0.3];
+        let mut l = light([p[0], y + 0.6, p[1]], [p[0], y, p[1]], unit_luminance(AVIATION_RED_SRGB), cd, 0.5, PI / 2.0, 0.0);
+        l.penumbra = -2.0; // a steady lamp (sky_fx.wgsl draws a beacon without halo)
+        l
+    };
+    let mut out = Vec::new();
+    for at in corners {
+        if height <= 61.0 {
+            out.push(lamp(at, base_y + height, OBSTRUCTION_RED_CD));
+        } else {
+            let mut top = lamp(at, base_y + height, AVIATION_RED_CD);
+            top.penumbra = -(0.001 + phase.rem_euclid(1.0)) as f32;
+            out.push(top);
+            out.push(lamp(at, base_y + height * 0.5, OBSTRUCTION_RED_CD));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod beacon_tests {
+    use super::*;
+
+    #[test]
+    fn lamps_follow_the_height_bands_and_stand_on_the_corners() {
+        let ring = [[0.0, 0.0], [30.0, 0.0], [30.0, 20.0], [0.0, 20.0]];
+        assert!(tower_beacons(&ring, 5.0, 40.0, 0.2).is_empty());
+        let low = tower_beacons(&ring, 5.0, 55.0, 0.2);
+        assert!(low.len() == 2 && low.iter().all(|l| l.penumbra == -2.0 && (l.pos[1] - 60.6).abs() < 1e-9));
+        let high = tower_beacons(&ring, 5.0, 150.0, 0.2);
+        assert_eq!(high.len(), 4);
+        assert_eq!(high.iter().filter(|l| l.penumbra > -2.0 && l.intensity > 50.0 * low[0].intensity).count(), 2);
+    }
+}
+
 /// Every bridge light, on the two bridges' own plans (the grounds they were built on).
 pub fn bridge_lights(js: &LandmarksJs, gg_ground: &GroundGrid, bb_ground: &GroundGrid) -> Vec<LandmarkLight> {
     let mut out = Vec::new();
@@ -480,6 +535,68 @@ pub fn gg_floodlit(js: &LandmarksJs) -> Floodlit {
 /// out white from the Embarcadero and the sequence did not read).
 pub const LED_CD: f64 = 1.0;
 pub const LED_PITCH_M: f64 = 0.3;
+
+/// (`--long-reflections`) Lights drawn as lit surfaces, with no lamp record,
+/// that the water still mirrors: set by the landmark build, read for the
+/// columns alone (they light nothing else). `intensity` in candela.
+static REFLECTION: std::sync::Mutex<Vec<LandmarkLight>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_reflection_lights(lights: Vec<LandmarkLight>) {
+    *REFLECTION.lock().unwrap_or_else(|e| e.into_inner()) = lights;
+}
+
+pub fn reflection_lights() -> Vec<LandmarkLight> {
+    REFLECTION.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The mean lit share of the Bay Lights' sequence (landmarks_wire.wgsl
+/// `lm_led_bands`: two trains of bands, broken into runs down the ropes).
+const LED_MEAN_LIT: f64 = 0.24;
+/// The strings are summed a point every so far along each cable plane (m).
+const LED_POINT_M: f64 = 30.0;
+
+/// The west span's suspender LEDs as points for their reflections: each
+/// stands for `LED_POINT_M` of one plane's ropes, at half their height.
+pub fn bay_led_points(js: &LandmarksJs) -> Vec<LandmarkLight> {
+    let b = &crate::bay_bridge::data(js);
+    let p = crate::bay_bridge::plan(js, &|_, _| js.sea_level_y);
+    let f = crate::bay_bridge::frame(b);
+    let hp = crate::data::num(&b.dimensions, "halfPlaneM");
+    let spacing = crate::data::num(&b.dimensions, "suspenderSpacingM");
+    let runs = crate::bay_bridge::main_cable_runs(js, &p);
+    let white = unit_luminance(0xf2f6ff);
+    let mut out = Vec::new();
+    let mut c = p.c_a + LED_POINT_M / 2.0;
+    while c < p.c_b {
+        if let Some(top) = crate::suspension::cable_height_at(&runs, c) {
+            let deck = p.deck_top(c);
+            // LEDs on the ropes of this stretch of one plane
+            let leds = (top - deck).max(0.0) / LED_PITCH_M * LED_POINT_M / spacing;
+            let cd = leds * LED_CD * LED_MEAN_LIT;
+            if cd > 1.0 {
+                for s in [-hp, hp] {
+                    let q = f.point(c, s);
+                    let y = 0.5 * (top + deck);
+                    out.push(light([q[0], y, q[1]], [q[0], deck, q[1]], white, cd, 30.0, PI / 2.0, 0.0));
+                }
+            }
+        }
+        c += LED_POINT_M;
+    }
+    out
+}
+
+/// A lit crown or roofline as one point for its reflection: `area` m2 of
+/// luminance `cd_m2` seen from the side.
+pub(crate) fn crown_point(at: [f64; 3], colour_srgb: u32, cd_m2: f64, area: f64) -> LandmarkLight {
+    light(at, [at[0], at[1] - 1.0, at[2]], unit_luminance(colour_srgb), cd_m2 * area, 30.0, PI / 2.0, 0.0)
+}
+
+/// A moored vessel's all-round anchor light (COLREG Annex I: seen 3 nautical
+/// miles, at least 12 cd), at `at`.
+pub(crate) fn anchor_light(at: [f64; 3]) -> LandmarkLight {
+    light(at, [at[0], at[1] - 1.0, at[2]], unit_luminance(WARM_WHITE_SRGB), 12.0, 12.0, PI / 2.0, 0.0)
+}
 
 /// The west span's frame origin (W2) and axis (for the LEDs' sequence along it).
 pub fn bay_axis(js: &LandmarksJs) -> ([f64; 2], [f64; 2]) {
@@ -771,6 +888,49 @@ pub fn all_landmark_interior_probes() -> Vec<InteriorProbeSpec> {
     out
 }
 
+/// A landmark's eave: the line its lamps hang on, from `a` to `b` in world
+/// metres at the lamps' own height, over ground at `ground_y`.
+#[derive(Clone, Copy, Debug)]
+pub struct Eave {
+    pub a: [f64; 3],
+    pub b: [f64; 3],
+}
+
+/// Lamps' spacing along an eave, candela and reach (INFERRED from night
+/// photographs of the city's tiled gates and pavilions: a warm lamp every
+/// bracket bay, lighting the brackets, the roof's edge and the posts below).
+const EAVE_SPACING_M: f64 = 1.5;
+const EAVE_CD: f64 = 28.0;
+const EAVE_RANGE_M: f64 = 6.5;
+/// A lamp hung hidden under what it is mounted on says so by its `base`: the
+/// mount above it, not the ground below. No lens or halo is drawn for it
+/// (eo-render `sky_lamps`); only its light on the surfaces is seen.
+const EAVE_MOUNT_M: f64 = 0.3;
+
+/// `--eave-lamps` (off by default): landmarks with eaves carry lamps under
+/// them, lit after dusk with every other landmark light (`sky_lamps`).
+pub fn eave_lamps_on() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().rev().find(|a| *a == "--eave-lamps" || *a == "--no-eave-lamps").is_some_and(|a| a == "--eave-lamps")
+}
+
+/// The one rule for a building's eave lamps: warm lamps evenly along each
+/// eave, half a spacing in from its ends, lighting all round.
+pub(crate) fn eave_lamps(eaves: &[Eave]) -> Vec<LandmarkLight> {
+    let colour = unit_luminance(WARM_WHITE_SRGB);
+    let mut out = Vec::new();
+    for e in eaves {
+        let len = (e.b[0] - e.a[0]).hypot(e.b[2] - e.a[2]);
+        let n = (len / EAVE_SPACING_M).round().max(1.0) as usize;
+        for i in 0..n {
+            let t = (i as f64 + 0.5) / n as f64;
+            let p = [0, 1, 2].map(|k| e.a[k] + (e.b[k] - e.a[k]) * t);
+            out.push(light(p, [p[0], p[1] + EAVE_MOUNT_M, p[2]], colour, EAVE_CD, EAVE_RANGE_M, PI, 0.0));
+        }
+    }
+    out
+}
+
 /// Collect every upgraded landmark's interior/covered practical lights NOT
 /// already pushed into `LandmarkSet::lights` (Golden Gate Toll Plaza under-canopy
 /// lane downlights, Ferry Building recessed arcade ceiling practicals,
@@ -844,5 +1004,18 @@ mod tests {
             assert!(l.colour_linear[0] < 3.0 * l.colour_linear[1], "warm amber fill must stay distinct from aviation red");
             assert!(l.intensity > 0.0 && l.pos[1] > l.base[1]);
         }
+    }
+}
+
+#[cfg(test)]
+mod reflection_tests {
+    #[test]
+    fn the_led_strings_are_points_along_both_planes_of_the_west_span() {
+        let js = crate::LandmarksJs::get();
+        let led = super::bay_led_points(js);
+        let total: f64 = led.iter().map(|l| f64::from(l.intensity)).sum();
+        eprintln!("bay LEDs: {} points, {total:.0} in the lights' intensity units", led.len());
+        assert!(led.len() > 80 && led.len() % 2 == 0, "{}", led.len());
+        assert!(led.iter().all(|l| l.pos[1] > js.sea_level_y + 20.0));
     }
 }

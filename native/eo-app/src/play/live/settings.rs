@@ -22,7 +22,7 @@ pub(super) fn fields() -> Patch {
 }
 
 /// Every scoped edit of `values` with `patch` over it.
-fn layer(values: &Patch, patch: &Patch) -> Result<Layer> {
+pub(super) fn layer(values: &Patch, patch: &Patch) -> Result<Layer> {
     let mut at = std::collections::BTreeMap::new();
     for (key, v) in values.iter().filter(|(k, _)| !patch.contains_key(*k)).chain(patch) {
         let Some(scope) = key.strip_prefix(KEY).filter(|_| !v.is_null()) else { continue };

@@ -1,0 +1,1 @@
+sf-sights.json: written for this project (names and positions of three public sights, model visitor figures). Apache-2.0 with the repository.

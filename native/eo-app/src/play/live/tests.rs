@@ -76,6 +76,25 @@ fn a_restart_snapshot_gives_back_feet_and_yaw_and_rejects_bad_poses() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn restart_snapshot_restores_the_scoped_layer_before_cooking() {
+    let bytes = br#"{
+        "player":{"feet":[1,2,3],"yaw":0},
+        "values":{"paused":true,"at.world":{"npc/portrait.hair":"varied"},
+                  "at.city/sf":{"npc/portrait.actor_hair":"bun"}}
+    }"#;
+    let pose = decode_resume_pose(bytes).unwrap();
+    let mut records = eo_assets::material_live::LiveRecords::default();
+    records.add_settings().unwrap();
+    records.set_layer(pose.layer.unwrap()).unwrap();
+    assert_eq!(records.layer().at.len(), 2);
+    let city = crate::scoped_settings::in_city(&records);
+    let own = eo_assets::material_record::Value::Own;
+    let actor = records.resolve("npc/portrait.actor_hair", &city, &own).unwrap();
+    assert_eq!(actor.value, eo_assets::material_record::Value::Text("bun".into()));
+    assert_eq!(actor.from.as_deref(), Some("city/sf"));
+}
+
 fn prefetch_snapshot() -> Value {
     json!({
         "player": {
@@ -846,6 +865,8 @@ fn npc_realism_live_flag_toggles_and_reverts_cleanly_for_f2_panel_and_apply() {
 /// scene holds the values; the store takes them from `send`.
 #[test]
 fn material_fields_edit_undo_and_refuse_like_other_fields() {
+    // (the switch is the process's: a test that reads every switch leaves it on)
+    eo_render::car_records::set_live_look(false);
     let key = "material.car/finish/windscreen";
     let mut s = scene();
     let rev = s.revision();
@@ -1158,6 +1179,71 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!((&one["range"], &one["unit"], &one["scopes"], &one["apply"], &one["default"]), (&json!([0.0, 1.0]), &json!("share"), &json!(["place", "world"]), &json!("live"), &Value::Null));
     assert_eq!(settings::page("setting.", 0).unwrap()["total"], f["list"].as_array().unwrap().len());
 
+    let tint = "npc/portrait.actor_lip_tint";
+    let lip = f["list"].as_array().unwrap().iter().find(|v| v["name"] == tint).unwrap();
+    assert_eq!(lip["range"], json!([0.0, 1.0]));
+    assert_eq!(lip["default"], 1.);
+    assert_eq!(lip["apply"], "live");
+    let mut npc = crate::quality::NpcLifeOptions::OFF;
+    npc.resident_seed = 42;
+    npc.portrait_hair = Some(false);
+    crate::agents::portrait_options(&mut crate::scoped_settings::store().unwrap(), npc, true).unwrap();
+    let error = edit(&mut s, &set("at.city/sf", json!({(tint):0.5}))).unwrap_err();
+    assert!(format!("{error:#}").contains("nothing in this run reads npc/portrait"));
+    npc.people_portrait = true;
+    npc.portrait_tint = true;
+    crate::agents::portrait_options(&mut crate::scoped_settings::store().unwrap(), npc, true).unwrap();
+    let refused = edit(&mut s, &set("at.world", json!({(tint):1.1}))).unwrap_err();
+    assert!(format!("{refused:#}").contains("outside its bounds"));
+    edit(&mut s, &set("at.city/sf", json!({(tint):0.5}))).unwrap();
+    let tint_value = || settings::page(&format!("setting.{tint}@city/sf"), 0).unwrap()["value"].clone();
+    assert_eq!(tint_value(), json!(0.5));
+    edit(&mut s, &set("at.city/sf", json!({(tint):null}))).unwrap();
+    assert_eq!(tint_value(), json!(1.0));
+    let hair = f["list"].as_array().unwrap().iter().find(|v| v["name"] == "npc/portrait.hair").unwrap();
+    assert_eq!(hair["choices"], json!(["source", "bun", "side-part", "crop", "ponytail", "waves", "lob", "varied", "all"]));
+    assert_eq!(hair["default"], "source");
+    assert_eq!(hair["apply"], "restart");
+    for (field, unit, min, max, default) in [
+        ("height_m", "m", 1.48, 2.05, 1.64),
+        ("frame", "ratio", -1., 1., 0.83),
+        ("chest", "ratio", -1., 1., 0.),
+        ("waist", "ratio", -1., 1., 0.),
+        ("hips", "ratio", -1., 1., 0.),
+        ("seat", "ratio", -1., 1., 0.),
+        ("shoe", "ratio", -1., 1., 0.),
+        ("fat", "share", 0., 1., 0.30),
+        ("muscle", "share", 0., 1., 0.32),
+        ("definition", "share", 0., 1., 0.),
+    ] {
+        let key = format!("npc/portrait.actor_{field}");
+        let row = f["list"].as_array().unwrap().iter().find(|v| v["name"] == key).unwrap();
+        assert_eq!(row["apply"], "restart");
+        assert_eq!(row["unit"], unit);
+        assert_eq!(row["default"], default);
+        assert_eq!(row["range"], json!([min, max]));
+        assert_eq!(row["scopes"], json!(["city", "world"]));
+        assert!(edit(&mut s, &set("at.city/sf", json!({(key.clone()):max + 0.1}))).is_err());
+        edit(&mut s, &set("at.city/sf", json!({(key.clone()):max}))).unwrap();
+        assert!(settings::features()["waiting_restart"].as_array().unwrap().contains(&json!(format!("{key} at city/sf"))));
+        edit(&mut s, &set("at.city/sf", json!({(key):null}))).unwrap();
+    }
+    for (key, min, default) in [
+        ("npc/portrait.actor_contour", 0., 1.),
+        ("npc/portrait.actor_brow_width", 0.5, 0.60),
+    ] {
+        let row = f["list"].as_array().unwrap().iter().find(|v| v["name"] == key).unwrap();
+        assert_eq!(row["apply"], "restart");
+        assert_eq!(row["default"], default);
+        assert_eq!(row["range"], json!([min, 1.0]));
+        assert!(edit(&mut s, &set("at.city/sf", json!({(key):min - 0.1}))).is_err());
+        edit(&mut s, &set("at.city/sf", json!({(key):0.75}))).unwrap();
+        assert!(settings::features()["waiting_restart"].as_array().unwrap().contains(&json!(format!("{key} at city/sf"))));
+    }
+    assert!(edit(&mut s, &set("at.city/sf", json!({"npc/portrait.actor_hair":"unknown"}))).is_err());
+    edit(&mut s, &set("at.city/sf", json!({"npc/portrait.actor_hair":"bun"}))).unwrap();
+    assert!(settings::features()["waiting_restart"].as_array().unwrap().contains(&json!("npc/portrait.actor_hair at city/sf")));
+
     // Saved as one file, which gives the same edits back; anything else there is left alone.
     let host = eo_data::DataPaths::discover().unwrap().repo_root;
     let name = format!("tmp/settings-test-{}.json", std::process::id());
@@ -1169,6 +1255,8 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     settings::save(&host, &elsewhere, &to(&name), false).unwrap();
     let saved = eo_data::scoped::Layer::parse(&std::fs::read_to_string(host.join(&name)).unwrap()).unwrap();
     assert_eq!(saved.at, eo_assets::material_live::store().layer().at);
+    let actor = &saved.at["city/sf"].values["npc/portrait.actor_hair"];
+    assert_eq!(actor, &eo_assets::material_record::Value::Text("bun".into()));
     std::fs::write(host.join(&name), "{}").unwrap();
     assert!(settings::save(&host, &elsewhere, &to(&name), false).is_err(), "not a layer");
     std::fs::remove_file(host.join(&name)).unwrap();
@@ -1181,7 +1269,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     let mut again = Scene::new("next".into());
     again.sync_fields(Patch::from([("hour".into(), json!(9.))]));
     assert_eq!(again.values["at.world"], json!({wear: 0.5}));
-    let clear = Patch::from(["world", "building/b1", "area/yard"].map(|k| (format!("at.{k}"), Value::Null)));
+    let clear = Patch::from(["world", "building/b1", "area/yard", "city/sf"].map(|k| (format!("at.{k}"), Value::Null)));
     edit(&mut s, &clear).unwrap();
     assert_eq!((read("building/b1"), eo_assets::material_live::scoped_revision()), (own, 0));
 }

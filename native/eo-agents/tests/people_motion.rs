@@ -1,43 +1,34 @@
-//! the Rocketbox clips and the 100STYLE walks on the Rocketbox
-//! people. The checks that read the copies (in `<repo>/external/people`,
-//! `people-motions` and `people-styles`, or the folders `EO_PEOPLE_ROOT`,
-//! `EO_PEOPLE_MOTIONS_ROOT` and `EO_PEOPLE_STYLES_ROOT` name) are skipped
-//! without them. `-- --nocapture` prints what was measured.
+//! Verify the motion packs against the shared 55-joint target rig.
+//! Mesh grounding checks additionally use the optional MetaHuman actor pack.
 
 use eo_agents::motion::{self, Family, Manifest, ROLES, STYLES};
-use eo_agents::rocketbox::{self, BakeSrc, BipSkeleton, JOINTS};
+use eo_agents::skeleton::{self, BakeSrc, BipSkeleton, JOINTS};
 use glam::{Vec3, Vec4};
 use std::path::PathBuf;
 
 struct Copies {
-    people: PathBuf,
     clips: PathBuf,
     styles: PathBuf,
+    source: BipSkeleton,
 }
 
 fn copies() -> Option<Copies> {
-    let people = rocketbox::root_from_env();
-    let m = motion::MotionRoots::from_env();
-    match (people, m.clips, m.styles) {
-        (Some(people), Some(clips), Some(styles)) => Some(Copies { people, clips, styles }),
-        _ => {
-            eprintln!("people-motion: a copy is missing (people, clips or styles); skipped");
-            None
-        }
-    }
+    let roots = motion::MotionRoots::from_env();
+    let (Some(clips), Some(styles)) = (roots.clips, roots.styles) else {
+        eprintln!("missing clips or styles, skipping");
+        return None;
+    };
+    let source = crate::hero_rig::motion_source(&clips, "f-idle-neutral-01");
+    Some(Copies { clips, styles, source })
 }
 
-/// One avatar per distinct Bip01 skeleton among the pool.
-fn groups(root: &std::path::Path) -> Vec<(String, BipSkeleton)> {
-    let m = rocketbox::Manifest::load().unwrap();
-    let mut out: Vec<(String, BipSkeleton)> = vec![];
-    for a in rocketbox::pool(&m, 200) {
-        let sk = rocketbox::skeleton_only(root, &m, a).unwrap();
-        if !out.iter().any(|(_, s)| s.key() == sk.key()) {
-            out.push((a.id.clone(), sk));
-        }
-    }
-    out
+fn groups() -> [(String, BipSkeleton); 2] {
+    ["female", "male"].map(|id| (id.into(), eo_agents::humans::bind()))
+}
+
+fn actor_mesh() -> Option<eo_agents::library::Library> {
+    let root = crate::hero_rig::actor_pack()?;
+    Some(crate::hero_rig::attach_actor(eo_agents::library::Library::default(), &root))
 }
 
 fn idx(name: &str) -> usize {
@@ -81,7 +72,7 @@ fn hand_to_head(rows: &[[f32; 4]], sk: &BipSkeleton, f: usize) -> f32 {
 #[test]
 fn manifests_pin_the_sources() {
     let c = Manifest::clips().unwrap();
-    assert_eq!(c.files.iter().filter(|f| f.path.starts_with("objects/")).count(), 326, "every Rocketbox in-place clip is listed");
+    assert_eq!(c.files.iter().filter(|f| f.path.starts_with("objects/")).count(), 326, "every Bip01 in-place clip is listed");
     // (`--people-idles` adds `MORE_IDLES` after `ROLES`; `lounge_motions` adds `LOUNGE_ROLES`.)
     for r in motion::roles_all(true, false, true) {
         for id in r.clips() {
@@ -106,11 +97,11 @@ fn manifests_pin_the_sources() {
 
 #[test]
 fn styles_cut_clean_cycles() {
-    let Some(cp) = copies() else { return };
+    let Some(styles) = motion::MotionRoots::from_env().styles else { return };
     let m = Manifest::styles().unwrap();
     let mut left_out = vec![];
     for (style, phone) in STYLES {
-        let c = match motion::load_style(&cp.styles, &m, style, phone) {
+        let c = match motion::load_style(&styles, &m, style, phone) {
             Ok(c) => c,
             Err(e) => {
                 println!("{style:<16} left out: {e:#}");
@@ -130,7 +121,7 @@ fn styles_cut_clean_cycles() {
     assert!(left_out.len() <= 3, "styles with no clean cycle: {left_out:?}");
 }
 
-/// Every role and style on each proportion group: standing on the ground,
+/// Every role and style on each clip set: standing on the ground,
 /// relaxed idle arms, the phone at the ear, walks that plant, seamless loops.
 #[test]
 fn clips_and_walks_on_every_group() {
@@ -153,18 +144,17 @@ fn clips_and_walks_on_every_group() {
     }
     let mut styles: Vec<motion::StyleCycle> = STYLES.iter().filter_map(|(s, p)| motion::load_style(&cp.styles, &sm, s, *p).ok()).collect();
     motion::level_heads(&mut styles);
-    let gs = groups(&cp.people);
-    println!("{} proportion groups: {}", gs.len(), gs.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", "));
+    let gs = groups();
+    println!("{} clip groups: {}", gs.len(), gs.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", "));
     assert!(gs.len() >= 2);
     for (id, sk) in &gs {
-        let female = id.contains("female");
-        let relaxed = rocketbox::relaxed_hands(sk, clip(if female { ROLES[0].female } else { ROLES[0].male }), &ROLES[0]).unwrap();
+        let female = id == "female";
         let mut srcs: Vec<BakeSrc> = styles.iter().map(|c| BakeSrc::Style { cycle: c }).collect();
         let role_frames: Vec<u32> = roles.iter().map(|r| (r.seconds * r.fps).round() as u32 + 1).collect();
         for (r, role) in roles.iter().enumerate() {
             srcs.push(BakeSrc::Clip { clip: clip(if female { role.female } else { role.male }), role, frames: role_frames[r], layer: role.layer(female).map(|(id, _)| clip(id)) });
         }
-        let b = rocketbox::bake_list(sk, &srcs, Some(&relaxed)).unwrap();
+        let b = skeleton::bake_list_on_bind(sk, Some(&cp.source), &srcs, None, false, false, false, false).unwrap();
         assert!(b.rows.iter().all(|r| r.iter().all(|x| x.is_finite())));
         // Frame ranges of each stretch.
         let mut first = vec![];
@@ -280,25 +270,15 @@ fn clips_and_walks_on_every_group() {
     }
 }
 
-/// The pool's exact skeleton keys split the men's one skeleton three ways;
-/// with the motions in they share one table (`rocketbox::same_bind`).
 #[test]
 fn proportion_groups_with_the_motions() {
     let Some(cp) = copies() else { return };
-    let gs = groups(&cp.people);
-    let mut merged: Vec<&BipSkeleton> = vec![];
-    for (i, (id, sk)) in gs.iter().enumerate() {
-        for (jd, other) in &gs[i + 1..] {
-            let dp = (0..JOINTS.len()).map(|k| (sk.pos[k] - other.pos[k]).length()).fold(0.0f32, f32::max);
-            let dr = (0..JOINTS.len()).map(|k| sk.rot[k].angle_between(other.rot[k]).to_degrees()).fold(0.0f32, f32::max);
-            println!("{id} vs {jd}: joints up to {dp:.4} m and {dr:.3} deg apart");
-        }
-        if !merged.iter().any(|m| rocketbox::same_bind(m, sk)) {
-            merged.push(sk);
-        }
-    }
-    println!("{} exact keys, {} tables with the motions", gs.len(), merged.len());
-    assert_eq!(merged.len(), 2, "one skeleton for the women, one for the men");
+    let other = crate::hero_rig::motion_source(&cp.clips, "m-idle-neutral-01");
+    assert!(!skeleton::same_bind(&cp.source, &other));
+    let [(_, a), (_, b)] = groups();
+    assert!(skeleton::same_bind(&a, &b));
+    assert_eq!(a.key(), b.key());
+    assert_eq!(a.parent.as_slice(), eo_agents::pose_pool::JOINT_PARENT.as_slice());
 }
 
 /// Trunk (pelvis to neck) and head lean of each walk, source and bake,
@@ -309,15 +289,14 @@ fn plain_walks_look_ahead() {
     let Some(cp) = copies() else { return };
     let sm = Manifest::styles().unwrap();
     let cm = Manifest::clips().unwrap();
-    let gs = groups(&cp.people);
+    let gs = groups();
     let (id, sk) = &gs[0];
-    let female = id.contains("female");
+    let female = id == "female";
     let idle = motion::load_rb_clip(&cp.clips, &cm, if female { ROLES[0].female } else { ROLES[0].male }).unwrap();
-    let relaxed = rocketbox::relaxed_hands(sk, &idle, &ROLES[0]).unwrap();
     let pitch = |v: Vec3| v.z.atan2(v.y).to_degrees();
     let (pel, neck, head) = (idx("Bip01 Pelvis"), idx("Bip01 Neck"), idx("Bip01 Head"));
     let eye = idx("Bip01 LEye");
-    let bi = rocketbox::bake_list(sk, &[BakeSrc::Clip { clip: &idle, role: &ROLES[0], frames: 101, layer: None }], None).unwrap();
+    let bi = skeleton::bake_list_on_bind(sk, Some(&cp.source), &[BakeSrc::Clip { clip: &idle, role: &ROLES[0], frames: 101, layer: None }], None, false, false, false, false).unwrap();
     let lean = |rows: &[[f32; 4]], n: usize| -> (f32, f32) {
         let t: f32 = (0..n).map(|f| pitch(at(rows, sk, f, neck) - at(rows, sk, f, pel))).sum::<f32>() / n as f32;
         let h: f32 = (0..n).map(|f| pitch(at(rows, sk, f, eye) - at(rows, sk, f, head))).sum::<f32>() / n as f32;
@@ -338,7 +317,7 @@ fn plain_walks_look_ahead() {
             st += pitch(wp[si["Neck"]] - wp[si["Hips"]]);
             sh += pitch(wp[si["Head_end"]] - wp[si["Head"]]);
         }
-        let b = rocketbox::bake_list(sk, &[BakeSrc::Style { cycle: c }], Some(&relaxed)).unwrap();
+        let b = skeleton::bake_list(sk, &[BakeSrc::Style { cycle: c }], None).unwrap();
         let (bt, bh) = lean(&b.rows, 32);
         println!("{s:<16} source trunk {:+.1} head {:+.1} | bake trunk {bt:+.1} ({:+.1} on the idle), head-to-eye {bh:+.1} ({:+.1})", st / 32.0, sh / 32.0, bt - ti, bh - hi);
         if ["Neutral", "HandsInPockets", "Proud", "Followed"].contains(&s) {
@@ -347,8 +326,8 @@ fn plain_walks_look_ahead() {
     }
 }
 
-/// (`--people-motion`) Every walk and standing loop on each proportion group
-/// with the heads held steady (`rocketbox::steady_head`): the loop's mean nod
+/// (`--people-motion`) Every walk and standing loop on each clip set
+/// with the heads held steady (`skeleton::steady_head`): the loop's mean nod
 /// within `NOD_MEAN`'s limits and every frame within `NOD_FRAME`'s; the
 /// call loops keep the hand at the ear; the rest of the body is untouched.
 #[test]
@@ -372,15 +351,14 @@ fn steady_heads_look_ahead() {
         let fz = Vec3::new(r[0][2], r[1][2], r[2][2]).normalize();
         (-fz.y).asin().to_degrees()
     };
-    for (id, sk) in &groups(&cp.people) {
-        let female = id.contains("female");
-        let relaxed = rocketbox::relaxed_hands(sk, clip(if female { ROLES[0].female } else { ROLES[0].male }), &ROLES[0]).unwrap();
+    for (id, sk) in &groups() {
+        let female = id == "female";
         let mut srcs: Vec<BakeSrc> = styles.iter().map(|c| BakeSrc::Style { cycle: c }).collect();
         for role in &all_roles {
             srcs.push(BakeSrc::Clip { clip: clip(if female { role.female } else { role.male }), role, frames: (role.seconds * role.fps).round() as u32 + 1, layer: role.layer(female).map(|(id, _)| clip(id)) });
         }
-        let plain = rocketbox::bake_list(sk, &srcs, Some(&relaxed)).unwrap();
-        let steady = rocketbox::bake_list_opts(sk, &srcs, Some(&relaxed), true).unwrap();
+        let plain = skeleton::bake_list_on_bind(sk, Some(&cp.source), &srcs, None, false, false, false, false).unwrap();
+        let steady = skeleton::bake_list_on_bind(sk, Some(&cp.source), &srcs, None, true, false, false, false).unwrap();
         println!("== {id}");
         let mut f0 = 0;
         for (i, s) in srcs.iter().enumerate() {
@@ -407,8 +385,8 @@ fn steady_heads_look_ahead() {
                 f0 += n;
                 continue;
             }
-            assert!(mean(&after) <= rocketbox::NOD_MEAN[1] + 0.5 && mean(&after) >= -rocketbox::NOD_MEAN[3] - 0.5, "{id} {name}: mean nod {}", mean(&after));
-            assert!(a1 <= rocketbox::NOD_FRAME[1] + 0.5 && a0 >= -rocketbox::NOD_FRAME[3] - 0.5, "{id} {name}: nod {a0} .. {a1}");
+            assert!(mean(&after) <= skeleton::NOD_MEAN[1] + 0.5 && mean(&after) >= -skeleton::NOD_MEAN[3] - 0.5, "{id} {name}: mean nod {}", mean(&after));
+            assert!(a1 <= skeleton::NOD_FRAME[1] + 0.5 && a0 >= -skeleton::NOD_FRAME[3] - 0.5, "{id} {name}: nod {a0} .. {a1}");
             // Below the neck nothing moves.
             for f in f0..f0 + n {
                 for k in 0..JOINTS.len() {
@@ -435,26 +413,17 @@ fn steady_heads_look_ahead() {
     }
 }
 
-/// (`--people-gait`) Symmetric avatar facing, flat-grounded foot retargeting,
+/// (`--people-gait`) Symmetric bind facing, flat-grounded foot retargeting,
 /// stance foot-lock IK, natural elbow bend & contralateral arm swing on walks,
-/// and genuine 100STYLE jog/run/sprint/crouch biomechanics on both proportion groups.
+/// and genuine 100STYLE jog/run/sprint/crouch biomechanics on both clip groups.
 #[test]
 fn realistic_gait_biomechanics() {
     let Some(cp) = copies() else { return };
-    let cm = Manifest::clips().unwrap();
     let sm = Manifest::styles().unwrap();
     for (_, clip_id, _) in motion::GAIT_CLIPS {
         assert!(sm.file(&motion::style_clip_file(clip_id)).is_some(), "{clip_id} missing from 100style manifest");
     }
-    let m_people = rocketbox::Manifest::load().unwrap();
-    let mut gs: Vec<(String, BipSkeleton)> = vec![];
-    for a in rocketbox::pool(&m_people, 200) {
-        let sk = rocketbox::skeleton_only_opts(&cp.people, &m_people, a, true).unwrap();
-        if !gs.iter().any(|(_, s)| rocketbox::same_bind(s, &sk)) {
-            gs.push((a.id.clone(), sk));
-        }
-    }
-    assert_eq!(gs.len(), 2, "two symmetric proportion groups");
+    let gs = groups();
     let (lt, rt, pel, lf, rf, ltoe, rtoe) = (
         idx("Bip01 L Thigh"), idx("Bip01 R Thigh"), idx("Bip01 Pelvis"),
         idx("Bip01 L Foot"), idx("Bip01 R Foot"), idx("Bip01 L Toe0"), idx("Bip01 R Toe0"),
@@ -486,11 +455,8 @@ fn realistic_gait_biomechanics() {
     motion::level_heads(&mut cycles);
 
     for (id, sk) in &gs {
-        let female = id.contains("female");
-        let idle = motion::load_rb_clip(&cp.clips, &cm, if female { ROLES[0].female } else { ROLES[0].male }).unwrap();
-        let relaxed = rocketbox::relaxed_hands(sk, &idle, &ROLES[0]).unwrap();
         let srcs: Vec<BakeSrc> = cycles.iter().map(|c| BakeSrc::Style { cycle: c }).collect();
-        let bk = rocketbox::bake_list_with(sk, &srcs, Some(&relaxed), true, true).unwrap();
+        let bk = skeleton::bake_list_on_bind(sk, Some(&cp.source), &srcs, None, true, false, true, false).unwrap();
         println!("== realistic_gait {id}");
         let n = motion::WALK_FRAMES as usize;
         for (i, c) in cycles.iter().enumerate() {
@@ -558,13 +524,7 @@ fn phone_grip_curls_fingers_and_keeps_ear_clearance() {
         .map(|(s, p)| motion::load_style(&cp.styles, &sm, s, p).unwrap())
         .collect();
     let phone_roles: Vec<&motion::Role> = ROLES.iter().filter(|r| matches!(r.family, Family::Call | Family::Text)).collect();
-    let gs = groups(&cp.people);
-    let mut merged: Vec<(String, BipSkeleton)> = vec![];
-    for (id, sk) in gs {
-        if !merged.iter().any(|(_, o)| rocketbox::same_bind(o, &sk)) {
-            merged.push((id, sk));
-        }
-    }
+    let groups = groups();
 
     let finger_bend = |rows: &[[f32; 4]], sk: &BipSkeleton, f: usize, side: &str, finger: &str| -> f32 {
         let h = at(rows, sk, f, idx(&format!("Bip01 {side} Hand")));
@@ -574,10 +534,8 @@ fn phone_grip_curls_fingers_and_keeps_ear_clearance() {
         (a0 - h).normalize().angle_between((a2 - a1).normalize()).to_degrees()
     };
 
-    for (id, sk) in &merged {
-        let female = id.contains("female");
-        let idle = motion::load_rb_clip(&cp.clips, &cm, if female { ROLES[0].female } else { ROLES[0].male }).unwrap();
-        let relaxed = rocketbox::relaxed_hands(sk, &idle, &ROLES[0]).unwrap();
+    for (id, sk) in &groups {
+        let female = id == "female";
         let loaded_clips: Vec<motion::RbClip> = phone_roles
             .iter()
             .map(|r| motion::load_rb_clip(&cp.clips, &cm, if female { r.female } else { r.male }).unwrap())
@@ -589,8 +547,8 @@ fn phone_grip_curls_fingers_and_keeps_ear_clearance() {
             srcs.push(BakeSrc::Clip { clip: c, role: r, frames: n, layer: None });
             counts.push(n as usize);
         }
-        let plain = rocketbox::bake_list_rich(sk, &srcs, Some(&relaxed), false, false).unwrap();
-        let gripped = rocketbox::bake_list_rich(sk, &srcs, Some(&relaxed), false, true).unwrap();
+        let plain = skeleton::bake_list_on_bind(sk, Some(&cp.source), &srcs, None, false, false, false, false).unwrap();
+        let gripped = skeleton::bake_list_on_bind(sk, Some(&cp.source), &srcs, None, false, true, false, false).unwrap();
 
         let mut f0 = 0usize;
         for (src, &n) in srcs.iter().zip(&counts) {
@@ -638,8 +596,54 @@ fn phone_grip_curls_fingers_and_keeps_ear_clearance() {
     }
 }
 
+// The actor surface is in its measured bind. Pass these exact lounge frames
+// through the same palette transfer used by the renderer. The dormant
+// standing slots contain two neutral frames each. Slot 3 carries two
+// neutral frames and a two-frame sit marker ahead of the lounge samples.
+const LOUNGE_PREFIX: usize = 10;
+
+fn lounge_actor(
+    root: &std::path::Path,
+    sk: &BipSkeleton,
+    female: bool,
+    rows: &[[f32; 4]],
+    counts: &[usize],
+) -> eo_agents::library::Library {
+    let mut lib = eo_agents::library::Library::default();
+    lib.meta.motion.group_bind = vec![sk.pos.iter().map(|p| p.to_array()).collect()];
+    lib.meta.motion.group_female = vec![female];
+    lib.meta.skeletons = 1;
+    lib.meta.people_groups = 1;
+    lib.meta.clip_frames = [2, 2, 2, 4 + counts.iter().sum::<usize>() as u32];
+    lib.meta.clip_base = [0, 2, 4, 6];
+    let loops = &mut lib.meta.motion.loops[3];
+    loops.push(motion::LoopMeta {
+        family: Family::Sit,
+        first: 2,
+        frames: 1,
+        seconds: 1.,
+        ..Default::default()
+    });
+    let mut first = 4;
+    for (role, &n) in motion::LOUNGE_ROLES.iter().zip(counts) {
+        loops.push(motion::LoopMeta {
+            family: role.family,
+            first,
+            frames: n as u32 - 1,
+            seconds: role.seconds,
+            ..Default::default()
+        });
+        first += n as u32;
+    }
+    for _ in 0..LOUNGE_PREFIX * JOINTS.len() {
+        lib.bones.extend([[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+    }
+    lib.bones.extend_from_slice(rows);
+    crate::hero_rig::attach_actor(lib, root)
+}
+
 /// Comprehensive verification of all 4 park-lounging families (`LieBack`, `LieSide`,
-/// `LieStomach`, `SitLounge`) across BOTH female and male Rocketbox skeletons:
+/// `LieStomach`, `SitLounge`) across both clip sets on the measured bind:
 /// - exact bone-length preservation across all 55 joints & every frame
 /// - realistic joint heights, ground contact, and skinned hero-mesh vertex grounding
 /// - anatomical elbow/knee bends and wrist twist bounds (zero backwards joints / candy-wrapper wrists)
@@ -647,7 +651,7 @@ fn phone_grip_curls_fingers_and_keeps_ear_clearance() {
 #[test]
 fn lounge_poses_anatomy_grounding_and_loops() {
     let Some(cp) = copies() else { return };
-    let pm = rocketbox::Manifest::load().unwrap();
+    let root = crate::hero_rig::actor_pack();
     let cm = Manifest::clips().unwrap();
     let lounge_roles: Vec<&motion::Role> = motion::LOUNGE_ROLES.iter().collect();
     assert_eq!(lounge_roles.len(), 4, "expected 4 lounging roles in LOUNGE_ROLES");
@@ -731,12 +735,8 @@ fn lounge_poses_anatomy_grounding_and_loops() {
         rf.angle_between(rh).to_degrees()
     };
 
-    for av_id in ["female-adult-08", "male-adult-07"] {
-        let female = av_id.contains("female");
-        let av_def = pm.avatars.iter().find(|a| a.id == av_id).unwrap();
-        let cooked = rocketbox::cook_avatar(&cp.people, &pm, av_def).unwrap();
-        let sk = &cooked.skeleton;
-        let verts = &cooked.tiers[0].vertices;
+    for (av_id, sk) in &groups() {
+        let female = av_id == "female";
 
         let loaded: Vec<motion::RbClip> = lounge_roles
             .iter()
@@ -749,7 +749,9 @@ fn lounge_poses_anatomy_grounding_and_loops() {
             srcs.push(BakeSrc::Clip { clip: c, role: r, frames: n, layer: None });
             counts.push(n as usize);
         }
-        let baked = rocketbox::bake_list_opts(sk, &srcs, None, true).unwrap();
+        let baked = skeleton::bake_list_on_bind(sk, Some(&cp.source), &srcs, None, true, false, false, false).unwrap();
+        let actor = root.as_ref().map(|root| lounge_actor(root, sk, female, &baked.rows, &counts));
+        let verts = actor.as_ref().map(crate::hero_rig::actor_vertices);
         println!("=== LOUNGE CHECK: {av_id} ===");
 
         let mut f0 = 0usize;
@@ -797,8 +799,11 @@ fn lounge_poses_anatomy_grounding_and_loops() {
                     max_step = max_step.max(step);
                 }
                 // Sample mesh vertex grounding on key frames (0, 25%, 50%, 75%)
-                if df == 0 || df == n / 4 || df == n / 2 || df == (3 * n) / 4 {
-                    let (sy0, sy1) = skin_min_max_y(&baked.rows, verts, f);
+                if let Some(verts) = verts.filter(|_| df == 0 || df == n / 4 || df == n / 2 || df == (3 * n) / 4) {
+                    let lib = actor.as_ref().unwrap();
+                    let model = &lib.models[lib.meta.player_model as usize];
+                    let first = (model.skeleton as usize + LOUNGE_PREFIX * JOINTS.len()) * 3;
+                    let (sy0, sy1) = skin_min_max_y(&lib.bones[first..], verts, f);
                     min_skin_y = min_skin_y.min(sy0);
                     max_skin_y = max_skin_y.max(sy1);
                 }
@@ -862,7 +867,9 @@ fn lounge_poses_anatomy_grounding_and_loops() {
 
             assert!(max_bone_err < 1e-3, "{av_id} {}: bone length drift {max_bone_err}", role.name);
             assert!(min_joint_y >= -0.02, "{av_id} {}: joint sunk below ground ({min_joint_y:.3} m)", role.name);
-            assert!(min_skin_y >= -0.045 && min_skin_y <= 0.035, "{av_id} {}: skin ground contact out of range ({min_skin_y:+.3} m)", role.name);
+            if verts.is_some() {
+                assert!(min_skin_y >= -0.045 && min_skin_y <= 0.035, "{av_id} {}: skin ground contact out of range ({min_skin_y:+.3} m)", role.name);
+            }
             assert!(seam_err < 1e-4, "{av_id} {}: loop not closed ({seam_err:.5} m)", role.name);
             assert!(max_step < 0.05, "{av_id} {}: jittery step ({max_step:.4} m)", role.name);
             assert!(max_wrist_deg < 105.0, "{av_id} {}: excessive wrist twist ({max_wrist_deg:.1} deg)", role.name);
@@ -919,46 +926,18 @@ fn lounge_poses_anatomy_grounding_and_loops() {
     }
 }
 
-/// The hanging arms of every proportion group's standing loops, measured
-/// on that group's own cooked bodies (up to 6 a group): how far the arm
-/// tilts off plumb in the frontal plane, the upper arm (shoulder to elbow)
-/// and the whole arm (shoulder to wrist), and the skin gap between the hand
-/// and the widest trunk skin (pelvis, spine, thighs: the clothes on them
-/// included) at the hand's height, on the first body (its LOD 1 posed by
-/// the loop's median hanging frame). The anatomical position's arm hangs
-/// plumb at the trunk's side (Wu et al. 2005, ISB recommendation part II,
-/// J Biomech 38(5):981-992: humeral elevation 0). A wrist's distance out of
-/// the thigh joint (`clips_and_walks_on_every_group`, 0.16-0.20 m on the
-/// men) reads as an "A" stance but is the hip's own breadth: this checks
-/// that the takes' arms hang within a few degrees of plumb with the hand
-/// near the hip, so the stiff read of a standing body is not its arms'
-/// abduction (measured 2026-12-09: women 1.5-5 deg, men 4.5-11.6 deg; the
-/// hand 0-6 cm from the trunk's skin).
+/// Measure the hanging arm angle of each standing loop and, when the actor pack is present, the gap to the clothed hip.
 #[test]
 fn hanging_arms_hang_plumb() {
     let Some(cp) = copies() else { return };
     let cm = Manifest::clips().unwrap();
-    let m = rocketbox::Manifest::load().unwrap();
+    let actor = actor_mesh();
     let roles = motion::roles(true);
     let mut ids: Vec<&str> = roles.iter().flat_map(|r| r.clips()).collect();
     ids.sort_unstable();
     ids.dedup();
     let clips: Vec<motion::RbClip> = ids.iter().map(|id| motion::load_rb_clip(&cp.clips, &cm, id).unwrap()).collect();
     let clip = |id: &str| clips.iter().find(|c| c.id == id).unwrap();
-    let mut gs: Vec<(BipSkeleton, Vec<rocketbox::RbAvatar>)> = vec![];
-    for a in rocketbox::pool(&m, 200) {
-        let sk = rocketbox::skeleton_only(&cp.people, &m, a).unwrap();
-        let g = match gs.iter().position(|(s, _)| s.key() == sk.key()) {
-            Some(g) => g,
-            None => {
-                gs.push((sk, vec![]));
-                gs.len() - 1
-            }
-        };
-        if gs[g].1.len() < 6 {
-            gs[g].1.push(rocketbox::cook_avatar_opts(&cp.people, &m, a, Default::default(), false).unwrap());
-        }
-    }
     let (pelvis, lh, lu, le, lt, rt) = (idx("Bip01 Pelvis"), idx("Bip01 L Hand"), idx("Bip01 L UpperArm"), idx("Bip01 L Forearm"), idx("Bip01 L Thigh"), idx("Bip01 R Thigh"));
     let hand_set: Vec<usize> = (0..JOINTS.len()).filter(|&k| JOINTS[k].0.starts_with("Bip01 L Hand") || JOINTS[k].0.starts_with("Bip01 L Finger")).collect();
     let trunk = |k: usize| {
@@ -966,15 +945,14 @@ fn hanging_arms_hang_plumb() {
         n == "Bip01 Pelvis" || n.starts_with("Bip01 Spine") || n.ends_with("Thigh")
     };
     let mut measured = 0;
-    for (sk, avs) in &gs {
-        let female = avs[0].id.contains("female");
-        println!("== {} ({} bodies cooked, {})", avs[0].id, avs.len(), if female { "women" } else { "men" });
+    for (id, sk) in &groups() {
+        let female = id == "female";
         let srcs: Vec<BakeSrc> = roles
             .iter()
             .filter(|r| matches!(r.family, Family::Idle | Family::Wait))
             .map(|r| BakeSrc::Clip { clip: clip(if female { r.female } else { r.male }), role: r, frames: (r.seconds * r.fps).round() as u32 + 1, layer: None })
             .collect();
-        let b = rocketbox::bake_list(sk, &srcs, None).unwrap();
+        let b = skeleton::bake_list_on_bind(sk, Some(&cp.source), &srcs, None, false, false, false, false).unwrap();
         let mut f0 = 0;
         for s in &srcs {
             let BakeSrc::Clip { role, frames, .. } = s else { unreachable!() };
@@ -1012,17 +990,20 @@ fn hanging_arms_hang_plumb() {
                 o
             };
             let dominant = |v: &eo_agents::AgentVertex| v.joints[(0..4).max_by_key(|&k| v.weights[k]).unwrap()] as usize;
-            let body = &avs[0].tiers[1];
-            let hand: Vec<Vec3> = body.vertices.iter().filter(|v| hand_set.contains(&dominant(v))).map(skin).collect();
-            let (lo, hi) = hand.iter().fold((f32::MAX, f32::MIN), |(a, c), p| (a.min(p.y), c.max(p.y)));
-            let hand_in = hand.iter().map(|p| (*p - pv).dot(lat)).fold(f32::MAX, f32::min);
-            let hip_out = body.vertices.iter().filter(|v| trunk(dominant(v))).map(skin).filter(|p| p.y >= lo && p.y <= hi).map(|p| (p - pv).dot(lat)).fold(0.0, f32::max);
-            let gap = hand_in - hip_out;
-            println!("  {:<11} upper arm {upper:+5.1} deg off plumb, whole arm {whole:+5.1} deg, hand to the trunk's skin {gap:+.3} m", role.name);
+            if let Some(lib) = &actor {
+                let body = crate::hero_rig::actor_vertices(lib);
+                let hand: Vec<Vec3> = body.iter().filter(|v| hand_set.contains(&dominant(v))).map(skin).collect();
+                assert!(!hand.is_empty());
+                let (lo, hi) = hand.iter().fold((f32::MAX, f32::MIN), |(a, c), p| (a.min(p.y), c.max(p.y)));
+                let hand_in = hand.iter().map(|p| (*p - pv).dot(lat)).fold(f32::MAX, f32::min);
+                let hip_out = body.iter().filter(|v| trunk(dominant(v))).map(skin).filter(|p| p.y >= lo && p.y <= hi).map(|p| (p - pv).dot(lat)).fold(0.0, f32::max);
+                let gap = hand_in - hip_out;
+                println!("  {:<11} upper arm {upper:+5.1} deg off plumb, whole arm {whole:+5.1} deg, hand to the trunk's skin {gap:+.3} m", role.name);
+            }
             measured += 1;
             // a guard against a bake that throws the arms out (a T or an A at bind
             // leaking through), not a quality bound: the takes measure 0-12 deg.
-            assert!(upper.abs() < 20.0 && whole.abs() < 20.0, "{} {}: the arm is held out ({upper:.1} / {whole:.1} deg)", avs[0].id, role.name);
+            assert!(upper.abs() < 20.0 && whole.abs() < 20.0, "{} {}: the arm is held out ({upper:.1} / {whole:.1} deg)", id, role.name);
         }
     }
     assert!(measured > 0);
@@ -1073,6 +1054,123 @@ mod npc_live_motion_suite {
     impl Drop for LiveMotionGuard {
         fn drop(&mut self) {
             npc_live_motion::set_enabled(false);
+        }
+    }
+
+    /// Drive the real controller through walk, jog, full run, braking and a
+    /// turn at rest. Read the two weighted shoe surfaces after live skinning.
+    /// Telemetry cannot detect a frame that skipped the solver entirely.
+    #[test]
+    fn fitted_shoes_follow_the_sampled_gait_through_speed_changes() {
+        use eo_agents::{PortraitHair, feed::player_body_loco, locomotion::LocomotionState};
+        use eo_agents::pose_pool::{J_L_FOOT, J_R_FOOT};
+        use glam::Vec4;
+        let Some(root) = std::env::var_os("EO_METAHUMAN_STUDIES").map(std::path::PathBuf::from) else {
+            eprintln!("skipping optional paired source solves");
+            return;
+        };
+        let roots = eo_agents::motion::MotionRoots::from_env();
+        if roots.clips.is_none() || roots.styles.is_none() {
+            eprintln!("skipping optional packed motion data");
+            return;
+        }
+        let _lock = TOGGLE_LOCK.lock().unwrap();
+        let _guard = LiveMotionGuard::set(true);
+        for name in ["female", "male"] {
+            let pack = root.join(name);
+            let lib = Library::motion_only_packed(42).unwrap().with_styled_portrait(
+                &pack.join("actor"), Some(&pack.join("fit")), true, PortraitHair::Source,
+            ).unwrap();
+            let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+            let model = cast.models[0];
+            let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+            let mut indices = lib.indices[mesh.first_index as usize..][..mesh.index_count as usize].to_vec();
+            indices.sort_unstable();
+            indices.dedup();
+            let soles = [J_L_FOOT, J_R_FOOT].map(|foot| {
+                let mut points = Vec::new();
+                for &index in &indices {
+                    let v = lib.vertices[mesh.base_vertex as usize + index as usize];
+                    if eo_agents::vertex_role(v.tag) != eo_agents::M_ROLE_CLOTH {
+                        continue;
+                    }
+                    let weight = |joint: usize| v.joints.into_iter().zip(v.weights)
+                        .filter(|&(j, _)| j as usize == joint)
+                        .map(|(_, w)| u32::from(w)).sum::<u32>();
+                    if weight(foot) + weight(foot + 1) == 255 {
+                        points.push((Vec3::from(v.pos).extend(1.), weight(foot + 1) as f32 / 255.));
+                    }
+                }
+                assert!(points.len() > 100);
+                points
+            });
+            for (hz, grade) in [(30, 0.), (60, 0.042)] {
+                let dt = 1. / hz as f64;
+                let ground = |x: f64, z: f64| grade * (z + 0.2 * x);
+                let mut gait = LocomotionState::default();
+                let mut pool = LivePosePool::new(1);
+                let mut pos = [0.; 3];
+                let mut last = [None; 2];
+                let mut support = [0; 2];
+                let mut flight = 0;
+                for i in 0..11 * hz {
+                    let time = i as f64 * dt;
+                    let ramp = |a: f64, b: f64| ((time - a) / (b - a)).clamp(0., 1.);
+                    let speed = 1.30 * (ramp(0.5, 1.4) - ramp(7.2, 8.1))
+                        + 2.30 * (ramp(2.8, 3.8) - ramp(5.3, 6.3));
+                    let yaw = 0.85 * ramp(1.7, 2.55) - 0.6 * ramp(4.25, 5.1) + 1.4 * ramp(8.5, 9.8);
+                    pos[0] += yaw.sin() * speed * dt;
+                    pos[2] += yaw.cos() * speed * dt;
+                    pos[1] = ground(pos[0], pos[2]);
+                    let mut agent = player_body_loco(&lib, &mut gait, pos, yaw, speed, false, false, time, dt).unwrap();
+                    agent.model = model;
+                    agent.scale = lib.meta.model_scale(model) as f32;
+                    let request = LiveHeroRequest {
+                        citizen_key: 42, agent_index: 0, agent: &agent, rich: None, region_origin: [0.; 2],
+                        dist_to_cam: 1.14, seated_wheel_local: None, seated_steer_rad: 0.,
+                        ev100: 14., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO,
+                        emit_strands: false, pose_override: None,
+                    };
+                    let (out, _) = pool.evaluate(&lib, &[request], time, ground);
+                    let actor = &out.instances[0];
+                    let origin = Vec3::from_slice(&actor.pos_scale);
+                    let rotation = Quat::from_array(actor.rot);
+                    let mut low = f32::INFINITY;
+                    for (side, joint) in [J_L_FOOT, J_R_FOOT].into_iter().enumerate() {
+                        let at = |i: usize| {
+                            let (p, w) = soles[side][i];
+                            let bone = |j: usize| Vec3::from_array(std::array::from_fn(|a|
+                                Vec4::from(out.live_bones[3 * j + a]).dot(p)));
+                            let q = bone(joint).lerp(bone(joint + 1), w);
+                            origin + rotation * (q * actor.pos_scale[3])
+                        };
+                        let (index, gap) = (0..soles[side].len()).map(|i| {
+                            let p = at(i);
+                            (i, p.y - ground(p.x.into(), p.z.into()) as f32)
+                        }).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+                        assert!(gap >= -0.00015, "{name} {hz} Hz frame {i} penetration {gap}");
+                        low = low.min(gap);
+                        if gap < 0.00015 {
+                            if let Some((prior, anchor)) = last[side] {
+                                // Compare the very same vertex across a heel-to-toe roll.
+                                let drift: Vec3 = at(prior) - anchor;
+                                assert!(drift.x.hypot(drift.z) < 0.001, "{name} {hz} Hz frame {i} drift {drift:?}");
+                                support[side] += 1;
+                            }
+                            last[side] = Some((index, at(index)));
+                        } else {
+                            last[side] = None;
+                        }
+                    }
+                    if speed < 0.1 {
+                        assert!(low < 0.00025, "{name} {hz} Hz frame {i} unsupported turn {low}");
+                    } else if speed > 3.5 && low > 0.005 {
+                        flight += 1;
+                    }
+                }
+                assert!(flight > hz / 4);
+                assert!(support.iter().all(|n| *n > hz));
+            }
         }
     }
 
@@ -1506,7 +1604,7 @@ mod npc_live_motion_suite {
         let _guard = LiveMotionGuard::set(false);
         assert!(!npc_live_motion::enabled());
 
-        // Build minimal synthetic 55-joint Library on CPU (no external/ required).
+        // The pose and facial controllers only require the joint table and buffer spans.
         let bind = canonical_bip_bind();
         let mut lib = Library::default();
         lib.vertices.resize(8, eo_agents::AgentVertex::default());
@@ -1587,7 +1685,6 @@ mod npc_live_motion_suite {
             cold_fog: 0.0,
             rain_wetness: 0.0,
             wind_world: Vec3::ZERO,
-            dna: None,
             emit_strands: false,
             pose_override: None,
         };
@@ -2906,7 +3003,6 @@ mod npc_live_motion_suite {
             cold_fog: 0.0,
             rain_wetness: 0.0,
             wind_world: Vec3::ZERO,
-            dna: None,
             emit_strands: false,
             pose_override: None,
         };
@@ -3086,7 +3182,6 @@ mod npc_live_motion_suite {
             cold_fog: 0.0,
             rain_wetness: 0.0,
             wind_world: Vec3::ZERO,
-            dna: None,
             emit_strands: false,
             pose_override: None,
         };
@@ -3145,7 +3240,6 @@ mod npc_live_motion_suite {
                 cold_fog: 0.0,
                 rain_wetness: 0.0,
                 wind_world: Vec3::ZERO,
-                dna: None,
                 emit_strands: false,
                 pose_override: None,
             };
@@ -3471,7 +3565,6 @@ mod npc_live_motion_suite {
                 cold_fog: 0.0,
                 rain_wetness: 0.0,
                 wind_world: Vec3::ZERO,
-                dna: None,
                 emit_strands: false,
                 pose_override: None,
             };

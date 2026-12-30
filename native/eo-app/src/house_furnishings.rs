@@ -2481,6 +2481,22 @@ impl StuccoHouseInterior {
 
         let Stage { placed, hero_placements, colliders, .. } = stage;
         let volume = build_house_volume(entry);
+        // (`--interior-light`) here, so the switches' own uploads carry the same lamps
+        if eo_render::room_base::asked() {
+            use eo_render::room_base::{HOME_LM, KITCHEN_LM, PORCH_LM, fitting, lamp};
+            // the added fills are home lamps; each ceiling fitting by its room
+            for l in lights.iter_mut() {
+                *l = lamp(fitting(*l, HOME_LM));
+            }
+            for (fx, &i) in entry.interior.fixtures.iter().zip(&interactive_meta.fixture_light_indices) {
+                let lumens = match fx.kind {
+                    1 | 2 => KITCHEN_LM,
+                    3 => PORCH_LM,
+                    _ => HOME_LM,
+                };
+                lights[i] = fitting(lights[i], lumens);
+            }
+        }
         let interior_probes = build_house_probes(entry);
 
         let hero_keys: Vec<&str> = hero_placements.iter().map(|(k, _)| *k).collect();
@@ -3581,6 +3597,23 @@ fn build_house_volume(entry: &KitEntry) -> Option<InteriorVolume> {
     let portal_u0 = (entry.door.recess_s0 - s0 - 0.25).max(0.0) as f32;
     let portal_u1 = (entry.door.recess_s1 - s0 + 0.25).min(s1 - s0) as f32;
     let portal_reach = (porch_depth + 0.85).clamp(3.2, 5.2) as f32;
+    if eo_render::room_base::asked() {
+        return eo_render::room_base::RoomSpec {
+            origin: [ox, oz],
+            across: bs.u,
+            back: [-bs.n[0], -bs.n[1]],
+            size: [s1 - s0, w1 - w0],
+            floor: y0,
+            top: y1,
+            open: IV_PORTAL_FRONT | IV_PORTAL_BACK,
+            doorway: [f64::from(portal_u0), f64::from(portal_u1)],
+            reach: f64::from(portal_reach),
+            ..Default::default()
+        }
+        // the windows its walls are cut with
+        .with_openings(&entry.interior.windows.iter().chain(&entry.interior.panes).map(crate::house_light::box_points).collect::<Vec<_>>())
+        .volume(None);
+    }
     InteriorVolume::from_basis(
         [ox, oz],
         [bs.u[0], bs.u[1]],

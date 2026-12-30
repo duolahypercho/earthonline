@@ -3,7 +3,7 @@
 //!
 //! The people's receiver draws the early ranges of the camera's opaque list
 //! (people_ranges.rs): meshes owned by person models alone, no rail skeleton, no helper,
-//! atlas materials with no flag but the hero head's and the person's role, no negative
+//! atlas materials with only the hero head, person role and optional cloth dye flags, no negative
 //! `emissive.w`. The car receiver draws the meshes before the first person mesh. A fragment
 //! branches on facts the compiler cannot see (the material's flags, the model's skeleton),
 //! and Apple's compiler sizes a shader's registers and stack by its largest path. So each
@@ -156,7 +156,8 @@ pub(super) fn cars(src: &str, f: Facts) -> Option<String> {
     let mut s = car_split::specialise(src, f.kinds).map_or_else(|| src.to_string(), |(s, _)| s);
     by_materials(&mut s, f)?;
     // the people's code, behind `AG_PIPE`
-    cut(&mut s, 0, "return ag_rail_rider(g,rail_agent,in.world,person_class);", "")?;
+    cut(&mut s, 0, "let rider = ag_rail_rider(g,rail_agent,in.world,person_class);", "")?;
+    cut(&mut s, 0, "return vec4<f32>(ag_station_person(rider.rgb, in.world.y), rider.a);", "")?;
     cut(&mut s, 0, "c = vec4<f32>(c.rgb + pp_person(g, person_class), c.a);", "")?;
     cut(&mut s, 0, "c = vec4<f32>(c.rgb + pl_person(g, in.world, person_class), c.a);", "")?;
     cut(&mut s, 0, "c = vec4<f32>(max(c.rgb + pb_person(g, in.world, ag_agents[in.agent].pos) * (1.0 - lk_fog_out), vec3<f32>(0.0)), c.a);", "")?;

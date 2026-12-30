@@ -11,9 +11,9 @@
 use crate::catalog::{AgentsJs, read_verified};
 use crate::motion::MotionRoots;
 use crate::people::{Atlas, CookedTier, HdHeadLayer, HeroModelMeta};
-use crate::rocketbox;
+use crate::skeleton;
 use crate::vehicles::{CookedBody, FAR_BODY_ERROR_M, FAR_BODY_TRIANGLES, FAR_BODY_VERSION, LampColours, VehicleCabinMeta, box_body, cabin_meta_from_body, contact_shape, contact_words, far_body};
-use crate::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, CLIPS, GpuMesh, GpuModel, HeroMorphDelta, HeroMorphHeader, HeroStrandGroom, HeroVertexExtra, LODS, M_ATLAS, M_HERO_HEAD, NO_MESH};
+use crate::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, CLIPS, GpuMesh, GpuModel, HeroMorphDelta, HeroMorphHeader, HeroStrandGroom, HeroVertexExtra, LODS, M_ATLAS, NO_MESH};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use eo_assets::material_extensions::ExternalImage;
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// (`--people-motion`) Bump when `rocketbox::steady_head` changes (part of the key with the option on).
+/// (`--people-motion`) Bump when `skeleton::steady_head` changes (part of the key with the option on).
 pub const STEADY_HEADS_VERSION: u32 = 1;
 /// (`--people-idles`) Bump when `motion::MORE_IDLES` changes (part of the key with the option on).
 pub const MORE_IDLES_VERSION: u32 = 1;
@@ -30,15 +30,13 @@ pub const MORE_IDLES_VERSION: u32 = 1;
 pub const RICH_MOTIONS_COOK_VERSION: u32 = 2;
 /// (`lounge_motions`) Bump when the park-lounging or transit pose bake changes (part of the key only when enabled).
 pub const LOUNGE_MOTIONS_COOK_VERSION: u32 = 2;
-/// (`--npc-hero`, `--player-dna`) Bump when the hero cook (HD heads, morphs, hero cast, the
-/// cars' cabins) changes (part of the key only with those options on).
-pub const HERO_COOK_VERSION: u32 = 15; // -> 15 (the HD maps sampled by their own source region only)
 /// (`--people-gait`) Bump when the realistic-gait cook changes (part of the key with the option on).
 pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
-pub const COOK_VERSION: u32 = 15; // -> 15 (drawn dial faces in place of mesh marks, a screen by its profile's place)
+pub const COOK_VERSION: u32 = 17; // Distinguish commercial paint, marker lamps and dyed cloth.
+// -> 15 (drawn dial faces in place of mesh marks, a screen by its profile's place)
 // -> 14 (drawn dial faces behind needles without a print)
 // -> 12 (the cockpit table carries the screens, whole cabins are split into parts)
 // -> 11 (no car triangle keeps corner normals on both sides of its face)
@@ -77,7 +75,11 @@ pub struct Meta {
     pub vehicle_images: Vec<(String, usize, ExternalImage)>,
     #[serde(skip)]
     pub retry_vehicle_maps: bool,
-    /// The people of the street pool (model indices).
+    /// Pool indices eligible for ambient roles. Explicit casts can also be
+    /// animated through people_models but must never be used to fill a gap.
+    #[serde(skip)]
+    pub resident_slots: Option<Vec<usize>>,
+    /// Registered people in motion and stature order, including the lead.
     pub people_models: Vec<u32>,
     pub player_model: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,12 +104,15 @@ pub struct Meta {
     pub missing: Vec<String>,
     pub skeletons: u32,
     pub family_heights: Vec<f32>,
-    /// who walks the streets: "rocketbox", or "none" (no people drawn).
+    /// Adult rest profiles in people-pool order. The player keeps its own rig.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<Option<crate::humans::Build>>,
+    /// "metahuman" once verified imports are attached, "none" otherwise.
     pub people_source: String,
     /// why no people are drawn, when they are not.
     pub people_fallback: Option<String>,
-    /// Rocketbox avatars kept out of the random pool, by role (not cooked).
-    pub reserved: BTreeMap<String, Vec<String>>,
+    /// Offset (joint matrices) of the shared neutral motion palette.
+    pub reference_palette: u32,
     /// pool avatars left out by the mesh budget, and tiers replaced.
     pub people_notes: Vec<String>,
     /// (CM8) vehicle bodies drawn without something optional, one line each: "masks not
@@ -160,23 +165,18 @@ pub struct Meta {
     pub dog_puddle_model: Option<u32>,
     #[serde(skip)]
     pub dog_poop_model: Option<u32>,
-    /// (`--npc-life`, `CookOptions::rich_motions`) The Rocketbox child avatars
-    /// (manifest role `child`); empty, and absent from the cache, without it.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub child_models: Vec<u32>,
-    /// Index into `motion.person_group` and `family_heights` for each of `child_models`.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub child_pools: Vec<usize>,
-    /// (`--npc-hero`, `--player-dna`) Per-person hero metadata (HD head layer, morphs,
-    /// eyes, skin): empty, and absent from the cache, without them.
+    /// Imported skin, eye and deformation bindings per model.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hero_models: Vec<HeroModelMeta>,
+    /// Measured from this library's opaque indices, rebuilt after cooking or cache load.
+    #[serde(skip)]
+    pub live_mesh_spans: LiveMeshSpans,
     /// Local NPCs installed after cache load.
     #[serde(skip)]
     pub metahuman_actor: Option<metahuman::Installed>,
-    /// (`--npc-hero`) The close-up cast's person models; empty without it.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub hero_cast_models: Vec<u32>,
+    /// Verified MetaHuman residents available for ambient roles.
+    #[serde(skip)]
+    pub metahuman_crowd: Option<metahuman::Installed>,
     /// (`--npc-hero`) Each car body's seats, steering wheel and door hinges (the live
     /// poses' car entry and exit, the seated drivers); empty, and absent from the cache, without it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -202,6 +202,30 @@ pub struct VehicleMasks {
 }
 
 impl Meta {
+    /// Measured rest frames take precedence over the shared motion template.
+    pub fn model_bind(&self, model: u32) -> Option<&[[f32; 3]]> {
+        if let Some(bind) = self.metahuman_actor.iter().chain(&self.metahuman_crowd)
+            .find_map(|cast| cast.actor_bind(model))
+        {
+            return Some(bind);
+        }
+        let pool = self.people_models.iter().position(|m| *m == model)?;
+        let group = *self.motion.person_group.get(pool)?;
+        self.motion.group_bind.get(group as usize).map(Vec::as_slice)
+    }
+
+    pub fn resident_count(&self) -> usize {
+        self.resident_slots.as_ref().map_or(self.people_models.len(), Vec::len)
+    }
+
+    /// Resolve a stable appearance key to a motion pool. No camera-relative
+    /// choices or fallback to the lead when the resident pack is absent.
+    pub fn resident_pool(&self, key: usize) -> Option<usize> {
+        let index = key.checked_rem(self.resident_count())?;
+        let pool = self.resident_slots.as_ref().map_or(index, |slots| slots[index]);
+        self.people_models.get(pool).map(|_| pool)
+    }
+
     fn verify_vehicle_images(&self, root: &Path, js: &AgentsJs) -> Result<()> {
         for (id, lod, pin) in &self.vehicle_images {
             let source = js.vehicles.get(id).and_then(|b| b.lods.get(*lod))
@@ -213,9 +237,7 @@ impl Meta {
         Ok(())
     }
 
-    /// Whether person `i` (an index into `family_heights`) is a woman: a pool
-    /// person's by its avatar id (`female-adult-01`, `business-male-02`), else
-    /// its proportion group's; None when neither is known.
+    /// Fitted body profile used by stature scaling and motion selection.
     pub fn person_female(&self, i: usize) -> Option<bool> {
         if let Some(id) = self.people_models.get(i).and_then(|&m| self.model_names.get(m as usize)) {
             if id.contains("female") || id.contains("male") {
@@ -226,14 +248,22 @@ impl Meta {
         self.motion.group_female.get(g as usize).copied()
     }
 
-    /// The drawn scale of person `i`: an adult's authored height brought to
-    /// the mean height of its sex (`eo_data::stature`, off with
-    /// `--no-real-stature`), times the trial's people scale; a child
-    /// (`child_pools`) or a person of unknown sex at the people scale alone.
+    /// The local people scale and optional statistical stature adjustment.
+    /// A metre-space authored fit already carries the exact body measurements.
     pub fn person_scale(&self, i: usize) -> f64 {
         let people = eo_data::groundscale::people();
-        if self.child_pools.contains(&i) {
+        if self.people_models.get(i).is_some_and(|&model| {
+            self.metahuman_actor.iter().chain(&self.metahuman_crowd)
+                .find_map(|cast| cast.rest(model)).is_some_and(|rest| rest.is_authored())
+        }) {
             return people;
+        }
+        if let (Some(Some(build)), Some(&authored)) = (self.builds.get(i), self.family_heights.get(i))
+            && eo_data::stature::real()
+            && (eo_data::stature::ADULT_AUTHORED_M.0..=eo_data::stature::ADULT_AUTHORED_M.1)
+                .contains(&f64::from(authored))
+        {
+            return f64::from(build.height_m) / f64::from(authored) * people;
         }
         match (self.family_heights.get(i), self.person_female(i)) {
             (Some(&h), Some(f)) => eo_data::stature::adult_factor(h as f64, f) * people,
@@ -256,24 +286,12 @@ impl Meta {
     }
 }
 
-/// where the street people come from.
-#[derive(Clone, Debug, PartialEq)]
+/// Which animation resources to prepare before the verified actor and
+/// resident packs are mounted. Neither variant constructs a character mesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeopleSource {
-    /// No people (`--no-rocketbox`, or no copy in the people folder).
     Off,
-    /// The Rocketbox avatars under this root (no people if they cannot be cooked).
-    Rocketbox(PathBuf),
-}
-
-impl PeopleSource {
-    /// The people folder (`<repo>/external/people`, or the one `EO_PEOPLE_ROOT`
-    /// names) when it holds a copy, else no people.
-    pub fn from_env() -> Self {
-        match rocketbox::root_from_env() {
-            Some(p) => PeopleSource::Rocketbox(p),
-            None => PeopleSource::Off,
-        }
-    }
+    MetaHuman,
 }
 
 /// What the cook makes beyond the sources themselves.
@@ -303,7 +321,7 @@ pub struct CookOptions {
     /// key are as before.
     pub car_panels: bool,
     /// `--people-motion`: the people's heads held steady in the bake
-    /// (`rocketbox::steady_head`), and the feed's motion choices that go
+    /// (`skeleton::steady_head`), and the feed's motion choices that go
     /// with it (`motion::MotionMeta::steady`). Off: the bake and the cache
     /// key are as before.
     pub steady_heads: bool,
@@ -341,7 +359,7 @@ pub struct CookOptions {
     pub handheld_props: bool,
     /// Launch-only. The variant is appended after disk cache publication.
     pub carry_grip: bool,
-    /// `--people-gait`: symmetric Rocketbox avatar facing, flat-grounded foot
+    /// `--people-gait`: symmetric neutral facing, flat-grounded foot
     /// retargeting, stance foot-lock IK, natural everyday arm swing, and 100STYLE
     /// jog/run/sprint/crouch cycles. Off: the cook and cache key are as before.
     pub realistic_gait: bool,
@@ -358,52 +376,18 @@ pub struct CookOptions {
     /// (`Library::install_creatures`). Not cooked: the cache and its key are the
     /// same with or without it.
     pub creatures: bool,
-    /// `--npc-hero`: the people's LOD 0 with 1024 px head, hair and body maps, smooth
-    /// tangents, local skin thickness and material roles (`HeroVertexExtra`), and the
-    /// cars' cabins. Off: the library and its cache key are as before.
-    pub hd_head: bool,
-    /// (`--npc-hero` on `--quality hyper`) the head, hair and body maps at 2048 px.
-    pub hd_head_2k: bool,
-    /// `--npc-hero`: the 67 facial blendshapes (ARKit + visemes) on LOD 0, as sparse fp16 deltas.
-    pub morphs: bool,
-    /// `--npc-hero`: a close-up cast of avatars with HD heads and morphs for the residents
-    /// the sim marks as hero candidates.
-    pub hero_cast: bool,
-    /// `--player-dna`: the people from the unified digital-human pack (`external/human-dna`,
-    /// `EO_HUMAN_DNA_ROOT`) through its own `HUM1` cache, the player one of them; the Rocketbox
-    /// people when the pack is absent. Off: the library and its cache key are as before.
-    pub human_dna: bool,
-    /// (`--no-corridor-life`) SF outdoor human clothing/skin atlas calibration, slope/stair/carry
-    /// baked locomotion styles, and corridor handheld props + companion bulldog. Off by default in
-    /// `CookOptions::default()` so legacy tests and `--no-corridor-life` keep bit-identical caches.
+    /// Retain cabin geometry for close seated and entering poses.
+    pub vehicle_cabins: bool,
+    /// Additional slope, stair and carry cycles, props and companions.
     pub corridor_life: bool,
-    /// Build the original body rig and clothes directly in the agent library.
-    pub generate_outfits: bool,
-    /// Fit the original cast to separate muscle, mass and pelvic profiles.
-    pub human_body: crate::humans::BodyStyle,
-    /// (`--shared-skeleton`) the original cast refitted onto the crowd's own
-    /// adult Bip01 binds (`humans::refit`) and moved by the crowd's clips and
-    /// walks. Off: the generated rig and its own four loops, and the library
-    /// and its cache key are as before.
-    pub shared_skeleton: bool,
+    /// Bake additional arm clearance for fitted body profiles.
+    pub profile_arms: bool,
     /// `--car-damage` (CM11's drawing): each caged body's dent weights and cage
     /// (`Library::dents`, `automotive::dent_stream`). Off: the library and its cache key are as before.
     pub car_damage: bool,
     /// (`--car-lamp-master`) a high-mounted stop lamp on each road car whose mesh has none
     /// (`automotive::high_stop`). Off: the library and its cache key are as before.
     pub high_stop: bool,
-}
-
-impl CookOptions {
-    /// The Rocketbox avatars' hero cook (`--npc-hero`).
-    pub fn hero_cook(self) -> rocketbox::HeroCookOpts {
-        rocketbox::HeroCookOpts { hd_head: self.hd_head || self.hero_cast, hd_head_2k: self.hd_head_2k, morphs: self.morphs || self.hero_cast }
-    }
-
-    /// Whether any hero cook option is on (the cars' cabins, the hero part of the key).
-    pub fn any_hero(self) -> bool {
-        self.hd_head || self.hd_head_2k || self.morphs || self.hero_cast || self.human_dna
-    }
 }
 
 /// (`--hero-locomotion`) Runtime live-palette player model and continuous
@@ -422,6 +406,19 @@ pub struct HeroLocomotionAssets {
     pub bind: Vec<[f32; 3]>,
 }
 
+/// LOD0 meshes without authored hero metadata. Each entry holds the mesh
+/// descriptor and one past its highest referenced vertex, relative to the base.
+#[derive(Clone, Debug, Default)]
+pub struct LiveMeshSpans(std::sync::Arc<Vec<Option<(GpuMesh, u32)>>>);
+
+impl LiveMeshSpans {
+    // A pool can outlive its library. Keep the old spans alive for the
+    // identity check so a recycled vertex address cannot reuse its shoes.
+    pub fn same_source(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Library {
     pub vertices: Vec<AgentVertex>,
@@ -437,22 +434,19 @@ pub struct Library {
     pub atlases: Vec<Atlas>,
     /// Private GLB base colour, normal and ORM. Installed after cache load.
     pub coupe_maps: Option<[Vec<u8>; 3]>,
-    /// (`--npc-hero`, `--player-dna`) Per-vertex hero extension, 1:1 with `vertices` when a hero
+    /// (`--npc-hero`) Per-vertex hero extension, 1:1 with `vertices` when a hero
     /// cook option is on; empty without them.
     pub hero_extra: Vec<HeroVertexExtra>,
-    /// (`--npc-hero`, `--player-dna`) Per-morphed-vertex sparse morph ranges; empty without them.
+    /// (`--npc-hero`) Per-morphed-vertex sparse morph ranges; empty without them.
     pub morph_headers: Vec<HeroMorphHeader>,
-    /// (`--npc-hero`, `--player-dna`) Sparse fp16 morph deltas; empty without them.
+    /// (`--npc-hero`) Sparse fp16 morph deltas; empty without them.
     pub morph_deltas: Vec<HeroMorphDelta>,
-    /// (`--npc-hero`, `--player-dna`) The 1K/2K/4K head, hair and body texture layers; empty without them.
+    /// (`--npc-hero`) The 1K/2K/4K head, hair and body texture layers; empty without them.
     pub hd_heads: Vec<HdHeadLayer>,
-    /// (`--player-dna`) The `.eohair` strand grooms (hair, brows, lashes, beards); empty without it.
+    /// Verified strand grooms bound to the installed scalp.
     pub strand_grooms: Vec<HeroStrandGroom>,
-    /// (`--player-dna`) The unified digital-human catalog; None without it.
-    pub human_dna: Option<crate::human_dna::HumanDnaCatalog>,
     /// Runtime appearance choices, independent of the cached body library.
     pub generator: Option<crate::wardrobe::Generator>,
-    pub test_player: Option<crate::test_characters::PlayerBody>,
     /// (`--hero-locomotion`) Live-palette clone of the player model + continuous motion-matching DB.
     pub hero_locomotion: Option<HeroLocomotionAssets>,
     /// Lightweight 55-joint live palette clone of the player model for stair IK, door/button reach & sitting.
@@ -478,6 +472,7 @@ pub mod local_coupe;
 /// The dent weights of a car's three cooked levels, one set a vertex (`dent_stream`).
 type LevelWords = [Vec<[u32; 4]>; 3];
 pub mod metahuman;
+mod people_lod;
 
 impl Builder {
     /// Append a vehicle's levels as one model. With `cages` (`--car-damage`: the body's cage per level of detail) each
@@ -595,7 +590,7 @@ impl Builder {
         }
         let driver_door = lods.iter().flatten().find_map(|lod| lod.driver_door).map_or([0.0; 4], |door| door.pivot_and_angle);
         // (`--npc-hero`) the cabin the live poses get in and out of and the seated drivers sit in.
-        if opts.any_hero() {
+        if opts.vehicle_cabins {
             if let Some(finest) = lods.iter().flatten().next() {
                 self.lib.meta.vehicle_cabins.insert(id.to_owned(), cabin_meta_from_body(finest));
             }
@@ -862,7 +857,7 @@ fn bound_key(key: &mut Vec<u8>, bound: Option<(crate::automotive::Binding, Agent
 }
 
 /// The cache key: every source digest, the JS export and the cook version
-/// (and, for the Rocketbox people, their manifest, motions and cook versions).
+/// and the rig's motion inputs.
 fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &MotionRoots, opts: CookOptions) -> String {
     let mut h = Sha256::new();
     h.update(COOK_VERSION.to_le_bytes());
@@ -1026,30 +1021,19 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
             h.update([l.asset().path(repo_root).is_file() as u8]);
         }
     }
-    if opts.generate_outfits {
-        h.update(include_bytes!("humans.rs"));
-        h.update(include_bytes!("humans/head.rs"));
-        h.update(include_bytes!("humans/topology.rs"));
-        h.update(include_bytes!("humans/refine.rs"));
-        h.update(include_bytes!("humans/strands.rs"));
-        h.update(include_bytes!("humans/atlas.rs"));
-        crate::humans::atlas::fingerprint(&mut h, opts.human_body);
-        h.update(include_bytes!("humans/tops.rs"));
-        if eo_data::drive_next::on("skin-real") {
-            h.update(b"skin-real"); // the snug cuff
-        }
-        if opts.human_body != crate::humans::BodyStyle::Original {
-            h.update([u8::from(opts.human_body.training()), u8::from(opts.human_body.sculpt())]);
-            if opts.human_body.closeup() {
-                h.update(b"closeup");
-            }
-            h.update(include_bytes!("humans/body.rs"));
-            h.update(include_bytes!("humans/hands.rs"));
-            h.update(include_bytes!("humans/lower.rs"));
+    if *people == PeopleSource::MetaHuman {
+        h.update(b"metahuman-55");
+        // (`--people-alive`) the standing loops are baked from this
+        if crate::alive::on() {
+            h.update(b"people-alive");
+            h.update(include_bytes!("humans/animate.rs"));
         }
         h.update(include_bytes!("humans/animate.rs"));
-        h.update(include_bytes!("humans/skin.rs"));
-        h.update(crate::humans::skin::INFO.as_bytes());
+        h.update(include_bytes!("skeleton.rs"));
+        h.update(include_bytes!("skeleton/arms.rs"));
+        h.update(include_bytes!("motion.rs"));
+        h.update(include_bytes!("library.rs"));
+        h.update([u8::from(opts.profile_arms)]);
         if opts.vehicle_poses {
             h.update(include_bytes!("occupants.rs"));
             h.update(include_bytes!("occupants/car_entry.rs"));
@@ -1057,49 +1041,22 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
             h.update(include_bytes!("bicycle_pedaling.rs"));
             h.update(include_bytes!("pose_edit.rs"));
         }
-        h.update(include_bytes!("library.rs"));
-        // (`--shared-skeleton`) the crowd's binds and every clip baked on them; nothing added without it.
-        if opts.shared_skeleton {
-            h.update(b"shared-skeleton");
-            h.update(include_bytes!("humans/refit.rs"));
-            for id in crate::humans::refit::CROWD_BINDS {
-                h.update(id.as_bytes());
-            }
-            h.update(rocketbox::COOK_VERSION.to_le_bytes());
-            h.update(rocketbox::Manifest::digest().as_bytes());
-            motion_key(&mut h, motions, opts);
-            motions_in_key(&mut h, motions);
-        }
-    } else if let PeopleSource::Rocketbox(_) = people {
-        h.update(b"rocketbox");
         motion_key(&mut h, motions, opts);
-        h.update(rocketbox::COOK_VERSION.to_le_bytes());
-        h.update(rocketbox::Manifest::digest().as_bytes());
-        // which motions are cooked in.
         motions_in_key(&mut h, motions);
-        // (`--npc-hero`) the HD heads, the morphs, the close-up cast; nothing added without them.
-        if opts.hd_head || opts.hd_head_2k || opts.morphs || opts.hero_cast {
-            h.update(b"hero-people");
-            h.update(HERO_COOK_VERSION.to_le_bytes());
-            h.update([opts.hd_head as u8, opts.hd_head_2k as u8, opts.morphs as u8, opts.hero_cast as u8]);
-        }
     }
-    // (`--npc-hero`, `--player-dna`) the cars' cabins; nothing added without them.
-    if opts.any_hero() {
+    if opts.vehicle_cabins {
         h.update(b"vehicle-cabins");
-        h.update(HERO_COOK_VERSION.to_le_bytes());
     }
     eo_assets::glb::sha256_hex(&h.finalize())
 }
 
-/// The motion options a bake of the Rocketbox clips and 100STYLE walks depends
-/// on (the crowd's, and `--shared-skeleton`'s cast).
+/// Options that change the shared motion palette.
 fn motion_key(h: &mut Sha256, motions: &MotionRoots, opts: CookOptions) {
     // (`--people-motion`) the steady heads; nothing added without them, so that key is as before.
     if opts.steady_heads && motions.any() {
         h.update(b"steady-heads");
         h.update(STEADY_HEADS_VERSION.to_le_bytes());
-        for x in rocketbox::NOD_MEAN.iter().chain(&rocketbox::NOD_FRAME).chain(std::iter::once(&rocketbox::NOD_NECK_SHARE)) {
+        for x in skeleton::NOD_MEAN.iter().chain(&skeleton::NOD_FRAME).chain(std::iter::once(&skeleton::NOD_NECK_SHARE)) {
             h.update(x.to_le_bytes());
         }
     }
@@ -1181,7 +1138,7 @@ fn motion_key(h: &mut Sha256, motions: &MotionRoots, opts: CookOptions) {
 /// Which motion copies are cooked in (the clips' and walks' manifests).
 fn motions_in_key(h: &mut Sha256, motions: &MotionRoots) {
     if motions.any() {
-        h.update(b"rocketbox-motions");
+        h.update(b"people-motions");
         h.update(crate::motion::COOK_VERSION.to_le_bytes());
         if motions.clips.is_some() {
             h.update(b"clips");
@@ -1203,68 +1160,74 @@ pub fn cache_path(cache_dir: &Path, key: &str) -> PathBuf {
     cache_dir.join("agents").join(format!("{key}.eoal"))
 }
 
-/// (`--player-dna`) The unified digital-human library's own cache file.
-pub fn hum1_cache_path(cache_dir: &Path, key: &str) -> PathBuf {
-    cache_dir.join("agents").join(format!("{key}.hum1"))
-}
-
-fn hum1_cache_key(base_key: &str, manifest_digest: &str, opts: CookOptions) -> String {
-    let mut h = Sha256::new();
-    h.update(crate::human_dna::HUM1_MAGIC);
-    h.update(crate::human_dna::HUMAN_DNA_COOK_VERSION.to_le_bytes());
-    h.update(base_key.as_bytes());
-    h.update(manifest_digest.as_bytes());
-    h.update([opts.hd_head_2k as u8, opts.rich_motions as u8, opts.steady_heads as u8, opts.more_idles as u8]);
-    // (`--npc-hero-gait`) 8 multi-performer HOLD Vicon walk/run cycles baked onto DNA Bip01 skeletons; nothing added when off.
-    if opts.npc_hero_gait {
-        h.update(b"npc-hero-gait");
-        h.update(crate::npc_gait::NPC_HERO_GAIT_COOK_VERSION.to_le_bytes());
-        h.update(crate::cmu_retarget::HERO_DB_VERSION.to_le_bytes());
-        h.update(eo_assets::glb::sha256_hex(crate::cmu_retarget::HERO_MOTIONS_MANIFEST_JSON.as_bytes()).as_bytes());
-        let hero_present = eo_data::external::HERO_MOTIONS.root().is_some_and(|d| d.join("hold").is_dir());
-        h.update([hero_present as u8]);
-    }
-    eo_assets::glb::sha256_hex(&h.finalize())
-}
-
 impl Library {
-    /// Append the selected local player after loading the normal agent cache.
-    /// The cache contains only the city library and the original player fallback.
-    pub fn install_test_player(&mut self, selection: &crate::test_characters::Selection) -> Result<()> {
-        use crate::test_characters::{PlayerBody, Pose};
-        use glam::Vec3;
+    /// Prepare the shared motion palette without cooking a vehicle fleet.
+    /// No people are drawable until a verified collection is attached.
+    pub fn motion_only(seed: u64) -> Self {
+        let mut lib = Self::default();
+        lib.generator = Some(crate::wardrobe::Generator::new(seed));
+        crate::humans::bake(&mut lib, false);
+        lib
+    }
 
-        anyhow::ensure!(self.test_player.is_none() && self.meshes.len() < MAX_MESHES, "no free agent mesh for the test player");
-        let mut body = crate::test_characters::cook(selection)?;
-        // (before anything else changes, so a refusal leaves the library as it was)
-        let layer = self.join_atlas(std::mem::take(&mut body.atlas))?;
-        let preview = selection.preview.as_deref().map(|name| body.rig.clip(name).expect("verified preview name"));
-        let mut bind = Pose::default();
-        bind.sample(&body.rig, preview.unwrap_or_else(|| body.rig.idle()), 0.0, preview.is_some(), 1.0);
-        let palette = (self.bones.len() / 3) as u32;
-        let joints = (bind.rows.len() / 3) as u32;
-        self.bones.extend(bind.rows);
+    /// The game's verified shared palette without loading traffic, scenery
+    /// or an avatar. A requested motion study fails if the packs are absent.
+    pub fn motion_only_packed(seed: u64) -> Result<Self> {
+        let mut b = Builder { lib: Self::default(), mat_ids: HashMap::new() };
+        b.lib.generator = Some(crate::wardrobe::Generator::new(seed));
+        let opts = CookOptions {
+            steady_heads: true,
+            more_idles: true,
+            realistic_gait: true,
+            ..Default::default()
+        };
+        bake_fitted_motions(&mut b, opts, &MotionRoots::from_env())?;
+        let motion = &b.lib.meta.motion;
+        anyhow::ensure!(motion.styled() && motion.realistic_gait && motion.standing == "clips"
+            && motion.fallback.is_empty() && motion.style_index("Neutral").is_some()
+            && !motion.notes.iter().any(|n| n.contains("using fallback")),
+            "motion study requires the verified clips and gait cycles");
+        Ok(b.lib)
+    }
 
-        let model = self.models.len() as u32;
-        let min = Vec3::from(body.tier.min);
-        let max = Vec3::from(body.tier.max);
-        // Include the reach of the authored transitions when culling previews.
-        let radius = (max - min).length() * 0.5 + 3.0;
-        let mut builder = Builder { lib: std::mem::take(self), mat_ids: HashMap::new() };
-        let material = builder.material(&AgentMaterial {
-            base: [1.0; 4], params: [1.0, 0.0, body.normal_strength, 0.0], layer, flags: M_ATLAS, ..Default::default()
-        });
-        let mesh = builder.tier(&body.tier, material, palette, joints);
-        builder.lib.meshes[mesh as usize].pad[2] = 1; // renderer reads one live palette
-        builder.lib.models.push(GpuModel {
-            meshes: [mesh; LODS], class: CLASS_PERSON, skeleton: palette, joints, radius,
-            center: ((min + max) * 0.5).to_array(), ..Default::default()
-        });
-        builder.lib.meta.model_names.push(selection.id.clone());
-        builder.lib.test_player = Some(PlayerBody { rig: body.rig, model, palette, preview, height: max.y - min.y });
-        builder.sync_hero_extra_len();
-        *self = builder.lib;
-        Ok(())
+    fn prepare_live_mesh_spans(&mut self) {
+        let mut spans = Vec::new();
+        for &model in &self.meta.people_models {
+            let Some(person) = self.models.get(model as usize) else { continue };
+            if person.class != CLASS_PERSON || self.meta.hero_models.iter().any(|h| h.model == model) {
+                continue;
+            }
+            let id = person.meshes[0] as usize;
+            let Some(&mesh) = self.meshes.get(id) else { continue };
+            if spans.len() <= id {
+                spans.resize(id + 1, None);
+            }
+            spans[id] = Some((mesh, self.referenced_vertices(&mesh)));
+        }
+        self.meta.live_mesh_spans = LiveMeshSpans(std::sync::Arc::new(spans));
+    }
+
+    fn opaque_indices(&self, mesh: &GpuMesh) -> Option<&[u32]> {
+        self.indices.get(mesh.first_index as usize..)?.get(..mesh.index_count as usize)
+    }
+
+    fn referenced_vertices(&self, mesh: &GpuMesh) -> u32 {
+        self.opaque_indices(mesh)
+            .and_then(|indices| indices.iter().copied().max())
+            .and_then(|last| last.checked_add(1))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn live_vertex_count(&self, id: u32, mesh: &GpuMesh) -> u32 {
+        if self.opaque_indices(mesh).is_none() {
+            return 0;
+        }
+        // Synthetic libraries and meshes replaced after preparation use their own range.
+        let count = self.meta.live_mesh_spans.0.get(id as usize)
+            .and_then(Option::as_ref)
+            .filter(|(source, _)| source == mesh)
+            .map_or_else(|| self.referenced_vertices(mesh), |(_, count)| *count);
+        count.min(self.vertices.len().saturating_sub(mesh.base_vertex as usize) as u32)
     }
 
     /// (`--hero-locomotion`) Attach a dedicated live-palette clone of the player model
@@ -1277,26 +1240,9 @@ impl Library {
         let Some(base_model_idx) = self.models.get(self.meta.player_model as usize).copied() else {
             return Ok(false);
         };
-        let player_pool = self
-            .meta
-            .people_models
-            .iter()
-            .position(|&m| m == self.meta.player_model)
-            .unwrap_or(0);
-        let group_idx = self
-            .meta
-            .motion
-            .person_group
-            .get(player_pool)
-            .copied()
-            .unwrap_or(0) as usize;
-        let Some(bind) = self
-            .meta
-            .motion
-            .group_bind
-            .get(group_idx)
+        let Some(bind) = self.meta.model_bind(self.meta.player_model)
             .filter(|b| b.len() >= crate::pose_pool::LIVE_POSE_JOINTS)
-            .cloned()
+            .map(<[_]>::to_vec)
         else {
             return Ok(false);
         };
@@ -1307,7 +1253,7 @@ impl Library {
             "no free agent mesh slots for hero locomotion live palette"
         );
 
-        // Sample the player's own native Rocketbox neutral idle pose for calm standing rest.
+        // Sample the player's own native neutral idle pose for calm standing rest.
         let idle_bip = self
             .meshes
             .get(base_model_idx.meshes[0] as usize)
@@ -1379,26 +1325,9 @@ impl Library {
         let Some(base_model_idx) = self.models.get(self.meta.player_model as usize).copied() else {
             return Ok(false);
         };
-        let player_pool = self
-            .meta
-            .people_models
-            .iter()
-            .position(|&m| m == self.meta.player_model)
-            .unwrap_or(0);
-        let group_idx = self
-            .meta
-            .motion
-            .person_group
-            .get(player_pool)
-            .copied()
-            .unwrap_or(0) as usize;
-        let Some(bind) = self
-            .meta
-            .motion
-            .group_bind
-            .get(group_idx)
+        let Some(bind) = self.meta.model_bind(self.meta.player_model)
             .filter(|b| b.len() >= crate::pose_pool::LIVE_POSE_JOINTS)
-            .cloned()
+            .map(<[_]>::to_vec)
         else {
             return Ok(false);
         };
@@ -1453,13 +1382,12 @@ impl Library {
     }
 
     /// Load from the cache, else cook from the GLBs (and write the cache).
-    /// The street people are the Rocketbox people when the people folder
-    /// holds a copy (`rocketbox::root_from_env`), else there are none.
+    /// Characters are private imports applied after this shared cache loads.
     pub fn load(repo_root: &Path, cache_dir: Option<&Path>) -> Result<Self> {
-        Self::load_with(repo_root, cache_dir, &PeopleSource::from_env())
+        Self::load_with(repo_root, cache_dir, &PeopleSource::Off)
     }
 
-    /// `load` with the people source chosen by the caller (`--no-rocketbox`).
+    /// Prepare the neutral motion rig when requested.
     pub fn load_with(repo_root: &Path, cache_dir: Option<&Path>, people: &PeopleSource) -> Result<Self> {
         Self::load_opts(repo_root, cache_dir, people, CookOptions::default())
     }
@@ -1489,46 +1417,20 @@ impl Library {
             js.apply_sf_patrol_sedan()?;
         }
         crate::catalog::PATROL_SEDAN_LOADED.store(opts.sf_patrol_sedan, std::sync::atomic::Ordering::Relaxed);
-        // the Rocketbox clips and the 100STYLE walks, when present and not switched off
-        // (`--shared-skeleton`: they move the original cast too).
-        let wants_motions = matches!(people, PeopleSource::Rocketbox(_)) || (opts.generate_outfits && opts.shared_skeleton);
+        let wants_motions = *people == PeopleSource::MetaHuman;
         let motions = if wants_motions { MotionRoots::from_env() } else { MotionRoots::default() };
         let key = cache_key(repo_root, &js, people, &motions, opts);
-        // (`--player-dna`) the unified digital-human library has a `HUM1` cache of its own.
-        let dna_root = if !opts.generate_outfits && opts.human_dna && !matches!(people, PeopleSource::Off) { crate::human_dna::generated_root() } else { None };
-        let dna_key = dna_root.as_ref().and_then(|gr| {
-            let raw = std::fs::read(gr.join("manifest.json")).ok()?;
-            Some(hum1_cache_key(&key, &eo_assets::glb::sha256_hex(&raw), opts))
-        });
         let lods = || js.vehicles.iter().map(|(id, b)| (id.clone(), b.lods.clone())).collect();
         let verify_maps = |mut lib: Self| -> Result<Self> {
             lib.meta.verify_vehicle_images(repo_root, &js)?;
             lib.meta.vehicle_lods = lods();
             Ok(lib)
         };
-        if let (Some(dir), Some(dk)) = (cache_dir, dna_key.as_deref()) {
-            let p = hum1_cache_path(dir, dk);
-            if p.exists() {
-                match read_hum1_cache(&p).and_then(verify_maps) {
-                    Ok(mut lib) => {
-                        if opts.bicycle { crate::bicycle::Manifest::compiled().verified(repo_root)?; }
-                        lib.from_cache = true;
-                        lib.install_runtime_models(repo_root, opts);
-                        lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
-                        lib.cache_path = Some(p);
-                        say_people(&lib, people, &motions);
-                        say_vehicles(&lib);
-                        return Ok(lib);
-                    }
-                    Err(e) => eprintln!("agents: HUM1 cache {} refused ({e:#}); cooking again", p.display()),
-                }
-            }
-        } else if let Some(dir) = cache_dir {
+        if let Some(dir) = cache_dir {
             let p = cache_path(dir, &key);
             if p.exists() {
                 match read_cache(&p).and_then(verify_maps) {
                     Ok(mut lib) => {
-                        if opts.generate_outfits { crate::humans::skin::verified(repo_root)?; }
                         if opts.bicycle { crate::bicycle::Manifest::compiled().verified(repo_root)?; }
                         lib.from_cache = true;
                         lib.install_runtime_models(repo_root, opts);
@@ -1546,24 +1448,12 @@ impl Library {
         lib.meta.vehicle_lods = lods();
         // a library without its people is not cached (the next start tries them again).
         if let Some(dir) = cache_dir.filter(|_| !lib.meta.retry_vehicle_maps && lib.meta.people_fallback.is_none() && lib.meta.motion.fallback.is_empty()) {
-            if lib.meta.people_source == "human-dna" {
-                // (`--player-dna`) its own cache, never the `.eoal` one.
-                if let Some(dk) = dna_key.as_deref() {
-                    let p = hum1_cache_path(dir, dk);
-                    if let Err(e) = write_hum1_cache(&p, &lib) {
-                        eprintln!("agents: could not write HUM1 {} ({e:#})", p.display());
-                    } else {
-                        lib.cache_path = Some(p);
-                    }
-                }
-            } else {
                 let p = cache_path(dir, &key);
                 if let Err(e) = write_cache(&p, &lib) {
                     eprintln!("agents: could not write {} ({e:#})", p.display());
                 } else {
                     lib.cache_path = Some(p);
                 }
-            }
         }
         lib.install_runtime_models(repo_root, opts);
         lib.load_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -1605,8 +1495,7 @@ impl Library {
         self.meta.contact_model = Some(m);
     }
 
-    // Appended only after cache publication. Keep the HUM1 and ordinary
-    // warm paths in lockstep with a fresh cook, including corridor-only dogs.
+    // Attach runtime-only assets identically on a cold or warm start.
     pub(crate) fn install_runtime_models(&mut self, repo_root: &Path, opts: CookOptions) {
         self.add_contact_model();
         if opts.handheld_props || opts.corridor_life {
@@ -1733,16 +1622,21 @@ impl Library {
         }
     }
 
-    /// Append one more body's atlas; returns its layer. The atlases are one
-    /// texture array, so it takes the library's size and format: the generated
-    /// cast's are plain RGBA8, and a compressed body joins them at its own mip
-    /// of their size. One that cannot is refused and nothing changes.
+    /// Append one body to the shared texture array. A motion-only library
+    /// reserves the portrait layout before any private layers are installed.
+    /// Creatures can arrive first on either a cold load or a cache hit.
     pub(crate) fn join_atlas(&mut self, mut atlas: Atlas) -> Result<i32> {
-        if self.atlases.first().is_some_and(|a| a.bc_levels == 0) {
-            atlas = plain_atlas(atlas, self.meta.atlas_res);
-        }
-        if let Some(a) = self.atlases.first() {
-            anyhow::ensure!(atlas.res == self.meta.atlas_res && atlas.bc_levels == a.bc_levels, "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)", atlas.res, atlas.bc_levels, self.meta.atlas_res, a.bc_levels);
+        let reserved = self.meta.atlas_res;
+        if reserved != 0 || !self.atlases.is_empty() {
+            let levels = self.atlases.first().map_or(0, |a| a.bc_levels);
+            if levels == 0 {
+                atlas = plain_atlas(atlas, reserved)?;
+            }
+            ensure!(
+                atlas.res == reserved && atlas.bc_levels == levels,
+                "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)",
+                atlas.res, atlas.bc_levels, reserved, levels
+            );
         } else {
             self.meta.atlas_res = atlas.res;
         }
@@ -2002,43 +1896,12 @@ fn say_vehicles(lib: &Library) {
 }
 
 /// One line when the people are drawn: which folders they came from.
-fn say_people(lib: &Library, people: &PeopleSource, motions: &MotionRoots) {
-    if lib.meta.people_source == "human-dna" {
-        let identities = lib.human_dna.as_ref().map_or(0, |c| c.identities.len());
-        eprintln!(
-            "agents: people drawn ({}): the unified digital-human pack ({identities} identities, {} archetypes, {} strand grooms)",
-            if lib.from_cache { "from the HUM1 cache" } else { "cooked" },
-            lib.meta.people_models.len(),
-            lib.strand_grooms.len(),
-        );
-        return;
-    }
-    if lib.meta.people_source == "original" && lib.meta.skeletons == 2 {
-        // (`--shared-skeleton`) what moves the original cast.
-        let m = &lib.meta;
-        let loops: usize = m.motion.loops.iter().map(Vec::len).sum();
-        let roles: std::collections::BTreeSet<&str> = m.motion.loops.iter().flatten().map(|l| l.role.as_str()).collect();
-        eprintln!(
-            "agents: original cast ({}) on the crowd's two adult skeletons ({}): {loops} loops of {} clips, slot frames {:?}, {:.1} MB of joint rows",
-            if lib.from_cache { "from the cache" } else { "cooked" },
-            crate::humans::refit::CROWD_BINDS.join(", "),
-            roles.len(),
-            m.clip_frames,
-            m.people_bone_bytes as f64 / 1e6,
-        );
-        for note in &m.people_notes {
-            eprintln!("agents: {note}");
-        }
-        return;
-    }
-    if let ("rocketbox", PeopleSource::Rocketbox(root), Some(clips), Some(styles)) = (lib.meta.people_source.as_str(), people, &motions.clips, &motions.styles) {
-        eprintln!(
-            "agents: people drawn ({}): Rocketbox avatars from {}, clips from {}, walks from {}",
-            if lib.from_cache { "from the cache" } else { "cooked" },
-            root.display(),
-            clips.display(),
-            styles.display()
-        );
+fn say_people(lib: &Library, people: &PeopleSource, _: &MotionRoots) {
+    if *people == PeopleSource::MetaHuman {
+        eprintln!("agents: MetaHuman rig prepared, {} gait cycles, {} standing loops, {:.1} MB of joint matrices",
+            lib.meta.motion.styles.len(),
+            lib.meta.motion.loops.iter().map(Vec::len).sum::<usize>(),
+            lib.meta.people_bone_bytes as f64 / 1e6);
     }
 }
 
@@ -2049,11 +1912,11 @@ pub fn cook(repo_root: &Path, js: &AgentsJs) -> Result<Library> {
 
 /// cook everything, the street people from `people`.
 pub fn cook_with(repo_root: &Path, js: &AgentsJs, people: &PeopleSource) -> Result<Library> {
-    let motions = if matches!(people, PeopleSource::Rocketbox(_)) { MotionRoots::from_env() } else { MotionRoots::default() };
+    let motions = if *people == PeopleSource::MetaHuman { MotionRoots::from_env() } else { MotionRoots::default() };
     cook_full(repo_root, js, people, &motions)
 }
 
-/// `cook_with`, the Rocketbox people moved by `motions`.
+/// Prepare the selected rig with explicitly supplied motion sources.
 pub fn cook_full(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &MotionRoots) -> Result<Library> {
     cook_opts(repo_root, js, people, motions, CookOptions::default())
 }
@@ -2089,7 +1952,7 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     let mut vehicle_notes = vec![];
     // (`--car-wear`) the bodies whose masks are here and verified
     let mut masked = std::collections::BTreeSet::new();
-    let mut unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
+    let unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
         let hs: Vec<_> = js
             .vehicles
             .iter()
@@ -2305,56 +2168,21 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
         });
     }
 
-    // People: the Rocketbox avatars moved by their own clips and the 100STYLE
-    // walks; without them no people are drawn, and one line says why.
-    // (`--player-dna`) the unified digital-human pack first, when it is there.
-    let mut atlas_res = 0;
     b.lib.meta.people_source = "none".into();
-    let mut cooked_dna = false;
-    if opts.generate_outfits {
-        let t = Instant::now();
-        atlas_res = cook_original(&mut b, opts, repo_root, motions)?;
-        b.lib.meta.people_source = "original".into();
-        b.lib.meta.people_cook_ms = t.elapsed().as_secs_f64() * 1e3;
-        cooked_dna = true;
-    } else if opts.human_dna && !matches!(people, PeopleSource::Off) {
-        if let Some(gen_root) = crate::human_dna::generated_root() {
-            let t = Instant::now();
-            match cook_human_dna(&mut b, &gen_root, motions, opts) {
-                Ok(res) => {
-                    atlas_res = res;
-                    b.lib.meta.people_source = "human-dna".into();
-                    b.lib.meta.people_cook_ms = t.elapsed().as_secs_f64() * 1e3;
-                    cooked_dna = true;
-                }
-                Err(e) => eprintln!("agents: the digital-human pack did not cook ({e:#}); the Rocketbox people instead"),
+    if *people == PeopleSource::MetaHuman {
+        let start = Instant::now();
+        b.lib.meta.reference_palette = (b.lib.bones.len() / 3) as u32;
+        if motions.any() {
+            if let Err(error) = bake_fitted_motions(&mut b, opts, motions) {
+                let why = format!("motion packs unavailable ({error:#}), using built-in animation tracks");
+                eprintln!("agents: {why}");
+                b.lib.meta.people_fallback = Some(why);
+                crate::humans::bake(&mut b.lib, opts.vehicle_poses);
             }
         } else {
-            eprintln!("agents: no digital-human pack at {}; the Rocketbox people instead", eo_data::external::HUMAN_DNA.looked_in());
+            crate::humans::bake(&mut b.lib, opts.vehicle_poses);
         }
-    }
-    if !cooked_dna {
-        match people {
-            PeopleSource::Rocketbox(root) => {
-                let t = Instant::now();
-                match cook_rocketbox(&mut b, root, motions, opts) {
-                    Ok(res) => {
-                        atlas_res = res;
-                        b.lib.meta.people_source = "rocketbox".into();
-                        b.lib.meta.people_cook_ms = t.elapsed().as_secs_f64() * 1e3;
-                    }
-                    Err(e) => {
-                        eprintln!("agents: people are not drawn: {e:#}");
-                        b.lib.meta.people_fallback = Some(format!("{e:#}"));
-                    }
-                }
-            }
-            PeopleSource::Off => {
-                let why = format!("no Rocketbox people (--no-rocketbox, or no copy at {})", eo_data::external::PEOPLE.looked_in());
-                eprintln!("agents: people are not drawn: {why}");
-                b.lib.meta.people_fallback = Some(why);
-            }
-        }
+        b.lib.meta.people_cook_ms = start.elapsed().as_secs_f64() * 1e3;
     }
     // The selfie's phone (`rig::phone_body`): the same slab at every level
     // of detail, after the people (it takes none of their mesh budget) and
@@ -2370,47 +2198,43 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
         b.lib.meta.phone_model = Some(m);
     }
     b.sync_hero_extra_len();
-    b.lib.meta.atlas_res = atlas_res;
+    b.lib.meta.atlas_res = if *people == PeopleSource::MetaHuman { 256 } else { 0 };
     if b.lib.indices.is_empty() {
         return Err(anyhow!("agent library is empty"));
     }
+    b.lib.prepare_live_mesh_spans();
     Ok(b.lib)
 }
 
-/// A block-compressed atlas as plain RGBA8 of `res` px: the level of its own
-/// chain of that size, decoded. As it came when the chain has no such level.
-fn plain_atlas(atlas: Atlas, res: u32) -> Atlas {
-    let level = (0..atlas.bc_levels).find(|&m| atlas.res >> m == res);
-    let Some(level) = level else { return atlas };
-    let maps = std::array::from_fn(|k| {
-        let at: usize = (0..level).map(|m| crate::rocketbox::bc_level_bytes(k, atlas.res >> m)).sum();
-        crate::rocketbox::bc_level_rgba(k, &atlas.bc[k][at..at + crate::rocketbox::bc_level_bytes(k, res)], res)
-    });
-    Atlas { res, maps, ..Atlas::default() }
+/// Use the matching mip of a larger compressed creature atlas. Check all
+/// three source ranges before committing the layer to the shared array.
+fn plain_atlas(atlas: Atlas, res: u32) -> Result<Atlas> {
+    if atlas.bc_levels == 0 {
+        return Ok(atlas);
+    }
+    let level = (0..atlas.bc_levels.min(u32::BITS))
+        .find(|&m| atlas.res >> m == res && res >= 4)
+        .with_context(|| format!("no {res} px level in {} px atlas", atlas.res))?;
+    let mut maps: [Vec<u8>; 3] = Default::default();
+    for (k, bytes) in atlas.bc.iter().enumerate() {
+        let start: usize = (0..level).map(|m| crate::skeleton::bc_level_bytes(k, atlas.res >> m)).sum();
+        let mip = bytes.get(start..start + crate::skeleton::bc_level_bytes(k, res))
+            .with_context(|| format!("truncated {res} px mip in atlas map {k}"))?;
+        maps[k] = crate::skeleton::bc_level_rgba(k, mip, res);
+    }
+    Ok(Atlas { res, maps, ..Atlas::default() })
 }
 
 /// the most meshes the agent cull addresses (its record keeps the mesh in 9 bits).
 pub const MAX_MESHES: usize = 511;
 
-/// (`--shared-skeleton`) The crowd's adult binds, women then men, with every
-/// clip and walk baked on them and appended to the bones: each one's first
-/// joint matrix, and the refit carrying the cast onto it.
-struct SharedRig {
-    at: [u32; 2],
-    refit: [crate::humans::refit::Refit; 2],
-}
-
-fn bake_shared(b: &mut Builder, opts: CookOptions, motions: &MotionRoots) -> Result<SharedRig> {
-    use crate::humans::refit;
-    let binds = refit::crowd_binds()?;
-    let mut motion = crate::motion::MotionMeta::default();
-    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, opts.realistic_gait, opts.corridor_life, opts.npc_hero_gait)?;
-    let mut missing = Vec::new();
-    let (segs, tables) = bake_groups(&[&binds[0], &binds[1]], &[true, false], &mo, &mut motion, &mut missing, opts.steady_heads, opts.rich_motions, opts.realistic_gait, opts.corridor_life);
-    if tables.iter().any(|t| t.is_none()) {
-        bail!("the crowd's adult binds could not be baked: {}", missing.join("; "));
-    }
-    b.lib.meta.missing.extend(missing);
+fn install_motion_groups(
+    b: &mut Builder,
+    opts: CookOptions,
+    mut motion: crate::motion::MotionMeta,
+    segs: &[Seg],
+    tables: &[Option<Vec<[f32; 4]>>],
+) -> [u32; 2] {
     b.lib.meta.vehicle_poses = opts.vehicle_poses;
     let bones_before = b.lib.bones.len();
     let mut at = [0u32; 2];
@@ -2419,12 +2243,16 @@ fn bake_shared(b: &mut Builder, opts: CookOptions, motions: &MotionRoots) -> Res
         b.lib.bones.extend_from_slice(rows);
     }
     let meta = &mut b.lib.meta;
-    meta.people_groups = 2;
-    meta.skeletons = 2;
+    meta.people_groups = tables.len() as u32;
+    meta.skeletons = tables.len() as u32;
     meta.people_bone_bytes = ((b.lib.bones.len() - bones_before) * 16) as u64;
     let mut base = 0;
     for k in 0..CLIPS {
-        let frames: u32 = segs.iter().filter(|s| s.slot == k).map(|s| s.frames).sum();
+        let frames: u32 = if k == 0 && !motion.carry_gaits.is_empty() {
+            motion.styles.len() as u32 * (motion.walk_frames + 1)
+        } else {
+            segs.iter().filter(|s| s.slot == k).map(|s| s.frames).sum()
+        };
         meta.clip_frames[k] = frames;
         meta.clip_base[k] = base;
         base += frames;
@@ -2433,578 +2261,28 @@ fn bake_shared(b: &mut Builder, opts: CookOptions, motions: &MotionRoots) -> Res
     }
     motion.slot_frames = meta.clip_frames;
     meta.motion = motion;
-    let old = refit::generated_bind(opts.human_body);
-    let refit = [refit::Refit::new(&old, &binds[0]), refit::Refit::new(&old, &binds[1])];
-    for (r, id) in refit.iter().zip(refit::CROWD_BINDS) {
-        meta.people_notes.push(r.note(id));
-    }
-    Ok(SharedRig { at, refit })
+    at
 }
 
-/// (`--shared-skeleton`) What the Blender authoring scene needs to put cast
-/// member `index` on the crowd bind of its sex as the cook does
-/// (`scripts/blender-humans/original_refit.py`). `refit` gets the per-joint
-/// maps, the head move, the toe pivots and both joint sets; `motion` gets
-/// that bind's pivots with the crowd's own Neutral walk, first idle and a
-/// seated frame, in the layout of `humans::export_motion`; `gait` takes
-/// the foot-grounded bake of `--people-gait` instead of play's default.
-pub fn export_shared_skeleton(index: usize, style: crate::humans::BodyStyle, refit: &Path, motion: &Path, gait: bool) -> Result<()> {
-    use crate::humans::refit as rf;
-    use crate::motion::Family;
-    let female = index % 2 == 1;
-    let group = usize::from(!female);
-    let binds = rf::crowd_binds()?;
-    let bind = &binds[group];
-    let old = rf::generated_bind(style);
-    let maps = rf::Refit::new(&old, bind);
-    std::fs::write(refit, serde_json::to_vec(&maps.export(rf::CROWD_BINDS[group], &old, bind))?)?;
-    let mut meta = crate::motion::MotionMeta::default();
-    // The rich families too, for a chair to sit on.
-    let mo = motion_sources(&MotionRoots::from_env(), &mut meta, false, true, false, false, gait, false, false)?;
-    let mut missing = Vec::new();
-    let (segs, tables) = bake_groups(&[bind], &[female], &mo, &mut meta, &mut missing, false, false, gait, false);
-    let rows = tables
-        .into_iter()
-        .next()
-        .flatten()
-        .ok_or_else(|| anyhow!("the crowd bind {} could not be baked: {}", rf::CROWD_BINDS[group], missing.join("; ")))?;
-    let n = rocketbox::JOINTS.len() * 3;
-    let mut base = [0u32; CLIPS];
-    let mut total = 0;
-    for (k, b) in base.iter_mut().enumerate() {
-        *b = total;
-        total += segs.iter().filter(|s| s.slot == k).map(|s| s.frames).sum::<u32>();
-    }
-    let frame = |slot: usize, f: u32| &rows[(base[slot] + f) as usize * n..][..n];
-    let clip = |slot: usize, first: u32, count: u32| (first..first + count).map(|f| frame(slot, f)).collect::<Vec<_>>();
-    let walk = crate::CLIP_WALK as usize;
-    let style = meta.style_index("Neutral").unwrap_or(0);
-    let start: u32 = segs
-        .iter()
-        .filter(|s| s.slot == walk)
-        .take_while(|s| !matches!(s.kind, SegKind::Style(x) if x == style))
-        .map(|s| s.frames)
-        .sum();
-    let idle_slot = crate::CLIP_IDLE as usize;
-    let idle = meta.loops[idle_slot].first().ok_or_else(|| anyhow!("no crowd idle loop"))?;
-    let seated = [Family::SitBench, Family::SitChair];
-    let (seat_slot, seat) = seated
-        .iter()
-        .find_map(|f| meta.loops.iter().enumerate().find_map(|(k, l)| l.iter().find(|l| l.family == *f).map(|l| (k, l))))
-        .ok_or_else(|| anyhow!("no crowd seated loop"))?;
-    serde_json::to_writer(
-        std::io::BufWriter::new(std::fs::File::create(motion)?),
-        &serde_json::json!({
-            "pivots": meta.group_bind[0],
-            // The walk loop without its closing copy; the idle with it.
-            "walk": clip(walk, start, meta.walk_frames),
-            "idle": clip(idle_slot, idle.first, idle.frames + 1),
-            "sit": frame(seat_slot, seat.first + seat.frames / 2),
-            "stride": meta.group_walk[0][style][0],
-            "seconds": [meta.styles[style].seconds, idle.seconds],
-            "crowd_bind": rf::CROWD_BINDS[group],
-            "walk_style": meta.styles[style].name,
-            "idle_role": idle.role,
-            "sit_role": seat.role,
-        }),
+fn bake_fitted_motions(b: &mut Builder, opts: CookOptions, motions: &MotionRoots) -> Result<()> {
+    let mut motion = crate::motion::MotionMeta::default();
+    let mut mo = motion_sources(
+        motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions,
+        opts.vehicle_poses, opts.realistic_gait, opts.corridor_life, opts.npc_hero_gait,
     )?;
+    mo.profile_arms = opts.profile_arms;
+    let target = crate::humans::bind();
+    let mut missing = Vec::new();
+    let (segs, tables) = bake_groups(
+        &[&target], &[false], &mo, &mut motion, &mut missing, opts.steady_heads,
+        opts.rich_motions, opts.realistic_gait, opts.corridor_life,
+    );
+    let mut tables = tables;
+    let rows = tables[0].as_mut().ok_or_else(|| anyhow!("target motion bake: {}", missing.join("; ")))?;
+    skeleton::add_carry_gaits(&target, &mut motion, rows);
+    install_motion_groups(b, opts, motion, &segs, &tables);
     Ok(())
 }
-
-fn cook_original(b: &mut Builder, opts: CookOptions, root: &Path, motions: &MotionRoots) -> Result<u32> {
-    let reserved = crate::props::HANDHELD_PROP_COUNT + 12;
-    let count = (MAX_MESHES.saturating_sub(b.lib.meshes.len() + reserved) / LODS).min(crate::humans::CAST_SIZE);
-    if count == 0 { bail!("no room for the generated player in the agent mesh budget"); }
-    // (`--shared-skeleton`) the crowd's binds and clips; without a copy of
-    // the people or their motions, the generated rig as before (and the
-    // library is not cached, so the next start tries again).
-    let shared = if opts.shared_skeleton {
-        match bake_shared(b, opts, motions) {
-            Ok(rig) => Some(rig),
-            Err(e) => {
-                let why = format!("shared skeleton: {e:#}; the original cast keeps its own rig");
-                eprintln!("agents: {why}");
-                b.lib.meta.people_fallback = Some(why);
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let skeleton = (b.lib.bones.len() / 3) as u32;
-    if shared.is_none() {
-        crate::humans::bake(&mut b.lib, opts.vehicle_poses, opts.human_body != crate::humans::BodyStyle::Original);
-    }
-    let complexion = (b.lib.atlases.len() + count) as f32;
-    let mut head_tiles = Vec::new();
-    for i in 0..count {
-        let (atlas, mut tiers) = crate::humans::build(i, opts.human_body);
-        // All portraits share the small relief tile set. Only explicitly
-        // authored identities allocate a full set of skin charts.
-        let portrait_offset = head_tiles.len() as f32;
-        let tiles = crate::humans::atlas::attach(&mut tiers[0], opts.human_body, i)?;
-        let offset = if tiles.is_empty() { 0.0 } else { portrait_offset };
-        head_tiles.extend(tiles);
-        let layer = b.lib.atlases.len() as i32;
-        b.lib.atlases.push(atlas);
-        let mat = b.material(&crate::humans::portrait_material(
-            i, opts.human_body, layer, complexion, offset,
-        ));
-        let female = i % 2 == 1;
-        let mut model = GpuModel {
-            center: [0., 0.92, 0.], radius: 1.23, class: CLASS_PERSON, skeleton, joints: 55,
-            ..GpuModel::default()
-        };
-        let (mut group, mut height) = (0, 1.79);
-        if let Some(rig) = &shared {
-            // Women take the crowd's female bind (group 0), men the male one.
-            group = usize::from(!female);
-            let refit = &rig.refit[group];
-            for t in &mut tiers {
-                refit.tier(t);
-            }
-            let (lo, hi) = (glam::Vec3::from(tiers[0].min), glam::Vec3::from(tiers[0].max));
-            model.center = ((lo + hi) * 0.5).to_array();
-            model.radius = (hi - lo).length() * 0.5 + 0.3;
-            model.skeleton = rig.at[group];
-            // The generated shader reads the face in its own rest frame.
-            model.wheel[0] = [refit.head.x, refit.head.y, refit.head.z, 0.0];
-            height = hi.y - lo.y.min(0.0);
-        }
-        model.meshes = std::array::from_fn(|k| b.tier(&tiers[k], mat, model.skeleton, 55));
-        let index = b.lib.models.len() as u32;
-        b.lib.models.push(model);
-        let meta = &mut b.lib.meta;
-        meta.model_names.push(format!("original-{}-{i:02}", if female { "female" } else { "male" }));
-        meta.people_models.push(index);
-        meta.family_heights.push(height);
-        meta.motion.person_group.push(group as u32);
-        if i == 0 { meta.player_model = index; }
-    }
-    b.lib.atlases.extend(crate::humans::skin::tiles(root, opts.human_body.closeup())?);
-    b.lib.atlases.extend(head_tiles);
-    Ok(256)
-}
-
-/// (`--player-dna`) Cook the unified digital-human pack (`external/human-dna/generated/manifest.json`)
-/// into `b`, baking all Rocketbox MIT clips and 100STYLE walks onto its canonical `Bip01`
-/// skeleton(s) so Player and every street NPC share one identical digital-human pipeline.
-fn cook_human_dna(b: &mut Builder, gen_root: &Path, motions: &MotionRoots, opts: CookOptions) -> Result<u32> {
-    let mut motion = crate::motion::MotionMeta::default();
-    // (`--people-gait`) not on the DNA pack yet: its Bip01 skeletons keep the default gait bake.
-    let mo = motion_sources(motions, &mut motion, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.vehicle_poses, false, false, opts.npc_hero_gait)?;
-    b.lib.meta.vehicle_poses = opts.vehicle_poses;
-    // (`--npc-life`) room kept for the props and the dog appended after loading, and the phone and the contact patch.
-    let reserve = if opts.rich_motions { crate::props::HANDHELD_PROP_COUNT + 1 } else { 0 } + 2;
-    let budget = MAX_MESHES.saturating_sub(b.lib.meshes.len() + reserve) / LODS;
-    if budget == 0 {
-        bail!("no room for Unified DNA people in the {MAX_MESHES}-mesh budget");
-    }
-    let (mut catalog, strand_grooms, dna_hd_heads, archetypes) =
-        crate::human_dna::cook_human_dna_pack(gen_root, opts.hd_head_2k, budget)?;
-    if archetypes.is_empty() {
-        bail!("human-dna pack yielded zero cooked archetypes");
-    }
-
-    let hd_base = b.lib.hd_heads.len() as u32;
-    b.lib.hd_heads.extend(dna_hd_heads);
-
-    // Group by `(same_bind, is_male)` so female and male archetypes bake their natural clips.
-    let mut group_first: Vec<usize> = Vec::new();
-    let mut group_male: Vec<bool> = Vec::new();
-    let mut arch_groups: Vec<usize> = Vec::with_capacity(archetypes.len());
-    for (i, a) in archetypes.iter().enumerate() {
-        let g = match group_first
-            .iter()
-            .zip(&group_male)
-            .position(|(&first, &m)| m == a.is_male && rocketbox::same_bind(&archetypes[first].skeleton, &a.skeleton))
-        {
-            Some(g) => g,
-            None => {
-                group_first.push(i);
-                group_male.push(a.is_male);
-                group_first.len() - 1
-            }
-        };
-        arch_groups.push(g);
-    }
-    let female: Vec<bool> = group_male.iter().map(|&m| !m).collect();
-    let skels: Vec<&rocketbox::BipSkeleton> = group_first.iter().map(|&i| &archetypes[i].skeleton).collect();
-    let (segs, tables) = bake_groups(&skels, &female, &mo, &mut motion, &mut b.lib.meta.missing, opts.steady_heads, opts.rich_motions, false, false);
-    if tables.iter().all(|t| t.is_none()) {
-        bail!("no Unified DNA Bip01 proportion group could be baked");
-    }
-
-    let bones_before = b.lib.bones.len();
-    let mut group_at = vec![0u32; tables.len()];
-    for (g, t) in tables.iter().enumerate() {
-        if let Some(rows) = t {
-            group_at[g] = (b.lib.bones.len() / 3) as u32;
-            b.lib.bones.extend_from_slice(rows);
-        }
-    }
-
-    let mut groups_used: Vec<usize> = Vec::new();
-    for (arch, g) in archetypes.into_iter().zip(arch_groups) {
-        if tables[g].is_none() {
-            continue;
-        }
-        let at = group_at[g];
-        let layer = b.lib.atlases.len() as i32;
-        b.lib.atlases.push(arch.atlas);
-        let hd_head_layer = crate::human_dna::pack_hd_layer(
-            hd_base + arch.skin_idx as u32,
-            hd_base + arch.outfit_idx as u32,
-        );
-        let mat_flags = M_ATLAS | M_HERO_HEAD;
-        let mat = b.material(&AgentMaterial {
-            base: [1.0; 4],
-            params: [1.0, 0.0, 1.0, 0.0],
-            layer,
-            flags: mat_flags,
-            ..Default::default()
-        });
-        let mut meshes = [NO_MESH; LODS];
-        let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for (k, t) in arch.tiers.iter().enumerate() {
-            for a in 0..3 {
-                mn[a] = mn[a].min(t.tier.min[a]);
-                mx[a] = mx[a].max(t.tier.max[a]);
-            }
-            meshes[k] = if k == 0 && !t.hero_extra.is_empty() {
-                b.tier_with_hero(
-                    &t.tier,
-                    mat,
-                    at,
-                    rocketbox::JOINTS.len() as u32,
-                    Some(&t.hero_extra),
-                    t.morphs.as_ref(),
-                )
-            } else {
-                b.tier(&t.tier, mat, at, rocketbox::JOINTS.len() as u32)
-            };
-        }
-        let c = [(mn[0] + mx[0]) / 2.0, (mn[1] + mx[1]) / 2.0, (mn[2] + mx[2]) / 2.0];
-        let r = ((mx[0] - mn[0]).powi(2) + (mx[1] - mn[1]).powi(2) + (mx[2] - mn[2]).powi(2)).sqrt() / 2.0 + 0.3;
-        let m = b.lib.models.len() as u32;
-        b.lib.models.push(GpuModel {
-            meshes,
-            wheel: [[0.0; 4]; 4],
-            center: c,
-            radius: r,
-            class: CLASS_PERSON,
-            skeleton: at,
-            joints: rocketbox::JOINTS.len() as u32,
-            wheel_radius: 0.0,
-            driver_door: [0.0; 4],
-            pad: [0; 4],
-        });
-        b.lib.meta.model_names.push(arch.id);
-        b.lib.meta.people_models.push(m);
-        b.lib.meta.family_heights.push(arch.height);
-        let lod0 = b.lib.meshes[meshes[0] as usize];
-        let has_morphs = arch.tiers[0].morphs.as_ref().is_some_and(|cm| !cm.deltas.is_empty());
-        let face_first_index = lod0.first_index;
-        let face_tri_count = arch.tiers[0].face_tri_count;
-        b.lib.meta.hero_models.push(HeroModelMeta {
-            model: m,
-            lod0_mesh: meshes[0],
-            base_vertex: lod0.base_vertex as u32,
-            vertex_count: arch.tiers[0].tier.vertices.len() as u32,
-            hd_head_layer,
-            has_morphs,
-            is_hero_cast: false,
-            is_male: arch.is_male,
-            cloth_kind: arch.cloth_kind,
-            age_wrinkle: arch.age_wrinkle,
-            has_stubble: arch.has_stubble,
-            has_freckles: arch.has_freckles,
-            hair_rgb: arch.hair_rgb,
-            skin_melanin: arch.skin_melanin,
-            iris_color_idx: arch.iris_color_idx,
-            eye_left: arch.eye_left,
-            eye_right: arch.eye_right,
-            head_center: arch.head_center,
-            is_human_dna: true,
-            face_first_index,
-            face_tri_count,
-            dna_identity_idx: arch.identity_idx as u16,
-            default_grooms: arch.default_grooms,
-        });
-        catalog.archetypes.push(crate::human_dna::DnaArchetypeRecord {
-            identity_idx: arch.identity_idx,
-            outfit_idx: arch.outfit_idx,
-            skin_idx: arch.skin_idx,
-            model: m,
-            hd_head_layer,
-            face_first_index,
-            face_tri_count,
-        });
-        motion.person_group.push(g as u32);
-        if !groups_used.contains(&g) {
-            groups_used.push(g);
-        }
-    }
-
-    if b.lib.meta.people_models.is_empty() {
-        bail!("no Unified DNA archetype could be appended");
-    }
-    if opts.hero_cast {
-        b.lib.meta.hero_cast_models = b.lib.meta.people_models.clone();
-    }
-    b.lib.meta.player_model = b.lib.meta.people_models[0];
-    b.lib.meta.people_groups = groups_used.len() as u32;
-    b.lib.meta.skeletons = groups_used.len() as u32;
-    b.lib.meta.people_bone_bytes = ((b.lib.bones.len() - bones_before) * 16) as u64;
-    let mut base = 0;
-    for k in 0..CLIPS {
-        let frames: u32 = segs.iter().filter(|s| s.slot == k).map(|s| s.frames).sum();
-        b.lib.meta.clip_frames[k] = frames;
-        b.lib.meta.clip_base[k] = base;
-        base += frames;
-        b.lib.meta.clip_seconds[k] = if motion.looped(k) { motion.loops[k].iter().map(|l| l.seconds).sum() } else { 1.0 };
-        motion.player_seconds[k] = motion.loops[k].first().map(|l| l.seconds).unwrap_or(1.0);
-    }
-    motion.slot_frames = b.lib.meta.clip_frames;
-    b.lib.meta.motion = motion;
-    b.lib.strand_grooms = strand_grooms;
-    b.lib.human_dna = Some(catalog);
-    Ok(rocketbox::ATLAS_RES)
-}
-
-/// As many Rocketbox pool avatars as the mesh budget leaves room for (four
-/// tiers each), with one bake per distinct Bip01 skeleton, moved by the
-/// Rocketbox clips and the 100STYLE walks (both are needed: there is no other
-/// motion). The player's body is the first pool avatar. Returns the atlas
-/// side. Nothing is appended to the library unless at least one avatar cooked.
-fn cook_rocketbox(b: &mut Builder, root: &Path, motions: &MotionRoots, opts: CookOptions) -> Result<u32> {
-    let (steady, more_idles, rich_motions, lounge_motions, realistic_gait, corridor_life, npc_hero_gait) =
-        (opts.steady_heads, opts.more_idles, opts.rich_motions, opts.lounge_motions, opts.realistic_gait, opts.corridor_life, opts.npc_hero_gait);
-    // (`--npc-hero`) the HD heads and the morphs on LOD 0; the default cook without them.
-    let hero_opts = opts.hero_cook();
-    let manifest = rocketbox::Manifest::load()?;
-    // The licence travels with the copy: no LICENSES.md (as the manifest pins it), no people.
-    rocketbox::read_verified(root, &manifest, "LICENSES.md").context("the copy's LICENSES.md")?;
-    // The motions first: without them nothing could move the avatars.
-    let mut motion = crate::motion::MotionMeta::default();
-    let mo = motion_sources(motions, &mut motion, more_idles, rich_motions, lounge_motions, opts.vehicle_poses, realistic_gait, corridor_life, npc_hero_gait)?;
-    b.lib.meta.vehicle_poses = opts.vehicle_poses;
-    // (`--npc-life` / `--no-corridor-life`) room kept for the handheld props and dog appended after loading.
-    let reserve = if corridor_life {
-        crate::props::HANDHELD_PROP_COUNT + 6
-    } else if rich_motions {
-        crate::props::HANDHELD_PROP_COUNT + 1
-    } else {
-        0
-    };
-    let budget = MAX_MESHES.saturating_sub(b.lib.meshes.len() + reserve) / LODS;
-    // (`--npc-life`) the child avatars, cooked after the pool's adults.
-    let child_defs: Vec<&rocketbox::ManifestAvatar> =
-        if rich_motions { manifest.avatars.iter().filter(|a| a.role == "child").take(4).collect() } else { Vec::new() };
-    let wanted = manifest.avatars.iter().filter(|a| a.pool).count();
-    let pool = rocketbox::pool(&manifest, budget.saturating_sub(child_defs.len()));
-    if pool.is_empty() {
-        bail!("no room for people in the {MAX_MESHES}-mesh budget");
-    }
-    if pool.len() < wanted {
-        let left: Vec<&str> = manifest.avatars.iter().filter(|a| a.pool).skip(pool.len()).map(|a| a.id.as_str()).collect();
-        b.lib.meta.people_notes.push(format!("{} pool avatars over the {MAX_MESHES}-mesh budget, not cooked: {}", left.len(), left.join(", ")));
-    }
-    let adult_count = pool.len();
-    let mut pool = pool;
-    pool.extend(child_defs);
-    // Cook on worker threads.
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut avatars = std::thread::scope(|s| {
-        let hs: Vec<_> = (0..threads)
-            .map(|_| {
-                s.spawn(|| {
-                    let mut out = vec![];
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(a) = pool.get(i) else { break };
-                        out.push((i, i >= adult_count, rocketbox::cook_avatar_full(root, &manifest, a, hero_opts, realistic_gait, corridor_life).with_context(|| a.id.clone())));
-                    }
-                    out
-                })
-            })
-            .collect();
-        let mut all: Vec<(usize, bool, Result<rocketbox::RbAvatar>)> = hs.into_iter().flat_map(|h| h.join().expect("people cook thread")).collect();
-        all.sort_by_key(|(i, _, _)| *i);
-        all
-    });
-    let mut errors = vec![];
-    avatars.retain(|(_, _, r)| match r {
-        Ok(_) => true,
-        Err(e) => {
-            errors.push(format!("{e:#}"));
-            false
-        }
-    });
-    if avatars.is_empty() {
-        bail!("no avatar cooked: {}", errors.join("; "));
-    }
-    for e in errors {
-        b.lib.meta.missing.push(format!("people: {e}"));
-    }
-    // One bake per distinct Bip01 skeleton, all computed before anything is
-    // appended. Skeletons equal within 1 mm and 0.1 degree share one (an
-    // exact key would split the men's one skeleton three ways on a
-    // quaternion's sign).
-    let mut group_first: Vec<usize> = vec![];
-    let mut grouped: Vec<(rocketbox::RbAvatar, usize, bool)> = vec![];
-    for (_, is_child, r) in avatars {
-        let av = r.expect("kept");
-        let g = match group_first.iter().position(|&first| rocketbox::same_bind(&grouped[first].0.skeleton, &av.skeleton)) {
-            Some(g) => g,
-            None => {
-                group_first.push(grouped.len());
-                group_first.len() - 1
-            }
-        };
-        grouped.push((av, g, is_child));
-    }
-    let female: Vec<bool> = (0..group_first.len())
-        .map(|g| {
-            let ids: Vec<&str> = grouped.iter().filter(|(_, x, _)| *x == g).map(|(a, _, _)| a.id.as_str()).collect();
-            2 * ids.iter().filter(|id| id.contains("female")).count() > ids.len()
-        })
-        .collect();
-    let skels: Vec<&rocketbox::BipSkeleton> = group_first.iter().map(|&i| &grouped[i].0.skeleton).collect();
-    let (segs, tables) = bake_groups(&skels, &female, &mo, &mut motion, &mut b.lib.meta.missing, steady, rich_motions, realistic_gait, corridor_life);
-    let mut kept = vec![];
-    for (av, g, is_child) in grouped {
-        match &tables[g] {
-            Some(_) => kept.push((av, g, is_child)),
-            None => b.lib.meta.missing.push(format!("people: {}: its proportion group could not be baked", av.id)),
-        }
-    }
-    if kept.is_empty() {
-        bail!("no avatar could be baked");
-    }
-    let bones_before = b.lib.bones.len();
-    let mut group_at = vec![0u32; tables.len()];
-    for (g, t) in tables.iter().enumerate() {
-        if let Some(rows) = t {
-            group_at[g] = (b.lib.bones.len() / 3) as u32;
-            b.lib.bones.extend_from_slice(rows);
-        }
-    }
-    let mut groups_used: Vec<usize> = vec![];
-    // (`--npc-hero`) the close-up cast's women and men, interleaved below.
-    let (mut cast_female, mut cast_male): (Vec<u32>, Vec<u32>) = (vec![], vec![]);
-    for (av, g, is_child) in kept {
-        let at = group_at[g];
-        b.lib.meta.people_notes.extend(av.notes.iter().cloned());
-        let layer = b.lib.atlases.len() as i32;
-        b.lib.atlases.push(av.atlas);
-        // (`--npc-hero`) its HD head, hair and body layer; none without it.
-        let hd_head_layer = match av.hd_head {
-            Some(hd) => {
-                b.lib.hd_heads.push(hd);
-                b.lib.hd_heads.len() as u32 - 1
-            }
-            None => u32::MAX,
-        };
-        let flags = if hd_head_layer != u32::MAX { M_ATLAS | M_HERO_HEAD } else { M_ATLAS };
-        let mat = b.material(&AgentMaterial { base: [1.0; 4], params: [1.0, 0.0, 1.0, 0.0], layer, flags, ..Default::default() });
-        let mut meshes = [NO_MESH; LODS];
-        let (mut mn, mut mx) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for (k, t) in av.tiers.iter().enumerate() {
-            for a in 0..3 {
-                mn[a] = mn[a].min(t.min[a]);
-                mx[a] = mx[a].max(t.max[a]);
-            }
-            let ct = CookedTier { vertices: t.vertices.clone(), indices: t.indices.clone(), ..Default::default() };
-            meshes[k] = if k == 0 && !t.hero_extra.is_empty() {
-                b.tier_with_hero(&ct, mat, at, rocketbox::JOINTS.len() as u32, Some(&t.hero_extra), t.morphs.as_ref())
-            } else {
-                b.tier(&ct, mat, at, rocketbox::JOINTS.len() as u32)
-            };
-        }
-        let c = [(mn[0] + mx[0]) / 2.0, (mn[1] + mx[1]) / 2.0, (mn[2] + mx[2]) / 2.0];
-        let r = ((mx[0] - mn[0]).powi(2) + (mx[1] - mn[1]).powi(2) + (mx[2] - mn[2]).powi(2)).sqrt() / 2.0 + 0.3;
-        let m = b.lib.models.len() as u32;
-        b.lib.models.push(GpuModel { meshes, wheel: [[0.0; 4]; 4], center: c, radius: r, class: CLASS_PERSON, skeleton: at, joints: rocketbox::JOINTS.len() as u32, wheel_radius: 0.0, driver_door: [0.0; 4], pad: [0; 4] });
-        b.lib.meta.model_names.push(av.id.clone());
-        if is_child {
-            // (`--npc-life`) a child: drawn only for a resident child, never in the street pool.
-            b.lib.meta.child_models.push(m);
-            b.lib.meta.child_pools.push(motion.person_group.len());
-        } else {
-            b.lib.meta.people_models.push(m);
-        }
-        b.lib.meta.family_heights.push(av.height);
-        // (`--npc-hero`) what the hero renderer reads of this person; nothing without it.
-        let has_morphs = av.tiers[0].morphs.as_ref().is_some_and(|cm| !cm.deltas.is_empty());
-        if hero_opts.any() {
-            let lod0 = b.lib.meshes[meshes[0] as usize];
-            b.lib.meta.hero_models.push(HeroModelMeta {
-                model: m,
-                lod0_mesh: meshes[0],
-                base_vertex: lod0.base_vertex as u32,
-                vertex_count: av.tiers[0].vertices.len() as u32,
-                hd_head_layer,
-                has_morphs,
-                is_hero_cast: false,
-                is_male: av.is_male,
-                cloth_kind: av.cloth_kind,
-                age_wrinkle: av.age_wrinkle,
-                has_stubble: av.has_stubble,
-                has_freckles: av.has_freckles,
-                hair_rgb: av.hair_rgb,
-                skin_melanin: av.skin_melanin,
-                iris_color_idx: av.iris_color_idx,
-                eye_left: av.eye_left,
-                eye_right: av.eye_right,
-                head_center: av.head_center,
-                is_human_dna: false,
-                face_first_index: 0,
-                face_tri_count: 0,
-                dna_identity_idx: u16::MAX,
-                default_grooms: [u32::MAX; 4],
-            });
-        }
-        if !is_child && opts.hero_cast && hd_head_layer != u32::MAX && has_morphs {
-            if female.get(g).copied().unwrap_or(false) {
-                cast_female.push(m);
-            } else {
-                cast_male.push(m);
-            }
-        }
-        motion.person_group.push(g as u32);
-        if !groups_used.contains(&g) {
-            groups_used.push(g);
-        }
-    }
-    // (`--npc-hero`) the close-up cast: up to eight women and eight men with HD heads and morphs, interleaved.
-    if opts.hero_cast {
-        for i in 0..cast_female.len().max(cast_male.len()).min(8) {
-            b.lib.meta.hero_cast_models.extend(cast_female.get(i).into_iter().chain(cast_male.get(i)).copied());
-        }
-    }
-    // The player's body: the first pool avatar (its table is the same as the street's).
-    b.lib.meta.player_model = b.lib.meta.people_models[0];
-    b.lib.meta.people_groups = groups_used.len() as u32;
-    b.lib.meta.skeletons = groups_used.len() as u32;
-    b.lib.meta.people_bone_bytes = ((b.lib.bones.len() - bones_before) * 16) as u64;
-    b.lib.meta.reserved = manifest.reserved();
-    // The slots as laid out.
-    let mut base = 0;
-    for k in 0..CLIPS {
-        let frames: u32 = segs.iter().filter(|s| s.slot == k).map(|s| s.frames).sum();
-        b.lib.meta.clip_frames[k] = frames;
-        b.lib.meta.clip_base[k] = base;
-        base += frames;
-        b.lib.meta.clip_seconds[k] = if motion.looped(k) { motion.loops[k].iter().map(|l| l.seconds).sum() } else { 1.0 };
-        motion.player_seconds[k] = motion.loops[k].first().map(|l| l.seconds).unwrap_or(1.0);
-    }
-    motion.slot_frames = b.lib.meta.clip_frames;
-    b.lib.meta.motion = motion;
-    Ok(rocketbox::ATLAS_RES)
-}
-
 /// what fills one stretch of the tables.
 #[derive(Clone, Copy, Debug)]
 enum SegKind {
@@ -3025,8 +2303,10 @@ struct Seg {
     frames: u32,
 }
 
-/// the Rocketbox clips the roles name and the 100STYLE cycles, each file verified.
+/// the clips the roles name and the 100STYLE cycles, each file verified.
 struct MotionSources {
+    standing_source: Option<skeleton::BipSkeleton>,
+    profile_arms: bool,
     clips: HashMap<String, crate::motion::RbClip>,
     styles: Vec<crate::motion::StyleCycle>,
     /// (`--npc-hero-gait`) 4 distinct walking + 4 distinct running HOLD Vicon NPC cycles.
@@ -3052,10 +2332,15 @@ fn motion_sources(
     let roles = crate::motion::roles_all(more_idles, rich_motions, lounge_motions);
     let style_list = crate::motion::styles(rich_motions);
     if !crate::motion::enabled() {
-        bail!("the Rocketbox motions are switched off (--no-rocketbox-motions), and nothing else moves the people");
+        bail!("motion packs disabled");
     }
-    let clips_root = roots.clips.as_ref().ok_or_else(|| anyhow!("no Rocketbox motion clips: no copy at {}", eo_data::external::PEOPLE_MOTIONS.looked_in()))?;
+    let clips_root = roots.clips.as_ref().ok_or_else(|| anyhow!("no motion clips: no copy at {}", eo_data::external::PEOPLE_MOTIONS.looked_in()))?;
     let styles_root = roots.styles.as_ref().ok_or_else(|| anyhow!("no 100STYLE walks: no copy at {}", eo_data::external::PEOPLE_STYLES.looked_in()))?;
+    // Read the source rest transforms from the same verified motion data.
+    // The target bind belongs to the native rig and carries no donor mesh.
+    let source = Manifest::clips()?.read(clips_root, &crate::motion::clip_file("f-idle-neutral-01"))?;
+    let nodes = skeleton::rest_nodes(&crate::packed_glb::Glb::parse(&source)?);
+    let standing_source = skeleton::BipSkeleton::from_motion_nodes(nodes)?;
     let clips = (|| -> Result<HashMap<String, crate::motion::RbClip>> {
         let m = Manifest::clips()?;
         m.read(clips_root, "LICENSES.md").context("the copy's LICENSES.md")?;
@@ -3071,7 +2356,7 @@ fn motion_sources(
         }
         Ok(map)
     })()
-    .context("the Rocketbox motion clips")?;
+    .context("the motion clips")?;
     let styles = (|| -> Result<Vec<crate::motion::StyleCycle>> {
         let m = Manifest::styles()?;
         m.read(styles_root, "LICENSES.md").context("the copy's LICENSES.md")?;
@@ -3190,7 +2475,7 @@ fn motion_sources(
     } else {
         Vec::new()
     };
-    Ok(MotionSources { clips, styles, hold_cycles, roles, vehicle })
+    Ok(MotionSources { clips, styles, hold_cycles, roles, vehicle, standing_source: Some(standing_source), profile_arms: false })
 }
 
 /// the stretches of every table, in order: one walk loop a style in slot 0,
@@ -3214,7 +2499,7 @@ fn layout(mo: &MotionSources) -> Vec<Seg> {
 /// every group's table over the layout, the motion meta filled for it. None
 /// for a group that cannot be baked (its people are left out).
 fn bake_groups(
-    skels: &[&rocketbox::BipSkeleton],
+    skels: &[&skeleton::BipSkeleton],
     female: &[bool],
     mo: &MotionSources,
     meta: &mut crate::motion::MotionMeta,
@@ -3225,7 +2510,7 @@ fn bake_groups(
     corridor_life: bool,
 ) -> (Vec<Seg>, Vec<Option<Vec<[f32; 4]>>>) {
     use crate::motion::{GaitKind, LoopMeta, StyleMeta};
-    use rocketbox::BakeSrc;
+    use skeleton::BakeSrc;
     let roles = &mo.roles;
     let segs = layout(mo);
     let mut tables = vec![];
@@ -3233,7 +2518,11 @@ fn bake_groups(
     for (g, sk) in skels.iter().enumerate() {
         let clip_of = |r: usize| mo.clips.get(if female[g] { roles[r].female } else { roles[r].male });
         let layer_of = |r: usize| roles[r].layer(female[g]).and_then(|(id, _)| mo.clips.get(id));
-        let relaxed = clip_of(0).and_then(|c| rocketbox::relaxed_hands(sk, c, &roles[0]).ok());
+        let relaxed = if mo.standing_source.is_none() {
+            clip_of(0).and_then(|c| skeleton::relaxed_hands(sk, c, &roles[0]).ok())
+        } else {
+            None
+        };
         let srcs: Option<Vec<BakeSrc>> = segs
             .iter()
             .map(|s| match s.kind {
@@ -3246,7 +2535,7 @@ fn bake_groups(
                 SegKind::Role(r) => clip_of(r).map(|clip| BakeSrc::Clip { clip, role: &roles[r], frames: s.frames, layer: layer_of(r) }),
             })
             .collect();
-        match srcs.ok_or_else(|| anyhow!("a role's clip is missing")).and_then(|srcs| rocketbox::bake_list_all(sk, &srcs, relaxed.as_deref(), steady, phone_grip, realistic_gait)) {
+        match srcs.ok_or_else(|| anyhow!("a role's clip is missing")).and_then(|srcs| skeleton::bake_list_on_bind(sk, mo.standing_source.as_ref(), &srcs, relaxed.as_deref(), steady, phone_grip, realistic_gait, mo.profile_arms)) {
             Ok(bk) => {
                 if g == 0 && steady {
                     let moved: Vec<String> = segs.iter().zip(&bk.nods).filter_map(|(s, n)| n.filter(|(a, b)| (a - b).abs() > 0.5).map(|(a, b)| format!("{} {a:+.0} -> {b:+.0}", match s.kind { SegKind::Style(i) => mo.styles[i].name.clone(), SegKind::HoldCycle(i) => mo.hold_cycles[i].name.clone(), SegKind::Role(r) => roles[r].name.to_string(), SegKind::Vehicle => "vehicle entry".into() }))).collect();
@@ -3265,7 +2554,7 @@ fn bake_groups(
     meta.walk = "100style".into();
     meta.steady = steady;
     meta.realistic_gait = realistic_gait;
-    meta.standing = "rocketbox".into();
+    meta.standing = "clips".into();
     meta.group_female = female.to_vec();
     meta.group_bind = skels.iter().map(|sk| sk.pos.iter().map(|p| p.to_array()).collect()).collect();
     meta.walk_frames = crate::motion::WALK_FRAMES;
@@ -3425,17 +2714,18 @@ fn put(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 fn take<'a>(b: &'a [u8], at: &mut usize) -> Result<&'a [u8]> {
-    if *at + 8 > b.len() {
-        bail!("cache truncated");
-    }
-    let n = u64::from_le_bytes(b[*at..*at + 8].try_into().unwrap()) as usize;
+    let header = b.get(*at..).and_then(|s| s.get(..8)).context("cache truncated")?;
+    let n = usize::try_from(u64::from_le_bytes(header.try_into()?))?;
     *at += 8;
-    if *at + n > b.len() {
-        bail!("cache truncated");
-    }
-    let s = &b[*at..*at + n];
+    let s = b[*at..].get(..n).context("cache truncated")?;
     *at += n;
     Ok(s)
+}
+
+fn take_rows<T: bytemuck::Pod>(payload: &[u8], at: &mut usize) -> Result<Vec<T>> {
+    let bytes = take(payload, at)?;
+    ensure!(bytes.len() % std::mem::size_of::<T>() == 0, "partial cache row");
+    Ok(bytemuck::pod_collect_to_vec(bytes))
 }
 
 // A tagged block ahead of the model array keeps map-free caches byte compatible.
@@ -3470,7 +2760,47 @@ fn take_maps(payload: &[u8], at: &mut usize) -> Result<eo_assets::extension_atla
     Ok(atlas)
 }
 
+/// The shared cache owns vehicles and the neutral motion palette. Model
+/// bindings and surfaces enter the library only through verified imports.
+fn check_cache(lib: &Library) -> Result<()> {
+    let meta = &lib.meta;
+    ensure!(
+        meta.metahuman_actor.is_none() && meta.metahuman_crowd.is_none()
+            && meta.resident_slots.is_none() && meta.people_models.is_empty()
+            && meta.hero_models.is_empty() && meta.player_model == 0
+            && meta.family_heights.is_empty() && meta.builds.is_empty()
+            && meta.motion.person_group.is_empty() && meta.people_notes.is_empty()
+            && matches!(meta.people_source.as_str(), "" | "none"),
+        "person bindings cannot enter the shared agent cache"
+    );
+    ensure!(
+        lib.atlases.is_empty() && lib.hero_extra.is_empty()
+            && lib.morph_headers.is_empty() && lib.morph_deltas.is_empty()
+            && lib.hd_heads.is_empty() && lib.strand_grooms.is_empty()
+            && lib.hero_locomotion.is_none() && lib.player_live_rig.is_none()
+            && lib.coupe_maps.is_none() && meta.workshop_id.is_none(),
+        "private surfaces cannot enter the shared agent cache"
+    );
+    ensure!(
+        lib.models.iter().all(|model| model.class == CLASS_VEHICLE),
+        "non-vehicle model in shared agent cache"
+    );
+    // Extension records share the material table with draw materials.
+    // Only inspect the rows referenced by vertices, not extension data.
+    let person = M_ATLAS | crate::M_HERO_HEAD | crate::M_PERSON_ROLE_MASK | crate::M_RESIDENT_DYE;
+    for vertex in &lib.vertices {
+        let material = lib.materials.get((vertex.tag & 0xffff) as usize)
+            .context("invalid cached material reference")?;
+        ensure!(
+            crate::vertex_role(vertex.tag) == 0 && material.flags & person == 0,
+            "person surface in shared agent cache"
+        );
+    }
+    Ok(())
+}
+
 pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
+    check_cache(lib)?;
     let mut payload = vec![];
     put(&mut payload, &serde_json::to_vec(&lib.meta)?);
     put(&mut payload, bytemuck::cast_slice(&lib.vertices));
@@ -3480,36 +2810,8 @@ pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
     put_maps(&mut payload, &lib.gltf_maps);
     put(&mut payload, bytemuck::cast_slice(&lib.models));
     put(&mut payload, bytemuck::cast_slice(&lib.bones));
-    put(&mut payload, &(lib.atlases.len() as u32).to_le_bytes());
-    for a in &lib.atlases {
-        put(&mut payload, &a.res.to_le_bytes());
-        for m in &a.maps {
-            put(&mut payload, m);
-        }
-        // the BC chains.
-        put(&mut payload, &a.bc_levels.to_le_bytes());
-        for m in &a.bc {
-            put(&mut payload, m);
-        }
-    }
-    // (`--npc-hero`) the hero cook's buffers and layers after everything else; nothing without them.
-    if !lib.hero_extra.is_empty() || !lib.morph_headers.is_empty() || !lib.hd_heads.is_empty() {
-        put(&mut payload, b"HER2");
-        put(&mut payload, bytemuck::cast_slice(&lib.hero_extra));
-        put(&mut payload, bytemuck::cast_slice(&lib.morph_headers));
-        put(&mut payload, bytemuck::cast_slice(&lib.morph_deltas));
-        put(&mut payload, &(lib.hd_heads.len() as u32).to_le_bytes());
-        for hd in &lib.hd_heads {
-            put(&mut payload, &hd.res.to_le_bytes());
-            put(&mut payload, &hd.bc_levels.to_le_bytes());
-            put(&mut payload, &hd.head_albedo_bc3);
-            put(&mut payload, &hd.head_normal_bc5);
-            put(&mut payload, &hd.hair_albedo_bc3);
-            put(&mut payload, &hd.hair_aux_bc3);
-            put(&mut payload, &hd.body_albedo_bc3);
-            put(&mut payload, &hd.body_normal_bc5);
-        }
-    }
+    // Keep the v10 zero-atlas field so ordinary fleet and rail caches stay warm.
+    put(&mut payload, &0u32.to_le_bytes());
     put_dents(&mut payload, lib.dents.as_ref());
     put_bound(&mut payload, &lib.bound);
     let digest = Sha256::digest(&payload);
@@ -3569,21 +2871,21 @@ fn put_dents(payload: &mut Vec<u8>, dents: Option<&crate::automotive::dent_strea
 
 fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_stream::DentStream> {
     use crate::automotive::dent_stream::{DentModel, DentStream, WheelSolid};
-    let meshes = bytemuck::pod_collect_to_vec(take(payload, at)?);
-    let weights = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    let meshes = take_rows(payload, at)?;
+    let weights = take_rows(payload, at)?;
     let n = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model count"))?);
     let mut models = vec![];
     for _ in 0..n {
         let model = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model"))?);
-        let w: Vec<f32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        let w: Vec<f32> = take_rows(payload, at)?;
         ensure!(w.len() == 20, "dent wheels: {} numbers", w.len());
         let wheels = std::array::from_fn(|i| WheelSolid { centre: [w[5 * i], w[5 * i + 1], w[5 * i + 2]], radius: w[5 * i + 3], half_width: w[5 * i + 4] });
-        let points = bytemuck::pod_collect_to_vec(take(payload, at)?);
-        let cuts: Vec<u32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        let points = take_rows(payload, at)?;
+        let cuts: Vec<u32> = take_rows(payload, at)?;
         let cuts = cuts.try_into().map_err(|_| anyhow!("dent model cuts"))?;
         models.push(DentModel { model, points, wheels, cuts });
     }
-    let cuts = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    let cuts = take_rows(payload, at)?;
     Ok(DentStream { meshes, weights, models, cuts })
 }
 
@@ -3600,54 +2902,39 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         bail!("cache payload digest mismatch");
     }
     let mut at = 0;
-    let meta: Meta = serde_json::from_slice(take(payload, &mut at)?)?;
-    let vertices = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let indices = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let meshes = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let materials = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
+    let raw = take(payload, &mut at)?;
+    let meta: Meta = serde_json::from_slice(raw)?;
+    // Serde skips verified runtime bindings. Their presence in the raw
+    // record is itself an error, even when the serialized pool is empty.
+    let record: serde_json::Value = serde_json::from_slice(raw)?;
+    ensure!(
+        ["metahuman_actor", "metahuman_crowd", "resident_slots"]
+            .iter().all(|key| record.get(*key).is_none()),
+        "runtime cast metadata in shared agent cache"
+    );
+    let vertices = take_rows(payload, &mut at)?;
+    let indices = take_rows(payload, &mut at)?;
+    let meshes = take_rows(payload, &mut at)?;
+    let materials = take_rows(payload, &mut at)?;
     let gltf_maps = take_maps(payload, &mut at)?;
-    let models = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let bones = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let n = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas count"))?);
-    let mut atlases = vec![];
-    for _ in 0..n {
-        let res = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas res"))?);
-        let maps = [take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec()];
-        let bc_levels = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas levels"))?);
-        let bc = [take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec()];
-        atlases.push(Atlas { res, maps, bc, bc_levels });
-    }
-    let (mut hero_extra, mut morph_headers, mut morph_deltas, mut hd_heads) = (vec![], vec![], vec![], vec![]);
+    let models = take_rows(payload, &mut at)?;
+    let bones = take_rows(payload, &mut at)?;
+    ensure!(take(payload, &mut at)? == 0u32.to_le_bytes(), "unsupported agent atlas");
     let mut dents = None;
     let mut bound = vec![];
     while at < payload.len() {
         let tag = take(payload, &mut at)?;
         if tag == DENTS_TAG {
+            ensure!(dents.is_none(), "duplicate dent section");
             dents = Some(take_dents(payload, &mut at)?);
         } else if tag == BOUND_TAG {
-            bound = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-        } else if tag == b"HERO" || tag == b"HER2" {
-            let has_body = tag == b"HER2";
-            hero_extra = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-            morph_headers = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-            morph_deltas = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-            let hn = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head count"))?);
-            for _ in 0..hn {
-                let res = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head res"))?);
-                let bc_levels = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head levels"))?);
-                let head_albedo_bc3 = take(payload, &mut at)?.to_vec();
-                let head_normal_bc5 = take(payload, &mut at)?.to_vec();
-                let hair_albedo_bc3 = take(payload, &mut at)?.to_vec();
-                let hair_aux_bc3 = take(payload, &mut at)?.to_vec();
-                let body_albedo_bc3 = if has_body { take(payload, &mut at)?.to_vec() } else { Vec::new() };
-                let body_normal_bc5 = if has_body { take(payload, &mut at)?.to_vec() } else { Vec::new() };
-                hd_heads.push(HdHeadLayer { res, bc_levels, head_albedo_bc3, head_normal_bc5, hair_albedo_bc3, hair_aux_bc3, body_albedo_bc3, body_normal_bc5, skin_aux_bc3: Vec::new(), wrinkle_normal_bc5: Vec::new(), body_res: 0 });
-            }
+            bound = take_rows(payload, &mut at)?;
+            ensure!(!bound.is_empty() && at == payload.len(), "invalid bound section");
         } else {
-            break; // a section this build does not read
+            bail!("unsupported agent cache section");
         }
     }
-    Ok(Library {
+    let lib = Library {
         vertices,
         indices,
         meshes,
@@ -3656,202 +2943,201 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         gltf_maps,
         models,
         bones,
-        atlases,
-        coupe_maps: None,
-        hero_extra,
-        morph_headers,
-        morph_deltas,
-        hd_heads,
         dents,
-        strand_grooms: Vec::new(),
-        human_dna: None,
-        generator: None,
-        test_player: None,
-        hero_locomotion: None,
-        player_live_rig: None,
         meta,
         from_cache: true,
-        load_ms: 0.0,
-        cache_path: None,
-    })
-}
-
-/// (`--player-dna`) Write the unified digital-human library into its own `HUM1` cache
-/// (separate from the Rocketbox people's `EOAL` one).
-pub fn write_hum1_cache(path: &Path, lib: &Library) -> Result<()> {
-    let mut payload = Vec::new();
-    put(&mut payload, &serde_json::to_vec(&lib.meta)?);
-    put(&mut payload, &serde_json::to_vec(&lib.human_dna)?);
-    put(&mut payload, bytemuck::cast_slice(&lib.vertices));
-    put(&mut payload, bytemuck::cast_slice(&lib.indices));
-    put(&mut payload, bytemuck::cast_slice(&lib.meshes));
-    put(&mut payload, bytemuck::cast_slice(&lib.materials));
-    put_maps(&mut payload, &lib.gltf_maps);
-    put(&mut payload, bytemuck::cast_slice(&lib.models));
-    put(&mut payload, bytemuck::cast_slice(&lib.bones));
-    put(&mut payload, &(lib.atlases.len() as u32).to_le_bytes());
-    for a in &lib.atlases {
-        put(&mut payload, &a.res.to_le_bytes());
-        for m in &a.maps {
-            put(&mut payload, m);
-        }
-        put(&mut payload, &a.bc_levels.to_le_bytes());
-        for m in &a.bc {
-            put(&mut payload, m);
-        }
-    }
-    put(&mut payload, bytemuck::cast_slice(&lib.hero_extra));
-    put(&mut payload, bytemuck::cast_slice(&lib.morph_headers));
-    put(&mut payload, bytemuck::cast_slice(&lib.morph_deltas));
-    put(&mut payload, &(lib.hd_heads.len() as u32).to_le_bytes());
-    for hd in &lib.hd_heads {
-        put(&mut payload, &hd.res.to_le_bytes());
-        put(&mut payload, &hd.bc_levels.to_le_bytes());
-        put(&mut payload, &hd.body_res.to_le_bytes());
-        put(&mut payload, &hd.head_albedo_bc3);
-        put(&mut payload, &hd.head_normal_bc5);
-        put(&mut payload, &hd.hair_albedo_bc3);
-        put(&mut payload, &hd.hair_aux_bc3);
-        put(&mut payload, &hd.body_albedo_bc3);
-        put(&mut payload, &hd.body_normal_bc5);
-        put(&mut payload, &hd.skin_aux_bc3);
-        put(&mut payload, &hd.wrinkle_normal_bc5);
-    }
-    put(&mut payload, &(lib.strand_grooms.len() as u32).to_le_bytes());
-    for gm in &lib.strand_grooms {
-        put(&mut payload, gm.id.as_bytes());
-        put(&mut payload, &crate::human_dna::write_eohair(gm));
-    }
-    put_dents(&mut payload, lib.dents.as_ref());
-    put_bound(&mut payload, &lib.bound);
-    let digest = Sha256::digest(&payload);
-    let mut out = Vec::with_capacity(payload.len() + 40);
-    out.extend_from_slice(crate::human_dna::HUM1_MAGIC);
-    out.extend_from_slice(&crate::human_dna::HUMAN_DNA_COOK_VERSION.to_le_bytes());
-    out.extend_from_slice(&digest);
-    out.extend_from_slice(&payload);
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &out)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
-
-/// (`--player-dna`) Read the unified digital-human library from its `HUM1` cache.
-pub fn read_hum1_cache(path: &Path) -> Result<Library> {
-    let b = std::fs::read(path)?;
-    if b.len() < 40 || &b[..4] != crate::human_dna::HUM1_MAGIC {
-        bail!("not a HUM1 human-dna library cache");
-    }
-    if u32::from_le_bytes(b[4..8].try_into().unwrap()) != crate::human_dna::HUMAN_DNA_COOK_VERSION {
-        bail!("HUM1 cache version differs");
-    }
-    let payload = &b[40..];
-    if Sha256::digest(payload).as_slice() != &b[8..40] {
-        bail!("HUM1 cache payload digest mismatch");
-    }
-    let mut at = 0;
-    let meta: Meta = serde_json::from_slice(take(payload, &mut at)?)?;
-    let human_dna: Option<crate::human_dna::HumanDnaCatalog> = serde_json::from_slice(take(payload, &mut at)?)?;
-    let vertices = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let indices = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let meshes = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let materials = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let gltf_maps = take_maps(payload, &mut at)?;
-    let models = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let bones = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let n = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas count"))?);
-    let mut atlases = Vec::with_capacity(n as usize);
-    for _ in 0..n {
-        let res = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas res"))?);
-        let maps = [take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec()];
-        let bc_levels = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas levels"))?);
-        let bc = [take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec()];
-        atlases.push(Atlas { res, maps, bc, bc_levels });
-    }
-    let hero_extra = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let morph_headers = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let morph_deltas = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let hn = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head count"))?);
-    let mut hd_heads = Vec::with_capacity(hn as usize);
-    for _ in 0..hn {
-        let res = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head res"))?);
-        let bc_levels = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head levels"))?);
-        let body_res = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd body res"))?);
-        let head_albedo_bc3 = take(payload, &mut at)?.to_vec();
-        let head_normal_bc5 = take(payload, &mut at)?.to_vec();
-        let hair_albedo_bc3 = take(payload, &mut at)?.to_vec();
-        let hair_aux_bc3 = take(payload, &mut at)?.to_vec();
-        let body_albedo_bc3 = take(payload, &mut at)?.to_vec();
-        let body_normal_bc5 = take(payload, &mut at)?.to_vec();
-        let skin_aux_bc3 = take(payload, &mut at)?.to_vec();
-        let wrinkle_normal_bc5 = take(payload, &mut at)?.to_vec();
-        hd_heads.push(HdHeadLayer {
-            res,
-            bc_levels,
-            head_albedo_bc3,
-            head_normal_bc5,
-            hair_albedo_bc3,
-            hair_aux_bc3,
-            body_albedo_bc3,
-            body_normal_bc5,
-            skin_aux_bc3,
-            wrinkle_normal_bc5,
-            body_res,
-        });
-    }
-    let gn = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("strand groom count"))?);
-    let mut strand_grooms = Vec::with_capacity(gn as usize);
-    for _ in 0..gn {
-        let id = String::from_utf8(take(payload, &mut at)?.to_vec()).map_err(|_| anyhow!("groom id utf8"))?;
-        let blob = take(payload, &mut at)?;
-        strand_grooms.push(crate::human_dna::parse_eohair(blob, id)?);
-    }
-    let (mut dents, mut bound) = (None, vec![]);
-    while at < payload.len() {
-        let tag = take(payload, &mut at)?;
-        if tag == DENTS_TAG {
-            dents = Some(take_dents(payload, &mut at)?);
-        } else if tag == BOUND_TAG {
-            bound = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-        } else {
-            break; // a section this build does not read
-        }
-    }
-    Ok(Library {
-        vertices,
-        indices,
-        meshes,
-        materials,
-        bound,
-        gltf_maps,
-        models,
-        bones,
-        atlases,
-        coupe_maps: None,
-        hero_extra,
-        morph_headers,
-        morph_deltas,
-        hd_heads,
-        dents,
-        strand_grooms,
-        human_dna,
-        generator: None,
-        test_player: None,
-        hero_locomotion: None,
-        player_live_rig: None,
-        meta,
-        from_cache: true,
-        load_ms: 0.0,
-        cache_path: None,
-    })
+        ..Library::default()
+    };
+    check_cache(&lib)?;
+    Ok(lib)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_cache_distinguishes_paint_and_markers_from_private_cloth() {
+        let mut lib = Library::default();
+        lib.vertices.push(AgentVertex::default());
+        lib.materials.push(AgentMaterial::default());
+        for flag in [crate::automotive::M_COMMERCIAL, crate::automotive::M_MARKER] {
+            lib.materials[0].flags = flag;
+            check_cache(&lib).unwrap();
+            lib.materials[0].flags |= crate::M_RESIDENT_DYE;
+            assert!(check_cache(&lib).is_err());
+        }
+    }
+
+    #[test]
+    fn shared_cache_keeps_motion_and_refuses_private_state_before_writing() {
+        let path = std::env::temp_dir().join(format!("eo-motion-cache-{}.eoal", std::process::id()));
+        let mut source = Library::motion_only(42);
+        source.meta.atlas_res = 256;
+        write_cache(&path, &source).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let restored = read_cache(&path).unwrap();
+        assert!(restored.from_cache);
+        assert_eq!(restored.bones, source.bones);
+        assert_eq!(restored.meta.motion.group_bind, source.meta.motion.group_bind);
+        assert_eq!(restored.meta.clip_frames, source.meta.clip_frames);
+        assert_eq!(restored.meta.atlas_res, 256);
+        assert!(restored.models.is_empty() && restored.meta.people_models.is_empty());
+
+        let refuse = |lib: &Library| {
+            assert!(write_cache(&path, lib).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        };
+        source.meta.metahuman_actor = Some(Default::default());
+        refuse(&source);
+        source.meta.metahuman_actor = None;
+        source.meta.people_models.push(0);
+        refuse(&source);
+        source.meta.people_models.clear();
+        source.models.push(GpuModel { class: CLASS_PERSON, ..Default::default() });
+        refuse(&source);
+        source.models.clear();
+        source.atlases.push(Atlas::default());
+        refuse(&source);
+        source.atlases.clear();
+        source.morph_deltas.push(HeroMorphDelta::default());
+        refuse(&source);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn shared_cache_rejects_person_payloads_even_with_a_valid_digest() {
+        let path = std::env::temp_dir().join(format!("eo-cache-refusal-{}.eoal", std::process::id()));
+        let reject = |payload: &[u8]| {
+            let mut bytes = MAGIC.to_vec();
+            bytes.extend_from_slice(&COOK_VERSION.to_le_bytes());
+            bytes.extend_from_slice(&Sha256::digest(payload));
+            bytes.extend_from_slice(payload);
+            std::fs::write(&path, bytes).unwrap();
+            assert!(read_cache(&path).is_err());
+        };
+        let cache = |meta: &str, models: &[u8], count: u32| {
+            let mut payload = vec![];
+            put(&mut payload, meta.as_bytes());
+            for _ in 0..4 { put(&mut payload, &[]); }
+            put(&mut payload, models);
+            put(&mut payload, &[]);
+            put(&mut payload, &count.to_le_bytes());
+            payload
+        };
+        reject(&cache(r#"{"people_models":[0]}"#, &[], 0));
+        reject(&cache(r#"{"metahuman_actor":{}}"#, &[], 0));
+        reject(&cache(r#"{"motion":{"person_group":[0]}}"#, &[], 0));
+        let model = GpuModel { class: CLASS_PERSON, ..Default::default() };
+        reject(&cache("{}", bytemuck::bytes_of(&model), 0));
+        reject(&cache("{}", &[0], 0));
+        let mut atlas = cache("{}", &[], 1);
+        for _ in 0..8 { put(&mut atlas, &0u32.to_le_bytes()); }
+        reject(&atlas);
+        for tag in [b"HERO", b"HER2", b"JUNK"] {
+            let mut payload = cache("{}", &[], 0);
+            put(&mut payload, tag);
+            for _ in 0..3 { put(&mut payload, &[]); }
+            put(&mut payload, &0u32.to_le_bytes());
+            reject(&payload);
+        }
+        let mut payload = cache("{}", &[], 0);
+        payload.extend_from_slice(&u64::MAX.to_le_bytes());
+        reject(&payload);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn missing_motion_packs_leave_a_valid_rig_without_any_avatar() {
+        let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
+        let opts = CookOptions::default();
+        assert!(bake_fitted_motions(&mut b, opts, &MotionRoots::default()).is_err());
+        assert!(b.lib.bones.is_empty());
+        assert!(!b.lib.meta.motion.any());
+        crate::humans::bake(&mut b.lib, false);
+        assert!(b.lib.models.is_empty() && b.lib.meta.people_models.is_empty());
+        assert!(b.lib.vertices.is_empty() && b.lib.atlases.is_empty());
+        assert!(!b.lib.meta.motion.styled());
+        assert!(b.lib.meta.motion.has_family(crate::motion::Family::Idle));
+        assert!(b.lib.meta.clip_frames[0] > 1);
+    }
+
+    #[test]
+    fn optional_motion_packs_play_on_one_bind_without_an_avatar_pack() {
+        use crate::motion::Family;
+        use crate::pose_pool::{J_L_FOOT, sample_baked_slot};
+        let roots = MotionRoots::from_env();
+        if roots.clips.is_none() || roots.styles.is_none() {
+            eprintln!("skipping motion pack test: external motions or styles absent");
+            return;
+        }
+        let opts = CookOptions {
+            realistic_gait: true,
+            npc_hero_gait: true,
+            more_idles: true,
+            steady_heads: true,
+            corridor_life: true,
+            ..Default::default()
+        };
+        let mut b = Builder { lib: Library::default(), mat_ids: HashMap::new() };
+        bake_fitted_motions(&mut b, opts, &roots).unwrap();
+        let m = &b.lib.meta.motion;
+        let expected: Vec<_> = crate::humans::bind().pos.iter().map(|p| p.to_array()).collect();
+        assert_eq!(m.group_bind, [expected]);
+        let bind = &m.group_bind[0];
+        let mut styles = std::collections::BTreeSet::new();
+        let mut idles = std::collections::BTreeSet::new();
+        for id in 1..=128 {
+            let key = crate::motion::walker_key(id);
+            let style = m.pick_style(0, 1.3, 1.0, false, &key);
+            assert!(style < m.styles.len());
+            assert!(!m.styles[style].phone);
+            if m.npc_hero_gait {
+                assert!(m.npc_walk_styles.contains(&style));
+            }
+            styles.insert(style);
+            idles.insert(m.pick_loop(Family::Idle, &key).unwrap());
+        }
+        assert!(styles.len() > 1 && idles.len() > 1);
+        for style in styles {
+            let pose = |phase| sample_baked_slot(&b.lib, 0, bind.len(), 0, m.walk_anim(style, phase), bind);
+            assert!(pose(0.).pos[J_L_FOOT].distance(pose(0.5).pos[J_L_FOOT]) > 0.05);
+            assert!(pose(0.).pos[J_L_FOOT].distance(pose(0.99999).pos[J_L_FOOT]) < 0.002);
+        }
+        for (slot, lp) in idles {
+            let phase = m.clip_phase(slot, lp, 0.35);
+            let pose = sample_baked_slot(&b.lib, 0, bind.len(), slot, phase, bind);
+            assert!(pose.pos.iter().all(|p| p.is_finite()));
+        }
+    }
+
+    #[test]
+    fn live_span_respects_index_ranges_before_and_after_preparation() {
+        let mut lib = Library::default();
+        let mesh = GpuMesh {
+            first_index: 1, index_count: 3, base_vertex: 2, glass_first: 4, glass_count: 3,
+            ..Default::default()
+        };
+        lib.vertices.resize(14, AgentVertex::default());
+        lib.indices = vec![11, 2, 7, 0, 11, 9, 3];
+        lib.meshes.push(mesh);
+        lib.models.push(GpuModel { class: CLASS_PERSON, ..Default::default() });
+        lib.meta.people_models.push(0);
+        for _ in 0..2 {
+            // The full referenced range matters. Transparent and adjacent
+            // draws do not participate in the opaque pose job.
+            assert_eq!(lib.live_vertex_count(0, &mesh), 8);
+            lib.prepare_live_mesh_spans();
+        }
+        let other = GpuMesh { first_index: 4, ..mesh };
+        assert_eq!(lib.live_vertex_count(0, &other), 12);
+        lib.vertices.truncate(8);
+        assert_eq!(lib.live_vertex_count(0, &mesh), 6);
+        lib.indices.truncate(2);
+        assert_eq!(lib.live_vertex_count(0, &mesh), 0);
+        let broken = GpuMesh { first_index: u32::MAX, ..mesh };
+        assert_eq!(lib.live_vertex_count(0, &broken), 0);
+    }
 
     #[test]
     fn vehicle_mirror_keeps_its_slot_without_finish_presets() {
@@ -3938,6 +3224,10 @@ mod tests {
         let car = lib.model("patrolSedan").expect("the new patrol sedan is in the library") as usize;
         let tris: Vec<u32> = lib.models[car].meshes.iter().map(|&slot| lib.triangles(slot)).collect();
         assert!(tris[0] > 100_000 && tris[1] < tris[0] / 5 && tris[2] < tris[1] / 2 && tris[2] > 1_000, "{tris:?}");
+        // (the masks are not in the repository: a checkout without them draws the car unmasked)
+        let masks = eo_data::external::VEHICLE_MASKS;
+        let installed = masks.installed(std::env::var_os(masks.env), Some(&root)).is_some();
+        assert_eq!(lib.meta.vehicle_masks.contains_key("patrolSedan"), installed);
         let masks = crate::automotive::masks::root(&root);
         let finest = &lib.meta.vehicle_lods["patrolSedan"][0];
         assert!(finest.url.starts_with("/assets/vehicles/patrol-sedan/"));
@@ -4004,7 +3294,7 @@ mod tests {
     }
 
     #[test]
-    fn advanced_pbr_vehicle_map_uv_and_texture_identity_survive_both_caches() {
+    fn advanced_pbr_vehicle_map_uv_and_texture_identity_survive_cache() {
         use eo_assets::material_extensions::{ExtensionRow, MapKind};
         use serde_json::json;
 
@@ -4054,14 +3344,9 @@ mod tests {
         b.body(&body);
 
         let file = std::env::temp_dir().join(format!("eo-mapped-agent-{}.eoal", std::process::id()));
-        for human_dna in [false, true] {
-            let lib = if human_dna {
-                write_hum1_cache(&file, &b.lib).unwrap();
-                read_hum1_cache(&file).unwrap()
-            } else {
-                write_cache(&file, &b.lib).unwrap();
-                read_cache(&file).unwrap()
-            };
+        {
+            write_cache(&file, &b.lib).unwrap();
+            let lib = read_cache(&file).unwrap();
             std::fs::remove_file(&file).unwrap();
             assert_eq!(lib.gltf_maps.images.len(), 2);
             let ids = lib.vertices.chunks_exact(3).map(|triangle| {
@@ -4123,14 +3408,9 @@ mod tests {
         let mapped = fleet(opts);
         assert!(mapped.meta.missing.is_empty(), "{:?}", mapped.meta.missing);
         assert_eq!(mapped.meta.vehicle_images.len(), 1);
-        for human_dna in [false, true] {
-            let lib = if human_dna {
-                write_hum1_cache(&file, &mapped).unwrap();
-                read_hum1_cache(&file).unwrap()
-            } else {
-                write_cache(&file, &mapped).unwrap();
-                read_cache(&file).unwrap()
-            };
+        {
+            write_cache(&file, &mapped).unwrap();
+            let lib = read_cache(&file).unwrap();
             std::fs::remove_file(&file).unwrap();
             let v = lib.vertices[0];
             let uv = |packed| bytemuck::cast::<[u8; 4], [u16; 2]>(packed).map(crate::morphs::f16_to_f32);
@@ -4198,14 +3478,16 @@ mod tests {
     }
 
     #[test]
-    fn hum1_cache_key_invalidates_on_npc_hero_gait_and_preserves_off_key() {
-        let base_opts = CookOptions { human_dna: true, ..Default::default() };
-        let k_off_a = hum1_cache_key("base", "manifest", base_opts);
-        let k_off_b = hum1_cache_key("base", "manifest", CookOptions { human_dna: true, npc_hero_gait: false, ..Default::default() });
-        assert_eq!(k_off_a, k_off_b, "off key must stay bit-identical");
-
-        let k_on = hum1_cache_key("base", "manifest", CookOptions { human_dna: true, npc_hero_gait: true, ..Default::default() });
-        assert_ne!(k_off_a, k_on, "enabling --npc-hero-gait must bust stale .hum1 cache");
+    fn rig_cache_key_invalidates_on_npc_hero_gait_and_preserves_off_key() {
+        let motions = MotionRoots { clips: Some("clips".into()), styles: Some("styles".into()) };
+        let key = |opts| {
+            let mut h = Sha256::new();
+            motion_key(&mut h, &motions, opts);
+            h.finalize()
+        };
+        let off = key(CookOptions::default());
+        assert_eq!(off, key(CookOptions { npc_hero_gait: false, ..Default::default() }));
+        assert_ne!(off, key(CookOptions { npc_hero_gait: true, ..Default::default() }));
     }
 
     /// (the live A/B's second set) A vehicle file read from elsewhere is cooked in its place, the

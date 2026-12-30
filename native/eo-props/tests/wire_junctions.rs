@@ -28,7 +28,11 @@ fn plans() -> (Vec<Wire>, Vec<Wire>) {
     let plan = |on: bool| -> Vec<Wire> {
         overhead::set_wire_junctions(on);
         overhead::install(&w, overhead::DropBuilding::from_city(&city.buildings)).unwrap();
-        keys.iter().flat_map(|&k| overhead::plan_tile(&w, k).wires).collect()
+        let tiles: Vec<_> = keys.iter().map(|&k| overhead::plan_tile(&w, k)).collect();
+        let joins = tiles.iter().map(|tile| tile.junction_contacts).sum::<usize>();
+        if on { assert!(joins >= 3, "junction joins reported by the resident tiles"); }
+        else { assert_eq!(joins, 0); }
+        tiles.into_iter().flat_map(|tile| tile.wires).collect()
     };
     let off = plan(false);
     let on = plan(true);

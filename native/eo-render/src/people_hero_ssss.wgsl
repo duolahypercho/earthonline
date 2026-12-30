@@ -6,13 +6,12 @@
 //   Pass 1 (`ssss_h_cs`, 8x8 tile-culled compute):
 //     Early-outs entire 8x8 tiles containing zero hero skin pixels (`mask.r <= 0.001`),
 //     paying near-zero cost when no close-up face is on screen. Active tiles filter
-//     horizontally from `src_hdr` into `dst_temp.rgb` and stash crisp achromatic
-//     specular peak excess in `dst_temp.a` (zero HDR read/write hazard in Pass 2!).
+//     horizontally from `src_hdr` into `dst_temp.rgb`.
 //   Pass 2 (`ssss_v_vs` + `ssss_v_fs`, full-screen render pass into `hdr` with LoadOp::Load):
 //     Immediately `discard`s every non-skin pixel (`mask.r <= 0.001`) so buildings,
 //     cars, eyes, hair, and clothing stay bit-for-bit untouched. Active skin pixels
-//     filter vertically from `sss_temp`, restore crisp specular glints from `.a`,
-//     and conserve energy identically per RGB channel (sum of active weights == 1.0).
+//     filter vertically from `sss_temp` and restore sharp specular from the
+//     separate specular texture. Symmetric diffuse transfers conserve energy.
 //
 // Kernel calibration (Jensen 2001 skin1 / Jimenez 2015 epidermis + dermis):
 //   - Red   (3.67 mm MFP): wide warm crimson scatter across cheeks, nose, and terminator
@@ -52,7 +51,7 @@ struct SsssParams {
     // w = max_radius_px (clamp for extreme close-ups, default 16.0)
     proj: vec4<f32>,
     // x = depth_falloff_m (default 0.018 m), y = normal_power (default 4.0),
-    // z = spec_guard_strength (default 1.0), w = sss_mix (default 1.0)
+    // z = diffuse contrast guard strength, w = sss_mix (default 1.0)
     bilateral: vec4<f32>,
     // Conservative screen-space bounding rect of active close-up SSSS heroes (pixels, padded):
     // x = min_x, y = min_y, z = max_x, w = max_y
@@ -76,7 +75,9 @@ fn ssss_finite_hdr(c: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(48.0)), all(c == c));
 }
 
-// Compute bilateral weight between center skin pixel and a neighbor tap.
+// The input contains diffuse light only. A bright point next to a dark
+// point can be the lit side of a shadow. Attenuate both directions of
+// this exchange equally. A rejected tap stays at its source pixel.
 fn ssss_bilateral(
     mask_c: vec4<f32>,
     n_c: vec3<f32>,
@@ -84,30 +85,34 @@ fn ssss_bilateral(
     mask_t: vec4<f32>,
     col_t: vec3<f32>,
     p: SsssParams,
+    step_scale: f32,
+    offset: f32,
+    delta: i32,
 ) -> f32 {
-    // Reject non-skin pixels (hair, eyes, teeth, cloth, background) strictly.
     if (mask_t.r <= SSSS_MASK_EPS) {
         return 0.0;
     }
-    // Depth discontinuity edge-stop (prevents bleed across jawlines, nose bridge, neck, background).
-    let dz = abs(mask_t.g - mask_c.g);
-    let z_sigma = max(p.bilateral.x, 0.008 * mask_c.g);
+    // Projected radii can vary along a fold. Only transfer energy
+    // when the same tap at the neighbour reaches this pixel in return.
+    let step_t = min(step_scale * mask_t.r / max(mask_t.g, 0.12), p.proj.w);
+    if (step_t < 0.22 || i32(round(offset * step_t)) != delta) {
+        return 0.0;
+    }
+    let dz = mask_t.g - mask_c.g;
+    let z_sigma = max(p.bilateral.x, 0.008 * min(mask_c.g, mask_t.g));
     let wz = exp(-(dz * dz) / max(2.0 * z_sigma * z_sigma, 1e-6));
     if (wz < 0.02) {
         return 0.0;
     }
-    // Normal discontinuity edge-stop (prevents bleed across sharp eyelid/lip/nostril creases).
-    let n_t = ssss_oct_decode(mask_t.ba);
-    let nd = dot(n_c, n_t);
+    let nd = dot(n_c, ssss_oct_decode(mask_t.ba));
     if (nd < 0.25) {
         return 0.0;
     }
-    let wn = pow(nd, p.bilateral.y);
-    // Specular spike guard: damp very bright sharp glints from bleeding into adjacent matte skin.
+    let wn = pow(min(nd, 1.0), p.bilateral.y);
     let luma_t = ssss_luma(col_t);
-    let excess = max(luma_t - luma_c * 1.35, 0.0);
-    let ws = exp(-excess / max(luma_c * 0.75, 0.06) * p.bilateral.z);
-    return wz * wn * ws;
+    let contrast = abs(luma_t - luma_c) / max(luma_t + luma_c, 1e-5);
+    let guard = 1.0 - clamp(p.bilateral.z, 0.0, 1.0) * contrast * contrast;
+    return wz * wn * guard;
 }
 
 #ifdef_h
@@ -156,7 +161,8 @@ fn ssss_h_cs(
     }
 
     let z_c = max(mask_c.g, 0.12);
-    let step_px = min(ssss_p.proj.z * ssss_p.proj.x / z_c * mask_c.r, ssss_p.proj.w);
+    let step_scale = ssss_p.proj.z * ssss_p.proj.x;
+    let step_px = min(step_scale * mask_c.r / z_c, ssss_p.proj.w);
     if (step_px < 0.22) {
         textureStore(ssss_dst, px, vec4<f32>(col_c, 0.0));
         return;
@@ -165,32 +171,24 @@ fn ssss_h_cs(
     let n_c = ssss_oct_decode(mask_c.ba);
     let luma_c = ssss_luma(col_c);
 
-    var acc = col_c * SSSS_WEIGHTS[5];
-    var wsum = SSSS_WEIGHTS[5];
-
+    var acc = col_c;
     for (var k = 0u; k < SSSS_TAPS; k = k + 1u) {
-        if (k == 5u) {
-            continue;
-        }
-        let dx = i32(round(SSSS_OFFSETS[k] * step_px));
+        let offset = SSSS_OFFSETS[k];
+        let dx = i32(round(offset * step_px));
         if (dx == 0) {
-            acc = acc + col_c * SSSS_WEIGHTS[k];
-            wsum = wsum + SSSS_WEIGHTS[k];
             continue;
         }
-        let q = vec2<i32>(clamp(px.x + dx, 0, dims.x - 1), px.y);
+        let q = vec2<i32>(px.x + dx, px.y);
+        if (q.x < 0 || q.x >= dims.x) {
+            continue;
+        }
         let mask_t = textureLoad(ssss_mask, q, 0);
-        let raw_t = ssss_finite_hdr(textureLoad(ssss_src, q, 0).rgb);
-        let tap_cap = max(luma_c * 2.0, 1.2);
-        let raw_l = ssss_luma(raw_t);
-        let col_t = raw_t * min(1.0, tap_cap / max(raw_l, 1e-4));
-        let bw = ssss_bilateral(mask_c, n_c, luma_c, mask_t, col_t, ssss_p);
-        let w = SSSS_WEIGHTS[k] * bw;
-        acc = acc + col_t * w;
-        wsum = wsum + w;
+        let col_t = ssss_finite_hdr(textureLoad(ssss_src, q, 0).rgb);
+        let bw = ssss_bilateral(mask_c, n_c, luma_c, mask_t, col_t, ssss_p, step_scale, offset, dx);
+        acc += (col_t - col_c) * (SSSS_WEIGHTS[k] * bw);
     }
 
-    let out_rgb = acc / max(wsum, vec3<f32>(1e-5));
+    let out_rgb = max(acc, vec3<f32>(0.0));
     // `ssss_src` holds pure diffuse-only skin irradiance when `HF_SSS` is active,
     // so horizontal diffusion stays 100% specular-free (`sss_spec` adds crisp
     // unblurred 2-octave pore specular + peach-fuzz cleanly in Pass 2!).
@@ -241,7 +239,8 @@ fn ssss_v_fs(in: SsssVertOut) -> @location(0) vec4<f32> {
     let spec_unblurred = ssss_finite_hdr(textureLoad(ssss_spec_in, px, 0).rgb);
 
     let z_c = max(mask_c.g, 0.12);
-    let step_px = min(ssss_p.proj.z * ssss_p.proj.y / z_c * mask_c.r, ssss_p.proj.w);
+    let step_scale = ssss_p.proj.z * ssss_p.proj.y;
+    let step_px = min(step_scale * mask_c.r / z_c, ssss_p.proj.w);
     if (step_px < 0.22) {
         return vec4<f32>(max(col_h + spec_unblurred, vec3<f32>(0.0)), 1.0);
     }
@@ -249,32 +248,24 @@ fn ssss_v_fs(in: SsssVertOut) -> @location(0) vec4<f32> {
     let n_c = ssss_oct_decode(mask_c.ba);
     let luma_c = ssss_luma(col_h);
 
-    var acc = col_h * SSSS_WEIGHTS[5];
-    var wsum = SSSS_WEIGHTS[5];
-
+    var acc = col_h;
     for (var k = 0u; k < SSSS_TAPS; k = k + 1u) {
-        if (k == 5u) {
-            continue;
-        }
-        let dy = i32(round(SSSS_OFFSETS[k] * step_px));
+        let offset = SSSS_OFFSETS[k];
+        let dy = i32(round(offset * step_px));
         if (dy == 0) {
-            acc = acc + col_h * SSSS_WEIGHTS[k];
-            wsum = wsum + SSSS_WEIGHTS[k];
             continue;
         }
-        let q = vec2<i32>(px.x, clamp(px.y + dy, 0, dims.y - 1));
+        let q = vec2<i32>(px.x, px.y + dy);
+        if (q.y < 0 || q.y >= dims.y) {
+            continue;
+        }
         let mask_t = textureLoad(ssss_mask_in, q, 0);
-        let raw_t = ssss_finite_hdr(textureLoad(ssss_temp_in, q, 0).rgb);
-        let tap_cap = max(luma_c * 2.0, 1.2);
-        let raw_l = ssss_luma(raw_t);
-        let col_t = raw_t * min(1.0, tap_cap / max(raw_l, 1e-4));
-        let bw = ssss_bilateral(mask_c, n_c, luma_c, mask_t, col_t, ssss_p);
-        let w = SSSS_WEIGHTS[k] * bw;
-        acc = acc + col_t * w;
-        wsum = wsum + w;
+        let col_t = ssss_finite_hdr(textureLoad(ssss_temp_in, q, 0).rgb);
+        let bw = ssss_bilateral(mask_c, n_c, luma_c, mask_t, col_t, ssss_p, step_scale, offset, dy);
+        acc += (col_t - col_h) * (SSSS_WEIGHTS[k] * bw);
     }
 
-    let scattered_diffuse = acc / max(wsum, vec3<f32>(1e-5));
+    let scattered_diffuse = max(acc, vec3<f32>(0.0));
     // Recombine velvety diffused dermis with razor-sharp unblurred 2-octave pore specular + peach-fuzz!
     let final_rgb = max(scattered_diffuse + spec_unblurred, vec3<f32>(0.0));
     return vec4<f32>(final_rgb, 1.0);

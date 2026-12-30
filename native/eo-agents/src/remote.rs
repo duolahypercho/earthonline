@@ -2,7 +2,7 @@
 //! position (on the smooth path `eo_net::snapshot::interpolate_smooth`
 //! draws), the facing, the ground speed the server measured, a few state
 //! flags and an emote. Nothing about their limbs crosses the wire; the
-//! locomotion here turns those into a Rocketbox person's walk and standing
+//! locomotion here turns those into a resident's walk and standing
 //! loops the way the street's people are moved (`motion.rs`):
 //!
 //! * the walk: a 100STYLE style drawn per player for its pace (the fastest
@@ -49,7 +49,7 @@ pub struct RemoteInput {
     pub emote: Option<Family>,
     /// Changes each time an emote starts (a repeated one restarts).
     pub emote_count: u8,
-    /// The player's id (draws its style and idle loop) and look (index into `Meta::people_models`).
+    /// The player's id (draws its style and idle loop) and look (stable resident key).
     pub key: u32,
     pub look: usize,
     /// The world clock, seconds (standing loops' phase), and this frame's step.
@@ -100,7 +100,7 @@ impl RemoteBody {
         if meta.people_models.is_empty() {
             return None;
         }
-        let look = inp.look % meta.people_models.len();
+        let look = meta.resident_pool(inp.look)?;
         let mo = &meta.motion;
         let dt = inp.dt.max(0.0);
         // its pool person at the mean stature of its sex, times the trial's people scale

@@ -63,7 +63,7 @@ pub(super) struct Receiver {
     pub(super) submitted: std::sync::atomic::AtomicU32,
 }
 
-// The generated skin terminator adds a signed correction to the key,
+// The skin terminator adds a signed correction to the key,
 // bounded by the light actually present. A saturated channel scales the
 // existing light. The tear film and the station override mix in a second
 // source. Scale the subtracted terms and their replacements together.
@@ -76,7 +76,7 @@ fn ag_receiver_keep(k: vec3f) {
 }
 "#;
 
-fn source(people: &str, generated: bool) -> anyhow::Result<String> {
+fn source(people: &str) -> anyhow::Result<String> {
     // Reuse the opaque-agent hook so the generic lamp diffuse belongs to
     // precisely one path. The key, thin lobes and mapped local supplements
     // stay in ag_shade. Rail riders return before look_light, leaving the
@@ -120,14 +120,14 @@ fn source(people: &str, generated: bool) -> anyhow::Result<String> {
         let haze = "lit = mix(lit, iv_haze_of(iv, world.y).rgb, clamp(iv_h, 0.0, 0.72));";
         inject(haze, &format!("{haze}\n        fog = mix(fog, 1.0, clamp(iv_h, 0.0, 0.72));"))?;
     }
-    if generated {
-        inject("return lit + max(-0.24*lit, 0.83*redistributed);", r#"let change = 0.83 * redistributed;
-    ag_receiver_keep(select(vec3f(1.), vec3f(0.76), change < -0.24 * lit));
-    return lit + max(-0.24 * lit, change);"#)?;
-        inject("c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);",
-            r#"ag_receiver_keep(vec3f(1. - 0.30 * exposed * fresnel));
-        c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);"#)?;
-    }
+    let groom = "c = vec4f(mix(look.fog_color.xyz * lk_fog_out, c.rgb, keep), c.a);";
+    inject(groom, &format!("ag_receiver_keep(vec3f(keep));\n        {groom}"))?;
+    inject("return lit + max(-0.24*lit, 0.83*redistributed);", r#"let change = 0.83 * redistributed;
+ag_receiver_keep(select(vec3f(1.), vec3f(0.76), change < -0.24 * lit));
+return lit + max(-0.24 * lit, change);"#)?;
+    inject("c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);",
+        r#"ag_receiver_keep(vec3f(1. - 0.30 * exposed * fresnel));
+    c = vec4(mix(c.rgb, film, 0.30 * exposed * fresnel), c.a);"#)?;
     // The measured foot patch replaced the original ground lobe. Count
     // the signed change after clamping as part of the indirect light the
     // composite removes. A and B are both float16 on this path.
@@ -198,11 +198,11 @@ fn material_samples(src: &mut String) -> anyhow::Result<()> {
 }
 
 impl Receiver {
-    pub(super) fn build(pipes: &AgentPipes, people: &str, generated: bool, ranges: &Arc<Ranges>,
+    pub(super) fn build(pipes: &AgentPipes, people: &str, ranges: &Arc<Ranges>,
         facts: Option<super::by_kind::Facts>) -> Option<Self> {
         let d = &pipes.device;
         let build = crate::pipeline_threads::checked(d, || {
-            let shader = source(people, generated)?;
+            let shader = source(people)?;
             let module = crate::pipeline_threads::module(d, Some(super::draw_module_label()), &shader);
             let pipe = pipes.make_for_targets(&pipes.layout, &module, "agent-people-receiver",
                 "fs_rtg", false, &crate::rt_composite::receiver_targets());

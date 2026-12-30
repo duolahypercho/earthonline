@@ -1348,7 +1348,7 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
             let gold_graz = 0.80 + 0.42 * (1.0 - terr_ndv);
             let gold_bounce = look.key.xyz * vec3<f32>(0.132, 0.128, 0.056) * alb * (low_sun_pr * gold_graz * mix(0.64, 1.0, upper_k) / LK_PI);
             let far_keep = mix(1.0 - fade_far * 0.08, 1.0 - fade_far * 0.22, high_sun_pr);
-            trans = trans + (warm_floor + top_fill + gold_bounce) * (shade_w * far_keep);
+            trans = trans + (warm_floor + top_fill + gold_bounce) * (shade_w * far_keep) * select(1.0, 0.0, TRUE_SOURCES);
         }
         // 4. Overcast near-field SSAO & grazing-RPV canopy parity (`sun_contrast_pr == 0` ONLY):
         // compensates screen-space depth-bump AO and grazing RPV sky lift on mid-field terrain

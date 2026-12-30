@@ -121,7 +121,7 @@ fn di_cluster_cell(rel: vec3<f32>) -> vec2<u32> {
         return vec2<u32>(0u, 0u);
     }
     let vz = dot(rel, di.fwd.xyz);
-    if (vz < di.cluster.x || vz > di.cluster.y) {
+    if (vz <= 0.0 || vz > di.cluster.y) {
         return vec2<u32>(0u, 0u);
     }
     let vx = dot(rel, di.cam_right.xyz);

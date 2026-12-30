@@ -67,6 +67,7 @@ import codecs
 import errno
 import json
 import os
+import re
 import selectors
 import signal
 import subprocess
@@ -534,6 +535,32 @@ def first_panic(output: str) -> str:
     return (lines[-1].strip() if lines else "")[:300]
 
 
+def reported_panic(output: str) -> str:
+    """Give reviewers a source location and wgpu cause without changing the verdict."""
+    message = first_panic(output)
+    lines = output.splitlines()
+    for i, line in enumerate(lines):
+        if "panicked at" not in line:
+            continue
+        location = re.search(r"(eo-[\w-]+/(?:src|tests)/[\w./-]+\.rs:\d+:\d+):", line)
+        if message.endswith("Validation Error"):
+            # wgpu separates its reason from the headline with a blank line.
+            rest = iter(lines[i+1:])
+            next((l for l in rest if l.strip() == message), None)
+            first = next((l for l in rest if l.strip()), "")
+            if first.strip() == "Caused by:":
+                for detail in rest:
+                    if not detail.strip() or detail.startswith(("note:", "stack backtrace", "thread ")):
+                        break
+                    message += " " + detail.strip()
+                    if len(message) >= 400:
+                        break
+        if location:
+            message = f"{location.group(1)} {message}"
+        break
+    return message[:480]
+
+
 def check(runs: list[Run], expects: list[Expect], mine: set[tuple[str, str, str]], skipped: list[Binary]) -> tuple[list[str], list[str], dict]:
     """Problems (the run fails), notes, counts. `mine`: the lines this shard checks."""
     problems: list[str] = []
@@ -635,7 +662,7 @@ def summary_md(title, runs, skipped, problems, notes, counts, build_s, run_s, ex
         by_key = {e.key: e for e in expects}
         for t, r in known:
             e = by_key.get((r.binary.package, r.binary.target, t.name))
-            msg = first_panic(t.output).replace("|", "\\|")
+            msg = reported_panic(t.output).replace("|", "\\|")
             rec = (e.outcome + (f", alone: {t.alone or 'did not run'}" if e.outcome == "flaky" else "")) if e else "**no**"
             out.append(f"| {r.binary.key} `{t.name}` | {rec} | {msg} |")
         out.append("")
@@ -646,7 +673,7 @@ def run_record(r: Run) -> dict:
     return {"package": r.binary.package, "target": r.binary.target, "seconds": r.seconds, "exit_code": r.exit_code,
             "peak_mib": r.peak_mib, "threads": r.threads, "note": r.note,
             "tests": [{"name": t.name, "status": t.status, "seconds": t.seconds, "peak_mib": t.peak_mib, "oom_kills": t.oom_kills,
-                       "message": first_panic(t.output) if t.status != "ok" else "", "alone": t.alone} for t in r.tests]}
+                       "message": reported_panic(t.output) if t.status != "ok" else "", "alone": t.alone} for t in r.tests]}
 
 
 def write_times(reports: list[Path], path: Path) -> int:

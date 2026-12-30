@@ -33,7 +33,8 @@ const SURFACES: [f32; 3] = [0.8, 0.5, 0.2];
 /// `rw_room_light` has the same 1.4 m of wall round it).
 const SILL_M: f32 = 0.9;
 
-fn asked(args: &[String]) -> bool {
+/// A separate window request takes precedence over the surface preset.
+pub fn asked(args: &[String]) -> bool {
     let last = |names: [&str; 2]| args.iter().rev().find(|a| names.contains(&a.as_str())).map(|a| a == names[0]);
     last(SWITCHES).unwrap_or_else(|| last(crate::surface_optics::SWITCHES).unwrap_or(false))
 }
@@ -55,7 +56,8 @@ thread_local! {
     static HERE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-fn applies(f: &ShaderFeatures) -> bool {
+/// True when the traced pass can draw the reflected window layers.
+pub fn applies(f: &ShaderFeatures) -> bool {
     let windows = crate::rooms::real_windows() && crate::window_joinery::on();
     #[cfg(test)]
     let windows = windows || HERE.get().is_some(); // (a test process has no such switches)

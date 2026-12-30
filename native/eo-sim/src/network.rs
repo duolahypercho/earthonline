@@ -435,6 +435,11 @@ impl Lane {
         {
             return false;
         }
+        // no truck, bus or long vehicle on a crooked block, as signed on
+        // Lombard Street's (checked for long bodies only: it walks the way).
+        if length > crate::region::CROOKED_MAX_VEHICLE_M && crate::region::is_crooked(&self.highway, &self.pts) {
+            return false;
+        }
         self.role.allows_vehicle_kind(kind) && self.fits_vehicle(length, width)
     }
 

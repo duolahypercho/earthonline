@@ -724,4 +724,21 @@ fn geom_untextured_pbr(
 
     return out;
 }
+
+// (`--indoor-finish`) The same surface in a room: no rain runs there, nothing rusts, bleaches or
+// grows moss. Paint keeps its own colour and roughness, a little uneven as a hand lays it on (2.5 %
+// each way over some 0.6 m), and a tagged substrate keeps its scan's relief.
+fn geom_indoor_pbr(sn: vec3<f32>, albedo: vec3<f32>, rough: f32, metal: f32, ao: f32, world: vec3<f32>, fw: f32, dist: f32, scan: GeomScanDetail) -> GeomUntexturedOut {
+    var out = GeomUntexturedOut(sn, albedo, rough, metal, ao);
+    let keep = (1.0 - smoothstep(0.09, 0.38, fw)) * (1.0 - smoothstep(45.0, 115.0, dist));
+    out.albedo = albedo * (1.0 + (gp_noise3(world * 1.7 + vec3<f32>(11.2, 6.8, 3.1)) - 0.5) * 0.05 * keep);
+    let w = clamp(scan.weight, 0.0, 1.0) * (1.0 - smoothstep(45.0, 115.0, dist));
+    if (w > 0.005) {
+        let bent = normalize(sn + (scan.dn - sn * dot(scan.dn, sn)) * 0.74 * w);
+        out.n = select(sn, bent, all(bent == bent));
+        out.rough = clamp(rough + scan.drough * 0.28 * w, 0.18, 0.98);
+        out.ao = ao * mix(1.0, clamp(scan.ao, 0.48, 1.05), 0.78 * w);
+    }
+    return out;
+}
 // sf:end

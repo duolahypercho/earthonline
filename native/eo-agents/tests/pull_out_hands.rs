@@ -30,7 +30,9 @@ fn pull_out_drawn_hands_are_on_what_they_hold() {
         let handle = cabin.handle.map_or(Vec3::new(edge, seat.y + 0.43, seat.z), Vec3::from_array);
         DoorSpec { side, hinge: Vec3::new(x, y, z), handle, seat, roof_y: hi.y, half_width: hi.x.max(-lo.x), open_rad: 1.10 }
     };
-    let driver_model = *lib.meta.people_models.iter().find(|&&m| m != lib.meta.player_model).unwrap();
+    // A single-portrait installation shares a model between independent poses.
+    let driver_model = lib.meta.people_models.iter().copied()
+        .find(|&m| m != lib.meta.player_model).unwrap_or(lib.meta.player_model);
     let mut faults = Vec::new();
     for (body, resist) in [("sedan", Resist::GiveUp), ("sedan", Resist::HoldOn), ("sedan", Resist::FightBack), ("deliveryVan", Resist::GiveUp), ("deliveryVan", Resist::HoldOn)] {
         let car = spec(body);

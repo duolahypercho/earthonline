@@ -177,6 +177,32 @@ fn car_surfaces_compile_in_every_module() {
 }
 
 #[test]
+fn resident_roles_and_car_grain_share_the_mixed_pipeline() {
+    use crate::agents::{mixed_draw_source, with_npc_realism, with_npc_realism_test_lock};
+    use wgpu::naga::TypeInner;
+
+    // Play can assemble the mixed pipeline while both libraries are resident.
+    // Validate the vertex/fragment interface with the wear and damage streams
+    // attached. Check that specialization has not silently removed either input.
+    for (roles, grain) in [(true, true), (false, true), (true, false), (false, false)] {
+        let src = with_npc_realism_test_lock(|| with_npc_realism(roles, || {
+            crate::car_surfaces::with_car_surfaces(grain, || with_car_look(true, true, || {
+                with(ALL, || mixed_draw_source(features(true), true, true, true, true))
+            }))
+        }));
+        let m = check(&format!("resident roles {roles}, car grain {grain}"), &src);
+        let vertex = m.entry_points.iter().find(|v| v.name == "agent_vs").unwrap();
+        let output = vertex.function.result.as_ref().unwrap();
+        let TypeInner::Struct { members, .. } = &m.types[output.ty].inner else {
+            panic!("missing agent vertex outputs");
+        };
+        let has = |name| members.iter().any(|field| field.name.as_deref() == Some(name) && field.binding.is_some());
+        assert_eq!(has("person_role"), roles);
+        assert_eq!(has("sf_rest"), grain);
+    }
+}
+
+#[test]
 fn the_car_look_switches_compile_in_every_module() {
     every_module("records");
 }

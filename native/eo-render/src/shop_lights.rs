@@ -39,6 +39,10 @@ pub const DOWN_TILT: f64 = 0.18;
 pub const FLOOR_LUX: f64 = 0.6;
 /// The ranges the lights are kept within (m).
 pub const RANGE_M: [f64; 2] = [5.0, 18.0];
+/// (`--city-lights`) The most one shop light gives: 200 lux at 2 m (window
+/// frontage on the pavement reads 50-200 lux), and where it ends.
+pub const SHOP_CANDELA_MAX: f64 = 800.0;
+pub const SHOP_RANGE_MAX_M: f64 = 14.0;
 /// The lights are gathered within this far of the eye (m), by level: 1 the
 /// near street (a block and a half each way), 2 the clusters' whole reach.
 pub const REACH_M: [f64; 2] = [160.0, 300.0];
@@ -223,6 +227,39 @@ pub fn lights_of(bay: &Bay, key: u32, level: u8) -> Vec<GpuShopLight> {
     lights_of_front(bay, key, level, false)
 }
 
+/// (`--city-lights`) The most a sign's or shop's light may carry of one channel
+/// over its luminance: past it a coat or a pavement reads as one solid tint.
+const SPILL_PEAK: f64 = 1.9;
+
+/// (`--city-lights`) The light a coloured sign or front throws, at unit
+/// luminance: its own hue, softened with the white of the tube's glass, the
+/// shop behind and the wall round it (INFERRED), no channel over `SPILL_PEAK`.
+fn soft_spill(colour: [f64; 3]) -> [f64; 3] {
+    let unit = |c: [f64; 3]| {
+        let l = (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).max(1e-6);
+        c.map(|v| v / l)
+    };
+    let c = unit(colour).map(|v| 0.7 * v + 0.3);
+    let peak = c.iter().copied().fold(0.0, f64::max);
+    if peak <= SPILL_PEAK {
+        return unit(c);
+    }
+    // toward white (1, 1, 1: luminance 1) until the peak is the cap
+    let k = (SPILL_PEAK - 1.0) / (peak - 1.0);
+    unit(c).map(|v| 1.0 + (v - 1.0) * k)
+}
+
+/// (`--city-lights`) A quarter of the fronts light in a colour of their own: red,
+/// green, blue, amber or white.
+fn front_accent(key: u32, base: [f64; 3]) -> [f64; 3] {
+    let h = key.wrapping_mul(2246822519) >> 8;
+    if h % 4 != 0 {
+        return base;
+    }
+    let tints = [[1.0, 0.16, 0.08], [0.2, 1.0, 0.4], [0.18, 0.34, 1.0], [1.0, 0.56, 0.16], [0.9, 0.95, 1.0]];
+    tints[(h / 4 % 5) as usize]
+}
+
 /// Trade-diverse night sidewalk spill tint at unit luminance (`0.2126 R + 0.7152 G + 0.0722 B == 1.0`),
 /// enabled when high-detail buildings are active so SF night corridors show warm amber cafes/diners,
 /// cool white/cyan pharmacies & markets, and colorful bars/boutiques spilling onto sidewalks.
@@ -289,22 +326,44 @@ fn trade_spill_colour(kind: ShopKind, key: u32, base: [f64; 3]) -> [f64; 3] {
 /// `lights_of`, (stage N2) for a front the facade clutter boards up when
 /// `boarded`: placed (so every bay keeps its lights) but never lit.
 pub fn lights_of_front(bay: &Bay, key: u32, level: u8, boarded: bool) -> Vec<GpuShopLight> {
+    pane_lights(bay, key, level, boarded, crate::true_sources::on())
+}
+
+/// `truth` (`--true-sources`): the window is its own pane, as a source. Its
+/// pieces are no wider than it is high (the shader takes each as a disc of its
+/// area, sky_light.wgsl `sky_bay_factor`), stand at the glass, face straight
+/// out, and give luminance times area with no cap.
+fn pane_lights(bay: &Bay, key: u32, level: u8, boarded: bool, truth: bool) -> Vec<GpuShopLight> {
     let h = if boarded { shops::Hours { open: 0.0, span: 0.0, security: 0.0 } } else { shops::hours(bay.kind, key) };
-    let col = trade_spill_colour(bay.kind, key, shops::colour(bay.kind, key));
+    let mut col = trade_spill_colour(bay.kind, key, shops::colour(bay.kind, key));
+    if crate::far_wear::city_lights() {
+        col = soft_spill(front_accent(key, col));
+    }
+    if shops::signs_lit() {
+        col = shops::sign_colour(bay.kind, key);
+    }
     let lum = shops::luminance(bay.kind, key);
     let n = if level >= 2 { ((bay.width / BAY_SPLIT_M).ceil() as usize).max(2) } else { 1 };
+    let n = if truth { n.max((bay.width / bay.height).ceil() as usize) } else { n };
     let area = bay.width * bay.height / n as f64;
-    let candela = lum * area;
-    let range = shops::reach_m(candela, FLOOR_LUX).clamp(RANGE_M[0], RANGE_M[1]);
+    let mut candela = lum * area;
+    let mut range = shops::reach_m(candela, FLOOR_LUX).clamp(RANGE_M[0], RANGE_M[1]);
+    if crate::far_wear::city_lights() && !truth {
+        // (`--city-lights`) a window, not a flood: at most 200 lux 2 m in front of
+        // it, nothing past 14 m
+        candela = candela.min(SHOP_CANDELA_MAX);
+        range = range.min(SHOP_RANGE_MAX_M);
+    }
     let [nx, nz] = bay.normal;
     let len = nx.hypot(nz).max(1e-9);
     let (nx, nz) = (nx / len, nz / len);
     let (tx, tz) = (-nz, nx);
-    let (c, s) = (DOWN_TILT.cos(), DOWN_TILT.sin());
+    let (tilt, setback) = if truth { (0.0, 0.0) } else { (DOWN_TILT, SETBACK_M) };
+    let (c, s) = (tilt.cos(), tilt.sin());
     (0..n)
         .map(|k| {
             let along = (k as f64 + 0.5) / n as f64 - 0.5;
-            let p = [bay.centre[0] + tx * along * bay.width - nx * SETBACK_M, bay.centre[1], bay.centre[2] + tz * along * bay.width - nz * SETBACK_M];
+            let p = [bay.centre[0] + tx * along * bay.width - nx * setback, bay.centre[1], bay.centre[2] + tz * along * bay.width - nz * setback];
             GpuShopLight {
                 pos: p.map(|v| v as f32),
                 range: range as f32,
@@ -335,7 +394,12 @@ pub fn sign_lights_of(records: &[eo_kit::clutter::SignLightRecord], base_y: f64,
         }
         let raw = rec.color_rgb;
         let lum = (0.2126 * raw[0] + 0.7152 * raw[1] + 0.0722 * raw[2]).max(0.18);
-        let colour = [raw[0] / lum, raw[1] / lum, raw[2] / lum];
+        let mut colour = [raw[0] / lum, raw[1] / lum, raw[2] / lum];
+        let signs_lit = shops::signs_lit();
+        let city = crate::far_wear::city_lights() && !signs_lit;
+        if city {
+            colour = soft_spill([f64::from(colour[0]), f64::from(colour[1]), f64::from(colour[2])]).map(|v| v as _);
+        }
         let area_raw = (rec.size[0] as f64 * rec.size[1] as f64).max(0.12);
         let (area, candela, range, gpu_kind) = match rec.kind {
             SignLightKind::NeonBlade => {
@@ -365,6 +429,18 @@ pub fn sign_lights_of(records: &[eo_kit::clutter::SignLightRecord], base_y: f64,
         };
         let key = building_key.wrapping_mul(2654435761) ^ rec.schedule_hash;
         let h01 = ((key >> 8) & 0xffff) as f64 / 65535.0;
+        // (`--city-lights`) a street sign's light is a small one and gone within a few metres
+        let (candela, range) = if city { (candela * 0.6, range.min(6.0)) } else { (candela, range) };
+        // (`--shop-signs-lit`) the sign's own light: its luminance over its face
+        // (a neon sign's tubes cover some 15 % of the board)
+        let (candela, range) = if signs_lit {
+            let neon = gpu_kind == SIGN_NEON_GPU_KIND;
+            let [lo, hi] = if neon { shops::NEON_CD_M2 } else { shops::BOX_SIGN_CD_M2 };
+            let cd = (lo + (hi - lo) * h01) * area * if neon { 0.15 } else { 1.0 };
+            (cd, (cd / FLOOR_LUX).sqrt().clamp(3.0, 12.0))
+        } else {
+            (candela, range)
+        };
         // Lively SF evening/night hours (most bars/diners/neon signs open past 22:00-02:00, ~18% 24h, ~12% early close).
         let (open, span, security) = if matches!(rec.kind, SignLightKind::Lightbox) {
             if h01 < 0.15 {
@@ -417,6 +493,47 @@ pub fn sign_lights_of(records: &[eo_kit::clutter::SignLightRecord], base_y: f64,
 pub fn build(kc: &KitCity, set: &KitSet, level: u8, threads: usize) -> (Vec<GpuShopLight>, ShopStats) {
     let (lights, _, st) = build_with_fronts(kc, set, level, threads);
     (lights, st)
+}
+
+/// (`--porch-lamps`) The lamps by the doors of the households that leave one on
+/// (window_lit.rs `porch_lamp_on`), under the plan's porch lanterns: a 2700 K
+/// bulb of about 50 cd (a 60 W lamp's equivalent, INFERRED) shining down on the
+/// steps, from dusk to 07:00, in the shop lamps' list.
+fn porch_lamps(kc: &KitCity, set: &KitSet, b: u32) -> Vec<GpuShopLight> {
+    let rec = &kc.records[b as usize];
+    let group = set.building_group.get(b as usize).copied().unwrap_or(NO_GROUP);
+    if group == NO_GROUP || !crate::window_lit::porch_lamp_on(group) {
+        return vec![];
+    }
+    if !eo_kit::pipeline::classify_loaded(rec).is_some_and(|c| c.archetype == eo_kit::classify::EDWARDIAN_FLATS && !c.has_retail_ground) {
+        return vec![];
+    }
+    let Some(planned) = eo_kit::pipeline::plan_building(rec, &kc.world, b, 0.0) else { return vec![] };
+    let base = set.base_y[b as usize] as f64;
+    let mut at: Vec<(Option<usize>, [f64; 3], [f64; 2])> = vec![];
+    for p in planned.plan.parts.iter().filter(|p| p.kind == "porch-lantern") {
+        let (x, z) = p.basis.at(0.5 * (p.s0 + p.s1), 0.5 * (p.w0 + p.w1));
+        let y = base + p.y0 - 0.05;
+        // one lamp a porch: the lantern's lowest part
+        match at.iter_mut().find(|(e, q, _)| *e == p.edge && (q[0] - x).hypot(q[2] - z) < 0.5) {
+            Some(l) => l.1[1] = l.1[1].min(y),
+            None => at.push((p.edge, [x, y, z], p.basis.n)),
+        }
+    }
+    at.into_iter()
+        .map(|(_, q, n)| GpuShopLight {
+            pos: q.map(|v| v as f32),
+            range: 9.0,
+            colour: [1.45, 0.90, 0.45],
+            candela: 50.0,
+            dir: [(0.3 * n[0]) as f32, -0.95, (0.3 * n[1]) as f32],
+            area: 0.02,
+            open: 17.0,
+            span: 14.0,
+            security: 0.0,
+            kind: ShopKind::Retail as u32,
+        })
+        .collect()
 }
 
 /// `build`, and (stage N2) every shop's front for the rooms shader
@@ -522,6 +639,11 @@ fn build_with_fronts_inner(kc: &KitCity, set: &KitSet, level: u8, neon: bool, th
     }
     st.neon_lights = neon_all.len();
     lights.extend(neon_all);
+    if level > 0 && crate::window_lit::porch_lamps() {
+        for &b in &candidates {
+            lights.extend(porch_lamps(kc, set, b));
+        }
+    }
     let fronts = if level > 0 { fronts_of(&all, |b| set.building_group[b as usize]) } else { vec![] };
     st.with_bays = buildings.len();
     st.shops = shops_seen.len();
@@ -828,6 +950,9 @@ pub(crate) fn set_census(st: ShopStats) {
 pub const INTERIOR_TUBE_Z_KIND: u32 = 0x8001;
 pub const INTERIOR_TUBE_X_KIND: u32 = 0x8002;
 pub const INTERIOR_TUBE_Y_KIND: u32 = 0x8003;
+/// A lamp in an opaque shade, open below: a cone about its aim (full within 53 degrees, none past
+/// 90), nothing through the shade.
+pub const INTERIOR_SHADE_KIND: u32 = 0x8004;
 /// High flag bit OR'd into `GpuShopLight::kind` to promote a key interior practical to a
 /// cached shadow-map tile (`interior_volumes::INTERIOR_SHADOW_FLAG`, `light_shadow.wgsl::ls_is_lamp`).
 pub use crate::interior_volumes::{INTERIOR_SHADOW_FLAG, INTERIOR_SHADOW_LIGHT_KIND};
@@ -891,7 +1016,7 @@ pub(crate) fn gathers_interior(l: &GpuShopLight, source_lighting: bool) -> bool 
         // Mirror lights_shops and lt_powered. Direction sets the emission
         // lobe. Only the optional atlas bit may accompany a tube tag.
         return l.span >= 24.0
-            && matches!(l.kind & !INTERIOR_SHADOW_FLAG, INTERIOR_TUBE_X_KIND | INTERIOR_TUBE_Y_KIND | INTERIOR_TUBE_Z_KIND)
+            && matches!(l.kind & !INTERIOR_SHADOW_FLAG, INTERIOR_TUBE_X_KIND | INTERIOR_TUBE_Y_KIND | INTERIOR_TUBE_Z_KIND | INTERIOR_SHADE_KIND)
             && l.candela > 0.0 && l.range > 0.0 && l.colour.iter().any(|&v| v > 0.0);
     }
     l.span >= 24.0 && l.dir[1] < -0.5 && l.kind != crate::garage_lights::ENTRY_KIND && l.kind != crate::garage_lights::DECK_ENTRY_KIND
@@ -978,7 +1103,7 @@ pub fn room_adapt(lum: f64) -> f64 {
 pub fn rooms_wgsl() -> String {
     format!(
         "\n// generated by shop_lights.rs rooms_wgsl\nconst SR_HEADING_STEPS: f32 = {HEADING_STEPS:.1};\nconst SR_FACING: f32 = {FRONT_FACING:.4};\nconst SR_PLANE: f32 = {FRONT_PLANE_M:.4};\nconst SR_GAIN: f32 = {ROOM_GAIN:.4};\nconst SR_FIXTURE: f32 = {ROOM_FIXTURE:.4};\nconst SR_COOLER: f32 = {ROOM_COOLER:.4};\nconst SR_GLINT: f32 = {ROOM_GLINT:.4};\nconst SR_KITCHEN: f32 = {ROOM_KITCHEN:.4};\nconst SR_STRIP: f32 = {ROOM_STRIP:.4};\nconst SR_CASE_GLOW: f32 = {ROOM_CASE_GLOW:.4};\nconst SR_PENDANT: f32 = {ROOM_PENDANT:.4};\nconst SR_BACK_FALL: f32 = {ROOM_BACK_FALL:.4};\nconst SR_DETAIL_M: f32 = {ROOM_DETAIL_M:.1};\nconst SR_ADAPT_REF: f32 = {ROOM_ADAPT_REF:.1};\nconst SR_ADAPT_POWER: f32 = {ROOM_ADAPT_POWER:.4};\n{}",
-        crate::wgsl!("shop_rooms.wgsl")
+        crate::true_sources_rooms::shop_rooms(crate::wgsl!("shop_rooms.wgsl").to_string())
     )
 }
 
@@ -1104,7 +1229,7 @@ mod tests {
     #[test]
     fn the_interior_tube_kinds_are_the_gathers() {
         let src = crate::wgsl!("sky_lights.wgsl");
-        for (name, v) in [("SHOP_INT_TUBE_Z", super::INTERIOR_TUBE_Z_KIND), ("SHOP_INT_TUBE_X", super::INTERIOR_TUBE_X_KIND), ("SHOP_INT_TUBE_Y", super::INTERIOR_TUBE_Y_KIND)] {
+        for (name, v) in [("SHOP_INT_TUBE_Z", super::INTERIOR_TUBE_Z_KIND), ("SHOP_INT_TUBE_X", super::INTERIOR_TUBE_X_KIND), ("SHOP_INT_TUBE_Y", super::INTERIOR_TUBE_Y_KIND), ("SHOP_INT_SHADE", super::INTERIOR_SHADE_KIND)] {
             assert!(src.contains(&format!("const {name}: u32 = {v}u;")), "{name}");
         }
         assert!(src.contains("lt_shops[i].span >= 24.0 && lt_shops[i].dir.y < -0.5"));
@@ -1125,6 +1250,57 @@ mod tests {
 
     fn bay(kind: ShopKind, width: f64) -> Bay {
         Bay { building: 1, tenancy: 0, centre: [10.0, 1.8, 5.0], normal: [0.0, 1.0], width, height: 2.4, kind, edge: 0, span: [8.5, 8.5 + width], floor: 0.2, fit: Fit::Racks, goods: 0 }
+    }
+
+    /// (`--true-sources`) A 6 x 2.5 m front at 300 cd/m2: the pieces' disc
+    /// factors (a port of sky_light.wgsl `sky_bay_factor` and its cluster
+    /// window) give the pavement 2 m in front the analytic rectangle's lux.
+    #[test]
+    fn a_true_shop_front_lights_the_pavement_as_its_rectangle_does() {
+        let (w, h, sill, lum) = (6.0f64, 2.5f64, 0.4f64, 300.0f64);
+        let mut b = bay(ShopKind::Retail, w);
+        (b.centre, b.height) = ([0.0, sill + 0.5 * h, 0.0], h);
+        let at = [0.0, 0.0, 2.0];
+        // Lambert's polygon formula, receiver normal +y
+        let v = [[-0.5 * w, sill], [0.5 * w, sill], [0.5 * w, sill + h], [-0.5 * w, sill + h]].map(|[x, y]| {
+            let d: [f64; 3] = [x - at[0], y - at[1], -at[2]];
+            let l = d.iter().map(|a| a * a).sum::<f64>().sqrt();
+            d.map(|a| a / l)
+        });
+        let mut sum = 0.0;
+        for i in 0..4 {
+            let (a, c) = (v[i], v[(i + 1) % 4]);
+            let cr = [a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]];
+            let s = cr.iter().map(|a| a * a).sum::<f64>().sqrt();
+            let dot: f64 = (0..3).map(|k| a[k] * c[k]).sum();
+            sum += s.atan2(dot) * cr[1] / s;
+        }
+        let exact = 0.5 * lum * sum.abs();
+        for level in [1, 2] {
+            let lights = pane_lights(&b, shops::shop_key("b1", 0), level, false, true);
+            let got: f64 = lights
+                .iter()
+                .map(|l| {
+                    let d: [f64; 3] = std::array::from_fn(|k| l.pos[k] as f64 - at[k]);
+                    let axis: [f64; 3] = l.dir.map(|a| a as f64);
+                    let r2 = l.area as f64 / std::f64::consts::PI;
+                    let hh = -(0..3).map(|k| d[k] * axis[k]).sum::<f64>();
+                    let d2: f64 = d.iter().map(|a| a * a).sum();
+                    let k = d2 - r2;
+                    let q = (k * k + 4.0 * hh * hh * r2).sqrt();
+                    let axial = if k >= 0.0 { 2.0 * hh * hh * r2 / (q * (q + k)) } else { 0.5 * (1.0 - k / q) };
+                    let radial = 2.0 * hh * r2 / (q * (q + d2 + r2));
+                    let f = radial * (d[1] + hh * axis[1]) - axial * axis[1];
+                    let window = (1.0 - (d2 / (l.range as f64).powi(2)).powi(2)).max(0.0).powi(2);
+                    let cd = lum * l.area as f64; // the light's own luminance is candela / area
+                    cd * f.clamp(0.0, 1.0) * window / r2
+                })
+                .sum();
+            println!("level {level}: {} pieces, {got:.1} lux, rectangle {exact:.1} lux", lights.len());
+            assert!((got / exact - 1.0).abs() < 0.1, "level {level}: {got} against {exact}");
+            let own = shops::luminance(ShopKind::Retail, shops::shop_key("b1", 0));
+            assert!(lights.iter().all(|l| (l.candela as f64 / l.area as f64 / own - 1.0).abs() < 1e-5));
+        }
     }
 
     /// A window's lights stand behind its glass across it, aimed out and
@@ -1233,5 +1409,22 @@ mod tests {
         let rooms = crate::wgsl!("rooms.wgsl");
         assert!(rooms.contains("wx_vacant = select(0.0, 1.0, front.found && front.vacant);") && rooms.contains("rm_w5.z = wx_vacant;"));
         assert!(rooms_wgsl().contains("fn sr_front(") && rooms_wgsl().contains(&format!("const SR_PLANE: f32 = {FRONT_PLANE_M:.4};")));
+    }
+}
+
+#[cfg(test)]
+mod soft_spill_tests {
+    use super::{SPILL_PEAK, soft_spill};
+
+    #[test]
+    fn a_signs_light_keeps_its_hue_and_never_turns_one_channel_solid() {
+        let lum = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for raw in [[1.0, 0.0, 0.6], [0.0, 0.2, 1.0], [1.0, 0.08, 0.0], [0.1, 1.0, 0.3], [1.0, 1.0, 1.0]] {
+            let c = soft_spill(raw);
+            assert!((lum(c) - 1.0).abs() < 1e-6, "{raw:?} {c:?}");
+            assert!(c.iter().all(|v| *v > 0.0 && *v <= SPILL_PEAK + 1e-6), "{raw:?} {c:?}");
+        }
+        let magenta = soft_spill([1.0, 0.0, 0.6]);
+        assert!(magenta[0] > magenta[1] && magenta[2] > magenta[1]);
     }
 }

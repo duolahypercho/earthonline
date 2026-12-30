@@ -25,26 +25,31 @@ fn skinned_positions(ctx: &GpuContext, r: &Renderer, count: u32) -> Vec<Vec3> {
 }
 
 fn fitted_library() -> Option<Library> {
+    fitted_library_with_profile(false)
+}
+
+fn fitted_library_with_profile(profile_enabled: bool) -> Option<Library> {
     let Some(profile) = std::env::var_os("EO_METAHUMAN_FIT") else {
         eprintln!("skipping optional fitted hero GPU test without EO_METAHUMAN_FIT and EO_METAHUMAN_ACTOR");
         return None;
     };
     let actor = std::env::var_os("EO_METAHUMAN_ACTOR").expect("supply the matching fitted actor pack");
     let root = eo_data::DataPaths::discover().unwrap().repo_root;
-    let mut base = Library::load_opts(
+    let base = Library::load_opts(
         &root,
         Some(&eo_assets::default_cache_dir()),
         &PeopleSource::Off,
         CookOptions {
-            generate_outfits: true,
             vehicle_poses: true,
-            human_body: eo_agents::humans::BodyStyle::Fitted,
             ..Default::default()
         },
     )
     .unwrap();
-    base.generator = Some(eo_agents::wardrobe::Generator::new(42));
-    Some(base.with_metahuman_fit(Path::new(&actor), Path::new(&profile)).unwrap())
+    if profile_enabled {
+        Some(base.with_local_portrait(Path::new(&actor), Some(Path::new(&profile)), true).unwrap())
+    } else {
+        Some(base.with_metahuman_fit(Path::new(&actor), Path::new(&profile)).unwrap())
+    }
 }
 
 #[test]
@@ -108,7 +113,6 @@ fn exercise(ctx: &GpuContext, lib: &Library, opts: LookOptions) {
             cold_fog: 0.,
             rain_wetness: 0.,
             wind_world: Vec3::ZERO,
-            dna: None,
             emit_strands: false,
             pose_override: None,
         };
@@ -362,7 +366,7 @@ fn fitted_portrait_pose(
     let request = LiveHeroRequest {
         citizen_key: 7, agent_index: 0, agent: &a, rich: None, region_origin: [0.; 2],
         dist_to_cam: 1.25, seated_wheel_local: None, seated_steer_rad: 0., ev100: 10.,
-        cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO, dna: None,
+        cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO,
         emit_strands: true, pose_override: None,
     };
     let (mut frame, _) = LivePosePool::new(1).evaluate(lib, &[request], 0., |_, _| 0.);
@@ -496,6 +500,368 @@ fn fitted_skin_query_measures_only_the_candidate_with_the_current_camera() {
             assert_eq!(receipt["skin_visible"], !blocked, "{receipt}, draws {draws}");
         }
     }));
+}
+
+/// Change only the lens between uploads. The same live subject must keep
+/// moving its mouth and keep the same foot contacts through both switches.
+#[test]
+fn portrait_detail_preserves_pose_and_speech_across_a_lens_change() {
+    let Some(lib) = fitted_library_with_profile(true) else {
+        return;
+    };
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    let mesh = lib
+        .meta
+        .hero_models
+        .iter()
+        .find(|m| m.model == cast.models[0])
+        .unwrap();
+    let model = lib.models[mesh.model as usize];
+    let near = cast.portrait_mesh.expect("live head mesh");
+    assert!(!model.meshes.contains(&near));
+    assert!(cast.speech_rig);
+    assert_eq!(
+        cast.eye_overlay(near).len(),
+        cast.eye_overlay(model.meshes[0]).len()
+    );
+    let ctx = ctx();
+    let opts = LookOptions {
+        ao: false,
+        ..Default::default()
+    };
+    let features = HeroPeopleFeatures {
+        people_portrait: true,
+        live_pose: true,
+        hd_head: true,
+        morphs: true,
+        eyes: true,
+        eye_chart: true,
+        hair_hq: true,
+        strand_hair: true,
+        strand_depth_order: true,
+        inset_shadows: true,
+        sss: true,
+        ..HeroPeopleFeatures::NONE
+    };
+    let shaders = ShaderFeatures {
+        npc_hero: true,
+        ..ShaderFeatures::of(&opts, false, false, false)
+    };
+    with_shader_features(shaders, || {
+        with_hero_features(features, || {
+            let mut r = renderer(&ctx, &lib);
+            r.look.set_options(
+                &ctx.device,
+                LookOptions {
+                    sky: r.look.options.sky,
+                    ..opts
+                },
+            );
+            r.look.set_time_of_day(10.);
+            let agents = r.agents.get().unwrap();
+            assert_eq!(agents.compact_pipeline_reason(), None);
+            let hero = agents.hero().unwrap();
+            assert!(hero.strands().unwrap().bytes() < 7 * 1024 * 1024);
+            let (a, mut frame, mut cam, _) = fitted_portrait_pose(&lib, &r, mesh);
+            let mut first = None;
+            let mut contact = None;
+            for (fov, cheaper, sweat) in [(14., false, 0.), (52., true, 1.), (14., false, 1. / 15.)] {
+                eo_render::people_hero::pack_hero_realism(
+                    &mut frame.instances[0], sweat, cheaper, Some(0.25),
+                );
+                cam.fov_y_deg = fov;
+                hero.set_selection_camera(&cam);
+                if first.is_some() {
+                    assert!(hero.selection_changed(&frame.instances));
+                }
+                let mut neutral = Vec::new();
+                for w in [0., 1., 0.] {
+                    frame.morph_weights[eo_agents::morphs::VI_AA] = w;
+                    assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
+                    assert!(!hero.selection_changed(&frame.instances));
+                    let (slot, active) = hero.uploaded_portrait(mesh.model, mesh.base_vertex).unwrap();
+                    assert_eq!(active.mesh_slice[0] != mesh.base_vertex, cheaper);
+                    assert_eq!(active.rig_info, frame.instances[0].rig_info);
+                    assert!(hero.uploaded_portrait(u32::MAX, mesh.base_vertex).is_none());
+                    let (_, query) = hero.sample_portrait_skin(mesh.model, mesh.base_vertex, || {
+                        portrait(&ctx, &r, &cam)
+                    });
+                    let receipt = query.unwrap().read(&ctx).unwrap();
+                    assert_eq!(receipt["slot"], slot);
+                    assert_eq!(receipt["skin_visible"], true);
+                    let status = hero.portrait_draws();
+                    let row = &status[0];
+                    assert_eq!(row["model"], mesh.model);
+                    assert_eq!(row["complete_pose"], true);
+                    assert_eq!(row["pose_status"], "complete");
+                    assert_eq!(row["speech_rig"], true);
+                    assert_eq!(row["reduced_live_mesh"], cheaper);
+                    assert_eq!(row["encoded"]["measured_scalp"], !cheaper);
+                    assert!(row["encoded"]["opaque_eye_indices"].as_u64().unwrap() > 0);
+                    let count = row["mesh_slice"][1].as_u64().unwrap() as u32;
+                    assert_eq!(count < mesh.vertex_count, cheaper);
+                    let fibres = row["scheduled_strands"].as_u64().unwrap();
+                    assert_eq!(fibres == 0, cheaper);
+                    assert!(fibres <= 4_608);
+                    let feet = &row["pose_upload"]["foot_relative"];
+                    assert!(!feet.is_null());
+                    assert_eq!(contact.get_or_insert_with(|| feet.clone()), feet);
+                    let current = skinned_positions(&ctx, &r, count);
+                    assert!(current.iter().all(|p| p.is_finite()));
+                    if neutral.is_empty() {
+                        if !cheaper {
+                            assert_eq!(*first.get_or_insert_with(|| current.clone()), current);
+                        }
+                        neutral = current;
+                    } else if w == 0. {
+                        assert_eq!(current, neutral);
+                    } else {
+                        let moved = current
+                            .iter()
+                            .zip(&neutral)
+                            .filter(|(a, b)| a.distance(**b) > 0.001)
+                            .count();
+                        assert!(moved > 20, "speech failed on {count} vertices");
+                    }
+                }
+            }
+            // A frozen actor must respond to a scoped material edit even when
+            // the camera, pose and selected mesh stay exactly the same.
+            let pigment = |amount: f32| {
+                hero.set_portrait_view(&cam, Some(amount));
+                hero.set_selection_camera(&cam);
+                assert!(hero.selection_changed(&frame.instances));
+                assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
+                assert!(!hero.selection_changed(&frame.instances));
+                let image = portrait(&ctx, &r, &cam);
+                let (_, active) = hero.uploaded_portrait(mesh.model, mesh.base_vertex).unwrap();
+                assert_eq!(active.rig_info, frame.instances[0].rig_info);
+                assert_eq!(hero.portrait_draws()[0]["lip_tint"], amount);
+                image
+            };
+            let clean = portrait(&ctx, &r, &cam);
+            let tinted = pigment(1.);
+            let cleared = pigment(0.);
+            let affected = clean.rgba.iter().enumerate().filter(|(i, base)| {
+                let distance = |img: &Portrait| (0..3)
+                    .map(|c| i32::from(base[c].abs_diff(img.rgba[*i][c])))
+                    .sum::<i32>();
+                distance(&tinted) > distance(&cleared) + 6
+            }).count();
+            assert!(affected > 5 && affected < clean.rgba.len() / 20, "tinted {affected} pixels");
+            // A rigid 60-degree knee flexion should keep the patella from
+            // shrinking into the joint when blending calf and thigh weights.
+            use eo_agents::pose_pool::{J_L_CALF, J_R_CALF};
+            for calf in [J_L_CALF, J_R_CALF] {
+                let centre = Vec3::from(cast.actor_bind(mesh.model).unwrap()[calf]);
+                let flex = Quat::from_rotation_x(60f32.to_radians());
+                for (j, rows) in frame.live_bones.chunks_exact_mut(3).enumerate() {
+                    let q = if (calf..=calf + 2).contains(&j) {
+                        flex
+                    } else {
+                        Quat::IDENTITY
+                    };
+                    let rot = glam::Mat3::from_quat(q).transpose();
+                    let shift = centre - q * centre;
+                    for (i, row) in rows.iter_mut().enumerate() {
+                        *row = rot.col(i).extend(shift[i]).to_array();
+                    }
+                }
+                for fov in [14., 52.] {
+                    cam.fov_y_deg = fov;
+                    hero.set_selection_camera(&cam);
+                    assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
+                    let _ = portrait(&ctx, &r, &cam);
+                    let status = hero.portrait_draws();
+                    let slice = &status[0]["mesh_slice"];
+                    let base = slice[0].as_u64().unwrap() as usize;
+                    let count = slice[1].as_u64().unwrap() as u32;
+                    let actual = skinned_positions(&ctx, &r, count);
+                    let mut samples = 0;
+                    let mut linear_loss = 0.;
+                    let mut fitted_loss = 0.;
+                    for (i, p) in actual.iter().enumerate() {
+                        let at = base + i;
+                        let v = &lib.vertices[at];
+                        if lib.hero_extra[at].attrs[3] != 0x52 {
+                            continue;
+                        }
+                        let weight = |j: usize| {
+                            v.joints
+                                .iter()
+                                .position(|&k| k as usize == j)
+                                .map_or(0., |i| v.weights[i] as f32 / 255.)
+                        };
+                        let w = weight(calf);
+                        if !(0.2..=0.8).contains(&w) || weight(calf - 1) + w < 0.999 {
+                            continue;
+                        }
+                        let ray = Vec3::from(v.pos) - centre;
+                        if ray.y.abs() > 0.025 || ray.z <= 0.02 {
+                            continue;
+                        }
+                        let linear = ray.lerp(flex * ray, w);
+                        let placed = Quat::from_array(a.rot).inverse() * *p - centre;
+                        linear_loss += (linear.length() - ray.length()).abs();
+                        fitted_loss += (placed.length() - ray.length()).abs();
+                        samples += 1;
+                    }
+                    assert!(samples > 10, "missing knee samples");
+                    assert!(
+                        fitted_loss < linear_loss * 0.5,
+                        "{samples} anterior knee points: fitted error {fitted_loss}, linear {linear_loss}"
+                    );
+                }
+            }
+        })
+    });
+}
+
+#[test]
+fn portrait_sky_fill_does_not_draw_lamp_streaks_on_unlit_hair() {
+    let Some(lib) = fitted_library_with_profile(true) else {
+        return;
+    };
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    let mesh = lib
+        .meta
+        .hero_models
+        .iter()
+        .find(|m| m.model == cast.models[0])
+        .unwrap();
+    let ctx = ctx();
+    let sky = eo_render::sky::SkyOptions {
+        lights: true,
+        atmosphere: true,
+        ev100: true,
+        filmic: true,
+        ..eo_render::sky::SkyOptions::off()
+    };
+    let opts = LookOptions {
+        sky,
+        physical_materials: true,
+        ao: false,
+        ..Default::default()
+    };
+    let features = HeroPeopleFeatures {
+        people_portrait: true,
+        live_pose: true,
+        hd_head: true,
+        morphs: true,
+        eyes: true,
+        eye_chart: true,
+        hair_hq: true,
+        strand_hair: true,
+        strand_depth_order: true,
+        inset_shadows: true,
+        sss: true,
+        ..HeroPeopleFeatures::NONE
+    };
+    let shaders = ShaderFeatures {
+        npc_hero: true,
+        ..ShaderFeatures::of(&opts, false, false, false)
+    };
+    with_shader_features(shaders, || {
+        with_hero_features(features, || {
+            let mut r = renderer(&ctx, &lib);
+            r.look.set_options(&ctx.device, opts);
+            r.look.set_time_of_day(10.);
+            let agents = r.agents.get().unwrap();
+            assert_eq!(agents.compact_pipeline_reason(), None);
+            let hero = agents.hero().unwrap();
+            let (a, frame, mut cam, head) = fitted_portrait_pose(&lib, &r, mesh);
+            use eo_sky::lights::{SegmentIn, place_street_lamps};
+            let lamps = place_street_lamps(
+                &[SegmentIn {
+                    highway: "residential",
+                    width: 6.,
+                    sidewalk_left: 1.8,
+                    sidewalk_right: 0.,
+                    points: &[[-13., -3.7], [19., -3.7]],
+                }],
+                |_, _| 0.,
+            );
+            cam.fov_y_deg = 7.0;
+            cam.yaw -= 13f32.to_radians();
+            cam.pitch = -0.046;
+            cam.eye = head + Vec3::Y * 0.098 - cam.forward() * 1.25;
+            hero.set_selection_camera(&cam);
+            assert_eq!(agents.upload_hero_output(&ctx.queue, &[a], &frame), (1, 1));
+            assert_eq!(lamps.len(), 1);
+            // Keep the crown in the centre. A bright line covers a fraction
+            // of a percent of the hair, so a mean alone misses the regression.
+            let sample = |hour, sources: &[eo_sky::lights::LampLight]| {
+                r.look.set_time_of_day(hour);
+                assert_eq!(r.look.sky.set_lamps(&ctx.queue, sources), sources.len());
+                let _ = portrait(&ctx, &r, &cam);
+                let pic = portrait(&ctx, &r, &cam);
+                let status = hero.portrait_draws();
+                assert_eq!(status[0]["encoded"]["measured_scalp"], true);
+                assert!(status[0]["scheduled_strands"].as_u64().unwrap() > 0);
+                let mut values = Vec::new();
+                for y in PH / 2 - 40..PH / 2 + 30 {
+                    for x in PW / 2 - 70..PW / 2 + 70 {
+                        let i = (y * PW + x) as usize;
+                        if pic.depth[i] > 0. {
+                            let [r, g, b, _] = pic.rgba[i];
+                            values.push(r.max(g).max(b));
+                        }
+                    }
+                }
+                assert!(values.len() > 9000, "camera missed the crown");
+                values.sort_unstable();
+                let n = values.len();
+                (values[n / 2], values[999 * n / 1000])
+            };
+            let dusk = sample(19.25, &[]);
+            let night = sample(22.25, &[]);
+            let lamp = sample(22.25, &lamps);
+            let day = sample(9.25, &[]);
+            assert!(
+                lamp.0 > night.0.saturating_add(10) && day.0 > night.0.saturating_add(10),
+                "missing direct light response: {night:?} {lamp:?} {day:?}"
+            );
+            assert!(
+                dusk.1.max(night.1) < day.1.min(lamp.1) / 4,
+                "unlit hair glints: dusk {dusk:?}, night {night:?}, lit {lamp:?}, day {day:?}"
+            );
+            // A nonregional portrait still reads the weather uniform. A
+            // clear sky must restore the same receiver after a storm or a
+            // night lamp, even when the options disable all sky passes.
+            use eo_render::sky::{SkyOptions, WeatherMode};
+            let clear = SkyOptions {
+                weather: WeatherMode::Preset(eo_sky::Kind::Clear),
+                ..SkyOptions::off()
+            };
+            let repeat = |sky, hour, lamps: &[eo_sky::lights::LampLight]| {
+                r.look.set_sky_options(sky);
+                r.look.sky.set_clock(0., 0.);
+                r.look.invalidate();
+                r.look.align_frame_phase(eo_render::CAPTURE_PHASE_PERIOD);
+                sample(hour, lamps);
+                portrait(&ctx, &r, &cam).rgba
+            };
+            let normal = repeat(clear, 10., &[]);
+            let grey = repeat(SkyOptions {
+                clouds: true, cloud_shadows: true,
+                weather: WeatherMode::Preset(eo_sky::Kind::Overcast),
+                ..clear
+            }, 14.5, &[]);
+            let after_cloud = repeat(clear, 10., &[]);
+            let night = repeat(SkyOptions { lights: true, ..clear }, 23.4, &lamps);
+            let after_lamp = repeat(clear, 10., &[]);
+            let difference = |image: &[[u8; 4]]| {
+                normal.iter().zip(image)
+                    .flat_map(|(a, b)| (0..3).map(move |k| u64::from(a[k].abs_diff(b[k]))))
+                    .sum::<u64>() as f64 / (3 * normal.len()) as f64
+            };
+            assert!(difference(&grey) > 3. && difference(&night) > 3.);
+            for restored in [after_cloud, after_lamp] {
+                let drift = difference(&restored);
+                assert!(drift < 1., "clear sky retained prior weather: {drift:.3} levels");
+            }
+        })
+    });
 }
 
 #[test]

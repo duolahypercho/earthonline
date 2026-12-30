@@ -44,6 +44,24 @@ pub const RUNTIME_SPECS: &[RuntimeFlagSpec] = &[RuntimeFlagSpec {
 // Built by eo-app/build.rs from the renderer option structs.
 include!(concat!(env!("OUT_DIR"), "/sky_flags_generated.rs"));
 
+pub(crate) fn launch_options(look: &LookOptions) -> std::collections::BTreeMap<String, bool> {
+    let mut values = std::collections::BTreeMap::new();
+    for (name, read) in LOOK_OPTIONS {
+        if let Some(value) = read(look) {
+            values.insert(name.rsplit('.').next().unwrap().replace('_', "-"), value);
+        }
+    }
+    // Launch profiles record whether a feature runs. The live report retains its
+    // numeric level (for example, the number of shadowed lights).
+    for (name, read) in LEVEL_OPTIONS {
+        values.insert(name.rsplit('.').next().unwrap().replace('_', "-"), read(look) != 0);
+    }
+    for spec in SPECS {
+        values.insert(spec.cli.to_string(), (spec.get)(look));
+    }
+    values
+}
+
 pub(crate) mod lumen;
 
 /// Launch prerequisites only. A cut can have buildings without a single
@@ -63,8 +81,9 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
     // The regional renderer parks SF models and can retain the last city upload.
     let current = hero.filter(|_| renderer.planet_scene().is_none() && agents.enabled());
     let draws = current.map(|h| h.portrait_draws());
-    let uploaded = current.and_then(|h| {
-        let (slot, inst) = h.uploaded_mesh(p.base_vertex)?;
+    let uploaded = |p: &eo_render::agents::PortraitRegistration| {
+        let h = current?;
+        let (slot, inst) = h.uploaded_portrait(p.model, p.base_vertex)?;
         let [pose_slot, joints, layers, flags] = inst.rig_info;
         let head = layers & 0xffff;
         let body = (layers >> 16).checked_sub(1).unwrap_or(head);
@@ -80,8 +99,15 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
             "inset_caster":row["inset_selected"],
             "scheduled_strands":row["scheduled_strands"]
         }))
-    });
+    };
+    let members = agents.portraits().iter().map(|actor| json!({
+        "name":actor.name, "model":actor.model, "hair":actor.hair.map(|cut| cut.as_str()),
+        "stature_m":actor.stature_m, "speech_rig":actor.speech_rig, "near_mesh":actor.near_mesh,
+        "base_vertex":actor.base_vertex, "vertices":actor.vertices,
+        "trace_source_vertices_lod0_lod1":actor.trace_skin_vertices, "uploaded":uploaded(actor)
+    })).collect::<Vec<_>>();
     Some(json!({
+        "members":members, "hair":p.hair.map(|cut| cut.as_str()),
         "name":p.name, "manifest_sha256":p.manifest_sha256, "model":p.model,
         "fit_sha256": p.fit_sha256, "stature_m": p.stature_m,
         "base_vertex":p.base_vertex, "vertices":p.vertices, "agents_enabled":agents.enabled(),
@@ -101,7 +127,7 @@ fn portrait_status(renderer: &eo_render::Renderer, agents: &eo_render::agents::A
         "hero_resource_bytes":hero.map(|h| h.bytes),
         "in_city_view":renderer.planet_scene().is_none(),
         "portrait_draws":draws,
-        "uploaded":uploaded
+        "uploaded":uploaded(p)
     }))
 }
 
@@ -134,7 +160,18 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "receivers_by_kind": agents.receivers_by_kind(),
         "player_trace_sample": (renderer.planet_scene().is_none() && agents.enabled() && renderer.trace_camera_supported())
             .then(|| agents.player_trace_sample()).flatten(),
-        "metahuman_actor": portrait_status(renderer, agents)
+        "metahuman_actor": portrait_status(renderer, agents),
+        "metahuman_crowd": agents.residents().first().map(|head| json!({
+            "manifest_sha256": head.manifest_sha256,
+            "members": agents.residents().iter().map(|person| json!({
+                "name": person.name, "model": person.model,
+                "hair": person.hair.map(|h| h.as_str()), "stature_m": person.stature_m,
+                "vertices": person.vertices,
+                "live_slot": agents.hero().filter(|_| agents.enabled() && renderer.planet_scene().is_none())
+                    .and_then(|gpu| gpu.uploaded_portrait(person.model, person.base_vertex))
+                    .map(|(slot, _)| slot)
+            })).collect::<Vec<_>>()
+        }))
     }));
     let lumen = lumen::state(renderer);
     let view_trace = renderer.view_rt_scene().is_some() && renderer.trace_camera_supported();
@@ -238,6 +275,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["lumen_haze"] = eo_render::lumen_haze::status();
     status["sky_visibility"] = eo_render::sky_visibility::status();
     status["thin_edges_keep_light"] = eo_render::thin_edges::status();
+    status["plain_stucco"] = json!(eo_render::plain_stucco::on());
     status["fence_boards_vary"] = eo_render::fence_boards::on().into();
     status["drop_replaced_light"] = renderer.drop_replaced_light_status();
     status["posed_page_cull"] = renderer.posed_page_cull_status();
@@ -248,9 +286,33 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
     status["far_shade_by_ray"] = json!(eo_render::far_shade_by_ray::on());
+    status["sun_footprint"] = json!(eo_render::sun_rule::footprint_on());
+    status["sun_clipmap"] = json!(eo_render::sun_rule::clipmap_on());
+    status["sun_one_answer"] = json!(eo_render::sun_rule::one_answer_on());
     status["rays_leave_stand_ins"] = json!(eo_render::rays_leave_stand_ins::on());
     status["probe_share_rest"] = json!(eo_render::probe_rest::mode());
     status["rooms_reflect_rooms"] = json!(eo_render::rooms_reflect_rooms::active());
+    status["interior_light"] = json!(eo_render::room_base::asked());
+    status["rooms_by_traced_light"] = json!(eo_render::rooms_traced_light::bits());
+    status["room_bounce_mean"] = json!(eo_render::room_bounce_mean::sizes());
+    status["room_light_frames"] = json!(eo_render::room_light_frames::frames());
+    status["room_smooth"] = json!(eo_render::room_smooth::step());
+    status["room_edge_light"] = json!(eo_render::room_edge_light::on());
+    status["room_lamp_limit"] = json!(eo_render::room_lamp_limit::cap());
+    status["room_lamp_body"] = json!(eo_render::room_lamp_body::on());
+    status["room_cell_blend"] = json!(eo_render::room_cell_blend::on());
+    status["ray_true_albedo"] = json!(eo_render::ray_true_albedo::on());
+    status["room_cell_memory"] = json!(eo_render::room_cell_memory::on());
+    status["room_sun_patch"] = json!(eo_render::room_sun_patch::on());
+    status["bulb_light"] = json!(eo_render::bulb_light::on());
+    status["room_contact_shade"] = json!(eo_render::room_contact_shade::percent());
+    status["thin_cloth_light"] = json!(eo_render::thin_cloth::percent());
+    status["room_shared_weights"] = json!(eo_render::room_shared_weights::on());
+    status["room_window_rays"] = json!(eo_render::room_window_rays::on());
+    status["room_air"] = json!(eo_render::room_air::on());
+    status["coat_ledger"] = json!(eo_render::coat_ledger::on());
+    status["ray_turf_tone"] = json!(eo_render::ray_turf::on());
+    status["indoor_reach"] = json!(eo_render::indoor_meter::reach_on());
     // totals since the process began, by cache and cause, with the frames they cover
     status["cache_resets"] = eo_render::cache_log::status();
     if let Some(scene) = renderer.view_rt_scene() {
@@ -290,7 +352,18 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
     registered.insert(("--nanite-groves".into(), "--no-nanite-groves".into()));
     registered.insert(("--rt-player-lod".into(), "--no-rt-player-lod".into()));
+    registered.insert(("--metahumans".into(), "--no-metahumans".into()));
+    registered.insert(("--metahuman-actor".into(), "--no-metahuman-actor".into()));
     registered.insert(("--metahuman-fit".into(), "--no-metahuman-fit".into()));
+    registered.insert(("--metahuman-crowd".into(), "--no-metahuman-crowd".into()));
+    registered.insert(("--people-portrait".into(), "--no-people-portrait".into()));
+    registered.insert(("--portrait-hair".into(), "--no-portrait-hair".into()));
+    registered.insert(("--portrait-hair-all".into(), "--no-portrait-hair-all".into()));
+    registered.insert(("--portrait-sculpt".into(), "--no-portrait-sculpt".into()));
+    registered.insert(("--portrait-tint".into(), "--no-portrait-tint".into()));
+    registered.insert(("--people-motions".into(), "--no-people-motions".into()));
+    registered.insert(("--resident-variants".into(), "--no-resident-variants".into()));
+    registered.insert(("--human-proportions".into(), "--no-human-proportions".into()));
     registered.insert(("--npc-carry-grip".into(), "--no-npc-carry-grip".into()));
     registered.insert(("--npc-living".into(), "--no-npc-living".into()));
     registered.insert(("--npc-behavior".into(), "--no-npc-behavior".into()));
@@ -320,6 +393,121 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--city-clusters".into(), "--no-city-clusters".into()));
     registered.insert(("--cluster-models".into(), "--no-cluster-models".into()));
     registered.insert(("--model-lods".into(), "--no-model-lods".into()));
+    registered.insert(("--lens-detail".into(), "--no-lens-detail".into()));
+    registered.insert(("--crown-gaps".into(), "--no-crown-gaps".into()));
+    registered.insert(("--crown-form".into(), "--no-crown-form".into()));
+    registered.insert(("--crown-rim".into(), "--no-crown-rim".into()));
+    registered.insert(("--leaf-size".into(), "--no-leaf-size".into()));
+    registered.insert(("--leaf-glow".into(), "--no-leaf-glow".into()));
+    registered.insert(("--lawn-patches".into(), "--no-lawn-patches".into()));
+    registered.insert(("--lamp-leaves".into(), "--no-lamp-leaves".into()));
+    registered.insert(("--twig-groups".into(), "--no-twig-groups".into()));
+    registered.insert(("--wild-slopes".into(), "--no-wild-slopes".into()));
+    registered.insert(("--tree-individual".into(), "--no-tree-individual".into()));
+    registered.insert(("--crown-shade".into(), "--no-crown-shade".into()));
+    registered.insert(("--bluff-relief".into(), "--no-bluff-relief".into()));
+    registered.insert(("--bluff-plants".into(), "--no-bluff-plants".into()));
+    registered.insert(("--park-soil-tone".into(), "--no-park-soil-tone".into()));
+    registered.insert(("--tree-stature".into(), "--no-tree-stature".into()));
+    registered.insert(("--scattered-undersides".into(), "--no-scattered-undersides".into()));
+    registered.insert(("--still-water".into(), "--no-still-water".into()));
+    registered.insert(("--wave-reflections".into(), "--no-wave-reflections".into()));
+    registered.insert(("--bay-colour".into(), "--no-bay-colour".into()));
+    registered.insert(("--sea-patches".into(), "--no-sea-patches".into()));
+    registered.insert(("--foam-lace".into(), "--no-foam-lace".into()));
+    registered.insert(("--break-peel".into(), "--no-break-peel".into()));
+    registered.insert(("--water-line".into(), "--no-water-line".into()));
+    registered.insert(("--surf-strip".into(), "--no-surf-strip".into()));
+    registered.insert(("--lit-rain".into(), "--no-lit-rain".into()));
+    registered.insert(("--long-reflections".into(), "--no-long-reflections".into()));
+    registered.insert(("--wind-slopes".into(), "--no-wind-slopes".into()));
+    registered.insert(("--true-wet-streaks".into(), "--no-true-wet-streaks".into()));
+    registered.insert(("--rain-beads".into(), "--no-rain-beads".into()));
+    registered.insert(("--deck-wear".into(), "--no-deck-wear".into()));
+    registered.insert(("--steel-plates".into(), "--no-steel-plates".into()));
+    registered.insert(("--bridge-chamfers".into(), "--no-bridge-chamfers".into()));
+    registered.insert(("--station-wear".into(), "--no-station-wear".into()));
+    registered.insert(("--pave-wear".into(), "--no-pave-wear".into()));
+    registered.insert(("--road-age".into(), "--no-road-age".into()));
+    registered.insert(("--zip-barrier".into(), "--no-zip-barrier".into()));
+    registered.insert(("--garage-aprons".into(), "--no-garage-aprons".into()));
+    registered.insert(("--kerb-marks".into(), "--no-kerb-marks".into()));
+    registered.insert(("--true-roofs".into(), "--no-true-roofs".into()));
+    registered.insert(("--side-walls".into(), "--no-side-walls".into()));
+    registered.insert(("--far-shore-lights".into(), "--no-far-shore-lights".into()));
+    registered.insert(("--beach-marks".into(), "--no-beach-marks".into()));
+    registered.insert(("--iron-covers".into(), "--no-iron-covers".into()));
+    registered.insert(("--paint-weather".into(), "--no-paint-weather".into()));
+    registered.insert(("--stucco-age".into(), "--no-stucco-age".into()));
+    registered.insert(("--palace-tones".into(), "--no-palace-tones".into()));
+    registered.insert(("--dry-ground".into(), "--no-dry-ground".into()));
+    registered.insert(("--ground-banks".into(), "--no-ground-banks".into()));
+    registered.insert(("--film-shutter".into(), "--no-film-shutter".into()));
+    registered.insert(("--true-shutter".into(), "--no-true-shutter".into()));
+    registered.insert(("--blur-even".into(), "--no-blur-even".into()));
+    registered.insert(("--far-roofs".into(), "--no-far-roofs".into()));
+    registered.insert(("--far-walls".into(), "--no-far-walls".into()));
+    registered.insert(("--window-rule".into(), "--no-window-rule".into()));
+    registered.insert(("--night-tenants".into(), "--no-night-tenants".into()));
+    registered.insert(("--night-occupancy".into(), "--no-night-occupancy".into()));
+    registered.insert(("--night-steady".into(), "--no-night-steady".into()));
+    registered.insert(("--true-crowns".into(), "--no-true-crowns".into()));
+    registered.insert(("--true-layers".into(), "--no-true-layers".into()));
+    registered.insert(("--thin-fade".into(), "--no-thin-fade".into()));
+    registered.insert(("--ground-floors".into(), "--no-ground-floors".into()));
+    registered.insert(("--office-panes".into(), "--no-office-panes".into()));
+    registered.insert(("--home-evenings".into(), "--no-home-evenings".into()));
+    registered.insert(("--one-window-rule".into(), "--no-one-window-rule".into()));
+    registered.insert(("--porch-lamps".into(), "--no-porch-lamps".into()));
+    registered.insert(("--filtered-joints".into(), "--no-filtered-joints".into()));
+    registered.insert(("--eave-lamps".into(), "--no-eave-lamps".into()));
+    registered.insert(("--wall-weather".into(), "--no-wall-weather".into()));
+    registered.insert(("--shop-interiors".into(), "--no-shop-interiors".into()));
+    registered.insert(("--wavy-glass".into(), "--no-wavy-glass".into()));
+    registered.insert(("--ferry-dark-doors".into(), "--no-ferry-dark-doors".into()));
+    registered.insert(("--real-crowns".into(), "--no-real-crowns".into()));
+    registered.insert(("--house-paints".into(), "--no-house-paints".into()));
+    registered.insert(("--evening-shops".into(), "--no-evening-shops".into()));
+    registered.insert(("--shop-signs-lit".into(), "--no-shop-signs-lit".into()));
+    registered.insert(("--victorian-fronts".into(), "--no-victorian-fronts".into()));
+    registered.insert(("--tower-variety".into(), "--no-tower-variety".into()));
+    registered.insert(("--cable-fittings".into(), "--no-cable-fittings".into()));
+    registered.insert(("--night-balance".into(), "--no-night-balance".into()));
+    registered.insert(("--facade-orders".into(), "--no-facade-orders".into()));
+    registered.insert(("--shed-walls".into(), "--no-shed-walls".into()));
+    registered.insert(("--tower-records".into(), "--no-tower-records".into()));
+    registered.insert(("--tower-heights".into(), "--no-tower-heights".into()));
+    registered.insert(("--open-crown".into(), "--no-open-crown".into()));
+    registered.insert(("--wall-variance".into(), "--no-wall-variance".into()));
+    registered.insert(("--true-glass".into(), "--no-true-glass".into()));
+    registered.insert(("--city-lights".into(), "--no-city-lights".into()));
+    registered.insert(("--stable-light-list".into(), "--no-stable-light-list".into()));
+    registered.insert(("--true-sources".into(), "--no-true-sources".into()));
+    registered.insert(("--true-floods".into(), "--no-true-floods".into()));
+    registered.insert(("--far-lamp-light".into(), "--no-far-lamp-light".into()));
+    registered.insert(("--deep-fins".into(), "--no-deep-fins".into()));
+    registered.insert(("--tower-roofs".into(), "--no-tower-roofs".into()));
+    registered.insert(("--victorian-detail".into(), "--no-victorian-detail".into()));
+    registered.insert(("--people-loose".into(), "--no-people-loose".into()));
+    registered.insert(("--bridge-flow".into(), "--no-bridge-flow".into()));
+    for name in ["hair-break", "people-city-light", "wheel-travel", "skid-marks", "tyre-smoke", "road-dust", "impact-sparks", "glass-pieces"] {
+        registered.insert((format!("--{name}"), format!("--no-{name}")));
+    }
+    registered.insert(("--car-street-mix".into(), "--no-car-street-mix".into()));
+    registered.insert(("--headland-scrub".into(), "--no-headland-scrub".into()));
+    registered.insert(("--bed-variety".into(), "--no-bed-variety".into()));
+    registered.insert(("--far-car-lights".into(), "--no-far-car-lights".into()));
+    registered.insert(("--plate-blur".into(), "--no-plate-blur".into()));
+    registered.insert(("--animal-coats".into(), "--no-animal-coats".into()));
+    registered.insert(("--people-surface".into(), "--no-people-surface".into()));
+    registered.insert(("--people-alive".into(), "--no-people-alive".into()));
+    registered.insert(("--train-boarding".into(), "--no-train-boarding".into()));
+    registered.insert(("--camera-stops-cars".into(), "--no-camera-stops-cars".into()));
+    registered.insert(("--umbrella-hold".into(), "--no-umbrella-hold".into()));
+    registered.insert(("--busy-streets".into(), "--no-busy-streets".into()));
+    registered.insert(("--people-variety".into(), "--no-people-variety".into()));
+    registered.insert(("--platform-riders".into(), "--no-platform-riders".into()));
+    registered.insert(("--car-light-trails".into(), "--no-car-light-trails".into()));
     registered.insert(("--glass-by-material".into(), "--no-glass-by-material".into()));
     registered.insert(("--light-by-cause".into(), "--no-light-by-cause".into()));
     registered.insert(("--bounce-by-ray".into(), "--no-bounce-by-ray".into()));
@@ -342,6 +530,35 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--indoor-finish".into(), "--no-indoor-finish".into()));
     registered.insert(("--local-light-updates".into(), "--no-local-light-updates".into()));
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
+    registered.insert(("--natural-twilight".into(), "--no-natural-twilight".into()));
+    registered.insert(("--fog-billows".into(), "--no-fog-billows".into()));
+    registered.insert(("--fog-sea".into(), "--no-fog-sea".into()));
+    registered.insert(("--dusk-clouds".into(), "--no-dusk-clouds".into()));
+    registered.insert(("--edge-history".into(), "--no-edge-history".into()));
+    registered.insert(("--history-sharp".into(), "--no-history-sharp".into()));
+    registered.insert(("--carried-history".into(), "--no-carried-history".into()));
+    registered.insert(("--true-lamp-air".into(), "--no-true-lamp-air".into()));
+    registered.insert(("--cloud-form".into(), "--no-cloud-form".into()));
+    registered.insert(("--low-sun-balance".into(), "--no-low-sun-balance".into()));
+    registered.insert(("--station-rider-light".into(), "--no-station-rider-light".into()));
+    registered.insert(("--lamp-pool-gaps".into(), "--no-lamp-pool-gaps".into()));
+    registered.insert(("--real-low-beam".into(), "--no-real-low-beam".into()));
+    registered.insert(("--lamp-lens-spill".into(), "--no-lamp-lens-spill".into()));
+    registered.insert(("--lamp-optics".into(), "--no-lamp-optics".into()));
+    registered.insert(("--lamps-come-on".into(), "--no-lamps-come-on".into()));
+    registered.insert(("--night-colors".into(), "--no-night-colors".into()));
+    registered.insert(("--sun-exposure".into(), "--no-sun-exposure".into()));
+    registered.insert(("--true-sunset".into(), "--no-true-sunset".into()));
+    registered.insert(("--night-exposure".into(), "--no-night-exposure".into()));
+    registered.insert(("--far-sun-shade".into(), "--no-far-sun-shade".into()));
+    registered.insert(("--sun-footprint".into(), "--no-sun-footprint".into()));
+    registered.insert(("--sun-clipmap".into(), "--no-sun-clipmap".into()));
+    registered.insert(("--sun-one-answer".into(), "--no-sun-one-answer".into()));
+    registered.insert(("--room-exposure".into(), "--no-room-exposure".into()));
+    registered.insert(("--room-local-exposure".into(), "--no-room-local-exposure".into()));
+    registered.insert(("--dusk-contrast".into(), "--no-dusk-contrast".into()));
+    registered.insert(("--true-sky-level".into(), "--no-true-sky-level".into()));
+    registered.insert(("--lamp-white-balance".into(), "--no-lamp-white-balance".into()));
     registered.insert(("--sealed-rooms".into(), "--no-sealed-rooms".into()));
     registered.insert(("--quiet-probe-faces".into(), "--no-quiet-probe-faces".into()));
     registered.insert(("--far-shade-by-ray".into(), "--no-far-shade-by-ray".into()));
@@ -490,6 +707,72 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["clear-starter-parking"]["requires"] = json!(
         "fresh on-foot city start, props, agents and full vehicle scale. See the spawn decision for the actual placement"
     );
+    let crowd = &mut status["launch_switches"]["metahuman-crowd"];
+    crowd["requires"] = json!("A verified cast.json in DIR, EO_METAHUMAN_CROWD or external/metahuman-crowd.");
+    crowd["default"] = json!("auto");
+    crowd["restart_required"] = json!(true);
+    crowd["unit"] = json!("boolean");
+    crowd["range"] = json!([false, true]);
+    for name in ["metahuman-actor", "metahuman-fit", "metahumans"] {
+        let feature = &mut status["launch_switches"][name];
+        feature["default"] = json!("auto");
+        feature["restart_required"] = json!(true);
+        feature["unit"] = json!("boolean");
+        feature["range"] = json!([false, true]);
+    }
+    status["launch_switches"]["resident-seed"] = json!({
+        "switches": ["--resident-seed"], "control": "launch", "default": 42,
+        "requested": args.windows(2).rev().find(|pair| pair[0] == "--resident-seed").and_then(|pair| pair[1].parse::<u64>().ok()), "unit": "u64", "range": [0, u64::MAX],
+        "restart_required": true, "requires": "Matching resident packs and seed on every client."
+    });
+    let portrait = &mut status["launch_switches"]["people-portrait"];
+    portrait["requires"] = json!("Live poses, HD heads and hair with local actors. Speech needs authored morphs. Fine fibre detail needs a measured scalp, strand hair, single sample and a visible head.");
+    portrait["default"] = json!(false);
+    portrait["restart_required"] = json!(true);
+    portrait["unit"] = json!("boolean");
+    portrait["range"] = json!([false, true]);
+    let size = &mut status["launch_switches"]["human-proportions"];
+    size["requires"] = json!("Fits adult profiles to the shared bind. With an installed portrait actor, the npc/portrait.actor_* dimensions override its starting profile.");
+    size["default"] = json!(false);
+    size["restart_required"] = json!(true);
+    size["unit"] = json!("boolean");
+    size["range"] = json!([false, true]);
+    let variants = &mut status["launch_switches"]["resident-variants"];
+    variants["requires"] = json!("Fitted crowd pack, portrait rendering and proportions. Cooks up to two silhouettes per head. Clients need matching packs, settings and seed.");
+    variants["default"] = json!(false);
+    variants["restart_required"] = json!(true);
+    variants["unit"] = json!("boolean");
+    variants["range"] = json!([false, true]);
+    let retarget = &mut status["launch_switches"]["people-motions"];
+    retarget["requires"] = json!("Installed movement and idle clips for the shared bind.");
+    retarget["default"] = json!(true);
+    retarget["restart_required"] = json!(true);
+    retarget["unit"] = json!("boolean");
+    retarget["range"] = json!([false, true]);
+    let tint = &mut status["launch_switches"]["portrait-tint"];
+    tint["requires"] = json!("A measured head with --people-portrait and --metahuman-actor. After enabling, adjust npc/portrait.actor_lip_tint live.");
+    tint["default"] = json!(false);
+    tint["restart_required"] = json!(true);
+    tint["unit"] = json!("boolean");
+    tint["range"] = json!([false, true]);
+    let sculpt = &mut status["launch_switches"]["portrait-sculpt"];
+    sculpt["requires"] = json!("A compatible --metahuman-actor with --people-portrait. Uses the npc/portrait.actor_contour and npc/portrait.actor_brow_width settings when loading the mesh.");
+    sculpt["default"] = json!(false);
+    sculpt["restart_required"] = json!(true);
+    sculpt["unit"] = json!("boolean");
+    sculpt["range"] = json!([false, true]);
+    let mix = &mut status["launch_switches"]["portrait-hair-all"];
+    mix["requires"] = json!("Compatible heads. Use every cut unless a scoped selection or --no-portrait-hair overrides the mix.");
+    mix["default"] = json!(false);
+    mix["restart_required"] = json!(true);
+    mix["unit"] = json!("boolean");
+    mix["range"] = json!([false, true]);
+    let hair = &mut status["launch_switches"]["portrait-hair"];
+    hair["requires"] = json!("Select varied styles or use scoped npc/portrait.hair and npc/portrait.actor_hair. A custom cut on an imported head needs a measured scalp and compatible tiers.");
+    hair["default"] = json!(false);
+    hair["restart_required"] = json!(true);
+    hair["unit"] = json!("boolean");
+    hair["range"] = json!([false, true]);
     status["launch_switches"]["people-wardrobe"]["requires"] =
         json!("a generated walker accepted for a live pose in the current crowd upload");
     status["launch_switches"]["rt-interior-emitters"]["requires"] =
@@ -528,7 +811,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["rt-map-hold"]["specialized"] =
         json!(compiled.rt_map_hold && compiled.rt_shadows && renderer.rt_shadow().is_some());
     status["launch_switches"]["rt-wardrobe"]["requires"] =
-        json!("Original generated people and a ray tracing pass on a ray-query adapter");
+        json!("Installed MetaHuman actors and a ray tracing pass on a ray-query adapter");
     status["launch_switches"]["light-field-receivers"]["requires"] =
         json!(["--light-field", "--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries"]);
     status["launch_switches"]["light-field-receivers"]["specialized"] =
@@ -706,6 +989,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet"], "resident_objects":renderer.planet_scene().map_or(0,|s|s.objects.len()),
         "package_count":args.iter().filter(|a| a.as_str()=="--planet-package").count()
     });
+    if let Some(entry) = status["launch_switches"].get_mut("mirrored-windows") {
+        entry["configured"] = json!(eo_render::mirrored_windows::on());
+        entry["compiled"] = json!(eo_render::mirrored_windows::applies(&compiled));
+    }
     status["shader_features"] = json!(shaders);
     if let Some(agents) = renderer.agents.get() {
         let ray_models: serde_json::Map<String, Value> = catalog.iter()
@@ -1138,6 +1425,16 @@ mod tests {
     }
 
     #[test]
+    fn portrait_has_a_reversible_launch_control_in_the_play_registry() {
+        let pairs = crate::switch_census::play_switch_pairs();
+        for name in ["people-portrait", "portrait-hair", "portrait-sculpt", "portrait-tint", "portrait-hair-all", "human-proportions", "people-motions", "resident-variants", "metahumans", "metahuman-actor", "metahuman-fit", "metahuman-crowd"] {
+            let pair = (format!("--{name}"), format!("--no-{name}"));
+            assert!(pairs.contains(&pair));
+            assert!(!is_live(name));
+        }
+    }
+
+    #[test]
     fn rendering_inventory_includes_live_rail_and_launch_indirect_lighting() {
         let keys = LOOK_OPTIONS.iter().map(|(key, _)| *key).collect::<Vec<_>>();
         for field in ["rail_lighting", "rail_finish", "interior_volumes", "lighting.rt_gi", "hybrid_reflect", "surface_lighting"] {
@@ -1295,5 +1592,60 @@ mod tests {
         assert!(crate::parse_args_from(&["--flags".into(), "sideways".into()]).is_err());
         assert!(crate::parse_args_from(&["--flags-prefix".into(), "nope".into()]).is_err());
         assert!(crate::parse_args_from(&["--flags".into()]).is_err());
+    }
+
+    /// Every switch this file registers, both forms: the names written out, read from this file's
+    /// own text, and the lists it takes from other modules.
+    fn registered_by_name() -> Vec<String> {
+        let source = include_str!("flags.rs");
+        let code = source.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+        let quoted = |line: &str| line.split('"').skip(1).step_by(2).map(str::to_owned).collect::<Vec<_>>();
+        let mut names = Vec::new();
+        let mut listed: Vec<String> = Vec::new();
+        for line in code.lines().map(str::trim) {
+            if line.starts_with("for name in [") {
+                listed = quoted(line);
+            } else if line.starts_with("registered.insert((format!") {
+                assert!(line.contains("\"--{name}\"") && !listed.is_empty(), "a registration this test cannot read: {line}");
+                names.extend(listed.iter().flat_map(|n| [format!("--{n}"), format!("--no-{n}")]));
+            } else if line == "registered.insert((on.into(), off.into()));" {
+                // the indirect draws' three pairs, added below
+                assert!(code.contains("for [on, off] in [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES, eo_render::icb_draws::COLOUR_SWITCHES] {"), "a registration this test cannot read: {line}");
+            } else if line.starts_with("registered.extend(") {
+                assert!(line.starts_with("registered.extend(lumen::pairs()"), "a registration this test cannot read: {line}");
+            } else if line.starts_with("registered.insert(") {
+                let forms = quoted(line);
+                assert!(forms.len() == 2 && forms.iter().all(|f| f.starts_with("--")), "a registration this test cannot read: {line}");
+                names.extend(forms);
+            }
+        }
+        let icb = [eo_render::icb_draws::SWITCHES, eo_render::icb_draws::RAY_SWITCHES, eo_render::icb_draws::COLOUR_SWITCHES];
+        names.extend(icb.iter().flatten().map(|n| n.to_string()));
+        names.extend(super::lumen::pairs().flatten().map(str::to_owned));
+        names
+    }
+
+    /// Registered switches only `--play` takes: main.rs refuses them on purpose.
+    const PLAY_ONLY: &[&str] = &["--clear-starter-parking", "--no-clear-starter-parking"];
+
+    /// A switch registered here and read by no parser makes the game refuse to start
+    /// (`--far-lamp-light` did). Parsing only: no window, no graphics card.
+    #[test]
+    fn every_registered_switch_is_known_to_the_command_line() {
+        let _house_flags = crate::house_furnishings::house_plan_guard();
+        let names = registered_by_name();
+        assert!(names.len() > 400 && names.iter().any(|n| n == "--far-lamp-light"), "{} names read", names.len());
+        let unknown = |r: anyhow::Result<()>| r.is_err_and(|e| format!("{e:#}").contains("unknown argument"));
+        let mut refused = Vec::new();
+        for name in &names {
+            let main = |args: &[&str]| crate::census_parse_main(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            if !PLAY_ONLY.contains(&name.as_str()) && unknown(main(&[name])) && unknown(main(&["--play-look", name])) {
+                refused.push(format!("{name} (main.rs)"));
+            }
+            if !crate::switches::PLAY_REFUSES.contains(&name.as_str()) && unknown(crate::play::parse_full_for_test(&["--play".to_string(), name.clone()])) {
+                refused.push(format!("{name} (play.rs)"));
+            }
+        }
+        assert!(refused.is_empty(), "registered in flags.rs and unknown to the command line: {refused:#?}");
     }
 }

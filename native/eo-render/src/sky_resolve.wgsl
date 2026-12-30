@@ -318,9 +318,9 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
                 let p = eye + ray * t;
                 let mp = rs_sf_marine_params(p.xz);
                 if (mp.x > 0.0) {
-                    let sig = mp.x * smoothstep(mp.y, mp.y - mp.z, p.y);
+                    let sig = mp.x * smoothstep(mp.y - skyu.fog2.x, mp.y - skyu.fog2.x - mp.z, p.y);
                     if (sig > 1e-6) {
-                        let below = max(mp.y - p.y, 0.0);
+                        let below = max(mp.y - skyu.fog2.x - p.y, 0.0);
                         let tau_s = sig * below / max(vol_l.y, 0.035);
                         let ms = exp(-tau_s) * (0.2 * sky_hg(cos_sun, 0.97) + 0.8 * sky_cloud_phase(cos_sun, 1.0))
                             + 0.42 * exp(-0.3 * tau_s) * sky_cloud_phase(cos_sun, 0.5)
@@ -344,7 +344,7 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
     // (2) Analytical aerial perspective + weather fog veil up to `dist`.
     if (skyu.atmo2.x > 0.5 && dist < 1e8) {
         let dh = ray.y * dist;
-        let dens = sky_path_density(dh);
+        let dens = sky_path_density(dh) * sky_above_bank(eye.y, dh, skyu.cloud3.y - skyu.fog2.x + 25.0, select(0.0, skyu.lamps.w, skyu.cloud3.x > 0.0002));
         let ray_e = AT_RAY * 0.001 * exp(-max(eye.y + 0.5 * dh, 0.0) / 8000.0);
         // (`--spectral-air`) the aerosol by its Angstrom law in each channel, as the volume's
         let spec_air = rs_spectral_air_on();
@@ -398,6 +398,57 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(max(L, vec3<f32>(0.0)), clamp(T, 0.0, 1.0));
 }
 
+/// (`thin_fog`) The volume for a pixel its four texels do not stand for. Sky: the nearest sky texels round it (its
+/// radiance is the volume's alone). A thing: the air's own colour (what the volume adds over what it takes away at a
+/// texel behind it; at a sky texel all of it) over the air's depth to the thing, which is the texel's depth scaled by
+/// the analytical depths at the two distances, so the thing stands in the same fog as what is round it.
+fn rs_thin_volume(b: vec2<i32>, vd: vec2<i32>, dist: f32, ray: vec3<f32>, plain: vec4<f32>) -> vec4<f32> {
+    var sky = vec4<f32>(0.0);
+    var sky_n = 0.0;
+    var behind = vec4<f32>(0.0);
+    var behind_z = 0.0;
+    var behind_n = 0.0;
+    let reach = select(2, 5, dist < 0.0);
+    for (var r = 0; r < reach; r = r + 1) {
+        for (var y = -r; y <= r + 1; y = y + 1) {
+            for (var x = -r; x <= r + 1; x = x + 1) {
+                if (r > 0 && x > -r && x < r + 1 && y > -r && y < r + 1) {
+                    continue; // the inner texels are done
+                }
+                let p = clamp(b + vec2<i32>(x, y), vec2<i32>(0), vd - 1);
+                let z = textureLoad(rs_volz, p, 0).r;
+                let v = textureLoad(rs_vol, p, 0);
+                if (z < 0.0) {
+                    sky = sky + v;
+                    sky_n = sky_n + 1.0;
+                } else if (dist >= 0.0 && z > dist && v.a < 0.985) {
+                    behind = behind + v;
+                    behind_z = behind_z + z;
+                    behind_n = behind_n + 1.0;
+                }
+            }
+        }
+        if (behind_n > 0.0 || sky_n > 0.0) {
+            break;
+        }
+    }
+    if (dist < 0.0) {
+        return select(plain, sky / max(sky_n, 1.0), sky_n > 0.0);
+    }
+    let own = rs_fallback_fog(dist, ray);
+    if (behind_n > 0.0) {
+        let v = behind / behind_n;
+        let far = rs_fallback_fog(behind_z / behind_n, ray);
+        let k = clamp(log(clamp(own.a, 1e-4, 0.9999)) / log(clamp(far.a, 1e-4, 0.9999)), 0.0, 1.0);
+        let t = pow(clamp(v.a, 1e-4, 1.0), k);
+        return vec4<f32>(v.rgb * ((1.0 - t) / max(1.0 - v.a, 1e-3)), t);
+    }
+    if (sky_n > 0.0) {
+        return vec4<f32>(sky.rgb / sky_n * (1.0 - own.a), own.a);
+    }
+    return own;
+}
+
 /// The volume at a full-resolution pixel: four half-resolution texels,
 /// bilinear x depth agreement.
 fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
@@ -408,11 +459,18 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
     var acc = vec4<f32>(0.0);
     var wsum = 0.0;
     var agree = 0.0; // the best depth agreement among the four
+    var missed = 0.0; // the weight of the texels with no sample
+    var near_acc = vec4<f32>(0.0); // the others, whatever their weight
+    var near_w = 0.0;
     for (var k = 0; k < 4; k = k + 1) {
         let o = vec2<i32>(k & 1, k >> 1);
         let p = clamp(b + o, vec2<i32>(0), vd - 1);
         let bw = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
         let z = textureLoad(rs_volz, p, 0).r;
+        if (z == 0.0 && skyu.lamps.w > 0.0) {
+            missed = missed + bw; // (sky_recon.wgsl) no sample here: its (0, 0, 0, 1) is a mark, not clear air
+            continue;
+        }
         var dw = 0.001;
         let v4 = textureLoad(rs_vol, p, 0);
         if (dist < 0.0) {
@@ -439,6 +497,8 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
         let w = bw * dw;
         acc = acc + v4 * w;
         wsum = wsum + w;
+        near_acc = near_acc + v4 * ((bw + 0.05) * dw);
+        near_w = near_w + (bw + 0.05) * dw;
         agree = max(agree, dw);
     }
     // Thin full-resolution geometry (bridge lattice, poles, tree tips, tower spires)
@@ -446,8 +506,34 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
     // sky/cloud texels (which would paint cloud puffs over foreground poles), nor can
     // it take zero fog (which pops dark crisp silhouettes through dense fog): evaluate
     // the smooth analytical aerial + marine fog fallback at its exact depth `dist`.
+    if (missed > 0.0) {
+        acc = near_acc;
+        wsum = near_w;
+    }
+    // A pixel none of its four half-resolution texels stands for: a sky gap a pixel or two wide in a lattice or
+    // under a cross beam, or a thing that thin in front of what the texels saw. (`thin_fog`, natural_sky.rs) takes
+    // the air from the volume itself; the analytical fallback below left dark and blue specks.
+    if (agree < 0.05 && skyu.lamps.w > 0.0) {
+        return rs_thin_volume(b, vd, dist, ray, acc / max(wsum, 1e-6));
+    }
     if (dist >= 0.0 && agree < 0.05) {
-        return rs_fallback_fog(dist, ray);
+        var fog = rs_fallback_fog(dist, ray);
+        // (`thin_fog`, natural_sky.rs) a thin thing far inside a fog bank: the fallback does not
+        // know the bank's shape and left it dark specks; where the texels beside it hold more
+        // fog than the fallback, take most of theirs
+        let thin = skyu.lamps.w * smoothstep(150.0, 800.0, dist);
+        if (thin > 0.0) {
+            var near = fog;
+            for (var k = 0; k < 4; k = k + 1) {
+                let p = clamp(b + vec2<i32>(k & 1, k >> 1), vec2<i32>(0), vd - 1);
+                let v = textureLoad(rs_vol, p, 0);
+                if (v.a < near.a) {
+                    near = v;
+                }
+            }
+            fog = mix(fog, near, 0.75 * thin);
+        }
+        return fog;
     }
     return acc / max(wsum, 1e-6);
 }
@@ -591,7 +677,53 @@ fn rs_far_pull_back(vol_in: vec4<f32>, w: f32, sunward: f32) -> vec4<f32> {
 }
 // sf:end
 
+// (`--natural-twilight`) The clouds of a low sun and the blue hour, after every branch below has
+// had its say (the blue hour's own feathering reads the cloud volume itself, so a grade of its
+// input never reached it: flat violet shapes with cut edges stood brighter than the sky). Their
+// light and cover are the volume's over some nine half-resolution texels, so the edge is soft; the
+// colour a warm grey at sunset going to a dull mauve, darker than the sky after sunset; the cover
+// eased, thin edges first.
 fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
+    return rs_no_green(rs_aaa_vol_dusk(volume, uv, dist, ray, d, sea_t));
+}
+
+// (`--true-sunset`, `more2.w`) an evening sky lit from below is orange, pink, then violet-grey:
+// where the warm light and the blue grade mix, green is held under the mean of red and blue.
+fn rs_no_green(c: vec4<f32>) -> vec4<f32> {
+    let w = skyu.more2.w * (1.0 - smoothstep(0.05, 0.12, look.sun.y)) * smoothstep(-0.14, -0.08, look.sun.y);
+    return vec4<f32>(c.r, mix(c.g, min(c.g, 0.47 * (c.r + c.b)), w), c.b, c.a);
+}
+
+fn rs_aaa_vol_dusk(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
+    let graded = rs_aaa_vol_sky(volume, uv, dist, ray, d, sea_t);
+    // (`natural.w`: the switch itself; `natural.x` is none once the sun is 2 degrees down)
+    if (!(skyu.natural.w > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) || skyu.atmo3.x > 0.5) {
+        return graded;
+    }
+    var clear_rgb = vec3<f32>(0.0);
+    var clear_w = 0.0;
+    var soft_a = volume.a;
+    let soft = rs_soft_twi_cloud(uv, volume, &clear_rgb, &clear_w, &soft_a);
+    let cover = clamp(1.0 - soft.a, 0.0, 1.0);
+    // (a thin edge stays mostly sky: at full weight from a cover of 0.12 the clouds were cut out)
+    let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, look.sun.y)) * smoothstep(0.02, 0.80, cover);
+    if (!(w > 0.0)) {
+        return graded;
+    }
+    let after = smoothstep(0.0, -0.09, look.sun.y);
+    let tint = mix(vec3<f32>(1.12, 0.99, 0.86), vec3<f32>(1.02, 0.94, 1.22), after);
+    // after sunset the sky round a cloud is what lights it: half its colour is the clear sky's beside it
+    let own = tint * (lk_luma(soft.rgb) * mix(0.9, 0.52, after));
+    let beside = rs_sky_colour(clear_rgb, ray.y) * mix(0.8, 0.62, cover);
+    let light = mix(own, beside, 0.55 * after * smoothstep(0.0, 0.2, clear_w));
+    let thick = mix(1.0, soft_a, 0.75);
+    // the thin edge is the clear sky beside it, not the volume's own violet: that stood as a rim
+    let edge = after * smoothstep(0.0, 0.06, cover) * smoothstep(0.0, 0.2, clear_w);
+    let under = mix(graded, vec4<f32>(rs_sky_colour(clear_rgb, ray.y), soft_a), edge);
+    return mix(under, vec4<f32>(light, thick), w);
+}
+
+fn rs_aaa_vol_sky(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
     var vol_in = volume;
     if (!SF_AAA_AERIAL) {
         return vol_in;
@@ -610,7 +742,7 @@ fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
         if (deep_n > 0.001) {
             let hz_w = exp(-el / 0.11);
             let indigo_grad = mix(vec3<f32>(0.24, 0.44, 1.36), vec3<f32>(0.54, 0.56, 1.08), hz_w * 0.55);
-            let target_l = select(vl * mix(0.48, 0.64, hz_w), max(vl * mix(0.56, 0.74, hz_w), 0.0011 / max(look.key.w, 0.25)), is_sky);
+            let target_l = select(vl * mix(0.48, 0.64, hz_w), max(vl * mix(0.56, 0.74, hz_w), select(0.0011, 0.0, TRUE_SOURCES) / max(look.key.w, 0.25)), is_sky);
             let ind_rgb = indigo_grad * (target_l / max(lk_luma(indigo_grad), 1e-4));
             let blend_n = deep_n * select(smoothstep(180.0, 1400.0, dist) * 0.80, 0.88, is_sky);
             let dark_veil = 1.0 - smoothstep(0.06, 0.22, vl * max(look.key.w, 0.25));
@@ -687,7 +819,7 @@ fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
                 let base_c = mix(out_rgb, sv.rgb, blur_w);
                 // Continuous twilight sky anchor: matches physical twilight gradient smoothly across large clouds.
                 let twi_grad = mix(vec3<f32>(0.50, 0.42, 0.56), vec3<f32>(0.18, 0.30, 0.64), smoothstep(0.04, 0.44, el));
-                let sv_l = max(lk_luma(sv.rgb), 0.0012 / max(look.key.w, 0.25));
+                let sv_l = max(lk_luma(sv.rgb), select(0.0012, 0.0, TRUE_SOURCES) / max(look.key.w, 0.25));
                 let fb_l = sv_l * mix(1.52, 1.38, smoothstep(0.06, 0.45, el));
                 let fallback_sky = twi_grad * (fb_l / max(lk_luma(twi_grad), 1e-4));
                 let sky_est = mix(fallback_sky, clear_sky, smoothstep(0.0, 0.45, clear_w));
@@ -696,6 +828,12 @@ fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
                 let wisp = mix(base_c, sky_est * mix(0.95, 0.82, raw_cov), veil_w);
                 out_rgb = mix(out_rgb, wisp, dusk_n);
             }
+        }
+        // (`--night-colors`) the air's light over the far land was 8 times the sky behind it (550
+        // against 70 in the frame's units): the last hill stood lighter than the sky's foot
+        if (skyu.fog2.z > 0.0) {
+            let share = select(SKY_NIGHT_AIR_SHARE, 1.0, is_sky);
+            out_rgb = mix(out_rgb, sky_night_glow(out_rgb) * share, deep_n);
         }
         return vec4<f32>(out_rgb, out_a);
     }
@@ -907,7 +1045,14 @@ fn rs_photo_sky(rgb: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
 
 fn rs_scene(p: vec2<i32>, dims: vec2<i32>, vol: vec4<f32>) -> vec3<f32> {
     let c = textureLoad(rs_hdr, clamp(p, vec2<i32>(0), dims - 1), 0).rgb;
-    return max(c, vec3<f32>(0.0)) * vol.a + vol.rgb;
+    let out = max(c, vec3<f32>(0.0)) * vol.a + vol.rgb;
+    // the sky (no depth): here, so the pixel and the neighbours that clip its history agree
+    if (textureLoad(rs_depth, clamp(p, vec2<i32>(0), dims - 1), 0) <= 0.0) {
+        let uv = (vec2<f32>(p) + vec2<f32>(0.5)) / vec2<f32>(dims);
+        let far = look.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
+        return rs_sky_colour(out, normalize(far.xyz / far.w).y);
+    }
+    return out;
 }
 
 // sf:AIR_LENS+
@@ -1290,6 +1435,35 @@ fn rs_heat_shimmer_cs(
     return (sh_hdr - base_hdr) * vol_a;
 }
 
+// The drawn sky's low-sun colour (sky_common.wgsl `sky_twilight_colour`). `up`: the ray's rise.
+// Not the night's: `c` holds clouds, glows and stars too (`sky_night_clear`).
+fn rs_sky_colour(c: vec3<f32>, up: f32) -> vec3<f32> {
+    let night = skyu.fog2.z * sky_dark_weight(skyu.atmo.y);
+    let graded = sky_twilight_colour(c, up, skyu.natural.w * (1.0 - night), skyu.atmo.y, 0.0, 0.0);
+    return rs_twilight_chroma(graded, max(skyu.more2.w, skyu.fog2.z));
+}
+
+// (`--true-sunset`, `--night-colors`) a twilight sky as photographed over the Bay (linear): the
+// horizon's orange keeps saturation to about 0.65, the zenith's navy its 0.8 to 0.95, and between
+// them it passes through a grey mauve, never a clear cyan. From the sun 1 deg up to the night.
+fn rs_twilight_chroma(c: vec3<f32>, strength: f32) -> vec3<f32> {
+    let w = strength * (1.0 - smoothstep(0.0, 0.05, skyu.atmo.y)) * smoothstep(-0.21, -0.14, skyu.atmo.y);
+    let hi = max(c.r, max(c.g, c.b));
+    let lo = min(c.r, min(c.g, c.b));
+    let sat = (hi - lo) / max(hi, 1e-9);
+    if (!(w > 0.0) || !(sat > 0.35)) {
+        return c;
+    }
+    // how cyan: green standing near blue, well over red
+    let cyan = smoothstep(0.4, 0.8, (c.g - c.r) / max(c.b - c.r, 1e-9)) * step(c.r, c.b);
+    let cool = mix(0.95, 0.5, cyan);
+    let room = mix(cool, 0.65, smoothstep(-0.05, 0.05, (c.r - c.b) / max(hi, 1e-9))) - 0.35;
+    let to = 0.35 + room * (1.0 - exp(-(sat - 0.35) / room));
+    let y = lk_luma(c);
+    let k = to * y / max((hi - lo) - to * (hi - y), 1e-9);
+    return mix(c, vec3<f32>(y) + (c - vec3<f32>(y)) * clamp(k, 0.0, 1.0), w);
+}
+
 /// The resolved pixel and (`SF_CAMERA`) its distance for the camera's depth of field.
 fn rs_out(c: vec3<f32>, dist: f32) -> vec4<f32> {
     if (SF_CAMERA) {
@@ -1374,7 +1548,7 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                 // (`--garage-cinematic`) subtle midground depth separation across long covered aisles
                 // (16..120 m, zero foreground black lift < 16 m, auto-scaled to camera exposure).
                 let gl_haze = smoothstep(16.0, 120.0, dist) * (1.0 - smoothstep(180.0, 360.0, dist)) * gl_in * 0.075;
-                let gl_haze_col = vec3<f32>(0.92, 0.96, 1.03) * (0.034 / max(look.key.w, 1e-4));
+                let gl_haze_col = vec3<f32>(0.92, 0.96, 1.03) * (select(0.034, 0.0, TRUE_SOURCES) / max(look.key.w, 1e-4));
                 vol = vec4<f32>(vol.rgb + gl_haze_col * gl_haze, vol.a * (1.0 - gl_haze));
             }
         }
@@ -1667,7 +1841,7 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             }
             let floor_td = select(0.35 * (1.0 - smoothstep(0.75, 0.9, skyu.cloud0.z)), 0.0, vol_clouds);
             let td = max(raw_td, floor_td) * beam_vis;
-            let tr = at_sun(rs_trans, rs_lin, skyu.eye.y, max(sin(el_s), 0.0005)) * 230.0;
+            let tr = at_sun(rs_trans, rs_lin, skyu.eye.y, max(sin(el_s), 0.0005)) * (230.0 * (1.0 - look.sources.x)); // (the sun's disc, a real source)
             let dc = mix(tr, vec3<f32>(lk_luma(tr)), 0.75 * smoothstep(0.0, 0.08, look.sun.y)) * smoothstep(-0.0075, -0.002, el_s);
             let dl = lk_luma(dc);
             if (ang < r + px) {

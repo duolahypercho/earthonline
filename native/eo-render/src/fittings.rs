@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use eo_kit::elevation::Part;
-use eo_kit::fittings::{Cut, Digits, Fitted, Table, fit, library_key};
+use eo_kit::fittings::{Cut, Digits, Fitted, Rule, RunKind, Table, fit, library_key};
 use eo_kit::pipeline::Planned;
 use glam::{Mat3, Vec3};
 
@@ -52,6 +52,8 @@ pub struct PackFit {
     pub index_count: u32,
     pub material: u32,
     pub blend: bool,
+    /// Part of the front door's leaf: the game turns its vertices about the hinge.
+    pub swings: bool,
     pub min: [f32; 3],
     pub max: [f32; 3],
 }
@@ -101,7 +103,7 @@ impl FitSet {
                             let (first, end) = range.iter().fold((u32::MAX, 0), |a, &i| (a.0.min(i), a.1.max(i + 1)));
                             let base = o.base_vertex as u32;
                             let mut material = o.material;
-                            if let Some(tint) = linear(paint) {
+                            if let Some(tint) = linear(paint).filter(|_| rule.paints_material(&materials.names[o.material as usize])) {
                                 let mut row = materials.gpu[material as usize];
                                 for (c, t) in row.base.iter_mut().zip(tint) {
                                     *c *= t;
@@ -134,6 +136,11 @@ impl FitSet {
         fit(&self.table, &has, planned.classified.archetype, &planned.plan.id, &planned.plan.parts)
     }
 
+    /// Whether a rule that `asks` has one of its items loaded.
+    fn has_rule(&self, asks: impl Fn(&Rule) -> bool) -> bool {
+        self.table.rules.iter().any(|r| asks(r) && r.variants.iter().any(|v| self.items.keys().any(|k| k.0 == *v)))
+    }
+
     /// Takes the replaced boxes out of `planned` for the near cook; the parts as they were, to
     /// put back (None: nothing replaced).
     pub(crate) fn strip(&self, planned: &mut Planned) -> Option<Vec<Part>> {
@@ -151,14 +158,14 @@ impl FitSet {
 
     /// The items of one front, posed, merged by material and appended to the pack.
     fn append_building(&self, building: u32, planned: &Planned, pack: &mut Pack, fits: &mut Vec<PackFit>, lights: &mut Vec<GpuShopLight>) {
-        let mut merged: BTreeMap<(u32, bool), (Vec<Vertex>, Vec<u32>)> = BTreeMap::new();
+        let mut merged: BTreeMap<(u32, bool, bool), (Vec<Vertex>, Vec<u32>)> = BTreeMap::new();
         for f in self.fit(planned).0 {
             let rule = &self.table.rules[f.rule];
             let paint = rule.paints.get(f.paint).cloned().unwrap_or_default();
             let Some(pieces) = self.items.get(&(rule.variants[f.variant].clone(), paint)) else { continue };
             let (turn, origin, out) = pose(&f);
             let mut add = |material: u32, blend: bool, from: &[Vertex], tris: &[u32]| {
-                let (vertices, indices) = merged.entry((material, blend)).or_default();
+                let (vertices, indices) = merged.entry((material, blend, rule.swings)).or_default();
                 let base = vertices.len() as u32;
                 vertices.extend(from.iter().map(|v| Vertex {
                     pos: (origin + turn * Vec3::from(v.pos)).to_array(),
@@ -196,11 +203,14 @@ impl FitSet {
                 });
             }
         }
-        for ((material, blend), (vertices, indices)) in merged {
+        for ((material, blend, swings), (vertices, indices)) in merged {
             if indices.is_empty() {
                 continue;
             }
             let (min, max) = vertices.iter().fold((Vec3::MAX, Vec3::MIN), |a, v| (a.0.min(Vec3::from(v.pos)), a.1.max(Vec3::from(v.pos))));
+            // (an open leaf stands across the way it lies closed: it is seen as far as it sweeps)
+            let sweep = if swings { Vec3::new(1.0, 0.0, 1.0) * (max - min).with_y(0.0).max_element() } else { Vec3::ZERO };
+            let (min, max) = (min - sweep, max + sweep);
             fits.push(PackFit {
                 building,
                 vertex_start: pack.vertices.len() as u32,
@@ -209,6 +219,7 @@ impl FitSet {
                 index_count: indices.len() as u32,
                 material,
                 blend,
+                swings,
                 min: min.to_array(),
                 max: max.to_array(),
             });
@@ -233,7 +244,14 @@ impl FitSet {
                 Some(sw) => kit_floor(kc, sw, b).0.y,
                 None => set.base_y[b as usize] as f64,
             };
-            if let Some(planned) = plan_kit_building(kc, set.streets.as_deref(), b, base_y) {
+            if let Some(mut planned) = plan_kit_building(kc, set.streets.as_deref(), b, base_y) {
+                // as the cook leaves the plan: the steps down to the street, and the door's hinge side
+                if self.has_rule(|r| r.run.as_ref().is_some_and(|run| run.kind == RunKind::Step)) && let Some(sw) = &set.streets {
+                    planned = crate::front_fit::with_foot_steps(planned, sw, b, base_y);
+                }
+                if self.has_rule(|r| r.swings) && let Some(door) = crate::shopfront_door::street_door(&planned) {
+                    crate::kit::hang_as_the_home_wants(ctx, b, base_y, &door, &mut planned);
+                }
                 self.append_building(b, &planned, pack, &mut fits, &mut lights);
             }
         }
@@ -363,7 +381,8 @@ fn number_strokes(d: &Digits, number: u32) -> (Vec<Vertex>, Vec<u32>) {
 fn pose(f: &Fitted) -> (Mat3, Vec3, Vec3) {
     let out = Vec3::new(f.basis.n[0] as f32, 0.0, f.basis.n[1] as f32);
     let along = Vec3::new(out.z, 0.0, -out.x);
-    let turn = Mat3::from_axis_angle(out, f.tilt as f32) * Mat3::from_cols(along, Vec3::Y, out);
+    let way = if f.turned { -1.0 } else { 1.0 };
+    let turn = Mat3::from_axis_angle(out, f.tilt as f32) * Mat3::from_cols(along * way, Vec3::Y, out * way);
     let (x, z) = f.basis.at(f.s, f.w);
     (turn, Vec3::new(x as f32, (f.y - f.drop) as f32, z as f32), out)
 }
@@ -375,11 +394,15 @@ mod tests {
     #[test]
     fn an_item_stands_on_its_wall_facing_out_and_is_never_mirrored() {
         let basis = eo_kit::frame::Basis { origin: [10.0, 20.0], u: [0.0, 1.0], n: [-1.0, 0.0] };
-        let f = Fitted { rule: 0, basis, s: 2.0, y: 5.0, w: 0.1, variant: 0, paint: 0, tilt: 0.0, drop: 0.0, cut: None, number: 0 };
+        let f = Fitted { rule: 0, basis, s: 2.0, y: 5.0, w: 0.1, variant: 0, paint: 0, tilt: 0.0, drop: 0.0, cut: None, number: 0, turned: false };
         let (turn, origin, out) = pose(&f);
         assert!((turn.determinant() - 1.0).abs() < 1e-6);
         assert!((turn * Vec3::Z).distance(out) < 1e-6);
         assert!(origin.distance(Vec3::new(9.9, 5.0, 22.0)) < 1e-5);
+        // a leaf hung from the other side runs back along the wall, its other face to the street
+        let (round, there, out) = pose(&Fitted { turned: true, ..f });
+        assert!((round.determinant() - 1.0).abs() < 1e-6 && there == origin);
+        assert!((round * Vec3::Z).distance(-out) < 1e-6 && (round * Vec3::X).distance(-(turn * Vec3::X)) < 1e-6);
     }
 
     #[test]

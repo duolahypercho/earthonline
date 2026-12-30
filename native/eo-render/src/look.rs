@@ -70,6 +70,39 @@ pub const SHADOW_GUARD_MOVE_M: f32 = 16.0;
 /// Default hour when nobody asks: noon.
 pub const DEFAULT_HOUR: f64 = 12.0;
 
+/// What a regional view takes out of the frame's rows: SF's light grids, probes and liquids.
+fn regional_rows(lx: &mut [[f32; 4]; LX_LEN]) {
+    lx[LX_FLAGS] = [f32::from_bits(0x3f80_0000 | LX_BIT_REGIONAL), 0., 0., 0.];
+    lx[LX_FAR_SHADOW_VP..=LX_FAR_SHADOW_PARAMS].fill([0.; 4]);
+    lx[LX_SPARE] = [0.; 4];
+    lx[LX_LIQUID_0] = [0.; 4];
+    lx[LX_LIQUID_1] = [0.; 4];
+    lx[17][3] = 0.;
+    lx[28][0] = 0.;
+}
+
+/// The frame's rows from `LX_VSM` on: the sun pages' (empty until their pass writes them), the
+/// glass types and the window openings, each in its own rows. No GPU, so a test can fill them.
+pub(crate) fn frame_tail_rows(lx: &mut [[f32; 4]; LX_LEN], regional: bool, real_windows: bool, openings: Option<crate::window_openings::Rows>) {
+    // A missing page pass (including a cold frame) must see only cascades.
+    lx[LX_VSM..].fill([0.; 4]);
+    if real_windows {
+        lx[LX_GLASS..LX_OPENINGS].copy_from_slice(&crate::glass_types::rows(regional));
+    }
+    if let Some(rows) = openings {
+        lx[LX_OPENINGS..LX_CLIP].copy_from_slice(&rows);
+    }
+}
+
+/// The whole of `lx` for one frame over `lx` as the features and passes left it.
+#[cfg(test)]
+pub(crate) fn test_frame_rows(lx: &mut [[f32; 4]; LX_LEN], regional: bool, real_windows: bool, openings: Option<crate::window_openings::Rows>) {
+    if regional {
+        regional_rows(lx);
+    }
+    frame_tail_rows(lx, regional, real_windows, openings);
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct LookUniform {
@@ -174,6 +207,7 @@ struct LookUniform {
     //   14     smooth time params
     //   15     spare
     // Rows 1-15 are what the features set (`LookGpu::set_lighting_params`); row 0 x is written from the options.
+    sources: [f32; 4],
     lx: [[f32; 4]; LX_LEN],
 }
 
@@ -711,13 +745,6 @@ pub struct LookOptions {
     /// Optional severe-incident smoke/steam/debris FX when `--car-signals` is on
     /// (`--no-injury-fx` disables them while keeping turn/brake/reverse/strobe signals active).
     pub injury_fx: bool,
-    /// (`--shop-patrons` / `--no-shop-patrons`; with `--shop-light`) the people behind a lit
-    /// shop's window by the hour: each trade's opening hours and the shops' evening
-    /// occupancy (`rooms_env.z`) decide who is in, a third card (a second patron) in a
-    /// busy trade's room, and the cards' slow sway and stroll by the world clock
-    /// (shop_rooms.wgsl `sr_person_at`, its `// sf:SHOP_PATRONS` blocks). Off by default:
-    /// its code is compiled out, the frame as before (`ShaderFeatures::shop_patrons`).
-    pub shop_patrons: bool,
     /// (`--grade-retune` / `--no-grade-retune`; under `--look cinematic`) the cinematic
     /// grade's retuned day and golden-hour keys (eo-look `grade::RETUNE_GRADE_KEYS`, and
     /// under the camera model cine_post.rs `CAM_GRADE_KEYS_RETUNE`, its white balance's
@@ -1299,7 +1326,6 @@ impl Default for LookOptions {
             structure_weather: false,
             car_signals: false,
             injury_fx: true,
-            shop_patrons: false,
             grade_retune: false,
             interior_pbr: false,
             house_cycles_pbr: false,
@@ -1438,11 +1464,13 @@ const LX_BIT_REGIONAL: u32 = 1 << 8;
 pub(crate) const LX_VSM: usize = 59;
 /// (`--real-windows`) The kinds of window glass (glass_types.rs), after the sun tiles' table.
 const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
-/// Individual window, mirror and surface overrides (surface_optics.rs).
-pub(crate) const LX_OPTICS: usize = LX_GLASS + crate::glass_types::ROWS;
 /// (`--open-windows`, `--insect-screens`) How many windows stand open and wear a screen (window_openings.rs).
-pub(crate) const LX_OPENINGS: usize = LX_OPTICS + 1;
-pub const LX_LEN: usize = LX_OPENINGS + crate::window_openings::ROWS;
+pub(crate) const LX_OPENINGS: usize = LX_GLASS + crate::glass_types::ROWS;
+/// (`--sun-clipmap`) the clipmap's origins and page table after the window openings.
+pub(crate) const LX_CLIP: usize = LX_OPENINGS + crate::window_openings::ROWS;
+/// The surface table is independent of the shadow pages, even on regional frames.
+pub(crate) const LX_OPTICS: usize = LX_CLIP + crate::virtual_shadow::CLIP_ROWS;
+pub const LX_LEN: usize = LX_OPTICS + 1;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -2036,6 +2064,8 @@ pub struct LookGpu {
     interior_volumes_buf: wgpu::Buffer,
     /// Last explicit interior volumes uploaded via `set_interior_volumes`.
     interior_volumes: Mutex<Vec<crate::interior_volumes::InteriorVolume>>,
+    /// (`--room-exposure`) the last frame's eye and forward, for `eye_jumped`.
+    last_eye: Mutex<Option<([f32; 3], [f32; 3])>>,
     /// Bitmask of explicit `interior_volumes` currently compacted in `interior_volumes_buf`
     /// (`None` until first update or after `set_interior_volumes`).
     interior_volumes_active_mask: Mutex<Option<(u64, crate::interior_volumes::InteriorBounds)>>,
@@ -2077,6 +2107,8 @@ pub struct LookGpu {
     /// True when the primary solar key light is active (`key_dir.w > 0 && sun.y > -0.02`),
     /// allowing `rt_shadow` to skip full-frame no-op compute dispatches at night.
     sun_shadow_active: std::sync::atomic::AtomicBool,
+    /// The key light's sine of altitude this frame, as f32 bits.
+    key_sine: std::sync::atomic::AtomicU32,
     /// the cascade planes and refresh mask the last `update` wrote for the shadow cull.
     shadow_planes: Mutex<([[f32; 4]; 18], u32)>,
     /// the shadow-cull uniform the last `update` wrote, the count recovery's
@@ -2713,7 +2745,7 @@ pub struct ShaderFeatures {
     /// Live traffic & emergency vehicle lighting (`--car-signals`; `SF_CAR_SIGNALS`,
     /// `// sf:CAR_SIGNALS`). Opt-in (`ALL` and `NONE` leave it false).
     pub car_signals: bool,
-    /// The near-field hero's claim on the crowd's cull (eo-app `--npc-hero`, `--player-dna`;
+    /// The near-field hero's claim on the crowd's cull (eo-app `--npc-hero`;
     /// `// sf:NPC_HERO` blocks in agents_cull.wgsl). Its own shaders (people_hero.rs) are
     /// made only with it. The app's: `of` leaves it off; `ALL` and `NONE` too.
     pub npc_hero: bool,
@@ -2723,10 +2755,6 @@ pub struct ShaderFeatures {
     /// `--cine-camera`; `// sf:PORTRAIT_DOF` blocks in look_cine_camera.wgsl). The app's:
     /// `of` leaves it off; `ALL` and `NONE` too.
     pub portrait_dof: bool,
-    /// The shop rooms' people by the hour (`--shop-patrons`, with `--shop-light`;
-    /// `// sf:SHOP_PATRONS`, rooms.wgsl and shop_rooms.wgsl, the city's near pipelines
-    /// only). New code with no runtime test: opt-in (`ALL` and `NONE` leave it false).
-    pub shop_patrons: bool,
     /// The cinematic grade's retuned keys (`--grade-retune`, under `--look cinematic`): no
     /// shader code; cine_post.rs `CineGpu::new` bakes the grade's tables from them at start,
     /// as it bakes the camera's bits' keys. Opt-in (`ALL` and `NONE` leave it false).
@@ -3141,7 +3169,6 @@ impl ShaderFeatures {
         npc_hero: false,
         pcg_opening_trim: false,
         portrait_dof: false,
-        shop_patrons: false,
         grade_retune: false,
         supermarket: false,
         park_aaa: false,
@@ -3295,7 +3322,6 @@ impl ShaderFeatures {
         npc_hero: false,
         pcg_opening_trim: false,
         portrait_dof: false,
-        shop_patrons: false,
         grade_retune: false,
         supermarket: false,
         park_aaa: false,
@@ -3509,7 +3535,6 @@ impl ShaderFeatures {
             npc_hero: false,
             pcg_opening_trim: false,
             portrait_dof: false,
-            shop_patrons: o.sky.shop_light > 0 && o.shop_patrons,
             grade_retune: o.look.is_cinematic() && o.grade_retune,
             supermarket: false,
             park_aaa: false,
@@ -3701,7 +3726,9 @@ impl ShaderFeatures {
     /// (`--pool-return`): only with source lighting, which took out the fill
     /// that stood for it.
     pub fn pool_return_active(&self) -> bool {
-        self.source_lighting && self.pool_return
+        // `--far-lamp-light` brings it: at night a wall high over a lit street had the sky alone
+        // (lab toggle `wall_return`, 0 or 1 at start-up, for an off and on pair)
+        self.source_lighting && crate::lab::toggle_bool("wall_return", self.pool_return || crate::far_wear::far_lamp_light())
     }
 
     /// Whether the light cells are fitted to each light's field
@@ -3827,7 +3854,6 @@ impl ShaderFeatures {
         l.sky.aaa_aerial &= (self.aaa_buildings & AAA_AERIAL) != 0;
         l.structure_weather &= self.structure_weather;
         l.car_signals &= self.car_signals;
-        l.shop_patrons &= self.shop_patrons;
         l.grade_retune &= self.grade_retune;
         l.interior_pbr &= self.interior_pbr;
         l.house_cycles_pbr &= self.house_cycles_pbr;
@@ -4049,6 +4075,10 @@ impl ShaderFeatures {
                 ("SF_OPTICS_PBR", crate::optics_pbr::enabled()),
                 ("SF_WET_OPTICS", crate::pbr_pipeline::wet_optics()),
                 ("SF_STANDING_WATER", crate::pbr_pipeline::standing_water()),
+                ("SF_STILL_WATER", crate::still_water::on()),
+                ("SF_LIT_RAIN", crate::lit_rain::on()),
+                ("SF_LONG_REFLECTIONS", crate::long_reflections::on()),
+                ("SF_RAIN_BEADS", crate::rain_beads::on()),
                 ("SF_PUDDLE_SHORE", crate::pbr_pipeline::puddle_shore()),
                 ("SF_CLEAN_PUDDLES", crate::pbr_pipeline::clean_puddles()),
                 ("SF_ONE_BRDF", crate::pbr_pipeline::one_brdf()),
@@ -4146,6 +4176,25 @@ fn occluder_wgsl() -> String {
 fn vogel_wgsl(name: &str, n: u32) -> String {
     let taps = eo_look::penumbra::vogel_disc(n).iter().map(|p| format!("vec2<f32>({:.8}, {:.8})", p[0], p[1])).collect::<Vec<_>>().join(", ");
     format!("const {name}: array<vec2<f32>, {n}> = array<vec2<f32>, {n}>({taps});\n")
+}
+
+/// The sun's light this frame. Enclosed under the street its shadow maps are off, and a sun
+/// without shadows lights every face that no indoor volume claims, through the ground.
+fn sun_of_frame(key: [f64; 3], enclosed: bool) -> [f64; 3] {
+    if enclosed { [0.0; 3] } else { key }
+}
+
+#[cfg(test)]
+mod sun_of_frame_tests {
+    #[test]
+    fn a_frame_without_sun_shadows_has_no_sun() {
+        assert_eq!(super::sun_of_frame([2.6, 2.4, 2.1], true), [0.0; 3]);
+        assert_eq!(super::sun_of_frame([2.6, 2.4, 2.1], false), [2.6, 2.4, 2.1]);
+        // the frame that turns the shadows off is the one that gets no sun
+        let (look, lib) = (include_str!("look.rs"), include_str!("lib.rs"));
+        assert!(lib.contains("self.look.set_shadows_suppressed(ug.deep_enclosed || self.planet.is_some());"));
+        assert!(look.contains("key: v4(sun_of_frame(f.key, self.sky.underground_frame().deep_enclosed), exposure),"));
+    }
 }
 
 /// (`--night-photometry`) the look uniform's `fog.z`: the practicals' gain
@@ -4280,9 +4329,6 @@ fn sf_select_receiver(
         // (`--npc-hero`) the hero's claim on the crowd's cull and its portrait focus
         "NPC_HERO" => f.npc_hero,
         "PORTRAIT_DOF" => f.portrait_dof && f.camera,
-        // (`--shop-patrons`) the shop rooms' people by the hour: the city's near pipelines only
-        // (the far layer, props and agents never draw a shop room: their shaders as before)
-        "SHOP_PATRONS" => f.shop_patrons && weather_fx_floor,
         // (`--supermarket`, `--interior-pbr`) the market's code in the city's pipelines only (not the
         // far layer's, the props' or the agents'), and in the traced scene's: the shaders as before without it
         "SUPERMARKET" => f.supermarket && weather_fx_floor,
@@ -4313,8 +4359,6 @@ fn sf_select_receiver(
         "GLASS_RT_ALL" => f.glass_rt,
         // (`--hybrid-rooms`) Stage 2 Hybrid Interiors (city near/blend pipelines only)
         "HYBRID_ROOMS" => f.hybrid_rooms && weather_fx_floor,
-        // (`--room-people`) the people in those rooms, painted and 3D (room_people.wgsl)
-        "ROOM_PEOPLE" => crate::room_people::on(),
         // (`--window-habits`) their lamps, coverings and televisions (window_habits.wgsl)
         "WINDOW_HABITS" => crate::window_habits::on(),
         "COVERING_RELIEF" => crate::window_habits::relief_on(),
@@ -4330,6 +4374,8 @@ fn sf_select_receiver(
         // (`--shade-fix`) the traced sun shadow only darkens (rt_composite.wgsl; shade_fix.rs)
         "SHADE_FIX" => crate::shade_fix::enabled(),
         "FAR_SHADE_BY_RAY" => crate::far_shade_by_ray::on(),
+        "SUN_ONE_ANSWER" => crate::sun_rule::one_answer_on(),
+        "SUN_CLIPMAP" => crate::sun_rule::clipmap_on(),
         "RAYS_LEAVE_STAND_INS" => crate::rays_leave_stand_ins::on(),
         // (`--turf-sward`) the lawn sward's material, with the turf (`--no-turf` drops it as it drops the blades)
         "TURF_SWARD" => f.turf_sward && f.nature & NATURE_TURF != 0,
@@ -4524,10 +4570,12 @@ fn sf_select_receiver(
         "PROBE_HANDOVER" => crate::probe_handover::wanted() && (f.unified_reflect || f.glass_rt) && weather_fx_floor,
         // (`--own-detail`) no made-up weave, glaze or pores over a material's own normal map
         "OWN_DETAIL" => crate::own_detail::wanted(),
+        "BULB_LIGHT" => crate::bulb_light::built(),
         // (`--trim-on-masonry`) stone trim off painted stucco: the city's near pipelines only
         "TRIM_ON_MASONRY" => crate::trim_on_masonry::wanted() && weather_fx_floor,
         // (`--one-foot-dirt`, `--runs-from-sills`) the walls' foot and their runs: the city's near pipelines only
         "ONE_FOOT_DIRT" => crate::foot_dirt::wanted() && weather_fx_floor,
+        "PLAIN_STUCCO" => crate::plain_stucco::wanted(),
         "FOOT_ON_GROUND" => crate::foot_dirt::wanted() && crate::drawn_ground::drawn() && weather_fx_floor,
         "RUNS_FROM_SILLS" => crate::sill_runs::wanted() && weather_fx_floor,
         "PCG_OPENING_TRIM" => f.pcg_opening_trim && crate::pbr_pipeline::trim_sheets() && weather_fx_floor,
@@ -4852,7 +4900,10 @@ pub fn draw_wgsl_with(house: bool, streetscape: bool) -> String {
              fn vo_set_streetscape(out: ptr<function, VOut>, kind: u32, vidx: u32) {}\n",
         )
     };
-    let src = crate::shader_src::live_wgsl!("draw.wgsl");
+    let toned = crate::park_soil_tone::source(crate::shader_src::live_wgsl!("draw.wgsl"));
+    let toned = crate::wild_slopes::source(toned.to_string());
+    let toned = crate::bluff_relief::source(toned);
+    let src = toned.as_str();
     debug_assert_eq!(src.matches(HOUSE_VARYINGS_MARK).count(), 1);
     debug_assert_eq!(src.matches(STREETSCAPE_VARYINGS_MARK).count(), 1);
     // `taau_grad_scale()` moved to `look_common.wgsl` under `// sf:MIP_BIAS+`; strip the legacy
@@ -4863,6 +4914,17 @@ pub fn draw_wgsl_with(house: bool, streetscape: bool) -> String {
         .replacen(HOUSE_VARYINGS_MARK, &format!("{fields}    //"), 1)
         .replacen(STREETSCAPE_VARYINGS_MARK, &format!("{ss_fields}    //"), 1);
     let body = crate::one_joint::source(body); // (`--one-joint-pattern`)
+    let body = if crate::rooms_traced_light::asked() {
+        body.replacen("const HS_ROOM_TRACED: bool = false;", "const HS_ROOM_TRACED: bool = true;", 1)
+    } else {
+        body
+    };
+    let body = if eo_sky::shops::signs_lit() {
+        body.replacen("const SS_SIGNS_LIT: bool = false;", "const SS_SIGNS_LIT: bool = true;", 1)
+    } else {
+        body
+    };
+    let body = crate::room_base::draw(body, crate::room_base::asked()); // (`--interior-light`)
     format!("{body}\n// generated by look.rs draw_wgsl_with (SF_HOUSE = {house}, SF_STREETSCAPE_LOOK = {streetscape})\n{access}\n{ss_access}")
 }
 
@@ -6076,7 +6138,7 @@ fn ao_use_source() -> std::borrow::Cow<'static, str> {
 
 // The brushed finish needs the draw shader's Surface, absent from standalone passes.
 fn look_light_source(rt_gbuf: bool) -> String {
-    let mut src = crate::rt_composite::splice_look_light(crate::shader_src::live_wgsl!("look_light.wgsl"), rt_gbuf);
+    let mut src = crate::far_wear::city_lights_wgsl(crate::rt_composite::splice_look_light(crate::shader_src::live_wgsl!("look_light.wgsl"), rt_gbuf));
     if shader_features().tree_tone {
         src.push('\n');
         src.push_str(crate::wgsl!("tree_tone.wgsl"));
@@ -6111,7 +6173,7 @@ fn props_base(virtual_textures: bool) -> String {
         look_common_source(),
         look_light_source(false),
         ao_use_source(),
-        crate::shader_src::live_wgsl!("sky_light_core.wgsl"),
+        &crate::far_sun_shade::light_core(crate::shader_src::live_wgsl!("sky_light_core.wgsl")),
         crate::sky_reflect::sky_light_source(false),
         LOOK_EXT_WGSL,
         crate::far_shadow::WGSL,
@@ -6425,10 +6487,10 @@ fn city_shader_parts_ex(ambient: crate::ambient::ShaderLevels, shadow: ShadowLev
     ) + if f.pbr.materials() { crate::wgsl!("pbr_glass.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) { crate::wgsl!("gltf_maps.wgsl") } else { "" }
         + if f.pbr.has(crate::brdf::PbrFeatures::MAPS) && crate::pbr_pipeline::material_parallax() { crate::wgsl!("gltf_parallax.wgsl") } else { "" }
-        + "\n" + &crate::rooms::wgsl_constants() + crate::shader_src::live_wgsl!("rooms.wgsl")
+        + "\n" + &crate::rooms::wgsl_constants() + &crate::true_sources_rooms::rooms(crate::far_wear::rooms_wgsl(crate::shader_src::live_wgsl!("rooms.wgsl")).into())
         + "\n" + &crate::lamp_glow::wgsl() // (`--no-lamp-glow`)
         + "\n" + &crate::window_openings::wgsl_constants() + crate::shader_src::live_wgsl!("window_openings.wgsl") // (`--open-windows`, `--insect-screens`)
-        + "\n" + crate::shader_src::live_wgsl!("sky_light_core.wgsl") + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
+        + "\n" + &crate::far_sun_shade::light_core(crate::shader_src::live_wgsl!("sky_light_core.wgsl")) + "\n" + &crate::sky_reflect::sky_light_source(single_probe && shadow == ShadowLevels::Full) // sky (the reflect track's switches' code out of the props', agents' and far-layer variants, sky_reflect.rs: none has LK_SHADOW_FAR)
         + "\n" + &LOOK_EXT_WGSL // group 1 bindings 12-25
         + &crate::interior_volumes::wgsl() // (`--interior-volumes`) multi-volume descriptors & evaluation (`// sf:INTERIOR_VOLUMES+`)
         + "\n" + &crate::far_shadow::WGSL + &shadow_wgsl(shadow) // the far sun shadow map's lookup and the variant's shadow parts (lighting)
@@ -6787,7 +6849,7 @@ pub fn look_common_source() -> String {
         ("GF_POOL_COLOR", "vec3<f32>", v3(g.pool_color)),
         ("GF_SPILL_COLOR", "vec3<f32>", v3(g.spill_color)),
     ];
-    let mut s = crate::transport::plan().specialize(sf_select(crate::shader_src::live_wgsl!("look_common.wgsl")));
+    let mut s = crate::true_sources::enforced(crate::transport::plan().specialize(sf_select(crate::shader_src::live_wgsl!("look_common.wgsl"))), crate::true_sources::on());
     s.push_str("\n// generated by look.rs look_common_source (eo-look GroundField)\n");
     for (n, t, v) in consts {
         s.push_str(&format!("const {n}: {t} = {v};\n"));
@@ -6901,6 +6963,15 @@ pub fn street_constants_wgsl() -> String {
     c_("ST_ASPHALT_BASE", "vec3<f32>", v3(base));
     // x the aged-concrete fold (see `concrete_aged_fold`).
     c_("ST_CONCRETE_BASE", "f32", f(m.concrete_base_mean_linear * concrete_aged_fold()));
+    c_("TRUE_ROOFS", "bool", eo_kit::roof_measured::true_roofs().to_string()); // (`--true-roofs`, cc0.wgsl's flat-roof detail)
+    // (`--garage-aprons`) the apron's own pour, by its colour (eo-street `GARAGE_APRON_RGB`).
+    c_("GARAGE_APRONS", "bool", eo_street::street_dress::garage_aprons().to_string());
+    let apron = eo_street::street_dress::GARAGE_APRON_RGB.map(|v| eo_look::math::srgb_to_linear(v as f64 / 255.0));
+    c_("GARAGE_APRON_TINT", "vec3<f32>", format!("vec3<f32>({:.6}, {:.6}, {:.6})", apron[0], apron[1], apron[2]));
+    c_("PAVE_WEAR", "bool", crate::surface_wear::pave_wear().to_string()); // (`--pave-wear`, cc0.wgsl `pv_wear`)
+    c_("ROAD_AGE", "bool", crate::surface_wear::road_age().to_string()); // (`--road-age`, cc0.wgsl `ra_road`)
+    c_("IRON_COVERS", "bool", crate::surface_wear::iron_covers().to_string()); // (`--iron-covers`, cc0.wgsl DK_MANHOLE)
+    c_("STUCCO_AGE", "bool", crate::surface_wear::stucco_age().to_string()); // (`--stucco-age`, cc0.wgsl `sa_stucco`)
     c_("ST_AGG_TILE", "f32", f(g.tile_metres));
     c_("ST_AGG_CONTRAST", "f32", f(g.albedo_contrast));
     c_("ST_AGG_FAR_CONTRAST", "f32", f(g.far_contrast));
@@ -7366,6 +7437,7 @@ impl LookGpu {
             interior_enclosure: None,
             interior_volumes_buf,
             interior_volumes: Mutex::new(Vec::new()),
+            last_eye: Mutex::new(None),
             interior_volumes_active_mask: Mutex::new(None),
             interior_enclosure_synced: Mutex::new(None),
             dining_lamp: [0.;4],
@@ -7394,6 +7466,7 @@ impl LookGpu {
             shadows_suppressed: std::sync::atomic::AtomicBool::new(false),
             station_fixed_exposure: std::sync::atomic::AtomicBool::new(false),
             sun_shadow_active: std::sync::atomic::AtomicBool::new(true),
+            key_sine: std::sync::atomic::AtomicU32::new(1f32.to_bits()),
             shadow_planes: Mutex::new(([[0.0; 4]; 18], 0)),
             cull_params: Mutex::new((None, None, false)),
             shadow_ranges: Mutex::new(None),
@@ -7537,6 +7610,7 @@ impl LookGpu {
     pub fn set_interior_volumes(&self, queue: &wgpu::Queue, volumes: &[crate::interior_volumes::InteriorVolume]) {
         let clamped: Vec<_> = volumes.iter().take(crate::interior_volumes::MAX_INTERIOR_VOLUMES)
             .map(|v| v.for_lighting(self.compiled.enclosed_light))
+            .map(|v| if crate::true_sources::on() { crate::room_base::sources_only(v) } else { v })
             .collect();
         // Keep the table and the selection used for draw limits in sync.
         let mut rooms = self.interior_volumes.lock().unwrap();
@@ -7590,7 +7664,7 @@ impl LookGpu {
 
     /// (`--indoor-meter`) How far inside an interior volume the camera stands (0 in none).
     fn eye_in_volumes(&self, eye: [f32; 3]) -> f32 {
-        let share = self.interior_volumes.lock().unwrap().iter().map(|v| v.meter_share(eye)).fold(0.0, f32::max);
+        let share = crate::interior_volumes::eye_share(&self.interior_volumes.lock().unwrap(), eye, self.sky.street_over(eye));
         share.max(self.interior_enclosure.map_or(0.0, |e| e.to_interior_volume().meter_share(eye)))
     }
 
@@ -7643,6 +7717,10 @@ impl LookGpu {
     /// True when the solar key light casts shadows this frame (`key_dir.w > 0 && sun.y > -0.02`).
     pub fn sun_shadow_active(&self) -> bool {
         self.sun_shadow_active.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn key_sine(&self) -> f32 {
+        f32::from_bits(self.key_sine.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     /// The renderer's specialization, including for pipelines attached
@@ -8921,6 +8999,15 @@ impl LookGpu {
             terms.lamps_on = eo_sky::night::lamps_on_photocell(f, &terms.weather);
         }
         self.cinematic_night(f, Some(terms));
+        // (`--dusk-contrast`, natural_sky.rs) the rig's fill follows the twilight's own fall.
+        let fill = eo_look::math::luminance(f.hemi_sky) + eo_look::math::luminance(f.ambient);
+        let k = crate::natural_sky::fill_factor(f.model.sun.altitude_deg, fill, crate::natural_sky::dusk_strength());
+        if k < 1.0 {
+            f.hemi_sky = f.hemi_sky.map(|v| v * k);
+            f.hemi_ground = f.hemi_ground.map(|v| v * k);
+            f.ambient = f.ambient.map(|v| v * k);
+            f.rig.environment_intensity *= k;
+        }
     }
 
     /// (`--look cinematic`, stage L1) the night of the look on a frame `frame` has
@@ -8953,6 +9040,11 @@ impl LookGpu {
         }
         let Some(t) = terms else { return };
         t.lamps_on = eo_sky::lamp_units::population_on(f.model.sun.altitude_deg, t.weather.profile.brightness);
+        // (`--lamps-come-on`, natural_sky.rs) each lamp by its own photocell level
+        if crate::natural_sky::lamps_come_on() {
+            let sun = &f.model.sun;
+            t.lamps_on = crate::natural_sky::lamp_share(sun.altitude_deg, t.weather.profile.brightness, sun.hour_angle_deg < 0.0);
+        }
     }
 
     fn night_photometry(&self, on: bool, f: &mut LookFrame, terms: Option<&mut eo_sky::SkyTerms>) {
@@ -9019,7 +9111,8 @@ impl LookGpu {
             up: to(up),
             fov_y_deg: cam.fov_y_deg as f64,
             aspect: cam.aspect as f64,
-            near: cam.near as f64,
+            // (the lens may cut nearer than the game's half metre: the rings stay where they are)
+            near: f64::from(cam.near.max(crate::camera::GAME_NEAR_M)),
             far: cam.far as f64,
         };
         let fitted = shadow::fit_cascades(&cc, f.key_dir, self.options.shadow_map);
@@ -9134,6 +9227,7 @@ impl LookGpu {
                 f.exposure
             }
         };
+        self.sky.set_rooms(queue, cam.eye.to_array(), &self.interior_volumes.lock().unwrap());
         let render_size = self.render_size();
         let out_h = render_size.1 as f32;
         let focal_px = 0.5 * out_h / (0.5 * cam.fov_y_deg.to_radians()).tan();
@@ -9258,7 +9352,9 @@ impl LookGpu {
             // The parked city's depth maps are suppressed in other frames.
             // Keep the strength for a sun ray in a resident regional TLAS.
             key_dir: v4(f.key_dir, if shadows_on || regional && self.options.shadows { f.shadow_strength } else { 0.0 }),
-            key: v4(f.key, exposure), // adapted (f.exposure with every sky stage off)
+            // adapted (f.exposure with every sky stage off). An eye enclosed under the street has no
+            // shadow maps (`set_shadows_suppressed`): there is no sun either, or it lights through the ground
+            key: v4(sun_of_frame(f.key, self.sky.underground_frame().deep_enclosed), exposure),
             rim_dir: v4(f.rim_dir, enc_lanes[7] as f64), // w: (`--interior-pbr`) the enclosure's inverse back, x
             rim: v4(f.rim, enc_lanes[8] as f64), // w: (`--interior-pbr`) its inverse back, z
             // w: the physical daylight's weight (look_light.wgsl: the environment at its own intensity)
@@ -9359,6 +9455,7 @@ impl LookGpu {
             dome_zenith: v4(m.zenith_radiance, drs_ao_h as f64),
             // (`--look cinematic`, stage L2: more lit homes, the screens' share and flicker; rooms.rs `drive_look`)
             // (`--lit-windows`: the occupancy as lit rooms, rooms.rs `lit_windows_env`; off, the drive's own)
+            sources: crate::true_sources::uniform(),
             rooms_env: crate::rooms::lit_windows_env(crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).0, self.options.lit_windows),
             rooms_work: crate::room_pixels::drive(
                 crate::rooms::drive_look(m.sun.altitude_deg, self.time_of_day(), smooth, self.options.look.is_cinematic()).1,
@@ -9410,7 +9507,10 @@ impl LookGpu {
             lx: self.lighting_params(), // zeros while every lighting addition is off
         };
         let mut u = u;
+        crate::true_sources::apply(&mut u.ambient, [&mut u.key, &mut u.hemi_sky, &mut u.hemi_ground, &mut u.dome_zenith, &mut u.fog_color], &mut u.sh);
+        let mut u = u;
         let l_len2 = u.key_dir[0] * u.key_dir[0] + u.key_dir[1] * u.key_dir[1] + u.key_dir[2] * u.key_dir[2];
+        self.key_sine.store((u.key_dir[1] / l_len2.max(1e-12).sqrt()).to_bits(), std::sync::atomic::Ordering::Relaxed);
         self.sun_shadow_active.store(
             u.key_dir[3] > 0.0 && u.sun[1] > -0.02 && l_len2 >= 1e-6,
             std::sync::atomic::Ordering::Relaxed,
@@ -9426,7 +9526,7 @@ impl LookGpu {
         if sky.wet && let Some(t) = terms {
             u.lx[LX_FINISH_WEATHER][0] = sky.wet_override.unwrap_or(t.weather.wetness as f32).clamp(0.0, 1.0);
         }
-        u.lx[LX_FINISH_WEATHER][1] = transport as f32;
+        u.lx[LX_FINISH_WEATHER][1] = (transport + crate::coat_ledger::card_word()) as f32;
         if crate::pane_weather::on() && let Some(t) = terms {
             u.lx[LX_FINISH_WEATHER][2..].copy_from_slice(&crate::pane_weather::outdoor_air(&t.weather));
         }
@@ -9436,7 +9536,10 @@ impl LookGpu {
             && let (Some(d), Some(t)) = (daylight.as_deref(), terms)
         {
             let profile = t.weather.profile;
-            write_ground_daylight(&mut u, ground_daylight(d, profile.tint.map(|x| x * profile.brightness)));
+            // (`lights_out`) no daylight off the ground either
+            if !crate::true_sources::lights_out() {
+                write_ground_daylight(&mut u, ground_daylight(d, profile.tint.map(|x| x * profile.brightness)));
+            }
         }
         // (`--garage-enclosure`) covered-storey eye indoor share (`0..1`, `0` outdoors or off) for
         // `sky_resolve.wgsl` so outdoor atmospheric haze never fills an enclosed garage deck.
@@ -9525,29 +9628,16 @@ impl LookGpu {
         if regional {
             // Light grids, probes and liquid simulations belong to SF.
             // Preserve daylight and weather in the regional tangent frame.
-            u.lx[LX_FLAGS] = [f32::from_bits(0x3f80_0000 | LX_BIT_REGIONAL), 0., 0., 0.];
-            u.lx[LX_FAR_SHADOW_VP..=LX_FAR_SHADOW_PARAMS].fill([0.; 4]);
-            u.lx[LX_SPARE] = [0.; 4];
-            u.lx[LX_LIQUID_0] = [0.; 4];
-            u.lx[LX_LIQUID_1] = [0.; 4];
-            u.lx[17][3] = 0.;
-            u.lx[28][0] = 0.;
+            regional_rows(&mut u.lx);
             u.deck_room_min = [0.; 4];
             u.deck_room_max = [0.; 4];
         }
-        // A missing page pass (including a cold frame) must see only cascades.
-        u.lx[LX_VSM..].fill([0.; 4]);
-        if crate::rooms::real_windows()
-            || (crate::surface_optics::enabled() && eo_data::material_live::scoped_revision() != 0)
-        {
-            u.lx[LX_GLASS..LX_OPTICS].copy_from_slice(&crate::glass_types::rows(regional));
-        }
+        let need_glass = crate::rooms::real_windows()
+            || (crate::surface_optics::enabled() && eo_data::material_live::scoped_revision() != 0);
+        frame_tail_rows(&mut u.lx, regional, need_glass, crate::window_openings::on().then(|| crate::window_openings::rows_now(self.time_of_day())));
         let replacement = self.optics_table.lock().unwrap().update(&self.device, queue, &mut u.lx[LX_OPTICS]);
         if let Some(table) = replacement {
             self.edit_lighting(|b,_| b.surface_optics = table);
-        }
-        if crate::window_openings::on() {
-            u.lx[LX_OPENINGS..].copy_from_slice(&crate::window_openings::rows_now(self.time_of_day()));
         }
         if let Some(maps) = self.virtual_maps.as_ref().filter(|_| !regional) {
             maps.update(cascades[0].view_proj, f.key_dir, cam.eye.to_array(), fwd.to_array(), copy_step,
@@ -9579,6 +9669,33 @@ impl LookGpu {
                     self.portrait_dof_override.lock().unwrap().or(*self.portrait_dof_auto.lock().unwrap())
                 });
             }
+            // (`--room-exposure`) a jump (a film's cut, a teleport, a respawn) by the eye's step
+            // or turn between two frames
+            c.set_jumped({
+                let now = (cam.eye.to_array(), cam.forward().to_array());
+                let mut last = self.last_eye.lock().unwrap();
+                let jumped = last.map_or(2, |l| eye_jumped(l, now));
+                *last = Some(now);
+                // a new shot, or a view set afresh, is a cut wherever the eye was
+                if self.sky.take_snapped() { 2 } else { jumped }
+            });
+            // (`--indoor-white`) the eye's white at night is its room's lamps'
+            c.set_lamp_white(if !regional && crate::indoor_white::on() && crate::natural_sky::room_exposure() > 0.0 {
+                let eye = cam.eye.to_array();
+                let rooms = self.interior_volumes.lock().unwrap();
+                let here: Vec<_> = rooms.iter().filter(|v| v.meter_share(eye) > 0.0).collect();
+                self.sky.lamps_about(eye, |p| here.iter().any(|v| v.contains(p))).map_or([0.0; 2], crate::indoor_white::lamp_balance)
+            } else {
+                [0.0; 2]
+            });
+            // (`--room-exposure`) an eye at a door looking in
+            c.set_doorway(if !regional && crate::natural_sky::room_exposure() > 0.0 {
+                let (eye, fwd) = (cam.eye.to_array(), cam.forward().to_array());
+                let near = self.interior_volumes.lock().unwrap().iter().map(|v| v.doorway_weight(eye, fwd)).fold(0.0, f32::max);
+                near * (1.0 - self.eye_in_volumes(eye))
+            } else {
+                0.0
+            });
             c.write_with_options(
                 queue,
                 photo.as_ref(),
@@ -9594,6 +9711,7 @@ impl LookGpu {
                 station_indoor,
                 (!regional && crate::indoor_meter::on()).then(|| self.eye_in_volumes(cam.eye.to_array())),
                 if !regional && crate::indoor_white::on() { self.eye_in_volumes(cam.eye.to_array()) } else { 0.0 },
+                exposure,
             );
         }
         let mut planes = [[0f32; 4]; 18];
@@ -10080,6 +10198,14 @@ impl LookGpu {
 
     /// (`--npc-hero`) Lock the portrait focus to `(focus_m, f_number)`, or `None` to follow
     /// the nearest hero's eyes.
+    /// (eo-app `--clip`, `focus_m` / `f_number`) The clip's own lens `(focus_m, f_number)` under
+    /// the camera model, in place of the metered focus; None as before.
+    pub fn set_clip_lens(&self, lens: Option<(f32, f32)>) {
+        if let Some(c) = &self.cine {
+            c.set_clip_lens(lens);
+        }
+    }
+
     pub fn set_portrait_dof(&self, target: Option<(f32, f32)>) {
         *self.portrait_dof_override.lock().unwrap() = target;
     }
@@ -10327,6 +10453,19 @@ fn blend_dome_env_sh(dome: &[eo_look::math::Rgb; 9], frame: &[eo_look::math::Rgb
         return *frame;
     }
     std::array::from_fn(|k| [0, 1, 2].map(|ch| dome[k][ch] * (1.0 - w) + frame[k][ch] * w))
+}
+
+/// (`--room-exposure`) a step of over a metre or a turn of over 45 degrees between two frames is
+/// a jump (a film's cut, a teleport, a respawn), not a walk.
+/// 0 a walk, 1 such a jump (it counts in a room), 2 a teleport of over 20 m (it counts anywhere).
+pub(crate) fn eye_jumped(last: ([f32; 3], [f32; 3]), now: ([f32; 3], [f32; 3])) -> u8 {
+    let step: f32 = (0..3).map(|i| (now.0[i] - last.0[i]).powi(2)).sum();
+    let facing: f32 = (0..3).map(|i| now.1[i] * last.1[i]).sum();
+    if step > 400.0 {
+        2
+    } else {
+        u8::from(step > 1.0 || facing < std::f32::consts::FRAC_1_SQRT_2)
+    }
 }
 
 #[cfg(test)]
@@ -11022,7 +11161,7 @@ mod unified_reflect_window_sunlight_tests {
             "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             crate::water::common_source(false, crate::water::ShaderBits { features: 0, parts: 0, debug: 0.0, optics: false }),
             look_common_source(),
-            crate::wgsl!("sky_light_core.wgsl"),
+            &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
             LOOK_EXT_WGSL,
             sf_select(crate::wgsl!("water.wgsl")),
             crate::wgsl!("water_surf.wgsl"),
@@ -11225,7 +11364,7 @@ mod hybrid_rooms_tests {
             "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             crate::water::common_source(false, crate::water::ShaderBits { features: 0, parts: 0, debug: 0.0, optics: false }),
             look_common_source(),
-            crate::wgsl!("sky_light_core.wgsl"),
+            &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
             LOOK_EXT_WGSL,
             sf_select(crate::wgsl!("water.wgsl")),
             crate::wgsl!("water_surf.wgsl"),
@@ -11993,7 +12132,7 @@ mod agent_interior_volume_tests {
                 assert_eq!(ag_full.contains("fn iv_eval("), expect_ag_iv, "{name}: iv_eval");
                 assert_eq!(ag_full.contains("let iv_pl = iv_eval(world);"), expect_ag_iv, "{name}: pl_person iv_eval");
                 assert_eq!(ag_full.contains("let iv_c = iv_eval(in.world);"), expect_ag_iv, "{name}: ag_contact iv_eval");
-                assert!(ag_full.contains("if (!ag_iv_active() && SF_LANDMARK_ACCESS && is_person_model)"), "{name}: Embarcadero AABB gated on !ag_iv_active()");
+                assert!(ag_full.contains("if (!ag_iv_active() && !TRUE_SOURCES && SF_LANDMARK_ACCESS && is_person_model)"), "{name}: Embarcadero AABB gated on !ag_iv_active()");
                 assert!(ag_full.contains("mix(0.58, 1.0, smoothstep(0.0, 0.22, h_foot))"), "{name}: universal foot_ao");
 
                 // Also validate Plane/Near agent variant (used under heavy car_finish + car_signals + tunnels).

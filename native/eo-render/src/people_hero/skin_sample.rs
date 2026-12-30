@@ -21,7 +21,7 @@ impl PeopleHeroGpu {
     pub fn sample_portrait_skin<T>(
         &self, model: u32, base_vertex: u32, draw: impl FnOnce() -> T,
     ) -> (T, Option<PortraitSkinSample>) {
-        let Some((slot, instance)) = self.uploaded_mesh(base_vertex) else {
+        let Some((slot, instance)) = self.uploaded_portrait(model, base_vertex) else {
             return (draw(), None);
         };
         let sample = PortraitSkinSample {

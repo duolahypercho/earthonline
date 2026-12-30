@@ -538,7 +538,66 @@ pub fn emit_handheld_prop(
     live: Option<&LiveHands>,
     ground_y: f32,
 ) -> Option<GpuAgent> {
-    emit_with_grip(lib, npc, kind, live, ground_y, None)
+    let prop = emit_with_grip(lib, npc, kind, live, ground_y, None)?;
+    Some(if kind == HeldPropKind::Umbrella { own_umbrella(prop, npc.color) } else { prop })
+}
+
+/// (`--umbrella-hold`, off by default) An umbrella is held close before the
+/// shoulder, elbow down, and leans over its holder's head.
+pub const UMBRELLA_HOLD_SWITCHES: [&str; 2] = ["--umbrella-hold", "--no-umbrella-hold"];
+
+pub fn umbrella_hold_accepts(arg: &str) -> bool {
+    UMBRELLA_HOLD_SWITCHES.contains(&arg)
+}
+
+pub fn umbrella_hold() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::args().rev().find(|a| umbrella_hold_accepts(a)).is_some_and(|a| a == UMBRELLA_HOLD_SWITCHES[0]))
+}
+
+/// The grip before the right shoulder (body frame, m at scale 1) of a walker
+/// whose arm nobody poses: steady there, not swinging at the hip with the
+/// canopy at its face.
+const HELD_GRIP: Vec3 = Vec3::new(-0.12, 1.24, 0.24);
+
+/// The shaft's lean from upright, back and toward the head.
+fn over_head() -> Quat {
+    Quat::from_rotation_z(-0.13) * Quat::from_rotation_x(-0.2)
+}
+
+/// An umbrella's `clip`: this in bits 16..23, its canopy in bits 0..4
+/// (agents_draw.wgsl `ag_canopy`).
+pub const UMBRELLA_CLIP: u32 = 0x00ab_0000;
+
+/// The holder's own umbrella: a canopy of twenty and a size from 0.86 to 1.14,
+/// by their outfit, so it is theirs in every frame.
+fn own_umbrella(mut prop: GpuAgent, outfit: u32) -> GpuAgent {
+    let x = outfit.wrapping_mul(0x9E37_79B9);
+    let x = (x ^ (x >> 15)).wrapping_mul(0x85EB_CA6B);
+    prop.clip = UMBRELLA_CLIP | ((u64::from(x) * 20) >> 32) as u32;
+    prop.scale *= 0.86 + 0.28 * ((x >> 3) & 255) as f32 / 255.0;
+    prop
+}
+
+#[cfg(test)]
+mod umbrella_tests {
+    use super::*;
+
+    /// (`--umbrella-hold`) The canopy's middle stands over the holder's head.
+    #[test]
+    fn a_held_umbrella_covers_the_head() {
+        let canopy = HELD_GRIP + over_head() * Vec3::new(0.0, 0.74, 0.0);
+        assert!(canopy.x.hypot(canopy.z - 0.02) < 0.2 && canopy.y > 1.85, "{canopy}");
+    }
+
+    /// About three canopies in five black or navy (kinds 0..12), sizes apart.
+    #[test]
+    fn a_rainy_crowd_carries_different_umbrellas() {
+        let all: Vec<GpuAgent> = (0..2000).map(|k| own_umbrella(GpuAgent { scale: 1.0, ..Default::default() }, 0xff00_0000 | k)).collect();
+        let dark = all.iter().filter(|a| a.clip & 31 < 12).count() as f64 / 2000.0;
+        assert!((dark - 0.6).abs() < 0.04, "{dark}");
+        assert!(all.iter().all(|a| (0.85..1.15).contains(&a.scale)) && (0..20).all(|c| all.iter().any(|a| a.clip & 31 == c)));
+    }
 }
 
 /// (`--cafe-life`) The cup a person has put down (`NpcRichState::set_down`), upright, turned as they
@@ -652,26 +711,8 @@ pub(crate) fn emit_with_grip_receipt(
         }
     };
     let baked_right = || -> Option<HandSocketWorld> {
-        if let Some((w, f, n, l)) = crate::rig::right_hand(lib, npc) {
-            return Some(HandSocketWorld { wrist: w, fingers: f, palm_normal: n, lateral: l });
-        }
-        // A single unfitted actor shares generator zero's verified bind,
-        // but is deliberately outside the general population pool.
-        // The fallback body still needs a socket when the measured grip
-        // was refused, including when both GLBs are absent.
-        if !lib.meta.carry_grip_requested
-            || !matches!(kind, HeldPropKind::GroceryBag | HeldPropKind::CoffeeCup)
-            || !lib.meta.metahuman_actor.as_ref()?.models.contains(&npc.model)
-        {
-            return None;
-        }
-        let bind = lib.meta.motion.group_bind.get(*lib.meta.motion.person_group.first()? as usize)?;
-        let joint = |i: usize| crate::rig::point(lib, npc, i, Vec3::from(*bind.get(i)?));
-        use crate::pose_pool::{J_R_HAND, J_R_FINGER1, J_R_FINGER2, J_R_FINGER4};
-        let wrist = joint(J_R_HAND)?;
-        let fingers = (joint(J_R_FINGER2)? - wrist).try_normalize()?;
-        let palm_normal = (joint(J_R_FINGER1)? - joint(J_R_FINGER4)?).cross(fingers).try_normalize()?;
-        Some(HandSocketWorld { wrist, fingers, palm_normal, lateral: fingers.cross(palm_normal) })
+        let (w, f, n, l) = crate::rig::right_hand(lib, npc)?;
+        Some(HandSocketWorld { wrist: w, fingers: f, palm_normal: n, lateral: l })
     };
     let right_socket = || live.map(|h| h.right).or_else(baked_right);
 
@@ -745,8 +786,13 @@ pub(crate) fn emit_with_grip_receipt(
             )
         }
         HeldPropKind::Umbrella => {
+            if umbrella_hold() {
+                let held = Vec3::from(npc.pos) + yaw_rot * (HELD_GRIP * s);
+                (if live.is_some() { grip } else { held }, yaw_rot * over_head())
+            } else {
             // Vertical shaft held slightly pitched into the wind / forward.
             (grip, yaw_rot * Quat::from_rotation_x(0.08))
+            }
         }
         HeldPropKind::Phone => {
             // Seat the handset in portrait orientation against the palm with its
@@ -765,9 +811,18 @@ pub(crate) fn emit_with_grip_receipt(
             let x = y.cross(z).normalize_or(Vec3::X);
             let r = Quat::from_mat3(&Mat3::from_cols(x, y, z)).normalize();
             let phone_pos = if along_fingers {
+                // The live crowd rig's sleeve can extend past the wrist
+                // during IK. Leave room at the lower edge of the handset.
+                let cuff = if live.is_some()
+                    && lib.meta.metahuman_crowd.as_ref().is_some_and(|cast| cast.models.contains(&npc.model))
+                {
+                    0.004
+                } else {
+                    0.0
+                };
                 hand.wrist
-                    + hand.fingers * (0.076 * s)
-                    + z * (0.021 * s + crate::rig::PHONE_M[2] * 0.5)
+                    + hand.fingers * ((0.076 + cuff) * s)
+                    + z * (crate::rig::phone_palm_depth(lib, npc, active_hand == "right") * s + crate::rig::PHONE_M[2] * 0.5)
             } else {
                 hand.wrist
                     + hand.fingers * (0.060 * s)
@@ -852,6 +907,40 @@ mod tests {
     }
 
     #[test]
+    fn live_crowd_phone_clears_the_cuff_without_turning_the_screen() {
+        let mut lib = Library::default();
+        let kind = HeldPropKind::Phone;
+        lib.meta.handheld_prop_models = vec![crate::NO_MESH; HANDHELD_PROP_COUNT];
+        lib.meta.handheld_prop_models[prop_slot(kind).unwrap()] = 42;
+        let mut cast = crate::library::metahuman::Installed::default();
+        cast.models.push(7);
+        lib.meta.metahuman_crowd = Some(cast);
+        let mut npc = GpuAgent {
+            model: 7,
+            rot: Quat::IDENTITY.to_array(),
+            scale: 1.,
+            ..Default::default()
+        };
+        let hands = LiveHands {
+            left: HandSocketWorld {
+                wrist: Vec3::ZERO, fingers: Vec3::NEG_Y,
+                palm_normal: Vec3::NEG_X, lateral: Vec3::Z,
+            },
+            right: HandSocketWorld {
+                wrist: Vec3::Y, fingers: Vec3::Y,
+                palm_normal: Vec3::NEG_Z, lateral: Vec3::NEG_X,
+            },
+        };
+        let phone = emit_handheld_prop(&lib, &npc, kind, Some(&hands), 0.).unwrap();
+        let edge = Vec3::from(phone.pos).y - crate::rig::PHONE_M[1] * 0.5;
+        assert!(edge > hands.right.wrist.y + 0.006);
+        npc.model = 8;
+        let other = emit_handheld_prop(&lib, &npc, kind, Some(&hands), 0.).unwrap();
+        assert_eq!(phone.rot, other.rot);
+        assert!((phone.pos[1] - other.pos[1] - 0.004).abs() < 1e-6);
+    }
+
+    #[test]
     fn blender_smartphone_glb_is_detailed_and_tracks_raised_hand_and_fade() {
         let root = eo_data::DataPaths::discover().expect("data paths").repo_root;
         let path = root.join("public/assets/props/handheld/smartphone.glb");
@@ -905,7 +994,7 @@ mod tests {
         let text_up = Quat::from_array(p_text.rot) * Vec3::Y;
         assert!(text_up.y > 0.9, "horizontal-grip texting phone must stand upright along lateral axis (up={text_up:?})");
 
-        // Real Rocketbox palm-up texting hand (fingers pointing forward +Z, palm facing up toward eyes).
+        // Palm-up texting grip, fingers forward in +Z and palm toward the eyes.
         let hands_palm_text = LiveHands {
             left: HandSocketWorld { wrist: Vec3::new(0.20, 0.88, 0.02), fingers: Vec3::NEG_Y, palm_normal: Vec3::NEG_X, lateral: Vec3::Z },
             right: HandSocketWorld { wrist: Vec3::new(-0.13, 1.27, 0.13), fingers: Vec3::new(0.27, 0.17, 0.95).normalize(), palm_normal: Vec3::new(0.32, 0.91, -0.25).normalize(), lateral: Vec3::new(-0.84, 0.39, 0.38).normalize() },

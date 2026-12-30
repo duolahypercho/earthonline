@@ -257,7 +257,7 @@ fn the_lod_rules_the_keep_copies_are_the_shaders_in_force() {
     let cull = include_str!("../cull.wgsl");
     for line in [
         "let d = max(0.0, distance(params.cam.xyz, g.center) - g.radius);",
-        "let near = select(nearest < LM_NEAR_M - LM_HYSTERESIS_M, nearest < LM_NEAR_M + LM_HYSTERESIS_M, g.detailed == 1u);",
+        "let near = select(nearest < lm_near - LM_HYSTERESIS_M, nearest < lm_near + LM_HYSTERESIS_M, g.detailed == 1u);",
         "let near = select(d < max_d - 16.0, d < max_d + 16.0, g.detailed == 1u);",
         "let d_mid = max(0.0, distance(params.cam.xyz, g.center) - 105.0);",
         "let r = select(params.hlod_enter, params.hlod_exit, g.detailed == 1u);",

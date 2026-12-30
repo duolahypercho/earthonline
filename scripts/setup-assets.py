@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Fill <repo>/external/ with the optional open assets the game reads.
 
-The street people, their motions and walking styles, the scanned CC0
+The motion clips and walking styles, the scanned CC0
 surfaces, the sounds and radio music, the official sign art and sign font,
 and the far-shore elevation are too large for Git (about 2 GB). Each set has
 a tracked manifest that pins every file by source, size and SHA-256. This
-script downloads exactly those files into one git-ignored folder per set:
+script installs those files into one git-ignored folder per set. Standing
+motion clips are verified before and after extraction of joint tracks:
 
-    external/people          native/assets/people-manifest.json
-    external/people-motions  native/assets/rocketbox-motions-manifest.json
+    external/people-motions  native/assets/people-motions-manifest.json
     external/people-styles   native/assets/100style-manifest.json
     external/cc0             native/assets/cc0-manifest.json
     external/park-models       native/assets/park-models-manifest.json
@@ -17,23 +17,22 @@ script downloads exactly those files into one git-ignored folder per set:
     external/radio             native/assets/radio-manifest.json (opt-in)
     external/sign-art        native/eo-props/data/sign-art-manifest.json
     external/dem             native/assets/dem-manifest.json
-    external/human-dna       native/assets/human-dna-manifest.json
     external/hero-motions    native/assets/hero-motions-manifest.json
 
 The game reads each set from its folder there unless the set's environment
-variable (EO_PEOPLE_ROOT and the others, see native/README.md) names another
+variable (EO_PEOPLE_MOTIONS_ROOT and the others, see native/README.md) names another
 folder. Never commit anything under external/.
 
     python3 scripts/setup-assets.py                    # every set except radio
-    python3 scripts/setup-assets.py --only people,dem  # some sets
+    python3 scripts/setup-assets.py --only people-motions,dem  # some sets
     python3 scripts/setup-assets.py --only radio       # optional in-car music
-    python3 scripts/setup-assets.py --vehicle-playtest # riders, motion and radio
+    python3 scripts/setup-assets.py --vehicle-playtest # motion and radio
     python3 scripts/setup-assets.py --dry-run          # what is missing; no request is made
     python3 scripts/setup-assets.py --root <folder>    # another folder than <repo>/external
 
 How each set is obtained, as its manifest records it:
 
-  * people, people-motions, people-styles, radio, dem: one URL per file.
+  * people-motions, people-styles, radio, dem: one URL per file.
   * cc0: Poly Haven maps one URL per file; each ambientCG set is one ZIP
     (pinned itself) whose pinned members are kept under <set>/x/. The
     `_index/` listings and preview thumbnails used to choose the sets record
@@ -87,6 +86,8 @@ import zipfile
 import zlib
 from pathlib import Path
 
+from motion_only import cook
+
 REPO = Path(__file__).resolve().parent.parent
 USER_AGENT = 'asset-fetch/1.0'
 CHUNK = 1 << 20
@@ -95,8 +96,7 @@ ATTEMPTS = 5
 
 # (folder under external/, the game's variable for it, manifest under the repository)
 SETS = [
-    ('people', 'EO_PEOPLE_ROOT', 'native/assets/people-manifest.json'),
-    ('people-motions', 'EO_PEOPLE_MOTIONS_ROOT', 'native/assets/rocketbox-motions-manifest.json'),
+    ('people-motions', 'EO_PEOPLE_MOTIONS_ROOT', 'native/assets/people-motions-manifest.json'),
     ('people-styles', 'EO_PEOPLE_STYLES_ROOT', 'native/assets/100style-manifest.json'),
     ('cc0', 'EO_CC0_ROOT', 'native/assets/cc0-manifest.json'),
     ('park-models', 'EO_PARK_MODELS_ROOT', 'native/assets/park-models-manifest.json'),
@@ -105,11 +105,10 @@ SETS = [
     ('radio', 'EO_RADIO_ROOT', 'native/assets/radio-manifest.json'),
     ('sign-art', 'EO_SIGN_ART_ROOT', 'native/eo-props/data/sign-art-manifest.json'),
     ('dem', 'EO_DEM_ROOT', 'native/assets/dem-manifest.json'),
-    ('human-dna', 'EO_HUMAN_DNA_ROOT', 'native/assets/human-dna-manifest.json'),
     ('hero-motions', 'EO_HERO_MOTIONS_ROOT', 'native/assets/hero-motions-manifest.json'),
 ]
 
-VEHICLE_PLAYTEST = ('people', 'people-motions', 'people-styles', 'radio')
+VEHICLE_PLAYTEST = ('people-motions', 'people-styles', 'radio')
 
 # The download hosts a host named in a manifest sends its files from (its own
 # CDN), by that host. A redirect anywhere else is refused.
@@ -133,10 +132,10 @@ class Transient(Exception):
 class Item:
     """One pinned file: where it goes under the set folder and how it is obtained."""
 
-    __slots__ = ('kind', 'rel', 'bytes', 'sha256', 'url', 'entry', 'archive', 'note')
+    __slots__ = ('kind', 'rel', 'bytes', 'sha256', 'url', 'entry', 'archive', 'note', 'motion')
 
-    def __init__(self, kind, rel, size, sha256, url=None, entry=None, archive=None, note=''):
-        self.kind = kind  # 'url', 'remote-zip', 'archive' or 'skip'
+    def __init__(self, kind, rel, size, sha256, url=None, entry=None, archive=None, note='', motion=None):
+        self.kind = kind  # 'url', 'motion', 'remote-zip', 'archive' or 'skip'
         self.rel = rel
         self.bytes = int(size)
         self.sha256 = sha256
@@ -144,6 +143,7 @@ class Item:
         self.entry = entry
         self.archive = archive
         self.note = note
+        self.motion = motion
 
 
 # ---------------------------------------------------------------- the plans
@@ -152,6 +152,16 @@ class Item:
 def plan_files(man):
     """Read a manifest's `files` with one URL each."""
     return [Item('url', f['path'], f['bytes'], f['sha256'], url=f['url']) for f in man['files']]
+
+
+def plan_motions(man):
+    items = []
+    for f in man['files']:
+        if 'clip' in f:
+            items.append(Item('motion', f['path'], f['bytes'], f['sha256'], url=f['url'], motion=f))
+        else:
+            items.append(Item('url', f['path'], f['bytes'], f['sha256'], url=f['url']))
+    return items
 
 
 def plan_dem(man):
@@ -223,8 +233,7 @@ def plan_sign_art(man):
 
 
 PLANS = {
-    'people': plan_files,
-    'people-motions': plan_files,
+    'people-motions': plan_motions,
     'people-styles': plan_files,
     'cc0': plan_cc0,
     'park-models': plan_cc0,
@@ -233,7 +242,6 @@ PLANS = {
     'radio': plan_files,
     'sign-art': plan_sign_art,
     'dem': plan_dem,
-    'human-dna': plan_files,
     'hero-motions': plan_files,
 }
 
@@ -381,6 +389,28 @@ def retrying(what, fn):
                 raise Refused(f'{what}: gave up after {ATTEMPTS} attempts ({e})')
             print(f'    {what}: attempt {attempt} failed ({e}); retrying', flush=True)
             time.sleep(2.0 * 2 ** (attempt - 1))
+
+
+def install_motion(net, item, dest):
+    """Publish verified joint tracks only. Upgrade a pinned older copy in place."""
+    record = item.motion
+    size, digest = record['source_bytes'], record['source_sha256']
+
+    def fetch():
+        with net.open(item.url) as stream:
+            raw = stream.read(size + 1)
+        if len(raw) < size:
+            raise Transient(f'{len(raw)} of {size} B received')
+        return raw
+
+    # Old installations stored the upstream GLB at the same relative path.
+    # Check that copy first so migration requires no network or archive.
+    raw = dest.read_bytes() if verified(dest, size, digest) else retrying(item.url, fetch)
+    try:
+        data = cook(raw, record)
+    except ValueError as exc:
+        raise Refused(f'{item.rel}: {exc}') from exc
+    write_atomic(dest, data)
 
 
 def download(net, url, dest, size, sha):
@@ -661,6 +691,7 @@ def run_set(name, manifest_rel, root, net, dry_run):
     tally = Tally(name, len(items))
     print(f'{name}: {len(items)} files pinned by {manifest_rel} -> {set_dir}', flush=True)
     todo = []
+    migrating = 0
     for it in items:
         if it.kind == 'skip':
             tally.skipped += 1
@@ -676,12 +707,20 @@ def run_set(name, manifest_rel, root, net, dry_run):
             tally.size += it.bytes
         else:
             todo.append(it)
-            tally.missing_bytes += it.bytes
+            if it.kind == 'motion':
+                if dry_run and verified(path, it.motion['source_bytes'], it.motion['source_sha256']):
+                    migrating += 1
+                else:
+                    tally.missing_bytes += it.motion['source_bytes']
+            else:
+                tally.missing_bytes += it.bytes
     if tally.skipped:
         notes = sorted({it.note for it in items if it.kind == 'skip'})
         print(f'    {tally.skipped} skipped: {"; ".join(notes)}', flush=True)
     if dry_run:
-        print(f'    {tally.ok} present, {len(todo)} to fetch ({mb(tally.missing_bytes)})', flush=True)
+        if migrating:
+            print(f'    {migrating} clips to convert locally', flush=True)
+        print(f'    {tally.ok} present, {len(todo) - migrating} to fetch ({mb(tally.missing_bytes)})', flush=True)
         for it in todo[:10]:
             print(f'      {it.rel}', flush=True)
         if len(todo) > 10:
@@ -690,10 +729,14 @@ def run_set(name, manifest_rel, root, net, dry_run):
     if todo:
         net.allow_from([it.url for it in items if it.url])
     # 1. plain downloads (archives first: their members wait on them).
-    plain = [it for it in todo if it.kind == 'url']
+    plain = [it for it in todo if it.kind in ('url', 'motion')]
     for i, it in enumerate(plain, 1):
         try:
-            download(net, it.url, under(set_dir, it.rel), it.bytes, it.sha256)
+            dest = under(set_dir, it.rel)
+            if it.kind == 'motion':
+                install_motion(net, it, dest)
+            else:
+                download(net, it.url, dest, it.bytes, it.sha256)
             verified_cache[(set_dir, it.rel)] = True
             tally.ok += 1
             tally.fetched += 1
@@ -779,7 +822,7 @@ def main(argv=None):
     selection = ap.add_mutually_exclusive_group()
     selection.add_argument('--only', help='comma-separated sets (default: all except radio)')
     selection.add_argument('--vehicle-playtest', action='store_true',
-                           help='install the people, motions, walking styles and radio for vehicle play')
+                           help='install the motions, walking styles and radio for vehicle play')
     ap.add_argument('--dry-run', action='store_true', help='say what is present and what would be fetched; make no request')
     ap.add_argument('--root', help='the folder that holds the sets (default: <repo>/external)')
     ap.add_argument('--pause', type=float, default=0.2, help='seconds between requests (default 0.2)')
@@ -813,7 +856,7 @@ def main(argv=None):
             tallies.append(t)
             print(f'{name}: FAILED: {e}', flush=True)
     tmp = root / '.tmp'
-    if tmp.is_dir():
+    if not a.dry_run and tmp.is_dir():
         shutil.rmtree(tmp, ignore_errors=True)
     print()
     print(f'{"set":<16}{"files":>7}{"ok":>7}{"fetched":>9}{"failed":>8}{"skipped":>9}{"verified":>12}')

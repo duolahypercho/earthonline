@@ -572,6 +572,8 @@ impl ProbeGpu {
     /// this frame (the probe pass's copy gets the face's matrix and eye, the
     /// probe-pass flag in copy_step.z, and no probe in its own lookups).
     pub fn update(&self, queue: &wgpu::Queue, eye: Vec3, hour: f64, sky_up: f64, on: bool, frame_template: &[f32; 40]) {
+        // (`lights_out`) a key of its own: the cube of the lit city is drawn again
+        let (hour, sky_up) = dark_key(hour, sky_up, crate::true_sources::lights_out());
         let mut s = self.state.lock().unwrap();
         s.frame += 1;
         // the last frame drew its face (none was moved off after `update` chose it), or no capture runs.
@@ -1048,6 +1050,22 @@ impl ProbeGpu {
         let frame = s.frame;
         if let Some(c) = &mut s.capturing {
             *c = (eye, 0, frame);
+        }
+    }
+}
+
+/// The clock and the sky's irradiance a cube is keyed by; far from any real hour with the lights out.
+fn dark_key(hour: f64, sky_up: f64, lights_out: bool) -> (f64, f64) {
+    if lights_out { (hour + 1000.0, 0.0) } else { (hour, sky_up) }
+}
+
+#[cfg(test)]
+mod lights_out_cube_tests {
+    #[test]
+    fn lights_out_moves_the_cubes_bucket_and_back() {
+        let bucket = |h: f64| (h / 0.25).floor();
+        for hour in [0.0, 13.0, 23.9] {
+            assert_ne!(bucket(super::dark_key(hour, 5.0, true).0), bucket(super::dark_key(hour, 5.0, false).0));
         }
     }
 }

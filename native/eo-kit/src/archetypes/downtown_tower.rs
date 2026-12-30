@@ -93,6 +93,80 @@ fn family(key: &str) -> Family {
 const CROWN_FINISHES: [&str; 4] = ["perforated-metal", "concrete-precast", "painted-steel-mid", "perforated-metal"];
 const BASE_FINISHES: [&str; 4] = ["limestone-ashlar", "cast-stone", "concrete-precast", "limestone-ashlar"];
 
+static VARIETY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--tower-variety` (off by default): each tower takes its own window grid,
+/// floor height, glass and stone inside the rules of its years, so no two
+/// neighbours read as one block.
+pub fn set_variety(on: bool) {
+    VARIETY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn variety() -> bool {
+    VARIETY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Part of the kit tile cache key.
+pub fn variety_cache_tag() -> &'static str {
+    if variety() { "tower-variety-v1" } else { "" }
+}
+
+/// The years a tower was built in, as they shaped its front (INFERRED rules).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Era {
+    /// To 1930: terracotta, stone or brick, punched windows in deep reveals.
+    Masonry,
+    /// 1931 to 1969: curtain wall, coloured spandrels, thin mullions.
+    Curtain,
+    /// 1970 to 1999: precast ribs or dark granite, strip windows.
+    Ribbed,
+    /// From 2000: clear glass, hardly a spandrel.
+    Clear,
+}
+
+/// The era of a year; an undated tower draws one by its seed.
+pub(crate) fn era(year: f64, roll: f64) -> Era {
+    match year {
+        y if y > 1800.0 && y <= 1930.0 && y != 1900.0 => Era::Masonry,
+        y if y > 1930.0 && y < 1970.0 => Era::Curtain,
+        y if (1970.0..2000.0).contains(&y) => Era::Ribbed,
+        y if y >= 2000.0 => Era::Clear,
+        // (1900 is the record's stand-in for no year at all)
+        _ if roll < 0.4 => Era::Masonry,
+        _ if roll < 0.6 => Era::Curtain,
+        _ if roll < 0.82 => Era::Ribbed,
+        _ => Era::Clear,
+    }
+}
+
+/// Stone, terracotta, brick tone and granite (sRGB; none darker than 0.12 linear,
+/// so a lamp has something to light).
+const MASONRY_TONES: [u32; 6] = [0xece4d0, 0xd8c4a0, 0xc99a7a, 0xb9785e, 0xd5d2ca, 0xa8a095];
+const RIBBED_TONES: [u32; 6] = [0xd9d6cd, 0xb7b0a4, 0x8d6a62, 0x6f747a, 0xa58d72, 0xc7bba6];
+const SPANDREL_TONES: [u32; 5] = [0x7d8c96, 0x6f8a84, 0x93887a, 0xb8bcc0, 0x66707c];
+
+/// The front of one tower: its family, and the tone its stone or spandrel takes.
+fn varied(seed: u32, year: f64) -> (Family, u32) {
+    let mut r = Rng::new(&format!("{seed}|tower-variety"));
+    let e = era(year, r.next());
+    let u: [f64; 8] = std::array::from_fn(|_| r.next());
+    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let pick = |l: &[&'static str], t: f64| l[((t * l.len() as f64) as usize).min(l.len() - 1)];
+    let tone = |l: &[u32], t: f64| l[((t * l.len() as f64) as usize).min(l.len() - 1)];
+    match e {
+        Era::Masonry => {
+            let wall = pick(&["cast-stone", "limestone-ashlar", "brick-common-bond", "cast-stone"], u[0]);
+            (Family { wall, spandrel: "cast-stone", glass: pick(&["glass-clear", "glass-dark"], u[1]), reveal: lerp(0.24, 0.4, u[2]), spandrel_band: lerp(1.0, 1.7, u[3]), pier_width: lerp(0.6, 1.5, u[4]), pier_projection: lerp(0.06, 0.18, u[5]), pier_spacing: lerp(1.9, 3.8, u[6] * u[6]), band_projection: 0.06 }, tone(&MASONRY_TONES, u[7]))
+        }
+        Era::Curtain => (Family { wall: "anodized-aluminium", spandrel: pick(&["painted-steel-light", "painted-steel-mid", "anodized-aluminium"], u[0]), glass: pick(&["glass-film", "glass-clear", "glass-dark"], u[1]), reveal: lerp(0.07, 0.16, u[2]), spandrel_band: lerp(0.8, 1.3, u[3]), pier_width: lerp(0.1, 0.32, u[4]), pier_projection: lerp(0.05, 0.16, u[5]), pier_spacing: lerp(1.2, 2.6, u[6]), band_projection: 0.05 }, tone(&SPANDREL_TONES, u[7])),
+        Era::Ribbed => {
+            let ribs = u[0] < 0.55;
+            (Family { wall: "concrete-precast", spandrel: "concrete-precast", glass: pick(&["glass-dark", "glass-film", "glass-dark"], u[1]), reveal: lerp(0.22, 0.42, u[2]), spandrel_band: lerp(1.3, 2.1, u[3]), pier_width: if ribs { lerp(0.35, 0.8, u[4]) } else { lerp(0.15, 0.35, u[4]) }, pier_projection: if ribs { lerp(0.22, 0.45, u[5]) } else { 0.04 }, pier_spacing: if ribs { lerp(1.6, 4.2, u[6]) } else { lerp(6.0, 9.0, u[6]) }, band_projection: lerp(0.06, 0.2, u[5]) }, tone(&RIBBED_TONES, u[7]))
+        }
+        Era::Clear => (Family { wall: "anodized-aluminium", spandrel: "anodized-aluminium", glass: pick(&["glass-clear", "glass-low-iron", "glass-film"], u[1]), reveal: lerp(0.05, 0.1, u[2]), spandrel_band: lerp(0.3, 0.8, u[3]), pier_width: lerp(0.06, 0.18, u[4]), pier_projection: lerp(0.02, 0.1, u[5]), pier_spacing: lerp(1.5, 3.2, u[6]), band_projection: 0.04 }, tone(&SPANDREL_TONES, u[7])),
+    }
+}
+
 struct Stack {
     storeys: Vec<f64>,
     crown: f64,
@@ -109,7 +183,8 @@ const BLINDS_APART_M: f64 = 0.15;
 fn tower_stack(height: f64, random: &mut Rng) -> Stack {
     let crown = CROWN_MIN + random.next() * (CROWN_MAX - CROWN_MIN);
     let wall = MIN_STOREY_M.max(height - crown - COPING_M);
-    let typical = TYPICAL_FLOOR_MIN + random.next() * (TYPICAL_FLOOR_MAX - TYPICAL_FLOOR_MIN);
+    let (floor_lo, floor_hi) = if variety() { (3.3, 4.2) } else { (TYPICAL_FLOOR_MIN, TYPICAL_FLOOR_MAX) };
+    let typical = floor_lo + random.next() * (floor_hi - floor_lo);
     if wall < MIN_STOREY_M * 2.0 {
         return Stack { storeys: vec![wall], crown, shaft_index: 0, podium_index: -1, floors: 1.0, floor_height: wall };
     }
@@ -253,12 +328,17 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             band_projection: t.band_projection,
         };
     }
+    let own = variety().then(|| varied(c.seed, c.year_built));
+    let own_tone = own.as_ref().map(|(_, t)| *t);
+    if let Some((f, _)) = own {
+        fam = f;
+    }
     // A granite-clad tower (typology.rs `granite-bay`) carries its stone to the
     // top: the crown band and the coping in the tower's own granite, not a
     // light cast stone (555 California's parapet and roof edge are the same
     // dark carnelian granite as its bays).
     let granite = system.as_ref().is_some_and(|t| t.system == "granite-bay");
-    let crown_finish = if granite { fam.wall } else if prewar { "cast-stone" } else { drawn_crown };
+    let crown_finish = if granite || crate::typology::records() { fam.wall } else if prewar { "cast-stone" } else { drawn_crown };
     let base_finish = if prewar { "limestone-ashlar" } else { drawn_base };
     let retail = c.has_retail_ground;
 
@@ -395,7 +475,15 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
             "arcade": prewar,
             "penthouse": frame.polygon.len() <= 12 && frame.area >= 220.0,
             "system": system.as_ref().map(|t| json!(t.system)).unwrap_or(J::Null),
-            "stoneTints": system.as_ref().and_then(|t| t.stone_tint.map(|k| {
+            "stoneTints": own_tone.map(|k| {
+                let mut m = Map::new();
+                for name in [fam.wall, fam.spandrel] {
+                    if !name.starts_with("glass") && name != "brick-common-bond" {
+                        m.insert(name.to_string(), json!(k));
+                    }
+                }
+                J::Object(m)
+            }).or_else(|| system.as_ref().and_then(|t| t.stone_tint.map(|k| {
                 let mut m = Map::new();
                 for name in [t.wall, t.spandrel, t.trim] {
                     if !name.starts_with("glass") && !matches!(name, "anodized-aluminium" | "painted-steel-mid" | "perforated-metal" | "painted-steel-light") {
@@ -403,7 +491,7 @@ pub fn spec(c: &Classified, frame: &Frame) -> J {
                     }
                 }
                 J::Object(m)
-            })).unwrap_or(J::Null),
+            }))).unwrap_or(J::Null),
         },
     });
     // the party walls' finish (typology.rs on): exposed brick on a prewar tower, cast concrete on a later one.
@@ -1181,5 +1269,27 @@ mod tests {
         let g = glazed_edges(&frame);
         assert_eq!(g.len(), 7);
         assert!(!g.contains(&2), "a party wall stays blind");
+    }
+}
+
+#[cfg(test)]
+mod variety_tests {
+    use super::*;
+
+    #[test]
+    fn each_tower_takes_its_own_front_inside_its_eras_rules() {
+        assert_eq!((era(1927.0, 0.0), era(1959.0, 0.0), era(1981.0, 0.0), era(2018.0, 0.0)), (Era::Masonry, Era::Curtain, Era::Ribbed, Era::Clear));
+        assert_ne!(era(1900.0, 0.1), era(1900.0, 0.9), "no year: drawn by the seed");
+        let fronts: Vec<(Family, u32)> = (0..200).map(|k| varied(k, 1981.0)).collect();
+        let grids: std::collections::BTreeSet<(u64, u64)> = fronts.iter().map(|(f, _)| (f.pier_spacing.to_bits(), f.spandrel_band.to_bits())).collect();
+        assert_eq!(grids.len(), 200, "no two alike");
+        for year in [1920.0, 1955.0, 1981.0, 2010.0] {
+            for k in 0..100 {
+                let (f, tone) = varied(k, year);
+                assert!((1.2..=9.0).contains(&f.pier_spacing), "{}", f.pier_spacing);
+                let lin = |s: u32| (((tone >> s) & 255) as f64 / 255.0).powf(2.2);
+                assert!(0.2126 * lin(16) + 0.7152 * lin(8) + 0.0722 * lin(0) >= 0.12, "{tone:x}");
+            }
+        }
     }
 }

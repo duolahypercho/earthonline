@@ -1830,6 +1830,9 @@ pub fn wgsl_constants(scoring_m: f32) -> String {
         ("BRIDGE_JOINT_GRIME", crate::cc0_decals::DK_BRIDGE_JOINT_GRIME),
         ("BRIDGE_RUST_STREAK", crate::cc0_decals::DK_BRIDGE_RUST_STREAK),
         ("PLAZA_PATINA", crate::cc0_decals::DK_PLAZA_PATINA),
+        ("KERB_ZONE", crate::cc0_decals::DK_KERB_ZONE),
+        ("KERB_NUMBER", crate::cc0_decals::DK_KERB_NUMBER),
+        ("VENT", crate::cc0_decals::DK_VENT),
     ] {
         s.push_str(&format!("const CC0_DK_{k}: u32 = {v}u;\n"));
     }

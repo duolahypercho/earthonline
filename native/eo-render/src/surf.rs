@@ -11,7 +11,7 @@
 //! across the strip's outer ring it is blended over the sea, which is the same
 //! surface there; inside the ring the sea stands down (`surf_cover`).
 //!
-//! Off by default; `EO_SURF=1` draws it (see `enabled`).
+//! Off by default; `--surf-strip` draws it (see `enabled`).
 
 use crate::camera::{Camera, frustum_planes};
 use bytemuck::{Pod, Zeroable};
@@ -50,9 +50,18 @@ pub fn set_enabled(on: bool) {
     SURF_ENABLED.store(on, Ordering::Relaxed);
 }
 
-/// Off by default; enable via `set_enabled(true)`.
+/// Off by default: `--surf-strip` (eo-app passes it through; `set_enabled` for
+/// tests and tools).
+pub const SWITCHES: [&str; 2] = ["--surf-strip", "--no-surf-strip"];
+
+pub fn accepts(arg: &str) -> bool {
+    SWITCHES.contains(&arg)
+}
+
 pub fn enabled() -> bool {
-    SURF_ENABLED.load(Ordering::Relaxed)
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| crate::facade::last_switch(&std::env::args().collect::<Vec<_>>(), SWITCHES[0], SWITCHES[1]));
+    asked || SURF_ENABLED.load(Ordering::Relaxed)
 }
 
 #[repr(C)]
@@ -126,7 +135,7 @@ fn shader_source_with_cove(cove_detail: bool, bits: crate::water::ShaderBits) ->
 {}",
         crate::water::common_source(cove_detail, bits),
         crate::look::look_common_source(),
-        crate::wgsl!("sky_light_core.wgsl"),
+        &crate::far_sun_shade::light_core(crate::wgsl!("sky_light_core.wgsl")),
         crate::look::LOOK_EXT_WGSL, // group 1 bindings 12-18
         crate::look::sf_select(crate::wgsl!("water.wgsl")),
         crate::wgsl!("water_surf.wgsl"),
@@ -559,5 +568,47 @@ mod tests {
         let near = a.windows(2).find(|w| w[0] <= 1500.0 && w[1] >= 1500.0).map(|w| w[1] - w[0]).unwrap();
         let far = a[1] - a[0];
         assert!(near < 2.0 && far > 8.0 * near, "near {near} far {far}");
+    }
+}
+
+#[cfg(test)]
+mod foam_tests {
+    /// surf.wgsl `sp_peel` and the delay's use in `sp_foam`.
+    fn peel(s: f32, m: f32) -> f32 {
+        let v = 0.5 + 0.3 * (s * 0.035 + m * 2.4).sin() + 0.2 * (s * 0.081 + m * 5.1).sin();
+        let t = ((v - 0.3) / 0.4).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    #[test]
+    fn a_breaking_crest_is_white_in_sections_and_green_between() {
+        let shader = crate::wgsl!("surf.wgsl");
+        assert!(shader.contains("s * 0.035 + m * 2.4") && shader.contains("0.29 * sp_peel(s, m)"), "the mirrored rule");
+        // 2 s after the crest reaches its break depth (a 14 s wave)
+        for m in 0..6 {
+            let white = (0..2000).filter(|&s| 2.0 / 14.0 - 0.29 * peel(s as f32, m as f32) > 0.0).count() as f32 / 2000.0;
+            assert!((0.3..0.7).contains(&white), "wave {m}: {white} of the crest white");
+        }
+    }
+
+    #[test]
+    fn foam_stays_white_paper_in_the_sun_and_grey_against_it() {
+        let shader = crate::wgsl!("surf.wgsl");
+        assert!(shader.contains("const W_FOAM_GLOW_CAP: f32 = 0.2;"));
+        assert!(shader.contains("mix(mix(0.42, 0.55, low), 0.85, deck)"), "the fresh foam's albedo");
+        // a low sun: its irradiance over the sky's, in sky radiance units
+        let (sky, horizon, sun) = (1.0_f32, 1.2_f32, 2.0_f32);
+        let albedo = 0.55_f32;
+        // front lit: a white sheet (0.8) under the same light
+        let sheet = 0.8 * (sun * 0.7 + sky);
+        let lit = albedo * (sun * 0.7 + sky);
+        assert!((0.6..0.8).contains(&(lit / sheet)), "about a white sheet: {}", lit / sheet);
+        // backlit: the sky alone and at most the glow; photographs 0.5 of the low sky
+        for glow in [0.0, 0.2 * horizon] {
+            let back = albedo * sky + glow;
+            assert!((0.35..0.75).contains(&(back / horizon)), "against the low sky: {}", back / horizon);
+        }
+        // the old cap, 1.5 x the horizon, stood 2 x over the sky
+        assert!((albedo * sky + 1.5 * horizon) / horizon > 1.8);
     }
 }

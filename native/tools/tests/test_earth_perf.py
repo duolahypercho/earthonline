@@ -378,6 +378,22 @@ class Performance(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed"):
                 self.call("earth_benchmark_asset", wait_ms=300)
 
+    def test_feature_query_keeps_aliases_and_evidence_at_the_presented_revision(self):
+        row = dict(canonical="vehicle-entry", aliases=["car-door-animation"], last_effect=None)
+        activation = dict(features={"vehicle-entry": row}, revision="r9", quality="high")
+        full = dict(rendering={"activation": activation})
+        with patch.object(mcp.game, "request", return_value=full) as request:
+            for name in ("vehicle-entry", "--car-door-animation"):
+                found = self.call("earth_features", feature=name)
+                self.assertEqual(found, dict(feature=row, revision="r9", quality="high"))
+                self.assertEqual(request.call_args.args[-1], {})
+            self.assertEqual(self.call("earth_features"), full)
+            with self.assertRaisesRegex(ValueError, "No play feature"):
+                self.call("earth_features", feature="unknown")
+            request.return_value = {}
+            with self.assertRaisesRegex(ValueError, "no launch evidence"):
+                self.call("earth_features", feature="vehicle-entry")
+
     def test_recorder_controls_are_bound_to_the_adapter(self):
         for args in (dict(actor="bob"), dict(path="out.mp4"), dict(source="desktop"), dict(mode="bad"),
                      dict(seconds=0), dict(seconds=True), dict(seconds=31), dict(generation=-1)):

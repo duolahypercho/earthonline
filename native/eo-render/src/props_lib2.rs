@@ -1898,7 +1898,17 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
         let species = eo_props::eztree::street_tree_species().map(|s| s.to_vec()).unwrap_or_default();
         let mut cache: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
         let crowns = x.tree_crowns.then(|| CrownCores::new(repo, js, alpha_test, out.materials));
+        // (`--canopy-shade`, canopy/sprig_cover.rs) the sun's mask of the atlas, for the forms' covers
+        let shut = crate::canopy::measured().then(|| {
+            let atlas = &js.consts["vegetationAtlas"];
+            let path = repo.join("public").join(atlas["url"].as_str().unwrap_or("assets/vegetation/ez-vegetation-atlas-v1.png"));
+            let (w, _, rgba) = crate::props_lib::read_vegetation_atlas(&path, |_| {}).ok()?;
+            let alpha = crate::rt_leaf::alpha_mip(&rgba, w, crate::canopy::SPRIG_MIP, true, alpha_test);
+            Some(crate::canopy::shut_mask(alpha, alpha_test))
+        }).flatten();
         for (si, sp) in species.iter().enumerate().take(MAX_TREE_SPECIES as usize) {
+            // the near form's share of the beam, which this species' other forms take too
+            let mut target = 0.0f32;
             // (`--species-lod`) the species' own window and far forms; else the export's silhouette.
             let sil = if x.species_lod { si } else { eo_props::eztree::street_tree_silhouette_for(si, mode).unwrap_or(0) };
             let forms = [ez.street_tree(si, false, false, mode), ez.street_tree(sil, true, false, mode), ez.street_tree(sil, true, true, mode)];
@@ -1909,12 +1919,26 @@ pub(crate) fn cook_extras(out: &mut Out, repo: &std::path::Path, js: &JsProps, x
                     ok = false;
                     break;
                 };
-                let key = format!("{}:{k}", f.species);
+                // (a silhouette shared by species stands once a species: each matches its own near form)
+                let key = if shut.is_some() && k > 0 { format!("{}:{k}:{si}", f.species) } else { format!("{}:{k}", f.species) };
+                if let Some(mask) = shut.as_ref().filter(|_| k == 0) {
+                    target = crate::canopy::sprig_cover::Crown::of(&f.mesh).share(mask, 0.0);
+                }
                 if let Some(&id) = cache.get(&key) {
                     ids[k] = id;
                     continue;
                 }
-                tree_mesh(&mut out.b, &f.mesh, m_bark, m_leaf);
+                let mut leaf = m_leaf;
+                if let Some(mask) = shut.as_ref().filter(|_| k > 0) {
+                    let cover = crate::canopy::sprig_cover::Crown::of(&f.mesh).cover_for(mask, target);
+                    if cover != 0.0 {
+                        let mut material = out.materials[m_leaf as usize];
+                        material.rough_flatten = crate::canopy::sprig_cover::STORE * cover;
+                        leaf = out.materials.len() as u32;
+                        out.materials.push(material);
+                    }
+                }
+                tree_mesh(&mut out.b, &f.mesh, m_bark, leaf);
                 // `--tree-crowns`: the window and far forms' crown core.
                 if let Some(c) = crowns.as_ref().filter(|_| k > 0) {
                     c.add(&mut out.b, &f.species, &f.mesh, k);

@@ -117,6 +117,41 @@ fn off_changes_nothing_and_every_form_validates() {
     }
 }
 
+/// The front door's glass at the home on Rhode Island Street: its ray met the porch's wall 2 m off,
+/// which took the whole open sky, and the pane stood white in a dark hall.
+#[test]
+fn a_wall_in_a_porch_takes_no_open_sky() {
+    let light = crate::look::sf_select(HIT_LIGHT);
+    assert!(light.contains("pm_irradiance(p, h.n) * pm_outdoors(p) * pm_near_sky(p, h.n, h.t);"));
+    let at = light.find("const PM_NEAR_M").unwrap();
+    let near = &light[at..at + light[at..].find("\n}\n").unwrap() + 3];
+    // a porch 2 m wide and 2.5 m high round the wall at x = 0, open at z = 4; and a facade on a street
+    let scene = "
+fn rt_sun_visible(o: vec3f, l: vec3f, reach: f32) -> f32 {
+    if (o.y > 100.0) { return 1.0; }
+    let to = (select(vec3f(0.0, 0.0, -4.0), vec3f(2.0, 2.5, 4.0), l > vec3f(0.0)) - o) / l;
+    let wall = min(min(to.x, to.y), select(100.0, to.z, l.z < 0.0));
+    return select(0.0, 1.0, min(wall, reach) > to.z && l.z > 0.0);
+}
+";
+    let s = crate::wgsl_cpu::Shader::new(wgpu::naga::front::wgsl::parse_str(&format!("{scene}{near}")).unwrap());
+    use crate::wgsl_cpu::V;
+    let share = |p: [f32; 3], n: [f32; 3], t: f32| match s.call("pm_near_sky", vec![V::vec(&p), V::vec(&n), V::F(t)]) {
+        Some(V::F(x)) => x,
+        _ => panic!("pm_near_sky"),
+    };
+    let wall = [1.0, 0.0, 0.0];
+    assert!(share([0.0, 1.5, 0.0], wall, 2.0) < 0.01, "deep in the porch");
+    let by_the_opening = share([0.0, 1.5, 3.8], wall, 2.0);
+    assert!((0.3..0.7).contains(&by_the_opening), "at its opening: {by_the_opening}");
+    assert_eq!(share([0.0, 101.5, 0.0], wall, 2.0), 1.0, "a pier on the open street");
+    assert_eq!(share([0.0, 1.5, 0.0], wall, 12.0), 1.0, "across the street the ambient volume answers");
+    // a soffit and a floor have a side too
+    for n in [[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]] {
+        assert!((share([1.0, 101.0, 0.0], n, 1.0) - 1.0).abs() < 1e-5);
+    }
+}
+
 /// The buffers and textures the fragment stage of `src` reads, and that `src` is a valid shader.
 fn read_by_the_glass(name: &str, src: &str) -> std::collections::BTreeSet<(u32, u32)> {
     use wgpu::naga;

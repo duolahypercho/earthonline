@@ -18,6 +18,10 @@ use crate::rt_scene::RtScene;
 pub const PICK_SWITCHES: [&str; 2] = ["--lamp-pick-fresh", "--no-lamp-pick-fresh"];
 pub const HISTORY_SWITCHES: [&str; 2] = ["--lamp-shadow-history", "--no-lamp-shadow-history"];
 pub const TUBE_SWITCHES: [&str; 2] = ["--lamp-tube-shadows", "--no-lamp-tube-shadows"];
+/// (`--lamp-top-shadows`, off; lab toggle `lamp_top_shadows`; needs the fresh pick) The three
+/// strongest lamps each traced, the pick among the rest, and up to 64 frames where the pixel is
+/// still. Per half-size pixel: 4 shadow rays for 2, and two more lamp records read.
+pub const TOP_SWITCHES: [&str; 2] = ["--lamp-top-shadows", "--no-lamp-top-shadows"];
 /// The blue noise tile's side, and its seed.
 const TILE: usize = 32;
 const SEED: u32 = 0x1a3b_9d17;
@@ -27,6 +31,7 @@ pub(super) struct Mode {
     pub fresh: bool,
     pub history: bool,
     pub tube: bool,
+    pub top: bool,
 }
 
 impl Mode {
@@ -36,7 +41,7 @@ impl Mode {
 
     /// The history works on the fresh pick's two lamps alone.
     fn of(fresh: bool, history: bool, tube: bool) -> Self {
-        Self { fresh, history: fresh && history, tube }
+        Self { fresh, history: fresh && history, tube, top: false }
     }
 }
 
@@ -67,11 +72,13 @@ pub(super) fn built() -> bool {
 /// This frame's mode: the launch's, or the lab's toggles.
 pub(super) fn wanted() -> Mode {
     let [fresh, history, tube] = launched(crate::rt_gi::process_args());
-    Mode::of(
+    let mode = Mode::of(
         crate::lab::toggle_bool("lamp_pick_fresh", fresh),
         crate::lab::toggle_bool("lamp_shadow_history", history),
         crate::lab::toggle_bool("lamp_tube_shadows", tube),
-    )
+    );
+    let top = crate::lab::toggle_bool("lamp_top_shadows", requested(TOP_SWITCHES, crate::rt_gi::process_args()));
+    Mode { top: mode.fresh && top, ..mode }
 }
 
 fn once(source: &str, old: &str, new: &str) -> String {
@@ -190,20 +197,20 @@ impl Penumbra {
             })
         };
         let fresh = [false, true].map(|tube| {
-            let m = module(Mode { fresh: true, history: false, tube });
+            let m = module(Mode { fresh: true, history: false, tube, top: false });
             Pipes {
                 initial: pipe(&m, "restir_initial", bgl_initial),
                 second: pipe(&m, "restir_shade", bgl_spatial),
                 third: pipe(&m, "restir_shade_ratio", bgl_spatial),
             }
         });
-        let m = module(Mode { fresh: false, history: false, tube: true });
+        let m = module(Mode { fresh: false, history: false, tube: true, top: false });
         let tube_only = Pipes {
             initial: pipe(&m, "restir_initial", bgl_initial),
             second: pipe(&m, "restir_temporal", bgl_temporal),
             third: pipe(&m, "restir_spatial", bgl_spatial),
         };
-        let m = module(Mode { fresh: true, history: true, tube: false });
+        let m = module(Mode { fresh: true, history: true, tube: false, top: false });
         Self {
             fresh,
             tube_only,
@@ -305,7 +312,7 @@ mod tests {
             let features = ShaderFeatures { restir_di: true, interior_volumes, ..ShaderFeatures::NONE };
             with_shader_features(features, || {
                 for (fresh, tube) in [(true, false), (true, true), (false, true)] {
-                    let src = source(Mode { fresh, history: false, tube });
+                    let src = source(Mode { fresh, history: false, tube, top: false });
                     let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("fresh {fresh} tube {tube}: {}", e.emit_to_string(&src)));
                     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                         .validate(&module)
@@ -345,6 +352,72 @@ mod tests {
                 assert!((n as f32 - fair).abs() <= 2.0, "start {start}: lamp {i} picked {n} of {fair:.1}");
             }
         }
+    }
+
+    /// `rdi_fresh_draw` and the history's blend mirrored on a 5 x 5 patch under twelve lamps, a
+    /// random three in ten of them hidden: the share one frame gives, its mean over frames (the
+    /// truth: unbiased) and its variance, and the largest step of the long history, with one lamp
+    /// traced apart and with three.
+    #[test]
+    fn lamp_top_shadows_keep_the_mean_and_shrink_the_noise() {
+        const Y: [f32; 12] = [5.0, 3.0, 2.0, 1.5, 1.0, 1.0, 0.7, 0.6, 0.5, 0.4, 0.3, 0.3];
+        let free: f32 = Y.iter().sum();
+        let share = |seen: u32, apart: usize, u: f32| {
+            let lit = |k: usize| if seen >> k & 1 == 1 { Y[k] } else { 0.0 };
+            let rest: f32 = Y[apart..].iter().sum();
+            let (mut run, mut pick) = (0.0, Y.len() - 1);
+            for (k, y) in Y.iter().enumerate().skip(apart) {
+                run += y;
+                if run > u * rest {
+                    pick = k;
+                    break;
+                }
+            }
+            ((0..apart).map(lit).sum::<f32>() + rest * lit(pick) / Y[pick]) / free
+        };
+        let measure = |apart: usize, most: f32, wide: f32| {
+            let (mut variance, mut lean, mut step, mut seed) = (0.0f32, 0.0f32, 0.0f32, 1u32);
+            const PATTERNS: usize = 200;
+            for _ in 0..PATTERNS {
+                let seen = (0..12).fold(0u32, |m, k| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    m | u32::from(seed >> 24 < 179) << k
+                });
+                let truth = (0..12).filter(|k| seen >> k & 1 == 1).map(|k| Y[k]).sum::<f32>() / free;
+                let now = |px: usize, frame: usize| share(seen, apart, (px as f32 * 0.381_966 + 0.13 + frame as f32 * 0.618_034).fract());
+                let each: Vec<f32> = (0..1024).map(|f| now(12, f)).collect();
+                let mean = each.iter().sum::<f32>() / 1024.0;
+                lean = lean.max((mean - truth).abs());
+                variance += each.iter().map(|s| (s - mean) * (s - mean)).sum::<f32>() / 1024.0 / PATTERNS as f32;
+                let (mut long, mut fast, mut frames) = ([0.0f32; 25], [0.0f32; 25], 0.0f32);
+                let mut largest = 0.0f32;
+                for frame in 0..240 {
+                    let s: Vec<f32> = (0..25).map(|px| now(px, frame)).collect();
+                    let quick = 1.0 / (frames + 1.0);
+                    for px in 0..25 {
+                        fast[px] += (s[px] - fast[px]) * quick.max(0.25);
+                    }
+                    let m = fast.iter().sum::<f32>() / 25.0;
+                    let spread = wide * (fast.iter().map(|v| v * v).sum::<f32>() / 25.0 - m * m).max(0.0).sqrt() + 0.01;
+                    frames = (frames + 1.0).min(most);
+                    let was = long[12];
+                    for px in 0..25 {
+                        let held = long[px].clamp(m - spread, m + spread);
+                        long[px] = held + (s[px] - held) / frames;
+                    }
+                    if frame >= 180 {
+                        largest = largest.max((long[12] - was).abs());
+                    }
+                }
+                step += largest / PATTERNS as f32;
+            }
+            (variance, lean, step)
+        };
+        let (one, three) = (measure(1, 16.0, 0.5), measure(3, 64.0, 1.0));
+        println!("one frame's variance {:.5} -> {:.5}; the history's largest step {:.2} % -> {:.2} %; off the truth {:.4}, {:.4}",
+            one.0, three.0, 100.0 * one.2, 100.0 * three.2, one.1, three.1);
+        assert!(one.1 < 0.01 && three.1 < 0.01, "unbiased: {} {}", one.1, three.1);
+        assert!(three.0 < 0.5 * one.0 && three.2 < 0.5 * one.2);
     }
 
     #[test]

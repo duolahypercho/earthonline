@@ -119,7 +119,8 @@ fn gi_radiance(sp: vec2<i32>, dims: vec2<i32>, iv_in: bool, enclosure: f32) -> v
     }
     var rad = min(raw, vec3<f32>(AO_RADIANCE_CAP));
     let fill = gi_luma(look.hemi_sky.rgb) + gi_luma(look.hemi_ground.rgb) + gi_luma(look.ambient.rgb) + gi_luma(look.rim.rgb);
-    let day = lk_smooth(-0.05, 0.05, look.sun.y);
+    // (no sun in the frame, an eye deep under the street: the lamps' cap, as at night)
+    let day = select(0.0, lk_smooth(-0.05, 0.05, look.sun.y), any(look.key.rgb > vec3<f32>(0.0)));
     let cap = mix(AO_RADIANCE_CAP, GI_MAX_DIFFUSE_ALBEDO * (gi_luma(look.key.rgb) + fill) / LK_PI, day);
     let l = gi_luma(rad);
     if (l > cap) {

@@ -359,7 +359,9 @@ impl LocomotionState {
             } else {
                 0.0
             };
-            (r, p_acc + p_land)
+            // (`--people-alive`) a walker stays upright: 3.5 degrees at most
+            let most = if crate::alive::on() { 0.06 } else { 1.0 };
+            (r.clamp(-most, most), (p_acc + p_land).clamp(-most, most))
         } else {
             (0.0, 0.0)
         };

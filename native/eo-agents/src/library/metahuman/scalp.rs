@@ -3,7 +3,7 @@
 //! layout, but validate the vendor-specific payload before the permissive
 //! legacy parser can clamp malformed fields. Control w is radius in mm.
 use super::{Actor, Mesh, float, uint, valid_sha256, xyz};
-use crate::{HeroStrandGroom, human_dna};
+use crate::{HeroStrandGroom, people};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::path::Path;
@@ -48,7 +48,7 @@ pub(super) fn read(actor: &Actor, folder: &Path, proof: &Value) -> Result<Option
     );
     let data = actor.read(folder, FILE, HEADER + CURVES * STRIDE)?;
     validate(&data, CURVES, TRIANGLES)?;
-    Ok(Some(human_dna::parse_eohair(
+    Ok(Some(people::parse_eohair(
         &data,
         format!("{}-scalp", actor.name),
     )?))
@@ -62,8 +62,8 @@ fn validate(bytes: &[u8], strands: usize, triangles: usize) -> Result<()> {
     );
     let word = |i: usize| uint(&bytes[4 * i..]);
     ensure!(
-        &bytes[..4] == human_dna::EOHAIR_MAGIC
-            && word(1) == human_dna::EOHAIR_VERSION
+        &bytes[..4] == people::EOHAIR_MAGIC
+            && word(1) == people::EOHAIR_VERSION
             && word(2) == crate::EOHAIR_KIND_SCALP
             && word(3) == FLAGS
             && word(4) as usize == strands
@@ -144,7 +144,10 @@ mod tests {
     #[test]
     fn metahuman_scalp_must_be_recorded_and_bound_to_a_verified_actor() {
         let mut actor: Actor = serde_json::from_value(serde_json::json!({
-            "name":"fixture", "source":"fixture", "license":"test", "sha256":{}
+            "name":"record", "source":"local", "license":"test", "sha256":{},
+            "hero":{"male":false,"head_center":[0,1.6,0,0.23],
+                "eyes":[[-0.03,1.62,0.08,0.012],[0.03,1.62,0.08,0.012]],
+                "hair_rgb":[0.1,0.1,0.1],"iris":1,"melanin":5,"res":1024}
         }))
         .unwrap();
         let root = Path::new(".");
@@ -158,7 +161,7 @@ mod tests {
                 .to_string()
                 .contains("provenance")
         );
-        assert!(actor.validate(false).is_err());
+        assert!(actor.validate().is_err());
     }
 
     fn fixture() -> HeroStrandGroom {
@@ -188,20 +191,20 @@ mod tests {
     #[test]
     fn metahuman_measured_scalp_preserves_radii_through_cache_codec() {
         let mut g = fixture();
-        let bytes = human_dna::write_eohair(&g);
+        let bytes = people::write_eohair(&g);
         validate(&bytes, 1, 1).unwrap();
-        let decoded = human_dna::parse_eohair(&bytes, "scalp".into()).unwrap();
+        let decoded = people::parse_eohair(&bytes, "scalp".into()).unwrap();
         assert_eq!(decoded.control_verts, g.control_verts);
-        assert_eq!(human_dna::write_eohair(&decoded), bytes);
+        assert_eq!(people::write_eohair(&decoded), bytes);
         g.flags = 1;
-        let legacy = human_dna::write_eohair(&g);
+        let legacy = people::write_eohair(&g);
         assert!(validate(&legacy, 1, 1).is_err());
-        assert!(human_dna::parse_eohair(&legacy, "old".into()).is_ok());
+        assert!(people::parse_eohair(&legacy, "old".into()).is_ok());
     }
 
     #[test]
     fn metahuman_measured_scalp_rejects_malformed_controls_before_normalization() {
-        let bytes = human_dna::write_eohair(&fixture());
+        let bytes = people::write_eohair(&fixture());
         assert!(validate(&bytes[..bytes.len() - 1], 1, 1).is_err());
         let mut extra = bytes.clone();
         extra.push(0);

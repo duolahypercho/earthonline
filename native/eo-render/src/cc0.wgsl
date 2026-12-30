@@ -1102,7 +1102,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             }
         }
         // Exact sloped-sidewalk contact crevice AO & rising damp via ambient ground plane
-        if (amb_on()) {
+        if (amb_on() && !bd_placed) {
             let h_w = max(world.y - amb_plane(world.xz + fr_s.n.xz * 0.6).z, 0.0);
 // sf:FOOT_ON_GROUND-
             let contact_s = 1.0 - smoothstep(0.0, 0.45, h_w);
@@ -1495,7 +1495,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     // plinth splash & real scanned leaking streaks (`CC0_D_LEAKING001` / `CC0_D_SURFACEIMPERFECTIONS008`).
     // Applies to urban buildings (kit, Blender, procedural & authored downtown towers `lm_kind == 7`),
     // cleanly excluding hero civic monuments/domes, bridges, and palm trunks.
-    var dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35;
+    var dc_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && abs(n.y) < 0.35 && !bd_placed;
 // sf:DECALS_BY_CAUSE&INDOOR_FINISH&INTERIOR_VOLUMES+
     dc_urban_bldg = dc_urban_bldg && !ivf_indoors; // (draw.wgsl)
 // sf:DECALS_BY_CAUSE+
@@ -1690,6 +1690,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                 let pl_y = amb_plane(world.xz + fr.n.xz * 0.6).z;
                 h_walk = max(world.y - pl_y, 0.0);
             }
+            h_walk = select(h_walk, 99.0, bd_placed); // (draw.wgsl)
             let contact_s = 1.0 - smoothstep(0.0, 0.46, h_walk);
             let tight_s = 1.0 - smoothstep(0.0, 0.14, h_walk);
             let damp_h = 0.62 + 0.34 * st_noise(vec2<f32>(wall_u * 0.55, seed * 0.7));
@@ -1869,6 +1870,11 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         } else if (layer == CC0_L_WHITE_STUCCO || layer == CC0_L_PLASTERED_WALL_02) {
             // (`--stucco-wear`) a worn building's plaster scan keeps the stucco's joints and tooth
 // sf:end
+            // (`--stucco-age`) a painted stucco wall near the eye is never one colour
+            if (STUCCO_AGE && dist < 16.0) {
+                let near = 1.0 - smoothstep(10.0, 16.0, dist);
+                alb = mix(alb, alb * sa_stucco(vec2<f32>(wall_u, max(world.y - bldg_base_y, 0.0)), seed, fw), near);
+            }
             // California sand-float stucco: subtle horizontal floor control-joint reveals (3.15 m) & crisp fine plaster tooth.
             let sv_y = max(world.y - bldg_base_y, 0.0) / 3.15;
             let fsv = fract(sv_y);
@@ -1887,6 +1893,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                     micro_rough = clamp(micro_rough + (g0 - 0.5) * 0.07 * keep_g, 0.74, 1.0);
                 }
             }
+// sf:PLAIN_STUCCO-
             if (keep_j > 0.01 && world.y > bldg_base_y + 0.3) {
                 let dv = min(fsv, 1.0 - fsv) * 3.15;
                 let jv = (1.0 - smoothstep(0.006, 0.020, dv)) * keep_j;
@@ -1898,6 +1905,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
                     micro_tn.y = micro_tn.y + select(1.0, -1.0, fsv < 0.5) * bv_s * 0.24;
                 }
             }
+// sf:end
 // sf:OPTICS_PBR+
             // (`--optics-pbr`) Subtle near-field stucco hairline thermal cracks & plaster roughness variation.
             let keep_sc = 1.0 - smoothstep(0.004, 0.030, fw);
@@ -2042,7 +2050,10 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
             vec3<f32>(1.18, 1.19, 1.18),
             r_kind > 0.82,
         );
-        alb = alb * r_tint * (0.90 + 0.20 * fract(seed * 0.893));
+        // (`--true-roofs`) the measured colour is the roof's: no tint by seed. The
+        // wear below is divided by its own mean, so it varies and never darkens.
+        let tr_base = alb;
+        alb = alb * select(r_tint * (0.90 + 0.20 * fract(seed * 0.893)), vec3<f32>(1.0), TRUE_ROOFS);
 // sf:PLANET_ROOF_LAPS+
         if (cc0_planet_roof_allowed(kind, ob.lod_role, ob.far_first_index, code, chart.supplied, n.y)
             && cc0_planet_roof_metric(chart.uv, chart.dx, chart.dy, dpx, dpy)) {
@@ -2092,8 +2103,30 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let d_edge = max(min(edge_x, edge_z), 0.0);
         let flash = 1.0 - smoothstep(0.10, 0.95, d_edge);
         let gutter = 1.0 - smoothstep(0.0, 0.45, d_edge);
-        alb = alb * (1.0 - 0.24 * flash - 0.20 * gutter);
-        micro_ao = micro_ao * (1.0 - 0.42 * gutter);
+        if (TRUE_ROOFS) {
+            // the wear so far about its mean (seams, mastic, stains and gravel
+            // take 0.9 of the light between them, by their shares).
+            alb = alb / 0.90;
+            // coating patches: squares re-coated at another time.
+            let pc = floor(world.xz / 2.7 + seed * 7.0);
+            if (st_hash(pc + vec2<f32>(3.0, 17.0)) < 0.14) {
+                alb = alb * (1.0 + 0.30 * (st_hash(pc) - 0.5) * keep_mid);
+            }
+            // water stands round each drain and dries in rings of silt.
+            let dc = floor(world.xz / 9.0 + seed * 3.0);
+            let drain = (dc - seed * 3.0 + vec2<f32>(0.25) + 0.5 * vec2<f32>(st_hash(dc + vec2<f32>(1.0, 2.0)), st_hash(dc + vec2<f32>(5.0, 3.0)))) * 9.0;
+            let rr = length(world.xz - drain) + 0.45 * (st_noise(world.xz / 0.8) - 0.5);
+            let pond = (1.0 - smoothstep(0.5, 1.9, rr)) * step(st_hash(dc + vec2<f32>(8.0, 8.0)), 0.6);
+            let ring = (1.0 - smoothstep(0.06, 0.20 + fw, abs(rr - 1.5))) * step(st_hash(dc + vec2<f32>(8.0, 8.0)), 0.6);
+            alb = alb * (1.0 - 0.14 * pond - 0.18 * ring * keep_mid);
+            // the parapet's metal cap, paler, and the shaded gutter inside it.
+            let cap = 1.0 - smoothstep(0.22, 0.30 + fw, d_edge);
+            let inside = smoothstep(0.22, 0.32, d_edge) * (1.0 - smoothstep(0.45, 0.75 + fw, d_edge));
+            alb = mix(alb * (1.0 - 0.22 * inside), min(tr_base * 1.35 + 0.05, vec3<f32>(0.75)), cap);
+        } else {
+            alb = alb * (1.0 - 0.24 * flash - 0.20 * gutter);
+        }
+        micro_ao = micro_ao * (1.0 - 0.42 * gutter * select(1.0, 0.4, TRUE_ROOFS));
     }
     // (`--garage-patina`) Garage painted-concrete soffits (plywood-formwork panel tone & mineral damp
     // mottling) and floor markings (traffic-scuffed, lightly weathered yellow/white paint).
@@ -2960,7 +2993,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
     }
     let levels = vec2f(age_base_y);
 // sf:end
-    var is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u);
+    var is_urban_bldg = (kind == 0u || kind == 4u || kind == 5u || lm_kind(m.flags) == 7u) && !bd_placed;
 // sf:INDOOR_FINISH&INTERIOR_VOLUMES+
     is_urban_bldg = is_urban_bldg && !ivf_indoors; // (draw.wgsl)
 // sf:end
@@ -4438,7 +4471,7 @@ fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy:
             // (`--brick-tone`) the brick's colour as measured against its concrete (street_pbr.rs BRICK_OVER_*)
             cal = max((sp_pave_cal(la) * SP_BRICK_TONE_FIX / max(ST_CONCRETE_BASE, 1e-3) - 0.08) / 0.92, vec3<f32>(0.05));
         }
-        cc0_p_plaza = vec4<f32>(pv.alb * cal, 0.92);
+        cc0_p_plaza = vec4<f32>(pv_far(pv.alb, gx, gy) * cal, 0.92);
         cc0_p_n = vec3<f32>(pv.tn, 1.0);
         (*f).albedo = mean;
         (*f).rough = pv.rough * mean_rough;
@@ -4500,7 +4533,7 @@ fn cc0_street_concrete(f: ptr<function, StTap>, p: vec2<f32>, gx: vec2<f32>, gy:
         // Pavers past the walk's contrast clamps: the street scan's terms are
         // identity here and the pavers' own pattern multiplies the plaza tone after
         // the composition (cc0_street_post), their relief as the normal.
-        cc0_p_plaza = vec4<f32>(alb, 0.92);
+        cc0_p_plaza = vec4<f32>(pv_far(alb, gx, gy), 0.92);
         cc0_p_n = vec3<f32>(tn, 1.0);
         (*f).albedo = mean;
         (*f).rough = rough * mean_rough;
@@ -4754,8 +4787,9 @@ fn cc0_scoring(s: ptr<function, Surface>, rel: vec3<f32>, n_geom: vec3<f32>, acr
     let k = max(ga, gc) * fade * (0.35 + 0.65 * near_j);
     if (!SF_WALK_RELIEF) {
         // (`--walk-relief` draws the joints in relief instead, street_pbr.wgsl `wr_joints`)
-        (*s).albedo = (*s).albedo * (1.0 - 0.26 * k);
-        (*s).ao = (*s).ao * (1.0 - 0.35 * k);
+        let kept = k * pv_joint(rel.xz + frame.cam_pos.xz);
+        (*s).albedo = (*s).albedo * (1.0 - 0.26 * kept);
+        (*s).ao = (*s).ao * (1.0 - 0.35 * kept);
         (*s).rough = min(1.0, (*s).rough + 0.06 * k);
     }
     // The groove's walls lean the normal away from its centre line.
@@ -4827,7 +4861,7 @@ fn cc0_promenade_scoring(s: ptr<function, Surface>, world: vec3<f32>, n_geom: ve
     let near_z = 1.0 - smoothstep(0.03, 0.24, fz);
     let dist_s = 1.0 - smoothstep(35.0, 95.0, length(frame.cam_pos.xyz - world));
     let groove = max(gx * (0.48 + 0.52 * near_x), gz * (0.48 + 0.52 * near_z));
-    let g_vis = groove * mix(0.28, 1.0, dist_s);
+    let g_vis = groove * mix(0.28, 1.0, dist_s) * pv_joint(world.xz);
     (*s).albedo = (*s).albedo * (1.0 - 0.42 * g_vis);
     (*s).ao = (*s).ao * (1.0 - 0.48 * g_vis);
     (*s).rough = min(1.0, (*s).rough + 0.10 * g_vis);
@@ -4856,6 +4890,535 @@ const PLAZA_SLAB_BAND_0: vec4<f32> = vec4<f32>(4.0, 5.0, 2.0, 3.0);
 const PLAZA_SLAB_SHARE_0: vec2<f32> = vec2<f32>(0.27, 0.27);
 // Some courses set a half slab on.
 const PLAZA_SLAB_HALF_BOND_0: bool = true;
+
+// (`--pave-wear`) How much of a tooled joint's darkening stays at `p`: a real
+// joint is thin, shallow and only partly packed with dirt, so most of it is
+// faint and it darkens in stretches. 1 with the switch off.
+fn pv_joint(p: vec2<f32>) -> f32 {
+    if (!PAVE_WEAR) {
+        return 1.0;
+    }
+    let dirty = smoothstep(0.42, 0.78, st_noise(p / 0.55 + vec2<f32>(14.0, 3.0)) * 0.7 + st_noise(p / 0.11) * 0.3);
+    return mix(1.0, 0.14 + 0.46 * dirty, PV_K);
+}
+
+// A street's frame from its kerb gradient, its bearing held to 2 degrees so
+// that positions along it do not slide between triangles.
+fn cv_along(world: vec2<f32>, g: vec2<f32>) -> f32 {
+    let a = round(atan2(g.x, -g.y) * 28.6479) / 28.6479;
+    return dot(world, vec2<f32>(cos(a), sin(a)));
+}
+
+// Manhole lids, utility lids and kerb drains in the carriageway (`--road-age`)
+// and the walk (`--pave-wear`). Only where the kerb gives the street's frame,
+// and placed across it in the middle of a lane, never on a line's place.
+// INFERRED: a 66 cm lid in a sawn patch, one about every 19 m; a drain about
+// every 31 m; walk lids 60 by 45 cm.
+// The lids and grates the decal layer lays near this pixel (its records carry
+// real drains and the city's manholes): they win, and a cover of the shader's
+// own is left out within CV_CLEAR_M of one.
+const CV_CLEAR_M: f32 = 2.5;
+var<private> cv_taken: array<vec2<f32>, 4>;
+var<private> cv_taken_n: u32 = 0u;
+
+fn cv_free(centre: vec2<f32>) -> bool {
+    for (var i = 0u; i < cv_taken_n; i = i + 1u) {
+        if (distance(centre, cv_taken[i]) < CV_CLEAR_M) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// (`--stucco-age`, surface_age.rs holds the sums) Faint patching and fading, dirt up from the
+// ground, run-off under each floor's sill line and hairline cracks; `p` metres along the wall
+// and above its foot. One factor on the paint, mean 1. Amounts INFERRED from photographs.
+const SA_GAIN: f32 = 1.09;
+fn sa_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec4<f32>(
+        f32(cv_cell_hash(i) >> 8u), f32(cv_cell_hash(i + vec2<f32>(1.0, 0.0)) >> 8u),
+        f32(cv_cell_hash(i + vec2<f32>(0.0, 1.0)) >> 8u), f32(cv_cell_hash(i + vec2<f32>(1.0, 1.0)) >> 8u)) / 16777216.0;
+    return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y) * 2.0 - 1.0;
+}
+fn sa_stucco(p: vec2<f32>, seed: f32, fw: f32) -> f32 {
+    let q = p + vec2<f32>(seed * 37.0, 0.0);
+    let patching = 0.11 * sa_noise(q / 1.4) + 0.07 * sa_noise(q / 0.35);
+    let dirt = (1.0 - smoothstep(0.1, 0.9, p.y + 0.25 * sa_noise(vec2<f32>(q.x / 0.5, 3.0)))) * 0.28;
+    let under = 3.15 * fract(-p.y / 3.15);
+    let run = smoothstep(0.1, 0.7, sa_noise(vec2<f32>(q.x / 0.16, floor(p.y / 3.15) * 9.0))) * exp(-under / 0.9) * 0.20;
+    let ridge = abs(sa_noise(q / 0.7 + vec2<f32>(sa_noise(q / 0.23) * 0.4, 11.0)));
+    let crack = (1.0 - smoothstep(0.012, 0.012 + fw * 1.4, ridge)) * smoothstep(0.15, 0.5, sa_noise(q / 2.6 + vec2<f32>(7.0, 1.0))) * (1.0 - smoothstep(0.004, 0.02, fw)) * 0.35;
+    return (1.0 + patching) * (1.0 - dirt) * (1.0 - run) * (1.0 - crack) * SA_GAIN;
+}
+
+// A cover's cell on the world grid and its own hash (integer, so a script finds the same covers).
+const CV_CELL_M: f32 = 12.0;
+fn cv_pcg(u: u32) -> u32 {
+    let state = u * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+fn cv_cell_hash(cell: vec2<f32>) -> u32 {
+    return cv_pcg(u32(cell.x + 32768.0) ^ cv_pcg(u32(cell.y + 32768.0)));
+}
+
+fn cv_covers(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>, walk: bool) {
+    if (across < 0.0 || across > 5.4 || length(g) < 0.3) {
+        return;
+    }
+    let px = max(length(dpx), length(dpy));
+    if (px > 0.25) {
+        return;
+    }
+    let near = 1.0 - smoothstep(0.015, 0.06, px);
+    let along = cv_along(world.xz, g);
+    var c = (*s).albedo;
+    var rough = (*s).rough;
+    var metal = (*s).metal;
+    let iron = vec3<f32>(0.052, 0.046, 0.040);
+    if (!walk) {
+        // A cover is decided once, by its own centre on a world grid, so both
+        // halves of the road and both tiles draw the same disc (placed from
+        // each kerb, the far half left it cut at the centre line).
+        let cell = floor(world.xz / CV_CELL_M);
+        let h = cv_cell_hash(cell);
+        let centre = (cell + vec2<f32>(0.2) + 0.6 * vec2<f32>(f32(h & 1023u), f32((h >> 10u) & 1023u)) / 1024.0) * CV_CELL_M;
+        // its distance from the kerb: clear of the gutter and inside what `across` carries
+        let out = across + dot(centre - world.xz, normalize(g));
+        let a = round(atan2(g.x, -g.y) * 28.6479) / 28.6479;
+        let ax = vec2<f32>(cos(a), sin(a));
+        let d0 = world.xz - centre;
+        let q = vec2<f32>(dot(d0, ax), dot(d0, vec2<f32>(-ax.y, ax.x)));
+        let free = (h >> 20u) % 10u < 7u && out > 0.7 && out < 4.7 && cv_free(centre);
+        let r = length(q);
+        // the patch sawn square round it.
+        let d = max(abs(q.x), abs(q.y)) - 0.62;
+        let patched = select(0.0, (1.0 - smoothstep(-px, px, d)) * step(f32((h >> 24u) & 15u), 10.5), free);
+        c = mix(c, c * 0.62, patched);
+        let lid = select(0.0, 1.0 - smoothstep(0.33 - px, 0.33 + px, r), free);
+        let frame_ring = select(0.0, 1.0 - smoothstep(0.012, 0.012 + px, abs(r - 0.37)), free);
+        let ribs = 0.8 + 0.4 * step(0.5, fract(r / 0.055)) * near + 0.25 * step(0.5, fract(atan2(q.y, q.x) * 3.82)) * near;
+        c = mix(c, iron * ribs, lid);
+        c = mix(c, iron * 1.8, frame_ring);
+        rough = mix(rough, 0.5, lid);
+        metal = mix(metal, 0.6, lid);
+        // the lid's face is flat iron: the asphalt's stones do not show through it
+        var flat_n = normalize(cross(dpx, dpy));
+        flat_n = select(flat_n, -flat_n, flat_n.y < 0.0);
+        (*s).n = normalize(mix((*s).n, flat_n, lid));
+        // a kerb drain: a barred grate in the gutter.
+        let dk = floor(along / 31.0);
+        let e = vec2<f32>(abs(along - (dk + 0.5) * 31.0) - 0.45, abs(across - 0.32) - 0.22);
+        // (with the decal layer, the drains are the city's surveyed ones only)
+        let grate = select(1.0 - smoothstep(-px, px, max(e.x, e.y)), 0.0, cc0_on(CC0_RUN_DECALS));
+        let bars = mix(0.5, step(0.45, fract(along / 0.07)), near);
+        c = mix(c, mix(vec3<f32>(0.008, 0.008, 0.008), iron * 1.5, bars), grate);
+        metal = mix(metal, 0.5, grate * bars);
+    } else {
+        let k = floor(along / 7.0);
+        if (st_hash(vec2<f32>(k, 29.0)) < 0.55) {
+            let target_at = 0.45 + 1.7 * st_hash(vec2<f32>(k, 31.0));
+            let q = vec2<f32>(along - (k + 0.2 + 0.6 * st_hash(vec2<f32>(k, 37.0))) * 7.0, across - target_at);
+            let half_size = select(vec2<f32>(0.30, 0.225), vec2<f32>(0.14, 0.14), st_hash(vec2<f32>(k, 41.0)) < 0.45);
+            let e = abs(q) - half_size;
+            let d = max(e.x, e.y);
+            let a = round(atan2(g.x, -g.y) * 28.6479) / 28.6479;
+            let free = cv_free(world.xz - vec2<f32>(cos(a), sin(a)) * q.x - normalize(g) * q.y);
+            let lid = select(0.0, 1.0 - smoothstep(-px, px, d), free);
+            let rim = select(0.0, 1.0 - smoothstep(0.006, 0.006 + px, abs(d)), free);
+            let tread = 0.85 + 0.3 * step(0.5, fract((q.x + q.y) / 0.045)) * step(0.5, fract((q.x - q.y) / 0.045)) * near;
+            let body = select(iron * tread, vec3<f32>(0.23, 0.22, 0.20), st_hash(vec2<f32>(k, 43.0)) < 0.4);
+            c = mix(c, body, lid);
+            c = mix(c, vec3<f32>(0.03, 0.028, 0.026), rim);
+            rough = mix(rough, 0.55, lid);
+        }
+    }
+    (*s).albedo = clamp(c, vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = rough;
+    (*s).metal = metal;
+}
+
+// (`--pave-wear`) The gutter as the concrete pan it is: paler than the asphalt,
+// jointed, stained dark along the flow line at the kerb foot, with grit and
+// fallen leaves lying in it. `across` metres from the kerb. The pan's width is
+// the street mesh's own (`--gutter-pan`: the standard 2 ft pan).
+fn pv_gutter(s: ptr<function, Surface>, world: vec3<f32>, across: f32, dpx: vec3<f32>, dpy: vec3<f32>) {
+    let px = max(length(dpx), length(dpy));
+    var c = vec3<f32>(0.215, 0.205, 0.187) * (0.84 + 0.32 * st_noise(world.xz / 1.9 + vec2<f32>(8.0, 2.0)));
+    var rough = 0.88;
+    // the joints between pours, about every 3 m (by eye along either axis).
+    let joint = max(pv_band(world.x, px, 3.05, 0.007), pv_band(world.z, px, 3.05, 0.007));
+    c = c * (1.0 - 0.45 * joint);
+    // the low line: silt and oil where the water runs, ragged.
+    let ragged = 0.10 + 0.12 * st_noise(world.xz / 0.45);
+    let flow = 1.0 - smoothstep(0.4 * ragged, ragged, max(across, 0.0));
+    c = c * (1.0 - 0.62 * flow * (0.55 + 0.45 * st_noise(world.xz / 1.3 + vec2<f32>(2.0, 19.0))));
+    rough = rough - 0.15 * flow;
+    // grit, then leaves: more in some stretches than others, most at the kerb.
+    let fine = 1.0 - smoothstep(0.008, 0.035, px);
+    c = c * (1.0 + 0.45 * (st_noise(world.xz / 0.022) - 0.5) * fine);
+    let drift = smoothstep(0.45, 0.75, st_noise(world.xz / 3.7 + vec2<f32>(33.0, 5.0)));
+    let cell = floor(world.xz / 0.11);
+    if (st_hash(cell + vec2<f32>(3.0, 71.0)) < (0.05 + 0.35 * drift) * (1.0 - smoothstep(0.1, 0.45, across))) {
+        let at = (cell + vec2<f32>(0.5) + 0.3 * vec2<f32>(st_hash(cell + vec2<f32>(9.0, 9.0)) - 0.5, st_hash(cell + vec2<f32>(1.0, 6.0)) - 0.5)) * 0.11;
+        let turn = st_hash(cell + vec2<f32>(5.0, 2.0)) * 6.2832;
+        let d = world.xz - at;
+        let q = vec2<f32>(d.x * cos(turn) + d.y * sin(turn), -d.x * sin(turn) + d.y * cos(turn));
+        let leaf = (1.0 - smoothstep(0.8, 1.0 + px / 0.02, length(q / vec2<f32>(0.048, 0.022)))) * (1.0 - smoothstep(0.02, 0.07, px));
+        let dry = select(vec3<f32>(0.20, 0.11, 0.035), vec3<f32>(0.27, 0.21, 0.055), st_hash(cell) < 0.35);
+        c = mix(c, dry, leaf);
+    }
+    (*s).albedo = clamp(mix((*s).albedo, c, PV_K), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp(mix((*s).rough, rough, PV_K), 0.3, 1.0);
+}
+
+// (`--garage-aprons`) Ten years of cars over an apron: two streaks of rubber
+// and dirt running out to the kerb, and oil where an engine waited. `g` the
+// kerb coordinate's gradient (the streaks run along it, across the walk).
+fn ga_marks(s: ptr<function, Surface>, world: vec3<f32>, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
+    let px = max(length(dpx), length(dpy));
+    var q = world.xz;
+    if (length(g) > 0.3) {
+        q = vec2<f32>(cv_along(world.xz, g), dot(world.xz, normalize(g)));
+    }
+    let streak = smoothstep(0.52, 0.80, st_noise(vec2<f32>(q.x / 0.20, q.y / 1.9) + vec2<f32>(4.0, 1.0))) * (0.6 + 0.4 * st_noise(q / 0.12));
+    let oil = smoothstep(0.68, 0.86, st_noise(q / 0.42 + vec2<f32>(27.0, 8.0)) * 0.7 + st_noise(q / 0.09) * 0.3);
+    let grit = (st_noise(q / 0.03) - 0.5) * (1.0 - smoothstep(0.01, 0.04, px));
+    (*s).albedo = clamp((*s).albedo * (1.0 - 0.34 * streak) * (1.0 - 0.50 * oil) * (1.0 + 0.22 * grit), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp((*s).rough - 0.2 * oil - 0.06 * streak, 0.3, 1.0);
+}
+
+// (`--kerb-marks`) A colour zone's paint (CVC 21458's five, as SF paints
+// them): chalky in places, chipped most along the top's outer edge.
+fn km_paint(world: vec3<f32>, along: f32, half_len: f32, seed: f32, fw: f32, top: bool, across: f32) -> vec4<f32> {
+    let code = u32(floor(seed));
+    var col = vec3<f32>(0.30, 0.035, 0.028);
+    if (code == 1u) {
+        col = vec3<f32>(0.62, 0.61, 0.56);
+    } else if (code == 2u) {
+        col = vec3<f32>(0.035, 0.22, 0.075);
+    } else if (code == 3u) {
+        col = vec3<f32>(0.62, 0.40, 0.025);
+    } else if (code == 4u) {
+        col = vec3<f32>(0.030, 0.11, 0.36);
+    }
+    let rnd = fract(seed);
+    let chalk = clamp(0.15 + 0.5 * rnd + (st_noise(world.xz / 1.7 + rnd * 9.0) - 0.5) * 0.6, 0.0, 0.7);
+    col = mix(col, vec3<f32>(dot(col, CC0_LUMA) * 1.25 + 0.04), chalk * 0.6);
+    col = col * (0.82 + 0.36 * st_noise(world.xz / 0.14 + world.y * 7.0));
+    // chips: down to concrete, more where tyres and shoes catch the edge.
+    let edge = select(0.0, 1.0 - smoothstep(0.02, 0.09, abs(across) - 0.01), top);
+    let chips = st_noise(world.xz / 0.035 + world.y * 23.0 + rnd * 3.0) * 0.6 + st_noise(world.xz / 0.16 + rnd) * 0.4;
+    let lo = 0.68 - 0.20 * edge;
+    let bare = mix(0.18 + 0.2 * edge, smoothstep(lo, lo + 0.07, chips), 1.0 - smoothstep(0.015, 0.08, fw));
+    let ends = 1.0 - smoothstep(half_len - 0.04, half_len, abs(along));
+    return vec4<f32>(col, (1.0 - bare) * 0.94 * ends);
+}
+
+// A house number stencilled black on a white patch: four seven-segment digits.
+fn km_number(along: f32, across: f32, half_len: f32, seed: f32, fw: f32) -> vec4<f32> {
+    let patch_cover = (1.0 - smoothstep(half_len - 0.01, half_len, abs(along))) * (1.0 - smoothstep(0.062, 0.070, abs(across)));
+    var col = vec3<f32>(0.55, 0.54, 0.50);
+    let x = (along + half_len - 0.02) / 0.10;
+    let k = floor(x);
+    if (k >= 0.0 && k < 4.0 && fw < 0.03) {
+        let digit = u32(st_hash(vec2<f32>(k, floor(seed * 997.0))) * 10.0) % 10u;
+        var lit = array<u32, 10>(0x3fu, 0x06u, 0x5bu, 0x4fu, 0x66u, 0x6du, 0x7du, 0x07u, 0x7fu, 0x6fu);
+        let bits = lit[digit];
+        let p = vec2<f32>((fract(x) - 0.4) * 0.10, across);
+        var ink = 0.0;
+        // segments a..g: top, upper right, lower right, bottom, lower left, upper left, middle.
+        var seg = array<vec4<f32>, 7>(
+            vec4<f32>(0.0, 0.045, 0.022, 0.007), vec4<f32>(0.022, 0.0225, 0.007, 0.0225),
+            vec4<f32>(0.022, -0.0225, 0.007, 0.0225), vec4<f32>(0.0, -0.045, 0.022, 0.007),
+            vec4<f32>(-0.022, -0.0225, 0.007, 0.0225), vec4<f32>(-0.022, 0.0225, 0.007, 0.0225),
+            vec4<f32>(0.0, 0.0, 0.022, 0.007));
+        for (var i = 0u; i < 7u; i = i + 1u) {
+            if ((bits & (1u << i)) != 0u) {
+                let d = abs(p - seg[i].xy) - seg[i].zw;
+                ink = max(ink, 1.0 - smoothstep(-0.5 * fw, 0.5 * fw + 0.001, max(d.x, d.y)));
+            }
+        }
+        col = mix(col, vec3<f32>(0.025), ink);
+    }
+    let worn = 0.75 + 0.25 * smoothstep(0.3, 0.6, st_noise(vec2<f32>(along, across) / 0.02 + seed * 11.0));
+    return vec4<f32>(col, patch_cover * worn);
+}
+
+// A side sewer's vent lid: a round or square iron cap, about 13 cm.
+fn km_vent(along: f32, across: f32, seed: f32, fw: f32) -> vec4<f32> {
+    let p = vec2<f32>(along, across);
+    let r = 0.062 + 0.012 * fract(seed * 13.0);
+    let d = select(length(p), max(abs(p.x), abs(p.y)), fract(seed * 7.0) < 0.4) - r;
+    let cover = 1.0 - smoothstep(-0.5 * fw, 0.5 * fw + 0.002, d);
+    let ring = 1.0 - smoothstep(0.004, 0.006 + fw, abs(d + 0.012));
+    let holes = (1.0 - smoothstep(0.004, 0.007, length(abs(p) - vec2<f32>(0.022)))) * (1.0 - smoothstep(0.004, 0.02, fw));
+    let col = vec3<f32>(0.075, 0.062, 0.050) * (1.0 + 0.8 * ring) * (1.0 - 0.8 * holes);
+    return vec4<f32>(col, cover);
+}
+
+// Dry street brick, linear (sRGB about 120, 85, 70).
+const PV_BRICK: vec3<f32> = vec3<f32>(0.170, 0.087, 0.060);
+
+// A paver's pattern over its mean, gone to the mean once a pixel spans it: its
+// joints otherwise beat into a checker across a whole plaza.
+fn pv_far(pattern: vec3<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec3<f32> {
+    if (!PAVE_WEAR) {
+        return pattern;
+    }
+    let fw = max(length(gx), length(gy));
+    return mix(pattern, vec3<f32>(1.0), PV_K * smoothstep(0.04, 0.22, fw));
+}
+
+// Coverage by a band `hw` either side of the lines at a `pitch`, at footprint `f`.
+fn pv_band(x: f32, f: f32, pitch: f32, hw: f32) -> f32 {
+    let d = (fract(x / pitch + 0.5) - 0.5) * pitch;
+    let ff = max(f, 1e-4);
+    let near = clamp((min(d + 0.5 * ff, hw) - max(d - 0.5 * ff, -hw)) / ff, 0.0, 1.0);
+    return mix(near, 2.0 * hw / pitch, smoothstep(0.4 * pitch, pitch, ff));
+}
+
+// A paved plaza is laid in bays framed by bands of a contrasting stone: brick in
+// a stone plaza or dark granite, granite in a brick one. Each bay weathers its
+// own way; gum, tyre arcs from service vehicles and drain grates. INFERRED:
+// bays 7.2 by 10.8 m, bands 0.9 and 0.45 m, from photographs of SF plazas.
+fn pv_bays(c: ptr<function, vec3<f32>>, p: vec2<f32>, axis: vec2<f32>, brick: f32, px: f32) {
+    let q = vec2<f32>(dot(p, axis), dot(p, vec2<f32>(-axis.y, axis.x)));
+    let size = vec2<f32>(10.8, 7.2);
+    let bay = floor(q / size);
+    *c = *c * mix(1.0, 0.72 + 0.56 * st_hash(bay + vec2<f32>(8.0, 2.0)), 1.0 - smoothstep(2.0, 6.0, px));
+    let region = st_hash(floor(p / 60.0) + vec2<f32>(19.0, 7.0));
+    var band = select(vec3<f32>(0.085, 0.083, 0.082), PV_BRICK, region < 0.6);
+    band = mix(band, vec3<f32>(0.24, 0.23, 0.215), brick);
+    let cover = max(pv_band(q.x, px, size.x, 0.225), pv_band(q.y, px, size.y, 0.45));
+    *c = mix(*c, band * (0.82 + 0.36 * st_noise(p / 1.7)), cover);
+    // tyre arcs: wide faint rubber along the iso-lines of a slow field.
+    let arc = abs(st_noise(p / 11.0 + vec2<f32>(3.0, 14.0)) - 0.5);
+    let tyre = (1.0 - smoothstep(0.008, 0.016 + 0.03 * px, arc)) * smoothstep(0.55, 0.75, st_noise(p / 23.0));
+    *c = *c * (1.0 - 0.30 * tyre);
+    // a drain grate every other bay.
+    if (st_hash(bay + vec2<f32>(31.0, 3.0)) < 0.5) {
+        let at = (bay + vec2<f32>(0.5, 0.18)) * size;
+        let d = abs(q - at) - vec2<f32>(0.30, 0.18);
+        let grate = (1.0 - smoothstep(-0.5 * px, 0.5 * px + 0.004, max(d.x, d.y))) * (1.0 - smoothstep(0.15, 0.6, px));
+        let bars = 0.35 + 0.65 * step(0.5, fract(q.x / 0.05)) * (1.0 - smoothstep(0.01, 0.03, px));
+        *c = mix(*c, vec3<f32>(0.04, 0.038, 0.036) * bars + vec3<f32>(0.02), grate);
+    }
+}
+
+// (`--road-age`, surface_wear.rs) A city carriageway as a road in use. The
+// strength, here so the lab can overlay it (0: the road as before).
+const RA_K: f32 = 1.0;
+
+// What the years do to the asphalt, over whatever laid it. The shader knows the
+// distance from the kerb (`across`, metres, saturating at 6.35; < 0 on a junction
+// pad) and its gradient `g`, not the lanes: a parking lane to 2.4 m and one
+// travel lane beside it are taken (INFERRED). The age is a slow field, so a
+// stretch is new or old together.
+fn ra_road(s: ptr<function, Surface>, world: vec3<f32>, across: f32, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
+    let px = max(length(dpx), length(dpy));
+    var c = (*s).albedo;
+    var rough = (*s).rough;
+    let tar = vec3<f32>(0.030, 0.029, 0.028);
+    let age = smoothstep(0.30, 0.70, st_noise(world.xz / 73.0 + vec2<f32>(9.0, 4.0)));
+    c = c * mix(0.86, 1.24, age) * (0.90 + 0.20 * st_noise(world.xz / 6.3 + vec2<f32>(1.0, 8.0)));
+    // the travel lane: two wheel paths polished paler, the drip line between.
+    if (across > 2.2 && across < 6.1) {
+        let wander = 0.22 * (st_noise(world.xz / 9.0) - 0.5);
+        let off = across + wander - 4.1;
+        let wheel = (1.0 - smoothstep(0.22, 0.55, abs(abs(off) - 0.88))) * (0.6 + 0.4 * st_noise(world.xz / 5.0));
+        c = c * (1.0 + (0.14 + 0.16 * age) * wheel);
+        rough = rough - 0.16 * wheel;
+        let drip = (1.0 - smoothstep(0.15, 0.50, abs(off))) * st_noise(world.xz / 3.4 + vec2<f32>(3.0, 3.0));
+        let spot = smoothstep(0.62, 0.84, st_noise(world.xz / 0.21)) * (1.0 - smoothstep(0.03, 0.2, px)) * (1.0 - smoothstep(0.3, 0.6, abs(off)));
+        c = c * (1.0 - 0.34 * drip) * (1.0 - 0.35 * spot);
+        rough = rough - 0.14 * drip;
+    }
+    // parking: oil where engines stand, about a car apart.
+    if (across >= 0.5 && across <= 2.2) {
+        let oil = smoothstep(0.64, 0.82, st_noise(world.xz / 1.1 + vec2<f32>(17.0, 2.0)) * 0.65 + st_noise(world.xz / 0.23) * 0.35) * st_noise(world.xz / 5.5);
+        c = c * (1.0 - 0.6 * oil);
+        rough = rough - 0.2 * oil;
+    }
+    // open paving (a car park, away from any kerb's lanes): oil under each
+    // engine, about a stall apart, and the crazing of an old surface.
+    if (across < 0.0 || across > 6.2) {
+        let stall = floor(world.xz / vec2<f32>(2.7, 5.2));
+        if (st_hash(stall + vec2<f32>(4.0, 44.0)) < 0.45) {
+            let at = (stall + vec2<f32>(0.3) + 0.4 * vec2<f32>(st_hash(stall + vec2<f32>(9.0, 1.0)), st_hash(stall + vec2<f32>(2.0, 6.0)))) * vec2<f32>(2.7, 5.2);
+            let r = length(world.xz - at) + 0.35 * (st_noise(world.xz / 0.25) - 0.5);
+            let oil = (1.0 - smoothstep(0.12, 0.55, r)) * (0.5 + 0.5 * st_hash(stall));
+            c = c * (1.0 - 0.55 * oil);
+            rough = rough - 0.18 * oil;
+        }
+        let craze = abs(st_noise(world.xz / 0.9 + vec2<f32>(51.0, 6.0)) - 0.5);
+        let old = age * smoothstep(0.55, 0.75, st_noise(world.xz / 8.0));
+        c = c * (1.0 - 0.45 * old * (1.0 - smoothstep(0.012, 0.012 + 0.6 * px, craze)) * (1.0 - smoothstep(0.03, 0.2, px)));
+    }
+    // along and across the street where the kerb gives a direction.
+    var tan = vec2<f32>(1.0, 0.0);
+    let gl = length(g);
+    if (gl > 0.3) {
+        tan = vec2<f32>(-g.y, g.x) / gl;
+    }
+    let nrm = vec2<f32>(-tan.y, tan.x);
+    // sealed cracks across the street, wandering, more on an old stretch.
+    let ck = floor(world.xz / 9.0);
+    if (st_hash(ck + vec2<f32>(5.0, 71.0)) < 0.25 + 0.55 * age) {
+        let mid = (ck + vec2<f32>(0.3) + 0.4 * vec2<f32>(st_hash(ck + vec2<f32>(1.0, 4.0)), st_hash(ck + vec2<f32>(7.0, 2.0)))) * 9.0;
+        let r = world.xz - mid;
+        let along = dot(r, tan) + 0.35 * (st_noise(vec2<f32>(dot(r, nrm) * 1.6, ck.x + ck.y)) - 0.5);
+        let line = (1.0 - smoothstep(0.022, 0.022 + px, abs(along))) * (1.0 - smoothstep(2.6, 4.2, abs(dot(r, nrm)))) * (1.0 - smoothstep(0.05, 0.3, px));
+        c = mix(c, tar, 0.8 * line);
+    }
+    // utility cuts and patches, sharp-edged, newer and darker or old and pale.
+    let pk = floor(world.xz / 17.0);
+    if (st_hash(pk + vec2<f32>(23.0, 5.0)) < 0.18 + 0.30 * age) {
+        let mid = (pk + vec2<f32>(0.3) + 0.4 * vec2<f32>(st_hash(pk + vec2<f32>(2.0, 8.0)), st_hash(pk + vec2<f32>(6.0, 1.0)))) * 17.0;
+        let r = world.xz - mid;
+        let half_size = vec2<f32>(0.5, 0.35) + vec2<f32>(3.4, 1.1) * vec2<f32>(st_hash(pk + vec2<f32>(3.0, 3.0)), st_hash(pk + vec2<f32>(9.0, 7.0)));
+        let q = abs(vec2<f32>(dot(r, tan), dot(r, nrm))) - half_size;
+        let edge = max(q.x, q.y);
+        let inside = 1.0 - smoothstep(-0.5 * px, 0.5 * px + 0.006, edge);
+        let seam = (1.0 - smoothstep(0.03, 0.03 + px, abs(edge))) * (1.0 - smoothstep(0.05, 0.3, px));
+        let tone = select(1.35, 0.60, st_hash(pk + vec2<f32>(11.0, 13.0)) < 0.65);
+        c = mix(c, c * tone, inside);
+        c = mix(c, tar, 0.55 * seam);
+    }
+    (*s).albedo = clamp(mix((*s).albedo, c, RA_K), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp(mix((*s).rough, rough, RA_K), 0.3, 1.0);
+}
+
+// Lane paint worn off the high stones (`--road-age`).
+fn ra_paint(s: ptr<function, Surface>, world: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
+    let px = max(length(dpx), length(dpy));
+    let fine = smoothstep(0.35, 0.75, st_noise(world.xz / 0.11 + vec2<f32>(9.0, 9.0)));
+    let patchy = st_noise(world.xz / 2.7 + vec2<f32>(4.0, 1.0));
+    // (worn and chipped, but still a line a driver reads)
+    let gone = clamp(0.04 + 0.34 * patchy * mix(0.5, fine, 1.0 - smoothstep(0.02, 0.12, px)), 0.0, 0.35);
+    (*s).albedo = clamp(mix((*s).albedo, vec3<f32>(0.085, 0.082, 0.078), gone * RA_K), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp((*s).rough + 0.2 * gone * RA_K, 0.3, 1.0);
+}
+
+// (`--pave-wear`) Where paving gets dirty: along the kerb, and in the patches
+// where something stands or spills (a door, a bin, a tree basin). Most of a walk
+// is nearly clean. 1 with the switch off. `across` metres from the kerb (< 0: none).
+fn pv_cluster(p: vec2<f32>, across: f32) -> f32 {
+    if (!PAVE_WEAR) {
+        return 1.0;
+    }
+    let spill = smoothstep(0.60, 0.80, st_noise(p / 4.6 + vec2<f32>(61.0, 13.0)) * 0.75 + st_noise(p / 1.3) * 0.25);
+    let kerb = select(0.0, 1.0 - smoothstep(0.2, 1.0, across), across >= 0.0);
+    return mix(1.0, clamp(0.10 + 1.1 * spill + 0.8 * kerb, 0.0, 1.2), PV_K);
+}
+
+// (`--pave-wear`, surface_wear.rs) The strength, here so the lab can overlay it
+// (0: the paving as before).
+const PV_K: f32 = 1.0;
+
+// Paving as walked on, over whatever laid it. `across` the distance from the
+// kerb (negative where the paving has none), `g` its world gradient, `rel` the
+// fragment from the eye. The slab grid is the scoring's own (cc0_scoring along a
+// kerb, else cc0_promenade_scoring's world squares), so the tones meet the joints.
+fn pv_wear(s: ptr<function, Surface>, world: vec3<f32>, rel: vec3<f32>, across: f32, g: vec2<f32>, dpx: vec3<f32>, dpy: vec3<f32>, plaza: bool, axis: vec2<f32>) {
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    var c = (*s).albedo;
+    var rough = (*s).rough;
+    let px = max(length(dpx), length(dpy));
+    // weathered Portland cement is a slightly warm grey, not tan. Red brick
+    // (red well over green) is a dull brown: dry street brick reads about sRGB
+    // (120, 85, 70) in shade, so it keeps its pattern at that albedo.
+    let brick = smoothstep(1.2, 1.34, c.r / max(c.g, 1e-3));
+    c = mix(c, vec3<f32>(dot(c, luma)) * vec3<f32>(1.02, 1.0, 0.95), 0.7 * (1.0 - brick));
+    c = mix(c, PV_BRICK * clamp(dot(c, luma) / 0.22, 0.65, 1.35), brick);
+    var pitch = 1.6;
+    var cell = floor(world.xz / pitch);
+    var q = world.xz;
+    let gl = length(g);
+    let kerbed = across >= 0.0 && gl >= 0.3 && CC0_SCORING_M > 0.0;
+    if (kerbed) {
+        pitch = CC0_SCORING_M;
+        let nrm = g / gl;
+        let tan = vec2<f32>(-nrm.y, nrm.x);
+        let a_eye = dot(frame.cam_pos.xz, tan);
+        let k = floor(a_eye / pitch);
+        let along = (a_eye - k * pitch) + dot(rel.xz, tan);
+        cell = floor(vec2<f32>(along, across) / pitch) + vec2<f32>(k, 0.0);
+        q = vec2<f32>(along + k * pitch, across);
+    }
+    let keep_slab = 1.0 - smoothstep(0.2 * pitch, 0.7 * pitch, px);
+    // each slab poured, stained and settled on its own.
+    let h = st_hash(cell + vec2<f32>(31.0, 57.0));
+    c = c * (1.0 + 0.40 * (h - 0.5) * keep_slab);
+    // some long overdue: darker, older squares beside the rest.
+    c = c * (1.0 - 0.26 * step(0.88, st_hash(cell + vec2<f32>(77.0, 5.0))) * keep_slab);
+    c = c * (0.90 + 0.20 * st_noise(world.xz / 5.3 + vec2<f32>(2.0, 7.0)));
+    // broad fields that read from a roof: older and newer pours, and grime
+    // where no sweeper or rain reaches. Without them a lit street is one sheet.
+    let pour = st_noise(world.xz / 8.7 + vec2<f32>(31.0, 3.0));
+    let grime = smoothstep(0.50, 0.78, st_noise(world.xz / 14.0 + vec2<f32>(5.0, 47.0)) * 0.7 + st_noise(world.xz / 3.1) * 0.3);
+    let cluster = pv_cluster(world.xz, across);
+    c = c * (0.82 + 0.36 * smoothstep(0.25, 0.75, pour)) * (1.0 - 0.18 * grime * cluster);
+    rough = rough - 0.10 * grime;
+    // a few replaced: newer concrete, paler and cleaner.
+    let replaced = step(0.93, st_hash(cell + vec2<f32>(3.0, 91.0))) * keep_slab;
+    c = mix(c, c * 1.35, replaced);
+    // the hot-poured tar joint where the walk meets the kerb stone.
+    if (kerbed) {
+        let tar_at = abs(across - 0.05);
+        c = mix(c, vec3<f32>(0.035, 0.033, 0.031), 0.7 * (1.0 - smoothstep(0.014, 0.014 + px, tar_at)) * (1.0 - smoothstep(0.03, 0.2, px)));
+    }
+    // utility cuts: cold-patch asphalt or a grey mortar fill, sharp-edged.
+    let cut_cell = floor(world.xz / 11.0);
+    if (st_hash(cut_cell + vec2<f32>(5.0, 13.0)) < 0.16) {
+        let mid = (cut_cell + vec2<f32>(0.25) + 0.5 * vec2<f32>(st_hash(cut_cell + vec2<f32>(1.0, 2.0)), st_hash(cut_cell + vec2<f32>(8.0, 3.0)))) * 11.0;
+        let half_size = vec2<f32>(0.2, 0.2) + vec2<f32>(1.1, 0.45) * vec2<f32>(st_hash(cut_cell + vec2<f32>(4.0, 4.0)), st_hash(cut_cell + vec2<f32>(6.0, 9.0)));
+        let d = abs(world.xz - mid) - half_size;
+        let inside = 1.0 - smoothstep(-0.5 * px, 0.5 * px + 0.004, max(d.x, d.y));
+        let tar = step(st_hash(cut_cell + vec2<f32>(12.0, 1.0)), 0.6);
+        let grain = 0.85 + 0.3 * st_noise(world.xz * 40.0) * (1.0 - smoothstep(0.01, 0.04, px));
+        c = mix(c, mix(c * 1.18, vec3<f32>(0.07, 0.068, 0.065) * grain, tar), inside);
+        rough = mix(rough, 0.82, inside);
+    }
+    // where people walk: down the middle of the walk, polished and a shade paler;
+    // the edges by the kerb and past it keep their dirt.
+    var path = smoothstep(0.42, 0.68, st_noise(world.xz / 4.7 + vec2<f32>(9.0, 1.0)));
+    if (kerbed) {
+        let wander = 0.6 * (st_noise(vec2<f32>(q.x / 6.0, 3.0)) - 0.5);
+        path = 1.0 - smoothstep(0.5, 1.3, abs(across + wander - 2.0));
+        c = c * (1.0 - 0.20 * (1.0 - smoothstep(0.15, 0.8, across)) * (0.4 + 0.6 * st_noise(q / 0.6)));
+    }
+    c = c * (1.0 + 0.09 * path);
+    rough = rough - 0.07 * path;
+    // drips, spills and ground-in blots.
+    let blot = smoothstep(0.66, 0.80, st_noise(world.xz / 0.85 + vec2<f32>(21.0, 4.0)) * 0.7 + st_noise(world.xz / 0.17) * 0.3);
+    let drip = smoothstep(0.80, 0.86, st_noise(world.xz / 0.07 + vec2<f32>(3.0, 33.0))) * step(0.55, st_noise(world.xz / 2.1));
+    c = c * (1.0 - 0.34 * blot * cluster) * (1.0 - 0.35 * drip * cluster * (1.0 - smoothstep(0.02, 0.09, px)));
+    rough = rough - 0.08 * blot;
+    // gum trodden flat: black, pale when old.
+    let gc = floor(world.xz / 0.45);
+    if (st_hash(gc + vec2<f32>(17.0, 23.0)) < (0.05 + 0.10 * path) * (0.3 + cluster)) {
+        let at = (gc + vec2<f32>(0.1) + 0.8 * vec2<f32>(st_hash(gc + vec2<f32>(5.0, 1.0)), st_hash(gc + vec2<f32>(2.0, 9.0)))) * 0.45;
+        let r = 0.012 + 0.015 * st_hash(gc + vec2<f32>(7.0, 3.0));
+        let gum = (1.0 - smoothstep(r - px, r + px, length(world.xz - at))) * (1.0 - smoothstep(0.02, 0.07, px));
+        c = mix(c, c * select(0.34, 1.35, st_hash(gc + vec2<f32>(41.0, 2.0)) < 0.2), gum);
+    }
+    // black dirt packed into the joints, unevenly.
+    let f = fract(select(world.xz, q, kerbed) / pitch);
+    let dj = min(min(f.x, 1.0 - f.x), min(f.y, 1.0 - f.y)) * pitch;
+    let joint = (1.0 - smoothstep(0.009, 0.009 + px, dj)) * (1.0 - smoothstep(0.03, 0.18, px));
+    c = c * (1.0 - joint * 0.16 * smoothstep(0.45, 0.8, st_noise(world.xz / 0.7 + vec2<f32>(6.0, 6.0))));
+    // a swept walk in full sun still reads mid grey, not cream.
+    c = c * 0.86;
+    if (plaza) {
+        pv_bays(&c, world.xz, axis, brick, px);
+    }
+    (*s).albedo = clamp(mix((*s).albedo, c, PV_K), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp(mix((*s).rough, rough, PV_K), 0.3, 1.0);
+}
 
 // A surveyed slab plaza's slabs (draw.wgsl `plaza_slab_record`): long courses
 // along the record's direction, each field of slabs closed by a band of light,
@@ -5805,6 +6368,10 @@ fn cc0_street_decals(f: ptr<function, StTap>, world: vec3<f32>, cls: u32, dpx: v
         let along = dot(q, ax);
         let across = dot(q, px);
         let kind = u32(d1.z + 0.5);
+        if ((kind == CC0_DK_MANHOLE || kind == CC0_DK_VAULT || kind == CC0_DK_GRATE) && cv_taken_n < 4u) {
+            cv_taken[cv_taken_n] = d0.xy; // (the shader's own covers stand clear: `cv_free`)
+            cv_taken_n = cv_taken_n + 1u;
+        }
         if (SF_WET_OPTICS && kind == CC0_DK_GRATE && (asphalt || gutter) && skyu.wet.z > 0.0 && skyu.wet.x > 0.0) {
             // Flow travels along the gutter and falls into the upstream
             // lip. Keep a thin bypass along the road side at higher grades.
@@ -6080,16 +6647,29 @@ fn cc0_street_decals(f: ptr<function, StTap>, world: vec3<f32>, cls: u32, dpx: v
                     (*f).ao = (*f).ao * (1.0 - 0.4 * a * (1.0 - t.h));
                 }
             } else if (kind == CC0_DK_MANHOLE || kind == CC0_DK_VAULT) {
-                if (asphalt || gutter || walk) {
+                // (`--iron-covers`) the real sizes: a 0.8 m manhole frame round its 0.66 m
+                // cover (the record's 1.6 m drew a cover as wide as a car), a 0.9 m vault lid
+                var half = d1.xy;
+                if (IRON_COVERS) {
+                    half = d1.xy * select(0.5, 0.72, kind == CC0_DK_VAULT);
+                }
+                if ((asphalt || gutter || walk) && (!IRON_COVERS || (abs(along) < half.x && abs(across) < half.y))) {
                     // Two cast-iron sewer patterns by seed; a concrete-filled vault lid beside the kerb.
                     let dl = select(select(CC0_D_MANHOLECOVER001, CC0_D_MANHOLECOVER006, seed > 0.5), CC0_D_MANHOLECOVER003, kind == CC0_DK_VAULT);
-                    let uv = vec2<f32>(along / (2.0 * d1.x) + 0.5, across / (2.0 * d1.y) + 0.5);
-                    let t = cc0_dtap(uv, gxa / (2.0 * d1.x), gya / (2.0 * d1.y), dl);
+                    let uv = vec2<f32>(along / (2.0 * half.x) + 0.5, across / (2.0 * half.y) + 0.5);
+                    let t = cc0_dtap(uv, gxa / (2.0 * half.x), gya / (2.0 * half.y), dl);
                     let a = t.alb.a;
-                    cc0_p_alb = vec4<f32>(t.alb.rgb * 0.8, max(cc0_p_alb.w, a));
-                    cc0_p_rough = vec2<f32>(t.rough, max(cc0_p_rough.y, a));
+                    var iron = t.alb.rgb * 0.8;
+                    var iron_rough = t.rough;
+                    if (IRON_COVERS) {
+                        // tyre-worn cast iron: dark, half polished
+                        iron = clamp(iron, vec3<f32>(0.03), vec3<f32>(0.12));
+                        iron_rough = clamp(iron_rough, 0.45, 0.6);
+                    }
+                    cc0_p_alb = vec4<f32>(iron, max(cc0_p_alb.w, a));
+                    cc0_p_rough = vec2<f32>(iron_rough, max(cc0_p_rough.y, a));
                     cc0_p_n = vec3<f32>((ax * t.n.x - px * t.n.y) * a, a);
-                    cc0_p_metal = max(cc0_p_metal, a * select(0.55, 0.15, kind == CC0_DK_VAULT));
+                    cc0_p_metal = max(cc0_p_metal, a * select(select(0.55, 0.45, IRON_COVERS), 0.15, kind == CC0_DK_VAULT));
                 }
             } else if (kind == CC0_DK_GUM) {
                 if (walk) {
@@ -6130,6 +6710,23 @@ fn cc0_street_decals(f: ptr<function, StTap>, world: vec3<f32>, cls: u32, dpx: v
                     let pc = wx_kerb_paint(world, along, d1.x, seed, length(gxa) + length(gya));
                     cc0_p_alb = vec4<f32>(mix(cc0_p_alb.rgb, pc.rgb, pc.w), max(cc0_p_alb.w, pc.w));
                     cc0_p_rough = vec2<f32>(0.7, max(cc0_p_rough.y, pc.w));
+                }
+            } else if (kind == CC0_DK_KERB_ZONE || kind == CC0_DK_KERB_NUMBER || kind == CC0_DK_VENT) {
+                // (`--kerb-marks`) read at arm's length only: gone by 60 m.
+                let near = 1.0 - smoothstep(45.0, 60.0, length(frame.cam_pos.xyz - world));
+                let fw_k = length(gxa) + length(gya);
+                if (near > 0.0) {
+                    var km = vec4<f32>(0.0);
+                    if (kind == CC0_DK_KERB_ZONE && (cls == SC_KERB_FACE || cls == SC_KERB_TOP)) {
+                        km = km_paint(world, along, d1.x, seed, fw_k, cls == SC_KERB_TOP, across);
+                    } else if (kind == CC0_DK_KERB_NUMBER && cls == SC_KERB_TOP) {
+                        km = km_number(along, across, d1.x, seed, fw_k);
+                    } else if (kind == CC0_DK_VENT && walk) {
+                        km = km_vent(along, across, seed, fw_k);
+                    }
+                    let a = km.w * near;
+                    cc0_p_alb = vec4<f32>(mix(cc0_p_alb.rgb, km.rgb, a), max(cc0_p_alb.w, a));
+                    cc0_p_rough = vec2<f32>(0.66, max(cc0_p_rough.y, a));
                 }
             } else if (kind == CC0_DK_WALK_EDGE) {
                 // weathering (`--grime`; placed only with it): dirt along the building line, ragged.
@@ -6548,7 +7145,7 @@ fn cc0_global_patina(
         || layer == CC0_L_YELLOW_BRICKS
         || layer == CC0_L_WHITE_STUCCO
         || layer < 0;
-    if (!is_stone_masonry) {
+    if (!is_stone_masonry || bd_placed) {
         return;
     }
 

@@ -95,8 +95,56 @@ fn cn_rcas(p: vec2<i32>, c: vec3<f32>, e: f32) -> vec3<f32> {
     return c * select(1.0, clamp(ratio, 0.5, 2.0), lc0 > 1e-9);
 }
 
+// (`--water-line`, `cam13.x` seconds since the eye left the water) The port
+// clearing: a film of water runs off from the top down in 0.4 s, bending what
+// is behind it, and the thick lip sinks off the foot in 0.3 s. It bends the
+// frame where the display reads it, so the picture keeps this camera's own
+// exposure (a repainted sheet stood two stops over and dropped in three
+// frames). Returns the pixel to read and the share of its light kept.
+// INFERRED: sizes and times.
+fn cn_port_noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let h = vec4<f32>(dot(i, vec2<f32>(127.1, 311.7))) + vec4<f32>(0.0, 127.1, 311.7, 438.8);
+    let r = fract(sin(h) * 43758.5453);
+    return mix(mix(r.x, r.y, u.x), mix(r.z, r.w, u.x), u.y);
+}
+
+fn cn_port_water(px: vec2<f32>, dims: vec2<f32>) -> vec3<f32> {
+    let age = cine.cam13.x;
+    if (age <= 0.0 || age >= 0.45) {
+        return vec3<f32>(px, 1.0);
+    }
+    var uv = px / dims;
+    let aspect = dims.x / dims.y;
+    // the film's upper edge: above the frame at first, below it by 0.45 s
+    let front = -0.12 + age / 0.4 * 1.2;
+    let wet = smoothstep(front - 0.10, front + 0.03, uv.y);
+    let ramp = smoothstep(0.0, 0.06, age);
+    let q = vec2<f32>(uv.x * aspect * 5.0, uv.y * 4.0 - age * 6.0);
+    let n = vec2<f32>(cn_port_noise(q), cn_port_noise(q + vec2<f32>(17.3, 5.1))) - 0.5;
+    let rim = exp(-pow((uv.y - front) / 0.05, 2.0));
+    var from_uv = uv + n * 0.022 * wet * ramp + vec2<f32>(0.0, 0.012 * rim * ramp);
+    // the lip, level across the foot and climbing the port at its sides
+    let side = 2.0 * uv.x - 1.0;
+    let sink = smoothstep(0.10, 0.32, age) * 0.2;
+    let level = 1.0 - (0.09 + 0.06 * side * side) + sink;
+    let top = level + 0.008 * sin(uv.x * 13.0 + age * 21.0);
+    let lip = smoothstep(top - 0.025, top + 0.02, uv.y);
+    from_uv = mix(from_uv, vec2<f32>(uv.x, top - 0.02 - (uv.y - top) * 1.8), lip);
+    let at = clamp(from_uv * dims, vec2<f32>(0.5), dims - vec2<f32>(0.5));
+    return vec3<f32>(at, 1.0 - 0.38 * lip);
+}
+
 @fragment
 fn cine_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let port = cn_port_water(pos.xy, vec2<f32>(textureDimensions(hdr)));
+    let out = cine_frame(vec4<f32>(port.xy, pos.zw));
+    return vec4<f32>(out.rgb * port.z, out.a);
+}
+
+fn cine_frame(pos: vec4<f32>) -> vec4<f32> {
     let dims = vec2<f32>(textureDimensions(hdr));
     if (look.ao_params.z > 9.5) {
         var p = cn_probe_encode(max(textureLoad(hdr, vec2<i32>(pos.xy), 0).rgb, vec3<f32>(0.0)));

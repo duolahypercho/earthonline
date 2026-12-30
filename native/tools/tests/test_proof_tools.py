@@ -55,7 +55,39 @@ def refused(name):
     return {"name": name, "main": v, "main_play_look": v, "play": v, "net": v, "ui": v}
 
 
+class TestReports(unittest.TestCase):
+    def test_the_report_shows_the_validation_cause_and_keeps_the_gate_message(self):
+        ci = load("test_report_runner", ROOT / "scripts/ci/run-tests.py")
+        panic = ("thread 'bind' panicked at /checkout/native/eo-render/src/pass.rs:10:3:\n"
+                 "wgpu error: Validation Error\n\nCaused by:\n"
+                 "   In Device::create_pipeline_layout\n   Binding 8 is missing\n\n"
+                 "unrelated debug dump\n")
+        self.assertEqual(ci.first_panic(panic), "wgpu error: Validation Error")
+        self.assertEqual(ci.reported_panic(panic), "eo-render/src/pass.rs:10:3 wgpu error: Validation Error "
+                                                  "In Device::create_pipeline_layout Binding 8 is missing")
+        other = "thread 'seat' panicked at eo-player/tests/seat.rs:4:6:\nwrong height\n\nraw data"
+        self.assertEqual(ci.reported_panic(other), "eo-player/tests/seat.rs:4:6 wrong height")
+        self.assertEqual(ci.reported_panic("terminated"), "terminated")
+
+
 class SwitchRegistry(unittest.TestCase):
+    def test_shader_fragments_inside_tests_cannot_hide_real_launch_controls(self):
+        rust = r'''#[cfg(test)]
+mod tests {
+    fn quoted() {
+        assert!(shader.contains("if (visible) {"));
+        let fragment = r##"{
+            "}" {
+        "##;
+        let close = '}'; // } }
+        /* } /* { */ } */
+        let flag = "--test-only";
+    }
+}
+pub const SWITCH: &'static str = "--no-underground-cull";'''
+        lines = rust.splitlines()
+        self.assertEqual(registry.non_test_lines(rust), [(len(lines), lines[-1])])
+
     def test_a_planted_inert_switch_and_a_refused_one_are_caught(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "eo-qa" / "src" / "lib.rs"
@@ -73,6 +105,45 @@ class SwitchRegistry(unittest.TestCase):
             self.assertEqual(status["qa-helper"], [])
             self.assertEqual(status["qa-refused"], ["refused"])
             self.assertIn("qa-planted-inert", md)
+
+    def test_callback_registration_alone_does_not_prove_a_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "eo-qa" / "src"
+            home.mkdir(parents=True)
+            table, module = home / "main.rs", home / "paint.rs"
+            table.write_text('''const QA_SWITCHES: &[Pair] = &[
+    ("qa-sky", eo_qa::paint::set_sky, eo_qa::paint::sky),
+    ("qa-tree", eo_qa::paint::set_tree, eo_qa::paint::tree),
+];''')
+            module.write_text("""pub fn sky() -> bool { true }
+pub fn tree() -> bool { true }
+pub fn draw() { if sky() { paint(); } }
+""")
+            sites = registry.scan([table, module])
+            self.assertEqual(sites["--qa-sky"][0]["via"], "carrier")
+            self.assertIsNone(sites["--no-qa-tree"][0]["via"])
+
+    def test_generated_sky_names_need_a_renderer_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "eo-render" / "src" / "sky.rs"
+            f.parent.mkdir(parents=True)
+            f.write_text("""pub struct SkyOptions {
+    pub cloud_qa: bool,
+    pub contact: bool,
+    pub sunset_qa: bool,
+    pub light_level: u8,
+}
+fn paint(s: &mut SkyOptions) {
+    s.sunset_qa = true;
+    if s.cloud_qa || s.contact { paint_clouds(); }
+}
+""")
+            sites = registry.scan([f])
+            self.assertEqual(sites["--cloud-qa"][0]["via"], "carrier")
+            self.assertEqual(sites["--no-contact-shadows"][0]["via"], "carrier")
+            self.assertNotIn("--contact", sites)
+            self.assertNotIn("--light-level", sites)
+            self.assertIsNone(sites["--sunset-qa"][0]["via"])
 
     def test_a_name_only_in_a_switch_list_is_read_by_nothing(self):
         # round 2's critic: `--no-camera-style` was named only in GG3_SWITCHES, and the planted
@@ -171,11 +242,13 @@ pub fn shader() -> String { wgsl(&|n| part(n)) }
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "eo-qa" / "src" / "lib.rs"
             f.parent.mkdir(parents=True)
-            f.write_text(src)
+            f.write_text(src + 'pub const ENV_SWITCHES: [&str; 2] =\n    ["bed-ripples", "fish-life"];\n')
             sites = registry.scan([f])
             self.assertNotIn("--cull", sites)
             self.assertIn("--leaf-litter", sites)
             self.assertIn("--no-leaf-litter", sites)
+            self.assertIn("--bed-ripples", sites)
+            self.assertIn("--no-fish-life", sites)
 
     MODULE = """
 pub const SWITCHES: [&str; 2] = ["--qa-module", "--no-qa-module"];
@@ -233,6 +306,67 @@ fn draw() {
             caller = self.CALLER.replace("if crate::quiet::on() {}", "")
             by = self._status(self._files(d, {"quiet.rs": self.MODULE, "lib.rs": caller}))
             self.assertEqual(by["qa-module"], (None, ["accepted_unread"]))
+
+    def test_grouped_pairs_require_a_live_reader_and_an_actual_choice(self):
+        definition = 'pub const QA_SWITCHES: [&str; 2] =\n    ["--qa-on", "--no-qa-on"];'
+        parser = """
+const PAIRS: [[&str; 2]; 1] = [
+    quiet::QA_SWITCHES,
+];
+pub fn read(arg: &str) -> bool {
+    if let Some(i) = PAIRS.iter().position(|p| p.contains(&arg)) {
+        return arg == PAIRS[i][0];
+    }
+    false
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            def status(body, caller):
+                return self._status(self._files(d, {
+                    "quiet.rs": definition, "group.rs": body, "main.rs": caller,
+                }))["qa-on"]
+            caller = "fn run(arg: &str) { let _ = group::read(arg); }"
+            self.assertEqual(status(parser, caller), ("module", []))
+            self.assertEqual(status(parser, ""), (None, ["accepted_unread"]))
+            self.assertEqual(status(parser.replace("arg == PAIRS[i][0]", "true"), caller),
+                             (None, ["accepted_unread"]))
+
+    def test_a_new_registry_cannot_approve_a_lost_call_or_a_changed_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            def measured(source):
+                files = self._files(d, {
+                    "quiet.rs": self.MODULE, "lib.rs": source,
+                    "switch_census/activation.rs": "fn explain() -> bool { crate::quiet::on() }",
+                })
+                sites = registry.scan(files)
+                return registry.build(None, files=files, census={
+                    "names": [accepted(n) for n in sites], "play_look_defaults": [],
+                    "launch": {"aliases": {}, "prerequisites": {}, "profiles": {
+                        "play": {"quality": "high", "arguments": ["--play"], "inserted": [],
+                                 "resolved": {"qa-module": True}}}}})[0]
+            base = measured(self.CALLER)
+            broken = measured(self.CALLER.replace("if crate::quiet::on() {}", ""))
+            errors = registry.review_errors(base, broken, [], [])
+            self.assertTrue(any("qa-module" in e and "read" in e for e in errors), errors)
+            rebuilt = measured(self.CALLER)
+            self.assertEqual(registry.review_errors(base, rebuilt, [], []), [])
+            rebuilt["launch"]["profiles"]["play"]["resolved"]["qa-module"] = False
+            self.assertIn("play", registry.launch_changes(base, rebuilt)["qa-module"])
+            invalid = [{"features": ["qa-module"], "owner": "eo-app", "decision": "experimental"}]
+            failures = registry.review_errors(base, rebuilt, [], invalid)
+            self.assertTrue(any("condition" in e for e in failures))
+            self.assertTrue(any("behavior test" in e for e in failures))
+            review = [dict(invalid[0], condition="Exercise both paths in play",
+                           reason="Keep this opt-in pending the key test",
+                           test="native/eo-app/src/switch_census.rs#switch_census_knows_a_real_switch_and_refuses_a_made_up_one")]
+            self.assertEqual(registry.review_errors(base, rebuilt, [], review), [])
+            self.assertTrue(registry.review_errors(base, rebuilt, review, review))
+            self.assertTrue(registry.review_errors(base, broken, [], [dict(review[0], decision="normal")]))
+            normal = [dict(review[0], decision="normal")]
+            self.assertTrue(any("fresh play" in e for e in registry.review_errors(base, rebuilt, [], normal)))
+            lost = [dict(review[0], test="native/eo-app/src/switch_census.rs#removed_behavior_test")]
+            self.assertTrue(any("behavior test" in e for e in registry.review_errors(base, base, lost, lost)))
+            self.assertTrue(any("lost its shipping decision" in e for e in registry.review_errors(base, base, normal, [])))
 
     def test_a_private_wrapper_does_not_spread_to_other_fns_of_its_name(self):
         guards = 'fn launched(a: &[String], on: &str) -> bool { crate::last_switch(a, on) }\npub fn x() { launched(&[], "qa-wrapped-here"); }\n'
@@ -351,10 +485,10 @@ class LayerManifest(unittest.TestCase):
             (data / "planted.json.gz").write_bytes(b"x")
             (data / "build-kept.py").write_text("")
             (native / "assets").mkdir()
-            (native / "assets" / "people-manifest.json").write_text("{}")
+            (native / "assets" / "people-motions-manifest.json").write_text("{}")
             got = [(Path(n).name, nt is not None) for n, _, nt in layers.crate_tables(native)]
             # round 3: an asset manifest is a table too
-            self.assertEqual(got, [("people-manifest.json", False), ("kept.json", True), ("planted.json.gz", False)])
+            self.assertEqual(got, [("people-motions-manifest.json", False), ("kept.json", True), ("planted.json.gz", False)])
 
     def test_tables_compiled_in_or_planted_under_src_are_tables(self):
         # round 2's critic: scripts/world-data/sources/*.json compiled in, native/assets/dem-manifest.json

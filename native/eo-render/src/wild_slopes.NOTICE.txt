@@ -1,0 +1,3 @@
+wild_slopes.wgsl.inc: shader code of this repository (--wild-slopes), written into the city shader by eo-render wild_slopes.rs. It holds no outside data or code.
+
+Licence: Apache-2.0 (original work of Earth Online contributors).

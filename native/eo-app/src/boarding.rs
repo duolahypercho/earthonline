@@ -169,10 +169,13 @@ struct Cabin {
     gives: Vec<Give>,
 }
 
-/// The step back ([`Swing::step`]) keeps the body out of the opening door until about here.
+/// After the step back, fade the pose correction in at the same rate as
+/// the load on the shoulders. A faster fade snaps the free hand forward.
 const GIVE_FROM: f32 = 0.32;
-/// One give each 33 ms of the way in, and how often they are found and evened out again.
-const GIVES: usize = 43;
+const GIVE_FULL: f32 = GIVE_FROM + 0.08;
+/// Sample door clearance at the simulation tick interval so that the
+/// closing edge cannot travel a hand's width between two corrections.
+const GIVES: usize = ((1.0 - GIVE_FROM as f64) * CAR_ENTRY_SECONDS / eo_player::tuning::FIXED_STEP_S).ceil() as usize;
 const GIVE_ROUNDS: usize = 10;
 
 impl Cabin {
@@ -252,12 +255,16 @@ impl Cabin {
         let Some(leaf) = self.leaf else { return 0.0 };
         let people = eo_data::groundscale::people() as f32;
         let flip = Vec3::new(self.door.out.x.signum(), 1.0, 1.0);
-        (0..14).filter_map(|k| {
-            let phase = 0.2 + 0.013 * k as f32;
+        // At the fastest part of a swing the edge can travel several
+        // centimetres per tick. Check the space between end poses too.
+        let tick = (eo_player::tuning::FIXED_STEP_S / CAR_ENTRY_SECONDS / 4.0) as f32;
+        let swing = self.swing.open_from;
+        (0..=(0.245 / tick).ceil() as usize).filter_map(|k| {
+            let phase = swing + tick * k as f32;
             let (pose, turn, _, position) = self.posed(way, phase)?;
             let door = door_keep(self, way.car, way.world, position, self.swing.door(phase), phase, 1.0)?;
             [(pp::J_L_THIGH, 0.09), (pp::J_R_THIGH, 0.09), (pp::J_L_UARM, 0.07), (pp::J_R_UARM, 0.07), (pp::J_HEAD, 0.09)].into_iter()
-                .map(|(j, radius)| radius - 0.005 - leaf.gap(door.unswing.transform_point3(door.car.transform_point3(turn * pose.pos[j] * people)) * flip, 0.12)).reduce(f32::max)
+                .map(|(j, radius)| radius + door_clear::AIR - leaf.gap(door.unswing.transform_point3(door.car.transform_point3(turn * pose.pos[j] * people)) * flip, 0.12)).reduce(f32::max)
         }).fold(0.0_f32, f32::max)
     }
 
@@ -302,16 +309,20 @@ impl Cabin {
         let mut gives = vec![Give::default(); phases.len()];
         for _ in 0..GIVE_ROUNDS {
             for ((give, (pose, turn, grip, position)), &phase) in gives.iter_mut().zip(&poses).zip(&phases) {
-                let amount = occupants::smooth(GIVE_FROM, GIVE_FROM + 0.08, phase) * (1.0 - occupants::smooth(0.95, 1.0, phase));
+                let amount = occupants::smooth(GIVE_FROM, GIVE_FULL, phase) * (1.0 - occupants::smooth(0.95, 1.0, phase));
                 let Some(clear) = door_keep(self, car, world, *position, self.swing.door(phase), phase, amount) else { return };
                 *give = door_clear::more(pose.clone(), *turn, people, give.turned(back.inverse()), clear, *grip).turned(back);
             }
             door_clear::even(&mut gives);
         }
+        // A wrist can change its nearest edge in a single simulation tick.
+        // Blend the finished corrections across that handoff before fading
+        // the endpoints. The grip still uses the current tick's handle pose.
+        door_clear::even(&mut gives);
         #[cfg(test)]
         eprintln!("STEP and gives worked out in {:.1} ms", start.elapsed().as_secs_f64() * 1e3);
         // nothing at either end, where the clip goes on without it
-        self.gives = gives.iter().zip(phases).map(|(give, phase)| give.scaled(occupants::smooth(GIVE_FROM, GIVE_FROM + 0.06, phase) * (1.0 - occupants::smooth(0.95, 1.0, phase)))).collect();
+        self.gives = gives.iter().zip(phases).map(|(give, phase)| give.scaled(occupants::smooth(GIVE_FROM, GIVE_FULL, phase) * (1.0 - occupants::smooth(0.95, 1.0, phase)))).collect();
     }
 
     /// The inner pull, shut: the profile's, else inboard of the handle and nearer the hinge; then
@@ -476,16 +487,19 @@ fn door_grip(c: &Cabin, car: &eo_player::vehicle::Vehicle, world: &CollisionWorl
     let let_go = c.let_go();
     let inner = occupants::smooth(swing.close_from - 0.11, swing.close_from - 0.006, phase)
         * (1.0 - occupants::smooth(let_go, let_go + 0.07, phase));
-    // then that hand goes to the rim, ahead of the ribs, until the seated pose has it
-    let rim = occupants::smooth(let_go, let_go + 0.06, phase) * (1.0 - occupants::smooth(0.97, 1.0, phase));
-    if outer <= 0.0 && rim > inner && !mirrored && let Some(at) = c.rim {
-        return Some(Grip { right: false, at: (world_point(car, world, at) - position).as_vec3(), weight: rim, palm_up: false, lean: 0.0 });
-    }
     let (mark, weight) = if outer > 0.0 { (c.door.hand, outer) } else { (c.inner(), inner) };
+    let turned = c.door.opening.transform(swing.door(phase)).transform_point3(mark);
+    // Travel continuously from the inside pull to the rim. Switching targets
+    // halfway through release dropped the driver's hip lean in a single tick.
+    if phase >= let_go && !mirrored && let Some(rim) = c.rim {
+        let reach = occupants::smooth(let_go, (let_go + 0.07).min(0.99), phase);
+        let at = world_point(car, world, turned.lerp(rim, reach)) - position;
+        return Some(Grip { right: false, at: at.as_vec3(), weight: 1.0 - occupants::smooth(0.97, 1.0, phase),
+            palm_up: false, lean: swing.lean * (1.0 - reach) });
+    }
     if weight <= 0.0 {
         return None;
     }
-    let turned = c.door.opening.transform(swing.door(phase)).transform_point3(mark);
     // the lean-out comes and goes with the hand on the pull
     let lean = if outer > 0.0 { 0.0 } else { weight * swing.lean };
     Some(Grip { right: mirrored, at: (world_point(car, world, turned) - position).as_vec3(), weight, palm_up: outer > 0.0, lean })
@@ -685,7 +699,15 @@ impl Transfer {
             } else {
                 (edge + side * 0.46, if side * seat.x < 0.0 { f64::from(hinge[2]) * scale - 0.4 } else { seat.z + 0.10 })
             };
-            car.datum(world) + car.pose(world).1 * DVec3::new(x, 0.0, z)
+            let at = |x| car.datum(world) + car.pose(world).1 * DVec3::new(x, 0.0, z);
+            // Only widen the stance if the capsule cannot stand by the handle.
+            // A box or mirror can project beyond an inset door.
+            let clear = car.spec.width * 0.5 + eo_player::tuning::capsule::RADIUS_M + 0.03;
+            if (0.0..clear).contains(&(x * side)) && player.vehicle_footing(world, index, at(x)).is_none() {
+                at(side * clear)
+            } else {
+                at(x)
+            }
         };
         // (`--car-openings`) in by the side the walker stands on; out by the driver's, or across
         // when something stands against it
@@ -1152,9 +1174,10 @@ mod tests {
         let scale = eo_data::groundscale::people();
         let climb = Climb { edge, outward, brace: edge + outward * (f64::from(occupants::climb::BOARDING_GRIP_DEPTH) * scale) };
         let from = (gate + outward * 1.20).with_y(-0.40);
-        let lib = eo_agents::game_people::library(&repo, CookOptions::default()).unwrap();
+        let Some(lib) = crate::corridor_life::test_residents(&repo,
+            CookOptions { vehicle_poses: true, ..Default::default() }) else { return };
         let yaw = yaw_of(-outward, 0.0);
-        let mut person = GpuAgent { model: lib.meta.player_model, rot: glam::Quat::from_rotation_y(yaw as f32).to_array(), scale: scale as f32, ..Default::default() };
+        let mut person = GpuAgent { model: lib.meta.player_model, rot: glam::Quat::from_rotation_y(yaw as f32).to_array(), scale: lib.meta.model_scale(lib.meta.player_model) as f32, ..Default::default() };
         let mut lowest_crossing = (f64::INFINITY, 0, "");
         let (mut supported, mut longest_support) = (0, 0);
         for tick in 0..=103 {
@@ -1206,16 +1229,22 @@ mod tests {
         assert!((walk_s(0.6) - 0.6 / WALK_MPS).abs() < 1e-9 && walk_s(4.0) < 1.6);
     }
 
-    /// The openings' switch is the process's: the tests that walk up to a car take turns.
-    static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A play-look parse in another test enables the passenger door for the whole
+    // process. Run each transfer from its own launch state, as in the game.
+    fn boarding_test(name: &str, check: impl FnOnce()) {
+        crate::switch_census::isolated_test(&format!("boarding::tests::{name}"), check);
+    }
 
     /// (`--car-openings`) A sedan and a van: in from the passenger's side across the seats, and out
     /// across them again when something stands against the driver's door. The hand takes the
     /// handle within 3 cm on both sides.
     #[test]
     fn either_side_in_and_out_with_the_hand_on_the_handle() {
+        boarding_test("either_side_in_and_out_with_the_hand_on_the_handle", check_either_side);
+    }
+
+    fn check_either_side() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         openings::set_on(true);
         assert_new(&lib, "sedan", "fleet-v5/");
@@ -1281,8 +1310,11 @@ mod tests {
     /// drawn skeleton (printed; board/REFERENCES.md holds the numbers).
     #[test]
     fn contacts_and_timing_measured() {
+        boarding_test("contacts_and_timing_measured", check_contacts_and_timing);
+    }
+
+    fn check_contacts_and_timing() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         openings::set_on(true);
         assert_new(&lib, "sedan", "fleet-v5/");
@@ -1481,7 +1513,11 @@ mod tests {
     /// A second F (or a move key) before the first foot is in runs the get-in back to the mark.
     #[test]
     fn a_get_in_is_given_up_until_the_first_foot_is_in() {
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        boarding_test("a_get_in_is_given_up_until_the_first_foot_is_in", check_cancel);
+    }
+
+    fn check_cancel() {
+        assert!(!openings::on());
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         for (after, gives_up) in [(0.3, true), (0.7, false)] {
@@ -1507,7 +1543,11 @@ mod tests {
 
     #[test]
     fn entry_from_the_passenger_side_walks_around_each_playable_car() {
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        boarding_test("entry_from_the_passenger_side_walks_around_each_playable_car", check_walk_around);
+    }
+
+    fn check_walk_around() {
+        assert!(!openings::on());
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         assert_new(&lib, "sedan", "fleet-v5/");

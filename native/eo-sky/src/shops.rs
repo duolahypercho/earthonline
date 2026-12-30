@@ -311,6 +311,89 @@ fn quarter(h: f64) -> f64 {
     (h / HOURS_STEP_H).round() * HOURS_STEP_H
 }
 
+static EVENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--evening-shops` (off by default): a busy evening street. Most shops but
+/// bars (which keep their own late hours) stay open to about 21:00, and half of
+/// the closed ones at least keep a night light on. INFERRED from evening
+/// photographs of the city's commercial streets; a vacant front stays dark.
+pub fn set_evening(on: bool) {
+    EVENING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--evening-shops` is on.
+pub fn evening() -> bool {
+    EVENING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static SIGNS_LIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--shop-signs-lit` (off by default): every open shop's light takes a sign or
+/// window colour of its trade (`sign_colour`), and its signs shine and light at
+/// their real luminance.
+pub fn set_signs_lit(on: bool) {
+    SIGNS_LIT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `--shop-signs-lit` is on.
+pub fn signs_lit() -> bool {
+    SIGNS_LIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Luminance of an internally lit box or letter sign, and of a neon tube
+/// (cd/m2, the range one sign is drawn from). INFERRED.
+pub const BOX_SIGN_CD_M2: [f64; 2] = [200.0, 600.0];
+pub const NEON_CD_M2: [f64; 2] = [500.0, 1500.0];
+
+const WARM: [f64; 3] = [1.0, 0.64, 0.32];
+const COOL: [f64; 3] = [0.72, 0.86, 1.0];
+const RED: [f64; 3] = [1.0, 0.10, 0.06];
+const GREEN: [f64; 3] = [0.14, 1.0, 0.36];
+const BLUE: [f64; 3] = [0.14, 0.30, 1.0];
+const PINK: [f64; 3] = [1.0, 0.18, 0.52];
+const VIOLET: [f64; 3] = [0.56, 0.20, 1.0];
+const AMBER: [f64; 3] = [1.0, 0.46, 0.06];
+
+/// The colours a trade's fronts light in, each with its share in hundredths
+/// (a row sums to 100). INFERRED from evening photographs of the city's
+/// commercial streets: no survey gives these shares.
+fn sign_shares(kind: ShopKind) -> &'static [(u32, [f64; 3])] {
+    match kind {
+        ShopKind::Restaurant => &[(60, WARM), (22, RED), (10, AMBER), (8, GREEN)],
+        ShopKind::Cafe => &[(80, WARM), (12, AMBER), (8, GREEN)],
+        ShopKind::Bar => &[(28, AMBER), (24, RED), (20, BLUE), (16, PINK), (12, GREEN)],
+        ShopKind::Liquor => &[(30, WARM), (30, COOL), (28, RED), (12, BLUE)],
+        ShopKind::Market => &[(58, WARM), (32, COOL), (10, GREEN)],
+        ShopKind::Laundromat => &[(78, COOL), (22, BLUE)],
+        ShopKind::Pharmacy => &[(68, COOL), (24, GREEN), (8, BLUE)],
+        ShopKind::Salon => &[(36, PINK), (20, BLUE), (10, VIOLET), (34, WARM)],
+        ShopKind::Retail => &[(50, WARM), (34, COOL), (8, PINK), (8, BLUE)],
+        ShopKind::Fitness => &[(48, COOL), (26, BLUE), (16, PINK), (10, GREEN)],
+    }
+}
+
+/// The colour (linear, unit luminance) of one shop's front light, by its trade's shares.
+pub fn sign_colour(kind: ShopKind, key: u32) -> [f64; 3] {
+    let mut h = mix32(key ^ 0x51F1_77AB) % 100;
+    let mut c = WARM;
+    for &(share, colour) in sign_shares(kind) {
+        if h < share {
+            c = colour;
+            break;
+        }
+        h -= share;
+    }
+    // the white of the room behind: no sodium-pure ground under a coloured front
+    let c = c.map(|v| 0.85 * v + 0.15);
+    let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    c.map(|v| v / l)
+}
+
+const EVENING_OPEN_SHARE: f64 = 0.8;
+const EVENING_CLOSE_H: f64 = 21.0;
+const EVENING_NIGHT_SHARE: f64 = 0.5;
+const EVENING_NIGHT_LEVEL: f64 = 0.18;
+
 /// When the shop of `kind` and `key` is lit.
 pub fn hours(kind: ShopKind, key: u32) -> Hours {
     let r = kind.row();
@@ -322,9 +405,17 @@ pub fn hours(kind: ShopKind, key: u32) -> Hours {
         return Hours { open: 0.0, span: 24.0, security: 0.0 };
     }
     let open = quarter(r.open + (2.0 * u(4) - 1.0) * r.open_j).rem_euclid(24.0);
-    let close = quarter(r.close + (2.0 * u(5) - 1.0) * r.close_j);
+    let mut close = quarter(r.close + (2.0 * u(5) - 1.0) * r.close_j);
+    let (mut night_share, mut night_level) = (r.security, r.sec_level);
+    if evening() {
+        if kind != ShopKind::Bar && u(8) < EVENING_OPEN_SHARE {
+            close = close.max(quarter(EVENING_CLOSE_H + (2.0 * u(9) - 1.0) * 0.75));
+        }
+        night_share = night_share.max(EVENING_NIGHT_SHARE);
+        night_level = night_level.max(EVENING_NIGHT_LEVEL);
+    }
     let span = (close - open).rem_euclid(24.0).max(HOURS_STEP_H);
-    let security = if u(6) < r.security { r.sec_level * (SECURITY_SPREAD[0] + (SECURITY_SPREAD[1] - SECURITY_SPREAD[0]) * u(7)) } else { 0.0 };
+    let security = if u(6) < night_share { night_level * (SECURITY_SPREAD[0] + (SECURITY_SPREAD[1] - SECURITY_SPREAD[0]) * u(7)) } else { 0.0 };
     Hours { open, span, security }
 }
 
@@ -376,6 +467,27 @@ pub fn reach_m(candela: f64, floor_lux: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_trade_shares_its_sign_colours_in_full_and_a_street_is_many_coloured() {
+        for kind in ShopKind::ALL {
+            assert_eq!(sign_shares(kind).iter().map(|s| s.0).sum::<u32>(), 100, "{kind:?}");
+        }
+        let seen: std::collections::BTreeSet<[u64; 3]> = (0..400).map(|k| sign_colour(ShopKind::Bar, k).map(|v| v.to_bits())).collect();
+        assert_eq!(seen.len(), 5);
+    }
+
+    #[test]
+    fn evening_shops_are_mostly_lit_at_twenty_and_off_keeps_the_hours() {
+        let lit = |hour: f64| (0..2000u32).filter(|&i| hours(ShopKind::Retail, mix32(i)).level_at(hour) > 0.5).count();
+        let before = lit(20.0);
+        set_evening(true);
+        let (on, late) = (lit(20.0), (0..2000u32).filter(|&i| hours(ShopKind::Retail, mix32(i)).level_at(23.5) > 0.0).count());
+        set_evening(false);
+        assert!(before < 1000 && on > 1300, "{before} -> {on}");
+        assert!(late > 700, "night lights {late}");
+        assert_eq!(lit(20.0), before);
+    }
 
     fn lum(c: [f64; 3]) -> f64 {
         0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]

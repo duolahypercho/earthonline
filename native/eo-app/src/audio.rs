@@ -226,6 +226,8 @@ struct SurfaceProbe {
     rx: Receiver<Surface>,
     last: Surface,
     asked: f64,
+    /// A clip's lookup, made on the spot: its sound must not depend on a thread's timing.
+    inline: Option<(Option<Arc<eo_street::StreetWorld>>, Option<eo_data::LandCover>)>,
 }
 
 fn spawn_probe(street: Option<Arc<eo_street::StreetWorld>>, paths: eo_data::DataPaths) -> SurfaceProbe {
@@ -246,7 +248,7 @@ fn spawn_probe(street: Option<Arc<eo_street::StreetWorld>>, paths: eo_data::Data
             }
         })
         .expect("spawn audio surface probe");
-    SurfaceProbe { tx, rx, last: Surface::Concrete, asked: -1.0 }
+    SurfaceProbe { tx, rx, last: Surface::Concrete, asked: -1.0, inline: None }
 }
 
 /// The weather and the hour as the director reads them.
@@ -314,7 +316,7 @@ pub fn player_audio(p: &eo_player::Player, cw: &eo_player::world::CollisionWorld
         Mode::Boating(_) | Mode::Cycling(_) => PlayerAudio::None,
         Mode::OnFoot => {
             let f = p.character.feet();
-            PlayerAudio::OnFoot(city::Foot { feet: [f.x as f32, f.y as f32, f.z as f32], speed: p.ground_speed as f32, grounded: p.character.grounded, crouched: p.character.crouched, surface })
+            PlayerAudio::OnFoot(city::Foot { feet: [f.x as f32, f.y as f32, f.z as f32], speed: p.ground_speed as f32, grounded: p.character.grounded, crouched: p.character.crouched, surface, contacts: None })
         }
         Mode::Driving(i) => {
             let v = &p.vehicles[i];
@@ -455,19 +457,21 @@ pub struct FrameIn<'a> {
     pub ui: u32,
     pub menu: Menu,
     pub radio_audible: bool,
+    /// The drawn body's feet on the ground (`PlayerVisual::foot_contacts`).
+    pub contacts: Option<[bool; 2]>,
 }
 
 impl<'a> FrameIn<'a> {
     /// The free camera with the simulation (the fly-through and the bench).
     pub fn camera(cam: &eo_render::camera::Camera, dt: f64, agents: &'a mut crate::agents::AgentRuntime, renderer: &'a eo_render::Renderer, elevation: &'a eo_data::ElevationGrid) -> Self {
-        FrameIn { dt, eye: cam.eye.to_array(), forward: cam.forward().to_array(), player: None, agents: Some(agents), renderer: Some(renderer), elevation, ui: 0, menu: Menu::None, radio_audible: false }
+        FrameIn { dt, eye: cam.eye.to_array(), forward: cam.forward().to_array(), player: None, agents: Some(agents), renderer: Some(renderer), elevation, ui: 0, menu: Menu::None, radio_audible: false, contacts: None }
     }
 
     /// `--play`: the player's camera, the player, the simulation.
     #[allow(clippy::too_many_arguments)]
     pub fn player(view: &eo_player::CameraView, dt: f64, player: &'a eo_player::Player, cw: &'a eo_player::world::CollisionWorld, agents: &'a mut crate::agents::AgentRuntime, renderer: &'a eo_render::Renderer, elevation: &'a eo_data::ElevationGrid) -> Self {
         let f = view.forward.normalize_or(glam::DVec3::Z);
-        FrameIn { dt, eye: [view.eye.x as f32, view.eye.y as f32, view.eye.z as f32], forward: [f.x as f32, f.y as f32, f.z as f32], player: Some((player, cw)), agents: Some(agents), renderer: Some(renderer), elevation, ui: 0, menu: Menu::None, radio_audible: false }
+        FrameIn { dt, eye: [view.eye.x as f32, view.eye.y as f32, view.eye.z as f32], forward: [f.x as f32, f.y as f32, f.z as f32], player: Some((player, cw)), agents: Some(agents), renderer: Some(renderer), elevation, ui: 0, menu: Menu::None, radio_audible: false, contacts: None }
     }
 
     /// `--ui`: the interface over the fly camera (no simulation there).
@@ -477,7 +481,7 @@ impl<'a> FrameIn<'a> {
             eo_ui::Screen::Pause => Menu::Paused,
             eo_ui::Screen::Title | eo_ui::Screen::Loading => Menu::Title,
         };
-        FrameIn { dt, eye: cam.eye.to_array(), forward: cam.forward().to_array(), player: None, agents: None, renderer: Some(renderer), elevation, ui, menu, radio_audible: false }
+        FrameIn { dt, eye: cam.eye.to_array(), forward: cam.forward().to_array(), player: None, agents: None, renderer: Some(renderer), elevation, ui, menu, radio_audible: false, contacts: None }
     }
 }
 
@@ -515,6 +519,8 @@ pub struct AudioRuntime {
     player_car: Option<String>,
     /// (`--car-sound`) Whether the player drove at the last frame.
     drove: bool,
+    /// (a clip's sound) each bank clip's source and licence, by its id.
+    licences: std::collections::HashMap<String, (String, String)>,
 }
 
 /// (`--npc-life` dogs, `--pigeons`) The shipped animal sounds' manifest
@@ -864,16 +870,36 @@ impl AudioRuntime {
     /// (`--no-audio` and `--audio-null` on the command line override it; a bench is
     /// never given the device). `audio_cues`: `--audio-cues`.
     pub fn start(world: &World, default: Output, args: &crate::Args) -> AudioRuntime {
-        Self::start_inner(world, default, args, false)
+        Self::start_inner(world, default, args, false, None)
+    }
+
+    /// A clip's sound (bench/clip.rs, `"sound": true`): play's director and mixer, driven by
+    /// the clip's ticks. Left out of a film: the owner's generated dog sounds (ElevenLabs:
+    /// dog_step, dog_land, dog_slide, dog_scrape), the radio and the synthetic NPC voices.
+    pub fn for_clip(world: &World, args: &crate::Args) -> Result<(AudioRuntime, eo_audio::track::Track)> {
+        let mut offline = None;
+        let runtime = Self::start_inner(world, Output::Null, args, false, Some(&mut offline));
+        let offline = offline.ok_or_else(|| anyhow::anyhow!("clip sound: no world sound bank (no copy at {})", eo_data::external::AUDIO.looked_in()))?;
+        Ok((runtime, eo_audio::track::Track::new(offline)))
+    }
+
+    /// Every bank file played so far, with its source and licence.
+    pub fn heard(&self) -> Vec<serde_json::Value> {
+        let (Some(bank), Some(heard)) = (self.engine.bank(), self.engine.heard()) else { return vec![] };
+        heard.iter().filter_map(|&id| bank.clip(id)).map(|c| {
+            let (source, licence) = self.licences.get(&c.id).cloned().unwrap_or_else(|| ("synthesised".into(), "own".into()));
+            serde_json::json!({ "id": c.id, "role": c.role, "file": c.path, "source": source, "licence": licence })
+        }).collect()
     }
 
     pub fn start_car_audio(world: &World, args: &crate::Args) -> AudioRuntime {
-        Self::start_inner(world, Output::Device, args, true)
+        Self::start_inner(world, Output::Device, args, true, None)
     }
 
-    fn start_inner(world: &World, default: Output, args: &crate::Args, car_radio: bool) -> AudioRuntime {
+    fn start_inner(world: &World, default: Output, args: &crate::Args, car_radio: bool, clip: Option<&mut Option<eo_audio::Offline>>) -> AudioRuntime {
         let audio_cues = args.audio_cues;
-        let output = Output::from_args(default);
+        let offline = clip.is_some();
+        let output = if offline { Output::Null } else { Output::from_args(default) };
         // The audio's worker threads lower themselves as the streaming workers do (the device callback is left alone).
         let _ = eo_audio::WORKER_STARTED.set(eo_render::hitch::worker_started);
         let root = eo_audio::bank::Bank::root_from_env();
@@ -889,9 +915,34 @@ impl AudioRuntime {
         if output != Output::Off {
             extra.extend(crate::house_sound::sound_sets(&world.paths.repo_root));
         }
-        let engine = Engine::start_with_packs(output, root, audio_cues, extra, car_radio); // (`--audio-cues`) the procedural cues' clips
+        let mut licences = std::collections::HashMap::new();
+        let engine = match clip {
+            Some(slot) => {
+                // the owner's generated sounds stay out of a film
+                extra.retain(|(m, _)| m.clips.iter().all(|c| !c.licence.contains("ElevenLabs")));
+                let world_manifest = eo_audio::bank::Manifest::embedded().ok();
+                for c in world_manifest.iter().chain(extra.iter().map(|(m, _)| m)).flat_map(|m| &m.clips) {
+                    licences.insert(c.id.clone(), (c.source.clone(), c.licence.clone()));
+                }
+                match root {
+                    Some(root) => {
+                        let bank = eo_audio::bank::Bank::assemble(Some(root), audio_cues, &extra);
+                        let (mut engine, render) = Engine::offline(Arc::new(bank), eo_audio::NULL_RATE);
+                        engine.keep_heard();
+                        *slot = Some(render);
+                        engine
+                    }
+                    None => Engine::start(Output::Off, None),
+                }
+            }
+            None => Engine::start_with_packs(output, root, audio_cues, extra, car_radio), // (`--audio-cues`) the procedural cues' clips
+        };
         let (tx, rx) = std::sync::mpsc::channel();
-        if output != Output::Off {
+        let mut place = None;
+        if offline {
+            let land = eo_data::LandCover::load(&world.paths).ok();
+            place = Some(PlaceGrid::build(&world.city, land.as_ref()));
+        } else if output != Output::Off {
             let (city, paths) = (world.city.clone(), world.paths.clone());
             std::thread::Builder::new()
                 .name("eo-audio-place".into())
@@ -902,8 +953,15 @@ impl AudioRuntime {
                 })
                 .expect("spawn audio place grid");
         }
-        let probe = (output != Output::Off).then(|| spawn_probe(world.street.as_ref().map(|s| s.world.clone()), world.paths.clone()));
-        let settings = saved_settings();
+        let street = world.street.as_ref().map(|s| s.world.clone());
+        let probe = if offline {
+            let (tx, rx) = (std::sync::mpsc::channel().0, std::sync::mpsc::channel().1);
+            Some(SurfaceProbe { tx, rx, last: Surface::Concrete, asked: -1.0, inline: Some((street, eo_data::LandCover::load(&world.paths).ok())) })
+        } else {
+            (output != Output::Off).then(|| spawn_probe(street, world.paths.clone()))
+        };
+        // a clip is heard at the game's own levels, not this machine's saved ones
+        let settings = if offline { eo_ui::settings::Settings::default() } else { saved_settings() };
         eprintln!("audio: output {}", output.name());
         let mut director = Director::new(0x5eed_a0d1);
         if animals_on && args.pigeons {
@@ -922,7 +980,7 @@ impl AudioRuntime {
         // (`--npc-voice`) real-time spatialized neural NPC voice engine & 60 Hz viseme feedback.
         // On offscreen `--bench` (`Output::Null`), default to Tier C pure-Rust synthesis unless
         // `EO_NPC_TTS_BACKEND` explicitly requests another tier so neural MLX never contends with GPU bench timestamps.
-        let npc_voice_feed = (args.npc.voice && output != Output::Off).then(|| {
+        let npc_voice_feed = (args.npc.voice && output != Output::Off && !offline).then(|| {
             let mut cfg = eo_audio::npc_voice::NpcVoiceConfig {
                 enabled: true,
                 worker_script: {
@@ -943,8 +1001,8 @@ impl AudioRuntime {
             engine,
             director,
             house: Default::default(),
-            place: None,
-            place_rx: Some(rx),
+            place_rx: (!offline).then_some(rx),
+            place,
             probe,
             cars: vec![],
             volume: settings.audio_volume as f32,
@@ -958,6 +1016,7 @@ impl AudioRuntime {
             npc_voice_feed,
             animals: animals_on.then(|| AnimalSounds::new(0xa71_5ead)),
             animal_list: vec![],
+            licences,
             crashes: (eo_player::impacts::crash_sound() && output != Output::Off).then(|| {
                 let mut c = CrashSounds::default();
                 tune_crash(&mut c);
@@ -1171,7 +1230,12 @@ impl AudioRuntime {
                         (Some(_), eo_player::Mode::Driving(i), Some((_, cw))) => pl.vehicles[i].datum(cw),
                         _ => pl.character.feet(),
                     };
-                    let _ = p.tx.send([ft.x, ft.z]);
+                    match &p.inline {
+                        Some((street, land)) => p.last = surface_of(street.as_deref(), land.as_ref(), ft.x, ft.z),
+                        None => {
+                            let _ = p.tx.send([ft.x, ft.z]);
+                        }
+                    }
                 }
                 p.last
             }
@@ -1186,6 +1250,10 @@ impl AudioRuntime {
             None => (Weather::default(), 12.0),
         };
         let mut player = f.player.map(|(p, cw)| player_audio(p, cw, surface)).unwrap_or_default();
+        if let PlayerAudio::OnFoot(foot) = &mut player {
+            foot.contacts = f.contacts;
+
+        }
         // (`--car-sound`) the car's own synth instead of the bank's loops, and its cabin
         if let Some(car) = &mut self.car {
             let driven = f.player.and_then(|(p, cw)| car_state(p, cw, self.player_car.as_deref(), f.eye, surface, &weather));

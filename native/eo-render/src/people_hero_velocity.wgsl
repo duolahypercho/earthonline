@@ -16,15 +16,14 @@ const HERO_MAX_JOINTS: u32 = 128u;       // matches people_hero.rs HERO_MAX_JOIN
 const HERO_NO_INDEX: u32 = 0xffffffffu;
 
 const HERO_IFLAG_MORPHS: u32 = 1u;
-const HERO_IFLAG_HUMAN_DNA: u32 = 131072u;
-const HERO_ROLE_CLOTH: u32 = 9u;
+const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
 
 // Matches people_hero.rs::HeroVelParams (96 bytes, 16-byte aligned).
 struct HeroVelParams {
     view_proj: mat4x4<f32>,
-    // x = active_heroes, y = active_verts, z = morph_headers_len, w = hero_extra_len
+    // x = active_heroes, y = active_verts, z = morph_headers_len, w = first vertex of hero_extra, or HERO_NO_INDEX
     counts: vec4<u32>,
-    // xyz = prev SF world wind vector (m/s), w = prev elapsed time (s) for DNA cloth sway
+    // xyz = prev SF world wind vector (m/s), w = prev elapsed time (s)
     prev_wind_time: vec4<f32>,
 };
 
@@ -59,7 +58,7 @@ struct HeroMorphDelta {
     shape_and_dx: u32, // lo16 = shape index (0..66), hi16 = f16 dx
     dy_dz: u32,        // lo16 = f16 dy, hi16 = f16 dz
     dnx_dny: u32,      // lo16 = f16 dnx, hi16 = f16 dny
-    dnz_pad: u32,      // lo16 = f16 dnz, hi16 = 0
+    dnz_pad: u32,      // lo16 = f16 dnz, hi16 = optional f16 compression
 };
 
 // Matches people_hero.rs::HeroJob (48 bytes).
@@ -204,24 +203,45 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
     let prev_flags = pi.prev_rig.z;
     var pos = vec3<f32>(v.px, v.py, v.pz);
     let bind_pos = pos;
-    let n_raw = hv_unpack_snorm8x4(v.normal_snorm8).xyz;
-    var nrm = select(vec3<f32>(0.0, 1.0, 0.0), normalize(n_raw), dot(n_raw, n_raw) > 1e-8);
 
-    var thickness = 0.72;
-    var root_to_tip = 0.5;
-    var role = (v.tag >> 24u) & 15u;
+    var hinge_radius = 0.0;
+    var has_lock_tip = false;
     var morph_vi = HERO_NO_INDEX;
 
-    if (src_vi < vel_params.counts.w && src_vi < arrayLength(&hero_extra)) {
-        let ex = hero_extra[src_vi];
+    let extra_first = vel_params.counts.w;
+    if (src_vi >= extra_first && src_vi - extra_first < arrayLength(&hero_extra)) {
+        let ex = hero_extra[src_vi - extra_first];
         let attrs = hv_unpack_u8x4(ex.attrs_u8);
-        thickness = f32(attrs.x) / 255.0;
-        root_to_tip = f32(attrs.y) / 255.0;
-        let ex_role = attrs.w & 15u;
-        if (ex_role != 0u) {
-            role = ex_role;
+        has_lock_tip = (job.pad & HERO_JOB_LOCK_CLEARANCE) != 0u
+            && lock_tip(attrs, v.joints_u8 & 255u, job.head_origin.w, job.head_origin.y - bind_pos.y);
+        if (attrs.w == 0x52u && attrs.x == 150u && (job.pad & HERO_JOB_PORTRAIT) != 0u) {
+            hinge_radius = f32(attrs.y) * 0.0005;
         }
         morph_vi = ex.morph_vertex;
+    }
+
+    // Only live body rows carry the high bit. The two words after the
+    // expression headers are packed joint indices and weights. Retain
+    // canonical weights for baked poses and never expand a solved knee.
+    var joint_word = v.joints_u8;
+    var weight_word = v.weights_unorm8;
+    if ((prev_flags & 4u) != 0u && pi.prev_rig.x < 64u && morph_vi != HERO_NO_INDEX
+        && (morph_vi & 0x80000000u) != 0u) {
+        let row = morph_vi & 0x7fffffffu;
+        if (row >= vel_params.counts.z && row < arrayLength(&morph_headers)) {
+            let skin = morph_headers[row];
+            joint_word = skin.delta_offset;
+            weight_word = skin.delta_count;
+            hinge_radius = 0.0;
+        }
+    }
+    // Only hinge expansion needs a previous normal.
+    // The other vertices need just the morphed, skinned position.
+    let needs_normal = hinge_radius > 0.0;
+    var nrm = vec3<f32>(0.0);
+    if (needs_normal) {
+        let n_raw = hv_unpack_snorm8x4(v.normal_snorm8).xyz;
+        nrm = select(vec3<f32>(0.0, 1.0, 0.0), normalize(n_raw), dot(n_raw, n_raw) > 1e-8);
     }
 
     // 1. Previous-frame sparse fp16 ARKit + Viseme morph evaluation (1:1 with people_skin_morph.wgsl).
@@ -242,22 +262,26 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
             if (abs(w) > 1e-4) {
                 let dx = unpack2x16float(d.shape_and_dx).y;
                 let dyz = unpack2x16float(d.dy_dz);
-                let dnxy = unpack2x16float(d.dnx_dny);
-                let dnz = unpack2x16float(d.dnz_pad).x;
                 dp = dp + w * vec3<f32>(dx, dyz.x, dyz.y);
-                dn = dn + w * vec3<f32>(dnxy.x, dnxy.y, dnz);
+                if (needs_normal) {
+                    let dnxy = unpack2x16float(d.dnx_dny);
+                    let dnz = unpack2x16float(d.dnz_pad).x;
+                    dn = dn + w * vec3<f32>(dnxy.x, dnxy.y, dnz);
+                }
             }
         }
         pos = pos + dp;
-        let n_m = nrm + dn;
-        if (dot(n_m, n_m) > 1e-6) {
-            nrm = normalize(n_m);
+        if (needs_normal) {
+            let n_m = nrm + dn;
+            if (dot(n_m, n_m) > 1e-6) {
+                nrm = normalize(n_m);
+            }
         }
     }
 
     // 2. Previous-frame 4-bone linear blend skinning from prev live palette (or baked fallback).
-    let joints = hv_unpack_u8x4(v.joints_u8);
-    let weights = hv_unpack_unorm8x4(v.weights_unorm8);
+    let joints = hv_unpack_u8x4(joint_word);
+    let weights = hv_unpack_unorm8x4(weight_word);
     let w_sum = weights.x + weights.y + weights.z + weights.w;
     let prev_live_slot = pi.prev_rig.x;
     let use_live = prev_live_slot < 64u;
@@ -275,36 +299,30 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
             if (wk > 0.0) {
                 let r = hv_prev_joint_rows(prev_live_slot, joints[k], job, use_live);
                 sp = sp + wk * vec3<f32>(dot(r[0], p4), dot(r[1], p4), dot(r[2], p4));
-                sn = sn + wk * vec3<f32>(dot(r[0], n4), dot(r[1], n4), dot(r[2], n4));
+                if (needs_normal) {
+                    sn = sn + wk * vec3<f32>(dot(r[0], n4), dot(r[1], n4), dot(r[2], n4));
+                }
             }
         }
     }
 
+    // Two joint rotations shorten a radial unit normal by the same
+    // factor as the radius of the cylinder they skin. Restore that
+    // lost radius along the bent normal, limiting deep flexion.
+    if (hinge_radius > 0.0) {
+        let stretch = length(sn);
+        sp += sn * (hinge_radius * clamp(1.0 - stretch, 0.0, 0.18) / max(stretch, 0.5));
+    }
+
+    if (has_lock_tip) {
+        // J_SPINE2 describes the upper torso in both the baked and live pose.
+        let torso = hv_prev_joint_rows(prev_live_slot, 3u, job, use_live);
+        sp = lock_clearance(bind_pos, sp, job.head_origin, torso);
+    }
+
     // 3. Transform into previous-frame world space.
     let scale = max(pi.pos_scale.w, 1e-4);
-    var pw = pi.pos_scale.xyz + hv_rotate_q(pi.rot, sp * scale);
-
-    // 3b. Unified DNA secondary cloth sway at previous-frame wind/time & inertia (1:1 with people_skin_morph.wgsl).
-    if (role == HERO_ROLE_CLOTH && (prev_flags & HERO_IFLAG_HUMAN_DNA) != 0u && root_to_tip > 0.01) {
-        var wn = hv_rotate_q(pi.rot, sn);
-        wn = select(vec3<f32>(0.0, 1.0, 0.0), normalize(wn), dot(wn, wn) > 1e-8);
-        let cloth_flex = clamp(root_to_tip, 0.0, 1.0);
-        let cloth_stiff = clamp(thickness, 0.05, 1.0);
-        let wind = vel_params.prev_wind_time.xyz;
-        let t_sec = vel_params.prev_wind_time.w;
-        let phase = t_sec * 3.1 + pw.x * 2.4 + pw.z * 2.1 + bind_pos.y * 4.5;
-        let flutter = 0.55 + 0.35 * sin(phase) + 0.15 * cos(phase * 1.67 + 0.9);
-        let sway_w = cloth_flex * cloth_flex * (1.0 - 0.65 * cloth_stiff);
-        let wind_disp = vec3<f32>(wind.x, -0.08 * length(wind.xz), wind.z) * (0.0022 * flutter);
-        let inertia_disp = -pi.prev_dyn.xyz * 0.014;
-        let raw_disp = (wind_disp + inertia_disp) * sway_w;
-        let dlen = length(raw_disp);
-        let max_cloth_sway = 0.018;
-        let clamped_disp = select(raw_disp, raw_disp * (max_cloth_sway / dlen), dlen > max_cloth_sway);
-        let dn = dot(clamped_disp, wn);
-        let safe_disp = clamped_disp - wn * min(dn + 0.0004, 0.0);
-        pw = pw + safe_disp;
-    }
+    let pw = pi.pos_scale.xyz + hv_rotate_q(pi.rot, sp * scale);
 
     return pw;
 }

@@ -1,0 +1,11 @@
+sf-tower-records.json: facts about real San Francisco towers (facade system,
+wall colour, glass), compiled by tools/towers_table.py from a research list.
+Each row names a source page (Wikipedia and Wikimedia Commons pages among
+them) and its basis: "published", "photo" (read from a licensed photograph) or
+"inferred". The colours are estimates, not measurements. No image is included.
+
+Built by native/tools/towers_table.py
+Facts only: no text of those pages is in this file. The keys are OpenStreetMap way numbers, (c) OpenStreetMap contributors, ODbL 1.0.
+
+Licence: Apache-2.0 (original work of Earth Online contributors).
+Output sha256: d252d2d2cab273cea2c9b0bc34b7b8f3c3ad6e76d943c6d40aa5f579d4aa9119 (sf-tower-records.json)

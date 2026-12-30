@@ -1571,8 +1571,9 @@ fn sp_slabs(s: ptr<function, Surface>, footway: bool, world: vec3<f32>, rel: vec
         let jw_sl = 2.0 * select(0.007, 0.0042, SF_PHOTO_TONEMAP);
         jk = aa_filtered_grid(vec2<f32>(r.along, kd) / pitch, vec2<f32>(jw_sl), fw_sl);
 // sf:end
-        (*s).albedo = (*s).albedo * (1.0 - select(0.5, 0.40, SF_PHOTO_TONEMAP) * jk);
-        (*s).ao = (*s).ao * (1.0 - select(0.45, 0.38, SF_PHOTO_TONEMAP) * jk);
+        let kept = jk * pv_joint(world.xz);
+        (*s).albedo = (*s).albedo * (1.0 - select(0.5, 0.40, SF_PHOTO_TONEMAP) * kept);
+        (*s).ao = (*s).ao * (1.0 - select(0.45, 0.38, SF_PHOTO_TONEMAP) * kept);
         (*s).rough = min(1.0, (*s).rough + select(0.1, 0.09, SF_PHOTO_TONEMAP) * jk);
     }
 // sf:OPTICS_PBR+
@@ -3724,6 +3725,10 @@ fn wr_joints(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>, al:
             lean = lean * (0.50 / ll);
         }
     }
+    // (`--pave-wear`) shallow, and dirty only in stretches.
+    let kept_wj = pv_joint(world.xz);
+    alb = mix(1.0, alb, kept_wj);
+    occ = mix(1.0, occ, kept_wj);
 // sf:PHOTOREAL_CITY+
     let wet_wj = select(0.0, skyu.wet.x, sky_on(skyu.flags.x, SKY_WET));
     let dry_day_wj = (1.0 - smoothstep(0.02, 0.25, wet_wj)) * (1.0 - smoothstep(0.25, 0.60, skyu.night.z));

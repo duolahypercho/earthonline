@@ -1,0 +1,10 @@
+{
+  "note": "Sights people come to see, for --busy-streets. lat/lon are the sight's own (public knowledge, not taken from any map service's data). radius_m is how far round it the walks draw visitors; visitors_ph is a model value, not a count.",
+  "sights": [
+    {"name": "Palace of Fine Arts", "lat": 37.8029, "lon": -122.4484, "radius_m": 110, "visitors_ph": 350},
+    {"name": "Alamo Square and the Painted Ladies", "lat": 37.7762, "lon": -122.4328, "radius_m": 90, "visitors_ph": 450},
+    {"name": "Chinatown Dragon Gate", "lat": 37.7907, "lon": -122.4056, "radius_m": 70, "visitors_ph": 800},
+    {"name": "Lombard Street crooked block, the foot", "lat": 37.80222, "lon": -122.41799, "radius_m": 25, "visitors_ph": 500},
+    {"name": "Ferry Building promenade", "lat": 37.79511, "lon": -122.39365, "radius_m": 150, "visitors_ph": 1500}
+  ]
+}

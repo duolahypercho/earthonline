@@ -25,6 +25,76 @@ use crate::suspension::{Frame, Run, cable_height_at};
 /// the loop's segments over the band's half circle.
 const COLLAR_M: [f64; 2] = [0.14, 0.035];
 const LOOP_SEGMENTS: usize = 4;
+/// (`--cable-fittings`) Eight chords: four dipped inside the band and left hooks in the air.
+const LOOP_SEGMENTS_FITTED: usize = 8;
+
+/// INFERRED from photographs of crews walking the main cables: two hand ropes a cable, their
+/// height over the cable's top and their spread to each side (m), the rope's and the post's
+/// diameters, and the posts' pitch (half the suspender spacing: one at each band and between).
+pub const HAND_ROPE_UP_M: f64 = 1.05;
+pub const HAND_ROPE_OUT_M: f64 = 0.38;
+pub const HAND_ROPE_D_M: f64 = 0.025;
+pub const HAND_POST_D_M: f64 = 0.05;
+pub const HAND_POST_PITCH_M: f64 = 7.62;
+
+static FITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--cable-fittings` (off by default): the Golden Gate's main cables carry their hand ropes on
+/// posts, the rope loops sit on the bands, the spacing clamps are no larger than the ropes they
+/// hold, and the far cable is near its true thickness.
+pub fn set_fitted(on: bool) {
+    FITTED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn fitted() -> bool {
+    FITTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A rope or a post: its two ends and its diameter.
+pub type Piece = ([f64; 3], [f64; 3], f64);
+
+/// The hand ropes and posts of one cable run, in (along, across from the cable's axis, height):
+/// each post stands on the cable and each rope runs from post top to post top.
+pub fn hand_rope_pieces(c0: f64, c1: f64, cable_d: f64, height: &dyn Fn(f64) -> Option<f64>) -> Vec<Piece> {
+    let n = ((c1 - c0) / HAND_POST_PITCH_M).floor() as i64;
+    if n < 1 {
+        return Vec::new();
+    }
+    let step = (c1 - c0) / n as f64;
+    let mut out = Vec::new();
+    let mut last: Option<(f64, f64)> = None;
+    for k in 0..=n {
+        let c = c0 + k as f64 * step;
+        let Some(axis) = height(c) else {
+            last = None;
+            continue;
+        };
+        let top = axis + cable_d / 2.0 + HAND_ROPE_UP_M;
+        for side in [-HAND_ROPE_OUT_M, HAND_ROPE_OUT_M] {
+            // the post's foot is inside the cable's wrapping, on the side its rope runs
+            let foot = axis + (cable_d * cable_d / 4.0 - HAND_ROPE_OUT_M * HAND_ROPE_OUT_M).max(0.0).sqrt() - 0.02;
+            out.push(([c, side, foot], [c, side, top], HAND_POST_D_M));
+            if let Some((pc, pt)) = last {
+                out.push(([pc, side, pt], [c, side, top], HAND_ROPE_D_M));
+            }
+        }
+        last = Some((c, top));
+    }
+    out
+}
+
+/// Draw them on both cables.
+pub fn hand_ropes(wires: &mut MeshArrays, frame: &Frame, runs: &[Run], half_plane: f64, cable_d: f64, colour: Rgb) {
+    for run in runs {
+        let one = [*run];
+        let pieces = hand_rope_pieces(run.c0, run.c1, cable_d, &|c| cable_height_at(&one, c));
+        for s in [-half_plane, half_plane] {
+            for &([c0, o0, y0], [c1, o1, y1], d) in &pieces {
+                wires.wire_segment(frame.P(c0, s + o0, y0), frame.P(c1, s + o1, y1), d, colour);
+            }
+        }
+    }
+}
 
 /// The legs' half spacing across the bridge: the loop's radius over the
 /// cable (its radius, the band's wall, the rope's radius).
@@ -39,6 +109,7 @@ pub fn suspender_groups(wires: &mut MeshArrays, frame: &Frame, runs: &[Run], att
     let end_clear = 6.0;
     let r = leg_half_across(cable_d, band_wall, rope_d);
     let band_d = cable_d + 2.0 * band_wall;
+    let segments = if fitted() { LOOP_SEGMENTS_FITTED } else { LOOP_SEGMENTS };
     let mut count = 0;
     for run in runs {
         let n = ((run.c1 - run.c0) / spacing).floor() as i64;
@@ -67,10 +138,10 @@ pub fn suspender_groups(wires: &mut MeshArrays, frame: &Frame, runs: &[Run], att
                     let yc = cable_height_at(&one, cc).unwrap_or(top);
                     // the loop over the band's top, from one leg to the other.
                     let pt = |k: usize| {
-                        let t = std::f64::consts::PI * k as f64 / LOOP_SEGMENTS as f64;
+                        let t = std::f64::consts::PI * k as f64 / segments as f64;
                         frame.P(cc, s - r * t.cos(), yc + r * t.sin())
                     };
-                    for k in 0..LOOP_SEGMENTS {
+                    for k in 0..segments {
                         wires.wire_segment(pt(k), pt(k + 1), rope_d, colour);
                     }
                     // the two legs and their sockets.
@@ -112,5 +183,37 @@ impl Ctx<'_> {
                 super::lamp_standard(orange, self.frame, c, sgn * (half + LAMP2_CURB_OFFSET_M), -sgn, y, head, k.orange);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fitting_tests {
+    use super::*;
+
+    #[test]
+    fn every_hand_rope_end_stands_on_a_post_and_every_post_on_the_cable() {
+        let d = 0.923925; // the published 36 3/8 inches over the wrapping
+        let cable = |c: f64| Some(100.0 + 0.0004 * (c - 200.0) * (c - 200.0));
+        let pieces = hand_rope_pieces(0.0, 400.0, d, &cable);
+        let posts: Vec<&Piece> = pieces.iter().filter(|p| p.2 == HAND_POST_D_M).collect();
+        assert!(posts.len() > 100);
+        for p in &posts {
+            let (across, up) = (p.0[1], p.0[2] - cable(p.0[0]).unwrap());
+            assert!(across.hypot(up) < d / 2.0, "the post's foot is in the cable");
+        }
+        for rope in pieces.iter().filter(|p| p.2 == HAND_ROPE_D_M) {
+            for end in [rope.0, rope.1] {
+                assert!(posts.iter().any(|p| p.1.iter().zip(end).all(|(a, b)| (a - b).abs() < 1e-9)), "a rope end on a post top");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rope_loop_stays_outside_its_band() {
+        let (cable, wall, rope) = (0.923925, 0.08, 0.0682625);
+        let r = leg_half_across(cable, wall, rope);
+        let chord = |n: usize| r * (std::f64::consts::PI / (2.0 * n as f64)).cos();
+        assert!(chord(LOOP_SEGMENTS) < cable / 2.0 + wall, "four chords dipped into the band");
+        assert!(chord(LOOP_SEGMENTS_FITTED) >= cable / 2.0 + wall);
     }
 }

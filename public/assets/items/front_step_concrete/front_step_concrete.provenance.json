@@ -1,0 +1,92 @@
+{
+ "version": "front-front_step_concrete-v1",
+ "title": "front_step_concrete",
+ "author": "this project",
+ "page": "not published: original model",
+ "licence": "CC0-1.0",
+ "front": "+Z",
+ "changes": [
+  "old concrete under worn grey deck paint over an older red-brown coat; wear at the nose and walking line",
+  "geometry and all marks made by script; no image generator, no AI-made map"
+ ],
+ "pivotAnchor": "origin at the step box's top front edge: y = 0 box top, z = 0 box front face, +Z street, +Y up; x -1.30 to 1.30, ends square",
+ "assets": {
+  "front_step_concrete_lod1": {
+   "path": "external/household-items/front_step_concrete/front_step_concrete_lod1.glb",
+   "sha256": "11130bcc2290a30878a6c6bb5da608f0cf5d99c2dedf836b6aebe4aa968d2d47",
+   "bytes": 1760400,
+   "triangles": 944,
+   "sourceSha256": "11130bcc2290a30878a6c6bb5da608f0cf5d99c2dedf836b6aebe4aa968d2d47",
+   "sourceBytes": 1760400
+  }
+ },
+ "sourceFiles": [
+  {
+   "file": "concrete_floor_02_diff_2k.jpg",
+   "asset": "concrete_floor_02",
+   "author": "Rob Tuytel",
+   "page": "https://polyhaven.com/a/concrete_floor_02",
+   "licence": "CC0-1.0",
+   "sha256": "2b1690789a43940b57a59e8d8a251e1da43367e5511b6ec3e10f5a8866202d74",
+   "bytes": 2927304
+  },
+  {
+   "file": "concrete_floor_02_nor_gl_2k.jpg",
+   "asset": "concrete_floor_02",
+   "author": "Rob Tuytel",
+   "page": "https://polyhaven.com/a/concrete_floor_02",
+   "licence": "CC0-1.0",
+   "sha256": "a9fee89f3fbf607a508b733e1c202b3105be6f419741e854e0b0bbd14c75ce66",
+   "bytes": 2010586
+  },
+  {
+   "file": "concrete_floor_02_arm_2k.jpg",
+   "asset": "concrete_floor_02",
+   "author": "Rob Tuytel",
+   "page": "https://polyhaven.com/a/concrete_floor_02",
+   "licence": "CC0-1.0",
+   "sha256": "443e64f5232d403a54e3c7a396a60155b84429c043f8871844133eb6740a2181",
+   "bytes": 1658864
+  }
+ ],
+ "generator": {
+  "scripts": {
+   "steps.py": "9065fcc21d64a083c8df7905609f6ef6515f7a57ac642fb9cef0d29d37a94cc5",
+   "lib.py": "eb2d62efce779327b67a136c2d4cdd203e776eba3c7c2e47d58a861c8f09b3d4"
+  }
+ },
+ "original": {
+  "author": "this project",
+  "link": "not published: original model",
+  "licence": "CC0-1.0",
+  "files": [
+   {
+    "file": "concrete_floor_02_diff_2k.jpg",
+    "asset": "concrete_floor_02",
+    "author": "Rob Tuytel",
+    "page": "https://polyhaven.com/a/concrete_floor_02",
+    "licence": "CC0-1.0",
+    "sha256": "2b1690789a43940b57a59e8d8a251e1da43367e5511b6ec3e10f5a8866202d74",
+    "bytes": 2927304
+   },
+   {
+    "file": "concrete_floor_02_nor_gl_2k.jpg",
+    "asset": "concrete_floor_02",
+    "author": "Rob Tuytel",
+    "page": "https://polyhaven.com/a/concrete_floor_02",
+    "licence": "CC0-1.0",
+    "sha256": "a9fee89f3fbf607a508b733e1c202b3105be6f419741e854e0b0bbd14c75ce66",
+    "bytes": 2010586
+   },
+   {
+    "file": "concrete_floor_02_arm_2k.jpg",
+    "asset": "concrete_floor_02",
+    "author": "Rob Tuytel",
+    "page": "https://polyhaven.com/a/concrete_floor_02",
+    "licence": "CC0-1.0",
+    "sha256": "443e64f5232d403a54e3c7a396a60155b84429c043f8871844133eb6740a2181",
+    "bytes": 1658864
+   }
+  ]
+ }
+}

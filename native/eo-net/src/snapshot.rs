@@ -59,7 +59,8 @@ pub struct QState {
     pub y: i32,
     pub z: i32,
     pub yaw: u16,
-    /// Physical cars: pitch (low 16 bits) and roll (high 16), 2 pi / 65536 each.
+    /// Physical cars carry pitch and roll in turns / 65536. For a walker
+    /// this slot can instead carry a constant 16-bit appearance origin.
     pub tilt: u32,
     pub speed: i16,
     pub anim: u8,
@@ -79,6 +80,22 @@ pub fn q_speed(v: f64) -> i16 {
 }
 
 impl QState {
+    /// Walkers have no physical tilt. Reuse the existing optional delta field
+    /// so older readers keep receiving the same pose with no packet change.
+    pub fn with_walker_origin(mut self, origin: u16) -> Self {
+        self.tilt = u32::from(origin);
+        self
+    }
+
+    /// Only the first page at the server's default arrival owns named
+    /// roles. This bit travels in the already present second tilt delta.
+    pub fn with_cast_page(mut self, named: bool) -> Self {
+        if named && self.tilt != 0 {
+            self.tilt |= 1 << 16;
+        }
+        self
+    }
+
     pub fn pos(&self) -> [f64; 3] {
         [self.x as f64 * POS_UNIT, self.y as f64 * POS_UNIT, self.z as f64 * POS_UNIT]
     }
@@ -684,6 +701,10 @@ impl Store {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Shown {
     pub id: u32,
+    /// A stable visual key separate from the transport and collision ID.
+    /// None on older servers, other actor classes, or without recipes.
+    pub walker_look: Option<u32>,
+    pub cast_page: bool,
     pub pos: [f64; 3],
     pub yaw: f64,
     pub pitch: f64,
@@ -708,8 +729,12 @@ fn lerp_angle(a: f64, b: f64, t: f64) -> f64 {
 }
 
 pub fn show(id: u32, s: &QState) -> Shown {
-    let (pitch, roll) = s.pitch_roll();
-    Shown { id, pos: s.pos(), yaw: s.yaw_rad(), pitch, roll, speed: s.speed_mps(), anim: s.anim as f64 / 256.0, kind: s.kind, flags: s.flags, steer: s.steer as f64 / 127.0 * 0.6 }
+    let walker = class_of(id) == CLASS_WALKER;
+    let (pitch, roll) = if walker { (0.0, 0.0) } else { s.pitch_roll() };
+    let origin = s.tilt & 0xffff;
+    let walker_look = (walker && origin != 0).then_some((origin << 16) | (id & 0xffff));
+    let cast_page = walker_look.is_some() && s.tilt >> 16 == 1;
+    Shown { id, walker_look, cast_page, pos: s.pos(), yaw: s.yaw_rad(), pitch, roll, speed: s.speed_mps(), anim: s.anim as f64 / 256.0, kind: s.kind, flags: s.flags, steer: s.steer as f64 / 127.0 * 0.6 }
 }
 
 /// The world between two snapshots: `a` at tick `ta`, `b` at `tb`, at render
@@ -825,6 +850,30 @@ mod tests {
 
     fn car(x: i32, z: i32, yaw: u16, speed: i16) -> QState {
         QState { x, z, yaw, speed, anim: (x & 255) as u8, ..Default::default() }
+    }
+
+    #[test]
+    fn walker_look_uses_the_existing_slot_once_and_leaves_car_tilt_alone() {
+        let pose = QState::default().with_walker_origin(61114);
+        let walker = net_id(CLASS_WALKER, (88 << 16) | 51000);
+        let plain = show(walker, &QState::default());
+        assert_eq!(plain.walker_look, None);
+        let appearance = show(walker, &pose);
+        assert_eq!(appearance.walker_look, Some((61114 << 16) | 51000));
+        assert_eq!((appearance.pitch, appearance.roll), (0.0, 0.0));
+        assert_eq!(appearance.id, walker);
+        assert!(!appearance.cast_page);
+        let tagged = pose.with_cast_page(true);
+        let lead = show(walker, &tagged);
+        assert!(lead.cast_page);
+        assert_eq!(lead.walker_look, appearance.walker_look);
+        assert!(!show(net_id(CLASS_CAR, 4), &tagged).cast_page);
+        assert!(!show(walker, &QState::default().with_cast_page(true)).cast_page);
+        assert_eq!(diff_mask(&tagged, &QState { x: 17, ..tagged }), F_XZ);
+        assert_eq!(diff_mask(&pose, &QState { x: 17, ..pose }), F_XZ);
+        let car = show(net_id(CLASS_CAR, 4), &pose);
+        assert_eq!(car.walker_look, None);
+        assert_eq!((car.pitch, car.roll), pose.pitch_roll());
     }
 
     #[test]

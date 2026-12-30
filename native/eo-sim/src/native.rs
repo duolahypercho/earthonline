@@ -912,6 +912,7 @@ impl FrontageIndex {
             role: crate::consts::WalkwayRole::Standard,
             view_side: 0,
             deck_height_m: 0.0,
+            hall: false,
         }
     }
 
@@ -2398,6 +2399,7 @@ impl NativeSource {
         // (`--crowd`) the walks of their own in these tiles, in tile then path order.
         let first_path = build.footways.len();
         let mut path_meta: Vec<(f32, crate::consts::WalkwayRole, i8, f32, f32)> = vec![];
+        let mut halls: Vec<bool> = vec![]; // alongside path_meta: inside a market hall
         let mut path_ids: Vec<u32> = tiles.iter().filter_map(|t| self.path_tiles.get(t)).flatten().copied().collect();
         path_ids.sort_unstable();
         path_ids.dedup();
@@ -2454,6 +2456,7 @@ impl NativeSource {
                     tile: Some(TileKey::of(mid[0], mid[1])),
                 });
                 path_meta.push((place, p.role, p.view_side, p.shop_share, p.deck_height_m));
+                halls.push(p.id.starts_with("ferry-nave-"));
                 for q in [a, b] {
                     let key = node_key_for(q);
                     foot_nodes.entry(key.clone()).or_insert(FootNodeBuild { key, pos: q, signal: None });
@@ -2481,6 +2484,7 @@ impl NativeSource {
             act.place = place;
             act.role = role;
             act.view_side = view_side;
+            act.hall = halls[k];
             act.deck_height_m = deck_height_m;
             if role == crate::consts::WalkwayRole::MezzanineGallery {
                 // Elevated interior mezzanine galleries use their own curated visitor density
@@ -2567,8 +2571,19 @@ pub fn stream(world: &mut crate::World, source: &NativeSource, radius: f64) -> (
     }
     let add: Vec<TileKey> = wanted.into_iter().filter(|t| !world.net.tiles.contains_key(t)).collect();
     if !add.is_empty() {
+        add_tiles(&mut world.net, source, &add);
+        for r in world.regions.iter_mut() {
+            r.network_changed(&world.net);
+        }
+    }
+    (add.len(), drop.len())
+}
+
+/// The tiles `add` put into `net`, as the running simulation puts them (the drawn street's
+/// lanes where there is a contract).
+pub fn add_tiles(net: &mut crate::Network, source: &NativeSource, add: &[TileKey]) {
         if let Some(ref provider) = source.contract_provider {
-            for &t in &add {
+            for &t in add {
                 if let Some(mut contract) = provider((t.x, t.z)) {
                     // Keep strictly tile-owned contract lanes so 48 m halo corridors never duplicate
                     // across neighboring tiles, and replace legacy vehicle lanes cleanly instead
@@ -2663,21 +2678,16 @@ pub fn stream(world: &mut crate::World, source: &NativeSource, radius: f64) -> (
                                 }
                             }
                         }
-                        world.net.add(b);
-                        world.net.add_contract(&contract, &source.dims);
+                        net.add(b);
+                        net.add_contract(&contract, &source.dims);
                         continue;
                     }
                 }
-                world.net.add(source.build(&[t]));
+                net.add(source.build(&[t]));
             }
         } else {
-            world.net.add(source.build(&add));
+            net.add(source.build(add));
         }
-        for r in world.regions.iter_mut() {
-            r.network_changed(&world.net);
-        }
-    }
-    (add.len(), drop.len())
 }
 
 /// Tiles within `radius` of a point.

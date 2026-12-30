@@ -144,7 +144,27 @@ fn rc_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     var res = cur;
-    if (skyu.taa.y > 0.5) {
+    if (skyu.taa.x > 1.5) {
+        // (a fast clock) clouds move and change too fast for any history: this frame's march
+        // alone, every volume texel its own pixel, resolved over 3 x 3 of them by distance and
+        // depth so neither the march's dither nor the half size's steps show
+        let at = vec2<f32>(p) * 0.5;
+        let mid = vec2<i32>(round(at));
+        var acc3 = vec4<f32>(0.0);
+        var sum3 = 0.0;
+        for (var k = 0; k < 9; k = k + 1) {
+            let q = clamp(mid + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), vd - 1);
+            let z = textureLoad(rc_volz, q, 0).r;
+            let near = select((z < 0.0), ((z >= 0.0) && (abs(z - dist) < (0.1 * dist + 5.0))), geo);
+            if (near) {
+                let dq = vec2<f32>(q) - at;
+                let w = exp(-dot(dq, dq) / 0.8);
+                acc3 = acc3 + textureLoad(rc_vol, q, 0) * w;
+                sum3 = sum3 + w;
+            }
+        }
+        res = select(spatial, acc3 / max(sum3, 1e-6), sum3 > 1e-3);
+    } else if (skyu.taa.y > 0.5) {
         let wp = select(eye + dir * 1e5, eye + dir * min(dist, select(dist, 1e5, skyu.cirrus.z > 2.5)), geo);
         let pc = skyu.prev_vp * vec4<f32>(wp, 1.0);
         if (pc.w > 1e-3) {

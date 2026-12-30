@@ -24,6 +24,7 @@ fn the_art_leaves_the_deck_its_entrances_and_its_collision() {
     eo_landmarks::features::set_subway_art(false);
     assert_eq!(art.deck.walk, blockout.deck.walk, "the walk");
     assert_eq!(art.deck.barrier, blockout.deck.barrier, "the barriers");
+    assert_eq!(art.deck.guard, blockout.deck.guard, "the guards");
     assert_eq!(art.layout_json(), blockout.layout_json(), "the layout the art is built on");
     assert_eq!(art.deck.lights.len(), blockout.deck.lights.len(), "the lamps (the gather's)");
     let (all, kept) = (triangles(&blockout), triangles(&art));

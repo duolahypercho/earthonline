@@ -119,6 +119,9 @@ fn tree_walk_room_seats_the_valencia_row_under_the_street_survey() {
         println!("DataSF {id}: list tree {li}: off ribbon {e0} {}, on ribbon {e1} {} at {:.2?}", t0.why, t1.why, t1.at);
         assert_eq!(t0.why, "blocks-through-route", "DataSF {id}: the narrowed footway refuses it with the switch off");
         assert_eq!(t1.why, "placed", "DataSF {id}: the drawn footway behind the band holds its through route");
+        let key = eo_street::tile_key(t1.at[0], t1.at[1]);
+        assert!(on.plan_tile(key).walk_room_feet.contains(&t1.at));
+        assert!(off.plan_tile(key).walk_room_feet.is_empty());
         assert_eq!(e0, e1, "DataSF {id}: the same ribbon owns it");
         // its seat is on the drawn walk, a basin's width off the kerb, short of the facades.
         let layer = street.paved_layer_at(t1.at[0], t1.at[1]);
