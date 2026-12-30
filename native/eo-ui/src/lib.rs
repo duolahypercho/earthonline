@@ -164,6 +164,15 @@ pub struct Weapon {
     pub reserve: u32,
 }
 
+/// Top-left origin, normalized to the current view. The app owns selection.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct InteractionHints {
+    pub anchor: Option<[f32; 2]>,
+    pub dots: Vec<[f32; 2]>,
+    /// Fraction of a deliberate hold. None for a tap.
+    pub hold: Option<f32>,
+}
+
 /// The HUD's input: plain numbers read from the runtime once per frame
 /// (`update(snapshot)` in src/ui/player-hud.js).
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +191,7 @@ pub struct HudState {
     pub weapon: Option<Weapon>,
     pub objective: Option<(String, String)>,
     pub prompt: Option<(String, String)>,
+    pub interaction: InteractionHints,
     /// Compact cyan-accented station Clipper balance pill shown above/beside the
     /// bottom HUD prompt when active (e.g. `"CLIPPER  $17.60"`). `None` by default
     /// so exterior San Francisco HUD is 100% unchanged.
@@ -244,6 +254,7 @@ impl Default for HudState {
             weapon: None,
             objective: Some(("Explore freely".into(), "San Francisco".into())),
             prompt: None,
+            interaction: InteractionHints::default(),
             clipper_badge: None,
             sky: theme::hud::SKY,
             drive: None,
@@ -1164,6 +1175,7 @@ impl Ui {
     // A pin can be valid even if the road graph cannot find a path to it.
     // Keep the pause map independent of this gameplay-only visibility rule.
     fn minimap_enabled(&self) -> bool {
+        if self.screen == Screen::Hud && !self.hud_chrome { return false; }
         if self.context_hud && matches!(self.hud.mode, HudMode::Drive { .. }) {
             return self.settings.player.hud_visibility != "off";
         }
@@ -1171,7 +1183,7 @@ impl Ui {
     }
 
     fn update_maps(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder) {
-        if self.screen == Screen::Hud && self.context_hud && !self.minimap_enabled() {
+        if self.screen == Screen::Hud && (!self.hud_chrome || self.context_hud) && !self.minimap_enabled() {
             return;
         }
         let layers = self.map_layers;
@@ -1844,6 +1856,7 @@ impl Ui {
                 cycle_str(&mut self.settings.player.perf_readout, settings::PERF_READOUT_MODES);
                 self.settings.performance.show_fps = self.settings.player.perf_readout != "off";
             }
+            "interactionKey" => self.settings.player.interact_with_f = !self.settings.player.interact_with_f,
             "sprintToggle" => self.settings.player.sprint_toggle = !self.settings.player.sprint_toggle,
             "speedMph" => self.settings.player.speed_mph = !self.settings.player.speed_mph,
             _ => {}
@@ -2299,6 +2312,59 @@ mod tests {
         frame(&mut ui, Input::default());
         assert!(ui.stats.vertices > 0);
         assert_eq!(ui.hud_readout().frames_with_radar, 6);
+    }
+
+    #[test]
+    fn interaction_key_defaults_to_f_and_survives_a_settings_round_trip() {
+        let mut pl: settings::PlayerSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(pl.interaction_key(), "F");
+        pl.interact_with_f = false;
+        let loaded: settings::PlayerSettings = serde_json::from_str(&serde_json::to_string(&pl).unwrap()).unwrap();
+        assert_eq!(loaded.interaction_key(), "E");
+    }
+
+    #[test]
+    fn interaction_discovery_and_focus_follow_the_prompt_setting() {
+        let Some((device, queue)) = test_device() else { return };
+        let mut ui = Ui::new(&device, &queue, None, None, None);
+        ui.set_context_hud(true);
+        ui.set_screen(Screen::Hud);
+        let frame = |ui: &mut Ui| {
+            let mut enc = device.create_command_encoder(&Default::default());
+            ui.prepare(&device, &queue, &mut enc, 1280, 720, &Input::default());
+            queue.submit([enc.finish()]);
+            ui.stats.vertices
+        };
+        ui.hud_chrome = false;
+        ui.set_context_hud(false);
+        let idle = frame(&mut ui);
+        assert_eq!(idle, 0);
+        assert!(!ui.minimap_enabled());
+        ui.hud.interaction.dots.push([0.25, 0.4]);
+        let discovery = frame(&mut ui);
+        assert!(discovery > idle);
+        ui.hud.interaction.dots.clear();
+        ui.hud.interaction.anchor = Some([0.5, 0.45]);
+        ui.hud.prompt = Some(("F".into(), "Enter".into()));
+        let tap = frame(&mut ui);
+        assert!(tap > discovery);
+        // A hold adds a track immediately. Filling it must never move the key
+        // or its label, even while the stroke rounds a corner or closes.
+        let glyphs = |ui: &Ui| ui.list.verts.iter().filter(|v| v.mode == draw::MODE_GLYPH)
+            .map(|v| v.pos).collect::<Vec<_>>();
+        ui.hud.interaction.hold = Some(0.0);
+        let track = frame(&mut ui);
+        assert!(track > tap);
+        let fixed = glyphs(&ui);
+        assert!(!fixed.is_empty());
+        for progress in [0.1, 0.25, 0.55, 0.875, 1.0] {
+            ui.hud.interaction.hold = Some(progress);
+            assert!(frame(&mut ui) > track);
+            assert_eq!(glyphs(&ui), fixed);
+        }
+        ui.settings.player.show_prompts = false;
+        ui.hud.interaction.dots.push([0.25, 0.4]);
+        assert_eq!(frame(&mut ui), idle);
     }
 
     #[test]

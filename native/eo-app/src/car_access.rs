@@ -65,6 +65,7 @@ pub struct CarAccess {
     leaving: Option<bool>,
     /// The car just got out of, and where that put the player (`back_in`).
     left: Option<(usize, DVec3)>,
+    pub selected_part: Option<(usize, usize)>,
 }
 
 /// Above this the doors of a car that moves off swing shut, m/s.
@@ -146,6 +147,22 @@ impl CarAccess {
 
     /// (`--car-openings`) The parts move with the player's fixed ticks; F by a part that is not
     /// the driver's door sends the player to work it, and the prompt says so.
+    /// Uses the same moving hand point and eligibility as the transfer.
+    pub fn part_hint(&self, player: &Player, world: &CollisionWorld, i: usize) -> Option<(usize, DVec3, &'static str)> {
+        if !openings::on() { return None; }
+        let feet = player.character.feet();
+        let car = player.vehicles.get(i)?;
+        if back_in(self.left, feet) == Some(i) || car.forward_speed(world).abs() > STATIONARY_MPS { return None; }
+        let store = openings::live();
+        let parts = store.cars.get(&i)?;
+        let scale = eo_data::groundscale::vehicles();
+        let rotation = car.pose(world).1;
+        let datum = car.datum(world);
+        let (k, open) = parts.pick(((rotation.inverse() * (feet - datum)) / scale).as_vec3())?;
+        let (part, state) = parts.parts.get(k)?;
+        Some((k, datum + rotation * (part.hand_at(state.t).as_dvec3() * scale), part.label(open)))
+    }
+
     fn openings(&mut self, player: &mut Player, world: &CollisionWorld, library: &Library, visual: &crate::agents::PlayerVisual, input: &mut StepInput) {
         let dt = (player.ticks.saturating_sub(self.stepped) as f64 * FIXED_STEP_S) as f32;
         self.stepped = player.ticks;
@@ -198,7 +215,8 @@ impl CarAccess {
         }
         let scale = eo_data::groundscale::vehicles();
         let feet = player.character.feet();
-        if back_in(self.left, feet).is_some_and(|i| player.vehicles.get(i).is_some_and(|car| car.forward_speed(world).abs() <= STATIONARY_MPS)) {
+        let wanted = self.selected_part.take();
+        if wanted.is_none() && back_in(self.left, feet).is_some_and(|i| player.vehicles.get(i).is_some_and(|car| car.forward_speed(world).abs() <= STATIONARY_MPS)) {
             if input.vehicle_toggle {
                 self.left = None; // with no way to the seat, the next F is for the doors
             }
@@ -215,17 +233,18 @@ impl CarAccess {
             let rotation = car.pose(world).1;
             let local = ((rotation.inverse() * (feet - datum)) / scale).as_vec3();
             let Some(parts) = store.cars.get(&i) else { continue };
-            if let Some((k, open)) = parts.pick(local) {
+            if let Some((k, open)) = parts.pick(local)
+                && wanted == Some((i, k)) && player.in_reach(world, i) {
                 near = Some((i, k, open, rig.size, datum, rotation));
                 break;
             }
         }
+        if wanted.is_some() && near.is_none() {
+            input.vehicle_toggle = false;
+            player.clear_vehicle_toggle();
+        }
         let Some((i, k, open, (lo, hi), datum, rotation)) = near else { return };
         let Some((part, state)) = store.cars.get_mut(&i).and_then(|c| c.parts.get_mut(k)) else { return };
-        // a line just said ("no room") stays up its time: it is not written over the next frame
-        if store.said == 0.0 {
-            store.prompt = Some(part.label(open));
-        }
         if !input.vehicle_toggle {
             return;
         }

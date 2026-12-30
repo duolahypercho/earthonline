@@ -2488,7 +2488,8 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
 
 mod window {
     use super::*;
-    use eo_player::input::{ActionMap, RawInput};
+    use eo_player::input::{Action, ActionMap, RawInput};
+    use crate::interaction::{Interaction, Target, HOLD_SECONDS};
     use std::collections::HashSet;
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
@@ -2525,6 +2526,7 @@ mod window {
         session: NetSession,
         _local: Option<LocalServer>,
         map: ActionMap,
+        interaction: Interaction,
         raw: RawInput,
         lift_floor_requested: u8,
         looking: bool,
@@ -2561,6 +2563,7 @@ mod window {
             session,
             _local: local,
             map: ActionMap::default(),
+            interaction: Interaction::default(),
             raw: RawInput::default(),
             lift_floor_requested: 0,
             looking: false,
@@ -2634,12 +2637,18 @@ mod window {
                 self.lift_floor_requested = 0;
                 s.step(&StepInput::default(), dt);
             } else {
-                let frame = self.map.resolve(&mut self.raw, dt, false);
+                let frame = self.map.resolve_play(&mut self.raw, dt, g.ui.settings.player.interact_with_f);
+                let action = self.interaction.input(frame.tapped(Action::Interact), frame.held(Action::Interact), dt, HOLD_SECONDS);
                 if let Some(p) = s.pred.as_mut() {
                     p.player.look(frame.look_yaw, frame.look_pitch);
                 }
                 let lift_floor = std::mem::take(&mut self.lift_floor_requested);
-                s.step(&StepInput { lift_floor, ..StepInput::from_frame(&frame) }, dt);
+                s.step(&StepInput {
+                    lift_floor,
+                    interact: action == Some(Target::Lift),
+                    vehicle_toggle: action == Some(Target::Ride),
+                    ..StepInput::from_frame(&frame)
+                }, dt);
             }
             let driving = s.pred.as_ref().is_some_and(|p| matches!(p.player.mode, Mode::Driving(_)));
             if let Some(radio) = &mut g.radio {
@@ -2729,25 +2738,21 @@ mod window {
             // a landmark lift ride: the predicted player's fade (the server runs the same ride);
             // photo mode's free camera is not faded, and its frozen input cannot ride (no prompt).
             g.fade.draw(&mut enc, &view, if photo_on { 0.0 } else { s.pred.as_ref().map(|p| p.player.lift_fade()).unwrap_or(0.0) });
-            g.ui.hud.prompt = if photo_on {
-                None
-            } else {
-                s.pred.as_ref().and_then(|p| {
-                    p.player
-                        .lift_hud(&p.cw)
-                        .map(|h| crate::play::format_lift_hud_prompt(&h))
-                        .or_else(|| {
-                            p.player
-                                .lift_prompt(&p.cw)
-                                .map(|pr| ("E".to_string(), crate::fade::prompt_text(&pr)))
-                        })
-                        .or_else(|| {
-                            p.player
-                                .lift_choice(&p.cw)
-                                .map(|(o, n)| ("E".to_string(), crate::fade::choice_text(&o, &n)))
-                        })
-                })
-            };
+            let mut selection = crate::interaction::Selection::default();
+            if !photo_on && let Some(p) = s.pred.as_ref() {
+                let mut focus = crate::interaction::Focus::new(&cam, &p.player, &p.cw);
+                let inside = focus.lifts(&p.player);
+                selection = focus.finish();
+                if inside.is_some() {
+                    selection.target = Some(Target::Lift);
+                    selection.prompt = inside;
+                }
+                // The server owns entry/exit of the assigned vehicle.
+                selection.target.get_or_insert(Target::Ride);
+            }
+            self.interaction.present(&mut selection, g.ui.settings.player.interaction_key(), HOLD_SECONDS);
+            g.ui.hud.prompt = selection.prompt;
+            g.ui.hud.interaction = selection.hints;
             // HUD: the connection state and ping in the objective chip.
             let (title, sub) = s.hud();
             if let Some(p) = s.pred.as_ref() {
@@ -2829,6 +2834,7 @@ mod window {
             ph.enter(&cam, crate::photo::anchor_of(p.player.position(&p.cw)));
             self.raw.direction_pressed = false;
             self.raw.held.clear();
+            self.raw.down_since.clear();
         }
     }
 
@@ -2867,6 +2873,8 @@ mod window {
                 WindowEvent::Focused(false) => {
                     self.raw.direction_pressed = false;
                     self.raw.held = HashSet::new();
+                    self.raw.down_since.clear();
+                    self.interaction = Interaction::default();
                     self.set_looking(false);
                 }
                 WindowEvent::MouseInput { state, button, .. } => {
@@ -2954,7 +2962,7 @@ mod window {
                                     if photo_on { return; }
                                     self.raw.direction_pressed |= !event.repeat;
                                 }
-                                self.raw.held.insert(name);
+                                self.raw.key_down(name, event.repeat);
                             }
                             ElementState::Released => {
                                 self.raw.held.remove(&name);

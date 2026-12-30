@@ -1904,6 +1904,7 @@ fn demo_hud(player: [f32; 2], heading: f32) -> HudState {
         weapon: Some(Weapon { kind: WeaponKind::Pistol, magazine: 12, reserve: 48 }),
         objective: Some(("Explore freely".into(), "San Francisco".into())),
         prompt: None,
+        interaction: Default::default(),
         clipper_badge: None,
         sky: eo_ui::theme::hud::SKY,
         drive: None,
@@ -2448,7 +2449,11 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     ui.hud.health = 0.82;
                     ui.hud.armour = 0.65;
                     ui.hud.wanted = 2;
-                    ui.hud.prompt = Some(if args.game.context_hud {
+                    ui.hud.prompt = Some(if eo_data::drive_next::on("interaction-hints") {
+                        ui.hud.interaction.anchor = Some([0.45, 0.56]);
+                        ui.hud.interaction.dots.push([0.68, 0.48]);
+                        ("F".into(), "Enter".into())
+                    } else if args.game.context_hud {
                         ("F".into(), "Enter car".into())
                     } else {
                         ("E".into(), "Enter vehicle".into())
