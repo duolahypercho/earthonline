@@ -289,26 +289,19 @@ pub fn car_spawn(x: f64, z: f64, yaw: f64, driving: bool) -> [f64; 3] {
 }
 
 /// Spawn a player standing at (x, z) facing `yaw` with a car beside it, or
-/// sitting in it (`driving`). Load the local collision tiles before placing it.
+/// sitting in it (`driving`). Loads the collision tiles around it first.
 pub fn spawn_player(cw: &mut CollisionWorld, x: f64, z: f64, yaw: f64, driving: bool) -> (Player, Vec<[f32; 3]>) {
     spawn_configured_player(cw, x, z, yaw, driving, Default::default())
 }
 
 pub fn spawn_configured_player(cw: &mut CollisionWorld, x: f64, z: f64, yaw: f64, driving: bool, config: eo_player::vehicle::VehicleConfig) -> (Player, Vec<[f32; 3]>) {
     let mut feet = DVec3::new(x, cw.ground.ground_y(x, z), z);
-    // Register the chassis before any streamed tile. A tile can then be
-    // evicted and reused without reversing the car/wall contact order on
-    // a peer that joined while the car was away. Seat the car only once
-    // the ground is present, excluding its own body from the wheel probes.
-    let c = car_spawn(x, z, yaw, driving);
-    let mut car = eo_player::vehicle::Vehicle::spawn(cw, config.spec(), DVec3::new(c[0], feet.y, c[1]), yaw);
     cw.load_blocking(feet, pworld::LOAD_RADIUS_M);
     feet.y = cw.arrival_y(x, z);
-    let datum = DVec3::new(c[0], cw.surface_beside(feet, c[0], c[1]), c[1]);
-    car.recover_to(cw, datum, yaw);
     let mut player = Player::new(feet, yaw);
     player.spawn_config = config;
-    player.vehicles.push(car);
+    let c = car_spawn(x, z, yaw, driving);
+    player.spawn_vehicle(cw, c[0], c[1], c[2]);
     if driving {
         // Settle the car on its springs, then get in.
         for _ in 0..30 {
@@ -323,15 +316,13 @@ pub fn spawn_configured_player(cw: &mut CollisionWorld, x: f64, z: f64, yaw: f64
 pub fn rebuild_player(cw: &mut CollisionWorld, state: &eo_player::PlayerState, cars: &[[f32; 3]]) -> Player {
     let p = state.character.position;
     let feet = DVec3::new(p[0], p[1] - eo_player::tuning::capsule::HALF_HEIGHT_M - eo_player::tuning::capsule::RADIUS_M, p[2]);
-    // Match spawn_configured_player even on a reconnect far from the car.
-    // The snapshot supplies the parked pose, including its floor.
+    cw.load_blocking(feet, pworld::LOAD_RADIUS_M);
     let mut player = Player::new(feet, state.yaw);
     for (i, c) in cars.iter().enumerate() {
         player.spawn_config = state.vehicles.get(i).map(|v| v.config).unwrap_or_default();
         player.spawn_vehicle(cw, c[0] as f64, c[1] as f64, c[2] as f64);
     }
     player.set_state(cw, state);
-    cw.load_blocking(feet, pworld::LOAD_RADIUS_M);
     player
 }
 
