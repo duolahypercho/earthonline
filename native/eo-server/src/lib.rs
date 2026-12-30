@@ -36,6 +36,8 @@ pub mod predict;
 pub mod regions;
 pub mod sys;
 pub mod tiles;
+#[cfg(test)]
+mod travel_tests;
 
 use eo_net::auth::{Account, Authenticator, DevTokens};
 use eo_net::bits::{ByteReader, PutLe};
@@ -266,18 +268,17 @@ impl Session {
             self.refuse_travel(viewpoint, result);
             return;
         }
+        // A preview can warm up the client immediately. The walking space
+        // can still be occupied before landing, even on a warm trip.
+        if tick == destination.requested {
+            self.conn.send_reliable(proto::TravelTarget { viewpoint, arrival: at.map(|v| v as f32) }.write());
+        }
         if !self.cw.prefetch_arrival(DVec3::new(at[0], 0., at[1])) {
-            if tick == destination.requested {
-                self.conn.send_reliable(proto::TravelTarget { viewpoint, arrival: at.map(|v| v as f32) }.write());
-            }
             return;
         }
         self.preparing = None;
         let due = destination.landing(tick);
         self.travel = Some((viewpoint, at, due));
-        self.conn.send_reliable_twice(TravelReply {
-            result: TravelResult::Accepted, viewpoint, arrival: at.map(|v| v as f32), tick: due,
-        }.write());
     }
 
     fn travel_blocker(&self) -> Option<TravelResult> {
@@ -696,6 +697,37 @@ impl Server {
         }
     }
 
+    /// A viewpoint can fill up before the first player finishes loading.
+    /// Keep both promised destinations and the people already there clear.
+    fn occupied_spaces(&self, traveller: usize) -> ArrivalParking {
+        let mut occupied = ArrivalParking::default();
+        for (i, s) in self.sessions.iter().enumerate() {
+            if i == traveller || !s.online {
+                continue;
+            }
+            occupied.keep_player_clear(&s.player, &s.cw);
+            let reserved = s.preparing.map(|d| d.at).or_else(|| s.travel.map(|(_, at, _)| at));
+            if let Some([x, z, _]) = reserved {
+                occupied.keep_walk_clear(x, z);
+            }
+        }
+        occupied
+    }
+
+    fn next_arrival(&mut self, traveller: usize, viewpoint: usize) -> Option<[f64; 3]> {
+        let occupied = self.occupied_spaces(traveller);
+        let next = &mut self.arrivals[viewpoint];
+        for offset in 0..ARRIVAL_SLOTS {
+            let slot = (*next + offset) % ARRIVAL_SLOTS;
+            let at = self.viewpoints[viewpoint].arrival(&self.gf, slot);
+            if occupied.can_stand(at[0], at[1]) {
+                *next = (slot + 1) % ARRIVAL_SLOTS;
+                return Some(at);
+            }
+        }
+        None
+    }
+
     /// The commands each client sent since the last tick: emotes, fast travel.
     fn commands(&mut self) {
         let tick = self.tick;
@@ -731,9 +763,10 @@ impl Server {
                             TravelResult::Accepted
                         };
                         if result == TravelResult::Accepted {
-                            let k = self.arrivals[vi as usize];
-                            self.arrivals[vi as usize] = k.wrapping_add(1);
-                            let at = self.viewpoints[vi as usize].arrival(&self.gf, k % ARRIVAL_SLOTS);
+                            let Some(at) = self.next_arrival(i, vi as usize) else {
+                                self.sessions[i].refuse_travel(vi, TravelResult::Busy);
+                                continue;
+                            };
                             let s = &mut self.sessions[i];
                             s.preparing = Some(Destination { viewpoint: vi, at, requested: tick });
                             s.emote = Emote::None;
@@ -757,6 +790,22 @@ impl Server {
         };
         if !self.sessions.iter().any(due) { return; }
 
+        // A walker or a car may have crossed the reserved spot since the
+        // request. Send exactly one final answer and never relocate a player
+        // on a refusal. A refused session still occupies its current space.
+        for i in 0..self.sessions.len() {
+            let s = &self.sessions[i];
+            if !due(s) { continue; }
+            let (viewpoint, [x, z, _], _) = s.travel.unwrap();
+            let blocked = s.travel_blocker().or_else(|| {
+                (!self.occupied_spaces(i).can_stand(x, z)).then_some(TravelResult::Busy)
+            });
+            if let Some(reason) = blocked {
+                let s = &mut self.sessions[i];
+                s.travel = None;
+                s.refuse_travel(viewpoint, reason);
+            }
+        }
         let mut parking = ArrivalParking::default();
         for s in self.sessions.iter().filter(|s| s.online && !due(s)) {
             parking.keep_player_clear(&s.player, &s.cw);
@@ -769,6 +818,9 @@ impl Server {
                 let [x, z, _] = self.viewpoints[viewpoint as usize].arrival(&self.gf, k);
                 parking.keep_walk_clear(x, z);
             }
+            s.conn.send_reliable_twice(TravelReply {
+                result: TravelResult::Accepted, viewpoint, arrival: at.map(|v| v as f32), tick,
+            }.write());
             s.arrive(at, tick, &mut parking);
         }
     }
@@ -1099,6 +1151,7 @@ impl Server {
         s.pending.clear();
         s.inbox.clear();
         s.preparing = None;
+        s.travel = None;
         s.check = None;
         s.correction = None;
         s.client_applied = 0;

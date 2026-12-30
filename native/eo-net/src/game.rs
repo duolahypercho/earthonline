@@ -384,11 +384,20 @@ impl ArrivalParking {
         }
     }
 
+    fn clear(&self, x: f64, z: f64, radius: f64) -> bool {
+        self.spaces.iter().all(|&(a, b, r)| (a - x).hypot(b - z) >= radius + r)
+    }
+
+    /// Use the same footprint for an arriving walker as for a reserved one.
+    pub fn can_stand(&self, x: f64, z: f64) -> bool {
+        self.clear(x, z, eo_player::tuning::capsule::RADIUS_M)
+    }
+
     fn place(&mut self, car: &eo_player::vehicle::Vehicle, cw: &CollisionWorld,
              feet: DVec3, yaw: f64, index: usize) -> Option<(DVec3, glam::DQuat)> {
         let radius = 0.5 * car.spec.length.hypot(car.spec.width);
         let mut try_at = |x: f64, z: f64| {
-            if self.spaces.iter().any(|&(a, b, r)| (a - x).hypot(b - z) < radius + r)
+            if !self.clear(x, z, radius)
                 || (x - feet.x).hypot(z - feet.z) + radius > pworld::STEP_RADIUS_M
             {
                 return None;
