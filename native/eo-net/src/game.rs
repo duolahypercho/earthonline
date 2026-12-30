@@ -53,7 +53,7 @@ impl GameWorld {
         let elevation = Arc::new(eo_data::ElevationGrid::load(paths)?);
         let lift = eo_assets::placement::PlacementConstants::load()?.construction_lift_m;
         let structures = structures.filter(|_| streets);
-        let (ground, decks): (Arc<dyn GroundProvider>, Option<Arc<StructureWorld>>) = if streets {
+        let (ground, decks, street): (Arc<dyn GroundProvider>, _, _) = if streets {
             // the joins from the cache as the app reads them (`--no-structures-cache` solves them again, `--no-cache` skips the cache)
             let args: Vec<String> = std::env::args().collect();
             let cache = eo_structures::cache::CacheUse {
@@ -62,9 +62,10 @@ impl GameWorld {
             };
             let sg = eo_player::street_ground::StreetGround::build_joined_cached(&city, elevation.clone(), structures, &cache)?;
             let decks = sg.structures.clone();
-            (Arc::new(sg), decks)
+            let street = sg.world.clone();
+            (Arc::new(sg), decks, Some(street))
         } else {
-            (Arc::new(ElevationGround(elevation.clone())), None)
+            (Arc::new(ElevationGround(elevation.clone())), None, None)
         };
         let ground: Arc<dyn GroundProvider> = if eo_player::world_ground::mountain_collision_enabled() {
             let farshore = (!std::env::args().any(|a| a == "--no-farshore"))
@@ -77,7 +78,7 @@ impl GameWorld {
         } else {
             ground
         };
-        let floors = city_decks(paths, &elevation, ground.as_ref(), access)?;
+        let floors = city_decks(paths, &elevation, ground.as_ref(), street.as_deref(), access)?;
         let mut buildings = BuildingSet::from_city(&city, lift);
         buildings.open_tunnel_approaches(decks.as_deref());
         let buildings = Arc::new(buildings.with_decks(floors));
@@ -167,7 +168,7 @@ pub fn bridge_roads(paths: &eo_data::DataPaths, elevation: &eo_data::ElevationGr
 }
 
 /// Shore walks are part of the base city. Tower lifts follow the access switch.
-pub fn city_decks(paths: &eo_data::DataPaths, elevation: &eo_data::ElevationGrid, ground: &dyn GroundProvider, access: bool) -> Result<eo_player::Decks> {
+pub fn city_decks(paths: &eo_data::DataPaths, elevation: &eo_data::ElevationGrid, ground: &dyn GroundProvider, street: Option<&eo_street::StreetWorld>, access: bool) -> Result<eo_player::Decks> {
     let mut decks = if access { network_decks(paths, elevation)? } else {
         eo_player::Decks { parts: vec![base_bridge_walk(elevation), harbour_floor(paths, elevation)?], ..Default::default() }
     };
@@ -175,6 +176,26 @@ pub fn city_decks(paths: &eo_data::DataPaths, elevation: &eo_data::ElevationGrid
     decks.parts.push(dragon_gate(ground));
     let coast = eo_landmarks::promenade::collision(&|x,z| ground.ground_y(x,z));
     decks.parts.extend(coast.iter().map(eo_player::DeckPart::from));
+    if let Some(sw) = street {
+        let level = |x, z| sw.ground(x, z) + sw.o.footway_lift;
+        let carpet = |x, z| sw.carpet_y(x, z);
+        let stitch = sw.o.urban_curb_edges || sw.o.streetscape;
+        let paved = |x, z| {
+            if stitch {
+                return sw.paved_hard_at(x, z);
+            }
+            use eo_street::Layer::{Carriageway, CurbTop, Ramp, Sidewalk};
+            match sw.paved_layer_at(x, z) {
+                Some(Sidewalk | CurbTop | Ramp | Carriageway) => sw.paved_at(x, z),
+                _ => None,
+            }
+        };
+        let clip = |x, z, a, b| sw.sidewalk_clip_segments_in_bbox(x, z, a, b);
+        let walk = eo_landmarks::ferry_building::walk_surface(
+            &level, &paved, if stitch { Some(&clip) } else { None }, &carpet,
+        );
+        decks.parts.push(eo_player::DeckPart::from(&walk));
+    }
     Ok(decks)
 }
 

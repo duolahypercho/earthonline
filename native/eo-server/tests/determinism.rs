@@ -825,3 +825,26 @@ fn a_storm_at_arrival_keeps_the_walker_and_car_in_lockstep() {
         }
     }
 }
+
+/// The twelve default landing points on the drawn waterfront paving, in
+/// slot order. Ten hit the gallery, apron or glass strip and two the walk.
+/// A terrain-only world puts walkers roughly 60 cm inside the slab.
+#[test]
+fn the_online_walkers_stand_on_the_drawn_forecourt_and_sidewalk() {
+    let g = game();
+    let frame = eo_data::geo::GeoFrame::of_city(&g.city.meta);
+    let places = eo_net::presence::viewpoints().unwrap();
+    let site = places.iter().find(|p| p.id == "ferry-building").unwrap();
+    let mut cw = g.collision_world(2);
+    let [cx, cz, _] = site.arrival(&frame, 0);
+    cw.load_blocking(DVec3::new(cx, 0., cz), 32.);
+    let floors = [
+        2.1707217, 2.1586117, 2.1845211, 2.1696047, 2.1530717, 2.1954348,
+        2.1443217, 2.1777047, 2.1941175, 2.1333308, 2.1747891, 2.1459495,
+    ];
+    for (slot, height) in floors.into_iter().enumerate() {
+        let [x, z, _] = site.arrival(&frame, slot as u32);
+        let y = cw.arrival_y(x, z);
+        assert!((height - y).abs() < 0.001, "slot {slot} stands at {y} instead of {height}");
+    }
+}
