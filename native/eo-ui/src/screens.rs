@@ -3442,23 +3442,31 @@ fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
             let kw = (p.text_width(key, ks) + 14.0).max(24.0);
             let kh = 24.0;
             let tw = p.text_width(text, ps);
-            let pw = 28.0 + kw + 12.0 + tw;
+            // A status line has no input. Leave the keycap and hold
+            // indicator to actions that the player can actually take.
+            let action = !key.is_empty();
+            let pw = if action { 28.0 + kw + 12.0 + tw } else { 28.0 + tw };
             let ph = 38.0;
             let r = Rect::new(vp.w * 0.5 - pw * 0.5, vp.h - ey - 4.0 - ph, pw, ph);
             p.shadow(r, 10.0, 6.0, 16.0, rgba(2, 5, 10, 0.48));
             p.rrect(r, 10.0, rgba(16, 22, 32, 0.76));
             p.rrect_stroke(r, 10.0, 1.0, rgba(255, 255, 255, 0.18));
-            let kr = Rect::new(r.x + 12.0, r.y + (ph - kh) * 0.5, kw, kh);
-            p.rrect(kr, 5.0, ds::ACCENT.alpha(0.22));
-            p.rrect_stroke(kr, 5.0, 1.0, ds::ACCENT.alpha(0.65));
-            let kt = p.text_width(key, ks);
-            let kb = p.text.baseline(ks, kr.y + (kh - ks.size * 1.1) * 0.5, 1.1);
-            p.text(kr.x + (kw - kt) * 0.5, kb, key, ks, ds::ACCENT_BRIGHT);
-            if let Some(progress) = hs.interaction.hold {
-                hold_border(p, kr, 5.0, progress, ds::ACCENT_BRIGHT);
-            }
+            let left = if action {
+                let kr = Rect::new(r.x + 12.0, r.y + (ph - kh) * 0.5, kw, kh);
+                p.rrect(kr, 5.0, ds::ACCENT.alpha(0.22));
+                p.rrect_stroke(kr, 5.0, 1.0, ds::ACCENT.alpha(0.65));
+                let kt = p.text_width(key, ks);
+                let kb = p.text.baseline(ks, kr.y + (kh - ks.size * 1.1) * 0.5, 1.1);
+                p.text(kr.x + (kw - kt) * 0.5, kb, key, ks, ds::ACCENT_BRIGHT);
+                if let Some(progress) = hs.interaction.hold {
+                    hold_border(p, kr, 5.0, progress, ds::ACCENT_BRIGHT);
+                }
+                kr.right() + 12.0
+            } else {
+                r.x + 14.0
+            };
             let pb = p.text.baseline(ps, r.y + (ph - ps.size * 1.15) * 0.5, 1.15);
-            p.text(kr.right() + 12.0, pb, text, ps, theme::hex(0xf6f4ef));
+            p.text(left, pb, text, ps, theme::hex(0xf6f4ef));
         }
     }
 
