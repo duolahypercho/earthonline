@@ -1103,6 +1103,8 @@ mod geometry_tests {
     fn advanced_pbr_external_images_recheck_verified_pins_on_cache_hits() {
         use crate::cache::{load_model, LoadSource};
         use std::fs;
+        // The mesh switches are part of the cache key on both reads.
+        let _lock = crate::mesh_polish::POLISH_SWITCH_TEST_LOCK.lock().unwrap();
         let root = std::env::temp_dir().join(format!("eo-map-test-{}", std::process::id()));
         let directory = root.join("public/models");
         let cache = root.join("cache");
