@@ -403,9 +403,8 @@ pub struct DamageBook {
     pub(crate) as_it_folds: bool,
     /// How many of a car's newest dents are still folding.
     folding: BTreeMap<u64, usize>,
-    /// How many of a car's last dents are its skin of this step (`Crumple::skins`), after those
-    /// still folding, and how deep each was.
-    skinned: BTreeMap<u64, Vec<f64>>,
+    /// Elastic cover for this step's overlap. Only the renderer combines it with the crash record.
+    skinned: BTreeMap<u64, Vec<Dent>>,
 }
 
 impl DamageBook {
@@ -432,6 +431,7 @@ impl DamageBook {
 
     /// A copy of a record from the authoritative side (a client's book).
     pub fn put(&mut self, key: u64, record: DamageRecord) {
+        self.skinned.remove(&key);
         self.cars.insert(key, record);
         self.evict(key);
     }
@@ -443,6 +443,10 @@ impl DamageBook {
             return;
         }
         if let Some(r) = self.cars.remove(&from) {
+            self.skinned.remove(&to);
+            if let Some(skin) = self.skinned.remove(&from) {
+                self.skinned.insert(to, skin);
+            }
             self.cars.insert(to, r);
             self.evict(to);
         }
@@ -483,6 +487,7 @@ impl DamageBook {
         self.cars.retain(|&key, _| !retired(key));
         self.marks.retain(|&key, _| !retired(key));
         self.folding.retain(|&key, _| !retired(key));
+        self.skinned.retain(|&key, _| !retired(key));
         let pairs: Vec<_> = self.open.keys().copied()
             .filter(|&(a, b)| retired(a) || retired(b))
             .collect();
@@ -505,6 +510,7 @@ impl DamageBook {
         }
         self.marks.remove(&key);
         self.folding.remove(&key);
+        self.skinned.remove(&key);
         self.cars.remove(&key)
     }
 
@@ -515,13 +521,14 @@ impl DamageBook {
 
     /// The dents `key`'s front stands at: those still folding are the crash's own.
     pub fn settled(&self, key: u64) -> &[Dent] {
-        let folding = self.folding.get(&key).copied().unwrap_or(0) + self.skinned.get(&key).map_or(0, Vec::len);
+        let folding = self.folding.get(&key).copied().unwrap_or(0);
         self.get(key).map_or(&[], |r| &r.dents[..r.dents.len().saturating_sub(folding)])
     }
 
     /// Everything kept, emptied (a server takes a world's book).
     pub fn take(&mut self) -> BTreeMap<u64, DamageRecord> {
         self.folding.clear();
+        self.skinned.clear();
         std::mem::take(&mut self.cars)
     }
 
@@ -586,40 +593,39 @@ impl DamageBook {
         }
     }
 
-    /// Take the last step's skins off the records: before anything reads or adds a dent.
-    pub(crate) fn unskin(&mut self) -> BTreeMap<u64, Vec<f64>> {
-        let was = std::mem::take(&mut self.skinned);
-        for (key, depths) in &was {
-            if let Some(r) = self.cars.get_mut(key) {
-                r.dents.truncate(r.dents.len().saturating_sub(depths.len()));
-            }
-        }
-        was
+    /// Temporary deformation to draw alongside a car's permanent and growing dents.
+    pub fn elastic_skin(&self, key: u64) -> &[Dent] {
+        self.skinned.get(&key).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// The draw copy includes elastic contact for this step. Repairs, saves
+    /// and network snapshots keep the original crash record.
+    pub fn draw_record(&self, key: u64) -> Option<DamageRecord> {
+        let mut drawn = self.get(key)?.clone();
+        drawn.dents.extend_from_slice(self.elastic_skin(key));
+        Some(drawn)
     }
 
     /// Lay this step's skins on, each springing back no faster than `SKIN_BACK_M` a step.
-    pub(crate) fn skin(&mut self, was: BTreeMap<u64, Vec<f64>>, skins: BTreeMap<u64, Vec<Dent>>, tick: u32) {
-        for (&key, dents) in &skins {
-            let before = was.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+    fn skin(&mut self, skins: BTreeMap<u64, Vec<Dent>>, tick: u32) {
+        let mut was = std::mem::take(&mut self.skinned);
+        for (key, mut dents) in skins {
+            let before = was.remove(&key).unwrap_or_default();
             let r = self.record(key, 0.0, tick);
-            let room = dents.len().min(MAX_DENTS_PER_CAR.saturating_sub(r.dents.len()));
-            let mut depths = vec![];
-            for (i, mut d) in dents.iter().copied().take(room).enumerate() {
-                d.depth_m = d.depth_m.max(before.get(i).map_or(0.0, |was| was - SKIN_BACK_M));
-                depths.push(d.depth_m);
-                r.dents.push(d);
+            dents.truncate(MAX_DENTS_PER_CAR.saturating_sub(r.dents.len()));
+            for (dent, old) in dents.iter_mut().zip(&before) {
+                dent.depth_m = dent.depth_m.max(old.depth_m - SKIN_BACK_M);
             }
-            let changed = depths.len() != before.len() || depths.iter().zip(before).any(|(a, b)| (a - b).abs() > 5e-4);
-            if changed {
+            if dents != before {
                 r.rev = r.rev.wrapping_add(1);
                 r.touched = tick;
             }
-            if !depths.is_empty() {
-                self.skinned.insert(key, depths);
+            if !dents.is_empty() {
+                self.skinned.insert(key, dents);
             }
         }
-        // a skin that has sprung back shows: its car's record changes once more
-        for key in was.keys().filter(|k| !skins.contains_key(k)) {
+        // A skin that has sprung back shows. Invalidate the car's draw block once more.
+        for key in was.keys() {
             if let Some(r) = self.cars.get_mut(key) {
                 r.rev = r.rev.wrapping_add(1);
             }
@@ -741,6 +747,7 @@ impl DamageBook {
             self.cars.remove(&k);
             self.marks.remove(&k);
             self.folding.remove(&k);
+            self.skinned.remove(&k);
         }
     }
 }
@@ -995,12 +1002,11 @@ impl CarDamage {
         self.named.clear();
         self.by_collider.clear();
         if self.mode == DamageMode::Record {
-            let was = self.book.unskin();
             for s in std::mem::take(&mut self.steps) {
                 self.book.feed(self.clock, &s);
             }
             self.book.settle(self.clock);
-            self.book.skin(was, skins, self.clock);
+            self.book.skin(skins, self.clock);
         }
         self.clock = self.clock.wrapping_add(1);
     }
