@@ -31,6 +31,7 @@ pub(crate) struct Ctx<'a> {
     /// (`Ui::text_halo`) the clock's and street line's 4.5:1 halos
     pub text_halo: bool,
     pub context_hud: bool,
+    pub car_map_header: bool,
     pub minimap: bool,
     pub hdr: Option<crate::HdrOutput>,
     pub vp: Viewport,
@@ -126,7 +127,7 @@ pub(crate) fn hud_map_size(vp: Viewport) -> (f32, f32) {
 /// own round map (`--car-hud`), else the plate above.
 pub(crate) fn hud_map_view(vp: Viewport, hud: &HudState) -> (f32, f32) {
     match (hud.mode, hud.drive) {
-        (HudMode::Drive { speed_kph }, Some(_)) => (car_gauge::map_side(vp), car_gauge::zoom(speed_kph)),
+        (HudMode::Drive { speed_kph, .. }, Some(_)) => (car_gauge::map_side(vp), car_gauge::zoom(speed_kph)),
         // (`--car-hud`) on foot the same square panel, so it keeps its shape at the door
         _ if eo_data::drive_next::on("car-hud") => (car_gauge::map_side(vp), car_gauge::zoom(0.0)),
         _ => (hud_map_size(vp).1, 1.0),
@@ -3066,10 +3067,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
         c.mem.weapon = wkind;
         c.mem.weapon_at = now;
     }
-    // Place names belong to the full map in the contextual HUD.
-    let street_district = if c.context_hud {
-        String::new()
-    } else {
+    // The driving header shares the compass's street lookup, but never its district.
+    if !c.context_hud || (c.car_map_header && c.minimap && matches!(hs.mode, HudMode::Drive { .. })) {
         let moved = (hs.player[0] - c.mem.street_at[0]).abs() + (hs.player[1] - c.mem.street_at[1]).abs();
         if moved > 4.0 || c.mem.street.is_empty() {
             c.mem.street_at = hs.player;
@@ -3079,7 +3078,10 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
                 c.mem.street.push_str(name);
             }
         }
-
+    }
+    let street_district = if c.context_hud {
+        String::new()
+    } else {
         let district = c
             .map
             .as_ref()
@@ -3110,8 +3112,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
     }
 
     // (`--car-hud`) driving: the car's own set, different behind the wheel and from outside.
-    if let (HudMode::Drive { speed_kph }, Some(drive)) = (hs.mode, hs.drive) {
-        car_hud::draw(p, c, drive, speed_kph, &street_district);
+    if let (HudMode::Drive { speed_kph, first_person }, Some(drive)) = (hs.mode, hs.drive) {
+        car_hud::draw(p, c, drive, speed_kph, first_person, &street_district);
         return;
     }
     c.mem.car.seen = false;
@@ -3179,7 +3181,8 @@ fn hud_screen(p: &mut Painter, c: &mut Ctx) {
 
     // 4. Bottom-Right: Circular Speedometer (Driving) or Minimal Shadowed Weapon Whisper (On-Foot).
     match hs.mode {
-        HudMode::Drive { speed_kph } => {
+        HudMode::Drive { first_person: false, .. } => {}
+        HudMode::Drive { speed_kph, first_person: true } => {
             hud_driving_speedometer(p, c, speed_kph, ex, ey);
         }
         HudMode::OnFoot => {
