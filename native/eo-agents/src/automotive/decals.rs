@@ -335,6 +335,18 @@ pub(crate) struct PlateFit {
     pub transform: [[f32; 3]; 4],
 }
 
+impl PlateFit {
+    /// The same registered mount places the visible plate and its rest
+    /// surface for deformation. The source GLB and the cage stay in file order.
+    pub(crate) fn matrix(&self) -> Result<glam::Mat4> {
+        let [x, y, z, t] = self.transform.map(glam::Vec3::from);
+        let basis = glam::Mat3::from_cols(x, y, z);
+        ensure!(basis.is_finite() && t.is_finite() && basis.determinant() > 0.,
+            "invalid plate fit on node {} primitive {}", self.node, self.primitive);
+        Ok(glam::Mat4::from_cols(x.extend(0.), y.extend(0.), z.extend(0.), t.extend(1.)))
+    }
+}
+
 pub(crate) fn plate_fits(bytes: &[u8]) -> Result<&'static [PlateFit]> {
     use std::sync::LazyLock;
     static FITS: LazyLock<Result<BTreeMap<String, Vec<PlateFit>>>> =
