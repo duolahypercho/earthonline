@@ -1186,8 +1186,11 @@ failed verdict fails the proof even if the client exits successfully.
 
 Add `--switch-report` to observe sixteen seconds of play. On engines advertising
 `earth_features.paired_renderer_status`, the private worker sets
-`EO_LIVE_WAIT_FOR_AGENTS=1` so the interval starts after the first agent feed
-when agents are enabled. It requests `earth_status` with `include_features`
+`EO_LIVE_WAIT_FOR_AGENTS=1`. The interval starts after the first enabled
+agent feed. In a city it also waits for a resident prop tile or a settled
+view, which can be empty or have props disabled. A moving camera can
+continue streaming. Both feeds share the same 1,800-second startup limit.
+The worker requests `earth_status` with `include_features`
 and saves the renderer survey and status from that single presented frame.
 An enabled agent renderer must use its full pipeline. If props are still loading,
 the first pair goes under `startup/` and the worker takes another sample.

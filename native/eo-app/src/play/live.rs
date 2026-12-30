@@ -366,6 +366,17 @@ impl Session {
         Ok(ready)
     }
 
+    // A moving view need never settle completely. A settled view can also
+    // legitimately have no tiles, including when props are disabled.
+    fn test_props_ready(resident: bool, settled: bool, errors: &[String], elapsed: u64) -> Result<bool> {
+        if let Some(error) = errors.first() {
+            bail!("prop startup failed: {error}");
+        }
+        let ready = resident || settled;
+        ensure!(ready || elapsed < 1800, "prop startup timed out");
+        Ok(ready)
+    }
+
     pub(super) fn from_env(allow_reload: bool) -> Result<Option<Self>> {
         let enabled = match std::env::var("EO_LIVE").as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("off") => return Ok(None),
@@ -1296,13 +1307,20 @@ impl Session {
                 w.handoff(&p.request.command, frame, delivered && Instant::now() < p.request.deadline);
             }
         }
-        // The game keeps streaming and presenting normally. Start the timed
-        // observation only after the asynchronous library and first instances
-        // have made it to the game. Keep the live RPC timeout unchanged.
+        // Keep streaming and presenting while the private proof waits for
+        // both feeds. Use one startup deadline and keep the RPC timeout.
         if self.started.is_none() && self.test_seconds.is_some() && offscreen && !self.enabled
             && let Some(start) = self.test_agents_from
         {
-            match Self::test_ready(agents.ready(), agents.startup_failed(), start.elapsed().as_secs()) {
+            let elapsed = start.elapsed().as_secs();
+            let ready = Self::test_ready(agents.ready(), agents.startup_failed(), elapsed).and_then(|agents_ready| {
+                if !agents_ready || renderer.planet_scene().is_some() {
+                    return Ok(agents_ready);
+                }
+                let props = city_sources.1;
+                Self::test_props_ready(props.has_resident_tile(), props.settled(), &props.errors, elapsed)
+            });
+            match ready {
                 Ok(false) => return false,
                 Ok(true) => {}
                 Err(error) => {

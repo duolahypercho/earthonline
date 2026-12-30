@@ -3485,6 +3485,12 @@ impl PropsRuntime {
         self.stats.fleet.inventory(self.boat_block_ready, self.rt_boats.iter().map(|b| b.model), poses)
     }
 
+    /// Use the same slots as the live survey. A requested tile has no evidence yet.
+    pub(crate) fn has_resident_tile(&self) -> bool {
+        self.slots.values().chain(self.rings.iter().flat_map(|r| r.slots.values()))
+            .any(|slot| matches!(slot, Slot::Resident { .. }))
+    }
+
     pub fn resident_counts(&self) -> HashMap<String, usize> {
         let mut by = HashMap::new();
         for s in self.slots.values().chain(self.rings.iter().flat_map(|r| r.slots.values())) {

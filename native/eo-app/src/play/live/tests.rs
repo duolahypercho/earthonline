@@ -10,6 +10,16 @@ fn timed_proof_requires_the_agent_feed_or_a_terminal_result() {
 }
 
 #[test]
+fn timed_proof_waits_for_a_resident_prop_tile_or_a_settled_empty_view() {
+    assert!(!Session::test_props_ready(false, false, &[], 8).unwrap());
+    assert!(Session::test_props_ready(true, false, &[], 9).unwrap());
+    assert!(Session::test_props_ready(false, true, &[], 9).unwrap());
+    assert!(Session::test_props_ready(true, true, &["upload failed".into()], 9).is_err());
+    assert!(Session::test_props_ready(false, true, &["worker stopped".into()], 9).is_err());
+    assert!(Session::test_props_ready(false, false, &[], 1800).is_err());
+}
+
+#[test]
 fn status_feature_survey_is_opt_in() {
     let mut request = json!({"op":"status","actor":"observe"});
     let decode = |input| serde_json::from_value::<Command>(input);
