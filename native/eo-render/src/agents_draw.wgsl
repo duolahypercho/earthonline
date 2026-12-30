@@ -5084,7 +5084,7 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
             // a mirror's glass: silvered, so the traced passes get its whole reflection to put
             // the street in (a sharp one for the exact rays, rt_mirror.rs ROUGH), in a cabin too
             let coded = materials[in.material];
-            if (coded.params.w < 0. && ((u32(abs(coded.rough_flatten)) >> 11u) & 63u) == AG_SLOT_MIRROR) {
+            if (role == AG_ROLE_CHROME && ((u32(abs(coded.rough_flatten)) >> 11u) & 63u) == AG_SLOT_MIRROR) {
                 (*g).s.rough = AG_MIRROR_ROUGH;
                 k.cg = AG_MIRROR_R;
                 // The glass record already gives total silver reflectance.
