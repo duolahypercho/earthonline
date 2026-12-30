@@ -44,6 +44,30 @@ pub fn occupancy(w: &PropsWorld) -> Option<f64> {
     w.js.consts["parkedEmptyStallRate"].as_f64().map(|e| 1.0 - e)
 }
 
+/// Clear dimensions in metres and the direction into an angled stall.
+pub struct StallFrame {
+    pub length: f64,
+    pub width: f64,
+    pub heading: f64,
+}
+
+/// Use the same frame for a resident vehicle and a visitor.
+pub fn stall_frame(st: &eo_street::lots::Stall) -> Option<StallFrame> {
+    let [fl, fr, br, bl] = st.corners;
+    let front = [(fl[0] + fr[0]) / 2.0, (fl[1] + fr[1]) / 2.0];
+    let back = [(bl[0] + br[0]) / 2.0, (bl[1] + br[1]) / 2.0];
+    let axis = [back[0] - front[0], back[1] - front[1]];
+    let length = axis[0].hypot(axis[1]);
+    if length < 1e-6 {
+        return None;
+    }
+    let fwd = [axis[0] / length, axis[1] / length];
+    // the stall's clear width across its axis
+    let edge = [fr[0] - fl[0], fr[1] - fl[1]];
+    let width = (edge[0] * fwd[1] - edge[1] * fwd[0]).abs();
+    Some(StallFrame { length, width, heading: fwd[0].atan2(fwd[1]) })
+}
+
 /// The car parked in stall `i` of the car park named `place` (a lot's OSM id, a
 /// garage deck's key), standing at `y` (None: on the paving there,
 /// `StreetWorld::surface_at`), or None when the stall's draw leaves it empty or
@@ -58,18 +82,7 @@ pub fn park(w: &PropsWorld, place: &str, i: usize, st: &eo_street::lots::Stall, 
         *last_paint = None;
         return None;
     }
-    let [fl, fr, br, bl] = st.corners;
-    let front = [(fl[0] + fr[0]) / 2.0, (fl[1] + fr[1]) / 2.0];
-    let back = [(bl[0] + br[0]) / 2.0, (bl[1] + br[1]) / 2.0];
-    let axis = [back[0] - front[0], back[1] - front[1]];
-    let length = axis[0].hypot(axis[1]);
-    if length < 1e-6 {
-        return None;
-    }
-    let fwd = [axis[0] / length, axis[1] / length];
-    // the stall's clear width across its axis
-    let edge = [fr[0] - fl[0], fr[1] - fl[1]];
-    let width = (edge[0] * fwd[1] - edge[1] * fwd[0]).abs();
+    let StallFrame { length, width, heading } = stall_frame(st)?;
     let fits: Vec<&crate::data::VehicleSpec> = w.js.vehicle_specs.iter().filter(|s| weight(&s.id) > 0.0 && s.width + gap <= width && s.length <= length).collect();
     let spec = pick_weighted(&fits, rand.next(), |s| weight(&s.id)).copied()?;
     let set = w.js.paint_sets.get(&spec.paint_set).or_else(|| w.js.paint_sets.get("civilian"))?;
@@ -89,7 +102,7 @@ pub fn park(w: &PropsWorld, place: &str, i: usize, st: &eo_street::lots::Stall, 
         stall_id: lot_stall_id(place, i),
         spec: spec.id.clone(),
         pos: [x, y.unwrap_or_else(|| w.street.surface_at(x, z, None)), z],
-        yaw: fwd[0].atan2(fwd[1]),
+        yaw: heading,
         paint,
         entry: LOT_ENTRY,
         side: 0,
@@ -99,10 +112,15 @@ pub fn park(w: &PropsWorld, place: &str, i: usize, st: &eo_street::lots::Stall, 
 
 /// The parked cars whose stall's middle lies in street tile `key` (none unless `--lot-cars` and the lots are drawn).
 pub fn plan_tile(w: &PropsWorld, key: (i32, i32)) -> Vec<ParkedCar> {
-    let mut out = vec![];
     if !lot_cars() {
-        return out;
+        return vec![];
     }
+    resident_cars(w, key)
+}
+
+/// Cars a connected peer can draw here, independent of the host's rendering switches.
+pub fn resident_cars(w: &PropsWorld, key: (i32, i32)) -> Vec<ParkedCar> {
+    let mut out = vec![];
     let Some(set) = &w.street.lots else { return out };
     for lot in set.in_tile(key) {
         let mut last_paint: Option<u32> = None;

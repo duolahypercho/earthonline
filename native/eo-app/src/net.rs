@@ -954,7 +954,9 @@ fn game_world(world: &World, access: bool) -> Result<Arc<GameWorld>> {
     buildings.open_tunnel_approaches(world.structures.as_deref());
     let buildings = Arc::new(buildings.with_decks(decks));
     // `with_decks`: the in-process server keeps the built decks too, so its world matches a dedicated server's (`--structures`).
-    Ok(Arc::new(GameWorld::from_parts(world.city.clone(), elevation, ground, buildings, world.street.is_some(), crate::structures::options(world)).with_decks(world.structures.clone())))
+    Ok(Arc::new(GameWorld::from_parts(world.city.clone(), elevation, ground, buildings, world.street.is_some(), crate::structures::options(world))
+        .with_decks(world.structures.clone())
+        .with_street_plan(world.street.as_ref().map(|s| s.world.clone()))))
 }
 
 /// A server in this process (`--connect local`), with optional bots near `around`.

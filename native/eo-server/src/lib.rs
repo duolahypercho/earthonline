@@ -43,7 +43,7 @@ mod travel_tests;
 use eo_net::auth::{Account, Authenticator, DevTokens};
 use eo_net::bits::{ByteReader, PutLe};
 use eo_net::conn::Connection;
-use eo_net::game::{ArrivalParking, GameWorld, arrival_with_parking, check_of, spawn_configured_player, step_player_in_weather};
+use eo_net::game::{ArrivalParking, GameWorld, check_of, spawn_configured_player, step_player_in_weather};
 use eo_net::presence::{Emote, SkyClock, Viewpoint, flag, pack_anim};
 use eo_net::interest::{Grid, Radii};
 use eo_net::link::{Conditions, Link};
@@ -372,9 +372,9 @@ impl Session {
     }
 
     /// Land a fast-travel trip: the arrival state (on the ground there, still,
-    /// the cars beside), sent to the client as a whole-state correction.
-    fn arrive(&mut self, at: [f64; 3], tick: u32, parking: &mut ArrivalParking) {
-        let s = arrival_with_parking(&self.player, &mut self.cw, at, parking);
+    /// cars in verified spaces or at home), sent as a whole-state correction.
+    fn arrive(&mut self, at: [f64; 3], tick: u32, parking: &mut ArrivalParking, map: Option<&eo_props::PropsWorld>) {
+        let s = parking::arrival::land(map, &self.player, &mut self.cw, at, parking);
         self.player.set_state(&mut self.cw, &s);
         self.travel = None;
         self.last_travel = Some(tick);
@@ -475,6 +475,7 @@ pub struct Server {
     io_stop: Arc<AtomicBool>,
     io: Option<std::thread::JoinHandle<()>>,
     pub game: Arc<GameWorld>,
+    parking_map: Option<eo_props::PropsWorld>,
     pub tiles: Arc<tiles::SharedTiles>,
     /// The sky clock as last set, and the tick it was set at.
     sky0: SkyClock,
@@ -590,6 +591,8 @@ fn travel_deadline_survives_a_short_stall_without_skipping_a_step() {
 
 impl Server {
     pub fn start(cfg: ServerConfig, game: Arc<GameWorld>, source: Arc<eo_sim::native::NativeSource>) -> anyhow::Result<Self> {
+        // Load the parking tables before starting any socket or worker threads.
+        let parking_map = parking::arrival::load(&game)?;
         let link = Arc::new(Link::bind(&cfg.bind, cfg.conditions, cfg.seed as u64 ^ 0x5EED)?);
         let (tx, rx) = channel();
         let io_stop = Arc::new(AtomicBool::new(false));
@@ -632,6 +635,7 @@ impl Server {
             io_stop,
             io: Some(io),
             game,
+            parking_map,
             tiles,
             auth: Box::new(DevTokens),
             secret: random_secret(),
@@ -703,7 +707,11 @@ impl Server {
     fn occupied_spaces(&self, traveller: usize) -> ArrivalParking {
         let mut occupied = ArrivalParking::default();
         for (i, s) in self.sessions.iter().enumerate() {
-            if i == traveller || !s.online {
+            if !s.online {
+                continue;
+            }
+            if i == traveller {
+                occupied.keep_cars_clear(&s.player, &s.cw);
                 continue;
             }
             occupied.keep_player_clear(&s.player, &s.cw);
@@ -808,21 +816,23 @@ impl Server {
             }
         }
         let mut parking = ArrivalParking::default();
-        for s in self.sessions.iter().filter(|s| s.online && !due(s)) {
+        // Reserve every original car before the first move. Someone due
+        // in this very tick may need to leave their car where it is.
+        for s in self.sessions.iter().filter(|s| s.online) {
             parking.keep_player_clear(&s.player, &s.cw);
+            if let Some(viewpoint) = s.preparing.map(|d| d.viewpoint).or_else(|| s.travel.map(|t| t.0)) {
+                for k in 0..ARRIVAL_SLOTS {
+                    let [x, z, _] = self.viewpoints[viewpoint as usize].arrival(&self.gf, k);
+                    parking.keep_walk_clear(x, z);
+                }
+            }
         }
         for s in self.sessions.iter_mut().filter(|s| due(s)) {
             let (viewpoint, at, _) = s.travel.unwrap();
-            // The next friend may arrive a few ticks later. Leave the
-            // walkable ring open while parking this session's car.
-            for k in 0..ARRIVAL_SLOTS {
-                let [x, z, _] = self.viewpoints[viewpoint as usize].arrival(&self.gf, k);
-                parking.keep_walk_clear(x, z);
-            }
             s.conn.send_before_payload(TravelReply {
                 result: TravelResult::Accepted, viewpoint, arrival: at.map(|v| v as f32), tick,
             }.write());
-            s.arrive(at, tick, &mut parking);
+            s.arrive(at, tick, &mut parking, self.parking_map.as_ref());
         }
     }
 
@@ -1105,8 +1115,7 @@ impl Server {
                     Some(s) if s.x.is_finite() && s.z.is_finite() && s.x.abs() < 20_000.0 && s.z.abs() < 20_000.0 => ([s.x as f64, s.z as f64, s.yaw as f64], s.driving),
                     _ => (self.cfg.default_spawn, false),
                 };
-                let mut cw = CollisionWorld::fed(self.game.ground.clone(), self.game.buildings.clone(), self.tiles.clone());
-                cw.lockstep = true;
+                let cw = self.game.server_collision_world(self.tiles.clone());
                 self.joining.push(Joining { vehicle: h.vehicle, connection, addr, account, spawn, driving, cw, since: Instant::now() });
             }
             Kind::Input | Kind::KeepAlive | Kind::Disconnect => {

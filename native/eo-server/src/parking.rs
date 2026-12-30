@@ -5,6 +5,8 @@ use eo_props::{PropsWorld, parking::{self, LegalStall}, parking_rules::{quads_ov
 use eo_sim::stalls::ParkedStart;
 use glam::{DQuat, DVec3};
 
+pub(crate) mod arrival;
+
 /// An authored parking surface may replace the generic parked cars on its site.
 pub trait ParkingSite {
     fn parked_vehicles(&self) -> Vec<eo_props::ParkedCar>;
@@ -196,6 +198,7 @@ pub struct ParkingSources<'a> {
     pub map: &'a PropsWorld,
     exclusions: &'a [[[f64;2];4]],
     station_cars: Vec<Footprint>,
+    online: bool,
     reach: f64,
 }
 
@@ -211,7 +214,11 @@ impl<'a> ParkingSources<'a> {
             Some(gs) => gs.parked_vehicles().iter().map(|c| parked_bounds(map,c,Some(gs))).collect::<Option<Vec<_>>>()?,
             None => vec![],
         };
-        Some(Self { map,exclusions,station_cars,reach })
+        Some(Self { map,exclusions,station_cars,reach,online: false })
+    }
+
+    fn online(map: &'a PropsWorld) -> Option<Self> {
+        Some(Self { online: true, ..Self::new(map, &[], None)? })
     }
 
     pub fn occupied(&self, pose: &Footprint) -> Option<bool> {
@@ -249,7 +256,8 @@ impl<'a> ParkingSources<'a> {
         let t1 = eo_street::tile_key(hi[0],hi[1]);
         for tz in t0.1..=t1.1 {
             for tx in t0.0..=t1.0 {
-                for car in eo_props::lots::plan_tile(self.map,(tx,tz)) {
+                let residents = if self.online { eo_props::lots::resident_cars } else { eo_props::lots::plan_tile };
+                for car in residents(self.map,(tx,tz)) {
                     if check(&car)? { return Some(true); }
                 }
             }

@@ -376,3 +376,23 @@ fn a_landing_still_includes_its_reply_after_two_packets_are_lost() {
     ack_reliable(&mut server, &mut peer);
     assert_eq!(server.sessions[0].conn.reliable_pending(), 0);
 }
+
+#[test]
+fn an_unmapped_trip_keeps_the_car_at_home_and_sends_the_braked_pose() {
+    let (mut server, _clients) = arrival_group(1, 100.);
+    let s = &mut server.sessions[0];
+    let start = s.player.vehicles[0].state(&s.cw);
+    s.inbox.push(vec![proto::msg::TRAVEL, 0, 0]);
+    server.commands();
+    let (_, at, tick) = server.sessions[0].travel.unwrap();
+    server.tick = tick;
+    server.land_trips();
+    let s = &server.sessions[0];
+    let feet = s.player.character.feet();
+    assert!((feet.x - at[0]).hypot(feet.z - at[1]) < 1e-6);
+    let sent = eo_net::wire::read_player_state(&s.correction.as_ref().unwrap().state).unwrap();
+    let car = sent.vehicles[0];
+    assert_eq!((car.translation, car.rotation), (start.translation, start.rotation));
+    assert!(car.handbrake && car.linvel == [0.; 3] && car.angvel == [0.; 3]);
+    assert_eq!(sent, s.player.state(&s.cw));
+}
