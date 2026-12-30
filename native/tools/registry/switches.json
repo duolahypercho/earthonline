@@ -334,6 +334,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": false,
      "interior-light": false,
      "interior-lighting": true,
      "interior-pbr": false,
@@ -1484,6 +1485,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": true,
      "interior-light": false,
      "interior-lighting": true,
      "interior-pbr": true,
@@ -2417,6 +2419,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": true,
      "interior-light": false,
      "interior-lighting": true,
      "interior-pbr": false,
@@ -3582,6 +3585,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": true,
      "interior-light": false,
      "interior-lighting": true,
      "interior-pbr": true,
@@ -4801,6 +4805,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": true,
      "interior-light": false,
      "interior-lighting": true,
      "interior-pbr": true,
@@ -5858,6 +5863,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": true,
      "interior-light": false,
      "interior-lighting": true,
      "interior-pbr": false,
@@ -6915,6 +6921,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": true,
      "interior-light": false,
      "interior-lighting": true,
      "interior-pbr": false,
@@ -8132,6 +8139,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": true,
      "interior-light": false,
      "interior-lighting": true,
      "interior-pbr": true,
@@ -9354,6 +9362,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": true,
      "interior-light": false,
      "interior-lighting": true,
      "interior-pbr": true,
@@ -10301,6 +10310,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": false,
      "interior-light": false,
      "interior-lighting": true,
      "interior-pbr": false,
@@ -11688,6 +11698,7 @@
      "injury-fx": true,
      "inland-dive": true,
      "integrated-skylight": false,
+     "interaction-hints": true,
      "interior-light": true,
      "interior-lighting": true,
      "interior-pbr": true,
@@ -12714,11 +12725,11 @@
   }
  },
  "counts": {
-  "features": 1873,
-  "names": 3271,
+  "features": 1874,
+  "names": 3273,
   "kill_only": 314,
   "opt_in_only": 161,
-  "both_forms": 1398,
+  "both_forms": 1399,
   "play_look_on": 284,
   "refused": 31,
   "other_program": 25,
@@ -12731,7 +12742,7 @@
   "BU": 224,
   "CA": 82,
   "CH": 74,
-  "DA": 5,
+  "DA": 6,
   "EN": 6,
   "GA": 504,
   "LF": 20,
@@ -37841,6 +37852,42 @@
      "play": "accepted",
      "net": "unknown",
      "ui": "unknown"
+    }
+   },
+   "status": []
+  },
+  {
+   "feature": "interaction-hints",
+   "on": "--interaction-hints",
+   "off": "--no-interaction-hints",
+   "form": "both",
+   "stream": "DA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-data"
+   ],
+   "files": [
+    "native/eo-data/src/drive_next.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2026-12-30",
+   "added_commit": "99d2f8f7",
+   "parser": {
+    "--interaction-hints": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-interaction-hints": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
     }
    },
    "status": []
