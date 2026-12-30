@@ -58,7 +58,7 @@ use eo_net::wire::read_player_state;
 use eo_player::world::{BuildingSet, CollisionWorld, ElevationGround, GroundProvider};
 use eo_player::{CameraView, Mode, Player, StepInput};
 use eo_render::camera::Camera;
-use eo_render::{GpuContext, GpuOptions, QUERIES_PER_FRAME, Renderer, Targets, read_mapped, wgpu};
+use eo_render::{GpuContext, GpuOptions, Renderer, Targets, wgpu};
 use eo_sim::output::{AgentBuffer, AgentInstance};
 use glam::{DVec3, Vec3};
 use serde_json::json;
@@ -2160,11 +2160,11 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         agents.pump(&g.ctx, &g.renderer, [first.eye.x as f64, first.eye.z as f64, 0.0], 1.0 / 60.0);
         std::thread::sleep(Duration::from_millis(16));
     }
-    let ts_frames = (4096 / QUERIES_PER_FRAME) as usize;
     // `--frames` caps the run; the script runs on wall time (`seconds`, as a player would).
     let seconds = o.seconds;
     let max_frames = o.frames.max(1);
-    let mut sets: Vec<wgpu::QuerySet> = vec![];
+    let mut timer = crate::bench::FrameTimer::new(&g.ctx, max_frames)
+        .ok_or_else(|| anyhow!("net bench requires GPU timestamps and room for {max_frames} frames"))?;
     let period = g.ctx.queue.get_timestamp_period() as f64;
     let mut script = eo_server::predict::Script::new(route, {
         let p = &s.pred.as_ref().unwrap().player;
@@ -2188,9 +2188,6 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             break;
         }
         frames = i + 1;
-        if i % ts_frames == 0 {
-            sets.push(g.ctx.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("net-ts"), ty: wgpu::QueryType::Timestamp, count: QUERIES_PER_FRAME * ts_frames as u32 }));
-        }
         let mut charged_ms = 0.0; // a prepay the wait did not absorb
         if i >= 2 {
             let (r, w) = pacer.around(&g.ctx.device, &g.ctx.queue, || g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None }));
@@ -2237,8 +2234,8 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         agents_ms.push(ta.elapsed().as_secs_f64() * 1e3);
         g.renderer.update(&g.ctx.queue, &cam);
         let mut enc = g.ctx.device.create_command_encoder(&Default::default());
-        let ts = sets.get(i / ts_frames).map(|q| (q, QUERIES_PER_FRAME * (i % ts_frames) as u32));
-        g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, ts);
+        g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, Some(timer.slot(i)));
+        timer.resolve_ready(&mut enc, i);
         // The tags' depth probe (its encode counted with the network's presence work).
         let tq = Instant::now();
         let probed = if s.presence.tags { probe.encode(&g.ctx.device, &g.ctx.queue, &mut enc, &g.targets.depth, &s.probe_asks) } else { None };
@@ -2252,26 +2249,9 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         entities = entities.max(s.frame.regions[0].vehicles.len() + s.frame.regions[0].walkers.len());
     }
     g.ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
-    let mut ts = vec![];
-    for (k, q) in sets.iter().enumerate() {
-        let n = QUERIES_PER_FRAME * (frames - k * ts_frames).min(ts_frames) as u32;
-        let rb = g.ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ts-resolve"), size: n as u64 * 8, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-        let mb = g.ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ts-read"), size: n as u64 * 8, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let mut enc = g.ctx.device.create_command_encoder(&Default::default());
-        enc.resolve_query_set(q, 0..n, &rb, 0);
-        enc.copy_buffer_to_buffer(&rb, 0, &mb, 0, n as u64 * 8);
-        g.ctx.queue.submit([enc.finish()]);
-        ts.extend(read_mapped(&g.ctx, &mb)?.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())));
-    }
-    let qp = eo_render::look::Q_POST as usize;
-    let mut gpu_ms = vec![];
-    let mut total_ms = vec![];
-    for i in 0..frames {
-        let b = i * QUERIES_PER_FRAME as usize;
-        let gm = ts[b + qp + 1].wrapping_sub(ts[b]) as f64 * period / 1e6;
-        gpu_ms.push(gm);
-        total_ms.push(cpu_ms[i] + gm);
-    }
+    let ts = timer.read(&g.ctx, frames)?;
+    let (gpu_ms, total_ms) = crate::bench::frame_times(&cpu_ms, &ts, period)
+        .ok_or_else(|| anyhow!("incomplete GPU timestamps for the connected drive"))?;
     // The first frames of the path (pipelines' first draws) are warm-up, as in the other benches.
     const WARMUP: usize = 60;
     let worst: Vec<serde_json::Value> = {
