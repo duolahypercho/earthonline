@@ -719,6 +719,10 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
     // the terrain under the street. Test both sides of the tile boundary and the
     // kerb at the lower bend. A second layer or an invisible floor also fails.
     for (mesh, x, z) in [
+        // Sightlines under the bank from the uphill stairs and the crossing.
+        (&v_top, 1353.1327, 2156.4363),
+        (&v_top, 1354.7976, 2156.4539),
+        (&v_bot, 1366.9679, 2198.3785),
         (&v_top, 1355.933, 2164.422),
         (&v_top, 1357.796, 2175.040),
         (&v_bot, 1358.133, 2176.613),
@@ -973,4 +977,41 @@ fn localized_real_switchbacks_activates_lombard_hyde_and_leavenworth_only() {
         nw_unpainted_red_curb_faces, 0,
         "red-curb zone z = -2690.5..-2688.0 must have zero unpainted grey CurbFace patches"
     );
+}
+
+#[test]
+fn a_switchback_junction_has_a_face_between_the_road_and_the_lower_bank() {
+    let paths = DataPaths::discover().unwrap();
+    let city = City::load(&paths).unwrap();
+    let grid = Arc::new(ElevationGrid::load(&paths).unwrap());
+    let rings = city.buildings.iter()
+        .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        .collect::<Vec<Vec<_>>>();
+    for whole_city in [false, true] {
+        let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+        o.real_switchbacks = true;
+        o.urban_curb_edges = true;
+        o.streetscape = whole_city;
+        o.sidewalk_blend = whole_city;
+        o.driveway_cuts = whole_city;
+        o.real_paving = whole_city;
+        o.switchback_streets = whole_city;
+        let terrain = Terrain { grid: grid.clone(), carpet_lift: o.open_ground_lift };
+        let w = StreetWorld::build(o, StreetCity::load().unwrap(), terrain, BuildingIndex::new(rings.clone()));
+        w.prebuild_streetscape_topology(Some(&city));
+        // Look horizontally under the lower crossing. Project the mesh into
+        // x,y so that the existing triangle query returns depth along z.
+        let mut section = (*w.drawn_mesh((10, 17))).clone();
+        for p in &mut section.positions {
+            p.swap(1, 2);
+        }
+        for (x, y, z) in [(1361.51, 52.09, 2204.88), (1361.94, 51.94, 2204.51)] {
+            let hits = section.layers.iter().enumerate()
+                .filter(|(_, layer)| **layer == Layer::CurbFace)
+                .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(&section, t, x, y))
+                .filter(|&d| (d - z).abs() < 0.05)
+                .count();
+            assert_eq!(hits, 1, "open or double junction edge at ({x}, {y}, {z}), streetscape={whole_city}");
+        }
+    }
 }

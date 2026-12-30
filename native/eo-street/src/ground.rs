@@ -295,13 +295,14 @@ pub struct OverlayGrid {
     pub island_tris: Vec<[[f64; 3]; 3]>,
     /// Open ground clipped to graded verge edges. Rendering and height queries use the same faces.
     verge_tris: Vec<[[f64; 3]; 3]>,
+    verge_faces: Vec<([[f64; 3]; 4], [f64; 2])>,
     pub island_faces: Vec<([[f64; 3]; 4], [f64; 2])>,
 }
 
 impl crate::tile_cache::HeapBytes for OverlayGrid {
     fn heap_bytes(&self) -> usize {
         use crate::tile_cache::vec_bytes;
-        std::mem::size_of::<Self>() + vec_bytes(&self.pos) + vec_bytes(&self.nrm) + vec_bytes(&self.drawn) + vec_bytes(&self.kerb) + vec_bytes(&self.plaza_stitch) + vec_bytes(&self.island_tris) + vec_bytes(&self.verge_tris) + vec_bytes(&self.island_faces)
+        std::mem::size_of::<Self>() + vec_bytes(&self.pos) + vec_bytes(&self.nrm) + vec_bytes(&self.drawn) + vec_bytes(&self.kerb) + vec_bytes(&self.plaza_stitch) + vec_bytes(&self.island_tris) + vec_bytes(&self.verge_tris) + vec_bytes(&self.island_faces) + vec_bytes(&self.verge_faces)
     }
 }
 
@@ -949,7 +950,7 @@ impl StreetWorld {
 
     // A chord between two snapped corners can pass above the actual verge in
     // between. Subtract the paved footprint and keep just the open ground.
-    fn close_verge_gap(&self, key: (i32, i32), tri: [[f64; 3]; 3], out: &mut Vec<[[f64; 3]; 3]>) {
+    fn close_verge_gap(&self, key: (i32, i32), tri: [[f64; 3]; 3], walk: bool, out: &mut Vec<[[f64; 3]; 3]>) {
         use eo_streetscape::geom2d::{bbox, bboxes_overlap, poly_difference, triangulate_polygon};
         let ring = tri.map(|[x, _, z]| [x, z]);
         let bounds = bbox(&ring);
@@ -996,7 +997,10 @@ impl StreetWorld {
             if (h - y).abs() > self.o.verge_max_drop {
                 return None;
             }
-            let height = h.min(y);
+            // A clipped footway corner ends on the walk itself if it is within a kerb rise.
+            let join_walk = walk && h > y && h - y <= self.o.curb_face_height
+                && s.hits_at(x, z).any(|(l, p)| l == Layer::Sidewalk && (h - p).abs() < EDGE_TUCK_M);
+            let height = if join_walk { h } else { h.min(y) };
             (height.is_finite() && height >= self.carpet_y(x, z)).then_some([x, height, z])
         };
         for shape in poly_difference(&ring, &clips) {
@@ -1025,6 +1029,35 @@ impl StreetWorld {
                 }
             }
         }
+    }
+
+    /// Where the junction meets a lower bank, close just the exposed side.
+    /// Test both sides along the edge to leave driveways, cuts and open water alone.
+    fn junction_face(&self, [a, b, soil]: [[f64; 3]; 3], [ha, hb]: [f64; 2]) -> Option<([[f64; 3]; 4], [f64; 2])> {
+        let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+        let len = dx.hypot(dz);
+        if len <= EDGE_TUCK_M {
+            return None;
+        }
+        let normal = [dz / len, -dx / len];
+        let side = (soil[0] - a[0]) * normal[0] + (soil[2] - a[2]) * normal[1];
+        let out = normal.map(|v| if side > 0.0 { v } else { -v });
+        let [tx, tz] = out.map(|v| v * EDGE_TUCK_M);
+        for f in [0.25, 0.5, 0.75] {
+            let (x, z) = (a[0] + dx * f, a[2] + dz * f);
+            let h = ha + f * (hb - ha);
+            if self.low_paving(x + tx, z + tz).is_some()
+                || !self.low_paving_layer(x - tx, z - tz)
+                    .is_some_and(|(y, l)| l == Layer::Carriageway && (h - y).abs() < self.o.curb_face_height)
+                || self.cut_floor(x, z).is_some()
+                || self.buildings.contains(x, z)
+                || self.shore_pressed(x, z)
+            {
+                return None;
+            }
+        }
+        let top = |p: [f64; 3], h| [p[0] - tx, h, p[2] - tz];
+        Some(([top(a, ha), top(b, hb), b, a], out))
     }
 
     fn build_overlay_grid(&self, key: (i32, i32)) -> Option<OverlayGrid> {
@@ -1882,7 +1915,7 @@ impl StreetWorld {
                                     .iter()
                                     .any(|p| p[1] - self.carpet_y(p[0], p[2]) > SHOW_M)
                             {
-                                self.close_verge_gap(key, [p0, p1, p2], out);
+                                self.close_verge_gap(key, [p0, p1, p2], false, out);
                             }
                         }
                     };
@@ -2098,6 +2131,93 @@ impl StreetWorld {
                 }
             }
         }
+        let mut verge_faces = Vec::new();
+        if graded_bends && let Some(sw) = self.streetscape_tile(key) {
+            let mut junctions = Vec::new();
+            if self.o.urban_curb_edges && let Some(tile) = self.tiles.get(&key) {
+                for &id in &tile.nodes {
+                    let node = &self.plan.nodes[id as usize];
+                    let reach = node.approaches.iter().map(|a| a.trim + a.half).fold(0.0, f64::max);
+                    if sw.switchbacks.point_near_any_envelope_or_stairway(node.position, reach) {
+                        let hull = &self.node_hulls()[id as usize];
+                        if hull.len() >= 3 {
+                            junctions.push(hull.as_slice());
+                        }
+                    }
+                }
+            }
+            let exposed = |q: usize| {
+                let drop = edge_ph[q] - pos[q][1];
+                edge_layer[q] == Some(Layer::Carriageway)
+                    && drop > rise && drop <= self.o.verge_max_drop && !kerb_at[q].is_finite()
+            };
+            for j in 0..ncell {
+                for i in 0..ncell {
+                    let cell = j * ncell + i;
+                    for t in 0..2 {
+                        let ids = tri_of(i + off, j + off, t).map(|(x, z)| z * ge + x);
+                        if drawn[cell][t] {
+                            if !junctions.is_empty() {
+                                for k in 0..3 {
+                                    let [a, b, c] = [0, 1, 2].map(|r| ids[(k + r) % 3]);
+                                    if !exposed(a) || !exposed(b) {
+                                        continue;
+                                    }
+                                    let mid = |q: usize| (pos[a][q] + pos[b][q]) * 0.5;
+                                    if junctions.iter().any(|h| inside_convex(h, mid(0), mid(2), NODE_CAP_MARGIN_M))
+                                        && let Some(face) = self.junction_face([pos[a], pos[b], pos[c]], [edge_ph[a], edge_ph[b]])
+                                    {
+                                        verge_faces.push(face);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        if ids.iter().any(|&k| in_traced[k] || kerb_at[k].is_finite()) {
+                            continue;
+                        }
+                        let corners = ids.map(|k| pos[k]);
+                        let [a, b, c] = corners;
+                        let mid = [0, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0);
+                        let area = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
+                        if area > -MIN_TRI_AREA2
+                            || !corners.iter().any(|p| p[1] - self.carpet_y(p[0], p[2]) > SHOW_M)
+                            || !sw.switchbacks.point_near_any_envelope_or_stairway(mid, FINE_STEP_M)
+                        {
+                            continue;
+                        }
+                        // A corner caught under the walk can leave a sliver of soil exposed.
+                        if ids.iter().any(|&k| under[k]) {
+                            if ids.iter().any(|&k| was_under[k] && !under[k])
+                                && ids.iter().any(|&k| edge_layer[k] == Some(Layer::Sidewalk))
+                            {
+                                self.close_verge_gap(key, corners, true, &mut verge_tris);
+                            }
+                            continue;
+                        }
+                        // Only an interior triangle bounded by three drawn neighbours can
+                        // inherit their continuous slope. Never bridge a missing neighbour.
+                        if i == 0 || j == 0 || i + 1 == ncell || j + 1 == ncell
+                            || ids.iter().filter(|&&k| edge_ph[k].is_finite()).count() != 1
+                        {
+                            continue;
+                        }
+                        let adjacent = if t == 0 { [cell + ncell, cell, cell - 1] } else { [cell + 1, cell - ncell, cell] };
+                        if adjacent.iter().all(|&k| drawn[k][1 - t])
+                            && let Some(tip) = ids.iter().position(|&k| edge_layer[k] == Some(Layer::Verge))
+                        {
+                            let [u, v, p] = [1, 2, 0].map(|r| corners[(tip + r) % 3]);
+                            if (u[1] - v[1]).abs() > 1.5 {
+                                let h = [0, 1, 2].map(|k| (u[k] + v[k]) * 0.5);
+                                for part in [[u, h, p], [h, v, p]] {
+                                    self.close_verge_gap(key, part, false, &mut verge_tris);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let kerb: Vec<f32> = (0..side * side).map(|k| kerb_at[(k / side + off) * ge + k % side + off] as f32).collect();
         Some(OverlayGrid {
             i0,
@@ -2111,6 +2231,7 @@ impl StreetWorld {
             island_tris,
             verge_tris,
             island_faces,
+            verge_faces,
         })
     }
 
@@ -2410,7 +2531,7 @@ impl StreetWorld {
             m.indices.extend_from_slice(&[b, b + 1, b + 2]);
             m.layers.push(Layer::Ground);
         }
-        for (q, out) in &g.island_faces {
+        for (q, out) in g.island_faces.iter().chain(&g.verge_faces) {
             m.quad(Layer::CurbFace, *q, [crate::mesh::CURB_FACE(); 4], Some(*out));
         }
         m.open_roadways(self.ground_openings.get_or_init(|| self.build_ground_openings()));
