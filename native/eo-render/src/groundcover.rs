@@ -272,7 +272,7 @@ impl GroundCover {
     #[allow(clippy::too_many_arguments)]
     pub fn init_lawn(
         &self,
-        device: &wgpu::Device,
+        ctx: &crate::GpuContext,
         main_bgl: &wgpu::BindGroupLayout,
         sample_count: u32,
         debug_ids: bool,
@@ -281,10 +281,11 @@ impl GroundCover {
         indices: &[u32],
         aerial: &wgpu::TextureView,
     ) {
+        let device = &ctx.device;
         if crate::lawn_blades::sward::on() {
             let _ = self.sward.set(crate::lawn_blades::sward::SwardGpu::new(device, main_bgl, sample_count, debug_ids, aerial, objects, vertices, indices));
             let tufts = if crate::lawn_blades::tufts_beside_sward() {
-                crate::lawn_blades::LawnBladesGpu::new(device, main_bgl, sample_count, debug_ids, objects, vertices, indices)
+                crate::lawn_blades::LawnBladesGpu::new(ctx, main_bgl, sample_count, debug_ids, objects, vertices, indices)
             } else {
                 None
             };
@@ -292,7 +293,7 @@ impl GroundCover {
             return;
         }
         let _ = self.lawn.set(crate::lawn_blades::LawnBladesGpu::new(
-            device,
+            ctx,
             main_bgl,
             sample_count,
             debug_ids,

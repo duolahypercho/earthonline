@@ -1,0 +1,66 @@
+[
+  {
+    "name": "earth",
+    "geo_eye": {
+      "lat": 37.75961076198812,
+      "lon": -122.42710284135937,
+      "height_m": 0.205,
+      "heading": -14,
+      "pitch": -25,
+      "fov": 36
+    },
+    "near": 0.06,
+    "time_of_day": 15.2,
+    "world_time_s": 0.0,
+    "weather": "clear",
+    "day_of_year": 265
+  },
+  {
+    "name": "close",
+    "geo_eye": {
+      "lat": 37.7596,
+      "lon": -122.4271,
+      "height_m": 0.32,
+      "heading": 45,
+      "pitch": -27,
+      "fov": 33
+    },
+    "near": 0.06,
+    "time_of_day": 12,
+    "world_time_s": 0.0,
+    "weather": "clear",
+    "day_of_year": 265
+  },
+  {
+    "name": "near",
+    "geo_eye": {
+      "lat": 37.7596,
+      "lon": -122.4271,
+      "height_m": 1.7,
+      "heading": 45,
+      "pitch": -61.6,
+      "fov": 50
+    },
+    "near": 0.06,
+    "time_of_day": 12,
+    "world_time_s": 0.0,
+    "weather": "clear",
+    "day_of_year": 265
+  },
+  {
+    "name": "outside",
+    "geo_eye": {
+      "lat": 37.7596,
+      "lon": -122.42692951843749,
+      "height_m": 1.7,
+      "heading": 80,
+      "pitch": -60,
+      "fov": 48
+    },
+    "near": 0.06,
+    "time_of_day": 12,
+    "world_time_s": 0.0,
+    "weather": "clear",
+    "day_of_year": 265
+  }
+]

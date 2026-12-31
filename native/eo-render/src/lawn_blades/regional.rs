@@ -194,7 +194,7 @@ impl Blades {
         let mut wind = LbBendU { meta: [0.,0.068,0.,0.], ..LbBendU::zeroed() };
         wind.impulses[14..].copy_from_slice(&axes);
         let bend = init("surveyed blade wind",bytemuck::bytes_of(&wind),U::UNIFORM);
-        let setup = draw_setup(d,r.look.main_bind_group_layout(),&r.frame_buf,&tufts,&bend,true);
+        let setup = draw_setup(d,r.look.main_bind_group_layout(),&r.frame_buf,&tufts,&bend,true,None);
         let pipes = if let Some(old) = previous {
             old.clone()
         } else {

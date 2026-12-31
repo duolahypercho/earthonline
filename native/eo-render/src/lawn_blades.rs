@@ -2729,6 +2729,7 @@ struct DrawSetup {
 fn draw_setup(
     d: &wgpu::Device, main_bgl: &wgpu::BindGroupLayout, frame: &wgpu::Buffer,
     tufts_buf: &wgpu::Buffer, bend_buf: &wgpu::Buffer, clump_sward: bool,
+    atlas: Option<&crate::one_lawn::detail::Atlas>,
 ) -> DrawSetup {
     use wgpu::BufferUsages as U;
     let init = |label: &str, bytes: &[u8], usage: U| {
@@ -2801,16 +2802,20 @@ fn draw_setup(
             bge(16, &probe_sh),
         ],
     });
-    let data_entries_clump = [
+    let mut data_entries_clump = vec![
         entry(0, wgpu::ShaderStages::VERTEX, sbuf(true)),
         entry(1, wgpu::ShaderStages::VERTEX, ubuf),
     ];
+    let mut data_bg_entries_clump = vec![bge(0, tufts_buf), bge(1, bend_buf)];
+    if let Some(atlas) = atlas {
+        data_entries_clump.extend(atlas.layout());
+        data_bg_entries_clump.extend(atlas.bindings());
+    }
     let data_entries_legacy = [entry(0, wgpu::ShaderStages::VERTEX, sbuf(true))];
     let data_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("lb-data-bgl"),
         entries: if clump_sward { &data_entries_clump } else { &data_entries_legacy },
     });
-    let data_bg_entries_clump = [bge(0, tufts_buf), bge(1, bend_buf)];
     let data_bg_entries_legacy = [bge(0, tufts_buf)];
     let data_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("lb-data-bg"),
@@ -2931,7 +2936,7 @@ impl LawnBladesGpu {
     }
 
     pub fn new(
-        device: &wgpu::Device,
+        ctx: &crate::GpuContext,
         main_bgl: &wgpu::BindGroupLayout,
         sample_count: u32,
         debug_ids: bool,
@@ -2943,16 +2948,17 @@ impl LawnBladesGpu {
             return None;
         }
         let data = LawnBladesData::from_scene(objects, vertices, indices)?;
-        Some(Self::from_data(device, main_bgl, sample_count, debug_ids, data))
+        Some(Self::from_data(ctx, main_bgl, sample_count, debug_ids, data))
     }
 
     fn from_data(
-        d: &wgpu::Device,
+        ctx: &crate::GpuContext,
         main_bgl: &wgpu::BindGroupLayout,
         sample_count: u32,
         debug_ids: bool,
         data: LawnBladesData,
     ) -> Self {
+        let d = &ctx.device;
         use wgpu::BufferUsages as U;
         let init = |label: &str, bytes: &[u8], usage: U| {
             d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage })
@@ -3040,9 +3046,11 @@ impl LawnBladesGpu {
         });
         // These placeholders belong to both city bind groups until the
         // shared sward plates are ready. Keep a single view and sampler.
+        let atlas = (clump_sward && crate::one_lawn::on() && crate::one_lawn::detail::on())
+            .then(|| crate::one_lawn::detail::Atlas::new(d, &ctx.queue));
         let DrawSetup { probe_view, probe_sampler, draw_bg, data_bg, draw_layout,
             draw_bgl, data_bgl, storage } =
-            draw_setup(d, main_bgl, &frame, &tufts_buf, &bend_buf, clump_sward);
+            draw_setup(d, main_bgl, &frame, &tufts_buf, &bend_buf, clump_sward, atlas.as_ref());
         let mut cull_bg_entries = vec![
             bge(0, &params),
             bge(1, &grid_buf),
@@ -3114,7 +3122,7 @@ impl LawnBladesGpu {
         let bytes = [&grid_buf, &verts_buf, &mask_buf, &ov_slots_buf, &ov_data_buf, &wall_mask_buf, &trees_buf, &tufts_buf, &indices, &args, &params, &frame, &bend_buf]
             .iter()
             .map(|b| b.size())
-            .sum::<u64>() + storage;
+            .sum::<u64>() + storage + atlas.as_ref().map_or(0, |a| a.bytes);
 
         Self {
             bytes: bytes + pages.as_ref().map_or(0, |p| p.bytes),
