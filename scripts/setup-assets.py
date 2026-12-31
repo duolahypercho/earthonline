@@ -114,6 +114,7 @@ VEHICLE_PLAYTEST = ('people-motions', 'people-styles', 'radio')
 # CDN), by that host. A redirect anywhere else is refused.
 REDIRECT_HOSTS = {
     'huggingface.co': ('*.hf.co',),
+    'files2.makehumancommunity.org': ('files1.makehumancommunity.org',),
     'github.com': ('objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'codeload.github.com'),
     'media.githubusercontent.com': ('objects.githubusercontent.com', 'release-assets.githubusercontent.com'),
     'ambientcg.com': ('acg-download.struffelproductions.com',),

@@ -560,23 +560,15 @@ fn apply_cove_look(args: &mut Args, raw: &[String]) {
     }
 }
 
-// Apply after the tier and play defaults so the opt-in works for a plain
-// capture too. The parent turf switch still disables the whole lawn pass.
+// Apply after the tier and play defaults. A disabled parent suppresses both
+// grass paths, and a later explicit re-enable wins like the other switches.
 fn apply_natural_grass(args: &mut Args, raw: &[String]) {
     args.look.tree_shadow_detail = args.props2.tree_shadow_detail;
-    if args.look.natural_grass {
-        if raw.iter().any(|s| s == "--no-turf" || s == "--no-foliage-light") {
-            args.look.natural_grass = false;
-        } else {
-            args.look.nature |= eo_render::look::NATURE_TURF;
-        }
-    }
-    if args.look.clump_sward {
-        if raw.iter().any(|s| s == "--no-turf" || s == "--no-foliage-light") {
-            args.look.clump_sward = false;
-        } else {
-            args.look.nature |= eo_render::look::NATURE_TURF;
-        }
+    if last_switch_in(raw, "turf") == Some(false) || last_switch_in(raw, "foliage-light") == Some(false) {
+        args.look.natural_grass = false;
+        args.look.clump_sward = false;
+    } else if args.look.natural_grass || args.look.clump_sward {
+        args.look.nature |= eo_render::look::NATURE_TURF;
     }
 }
 
@@ -623,7 +615,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
 }
 
 fn parse_args() -> Result<Args> {
-    let mut raw = std::env::args().skip(1).collect();
+    let mut raw = measured::world_args(std::env::args().skip(1).collect());
     play::apply_population_default(&mut raw);
     parse_args_from(&raw)
 }
@@ -2317,7 +2309,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --species-bark | --no-species-bark  With --leaf-geometry, a welded near stem in the species' scanned bark (off)\n\
     --natural-leaves | --no-natural-leaves  Curve leaf clusters and grow individual blades on near survey trees (off by default)\n\
     --no-photoreal-trees-cache  Rebuild the prop library with generated forms\n\
-    --yard-detail        Measured rear yards, fences, plantings & back stairs (requires EO_PARCELS_DIR)\n\
+    --yard-detail        Measured rear yards, fences, plantings & back stairs (external/parcels or EO_PARCELS_DIR)\n\
     --underpass-dressing The 7th & Harrison lots under I-80 dressed: OSM fences as Caltrans A85 chain link\n\
     --water-profiles     Vary clarity and colour with the water body, depth and suspended matter\n\
     --no-water-profiles  Restore the original marine and lake optics (default)\n\
@@ -2326,7 +2318,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --[no-]water-ppr     Project scene geometry into visible Bay water (on by default)\n\
     --water-gi           Receive cache irradiance on Bay water and foam (--no-water-gi by default)\n\
     --water-waves        Inland wind waves, reflected light and depth-dependent clarity\n\
-    --no-water-waves     Restore the previous inland surface (default)\n\
+    --no-water-waves     Restore the previous inland surface\n\
     --no-lake-gusts     Restore the previous inland ripple pattern under --wave-optics (--lake-gusts re-enables gusts)\n\
     --wave-optics       Filter lake reflections, ripples and submerged light (--no-wave-optics restores the previous optics)\n\
     --beach-life       Beach picnics, walking groups and anchored boats (--no-beach-life by default)\n\

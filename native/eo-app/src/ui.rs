@@ -844,7 +844,7 @@ impl Flags {
         if !(has("--ui") || has("--capture-ui") || has("--ui-bench")) {
             return None;
         }
-        Some(Self::parse(&raw))
+        Some(Self::parse(&crate::measured::world_args(raw)))
     }
 
     /// The line, and in the `--ui` window the player's stored settings under it.
@@ -937,6 +937,7 @@ impl Flags {
                 "--water-life" | "--no-water-life" => args.water_life = s == "--water-life",
                 "--beach-life" | "--no-beach-life" => args.beach_life = s == "--beach-life",
                 "--clear-water" | "--no-clear-water" => args.look.clear_water = s == "--clear-water",
+                "--natural-grass" | "--no-natural-grass" => args.look.natural_grass = s == "--natural-grass",
                 "--water-waves" | "--no-water-waves" => args.look.water_waves = s == "--water-waves",
                 "--wave-optics" | "--no-wave-optics" => args.look.wave_optics = s == "--wave-optics",
                 "--liquid-micro" | "--no-liquid-micro" => args.look.liquid_micro = s == "--liquid-micro",
@@ -1319,6 +1320,7 @@ impl Flags {
         }
         tier.apply(&mut args);
         crate::apply_cove_look(&mut args, raw);
+        crate::apply_natural_grass(&mut args, raw);
         let apply = Self::settings_apply(&mode, raw);
         if let Some(s) = stored {
             apply_feature_overrides(s, raw, &mut args, false);
@@ -1364,6 +1366,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     l.grime = start.grime;
     l.water_profiles = start.water_profiles;
     l.clear_water = start.clear_water;
+    l.natural_grass = start.natural_grass;
     l.water_waves = start.water_waves;
     l.wave_optics = start.wave_optics;
     l.anamorphic = start.anamorphic;

@@ -75,6 +75,7 @@ pub fn census(names: &[String]) -> Value {
     }
     let play_look: Vec<Value> = crate::play::play_look_default_table()
         .into_iter()
+        .chain(crate::measured::WORLD.iter().map(|(name, _)| (format!("--{name}"), format!("--no-{name}"), true)))
         .map(|(on, off, d)| json!({"on": on, "off": off, "on_in_play_look": d}))
         .collect();
     json!({"names": rows, "play_look_defaults": play_look})

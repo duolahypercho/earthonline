@@ -136,7 +136,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     if !raw.iter().any(|a| a == "--connect") {
         return None;
     }
-    let mut raw = raw;
+    let mut raw = crate::measured::world_args(raw);
     crate::play::apply_population_default(&mut raw);
     Some(parse(&raw).and_then(|(args, o)| {
         eo_agents::motion::set_enabled(args.people_motions);
@@ -633,7 +633,9 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
                 a.props2.set_signals(on);
                 a.look.sky.signal_spill = on;
             }
-            "--street-trees" | "--no-street-trees" => {
+            "--street-trees" | "--no-street-trees"
+            | "--tree-tone" | "--no-tree-tone"
+            | "--palm-leaf-albedo" | "--no-palm-leaf-albedo" => {
                 a.props2.parse_flag(s);
             }
             // the furniture walk's poster hoardings (eo-props `furniture::set_poster_hoardings`).

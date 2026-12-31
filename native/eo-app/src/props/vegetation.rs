@@ -578,7 +578,7 @@ impl VegGround {
             match eo_farshore::survey::Root::discover() {
                 Some(root) => Some(eo_farshore::survey::naip::Naip::open(&root)),
                 None => {
-                    eprintln!("vegetation: {} not set or not a folder; planting by the round-2 rules (no NAIP image)", eo_farshore::survey::ROOT_ENV);
+                    eprintln!("vegetation: no external/survey or {} folder; planting by the round-2 rules (no NAIP image)", eo_farshore::survey::ROOT_ENV);
                     None
                 }
             }

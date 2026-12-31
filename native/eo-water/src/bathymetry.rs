@@ -665,7 +665,7 @@ pub fn cook_model(root: &eo_farshore::survey::Root) -> Result<Model> {
 /// Cook (or read from `cache`) the field from the survey folder `EO_SURVEY_ROOT` names.
 pub fn load(cache: Option<&std::path::Path>) -> Result<Cooked> {
     let t0 = std::time::Instant::now();
-    let root = eo_farshore::survey::Root::discover().ok_or_else(|| anyhow!("{} not set or not a folder", eo_farshore::survey::ROOT_ENV))?;
+    let root = eo_farshore::survey::Root::discover().ok_or_else(|| anyhow!("no external/survey or {} folder", eo_farshore::survey::ROOT_ENV))?;
     let key = cache_key()?;
     let path = cache.map(|c| c.join("water").join(format!("bathy-{key}.eoxf")));
     if let Some(p) = &path
