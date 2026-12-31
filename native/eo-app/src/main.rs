@@ -493,6 +493,8 @@ pub struct PerfArgs {
     /// frame after the first refreshes sun cascade C alone, for every caster
     /// (eo-render look.rs `refresh_mask`). `bench::run` hands it to the renderer.
     pub one_cascade: Option<usize>,
+    /// Optional held camera paths for release comparisons, in the shots format.
+    pub bench_poses: Option<String>,
 }
 
 /// the drive's camera moves at 60 km/h of wall time so the streamers
@@ -528,6 +530,7 @@ impl Default for PerfArgs {
             view_detail: eo_render::view_detail::ViewDetailConfig::on(),
             settle_pace: true,
             one_cascade: None,
+            bench_poses: None,
         }
     }
 }
@@ -1935,6 +1938,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--sward-light" | "--no-sward-light" => {} // read by eo-render (lawn_blades_sward_light.rs)
             "--one-lawn" | "--no-one-lawn" => {} // read by eo-render (one_lawn.rs)
             "--lawn-detail" | "--no-lawn-detail" => {} // read by eo-render (one_lawn.rs)
+            "--lawn-relief" | "--no-lawn-relief" => {} // read by eo-render (one_lawn.rs)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             s if eo_landmarks::flora::FLORA_SWITCHES.contains(&s) => {} // read by its crate (the flora pass)
@@ -2000,6 +2004,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_landmarks::suspension::AGING_SWITCHES.contains(&s) => {} // read by its crate (the Golden Gate's aging)
             // (`--rt-contact`; off by default, in no tier nor the play look) traced contact grounding.
             "--rt-contact" | "--no-rt-contact" => a.look.rt_contact = s == "--rt-contact",
+            "--bench-poses" => a.perf.bench_poses = Some(val()?.to_string()),
             "--segments" => a.segments = Some(val()?.split(',').map(|s| s.trim().to_string()).collect()),
             // (bench only, VEGETATION-PLAN V0) every frame refreshes sun cascade C (0, 1 or 2) alone,
             // for every caster (eo-render look.rs `refresh_mask`); checked after the loop
@@ -2462,7 +2467,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
 Display, world, capture, streaming & hardware:\n\
   --hdr / --no-hdr     Override Settings > Display for this run. HDR stills use 4x SDR white\n\
   --width W --height H --msaa 1|4 --no-vsync --far M --time-of-day H --weather KIND --weather-seed N --world-time S --moon-day D\n\
-  --frames N --warmup N --drive-frames N --segments LIST (veg: the seven vegetation paths) --one-cascade 0|1|2 --out DIR --label NAME --capture --pace realtime|60hz|all-60hz|none --worst-frames N\n\
+  --frames N --warmup N --drive-frames N --bench-poses FILE.json --segments LIST (veg: the seven vegetation paths) --one-cascade 0|1|2 --out DIR --label NAME --capture --pace realtime|60hz|all-60hz|none --worst-frames N\n\
   --cache DIR --no-cache --no-street-world-cache --no-structures-cache --no-lawn-blades-cache --no-external --stream-threads N --stream-radius M --kit-threads N --upload-budget-mb MB --agent-density N\n\
   --cc0-4k --no-cc0-4k --cc0-res 2048|4096 --rough-mips --no-rough-mips --no-cc0\n\
   --no-rt-near-streets --no-street-asphalt-4k --no-street-sharp --no-street-bank-pbr --no-street-near-zone --no-smooth-carriageway\n\
@@ -5830,6 +5835,13 @@ mod tests {
         assert_eq!(super::parse_args_from(&raw(&["--bench"])).unwrap().perf.one_cascade, None, "off unless given");
         assert_eq!(eo_render::look::one_cascade(), None, "parsing sets nothing in the renderer");
         assert!(super::parse_args_from(&raw(&["--bench", "--veg-one-cascade", "0"])).is_err(), "the old name is gone");
+    }
+
+    #[test]
+    fn bench_poses_accepts_a_shot_list_and_filter() {
+        let poses = super::parse_args_from(&["--bench", "--bench-poses", "cards.json", "--segments", "pose-earth"].map(str::to_owned)).unwrap();
+        assert_eq!(poses.perf.bench_poses.as_deref(), Some("cards.json"));
+        assert_eq!(poses.segments.unwrap(), ["pose-earth"]);
     }
 
     /// `--window-daylight` / `--no-window-daylight` (eo-render `rooms::RoomFixes`) parse here,

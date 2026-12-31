@@ -948,7 +948,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     // `EO_BENCH_POSES=<pose file>` (the `EO_CAPTURE_POSES` format, or a `--shots` file such as
     // the critic cards): a held camera at each pose, timed as a path `pose-<name>`
     // (`--segments pose-a,pose-b` runs just those).
-    if let Ok(f) = std::env::var("EO_BENCH_POSES") {
+    if let Some(f) = args.perf.bench_poses.clone().or_else(|| std::env::var("EO_BENCH_POSES").ok()) {
         let path = std::path::Path::new(&f);
         let poses = match shots::bench_cameras(&world, args, aspect, path)? {
             Some(cams) => cams,
