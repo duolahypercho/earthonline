@@ -88,6 +88,7 @@ pub const DRAW_MODULE_LABEL_FAST_MATH: &str = "agents_draw.wgsl";
 mod caliper;
 mod rotor;
 mod people_ranges;
+mod opaque_coverage;
 #[path = "agents_page_cull.rs"]
 pub(crate) mod page_cull; // (`--posed-page-cull`) the sun pages' own people lists
 pub mod depth_first; // (`--agents-depth-first`)
@@ -854,6 +855,30 @@ fn rail_variant(src: String, has_rail: bool) -> String {
     }
 }
 
+/// The mixed draw module used by the game and by offline backend checks.
+/// The flags reflect the loaded library, including whether it contains rails.
+fn mixed_draw_source(draw_features: crate::look::ShaderFeatures, people: bool, has_rail: bool, contact_on: bool, dents_on: bool) -> String {
+    let mut draw_src = crate::look::with_shader_features(draw_features, || format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
+        // the city's full set but the single probe's lookups (their frame never names one; lighting: room for the probe grid)
+        agents_city_source(),
+        people_shading_wgsl(), // (`--people-shading`, `--people-bounce`) compiled out without them
+        car_wgsl(), // (`--car-panels`, `--car-lamps`) the vehicles' generated constants
+        crate::wgsl!("agents_types.wgsl"),
+        crate::wgsl!("agents_common.wgsl"),
+        rail_variant(draw_source(people), has_rail),
+        crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), // sky
+        if contact_on { format!("\n{}", crate::look::sf_select(crate::wgsl!("agents_contact.wgsl"))) } else { String::new() }, // (`--car-contact`) only with it
+        people_contact_wgsl(), // (`--people-contact`) only with it
+        people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
+    ));
+    if npc_fade() {
+        draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
+    }
+    draw_src = specialize_npc_realism(draw_src);
+    crate::car_wear::module(crate::agents_dents::splice_if(draw_src, dents_on))
+}
+
 // Only the people and mixed pipelines need the fitted atlas and wardrobe.
 fn draw_source(people: bool) -> String {
     draw_source_of(people, true)
@@ -931,15 +956,6 @@ fn draw_source_of(people: bool, vehicles: bool) -> String {
     src = crate::animal_coats::source(src, crate::animal_coats::on());
     src = crate::people_surface::draw(src, crate::people_surface::on());
     if people {
-        src.push_str(&format!("\nfn person_material_role(flags: u32) -> u32 {{ return (flags >> {}u) & 15u; }}\n",eo_agents::M_PERSON_ROLE_SHIFT));
-        src = src.replace("// FITTED_SKIN_CLASS",
-            "let role = person_material_role(flags);
-             if (role != 0u) {
-                 if (role <= 3u) { return PP_SKIN; }
-                 if (role == 6u || role == 7u) { return PP_HAIR; }
-                 if (role == 9u) { return PP_CLOTH; }
-                 return PP_NONE;
-             }");
         src = src.replace("// FITTED_MATERIAL", r#"
         let code = ~a.color & 0xffffffu;
         let dist = distance(frame.cam_pos.xyz, in.world);
@@ -1031,7 +1047,9 @@ fn draw_source_of(people: bool, vehicles: bool) -> String {
         // The fitted cornea already has its filtered wet lobe in look_light.
         // Do not add a second sky or sun after the shared visibility tests.
         fitted_eye = role == 4u || role == 5u;
-        ag_fitted_surface(&g.s, role, g.n, g.v, ag_dx, ag_dy, aaa_dn_x, aaa_dn_y);
+        var fitted = g.s;
+        ag_fitted_surface(&fitted, role, g.n, g.v, ag_dx, ag_dy, aaa_dn_x, aaa_dn_y);
+        g.s = fitted;
     }"#);
         src.push_str(&city_wardrobe(crate::wgsl!("wardrobe.wgsl").to_string(), eo_agents::people_variety::on()));
         if eo_data::drive_next::on("skin-real") {
@@ -2152,6 +2170,7 @@ pub struct AgentsGpu {
     cmds: wgpu::Buffer,
     stats: wgpu::Buffer,
     player_probe: Option<crate::rt_match::player::Probe>,
+    camera_scatter: Option<wgpu::Buffer>,
     #[cfg(test)]
     pub(crate) test_visible: wgpu::Buffer,
     cull_bg: wgpu::BindGroup,
@@ -3262,7 +3281,10 @@ impl AgentsGpu {
         let probe = rt_skin_src.as_ref().is_some_and(|s| s.player.is_some()) && crate::rt_match::player::witness();
         let records = empty("agent-records", n * VIEWS * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
         let per_page = mesh_count != 0 && crate::props_page_cull::for_shadow_views(look.shadow_view_buffer());
-        let visible = empty("agent-visible", page_cull::visible_words(n * VIEWS, per_page) * 4, if probe { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
+        // Clips can inspect the existing camera list after the timed submission.
+        // No copies or extra GPU allocations on ordinary play frames.
+        let clip = std::env::args_os().any(|arg| arg == "--clip");
+        let visible = empty("agent-visible", page_cull::visible_words(n * VIEWS, per_page) * 4, if probe || clip { U::STORAGE | U::COPY_SRC } else { U::STORAGE });
         let player_probe = probe.then(|| crate::rt_match::player::Probe::new(d, &records, &visible, lib));
         let counts = empty("agent-counts", m * VIEWS * 2 * 4, U::STORAGE | U::COPY_DST);
         let hist = empty("agent-hist", (3 * BINS + 12) * 4, U::STORAGE | U::COPY_DST);
@@ -3662,27 +3684,7 @@ impl AgentsGpu {
             move |compact: bool, scoped: bool| -> Result<LabAgentDraws> {
                 crate::look::with_shader_features(sf, || {
                     let d = &d;
-                    let draw_source_for_pass = || {
-                        let mut draw_src = crate::look::with_shader_features(draw_features, || format!(
-                            "{}\n{}\n{}\n{}\n{}\n{}\n{}{}\n{}\n{}",
-                            // the city's full set but the single probe's lookups (their frame never names one; lighting: room for the probe grid)
-                            agents_city_source(),
-                            people_shading_wgsl(), // (`--people-shading`, `--people-bounce`) compiled out without them
-                            car_wgsl(), // (`--car-panels`, `--car-lamps`) the vehicles' generated constants
-                            crate::wgsl!("agents_types.wgsl"),
-                            crate::wgsl!("agents_common.wgsl"),
-                            rail_variant(draw_source(people), has_rail),
-                            crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), // sky
-                            if contact_on { format!("\n{}", crate::look::sf_select(crate::wgsl!("agents_contact.wgsl"))) } else { String::new() }, // (`--car-contact`) only with it
-                            people_contact_wgsl(), // (`--people-contact`) only with it
-                            people_depth_contact_wgsl() // (`--people-depth-contact`) only with it
-                        ));
-                        if npc_fade() {
-                            draw_src = draw_src.replacen("const SF_NPC_FADE: bool = false;", "const SF_NPC_FADE: bool = true;", 1);
-                        }
-                        draw_src = specialize_npc_realism(draw_src);
-                        crate::car_wear::module(crate::agents_dents::splice_if(draw_src, dents_on)) // (`--car-damage`) the dents, then (`--car-wear`) its `enable` first
-                    };
+                    let draw_source_for_pass = || mixed_draw_source(draw_features, people, has_rail, contact_on, dents_on);
                     let draw_src = draw_source_for_pass();
                     let film_module = film_depth_source(draw_source_for_pass)
                         .map(|src| crate::pipeline_threads::module(d, Some(draw_module_label()), &src));
@@ -4193,6 +4195,7 @@ impl AgentsGpu {
             enabled: AtomicBool::new(true),
             active: AtomicBool::new(false),
             player_probe,
+            camera_scatter: clip.then(|| visible.clone()),
             #[cfg(test)]
             test_visible: visible,
             sampled_car_slots: std::sync::OnceLock::new(),
@@ -5758,6 +5761,23 @@ impl AgentsGpu {
         }
     }
 
+    /// Camera scatter only, excluding the three cascade lists and page scratch.
+    /// The caller must restrict the result to nonempty camera command ranges.
+    pub fn camera_scatter_readback(&self, ctx: &GpuContext) -> Result<Option<Vec<u32>>> {
+        let Some(visible) = &self.camera_scatter else { return Ok(None) };
+        let size = u64::from(AGENT_CAPACITY) * 4;
+        let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("agent-camera-scatter-readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(visible, 0, &staging, 0, size);
+        ctx.queue.submit([enc.finish()]);
+        Ok(Some(bytemuck::pod_collect_to_vec(&crate::read_mapped(ctx, &staging)?)))
+    }
+
     /// The command lists as the last cull wrote them (tests; blocks): camera
     /// opaque, camera transparent, cascades 0..2, `mesh_count` commands each.
     pub fn commands_readback(&self, ctx: &GpuContext) -> Result<Vec<[u32; 5]>> {
@@ -5804,6 +5824,37 @@ mod tests {
     /// The people's switches (`set_people_contact`, `set_people_capsules`, ...) are process-wide:
     /// the tests that flip them hold this so they do not flip them under one another.
     static PEOPLE_SWITCHES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    // WGSL validation alone accepted references to fields of AgSurf that
+    // failed during Vulkan code generation, before the first character draw.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    #[test]
+    fn fitted_mixed_draw_translates_both_stages_to_spirv() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use crate::people_hero::{HeroPeopleFeatures, with_hero_features};
+        use wgpu::naga::{ShaderStage, back::{pipeline_constants, spv}, front::wgsl, valid};
+
+        let _guard = PEOPLE_SWITCHES.lock().unwrap();
+        let mut features = ShaderFeatures::NONE;
+        features.npc_hero = true;
+        for full in [false, true] {
+            features.brushed_metal = full;
+            let text = with_shader_features(features, || with_hero_features(HeroPeopleFeatures::ALL, || {
+                super::with_npc_realism(full, || super::mixed_draw_source(features, true, full, full, false))
+            }));
+            assert!(text.contains("ag_fitted_surface("));
+            let module = wgsl::parse_str(&text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&text)));
+            let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all())
+                .validate(&module).unwrap();
+            for (stage, name) in [(ShaderStage::Vertex, "agent_vs"), (ShaderStage::Fragment, "agent_fs")] {
+                let (m, i) = pipeline_constants::process_overrides(&module, &info, Some((stage, name)), &Default::default()).unwrap();
+                let opts = spv::Options { lang_version: (1, 3), fake_missing_bindings: true, ..Default::default() };
+                let pipeline = spv::PipelineOptions { shader_stage: stage, entry_point: name.into() };
+                let words = spv::write_vec(&m, &i, &opts, Some(&pipeline)).unwrap();
+                assert_eq!(words[0], 0x0723_0203);
+            }
+        }
+    }
 
     /// The fields of `struct <name> { ... };` in `src`, comments dropped.
     fn wgsl_fields(src: &str, name: &str) -> Vec<String> {
@@ -5943,34 +5994,34 @@ mod tests {
         assert_eq!(v::M_ROLE_MASK & (eo_agents::M_RIM | (eo_agents::M_RIM - 1)), 0, "a field of its own");
     }
 
-    /// (`--people-shading`) each class roughness the atlas cook writes,
-    /// as BC1 keeps it (6 bits of green; a block of one value keeps it
-    /// exactly), lands in its class's band of agents_draw.wgsl `pp_class`,
-    /// and no two classes share a band.
+    /// Texture filtering, compression and wetness must never reclassify a surface.
     #[test]
-    fn the_people_classes_read_back_from_the_cooks_roughness() {
-        use eo_agents::skeleton::{ROUGH_CLOTH, ROUGH_GEAR, ROUGH_GLASS, ROUGH_HAIR, ROUGH_HEAD, ROUGH_SKIN};
-        let src = crate::wgsl!("agents_draw.wgsl");
-        let band = |name: &str| -> (f32, f32) {
-            let line = src.lines().find(|l| l.starts_with(&format!("const {name}: vec2<f32> = vec2<f32>("))).unwrap_or_else(|| panic!("{name}"));
-            let inner = &line[line.find("vec2<f32>(").unwrap() + 10..line.rfind(')').unwrap()];
-            let v: Vec<f32> = inner.split(',').map(|x| x.trim().parse().unwrap()).collect();
-            (v[0], v[1])
+    fn the_people_classes_follow_explicit_roles_across_all_roughness_codes() {
+        check_person_classes(crate::wgsl!("agents_draw.wgsl"));
+    }
+
+    fn check_person_classes(src: &str) {
+        use eo_agents::{
+            M_PERSON_ROLE_MASK, M_PERSON_ROLE_SHIFT, M_ROLE_BODY_SKIN, M_ROLE_BROW_LASH,
+            M_ROLE_CLOTH, M_ROLE_FACE_SKIN, M_ROLE_HAIR, M_ROLE_LIPS,
         };
-        let bc1 = |r: f32| (r * 63.0).round() / 63.0;
-        let inside = |r: f32, b: (f32, f32)| r >= b.0 && r < b.1;
-        let (hair, skin, cloth) = (band("PP_HAIR_BAND"), band("PP_SKIN_BAND"), band("PP_CLOTH_BAND"));
-        for r in [ROUGH_HEAD, ROUGH_SKIN] {
-            assert!(inside(bc1(r), skin) && !inside(bc1(r), hair) && !inside(bc1(r), cloth), "skin {r}");
+        assert!(src.contains(&format!("return (flags >> {M_PERSON_ROLE_SHIFT}u) & 15u;")));
+        assert!(src.contains("person_class = PP_CLASS_BY_ROLE[person_vrole];"));
+        assert!(!src.contains("pp_class(g.s.rough"));
+        let table = src.split_once("const PP_CLASS_BY_ROLE = array<u32, 16>(").unwrap().1
+            .split_once(");").unwrap().0.split(',').map(str::trim)
+            .filter(|s| !s.is_empty()).collect::<Vec<_>>();
+        assert_eq!(table.len(), 16);
+        for role in 0u32..16 {
+            let want = match role {
+                M_ROLE_FACE_SKIN | M_ROLE_BODY_SKIN | M_ROLE_LIPS => "PP_SKIN",
+                M_ROLE_HAIR | M_ROLE_BROW_LASH => "PP_HAIR",
+                M_ROLE_CLOTH => "PP_CLOTH",
+                _ => "PP_NONE",
+            };
+            let flags = (role << M_PERSON_ROLE_SHIFT) | !M_PERSON_ROLE_MASK;
+            assert_eq!(table[((flags >> M_PERSON_ROLE_SHIFT) & 15) as usize], want, "role {role}");
         }
-        assert!(inside(bc1(ROUGH_HAIR), hair) && !inside(bc1(ROUGH_HAIR), skin), "hair");
-        assert!(inside(bc1(ROUGH_CLOTH), cloth), "cloth");
-        for r in [ROUGH_GEAR, ROUGH_GLASS] {
-            assert!(!inside(bc1(r), skin) && !inside(bc1(r), hair) && !inside(bc1(r), cloth), "neither {r}");
-        }
-        // a block mixing skin and cloth (BC1's thirds between the two) reads as neither or cloth, never skin.
-        let (s, c) = (bc1(ROUGH_SKIN), bc1(ROUGH_CLOTH));
-        assert!(!inside(s + (c - s) / 3.0, skin));
     }
 
     /// (`--people-shading`, `--people-bounce`, `--people-contact`,
@@ -6124,29 +6175,51 @@ mod tests {
         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all()).validate(&module).unwrap();
     }
 
+    #[test]
+    fn marker_lamps_and_commercial_finish_have_distinct_shader_flags() {
+        use eo_agents::automotive::{M_COMMERCIAL, M_MARKER};
+        let source = crate::wgsl!("agents_draw.wgsl");
+        for (name, flag) in [("MARKER", M_MARKER), ("COMMERCIAL", M_COMMERCIAL)] {
+            assert!(source.contains(&format!("const AG_M_{name}: u32 = {flag}u;")));
+        }
+        assert_eq!(super::car_split::LAMP_FLAGS & M_COMMERCIAL, 0);
+        assert_ne!(super::car_split::LAMP_FLAGS & M_MARKER, 0);
+    }
+
     /// (`--skin-real`) every one of its places is found, and the module validates with it.
     #[test]
     fn the_real_skin_compiles_in() {
+        use wgpu::naga;
         for seated in [false, true] {
             super::with_seated_light(seated, || {
                 let off = super::draw_source(true);
-                assert!(!off.contains("s = skin_real("));
                 let on = super::specialize_skin_real(off.clone());
-                for call in ["if (role <= 3u) { return PP_SKIN; }", "s = skin_real(s, in.local", "s = skin_real_hair(s, in.local", "PP_SKIN_MFP_MM / 35.0"] {
-                    assert!(on.contains(call), "{call}");
+                for (enabled, shader) in [(false, off), (true, on)] {
+                    check_person_classes(&shader);
+                    // Connect the role to the call, independent of line breaks.
+                    let code: String = shader.lines().map(|line| line.split("//").next().unwrap())
+                        .flat_map(str::split_whitespace).collect();
+                    for call in [
+                        "if(role>=1u&&role<=3u){s=skin_real(s,in.local,footprint,orm.g);}",
+                        "elseif(role==6u){s=skin_real_hair(s,in.local,footprint);}",
+                        "PP_SKIN_MFP_MM/35.0",
+                    ] {
+                        assert_eq!(code.contains(call), enabled, "{call}");
+                    }
+                    assert_eq!(code.matches("s=skin_real(").count(), usize::from(enabled));
+                    assert_eq!(code.matches("s=skin_real_hair(").count(), usize::from(enabled));
+                    for call in ["&&!hand&&away<2.5", "(person_class==PP_NONE||person_class==PP_SKIN)&&"] {
+                        assert_eq!(code.contains(call), enabled && seated, "{call}");
+                    }
+                    let src = [
+                        super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
+                        crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
+                        shader, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
+                    ].join("\n");
+                    let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&module).unwrap();
                 }
-                for call in ["&& !hand && away < 2.5", "(person_class == PP_NONE || person_class == PP_SKIN) &&"] {
-                    assert_eq!(on.contains(call), seated, "{call}");
-                }
-                let src = [
-                    super::agents_city_source(), super::people_shading_wgsl(), super::car_wgsl(),
-                    crate::wgsl!("agents_types.wgsl").into(), crate::wgsl!("agents_common.wgsl").into(),
-                    on, crate::look::sf_select(crate::wgsl!("sky_velocity.wgsl")), super::people_contact_wgsl(),
-                ].join("\n");
-                let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-                wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
-                    .validate(&module)
-                    .unwrap_or_else(|e| panic!("{e:?}"));
             });
         }
     }

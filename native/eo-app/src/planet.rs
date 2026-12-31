@@ -9,7 +9,7 @@ mod foundation_tests;
 #[cfg(any(unix, test))]
 pub(crate) mod cluster_submission;
 mod kit;
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 pub(crate) mod live;
 mod model;
 mod osm;

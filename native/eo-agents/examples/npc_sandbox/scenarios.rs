@@ -26,7 +26,7 @@ use eo_sim::life::{
 };
 use eo_sim::output::{
     AUDIO_EVENT_NONE, AUDIO_EVENT_SILENT_ALARM, AVATAR_DEFAULT, AgentBuffer, AgentInstance,
-    DialogueEvent, HeldPropKind, KIND_POLICE, NpcActionCue, NpcReactionKind, NpcRichState,
+    DialogueEvent, HeldPropKind, NpcActionCue, NpcReactionKind, NpcRichState,
     SocialState, VehicleBodyHint,
 };
 use eo_sim::routing::{LaneRoute, LaneStep};
@@ -44,14 +44,8 @@ use eo_sim::venues::{VenueRegistry, bay_market_layout};
 use glam::Vec3;
 use serde::Serialize;
 
-use crate::render::{
-    CITIZEN_PALETTE, Canvas, FrameScene, PLAYER_ACCENT, S6DashboardData, S10ChartCard,
-    S10ShowcaseData, SceneCar, SceneProp, TopDownTrail, render_contact_sheet_1920x1080,
-    render_s4_rain_sheet_1920x1080, render_s6_dashboard_1600x1000,
-    render_s10_earth_showcase_1920x1080,
-};
 use crate::rig::{
-    AgentRigState, AgentStepTelemetry, ConversationStepInput, RenderedActor, canonical_bip_bind,
+    AgentRigState, AgentStepTelemetry, ConversationStepInput, ActorSample, canonical_bip_bind,
     step_pose_baseline, step_pose_live_motion_with_action,
 };
 use crate::world::{NORTH_SIDEWALK_Z, SOUTH_SIDEWALK_Z, SandboxWorld};
@@ -63,10 +57,10 @@ use crate::{
 const DT: f64 = 1.0 / 60.0;
 const PLAYER_PED_ID: u32 = 0x7FFF_0001;
 
-/// Neutral, anonymized biomechanical & behavioral summary for any scenario run.
-/// Strictly contains ZERO feature-flag names and ZERO "baseline"/"candidate" strings.
+/// Biomechanical summary for one scenario run.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct BiomechSummary {
+    pub pose_samples: u64,
     pub max_foot_slide_cm: f32,
     pub max_ground_err_cm: f32,
     pub max_bone_drift_mm: f32,
@@ -80,36 +74,30 @@ pub struct ScenarioMetrics {
     pub scenario_id: u8,
     pub title: String,
     pub duration_s: f32,
-    pub frames_captured: usize,
+    /// Number of scheduled reaction sampling windows exercised in the scenario.
+    pub sample_windows: usize,
     pub biomech: BiomechSummary,
     pub metrics: BTreeMap<String, f32>,
     pub reaction_counts: BTreeMap<String, usize>,
 }
 
-/// Result of running one scenario for one variant (`candidate = false` or `true`).
-pub struct ScenarioRunOutput {
-    pub image: Canvas,
-    pub telemetry: ScenarioMetrics,
-}
-
-/// Dispatch any scenario `1..=10` with a neutral title shown on the PNG header.
-pub fn run_scenario(scenario_id: u8, candidate: bool, header_label: &str) -> ScenarioRunOutput {
+pub fn run_scenario(scenario_id: u8, candidate: bool) -> ScenarioMetrics {
     match scenario_id {
-        1 => run_s1_sprint_anticipation(candidate, header_label),
-        2 => run_s2_five_bystander_incident(candidate, header_label),
-        3 => run_s3_memory_return(candidate, header_label),
-        4 => run_s4_rain_shelter(candidate, header_label),
-        5 => run_s5_tailing_turn(candidate, header_label),
-        6 => run_s6_cohort_lab(candidate, header_label),
-        7 => run_s7_spoken_conversation_barge_in(candidate, header_label),
-        8 => run_s8_shove_brawl_scatter(candidate, header_label),
-        9 => run_s9_carjacking_robbery_911(candidate, header_label),
-        10 => run_s10_earth_stories_causality_lab(candidate, header_label),
+        1 => run_s1_sprint_anticipation(candidate),
+        2 => run_s2_five_bystander_incident(candidate),
+        3 => run_s3_memory_return(candidate),
+        4 => run_s4_rain_shelter(candidate),
+        5 => run_s5_tailing_turn(candidate),
+        6 => run_s6_cohort_lab(candidate),
+        7 => run_s7_spoken_conversation_barge_in(candidate),
+        8 => run_s8_shove_brawl_scatter(candidate),
+        9 => run_s9_carjacking_robbery_911(candidate),
+        10 => run_s10_earth_stories_causality_lab(candidate),
         _ => panic!("unknown scenario id {scenario_id}"),
     }
 }
 
-/// Neutral scenario names used in PNG headers and blinded briefs.
+/// Labels for the JSON audit.
 pub fn scenario_short_name(id: u8) -> &'static str {
     match id {
         1 => "S1: Pre-Contact Sprint Anticipation",
@@ -118,7 +106,7 @@ pub fn scenario_short_name(id: u8) -> &'static str {
         4 => "S4: Rain Onset & Shelter Replan",
         5 => "S5: Tailing Vigilance & 180-Deg Turn",
         6 => "S6: 100-Citizen Causality & Cohort Lab",
-        7 => "S7: Close-Up Spoken Conversation, Lip-Sync & Barge-In",
+        7 => "S7: Spoken Conversation, Lip-Sync & Barge-In",
         8 => "S8: Escalating Shove -> Brawl & Crowd Scatter",
         9 => "S9: Carjacking, Bay Market Robbery & 911 Response",
         10 => "S10: Street Stories, Hangout, Unhoused & Causality Lab",
@@ -154,21 +142,6 @@ fn reaction_label(r: NpcReactionKind, s: SocialState) -> &'static str {
             SocialState::ConfrontThief => "Confront",
             SocialState::None => "NeutralRoutine",
         },
-    }
-}
-
-fn reaction_color(label: &str) -> [u8; 3] {
-    match label {
-        "Confront" | "ConfrontOrFlee" | "ConfrontThief" | "Argue" => [232, 74, 70],
-        "VerbalSnap" | "StormOff" | "GlareAvoid" => [242, 146, 54],
-        "PanicFlee" => [242, 198, 52],
-        "CrossStreetAvoid" => [226, 134, 214],
-        "WarySidestep" => [72, 206, 224],
-        "PauseInspectOrFilm" | "BystanderLook" => [156, 114, 236],
-        "WarmGreet" | "BriefNod" | "Greet" | "SocialChat" => [74, 204, 118],
-        "RainShelter" => [82, 152, 238],
-        "IgnoreRushed" => [138, 152, 168],
-        _ => [112, 126, 144],
     }
 }
 
@@ -383,6 +356,7 @@ impl RigBank {
 
     fn finish_biomech(&self) -> BiomechSummary {
         let mut b = self.biomech.clone();
+        b.pose_samples = self.chest_samples;
         if self.chest_samples > 0 {
             b.mean_chest_lift_mm = (self.chest_sum / self.chest_samples as f64) as f32;
         }
@@ -398,9 +372,9 @@ impl RigBank {
         time: f64,
         dt: f32,
         player: Option<([f64; 3], f32, f32, f32)>, // (pos, yaw, speed, gait)
-        tags: &HashMap<u32, (String, [f32; 3])>,
+        tags: &HashMap<u32, String>,
         record_stats: bool,
-    ) -> Vec<RenderedActor> {
+    ) -> Vec<ActorSample> {
         let mut rich_by_walker: HashMap<u32, &NpcRichState> = HashMap::new();
         for r in &buf.npc_rich {
             if r.walker_id != eo_sim::output::ID_NONE {
@@ -416,9 +390,9 @@ impl RigBank {
         for w in &buf.walkers {
             let rich = rich_by_walker.get(&w.id).copied();
             let cid = rich.map_or(w.id, |r| r.citizen_id);
-            let Some((tag, color)) = tags.get(&cid) else { continue };
+            let Some(tag) = tags.get(&cid) else { continue };
             let st = self.states.entry(w.id).or_default();
-            let (pose, facial, torso_fwd, head_fwd, eye_gaze, tel) = if candidate {
+            let (_, facial, _, _, _, tel) = if candidate {
                 let sv = self.dialogue.sample(cid, time);
                 let beh = rich.map(|r| r.behavior).unwrap_or_default();
                 let partner_world = beh
@@ -479,39 +453,21 @@ impl RigBank {
                     &ground_fn,
                 )
             };
-            let umbrella_open = st.umbrella_open;
-            let bag_swing_world = st.bag_swing_world;
             if record_stats {
                 self.record_biomech(&tel);
             }
-            let wx = (buf.origin[0] + f64::from(w.pos[0])) as f32;
-            let wz = (buf.origin[1] + f64::from(w.pos[2])) as f32;
-            let wy = ground_fn(f64::from(wx), f64::from(wz)) as f32;
-            out.push(RenderedActor {
+            out.push(ActorSample {
                 tag: tag.clone(),
                 citizen_id: cid,
                 is_player: false,
-                color: *color,
-                world_pos: Vec3::new(wx, wy, wz),
                 heading: w.heading,
-                scale: 1.0,
-                pose,
                 facial,
                 held_prop: rich.map_or(HeldPropKind::None, |r| r.held_prop),
-                umbrella_open,
-                bag_swing_world,
-                torso_fwd_world: torso_fwd,
-                head_fwd_world: head_fwd,
-                eye_gaze_world: eye_gaze,
                 telemetry: tel,
                 reaction: rich.map_or(NpcReactionKind::None, |r| r.behavior.reaction),
                 social_state: rich.map_or(SocialState::None, |r| r.social_state),
-                is_smoking: candidate && rich.is_some_and(|r| r.behavior.action_cue == NpcActionCue::SmokePuff),
-                smoke_phase: rich.map_or(0.0, |r| r.behavior.smoke_phase),
                 is_dialing_911: candidate && rich.is_some_and(|r| r.behavior.action_cue == NpcActionCue::Dial911),
-                dial_911_phase: rich.map_or(0.0, |r| r.behavior.action_phase),
                 is_filming: candidate && rich.is_some_and(|r| r.behavior.action_cue == NpcActionCue::FilmPhone),
-                fear_level: if candidate { rich.map_or(0.0, |r| r.behavior.fear_terror) } else { 0.0 },
             });
         }
 
@@ -526,9 +482,8 @@ impl RigBank {
                 id: PLAYER_PED_ID,
             };
             let st = self.states.entry(PLAYER_PED_ID).or_default();
-            // Step the scripted subject using the same locomotion grounding pipeline as `candidate`
-            // so SUBJ does not display spurious foot-skating rings on candidate panels!
-            let (pose, facial, torso_fwd, head_fwd, eye_gaze, tel) = step_agent_pose_candidate(
+            // Exercise the same locomotion grounding for the scripted player.
+            let (_, facial, _, _, _, tel) = step_agent_pose_candidate(
                 st,
                 &self.bind,
                 &p_inst,
@@ -539,32 +494,18 @@ impl RigBank {
                 candidate,
                 &ground_fn,
             );
-            let wy = ground_fn(ppos[0], ppos[2]) as f32;
-            out.push(RenderedActor {
+            out.push(ActorSample {
                 tag: "SUBJ".into(),
                 citizen_id: PLAYER_PED_ID,
                 is_player: true,
-                color: PLAYER_ACCENT,
-                world_pos: Vec3::new(ppos[0] as f32, wy, ppos[2] as f32),
                 heading: pyaw,
-                scale: 1.02,
-                pose,
                 facial,
                 held_prop: HeldPropKind::None,
-                umbrella_open: 0.0,
-                bag_swing_world: Vec3::ZERO,
-                torso_fwd_world: torso_fwd,
-                head_fwd_world: head_fwd,
-                eye_gaze_world: eye_gaze,
                 telemetry: tel,
                 reaction: NpcReactionKind::None,
                 social_state: SocialState::None,
-                is_smoking: false,
-                smoke_phase: 0.0,
                 is_dialing_911: false,
-                dial_911_phase: 0.0,
                 is_filming: false,
-                fear_level: 0.0,
             });
         }
 
@@ -574,13 +515,13 @@ impl RigBank {
 
 // ------------------------------------------------------------------ S1: Pre-Contact Sprint Anticipation
 
-fn run_s1_sprint_anticipation(candidate: bool, header_label: &str) -> ScenarioRunOutput {
+fn run_s1_sprint_anticipation(candidate: bool) -> ScenarioMetrics {
     let world = SandboxWorld::build(0.015);
     let mut sim = world.make_life_sim(101);
     configure_life_sim_candidate(&mut sim, candidate);
     let fleet = Fleet::default();
 
-    // 3 diverse pedestrians walking along north sidewalk (z ~ -5.2), framed cleanly across full 2.5 s
+    // Three pedestrians walk along the north sidewalk over 2.5 s.
     let specs = [
         (0u32, [36.2, NORTH_SIDEWALK_Z + 0.15], std::f64::consts::FRAC_PI_2, 1.24,
             Personality { sociability: 0.65, patience: 0.80, volatility: 0.15, punctuality: 0.55 },
@@ -593,16 +534,13 @@ fn run_s1_sprint_anticipation(candidate: bool, header_label: &str) -> ScenarioRu
             HeldPropKind::Phone, "P3"),
     ];
     let mut tags = HashMap::new();
-    let mut legend = Vec::new();
-    for (i, &(cid, pos, yaw, spd, pers, prop, label)) in specs.iter().enumerate() {
+    for &(cid, pos, yaw, spd, pers, prop, label) in &specs {
         let cit = make_citizen(&world, cid, pos, yaw, spd, pers, prop, Occupation::OfficeWorker);
         sim.add_citizen(cit);
         sim.pin_citizen(cid);
         sim.dispatch_citizen_to(&world.network, cid, world.market_place);
-        tags.insert(cid, (label.to_string(), CITIZEN_PALETTE[i]));
-        legend.push((label.to_string(), CITIZEN_PALETTE[i]));
+        tags.insert(cid, label.to_string());
     }
-    legend.push(("SUBJ".into(), PLAYER_ACCENT));
 
     // Scripted player sprints westward toward the 3 pedestrians and brakes 0.8 m short!
     let mut px = 45.2f64;
@@ -612,7 +550,7 @@ fn run_s1_sprint_anticipation(candidate: bool, header_label: &str) -> ScenarioRu
     let mut pgait = 0.0f32;
     let mut rigs = RigBank::new();
 
-    let mut frames = Vec::with_capacity(10);
+    let mut sample_windows = 0;
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut pre_contact_alert_frames = 0u32;
     let mut max_alert_weight = 0.0f32;
@@ -689,8 +627,8 @@ fn run_s1_sprint_anticipation(candidate: bool, header_label: &str) -> ScenarioRu
             }
         }
 
-        // Capture 10 frames at 0.25 s intervals (step = 0, 15, 30, ..., 135)
-        if step % 15 == 0 && frames.len() < 10 {
+        // Sample 10 ticks at 0.25 s intervals (step = 0, 15, 30, ..., 135)
+        if step % 15 == 0 && sample_windows < 10 {
             for a in &actors {
                 if !a.is_player {
                     *reaction_counts
@@ -698,21 +636,7 @@ fn run_s1_sprint_anticipation(candidate: bool, header_label: &str) -> ScenarioRu
                         .or_default() += 1;
                 }
             }
-            let min_x = sim.citizens.iter().map(|c| c.pos[0]).fold(px, f64::min) as f32;
-            let max_x = sim.citizens.iter().map(|c| c.pos[0]).fold(px, f64::max) as f32;
-            let cx = 0.5 * (min_x + max_x);
-            let span = (max_x - min_x).clamp(5.0, 12.5);
-            let cy = world.ground_height_m(f64::from(cx), NORTH_SIDEWALK_Z) as f32;
-            frames.push(FrameScene {
-                time_s: t as f32,
-                camera_eye: Vec3::new(cx + 0.25, cy + 3.25 + (span - 5.0).max(0.0) * 0.14, (NORTH_SIDEWALK_Z as f32) + span * 1.32 + 3.4),
-                camera_target: Vec3::new(cx, cy + 0.95, NORTH_SIDEWALK_Z as f32),
-                fov_y_deg: 46.0,
-                rain_intensity: 0.0,
-                actors,
-                cars: Vec::new(),
-                props: Vec::new(),
-            });
+            sample_windows += 1;
         }
     }
 
@@ -730,24 +654,20 @@ fn run_s1_sprint_anticipation(candidate: bool, header_label: &str) -> ScenarioRu
         if lead_samples > 0 { head_lead_sum / lead_samples as f32 } else { 0.0 },
     );
 
-    let image = render_contact_sheet_1920x1080(&world, header_label, &frames, &legend);
-    ScenarioRunOutput {
-        image,
-        telemetry: ScenarioMetrics {
-            scenario_id: 1,
-            title: scenario_short_name(1).into(),
-            duration_s: 2.5,
-            frames_captured: frames.len(),
-            biomech: rigs.finish_biomech(),
-            metrics,
-            reaction_counts,
-        },
+    ScenarioMetrics {
+        scenario_id: 1,
+        title: scenario_short_name(1).into(),
+        duration_s: 2.5,
+        sample_windows,
+        biomech: rigs.finish_biomech(),
+        metrics,
+        reaction_counts,
     }
 }
 
 // ------------------------------------------------------------------ S2: 5-Bystander Street Incident
 
-fn run_s2_five_bystander_incident(candidate: bool, header_label: &str) -> ScenarioRunOutput {
+fn run_s2_five_bystander_incident(candidate: bool) -> ScenarioMetrics {
     let world = SandboxWorld::build(0.0);
     let mut sim = world.make_life_sim(202);
     configure_life_sim_candidate(&mut sim, candidate);
@@ -757,7 +677,7 @@ fn run_s2_five_bystander_incident(candidate: bool, header_label: &str) -> Scenar
     let car_pos = [47.2, -2.55];
     let car_heading = std::f64::consts::FRAC_PI_2;
 
-    // 5 diverse personalities in frame simultaneously around the curb bay
+    // Five distinct personalities near the curb bay.
     let specs = [
         (0u32, [45.0, -4.5], 1.1, 1.30, Personality { sociability: 0.30, patience: 0.12, volatility: 0.92, punctuality: 0.45 }, HeldPropKind::None, "P1"),
         (1u32, [49.4, -4.6], -1.2, 1.34, Personality { sociability: 0.40, patience: 0.85, volatility: 0.08, punctuality: 0.60 }, HeldPropKind::GroceryBag, "P2"),
@@ -766,7 +686,6 @@ fn run_s2_five_bystander_incident(candidate: bool, header_label: &str) -> Scenar
         (4u32, [47.3, -6.4], 0.0, 1.24, Personality { sociability: 0.72, patience: 0.55, volatility: 0.58, punctuality: 0.50 }, HeldPropKind::CoffeeCup, "P5"),
     ];
     let mut tags = HashMap::new();
-    let mut legend = Vec::new();
     for (i, &(cid, pos, yaw, spd, pers, prop, label)) in specs.iter().enumerate() {
         let mut cit = make_citizen(&world, cid, pos, yaw, spd, pers, prop, Occupation::OfficeWorker);
         if cid == 0 {
@@ -776,19 +695,15 @@ fn run_s2_five_bystander_incident(candidate: bool, header_label: &str) -> Scenar
         sim.pin_citizen(cid);
         let dest = if i % 2 == 0 { world.market_place } else { world.home_places[0] };
         sim.dispatch_citizen_to(&world.network, cid, dest);
-        tags.insert(cid, (label.to_string(), CITIZEN_PALETTE[i]));
-        legend.push((label.to_string(), CITIZEN_PALETTE[i]));
+        tags.insert(cid, label.to_string());
     }
-    legend.push(("SUBJ".into(), PLAYER_ACCENT));
 
     let mut px = 45.6f64;
     let mut pz = -3.6f64;
     let mut pyaw = 0.0f64;
     let mut pgait = 0.0f32;
-    let mut car_stolen = false;
     let mut rigs = RigBank::new();
 
-    let mut frames = Vec::with_capacity(10);
     let mut peak_reactions: HashMap<u32, String> = HashMap::new();
     let mut gaze_spread_sum = 0.0f32;
     let mut gaze_spread_n = 0u32;
@@ -814,7 +729,6 @@ fn run_s2_five_bystander_incident(candidate: bool, header_label: &str) -> Scenar
             sim.bump_walker(p1_wid, ppos, 4.8, t);
             sim.player_honk(ppos, t);
             sim.steal_vehicle(car_id, ppos, t);
-            car_stolen = true;
         } else {
             px += pspeed * DT * 0.55;
             pyaw = std::f64::consts::FRAC_PI_2;
@@ -864,35 +778,6 @@ fn run_s2_five_bystander_incident(candidate: bool, header_label: &str) -> Scenar
             }
         }
 
-        // Capture 10 frames across 3.6 s (step = 0, 24, 48, ..., 216)
-        if step % 24 == 0 && frames.len() < 10 {
-            let mut cars = Vec::new();
-            let car_x = if car_stolen {
-                car_pos[0] as f32 + ((t - 0.4).max(0.0) as f32 * 2.2)
-            } else {
-                car_pos[0] as f32
-            };
-            cars.push(SceneCar {
-                pos: Vec3::new(car_x, 0.0, car_pos[1] as f32),
-                heading: car_heading as f32,
-                len: 4.5,
-                wid: 1.9,
-                color: [0.30, 0.37, 0.48],
-                door_open: if car_stolen && t < 1.2 { 0.8 } else { 0.0 },
-                horn_ring: step == 24,
-                ..SceneCar::default()
-            });
-            frames.push(FrameScene {
-                time_s: t as f32,
-                camera_eye: Vec3::new(47.4, 4.4, 5.4),
-                camera_target: Vec3::new(47.4, 1.0, -4.6),
-                fov_y_deg: 46.0,
-                rain_intensity: 0.0,
-                actors,
-                cars,
-                props: Vec::new(),
-            });
-        }
     }
 
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -910,24 +795,20 @@ fn run_s2_five_bystander_incident(candidate: bool, header_label: &str) -> Scenar
         if gaze_spread_n > 0 { gaze_spread_sum / gaze_spread_n as f32 } else { 0.0 },
     );
 
-    let image = render_contact_sheet_1920x1080(&world, header_label, &frames, &legend);
-    ScenarioRunOutput {
-        image,
-        telemetry: ScenarioMetrics {
-            scenario_id: 2,
-            title: scenario_short_name(2).into(),
-            duration_s: 3.6,
-            frames_captured: frames.len(),
-            biomech: rigs.finish_biomech(),
-            metrics,
-            reaction_counts,
-        },
+    ScenarioMetrics {
+        scenario_id: 2,
+        title: scenario_short_name(2).into(),
+        duration_s: 3.6,
+        sample_windows: 0,
+        biomech: rigs.finish_biomech(),
+        metrics,
+        reaction_counts,
     }
 }
 
 // ------------------------------------------------------------------ S3: Persistent Memory Return (2 Min Later)
 
-fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutput {
+fn run_s3_memory_return(candidate: bool) -> ScenarioMetrics {
     let world = SandboxWorld::build(0.0);
     let mut sim = world.make_life_sim(303);
     configure_life_sim_candidate(&mut sim, candidate);
@@ -949,13 +830,8 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
     sim.pin_citizen(1);
 
     let mut tags = HashMap::new();
-    tags.insert(0u32, ("P1".into(), CITIZEN_PALETTE[0]));
-    tags.insert(1u32, ("P2".into(), CITIZEN_PALETTE[1]));
-    let legend = vec![
-        ("P1 (BUMPED @ T=1S)".into(), CITIZEN_PALETTE[0]),
-        ("P2 (WAVED @ T=2.5S)".into(), CITIZEN_PALETTE[1]),
-        ("SUBJ".into(), PLAYER_ACCENT),
-    ];
+    tags.insert(0u32, "P1".into());
+    tags.insert(1u32, "P2".into());
 
     // Keep P1 & P2 actively walking/materialized outdoors on the north sidewalk (never entering Bay Market interior!)
     sim.enable_supermarket = false;
@@ -1000,7 +876,6 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
     }
 
     // Re-place P1 and P2 cleanly outdoors on gentle sidewalk strolls at x = 43.2 and x = 46.8
-    // so BOTH P1 (previously bumped) and P2 (previously warmly greeted) stay framed side-by-side
     // throughout the entire 4.5 s second encounter while preserving all emotions, relationship
     // graph edges, and episodic memories!
     let reset_leg = CitizenLeg::InsidePortal {
@@ -1029,7 +904,7 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
     // Phase 3 (124.0..128.5 s): player returns walking at natural calm speed (1.45 m/s <= 2.2 m/s)
     // right past P2 (warmly greeted) then P1 (previously bumped)!
     let mut rigs = RigBank::new();
-    let mut frames = Vec::with_capacity(10);
+    let mut sample_windows = 0;
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
     let pz = NORTH_SIDEWALK_Z + 0.55;
     let pspeed = 1.45f64;
@@ -1094,9 +969,8 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
         }
         samples += 1;
 
-        // Capture 10 frames across 4.5 s return walk (0.50 s interval = every 30 steps)
-        // Dynamically frame the bounding span of P1, P2, and SUBJ so zero panels ever lose the actors!
-        if step % 30 == 0 && frames.len() < 10 {
+        // Sample 10 ticks across 4.5 s return walk (0.50 s interval = every 30 steps)
+        if step % 30 == 0 && sample_windows < 10 {
             for a in &actors {
                 if !a.is_player {
                     *reaction_counts
@@ -1104,21 +978,7 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
                         .or_default() += 1;
                 }
             }
-            let min_x = sim.citizens[0].pos[0].min(sim.citizens[1].pos[0]).min(px) as f32;
-            let max_x = sim.citizens[0].pos[0].max(sim.citizens[1].pos[0]).max(px) as f32;
-            let mid_x = 0.5 * (min_x + max_x);
-            let span = (max_x - min_x).clamp(5.2, 13.5);
-            let cam_z = (NORTH_SIDEWALK_Z as f32) + span * 1.15 + 3.0;
-            frames.push(FrameScene {
-                time_s: t as f32,
-                camera_eye: Vec3::new(mid_x + 0.15, 3.0 + (span - 5.0).max(0.0) * 0.16, cam_z),
-                camera_target: Vec3::new(mid_x, 1.0, NORTH_SIDEWALK_Z as f32),
-                fov_y_deg: 46.0,
-                rain_intensity: 0.0,
-                actors,
-                cars: Vec::new(),
-                props: Vec::new(),
-            });
+            sample_windows += 1;
         }
     }
 
@@ -1136,24 +996,20 @@ fn run_s3_memory_return(candidate: bool, header_label: &str) -> ScenarioRunOutpu
     metrics.insert("p1_min_clearance_m".into(), p1_min_d);
     metrics.insert("p2_min_clearance_m".into(), p2_min_d);
 
-    let image = render_contact_sheet_1920x1080(&world, header_label, &frames, &legend);
-    ScenarioRunOutput {
-        image,
-        telemetry: ScenarioMetrics {
-            scenario_id: 3,
-            title: scenario_short_name(3).into(),
-            duration_s: 128.5,
-            frames_captured: frames.len(),
-            biomech: rigs.finish_biomech(),
-            metrics,
-            reaction_counts,
-        },
+    ScenarioMetrics {
+        scenario_id: 3,
+        title: scenario_short_name(3).into(),
+        duration_s: 128.5,
+        sample_windows,
+        biomech: rigs.finish_biomech(),
+        metrics,
+        reaction_counts,
     }
 }
 
 // ------------------------------------------------------------------ S4: Rain Onset + Shelter Replan & Posture
 
-fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput {
+fn run_s4_rain_shelter(candidate: bool) -> ScenarioMetrics {
     let world = SandboxWorld::build(0.0);
     let mut sim = world.make_life_sim(404);
     configure_life_sim_candidate(&mut sim, candidate);
@@ -1167,10 +1023,8 @@ fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput
         (3u32, [49.5, SOUTH_SIDEWALK_Z - 0.3], world.park_place, HeldPropKind::GroceryBag, "P4"),
     ];
     let mut tags = HashMap::new();
-    let mut legend = Vec::new();
-    let mut trails: Vec<TopDownTrail> = Vec::new();
 
-    for (i, &(cid, pos, dest, prop, label)) in specs.iter().enumerate() {
+    for &(cid, pos, dest, prop, label) in &specs {
         let pers = Personality::for_citizen(cid + 20, 404);
         let cit = make_citizen(&world, cid, pos, std::f64::consts::FRAC_PI_2, 1.25, pers, prop, Occupation::OfficeWorker);
         sim.add_citizen(cit);
@@ -1178,17 +1032,11 @@ fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput
         // 1 of 4 citizens (P3) carries an umbrella; P1, P2, P4 are caught without umbrellas -> shelter detours!
         sim.set_citizen_umbrella(cid, cid == 2);
         sim.dispatch_citizen_to(&world.network, cid, dest);
-        tags.insert(cid, (label.to_string(), CITIZEN_PALETTE[i]));
-        legend.push((label.to_string(), CITIZEN_PALETTE[i]));
-        trails.push(TopDownTrail {
-            tag: label.to_string(),
-            color: CITIZEN_PALETTE[i],
-            points_xz: Vec::new(),
-        });
+        tags.insert(cid, label.to_string());
     }
 
     let mut rigs = RigBank::new();
-    let mut frames = Vec::with_capacity(10);
+    let mut sample_windows = 0;
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     let mut pre_rain_speed_sum = 0.0f32;
@@ -1216,14 +1064,6 @@ fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput
         }
         let actors = rigs.step_actors(&world, &buf, candidate, t, DT as f32, None, &tags, step > 2);
 
-        if step % 6 == 0 {
-            for (i, c) in sim.citizens.iter().enumerate() {
-                if let Some(tr) = trails.get_mut(i) {
-                    tr.points_xz.push(([c.pos[0] as f32, c.pos[1] as f32], raining));
-                }
-            }
-        }
-        // Match umbrella telemetry strictly to actually rendered `actors` holding umbrellas
         let umb_now = actors.iter().filter(|a| a.held_prop == HeldPropKind::Umbrella).count();
         for (i, r) in buf.npc_rich.iter().enumerate() {
             if let Some(c) = sim.citizens.get(i) {
@@ -1242,23 +1082,14 @@ fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput
         }
         umbrellas_max = umbrellas_max.max(umb_now);
 
-        // Capture 10 frames across 5.4 s (0.60 s interval = every 36 steps)
-        if step % 36 == 0 && frames.len() < 10 {
+        // Sample 10 ticks across 5.4 s (0.60 s interval = every 36 steps)
+        if step % 36 == 0 && sample_windows < 10 {
             for a in &actors {
                 *reaction_counts
                     .entry(reaction_label(a.reaction, a.social_state).to_string())
                     .or_default() += 1;
             }
-            frames.push(FrameScene {
-                time_s: t as f32,
-                camera_eye: Vec3::new(26.0, 5.8, 10.6),
-                camera_target: Vec3::new(43.5, 0.9, -0.5),
-                fov_y_deg: 46.0,
-                rain_intensity: sim.rain_intensity,
-                actors,
-                cars: Vec::new(),
-                props: Vec::new(),
-            });
+            sample_windows += 1;
         }
     }
 
@@ -1271,24 +1102,20 @@ fn run_s4_rain_shelter(candidate: bool, header_label: &str) -> ScenarioRunOutput
     metrics.insert("max_rain_wetness".into(), max_rain_wetness);
     metrics.insert("dialogue_events_emitted".into(), rigs.dialogue.events_seen as f32);
 
-    let image = render_s4_rain_sheet_1920x1080(&world, header_label, &frames, &trails, &legend);
-    ScenarioRunOutput {
-        image,
-        telemetry: ScenarioMetrics {
-            scenario_id: 4,
-            title: scenario_short_name(4).into(),
-            duration_s: 6.0,
-            frames_captured: frames.len(),
-            biomech: rigs.finish_biomech(),
-            metrics,
-            reaction_counts,
-        },
+    ScenarioMetrics {
+        scenario_id: 4,
+        title: scenario_short_name(4).into(),
+        duration_s: 6.0,
+        sample_windows,
+        biomech: rigs.finish_biomech(),
+        metrics,
+        reaction_counts,
     }
 }
 
 // ------------------------------------------------------------------ S5: Tailing Vigilance & Sharp 180-Deg Turn
 
-fn run_s5_tailing_turn(candidate: bool, header_label: &str) -> ScenarioRunOutput {
+fn run_s5_tailing_turn(candidate: bool) -> ScenarioMetrics {
     // 5.5% San Francisco uphill grade + 15 cm raised curb!
     let world = SandboxWorld::build(0.055);
     let mut sim = world.make_life_sim(505);
@@ -1316,14 +1143,10 @@ fn run_s5_tailing_turn(candidate: bool, header_label: &str) -> ScenarioRunOutput
     sim.dispatch_citizen_to(&world.network, 0, world.market_place);
 
     let mut tags = HashMap::new();
-    tags.insert(0u32, ("P1".into(), CITIZEN_PALETTE[0]));
-    let legend = vec![
-        ("P1 (TAILED WALKER)".into(), CITIZEN_PALETTE[0]),
-        ("SUBJ (TAILING)".into(), PLAYER_ACCENT),
-    ];
+    tags.insert(0u32, "P1".into());
 
     let mut rigs = RigBank::new();
-    let mut frames = Vec::with_capacity(10);
+    let mut sample_windows = 0;
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut peak_glance_back = 0.0f32;
     let mut min_yaw_deg = f32::INFINITY;
@@ -1346,7 +1169,7 @@ fn run_s5_tailing_turn(candidate: bool, header_label: &str) -> ScenarioRunOutput
             let tz = wpos[1] + 0.12;
             (tx, tz, std::f64::consts::FRAC_PI_2, wspeed.max(1.2))
         } else if t < 10.7 {
-            // Dart past on the building/north side and step in front of P1 (never blocking camera!)
+            // Pass on the building side and step in front of P1.
             let u = (t - 10.0) / 0.7;
             let tx = wpos[0] - 1.85 + u * 2.95;
             let tz = wpos[1] - 0.85 * (u * std::f64::consts::PI).sin();
@@ -1388,7 +1211,7 @@ fn run_s5_tailing_turn(candidate: bool, header_label: &str) -> ScenarioRunOutput
         }];
         sim.step_with_world(&world.network, &fleet, wpos, 15.0, t, DT, &[], &p_obs, None);
 
-        // Only evaluate full 55-joint rig + telemetry during the close-up window (`t >= 8.0 s`) to keep CPU blazing fast!
+        // Start measuring full poses at 8 s, just before the scripted turn.
         if step >= 480 {
             let mut buf = AgentBuffer::default();
             sim.write_output(&mut buf, [0.0, 0.0]);
@@ -1412,25 +1235,15 @@ fn run_s5_tailing_turn(candidate: bool, header_label: &str) -> ScenarioRunOutput
                 max_yaw_deg = max_yaw_deg.max(ydeg);
             }
 
-            // Capture 10 close-up frames from t = 8.40 s to 12.00 s (0.40 s = 24 steps):
-            // Frames 1..5 capture pre-cut tailing vigilance & over-shoulder glance-backs (`8.40..10.00 s`),
-            // Frames 6..10 capture cut-off, sharp 180-deg slope pivot, and clean recovery (`10.40..12.00 s`).
-            if step >= 504 && (step - 504) % 24 == 0 && frames.len() < 10 {
+            // Sample 10 ticks from t = 8.40 s to 12.00 s (0.40 s = 24 steps):
+            // First five samples capture pre-cut tailing vigilance & over-shoulder glance-backs (`8.40..10.00 s`),
+            // Last five samples capture cut-off, sharp 180-deg slope pivot, and clean recovery (`10.40..12.00 s`).
+            if step >= 504 && (step - 504) % 24 == 0 && sample_windows < 10 {
                 if let Some(a) = actors.iter().find(|a| !a.is_player) {
                     *reaction_counts
                         .entry(reaction_label(a.reaction, a.social_state).to_string())
                         .or_default() += 1;
-                    let p = a.world_pos;
-                    frames.push(FrameScene {
-                        time_s: t as f32,
-                        camera_eye: Vec3::new(p.x - 1.25, p.y + 1.46, p.z + 2.85),
-                        camera_target: Vec3::new(p.x + 0.08, p.y + 0.96, p.z),
-                        fov_y_deg: 36.5,
-                        rain_intensity: 0.0,
-                        actors,
-                        cars: Vec::new(),
-                        props: Vec::new(),
-                    });
+                    sample_windows += 1;
                 }
             }
         }
@@ -1445,24 +1258,20 @@ fn run_s5_tailing_turn(candidate: bool, header_label: &str) -> ScenarioRunOutput
     metrics.insert("peak_glance_back".into(), peak_glance_back);
     metrics.insert("turn_yaw_span_deg".into(), yaw_span);
 
-    let image = render_contact_sheet_1920x1080(&world, header_label, &frames, &legend);
-    ScenarioRunOutput {
-        image,
-        telemetry: ScenarioMetrics {
-            scenario_id: 5,
-            title: scenario_short_name(5).into(),
-            duration_s: 12.25,
-            frames_captured: frames.len(),
-            biomech: rigs.finish_biomech(),
-            metrics,
-            reaction_counts,
-        },
+    ScenarioMetrics {
+        scenario_id: 5,
+        title: scenario_short_name(5).into(),
+        duration_s: 12.25,
+        sample_windows,
+        biomech: rigs.finish_biomech(),
+        metrics,
+        reaction_counts,
     }
 }
 
 // ------------------------------------------------------------------ S6: 100-Citizen Causality & Anti-Clone Cohort Lab
 
-fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
+fn run_s6_cohort_lab(candidate: bool) -> ScenarioMetrics {
     let world = SandboxWorld::build(0.0);
     let fleet = Fleet::default();
 
@@ -1698,7 +1507,6 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
     configure_life_sim_candidate(&mut wsim, candidate);
     let incident_xz = [48.0f32, -2.5f32];
     let car_id = RESIDENT_VEHICLE_ID_BASE + 99;
-    let mut start_xz = Vec::with_capacity(50);
 
     for i in 0..50usize {
         let ang = (i as f64) * std::f64::consts::TAU / 50.0;
@@ -1715,7 +1523,6 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
         wsim.pin_citizen(i as u32);
         let dest = if i % 2 == 0 { world.market_place } else { world.home_places[0] };
         wsim.dispatch_citizen_to(&world.network, i as u32, dest);
-        start_xz.push([x as f32, z as f32]);
     }
     let p_inc = [f64::from(incident_xz[0]), 0.15, f64::from(incident_xz[1])];
     update_player_kinematics_hook(&mut wsim, candidate, p_inc, [0.0, 0.0, 0.0], 0.0);
@@ -1731,70 +1538,12 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
     wsim.write_output(&mut wbuf, [0.0, 0.0]);
 
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut witness_trails = Vec::with_capacity(50);
     for i in 0..50usize {
         let rich = wbuf.npc_rich.iter().find(|r| r.citizen_id == i as u32);
         let lbl = rich.map_or("NeutralRoutine", |r| reaction_label(r.behavior.reaction, r.social_state));
         *reaction_counts.entry(lbl.to_string()).or_default() += 1;
-        let end = [wsim.citizens[i].pos[0] as f32, wsim.citizens[i].pos[1] as f32];
-        witness_trails.push((start_xz[i], end, reaction_color(lbl)));
     }
     let (distinct, entropy, max_share) = compute_entropy(&reaction_counts);
-
-    let mut bars_sorted: Vec<(String, usize, [u8; 3])> = reaction_counts
-        .iter()
-        .map(|(k, &v)| (k.clone(), v, reaction_color(k)))
-        .collect();
-    bars_sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-
-    let dash = S6DashboardData {
-        title: header_label.to_string(),
-        witness_trails,
-        incident_xz,
-        reaction_counts: bars_sorted,
-        shannon_entropy_bits: entropy,
-        distinct_reactions: distinct,
-        max_share_pct: max_share,
-        ablations: vec![
-            (
-                "VOLATILITY SWEEP (N=100)".into(),
-                "ESCALATION RATE [0..1]".into(),
-                vec![
-                    ("VOL 0.1".into(), vol_low, 1.0, [74, 184, 134]),
-                    ("VOL 0.5".into(), vol_mid, 1.0, [238, 184, 62]),
-                    ("VOL 0.9".into(), vol_high, 1.0, [232, 78, 72]),
-                ],
-            ),
-            (
-                "MEMORY RETURN (120S)".into(),
-                "GREETED +VALENCE & WARINESS [0..1]".into(),
-                vec![
-                    ("GRT VAL+".into(), mem_greeted_val.max(0.0), 1.0, [52, 222, 138]),
-                    ("GRT WARY".into(), mem_greeted, 1.0, [96, 182, 146]),
-                    ("STRANGER".into(), mem_stranger, 1.0, [96, 166, 226]),
-                    ("BUMPED".into(), mem_bumped, 1.0, [236, 114, 70]),
-                ],
-            ),
-            (
-                "RAIN ONSET A/B (N=100)".into(),
-                "SHELTER RATE & HUNCH [0..1]".into(),
-                vec![
-                    ("DRY RATE".into(), rain_clear_rate, 1.0, [132, 162, 186]),
-                    ("RAIN RATE".into(), rain_heavy_rate, 1.0, [72, 148, 236]),
-                    ("DRY HUNCH".into(), rain_clear_hunch, 1.0, [118, 134, 150]),
-                    ("RAIN HUNCH".into(), rain_heavy_hunch, 1.0, [148, 112, 232]),
-                ],
-            ),
-            (
-                "CLOSING SPEED PRE-CONTACT".into(),
-                "MEAN ALERT WEIGHT @ 1.4M [0..1]".into(),
-                vec![
-                    ("1.2 M/S".into(), close_calm, 1.0, [82, 198, 142]),
-                    ("5.5 M/S".into(), close_sprint, 1.0, [242, 152, 54]),
-                ],
-            ),
-        ],
-    };
 
     let mut metrics = BTreeMap::new();
     metrics.insert("vol_low_escalation_rate".into(), vol_low);
@@ -1806,6 +1555,7 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
     metrics.insert("memory_bumped_wariness".into(), mem_bumped);
     metrics.insert("rain_clear_shelter_rate".into(), rain_clear_rate);
     metrics.insert("rain_heavy_shelter_rate".into(), rain_heavy_rate);
+    metrics.insert("rain_clear_mean_hunch".into(), rain_clear_hunch);
     metrics.insert("rain_heavy_mean_hunch".into(), rain_heavy_hunch);
     metrics.insert("closing_calm_alert_weight".into(), close_calm);
     metrics.insert("closing_sprint_alert_weight".into(), close_sprint);
@@ -1813,37 +1563,31 @@ fn run_s6_cohort_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
     metrics.insert("witness_shannon_entropy_bits".into(), entropy);
     metrics.insert("witness_max_share_pct".into(), max_share);
 
-    let image = render_s6_dashboard_1600x1000(&dash);
-    ScenarioRunOutput {
-        image,
-        telemetry: ScenarioMetrics {
-            scenario_id: 6,
-            title: scenario_short_name(6).into(),
-            duration_s: 2.5,
-            frames_captured: 1,
-            biomech: BiomechSummary::default(),
-            metrics,
-            reaction_counts,
-        },
+    ScenarioMetrics {
+        scenario_id: 6,
+        title: scenario_short_name(6).into(),
+        duration_s: 2.5,
+        sample_windows: 0,
+        biomech: BiomechSummary::default(),
+        metrics,
+        reaction_counts,
     }
 }
 
-// ------------------------------------------------------------------ S7: Close-Up Spoken Conversation, Lip-Sync & Barge-In
+// ------------------------------------------------------------------ S7: Spoken Conversation, Lip-Sync & Barge-In
 
-fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> ScenarioRunOutput {
+fn run_s7_spoken_conversation_barge_in(candidate: bool) -> ScenarioMetrics {
     let world = SandboxWorld::build(0.0);
     let bind = canonical_bip_bind();
     let ground_fn = |x: f64, z: f64| world.ground_height_m(x, z);
 
     // Two citizens standing in an open 3/4 conversational two-shot outside Sunset Corner Cafe
-    // (`0.78 m` apart, angled 3/4 open toward the camera so BOTH faces, co-articulated mouths,
-    // eyes, brows, and gesturing hands remain large, centered, and unobstructed across all 10 panels!).
     let p1_xz = [45.61f64, NORTH_SIDEWALK_Z + 0.04];
     let p2_xz = [46.39f64, NORTH_SIDEWALK_Z + 0.04];
     let p1_y = ground_fn(p1_xz[0], p1_xz[1]) as f32;
     let p2_y = ground_fn(p2_xz[0], p2_xz[1]) as f32;
-    let p1_heading = 0.56f32;  // open 3/4 right-front stance toward P2 & camera
-    let p2_heading = -0.56f32; // open 3/4 left-front stance toward P1 & camera
+    let p1_heading = 0.56f32;
+    let p2_heading = -0.56f32;
 
     // Slight forward-of-partner eye aim keeps both faces in an ultra-readable 35–48 deg
     // cinematic 3/4 portrait angle so BOTH eyes, brows, and full mouth visemes read clearly!
@@ -1886,13 +1630,7 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
     let mut st_subj = AgentRigState::default();
     let mut rigs = RigBank::new();
 
-    let legend = vec![
-        ("P1 (SPEAKER A -> LISTENER)".into(), CITIZEN_PALETTE[0]),
-        ("P2 (LISTENER -> SPEAKER B)".into(), CITIZEN_PALETTE[1]),
-        ("SUBJ (BARGE-IN)".into(), PLAYER_ACCENT),
-    ];
-
-    let mut frames = Vec::with_capacity(10);
+    let mut sample_windows = 0;
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     // Quantitative lip-sync, conversational gesture, listener nod, and barge-in metrics
@@ -1915,15 +1653,13 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
 
     // Step real `eo-sim::DialogueDirector` across Turn 0 (P1 speaks, P2 nods) -> Turn 1
     // (P2 replies, P1 nods) -> mid-sentence `BargeInKind::CloseSprint` on P2!
-    // Capture 4 Turn-0 panels, 4 Turn-1 panels (dynamically locked to when Turn 1 starts!),
-    // and 2 barge-in panels so both speakers' visemes, conversational gestures, and listener
-    // nods read unmistakably across all 10 panels.
+    // Sample both speaking turns and the interruption at fixed offsets.
     let mut turn1_start_s: Option<f64> = None;
     let mut barge_t_s: f64 = 4.85;
-    let mut turn0_captures_done = 0usize;
-    let mut turn1_captures_done = 0usize;
-    let mut barge_captures_done = 0usize;
-    let turn0_capture_times = [0.25f64, 0.72, 1.20, 1.68];
+    let mut turn0_samples = 0usize;
+    let mut turn1_samples = 0usize;
+    let mut barge_samples = 0usize;
+    let turn0_sample_times = [0.25f64, 0.72, 1.20, 1.68];
     let mut total_sim_s = 6.2f32;
 
     eo_agents::npc_live_motion::set_enabled(candidate);
@@ -1936,16 +1672,15 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
         let barge_dt = (t - barge_t_s).max(0.0) as f32;
 
         // Scripted SUBJ sprint past south curb edge triggering mid-sentence barge-in at `barge_t_s`,
-        // braking cleanly to the left of P1 so neither citizen's face is occluded in panels 9–10!
-        let subj_visible = t >= barge_t_s - 0.33;
-        let subj_spd = if !subj_visible {
+        let subj_active = t >= barge_t_s - 0.33;
+        let subj_spd = if !subj_active {
             0.0
         } else if t < barge_t_s + 0.44 {
             4.8
         } else {
             (4.8 - (t - (barge_t_s + 0.44)) * 12.5).max(0.0)
         };
-        if subj_visible {
+        if subj_active {
             subj_x = (subj_x - subj_spd * DT).max(44.55);
             subj_gait = (subj_gait + subj_spd as f32 * 3.1 * DT as f32) % std::f32::consts::TAU;
         }
@@ -2268,12 +2003,12 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
             id: r2.walker_id,
         };
 
-        let (pose1, fac1, tf1, hf1, ef1, tel1) = if candidate {
+        let (pose1, fac1, _, _, _, tel1) = if candidate {
             step_pose_live_motion_with_action(&mut st_p1, &bind, &a1, Some(&r1), [0.0, 0.0], t, DT as f32, Some(conv1), None, false, Some(pers1.sociability), &ground_fn)
         } else {
             step_pose_baseline(&mut st_p1, &bind, &a1, Some(&r1), [0.0, 0.0], t, DT as f32, &ground_fn)
         };
-        let (pose2, fac2, tf2, hf2, ef2, tel2) = if candidate {
+        let (pose2, fac2, _, _, _, tel2) = if candidate {
             step_pose_live_motion_with_action(&mut st_p2, &bind, &a2, Some(&r2), [0.0, 0.0], t, DT as f32, Some(conv2), None, false, Some(pers2.sociability), &ground_fn)
         } else {
             step_pose_baseline(&mut st_p2, &bind, &a2, Some(&r2), [0.0, 0.0], t, DT as f32, &ground_fn)
@@ -2324,61 +2059,35 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
         }
 
         let mut actors = vec![
-            RenderedActor {
+            ActorSample {
                 tag: "P1".into(),
                 citizen_id: r1.citizen_id,
                 is_player: false,
-                color: CITIZEN_PALETTE[0],
-                world_pos: Vec3::new(p1_xz[0] as f32, p1_y, p1_xz[1] as f32),
                 heading: p1_heading,
-                scale: 1.0,
-                pose: pose1,
                 facial: fac1,
                 held_prop: HeldPropKind::None,
-                umbrella_open: 0.0,
-                bag_swing_world: Vec3::ZERO,
-                torso_fwd_world: tf1,
-                head_fwd_world: hf1,
-                eye_gaze_world: ef1,
                 telemetry: tel1,
                 reaction: r1.behavior.reaction,
                 social_state: r1.social_state,
-                is_smoking: false,
-                smoke_phase: 0.0,
                 is_dialing_911: false,
-                dial_911_phase: 0.0,
                 is_filming: false,
-                fear_level: 0.0,
             },
-            RenderedActor {
+            ActorSample {
                 tag: "P2".into(),
                 citizen_id: r2.citizen_id,
                 is_player: false,
-                color: CITIZEN_PALETTE[1],
-                world_pos: Vec3::new(p2_xz[0] as f32, p2_y, p2_xz[1] as f32),
                 heading: p2_heading,
-                scale: 1.0,
-                pose: pose2,
                 facial: fac2,
                 held_prop: HeldPropKind::None,
-                umbrella_open: 0.0,
-                bag_swing_world: Vec3::ZERO,
-                torso_fwd_world: tf2,
-                head_fwd_world: hf2,
-                eye_gaze_world: ef2,
                 telemetry: tel2,
                 reaction: r2.behavior.reaction,
                 social_state: r2.social_state,
-                is_smoking: false,
-                smoke_phase: 0.0,
                 is_dialing_911: false,
-                dial_911_phase: 0.0,
                 is_filming: false,
-                fear_level: 0.0,
             },
         ];
 
-        if subj_visible {
+        if subj_active {
             let p_inst = AgentInstance {
                 pos: [subj_x as f32, 0.0, subj_z as f32],
                 heading: -std::f32::consts::FRAC_PI_2,
@@ -2388,7 +2097,7 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
                 flags: 0,
                 id: PLAYER_PED_ID,
             };
-            let (pose_s, fac_s, tf_s, hf_s, ef_s, tel_s) = step_agent_pose_candidate(
+            let (_, fac_s, _, _, _, tel_s) = step_agent_pose_candidate(
                 &mut st_subj,
                 &bind,
                 &p_inst,
@@ -2399,46 +2108,33 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
                 candidate,
                 &ground_fn,
             );
-            actors.push(RenderedActor {
+            actors.push(ActorSample {
                 tag: "SUBJ".into(),
                 citizen_id: PLAYER_PED_ID,
                 is_player: true,
-                color: PLAYER_ACCENT,
-                world_pos: Vec3::new(subj_x as f32, subj_y, subj_z as f32),
                 heading: -std::f32::consts::FRAC_PI_2,
-                scale: 1.02,
-                pose: pose_s,
                 facial: fac_s,
                 held_prop: HeldPropKind::None,
-                umbrella_open: 0.0,
-                bag_swing_world: Vec3::ZERO,
-                torso_fwd_world: tf_s,
-                head_fwd_world: hf_s,
-                eye_gaze_world: ef_s,
                 telemetry: tel_s,
                 reaction: NpcReactionKind::None,
                 social_state: SocialState::None,
-                is_smoking: false,
-                smoke_phase: 0.0,
                 is_dialing_911: false,
-                dial_911_phase: 0.0,
                 is_filming: false,
-                fear_level: 0.0,
             });
         }
 
-        let should_capture = if turn0_captures_done < 4
-            && t >= turn0_capture_times[turn0_captures_done]
+        let should_sample = if turn0_samples < 4
+            && t >= turn0_sample_times[turn0_samples]
         {
-            turn0_captures_done += 1;
+            turn0_samples += 1;
             true
         } else if let Some(t1) = turn1_start_s {
             let t1_offsets = [0.22f64, 0.58, 0.96, 1.32];
-            if turn1_captures_done < 4 && t >= t1 + t1_offsets[turn1_captures_done] {
-                turn1_captures_done += 1;
+            if turn1_samples < 4 && t >= t1 + t1_offsets[turn1_samples] {
+                turn1_samples += 1;
                 true
-            } else if barge_captures_done < 2 && t >= barge_t_s + if barge_captures_done == 0 { 0.26 } else { 0.72 } {
-                barge_captures_done += 1;
+            } else if barge_samples < 2 && t >= barge_t_s + if barge_samples == 0 { 0.26 } else { 0.72 } {
+                barge_samples += 1;
                 true
             } else {
                 false
@@ -2447,7 +2143,7 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
             false
         };
 
-        if should_capture && frames.len() < 10 {
+        if should_sample && sample_windows < 10 {
             for a in &actors {
                 if !a.is_player {
                     *reaction_counts
@@ -2455,35 +2151,10 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
                         .or_default() += 1;
                 }
             }
-            let (cam_eye, cam_tgt, fov) = if !barge_active {
-                // Close-up conversational two-shot framing BOTH faces, mouths, eyes, brows,
-                // and gesturing hands with comfortable left/right margins (`half_w = 0.68 m` vs actors at `+-0.39 m`)!
-                (
-                    Vec3::new(46.00, p1_y + 1.44, (NORTH_SIDEWALK_Z as f32) + 2.65),
-                    Vec3::new(46.00, p1_y + 1.32, (NORTH_SIDEWALK_Z as f32) + 0.04),
-                    37.0,
-                )
-            } else {
-                // Smooth slight widen during barge-in so SUBJ + both startled faces & defensive arms read clearly!
-                (
-                    Vec3::new(45.75, p1_y + 1.54, (NORTH_SIDEWALK_Z as f32) + 3.65),
-                    Vec3::new(45.70, p1_y + 1.24, (NORTH_SIDEWALK_Z as f32) + 0.30),
-                    42.0,
-                )
-            };
-            frames.push(FrameScene {
-                time_s: t as f32,
-                camera_eye: cam_eye,
-                camera_target: cam_tgt,
-                fov_y_deg: fov,
-                rain_intensity: 0.0,
-                actors,
-                cars: Vec::new(),
-                props: Vec::new(),
-            });
+            sample_windows += 1;
             total_sim_s = t as f32;
         }
-        if frames.len() >= 10 && t >= barge_t_s + 0.85 {
+        if sample_windows >= 10 && t >= barge_t_s + 0.85 {
             total_sim_s = t as f32;
             break;
         }
@@ -2527,18 +2198,14 @@ fn run_s7_spoken_conversation_barge_in(candidate: bool, header_label: &str) -> S
     metrics.insert("dialogue_barge_in_interrupts".into(), lip_tracker.barge_in_interrupts as f32);
     metrics.insert("dialogue_max_turn_index".into(), lip_tracker.max_turn_index as f32);
 
-    let image = render_contact_sheet_1920x1080(&world, header_label, &frames, &legend);
-    ScenarioRunOutput {
-        image,
-        telemetry: ScenarioMetrics {
-            scenario_id: 7,
-            title: scenario_short_name(7).into(),
-            duration_s: total_sim_s,
-            frames_captured: frames.len(),
-            biomech: rigs.finish_biomech(),
-            metrics,
-            reaction_counts,
-        },
+    ScenarioMetrics {
+        scenario_id: 7,
+        title: scenario_short_name(7).into(),
+        duration_s: total_sim_s,
+        sample_windows,
+        biomech: rigs.finish_biomech(),
+        metrics,
+        reaction_counts,
     }
 }
 
@@ -2548,7 +2215,6 @@ struct ChoreoActorParams<'a> {
     cid: u32,
     tag: &'a str,
     is_player: bool,
-    color: [f32; 3],
     pos_xz: [f64; 2],
     heading: f32,
     speed: f32,
@@ -2558,12 +2224,8 @@ struct ChoreoActorParams<'a> {
     explicit_action: Option<ActionChoreography>,
     cart_push: bool,
     sociability: Option<f32>,
-    is_smoking: bool,
-    smoke_phase: f32,
     is_dialing_911: bool,
-    dial_911_phase: f32,
     is_filming: bool,
-    fear_level: f32,
     semantic_reaction: NpcReactionKind,
     semantic_social: SocialState,
 }
@@ -2579,7 +2241,7 @@ fn step_choreographed_actor(
     dt: f32,
     rigs: &mut RigBank,
     record_stats: bool,
-) -> RenderedActor {
+) -> ActorSample {
     let ground_fn = |x: f64, z: f64| world.ground_height_m(x, z);
     let inst = AgentInstance {
         pos: [p.pos_xz[0] as f32, 0.0, p.pos_xz[1] as f32],
@@ -2590,7 +2252,7 @@ fn step_choreographed_actor(
         flags: 0,
         id: if p.is_player { PLAYER_PED_ID } else { RESIDENT_WALKER_ID_BASE + p.cid },
     };
-    let (pose, facial, tf, hf, ef, tel) = if candidate {
+    let (_, facial, _, _, _, tel) = if candidate {
         step_pose_live_motion_with_action(
             state,
             bind,
@@ -2611,44 +2273,22 @@ fn step_choreographed_actor(
     if record_stats && !p.is_player {
         rigs.record_biomech(&tel);
     }
-    let wy = ground_fn(p.pos_xz[0], p.pos_xz[1]) as f32;
     let beh = p.rich.map(|r| r.behavior).unwrap_or_default();
-    let is_smoking = candidate && (p.is_smoking || beh.action_cue == NpcActionCue::SmokePuff);
-    let smoke_phase = if beh.smoke_phase > 0.0 { beh.smoke_phase } else { p.smoke_phase };
     let is_dialing_911 = candidate && (p.is_dialing_911 || beh.action_cue == NpcActionCue::Dial911);
-    let dial_911_phase = if beh.action_phase > 0.0 && beh.action_cue == NpcActionCue::Dial911 {
-        beh.action_phase
-    } else {
-        p.dial_911_phase
-    };
     let is_filming = candidate && (p.is_filming || beh.action_cue == NpcActionCue::FilmPhone);
-    let fear_level = if candidate { p.fear_level.max(beh.fear_terror) } else { 0.0 };
 
-    RenderedActor {
+    ActorSample {
         tag: p.tag.to_string(),
         citizen_id: p.cid,
         is_player: p.is_player,
-        color: p.color,
-        world_pos: Vec3::new(p.pos_xz[0] as f32, wy, p.pos_xz[1] as f32),
         heading: p.heading,
-        scale: if p.is_player { 1.02 } else { 1.0 },
-        pose,
         facial,
         held_prop: p.rich.map_or(HeldPropKind::None, |r| r.held_prop),
-        umbrella_open: state.umbrella_open,
-        bag_swing_world: state.bag_swing_world,
-        torso_fwd_world: tf,
-        head_fwd_world: hf,
-        eye_gaze_world: ef,
         telemetry: tel,
         reaction: if candidate { p.semantic_reaction } else { NpcReactionKind::None },
         social_state: if candidate { p.semantic_social } else { SocialState::None },
-        is_smoking,
-        smoke_phase,
         is_dialing_911,
-        dial_911_phase,
         is_filming,
-        fear_level,
     }
 }
 
@@ -2717,7 +2357,7 @@ fn make_rich_actor(
 // `CrimeDispatchOrder`), `DialogueDirector` (`ShoveEscalation` & `Witness911Call` lip-sync),
 // and production `eo_agents::npc_live_motion::ActionChoreography`!
 
-fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRunOutput {
+fn run_s8_shove_brawl_scatter(candidate: bool) -> ScenarioMetrics {
     let world = SandboxWorld::build(0.0);
     let bind = canonical_bip_bind();
     let fleet = Fleet::default();
@@ -2763,15 +2403,7 @@ fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRu
     let mut st_p4 = AgentRigState::default();
     let mut st_subj = AgentRigState::default();
 
-    let legend = vec![
-        ("P1 (SHOVED->BRAWL)".into(), CITIZEN_PALETTE[0]),
-        ("P2 (FILMING)".into(), CITIZEN_PALETTE[1]),
-        ("P3 (STEP BACK)".into(), CITIZEN_PALETTE[2]),
-        ("P4 (911 CALLER)".into(), CITIZEN_PALETTE[3]),
-        ("SUBJ".into(), PLAYER_ACCENT),
-    ];
-
-    let mut frames = Vec::with_capacity(10);
+    let mut sample_windows = 0;
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     let mut p1_x = 44.75f64;
@@ -2799,7 +2431,7 @@ fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRu
     let mut p3_max_clear = 0.0f32;
 
     eo_agents::npc_live_motion::set_enabled(candidate);
-    // 6.35 s at 60 Hz = 381 steps; capture 10 frames every 42 steps (`0.70 s` interval)
+    // 6.35 s at 60 Hz = 381 steps; sample 10 ticks every 42 steps (`0.70 s` interval)
     for step in 0..382usize {
         let t = step as f64 * DT;
         let tf = t as f32;
@@ -2844,7 +2476,7 @@ fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRu
         p1_x += p1_dx.clamp(-f64::from(p1_spd) * DT, f64::from(p1_spd) * DT);
         p1_gait = (p1_gait + p1_spd * 3.0 * DT as f32) % std::f32::consts::TAU;
 
-        // P3 steps cleanly away toward curb lip while remaining 100% inside right frame margin
+        // P3 steps away toward the curb.
         let (p3_tx, p3_tz) = if candidate && t >= 0.70 { (47.75, -4.25) } else { (47.05, NORTH_SIDEWALK_Z - 0.35) };
         let d3x = p3_tx - p3_x;
         let d3z = p3_tz - p3_z;
@@ -2982,11 +2614,11 @@ fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRu
             step_choreographed_actor(
                 &mut st_p1, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: p1_cid, tag: "P1", is_player: false, color: CITIZEN_PALETTE[0],
+                    cid: p1_cid, tag: "P1", is_player: false,
                     pos_xz: [p1_x, p1_z], heading: std::f32::consts::FRAC_PI_2, speed: p1_spd, gait: p1_gait,
                     rich: Some(&r1), conv: conv1, explicit_action: None, cart_push: false,
-                    sociability: Some(p1_pers.sociability), is_smoking: false, smoke_phase: 0.0,
-                    is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
+                    sociability: Some(p1_pers.sociability),
+                    is_dialing_911: false, is_filming: false,
                     semantic_reaction: r1.behavior.reaction, semantic_social: r1.social_state,
                 },
                 t, DT as f32, &mut rigs, record,
@@ -2994,11 +2626,11 @@ fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRu
             step_choreographed_actor(
                 &mut st_p2, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: p2_cid, tag: "P2", is_player: false, color: CITIZEN_PALETTE[1],
+                    cid: p2_cid, tag: "P2", is_player: false,
                     pos_xz: [44.05, NORTH_SIDEWALK_Z - 1.55], heading: 0.52, speed: 0.0, gait: 0.0,
                     rich: Some(&r2), conv: conv2, explicit_action: None, cart_push: false,
-                    sociability: Some(p2_pers.sociability), is_smoking: false, smoke_phase: 0.0,
-                    is_dialing_911: false, dial_911_phase: 0.0, is_filming: p2_filming, fear_level: 0.0,
+                    sociability: Some(p2_pers.sociability),
+                    is_dialing_911: false, is_filming: p2_filming,
                     semantic_reaction: if p2_filming { NpcReactionKind::PauseInspectOrFilm } else { r2.behavior.reaction },
                     semantic_social: r2.social_state,
                 },
@@ -3007,11 +2639,11 @@ fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRu
             step_choreographed_actor(
                 &mut st_p3, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: p3_cid, tag: "P3", is_player: false, color: CITIZEN_PALETTE[2],
+                    cid: p3_cid, tag: "P3", is_player: false,
                     pos_xz: [p3_x, p3_z], heading: p3_heading, speed: p3_spd, gait: p3_gait,
                     rich: Some(&r3), conv: conv3, explicit_action: None, cart_push: false,
-                    sociability: Some(p3_pers.sociability), is_smoking: false, smoke_phase: 0.0,
-                    is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
+                    sociability: Some(p3_pers.sociability),
+                    is_dialing_911: false, is_filming: false,
                     semantic_reaction: if candidate && t >= 0.70 { NpcReactionKind::CrossStreetAvoid } else { r3.behavior.reaction },
                     semantic_social: r3.social_state,
                 },
@@ -3020,11 +2652,11 @@ fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRu
             step_choreographed_actor(
                 &mut st_p4, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: p4_cid, tag: "P4", is_player: false, color: CITIZEN_PALETTE[3],
+                    cid: p4_cid, tag: "P4", is_player: false,
                     pos_xz: [p4_x, p4_z], heading: 0.92, speed: p4_spd, gait: p4_gait,
                     rich: Some(&r4), conv: conv4, explicit_action: None, cart_push: false,
-                    sociability: Some(p4_pers.sociability), is_smoking: false, smoke_phase: 0.0,
-                    is_dialing_911: p4_dialing, dial_911_phase: (tf - 3.10).max(0.0), is_filming: false, fear_level: 0.0,
+                    sociability: Some(p4_pers.sociability),
+                    is_dialing_911: p4_dialing, is_filming: false,
                     semantic_reaction: if p4_dialing { NpcReactionKind::WarySidestep } else { r4.behavior.reaction },
                     semantic_social: r4.social_state,
                 },
@@ -3033,18 +2665,18 @@ fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRu
             step_choreographed_actor(
                 &mut st_subj, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: PLAYER_PED_ID, tag: "SUBJ", is_player: true, color: PLAYER_ACCENT,
+                    cid: PLAYER_PED_ID, tag: "SUBJ", is_player: true,
                     pos_xz: [subj_x, subj_z], heading: -std::f32::consts::FRAC_PI_2, speed: subj_spd, gait: subj_gait,
                     rich: None, conv: None, explicit_action: subj_action, cart_push: false,
-                    sociability: None, is_smoking: false, smoke_phase: 0.0,
-                    is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
+                    sociability: None,
+                    is_dialing_911: false, is_filming: false,
                     semantic_reaction: NpcReactionKind::None, semantic_social: SocialState::None,
                 },
                 t, DT as f32, &mut rigs, false,
             ),
         ];
 
-        if step % 42 == 0 && frames.len() < 10 {
+        if step % 42 == 0 && sample_windows < 10 {
             for a in &actors {
                 if !a.is_player {
                     let lbl = if candidate && a.is_dialing_911 {
@@ -3057,16 +2689,7 @@ fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRu
                     *reaction_counts.entry(lbl.to_string()).or_default() += 1;
                 }
             }
-            frames.push(FrameScene {
-                time_s: tf,
-                camera_eye: Vec3::new(45.55, 3.45, 4.45),
-                camera_target: Vec3::new(45.55, 1.08, -5.35),
-                fov_y_deg: 47.0,
-                rain_intensity: 0.0,
-                actors,
-                cars: Vec::new(),
-                props: Vec::new(),
-            });
+            sample_windows += 1;
         }
     }
     eo_agents::npc_live_motion::set_enabled(false);
@@ -3098,46 +2721,33 @@ fn run_s8_shove_brawl_scatter(candidate: bool, header_label: &str) -> ScenarioRu
     metrics.insert("p1_peak_shove_pain".into(), p1_peak_shove_pain);
     metrics.insert("dialogue_events_emitted".into(), rigs.dialogue.events_seen as f32);
 
-    let image = render_contact_sheet_1920x1080(&world, header_label, &frames, &legend);
-    ScenarioRunOutput {
-        image,
-        telemetry: ScenarioMetrics {
-            scenario_id: 8,
-            title: scenario_short_name(8).into(),
-            duration_s: 6.3,
-            frames_captured: frames.len(),
-            biomech: rigs.finish_biomech(),
-            metrics,
-            reaction_counts,
-        },
+    ScenarioMetrics {
+        scenario_id: 8,
+        title: scenario_short_name(8).into(),
+        duration_s: 6.3,
+        sample_windows,
+        biomech: rigs.finish_biomech(),
+        metrics,
+        reaction_counts,
     }
 }
 
 // ------------------------------------------------------------------ S9: Occupied Carjacking & Bay Market Robbery + 911
 //
 // Live-wired directly to:
-//   - Frames 1..5: `LifeSim::player_attempt_carjack` + `CrimeDirector` (`CarjackOutcome::PullOutStruggle`,
+//   - First five samples: `LifeSim::player_attempt_carjack` + `CrimeDirector` (`CarjackOutcome::PullOutStruggle`,
 //     `CarjackStage::{PullOutStruggle, CurbTumble, PostEjectConfront}`, independent passenger bail,
 //     witness 911) + production `ActionChoreography`!
-//   - Frames 6..10: `LifeSim::player_rob_store` + `CrimeDirector` (`HandsUpComply`, `DuckBehindCounterAlarm`,
+//   - Last five samples: `LifeSim::player_rob_store` + `CrimeDirector` (`HandsUpComply`, `DuckBehindCounterAlarm`,
 //     `DropToFloorCover`, `BoltForExit`, `CovertDial911`, `AUDIO_EVENT_SILENT_ALARM`) +
 //     REAL `EmergencyDirector` (`CrimeDispatchOrder::dispatch_into` -> `KIND_POLICE` responder)!
 
-fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> ScenarioRunOutput {
+fn run_s9_carjacking_robbery_911(candidate: bool) -> ScenarioMetrics {
     let world = SandboxWorld::build(0.0);
     let bind = canonical_bip_bind();
     let mut rigs = RigBank::new();
 
-    let legend = vec![
-        ("P1 (DRIVER)".into(), CITIZEN_PALETTE[0]),
-        ("P2 (PASSENGER)".into(), CITIZEN_PALETTE[1]),
-        ("P3 (911 WITNESS)".into(), CITIZEN_PALETTE[2]),
-        ("P4 (CASHIER)".into(), CITIZEN_PALETTE[3]),
-        ("P5/P6 (SHOPPERS)".into(), CITIZEN_PALETTE[4]),
-        ("SUBJ".into(), PLAYER_ACCENT),
-    ];
-
-    let mut frames = Vec::with_capacity(10);
+    let mut sample_windows = 0;
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     let mut carjack_struggle_frames = 0u32;
@@ -3152,7 +2762,7 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
 
     eo_agents::npc_live_motion::set_enabled(candidate);
 
-    // ===== PART A (Frames 1..5, t = 0.00..4.40 s): REAL OCCUPIED CARJACKING =====
+    // ===== PART A (First five samples, t = 0.00..4.40 s): REAL OCCUPIED CARJACKING =====
     {
         let seed_a = 901u32;
         let mut sim_a = world.make_life_sim(seed_a);
@@ -3246,8 +2856,8 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
         let mut p2_gait = 0.0f32;
         let mut enc_id: Option<u32> = None;
 
-        // Capture 5 frames at steps 0 (0.00s), 66 (1.10s), 144 (2.40s), 204 (3.40s), 264 (4.40s)
-        let capture_steps_a = [0usize, 66, 144, 204, 264];
+        // Sample 5 ticks at steps 0 (0.00s), 66 (1.10s), 144 (2.40s), 204 (3.40s), 264 (4.40s)
+        let sample_steps_a = [0usize, 66, 144, 204, 264];
         for step in 0..=264usize {
             let t = step as f64 * DT;
             let tf = t as f32;
@@ -3315,26 +2925,6 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
             if vehicle_captured && t >= 3.30 {
                 car_x -= 3.8 * DT;
             }
-            let door_open = if !candidate {
-                0.0
-            } else {
-                match cj_stage {
-                    Some(CarjackStage::PullOutStruggle) => 0.94,
-                    Some(CarjackStage::CurbTumble) => 0.90,
-                    Some(CarjackStage::PostEjectConfront | CarjackStage::PostEjectCall911) if t < 3.60 => 0.35,
-                    _ => 0.0,
-                }
-            };
-            let pass_door_open = if !candidate {
-                0.0
-            } else if p2_bailed && t < 3.45 {
-                0.95
-            } else if p1_grappling {
-                0.50
-            } else {
-                0.0
-            };
-
             let subj_in_car = vehicle_captured && t >= 3.05;
             let (stx, stz) = if p1_grappling { (47.18, -1.12) } else { (46.85, -1.18) };
             let sdx = stx - subj_x;
@@ -3372,12 +2962,11 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
             actors.push(step_choreographed_actor(
                 &mut st_p3, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: wit_cid, tag: "P3", is_player: false, color: CITIZEN_PALETTE[2],
+                    cid: wit_cid, tag: "P3", is_player: false,
                     pos_xz: [44.2, NORTH_SIDEWALK_Z - 0.25], heading: 0.72, speed: 0.0, gait: 0.0,
                     rich: Some(&r3), conv: conv_p3,
                     explicit_action: None, cart_push: false, sociability: Some(0.65),
-                    is_smoking: false, smoke_phase: 0.0, is_dialing_911: p3_dialing, dial_911_phase: (tf - 1.50).max(0.0), is_filming: false, fear_level: 0.0,
-                    semantic_reaction: if p3_dialing { NpcReactionKind::WarySidestep } else { r3.behavior.reaction },
+                    is_filming: false, is_dialing_911: p3_dialing, semantic_reaction: if p3_dialing { NpcReactionKind::WarySidestep } else { r3.behavior.reaction },
                     semantic_social: r3.social_state,
                 },
                 t, DT as f32, &mut rigs, step > 4,
@@ -3413,12 +3002,11 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
                 let a_p1 = step_choreographed_actor(
                     &mut st_p1, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: drv_cid, tag: "P1", is_player: false, color: CITIZEN_PALETTE[0],
+                        cid: drv_cid, tag: "P1", is_player: false,
                         pos_xz: [p1_x, p1_z], heading: p1_h, speed: spd, gait: p1_gait,
                         rich: Some(&r1), conv: conv_p1,
                         explicit_action: p1_act_ov, cart_push: false, sociability: Some(drv_pers.sociability),
-                        is_smoking: false, smoke_phase: 0.0, is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
-                        semantic_reaction: NpcReactionKind::ConfrontOrFlee, semantic_social: SocialState::ConfrontThief,
+                        is_filming: false, is_dialing_911: false, semantic_reaction: NpcReactionKind::ConfrontOrFlee, semantic_social: SocialState::ConfrontThief,
                     },
                     t, DT as f32, &mut rigs, p1_active_steps > 4,
                 );
@@ -3448,12 +3036,11 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
                 let a_p2 = step_choreographed_actor(
                     &mut st_p2, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: pax_cid, tag: "P2", is_player: false, color: CITIZEN_PALETTE[1],
+                        cid: pax_cid, tag: "P2", is_player: false,
                         pos_xz: [p2_x, p2_z], heading: p2_h, speed: spd, gait: p2_gait,
                         rich: Some(&r2), conv: conv_p2,
                         explicit_action: None, cart_push: false, sociability: Some(0.5),
-                        is_smoking: false, smoke_phase: 0.0, is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.85,
-                        semantic_reaction: NpcReactionKind::ConfrontOrFlee, semantic_social: SocialState::PanicFlee,
+                        is_filming: false, is_dialing_911: false, semantic_reaction: NpcReactionKind::ConfrontOrFlee, semantic_social: SocialState::PanicFlee,
                     },
                     t, DT as f32, &mut rigs, p2_active_steps > 4,
                 );
@@ -3468,60 +3055,31 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
                 actors.push(step_choreographed_actor(
                     &mut st_subj, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: PLAYER_PED_ID, tag: "SUBJ", is_player: true, color: PLAYER_ACCENT,
+                        cid: PLAYER_PED_ID, tag: "SUBJ", is_player: true,
                         pos_xz: [subj_x, subj_z], heading: if p1_grappling { -1.85 } else { std::f32::consts::PI }, speed: subj_spd, gait: subj_gait,
                         rich: None, conv: None,
                         explicit_action: p1_grappling.then_some(ActionChoreography::CarDoorStruggle { phase: (tf * 1.4).fract() }),
-                        cart_push: false, sociability: None, is_smoking: false, smoke_phase: 0.0,
-                        is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
+                        cart_push: false, sociability: None,
+                        is_dialing_911: false, is_filming: false,
                         semantic_reaction: NpcReactionKind::None, semantic_social: SocialState::None,
                     },
                     t, DT as f32, &mut rigs, false,
                 ));
             }
 
-            if capture_steps_a.contains(&step) && frames.len() < 5 {
+            if sample_steps_a.contains(&step) && sample_windows < 5 {
                 for a in &actors {
                     if !a.is_player {
                         let lbl = if candidate && a.is_dialing_911 { "Dial911" } else { reaction_label(a.reaction, a.social_state) };
                         *reaction_counts.entry(lbl.to_string()).or_default() += 1;
                     }
                 }
-                let car = SceneCar {
-                    pos: Vec3::new(car_x as f32, 0.0, car_z as f32),
-                    heading: -std::f32::consts::FRAC_PI_2,
-                    len: 4.5,
-                    wid: 1.9,
-                    color: [0.30, 0.40, 0.54],
-                    door_open,
-                    passenger_door_open: pass_door_open,
-                    driver_seated: if subj_in_car {
-                        Some(PLAYER_ACCENT)
-                    } else if !p1_visible_outside {
-                        Some(CITIZEN_PALETTE[0])
-                    } else {
-                        None
-                    },
-                    passenger_seated: if !p2_bailed { Some(CITIZEN_PALETTE[1]) } else { None },
-                    headlights_on: true,
-                    horn_ring: candidate && step == 66,
-                    ..SceneCar::default()
-                };
-                frames.push(FrameScene {
-                    time_s: tf,
-                    camera_eye: Vec3::new(46.5, 4.15, 5.75),
-                    camera_target: Vec3::new(46.3, 1.00, -3.10),
-                    fov_y_deg: 46.5,
-                    rain_intensity: 0.0,
-                    actors,
-                    cars: vec![car],
-                    props: Vec::new(),
-                });
+                sample_windows += 1;
             }
         }
     }
 
-    // ===== PART B (Frames 6..10, t = 10.00..15.00 s): REAL BAY MARKET ROBBERY + EMERGENCY DIRECTOR =====
+    // ===== PART B (Last five samples, t = 10.00..15.00 s): REAL BAY MARKET ROBBERY + EMERGENCY DIRECTOR =====
     {
         let seed_b = 909u32;
         let mut bm = bay_market_layout(1.0, 0.15);
@@ -3619,11 +3177,10 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
         let mut subjb_x = 104.85f64;
         let mut subjb_z = -8.45f64;
         let mut subjb_gait = 0.0f32;
-        let mut cruiser_x = 113.0f64;
         let mut robbery_started_t = 10.10f64;
         let mut first_dispatch_t: Option<f64> = None;
 
-        // Capture 5 frames at steps 0 (10.00s), 75 (11.25s), 150 (12.50s), 225 (13.75s), 300 (15.00s)
+        // Sample 5 ticks at steps 0 (10.00s), 75 (11.25s), 150 (12.50s), 225 (13.75s), 300 (15.00s)
         for step in 0..=300usize {
             let t = 10.0 + step as f64 * DT;
             let tf = t as f32;
@@ -3672,13 +3229,9 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
                 witness_911_completed = 2.0;
             }
             let police_dispatched_now = candidate && (emergency.stats.units_dispatched >= 1 || police_units_dispatched >= 1);
-            if police_dispatched_now {
-                cruiser_x = (cruiser_x - 4.4 * DT).max(105.6);
-            }
 
             let hands_up = candidate && r4.behavior.action_cue == NpcActionCue::HandsUpSurrender;
             let duck_cover = candidate && r4.behavior.action_cue == NpcActionCue::CrouchCover;
-            let register_open = candidate && t >= 10.95;
             if hands_up {
                 cashier_hands_up_frames += 1;
             }
@@ -3742,12 +3295,11 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
             let a_p4 = step_choreographed_actor(
                 &mut st_p4, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: p4_cid, tag: "P4", is_player: false, color: CITIZEN_PALETTE[3],
+                    cid: p4_cid, tag: "P4", is_player: false,
                     pos_xz: [104.2, -10.55], heading: 0.0, speed: 0.0, gait: 0.0,
                     rich: Some(&r4), conv: rigs.dialogue.sample(p4_cid, t).map(|sv| ConversationStepInput { speech_viseme: Some(sv), in_conversation: true, ..Default::default() }),
                     explicit_action: None, cart_push: false, sociability: Some(p_comply.sociability),
-                    is_smoking: false, smoke_phase: 0.0, is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: r4.behavior.fear_terror,
-                    semantic_reaction: if duck_cover { NpcReactionKind::WarySidestep } else { NpcReactionKind::ConfrontOrFlee },
+                    is_filming: false, is_dialing_911: false, semantic_reaction: if duck_cover { NpcReactionKind::WarySidestep } else { NpcReactionKind::ConfrontOrFlee },
                     semantic_social: SocialState::BystanderLook,
                 },
                 t, DT as f32, &mut rigs, rec,
@@ -3757,11 +3309,11 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
             let a_p5 = step_choreographed_actor(
                 &mut st_p5, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: p5_cid, tag: "P5", is_player: false, color: CITIZEN_PALETTE[4],
+                    cid: p5_cid, tag: "P5", is_player: false,
                     pos_xz: [102.1, -9.45], heading: 0.75, speed: 0.0, gait: 0.0,
                     rich: Some(&r5), conv: None, explicit_action: None, cart_push: false,
-                    sociability: Some(0.35), is_smoking: false, smoke_phase: 0.0,
-                    is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: r5.behavior.fear_terror,
+                    sociability: Some(0.35),
+                    is_dialing_911: false, is_filming: false,
                     semantic_reaction: if p5_cover { NpcReactionKind::WarySidestep } else { NpcReactionKind::None },
                     semantic_social: SocialState::PanicFlee,
                 },
@@ -3772,11 +3324,11 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
             let a_p6 = step_choreographed_actor(
                 &mut st_p6, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: p6_cid, tag: "P6", is_player: false, color: CITIZEN_PALETTE[5],
+                    cid: p6_cid, tag: "P6", is_player: false,
                     pos_xz: [p6_x, p6_z], heading: p6_h, speed: p6_spd, gait: p6_gait,
                     rich: Some(&r6), conv: None, explicit_action: None, cart_push: false,
-                    sociability: Some(0.50), is_smoking: false, smoke_phase: 0.0,
-                    is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: r6.behavior.fear_terror,
+                    sociability: Some(0.50),
+                    is_dialing_911: false, is_filming: false,
                     semantic_reaction: if candidate { NpcReactionKind::CrossStreetAvoid } else { NpcReactionKind::None },
                     semantic_social: SocialState::PanicFlee,
                 },
@@ -3786,12 +3338,11 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
             let a_p3b = step_choreographed_actor(
                 &mut st_p3b, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: p3b_cid, tag: "P3", is_player: false, color: CITIZEN_PALETTE[2],
+                    cid: p3b_cid, tag: "P3", is_player: false,
                     pos_xz: [101.0, -7.85], heading: 1.05, speed: 0.0, gait: 0.0,
                     rich: Some(&r3b), conv: rigs.dialogue.sample(p3b_cid, t).map(|sv| ConversationStepInput { speech_viseme: Some(sv), in_conversation: true, ..Default::default() }),
                     explicit_action: None, cart_push: false, sociability: Some(0.72),
-                    is_smoking: false, smoke_phase: 0.0, is_dialing_911: p3b_dialing, dial_911_phase: (tf - 10.65).max(0.0), is_filming: false, fear_level: r3b.behavior.fear_terror,
-                    semantic_reaction: if p3b_dialing { NpcReactionKind::WarySidestep } else { NpcReactionKind::None },
+                    is_filming: false, is_dialing_911: p3b_dialing, semantic_reaction: if p3b_dialing { NpcReactionKind::WarySidestep } else { NpcReactionKind::None },
                     semantic_social: SocialState::BystanderLook,
                 },
                 t, DT as f32, &mut rigs, rec,
@@ -3800,19 +3351,19 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
             let a_subjb = step_choreographed_actor(
                 &mut st_subjb, &bind, &world, candidate,
                 &ChoreoActorParams {
-                    cid: PLAYER_PED_ID, tag: "SUBJ", is_player: true, color: PLAYER_ACCENT,
+                    cid: PLAYER_PED_ID, tag: "SUBJ", is_player: true,
                     pos_xz: [subjb_x, subjb_z], heading: subjb_h, speed: subjb_spd, gait: subjb_gait,
                     rich: None, conv: None,
                     explicit_action: (candidate && (10.35..13.20).contains(&t)).then_some(ActionChoreography::PushBack { phase: 0.65 }),
-                    cart_push: false, sociability: None, is_smoking: false, smoke_phase: 0.0,
-                    is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
+                    cart_push: false, sociability: None,
+                    is_dialing_911: false, is_filming: false,
                     semantic_reaction: NpcReactionKind::None, semantic_social: SocialState::None,
                 },
                 t, DT as f32, &mut rigs, false,
             );
 
             let actors = vec![a_p4, a_p5, a_p6, a_p3b, a_subjb];
-            if step % 75 == 0 && frames.len() < 10 {
+            if step % 75 == 0 && sample_windows < 10 {
                 for a in &actors {
                     if !a.is_player {
                         let lbl = if candidate && a.is_dialing_911 {
@@ -3831,56 +3382,7 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
                         *reaction_counts.entry(lbl.to_string()).or_default() += 1;
                     }
                 }
-                let props = vec![
-                    SceneProp::StoreShelving { pos: Vec3::new(100.8, 0.15, -12.15), heading: 0.0, length: 3.4 },
-                    SceneProp::StoreShelving { pos: Vec3::new(108.4, 0.15, -12.15), heading: 0.0, length: 3.2 },
-                    SceneProp::CheckoutCounter {
-                        pos: Vec3::new(104.4, 0.15, -9.60),
-                        heading: 0.0,
-                        register_open,
-                        alarm_flash: alarm_active,
-                    },
-                    SceneProp::ShoppingCart {
-                        pos: Vec3::new(109.4, 0.15, -8.85),
-                        heading: -0.45,
-                        has_belongings: false,
-                        accent: [0.20, 0.52, 0.34],
-                    },
-                ];
-                let mut cars = Vec::new();
-                if police_dispatched_now && frames.len() >= 8 {
-                    let has_unit = emergency.units.iter().any(|u| u.kind == KIND_POLICE);
-                    if has_unit || police_units_dispatched >= 1 {
-                        cars.push(SceneCar {
-                            pos: Vec3::new(cruiser_x as f32, 0.0, -2.55),
-                            heading: -std::f32::consts::FRAC_PI_2 + 0.24,
-                            len: 4.7,
-                            wid: 1.95,
-                            color: [0.12, 0.14, 0.18],
-                            door_open: if t >= 14.50 { 0.82 } else { 0.0 },
-                            driver_seated: Some([0.14, 0.22, 0.36]),
-                            is_police: true,
-                            lightbar_phase: tf * 2.6,
-                            headlights_on: true,
-                            ..SceneCar::default()
-                        });
-                    }
-                }
-                let (cam_eye, cam_tgt, fov) = if frames.len() < 8 {
-                    (Vec3::new(107.6, 3.55, -2.45), Vec3::new(103.8, 1.12, -9.55), 51.0)
-                } else {
-                    (Vec3::new(111.2, 4.60, 4.25), Vec3::new(105.0, 1.05, -6.20), 50.0)
-                };
-                frames.push(FrameScene {
-                    time_s: tf,
-                    camera_eye: cam_eye,
-                    camera_target: cam_tgt,
-                    fov_y_deg: fov,
-                    rain_intensity: 0.0,
-                    actors,
-                    cars,
-                    props,
-                });
+                sample_windows += 1;
             }
         }
     }
@@ -3900,45 +3402,32 @@ fn run_s9_carjacking_robbery_911(candidate: bool, header_label: &str) -> Scenari
     metrics.insert("peak_fear_eye_wide".into(), peak_fear_eye_wide);
     metrics.insert("dialogue_events_emitted".into(), rigs.dialogue.events_seen as f32);
 
-    let image = render_contact_sheet_1920x1080(&world, header_label, &frames, &legend);
-    ScenarioRunOutput {
-        image,
-        telemetry: ScenarioMetrics {
-            scenario_id: 9,
-            title: scenario_short_name(9).into(),
-            duration_s: 15.0,
-            frames_captured: frames.len(),
-            biomech: rigs.finish_biomech(),
-            metrics,
-            reaction_counts,
-        },
+    ScenarioMetrics {
+        scenario_id: 9,
+        title: scenario_short_name(9).into(),
+        duration_s: 15.0,
+        sample_windows,
+        biomech: rigs.finish_biomech(),
+        metrics,
+        reaction_counts,
     }
 }
 
 // ------------------------------------------------------------------ S10: Street Stories, Corner Hangout, Unhoused Routine & 100-Citizen Causality Lab
 //
 // Live-wired directly to:
-//   - Top row (5 3D scenes): REAL `eo_sim::stories::StoryDirector` (CornerHangout wall-lean/smoke,
+//   - Individual scenarios use `eo_sim::stories::StoryDirector` (CornerHangout wall-lean/smoke,
 //     UnhousedRoutine dry -> rain awning shelter, autonomous NpcFrictionAndBrawl zero-player!) +
 //     `DialogueDirector::emit_story_line` + production `ActionChoreography`!
-//   - Bottom row (5 causality charts): REAL `StoryDirector` (100-citizen story diversity) +
+//   - Cohort measurements use `StoryDirector` (100-citizen story diversity) +
 //     REAL `CrimeDirector` (100-citizen shove sweep 1->2->3, 60-trial carjack 3-way outcomes,
 //     60-decision robbery split, and live 911 dispatch latencies + completion %)!
 
-fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> ScenarioRunOutput {
+fn run_s10_earth_stories_causality_lab(candidate: bool) -> ScenarioMetrics {
     let world = SandboxWorld::build(0.0);
     let bind = canonical_bip_bind();
     let mut rigs = RigBank::new();
 
-    let legend = vec![
-        ("P1 (WALL LEAN)".into(), CITIZEN_PALETTE[0]),
-        ("P2 (SMOKER)".into(), CITIZEN_PALETTE[1]),
-        ("P3 (FRIEND)".into(), CITIZEN_PALETTE[2]),
-        ("P4 (UNHOUSED+CART)".into(), CITIZEN_PALETTE[3]),
-        ("P5/P6 (AUTON BUMP)".into(), CITIZEN_PALETTE[4]),
-    ];
-
-    let mut top_frames: Vec<(String, FrameScene)> = Vec::with_capacity(5);
     let mut reaction_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut stories_spawned_top = 0u32;
     let mut unhoused_sheltered_live = 0.0f32;
@@ -3946,7 +3435,7 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
 
     eo_agents::npc_live_motion::set_enabled(candidate);
 
-    // ===== TOP PANELS 1 & 2: REAL `StoryDirector` Corner Hangout, Wall-Lean & Smoking =====
+    // ===== BLOCK A: `StoryDirector` Corner Hangout, Wall-Lean & Smoking =====
     {
         let mut sdir = StoryDirector::new(1010, candidate);
         let mut ddir = DialogueDirector::new(1010);
@@ -4063,27 +3552,26 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
             r3.social_state = if candidate { SocialState::ChatTalk } else { SocialState::None };
 
             let rec = step > 4;
-            let actors = vec![
+            let _samples = [
                 step_choreographed_actor(
                     &mut st1, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: 1001, tag: "P1", is_player: false, color: CITIZEN_PALETTE[0],
+                        cid: 1001, tag: "P1", is_player: false,
                         pos_xz: [42.45, -7.20], heading: 0.48, speed: 0.0, gait: 0.0,
                         rich: Some(&r1), conv: Some(ConversationStepInput { listening_engagement: 0.85, listening_nod: if step > 100 { 0.6 } else { 0.0 }, in_conversation: true, ..Default::default() }),
                         explicit_action: Some(act1), cart_push: false, sociability: Some(0.88),
-                        is_smoking: false, smoke_phase: 0.0, is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
-                        semantic_reaction: NpcReactionKind::WarmGreet, semantic_social: SocialState::ChatListen,
+                        is_filming: false, is_dialing_911: false, semantic_reaction: NpcReactionKind::WarmGreet, semantic_social: SocialState::ChatListen,
                     },
                     t, DT as f32, &mut rigs, rec,
                 ),
                 step_choreographed_actor(
                     &mut st2, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: 1002, tag: "P2", is_player: false, color: CITIZEN_PALETTE[1],
+                        cid: 1002, tag: "P2", is_player: false,
                         pos_xz: [43.85, -6.55], heading: 0.15, speed: 0.0, gait: 0.0,
                         rich: Some(&r2), conv: None, explicit_action: Some(act2), cart_push: false,
-                        sociability: Some(0.82), is_smoking: true, smoke_phase,
-                        is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
+                        sociability: Some(0.82),
+                        is_dialing_911: false, is_filming: false,
                         semantic_reaction: NpcReactionKind::BriefNod, semantic_social: SocialState::ChatListen,
                     },
                     t, DT as f32, &mut rigs, rec,
@@ -4091,50 +3579,20 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
                 step_choreographed_actor(
                     &mut st3, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: 1003, tag: "P3", is_player: false, color: CITIZEN_PALETTE[2],
+                        cid: 1003, tag: "P3", is_player: false,
                         pos_xz: [44.95, -6.15], heading: -0.92, speed: 0.0, gait: 0.0,
                         rich: Some(&r3), conv: Some(ConversationStepInput { speech_viseme: sv3, in_conversation: true, ..Default::default() }),
                         explicit_action: None, cart_push: false, sociability: Some(0.90),
-                        is_smoking: false, smoke_phase: 0.0, is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
-                        semantic_reaction: NpcReactionKind::WarmGreet, semantic_social: SocialState::ChatTalk,
+                        is_filming: false, is_dialing_911: false, semantic_reaction: NpcReactionKind::WarmGreet, semantic_social: SocialState::ChatTalk,
                     },
                     t, DT as f32, &mut rigs, rec,
                 ),
             ];
-            if step == 78 {
-                top_frames.push((
-                    "CORNER HANGOUT: WALL LEAN + SMOKE PUFF".into(),
-                    FrameScene {
-                        time_s: tf,
-                        camera_eye: Vec3::new(43.8, 2.25, -1.25),
-                        camera_target: Vec3::new(43.75, 1.12, -6.55),
-                        fov_y_deg: 44.0,
-                        rain_intensity: 0.0,
-                        actors,
-                        cars: Vec::new(),
-                        props: Vec::new(),
-                    },
-                ));
-            } else if step == 148 {
-                top_frames.push((
-                    "CORNER HANGOUT: EXHALE WISPS + BANTER".into(),
-                    FrameScene {
-                        time_s: tf,
-                        camera_eye: Vec3::new(43.8, 2.25, -1.25),
-                        camera_target: Vec3::new(43.75, 1.12, -6.55),
-                        fov_y_deg: 44.0,
-                        rain_intensity: 0.0,
-                        actors,
-                        cars: Vec::new(),
-                        props: Vec::new(),
-                    },
-                ));
-            }
         }
         stories_spawned_top += sdir.stats().hangouts_spawned as u32;
     }
 
-    // ===== TOP PANELS 3 & 4: REAL `StoryDirector` Unhoused Routine + Rain Awning Shelter =====
+    // ===== BLOCK B: `StoryDirector` Unhoused Routine + Rain Awning Shelter =====
     {
         let mut sdir = StoryDirector::new(1011, candidate);
         let anchors = [StoryAnchor::new([48.2, -6.95], [0.0, 1.0], AnchorKind::Awning)];
@@ -4230,15 +3688,15 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
             }
 
             let rec = step > 4;
-            let actors = vec![
+            let _samples = [
                 step_choreographed_actor(
                     &mut st4, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: 1004, tag: "P4", is_player: false, color: CITIZEN_PALETTE[3],
+                        cid: 1004, tag: "P4", is_player: false,
                         pos_xz: [p4_x, p4_z], heading: p4_h, speed: p4_spd, gait: p4_gait,
                         rich: Some(&r4), conv: None, explicit_action: p4_act, cart_push,
-                        sociability: Some(0.45), is_smoking: false, smoke_phase: 0.0,
-                        is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
+                        sociability: Some(0.45),
+                        is_dialing_911: false, is_filming: false,
                         semantic_reaction: if seeking_shelter { NpcReactionKind::RainShelter } else { NpcReactionKind::BriefNod },
                         semantic_social: SocialState::None,
                     },
@@ -4247,61 +3705,21 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
                 step_choreographed_actor(
                     &mut st5, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: 1005, tag: "P5", is_player: false, color: CITIZEN_PALETTE[4],
+                        cid: 1005, tag: "P5", is_player: false,
                         pos_xz: [p5_x, -4.95], heading: -std::f32::consts::FRAC_PI_2, speed: p5_spd, gait: p5_gait,
                         rich: Some(&r5), conv: None, explicit_action: None, cart_push: false,
-                        sociability: Some(0.50), is_smoking: false, smoke_phase: 0.0,
-                        is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
+                        sociability: Some(0.50),
+                        is_dialing_911: false, is_filming: false,
                         semantic_reaction: if raining { NpcReactionKind::RainShelter } else { NpcReactionKind::BriefNod },
                         semantic_social: SocialState::None,
                     },
                     t, DT as f32, &mut rigs, rec,
                 ),
             ];
-            let cart_offset = if p4_spd > 0.20 {
-                Vec3::new(p4_h.sin() * 0.85, 0.0, p4_h.cos() * 0.85)
-            } else {
-                Vec3::new(0.82, 0.0, 0.22)
-            };
-            let cart = SceneProp::ShoppingCart {
-                pos: Vec3::new(p4_x as f32 + cart_offset.x, 0.15, p4_z as f32 + cart_offset.z),
-                heading: p4_h,
-                has_belongings: true,
-                accent: [0.76, 0.24, 0.22],
-            };
-            if step == 72 {
-                top_frames.push((
-                    "UNHOUSED ROUTINE + BELONGINGS CART".into(),
-                    FrameScene {
-                        time_s: tf,
-                        camera_eye: Vec3::new(50.8, 2.35, -1.20),
-                        camera_target: Vec3::new(50.6, 0.98, -5.45),
-                        fov_y_deg: 42.0,
-                        rain_intensity: 0.0,
-                        actors,
-                        cars: Vec::new(),
-                        props: vec![cart],
-                    },
-                ));
-            } else if step == 198 {
-                top_frames.push((
-                    "RAIN ONSET: AWNING SHELTER + CART".into(),
-                    FrameScene {
-                        time_s: tf,
-                        camera_eye: Vec3::new(48.8, 2.55, -1.10),
-                        camera_target: Vec3::new(48.6, 1.05, -6.40),
-                        fov_y_deg: 44.0,
-                        rain_intensity: rain_i,
-                        actors,
-                        cars: Vec::new(),
-                        props: vec![cart],
-                    },
-                ));
-            }
         }
     }
 
-    // ===== TOP PANEL 5: REAL `StoryDirector` Autonomous NPC-vs-NPC Bump -> Argument (ZERO Player!) =====
+    // ===== BLOCK C: `StoryDirector` Autonomous NPC-vs-NPC Bump -> Argument (ZERO Player!) =====
     {
         let mut sdir = StoryDirector::new(1012, candidate);
         let cits = [
@@ -4364,7 +3782,6 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
         let mut st2 = AgentRigState::default();
         for step in 0..95usize {
             let t = 9.0 + step as f64 * DT;
-            let tf = t as f32;
             let ctx = StoryStepContext {
                 time_s: t,
                 dt_s: DT,
@@ -4393,15 +3810,15 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
                 r2.held_prop = HeldPropKind::Phone;
             }
             let rec = step > 4;
-            let actors = vec![
+            let _samples = [
                 step_choreographed_actor(
                     &mut st5, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: 1005, tag: "P5", is_player: false, color: CITIZEN_PALETTE[4],
+                        cid: 1005, tag: "P5", is_player: false,
                         pos_xz: [45.75, NORTH_SIDEWALK_Z], heading: std::f32::consts::FRAC_PI_2, speed: 0.0, gait: 0.0,
                         rich: Some(&r5), conv: None, explicit_action: Some(act5), cart_push: false,
-                        sociability: Some(0.25), is_smoking: false, smoke_phase: 0.0,
-                        is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
+                        sociability: Some(0.25),
+                        is_dialing_911: false, is_filming: false,
                         semantic_reaction: NpcReactionKind::ConfrontOrFlee, semantic_social: SocialState::ArgueTalk,
                     },
                     t, DT as f32, &mut rigs, rec,
@@ -4409,11 +3826,11 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
                 step_choreographed_actor(
                     &mut st6, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: 1006, tag: "P6", is_player: false, color: CITIZEN_PALETTE[5],
+                        cid: 1006, tag: "P6", is_player: false,
                         pos_xz: [47.05, NORTH_SIDEWALK_Z], heading: -std::f32::consts::FRAC_PI_2, speed: 0.0, gait: 0.0,
                         rich: Some(&r6), conv: None, explicit_action: Some(act6), cart_push: false,
-                        sociability: Some(0.25), is_smoking: false, smoke_phase: 0.0,
-                        is_dialing_911: false, dial_911_phase: 0.0, is_filming: false, fear_level: 0.0,
+                        sociability: Some(0.25),
+                        is_dialing_911: false, is_filming: false,
                         semantic_reaction: NpcReactionKind::VerbalSnap, semantic_social: SocialState::ArgueTalk,
                     },
                     t, DT as f32, &mut rigs, rec,
@@ -4421,36 +3838,21 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
                 step_choreographed_actor(
                     &mut st2, &bind, &world, candidate,
                     &ChoreoActorParams {
-                        cid: 1002, tag: "P2", is_player: false, color: CITIZEN_PALETTE[1],
+                        cid: 1002, tag: "P2", is_player: false,
                         pos_xz: [44.85, NORTH_SIDEWALK_Z - 1.15], heading: 1.05, speed: 0.0, gait: 0.0,
                         rich: Some(&r2), conv: None, explicit_action: None, cart_push: false,
-                        sociability: Some(0.80), is_smoking: false, smoke_phase: 0.0,
-                        is_dialing_911: false, dial_911_phase: 0.0, is_filming: true, fear_level: 0.0,
+                        sociability: Some(0.80),
+                        is_dialing_911: false, is_filming: true,
                         semantic_reaction: NpcReactionKind::PauseInspectOrFilm, semantic_social: SocialState::BystanderLook,
                     },
                     t, DT as f32, &mut rigs, rec,
                 ),
             ];
-            if step == 84 {
-                top_frames.push((
-                    "AUTONOMOUS NPC BUMP -> ARGUMENT".into(),
-                    FrameScene {
-                        time_s: tf,
-                        camera_eye: Vec3::new(46.05, 2.65, 0.35),
-                        camera_target: Vec3::new(46.05, 1.05, (NORTH_SIDEWALK_Z as f32) - 0.35),
-                        fov_y_deg: 44.0,
-                        rain_intensity: 0.0,
-                        actors,
-                        cars: Vec::new(),
-                        props: Vec::new(),
-                    },
-                ));
-            }
         }
     }
     eo_agents::npc_live_motion::set_enabled(false);
 
-    // ===== BOTTOM ROW: LIVE 100-CITIZEN `StoryDirector` & `CrimeDirector` CAUSALITY LAB =====
+    // ===== COHORT: 100-CITIZEN `StoryDirector` & `CrimeDirector` CAUSALITY LAB =====
     let (
         story_counts,
         shove_rates,
@@ -4465,68 +3867,10 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
     }
     let (story_distinct, story_entropy, _) = compute_entropy(&story_counts);
 
-    let c_get = |k: &str| *story_counts.get(k).unwrap_or(&0) as f32 / 100.0;
-    let charts = vec![
-        S10ChartCard {
-            title: "100-CITIZEN STORY DIVERSITY".into(),
-            subtitle: "LIVE STORY/ROLE SHARE [0..1]".into(),
-            badge: format!("H: {:.2} BITS  |  {} ROLES", story_entropy, story_distinct),
-            bars: vec![
-                ("HANG".into(), c_get("CornerHangout"), 1.0, String::new(), [74, 204, 128]),
-                ("JOG".into(), c_get("JoggerWalker"), 1.0, String::new(), [118, 186, 224]),
-                ("UNH".into(), c_get("UnhousedRoutine"), 1.0, String::new(), [168, 126, 226]),
-                ("BSK".into(), c_get("StreetBusker"), 1.0, String::new(), [238, 186, 64]),
-                ("FRC".into(), c_get("NpcFriction"), 1.0, String::new(), [236, 94, 78]),
-                ("RTN".into(), c_get("NeutralRoutine"), 1.0, String::new(), [116, 130, 148]),
-            ],
-        },
-        S10ChartCard {
-            title: "SHOVE ESCALATION (1->2->3)".into(),
-            subtitle: "LIVE CRIME SEVERITY (N=100)".into(),
-            badge: format!("DELTA 1->3: +{:.2}", (shove_rates[2] - shove_rates[0]).max(0.0)),
-            bars: vec![
-                ("SHOVE 1".into(), shove_rates[0], 1.0, String::new(), [96, 178, 228]),
-                ("SHOVE 2".into(), shove_rates[1], 1.0, String::new(), [242, 168, 56]),
-                ("SHOVE 3".into(), shove_rates[2], 1.0, String::new(), [232, 74, 70]),
-            ],
-        },
-        S10ChartCard {
-            title: "CARJACK 3-WAY OUTCOMES".into(),
-            subtitle: "LIVE DRIVER BRANCHES (N=60)".into(),
-            badge: "LOCK/DRIVE vs STRUGGLE vs BAIL".into(),
-            bars: vec![
-                ("DRIVE".into(), carjack_split[0], 1.0, String::new(), [82, 168, 238]),
-                ("STRUG".into(), carjack_split[1], 1.0, String::new(), [236, 98, 72]),
-                ("BAIL".into(), carjack_split[2], 1.0, String::new(), [242, 198, 56]),
-            ],
-        },
-        S10ChartCard {
-            title: "ROBBERY RESPONSE SPLIT".into(),
-            subtitle: "LIVE CASHIER+SHOPPERS (N=60)".into(),
-            badge: "ANTI-CLONE 4-WAY SPLIT".into(),
-            bars: vec![
-                ("CMPLY".into(), robbery_split[0], 1.0, String::new(), [242, 196, 58]),
-                ("ALARM".into(), robbery_split[1], 1.0, String::new(), [234, 78, 72]),
-                ("COVER".into(), robbery_split[2], 1.0, String::new(), [156, 118, 234]),
-                ("BOLT".into(), robbery_split[3], 1.0, String::new(), [72, 198, 220]),
-            ],
-        },
-        S10ChartCard {
-            title: "911 DISPATCH LATENCY".into(),
-            subtitle: "LIVE TRIGGER->DISPATCH [0..5S]".into(),
-            badge: format!("911 COMPLETION: {:.0}%", dispatch_completion_pct),
-            bars: vec![
-                ("ALARM".into(), dispatch_latencies[0], 5.0, "S".into(), [234, 78, 72]),
-                ("CJACK".into(), dispatch_latencies[1], 5.0, "S".into(), [242, 162, 56]),
-                ("BRAWL".into(), dispatch_latencies[2], 5.0, "S".into(), [76, 196, 236]),
-            ],
-        },
-    ];
-
     let mut metrics = BTreeMap::new();
     metrics.insert("story_distinct_roles".into(), story_distinct as f32);
     metrics.insert("story_shannon_entropy_bits".into(), story_entropy);
-    metrics.insert("stories_spawned_top_row".into(), stories_spawned_top as f32);
+    metrics.insert("stories_spawned".into(), stories_spawned_top as f32);
     metrics.insert("unhoused_rain_shelter_triggered".into(), unhoused_sheltered_live);
     metrics.insert("autonomous_npc_brawl_spawned".into(), autonomous_brawl_spawned);
     metrics.insert("shove_1_escalation_rate".into(), shove_rates[0]);
@@ -4544,24 +3888,14 @@ fn run_s10_earth_stories_causality_lab(candidate: bool, header_label: &str) -> S
     metrics.insert("dispatch_brawl_latency_s".into(), dispatch_latencies[2]);
     metrics.insert("dispatch_911_completion_pct".into(), dispatch_completion_pct);
 
-    let data = S10ShowcaseData {
-        title: header_label.to_string(),
-        frames: top_frames,
-        charts,
-        actor_legend: legend,
-    };
-    let image = render_s10_earth_showcase_1920x1080(&world, &data);
-    ScenarioRunOutput {
-        image,
-        telemetry: ScenarioMetrics {
-            scenario_id: 10,
-            title: scenario_short_name(10).into(),
-            duration_s: 11.4,
-            frames_captured: 5,
-            biomech: rigs.finish_biomech(),
-            metrics,
-            reaction_counts,
-        },
+    ScenarioMetrics {
+        scenario_id: 10,
+        title: scenario_short_name(10).into(),
+        duration_s: 11.4,
+        sample_windows: 0,
+        biomech: rigs.finish_biomech(),
+        metrics,
+        reaction_counts,
     }
 }
 

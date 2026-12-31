@@ -967,7 +967,7 @@ fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
 // sf:VIRTUAL_SHADOW_MAPS&!SUN_CLIPMAP+
     let cell = floor(grid) - select(look.lx[62].xy, look.lx[62].zw, level != 0u);
 // sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
-    let origin = look.lx[86u + level / 2u];
+    let origin = look.lx[85u + level / 2u];
     let cell = floor(grid) - select(origin.xy, origin.zw, (level & 1u) != 0u);
 // sf:VIRTUAL_SHADOW_MAPS+
     if (any(cell < vec2f(0.)) || any(cell >= vec2f(8.))) { return -1.; }
@@ -975,7 +975,7 @@ fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
 // sf:VIRTUAL_SHADOW_MAPS&!SUN_CLIPMAP+
     let word = u32(look.lx[63u + i / 16u][i / 4u % 4u]);
 // sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
-    let word = u32(look.lx[89u + i / 16u][i / 4u % 4u]);
+    let word = u32(look.lx[88u + i / 16u][i / 4u % 4u]);
 // sf:VIRTUAL_SHADOW_MAPS+
     let address = (word >> ((i % 4u) * 4u)) & 15u;
     if (address == 0u) { return -1.; }

@@ -8,6 +8,21 @@ use eo_ui::{HudMode, HudState, Input, Screen, Ui};
 
 use crate::{Args, World};
 
+// Only player clips can select the cockpit. Both driving views use
+// the recorded speed for map zoom.
+fn clip_mode(kmh: Option<f64>, first_person: bool) -> HudMode {
+    kmh.map_or(HudMode::OnFoot, |speed| HudMode::Drive { speed_kph: speed as f32, first_person })
+}
+
+#[test]
+fn clip_camera_keeps_navigation_speed_without_driver_instruments() {
+    assert_eq!(clip_mode(None, false), HudMode::OnFoot);
+    for speed in [0.0, 67.6] {
+        assert_eq!(clip_mode(Some(speed), true), HudMode::Drive { speed_kph: speed as f32, first_person: true });
+        assert_eq!(clip_mode(Some(speed), false), HudMode::Drive { speed_kph: speed as f32, first_person: false });
+    }
+}
+
 pub(super) struct Hud {
     ui: Ui,
     off: crate::ui::Offscreen,
@@ -47,7 +62,7 @@ impl Hud {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        let mode = kmh.map_or(HudMode::OnFoot, |v| HudMode::Drive { speed_kph: v as f32, first_person });
+        let mode = clip_mode(kmh, first_person);
         self.ui.hud = HudState { player: at.map(|v| v as f32), heading: heading as f32, hour: hour as f32, mode, ..HudState::default() };
         if let Some(selected) = selection {
             selected.clone().apply(&mut self.ui.hud);

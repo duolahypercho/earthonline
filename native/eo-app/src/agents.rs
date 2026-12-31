@@ -177,6 +177,19 @@ const CAMERA_POINT_SPACING_M: f32 = 0.8;
 /// road layer keeps only its walkers, and the local pool's few cars drive it).
 static BRIDGE_FLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The choices made by the mode parser, before a street or a car is loaded.
+pub(crate) fn street_options() -> [(&'static str, bool); 6] {
+    use std::sync::atomic::Ordering::Relaxed;
+    [
+        ("bridge-flow", BRIDGE_FLOW.load(Relaxed)),
+        ("busy-streets", BUSY_STREETS.load(Relaxed)),
+        ("people-loose", PEOPLE_LOOSE.load(Relaxed)),
+        ("wheel-travel", WHEEL_TRAVEL.load(Relaxed)),
+        ("camera-stops-cars", eo_sim::region::CAMERA_STOPS_CARS.load(Relaxed)),
+        ("car-street-mix", eo_agents::car_mix::street_mix()),
+    ]
+}
+
 /// default in every tier and the play look. Sets what it reads.
 pub fn life_switch(arg: &str) -> bool {
     match arg {
@@ -4453,6 +4466,32 @@ fn kept_imports(repo: &std::path::Path) -> Vec<String> {
     eo_agents::library::imports::kept(&repo.join(eo_agents::library::imports::ROOT))
 }
 
+#[cfg(test)]
+pub(crate) fn load_network_test_people(args: &Args) -> Result<Library> {
+    let (hair, actor_style, actor_build) = crate::scoped_settings::store()
+        .and_then(|mut s| portrait_options(&mut s, args.npc, args.metahuman_actor.is_some()))?;
+    let recipe = LibraryRecipe {
+        repo: eo_data::DataPaths::discover()?.repo_root,
+        cache: Some(eo_assets::default_cache_dir()),
+        people: eo_agents::library::PeopleSource::MetaHuman,
+        cook: eo_agents::library::CookOptions {
+            profile_arms: args.npc.human_proportions || args.npc.resident_variants,
+            ..Default::default()
+        },
+        opts: AgentOpts { npc: args.npc, ..Default::default() },
+        portrait_hair: hair,
+        metahuman_actor: args.metahuman_actor.clone(),
+        metahuman_fit: args.metahuman_fit.clone(),
+        metahuman_crowd: args.metahuman_crowd.clone(),
+        actor_style,
+        actor_build,
+        coupe: None,
+        rail_ground: Ground::Flat,
+        imports: Default::default(),
+    };
+    recipe.library(&Default::default())
+}
+
 /// The shader features a library's pipelines are made with. Workshop maps are embedded in the
 /// agent atlas: specialize only this library, leaving the city's quality preset alone.
 pub(crate) fn library_features(lib: &Library) -> eo_render::look::ShaderFeatures {
@@ -4942,6 +4981,17 @@ impl AgentRuntime {
     /// (`--shots`) Latest walker slots mapping walker keys to drawn `GpuAgent` indices.
     pub(crate) fn capture_walker_slots(&self) -> &[eo_agents::feed::WalkerSlot] {
         &self.walker_slots
+    }
+
+    pub(crate) fn measure_capture_live_pose(&self, enabled: bool) {
+        if let Some(feed) = &self.feed {
+            feed.measure_live_pose(enabled);
+        }
+    }
+
+    /// Only attribute timing to the feed publication the renderer accepted.
+    pub(crate) fn capture_feed_timing(&self) -> Option<(u64, f64, f64)> {
+        self.feed.as_ref()?.measured_feed_timing().filter(|&(seq, _, _)| seq == self.feed_taken)
     }
 
     /// (`--shots`) Force a single fresh feed evaluation at `cam` (after `frame_npc` moves the eye)
@@ -7100,7 +7150,10 @@ impl AgentRuntime {
         self.opening_rows.clear();
         self.hero_rows.clear();
         self.workshop_pose = None;
-        self.player_hero_input = None;
+        // A call to set_player_entry means play owns the lead. In first
+        // person the body is hidden, and while boarding or driving it comes
+        // from the vehicle extras. Neither case frees it for ambient casting.
+        self.player_hero_input = Some(eo_agents::feed::PlayerHeroInput::default());
         self.player_at_wheel = matches!(player.mode, eo_player::Mode::Driving(_));
         if let Some(lib) = &self.lib {
             let helm = (self.opts.occupants && body_visible).then(|| crate::boarding::pilot(player, cw)).flatten();
@@ -8805,11 +8858,20 @@ mod tests {
         let bind = lib.meta.metahuman_actor.as_ref().unwrap().actor_bind(model).unwrap();
         let mut pool = LivePosePool::new(1);
         let mut samples = Vec::new();
+        let motion = &lib.meta.motion;
+        let style = if motion.styled() { motion.style_index("Neutral").unwrap() } else { 0 };
+        let seconds = if motion.styled() {
+            f64::from(motion.walk_of(0, style)[0]) / 1.28
+        } else {
+            f64::from(lib.meta.clip_seconds[eo_agents::CLIP_WALK as usize])
+        };
         for frame in 0..150 {
             let t = frame as f64 / 60.;
-            let phase = (t / f64::from(lib.meta.clip_seconds[eo_agents::CLIP_WALK as usize])).fract();
+            // The full walk slot spans multiple independent captures.
+            // Drive one measured stride, just as the feeder does.
+            let anim = motion.walk_anim(style, t / seconds);
             let actor = eo_agents::GpuAgent {
-                model, speed: 1.28, clip: eo_agents::CLIP_WALK, anim: phase as f32,
+                model, speed: 1.28, clip: eo_agents::CLIP_WALK, anim,
                 pos: [0., 0., 1.28 * t as f32], rot: glam::Quat::IDENTITY.to_array(), scale: 1.,
                 color: u32::MAX, ..Default::default()
             };
@@ -9071,7 +9133,20 @@ mod tests {
         assert_eq!(library.hd_heads.len(), 1);
         let actor = library.meta.hero_models.iter().find(|h| h.model == model).unwrap();
         let base_vertex = actor.base_vertex;
-        assert_eq!(actor.vertex_count, 188786);
+        // The source has 188786 vertices. A close portrait with a
+        // groom map compacts precisely the odd flyaway ribbons.
+        if portrait {
+            let path = dir.join("1/hair.eom");
+            let hair = std::fs::read(path).unwrap();
+            let n = u32::from_le_bytes(hair[4..8].try_into().unwrap()) as usize;
+            let removed = hair[16..].chunks_exact(52).take(n).filter(|v|
+                v[48] == eo_agents::HERO_GROOM_FLYAWAY && v[50] % 2 != 0 && v[51] == 0x86
+            ).count();
+            assert_eq!(removed, 52632);
+            assert_eq!(actor.vertex_count + removed as u32, 188786);
+        } else {
+            assert_eq!(actor.vertex_count, 188786);
+        }
         assert!(actor.has_morphs);
         let make = |lib| {
             let mut f = Feeder::new(Arc::new(lib), Ground::Flat, None, SEED_INT).unwrap();
@@ -9099,7 +9174,10 @@ mod tests {
         let mut control = library.clone();
         control.meta.metahuman_actor = None;
         let mut off = make(control);
-        let fitted_scale = library.meta.metahuman_actor.as_ref().unwrap().scale_for(model);
+        let installed = library.meta.metahuman_actor.as_ref().unwrap();
+        let fitted_scale = installed.build_for(model).filter(|_| eo_data::stature::real())
+            .map(|build| build.height_m * eo_data::groundscale::people() as f32
+                / installed.stature_for(model).expect("fitted portrait height"));
         let mut on = make(library);
         use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE, NpcBodyKind, NpcRichState};
         let walkers = [2., -2.5, -3., -4., -6.].into_iter().enumerate().map(|(i, z)| AgentInstance {
@@ -10710,8 +10788,8 @@ mod tests {
     /// ground, the bodies kept apart) with the play look's cooked library. Every 150
     /// steps the simulation's records and the feed's instances are hashed. The
     /// simulation's expected fingerprints are those of main `7dcb22fa`, run on its
-    /// own. The feed's are of the MetaHuman residents: the people main drew before
-    /// them are gone, so there is no older picture to hold them to.
+    /// own. Keep the original full cast as a control and feed the same frames
+    /// to the playable cast that reserves the player's body.
     /// The traffic corrections are off here too, as with `--no-osm-way-tags`,
     /// `--no-traffic-lane-openings` and `--no-traffic-recycle-spread`: they are
     /// passed to the loaders and the region rather than set process-wide, so the
@@ -10762,9 +10840,28 @@ mod tests {
         let cook = eo_agents::library::CookOptions { far_body: true, car_materials: true, car_panels: true, steady_heads: true, more_idles: true, ..Default::default() };
         let lib = Arc::new(Library::load_opts(&paths.repo_root, Some(&eo_assets::default_cache_dir()), &people, cook).unwrap()
             .with_local_crowd(&crowd, PortraitHair::Source, false, None).unwrap());
-        let mut feeder = Feeder::new(lib, Ground::Street(sw.clone()), None, SEED_INT).unwrap();
-        feeder.separate = true;
-        feeder.plazas = Some(Arc::new(eo_agents::feed::Plazas::new(prings.into_iter().map(|(_, r)| r).collect())));
+        let player = lib.meta.player_model;
+        let cast = lib.meta.metahuman_crowd.as_ref().unwrap();
+        let pool = cast.first_pool..cast.first_pool + cast.models.len();
+        assert_eq!(cast.models.len(), 8);
+        assert!(cast.models.contains(&player));
+        let residents: Vec<_> = pool.clone().filter(|&i| lib.meta.people_models[i] != player).collect();
+        assert_eq!(residents.len(), 7);
+        assert_eq!(lib.meta.resident_slots.as_ref(), Some(&residents));
+        let mut full = (*lib).clone();
+        full.meta.resident_slots = Some(pool.collect());
+        let plazas = Arc::new(eo_agents::feed::Plazas::new(prings.into_iter().map(|(_, r)| r).collect()));
+        let make_feeder = |library| {
+            let mut feeder = Feeder::new(library, Ground::Street(sw.clone()), None, SEED_INT).unwrap();
+            feeder.separate = true;
+            feeder.plazas = Some(plazas.clone());
+            feeder
+        };
+        let mut feeder = make_feeder(Arc::new(full));
+        let mut playable = make_feeder(lib);
+        let mut included_player = false;
+        let mut reserved = vec![];
+        let mut drawn = vec![];
         let mut got = vec![];
         for s in 1..=900 {
             w.step();
@@ -10773,6 +10870,11 @@ mod tests {
             frame.regions = w.regions.iter().map(|r| r.out.clone()).collect();
             let mut out = vec![];
             feeder.build(&frame, &mut out);
+            drawn.clear();
+            playable.build(&frame, &mut drawn);
+            assert_eq!(drawn.len(), out.len(), "population changed at step {s}");
+            included_player |= out.iter().any(|a| a.model == player);
+            assert!(drawn.iter().all(|a| a.model != player), "player appeared in the crowd at step {s}");
             if s % 150 == 0 {
                 let mut hs = std::collections::hash_map::DefaultHasher::new();
                 for r in &frame.regions {
@@ -10781,14 +10883,20 @@ mod tests {
                         (a.heading.to_bits(), a.speed.to_bits(), a.anim.to_bits(), a.kind, a.flags, a.id).hash(&mut hs);
                     }
                 }
-                let mut hf = std::collections::hash_map::DefaultHasher::new();
-                for a in &out {
-                    a.pos.map(f32::to_bits).hash(&mut hf);
-                    a.rot.map(f32::to_bits).hash(&mut hf);
-                    (a.model, a.color, a.flags, a.anim.to_bits(), a.steer.to_bits(), a.speed.to_bits(), a.scale.to_bits(), a.clip_phase.to_bits(), a.clip).hash(&mut hf);
-                }
-                eprintln!("FP play-look step {s}: sim {:#018x} ({} vehicles, {} walkers), feed {:#018x} ({} instances)", hs.finish(), frame.regions[0].vehicles.len(), frame.regions[0].walkers.len(), hf.finish(), out.len());
-                got.push((s, hs.finish(), hf.finish()));
+                let fingerprint = |agents: &[GpuAgent]| {
+                    let mut hf = std::collections::hash_map::DefaultHasher::new();
+                    for a in agents {
+                        a.pos.map(f32::to_bits).hash(&mut hf);
+                        a.rot.map(f32::to_bits).hash(&mut hf);
+                        (a.model, a.color, a.flags, a.anim.to_bits(), a.steer.to_bits(), a.speed.to_bits(), a.scale.to_bits(), a.clip_phase.to_bits(), a.clip).hash(&mut hf);
+                    }
+                    hf.finish()
+                };
+                let original = fingerprint(&out);
+                let playing = fingerprint(&drawn);
+                eprintln!("FP play-look step {s}: sim {:#018x}, full {original:#018x}, reserved {playing:#018x} ({} instances)", hs.finish(), out.len());
+                got.push((s, hs.finish(), original));
+                reserved.push((s, playing));
             }
         }
         let want: [(usize, u64, u64); 6] = [
@@ -10800,6 +10908,16 @@ mod tests {
             (900, 0x8613b4e94075ecce, 0xdf9768db169bd5fd),
         ];
         assert_eq!(got, want, "with the switches off the play look's population runs and draws as on main");
+        assert!(included_player, "the control must exercise reuse of the player's model");
+        // Reproduced independently by removing just the player from the original cast.
+        assert_eq!(reserved, [
+            (150, 0x4bea1430964956e7),
+            (300, 0x5ae45188570038cb),
+            (450, 0xbf5a2a7f61bda549),
+            (600, 0xea88140d2dd1894b),
+            (750, 0x051a745d09c4153f),
+            (900, 0xbd099404e7d59a72),
+        ]);
     }
 
     #[test]

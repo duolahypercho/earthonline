@@ -281,6 +281,7 @@ impl Registry {
     // provider, then advances through a prebuilt pool on invalid handles.
     // Derive the fallback cursor from the resident's stable wardrobe code.
     // Mutating a global cursor would change identities on cell reentry.
+    #[cfg(test)]
     pub(super) fn acquire(&self, outfit: u32, provider: usize) -> usize {
         if provider < self.len() {
             provider
@@ -334,7 +335,8 @@ impl Registry {
         root: &Path,
         fit: Option<&super::fit::Fit>,
         replace_hair: bool,
-    ) -> Result<Mesh> {
+        samples: Option<&super::expressions::Samples>,
+    ) -> Result<(Mesh, Option<super::fit::KneeBinding>)> {
         let entry = self.entries.get(slot).context("unregistered appearance")?;
         // Verify even an unequipped alternative once when installing a subset.
         if !self.entries[..slot]
@@ -363,6 +365,9 @@ impl Registry {
                 .checked_sub(bytes.len())
                 .context("assembled mesh too large")?;
             geometry::check_slot(part, &bytes).with_context(|| format!("{} {file}", entry.name))?;
+            if part == 0 && let Some(samples) = samples {
+                samples.validate_part(&bytes)?;
+            }
             if replace_hair && matches!(part, 2 | 3) {
                 continue;
             }
@@ -372,8 +377,15 @@ impl Registry {
             meshes.push(bytes);
         }
         let bytes = geometry::join(&meshes)?;
+        let knees = if let Some(fit) = fit {
+            ensure!(entry.parts.starts_with(&[0, 1]), "fitted actor requires head then body");
+            fit.bind_knees(&meshes[0], &meshes[1])?
+        } else {
+            None
+        };
         drop(meshes);
-        decode_mesh(&bytes, true).with_context(|| format!("decoding {}", entry.name))
+        let mesh = decode_mesh(&bytes, true).with_context(|| format!("decoding {}", entry.name))?;
+        Ok((mesh, knees))
     }
 }
 

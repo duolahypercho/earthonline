@@ -104,6 +104,18 @@ pub struct GameSwitches {
     pub vehicle_paint: Option<eo_agents::automotive::PaintChoice>,
 }
 
+type GameFlag = fn(&mut GameSwitches) -> &mut bool;
+pub(crate) const GAME_SWITCHES: &[(&str, GameFlag)] = &[
+    ("latch-taps", |g| &mut g.latch_taps),
+    ("play-hud", |g| &mut g.play_hud),
+    ("context-hud", |g| &mut g.context_hud),
+    ("jump-assist", |g| &mut g.jump_assist),
+    ("vehicle-materials", |g| &mut g.vehicle_materials),
+    ("vehicle-workshop", |g| &mut g.vehicle_workshop),
+    ("workshop-instruments", |g| &mut g.workshop_instruments),
+    ("workshop-cockpit", |g| &mut g.workshop_cockpit),
+];
+
 impl GameSwitches {
     /// Takes `flag` if it is a game-lane switch: `Ok(Some(n))` with the number of following
     /// arguments it used (0 or 1), `Ok(None)` if it is not one of the lane's.
@@ -128,34 +140,16 @@ impl GameSwitches {
             Some(n) => (n, false),
             None => (body, true),
         };
-        let slot = match name {
-            "latch-taps" => &mut self.latch_taps,
-            "play-hud" => &mut self.play_hud,
-            "context-hud" => &mut self.context_hud,
-            "jump-assist" => &mut self.jump_assist,
-            "vehicle-materials" => &mut self.vehicle_materials,
-            "vehicle-workshop" => &mut self.vehicle_workshop,
-            "workshop-instruments" => &mut self.workshop_instruments,
-            "workshop-cockpit" => &mut self.workshop_cockpit,
-            _ => return Ok(None),
-        };
-        *slot = on;
+        let Some((_, field)) = GAME_SWITCHES.iter().find(|(key, _)| *key == name) else { return Ok(None) };
+        *field(self) = on;
         Ok(Some(0))
     }
 
     /// Whether the registered switch `name` is on.
     pub fn get(&self, name: &str) -> Option<bool> {
-        match name {
-            "latch-taps" => Some(self.latch_taps),
-            "play-hud" => Some(self.play_hud),
-            "context-hud" => Some(self.context_hud),
-            "jump-assist" => Some(self.jump_assist),
-            "vehicle-materials" => Some(self.vehicle_materials),
-            "vehicle-workshop" => Some(self.vehicle_workshop),
-            "workshop-instruments" => Some(self.workshop_instruments),
-            "workshop-cockpit" => Some(self.workshop_cockpit),
-            _ => None,
-        }
+        let (_, field) = GAME_SWITCHES.iter().find(|(key, _)| *key == name)?;
+        let mut copy = *self;
+        Some(*field(&mut copy))
     }
 }
 

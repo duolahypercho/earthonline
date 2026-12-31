@@ -10,6 +10,15 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
+    // The main thread builds the city renderer before any worker can take
+    // over. Its Windows stack is set by the executable, independently of
+    // RUST_MIN_STACK. Reserve room for the renderer and Vulkan pipelines,
+    // leaving the initial commit and the worker threads unchanged.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        println!("cargo:rustc-link-arg-bin=eo-app=/STACK:33554432");
+    }
     println!("cargo:rustc-check-cfg=cfg(eo_resident_host)");
     println!("cargo:rerun-if-env-changed=EO_RESIDENT_HOST");
     if std::env::var_os("CARGO_FEATURE_ENGINE").is_some()
@@ -108,6 +117,20 @@ fn sky_flags(dir: &std::path::Path) {
     out.push_str("pub const SHADER_OPTIONS: &[(&str, fn(&eo_render::look::ShaderFeatures) -> bool)] = &[\n");
     for name in &shaders {
         out.push_str(&format!("    ({name:?}, |s| s.{name}),\n"));
+    }
+    out.push_str("];\n");
+    // Read the same typed launch fields the game uses. The generated
+    // accessors never supply their own defaults.
+    out.push_str("pub(crate) const APP_OPTIONS: &[(&str, fn(&crate::Args) -> bool)] = &[\n");
+    for (file, name, prefix) in [
+        ("src/main.rs", "Args", ""),
+        ("src/props.rs", "Props2Args", "props2."),
+    ] {
+        for field in option_fields(dir, file, name, "bool") {
+            if field == "capture" || field.starts_with("no_") { continue; }
+            let cli = field.replace('_', "-");
+            out.push_str(&format!("    ({cli:?}, |s| s.{prefix}{field}),\n"));
+        }
     }
     out.push_str("];\n");
     let out_path = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("sky_flags_generated.rs");

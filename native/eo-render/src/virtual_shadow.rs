@@ -875,9 +875,10 @@ mod tests {
                     let empty = |rows: &[[f32; 4]]| rows.iter().all(|r| *r == [0.; 4]);
                     let table = look::LX_VSM..look::LX_VSM + TABLE_ROWS;
                     let glass_at = table.end..table.end + glass.len();
-                    assert_eq!(glass_at.end, look::LX_OPTICS);
-                    let open_at = glass_at.end + 1..glass_at.end + 1 + openings.len();
-                    assert_eq!((open_at.end, open_at.end + CLIP_ROWS), (look::LX_CLIP, look::LX_LEN));
+                    let open_at = glass_at.end..glass_at.end + openings.len();
+                    assert_eq!((open_at.end, open_at.end + CLIP_ROWS), (look::LX_CLIP, look::LX_OPTICS));
+                    assert_eq!(look::LX_OPTICS + 1, look::LX_LEN);
+                    assert_eq!(lx[look::LX_OPTICS], [0.; 4]);
                     assert_eq!(lx[table.clone()], if regional { [[0.; 4]; TABLE_ROWS] } else { plan.table });
                     if real_windows && !regional {
                         assert_eq!(lx[glass_at.clone()], glass);
@@ -888,7 +889,7 @@ mod tests {
                         Some(_) => assert_eq!(lx[open_at.clone()], openings),
                         None => assert!(empty(&lx[open_at.clone()])),
                     }
-                    let pages = &lx[look::LX_CLIP..];
+                    let pages = &lx[look::LX_CLIP..look::LX_OPTICS];
                     if clip && !regional {
                         assert_eq!(pages, &plan.clip[..]);
                     } else {

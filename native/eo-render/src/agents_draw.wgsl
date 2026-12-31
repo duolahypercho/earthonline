@@ -18,7 +18,7 @@ const AG_M_REVERSE: u32 = 16384u;
 const AG_M_REFLEX: u32 = 128u;
 const AG_M_ATLAS: u32 = 32768u;
 // eo-agents automotive.rs `M_MARKER`: a truck's steady amber front marker.
-const AG_M_MARKER: u32 = 262144u;
+const AG_M_MARKER: u32 = 67108864u;
 // eo_agents AGENT_IN_BORE, BORE_DEPTH_SHIFT, BORE_DEPTH_QUANT (agents.rs tests them):
 // a car in a tunnel's bore and how far in from its portal.
 const AG_IN_BORE: u32 = 262144u;
@@ -104,7 +104,8 @@ struct AgOut {
     // NPC_REALISM_OUT
 // sf:CAR_SURFACES+
     // (`--car-surfaces`) the point on the part as built, so a door's or a seat's grain stays on it
-    @location(11) sf_rest: vec3f,
+    // Wear, dents and resident roles can occupy 9, 10 and 11 together.
+    @location(12) sf_rest: vec3f,
 // sf:end
 };
 
@@ -1696,34 +1697,16 @@ fn ag_rain_bead(local: vec3<f32>, n: vec3<f32>, dist: f32, wet: f32) -> vec4<f32
 }
 
 // ---- the people's materials (`--people-shading`; agents.rs `SF_PEOPLE_SHADING`) ----
-// The person atlases carry colour, a normal map and the roughness the cook
-// sets per material class (eo-agents skeleton.rs `ROUGH_*`: skin 0.5 on the
-// head and 0.55 on the body, hair 0.45, cloth 0.85, gear 0.6, glasses 0.15;
-// agents.rs tests that each lands in its band). The ORM atlas is BC1, 6 bits
-// of green, so a texel's class is read back from the band its roughness falls
-// in; a texel between classes (a block or mip that mixes them) reads as none
-// and keeps the city's shading.
+// A fitted mesh tags each material independently of its colour and ORM.
 const PP_NONE: u32 = 0u;
 const PP_SKIN: u32 = 1u;
 const PP_CLOTH: u32 = 2u;
 const PP_HAIR: u32 = 3u;
-const PP_HAIR_BAND: vec2<f32> = vec2<f32>(0.42, 0.47);
-const PP_SKIN_BAND: vec2<f32> = vec2<f32>(0.47, 0.58);
-const PP_CLOTH_BAND: vec2<f32> = vec2<f32>(0.75, 0.95);
-
-fn pp_class(rough: f32, uv: vec2f, bind_y: f32, flags: u32) -> u32 {
-    // FITTED_SKIN_CLASS
-    if (rough >= PP_SKIN_BAND.x && rough < PP_SKIN_BAND.y) {
-        return PP_SKIN;
-    }
-    if (rough >= PP_CLOTH_BAND.x && rough < PP_CLOTH_BAND.y) {
-        return PP_CLOTH;
-    }
-    if (rough >= PP_HAIR_BAND.x && rough < PP_HAIR_BAND.y) {
-        return PP_HAIR;
-    }
-    return PP_NONE;
-}
+const PP_CLASS_BY_ROLE = array<u32, 16>(
+    PP_NONE, PP_SKIN, PP_SKIN, PP_SKIN, PP_NONE, PP_NONE, PP_HAIR, PP_HAIR,
+    PP_NONE, PP_CLOTH, PP_NONE, PP_NONE, PP_NONE, PP_NONE, PP_NONE, PP_NONE,
+);
+fn person_material_role(flags: u32) -> u32 { return (flags >> 27u) & 15u; }
 
 // Skin: light enters and leaves the skin apart, so the lit side's light
 // spreads across the shadow terminator, red furthest. A diffusion profile of
@@ -1820,7 +1803,7 @@ fn pp_npc_realism_prepare(
     let dist = length(frame.cam_pos.xyz - in.world);
     let h_foot = max(in.world.y - a.pos.y, 0.0);
     let is_eye = vrole == 4u || vrole == 5u;
-    let is_face = vrole == 1u || vrole == 3u || (vrole == 0u && in.local.y > 1.46);
+    let is_face = vrole == 1u || vrole == 3u;
     let seated = a.clip == AG_CABIN_CLIP || a.clip == AG_RIDING_CLIP;
 
     // 1. Per-person rain wetness respecting umbrella/awning shelter, tunnel bores, and indoor sky sealing.
@@ -1868,15 +1851,8 @@ fn pp_npc_realism_prepare(
     let aa_detail = 1.0 - smoothstep(0.0014, 0.0048, px_fw);
 
     if (is_eye && dist < 8.5) {
-        // Living close-up crowd eyeballs: glossy cornea roughness, soft upper-lid shadow & corner warmth.
-        let ey_up = clamp((*g).s.n.y, -1.0, 1.0);
-        let upper_lid = smoothstep(0.06, 0.38, ey_up);
-        let limbal_edge = smoothstep(0.60, 0.92, 1.0 - max(dot((*g).s.n, (*g).v), 0.0));
-        (*g).s.ao = (*g).s.ao * mix(1.0, 0.36, upper_lid);
-        (*g).s.albedo = (*g).s.albedo * mix(1.0, 0.72, limbal_edge * 0.45);
-        if (vrole == 4u && flush > 0.35) {
-            (*g).s.albedo = mix((*g).s.albedo, (*g).s.albedo * vec3<f32>(1.05, 0.90, 0.88), (flush - 0.35) * 0.40);
-        }
+        // Pigment and occlusion are already in the calibrated eye chart.
+        // Widen only the reflection to cover the pixel footprint.
         (*g).s.rough = clamp(sqrt(0.022 * 0.022 + min(0.08 * px_fw, 0.02)), 0.022, 0.16);
     } else if (vrole == 8u && dist < 9.5) {
         // Close-up crowd oral cavity & teeth: deep cavity AO at rear/corners + wet anterior enamel catchlight.
@@ -1943,15 +1919,6 @@ fn pp_npc_realism_prepare(
             let skin_wet = pp_real_rain_height_grade(wet, h_foot, a.scale, (*g).s.n.y, (*g).s.ao);
             (*g).s.rough = mix((*g).s.rough, 0.24, skin_wet * 0.52);
             pp_real_sweat = max(pp_real_sweat, skin_wet * 0.85);
-        }
-        // Close-range distance- & footprint-attenuated skin micro-pore roughness/cavity breakup.
-        let pore_fade = (1.0 - smoothstep(1.6, 5.5, dist)) * aa_detail;
-        if (pore_fade > 0.01) {
-            let p1 = pp_real_vnoise(in.local * 145.0);
-            let p2 = pp_real_vnoise(in.local * 295.0 + vec3<f32>(11.3, 5.7, 2.1));
-            let pore = p1 * 0.62 + p2 * 0.38;
-            (*g).s.rough = clamp((*g).s.rough + (pore - 0.5) * 0.12 * pore_fade, 0.18, 0.86);
-            (*g).s.ao = (*g).s.ao * mix(1.0, 0.91 + 0.10 * pore, pore_fade);
         }
     } else if (cls == PP_CLOTH) {
         let is_shoe = h_foot < 0.14;
@@ -2043,7 +2010,7 @@ fn pp_npc_realism_post(g: AgSurf, in: AgOut, cls: u32, vrole: u32) -> vec3<f32> 
     let dist = length(frame.cam_pos.xyz - in.world);
     var add = vec3<f32>(0.0);
 
-    // 1. Living close-up crowd eyes: crisp sun/sky corneal catchlights + wet lower-lid tear meniscus.
+    // The ordinary globe receives the local sky and visible key.
     if ((vrole == 4u || vrole == 5u) && dist < 8.5) {
         let eye_fade = 1.0 - smoothstep(5.0, 8.5, dist);
         let ey_up = clamp(n.y, -1.0, 1.0);
@@ -2059,15 +2026,6 @@ fn pp_npc_realism_post(g: AgSurf, in: AgOut, cls: u32, vrole: u32) -> vec3<f32> 
         let refl = reflect(-v, n);
         let env_sky = ag_aaa_glass_env(refl, 0.03) * mix(0.55, 1.15, smoothstep(-0.08, 0.25, refl.y));
         spec = spec + min(env_sky * (fres * 0.65), vec3<f32>(1.8)) * mix(0.18, 1.0, lid_vis);
-        // Wet lower-eyelid tear-line meniscus highlight ribbon.
-        let tear_band = smoothstep(-0.16, -0.36, ey_up) * (1.0 - smoothstep(-0.46, -0.72, ey_up));
-        if (tear_band > 0.01 && dist < 5.0) {
-            let n_men = normalize(n + vec3<f32>(0.0, 0.44, 0.0));
-            let nl_m = max(dot(n_men, l_key), 0.0);
-            let m_sun = select(vec3<f32>(0.0), min(look.key.xyz * lk_key_vis * nl_m * lk_ggx(n_men, v, l_key, vec3<f32>(0.042), 0.015), vec3<f32>(2.4)), nl_m > 0.0 && lk_key_vis > 0.01);
-            let m_env = min(ag_aaa_glass_env(reflect(-v, n_men), 0.025) * 0.22, vec3<f32>(0.8));
-            spec = spec + (m_sun + m_env) * (tear_band * 0.72);
-        }
         add = add + spec * eye_fade;
     }
 
@@ -2240,7 +2198,7 @@ fn pl_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> f32 {
         }
         shape = vert * side * near * near;
         // car-beam-site: shape = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist);
-        if (TRUE_SOURCES) {
+        if (TRUE_SOURCES && li.size < 0.5) {
             shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
         }
     } else if (li.kind >= 2u) {
@@ -2642,7 +2600,7 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     let ag_dy = dpdy(in.world);
     var ag_npc_fw = 0.0;
     if (SF_NPC_REALISM) {
-        ag_npc_fw = max(length(dpdx(in.local)), length(dpdy(in.local)));
+        ag_npc_fw = max(length(ag_dx), length(ag_dy));
     }
 // sf:EDGE_ROUND_ALL|ORGANIC_WARP_ALL+
     let gp_ag_fw = max(length(dpdx(in.local)), length(dpdy(in.local)));
@@ -2800,19 +2758,11 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     var person_class = PP_NONE;
     var person_vrole = 0u;
     if (is_person && (SF_PEOPLE_SHADING || SF_PEOPLE_LAMPS || SF_NPC_REALISM)) {
-        person_class = pp_class(g.s.rough, in.uv, in.local.y, g.m.flags);
-    }
-    if (SF_NPC_REALISM && is_person_model) {
-        person_vrole = ag_person_vrole(in);
-        if (person_vrole != 0u && person_class == PP_NONE) {
-            if (person_vrole <= 3u) {
-                person_class = PP_SKIN;
-            } else if (person_vrole == 6u || person_vrole == 7u) {
-                person_class = PP_HAIR;
-            } else if (person_vrole == 9u) {
-                person_class = PP_CLOTH;
-            }
+        person_vrole = person_material_role(g.m.flags);
+        if (person_vrole == 0u) {
+            person_vrole = ag_person_vrole(in);
         }
+        person_class = PP_CLASS_BY_ROLE[person_vrole];
     }
     // Subway riders outside Embarcadero's light volume, or in a moving
     // carriage, travel under the fittings of their own bay.
@@ -4242,7 +4192,11 @@ fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: v
     if (ag_sf_layer == 0u && (fabric || kind == 7u || kind == 6u)) {
 // sf:end
         let layer = select(select(VEHICLE_BRUSHED,RAIL_RUBBER004,kind==7u),CC0_L_FABRIC030,fabric);
-        ag_vehicle_scan(&(*g).s,a,p,n,layer,close*select(0.34,0.55,fabric));
+        // Pass a function-scope variable to the shader helper. SPIR-V
+        // cannot take a pointer to a subobject as an ordinary argument.
+        var surface = (*g).s;
+        ag_vehicle_scan(&surface,a,p,n,layer,close*select(0.34,0.55,fabric));
+        (*g).s = surface;
     }
     if (kind >= 1u && kind <= 3u) {
 // sf:CAR_SURFACES-
@@ -4280,7 +4234,9 @@ fn ag_trim_surface(g: ptr<function,AgSurf>, a: AgAgent, p: vec3f, n: vec3f, q: v
         (*g).s.rough = clamp((*g).s.rough+close*0.1*(grain-0.5),0.15,0.45);
 // sf:BRUSHED_METAL+
         let axis = select(vec3f(1.,0.,0.),vec3f(0.,0.,1.),abs(n.x)>abs(n.z));
-        brushed_finish(&(*g).s,q,px,ag_rotate(a.rot,axis));
+        var surface = (*g).s;
+        brushed_finish(&surface,q,px,ag_rotate(a.rot,axis));
+        (*g).s = surface;
 // sf:end
     }
 }
@@ -4917,11 +4873,13 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     // Road grime (`--grime`) on the body, its trim and liveries (`--car-wear`: CM3's layer instead).
     let paint = (AG_FAM_PAINT && (base.flags & AG_M_PAINT) != 0u) || (ag_fam_role(AG_ROLE_LIVERY) && role == AG_ROLE_LIVERY);
     if (/* CAR_WEAR_GRIME */ wx_level() != 0u && (paint || role == 0u || role == AG_ROLE_TRIM)) {
+        var surface = (*g).s;
         if (ag_car_finish_on()) {
-            ag_cf_grime(&(*g).s, local, nb, piv, r, arch, dirt, d.px, md); // (`--car-finish`) where the road and the weather put it
+            ag_cf_grime(&surface, local, nb, piv, r, arch, dirt, d.px, md); // (`--car-finish`) where the road and the weather put it
         } else {
-            ag_car_grime(&(*g).s, local, nb, piv, r, arch, dirt, d.px);
+            ag_car_grime(&surface, local, nb, piv, r, arch, dirt, d.px);
         }
+        (*g).s = surface;
     }
     // (`--car-finish`) rain on the lacquer and the glass: one drop field (beads
     // on the paint, drops on the panes), its tilt for the branch below
@@ -4956,7 +4914,9 @@ fn ag_car_prepare(g: ptr<function, AgSurf>, in: AgOut, d: AgCarD) -> AgCar {
     if (paint) {
         // The base coat (flake in a binder) under the lacquer, at the environment's physical strength.
         if (wet > 0.02) {
-            sky_wet_generic(&(*g).s, (*g).n);
+            var surface = (*g).s;
+            sky_wet_generic(&surface, (*g).n);
+            (*g).s = surface;
         }
         let dry_rough = select(base.params.x, paint_roughness, coupe_paint || custom_paint);
         let grime = clamp(((*g).s.rough - dry_rough) / 0.4, 0.0, 1.0);
@@ -5788,7 +5748,7 @@ fn ag_car_far_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, f0: vec3<f32>
             let side = smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
             shape = max(sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
             // car-beam-site: shape = max(car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, 100.0), SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha)));
-            if (TRUE_SOURCES) {
+            if (TRUE_SOURCES && li.size < 0.5) {
                 shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
             }
         } else if (li.kind >= 4u) {

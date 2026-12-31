@@ -103,6 +103,7 @@
 use crate::Args;
 use anyhow::{Result, anyhow, bail};
 use eo_data::external::{self, Set, METAHUMAN_CROWD, METAHUMAN_FIT};
+use eo_render::brdf::PbrFeatures as Pbr;
 use eo_render::look::{LightingOptions, LookProfile};
 
 /// The selected collection is verified when loading the agent library.
@@ -133,14 +134,7 @@ impl CastChoice {
     }
 
     fn automatic(set: Set, var: Option<std::ffi::OsString>, repo: Option<&std::path::Path>) -> Option<ActorSource> {
-        let explicit = var.as_ref().is_some_and(|v| !v.is_empty());
-        let root = set.resolve(var, repo)?;
-        // A configured override or incomplete installation must surface its
-        // own error. Only a genuinely absent optional directory is skipped.
-        if !explicit && matches!(root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-            return None;
-        }
-        Some(ActorSource::Directory(root))
+        set.installed(var, repo).map(ActorSource::Directory)
     }
 }
 
@@ -968,6 +962,24 @@ fn level(flag: &str, next: Option<&str>, default: u8) -> Result<(u8, usize)> {
     }
 }
 
+/// The same lobe masks drive argument parsing and reporting. A group
+/// resolves to true only when every member of the group is selected.
+pub(crate) const PBR_SWITCHES: &[(&str, u16)] = &[
+    ("advanced-pbr", Pbr::ALL),
+    ("gltf-materials", Pbr::GLTF),
+    ("pbr-specular", Pbr::SPECULAR),
+    ("pbr-anisotropy", Pbr::ANISOTROPY),
+    ("pbr-coat", Pbr::COAT),
+    ("pbr-sheen", Pbr::SHEEN),
+    ("pbr-transmission", Pbr::TRANSMISSION),
+    ("pbr-dispersion", Pbr::DISPERSION),
+    ("pbr-iridescence", Pbr::IRIDESCENCE),
+    ("pbr-diffuse-transmission", Pbr::DIFFUSE_TRANSMISSION),
+    ("pbr-specular-aa", Pbr::SPECULAR_AA),
+    ("pbr-subsurface", Pbr::SUBSURFACE),
+    ("rough-diffuse", Pbr::ROUGH_DIFFUSE),
+];
+
 impl Switches {
     /// Takes `flag` if it is `--quality`, a lighting switch or a world switch
     /// (`--structures`, `--tunnels` and their `--no-` forms); `next` is the
@@ -977,7 +989,6 @@ impl Switches {
     /// `--no-contact-shadows`, `--sky-quality` and `--no-sky` are noted (the
     /// tier then leaves what they set) and left to the caller.
     pub fn take(&mut self, flag: &str, next: Option<&str>) -> Result<Option<usize>> {
-        use eo_render::brdf::PbrFeatures as Pbr;
         if let Some((_, consumed)) = crate::flags::parse_control(flag, next)? {
             return Ok(Some(consumed));
         }
@@ -985,41 +996,28 @@ impl Switches {
             Some(s) => (false, s),
             None => (true, flag.strip_prefix("--").unwrap_or("")),
         };
-        if name == "pbr-lighting" {
+        if matches!(flag, "--pbr-lighting" | "--no-pbr-lighting") {
             self.pbr_lighting = on;
             return Ok(Some(0));
         }
         if name == "soft-shadows" { self.pbr_soft_given = true; }
         if flag == "--no-ao" { self.pbr_ao_off = true; }
         if name == "foliage-light" { self.pbr_foliage_off = !on; }
-        if name == "pbr-compression" {
+        if matches!(flag, "--pbr-compression" | "--no-pbr-compression") {
             if on { self.pbr.0 &= !Pbr::SKIP_COMPRESSION; } else { self.pbr.0 |= Pbr::SKIP_COMPRESSION; }
             return Ok(Some(0));
         }
-        if name == "pbr-maps" {
+        if matches!(flag, "--pbr-maps" | "--no-pbr-maps") {
             if on { self.pbr.0 &= !Pbr::SKIP_MAPS; } else { self.pbr.0 |= Pbr::SKIP_MAPS; }
             return Ok(Some(0));
         }
         if matches!(name, "advanced-pbr" | "gltf-materials") {
             self.pbr.0 &= !(Pbr::SKIP_MAPS | Pbr::SKIP_COMPRESSION);
         }
-        let bits = match name {
-            "advanced-pbr" => { self.ms_ggx = Some(on); Pbr::ALL }
-            "gltf-materials" => Pbr::GLTF,
-            "pbr-specular" => Pbr::SPECULAR,
-            "pbr-anisotropy" => Pbr::ANISOTROPY,
-            "pbr-coat" => Pbr::COAT,
-            "pbr-sheen" => Pbr::SHEEN,
-            "pbr-transmission" => Pbr::TRANSMISSION,
-            "pbr-dispersion" => Pbr::DISPERSION,
-            "pbr-iridescence" => Pbr::IRIDESCENCE,
-            "pbr-diffuse-transmission" => Pbr::DIFFUSE_TRANSMISSION,
-            "pbr-specular-aa" => Pbr::SPECULAR_AA,
-            "pbr-subsurface" => Pbr::SUBSURFACE,
-            "rough-diffuse" => Pbr::ROUGH_DIFFUSE,
-            _ => 0,
-        };
-        if bits != 0 {
+        if let Some(&(_, bits)) = PBR_SWITCHES.iter().find(|(key, _)| *key == name) {
+            if name == "advanced-pbr" {
+                self.ms_ggx = Some(on);
+            }
             if on { self.pbr.0 |= bits; } else { self.pbr.0 &= !bits; }
             return Ok(Some(0));
         }
@@ -3571,6 +3569,14 @@ mod tests {
     fn old_character_options_are_rejected() {
         for flag in ["--human-generator", "--human-body", "--human-recipes", "--human-motions", "--shared-skeleton", "--player-dna", "--people-hero-cast", "--test-character", "--no-rocketbox", "--no-rocketbox-motions"] {
             assert!(crate::parse_args_from(&[flag.into()]).is_err(), "{flag}");
+        }
+        for name in ["human-generator", "human-generator-cache", "human-body", "human-closeup",
+            "human-sculpt", "human-training", "shared-skeleton", "player-dna", "people-hero-cast",
+            "test-character", "rocketbox", "rocketbox-motions", "room-people", "shop-patrons"] {
+            for flag in [format!("--{name}"), format!("--no-{name}")] {
+                assert!(crate::parse_args_from(std::slice::from_ref(&flag)).is_err(), "{flag}");
+                assert!(crate::play::parse_args(&["--play".to_string(), flag.clone()]).is_err(), "{flag}");
+            }
         }
     }
 

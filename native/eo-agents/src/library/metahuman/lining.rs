@@ -2,8 +2,8 @@
 //! A rest-pose ray finds the triangle actually above each point. Only that
 //! patch of skin shares the garment deformation. The exposed neck and arms
 //! keep the original rig, as do outfits without a matching top.
-use super::{AgentVertex, Mesh, envelope::normal};
-use crate::pose_pool::{J_L_UARM, J_NECK, J_R_UARM};
+use super::{AgentVertex, HeroVertexExtra, Mesh, envelope::{ease, normal}};
+use crate::pose_pool::{J_L_CLAV, J_L_UARM, J_NECK, J_R_CLAV, J_R_UARM, J_SPINE2};
 use glam::{IVec3, Vec3};
 use std::collections::HashMap;
 
@@ -75,17 +75,63 @@ fn follow(v: AgentVertex, tri: [AgentVertex; 3], w: [f32; 3], d: f32, blend: f32
     out
 }
 
+// The portrait shirt closes each opening with a fan. A flat fan across
+// the throat cuts through the neck. It is also a false hit for the lining
+// ray, which can pull a patch of skin a centimetre into the opening.
+// Keep the rim and index order. Recess only the central closure under
+// the lowest part of its rim so it still covers the view down the back.
+fn recess_collar(mesh: &mut Mesh, neck: Vec3, width: f32) -> Option<usize> {
+    let mut fans = HashMap::<usize, (usize, f32)>::new();
+    let vs = &mesh.tier.vertices;
+    for tri in mesh.tier.indices.chunks_exact(3) {
+        let ids = [tri[0], tri[1], tri[2]].map(|i| i as usize);
+        if !ids.iter().all(|&i| matches!(mesh.extra[i].attrs, [127, _, _, 0x59])) {
+            continue;
+        }
+        for k in 0..3 {
+            let i = ids[k];
+            if mesh.extra[i].attrs[2] != 0 {
+                continue;
+            }
+            let p = Vec3::from(vs[i].pos);
+            if (p - neck).length_squared() > (0.15 * width).powi(2) {
+                continue;
+            }
+            let a = Vec3::from(vs[ids[(k + 1) % 3]].pos);
+            let b = Vec3::from(vs[ids[(k + 2) % 3]].pos);
+            if p.distance_squared(a).min(p.distance_squared(b)) < 0.025f32.powi(2) {
+                continue;
+            }
+            let (count, low) = fans.entry(i).or_insert((0, f32::MAX));
+            *count += 1;
+            *low = low.min(a.y).min(b.y);
+        }
+    }
+    let mut centers = fans.into_iter().filter(|(_, (count, _))| *count >= 24);
+    let (i, (_, bottom)) = centers.next()?;
+    if centers.next().is_some() {
+        return None;
+    }
+    let v = &mut mesh.tier.vertices[i];
+    v.pos[1] = v.pos[1].min(bottom - PROBE);
+    Some(i)
+}
+
 pub(super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) {
     let width = (bind[J_L_UARM][0] - bind[J_R_UARM][0]).abs();
     if width <= 0. {
         return;
     }
+    let collar = recess_collar(mesh, Vec3::from(bind[J_NECK]), width);
     let vs = &mut mesh.tier.vertices;
     let mut bins: HashMap<IVec3, Vec<[usize; 3]>> = HashMap::new();
     let mut low = Vec3::splat(f32::MAX);
     let mut high = Vec3::splat(f32::MIN);
     for tri in mesh.tier.indices.chunks_exact(3) {
         let ids = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+        if collar.is_some_and(|i| ids.contains(&i)) {
+            continue;
+        }
         if !ids
             .iter()
             .all(|&i| matches!(mesh.extra[i].attrs, [127, _, _, 0x59]))
@@ -150,6 +196,111 @@ pub(super) fn fit(mesh: &mut Mesh, bind: &[[f32; 3]]) {
         vs[i].joints = point.joints;
         vs[i].weights = point.weights;
     }
+}
+
+// Keep the neck edge of an authored shirt from following the upper arm
+// through the throat. Redistribute only the existing shoulder influences
+// on panels already driven primarily by the neck. The sleeve and torso
+// retain their original rig, including all spine influence.
+pub(super) fn anchor_collar(
+    vertices: &mut [AgentVertex],
+    extra: &[HeroVertexExtra],
+    bind: &[[f32; 3]],
+) {
+    let width = (bind[J_L_UARM][0] - bind[J_R_UARM][0]).abs();
+    if width <= 0. {
+        return;
+    }
+    for (v, e) in vertices.iter_mut().zip(extra) {
+        if !matches!(e.attrs, [127, _, 1..=255, 0x59]) || e.morph_vertex != u32::MAX {
+            continue;
+        }
+        let Some(neck) = v.joints.iter().position(|&j| usize::from(j) == J_NECK) else {
+            continue;
+        };
+        if v.joints.iter().zip(v.weights).any(|(&j, w)| {
+            w > 0 && !matches!(usize::from(j), J_NECK | J_SPINE2 | J_L_CLAV | J_R_CLAV | J_L_UARM | J_R_UARM)
+        }) {
+            continue;
+        }
+        let x = (v.pos[0] - bind[J_NECK][0]).abs() / width;
+        let influence = ease((f32::from(v.weights[neck]) - 98.) / 52.) * ease((0.44 - x) / 0.14);
+        let mut transfer = 0;
+        for (j, w) in v.joints.into_iter().zip(&mut v.weights) {
+            let share = match usize::from(j) {
+                J_L_UARM | J_R_UARM | J_L_CLAV | J_R_CLAV => 0.85,
+                _ => continue,
+            };
+            let moved = (f32::from(*w) * influence * share).round() as u8;
+            *w -= moved;
+            transfer += moved;
+        }
+        v.weights[neck] += transfer;
+    }
+}
+
+#[test]
+fn portrait_collar_holds_the_seam_but_the_sleeve_follows_the_arm() {
+    let mut bind = [[0.; 3]; 55];
+    bind[J_L_UARM][0] = 0.2;
+    bind[J_R_UARM][0] = -0.2;
+    let mut panel = AgentVertex {
+        pos: [0.06, 1.5, 0.03],
+        joints: [J_NECK as u8, J_R_UARM as u8, J_R_CLAV as u8, J_SPINE2 as u8],
+        weights: [160, 40, 45, 10],
+        ..Default::default()
+    };
+    let shirt = HeroVertexExtra {
+        attrs: [127, 0, 30, 0x59],
+        morph_vertex: u32::MAX,
+        ..Default::default()
+    };
+    let mut vertices = [panel; 6];
+    vertices[1].uv[0] = 150;
+    vertices[2].pos[0] = 0.19;
+    vertices[3].weights = [55, 110, 80, 10];
+    let mut extras = [shirt; 6];
+    extras[4].morph_vertex = 31;
+    extras[5].attrs = [158, 0, 30, 0x11];
+    let before = vertices;
+    anchor_collar(&mut vertices, &extras, &bind);
+    panel.weights = [232, 6, 7, 10];
+    assert_eq!(vertices[0], panel);
+    panel.uv[0] = 150;
+    assert_eq!(vertices[1], panel);
+    assert_eq!(&vertices[2..], &before[2..]);
+}
+
+#[test]
+fn portrait_collar_recesses_only_the_internal_neck_fan() {
+    let neck = Vec3::Y * 1.5;
+    let mut mesh = Mesh {
+        tier: Default::default(),
+        extra: vec![],
+        morphs: Default::default(),
+    };
+    // A neck closure, a sleeve closure, and an ordinary short panel.
+    for (center, count) in [(neck, 40u32), (neck + Vec3::X * 0.22, 40), (neck + Vec3::Z * 0.01, 5)] {
+        let base = mesh.tier.vertices.len() as u32;
+        let mut add = |p: Vec3| {
+            mesh.tier.vertices.push(AgentVertex { pos: p.to_array(), ..Default::default() });
+            mesh.extra.push(crate::HeroVertexExtra { attrs: [127, 70, 0, 0x59], ..Default::default() });
+        };
+        add(center);
+        for n in 0..count {
+            let (x, z) = (n as f32 * std::f32::consts::TAU / count as f32).sin_cos();
+            add(center + Vec3::new(x * 0.08, -0.02 * z, z * 0.07));
+            mesh.tier.indices.extend([base, base + n + 1, base + (n + 1) % count + 1]);
+        }
+    }
+    let before = mesh.tier.vertices.clone();
+    let indices = mesh.tier.indices.clone();
+    assert_eq!(recess_collar(&mut mesh, neck, 0.34), Some(0));
+    assert!((mesh.tier.vertices[0].pos[1] - (neck.y - 0.02 - PROBE)).abs() < 1.0e-6);
+    for (a, b) in mesh.tier.vertices[1..].iter().zip(&before[1..]) {
+        assert_eq!(a.pos, b.pos);
+    }
+    assert_eq!(mesh.tier.indices, indices);
 }
 
 #[test]

@@ -542,7 +542,11 @@ pub fn run(io: &mut Io, path: &PathBuf, dir: &Path, timeout: f64) -> Result<()> 
     std::fs::create_dir_all(dir)?;
     let far = io.args.far.max(20000.0);
     for c in clips.iter().filter(|c| shots::wanted(&c.name)) {
-        one(io, c, dir, timeout, far)?;
+        let result = one(io, c, dir, timeout, far);
+        if c.population.is_some() {
+            io.agents.measure_capture_live_pose(false);
+        }
+        result?;
     }
     Ok(())
 }
@@ -577,6 +581,62 @@ impl CrowdFrames {
         anyhow::ensure!(!self.moved || self.changed, "clip {name}: identical walker images from a moving camera, check GPU validation");
         Ok(())
     }
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(test, derive(Default))]
+struct CrowdFrameSample {
+    frame: usize,
+    simulation_step: u64,
+    simulated_walkers: usize,
+    feed_walker_slots: usize,
+    active_high_detail_poses: Option<u32>,
+    delayed_start_ms: f64,
+    gpu_backpressure_wait_ms: f64,
+    frame_work_to_submit_ms: f64,
+    frame_service_to_submit_ms: f64,
+    simulation_step_cpu_ms: f64,
+    simulation_step_wall_ms: f64,
+    agent_pump_ms: f64,
+    agent_feed_catchup_ms: f64,
+    feed_publication: Option<u64>,
+    feed_build_ms: Option<f64>,
+    live_pose_batch_ms: Option<f64>,
+}
+
+fn crowd_population_evidence(rows: &[CrowdFrameSample], cap: usize) -> Value {
+    let complete = !rows.is_empty();
+    let consecutive = rows.len() > 1 && rows.windows(2).all(|pair| {
+        let (left, right) = (&pair[0], &pair[1]);
+        left.frame + 1 == right.frame && left.simulation_step + 1 == right.simulation_step
+    });
+    json!({
+        "all_frames_exact_sim_population":complete && rows.iter().all(|r| r.simulated_walkers == cap),
+        "all_frames_exact_walker_slots":complete && rows.iter().all(|r| r.feed_walker_slots == cap),
+        "advanced_one_fixed_step_per_sample":consecutive,
+        "simulated_walkers_min":rows.iter().map(|r| r.simulated_walkers).min(),
+        "simulated_walkers_max":rows.iter().map(|r| r.simulated_walkers).max(),
+    })
+}
+
+fn crowd_memory(io: &Io) -> Value {
+    let (resident, peak_resident, footprint) = super::process_memory();
+    let allocator = io.ctx.device.generate_allocator_report();
+    let gpu = io.renderer.agents.get();
+    json!({
+        "process": {
+            "resident":(resident > 0).then_some(resident),
+            "peak_resident":(peak_resident > 0).then_some(peak_resident),
+            "private_bytes_or_physical_footprint":(footprint > 0).then_some(footprint),
+        },
+        "gpu": {
+            "wgpu_allocated":allocator.as_ref().map(|a| a.total_allocated_bytes),
+            "wgpu_reserved":allocator.as_ref().map(|a| a.total_reserved_bytes),
+            "city_renderer_buffers_and_textures":io.renderer.bytes.total(),
+            "agent_buffers_and_textures":gpu.map(|a| a.bytes),
+            "of_which_high_detail_actor_buffers_and_textures":gpu.and_then(|a| a.hero()).map(|h| h.bytes),
+        },
+    })
 }
 
 fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> {
@@ -797,6 +857,13 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     if let Some(w) = water {
         w.set_always(false);
     }
+    let crowd_start_memory = c.population.map(|_| crowd_memory(io));
+    let mut crowd_work = Vec::new();
+    let mut last_measured_crowd = None;
+    let mut timed_readbacks = 0;
+    if c.population.is_some() {
+        io.agents.measure_capture_live_pose(true);
+    }
     let view_t0 = super::view_bench::clock();
     // (`--film-shutter`) the blur's shutter is half a written frame
     eo_render::motion_blur::set_drawn_per_written(every as u32);
@@ -836,11 +903,16 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if due > now {
             std::thread::sleep(due - now);
         }
-        let late = Instant::now().saturating_duration_since(due).as_secs_f64() * 1e3;
+        let start = Instant::now();
+        let late = start.saturating_duration_since(due).as_secs_f64() * 1e3;
         late_max = late_max.max(late);
+        let sampled_crowd = c.population.is_some() && shots::CrowdSamples::complete(frames + 1)
+            && shots::CrowdSamples::slot(i).is_some();
+        let last_measured_crowd_frame = sampled_crowd && shots::CrowdSamples::complete(i + 1);
         if i >= 2 {
             io.ctx.device.poll(eo_render::wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None }).map_err(|e| anyhow!("{e}"))?;
         }
+        let work_started = sampled_crowd.then(Instant::now);
         let clip_t = i as f64 / 60.0;
         if let Some(d) = &mut drive {
             if i > 0 {
@@ -1000,7 +1072,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if let Some((cap, _)) = c.population {
             io.agents.walker_selection = Some(crate::agents::WalkerSelection { eye: cam.eye, cap, available });
         }
-        io.agents.pump_for_view(io.ctx, io.renderer, crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), 1.0 / 60.0, Some(&cam));
+        let agent_stats = io.agents.pump_for_view(io.ctx, io.renderer, crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward()), 1.0 / 60.0, Some(&cam));
         // what the body and the car meet must not depend on how long a frame took to write:
         // the feed's build of this step is taken, and the streets' parked cars are all in
         if drive.is_some() || foot.is_some() {
@@ -1037,12 +1109,14 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         if let Some(wt) = io.renderer.water.get() {
             wt.set_time(c.water_clock.unwrap_or(WATER_CLOCK_S) + i as f64 / 60.0);
         }
+        let feed_started = sampled_crowd.then(Instant::now);
         if c.population.is_some() {
             let focus = crate::agents::AgentRuntime::focus_of(cam.eye, cam.forward());
             let caught_up = io.feed_step(focus, &cam) && !io.agents.cut_pending();
             available = io.agents.walker_selection.take().and_then(|s| s.available);
             anyhow::ensure!(caught_up && available.is_some(), "clip {}: walker feed missed frame {i}", c.name);
         }
+        let agent_feed_catchup_ms = feed_started.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
         if io.renderer.look.options.liquid_physics {
             liquid_imps.clear();
             if !c.liquid_impulses.is_empty() {
@@ -1089,12 +1163,23 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         let started = sample.as_ref().map(|_| Instant::now());
         io.renderer.update(&io.ctx.queue, &cam);
         let mut enc = io.ctx.device.create_command_encoder(&Default::default());
+        let hero_draw_calls;
         {
             let ts = match (drs_perf.as_mut(), drs_fg.as_ref()) {
                 (Some(p), Some(fg)) => p.gpu_ts_begin(io.renderer, fg),
                 _ => None,
             }.or_else(|| sample.as_ref().map(|(rec, index)| rec.mark(*index)));
-            io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, ts);
+            let mut encode = || io.renderer.encode(&mut enc, io.attach, io.resolve, &io.targets.depth, ts);
+            hero_draw_calls = if last_measured_crowd_frame {
+                // Keep the actual frame's depth until its post-submit receipt.
+                io.renderer.set_keep_depth(true);
+                let calls = eo_render::people_hero::capture_hero_camera_draws(encode);
+                io.renderer.set_keep_depth(false);
+                Some(calls)
+            } else {
+                encode();
+                None
+            };
             if let (Some(target), Some((_, index)), Some(mark)) = (&live_target, sample.as_ref(), ts) {
                 shots::CrowdSamples::copy_live(&mut enc, target, *index, mark);
             }
@@ -1105,6 +1190,43 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         subs.push(eo_render::pace::submit(&io.ctx.queue, [enc.finish()]));
         if let (Some((rec, index)), Some(start)) = (sample, started) {
             rec.submitted(index, start);
+        }
+        if let Some(work_started) = work_started {
+            let submitted = Instant::now();
+            let (simulation_step, simulation_timing) = {
+                let sim = io.agents.sim.as_mut().context("moving walker capture requires local simulation")?.latest();
+                (sim.steps, sim.timing)
+            };
+            let feed_timing = io.agents.capture_feed_timing();
+            let hero = io.renderer.agents.get().and_then(|a| a.hero());
+            crowd_work.push(CrowdFrameSample {
+                frame: i,
+                simulation_step,
+                simulated_walkers: available.context("missing walker feed")?,
+                feed_walker_slots: io.agents.capture_walker_slots().len(),
+                active_high_detail_poses: hero.map(|h| h.active_count()),
+                delayed_start_ms: late,
+                gpu_backpressure_wait_ms: (work_started - start).as_secs_f64() * 1e3,
+                frame_work_to_submit_ms: (submitted - work_started).as_secs_f64() * 1e3,
+                frame_service_to_submit_ms: (submitted - start).as_secs_f64() * 1e3,
+                simulation_step_cpu_ms: simulation_timing.cpu_ns as f64 / 1e6,
+                simulation_step_wall_ms: simulation_timing.wall_ns as f64 / 1e6,
+                agent_pump_ms: agent_stats.cpu_ms,
+                agent_feed_catchup_ms,
+                feed_publication: feed_timing.map(|(seq, _, _)| seq),
+                feed_build_ms: feed_timing.map(|(_, ms, _)| ms),
+                live_pose_batch_ms: feed_timing.map(|(_, _, ms)| ms),
+            });
+            if last_measured_crowd_frame {
+                let (cap, _) = c.population.context("missing walker population request")?;
+                let mut receipt = shots::crowd_receipt(io, &cam, cap, available.context("missing walker feed")?)?;
+                receipt["frame"] = json!(i);
+                receipt["sim_time_s"] = json!(io.agents.sim_time);
+                receipt["gpu"] = shots::crowd_commands(io, hero_draw_calls, Some(&cam))?;
+                last_measured_crowd = Some(receipt);
+            } else if i % every == 0 {
+                timed_readbacks += 1;
+            }
         }
         let drs_hitch = drs_on.then(eo_render::hitch::take);
         if let (Some(p), Some(fg)) = (drs_perf.as_mut(), drs_fg) {
@@ -1150,7 +1272,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let Some((cap, _)) = c.population {
                 let mut receipt = shots::crowd_receipt(io, &cam, cap, available.context("missing walker feed")?)?;
                 receipt["sim_time_s"] = json!(io.agents.sim_time);
-                receipt["gpu"] = shots::crowd_commands(io)?;
+                receipt["gpu"] = shots::crowd_commands(io, hero_draw_calls, None)?;
                 record["crowd"] = receipt;
             }
             if let Some(tr) = &drs_hitch {
@@ -1279,6 +1401,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
     m.insert("sky".into(), super::sky_shots::describe(io.renderer));
     if let Some((cap, pool)) = c.population {
         crowd_frames.check(&c.name)?;
+        let adapter = io.ctx.adapter.get_info();
         let mut timing = Value::Null;
         if let Some(samples) = samples {
             timing = match live_target {
@@ -1289,8 +1412,15 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         m.insert("crowd".into(), json!({
             "walker_cap":cap, "walker_pool":pool, "timing":timing,
+            "adapter":{"name":adapter.name,"backend":format!("{:?}", adapter.backend)},
             "live_timestamps":drs_perf.is_some(), "timestamps_supported":io.ctx.timestamps, "dynamic_resolution":drs_on,
+            "measured_frames":crowd_work,
+            "measured_frame_draw_and_identity_receipt":last_measured_crowd,
+            "measured_population":crowd_population_evidence(&crowd_work, cap),
+            "readbacks_before_the_last_measured_frame":timed_readbacks,
+            "memory_bytes":{ "before_clip":crowd_start_memory, "after_clip":crowd_memory(io) },
         }));
+        m.insert("rendering_at_clip_end".into(), crate::flags::rendering_status(io.renderer));
     }
     m.insert("agents".into(), agents);
     m.insert("settle_at_start".into(), settle);
@@ -1338,6 +1468,34 @@ mod tests {
         }
         assert!(!shots::CrowdSamples::complete(1));
         assert!(shots::CrowdSamples::complete(61));
+    }
+
+    #[test]
+    fn crowd_evidence_distinguishes_sim_count_feed_count_and_tick_progress() {
+        let sample = |frame, simulation_step, simulated_walkers, feed_walker_slots| CrowdFrameSample {
+            frame,
+            simulation_step,
+            simulated_walkers,
+            feed_walker_slots,
+            ..Default::default()
+        };
+        let empty = crowd_population_evidence(&[], 0);
+        assert_eq!(empty["all_frames_exact_sim_population"], false);
+        assert_eq!(empty["advanced_one_fixed_step_per_sample"], false);
+
+        let capped = [sample(16, 337, 50, 10), sample(17, 338, 50, 10)];
+        let report = crowd_population_evidence(&capped, 10);
+        assert_eq!(report["all_frames_exact_sim_population"], false);
+        assert_eq!(report["all_frames_exact_walker_slots"], true);
+        assert_eq!(report["advanced_one_fixed_step_per_sample"], true);
+        assert_eq!(report["simulated_walkers_min"], 50);
+        assert_eq!(report["simulated_walkers_max"], 50);
+
+        let missed = [sample(16, 337, 10, 10), sample(17, 337, 10, 9)];
+        let report = crowd_population_evidence(&missed, 10);
+        assert_eq!(report["all_frames_exact_sim_population"], true);
+        assert_eq!(report["all_frames_exact_walker_slots"], false);
+        assert_eq!(report["advanced_one_fixed_step_per_sample"], false);
     }
 
     #[test]

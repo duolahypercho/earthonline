@@ -25,7 +25,7 @@ pub(crate) use marin::{abutment, apron_median};
 pub(crate) mod lamps;
 pub use lamps::{amber_aperture, amber_downward_zones, amber_lens_luminance, emitting_lenses, zonal_lens};
 mod cables;
-pub use cables::set_fitted as set_cable_fittings; // (`--cable-fittings`)
+pub use cables::{fitted as cable_fittings, set_fitted as set_cable_fittings}; // (`--cable-fittings`)
 pub use cables::{LAMP2_CURB_OFFSET_M, lamp2_luminaire};
 mod legs;
 mod pylon_survey;

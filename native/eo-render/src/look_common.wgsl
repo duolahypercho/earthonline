@@ -150,6 +150,7 @@ struct Look {
     // 83-84 (`--open-windows`, `--insect-screens`) the shares that are open and screened (window_openings.rs).
     // (`--true-sources`, true_sources.rs) x 1 with every source out (`lights_out`), y the switch
     sources: vec4<f32>,
+    // 85-111 hold shadow pages. Row 112 points to individual surface overrides.
     lx: array<vec4<f32>, 113>,
 };
 
@@ -300,7 +301,7 @@ const LX_BIT_SMOOTH_TIME: u32 = 128u;
 // inheritance. The two key arrays use exact integer pairs, including u32::MAX.
 const OP_DETAIL: bool = false;
 const OP_ON: bool = false;
-const OP_START: u32 = 83u;
+const OP_START: u32 = 112u;
 @group(1) @binding(31) var op_data: texture_2d<f32>;
 fn op_load(i: u32) -> vec4f {
     let width = textureDimensions(op_data).x;

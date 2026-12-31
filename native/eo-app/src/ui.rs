@@ -749,6 +749,7 @@ pub(crate) fn apply_live_settings(
                 a.look.sky.volumetric_clouds = saved_sky.volumetric_clouds;
                 a.look.sky.weather_fx = saved_sky.weather_fx;
                 a.look.sky.cloud_sculpt = saved_sky.cloud_sculpt;
+                a.look.sky.cloud_lab = saved_sky.cloud_lab;
                 a.look.sky.spectral_sky = saved_sky.spectral_sky;
                 a.look.sky.cine_camera = saved_sky.cine_camera;
                 a.look.sky.cam_bits = saved_sky.cam_bits;
@@ -829,6 +830,10 @@ pub(crate) fn apply_live_settings(
 /// Whether the `--ui` parser takes `name` (no stored settings read): `--switch-census`.
 pub(crate) fn census_parse(name: &str) -> Result<()> {
     Flags::parse_with(&["--ui".to_string(), name.to_string()], None).map(|_| ())
+}
+
+pub(crate) fn census_start(raw: &[String]) -> Result<Args> {
+    Flags::parse_with(raw, Some(&Default::default())).map(|flags| flags.args)
 }
 
 impl Flags {
@@ -999,6 +1004,8 @@ impl Flags {
                 "--no-cloud-fringe" => args.look.sky.cloud_fringe = false,
                 "--cloud-sculpt" => args.look.sky.cloud_sculpt = true,
                 "--no-cloud-sculpt" => args.look.sky.cloud_sculpt = false,
+                "--cloud-lab" => args.look.sky.cloud_lab = true,
+                "--no-cloud-lab" => args.look.sky.cloud_lab = false,
                 "--spectral-sky" => args.look.sky.spectral_sky = true,
                 "--no-spectral-sky" => args.look.sky.spectral_sky = false,
                 "--photo-tonemap" => args.look.photo_tonemap = true,

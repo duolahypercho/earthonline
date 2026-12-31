@@ -1210,6 +1210,10 @@ impl Session {
                 Command::Features {} => {
                     p.data["rendering"] =
                         crate::flags::rendering(renderer, &self.scene.catalog.models);
+                    crate::switch_census::activation::attach(
+                        &mut p.data["rendering"], city_sources.1, &self.scene.revision(),
+                        renderer.planet_scene().is_some(),
+                    );
                 }
                 Command::Edit { .. } => {
                     if let (Some(w), Some(fields)) = (&written, p.data["applied"].as_object())

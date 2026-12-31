@@ -4021,6 +4021,7 @@ impl SubwayLife {
         });
         if !player_near_station && !any_gate_active {
             self.active_prompt = None;
+            self.prompt_at = None;
             return StepOutput {
                 consumed_interact: false,
                 open_clipper_kiosk: false,
@@ -4059,7 +4060,9 @@ impl SubwayLife {
         let mut open_clipper_kiosk = false;
         let mut faregate_tapped = false;
         let mut prompt: Option<(String, String)> = None;
-        self.prompt_at = None;
+        // Only a machine or booth that was shown on the last frame can
+        // consume the tap. Their fixed anchor is unique within the station.
+        let pressed_at = self.prompt_at.take().filter(|_| interact_pressed);
         let on_concourse = (player_feet.y - conc_y).abs() < 2.2;
 
         if can_interact && on_concourse {
@@ -4116,7 +4119,7 @@ impl SubwayLife {
 
             let anchor = |(_, at): (f64, [f64; 2])| DVec3::new(at[0], conc_y + 1.1, at[1]);
             if let Some((gi, gate_dist)) = nearest_gate {
-                self.prompt_at = Some(anchor((gate_dist, self.gates[gi].layout.center)));
+                // Walk-up gates report status and open automatically.
                 let g = &mut self.gates[gi];
                 let signed_paid = (player_feet.x - g.layout.center[0]) * g.layout.paid_dir[0]
                     + (player_feet.z - g.layout.center[1]) * g.layout.paid_dir[1];
@@ -4203,7 +4206,7 @@ impl SubwayLife {
                     "Reload Clipper Card"
                 };
                 prompt = Some(("F".into(), label.into()));
-                if interact_pressed {
+                if self.prompt_at.is_some() && pressed_at == self.prompt_at {
                     open_clipper_kiosk = true;
                     consumed_interact = true;
                 }
@@ -4215,7 +4218,7 @@ impl SubwayLife {
                     "Reload Clipper Card"
                 };
                 prompt = Some(("F".into(), label.into()));
-                if interact_pressed {
+                if self.prompt_at.is_some() && pressed_at == self.prompt_at {
                     open_clipper_kiosk = true;
                     consumed_interact = true;
                 }
@@ -4368,6 +4371,47 @@ mod tests {
             // Top normal byte (BAKED_W) must be preserved!
             assert_eq!(writes[0].1[1].normal >> 24, 24, "BAKED_W tag preserved");
         }
+    }
+
+    #[test]
+    fn interaction_station_tap_cannot_move_between_the_machine_and_the_booth() {
+        let dims = eo_landmarks::subway::dimensions().unwrap();
+        let station = eo_landmarks::subway::station(crate::station::STATION).unwrap();
+        let built = eo_landmarks::subway_deck::build(station, dims, &|_, _| 0.0).unwrap();
+        let mut world = CollisionWorld::new(
+            Arc::new(FlatGround(0.0)), Arc::new(BuildingSet::new(Vec::new(), 0.0)), 1,
+        );
+        let roster = build_roster_from_station(&built, dims);
+        let y = roster.concourse.level_y;
+        let line = &roster.concourse.fare_lines[0];
+        let machine = &line.tvms[0];
+        let at_machine = DVec3::new(
+            machine.center[0] + machine.front_dir[0] * (machine.depth * 0.5 + 0.8),
+            y,
+            machine.center[1] + machine.front_dir[1] * (machine.depth * 0.5 + 0.8),
+        );
+        let booth = &line.booth;
+        let projection = |u: [f64; 2]| (booth.front_dir[0] * u[0] + booth.front_dir[1] * u[1]).abs();
+        let half = (projection(booth.u_axis) * booth.len_u + projection(booth.v_axis) * booth.len_v) * 0.5;
+        let at_booth = DVec3::new(
+            booth.center[0] + booth.front_dir[0] * (half + 0.9), y,
+            booth.center[1] + booth.front_dir[1] * (half + 0.9),
+        );
+        let mut life = SubwayLife::from_parts(roster, vec![], &mut world);
+        let mut previous = None;
+        for at in [at_machine, at_booth, at_machine] {
+            let refused = life.step(0.02, at, true, true, &mut world);
+            assert!(!refused.open_clipper_kiosk && !refused.consumed_interact);
+            let anchor = life.prompt_anchor().expect("station interaction in reach");
+            assert_eq!(anchor.0, crate::interaction::Target::Transit);
+            assert_ne!(previous, Some(anchor));
+            previous = Some(anchor);
+            let accepted = life.step(0.02, at, true, true, &mut world);
+            assert!(accepted.open_clipper_kiosk && accepted.consumed_interact);
+        }
+        let _ = life.step(0.02, at_machine, false, false, &mut world);
+        assert!(life.prompt_anchor().is_none());
+        assert!(!life.step(0.02, at_machine, true, true, &mut world).open_clipper_kiosk);
     }
 
     #[test]

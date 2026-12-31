@@ -1241,6 +1241,8 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
             "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--cloud-lab" => a.look.sky.cloud_lab = true,
+            "--no-cloud-lab" => a.look.sky.cloud_lab = false,
             "--spectral-sky" => a.look.sky.spectral_sky = true,
             "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
@@ -2859,6 +2861,19 @@ pub(crate) fn kit_look_switch(flag: &str) -> bool {
     true
 }
 
+type StreetGeometrySwitch = (&'static str, fn(bool), fn() -> bool);
+const STREET_GEOMETRY_SWITCHES: &[StreetGeometrySwitch] = &[
+    ("road-seams", eo_street::seams::set_road_seams, eo_street::seams::road_seams),
+    ("walk-yield-strict", eo_street::plan::set_walk_yield_strict, eo_street::plan::walk_yield_strict),
+    ("junction-ground", eo_street::mesh::set_junction_ground, eo_street::mesh::junction_ground),
+    ("wall-coping", eo_street::mesh::set_wall_coping, eo_street::mesh::wall_coping),
+    ("street-ground", eo_street::ground::set_street_ground, eo_street::ground::street_ground_on),
+    ("street-islands", eo_street::ground::set_street_islands, eo_street::ground::street_islands),
+    ("cut-slopes", eo_street::ground::set_cut_slopes, eo_street::ground::cut_slopes),
+    ("street-relief", eo_street::ground::set_street_relief, eo_street::ground::street_relief),
+    ("one-ground", eo_data::one_ground::set, eo_data::one_ground::on),
+];
+
 /// The street geometry switches (eo-street), each with its `--no-` form, all on by default but
 /// `--one-ground` and `--street-relief` (opt-in): `--road-seams` (eo-street
 /// `seams`: two carriageways alongside each other meet at one surface), `--walk-yield-strict`
@@ -2879,18 +2894,8 @@ pub(crate) fn street_geometry_switch(flag: &str) -> bool {
             None => return false,
         },
     };
-    match name {
-        "road-seams" => eo_street::seams::set_road_seams(on),
-        "walk-yield-strict" => eo_street::plan::set_walk_yield_strict(on),
-        "junction-ground" => eo_street::mesh::set_junction_ground(on),
-        "wall-coping" => eo_street::mesh::set_wall_coping(on),
-        "street-ground" => eo_street::ground::set_street_ground(on),
-        "street-islands" => eo_street::ground::set_street_islands(on),
-        "cut-slopes" => eo_street::ground::set_cut_slopes(on),
-        "street-relief" => eo_street::ground::set_street_relief(on),
-        "one-ground" => eo_data::one_ground::set(on),
-        _ => return false,
-    }
+    let Some((_, set, _)) = STREET_GEOMETRY_SWITCHES.iter().find(|(key, _, _)| *key == name) else { return false };
+    set(on);
     true
 }
 
@@ -3511,6 +3516,18 @@ fn floating_dock_walls(structures: &[eo_landmarks::set::Structure], sea: f64) ->
 }
 
 impl World {
+    /// First house finish in the uploaded texture array. Keep this order
+    /// in sync with the map appends in load_world and the scan bindings.
+    fn house_first_layer(&self) -> usize {
+        let kit = &self.authored.materials;
+        kit.layers.len()
+            + usize::from(kit.by_name(eo_render::seabed::rock_maps::NAME).is_some())
+            + self.supermarket_layer_count as usize
+            + self.park_aaa_layer_count as usize
+            + self.hero_uv0_layer_count as usize
+            + self.gas_station_layer_count as usize
+    }
+
     /// Free the static scene's CPU vertices and indices (~0.9 GB for the city) once the
     /// renderer has them. Nothing reads them after `make_renderer`: the front door keeps
     /// its own leaf, the vegetation and the ocean floor read `terrain_grid`, and the
@@ -5627,25 +5644,34 @@ fn external_flag() {
 /// texture resolution before any mode runs or worker starts (default 4096;
 /// `--no-cc0-4k` / `--cc0-res 2048` restores 2048 px). Last switch wins.
 fn cc0_res_flags() -> Result<()> {
-    let a: Vec<String> = std::env::args().collect();
-    let mut i = 1;
-    while i < a.len() {
-        match a[i].as_str() {
-            "--cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_4K)?,
-            "--no-cc0-4k" => eo_assets::cc0::set_material_res(eo_assets::cc0::MATERIAL_RES_2K)?,
-            "--rough-mips" => eo_assets::cc0::set_rough_mips(true),
-            "--no-rough-mips" => eo_assets::cc0::set_rough_mips(false),
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let Some(res) = cc0_resolution(&args)? {
+        eo_assets::cc0::set_material_res(res)?;
+    }
+    if let Some(on) = last_switch_in(&args, "rough-mips") {
+        eo_assets::cc0::set_rough_mips(on);
+    }
+    Ok(())
+}
+
+fn cc0_resolution(args: &[String]) -> Result<Option<u32>> {
+    use eo_assets::cc0::{MATERIAL_RES_2K, MATERIAL_RES_4K};
+    let mut res = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--cc0-4k" => res = Some(MATERIAL_RES_4K),
+            "--no-cc0-4k" => res = Some(MATERIAL_RES_2K),
             "--cc0-res" => {
-                i += 1;
-                let v = a.get(i).ok_or_else(|| anyhow::anyhow!("--cc0-res needs a value (2048 or 4096)"))?;
-                let res: u32 = v.parse().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;
-                eo_assets::cc0::set_material_res(res)?;
+                let v = args.next().ok_or_else(|| anyhow::anyhow!("--cc0-res needs a value (2048 or 4096)"))?;
+                let n = v.parse::<u32>().map_err(|_| anyhow::anyhow!("--cc0-res expects 2048 or 4096, got {v}"))?;
+                anyhow::ensure!(matches!(n, MATERIAL_RES_2K | MATERIAL_RES_4K), "CC0 material resolution must be 2048 or 4096, got {n}");
+                res = Some(n);
             }
             _ => {}
         }
-        i += 1;
     }
-    Ok(())
+    Ok(res)
 }
 
 /// (`--bus-sign`) The route whose names the bus's destination sign shows:
@@ -5682,8 +5708,10 @@ fn palace_walk_width(sw: &eo_street::StreetWorld) -> Option<f64> {
 }
 
 fn main() -> Result<()> {
+    // SAFETY: saved launch preferences must precede all startup reads and workers.
+    unsafe { environment::load()? };
     // normal play's proven features, before anything reads the command line (`--no-measured-defaults`)
-    measured::start_completed();
+    measured::start_completed()?;
     eo_landmarks::features::set_true_sources(eo_render::true_sources::on());
     eo_kit::archetypes::parking_structure::set_design_lux(eo_render::true_sources::on());
     // the place for code that is swapped in later: first, while the memory near the program is free
@@ -5693,8 +5721,6 @@ fn main() -> Result<()> {
     play::resident::start()?;
     // the data tables' built-in copies, before anything reads a table (eo_data::tables; `--no-live-data`)
     eo_builtin::install();
-    // SAFETY: the environment file is applied before startup reads settings or starts workers.
-    unsafe { environment::load()? };
     perf_log::init_from_cli_and_env();
     devlog::init_from_cli_and_env();
     // `--switch-census IN OUT`: ask the parsers about each name and exit (switch_census.rs).

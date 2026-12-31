@@ -49,6 +49,11 @@ pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg) || crate::carried_history::accepts(arg)
 }
 
+/// Values selected by the launch arguments, before live edits.
+pub fn launch_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+    SWITCHES.chunks_exact(2).map(|p| (&p[0][2..], chosen(args.iter().map(String::as_str), p[0], p[1])))
+}
+
 /// The last of the two forms on the command line wins; neither: off.
 fn chosen<'a>(args: impl Iterator<Item = &'a str>, on: &str, off: &str) -> bool {
     args.fold(false, |v, a| if a == on { true } else if a == off { false } else { v })

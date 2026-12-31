@@ -177,13 +177,20 @@ fn source_lighting_district_ownership_gpu() {
             // The same two explicit lights and one fallback are visible to
             // both lens paths at 700 m. No local receiver is in range there.
             // Cross sprite reach, reload an empty district, then evict it.
-            // The bits exist only with lamp ownership. Without it the counter
-            // is its eight words, and the sprites drawn are the same.
+            // The bits exist only with lamp ownership. Keep the eight draw
+            // and count words and sample the claims after both histograms.
             assert_eq!(sky.lamp_ownership(), lamp_ownership);
             assert_eq!(sky.counter.size(), super::light_counter_bytes(lamp_ownership));
+            assert_eq!(sky.counter.size(), if lamp_ownership { 552 + 8192 } else { 552 });
             if source_lighting {
-                let bytes = sky.counter.size().min(36);
-                let stats = buffer(&ctx, bytes, Usage::MAP_READ | Usage::COPY_DST);
+                let claim_bytes = (sky.counter.size() - super::LIGHT_COUNTER_BYTES).min(4);
+                let stats = buffer(&ctx, 32 + claim_bytes, Usage::MAP_READ | Usage::COPY_DST);
+                let copy_stats = |enc: &mut wgpu::CommandEncoder| {
+                    enc.copy_buffer_to_buffer(&sky.counter, 0, &stats, 0, 32);
+                    if claim_bytes != 0 {
+                        enc.copy_buffer_to_buffer(&sky.counter, super::LIGHT_COUNTER_BYTES, &stats, 32, claim_bytes);
+                    }
+                };
                 for (distance, resident, sprites, claimed) in [
                     (700., false, 3, 7), (4050., false, 0, 0), (4050., true, 0, 4),
                     (700., true, 2, 7), (700., false, 3, 7),
@@ -193,7 +200,7 @@ fn source_lighting_district_ownership_gpu() {
                     r.update(q, &Camera::new(eye, 0., 0., 16. / 9.));
                     let mut enc = d.create_command_encoder(&Default::default());
                     sky.encode_lights(&mut enc, None);
-                    enc.copy_buffer_to_buffer(&sky.counter, 0, &stats, 0, bytes);
+                    copy_stats(&mut enc);
                     q.submit([enc.finish()]);
                     let result: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &stats).unwrap());
                     assert_eq!((result[0], result[5]), (0, sprites),
@@ -215,7 +222,7 @@ fn source_lighting_district_ownership_gpu() {
                         r.update(q, &Camera::new(glam::Vec3::new(4., 4., 704.), 0., 0., 16. / 9.));
                         let mut enc = d.create_command_encoder(&Default::default());
                         sky.encode_lights(&mut enc, None);
-                        enc.copy_buffer_to_buffer(&sky.counter, 0, &stats, 0, bytes);
+                        copy_stats(&mut enc);
                         q.submit([enc.finish()]);
                         let result: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &stats).unwrap());
                         assert_eq!((result[5], result[8]), (3, claimed), "{far_lamps} far sprites attached");

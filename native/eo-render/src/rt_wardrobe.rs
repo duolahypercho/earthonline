@@ -461,10 +461,18 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
         let cloth = lib.vertices[6];
         lib.vertices[15].tag = cloth.tag;
         lib.vertices[15].uv = cloth.uv;
+        // Keep every trim and seam probe. Insert a separate dyed sleeve
+        // between the trousers and the undyed edge at v = 1/4.
+        let sleeve = AgentVertex { uv: [61440, 53248], ..cloth };
+        lib.vertices.splice(12..12, [sleeve; 3]);
+        lib.indices.extend(24..27);
+        lib.meshes[0].index_count = lib.indices.len() as u32;
         for (i, triangle) in lib.vertices.chunks_exact_mut(3).enumerate() {
-            let x = i as f32 * 0.225 - 0.8;
+            // Binary fractions keep the barycentric sample identical after
+            // the 2.5 m translation to the adjacent undyed reference.
+            let x = i as f32 * 0.25 - 1.;
             for (v, pos) in triangle.iter_mut().zip([
-                [x, 1., 0.], [x + 0.18, 1., 0.], [x, 1.18, 0.],
+                [x, 1., 0.], [x + 0.1875, 1., 0.], [x, 1.1875, 0.],
             ]) {
                 v.pos = pos;
                 v.normal = [0, 0, 127, 0];
@@ -544,17 +552,18 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 fn probe(@builtin(global_invocation_id) id: vec3u) {
     let tile = id.x;
     let person = id.y;
-    let x = f32(tile) * 0.225 - 0.8 + 0.06 + f32(person) * 2.5;
-    let h = rt_hit(vec3f(x, 1.06, 3.), vec3f(0., 0., -1.), 0.01, 7.);
+    let x = f32(tile) * 0.25 - 1. + 0.0625 + f32(person) * 2.5;
+    let h = rt_hit(vec3f(x, 1.0625, 3.), vec3f(0., 0., -1.), 0.01, 7.);
     let base = rt_srgb(vec3f(150., 120., 178.) / 255.);
     var expected = base;
     if (person == 2u) {
         expected *= rt_srgb(vec3f(160., 200., 128.) / 255.);
-    } else if (person == 0u && (tile == 2u || tile == 3u)) {
-        let uv = vec2f(select(0.625, 0.875, tile == 3u), 0.125);
+    } else if (person == 0u && tile >= 2u && tile <= 4u) {
+        let garment = vec2f(select(0.625, 0.875, tile == 3u), 0.125);
+        let uv = select(garment, vec2f(0.9375, 0.8125), tile == 4u);
         expected = resident_dye(base, 0x6fbf88u, uv);
     }
-    let at = 2u * (8u * person + tile);
+    let at = 2u * (9u * person + tile);
     result[at] = vec4f(h.albedo, select(-1., h.t, h.hit && (h.flags & RT_HF_PERSON) != 0u));
     result[at+1u] = vec4f(clamp(expected, vec3f(.015), vec3f(.90)), 1.);
 }
@@ -583,7 +592,8 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                 label: None, layout: Some(&layout), module: &module, entry_point: Some("probe"),
                 compilation_options: Default::default(), cache: None,
             });
-            const BYTES: u64 = 3 * 8 * 2 * 16;
+            const LANES: usize = 9;
+            const BYTES: u64 = 3 * LANES as u64 * 2 * 16;
             let output = alloc(BYTES, U::STORAGE | U::COPY_SRC);
             let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None, layout: &bgl,
@@ -629,13 +639,13 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                     pass.set_pipeline(&pipeline);
                     pass.set_bind_group(0, scene.bind_group(), &[]);
                     pass.set_bind_group(1, &group, &[]);
-                    pass.dispatch_workgroups(8, 3, 1);
+                    pass.dispatch_workgroups(LANES as u32, 3, 1);
                 }
                 let staging = alloc(BYTES, U::MAP_READ | U::COPY_DST);
                 enc.copy_buffer_to_buffer(&output, 0, &staging, 0, BYTES);
                 ctx.queue.submit([enc.finish()]);
                 let got = crate::read_mapped(ctx, &staging).unwrap();
-                let rows: [[f32; 8]; 24] = bytemuck::pod_read_unaligned(&got);
+                let rows: [[f32; 8]; 3 * LANES] = bytemuck::pod_read_unaligned(&got);
                 for (i, row) in rows.iter().enumerate() {
                     assert!((row[3] - distance).abs() < 0.002, "ray {i}, phase={phase:?}, expected {distance}: {row:?}");
                     for c in 0..3 {
@@ -644,8 +654,11 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                     }
                 }
                 for i in 2..=4 {
-                    let difference: f32 = (0..3).map(|c| (rows[i][c] - rows[i+8][c]).abs()).sum();
+                    let difference: f32 = (0..3).map(|c| (rows[i][c] - rows[i+LANES][c]).abs()).sum();
                     assert!(difference > 0.03, "undistinguished clothing lane {i}");
+                }
+                for i in [0, 1, 5, 6, 7, 8] {
+                    assert_eq!(&rows[i][..3], &rows[i+LANES][..3], "dyed a protected seam or trim in lane {i}");
                 }
             }
         }

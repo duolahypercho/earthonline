@@ -321,6 +321,10 @@ pub const UW_FX_INLAND_DIVE: u16 = 2048;
 /// A concurrent first read must never overwrite a tool's explicit settings.
 static UW_FX: std::sync::LazyLock<AtomicU16> = std::sync::LazyLock::new(|| {
     let args: Vec<String> = std::env::args().collect();
+    AtomicU16::new(underwater_mask(&args))
+});
+
+fn underwater_mask(args: &[String]) -> u16 {
     let mut v = UNDERWATER_FX_SWITCHES.iter().zip(UNDERWATER_FX_BITS)
         .filter(|(s, _)| !args.iter().any(|a| a == *s))
         .fold(0, |m, (_, b)| m | b);
@@ -329,8 +333,15 @@ static UW_FX: std::sync::LazyLock<AtomicU16> = std::sync::LazyLock::new(|| {
             v &= !b;
         }
     }
-    AtomicU16::new(v)
-});
+    v
+}
+
+/// Use the same opt-ins and explicit exclusions as the first render.
+pub fn underwater_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> {
+    let mask = underwater_mask(args);
+    UNDERWATER_FX_SWITCHES.iter().zip(UNDERWATER_FX_BITS)
+        .map(move |(off, bit)| (&off[5..], mask & bit != 0))
+}
 
 /// Whether an underwater effect (`UW_FX_*`) is on: each is unless its switch
 /// was given, but an opt-in one (`UNDERWATER_FX_OPT_IN`) only with its own.

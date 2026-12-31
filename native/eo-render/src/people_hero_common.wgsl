@@ -35,8 +35,6 @@ const HERO_IFLAG_IS_MALE: u32 = 512u;
 const HERO_CLOTH_KIND_SHIFT: u32 = 10u;
 const HERO_IFLAG_HAS_HD_BODY: u32 = 4096u;
 const HERO_AGE_SHIFT: u32 = 13u;
-const HERO_IFLAG_STUBBLE: u32 = 32768u;
-const HERO_IFLAG_FRECKLES: u32 = 65536u;
 // (`--npc-realism`; packed in unused bits 18..23 of HeroInstance::rig_info.w, zero extra bytes)
 const HERO_IFLAG_SWEAT_SHIFT: u32 = 18u;
 const HERO_IFLAG_SWEAT_MASK: u32 = 0x3c0000u;
@@ -50,23 +48,40 @@ fn hero_is_portrait(flags: u32) -> bool {
     return HF_PORTRAIT && (flags & HERO_JOB_PORTRAIT) != 0u;
 }
 
-// The legacy rig represents opposite-sky fill by a second direction.
-// Use the projected irradiance of that sky, as in source_light_frame.
-// When the global rig has already folded it into the sky, rim is zero.
-fn hero_sky_fill(n: vec3<f32>, open: f32) -> vec3<f32> {
+// The legacy rim stands in for opposite-sky light. Match the world shader's
+// controls and the ambient volume's visibility before applying a material lobe.
+fn hero_rim_radiance_iv(world: vec3<f32>, n: vec3<f32>, iv: IvEval) -> vec3<f32> {
+    if (SF_TRUE_DARK || SF_GAME_CINEMATIC || SF_OPTICS_PBR || SF_PHOTOREAL
+        || !any(look.rim.xyz > vec3<f32>(0.0))) {
+        return vec3<f32>(0.0);
+    }
+    var visible = 1.0 - hero_sm_enclosure_iv(world, iv);
+    if (visible > 0.0 && amb_on() && amb_ol_on()) {
+        visible *= 1.0 - amb_rim_hidden(amb_sample(world, n), look.rim_dir.xyz);
+    }
+    return look.rim.xyz * visible;
+}
+
+// Project the remaining legacy rim onto the sky hemisphere as diffuse fill.
+fn hero_sky_fill(n: vec3<f32>, rim: vec3<f32>) -> vec3<f32> {
     let up = max(look.rim_dir.y, 0.0);
     let sky = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    return look.rim.xyz * (up * sky * open / HERO_PI);
+    return rim * (up * sky / HERO_PI);
 }
+fn hero_hair_reflection(n: vec3<f32>, t: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let perpendicular = v - t * dot(v, t);
+    let length_sq = dot(perpendicular, perpendicular);
+    let radial = perpendicular * inverseSqrt(max(length_sq, 1e-8));
+    let axis = select(n, radial, length_sq > 1e-8);
+    return reflect(-v, normalize(mix(n, axis, 0.55)));
+}
+
 const HERO_MELANIN_SHIFT: u32 = 24u;
 
-// Procedural 3D Micro-Groom kinds encoded as `world_thick.w = 2.0 + kind` (locked #117, #155, #209).
+// Source fibre kinds encoded as world_thick.w = 2.0 + kind.
 const HERO_GROOM_FLYAWAY: u32 = 1u;
 const HERO_GROOM_EYEBROW: u32 = 2u;
 const HERO_GROOM_EYELASH: u32 = 3u;
-const HERO_GROOM_STUBBLE: u32 = 4u;
-const HERO_GROOM_SCALP_CARD: u32 = 5u;
-const HERO_GROOM_TEAR_MENISCUS: u32 = 6u;
 
 const HERO_MORPH_WEIGHT_VECS: u32 = 17u;
 
@@ -130,7 +145,7 @@ const HERO_CLUSTER_CAP: u32 = 64u;
 @group(0) @binding(0) var<uniform> hframe: HeroFrame;
 @group(0) @binding(1) var<storage, read> h_instances: array<HeroInstance>;
 @group(0) @binding(2) var<storage, read> h_materials: array<HeroMaterial>;
-// Standard crowd atlas fallback (always bound)
+// Measured ordinary surface atlas shared by all distance tiers.
 @group(0) @binding(3) var h_atlas_albedo: texture_2d_array<f32>;
 @group(0) @binding(4) var h_atlas_normal: texture_2d_array<f32>;
 @group(0) @binding(5) var h_atlas_orm: texture_2d_array<f32>;
@@ -139,12 +154,6 @@ const HERO_CLUSTER_CAP: u32 = 64u;
 @group(0) @binding(7) var h_hd_normal: texture_2d_array<f32>;
 @group(0) @binding(8) var h_hd_hair_albedo: texture_2d_array<f32>;
 @group(0) @binding(9) var h_hd_hair_aux: texture_2d_array<f32>;
-// Shared hero detail pack (`public/assets/characters/hero/` or procedural fallback)
-@group(0) @binding(10) var h_pore_detail: texture_2d<f32>;
-@group(0) @binding(11) var h_face_zones: texture_2d<f32>;
-@group(0) @binding(12) var h_iris_atlas: texture_2d<f32>;
-@group(0) @binding(13) var h_hair_strands: texture_2d<f32>;
-@group(0) @binding(14) var h_hair_flow: texture_2d<f32>;
 @group(0) @binding(15) var h_samp_clamp: sampler;
 @group(0) @binding(16) var h_samp_repeat: sampler;
 // Deep Opacity Map uniform (96 bytes, shared with `people_strands.rs`).
@@ -839,13 +848,15 @@ fn hero_surface_env_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEval, p
     if (SF_INTERIOR_VOLUMES && iv_enabled()) {
         if (iv.seal_sky > 0.001 || (iv.weight > 0.05 && (iv.flags & IV_PARALLAX_PROBE) != 0u)) {
             var iv_base = iv.ambient_floor.w;
-            if (iv_base <= 0.0) {
+            if (!SF_ENCLOSED_LIGHT && iv_base <= 0.0) {
                 let env_i = mix(look.ambient.w * look.env_class.x, 1.0, lk_phys());
                 let sky_ref = look.hemi_sky.xyz + look.ambient.xyz + hero_sh(vec3<f32>(0.0, 1.0, 0.0)) * env_i;
                 iv_base = max(lk_luma(sky_ref) * 0.18, 0.030 / max(look.key.w, 0.25));
             }
-            // (`--true-sources`) no painted room to reflect where no probe answers
-            let iv_fb = iv_env_fallback(r, iv.ambient_floor.rgb, max(iv_base, 0.08)) * select(1.0, 0.0, TRUE_SOURCES);
+            // Match the world receiver: a sealed space reflects only
+            // authored ambient or a valid local probe in enclosed-light mode.
+            let reflection_base = select(max(iv_base, 0.08), max(iv_base, 0.0) / HERO_PI, SF_ENCLOSED_LIGHT);
+            let iv_fb = iv_env_fallback(r, iv.ambient_floor.rgb, reflection_base) * select(1.0, 0.0, TRUE_SOURCES);
             var iv_env = iv_fb;
             if ((iv.flags & IV_PARALLAX_PROBE) != 0u) {
                 let pg_iv = hero_pg_sample_interior(world, r, rough, iv.probe_box_min.xyz, iv.probe_box_max.xyz, iv.probe_box_min.w);
@@ -864,7 +875,7 @@ fn hero_surface_env_iv(world: vec3<f32>, r: vec3<f32>, rough: f32, iv: IvEval, p
     if (sm_enc > 0.001) {
         let env_i = look.ambient.w * max(look.env_class.x, 0.45);
         let sky_ref = look.hemi_sky.xyz + look.ambient.xyz + hero_sh(vec3<f32>(0.0, 1.0, 0.0)) * env_i;
-        let sm_base = max(lk_luma(sky_ref) * 0.034, 0.018 / max(look.key.w, 0.25)) * select(1.0, 0.0, TRUE_SOURCES);
+        let sm_base = select(max(lk_luma(sky_ref) * 0.034, 0.018 / max(look.key.w, 0.25)), 0.0, SF_ENCLOSED_LIGHT || TRUE_SOURCES);
         env = mix(env, hero_sm_env_rad(r, sm_base), sm_enc);
     }
     return max(env, vec3<f32>(0.0));
@@ -897,6 +908,55 @@ fn hero_ssgi_bounce(b: vec3<f32>) -> vec3<f32> {
     return bb * HERO_PI;
 }
 
+// The bounce cache can replace the rig's indirect irradiance. Evaluate
+// the base light first so every skin and eye estimate uses the same coverage.
+fn hskin_rig_share() -> f32 { return 1.0; }
+
+// With the street outside the frame, use the existing local SH to
+// estimate the incident field in the receiver's direction. The probe
+// is captured at the camera. Test camera displacement and receiver reach
+// separately so a close-up at arm's length still qualifies.
+fn hero_portrait_probe_field(world: vec3f, n: vec3f, slot: u32, open_sky: f32,
+                     indirect: vec3f) -> vec3f {
+    if (!HF_HERO_PROBE || look.ao_params.x < 0.5 || open_sky <= 0.0
+        || slot >= arrayLength(&h_ground_bounce) || arrayLength(&h_probe_sh) < 10u
+        || h_probe_sh[0].w < 0.5 || !any(indirect > vec3f(0.0))) {
+        return indirect;
+    }
+    let probe_pos = h_probe_sh[0].xyz;
+    let fresh = 1.0 - smoothstep(0.25, 1.0, distance(probe_pos, hframe.cam_pos.xyz));
+    let close = 1.0 - smoothstep(1.0, 2.0, distance(probe_pos, world));
+    let uncovered = saturate(1.0 - h_ground_bounce[slot].w / 6.0);
+    let coverage = uncovered * fresh * close * open_sky * hskin_rig_share();
+    if (coverage <= 0.0) {
+        return indirect;
+    }
+
+    // The measured field is cosine-convolved. Compare it to the
+    // same direction in the rig so the existing occlusion and screen
+    // contribution remain in the receiver. Limit the change by the
+    // solar share of the incident energy, which vanishes at night.
+    let env_scale = mix(look.ambient.w * look.env_class.x, 1.0, lk_phys());
+    let hemi = mix(look.hemi_ground.xyz, look.hemi_sky.xyz, 0.5 + 0.5 * n.y);
+    let prior = max(hemi + look.ambient.xyz + hero_sh(n) * env_scale, vec3f(0.0));
+    // A clear scene with no live sky has an all-zero weather buffer.
+    // Use the same stratus gate as the direct receiver in that case.
+    let stratus = saturate((skyu.cloud0.z - 0.75) / 0.20);
+    let beam = mix(1.0, saturate(skyu.beam.x), stratus);
+    let solar = look.key.xyz * (saturate(look.sun.y) * beam);
+    let available = lk_luma(prior + solar);
+    if (available <= 1e-5 || lk_luma(solar) <= 0.0) {
+        return indirect;
+    }
+    let probe = hero_probe_sh(n);
+    let measured = probe * min(1.0, available / max(lk_luma(probe), 1e-5));
+    let fraction = coverage * saturate(lk_luma(solar) / available);
+    // Leave independently gathered bounce above the prior untouched.
+    // Restrict the correction to the portion of the rig still visible.
+    let visibility = min(indirect, prior) / max(prior, vec3f(1e-5));
+    return max(indirect + (measured - prior) * visibility * fraction, vec3f(0.0));
+}
+
 // Indirect diffuse irradiance at `n` (warm-ground / cool-sky hemisphere + ambient + SH9),
 // unified with `look_light.wgsl` across all registered `InteriorVolume`s, and denoised SSAO
 // (5-tap close-up `< 8.5 m` for silky smooth cheeks; 1-tap mid-distance matching crowd shading).
@@ -918,8 +978,8 @@ fn hero_indirect_irradiance_iv(world: vec3<f32>, n: vec3<f32>, dist: f32, iv: Iv
         if (sky_seal > 0.001) {
             let iv_base = select(
                 max(lk_luma(irr) * 0.18, 0.030 / max(look.key.w, 0.25)),
-                iv.ambient_floor.w,
-                iv.ambient_floor.w > 0.0,
+                max(iv.ambient_floor.w, 0.0),
+                SF_ENCLOSED_LIGHT || iv.ambient_floor.w > 0.0,
             );
             // (`--true-sources`) a sealed room has no constant light of its own:
             // lamps and bounce only
@@ -937,7 +997,7 @@ fn hero_indirect_irradiance_iv(world: vec3<f32>, n: vec3<f32>, dist: f32, iv: Iv
         }
         irr = irr_raw;
         if (sky_seal > 0.001) {
-            let sm_base = max(lk_luma(irr_raw) * 0.034, 0.018 / max(look.key.w, 0.25)) * select(1.0, 0.0, TRUE_SOURCES);
+            let sm_base = select(max(lk_luma(irr_raw) * 0.034, 0.018 / max(look.key.w, 0.25)), 0.0, SF_ENCLOSED_LIGHT || TRUE_SOURCES);
             let sm_bounce = mix(vec3<f32>(0.99, 0.96, 0.91), vec3<f32>(1.03, 1.01, 0.97), n.y * 0.5 + 0.5) * sm_base;
             irr = mix(irr, sm_bounce, sky_seal);
         }
@@ -1187,26 +1247,9 @@ fn hero_ign(px: vec2<f32>, frame: f32) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
-// Hash helper for micro-detail procedural fallbacks.
+// Stable textile and hair detail sampling.
 fn hero_hash21(p: vec2<f32>) -> f32 {
     var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
     p3 = p3 + dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
-}
-
-// Classify atlas roughness when vertex carries HERO_ROLE_UNKNOWN.
-fn hero_fallback_role(rough: f32) -> u32 {
-    if (rough >= 0.47 && rough < 0.53) {
-        return HERO_ROLE_FACE_SKIN;
-    }
-    if (rough >= 0.53 && rough < 0.58) {
-        return HERO_ROLE_BODY_SKIN;
-    }
-    if (rough >= 0.42 && rough < 0.47) {
-        return HERO_ROLE_HAIR;
-    }
-    if (rough >= 0.75 && rough < 0.95) {
-        return HERO_ROLE_CLOTH;
-    }
-    return HERO_ROLE_GEAR;
 }

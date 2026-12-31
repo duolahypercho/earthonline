@@ -112,7 +112,7 @@ pub enum Occupation {
     Unemployed,
 }
 
-/// Life stage (children use child Rocketbox avatars, attend `School`, never own cars).
+/// Life stage (children attend `School` and never own cars).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AgeGroup {
     #[default]

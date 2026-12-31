@@ -3914,7 +3914,8 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     let planned = world.street.tiles.contains_key(&key)
         || !world.tunnel_lights(key).is_empty()
         || eo_props::embarcadero_props::has_ferry_hero_tile(key);
-    let TilePlacement { mut props, mut parked, lights, fittings, trees: settled } = if planned { world.plan_tile(key) } else { TilePlacement::default() }; // mut
+    let TilePlacement { mut props, mut parked, lights, fittings, trees: settled, walk_room_feet } =
+        if planned { world.plan_tile(key) } else { TilePlacement::default() };
     if planned {
         // (`--garage-structures` with `--lot-cars`) the cars on the garages' decks
         parked.extend(crate::garage_cars::cars_in_tile(&world, key));
@@ -4351,6 +4352,9 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
             continue;
         }
         *counts.entry(p.model).or_insert(0) += 1;
+        if matches!(p.model, Model::Tree | Model::Palm) && walk_room_feet.contains(&[p.pos[0], p.pos[2]]) {
+            *extra_counts.entry("walk room trees").or_insert(0) += 1;
+        }
         let slope = match p.model {
             Model::TactilePad => (p.variant as f32 - 1000.0) / 1000.0,
             Model::TreeBasin => eo_props::basins::slope_of(p.variant) as f32,
@@ -4366,6 +4370,9 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
                 let replacement = fig::model(facts, &rows, p, fig_owner == Some(pi));
                 replacement.unwrap_or_else(|| {
                     let (model, scale, tint) = tree_model(facts, p).expect("non-empty street model library");
+                    if model >= lib2::arbor_models::ARBOR_BASE && facts.arbor.as_ref().is_some_and(|a| a.fit) {
+                        *extra_counts.entry("fitted arbor trees").or_insert(0) += 1;
+                    }
                     arbor_tint = tint;
                     (model, scale)
                 })
@@ -4700,7 +4707,15 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         *extra_counts.entry("overhead sign plate (model)").or_insert(0) += sign_plates.len();
         instances.extend(sign_plates);
         if p2.wires {
+            use eo_props::overhead::{TrolleyGauge, WireKind};
+            *extra_counts.entry("junction contacts").or_insert(0) += oh.junction_contacts;
+            let gauge = eo_props::overhead::wire_gauge().then(TrolleyGauge::get);
             for w in &oh.wires {
+                if w.kind == WireKind::Contact && w.points.len() >= 2
+                    && gauge.is_some_and(|g| w.radius_m == g.contact_r as f32)
+                {
+                    *extra_counts.entry("gauge contact wires").or_insert(0) += 1;
+                }
                 for pair in w.points.windows(2) {
                     wires.push(GpuWireSeg { a: pair[0], radius: w.radius_m, b: pair[1], kind: w.kind as u32 });
                 }

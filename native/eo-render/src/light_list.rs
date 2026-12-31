@@ -34,9 +34,13 @@ pub fn accepts(arg: &str) -> bool {
 }
 
 /// On unless `--no-stable-light-list` or lab toggle `stable_lights` 0 (at start-up).
+pub fn selected(args: impl Iterator<Item = impl AsRef<str>>) -> bool {
+    args.filter(|a| accepts(a.as_ref())).last().is_none_or(|a| a.as_ref() == SWITCHES[0])
+}
+
 pub fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let launched = *ON.get_or_init(|| std::env::args().filter(|a| accepts(a)).last().is_none_or(|a| a == SWITCHES[0]));
+    let launched = *ON.get_or_init(|| selected(std::env::args()));
     crate::lab::toggle_bool("stable_lights", launched)
 }
 

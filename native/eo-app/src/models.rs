@@ -1407,15 +1407,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             groups: &groups,
             hlod_enter_m: set.hlod_enter_m,
             hlod_exit_m: set.hlod_exit_m,
-            // the kit's bake, the shore rock, (`--supermarket`) the market's UV0 maps,
-            // (`--park-aaa-assets`) park hero/CC0 UV0 maps, Phase 3 hero UV0 maps, (`--gas-station`) station UV0 maps, then the house's maps (main.rs `load_world`)
-            kit_layers: set.materials.layers.len() as u32
-                + u32::from(set.materials.by_name(eo_render::seabed::rock_maps::NAME).is_some())
-                + world.supermarket_layer_count
-                + world.park_aaa_layer_count
-                + world.hero_uv0_layer_count
-                + world.gas_station_layer_count
-                + world.house_layer_count,
+            kit_layers: world.house_first_layer() as u32 + world.house_layer_count,
             kit_res: eo_assets::kit::HIGH_RES as u32,
             color_format: format,
             sample_count: args.msaa,
@@ -1446,13 +1438,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     if (streetscape_look || real_switchbacks) && street.vertex_capacity > 0 {
         r.bytes.vertex += r.attach_street_semantics(ctx, street);
     }
-    // the house's first layer in the texture array: after the kit's bake, shore rock, market, park AAA, Phase 3 hero, and gas-station maps (main.rs `load_world`).
-    let house_first_layer = set.materials.layers.len()
-        + usize::from(set.materials.by_name(eo_render::seabed::rock_maps::NAME).is_some())
-        + world.supermarket_layer_count as usize
-        + world.park_aaa_layer_count as usize
-        + world.hero_uv0_layer_count as usize
-        + world.gas_station_layer_count as usize;
+    let house_first_layer = world.house_first_layer();
     r.look.kitchen_frame = world.house.as_ref().map(|house| house.kitchen_frame()).unwrap_or_default();
     r.look.fitted_finish = world.house.as_ref().map(|house| house.fitted_finish()).unwrap_or_default();
     r.look.oak_finish = world.house.as_ref().map(|house| house.oak_finish()).unwrap_or_default();

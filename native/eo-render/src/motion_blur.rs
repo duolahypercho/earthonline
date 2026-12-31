@@ -55,7 +55,15 @@ pub fn set_drawn_per_written(frames: u32) {
 
 /// The switch `SWITCHES[i]` / `[i + 1]` as launched: on unless its `--no-` form came last.
 fn launched(i: usize) -> bool {
-    crate::facade::last_switch_default(crate::rt_gi::process_args(), SWITCHES[i], SWITCHES[i + 1], true)
+    selected(crate::rt_gi::process_args(), &SWITCHES[i..])
+}
+
+fn selected(args: &[String], pair: &[&str]) -> bool {
+    crate::facade::last_switch_default(args, pair[0], pair[1], true)
+}
+
+pub fn launch_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+    SWITCHES.chunks_exact(2).map(|pair| (&pair[0][2..], selected(args, pair)))
 }
 
 fn blur_even() -> bool {

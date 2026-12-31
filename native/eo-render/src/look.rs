@@ -94,7 +94,7 @@ pub(crate) fn frame_tail_rows(lx: &mut [[f32; 4]; LX_LEN], regional: bool, real_
     // A missing page pass (including a cold frame) must see only cascades.
     lx[LX_VSM..].fill([0.; 4]);
     if real_windows {
-        lx[LX_GLASS..LX_OPTICS].copy_from_slice(&crate::glass_types::rows(regional));
+        lx[LX_GLASS..LX_OPENINGS].copy_from_slice(&crate::glass_types::rows(regional));
     }
     if let Some(rows) = openings {
         lx[LX_OPENINGS..LX_CLIP].copy_from_slice(&rows);
@@ -1471,13 +1471,13 @@ const LX_BIT_REGIONAL: u32 = 1 << 8;
 pub(crate) const LX_VSM: usize = 59;
 /// (`--real-windows`) The kinds of window glass (glass_types.rs), after the sun tiles' table.
 const LX_GLASS: usize = LX_VSM + crate::virtual_shadow::TABLE_ROWS;
-/// Individual window, mirror and surface overrides (surface_optics.rs).
-pub(crate) const LX_OPTICS: usize = LX_GLASS + crate::glass_types::ROWS;
 /// (`--open-windows`, `--insect-screens`) How many windows stand open and wear a screen (window_openings.rs).
-pub(crate) const LX_OPENINGS: usize = LX_OPTICS + 1;
-/// (`--sun-clipmap`) the clipmap's origins and page table, past every other row.
+pub(crate) const LX_OPENINGS: usize = LX_GLASS + crate::glass_types::ROWS;
+/// (`--sun-clipmap`) the clipmap's origins and page table after the window openings.
 pub(crate) const LX_CLIP: usize = LX_OPENINGS + crate::window_openings::ROWS;
-pub const LX_LEN: usize = LX_CLIP + crate::virtual_shadow::CLIP_ROWS;
+/// The surface table is independent of the shadow pages, even on regional frames.
+pub(crate) const LX_OPTICS: usize = LX_CLIP + crate::virtual_shadow::CLIP_ROWS;
+pub const LX_LEN: usize = LX_OPTICS + 1;
 /// Six rows of conservative bounds for active interior volumes.
 const LX_INTERIOR_BOUNDS: usize = 53;
 /// The existing sea field's origin and span in metres. Zero when the field is absent.
@@ -9655,8 +9655,9 @@ impl LookGpu {
             u.deck_room_min = [0.; 4];
             u.deck_room_max = [0.; 4];
         }
-        frame_tail_rows(&mut u.lx, regional, crate::rooms::real_windows()
-            || (crate::surface_optics::enabled() && eo_data::material_live::scoped_revision() != 0), crate::window_openings::on().then(|| crate::window_openings::rows_now(self.time_of_day())));
+        let need_glass = crate::rooms::real_windows()
+            || (crate::surface_optics::enabled() && eo_data::material_live::scoped_revision() != 0);
+        frame_tail_rows(&mut u.lx, regional, need_glass, crate::window_openings::on().then(|| crate::window_openings::rows_now(self.time_of_day())));
         let replacement = self.optics_table.lock().unwrap().update(&self.device, queue, &mut u.lx[LX_OPTICS]);
         if let Some(table) = replacement {
             self.edit_lighting(|b,_| b.surface_optics = table);

@@ -144,7 +144,7 @@ pub(super) fn ease(t: f32) -> f32 {
 // Coordinates and displacements are in shirt lengths, measured up from the
 // hem. The panels hang from the armholes and bridge the hollow at the waist.
 // Broader, shallower relief at the back lets the cloth fall from the shoulders.
-fn drape(p: Vec3, upper: f32) -> Vec3 {
+pub(super) fn drape(p: Vec3, upper: f32) -> Vec3 {
     let Vec3 { x, y, z } = p;
     let support = ease((upper - y) / 0.13);
     let waist = ease((y - 0.08) / 0.31) * support;

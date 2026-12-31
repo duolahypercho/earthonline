@@ -220,6 +220,21 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
         morph_vi = ex.morph_vertex;
     }
 
+    // Only live body rows carry the high bit. The two words after the
+    // expression headers are packed joint indices and weights. Retain
+    // canonical weights for baked poses and never expand a solved knee.
+    var joint_word = v.joints_u8;
+    var weight_word = v.weights_unorm8;
+    if ((prev_flags & 4u) != 0u && pi.prev_rig.x < 64u && morph_vi != HERO_NO_INDEX
+        && (morph_vi & 0x80000000u) != 0u) {
+        let row = morph_vi & 0x7fffffffu;
+        if (row >= vel_params.counts.z && row < arrayLength(&morph_headers)) {
+            let skin = morph_headers[row];
+            joint_word = skin.delta_offset;
+            weight_word = skin.delta_count;
+            hinge_radius = 0.0;
+        }
+    }
     // Only hinge expansion needs a previous normal.
     // The other vertices need just the morphed, skinned position.
     let needs_normal = hinge_radius > 0.0;
@@ -265,8 +280,8 @@ fn hv_prev_world(cur_world: vec3<f32>, slot: u32, out_idx: u32) -> vec3<f32> {
     }
 
     // 2. Previous-frame 4-bone linear blend skinning from prev live palette (or baked fallback).
-    let joints = hv_unpack_u8x4(v.joints_u8);
-    let weights = hv_unpack_unorm8x4(v.weights_unorm8);
+    let joints = hv_unpack_u8x4(joint_word);
+    let weights = hv_unpack_unorm8x4(weight_word);
     let w_sum = weights.x + weights.y + weights.z + weights.w;
     let prev_live_slot = pi.prev_rig.x;
     let use_live = prev_live_slot < 64u;

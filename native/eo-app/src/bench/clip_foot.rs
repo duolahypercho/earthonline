@@ -14,8 +14,9 @@
 //! ```
 //!
 //! The steps run in order: `walk` ends when the body is there (or has stood still for a
-//! second and a half, which is printed), `turn` when its time is up, `use` is the E key,
-//! `car` the F key (ends when the body is in or out of the car), `ticket` what finishing
+//! second and a half, which is printed), `turn` when its time is up. Both `use` and
+//! `car` tap Interact. The latter requires entering the selected car or leaving
+//! the driver's seat. The `ticket` step does what finishing
 //! the station's ticket machine does (a Clipper card with $20; the machine's own screen is
 //! not drawn), `drive` when the car is
 //! at the path's end. A drive keeps to the traffic's right-hand lane along its points, behind
@@ -225,8 +226,8 @@ pub(super) struct Foot {
     third: bool,
     /// (`ride`) The stops the car has made under this step, and whether it has left the last.
     ridden: (u32, bool),
-    /// (`car`) F was pressed in this step.
-    pressed: bool,
+    /// The mode the car tap must reach, including the selected vehicle index.
+    car_goal: Option<Mode>,
     /// The keys the last frame played.
     keys: StepInput,
     /// The room ahead of the car, m: to the car in front or to a red light's line.
@@ -360,7 +361,7 @@ impl Foot {
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
         let (third, step) = spec.initial_view();
-        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), selection: Default::default(), interaction: Default::default(), bench: Default::default(), troubles: vec![], third, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), pressed: false, keys: Default::default(), rail_s: None, pilot: None, view, step, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
+        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), selection: Default::default(), interaction: Default::default(), bench: Default::default(), troubles: vec![], third, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), car_goal: None, keys: Default::default(), rail_s: None, pilot: None, view, step, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
     }
 
     /// The body held at its start while the houses round it open (a seated one stays seated).
@@ -396,6 +397,7 @@ impl Foot {
         for _ in 0..120 {
             self.frame_camera(io.world);
         }
+        self.present(&self.camera(io.args.far), "F");
         Ok(())
     }
 
@@ -445,20 +447,13 @@ impl Foot {
         let mut input = self.input();
         let pressed = input.interact || input.vehicle_toggle;
         let action = self.interaction.input(pressed, pressed, DT, HOLD_SECONDS)
-            .filter(|t| !input.vehicle_toggle || matches!(t, Target::Mount(_) | Target::Ride));
+            .filter(|t| !input.vehicle_toggle || matches!(t, Target::Mount(_) | Target::Part(..) | Target::Ride));
         input.interact = action == Some(Target::Lift);
-        input.vehicle_toggle = match action {
-            Some(Target::Ride) => self.player.mode != Mode::OnFoot || self.access.is_active(),
-            Some(Target::Mount(mount)) if self.player.mode == Mode::OnFoot => {
-                self.player.mount_target = Some(mount);
-                true
-            }
-            Some(Target::Part(i, k)) if self.player.mode == Mode::OnFoot => {
-                self.player.mount_target = Some(eo_player::player::MountTarget::Car(i));
-                self.access.selected_part = Some((i, k));
-                true
-            }
-            _ => false,
+        let entry = io.as_deref().is_none_or(|io| io.args.vehicle_entry);
+        input.vehicle_toggle = if self.player.mode == Mode::OnFoot && !self.access.is_active() {
+            crate::interaction::select_mount(action, &mut self.player, &mut self.access, entry)
+        } else {
+            action == Some(Target::Ride)
         };
         let feet = self.player.position(&self.cw);
         if self.player.mode == Mode::OnFoot {
@@ -550,7 +545,6 @@ impl Foot {
         }
         self.keys = input;
         let lib = io.as_deref().and_then(|io| io.agents.lib.as_deref());
-        let entry = io.as_deref().is_none_or(|io| io.args.vehicle_entry);
         let (access, visual) = (&mut self.access, &self.visual);
         self.impacts.advance(&mut self.player, &mut self.cw, input, DT, |player, cw, input, dt| {
             if self.bench.controls_locked { return; }
@@ -703,8 +697,18 @@ impl Foot {
                 done = true;
             }
             Some(Step::Car {}) => {
-                input.vehicle_toggle = !std::mem::replace(&mut self.pressed, true);
-                done = self.step_s > 0.5 && !self.access.is_active();
+                if let Some(goal) = self.car_goal {
+                    done = self.step_s > 0.5 && !self.access.is_active();
+                    if done && self.player.mode != goal {
+                        self.troubles.push(format!("step {}: expected {goal:?}, got {:?}", self.step, self.player.mode));
+                    }
+                } else if let Some(i) = crate::interaction::controlled_car(self.selection.target, &self.player, &self.cw) {
+                    self.car_goal = Some(if driving { Mode::OnFoot } else { Mode::Driving(i) });
+                    input.vehicle_toggle = true;
+                } else {
+                    self.troubles.push(format!("step {}: no reachable car in focus", self.step));
+                    done = true;
+                }
             }
             Some(Step::Ride { stops }) => match &self.player.aboard {
                 Some(a) => {
@@ -751,7 +755,7 @@ impl Foot {
             self.mark = (0.0, feet);
             self.pilot = None;
             self.ridden = (0, false);
-            self.pressed = false;
+            self.car_goal = None;
         }
         // the look: the body's own yaw on foot; the car has its own camera
         if !matches!(self.player.mode, Mode::Driving(_)) && !self.access.is_active() {
@@ -860,33 +864,15 @@ impl Foot {
         if player.mode != Mode::OnFoot || self.access.is_active() {
             return Selection { target: Some(Target::Ride), ..Selection::default() };
         }
-        if self.hands.as_ref().is_some_and(|h| h.is_seated()) {
-            return Selection {
-                target: Some(Target::House(crate::house_interact::InteractTarget::StandUp)),
-                prompt: Some(("F".into(), "Stand up".into())),
-                ..Selection::default()
-            };
-        }
-        if self.bench.controls_locked {
-            let mut selection = Selection::default();
-            if self.subway.as_ref().is_some_and(|sl| sl.bench_sit_phase() == BenchSitPhase::Seated) {
-                selection.target = Some(Target::Bench);
-                selection.prompt = Some(("F".into(), "Stand up".into()));
+        Focus::new(camera, player, &self.cw).resolve(player, self.hands.as_ref(), self.subway.as_ref(), |focus| {
+            if !self.bench.controls_locked {
+                focus.mounts(player, &self.access, |_| true);
+                if let Some(hands) = &self.hands {
+                    hands.offer(player.position(&self.cw), focus);
+                }
             }
-            return selection;
-        }
-        let mut focus = Focus::new(camera, player, &self.cw);
-        if let Some(prompt) = focus.lifts(player) {
-            return Selection { target: Some(Target::Lift), prompt: Some(prompt), ..Selection::default() };
-        }
-        if let Some(prompt) = self.subway.as_ref().and_then(|s| focus.transit(s)) {
-            return Selection { prompt: Some(prompt), ..Selection::default() };
-        }
-        focus.mounts(player, &self.access, |_| true);
-        if let Some(hands) = &self.hands {
-            hands.offer(player.position(&self.cw), &mut focus);
-        }
-        focus.finish()
+            None
+        })
     }
 
     pub(super) fn first_person(&self) -> bool {
@@ -918,7 +904,6 @@ impl Foot {
         self.troubles.first().map(String::as_str)
     }
 
-    /// Every step the clip asked for is done.
     /// A car of the player's stands within an arm's length of the body.
     fn beside_car(&self, feet: DVec3) -> bool {
         self.player.vehicles.iter().any(|c| {
@@ -927,6 +912,7 @@ impl Foot {
         })
     }
 
+    /// Every step the clip asked for is done.
     pub(super) fn finished(&self) -> Result<()> {
         if self.step < self.spec.steps.len() {
             return Err(anyhow!("player: the clip ended in step {} of {}", self.step, self.spec.steps.len()));
@@ -1262,6 +1248,7 @@ mod tests {
                 let seconds = clip["seconds"].as_f64().unwrap();
                 let name = clip["name"].as_str().unwrap();
                 let began = std::time::Instant::now();
+                foot.present(&foot.camera(eo_render::camera::GAME_FAR_M), "F");
                 let mut step = 0;
                 let mut met: Vec<(DVec3, std::collections::BTreeSet<String>)> = vec![];
                 let mut looked = DVec3::ZERO;

@@ -42,18 +42,22 @@ pub(super) fn pose(sk: &BipSkeleton, standing: &Pose, seated: &Pose, high: bool,
     // doorway while the hips go in
     let (stood, stood_yaw) = super::entry_path(station, seat, 1.0, 1.0, t.min(0.40));
     let start_facing = Quat::from_rotation_y(stood_yaw);
-    for (side, sign, step) in [(Side::Right, -1.0, smooth(0.52, 0.68, t)),
-                               (Side::Left, 1.0, smooth(0.70, 0.86, t))] {
+    // Climb a high sill earlier. Leaving the trailing foot planted until
+    // the pelvis reaches the high seat locks the knee at full extension.
+    let lead = if high { smooth(0.46, 0.65, t) } else { smooth(0.52, 0.68, t) };
+    let follow = if high { smooth(0.65, 0.88, t) } else { smooth(0.70, 0.86, t) };
+    for (side, sign, step) in [(Side::Right, -1.0, lead), (Side::Left, 1.0, follow)] {
         let turning = smooth(if sign < 0.0 { 0.16 } else { 0.28 }, if sign < 0.0 { 0.28 } else { 0.40 }, t);
         let outside = stood.with_y(station.y) + start_facing * pose_edit::sole(sk, standing, side)
             + Vec3::Y * (0.24 * turning * (1.0 - turning));
         let inside = seat + pose_edit::sole(sk, seated, side);
         let lift = if high { 0.30 } else { 0.22 };
-        let shoe = outside.lerp(inside, step) + Vec3::Y * (4.0 * step * (1.0 - step) * lift);
+        let rise = 4.0 * step * (1.0 - step) * lift;
+        let shoe = outside.lerp(inside, step) + Vec3::Y * rise;
         let weight = smooth(0.16, 0.25, t) * (1.0 - smooth(0.84, 0.90, t));
         if weight > 0.0 {
             let target = pose_edit::sole(sk, &pose, side).lerp(local(shoe), weight);
-            pose_edit::plant_shoe(sk, &mut pose, side, target, sign);
+            pose_edit::plant_shoe_lifted(sk, &mut pose, side, target, sign, rise);
         }
     }
 

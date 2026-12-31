@@ -3,9 +3,9 @@
  "rule": 2,
  "note": "static: a site is one place in code that begins a pass; a site may run many times a frame or not at all.",
  "counts": {
-  "sites": 182,
+  "sites": 184,
   "timed": 17,
-  "conditional": 133,
+  "conditional": 135,
   "untimed": 31,
   "unknown": 1
  },
@@ -139,6 +139,12 @@
   "native/eo-app/src/ui.rs": {
    "timed": 0,
    "conditional": 1,
+   "untimed": 0,
+   "unknown": 0
+  },
+  "native/eo-render/src/agents/opaque_coverage.rs": {
+   "timed": 0,
+   "conditional": 2,
    "untimed": 0,
    "unknown": 0
   },
@@ -530,6 +536,20 @@
    "n": 1,
    "kind": "render",
    "label": "ui clear",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/agents/opaque_coverage.rs",
+   "n": 1,
+   "kind": "render",
+   "label": "walker-depth-copy",
+   "timer": "conditional"
+  },
+  {
+   "file": "native/eo-render/src/agents/opaque_coverage.rs",
+   "n": 2,
+   "kind": "render",
+   "label": "walker-opaque-coverage",
    "timer": "conditional"
   },
   {

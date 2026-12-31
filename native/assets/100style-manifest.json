@@ -14,7 +14,7 @@
  },
  "credit": "The 100STYLE Dataset - Ian Mason",
  "changes_made": "Trimmed with the dataset's Frame_Cuts.csv, converted from centimetres to metres, exported as glTF 2.0; the source skeleton clips keep the original joint rotations and the root motion.",
- "local_changes": "Cooked at load by native/eo-agents/src/motion.rs and rocketbox.rs: one gait cycle cut from each forward walk or run, made in place and looped, retargeted onto the Rocketbox Bip01 skeletons (world rotation changes from the source T-pose; hips travel scaled by the leg length; relaxed fingers from a Rocketbox idle), sampled into the baked joint-matrix tables. The downloaded files are not modified.",
+ "local_changes": "Cooked by native/eo-agents/src/motion.rs and library.rs: the native cook cuts and loops gait cycles, retargets them to the shared Bip01 rig, and samples the poses into joint-matrix tables for the verified MetaHuman models. The downloaded files are not modified.",
  "files": [
   {
    "path": "LICENSES.md",

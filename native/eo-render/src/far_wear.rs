@@ -17,6 +17,11 @@ pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
 }
 
+/// Values selected by the launch arguments, before live edits.
+pub fn launch_options(args: &[String]) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+    SWITCHES.chunks_exact(2).map(|p| (&p[0][2..], last(args, p[0], p[1])))
+}
+
 /// What the last of `on` and `off` among `args` says; off when neither is given.
 fn last(args: &[String], on: &str, off: &str) -> bool {
     args.iter().rev().find(|a| *a == on || *a == off).is_some_and(|a| a == on)

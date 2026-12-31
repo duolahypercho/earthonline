@@ -81,6 +81,34 @@ pub fn joint_at(lib: &Library, a: &GpuAgent, j: usize) -> Option<Vec3> {
     point(lib, a, j, Vec3::from(b))
 }
 
+/// Globe midpoint and head direction from the same live skin rows used by
+/// the renderer. The pose index is independent of the draw and walker slots.
+pub fn live_face_frame(
+    bind: &[[f32; 3]],
+    person: &crate::HeroInstanceData,
+    palette: &[[f32; 4]],
+) -> Option<(Vec3, Vec3)> {
+    use crate::pose_pool::{J_HEAD, J_LEYE, J_REYE, LIVE_POSE_JOINTS};
+    let slot = person.rig_info[0] as usize;
+    let rotation = Quat::from_array(person.rot);
+    let origin = Vec3::from_slice(&person.pos_scale);
+    let scale = person.pos_scale[3];
+    if slot >= crate::HERO_MAX_SLOTS || person.rig_info[1] as usize != LIVE_POSE_JOINTS
+        || bind.len() < LIVE_POSE_JOINTS || !rotation.is_normalized() || scale <= 0.
+    {
+        return None;
+    }
+    let start = slot * crate::HERO_MAX_JOINTS * 3;
+    let rows = palette.get(start..start + 3 * LIVE_POSE_JOINTS)?;
+    let transform = |joint: usize, point: Vec4| {
+        Vec3::from_array(std::array::from_fn(|k| Vec4::from_array(rows[3 * joint + k]).dot(point)))
+    };
+    let eye = |j: usize| transform(j, Vec3::from_array(bind[j]).extend(1.));
+    let centre = origin + rotation * (0.5 * scale * (eye(J_LEYE) + eye(J_REYE)));
+    let forward = rotation * transform(J_HEAD, Vec3::Z.extend(0.));
+    (centre.is_finite() && forward.is_normalized()).then_some((centre, forward))
+}
+
 /// A head as a name tag needs it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Head {
@@ -142,6 +170,33 @@ pub fn left_hand(lib: &Library, a: &GpuAgent) -> Option<(Vec3, Vec3, Vec3, Vec3)
 /// A 6.1-inch handset: 146.7 x 71.5 x 7.8 mm (a common published handset
 /// size), in its own frame (x across, y along, z out of the screen).
 pub const PHONE_M: [f32; 3] = [0.0715, 0.1467, 0.0078];
+
+/// Only these standing poses have an actor-specific grip calibration.
+/// The handset must stay on the original socket in walking and transit loops.
+pub(crate) fn standing_handset(motion: &crate::motion::MotionMeta, a: &GpuAgent) -> bool {
+    use crate::motion::Family;
+    if a.clip != crate::CLIP_PHONE || !a.clip_phase.is_finite()
+        || a.steer > 1. || (a.steer < 1. && a.speed > 0.15)
+    {
+        return false;
+    }
+    let slot = crate::CLIP_PHONE as usize;
+    let frame = (fract(a.clip_phase) * motion.slot_frames[slot] as f32) as u32;
+    motion.loops[slot].iter().any(|role| {
+        matches!(role.family, Family::Call | Family::Text)
+            && (role.first..=role.first + role.frames).contains(&frame)
+    })
+}
+
+pub(crate) fn phone_palm_depth(lib: &Library, a: &GpuAgent, right: bool) -> f32 {
+    let Some(depth) = crate::pose_pool::actor_rest(lib, a.model)
+        .and_then(|rest| rest.phone_depth[usize::from(right)])
+    else {
+        return 0.021;
+    };
+    if standing_handset(&lib.meta.motion, a) { depth } else { 0.021 }
+}
+
 
 /// The phone in `a`'s right hand, held upright with its screen toward the
 /// palm side (the selfie's face): its back against the palm a hand's
@@ -439,6 +494,37 @@ pub fn box_view_factor(px: f32, pz: f32, half: [f32; 2], h0: f32, h1: f32) -> f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_face_uses_its_own_palette_and_instance_transform() {
+        use crate::pose_pool::{J_HEAD, J_LEYE, J_REYE, LIVE_POSE_JOINTS};
+        let mut bind = [[0.; 3]; LIVE_POSE_JOINTS];
+        bind[J_LEYE] = [0.034, 1.5, 0.05];
+        bind[J_REYE] = [-0.034, 1.5, 0.05];
+        let start = 2 * crate::HERO_MAX_JOINTS * 3;
+        let mut rows = vec![[f32::NAN; 4]; start + 3 * LIVE_POSE_JOINTS];
+        for j in [J_HEAD, J_LEYE, J_REYE] {
+            let i = start + 3 * j;
+            rows[i..i + 3].copy_from_slice(&[
+                [1., 0., 0., 0.1], [0., 1., 0., -0.25], [0., 0., 1., 0.15],
+            ]);
+        }
+        let mut person = crate::HeroInstanceData {
+            rig_info: [2, LIVE_POSE_JOINTS as u32, 0, 0],
+            pos_scale: [3., 2., 1., 1.2],
+            rot: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(),
+            ..Default::default()
+        };
+        let (c, f) = live_face_frame(&bind, &person, &rows).unwrap();
+        assert!(c.distance(Vec3::new(3.24, 3.5, 0.88)) < 1e-5);
+        assert!(f.distance(Vec3::X) < 1e-5);
+        assert!(live_face_frame(&bind, &person, &rows[..rows.len()-1]).is_none());
+        person.rig_info[0] = 1;
+        assert!(live_face_frame(&bind, &person, &rows).is_none());
+        person.rig_info[0] = u32::MAX;
+        assert!(live_face_frame(&bind, &person, &rows).is_none());
+    }
+
 
     /// The CPU blend is the shader's: at a pure standing frame it is that
     /// frame's rows; past the walk ramp it is the walk's.

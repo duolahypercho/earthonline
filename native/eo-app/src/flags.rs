@@ -44,6 +44,24 @@ pub const RUNTIME_SPECS: &[RuntimeFlagSpec] = &[RuntimeFlagSpec {
 // Built by eo-app/build.rs from the renderer option structs.
 include!(concat!(env!("OUT_DIR"), "/sky_flags_generated.rs"));
 
+pub(crate) fn launch_options(look: &LookOptions) -> std::collections::BTreeMap<String, bool> {
+    let mut values = std::collections::BTreeMap::new();
+    for (name, read) in LOOK_OPTIONS {
+        if let Some(value) = read(look) {
+            values.insert(name.rsplit('.').next().unwrap().replace('_', "-"), value);
+        }
+    }
+    // Launch profiles record whether a feature runs. The live report retains its
+    // numeric level (for example, the number of shadowed lights).
+    for (name, read) in LEVEL_OPTIONS {
+        values.insert(name.rsplit('.').next().unwrap().replace('_', "-"), read(look) != 0);
+    }
+    for spec in SPECS {
+        values.insert(spec.cli.to_string(), (spec.get)(look));
+    }
+    values
+}
+
 pub(crate) mod lumen;
 
 /// Launch prerequisites only. A cut can have buildings without a single
@@ -861,7 +879,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["rt-map-hold"]["specialized"] =
         json!(compiled.rt_map_hold && compiled.rt_shadows && renderer.rt_shadow().is_some());
     status["launch_switches"]["rt-wardrobe"]["requires"] =
-        json!("Original generated people and a ray tracing pass on a ray-query adapter");
+        json!("Installed MetaHuman actors and a ray tracing pass on a ray-query adapter");
     status["launch_switches"]["light-field-receivers"]["requires"] =
         json!(["--light-field", "--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries"]);
     status["launch_switches"]["light-field-receivers"]["specialized"] =
@@ -1039,6 +1057,10 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         "requires":["--planet"], "resident_objects":renderer.planet_scene().map_or(0,|s|s.objects.len()),
         "package_count":args.iter().filter(|a| a.as_str()=="--planet-package").count()
     });
+    if let Some(entry) = status["launch_switches"].get_mut("mirrored-windows") {
+        entry["configured"] = json!(eo_render::mirrored_windows::on());
+        entry["compiled"] = json!(eo_render::mirrored_windows::applies(&compiled));
+    }
     status["shader_features"] = json!(shaders);
     if let Some(agents) = renderer.agents.get() {
         let ray_models: serde_json::Map<String, Value> = catalog.iter()

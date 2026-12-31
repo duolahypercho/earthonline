@@ -2214,22 +2214,23 @@ pub const NO_PALACE_LAWN_LAYERS: &str = "--no-palace-lawn-layers";
 pub const PALACE_TURF_COVER: &str = "--palace-turf-cover";
 pub const NO_PALACE_TURF_COVER: &str = "--no-palace-turf-cover";
 
+pub fn lawn_options(args: &[String]) -> (bool, bool) {
+    let has = |name| args.iter().any(|s| s == name);
+    let layers = eo_landmarks::palace::garden_args(args) && has(PALACE_LAWN_LAYERS) && !has(NO_PALACE_LAWN_LAYERS);
+    (layers, layers && has(PALACE_TURF_COVER) && !has(NO_PALACE_TURF_COVER))
+}
+
+fn palace_lawn_options() -> (bool, bool) {
+    static ON: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| lawn_options(&std::env::args().collect::<Vec<_>>()))
+}
+
 fn palace_lawn_layers() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        eo_landmarks::palace::garden()
-            && std::env::args().any(|arg| arg == PALACE_LAWN_LAYERS)
-            && !std::env::args().any(|arg| arg == NO_PALACE_LAWN_LAYERS)
-    })
+    palace_lawn_options().0
 }
 
 fn palace_turf_cover() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        palace_lawn_layers()
-            && std::env::args().any(|arg| arg == PALACE_TURF_COVER)
-            && !std::env::args().any(|arg| arg == NO_PALACE_TURF_COVER)
-    })
+    palace_lawn_options().1
 }
 
 // The map is available before the renderer fans out shader compilation.

@@ -208,6 +208,9 @@ mod tests {
     fn edge_history_off_is_as_it_was_and_on_validates() {
         let raw = crate::wgsl!("sky_resolve.wgsl");
         assert_eq!(patch(raw, false), raw);
+        let on = patch(raw, true);
+        assert_eq!(on.matches(STORED).count(), 1, "keep the uncovered-pixel marker");
+        assert_eq!(on.matches("eh_ring = eh_on()").count(), 1, "mark the same resolve result for edge history");
         for anchor in [CLASS, DIST_ARM, DIST_TEST, LEFT, STORED, SKY] {
             assert!(raw.contains(anchor), "{anchor}");
         }

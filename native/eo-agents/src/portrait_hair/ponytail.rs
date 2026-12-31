@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A high ponytail with a wrapped root and a loose, layered fall.
-use super::{Cut, TIE, Tessellation, tied_edge, gather, lock, noise, spline};
+use super::{Cut, PortraitHair, TIE, Tessellation, tied_edge, gather, lock, noise, spline};
 use glam::{Vec3, vec3};
 use std::f32::consts::{PI, TAU};
 
@@ -50,7 +50,7 @@ fn fall(t: f32, side: f32) -> Vec3 {
 }
 
 fn bundle(u: f32, t: f32, seed: f32, side: f32, inner: bool) -> Vec3 {
-    let s = t * (0.94 + 0.06 * seed);
+    let s = t * (0.925 + 0.075 * seed);
     let p = fall(s, side);
     let tangent = fall(s + 0.004, side) - fall(s - 0.004, side);
     let back = tangent.cross(Vec3::X).normalize();
@@ -61,7 +61,7 @@ fn bundle(u: f32, t: f32, seed: f32, side: f32, inner: bool) -> Vec3 {
     let radial = right * angle.cos() + back * angle.sin();
     let lift = (s * 4.).min(1.);
     let shape = 0.173 + 0.155 * lift * (2. - lift);
-    let taper = 1. - 0.88 * s.powi(4);
+    let taper = 1. - (0.82 + 0.04 * seed) * s.powi(4);
     let fold = 0.022 * (3. * angle + 7. * s).sin() + 0.014 * (6. * angle - 5. * s).cos();
     let wave = (seed - 0.5) * 0.065 + 0.03 * (s * 2.57 * PI + angle + seed).sin();
     let radius = (shape + (fold + wave) * lift) * taper;
@@ -77,19 +77,21 @@ fn temples(cut: &mut Cut, tess: &Tessellation, salt: u32) {
         for i in 0..3 {
             let k = base + i * 41;
             let f = i as f32;
-            let angle = side * (0.68 + 0.104 * f + 0.034 * (noise(k + 2) - 0.5));
+            let angle = side * (0.74 + 0.107 * f + 0.058 * (noise(k + 2) - 0.5));
             let root = gather(0.5 - angle / TAU, 0., 0.5);
-            let length = 0.35 - 0.074 * f + 0.09 * noise(k);
-            let bend = 0.115 * (noise(k + 1) - 0.5);
+            let length = 0.16 + 0.105 * noise(k) + 0.046 * f;
+            let bend = 0.12 * (noise(k + 1) - 0.5);
             let azimuth = root.x.atan2(root.z);
-            lock(cut, tess, k, 1, 0.34, |t| {
+            lock(cut, tess, k, 1, 0.18, |t| {
                 let curve = (PI * t).sin();
-                let a = azimuth + side * (0.16 * t + bend * curve);
+                let a = azimuth + side * (0.117 * t + bend * curve);
                 let (sin, cos) = a.sin_cos();
                 let y = root.y - length * t;
-                let radius = root.length() + 0.063 * curve + 0.029 * t;
+                // The temple rounds out below the root, especially where
+                // the last lock passes in front of the ear.
+                let radius = root.length() + 0.074 * curve + 0.044 * t;
                 let radial = (radius * radius - y * y).sqrt();
-                let width = (0.016 - 0.002 * f) * (1. - 0.89 * t * t);
+                let width = (0.006 + 0.001 * f) * (1. - 0.83 * t * t);
                 (vec3(sin * radial, y, cos * radial), vec3(cos, 0., -sin) * width)
             });
         }
@@ -104,6 +106,7 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
         count: [19, 12, 12, 10][level],
         along: (tess.along + 4).max(13),
         wisps: tess.wisps.min(1),
+        tip_taper: 0.62,
         ..tess
     };
     let lining = Tessellation {
@@ -137,13 +140,31 @@ pub(super) fn build(cut: &mut Cut, salt: u32, level: usize, dense: bool) {
     wrap(cut, &lining, salt + 5120);
     temples(cut, &tess, salt + 6400);
     if tess.wisps > 0 {
-        tied_edge(cut, salt + 8000, 300, 5);
+        tied_edge(cut, salt + 8000, 300, 5, PortraitHair::Ponytail);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[test]
+    fn temple_locks_follow_the_hairline_without_reaching_the_brow() {
+        use super::super::{Cut, Tessellation, style_salt};
+        for index in [0, 4, 13] {
+            let mut cut = Cut::default();
+            super::temples(&mut cut, &Tessellation::new(0, true), style_salt(index) + 6400);
+            for &(start, [width, length]) in &cut.sheets {
+                let rows = &cut.vertices[start as usize..][..(width + 1) * (length + 1)];
+                let tip = rows.last().unwrap();
+                assert!(tip.p.y > -0.24);
+                for row in rows.chunks_exact(width + 1) {
+                    assert!(row[0].p.distance(row[width].p) < 0.022);
+                    if row[0].root_to_tip >= 0.3 {
+                        assert!(row[0].p.length() > 1.);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn flyaways_follow_the_inside_of_the_ponytail_bend() {

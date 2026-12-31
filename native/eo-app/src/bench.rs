@@ -131,6 +131,8 @@ pub(crate) fn look_at(eye: Vec3, at: Vec3, far: f32, aspect: f32, fov: f32) -> C
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod submissions;
 mod city_lists;
+mod frame_timer;
+pub(crate) use frame_timer::{FrameTimer, frame_times};
 mod fig_bench; // explicit approach and zoom over tree 190157
 pub(crate) mod fix3_shots;
 pub(crate) mod landmarks_bench; // landmarks
@@ -546,7 +548,7 @@ const fn timestamp_frames(frame: u32, lighting: u32, props: u32) -> usize {
     (wgpu::QUERY_SET_MAX_QUERIES / busiest) as usize
 }
 
-const TS_FRAMES: usize = timestamp_frames(
+pub(crate) const TS_FRAMES: usize = timestamp_frames(
     QUERIES_PER_FRAME,
     eo_render::lighting::QUERIES_PER_FRAME,
     eo_render::props::QUERIES_PER_FRAME,
@@ -3408,6 +3410,10 @@ mod budget_tests {
 
     #[test]
     fn play_budget_rejects_non_finite_and_non_positive_overrides() {
+        crate::switch_census::isolated_test("bench::budget_tests::play_budget_rejects_non_finite_and_non_positive_overrides", check_play_budget);
+    }
+
+    fn check_play_budget() {
         let parse = |ms: &str| crate::parse_args_from(&["--bench".into(), "--play-look".into(), "--budget-ms".into(), ms.into()]);
         for invalid in ["NaN", "inf", "-1", "0"] {
             assert!(parse(invalid).is_err(), "accepted {invalid}");

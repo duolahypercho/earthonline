@@ -27,8 +27,6 @@ const HERO_IFLAG_SEATED: u32 = 8u;
 const HERO_IFLAG_IN_BORE: u32 = 256u;
 const HERO_IFLAG_IS_MALE: u32 = 512u;
 const HERO_IFLAG_HAS_HD_BODY: u32 = 4096u;
-const HERO_IFLAG_STUBBLE: u32 = 32768u;
-const HERO_IFLAG_FRECKLES: u32 = 65536u;
 const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
 const HERO_ROLE_CLOTH: u32 = 9u;
 
@@ -335,10 +333,11 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         let visibility = f32(attrs.z) / 255.0;
         cavity_ao = select(max(visibility, 0.15), visibility, is_eyeball_v || measured);
         // HD_HEAD (bit 0) and EYES (bit 3) select optical shading for
-        // authored globes. The fallback draws their crowd UVs as opaque
-        // atlas surfaces. Its AO must not come from a signed iris ordinate.
+        // authored globes. The ordinary atlas has its own pigment and AO.
+        // Never interpret an eye coordinate as cavity visibility.
         let source_globe = (attrs.w == 0x54u || attrs.w == 0x55u) && (attrs.x == 152u || attrs.x == 156u);
-        if (source_globe && (dispatch_info.baked.w & 9u) != 9u) {
+        let atlas_globe = (attrs.w == 4u || attrs.w == 5u) && attrs.x == 150u;
+        if (atlas_globe || (source_globe && (dispatch_info.baked.w & 9u) != 9u)) {
             vflags = 0u;
             cavity_ao = 1.0;
         }
@@ -372,6 +371,21 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         morph_vi = ex.morph_vertex;
     }
 
+    // Only live body rows carry the high bit. The two words after the
+    // expression headers are packed joint indices and weights. Retain
+    // canonical weights for baked poses and never expand a solved knee.
+    var joint_word = v.joints_u8;
+    var weight_word = v.weights_unorm8;
+    if ((iflags & 4u) != 0u && inst.rig_info.x < 64u && morph_vi != HERO_NO_INDEX
+        && (morph_vi & 0x80000000u) != 0u) {
+        let row = morph_vi & 0x7fffffffu;
+        if (row >= dispatch_info.counts.z && row < arrayLength(&morph_headers)) {
+            let skin = morph_headers[row];
+            joint_word = skin.delta_offset;
+            weight_word = skin.delta_count;
+            hinge_radius = 0.0;
+        }
+    }
     // 1. Sparse fp16 ARKit + Viseme morph target evaluation (up to 67 active shapes).
     // Only face vertices use this interpolant for material response.
     let portrait_skin = (job.pad & HERO_JOB_PORTRAIT) != 0u && role == 1u;
@@ -408,8 +422,8 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // 2. 4-bone linear blend skinning from 64-slot live joint palette (or baked fallback).
-    let joints = sm_unpack_u8x4(v.joints_u8);
-    let weights = sm_unpack_unorm8x4(v.weights_unorm8);
+    let joints = sm_unpack_u8x4(joint_word);
+    let weights = sm_unpack_unorm8x4(weight_word);
     let w_sum = weights.x + weights.y + weights.z + weights.w;
     let use_live = inst.rig_info.x < 64u;
 
@@ -465,7 +479,7 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // 4. Compute exact 3D head-local anatomical coordinates (origin = bind-space eye midpoint,
     // normalized by head_h from HeroModelMeta in `job.head_origin`) before skinning so
-    // facial zones/chromophores/stubble/AO stay 100% locked across the portrait!
+    // Keep the source texture coordinates registered to the portrait.
     let h_scale = select(0.22, job.head_origin.w, job.head_origin.w > 0.01);
     let h_center = select(vec3<f32>(0.0, 1.60, 0.04), job.head_origin.xyz, job.head_origin.w > 0.01);
     let head_local = (bind_pos - h_center) / max(h_scale, 0.10);
@@ -484,10 +498,8 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     o.world_thick = vec4<f32>(world, thickness);
     o.normal_root = vec4<f32>(wn, select(root_to_tip, clamp(compression, -0.6, 0.6), portrait_skin));
     o.tangent_sign = vec4<f32>(wt, tan_sign);
-    // Keep patterns anchored to the same rest coordinates as the crowd.
-    // Preserve the existing local coordinates for ordinary claims, including
-    // Both textile coordinates and fitted footwear are anchored to the
-    // rest pose even when the registered actor occupies crowd slot zero.
+    // Anchor textiles and fitted footwear in the same rest coordinates
+    // as the crowd, including registered portraits in slot zero.
     let authored = (job.pad & HERO_JOB_PORTRAIT) != 0u;
     let use_bind = role == HERO_ROLE_CLOTH && (inst.mesh_slice.w != 0u || authored);
     o.head_local_ao = vec4<f32>(select(head_local, material_pos, use_bind), cavity_ao);

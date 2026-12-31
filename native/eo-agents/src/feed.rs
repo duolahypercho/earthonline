@@ -1639,6 +1639,8 @@ pub struct Feeder {
     /// Walkers moved off a drawn carriageway onto its footway, last build.
     pub moved_to_footway: usize,
     pub last_ms: f64,
+    measure_live_pose: bool,
+    last_live_pose_ms: Option<f64>,
     /// (`--crowd`; false as before) keep the people's bodies apart and out of
     /// the vehicles (`separate`).
     pub separate: bool,
@@ -2337,6 +2339,8 @@ impl Feeder {
             carriageways: None,
             moved_to_footway: 0,
             last_ms: 0.0,
+            measure_live_pose: false,
+            last_live_pose_ms: None,
             separate: false,
             plazas: None,
             open_arcades: None,
@@ -2987,6 +2991,7 @@ impl Feeder {
         let mut drivers = Vec::new();
         // (`--npc-hero`) the people the live poses may take: walkers, seated drivers, the player.
         let live = self.hero.live_pose;
+        self.last_live_pose_ms = self.measure_live_pose.then_some(0.0);
         if live {
             self.hero_output = HeroFrameOutput::default();
         }
@@ -3289,6 +3294,15 @@ impl Feeder {
                     let previous = *e;
                     let dt = frame.time - previous.seen;
                     let re_emerged = !is_cut_or_init && dt > 0.5;
+                    // A walker can disappear for one snapshot and return
+                    // with a fresh simulation phase. Continuity filtering
+                    // would mistake that reset for backwards packet jitter.
+                    // Keep the chosen style, re-anchor only its phase.
+                    if is_cut_or_init || re_emerged
+                        || self.last_build_time.is_some_and(|last| previous.seen < last - 1e-6)
+                    {
+                        e.motion.seen = false;
+                    }
                     if re_emerged {
                         // Re-emerging from an indoor portal or recycled ID: fade in smoothly.
                         e.first_seen = frame.time;
@@ -3890,7 +3904,9 @@ impl Feeder {
             if !pending.is_empty() {
                 // The draw-ordered emission list includes ambient errands
                 // without a rich-state prop. Resolve only admitted live slots.
+                let start = self.measure_live_pose.then(Instant::now);
                 posed = self.pose_live(&lib, frame, out, &pending, cam_ref, &held);
+                self.last_live_pose_ms = start.map(|t| t.elapsed().as_secs_f64() * 1e3);
             }
         }
         // (one line a person, once) who sits or stands still below ground, and what it was given.
@@ -4206,6 +4222,8 @@ struct FeedMail {
     // input. Coalescing posts cannot lose the world boundary.
     reset_pending: bool,
     build_ms: f64,
+    measure_live_pose: bool,
+    live_pose_ms: Option<f64>,
     moved: usize,
     shutdown: bool,
     /// frames posted, and the post number of the frame the newest output was built from.
@@ -4226,7 +4244,7 @@ impl FeedThread {
             .spawn(move || {
                 let mut buf: Vec<GpuAgent> = vec![];
                 loop {
-                    let ((frame, physical, eye, context), live_speech, seq, reset) = {
+                    let ((frame, physical, eye, context), live_speech, seq, reset, measure_live_pose) = {
                         let mut m = s.0.lock().unwrap();
                         while m.input.is_none() && !m.shutdown {
                             m = s.1.wait(m).unwrap();
@@ -4234,7 +4252,7 @@ impl FeedThread {
                         if m.shutdown {
                             return;
                         }
-                        (m.input.take().unwrap(), m.live_speech.take(), m.posted, std::mem::take(&mut m.reset_pending))
+                        (m.input.take().unwrap(), m.live_speech.take(), m.posted, std::mem::take(&mut m.reset_pending), m.measure_live_pose)
                     };
                     on_take(seq);
                     if reset {
@@ -4249,6 +4267,7 @@ impl FeedThread {
                     if let Some(ls) = live_speech {
                         feeder.live_speech = ls;
                     }
+                    feeder.measure_live_pose = measure_live_pose;
                     feeder.build(&frame, &mut buf);
                     let hero = (feeder.hero.live_pose && !feeder.hero_output.instances.is_empty()).then(|| Arc::new(std::mem::take(&mut feeder.hero_output)));
                     let mut m = s.0.lock().unwrap();
@@ -4268,6 +4287,7 @@ impl FeedThread {
                         time: frame.time,
                     });
                     m.build_ms = feeder.last_ms;
+                    m.live_pose_ms = feeder.last_live_pose_ms;
                     m.moved = feeder.moved_to_footway;
                     m.built = seq;
                 }
@@ -4354,6 +4374,20 @@ impl FeedThread {
         let mut m = self.shared.0.lock().unwrap();
         let built = m.built;
         (m.output.take().map(|o| (o, built)), m.build_ms)
+    }
+
+    /// Enable wall timing of the CPU live-pose batch for a capture.
+    pub fn measure_live_pose(&self, on: bool) {
+        let mut m = self.shared.0.lock().unwrap();
+        m.measure_live_pose = on;
+        m.live_pose_ms = None;
+    }
+
+    /// Publication number, whole feed work and its live-pose subset, in ms.
+    pub fn measured_feed_timing(&self) -> Option<(u64, f64, f64)> {
+        let m = self.shared.0.lock().unwrap();
+        let pose = m.live_pose_ms.filter(|_| m.measure_live_pose)?;
+        Some((m.built, m.build_ms, pose))
     }
 
     /// Walkers the last build moved off a drawn carriageway onto its footway.
@@ -4598,12 +4632,12 @@ pub fn person_held_phone_instance(
     }
 
     let s = person.scale;
-    let (wrist, fingers, palm_normal, lateral) = match clip_family {
-        Family::PhoneBrowse | Family::SitBenchPhone | Family::FaregateTap => crate::rig::right_hand(lib, person)?,
+    let ((wrist, fingers, palm_normal, lateral), right) = match clip_family {
+        Family::PhoneBrowse | Family::SitBenchPhone | Family::FaregateTap => (crate::rig::right_hand(lib, person)?, true),
         _ => match (crate::rig::left_hand(lib, person), crate::rig::right_hand(lib, person)) {
-            (Some(l), Some(r)) if l.0.y > r.0.y + 0.10 * s => l,
-            (_, Some(r)) => r,
-            (Some(l), None) => l,
+            (Some(l), Some(r)) if l.0.y > r.0.y + 0.10 * s => (l, false),
+            (_, Some(r)) => (r, true),
+            (Some(l), None) => (l, false),
             (None, None) => return None,
         },
     };
@@ -4618,7 +4652,12 @@ pub fn person_held_phone_instance(
     let x = y.cross(z).normalize_or(Vec3::X);
     let rot = Quat::from_mat3(&glam::Mat3::from_cols(x, y, z)).normalize();
     let phone_pos = if along_fingers {
-        wrist + fingers * (0.076 * s) + z * (0.021 * s + crate::rig::PHONE_M[2] * 0.5)
+        let depth = if matches!(clip_family, Family::Call | Family::Text) {
+            crate::rig::phone_palm_depth(lib, person, right)
+        } else {
+            0.021
+        };
+        wrist + fingers * (0.076 * s) + z * (depth * s + crate::rig::PHONE_M[2] * 0.5)
     } else {
         wrist
             + fingers * (0.060 * s)
@@ -5358,6 +5397,17 @@ mod resident_people_tests {
         assert_eq!(both.portraits[0].walker_id, Some(6));
         assert_eq!(both.portraits[1].walker_id, Some(7));
         assert_eq!(combined[&8].color, first[&8].color);
+
+        // A visible on-foot player, a first-person view and a separately
+        // drawn driver all own the lead. Spectators release it for casting.
+        for visible in [true, false, false, true] {
+            both.context.player = Some(PlayerHeroInput { visible, ..Default::default() });
+            let reserved = draw(&mut both, &frame);
+            assert_eq!(reserved, first, "player visibility changed the resident pool");
+            assert!(reserved.values().all(|a| a.flags & crate::AGENT_PLAYER == 0));
+        }
+        both.context.player = None;
+        assert_eq!(draw(&mut both, &frame), combined);
     }
 
     #[test]
@@ -5933,6 +5983,23 @@ mod lamp_flag_tests {
         for (slot, want_pos) in output.vehicles.iter().zip(expected_pos) {
             assert_eq!(output.agents[slot.index].pos, want_pos);
         }
+    }
+
+    #[test]
+    fn capture_feed_timing_is_scoped_to_a_measured_publication() {
+        let feeder = Feeder::new(Arc::new(Library::default()), Ground::Flat, None, 42).unwrap();
+        let thread = FeedThread::start(feeder);
+        assert!(thread.measured_feed_timing().is_none());
+        thread.measure_live_pose(true);
+        assert!(thread.measured_feed_timing().is_none());
+        let seq = thread.post(Frame::default());
+        assert!(thread.wait_output(5.0).is_some());
+        let (built, feed_ms, live_pose_ms) = thread.measured_feed_timing().unwrap();
+        assert_eq!(built, seq);
+        assert_eq!(live_pose_ms, 0.0);
+        assert!(feed_ms.is_finite() && feed_ms >= live_pose_ms);
+        thread.measure_live_pose(false);
+        assert!(thread.measured_feed_timing().is_none());
     }
 
     #[test]

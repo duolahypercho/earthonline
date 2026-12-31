@@ -34,7 +34,7 @@ static LAUNCHED: Mutex<[bool; SWITCHES.len()]> = Mutex::new([false; SWITCHES.len
 
 /// Flake paint shares the layered paint pipeline. Respect an explicit master
 /// switch, including when normal play supplies the driving defaults.
-fn resolve(raw: &[String], name: &str) -> bool {
+pub(crate) fn resolve(raw: &[String], name: &str) -> bool {
     if name == "car-flake-paint" {
         if let Some(on) = crate::last_switch_in(raw, "car-paint-master") {
             return on;

@@ -101,7 +101,7 @@ pub(crate) fn leaf_depth_packed() -> bool {
     *ON.get_or_init(|| depth_asked(&std::env::args().collect::<Vec<_>>()))
 }
 
-fn depth_asked<S: AsRef<str>>(args: &[S]) -> bool {
+pub fn depth_asked<S: AsRef<str>>(args: &[S]) -> bool {
     let on = asked(args);
     named(args, 10).unwrap_or(on[1] && on[2])
 }

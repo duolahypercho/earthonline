@@ -3,8 +3,12 @@
 //! for a crowd cook, then split into overlapping sheets and loose strands for
 //! close inspection. Local +Y is up and +Z points out of the face.
 mod crop;
+mod flow;
+pub(crate) use flow::{Lead, shape as follow_roots};
 mod lob;
 mod ponytail;
+mod primary;
+pub(crate) use primary::Routes;
 mod waves;
 pub(crate) use waves::strand_guide;
 
@@ -107,6 +111,7 @@ pub(crate) struct Cut {
     pub edge: Option<(usize, usize)>,
     pub tied: bool,
     pub fit_edge_rows: bool,
+    pub crown_fit: bool,
     // Optional near-field sampling plan for curved cuts. Each entry
     // points to an original grid and gives the desired reduced grid.
     pub portrait: Vec<(u32, [usize; 2], [usize; 2])>,
@@ -137,6 +142,7 @@ struct Tessellation {
     count: usize,
     wisps: usize,
     wisp_bend: f32,
+    tip_taper: f32,
 }
 impl Tessellation {
     fn new(level: usize, dense: bool) -> Self {
@@ -153,17 +159,24 @@ impl Tessellation {
             count,
             wisps,
             wisp_bend: 1.,
+            tip_taper: 1.,
         }
     }
 }
 
 impl Cut {
     fn sheet(&mut self, grid: [usize; 2], seed: u8, free: f32, wisp: bool, point: impl Fn(f32, f32) -> Vec3) {
+        if !wisp {
+            self.sheets.push((self.vertices.len() as u32, grid));
+        }
+        self.emit_strip(grid, seed, free, wisp, point);
+    }
+
+    // Fitted edge strips share a single row layout, including any short locks.
+    // Only full sheets use the independent per-column binding above.
+    fn emit_strip(&mut self, grid: [usize; 2], seed: u8, free: f32, wisp: bool, point: impl Fn(f32, f32) -> Vec3) {
         let [across, along] = grid;
         let base = self.vertices.len() as u32;
-        if !wisp {
-            self.sheets.push((base, grid));
-        }
         for j in 0..=along {
             let t = j as f32 / along as f32;
             for i in 0..=across {
@@ -217,7 +230,11 @@ impl Cut {
                 let s = (t - 0.74).max(0.) / 0.26;
                 // The long locks keep some width at the cut ends. Vary
                 // the taper so neighbouring tips break up the outline.
-                let taper = if free > 0.5 { 1. - (0.72 + 0.13 * phase) * s * s } else { 1. };
+                let taper = if free > 0.5 {
+                    1. - tess.tip_taper * (0.72 + 0.13 * phase) * s * s
+                } else {
+                    1.
+                };
                 let frac = u0 + (u - 0.5) * width * taper;
                 let p = surface(frac, t, phase);
                 let lateral = surface(frac + 0.002, t, phase) - surface(frac - 0.002, t, phase);
@@ -793,9 +810,12 @@ fn baby_hairs(cut: &mut Cut, key: u32, count: u32, steps: usize) {
 // Most follicles in a tied hairstyle disappear into the comb. Plant
 // them on both sides of its leading row, with shorter hairs near the
 // temple turning down. A common sweep groups neighbouring hairs.
-fn tied_edge(cut: &mut Cut, key: u32, count: u32, steps: usize) {
+fn tied_edge(cut: &mut Cut, key: u32, count: u32, steps: usize, style: PortraitHair) {
     cut.edge = Some((cut.vertices.len(), steps));
     cut.tied = true;
+    // A high ponytail pulls more follicles back from the forehead.
+    // Allow the shorter hairs to fan out near the temple instead.
+    let ponytail = style == PortraitHair::Ponytail;
     for i in 0..count {
         let k = key + i * 11;
         let a = 2.26 * ((i as f32 + noise(k)) / count as f32 - 0.5);
@@ -805,9 +825,15 @@ fn tied_edge(cut: &mut Cut, key: u32, count: u32, steps: usize) {
         let along = (gather(u, 0.04, 0.5) - rim).reject_from_normalized(outward).normalize_or(Vec3::Y);
         let across = outward.cross(along);
         let temple = ((a.abs() - 0.56) / 0.49).clamp(0., 1.);
-        let short = noise(k + 1) < 0.21 + 0.17 * temple;
+        let short_share = if ponytail {
+            0.12 + 0.24 * temple
+        } else {
+            0.21 + 0.17 * temple
+        };
+        let short = noise(k + 1) < short_share;
         let reach = noise(k + 2);
         let entry = (0.028 + 0.115 * reach + 0.022 * (18. * a).sin()) * (1. - 0.2 * temple);
+        let entry = if ponytail { entry * (0.46 + 0.43 * temple) } else { entry };
         let start = if short { 0.070 * noise(k + 3) - 0.007 } else { -entry };
         let length = if short { 0.063 + 0.112 * reach } else { 0.16 + 0.12 * noise(k + 3) + entry };
         let sign = if short { -1. } else { 1. };
@@ -836,7 +862,7 @@ fn style_salt(index: usize) -> u32 {
 pub(crate) fn build_resident(style: PortraitHair, index: usize) -> Cut {
     let mut cut = build(style, index, 0, false);
     if matches!(style, PortraitHair::Bun | PortraitHair::Ponytail) {
-        tied_edge(&mut cut, style_salt(index) + 8000, 64, 3);
+        tied_edge(&mut cut, style_salt(index) + 8000, 64, 3, style);
     }
     cut
 }
@@ -853,7 +879,7 @@ pub(crate) fn build(style: PortraitHair, index: usize, level: usize, dense: bool
             rolls(&mut cut, &tess, salt + 5120);
             loose_locks(&mut cut, &tess, salt + 6400);
             if tess.wisps > 0 {
-                tied_edge(&mut cut, salt + 8000, 300, 5);
+                tied_edge(&mut cut, salt + 8000, 300, 5, PortraitHair::Bun);
             }
         }
         PortraitHair::SidePart => {

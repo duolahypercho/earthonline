@@ -7,14 +7,6 @@ pub const ATLAS_RES: u32 = 1024;
 /// Mip levels kept (1024 .. 4 px: the BC blocks stop there).
 pub const ATLAS_LEVELS: u32 = 9;
 
-/// Reference roughness values for the material bands in the people shader.
-pub const ROUGH_HEAD: f32 = 0.5;
-pub const ROUGH_SKIN: f32 = 0.55;
-pub const ROUGH_HAIR: f32 = 0.45;
-pub const ROUGH_CLOTH: f32 = 0.85;
-pub const ROUGH_GEAR: f32 = 0.6;
-pub const ROUGH_GLASS: f32 = 0.15;
-
 /// Smooth area-weighted MikkTSpace-style vertex tangents packed as snorm8 `[tx, ty, tz, sign]`.
 pub(crate) fn compute_mikkt_tangents(
     positions: &[Vec3],

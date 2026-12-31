@@ -268,10 +268,7 @@ needs-gpu  eo-render  test:integration  micro_shadow::micro_shadow_on_the_gpu_is
 needs-gpu  eo-render  test:integration  occlusion::a_slow_turn_keeps_the_late_list_tight_and_draws_every_box
 needs-gpu  eo-render  test:integration  occlusion::hidden_boxes_are_culled_and_visible_ones_drawn
 needs-gpu  eo-render  test:integration  occlusion::hidden_boxes_are_culled_with_msaa
-needs-gpu  eo-render  test:integration  people_hero::gpu_morph_and_live_skinning_outputs_morphed_positions_and_orthonormal_tangents
-needs-gpu  eo-render  test:integration  people_hero::metal_compiles_people_hero_alongside_heavy_agents_draw_without_abort
-needs-gpu  eo-render  test:integration  people_hero::phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal
-needs-gpu  eo-render  test:integration  people_hero::phase2_16_heroes_decoupled_hd_layers_and_38_grooms_on_metal
+needs-gpu  eo-render  test:integration  people_hero::hero_skinning_numeric_contract_without_packs
 needs-gpu  eo-render  test:integration  people_hero::zero_cost_bypass_when_hero_features_off
 needs-gpu  eo-render  test:integration  photo_finish::the_photo_pass_is_the_cpu_camera_and_off_is_the_old_pass
 needs-gpu  eo-render  test:integration  posed_page_cull::people_page_lists_require_virtual_shadow_views

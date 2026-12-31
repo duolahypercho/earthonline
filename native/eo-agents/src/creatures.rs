@@ -486,8 +486,8 @@ mod tests {
     use super::testing::*;
     use super::*;
 
-    /// The generated cast's library holds plain 256 px atlases (humans/skin.rs):
-    /// an animal, cooked compressed and larger, is drawn in it all the same.
+    /// The portrait array holds plain 256 px layers. A larger animal
+    /// atlas joins it at the matching level from its compressed chain.
     #[test]
     fn a_creature_joins_a_library_of_plain_atlases_at_their_size() -> Result<()> {
         let dir = tiny_dir("plain");
@@ -513,8 +513,50 @@ mod tests {
         Ok(())
     }
 
-    /// The same way in for the test player's body (`install_test_player`): the
-    /// library keeps its size, and a body that cannot take it changes nothing.
+    /// A fitted library has a recorded texture layout but no private
+    /// pixels in its shared cache. The first runtime animal must respect it.
+    #[test]
+    fn creature_before_portrait_preserves_the_empty_reserved_array() -> Result<()> {
+        let dir = tiny_dir("reserved");
+        let compressed = cook_in(&dir, &TINY)?.atlas;
+        let plain = || Atlas {
+            res: 256,
+            maps: std::array::from_fn(|_| vec![255; 256 * 256 * 4]),
+            ..Atlas::default()
+        };
+        let mut control = crate::library::Library::default();
+        control.join_atlas(plain())?;
+        control.join_atlas(compressed.clone())?;
+
+        let mut lib = crate::library::Library::default();
+        lib.meta.atlas_res = 256;
+        let mut damaged = compressed.clone();
+        damaged.bc[1].clear();
+        assert!(lib.join_atlas(damaged).is_err());
+        let mut incomplete = compressed.clone();
+        incomplete.bc_levels = 1;
+        assert!(lib.join_atlas(incomplete).is_err());
+        let mut wrong = plain();
+        wrong.res = 512;
+        assert!(lib.join_atlas(wrong).is_err());
+        assert!(lib.atlases.is_empty());
+        assert_eq!(lib.meta.atlas_res, 256);
+        lib.install_creature_from(&dir, &TINY)?;
+        assert_eq!(lib.atlases[0].maps, control.atlases[1].maps);
+        assert_eq!(lib.atlases[0].bc_levels, 0);
+        assert_eq!(lib.join_atlas(plain())?, 1);
+        assert_eq!(lib.meta.atlas_res, 256);
+
+        // Without a portrait reservation, preserve original BC storage.
+        let mut animals = crate::library::Library::default();
+        assert_eq!(animals.join_atlas(compressed.clone())?, 0);
+        assert_eq!(animals.meta.atlas_res, compressed.res);
+        assert_eq!(animals.atlases[0].bc, compressed.bc);
+        std::fs::remove_dir_all(dir).ok();
+        Ok(())
+    }
+
+    /// A body that cannot fit the shared array must leave it unchanged.
     #[test]
     fn a_later_atlas_takes_the_librarys_size_or_is_refused() -> Result<()> {
         let dir = tiny_dir("join");

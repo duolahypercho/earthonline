@@ -482,6 +482,12 @@ mod tests {
         assert_eq!(toggle_u32("rest_skip", 0), 0x21);
         assert!(toggle_bool("on", false));
         assert_eq!(toggle_u32("missing", 7), 7);
+        let sky = crate::sky::SkyOptions::default();
+        set_toggles(Some(HashMap::from([("cloud_lab".into(), "true".into())])));
+        let on = sky.with_lab_overrides();
+        assert_eq!(on, crate::sky::SkyOptions { cloud_lab: true, ..sky });
+        set_toggles(Some(HashMap::from([("cloud_lab".into(), "false".into())])));
+        assert_eq!(on.with_lab_overrides(), sky);
         set_toggles(None);
         assert_eq!(toggle("rest_skip"), std::env::var("EO_LAB_REST_SKIP").ok());
     }

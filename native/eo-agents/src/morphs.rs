@@ -1,6 +1,5 @@
 //! 67-channel facial morph targets (15 speech visemes + 52 ARKit blendshapes)
-//! extracted from Rocketbox GLBs (and Hero Close-Up Cast GLBs), plus the
-//! procedural per-NPC `FacialController` (blinks, micro-saccades, binocular
+//! on the shared facial rig and live `FacialController` (blinks, micro-saccades, binocular
 //! vergence, syllable viseme lip-sync, FACS emotion expressions, pupil
 //! dilation, and physiological flush).
 
@@ -83,7 +82,7 @@ pub const AK_NOSE_SNEER_L: usize = 64;
 pub const AK_NOSE_SNEER_R: usize = 65;
 pub const AK_TONGUE_OUT: usize = 66;
 
-/// Canonical 67 morph names in Rocketbox GLB order (`AA_VI_*` then `AK_*`).
+/// Canonical 67 morph names in source channel order (`AA_VI_*` then `AK_*`).
 pub const CORE_MORPH_NAMES: [&str; HERO_MORPH_COUNT] = [
     "AA_VI_00_Sil",
     "AA_VI_01_PP",
@@ -154,7 +153,7 @@ pub const CORE_MORPH_NAMES: [&str; HERO_MORPH_COUNT] = [
     "AK_52_TongueOut",
 ];
 
-/// Map a GLB target name (Rocketbox `AK_01_BrowDownLeft` / `AA_VI_10_aa`,
+/// Map a GLB target name (`AK_01_BrowDownLeft` / `AA_VI_10_aa`,
 /// or standard camelCase ARKit `browDownLeft` / `jawOpen`) to its canonical `0..67` index.
 pub fn canonical_morph_index(name: &str) -> Option<usize> {
     if let Some(i) = CORE_MORPH_NAMES.iter().position(|&c| c == name) {
@@ -246,6 +245,7 @@ pub(crate) fn is_corrective(key: u32) -> bool {
     let a = (key >> 8) & 0x7f;
     let b = key & 0xff;
     is_blink_corrective(key)
+        || crate::library::metahuman::expressions::PAIR_KEYS.contains(&(key as usize))
         || ((0x8000..=0xffff).contains(&key) && a <= b && control(a) && control(b))
 }
 
@@ -1050,8 +1050,6 @@ pub struct FacialOutput {
     pub flush: f32,
     /// `[brow_furrow, smile_crows_feet, nose_sneer, forehead_raise]`.
     pub wrinkles: [f32; 4],
-    /// Deterministic iris color palette index `0..=4` (brown, hazel, blue, green, dark brown).
-    pub eye_color_idx: u32,
     /// Oral-cavity ambient occlusion drive `[0, 1]` derived from `AK_JAW_OPEN` and open speech
     /// visemes (suppressed by bilabial closure), consumed by `eo-render` to deepen mouth interior AO.
     pub mouth_open_ao: f32,
@@ -1071,7 +1069,6 @@ impl Default for FacialOutput {
             pupil_dilation: 0.32,
             flush: 0.0,
             wrinkles: [0.0; 4],
-            eye_color_idx: 0,
             mouth_open_ao: 0.0,
         }
     }
@@ -1132,21 +1129,6 @@ fn hash_u64(mut x: u64) -> u64 {
 fn hash_unit(seed: u64, salt: u64) -> f32 {
     let h = hash_u64(seed ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     ((h >> 40) as f32) / ((1u32 << 24) as f32)
-}
-
-/// Deterministic natural iris color index `0..=3` matching `iris-atlas.png` 2x2 grid
-/// (0=brown, 1=hazel, 2=blue, 3=green).
-pub fn citizen_eye_color(citizen_id: u64) -> u32 {
-    let r = hash_unit(citizen_id, 0xE7E1);
-    if r < 0.56 {
-        0 // brown
-    } else if r < 0.76 {
-        1 // hazel
-    } else if r < 0.90 {
-        2 // blue
-    } else {
-        3 // green
-    }
 }
 
 /// Syllable viseme palette cycled deterministically during speech.
@@ -1246,7 +1228,7 @@ fn synthesize_fallback_speech_viseme(
 #[derive(Clone, Copy, PartialEq)]
 enum FacialRig {
     Crowd,
-    GeneratedCloseup,
+    LiveLids,
     Portrait,
     Resident { key: u64, strength: f32 },
 }
@@ -1256,8 +1238,8 @@ impl FacialController {
         self.evaluate(inp, FacialRig::Crowd)
     }
 
-    pub(crate) fn step_generated_closeup(&mut self, inp: &FacialInput) -> FacialOutput {
-        self.evaluate(inp, FacialRig::GeneratedCloseup)
+    pub(crate) fn step_live_lids(&mut self, inp: &FacialInput) -> FacialOutput {
+        self.evaluate(inp, FacialRig::LiveLids)
     }
 
     pub(crate) fn step_portrait(&mut self, inp: &FacialInput) -> FacialOutput {
@@ -1387,7 +1369,9 @@ impl FacialController {
         // 2. Binocular eye gaze (vergence onto look_target_local) + micro-saccades +
         //    (when living_face) conversational eye-contact hold & cognitive gaze aversion.
         const MAX_EYE_YAW_RAD: f32 = 0.175;
-        let (sac_yaw, sac_pitch, gaze_off_want) = if living_face {
+        let (sac_yaw, sac_pitch, gaze_off_want) = if inp.stare_lock {
+            (0., 0., [0., 0.])
+        } else if living_face {
             // Natural fixational micro-saccades every 0.4–1.2 s (mean ~0.78 s).
             let avg_fix_s = 0.62 + hash_unit(seed, 901) as f64 * 0.42;
             let fix_idx = (t / avg_fix_s).floor() as u64;
@@ -1507,9 +1491,15 @@ impl FacialController {
         // so eyes look calm and human rather than startled/wide-eyed; fades smoothly to 0.0 on
         // upward gaze, surprise, intense anger, or explicit `stare_lock`.
         let surprise_f = eff_surprise_in.clamp(0.0, 1.0);
-        // The fitted head already carries its relaxed lid contour. A partial
-        // blink on top of that pose also moves the lashes and wet edge.
-        let rest_lid_base = if portrait || inp.stare_lock || eff_anger_in > 0.72 {
+        // A quiet live portrait needs a little upper lid travel along the
+        // measured closure curve. Keep the authored rest on diagnostic,
+        // conversational and expression controls, and on compact residents.
+        let quiet_portrait = matches!(rig, FacialRig::Portrait) && live_on
+            && !active_speaking_now && !inp.in_conversation && !inp.is_listening
+            && !inp.shouting && !inp.laughing && inp.startle < 0.02
+            && fear_terror < 0.02 && shove_pain < 0.02 && inp.smile < 0.02
+            && eff_valence_in.abs() < 0.02 && eff_anger_in < 0.02;
+        let rest_lid_base = if (portrait && !quiet_portrait) || inp.stare_lock || eff_anger_in > 0.72 {
             0.0
         } else {
             let calm = (1.0 - surprise_f * 1.4).clamp(0.0, 1.0)
@@ -2117,7 +2107,6 @@ impl FacialController {
             pupil_dilation: self.pupil,
             flush: self.flush,
             wrinkles: [brow_furrow, smile_crows, nose_sneer, forehead_raise],
-            eye_color_idx: citizen_eye_color(seed),
             mouth_open_ao,
         }
     }
@@ -2154,11 +2143,11 @@ mod tests {
     }
 
     #[test]
-    fn generated_closeup_preserves_bilateral_closure_without_changing_speech_or_gaze() {
+    fn live_lids_preserve_bilateral_closure_without_changing_speech_or_gaze() {
         for id in [49, 46, 6, 310] {
             for fps in [30, 60, 120] {
                 let mut crowd = FacialController::default();
-                let mut generated = FacialController::default();
+                let mut live_lids = FacialController::default();
                 let mut closed = false;
                 for frame in 0..fps * 12 {
                     let input = FacialInput {
@@ -2169,7 +2158,7 @@ mod tests {
                         ..Default::default()
                     };
                     let base = crowd.step(&input);
-                    let live = generated.step_generated_closeup(&input);
+                    let live = live_lids.step_live_lids(&input);
                     assert_eq!(base.eye_left_yaw_pitch, live.eye_left_yaw_pitch);
                     assert_eq!(base.eye_right_yaw_pitch, live.eye_right_yaw_pitch);
                     assert_eq!(base.pupil_dilation, live.pupil_dilation);
@@ -2183,6 +2172,26 @@ mod tests {
                 }
                 assert!(closed, "both lids must meet at {fps} Hz for {id}");
             }
+        }
+    }
+
+    #[test]
+    fn a_locked_stare_preserves_binocular_vergence_without_inventing_a_glance() {
+        let mut controller = FacialController::default();
+        for tick in 0..180 {
+            let f = controller.step_portrait(&FacialInput {
+                citizen_id: 42,
+                time: tick as f64 / 60.,
+                dt: 1. / 60.,
+                stare_lock: true,
+                look_target_local: Some(Vec3::new(0., 0., 1.2)),
+                ..Default::default()
+            });
+            assert_eq!(f.gaze_offset_yaw_pitch, [0.; 2]);
+            assert!(f.eye_left_yaw_pitch[0] < 0. && f.eye_right_yaw_pitch[0] > 0.);
+            assert_eq!(f.eye_left_yaw_pitch[1], 0.);
+            assert_eq!(f.eye_right_yaw_pitch[1], 0.);
+            assert_eq!(f.blink, 0.);
         }
     }
 
@@ -2234,7 +2243,7 @@ mod tests {
         assert!(out_happy.pupil_dilation < 0.28, "bright sun constricts pupil {}", out_happy.pupil_dilation);
         assert!(out_happy.wrinkles[1] > 0.5, "smile crow's feet wrinkle");
 
-        // Regression for #101: extreme 70-deg off-axis gaze clamps cleanly within Rocketbox's painted
+        // Regression for #101: extreme 70-deg off-axis gaze clamps cleanly within the painted
         // sclera (<= 0.22 rad) and NEVER drives AK_EYE_LOOK_* morphs on top of Bip01 LEye/REye bones!
         let mut fc_side = FacialController::default();
         let out_side = fc_side.step(&FacialInput {

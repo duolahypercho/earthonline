@@ -13,7 +13,7 @@ use crate::motion::MotionRoots;
 use crate::people::{Atlas, CookedTier, HdHeadLayer, HeroModelMeta};
 use crate::skeleton;
 use crate::vehicles::{CookedBody, FAR_BODY_ERROR_M, FAR_BODY_TRIANGLES, FAR_BODY_VERSION, LampColours, VehicleCabinMeta, box_body, cabin_meta_from_body, contact_shape, contact_words, far_body};
-use crate::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, CLIPS, GpuMesh, GpuModel, HeroMorphDelta, HeroMorphHeader, HeroStrandGroom, HeroVertexExtra, LODS, M_ATLAS, M_HERO_HEAD, NO_MESH};
+use crate::{AgentMaterial, AgentVertex, CLASS_PERSON, CLASS_VEHICLE, CLIPS, GpuMesh, GpuModel, HeroMorphDelta, HeroMorphHeader, HeroStrandGroom, HeroVertexExtra, LODS, M_ATLAS, NO_MESH};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use eo_assets::material_extensions::ExternalImage;
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,8 @@ pub const REALISTIC_GAIT_COOK_VERSION: u32 = 1;
 /// (`--no-corridor-life`) Bump when SF corridor human atlas calibration or slope/stair/carry gaits change.
 pub const CORRIDOR_LIFE_COOK_VERSION: u32 = 2;
 /// Bump when the cooked layout or the cook changes.
-pub const COOK_VERSION: u32 = 16; // 16 combines the vehicle profiles with the neutral animation rig cache. // -> 15 (drawn dial faces in place of mesh marks, a screen by its profile's place)
+pub const COOK_VERSION: u32 = 17; // Distinguish commercial paint, marker lamps and dyed cloth.
+// -> 15 (drawn dial faces in place of mesh marks, a screen by its profile's place)
 // -> 14 (drawn dial faces behind needles without a print)
 // -> 12 (the cockpit table carries the screens, whole cabins are split into parts)
 // -> 11 (no car triangle keeps corner normals on both sides of its face)
@@ -203,7 +204,9 @@ pub struct VehicleMasks {
 impl Meta {
     /// Measured rest frames take precedence over the shared motion template.
     pub fn model_bind(&self, model: u32) -> Option<&[[f32; 3]]> {
-        if let Some(bind) = self.metahuman_actor.as_ref().and_then(|cast| cast.actor_bind(model)) {
+        if let Some(bind) = self.metahuman_actor.iter().chain(&self.metahuman_crowd)
+            .find_map(|cast| cast.actor_bind(model))
+        {
             return Some(bind);
         }
         let pool = self.people_models.iter().position(|m| *m == model)?;
@@ -245,11 +248,16 @@ impl Meta {
         self.motion.group_female.get(g as usize).copied()
     }
 
-    /// The drawn scale of person `i`: an adult's authored height brought to
-    /// the mean height of its sex (`eo_data::stature`, off with
-    /// `--no-real-stature`), times the local people scale.
+    /// The local people scale and optional statistical stature adjustment.
+    /// A metre-space authored fit already carries the exact body measurements.
     pub fn person_scale(&self, i: usize) -> f64 {
         let people = eo_data::groundscale::people();
+        if self.people_models.get(i).is_some_and(|&model| {
+            self.metahuman_actor.iter().chain(&self.metahuman_crowd)
+                .find_map(|cast| cast.rest(model)).is_some_and(|rest| rest.is_authored())
+        }) {
+            return people;
+        }
         if let (Some(Some(build)), Some(&authored)) = (self.builds.get(i), self.family_heights.get(i))
             && eo_data::stature::real()
             && (eo_data::stature::ADULT_AUTHORED_M.0..=eo_data::stature::ADULT_AUTHORED_M.1)
@@ -1154,6 +1162,35 @@ pub fn cache_path(cache_dir: &Path, key: &str) -> PathBuf {
 }
 
 impl Library {
+    /// Prepare the shared motion palette without cooking a vehicle fleet.
+    /// No people are drawable until a verified collection is attached.
+    pub fn motion_only(seed: u64) -> Self {
+        let mut lib = Self::default();
+        lib.generator = Some(crate::wardrobe::Generator::new(seed));
+        crate::humans::bake(&mut lib, false);
+        lib
+    }
+
+    /// The game's verified shared palette without loading traffic, scenery
+    /// or an avatar. A requested motion study fails if the packs are absent.
+    pub fn motion_only_packed(seed: u64) -> Result<Self> {
+        let mut b = Builder { lib: Self::default(), mat_ids: HashMap::new() };
+        b.lib.generator = Some(crate::wardrobe::Generator::new(seed));
+        let opts = CookOptions {
+            steady_heads: true,
+            more_idles: true,
+            realistic_gait: true,
+            ..Default::default()
+        };
+        bake_fitted_motions(&mut b, opts, &MotionRoots::from_env())?;
+        let motion = &b.lib.meta.motion;
+        anyhow::ensure!(motion.styled() && motion.realistic_gait && motion.standing == "clips"
+            && motion.fallback.is_empty() && motion.style_index("Neutral").is_some()
+            && !motion.notes.iter().any(|n| n.contains("using fallback")),
+            "motion study requires the verified clips and gait cycles");
+        Ok(b.lib)
+    }
+
     fn prepare_live_mesh_spans(&mut self) {
         let mut spans = Vec::new();
         for &model in &self.meta.people_models {
@@ -1586,23 +1623,22 @@ impl Library {
         }
     }
 
-    /// Append one more body's atlas; returns its layer. The atlases are one
-    /// texture array, so it takes the library's size and format: the generated
-    /// cast's are plain RGBA8, and a compressed body joins them at its own mip
-    /// of their size. One that cannot is refused and nothing changes.
+    /// Append one body to the shared texture array. A motion-only library
+    /// reserves the portrait layout before any private layers are installed.
+    /// Creatures can arrive first on either a cold load or a cache hit.
     pub(crate) fn join_atlas(&mut self, mut atlas: Atlas) -> Result<i32> {
-        if self.atlases.first().is_some_and(|a| a.bc_levels == 0) {
-            atlas = plain_atlas(atlas, self.meta.atlas_res);
-        }
-        if let Some(a) = self.atlases.first() {
-            anyhow::ensure!(atlas.res == self.meta.atlas_res && atlas.bc_levels == a.bc_levels, "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)", atlas.res, atlas.bc_levels, self.meta.atlas_res, a.bc_levels);
-        } else {
-            // the MetaHuman cook fixes the size before any body joins (the
-            // resident packs require it): a first animal comes to it too
-            if self.meta.atlas_res != 0 && atlas.res != self.meta.atlas_res {
-                atlas = plain_atlas(atlas, self.meta.atlas_res);
-                anyhow::ensure!(atlas.res == self.meta.atlas_res, "its atlas has no {} px mip", self.meta.atlas_res);
+        let reserved = self.meta.atlas_res;
+        if reserved != 0 || !self.atlases.is_empty() {
+            let levels = self.atlases.first().map_or(0, |a| a.bc_levels);
+            if levels == 0 {
+                atlas = plain_atlas(atlas, reserved)?;
             }
+            ensure!(
+                atlas.res == reserved && atlas.bc_levels == levels,
+                "its atlas ({} px, {} levels) is not the library's ({} px, {} levels)",
+                atlas.res, atlas.bc_levels, reserved, levels
+            );
+        } else {
             self.meta.atlas_res = atlas.res;
         }
         self.atlases.push(atlas);
@@ -1917,7 +1953,7 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     let mut vehicle_notes = vec![];
     // (`--car-wear`) the bodies whose masks are here and verified
     let mut masked = std::collections::BTreeSet::new();
-    let mut unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
+    let unmasked: BTreeMap<String, String> = std::thread::scope(|s| {
         let hs: Vec<_> = js
             .vehicles
             .iter()
@@ -2171,16 +2207,23 @@ fn cook_replacing(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motion
     Ok(b.lib)
 }
 
-/// A block-compressed atlas as plain RGBA8 of `res` px: the level of its own
-/// chain of that size, decoded. As it came when the chain has no such level.
-fn plain_atlas(atlas: Atlas, res: u32) -> Atlas {
-    let level = (0..atlas.bc_levels).find(|&m| atlas.res >> m == res);
-    let Some(level) = level else { return atlas };
-    let maps = std::array::from_fn(|k| {
-        let at: usize = (0..level).map(|m| crate::skeleton::bc_level_bytes(k, atlas.res >> m)).sum();
-        crate::skeleton::bc_level_rgba(k, &atlas.bc[k][at..at + crate::skeleton::bc_level_bytes(k, res)], res)
-    });
-    Atlas { res, maps, ..Atlas::default() }
+/// Use the matching mip of a larger compressed creature atlas. Check all
+/// three source ranges before committing the layer to the shared array.
+fn plain_atlas(atlas: Atlas, res: u32) -> Result<Atlas> {
+    if atlas.bc_levels == 0 {
+        return Ok(atlas);
+    }
+    let level = (0..atlas.bc_levels.min(u32::BITS))
+        .find(|&m| atlas.res >> m == res && res >= 4)
+        .with_context(|| format!("no {res} px level in {} px atlas", atlas.res))?;
+    let mut maps: [Vec<u8>; 3] = Default::default();
+    for (k, bytes) in atlas.bc.iter().enumerate() {
+        let start: usize = (0..level).map(|m| crate::skeleton::bc_level_bytes(k, atlas.res >> m)).sum();
+        let mip = bytes.get(start..start + crate::skeleton::bc_level_bytes(k, res))
+            .with_context(|| format!("truncated {res} px mip in atlas map {k}"))?;
+        maps[k] = crate::skeleton::bc_level_rgba(k, mip, res);
+    }
+    Ok(Atlas { res, maps, ..Atlas::default() })
 }
 
 /// the most meshes the agent cull addresses (its record keeps the mesh in 9 bits).
@@ -2672,17 +2715,18 @@ fn put(out: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 fn take<'a>(b: &'a [u8], at: &mut usize) -> Result<&'a [u8]> {
-    if *at + 8 > b.len() {
-        bail!("cache truncated");
-    }
-    let n = u64::from_le_bytes(b[*at..*at + 8].try_into().unwrap()) as usize;
+    let header = b.get(*at..).and_then(|s| s.get(..8)).context("cache truncated")?;
+    let n = usize::try_from(u64::from_le_bytes(header.try_into()?))?;
     *at += 8;
-    if *at + n > b.len() {
-        bail!("cache truncated");
-    }
-    let s = &b[*at..*at + n];
+    let s = b[*at..].get(..n).context("cache truncated")?;
     *at += n;
     Ok(s)
+}
+
+fn take_rows<T: bytemuck::Pod>(payload: &[u8], at: &mut usize) -> Result<Vec<T>> {
+    let bytes = take(payload, at)?;
+    ensure!(bytes.len() % std::mem::size_of::<T>() == 0, "partial cache row");
+    Ok(bytemuck::pod_collect_to_vec(bytes))
 }
 
 // A tagged block ahead of the model array keeps map-free caches byte compatible.
@@ -2717,7 +2761,47 @@ fn take_maps(payload: &[u8], at: &mut usize) -> Result<eo_assets::extension_atla
     Ok(atlas)
 }
 
+/// The shared cache owns vehicles and the neutral motion palette. Model
+/// bindings and surfaces enter the library only through verified imports.
+fn check_cache(lib: &Library) -> Result<()> {
+    let meta = &lib.meta;
+    ensure!(
+        meta.metahuman_actor.is_none() && meta.metahuman_crowd.is_none()
+            && meta.resident_slots.is_none() && meta.people_models.is_empty()
+            && meta.hero_models.is_empty() && meta.player_model == 0
+            && meta.family_heights.is_empty() && meta.builds.is_empty()
+            && meta.motion.person_group.is_empty() && meta.people_notes.is_empty()
+            && matches!(meta.people_source.as_str(), "" | "none"),
+        "person bindings cannot enter the shared agent cache"
+    );
+    ensure!(
+        lib.atlases.is_empty() && lib.hero_extra.is_empty()
+            && lib.morph_headers.is_empty() && lib.morph_deltas.is_empty()
+            && lib.hd_heads.is_empty() && lib.strand_grooms.is_empty()
+            && lib.hero_locomotion.is_none() && lib.player_live_rig.is_none()
+            && lib.coupe_maps.is_none() && meta.workshop_id.is_none(),
+        "private surfaces cannot enter the shared agent cache"
+    );
+    ensure!(
+        lib.models.iter().all(|model| model.class == CLASS_VEHICLE),
+        "non-vehicle model in shared agent cache"
+    );
+    // Extension records share the material table with draw materials.
+    // Only inspect the rows referenced by vertices, not extension data.
+    let person = M_ATLAS | crate::M_HERO_HEAD | crate::M_PERSON_ROLE_MASK | crate::M_RESIDENT_DYE;
+    for vertex in &lib.vertices {
+        let material = lib.materials.get((vertex.tag & 0xffff) as usize)
+            .context("invalid cached material reference")?;
+        ensure!(
+            crate::vertex_role(vertex.tag) == 0 && material.flags & person == 0,
+            "person surface in shared agent cache"
+        );
+    }
+    Ok(())
+}
+
 pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
+    check_cache(lib)?;
     let mut payload = vec![];
     put(&mut payload, &serde_json::to_vec(&lib.meta)?);
     put(&mut payload, bytemuck::cast_slice(&lib.vertices));
@@ -2727,36 +2811,8 @@ pub fn write_cache(path: &Path, lib: &Library) -> Result<()> {
     put_maps(&mut payload, &lib.gltf_maps);
     put(&mut payload, bytemuck::cast_slice(&lib.models));
     put(&mut payload, bytemuck::cast_slice(&lib.bones));
-    put(&mut payload, &(lib.atlases.len() as u32).to_le_bytes());
-    for a in &lib.atlases {
-        put(&mut payload, &a.res.to_le_bytes());
-        for m in &a.maps {
-            put(&mut payload, m);
-        }
-        // the BC chains.
-        put(&mut payload, &a.bc_levels.to_le_bytes());
-        for m in &a.bc {
-            put(&mut payload, m);
-        }
-    }
-    // (`--npc-hero`) the hero cook's buffers and layers after everything else; nothing without them.
-    if !lib.hero_extra.is_empty() || !lib.morph_headers.is_empty() || !lib.hd_heads.is_empty() {
-        put(&mut payload, b"HER2");
-        put(&mut payload, bytemuck::cast_slice(&lib.hero_extra));
-        put(&mut payload, bytemuck::cast_slice(&lib.morph_headers));
-        put(&mut payload, bytemuck::cast_slice(&lib.morph_deltas));
-        put(&mut payload, &(lib.hd_heads.len() as u32).to_le_bytes());
-        for hd in &lib.hd_heads {
-            put(&mut payload, &hd.res.to_le_bytes());
-            put(&mut payload, &hd.bc_levels.to_le_bytes());
-            put(&mut payload, &hd.head_albedo_bc3);
-            put(&mut payload, &hd.head_normal_bc5);
-            put(&mut payload, &hd.hair_albedo_bc3);
-            put(&mut payload, &hd.hair_aux_bc3);
-            put(&mut payload, &hd.body_albedo_bc3);
-            put(&mut payload, &hd.body_normal_bc5);
-        }
-    }
+    // Keep the v10 zero-atlas field so ordinary fleet and rail caches stay warm.
+    put(&mut payload, &0u32.to_le_bytes());
     put_dents(&mut payload, lib.dents.as_ref());
     put_bound(&mut payload, &lib.bound);
     let digest = Sha256::digest(&payload);
@@ -2816,21 +2872,21 @@ fn put_dents(payload: &mut Vec<u8>, dents: Option<&crate::automotive::dent_strea
 
 fn take_dents(payload: &[u8], at: &mut usize) -> Result<crate::automotive::dent_stream::DentStream> {
     use crate::automotive::dent_stream::{DentModel, DentStream, WheelSolid};
-    let meshes = bytemuck::pod_collect_to_vec(take(payload, at)?);
-    let weights = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    let meshes = take_rows(payload, at)?;
+    let weights = take_rows(payload, at)?;
     let n = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model count"))?);
     let mut models = vec![];
     for _ in 0..n {
         let model = u32::from_le_bytes(take(payload, at)?.try_into().map_err(|_| anyhow!("dent model"))?);
-        let w: Vec<f32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        let w: Vec<f32> = take_rows(payload, at)?;
         ensure!(w.len() == 20, "dent wheels: {} numbers", w.len());
         let wheels = std::array::from_fn(|i| WheelSolid { centre: [w[5 * i], w[5 * i + 1], w[5 * i + 2]], radius: w[5 * i + 3], half_width: w[5 * i + 4] });
-        let points = bytemuck::pod_collect_to_vec(take(payload, at)?);
-        let cuts: Vec<u32> = bytemuck::pod_collect_to_vec(take(payload, at)?);
+        let points = take_rows(payload, at)?;
+        let cuts: Vec<u32> = take_rows(payload, at)?;
         let cuts = cuts.try_into().map_err(|_| anyhow!("dent model cuts"))?;
         models.push(DentModel { model, points, wheels, cuts });
     }
-    let cuts = bytemuck::pod_collect_to_vec(take(payload, at)?);
+    let cuts = take_rows(payload, at)?;
     Ok(DentStream { meshes, weights, models, cuts })
 }
 
@@ -2847,54 +2903,39 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         bail!("cache payload digest mismatch");
     }
     let mut at = 0;
-    let meta: Meta = serde_json::from_slice(take(payload, &mut at)?)?;
-    let vertices = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let indices = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let meshes = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let materials = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
+    let raw = take(payload, &mut at)?;
+    let meta: Meta = serde_json::from_slice(raw)?;
+    // Serde skips verified runtime bindings. Their presence in the raw
+    // record is itself an error, even when the serialized pool is empty.
+    let record: serde_json::Value = serde_json::from_slice(raw)?;
+    ensure!(
+        ["metahuman_actor", "metahuman_crowd", "resident_slots"]
+            .iter().all(|key| record.get(*key).is_none()),
+        "runtime cast metadata in shared agent cache"
+    );
+    let vertices = take_rows(payload, &mut at)?;
+    let indices = take_rows(payload, &mut at)?;
+    let meshes = take_rows(payload, &mut at)?;
+    let materials = take_rows(payload, &mut at)?;
     let gltf_maps = take_maps(payload, &mut at)?;
-    let models = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let bones = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-    let n = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas count"))?);
-    let mut atlases = vec![];
-    for _ in 0..n {
-        let res = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas res"))?);
-        let maps = [take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec()];
-        let bc_levels = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("atlas levels"))?);
-        let bc = [take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec(), take(payload, &mut at)?.to_vec()];
-        atlases.push(Atlas { res, maps, bc, bc_levels });
-    }
-    let (mut hero_extra, mut morph_headers, mut morph_deltas, mut hd_heads) = (vec![], vec![], vec![], vec![]);
+    let models = take_rows(payload, &mut at)?;
+    let bones = take_rows(payload, &mut at)?;
+    ensure!(take(payload, &mut at)? == 0u32.to_le_bytes(), "unsupported agent atlas");
     let mut dents = None;
     let mut bound = vec![];
     while at < payload.len() {
         let tag = take(payload, &mut at)?;
         if tag == DENTS_TAG {
+            ensure!(dents.is_none(), "duplicate dent section");
             dents = Some(take_dents(payload, &mut at)?);
         } else if tag == BOUND_TAG {
-            bound = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-        } else if tag == b"HERO" || tag == b"HER2" {
-            let has_body = tag == b"HER2";
-            hero_extra = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-            morph_headers = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-            morph_deltas = bytemuck::pod_collect_to_vec(take(payload, &mut at)?);
-            let hn = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head count"))?);
-            for _ in 0..hn {
-                let res = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head res"))?);
-                let bc_levels = u32::from_le_bytes(take(payload, &mut at)?.try_into().map_err(|_| anyhow!("hd head levels"))?);
-                let head_albedo_bc3 = take(payload, &mut at)?.to_vec();
-                let head_normal_bc5 = take(payload, &mut at)?.to_vec();
-                let hair_albedo_bc3 = take(payload, &mut at)?.to_vec();
-                let hair_aux_bc3 = take(payload, &mut at)?.to_vec();
-                let body_albedo_bc3 = if has_body { take(payload, &mut at)?.to_vec() } else { Vec::new() };
-                let body_normal_bc5 = if has_body { take(payload, &mut at)?.to_vec() } else { Vec::new() };
-                hd_heads.push(HdHeadLayer { res, bc_levels, head_albedo_bc3, head_normal_bc5, hair_albedo_bc3, hair_aux_bc3, body_albedo_bc3, body_normal_bc5, skin_aux_bc3: Vec::new(), wrinkle_normal_bc5: Vec::new(), body_res: 0 });
-            }
+            bound = take_rows(payload, &mut at)?;
+            ensure!(!bound.is_empty() && at == payload.len(), "invalid bound section");
         } else {
-            break; // a section this build does not read
+            bail!("unsupported agent cache section");
         }
     }
-    let mut lib = Library {
+    let lib = Library {
         vertices,
         indices,
         meshes,
@@ -2903,29 +2944,109 @@ pub fn read_cache(path: &Path) -> Result<Library> {
         gltf_maps,
         models,
         bones,
-        atlases,
-        coupe_maps: None,
-        hero_extra,
-        morph_headers,
-        morph_deltas,
-        hd_heads,
         dents,
-        strand_grooms: Vec::new(),
-        generator: None,
-        hero_locomotion: None,
-        player_live_rig: None,
         meta,
         from_cache: true,
-        load_ms: 0.0,
-        cache_path: None,
+        ..Library::default()
     };
-    lib.prepare_live_mesh_spans();
+    check_cache(&lib)?;
     Ok(lib)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_cache_distinguishes_paint_and_markers_from_private_cloth() {
+        let mut lib = Library::default();
+        lib.vertices.push(AgentVertex::default());
+        lib.materials.push(AgentMaterial::default());
+        for flag in [crate::automotive::M_COMMERCIAL, crate::automotive::M_MARKER] {
+            lib.materials[0].flags = flag;
+            check_cache(&lib).unwrap();
+            lib.materials[0].flags |= crate::M_RESIDENT_DYE;
+            assert!(check_cache(&lib).is_err());
+        }
+    }
+
+    #[test]
+    fn shared_cache_keeps_motion_and_refuses_private_state_before_writing() {
+        let path = std::env::temp_dir().join(format!("eo-motion-cache-{}.eoal", std::process::id()));
+        let mut source = Library::motion_only(42);
+        source.meta.atlas_res = 256;
+        write_cache(&path, &source).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let restored = read_cache(&path).unwrap();
+        assert!(restored.from_cache);
+        assert_eq!(restored.bones, source.bones);
+        assert_eq!(restored.meta.motion.group_bind, source.meta.motion.group_bind);
+        assert_eq!(restored.meta.clip_frames, source.meta.clip_frames);
+        assert_eq!(restored.meta.atlas_res, 256);
+        assert!(restored.models.is_empty() && restored.meta.people_models.is_empty());
+
+        let refuse = |lib: &Library| {
+            assert!(write_cache(&path, lib).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        };
+        source.meta.metahuman_actor = Some(Default::default());
+        refuse(&source);
+        source.meta.metahuman_actor = None;
+        source.meta.people_models.push(0);
+        refuse(&source);
+        source.meta.people_models.clear();
+        source.models.push(GpuModel { class: CLASS_PERSON, ..Default::default() });
+        refuse(&source);
+        source.models.clear();
+        source.atlases.push(Atlas::default());
+        refuse(&source);
+        source.atlases.clear();
+        source.morph_deltas.push(HeroMorphDelta::default());
+        refuse(&source);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn shared_cache_rejects_person_payloads_even_with_a_valid_digest() {
+        let path = std::env::temp_dir().join(format!("eo-cache-refusal-{}.eoal", std::process::id()));
+        let reject = |payload: &[u8]| {
+            let mut bytes = MAGIC.to_vec();
+            bytes.extend_from_slice(&COOK_VERSION.to_le_bytes());
+            bytes.extend_from_slice(&Sha256::digest(payload));
+            bytes.extend_from_slice(payload);
+            std::fs::write(&path, bytes).unwrap();
+            assert!(read_cache(&path).is_err());
+        };
+        let cache = |meta: &str, models: &[u8], count: u32| {
+            let mut payload = vec![];
+            put(&mut payload, meta.as_bytes());
+            for _ in 0..4 { put(&mut payload, &[]); }
+            put(&mut payload, models);
+            put(&mut payload, &[]);
+            put(&mut payload, &count.to_le_bytes());
+            payload
+        };
+        reject(&cache(r#"{"people_models":[0]}"#, &[], 0));
+        reject(&cache(r#"{"metahuman_actor":{}}"#, &[], 0));
+        reject(&cache(r#"{"motion":{"person_group":[0]}}"#, &[], 0));
+        let model = GpuModel { class: CLASS_PERSON, ..Default::default() };
+        reject(&cache("{}", bytemuck::bytes_of(&model), 0));
+        reject(&cache("{}", &[0], 0));
+        let mut atlas = cache("{}", &[], 1);
+        for _ in 0..8 { put(&mut atlas, &0u32.to_le_bytes()); }
+        reject(&atlas);
+        for tag in [b"HERO", b"HER2", b"JUNK"] {
+            let mut payload = cache("{}", &[], 0);
+            put(&mut payload, tag);
+            for _ in 0..3 { put(&mut payload, &[]); }
+            put(&mut payload, &0u32.to_le_bytes());
+            reject(&payload);
+        }
+        let mut payload = cache("{}", &[], 0);
+        payload.extend_from_slice(&u64::MAX.to_le_bytes());
+        reject(&payload);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn missing_motion_packs_leave_a_valid_rig_without_any_avatar() {
@@ -3104,6 +3225,10 @@ mod tests {
         let car = lib.model("patrolSedan").expect("the new patrol sedan is in the library") as usize;
         let tris: Vec<u32> = lib.models[car].meshes.iter().map(|&slot| lib.triangles(slot)).collect();
         assert!(tris[0] > 100_000 && tris[1] < tris[0] / 5 && tris[2] < tris[1] / 2 && tris[2] > 1_000, "{tris:?}");
+        // (the masks are not in the repository: a checkout without them draws the car unmasked)
+        let masks = eo_data::external::VEHICLE_MASKS;
+        let installed = masks.installed(std::env::var_os(masks.env), Some(&root)).is_some();
+        assert_eq!(lib.meta.vehicle_masks.contains_key("patrolSedan"), installed);
         let masks = crate::automotive::masks::root(&root);
         let finest = &lib.meta.vehicle_lods["patrolSedan"][0];
         assert!(finest.url.starts_with("/assets/vehicles/patrol-sedan/"));

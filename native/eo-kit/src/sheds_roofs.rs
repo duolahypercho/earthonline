@@ -34,6 +34,11 @@ pub fn set_roofs(on: bool) {
     ROOFS.store(on, Ordering::Relaxed);
 }
 
+/// Which finishes this process applies to the next kit build.
+pub fn enabled() -> (bool, bool) {
+    (SHEDS.load(Ordering::Relaxed), ROOFS.load(Ordering::Relaxed))
+}
+
 /// The tag in the kit tile cache key (empty off).
 pub fn cache_tag() -> String {
     let mut t = Vec::new();

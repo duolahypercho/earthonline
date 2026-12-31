@@ -253,6 +253,39 @@ pub struct PlayGlobals {
 /// The vegetation globals the play look sets, for the switch registry's probes (switches.rs:
 /// read-only, so a renamed field breaks the build there, not a test's string match).
 impl PlayGlobals {
+    /// Publish only choices the parser made. An unset global can still
+    /// inherit from another system at startup.
+    pub(crate) fn launch_options(&self, result: &mut crate::switch_census::activation::Values) {
+        macro_rules! publish {
+            ($($field:ident),+ $(,)?) => {$(
+                if let Some(on) = self.$field {
+                    result.insert(stringify!($field).replace('_', "-"), on);
+                }
+            )+}
+        }
+        publish!(
+            landmark_trim, bridge_detail, garage_structures, enterable_houses, lot_surface, lot_cars,
+            garage_lights, grove_trees, yard_detail, species_lod, road_wear, pavement_age, street_tapers,
+            bikeways, bike_lane_green, white_posts, matte_lane_paint, survey_parking, midblock_crossings,
+            streetscape, streetscape_look, aged_signs, optics_pbr, rough_mips, procedural_signs,
+            streetscape_traffic_laws, sidewalk_blend, surveyed_frontages, bike_separators, driveway_cuts,
+            real_paving, switchback_streets, market_brick, people_motions, palm_detail, mown_grass, lawn_mix,
+            lawn_kinds, lawn_photoreal, foliage_photoreal, corridor_grass, vlog_street_assets, street_props_4k,
+            frontage_paths, real_switchbacks, car_density, car_panels, car_rt, car_rt_maps, car_damage,
+            crash_crumple, car_decals, car_surfaces, car_day_glass, struck_joints, all_drivers, parked_knock,
+            traffic_street_plan, traffic_incidents, traffic_emergencies, injury_fx, crowd, people_groups,
+            people_crosswalks, people_windows, people_stagger, people_evening, people_space, people_shading,
+            people_bounce, people_contact, people_capsules, people_lamps, people_motion, people_idles,
+            people_gait, hero_locomotion, npc_hero_gait, hero_motions_cache, kit_relief, night_light,
+            window_glass, tree_crowns, subway, subway_art, ferry_architecture, ferry_interior, transit_stops,
+            transit_stop_furniture, corridor_plaza_arch, shop_depth,
+        );
+    }
+
+    pub(crate) fn facade_defaults(&self) -> bool {
+        self.play_facade_defaults
+    }
+
     pub(crate) fn yard_detail(&self) -> Option<bool> {
         self.yard_detail
     }
@@ -582,6 +615,8 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
         if args.npc.daily {eo_render::agents::set_npc_fade(true);}
         eo_water::tide::set_on(opts.real_tide);
         eo_water::tide::set_clock(eo_look::sun::day_of_year(), args.time_of_day);
+        let mut before_settings = crate::switch_census::activation::values(&args, raw);
+        before_settings.extend(play_options(&opts));
         if settings_apply {
             let stored = eo_ui::settings::default_path().map(|p| eo_ui::settings::Settings::load(&p)).unwrap_or_default();
             crate::ui::apply_play_settings(&stored, &raw, &mut args);
@@ -589,6 +624,7 @@ fn prepare_play(raw: &[String]) -> Result<(Args, PlayOpts, bool)> {
             crate::display::apply_settings(&mut args, &raw, &Default::default());
         }
         args.lighting_launch.refresh(&raw, &mut args.look);
+        crate::switch_census::activation::record(&args, raw, before_settings, play_options(&opts));
         args.lighting_launch.lumen.apply();
         // Play intercepts before the capture parser. Resolve the same survey
         // choices here, after the quality tier and stored settings have applied.
@@ -805,7 +841,15 @@ pub(crate) fn daily_life_options(raw: &[String], a: &mut Args) {
     (a.npc.routines, a.npc.vehicles, a.npc.social, a.npc.props) = (enabled, enabled, enabled, enabled);
     a.water_life = flag_default(raw, "--water-life", "--no-water-life", enabled);
     a.vehicle_occupants = flag_default(raw, "--vehicle-occupants", "--no-vehicle-occupants", true);
-    a.vehicle_entry = flag_default(raw, "--vehicle-entry", "--no-vehicle-entry", true);
+    a.vehicle_entry = raw.iter().rev().find_map(|s| entry_switch(s)).unwrap_or(true);
+}
+
+fn entry_switch(word: &str) -> Option<bool> {
+    match word {
+        "--vehicle-entry" | "--car-door-animation" => Some(true),
+        "--no-vehicle-entry" | "--no-car-door-animation" => Some(false),
+        _ => None,
+    }
 }
 
 pub(crate) fn flag_default(raw: &[String], on: &str, off: &str, default: bool) -> bool {
@@ -862,9 +906,39 @@ pub(crate) fn parse_full_for_test(raw: &[String]) -> Result<()> {
 
 /// `parse_full`'s arguments (with the play look's globals in `Args::play_globals`), for the
 /// switch registry's census (switches.rs).
-#[cfg(test)]
 pub(crate) fn parse_args(raw: &[String]) -> Result<Args> {
     parse_full(raw).map(|(a, ..)| a)
+}
+
+/// Fresh installation, without a private workshop or a saved profile.
+pub(crate) fn look_by_default(raw: &[String], interactive_play: bool) -> bool {
+    (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
+        || raw.iter().any(|s| s == "--play-look")
+}
+
+fn play_options(opts: &PlayOpts) -> crate::switch_census::activation::Values {
+    let swim = opts.swim;
+    [
+        ("planet", opts.planet.on), ("clear-starter-parking", opts.clear_starter_parking),
+        ("drive-boat", opts.boat_drive), ("drive-golden-gate", opts.gate_drive),
+        ("smooth-curb-step", opts.smooth_curb_step), ("play-prefetch-materials", opts.prefetch_materials),
+        ("player-focus", opts.walking_lens.focus), ("close-camera", opts.walking_lens.close),
+        ("real-tide", opts.real_tide), ("water-forces", swim.rigid_bodies),
+        ("water-physics", opts.real_tide && swim == eo_player::swim::SwimOptions::local_play()),
+        ("swim-motion", swim.motion), ("swim-waves", swim.waves),
+        ("swim-current", swim.current), ("swim-surge", swim.surge),
+        ("swim-entry", swim.entry), ("swim-rocks", swim.rocks),
+        ("head-bob", opts.head_bob.unwrap_or_default()),
+        ("contact-physics", opts.contact_physics), ("pedestrian-physics", opts.pedestrian_physics),
+        ("dog-physics", opts.dog_physics), ("car-theft", opts.car_theft),
+        ("npc-interact", opts.npc_interact),
+    ].into_iter().map(|(name, on)| (name.to_owned(), on)).collect()
+}
+
+pub(crate) fn census_start(raw: &mut Vec<String>) -> Result<(Args, crate::switch_census::activation::Values)> {
+    enable_local_finishes(raw);
+    apply_population_default(raw);
+    parse_full(raw).map(|(args, opts, _)| (args, play_options(&opts)))
 }
 
 /// (tests) `--play`'s `Args` for this line (quality.rs `light_switch_tests`).
@@ -884,8 +958,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     let interactive_play = raw.iter().any(|s| s == "--play") && !raw.iter().any(|s| s == "--bench");
     // The play look: interactive play always, `--play --bench` only when `--play-look` asks
     // (so the walk/drive bench can time the frame the player sees).
-    let look_defaults = (interactive_play && !raw.iter().any(|s| s == "--no-play-look"))
-        || raw.iter().any(|s| s == "--play-look");
+    let look_defaults = look_by_default(raw, interactive_play);
     let mut o = PlayOpts { planet: Default::default(), walking_lens: walk_lens::WalkingLens::from_args(raw, look_defaults), coupe_panels: true, coupe_textures: true, coupe_optics: false, vehicle: VehicleConfig { model: VehicleModel::Sedan, ..Default::default() }, clear_starter_parking: false, contact_physics: true, pedestrian_physics: false, dog_physics: true, npc_interact: false, car_theft: true, physics_location: None, gate_drive: false, boat_drive: false, bicycle_paint: eo_agents::hex_packed("#187d7b"), record_physics: false, replay_physics: None, dive: None, beaver_spawn: false, subway_spawn: false, ride_train: None, spawn: None, interior_eye: true, bench: false, frames: None, segments: None, render: true, collision_threads: 2, swim: eo_player::swim::SwimOptions::local_play(), real_tide: true, capture_every: None, smooth_curb_step: false, camera_feel: Default::default(), head_bob: None, real_time_clock: true, prefetch_materials: false };
     let mut tier = crate::quality::Switches::default(); // `--quality` and the lighting switches
     if look_defaults {
@@ -915,6 +988,10 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
         }
         if let Some(n) = a.game.take(s, it.as_slice().first().map(String::as_str))? {
             it.by_ref().take(n).for_each(drop); // (game_lane.rs) the game lane's switches
+            continue;
+        }
+        if let Some(entry) = entry_switch(s) {
+            a.vehicle_entry = entry;
             continue;
         }
         let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{s} needs a value"));
@@ -978,7 +1055,6 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--record-physics" => o.record_physics = true,
             "--replay-physics" => o.replay_physics = Some(val()?.into()),
             "--vehicle-occupants" | "--no-vehicle-occupants" => a.vehicle_occupants = s == "--vehicle-occupants",
-            "--vehicle-entry" | "--no-vehicle-entry" => a.vehicle_entry = s == "--vehicle-entry",
             "--house-eye-camera" => o.interior_eye = true,
             "--no-house-eye-camera" => o.interior_eye = false,
             "--golden-gate-park-all" => a.set_golden_gate_park_all(true),
@@ -1243,6 +1319,8 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
             "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--cloud-lab" => a.look.sky.cloud_lab = true,
+            "--no-cloud-lab" => a.look.sky.cloud_lab = false,
             "--spectral-sky" => a.look.sky.spectral_sky = true,
             "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--photo-tonemap" => a.look.photo_tonemap = true,
@@ -3097,7 +3175,7 @@ pub(crate) fn walk_view(
     let view = player.camera_with_bounds(cw, dt, aspect, interior, ceiling_y);
     player.on_foot_cam.close_follow = close;
     // (`--train-boarding`) in a car the chase boom would go through its wall
-    let eye = forced_eye || first_person || player.aboard.is_some();
+    let eye = forced_eye || first_person || player.riding() || player.aboard.is_some();
     if swimming || player.mode != Mode::OnFoot {
         player.view_blend = None;
         return if swimming && eye { eo_player::swim::view(player) } else { on_foot_eye_view(player, eye, view) };
@@ -3518,7 +3596,7 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
         // several blocks on the level and then climbs it.
         let lead = if driving { 500.0 } else { 450.0 };
         let frames = replay.as_ref().map(|r| r.frames.len()).or(opts.frames).unwrap_or(if keyboard_drive { 390 } else if hero_showcase || npc_gait_showcase { 360 } else if crossing { 180 } else if access_path { ACCESS_FRAMES } else if walk_in { 2650 } else if dock_to_helm { 420 } else if boat_access || npc_turn { 150 } else if npc_driver { 90 } else if bicycle_ride { bicycle_bench::FRAMES } else if bicycle_mount { 220 } else if driving { 3600 } else { 7200 });
-        let cabin_timer = cabin_count.and_then(|_| boarding_bench::CabinTimer::new(&gpu_state.as_ref()?.0, frames));
+        let mut cabin_timer = cabin_count.and_then(|_| crate::bench::FrameTimer::new(&gpu_state.as_ref()?.0, frames));
         let path = from_arc(&path, (steep_s - lead).max(0.0));
         let (mut cw, _door) = collision_world(&world, opts.collision_threads, args.landmark_access)?;
         cw.lockstep = recording.is_some() || replay.is_some();
@@ -4401,7 +4479,8 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
                     Some(m) => (m, Some(&*tv)),
                     None => (&*tv, None),
                 };
-                renderer.encode(&mut enc, attach, resolve, &targets.depth, cabin_timer.as_ref().and_then(|t| t.queries(i)));
+                renderer.encode(&mut enc, attach, resolve, &targets.depth, cabin_timer.as_ref().map(|t| t.slot(i)));
+                if let Some(t) = &mut cabin_timer { t.resolve_ready(&mut enc, i); }
                 subs.push(eo_render::pace::submit(&ctx.queue, [enc.finish()])); // counted
                 if args.capture && opts.capture_every.map_or_else(|| {
                     (access_path && matches!(i, 0 | 67 | 225 | 299 | 440)) || (crossing && matches!(i, 0 | 37 | 66 | 150))
@@ -4566,7 +4645,12 @@ fn bench(args: &Args, opts: &PlayOpts, process_start: Instant) -> Result<()> {
             eo_render::hitch::thread_priority(),
         );
         let warmup = args.warmup.min(frames.saturating_sub(1));
-        let gpu_samples = cabin_timer.as_ref().map(|t| t.samples(&gpu_state.as_ref().unwrap().0, warmup)).transpose()?;
+        let gpu_samples = if let (Some(t), Some((ctx, ..))) = (cabin_timer, &gpu_state) {
+            let stamps = t.read(ctx, frame_cpu_ms.len())?;
+            let (gpu, _) = crate::bench::frame_times(&frame_cpu_ms, &stamps, ctx.queue.get_timestamp_period().into())
+                .ok_or_else(|| anyhow!("incomplete GPU timestamps for {name}"))?;
+            Some(gpu.into_iter().skip(warmup).collect::<Vec<_>>())
+        } else { None };
         verdicts.push((name, pass_med && pass_max && under_ground == 0));
         if let Some(trace) = recording { trace.save(&capture_dir)?; }
         let mut report = json!({
@@ -6276,14 +6360,14 @@ mod window {
                     if self.player.riding() {
                         self.player.walk_in_toggle(&self.cw);
                         input.vehicle_toggle = false;
-                    } else if bench_step.controls_locked || self.clipper_kiosk_open || fly_on || photo_on {
+                    } else if bench_step.controls_locked || self.clipper_kiosk_open || fly_on || photo_on || self.player.aboard.is_some() {
                         input.vehicle_toggle = false;
                     } else {
                         match vehicle_action {
-                            Some(Target::Mount(mount)) => self.player.mount_target = Some(mount),
-                            Some(Target::Part(i, k)) if self.args.vehicle_entry => {
-                                self.player.mount_target = Some(MountTarget::Car(i));
-                                self.car_access.selected_part = Some((i, k));
+                            Some(Target::Mount(_) | Target::Part(..)) => {
+                                input.vehicle_toggle = crate::interaction::select_mount(
+                                    vehicle_action, &mut self.player, &mut self.car_access, self.args.vehicle_entry,
+                                );
                             }
                             Some(Target::Bus(id, i)) => {
                                 if self.player.walk_in_anchor(&self.cw).is_some_and(|b| (b.0,b.1) == (id,i)) {
@@ -6341,6 +6425,8 @@ mod window {
                         g.agents.give_way_at = self.player.aboard.as_ref().map(|a| a.feet().as_vec3());
                     }
                     if input.vehicle_toggle && self.car_theft && self.player.mode == Mode::OnFoot
+                        && self.player.lift.is_none() && !self.car_access.is_active()
+                        && !bench_step.controls_locked && !self.clipper_kiosk_open && !fly_on && !photo_on
                         && let Some(Target::Traffic(id)) = vehicle_action
                     {
                         g.agents.try_steal_nearby_vehicle(id, &mut self.player, &mut self.cw, &mut g.visual,
@@ -6526,7 +6612,7 @@ mod window {
                 || self.player.in_lift_cab(&self.cw)
                 || self.cw.is_underground(pos.x, pos.z, pos.y)
                 || self.world.supermarket.as_ref().is_some_and(|sm| sm.contains_feet(pos))
-                || self.kit_doors.as_ref().is_some_and(|d| d.close_quarters(pos))
+                || self.kit_doors.as_ref().is_some_and(|d| d.room_at(pos))
             {
                 cam.near = seat_near.unwrap_or(eo_render::camera::INDOOR_NEAR_M);
             }
@@ -6960,29 +7046,15 @@ mod window {
             let use_plain = g.config.view_formats.contains(&plain_format);
             let ui_format = if use_plain { plain_format } else { g.config.format };
             let mut selection = crate::interaction::Selection::default();
-            let mut status = g.visual.paint.prompt();
+            let status = g.visual.paint.prompt();
             if !photo_on && !fly_on && !self.paused && !self.ride.active && !self.clipper_kiosk_open
                 && !self.car_access.is_active() && self.player.mode == Mode::OnFoot && status.is_none()
             {
                 let player = &self.player;
                 let world = &self.cw;
                 let feet = player.character.feet();
-                let mut focus = Focus::new(&cam, player, world);
                 let house = self.house_interact.as_ref();
-                if house.is_some_and(|h| h.is_seated()) {
-                    selection.target = Some(Target::House(crate::house_interact::InteractTarget::StandUp));
-                    selection.prompt = Some(("F".into(), "Stand up".into()));
-                } else if player.riding() {
-                    selection.target = Some(Target::Ride);
-                    selection.prompt = player.walk_in_prompt(world).map(|p| ("F".into(), p.into()));
-                } else if self.subway_life.as_ref().is_some_and(|sl| sl.bench_sit_phase() == crate::subway_life::BenchSitPhase::Seated) {
-                    selection.target = Some(Target::Bench);
-                    selection.prompt = Some((interaction_key.into(), "Stand up".into()));
-                } else if let Some(prompt) = focus.lifts(player) {
-                    selection.target = Some(Target::Lift);
-                    selection.prompt = Some(prompt);
-                } else {
-                    status = self.subway_life.as_ref().and_then(|sl| focus.transit(sl));
+                selection = Focus::new(&cam, player, world).resolve(player, house, self.subway_life.as_ref(), |focus| {
                     if !bench_step.controls_locked {
                         if let Some((i, at, label)) = player.boat_hint(world) {
                             focus.offer(Target::Mount(MountTarget::Boat(i)), at, Hint::Direct, || label.into());
@@ -6994,10 +7066,10 @@ mod window {
                             focus.mounts(player, &self.car_access, |i| g.agents.lib.as_deref().is_none_or(|lib|
                                 eo_agents::vehicle_rig::may_enter(lib, g.visual.vehicle_body(i, &player.vehicles[i]))));
                             if self.car_theft {
-                                g.agents.offer_cars(player, self.args.vehicle_entry, &mut focus);
+                                g.agents.offer_cars(player, self.args.vehicle_entry, focus);
                             }
-                            g.props.offer_signs(feet, &mut focus);
-                            if let Some(hi) = house { hi.offer(feet, &mut focus); }
+                            g.props.offer_signs(feet, focus);
+                            if let Some(hi) = house { hi.offer(feet, focus); }
                             if let Some(door) = &self.door && door.in_reach(feet) {
                                 let (at, label) = door.handle();
                                 focus.offer(Target::Door, at, Hint::Discover, || label.into());
@@ -7006,7 +7078,7 @@ mod window {
                                 focus.offer(Target::Bed, h.wake_position() + DVec3::Y * 0.65, Hint::Discover, || "Sleep until 07:00".into());
                             }
                             if let Some(store) = self.world.supermarket.as_deref() {
-                                store.offer_shelves(feet, &mut focus);
+                                store.offer_shelves(feet, focus);
                             }
                             let stories = self.args.npc.stories;
                             if self.npc_interact || self.args.npc.behavior || stories {
@@ -7037,14 +7109,12 @@ mod window {
                             }
                         }
                     }
-                    selection = focus.finish();
-                    status = status.or_else(|| house.and_then(|h| h.feedback()))
-                        .or_else(|| self.npc_live.active_toast(self.process_start.elapsed().as_secs_f64()).map(|m| ("!".into(),m.into())))
+                    self.npc_live.active_toast(self.process_start.elapsed().as_secs_f64()).map(|m| ("!".into(), m.into()))
                         .or_else(|| {
                             let store = eo_agents::occupants::openings::live();
                             store.prompt.filter(|_| store.said > 0.0).map(|s| ("!".into(), s.into()))
-                        });
-                }
+                        })
+                });
             }
             if !photo_on && !fly_on && !self.paused && !self.clipper_kiosk_open && !self.ride.active && status.is_none()
                 && (self.car_access.is_active() || self.player.mode != Mode::OnFoot) {
@@ -8608,7 +8678,7 @@ mod house_tests {
             let world = load_world(&args).unwrap();
             let house = world.house.as_ref().unwrap();
             let table = &world.authored.materials;
-            let light = house.porch_light(table.layers.len());
+            let light = house.porch_light(world.house_first_layer());
             let shade = table.names.iter().position(|n| n == "21-beaver/opal-porch-lamp");
             assert_eq!(light.is_some(), enabled);
             assert_eq!(shade.is_some(), enabled);
@@ -8618,7 +8688,7 @@ mod house_tests {
                 assert!(world.scene.objects.iter().any(|o| o.material == id as u32));
                 let slot = field[1][3] as usize;
                 if let Some(wall) = house.wall_daylight_layer {
-                    assert_eq!(table.layers.len() + wall + 1, slot);
+                    assert_eq!(world.house_first_layer() + wall + 1, slot);
                 }
                 assert!(table.names.iter().zip(&table.gpu)
                     .filter(|(n,_)| n.starts_with("21-beaver-fitted/Street garden/"))
@@ -8679,7 +8749,7 @@ mod house_tests {
             }
             assert_eq!(marked>0,walls);
             if let Some(slot) = house.wall_daylight_layer {
-                let layer = (table.layers.len()+slot) as i32;
+                let layer = (world.house_first_layer() + slot) as i32;
                 assert!(table.names.iter().zip(&table.gpu).filter(|(n,_)| n.starts_with("21-beaver-fitted/Street garden/")).all(|(_,m)| m.layer>layer));
             }
         }
@@ -8723,6 +8793,17 @@ mod house_tests {
 
     #[test]
     fn street_garden_preserves_the_entry_and_the_fitted_room_maps() {
+        check_street_garden(&[]);
+    }
+
+    #[test]
+    fn fitted_maps_follow_the_house_items_and_front_fittings() {
+        crate::switch_census::isolated_test("play::house_tests::fitted_maps_follow_the_house_items_and_front_fittings", || {
+            check_street_garden(&["--enterable-houses", "--house-plans", "--front-fittings"]);
+        });
+    }
+
+    fn check_street_garden(extra: &[&str]) {
         let _world = world_lock(); // (one whole-world load at a time: see world_lock)
         let common = [
             "--house-window-linen",
@@ -8733,6 +8814,7 @@ mod house_tests {
         let mut control = None;
         for enabled in [false, true] {
             let mut flags = common.map(String::from).to_vec();
+            flags.extend(extra.iter().copied().map(String::from));
             flags.push("--house-street-garden".into());
             if !enabled {
                 flags.push("--no-house-street-garden".into());
@@ -8745,6 +8827,16 @@ mod house_tests {
             let world = load_world(&args).unwrap();
             let house = world.house.as_ref().unwrap();
             let table = &world.authored.materials;
+            if !extra.is_empty() {
+                let pack = eo_data::external::HOUSEHOLD_ITEMS;
+                if pack.installed(std::env::var_os(pack.env), Some(&world.paths.repo_root)).is_some() {
+                    assert!(world.hero_uv0_layer_count > 0, "no item texture layers installed before the house");
+                    assert!(world.house_first_layer() > table.layers.len());
+                } else {
+                    assert_eq!(world.hero_uv0_layer_count, 0, "missing models reserved texture layers");
+                    assert!(world.fittings_uv4k.is_empty());
+                }
+            }
             let name = |o: &eo_render::scene::GpuObject| table.names[o.material as usize].as_str();
             let old = world
                 .scene
@@ -8763,8 +8855,12 @@ mod house_tests {
             let maps = crate::house::Finishes::load(&world.paths.repo_root, &args)
                 .unwrap()
                 .into_maps();
+            assert_eq!(world.house_layer_count as usize, maps.len());
             let bound = |o: &eo_render::scene::GpuObject| {
-                (table.gpu[o.material as usize].layer as usize) - table.layers.len()
+                let layer = usize::try_from(table.gpu[o.material as usize].layer).unwrap();
+                let page = layer.checked_sub(world.house_first_layer()).expect("house material bound before its maps");
+                assert!(page < maps.len(), "house material bound past its maps");
+                page
             };
             let blind = world
                 .scene
@@ -8834,7 +8930,8 @@ mod house_tests {
             assert_eq!(mat.thin_absorption,if lighting {-1.} else {0.});
             if lighting {
                 let pages = crate::house::Finishes::load(&world.paths.repo_root,&args).unwrap().into_maps();
-                let i = usize::try_from(mat.layer).unwrap().checked_sub(table.layers.len()).unwrap();
+                assert_eq!(world.house_layer_count as usize, pages.len());
+                let i = usize::try_from(mat.layer).unwrap().checked_sub(world.house_first_layer()).unwrap();
                 let maps = &pages[i];
                 // Each face carries eight different light sources, and the third
                 // image is neutral-centred yarn detail. A kit layer is invalid here.
@@ -10107,6 +10204,26 @@ mod play_defaults_tests {
         assert!(!play_look_switches().iter().any(|s| s.contains("audio-cues")), "--audio-cues is not part of the play look");
         assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--audio-cues"])).is_ok(), "--connect accepts it");
         assert!(crate::parse_args_from(&raw(&["--audio-cues"])).is_ok_and(|a| a.audio_cues));
+    }
+
+    #[test]
+    fn cloud_lab_is_opt_in_and_the_last_switch_wins() {
+        for mode in ["--play", "--play-look"] {
+            let enabled = |flags: &[&str]| {
+                let mut line = vec![mode];
+                line.extend_from_slice(flags);
+                let args = raw(&line);
+                if mode == "--play" {
+                    parse_full(&args).unwrap().0.look.sky.cloud_lab
+                } else {
+                    crate::parse_args_from(&args).unwrap().look.sky.cloud_lab
+                }
+            };
+            assert!(!enabled(&[]));
+            assert!(enabled(&["--cloud-lab"]));
+            assert!(!enabled(&["--cloud-lab", "--no-cloud-lab"]));
+            assert!(enabled(&["--no-cloud-lab", "--cloud-lab"]));
+        }
     }
 
     #[test]

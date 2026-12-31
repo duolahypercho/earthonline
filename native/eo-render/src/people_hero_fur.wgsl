@@ -10,8 +10,6 @@
 //    (`instance_index = 0..6`, ZERO extra skinning compute!), rendered ONLY for hero
 //    NPCs within `7.5 m` of the camera and composited cleanly AFTER SSSS (premultiplied
 //    alpha blending, depth-tested `GreaterEqual`, depth-write OFF).
-//  - Facial shell dot-stubble has been REMOVED in v4 (replaced by real 3D slanted individual
-//    whisker blades `HERO_GROOM_STUBBLE = 4` in `people_hero_hair.wgsl`!).
 //  - Two physically calibrated micro-hair regimes driven by `h_fur_shells` (`fur-fiber-shells.png`):
 //      1. **Ultra-Fine Backlit Vellus Peach-Fuzz** (`1.7 mm`, cheeks/jaw/ears/nose bridge):
 //         strictly grazing-silhouette ONLY (`pow(1 - N*V, 3.2)`), invisible straight-on,
@@ -211,9 +209,13 @@ fn hero_fur_eval(in: HeroFurVertOut) -> vec4<f32> {
         if (alpha < 0.008) {
             discard;
         }
-        var skin_tone = vec3<f32>(0.62, 0.44, 0.35);
+        var skin_tone: vec3<f32>;
         if (HF_HD_HEAD && (vflags & HERO_VF_HD_UV) != 0u && hd_layer < textureNumLayers(h_hd_albedo) && textureDimensions(h_hd_albedo).x > 1u) {
             skin_tone = textureSampleGrad(h_hd_albedo, h_samp_clamp, uv, i32(hd_layer), duvx, duvy).rgb;
+        } else if ((mat.flags & HERO_M_ATLAS) != 0u) {
+            skin_tone = textureSampleGrad(h_atlas_albedo, h_samp_clamp, uv, max(mat.layer, 0), duvx, duvy).rgb;
+        } else {
+            discard;
         }
         let fuzz_col = mix(skin_tone, vec3<f32>(1.0, 0.88, 0.72), 0.72);
         let root_ao = mix(0.64, 1.0, shell_t) * mix(0.76, 1.0, fur.b);

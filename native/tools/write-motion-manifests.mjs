@@ -1,10 +1,11 @@
 // write native/assets/people-motions-manifest.json and
 // native/assets/100style-manifest.json from local copies of CodePawl's
-// `rocketbox-motions-glb` (objects/ tier: the Microsoft Rocketbox in-place
-// clips, MIT, extracted as joint tracks by scripts/motion_only.py) and `100style-glb` (skeleton/ tier, forward walks and runs: The 100STYLE
-// Dataset - Ian Mason, CC BY 4.0). Hashes each source file and cooked clip and
-// checks each clip's row in the copy's metadata.jsonl (licence, upstream
-// source); nothing in the copies is executed, paths are checked.
+// `rocketbox-motions-glb` (objects/ tier: Microsoft Rocketbox in-place clips,
+// MIT) and `100style-glb` (skeleton/ tier: forward walks and runs from The
+// 100STYLE Dataset - Ian Mason, CC BY 4.0). The installed in-place clips are
+// joint tracks extracted by scripts/motion_only.py. This tool hashes each
+// source file and cooked clip and checks each clip's metadata row (licence,
+// upstream source); nothing in the copies is executed, paths are checked.
 //
 //   node native/tools/write-motion-manifests.mjs <rocketbox-motions-copy> <hf-revision-sha> <100style-copy> <hf-revision-sha> [out-dir]
 import fs from 'node:fs';
@@ -92,8 +93,9 @@ const RB_CHANGES = 'Converted from FBX to GLB in Blender 5.2, preserving clip ti
   const out = path.join(outDir, 'people-motions-manifest.json');
   const helper = path.join(here, '..', '..', 'scripts', 'motion_only.py');
   const cooked = execFileSync('python3', ['-B', helper, rbRoot], { input: JSON.stringify(manifest) });
-  fs.writeFileSync(out, JSON.stringify(JSON.parse(cooked), null, 1) + '\n');
-  console.log(`wrote ${out}: ${files.length} files (${clips} clips), ${(files.reduce((a, f) => a + f.bytes, 0) / 1e6).toFixed(1)} MB`);
+  const installed = JSON.parse(cooked);
+  fs.writeFileSync(out, JSON.stringify(installed, null, 1) + '\n');
+  console.log(`wrote ${out}: ${installed.files.length} files (${clips} clips), ${(installed.files.reduce((a, f) => a + f.bytes, 0) / 1e6).toFixed(1)} MB`);
 }
 
 // ---------------------------------------------------------------- 100STYLE walks and runs
@@ -141,7 +143,7 @@ const ST_CHANGES = "Trimmed with the dataset's Frame_Cuts.csv, converted from ce
     },
     credit: ST_CREDIT,
     changes_made: ST_CHANGES,
-    local_changes: 'Cooked at load by native/eo-agents/src/motion.rs and rocketbox.rs: one gait cycle cut from each forward walk or run, made in place and looped, retargeted onto the Rocketbox Bip01 skeletons (world rotation changes from the source T-pose; hips travel scaled by the leg length; relaxed fingers from a Rocketbox idle), sampled into the baked joint-matrix tables. The downloaded files are not modified.',
+    local_changes: 'Cooked by native/eo-agents/src/motion.rs and library.rs: the native cook cuts and loops gait cycles, retargets them to the shared Bip01 rig, and samples the poses into joint-matrix tables for the verified MetaHuman models. The downloaded files are not modified.',
     files,
   };
   const out = path.join(outDir, '100style-manifest.json');

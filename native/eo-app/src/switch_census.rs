@@ -28,6 +28,8 @@
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
+pub(crate) mod activation;
+
 /// The registry file the build carries, as `switch_registry.py` wrote it.
 const REGISTRY_JSON: &str = include_str!("../../tools/registry/switches.json");
 
@@ -53,6 +55,7 @@ fn skipped(name: &str) -> bool {
 
 /// The census of `names` over every parser, and the play look's defaults.
 pub fn census(names: &[String]) -> Value {
+    activation::cold_options();
     // The real parsers apply both forms of each house setting, including
     // --no-house-plans. Keep these probes out of concurrent house fixtures.
     #[cfg(test)]
@@ -104,7 +107,8 @@ pub fn run(args: &[String]) -> Result<()> {
     let output = args.get(i + 2).context("--switch-census IN OUT: no OUT")?;
     let text = std::fs::read_to_string(input).with_context(|| format!("read {input}"))?;
     let names: Vec<String> = text.lines().map(str::trim).filter(|l| l.starts_with('-')).map(String::from).collect();
-    let out = census(&names);
+    let mut out = census(&names);
+    out["launch"] = activation::profiles()?;
     std::fs::write(output, serde_json::to_string_pretty(&out)?).with_context(|| format!("write {output}"))?;
     eprintln!("switch census: {} names asked; written to {output}", names.len());
     Ok(())
@@ -167,7 +171,7 @@ pub fn report_line(raw: &[String]) -> String {
     let inert: Vec<&str> = given.iter().filter(|a| unread.binary_search(a).is_ok()).map(|a| a.as_str()).collect();
     let list = |v: &[&str]| if v.is_empty() { String::new() } else { format!(" [{}]", v.join(" ")) };
     format!(
-        "switch report: registry {} names; given {}; registered {}; unregistered {}{}; read by nothing {}{}",
+        "switch report: registry {} names; given {}; registered {}; unregistered {}{}; read by nothing {}{}; {}",
         reg.len(),
         given.len(),
         given.len() - missing.len(),
@@ -175,6 +179,7 @@ pub fn report_line(raw: &[String]) -> String {
         list(&missing),
         inert.len(),
         list(&inert),
+        activation::summary(raw),
     )
 }
 
@@ -233,6 +238,13 @@ mod tests {
         let names: Vec<String> = want.iter().map(|(n, _)| n.clone()).collect();
         let got = census(&names);
         let mut wrong = Vec::new();
+        let _guard = crate::house_furnishings::house_plan_guard();
+        let launch = activation::profiles().unwrap();
+        for (key, value) in launch.as_object().unwrap() {
+            if reg["launch"][key] != *value {
+                wrong.push(format!("launch {key} differs from the fresh mode parsers"));
+            }
+        }
         for ((name, v), row) in want.iter().zip(got["names"].as_array().expect("names")) {
             let now: serde_json::Map<String, Value> = if row.get("skipped").is_some() {
                 Default::default()

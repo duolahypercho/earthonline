@@ -10,6 +10,7 @@
 //! Distant NPCs (>22 m) remain on the zero-CPU-cost baked joint table.
 
 pub(crate) mod actor_retarget;
+mod cadence;
 mod carry;
 pub(crate) mod posture;
 pub mod struck; // (`--struck-joints`) a person whom a car knocked down, from the physics' parts
@@ -19,9 +20,9 @@ use crate::morphs::{FacialController, FacialInput, FacialOutput, SpeechVisemeInp
 use crate::skeleton::JOINTS;
 use crate::{
     CLASS_PERSON, GpuAgent, HERO_AGE_SHIFT, HERO_CLOTH_KIND_SHIFT, HERO_EYE_COLOR_SHIFT,
-    HERO_FLAG_FRECKLES, HERO_FLAG_HAS_HD_BODY, HERO_FLAG_HD_HEAD,
+    HERO_FLAG_HAS_HD_BODY, HERO_FLAG_HD_HEAD,
     HERO_FLAG_IN_BORE, HERO_FLAG_IS_MALE, HERO_FLAG_MORPHS,
-    HERO_FLAG_SEATED, HERO_FLAG_STUBBLE, HERO_MAX_JOINTS, HERO_MAX_SLOTS, HERO_MELANIN_SHIFT,
+    HERO_FLAG_SEATED, HERO_MAX_JOINTS, HERO_MAX_SLOTS, HERO_MELANIN_SHIFT,
     HeroFrameOutput, HeroInstanceData, HeroStrandInstance,
 };
 use eo_sim::output::{CarAccessPhase, HeldPropKind, NpcActivityHint, NpcRichState, SocialState};
@@ -369,8 +370,9 @@ fn sample_baked_frame(lib: &Library, base: usize, joints: usize, frame: usize, b
 
 /// Each row table has one matching rest. A reference bind cannot be
 /// multiplied by a different actor's matrices, even at identical phase.
-fn actor_rest(lib: &Library, model: u32) -> Option<&actor_retarget::ActorRest> {
-    lib.meta.metahuman_actor.as_ref()?.rest(model)
+pub(crate) fn actor_rest(lib: &Library, model: u32) -> Option<&actor_retarget::ActorRest> {
+    lib.meta.metahuman_actor.iter().chain(&lib.meta.metahuman_crowd)
+        .find_map(|cast| cast.rest(model))
 }
 
 /// An articulated jaw owns its geometric aperture. The crowd's mouth
@@ -382,16 +384,10 @@ pub fn portrait_speech_rig(lib: &Library, model: u32) -> bool {
 
 /// The bind pose that a person's live bones turn from.
 pub fn live_bind(lib: &Library, model: u32) -> Option<&[[f32; 3]]> {
-    if let Some(rest) = actor_rest(lib, model) {
-        return Some(&rest.bind);
-    }
-    let person = crate::rig::adult_pool(lib, model)?;
-    let group = *lib.meta.motion.person_group.get(person)? as usize;
-    lib.meta.motion.group_bind.get(group).map(Vec::as_slice)
-        .filter(|b| b.len() >= LIVE_POSE_JOINTS)
+    lib.meta.model_bind(model).filter(|bind| bind.len() >= LIVE_POSE_JOINTS)
 }
 
-fn blend_sample(p: &mut BipPose, b: &BipPose, t: f32, bind: &[[f32; 3]], rest: Option<&actor_retarget::ActorRest>) {
+pub(crate) fn blend_sample(p: &mut BipPose, b: &BipPose, t: f32, bind: &[[f32; 3]], rest: Option<&actor_retarget::ActorRest>) {
     if let Some(rest) = rest {
         // Extreme transient targets can lie outside the reach of both legs.
         // Prefer a valid angular blend to a discontinuous step in that case.
@@ -405,9 +401,9 @@ fn blend_sample(p: &mut BipPose, b: &BipPose, t: f32, bind: &[[f32; 3]], rest: O
 
 /// Sample a fractional phase inside clip slot `slot` (0=walk, 1..3=standing) from `Library::bones`.
 pub fn sample_baked_slot(lib: &Library, base: usize, joints: usize, slot: usize, phase: f32, bind: &[[f32; 3]]) -> BipPose {
-    let rest = lib.meta.metahuman_actor.as_ref().and_then(|c| {
-        // Only an explicit singleton fit owns a separate baked skeleton.
-        let &[id] = c.models.as_slice() else { return None };
+    let rest = lib.meta.metahuman_actor.iter().chain(&lib.meta.metahuman_crowd).find_map(|c| {
+        // The current pack format carries one fitted source per cast.
+        let &id = c.models.first()?;
         let model = lib.models.get(id as usize)?;
         c.rest(id).filter(|_| model.skeleton as usize == base)
     });
@@ -725,37 +721,37 @@ pub fn normalize_relaxed_hand(pose: &mut BipPose, bind: &[[f32; 3]], right: bool
     } else {
         0.0
     };
-    // Direct sideways forearm wing check (catches horizontal waiter-tray wings pointing further
-    // sideways than forward even when `arm_fwd` has modest +Z, while leaving forward gestures intact).
-    let side_wing_excess = if fa_out0 > 0.50 && fa_out0 > fa_dir0.z.max(0.0) * 1.15 && fa_dir0.y < 0.35 {
-        let ratio = fa_out0 / fa_dir0.z.max(0.05);
-        smoothstep(0.50, 0.72, fa_out0) * smoothstep(1.15, 1.45, ratio)
-    } else {
-        0.0
-    };
+    // Weight the sideways component in the original pose. A bent elbow can
+    // point forward even when the whole arm is hanging out at the side.
+    let taper = 1. - smoothstep(0.10, 0.35, fa_dir0.y);
+    let lateral = smoothstep(0.45, 0.64, fa_out0) * taper;
+    let ratio = fa_out0 / fa_dir0.z.max(0.05);
+    let side = (1. - smoothstep(0.34, 0.58, fa_dir0.z)) * smoothstep(1.15, 1.45, ratio);
+    let side_wing_excess = lateral * fwd_damp.max(side);
     let arm_excess = tpose_excess.max(wing_excess).max(side_wing_excess);
     if arm_excess > 1e-3 {
+        // Keep the captured backward elbow on a low gesture. A shoulder
+        // turn can otherwise throw the lower arm upward and out again.
+        let shoulder = arm_excess * smoothstep(0.32, 0.60, out_abduct);
         let relaxed_u = Vec3::new(-sign * 0.21, -0.965, 0.14).normalize();
         let q_adduct = Quat::IDENTITY
-            .slerp(Quat::from_rotation_arc(u_dir, relaxed_u), 0.65 * arm_excess)
+            .slerp(Quat::from_rotation_arc(u_dir, relaxed_u), 0.65 * shoulder)
             .normalize();
         pose.rotate_subtree(uarm, q_adduct);
+
         let fa_post = (pose.pos[hand] - pose.pos[farm]).normalize_or(Vec3::NEG_Y);
         let fa_post_out = fa_post.x * (-sign);
-        if fa_post_out > 0.34 && (fa_post.z < 0.32 || fa_post_out > fa_post.z.max(0.0) * 1.05) {
-            // Swing sideways-flung forearms smoothly down beside the hip (preserving jacket clearance).
-            let fa_w = smoothstep(0.34, 0.68, fa_post_out) * arm_excess;
-            let relaxed_fa = Vec3::new(-sign * 0.14, -0.96, 0.24).normalize();
-            let q_fa = Quat::IDENTITY
-                .slerp(Quat::from_rotation_arc(fa_post, relaxed_fa), 0.88 * fa_w)
-                .normalize();
-            pose.rotate_subtree(farm, q_fa);
-        } else {
-            // Add subtle natural 14 deg forward-inward elbow flexion so the relaxed arm never looks rigid.
-            let bend_axis = Vec3::new(-1.0, 0.0, sign * 0.20).normalize();
-            let q_elbow = Quat::from_axis_angle(bend_axis, (14.0 * arm_excess).to_radians());
-            pose.rotate_subtree(farm, q_elbow);
-        }
+        let settle = smoothstep(0.34, 0.61, fa_post_out);
+        let lateral = 0.34;
+        let forward = fa_post.z.clamp(-0.50, 0.55);
+        let down = (1. - lateral * lateral - forward * forward).sqrt();
+        let relaxed_fa = Vec3::new(-sign * lateral, -down, forward);
+        let q_fa = Quat::IDENTITY
+            .slerp(Quat::from_rotation_arc(fa_post, relaxed_fa), 0.88 * settle * arm_excess)
+            .normalize();
+        let bend_axis = Vec3::new(-1.0, 0.0, sign * 0.20).normalize();
+        let bend = (14.0 * (1. - settle) * shoulder).to_radians();
+        pose.rotate_subtree(farm, Quat::from_axis_angle(bend_axis, bend) * q_fa);
     }
 
     let fa_dir = (pose.pos[hand] - pose.pos[farm]).normalize_or(Vec3::NEG_Y);
@@ -1100,6 +1096,7 @@ struct LiveSlotState {
     head_pitch: f32,
     head_initialized: bool,
     facial: FacialController,
+    last_face: Option<cadence::Sample>,
     prev_world_pos: Vec3,
     prev_yaw: f32,
     hair_inertia: Vec3,
@@ -1453,7 +1450,29 @@ impl LivePosePool {
             } else {
                 None
             };
-            let track_tread = walk && (free || shoes.is_some());
+            let measured_tread = rest.is_some_and(actor_retarget::ActorRest::is_authored);
+            let has_walk = if req.agent.clip < 4 && req.agent.steer >= 1. {
+                req.agent.steer > 1.
+            } else {
+                req.agent.speed > 0.15
+            };
+            let motion = &lib.meta.motion;
+            let walk_frame = (motion.styled() && has_walk)
+                .then(|| (fract_f32(req.agent.anim) * lib.meta.clip_frames[0] as f32) as usize);
+            // Follow the sampled gait. The player blends a jog into a
+            // walk below running speed and still needs a measured sole.
+            let run_tread = live_motion_on && walker && measured_tread
+                && !action_cue.is_active()
+                && walk_frame.is_some_and(|frame| {
+                    let style = frame / (motion.walk_frames as usize + 1);
+                    motion.styles.get(style).is_some_and(|s| s.kind.is_run())
+                });
+            let level_tread = run_tread || !measured_tread
+                || walk_frame.is_none_or(|frame| actor_retarget::level_tread(motion, frame));
+            // Carry controls the upper body. Keep the fitted sole anchored
+            // when the same walk gains or loses a held prop.
+            let track_tread = run_tread
+                || (walk && level_tread && (free || (walker && measured_tread) || shoes.is_some()));
             let forward = world_rot * Vec3::Z;
             let yaw = forward.x.atan2(forward.z);
             // Choose the step length before sampling, using the last valid
@@ -1552,7 +1571,11 @@ impl LivePosePool {
                 if !live_motion_on {
                     posture::relax_hands(&mut pose, shift, [0.; 2]);
                 }
-            } else if free && req.agent.speed > 0.15 {
+            } else if free && has_walk && !action_cue.is_active() && req.agent.speed > 0.15
+                && walk_frame.is_none_or(|frame| {
+                    actor_retarget::free_swing(motion, frame / (motion.walk_frames as usize + 1))
+                })
+            {
                 let weight = smoothstep(0.15, 0.60, req.agent.speed);
                 posture::swing(&mut pose, weight);
             }
@@ -1584,6 +1607,7 @@ impl LivePosePool {
                 head_pitch: 0.0,
                 head_initialized: false,
                 facial: FacialController::default(),
+                last_face: None,
                 prev_world_pos: world_pos,
                 prev_yaw: yaw,
                 hair_inertia: Vec3::ZERO,
@@ -1683,7 +1707,13 @@ impl LivePosePool {
                 };
                 use crate::npc_live_motion::MotionProfile;
                 let profile = if fitted_portrait {
-                    shift.map_or(MotionProfile::FittedPortrait, MotionProfile::RestingPortrait)
+                    if let Some(shift) = shift {
+                        MotionProfile::RestingPortrait(shift)
+                    } else if free && has_walk && walk && !is_seated && car_transfer.is_none() {
+                        MotionProfile::WalkingPortrait
+                    } else {
+                        MotionProfile::FittedPortrait
+                    }
                 } else {
                     MotionProfile::Standard
                 };
@@ -1742,10 +1772,14 @@ impl LivePosePool {
                 if shoes.is_some() {
                     track.shared_bind_turn(yaw, dt, standing);
                 } else {
-                    track.turn(yaw, dt, standing && free);
+                    track.turn(yaw, dt, standing && (free || measured_tread));
                 }
                 if !lib.meta.motion.styled() {
                     track.stride(&mut pose, req.agent, yaw, slot_state.prev_yaw, world_pos - slot_state.prev_world_pos, dt);
+                } else if run_tread {
+                    track.sampled_run(req.agent.speed / scale);
+                } else {
+                    track.sampled_walk(&pose, req.agent.speed / scale);
                 }
                 if live_motion_on {
                     actor_retarget::Footing::preserve_levers(&mut pose, bind);
@@ -1755,6 +1789,7 @@ impl LivePosePool {
             // The measured sole must meet the ground in the final blended pose.
             // Its toe roll is independent of the shin, even on a flat floor.
             if let Some(rest) = rest.or(shoes)
+                && level_tread
                 && req.pose_override.is_none() && !is_seated && car_transfer.is_none()
             {
                 let interior = req.rich.is_some_and(|r| r.interior_y.is_finite());
@@ -1870,7 +1905,7 @@ impl LivePosePool {
                 let held = occupied_prop(req.agent_index, req.rich, attached);
                 let vertices = &lib.vertices[mesh.base_vertex as usize..];
                 if relaxed {
-                    rest.clear_forearms(&mut pose);
+                    rest.clear_forearms(&mut pose, vertices);
                 }
                 rest.clear_hands(&mut pose, held, vertices, world_rot);
             }
@@ -2053,20 +2088,26 @@ impl LivePosePool {
                 facial_in.speaking *= 1.0 - t * t * (3.0 - 2.0 * t);
             }
             let articulated = portrait_speech_rig(lib, req.agent.model);
-            let facial = if articulated {
-                let resident = req.dist_to_cam < LIPS_FAR_M && walker && req.agent.flags & crate::AGENT_PLAYER == 0
-                    && lib.meta.metahuman_crowd.as_ref().is_some_and(|c| c.speech_rig_for(req.agent.model));
-                if resident {
-                    let strength = if action_cue.is_active() { 0. } else {
-                        1. - smoothstep(LIPS_NEAR_M, LIPS_FAR_M, req.dist_to_cam)
-                    };
-                    slot_state.facial.step_resident(&facial_in, req.citizen_key, strength)
-                } else {
-                    slot_state.facial.step_portrait(&facial_in)
-                }
-            } else {
-                slot_state.facial.step(&facial_in)
-            };
+            let quiet_resident = walker && req.agent.flags & crate::AGENT_PLAYER == 0
+                && !portrait && !action_cue.is_active() && req.dist_to_cam >= 10.
+                && lib.meta.metahuman_crowd.as_ref().is_some_and(|cast| cast.models.contains(&req.agent.model));
+            let facial = cadence::evaluate(&mut slot_state.last_face, req.agent.model, req.dist_to_cam,
+                quiet_resident, facial_in, |facial_in| {
+                    if articulated {
+                        let resident = req.dist_to_cam < LIPS_FAR_M && walker && req.agent.flags & crate::AGENT_PLAYER == 0
+                            && lib.meta.metahuman_crowd.as_ref().is_some_and(|c| c.speech_rig_for(req.agent.model));
+                        if resident {
+                            let strength = if action_cue.is_active() { 0. } else {
+                                1. - smoothstep(LIPS_NEAR_M, LIPS_FAR_M, req.dist_to_cam)
+                            };
+                            slot_state.facial.step_resident(facial_in, req.citizen_key, strength)
+                        } else {
+                            slot_state.facial.step_portrait(facial_in)
+                        }
+                    } else {
+                        slot_state.facial.step_live_lids(facial_in)
+                    }
+                });
 
             // Apply binocular eye bone rotations + subtle jaw pitch in exact post-IK head-local axes.
             // When `--npc-live-motion` is active, `step_npc_pose` already posed macro eye anticipation on
@@ -2116,7 +2157,27 @@ impl LivePosePool {
             slot_state.last_time = time;
 
             // 6. Emit GPU live bones, morph weights, and HeroInstanceData.
+            let row = out.live_bones.len();
             pose.write_skin_rows(bind, &mut out.live_bones);
+            let mut has_knees = false;
+            if let Some(knees) = cast.and_then(|c| c.knee_rig(req.agent.model)) {
+                let rows = &mut out.live_bones[row..];
+                const FIRST: usize = crate::dna::knee::FIRST as usize;
+                const _: () = assert!(FIRST == LIVE_POSE_JOINTS);
+                const _: () = assert!(FIRST + crate::dna::knee::EXTRA <= HERO_MAX_JOINTS);
+                match knees.evaluate(rows) {
+                    Ok(extra) => {
+                        rows[FIRST * 3..][..extra.len()].copy_from_slice(&extra);
+                        has_knees = true;
+                    }
+                    Err(error) => {
+                        // An invalid input rotation cannot drive a helper.
+                        // Never sample the identity padding as a joint.
+                        static WARN: std::sync::Once = std::sync::Once::new();
+                        WARN.call_once(|| eprintln!("invalid live knee pose: {error}"));
+                    }
+                }
+            }
             out.morph_weights.extend_from_slice(&facial.weights);
             // The articulated head's jaw follows its speech controls. A cavity
             // shadow can be stronger than the corresponding jaw opening.
@@ -2132,8 +2193,11 @@ impl LivePosePool {
             );
             let hd_layer = hero_meta.map_or(u32::MAX, |h| h.hd_head_layer);
             let iris_idx = hero_meta.filter(|h| h.iris_color_idx < 8)
-                .map_or(facial.eye_color_idx, |h| h.iris_color_idx as u32);
+                .map_or(0, |h| h.iris_color_idx as u32);
             let mut flags = (iris_idx << HERO_EYE_COLOR_SHIFT) & crate::HERO_EYE_COLOR_MASK;
+            if has_knees {
+                flags |= crate::HERO_FLAG_KNEES;
+            }
             if hero_meta.is_some_and(|h| h.has_morphs) {
                 flags |= HERO_FLAG_MORPHS;
             }
@@ -2146,23 +2210,14 @@ impl LivePosePool {
             if req.agent.flags & crate::AGENT_IN_BORE != 0 {
                 flags |= HERO_FLAG_IN_BORE;
             }
-            let mut hair_rgb = [0.22f32, 0.16, 0.12];
+            let hair_rgb = hero_meta.map_or([0.; 3], |hm| hm.hair_rgb);
             if let Some(hm) = hero_meta {
                 if hm.is_male {
                     flags |= HERO_FLAG_IS_MALE;
                 }
                 flags |= ((hm.cloth_kind as u32) & 0x3) << HERO_CLOTH_KIND_SHIFT;
                 flags |= ((hm.age_wrinkle as u32) & 0x3) << HERO_AGE_SHIFT;
-                if hm.has_stubble {
-                    flags |= HERO_FLAG_STUBBLE;
-                }
-                if hm.has_freckles {
-                    flags |= HERO_FLAG_FRECKLES;
-                }
                 flags |= ((hm.skin_melanin as u32) & 0xff) << HERO_MELANIN_SHIFT;
-                if hm.hair_rgb[0] + hm.hair_rgb[1] + hm.hair_rgb[2] > 0.01 {
-                    hair_rgb = hm.hair_rgb;
-                }
             }
             let (_, body_layer) = crate::people::unpack_hd_layer(hd_layer);
             if lib.hd_heads.get(body_layer as usize).is_some_and(|h| !h.body_albedo_bc3.is_empty()) {
@@ -2208,8 +2263,7 @@ impl LivePosePool {
                 physiology: [flush_packed, facial.pupil_dilation, facial.wrinkles[0], facial.wrinkles[1]],
                 eye_target: [world_eye_target.x, world_eye_target.y, world_eye_target.z, facial.blink],
                 hair_dynamics: [slot_state.hair_inertia.x, slot_state.hair_inertia.y, slot_state.hair_inertia.z, wetness],
-                // `hair_tint.rgb` carries exact sampled linear scalp/hair RGB for 3D micro-groom & fur/stubble,
-                // while `hair_tint.a = 0.0` keeps regular artist-painted hair cards 100% untouched.
+                // Preserve source colour, including black. Alpha zero leaves atlas cards untinted.
                 hair_tint: [hair_rgb[0], hair_rgb[1], hair_rgb[2], 0.0],
             };
             dyn_vb_offset = dyn_vb_offset.saturating_add(vert_count);
@@ -2532,6 +2586,57 @@ mod tests {
             assert_eq!(speaking.dq[j], pose.dq[j]);
             assert_eq!(speaking.pos[j], pose.pos[j]);
         }
+    }
+
+    #[test]
+    fn portrait_walk_gathers_the_forward_hand_and_leaves_a_raised_hand_alone() {
+        let bind = crate::npc_live_motion::canonical_bip_bind();
+        let mut pose = BipPose::bind(&bind);
+        pose.rotate_subtree(J_L_UARM, Quat::from_rotation_x(-0.31));
+        pose.rotate_subtree(J_R_UARM, Quat::from_rotation_x(0.31));
+        let before = pose.clone();
+        posture::swing(&mut pose, 1.);
+        let flex = |wrist: usize| {
+            let (along, _, palm) = hand_local_basis(&pose, wrist == J_R_HAND);
+            let finger = pose.pos[wrist + 6] - pose.pos[wrist + 4];
+            finger.dot(palm).atan2(finger.dot(along))
+        };
+        assert!(flex(J_L_HAND) > flex(J_R_HAND));
+        for wrist in [J_L_HAND, J_R_HAND] {
+            assert_eq!(pose.pos[wrist].z, before.pos[wrist].z);
+        }
+        assert!(crate::npc_live_motion::max_bone_length_drift_mm(&pose, &bind) < 0.01);
+
+        let mut raised = before.clone();
+        raised.rotate_subtree(J_L_FARM, Quat::from_rotation_x(-1.3));
+        let gesture = raised.clone();
+        posture::swing(&mut raised, 1.);
+        for joint in J_L_UARM..J_R_CLAV {
+            assert_eq!(raised.pos[joint], gesture.pos[joint]);
+            assert_eq!(raised.dq[joint], gesture.dq[joint]);
+        }
+    }
+
+    #[test]
+    fn portrait_free_thumb_follows_the_index_without_rewriting_a_gesture() {
+        let bind = crate::npc_live_motion::canonical_bip_bind();
+        let mut pose = BipPose::bind(&bind);
+        let base = pose.clone();
+        posture::relax_hands(&mut pose, 0.0, [0.; 2]);
+        for wrist in [J_L_HAND, J_R_HAND] {
+            let thumb = wrist + 3;
+            let pad = pose.dq[thumb].angle_between(pose.dq[thumb - 1]);
+            assert!(pad > 0.01 && pad <= 0.211, "wrist {wrist}, thumb {pad}");
+            for end in [thumb, wrist + 6, wrist + 9, wrist + 12, wrist + 15] {
+                assert!(pose.dq[end].is_normalized());
+                let length = |p: &BipPose| p.pos[end].distance(p.pos[end - 1]);
+                assert!((length(&base) - length(&pose)).abs() < 1e-5);
+            }
+        }
+        let free = pose.clone();
+        posture::relax_hands(&mut pose, 0.6, [1.; 2]);
+        assert_eq!(pose.pos, free.pos);
+        assert_eq!(pose.dq, free.dq);
     }
 
     #[test]
