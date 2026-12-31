@@ -9,7 +9,7 @@
   "kill_only": 320,
   "opt_in_only": 162,
   "both_forms": 1165,
-  "play_look_on": 284,
+  "play_look_on": 289,
   "refused": 31,
   "other_program": 24,
   "accepted_unread": 28,
@@ -30082,11 +30082,12 @@
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-app/src/switches.rs"
+    "native/eo-app/src/switches.rs",
+    "native/eo-app/src/ui.rs"
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-13",
    "added_commit": "d03fba70",
    "parser": {
@@ -30095,14 +30096,14 @@
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     },
     "--no-natural-grass": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
      "net": "accepted",
-     "ui": "unknown"
+     "ui": "accepted"
     }
    },
    "status": []
@@ -32877,11 +32878,12 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/props.rs"
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-10",
    "added_commit": "4cd93bfd",
    "parser": {
@@ -32889,14 +32891,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-palm-leaf-albedo": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -53111,12 +53113,13 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/net.rs",
     "native/eo-app/src/props.rs",
     "native/eo-app/src/switches.rs"
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-15",
    "added_commit": "2faf4b62",
    "parser": {
@@ -53124,14 +53127,14 @@
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     },
     "--no-tree-tone": {
      "main": "accepted",
      "main_play_look": "accepted",
      "play": "accepted",
-     "net": "unknown",
+     "net": "accepted",
      "ui": "accepted"
     }
    },
@@ -56883,7 +56886,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-13",
    "added_commit": "d03fba70",
    "parser": {
@@ -57046,7 +57049,7 @@
    ],
    "read": true,
    "read_by": "direct",
-   "play_look_default": null,
+   "play_look_default": "on",
    "added": "2026-12-13",
    "added_commit": "d03fba70",
    "parser": {

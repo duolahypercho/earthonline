@@ -62,6 +62,12 @@ pub fn measured() -> bool {
     MEASURED.load(Ordering::Relaxed) && super::natural_leaves()
 }
 
+/// The measured table covers the street inventory. Inspection specimens have
+/// their own authored sprigs and never occupy a street slot.
+pub(super) fn measured_for(row: usize) -> bool {
+    measured() && super::index(row).is_some()
+}
+
 // (`--full-crowns`) shoots that hang on each other, limbs as thick as what they carry, and
 // crowns no thinner than city trees' (foliage/canopy/ramify.rs, measured.rs).
 static FULL: AtomicBool = AtomicBool::new(false);

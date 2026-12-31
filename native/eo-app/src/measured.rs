@@ -92,6 +92,16 @@ const PLANTS: &[Row] = &[
     ("grown-palms", &[]),
 ];
 
+/// Surface shading only. Keep water physics, dive colour, the tree display and
+/// vegetation comparison switches independent of the normal world.
+pub(crate) const WORLD: &[Row] = &[
+    ("water-waves", &[]),
+    ("wave-optics", &["water-waves"]),
+    ("natural-grass", &[]),
+    ("tree-tone", &[]),
+    ("palm-leaf-albedo", &[]),
+];
+
 /// The cars (their session's hand-over; what folds and how people are struck is on without a word).
 const CARS: &[Row] = &[
     ("car-full", &[]),
@@ -294,7 +304,7 @@ const ENGINE: &[Row] = &[
 const TRACED: [&[Row]; 2] = [LIGHT, ENGINE];
 
 fn rows() -> impl Iterator<Item = &'static Row> {
-    [FASTER, WINDOWS, PLANTS, CARS, CAMERA, LIGHT, ENGINE].into_iter().flatten()
+    [FASTER, WINDOWS, PLANTS, CARS, CAMERA, LIGHT, ENGINE, WORLD].into_iter().flatten()
 }
 
 /// `--quality low` and `medium` keep their own light and geometry.
@@ -310,10 +320,16 @@ pub(crate) fn completed(raw: &[String]) -> Option<Vec<String>> {
     if !play || has("--no-play-look") || has("--connect") || has(DONE) || has(OFF) {
         return None;
     }
-    let mut on: Vec<&str> = Vec::new();
     let mut words = vec![DONE.to_string()];
+    add_missing(&mut words, raw, rows());
+    words.extend_from_slice(raw);
+    Some(words)
+}
+
+fn add_missing(words: &mut Vec<String>, raw: &[String], rows: impl Iterator<Item = &'static Row>) {
+    let mut on: Vec<&str> = Vec::new();
     let small = small(raw);
-    for (name, needs) in rows() {
+    for (name, needs) in rows {
         if small && TRACED.iter().any(|t| t.iter().any(|r| r.0 == *name)) {
             continue;
         }
@@ -327,8 +343,21 @@ pub(crate) fn completed(raw: &[String]) -> Option<Vec<String>> {
             words.push(format!("--{name}"));
         }
     }
-    words.extend_from_slice(raw);
-    Some(words)
+}
+
+/// The viewer, UI and network client have their own parsers. They share the
+/// surface settings without inheriting play's camera, vehicle or simulation.
+/// These switches live in Args, so platforms without exec can use them too.
+pub(crate) fn world_args(raw: Vec<String>) -> Vec<String> {
+    if raw.iter().any(|a| matches!(a.as_str(), DONE | OFF | "--no-play-look"))
+        || (raw.iter().any(|a| a == "--bench") && !raw.iter().any(|a| a == "--play-look"))
+    {
+        return raw;
+    }
+    let mut words = Vec::new();
+    add_missing(&mut words, &raw, WORLD.iter());
+    words.extend(raw);
+    words
 }
 
 /// First in `main`: does not return where the line is completed.
@@ -397,6 +426,41 @@ mod tests {
             assert!(!crate::play::starts_elsewhere_for_test(&completed(&line(start)).unwrap()), "{start}");
         }
         assert!(crate::play::starts_elsewhere_for_test(&line("--play --embarcadero")));
+    }
+
+    #[test]
+    fn world_surfaces_inherit_the_same_settings_in_every_launcher() {
+        crate::switch_census::isolated_test("measured::tests::world_surfaces_inherit_the_same_settings_in_every_launcher", check_world);
+    }
+
+    fn check_world() {
+        for start in ["", "--play", "--play-look", "--play --quality low", "--play-look --quality medium",
+                      "--bench --play-look", "--ui", "--connect local"] {
+            let parse = |flags: &str| {
+                let raw = line(&format!("{start} {flags}"));
+                let raw = world_args(completed(&raw).unwrap_or(raw));
+                match start {
+                    "--ui" => crate::ui::parse_args(&raw),
+                    "--connect local" => crate::net::parse_args_for_test(&raw),
+                    _ if raw.iter().any(|s| s == "--play") => crate::play::parse_args(&raw),
+                    _ => crate::parse_args_from(&raw),
+                }.unwrap_or_else(|e| panic!("{start} {flags}: {e:#}"))
+            };
+            let on = parse("");
+            assert!(on.look.water_waves && on.look.wave_optics && on.look.natural_grass, "{start}");
+            assert_ne!(on.look.nature & eo_render::look::NATURE_TURF, 0, "{start}");
+            assert!(on.props2.tree_tone && on.props2.palm_leaf_albedo, "{start}");
+            assert!(!on.props2.tree_collection && !on.props2.tree_nursery && !on.props2.street_tree_pack, "{start}");
+            let off = parse("--no-water-waves --no-tree-tone --no-natural-grass --no-palm-leaf-albedo");
+            assert!(!off.look.water_waves && !off.look.wave_optics && !off.look.natural_grass, "{start}");
+            assert!(!off.props2.tree_tone && !off.props2.palm_leaf_albedo, "{start}");
+            let partial = parse("--no-wave-optics --no-foliage-light");
+            assert!(partial.look.water_waves && !partial.look.wave_optics && !partial.look.natural_grass, "{start}");
+            let restored = parse("--no-foliage-light --foliage-light --no-water-waves --water-waves");
+            assert!(restored.look.natural_grass && restored.look.wave_optics, "{start}");
+            let custom = parse("--no-measured-defaults --no-water-waves --wave-optics");
+            assert!(custom.look.wave_optics && !custom.look.water_waves && !custom.look.natural_grass, "{start}");
+        }
     }
 
     #[test]
