@@ -7551,7 +7551,10 @@ fn shade(in: VOut) -> vec4<f32> {
         return vec4<f32>(lit.rgb, 0.25);
     }
 // sf:end
-    return op_film(lit, in.clip.xy, (m.flags & F_BLEND) != 0u);
+    if (op_pane_row != 0u) {
+        return op_film(lit, in.clip.xy, (m.flags & F_BLEND) != 0u);
+    }
+    return lit;
 }
 
 @fragment

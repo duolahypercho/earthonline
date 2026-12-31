@@ -177,7 +177,8 @@ impl Cage {
         ensure!(sha.eq_ignore_ascii_case(glb_sha256), "belongs to GLB {sha}");
         let points: Vec<u8> = self.points.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
         ensure!(eo_assets::glb::sha256_hex(&points).eq_ignore_ascii_case(&hex(&self.cage_sha256)), "its cage points do not match its cage digest");
-        let rest = rest_vertices(glb)?;
+        // The on-disk cage refers to the source, before any mounts.
+        let rest = placed_vertices(glb, &[])?;
         let table: Vec<[u32; 3]> = rest.primitives.clone();
         ensure!(self.primitives == table, "lists {} primitives that are not the GLB's {}", self.primitives.len(), table.len());
         ensure!(self.vertices() == rest.positions.len(), "holds {} vertices; the GLB has {}", self.vertices(), rest.positions.len());
@@ -212,8 +213,12 @@ pub struct RestVertices {
 }
 
 /// Every POSITION row of every mesh node of the default scene (nodes by node index, each mesh's
-/// primitives in order), placed by its node's world matrix.
+/// primitives in order), placed by its node and any registered plate mount.
 pub fn rest_vertices(glb: &[u8]) -> Result<RestVertices> {
+    placed_vertices(glb, super::decals::plate_fits(glb)?)
+}
+
+fn placed_vertices(glb: &[u8], mounts: &[super::decals::PlateFit]) -> Result<RestVertices> {
     let gltf = eo_assets::material_extensions::parse_glb(glb).map_err(|e| anyhow::anyhow!("glTF parse: {e}"))?;
     let blob = gltf.blob.as_deref().unwrap_or_default();
     let doc = &gltf.document;
@@ -236,6 +241,10 @@ pub fn rest_vertices(glb: &[u8]) -> Result<RestVertices> {
                 gltf::buffer::Source::Bin => Some(blob),
                 gltf::buffer::Source::Uri(_) => None,
             });
+            let world = match mounts.iter().find(|m| m.node == node.index() && m.primitive == p.index()) {
+                Some(m) => m.matrix()? * world,
+                None => world,
+            };
             let start = out.positions.len();
             out.positions.extend(reader.read_positions().context("primitive without POSITION")?.map(|q| world.transform_point3(Vec3::from(q)).to_array()));
             let count = out.positions.len() - start;

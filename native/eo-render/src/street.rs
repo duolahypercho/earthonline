@@ -730,7 +730,14 @@ pub fn to_gpu_with_semantics(
         .collect();
     let mut sem_out: Option<Vec<StreetVertexSemantics>> = valid_sem.map(|s| {
         s.iter()
-            .map(|&v| StreetVertexSemantics { flags: v.flags | sem_flags::VALID, ..v })
+            .map(|&v| {
+                // Covers and grates use the shader's iron finish, without classifying them as rails in the mesh.
+                let surface_kind = match (v.surface_kind, v.material_id) {
+                    (sem_kind::MARKING, sem_kind::HANDRAIL) => sem_kind::HANDRAIL,
+                    _ => v.surface_kind,
+                };
+                StreetVertexSemantics { surface_kind, flags: v.flags | sem_flags::VALID, ..v }
+            })
             .collect()
     });
     let mut split_plaza_v: HashMap<u32, u32> = HashMap::new();
@@ -970,6 +977,7 @@ pub struct StreetPack {
     pub plain: Vec<u32>,
     /// the street ground's triangles (eo-street `ground_overlay`), drawn as terrain.
     pub ground: Vec<u32>,
+    steps: Vec<u32>,
     pub nv: u32,
     pub min: [f32; 3],
     pub max: [f32; 3],
@@ -987,6 +995,12 @@ pub struct StreetPack {
     pub(crate) drawn: Option<Box<[f32; crate::drawn_ground::CELLS * crate::drawn_ground::CELLS]>>,
     /// (`--city-clusters`) the street part's clusters.
     pub(crate) city: Option<crate::city_clusters::Range>,
+}
+
+impl StreetPack {
+    fn lawn_paving(&self) -> crate::lawn_blades::LawnPaving<'_> {
+        crate::lawn_blades::LawnPaving { ground: &self.ground, street: &self.tex, steps: &self.steps }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1142,7 +1156,7 @@ impl OverlayWorker {
         threads.push(std::thread::spawn(move || {
             while let Ok((pack, raster)) = work.recv() {
                 let start = Instant::now();
-                let dirty = raster.prepare(pack.min, pack.max, bytemuck::cast_slice(&pack.vbytes), &pack.ground, &pack.tex);
+                let dirty = raster.prepare(pack.min, pack.max, bytemuck::cast_slice(&pack.vbytes), pack.lawn_paving());
                 let ms = start.elapsed().as_secs_f64() * 1e3;
                 if done.send((pack, dirty, ms)).is_err() {
                     break;
@@ -1261,6 +1275,7 @@ pub fn cook_pack(set: &StreetSet, tile: u32) -> StreetPack {
         decals,
         sem_bytes,
         tile,
+        steps: mesh.stair_paving(),
         nv: verts.len() as u32,
         vbytes: bytemuck::cast_slice(&verts).to_vec(),
         triangles: (tex.len() + plain.len() + ground.len()) as u64 / 3,
@@ -1496,7 +1511,7 @@ impl StreetRuntime {
                 pack
             } else {
                 let Some(pack) = self.arrivals.next(|t| street_rank(&self.set, t, cam, cone.as_ref())) else { break };
-                if !pack.vbytes.is_empty() && (!pack.ground.is_empty() || !pack.tex.is_empty()) {
+                if !pack.vbytes.is_empty() && (!pack.ground.is_empty() || !pack.tex.is_empty() || !pack.steps.is_empty()) {
                     if let Some(lawn) = renderer.groundcover.street_lawn() {
                         if lawn.raster.overlaps(pack.min, pack.max) {
                             let worker = self.overlay.get_or_insert_with(|| OverlayWorker::start(&mut self.threads));
@@ -1506,7 +1521,7 @@ impl StreetRuntime {
                         }
                     } else {
                         let verts = bytemuck::cast_slice(&pack.vbytes);
-                        renderer.groundcover.apply_street_pack(queue, pack.min, pack.max, verts, &pack.ground, &pack.tex);
+                        renderer.groundcover.apply_street_pack(queue, pack.min, pack.max, verts, pack.lawn_paving());
                     }
                 }
                 pack
@@ -1782,7 +1797,7 @@ mod tests {
     fn cooked_tile(tile: u32) -> StreetPack {
         StreetPack {
             drawn: None,
-            tile, vbytes: vec![], tex: vec![], plain: vec![], ground: vec![], nv: 0,
+            tile, vbytes: vec![], tex: vec![], plain: vec![], ground: vec![], steps: vec![], nv: 0,
             min: [0.; 3], max: [0.; 3], ms: 1., triangles: 0, walk_triangles: 0,
             brick_triangles: 0, decals: None, sem_bytes: None, city: None,
         }
@@ -1808,8 +1823,8 @@ mod tests {
         assert!(raster.overlaps(pack.min, pack.max));
         assert!(!raster.overlaps([99.; 3], [103.; 3]));
         let reference = map();
-        let first = reference.prepare(pack.min, pack.max, &v, &[], &pack.tex);
-        let repeat = reference.prepare(pack.min, pack.max, &v, &[], &pack.tex);
+        let first = reference.prepare(pack.min, pack.max, &v, pack.lawn_paving());
+        let repeat = reference.prepare(pack.min, pack.max, &v, pack.lawn_paving());
         assert_ne!(first, repeat, "the first tile must actually mask a lawn");
         let mut threads = Vec::new();
         let mut worker = OverlayWorker::start(&mut threads);
@@ -1822,7 +1837,7 @@ mod tests {
         assert_eq!(pack.tile, 73);
         assert_eq!(pack.vbytes.as_ptr(), allocation, "move the mesh without copying it");
         assert_eq!(dirty, first);
-        assert_eq!(raster.prepare(pack.min, pack.max, &v, &[], &pack.tex), repeat);
+        assert_eq!(raster.prepare(pack.min, pack.max, &v, pack.lawn_paving()), repeat);
     }
 
     #[test]
@@ -1997,6 +2012,38 @@ mod tests {
     }
 
     #[test]
+    fn street_vertex_semantics_keep_cast_iron_off_the_paint_path() {
+        let rail = StreetVertexSemantics {
+            surface_kind: sem_kind::HANDRAIL,
+            material_id: sem_kind::HANDRAIL,
+            uv: [1.5, -7.25],
+            wheel_path_coord: -2.0,
+            stop_line_dist_m: -1.0,
+            gutter_dist_m: 0.5,
+            wear_seed: 123,
+            ..Default::default()
+        };
+        let iron = StreetVertexSemantics { surface_kind: sem_kind::MARKING, ..rail };
+        let paint = StreetVertexSemantics { material_id: sem_kind::MARKING, ..iron };
+        let paving = StreetVertexSemantics { material_id: 0x80 | sem_kind::HANDRAIL, ..iron };
+        let mut m = TileMesh::default();
+        for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 0.0, 1.0]] {
+            m.positions.push(p);
+            m.normals.push([0.0, 1.0, 0.0]);
+            m.colors.push(0);
+            m.kerb.push(0.5);
+        }
+        m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        m.layers.extend_from_slice(&[Layer::Marking, Layer::Marking]);
+        let (_, _, _, _, packed) = to_gpu_with_semantics(&m, Some(&[iron, rail, paint, paving]), None);
+        let expected = [rail, rail, paint, paving].map(|s| StreetVertexSemantics {
+            flags: s.flags | sem_flags::VALID,
+            ..s
+        });
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&packed.unwrap()), bytemuck::bytes_of(&expected));
+    }
+
+    #[test]
     fn street_vertex_semantics_layout_and_fallback() {
         assert_eq!(std::mem::size_of::<StreetVertexSemantics>(), 32);
         assert_eq!(std::mem::align_of::<StreetVertexSemantics>(), 4);
@@ -2156,6 +2203,37 @@ mod tests {
 
     #[test]
     fn streetscape_look_shaders_validate_on_and_off() {
+        use wgpu::naga::{AddressSpace, ImageClass, ImageDimension, Module, ScalarKind, StorageAccess, TypeInner};
+        // A binding number is local to its group. Glass uses the same number
+        // as the optional street buffer, even on non-street city draws.
+        fn check_inputs(label: &str, module: &Module, street_enabled: bool) {
+            let (mut street, mut glass) = (0, 0);
+            for (_, var) in module.global_variables.iter() {
+                let Some(slot) = &var.binding else { continue };
+                match (slot.group, slot.binding, var.name.as_deref()) {
+                    (0, 32, Some("street_sem")) => {
+                        assert_eq!(var.space, AddressSpace::Storage { access: StorageAccess::LOAD }, "{label}");
+                        assert!(matches!(module.types[var.ty].inner, TypeInner::Array { .. }), "{label}");
+                        street += 1;
+                    }
+                    (1, 32, Some("op_backdrop")) => {
+                        assert_eq!(var.space, AddressSpace::Handle, "{label}");
+                        assert!(matches!(module.types[var.ty].inner, TypeInner::Image {
+                            dim: ImageDimension::D2, arrayed: false,
+                            class: ImageClass::Sampled { kind: ScalarKind::Float, multi: false },
+                        }), "{label}");
+                        glass += 1;
+                    }
+                    (_, 32, _) | (_, _, Some("street_sem" | "op_backdrop")) => {
+                        panic!("{label}: wrong shader input {:?} at {slot:?}", var.name);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(street, usize::from(street_enabled), "{label}: street data");
+            assert_eq!(glass, 1, "{label}: glass backdrop");
+        }
+
         use crate::look::{
             AGED_AGGREGATE, CITY_GENERAL, CITY_LANDMARK, CITY_SPECIAL, CITY_STREET, MATTE_WHEEL_PATHS,
             PAVEMENT_AGE, PLAZA_SETTS, REAL_PAVING, ROAD_WEAR, STREETSCAPE_LOOK, STREET_AGGREGATE,
@@ -2178,6 +2256,7 @@ mod tests {
             }
             #[cfg(not(target_os = "macos"))]
             let _ = (info, check_msl);
+            module
         };
         let sky_lights_src = || {
             format!(
@@ -2200,15 +2279,21 @@ mod tests {
             let b = wsrc.find("#endif_draw").unwrap_or(wsrc.len());
             format!("{}\n{}\n{head}\n{}\n{}", crate::look::look_common_source(), crate::props::pr_types_src(), &wsrc[a..b], crate::look::LOOK_EXT_WGSL)
         };
-        // Off (default medium): zero streetscape functions, zero binding 32, zero streaks gather, wire_light off.
+        // Off (default medium): no street buffer, streetscape functions, streaks or wire light.
         with_shader_features(ShaderFeatures::NONE, || {
             let s = city_shader_source_class(CITY_STREET);
             assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = false;"));
             assert!(s.contains("const SF_REAL_PAVING: bool = false;"));
             assert!(s.contains("const SF_LAMP_STREAKS: bool = false;"));
             assert!(!s.contains("fn ssl_street"), "ssl_street compiled out when off");
-            assert!(!s.contains("@binding(32)"), "binding 32 compiled out when off");
-            validate("street-off", &s, true);
+            check_inputs("street-off", &validate("street-off", &s, true), false);
+            for (label, class) in [
+                ("general-off", CITY_GENERAL), ("landmark-off", CITY_LANDMARK), ("special-off", CITY_SPECIAL),
+            ] {
+                let src = city_shader_source_class(class);
+                assert!(src.contains("const SF_STREETSCAPE_LOOK: bool = false;"), "{label}");
+                check_inputs(label, &validate(label, &src, true), false);
+            }
             let sl = sky_lights_src();
             assert!(!sl.contains("fn lights_streaks("), "lights_streaks omitted when off");
             assert!(!sl.contains("fn lights_lamp_streaks("), "lights_lamp_streaks omitted when off");
@@ -2250,14 +2335,13 @@ mod tests {
                     ("special", CITY_SPECIAL),
                 ] {
                     let s = city_shader_source_class(class);
-                    validate(&format!("streetscape-{tag}-{name}"), &s, true);
+                    let label = format!("streetscape-{tag}-{name}");
+                    check_inputs(&label, &validate(&label, &s, true), class == CITY_STREET);
                     if class == CITY_STREET {
                         assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = true;"), "{tag}-{name}");
                         assert!(s.contains("fn ssl_street"), "{tag}-{name}");
-                        assert!(s.contains("@binding(32)"), "{tag}-{name}");
                     } else {
                         assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = false;"), "{tag}-{name} folded false");
-                        assert!(!s.contains("@binding(32)"), "{tag}-{name} omits streetscape varyings");
                     }
                 }
                 let sl = sky_lights_src();

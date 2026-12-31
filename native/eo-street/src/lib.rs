@@ -3470,13 +3470,22 @@ impl StreetWorld {
     }
 
     /// (`--one-ground`, Docs/EARTH-ENGINE-PLAN.md TE1, contract 12) The ground at (x, z) and
-    /// what it is: the street's walkable paving (the highest triangle), else the open ground
-    /// (`open_ground_at`). Building seats (`surface_at`) read the ground through this one answer.
+    /// what it is: walkable paving first, then the drawn ground on graded bends,
+    /// otherwise the analytic open ground used for building seats.
     pub fn ground_at(&self, x: f64, z: f64) -> GroundAt {
         if let Some(y) = self.paved_at(x, z) {
             return GroundAt { y, class: GroundClass::Paving(self.paved_layer_at(x, z).unwrap_or(Layer::Carriageway)) };
         }
-        let y = self.open_ground_at(x, z);
+        // The analytic survey cannot resolve the grade below a curved stair or
+        // kerb. Point contacts here need the same triangles as the ground mesh.
+        // Keep the separate city-wide open_ground_at query independent of tiles.
+        let key = tile_key(x, z);
+        let overlay = (self.default_surface_parent.is_none()
+            && self.has_switchback_candidate_tile(key)
+            && self.blend_sidewalk_edges_for_tile(key))
+            .then(|| self.overlay_height(x, z))
+            .flatten();
+        let y = overlay.unwrap_or_else(|| self.open_ground_at(x, z));
         let class = if y > self.carpet_y(x, z) + ground::SHOW_M { GroundClass::StreetGround } else { GroundClass::Carpet };
         GroundAt { y, class }
     }

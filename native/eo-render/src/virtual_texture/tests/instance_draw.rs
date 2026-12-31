@@ -143,6 +143,35 @@ fn shared_city_vt_instances_use_the_city_table_only_on_admission() {
 }
 
 #[test]
+fn film_depth_keeps_colour_coverage_without_access_to_the_city_table() {
+    let features = look::ShaderFeatures { car_materials: true, car_finish: true, ..look::ShaderFeatures::ALL };
+    look::with_shader_features(features, || {
+        let draw = agents::physical_materials_test_source;
+        let regular = p::with_mask(0, || {
+            assert!(agents::film_depth_source(draw).is_none());
+            draw()
+        });
+        let mask = CITY | p::BIT_TAG_MATERIALS | p::BIT_VT_SPLIT_FEEDBACK;
+        for extra in [0, p::BIT_SMOOTH_UV | p::BIT_VT_EXPANDED_SOURCES] {
+            p::with_mask(mask | extra, || runtime::with_shared_city_test(|| {
+                let material = draw();
+                let depth = agents::film_depth_source(draw).unwrap();
+                assert!(runtime::shared_city());
+                for (src, film) in [(&regular, true), (&material, false), (&depth, true)] {
+                    let module = naga::front::wgsl::parse_str(src).unwrap();
+                    let has = |name| module.entry_points.iter().any(|ep| ep.name == name);
+                    assert!(has("agent_vs") && has("agent_fs"));
+                    assert_eq!(has("agent_film_depth"), film);
+                    let entries = if film { ["agent_film_depth"] } else { ["agent_fs"] };
+                    check(src, &entries, !film);
+                }
+                assert!(depth == p::with_mask((mask | extra) & !p::BIT_VIRTUAL_TEXTURES, draw));
+            }));
+        }
+    });
+}
+
+#[test]
 fn shared_city_vt_specialized_leaf_modules_keep_their_own_layouts() {
     let features = look::ShaderFeatures {
         virtual_shadow_maps: true,

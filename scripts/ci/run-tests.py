@@ -559,6 +559,9 @@ def check(runs: list[Run], expects: list[Expect], mine: set[tuple[str, str, str]
                                 f"(cgroup kill count {t.oom_kills}). {first_panic(t.output)}".strip())
             elif t.status == "ignored":
                 counts["ignored"] += 1
+                if e is not None and e.outcome == "needs-gpu":
+                    counts["unexpected"] += 1
+                    problems.append(f"{b.key} {t.name}: ignored instead of checking for a GPU adapter")
             elif t.status == "ok":
                 counts["passed"] += 1
                 if e is not None and e.outcome not in ("flaky", "timing"):
