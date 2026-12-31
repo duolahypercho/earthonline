@@ -2136,13 +2136,23 @@ mod tests {
                     assert_eq!(start[name], true, "{mode} {name}");
                     assert_eq!(read(&[&format!("--no-{name}")])[name], false, "{mode} {name}");
                 }
-                let plain = read(&["--no-park-materials"]);
-                for name in ["park-ground-cover", "park-polo-track", "park-cycle-grade", "park-cycle-alignment",
-                    "park-margins", "park-bank-relief", "park-bed-edges", "park-lake-optics",
-                    "park-aerial-ground", "park-upper-wear", "park-turf-fibres"] {
-                    assert_eq!(plain[name], false, "{mode} {name}");
+                // The lake mesh also serves water waves, independently of park materials.
+                for (flags, waves, lake) in [
+                    (&["--no-park-materials"][..], true, true),
+                    (&["--no-park-materials", "--no-water-waves"], false, false),
+                    (&["--no-park-materials", "--no-park-lake-optics"], true, false),
+                ] {
+                    let plain = read(flags);
+                    for name in ["park-materials", "park-ground-cover", "park-polo-track", "park-cycle-grade",
+                        "park-cycle-alignment", "park-margins", "park-bank-relief", "park-bed-edges",
+                        "park-aerial-ground", "park-upper-wear", "park-turf-fibres"] {
+                        assert_eq!(plain[name], false, "{mode} {flags:?} {name}");
+                    }
+                    assert_eq!(plain["park-habitat"], true, "{mode} {flags:?}");
+                    assert_eq!(plain["water-waves"], waves, "{mode} {flags:?}");
+                    assert_eq!(plain["wave-optics"], waves, "{mode} {flags:?}");
+                    assert_eq!(plain["park-lake-optics"], lake, "{mode} {flags:?}");
                 }
-                assert_eq!(plain["park-habitat"], true);
                 for source in ["--water-profiles", "--water-waves"] {
                     assert_eq!(read(&[source, "--no-park-materials"])["park-lake-optics"], true);
                     let disabled = read(&[source, "--no-park-lake-optics"]);
