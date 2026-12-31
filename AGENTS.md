@@ -332,21 +332,22 @@ The Tests workflow (`.github/workflows/tests.yml`) runs the tests that need
 no GPU on GitHub's Linux runners (4 cores, 16 GB, no GPU, no `external/`
 folder):
 
-- **On every pull request**: the crates it changes and every workspace
-  crate that depends on them (`python3 scripts/test-changed.py --list`),
-  without the city-scale tests, those that took a minute or more in CI
-  (about 80 of 3,000; together nine tenths of the suite's time). A pull
-  request that changes no crate runs no Rust tests; one that changes
-  `scripts/ci/`, `scripts/test-changed.py` or the workflow tests every
-  crate, still without the city-scale tests.
-- **Nightly on main, and by hand**
-  (`gh workflow run tests.yml --ref <branch>`): every test, each
-  city-scale test alone in its own process, over six jobs. It takes hours,
-  so it does not run for each merge. `-f crates="eo-props eo-app"` runs a
-  pull request's check for those crates instead.
-- **On a push to main that changes `Cargo.lock` or a `Cargo.toml`**: no
-  tests; one job builds the dependencies into the cargo cache that pull
-  requests restore (main's nightly run refreshes it too).
+- Each pull request runs `Fast check` on the proposed merge, with a ten-minute
+  timeout. It checks test registration, generated tables and their baselines,
+  runs the Python checks, type-checks every Rust target in release mode
+  (`cargo +stable check --workspace --all-targets --release --locked` in
+  `native/`) and verifies the target branch has not moved. This is the
+  required check for `main`. It compiles test code without running Rust tests.
+- Nightly on `main` and by hand (`gh workflow run tests.yml --ref <branch>`),
+  six jobs run the full suite. Each city-scale test runs in its own process.
+  For a shorter run of selected crates, add `-f crates="eo-props eo-app"`.
+  Use `python3 scripts/test-changed.py --base origin/main --list` to identify
+  affected crates and their dependents.
+- A push to `main` changing Cargo manifests, the lockfile or the test
+  workflow refreshes the dependency cache for test runs.
+- Request Windows, macOS and Linux archives with
+  `gh workflow run release.yml --ref <branch>`. Only a pushed `v*` tag
+  publishes a release.
 
 `scripts/ci/run-tests.py` shares the tests out between the jobs by
 `scripts/ci/test-times.tsv` and checks every result against
@@ -367,22 +368,21 @@ folder):
   (Stop and ask). A `needs-gpu` line for a test that needs an adapter does
   not.
 
-The `Tests` check is the verdict for the whole run. The run's summary page
+The `Tests` check gives the verdict for nightly and manual runs. The run's summary page
 lists each job's binaries with their time and peak memory, the slowest tests
 with the memory they used, and every failure; each job's report is kept
 with the run. When the jobs stop ending together, rewrite the times from a
 full run's reports (`python3 scripts/ci/run-tests.py --times <report
 folders>`).
 
-A pull request's check leaves the city-scale tests to the nightly run on
-main: when a change reaches code they cover (streets, structures,
-collision, the city build), run them on the branch before merging
+When a change reaches code covered by city-scale tests (streets,
+structures, collision, the city build), run them on the branch before merging
 (`gh workflow run tests.yml --ref <branch>`), or read the next nightly run
 after it, and fix or revert what it finds.
 
 | Where | What runs |
 | --- | --- |
-| CI, every pull request | The unit and integration tests, in release, of the crates it changes and their dependents, city-scale tests excepted; a test of an optional `external/` set skips, saying so |
+| CI, every pull request | Fast check on the proposed merge, including all Rust targets and the Python checks |
 | CI, nightly on main and by hand | Every test that needs no GPU |
 | Locally, on a GPU | The `needs-gpu` tests; GPU tests that return early and pass when there is no adapter (native/README.md, Tests in CI); the Metal shader translation checks, built on macOS only; eo-app's `frame_budget` and `occlusion_check`; `eo-app --bench` and captures |
 | Locally, with `external/` | Tests that skip without an optional set |
@@ -390,8 +390,8 @@ after it, and fix or revert what it finds.
 So the shared Mac does not run whole suites to check a change: run the
 tests the change can affect with name filters
 (`cargo test --release -p <crate> <filter>`), each run under a minute, name
-them in the completion report, and let the pull request's Tests check cover
-the crates. A change to GPU code still runs its GPU tests locally, the
+them in the completion report, and use a manual run for broader coverage
+before the nightly run. A change to GPU code still runs its GPU tests locally, the
 same way.
 
 ### Proof sizes
@@ -437,9 +437,9 @@ the larger size.
 Run every row that applies at the change's [proof size](#proof-sizes), plus
 any test for a contract the patch can affect, plus `git diff --check`. A
 command needed by several rows runs once for the same code and inputs. The
-rows' `cargo test` commands are what the pull request's Tests check runs
-([Tests in CI](#tests-in-ci)): locally, run the affected tests of those
-crates by filter, and the GPU tests, benches and captures the rows name.
+nightly run covers the Rust suites ([Tests in CI](#tests-in-ci)). Locally,
+run the affected tests of those crates by filter, and the GPU tests,
+benches and captures the rows name.
 
 | Change | Required checks |
 | --- | --- |

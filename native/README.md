@@ -755,9 +755,9 @@ data root found from the working directory or the executable. The cache is
 another. Optional off-repository assets are never packed.
 
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) builds
-and packs Windows x64, macOS arm64 and Linux x64 for every pull request into
-`main` that touches the game (the zips are the run's artifacts for a week),
-and for a pushed `v*` tag publishes them as a GitHub Release:
+and packs Windows x64, macOS arm64 and Linux x64 on demand. Run
+`gh workflow run release.yml --ref <branch>` to get downloadable archives
+for a week. Pushing a `v*` tag builds and publishes a GitHub Release.
 
 ```sh
 git tag v0.1.0
@@ -4631,8 +4631,10 @@ order).
 
 ### Tests in CI
 
-The Tests workflow runs the tests that need no GPU on GitHub's Linux
-runners ([AGENTS.md](../AGENTS.md#tests-in-ci) says when and what). The
+The required `Fast check` on pull requests into `main` checks the generated
+tables, runs Python checks and type-checks all Rust targets, including tests.
+The Tests workflow runs the Rust tests that need no GPU nightly and on
+demand on GitHub's Linux runners ([AGENTS.md](../AGENTS.md#tests-in-ci) says when and what). The
 list above is the Mac's. On the runner more tests fail, and the renderer's
 GPU tests fail for want of an adapter: `scripts/ci/test-expectations.txt`
 records each, the defects with their failure messages. Three tests have
