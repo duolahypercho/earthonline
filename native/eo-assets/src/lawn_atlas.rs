@@ -8,6 +8,9 @@ pub const SET: eo_data::external::Set = eo_data::external::Set {
     dir: "lawn-detail",
 };
 pub const FILE: &str = "detail-2048.bc7";
+pub const SOIL_FILE: &str = "park-dirt-8192.bc7";
+pub const SOIL_SIDE: u32 = 8192;
+pub const SOIL_LEVELS: u32 = 12;
 pub const SIDE: u32 = 2048;
 pub const LEVELS: u32 = 10;
 pub const PLATES: [(&str, &str); 4] = [
@@ -23,18 +26,37 @@ fn verify(bytes: &[u8], digest: &str) -> Result<()> {
 }
 
 pub fn load(root: &Path) -> Result<Vec<u8>> {
-    let record: serde_json::Value =
-        serde_json::from_str(include_str!("../../assets/lawn-detail.provenance.json"))?;
+    read_chain(
+        root,
+        FILE,
+        SIDE,
+        LEVELS,
+        include_str!("../../assets/lawn-detail.provenance.json"),
+    )
+}
+
+pub fn load_soil(root: &Path) -> Result<Vec<u8>> {
+    read_chain(
+        root,
+        SOIL_FILE,
+        SOIL_SIDE,
+        SOIL_LEVELS,
+        include_str!("../../assets/lawn-soil.provenance.json"),
+    )
+}
+
+fn read_chain(root: &Path, file: &str, side: u32, levels: u32, manifest: &str) -> Result<Vec<u8>> {
+    let record: serde_json::Value = serde_json::from_str(manifest)?;
     // One 16-byte block per 4x4 texels, ending at one complete block.
-    let size = (0..LEVELS)
-        .map(|i| (SIDE >> i).pow(2) as usize)
+    let size = (0..levels)
+        .map(|i| (side >> i).pow(2) as usize)
         .sum::<usize>();
     ensure!(
-        record["file"] == FILE && record["bytes"] == size,
+        record["file"] == file && record["bytes"] == size,
         "unexpected lawn atlas layout"
     );
     let mut bytes = Vec::with_capacity(size);
-    std::fs::File::open(root.join(FILE))?
+    std::fs::File::open(root.join(file))?
         .take((size + 1) as u64)
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() == size, "incomplete or oversized lawn atlas");
@@ -45,6 +67,15 @@ pub fn load(root: &Path) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lawn_atlas_soil_verifies_complete_mips_or_falls_back() {
+        assert!(load_soil(Path::new("tests/no-lawn-here")).is_err());
+        assert_eq!(SOIL_SIDE >> (SOIL_LEVELS - 1), 4);
+        if let Some(root) = SET.root().filter(|dir| dir.join(SOIL_FILE).exists()) {
+            assert_eq!(load_soil(&root).unwrap().len(), 89_478_480);
+        }
+    }
 
     #[test]
     fn lawn_atlas_rejects_changes_and_missing_files() {

@@ -1,0 +1,23 @@
+{
+  "author": "Christopher Melani / Poly Haven",
+  "bytes": 89478480,
+  "cook": "cargo run --release -p eo-assets --example lawn_soil",
+  "file": "park-dirt-8192.bc7",
+  "inputs": [
+    {
+      "file": "park_dirt_diff_8k.jpg",
+      "sha256": "8561fd52ddcb454a18f7ca692d0796fb1fe70a55567400a6179872beec84f57e",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/8k/park_dirt/park_dirt_diff_8k.jpg"
+    },
+    {
+      "file": "park_dirt_disp_8k.jpg",
+      "sha256": "875af4133278196b5d59be4f2d59322505fcfee182319b6c2a0fab63057c6f0b",
+      "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/8k/park_dirt/park_dirt_disp_8k.jpg"
+    }
+  ],
+  "layout": "BC7 sRGB diffuse, linear displacement in alpha. 3 m square. 8192 through 4.",
+  "license": "CC0-1.0",
+  "license_url": "https://polyhaven.com/license",
+  "sha256": "ee97e4092b9ae99f8fdf3366d6765a45631acae45719c4312efb20aaffda27f1",
+  "source": "https://polyhaven.com/a/park_dirt"
+}

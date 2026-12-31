@@ -946,3 +946,5 @@ shallow-water normal calm damping, and 1-tap directional foam pillow self-shadow
 hydrostatic shallow-water solver follows Audusse et al. (2004), *A Fast and Stable Well-Balanced
 Scheme with Hydrostatic Reconstruction for Shallow Water Flows*, SIAM J. Sci. Comput. 25(6),
 2050–2065.
+
+The optional lawn soil uses [Park Dirt](https://polyhaven.com/a/park_dirt) by Christopher Melani for Poly Haven under [CC0 1.0](https://polyhaven.com/license). The [cook manifest](native/assets/lawn-soil.provenance.json) records the 8K diffuse and displacement inputs and the BC7 output.
