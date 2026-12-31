@@ -1,31 +1,10 @@
-# The workspace's tests that need no GPU. The runners have no GPU; AGENTS.md,
-# "Tests in CI", says what runs where.
-#
-# A pull request tests the crates it changes and every workspace crate that
-# depends on them (scripts/test-changed.py works out the set), without the
-# city-scale tests: those that take a minute or more each in CI. A pull
-# request that changes no crate runs no Rust tests; one that changes this
-# workflow or scripts/ci tests every crate, still without the city-scale
-# tests.
-#
-# The full suite, the city-scale tests included (each alone in its own
-# process), runs nightly on main and on manual dispatch, over six jobs: it
-# takes hours, too long to run for every merge.
-#
-# A push to main that changes the dependencies only rebuilds the cargo cache
-# that the pull requests' jobs restore.
-#
-# scripts/ci/run-tests.py shares the tests out between the jobs by the times
-# in scripts/ci/test-times.tsv and checks every result against
-# scripts/ci/test-expectations.txt: a test must pass unless that list records
-# it as an open defect or as needing a GPU, and a recorded test that starts
-# passing fails the run until its line is deleted. The `Tests` job gives the
-# one verdict; the run's summary page lists every job's binaries, times,
-# memory and failures, and each job's report is kept as an artifact.
+# Fast check runs on the proposed merge. The release test binaries (including
+# every city-scale test) run nightly and on demand. A manual crate selection
+# runs the shorter suite for those crates. See AGENTS.md, Tests in CI.
 name: Tests
 
 on:
-  pull_request: # into any branch: the diff to its base decides what runs
+  pull_request: # no path filters on a required check
   push: # the cargo cache only: what its key hashes
     branches: [main]
     paths:
@@ -35,11 +14,11 @@ on:
   schedule:
     - cron: "17 9 * * *" # nightly, 01:17 Pacific standard time
   # The full suite on any branch: gh workflow run tests.yml --ref <branch>
-  # A pull request's run for given crates: add -f crates="eo-props eo-app".
+  # A shorter run for selected crates: add -f crates="eo-props eo-app".
   workflow_dispatch:
     inputs:
       crates:
-        description: Test only these crates (space-separated), as a pull request does; empty runs the full suite
+        description: Test selected crates without city-scale tests (space-separated). Leave empty for the full suite.
         required: false
         default: ""
 
@@ -54,7 +33,7 @@ concurrency:
 
 env:
   # Every job that builds sets the same CARGO_* variables: the cargo cache's
-  # key hashes them, and a pull request restores main's cache only when the
+  # key hashes them, and a test job restores main's cache only when the
   # keys match.
   CARGO_TERM_COLOR: never
   # Panic messages carry their file and line without debug info; leaving it
@@ -63,7 +42,8 @@ env:
 
 jobs:
   plan:
-    name: Plan
+    # One required job, with no path filters or dependencies on PRs.
+    name: ${{ github.event_name == 'pull_request' && 'Fast check' || 'Plan' }}
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -107,31 +87,43 @@ jobs:
           python3 -I scripts/ci/test_runner.py
           python3 -I -m unittest discover -s native/tools/critic/tests -p 'test_capture_check.py'
 
+      - name: Linux build packages
+        if: github.event_name == 'pull_request'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libudev-dev
+
+      - name: Check Rust including test and example targets
+        if: github.event_name == 'pull_request'
+        working-directory: native
+        run: cargo +stable check --workspace --all-targets --release --locked
+
+      - name: Check that the tested merge still targets the current base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          TESTED_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          current=$(git ls-remote --exit-code origin "refs/heads/$BASE_REF" | cut -f1)
+          if [ "$current" != "$TESTED_BASE" ]; then
+            echo "::error::Tested $TESTED_BASE but $BASE_REF now points to $current. Update the branch and retest the combined tree."
+            exit 1
+          fi
+
       - name: What to test
         id: plan
+        if: github.event_name != 'pull_request'
         env:
           CRATES: ${{ inputs.crates }}
         run: |
           if [ -n "$CRATES" ]; then
-            python3 scripts/ci/run-tests.py --plan pr -- $(printf -- '-p %s ' $CRATES) >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.event_name }}" != pull_request ]; then
-            python3 scripts/ci/run-tests.py --plan full -- --workspace >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(scripts/ci/|scripts/test-changed\.py$|\.github/workflows/tests\.yml$)'; then
-            echo "This pull request changes how CI tests: every crate's tests run (the city-scale ones run nightly)."
-            python3 scripts/ci/run-tests.py --plan pr -- --workspace >> "$GITHUB_OUTPUT"
+            read -ra crates <<< "$CRATES"
+            args=()
+            for crate in "${crates[@]}"; do
+              [[ "$crate" =~ ^[a-zA-Z0-9_-]+$ ]] || exit 1
+              args+=(-p "$crate")
+            done
+            python3 scripts/ci/run-tests.py --plan pr -- "${args[@]}" >> "$GITHUB_OUTPUT"
           else
-            git diff --name-only HEAD^1 HEAD
-            crates=$(python3 scripts/test-changed.py --base HEAD^1 --list)
-            if [ "$crates" = --workspace ]; then
-              args=--workspace
-            elif [ -z "$crates" ]; then
-              # No crate is affected. printf would still print one bare "-p"
-              # and every shard would fail on it.
-              args=
-            else
-              args=$(printf -- '-p %s ' $crates)
-            fi
-            python3 scripts/ci/run-tests.py --plan pr -- $args >> "$GITHUB_OUTPUT"
+            python3 scripts/ci/run-tests.py --plan full -- --workspace >> "$GITHUB_OUTPUT"
           fi
           cat "$GITHUB_OUTPUT"
 
@@ -167,7 +159,7 @@ jobs:
         with:
           workspaces: native
           shared-key: tests
-          # Only main saves: every pull request can restore main's cache, and
+          # Only main saves: manual runs can restore main's cache, and
           # the repository's cache space is nearly full. A failed nightly run
           # keeps its build too.
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -223,11 +215,10 @@ jobs:
           if-no-files-found: ignore
 
   verdict:
-    # The one check to require: it passes when no crate is affected, and
-    # fails when any job fails or leaves no report.
+    # The nightly and manual verdict requires all reports.
     name: Tests
     needs: [plan, test]
-    if: always() && github.event_name != 'push'
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -247,28 +238,16 @@ jobs:
             echo "The plan job did not finish: ${{ needs.plan.result }}"; exit 1
           fi
           if [ "${{ needs.plan.outputs.run }}" != true ]; then
-            echo "No crate is affected: no Rust tests ran." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+            echo "::error::The test plan selected no Rust tests."; exit 1
           fi
           python3 scripts/ci/run-tests.py --merge reports/* --jobs ${{ needs.plan.outputs.count }}
           [ "${{ needs.test.result }}" = success ]
 
-      - name: Check that the tested merge still targets the current base
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          TESTED_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          current=$(git ls-remote --exit-code origin "refs/heads/$BASE_REF" | cut -f1)
-          if [ "$current" != "$TESTED_BASE" ]; then
-            echo "::error::Tested $TESTED_BASE but $BASE_REF now points to $current. Update the branch and retest the combined tree."
-            exit 1
-          fi
-
   cache:
     # After a merge that changes the dependencies, build them once on main so
-    # the next pull requests restore them instead of building them cold. The
+    # the next test runs restore them instead of building them cold. The
     # nightly run saves the same cache every day.
-    name: Cargo cache for pull requests
+    name: Cargo cache for test runs
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
