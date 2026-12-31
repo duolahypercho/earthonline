@@ -102,6 +102,14 @@ fn rs_footprint(to_edge: vec2i, step: i32) -> RsFootprint {
     // a fresh one, before distance and geometry.
     return RsFootprint(falloff, entry, .65 * rim);
 }
+fn rs_room_offset(cell: vec2i, step: i32) -> vec2i {
+    // A regular grid copies a newly exposed bright column every step.
+    // Interleave three phases in each direction. Opposite taps balance,
+    // the centre stays put, and no tap can leave the four-step footprint.
+    let phase = vec2i((cell.y + 4) % 3 - 1, (4 - cell.x) % 3 - 1);
+    let reach = vec2i(4 * step);
+    return clamp(cell * step + phase * ((step + 1) / 3), -reach, reach);
+}
 ";
 
 /// The filter's source.
@@ -139,7 +147,7 @@ fn rs_room(hp: vec2i, g: vec4f, p: vec3f, r: vec4f) -> vec4f {{
     var column = vec2f(0.);
     for (var dy = -4; dy <= 4; dy++) {{
         for (var dx = -4; dx <= 4; dx++) {{
-            let q = hp + vec2i(dx, dy) * step;
+            let q = hp + rs_room_offset(vec2i(dx, dy), step);
             let delta2 = vec2f(f32(dx * dx), f32(dy * dy));
             var spread = exp(-dot(delta2, footprint.falloff));
             var confidence = 1.;
@@ -313,6 +321,47 @@ fn furnace() {
             return;
         };
         assert_eq!(rows[0], [1., 1., 1., 0., 0., 0., 1., 1.]);
+    }
+
+    #[test]
+    fn new_wall_samples_reject_a_periodic_band_on_both_axes_on_gpu() {
+        // A sinusoid one tap apart is indistinguishable from constant light
+        // on a regular grid. Measure both phases, including at the far edge.
+        let src = FOOTPRINT.to_owned() + r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+fn response(step: i32, flip: bool) -> vec4f {
+    let edge = vec2i(step, 8 * step);
+    let f = rs_footprint(select(edge, edge.yx, flip), step);
+    var sum = vec4f(0.);
+    for (var y = -4; y <= 4; y++) {
+        for (var x = -4; x <= 4; x++) {
+            let cell = vec2i(x, y);
+            let offset = rs_room_offset(cell, step);
+            if (any(abs(offset) > vec2i(4 * step)) || any(offset != -rs_room_offset(-cell, step))) {
+                return vec4f(1.);
+            }
+            let d = select(offset.x, offset.y, flip);
+            if (d > step) { continue; }
+            let angle = 6.2831853 * f32(d) / f32(step);
+            let weight = exp(-dot(vec2f(cell * cell), f.falloff));
+            sum += weight * vec4f(cos(angle), sin(angle), 1., f32(d));
+        }
+    }
+    return sum / sum.z;
+}
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let step = select(8, 12, id.x > 0u);
+    results[2u * id.x] = response(step, false);
+    results[2u * id.x + 1u] = response(step, true);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 2, 1) else { return };
+        for [a, b, gain, x, c, d, other_gain, y] in rows {
+            assert!(a.hypot(b) < 0.3 && c.hypot(d) < 0.3, "band response {a} {b} {c} {d}");
+            assert_eq!((gain, other_gain), (1., 1.));
+            assert!((x - y).abs() < 1e-4, "asymmetric footprint {x} {y}");
+        }
     }
 
     #[test]
