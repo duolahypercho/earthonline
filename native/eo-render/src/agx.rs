@@ -15,7 +15,8 @@ const SHA: &str = "e707a36f3e90ee79bc342332febf91334c02ce3974cac700ece00ca9d4507
 const BINDING: u32 = 12;
 const COUNT: usize = 57 * 57 * 57;
 
-fn choose(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+/// Resolve a launch profile without initializing the live renderer.
+pub fn choose(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     args.into_iter().fold(true, |current, arg| match arg.as_ref() {
         "--agx" => true,
         "--no-agx" => false,

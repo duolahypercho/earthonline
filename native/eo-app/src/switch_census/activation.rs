@@ -82,11 +82,14 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         .map(|(name, on)| (name.to_owned(), on)));
     // These command-line readers use the last explicit form. Their shared
     // pairs also supply the names used to build the shader or asset variant.
-    use eo_render::{restir_di::penumbra, sun_rule};
+    use eo_render::{restir_di::penumbra, sun_rule, temporal_stability as temporal};
+    result.insert("agx".into(), eo_render::agx::choose(raw));
     result.extend(process_options().into_iter().map(|(name, value)| (name.to_owned(), value)));
     for [on, off] in [
         ["--far-city", "--no-far-city"], ["--city-clusters", "--no-city-clusters"],
         ["--cluster-models", "--no-cluster-models"],
+        temporal::EDGES, temporal::COVERAGE, temporal::MOTION_COVERAGE, temporal::INDIRECT,
+        sun_rule::DAYLIGHT_SWITCHES, eo_render::bounce_by_ray::ROOM_SWITCHES, eo_render::gi_contact::SWITCHES,
         eo_render::animal_coats::SWITCHES, eo_render::carried_history::SWITCHES,
         eo_render::cloud_form::SWITCHES, eo_render::edge_history::SWITCHES,
         eo_render::history_sharp::SWITCHES, eo_render::lamp_air::SWITCHES,
@@ -108,6 +111,13 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         .chain(eo_render::far_cars::SWITCHES.as_chunks::<2>().0.iter().copied())
     {
         result.insert(on[2..].to_owned(), eo_render::facade::last_switch(raw, on, off));
+    }
+    // Motion coverage uses the edge coverage pass and its stable resolve.
+    if !result["stable-edges"] {
+        result.insert("edge-coverage".into(), false);
+    }
+    if !result["edge-coverage"] {
+        result.insert("motion-coverage".into(), false);
     }
     // This must follow the component switches. The interior bundle supplies
     // defaults for its members, and each explicit opt-out takes precedence.
@@ -304,10 +314,16 @@ mod tests {
         assert_eq!(p["bare"]["quality"], "medium");
         for mode in ["play", "connected", "capture", "shared"] {
             assert_eq!(p[mode]["resolved"]["car-hud"], true, "{mode}");
+            assert_eq!(p[mode]["resolved"]["agx"], true, "{mode}");
         }
         for mode in ["play", "low", "medium", "high", "hyper", "trial"] {
             assert_eq!(p[mode]["resolved"]["npc-voice"], false, "{mode}");
             assert_eq!(p[mode]["resolved"]["npc-llm-mind"], false, "{mode}");
+        }
+        let controls = ["--play", "--no-agx", "--stable-edges", "--edge-coverage", "--motion-coverage", "--no-stable-edges"];
+        let overrides = profile(&controls.map(String::from)).unwrap();
+        for control in ["agx", "stable-edges", "edge-coverage", "motion-coverage"] {
+            assert_eq!(overrides["resolved"][control], false, "{control}");
         }
         let start = ["--play", "--no-car-hud", "--no-vehicle-entry"].map(String::from);
         let off = profile(&start).unwrap();

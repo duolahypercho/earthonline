@@ -2936,5 +2936,145 @@
     "condition": "The driving HUD shows a minimap. A route adds the next turn and distance.",
     "reason": "Keep the map fixed when navigation or health changes. The driver can restore the footer with --no-car-map-header or the live car/drive.car_map_header setting.",
     "test": "native/eo-ui/src/lib.rs#driving_header_keeps_the_map_fixed_and_only_gives_directions_for_a_route"
+  },
+  {
+    "features": [
+      "agx"
+    ],
+    "owner": "eo-render",
+    "decision": "normal",
+    "condition": "",
+    "reason": "The display transform defaults to AgX in every camera. The analytic fit covers an absent reference table.",
+    "test": "native/eo-render/src/agx.rs#agx_defaults_do_not_depend_on_camera_or_display"
+  },
+  {
+    "features": [
+      "anamorphic"
+    ],
+    "owner": "eo-app",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Play starts with the natural lens. Cinematic and photo sessions can request lens streaks and oval bokeh.",
+    "test": "native/eo-app/src/main.rs#anamorphic_is_opt_in_at_every_quality_tier"
+  },
+  {
+    "features": [
+      "calibrated-night"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Automatic exposure in low light with --calibrated-night.",
+    "reason": "The calibrated meter preserves the manual and daylight response.",
+    "test": "native/eo-render/src/natural_sky.rs#calibrated_night_gpu_preserves_day_manual_and_highlight_protection"
+  },
+  {
+    "features": [
+      "canopy-bounce"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Leaf shading with --canopy-bounce.",
+    "reason": "Leaf scattering needs illumination and partial canopy coverage.",
+    "test": "native/eo-render/src/crown_gaps.rs#canopy_bounce_requires_light_and_neighbouring_leaves"
+  },
+  {
+    "features": [
+      "edge-coverage"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Both --stable-edges and --edge-coverage are enabled.",
+    "reason": "Retain weak edges while rejecting changed geometry.",
+    "test": "native/eo-render/src/temporal_stability.rs#edge_coverage_recovers_faint_shadows_and_rejects_unstable_history"
+  },
+  {
+    "features": [
+      "gi-contact"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "--gi-contact requires the filtered GI probe atlas and light field.",
+    "reason": "Integrate contact visibility once at the indirect gather and preserve the fallback for other passes.",
+    "test": "native/eo-render/src/gi_contact.rs#gi_contact_integrates_once_or_falls_back"
+  },
+  {
+    "features": [
+      "interior-daylight"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "--interior-daylight with traced indoor light.",
+    "reason": "Use the interior daylight transport variant for enclosed receivers.",
+    "test": "native/eo-render/src/sun_rule.rs#interior_daylight_kernels_validate"
+  },
+  {
+    "features": [
+      "motion-coverage"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "--motion-coverage requires stable edges and edge coverage.",
+    "reason": "Follow subpixel motion without accumulating stale edges.",
+    "test": "native/eo-render/src/temporal_stability.rs#moving_footprint_keeps_energy_and_tracks_jitter_on_gpu"
+  },
+  {
+    "features": [
+      "neutral-agx"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "AgX is active and --neutral-agx is selected.",
+    "reason": "Pass scene primaries to AgX while retaining the daylight exposure.",
+    "test": "native/eo-render/src/natural_sky.rs#natural_sky_switches_read_the_last_form"
+  },
+  {
+    "features": [
+      "night-adaptation"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Night metering with --night-adaptation.",
+    "reason": "Bound automatic adaptation in the dark.",
+    "test": "native/eo-render/src/natural_sky.rs#night_adaptation_is_bounded_monotone_and_automatic_only"
+  },
+  {
+    "features": [
+      "room-diffuse"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "--room-diffuse in a traced room.",
+    "reason": "Continue diffuse transport where a room cache cannot answer.",
+    "test": "native/eo-render/src/lumen/hit_regions_tests.rs#room_diffuse_matches_the_room_cache_and_fits_the_stage"
+  },
+  {
+    "features": [
+      "shade-transport"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "A lamp with fabric shade geometry and --shade-transport.",
+    "reason": "Use the lamp shade dimensions when distributing bulb light.",
+    "test": "native/eo-render/src/natural_sky.rs#natural_sky_switches_read_the_last_form"
+  },
+  {
+    "features": [
+      "stable-edges"
+    ],
+    "owner": "eo-render",
+    "decision": "optional",
+    "condition": "",
+    "reason": "Enable the edge resolve that releases history at moving boundaries.",
+    "test": "native/eo-render/src/temporal_stability.rs#moving_edges_release_stale_chroma_and_separating_layers_on_gpu"
+  },
+  {
+    "features": [
+      "stable-indirect"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "--stable-indirect with the traced light field.",
+    "reason": "Keep incident light on the receiving plane during reconstruction.",
+    "test": "native/eo-render/src/temporal_stability.rs#indirect_edge_filter_preserves_planes_and_rejects_unrelated_light_on_gpu"
   }
 ]
