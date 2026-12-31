@@ -440,6 +440,51 @@ fn furnace() {
     }
 
     #[test]
+    fn moving_crease_keeps_coverage_on_one_depth_layer_on_gpu() {
+        let sky = crate::wgsl!("sky_resolve.wgsl");
+        let start = sky.find("fn rs_crease_strength(").unwrap();
+        let end = sky.find("fn rs_crease_colour(").unwrap();
+        let src = sky[start..end].to_owned() + r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let phase = vec2f(id.xy) / 8. - .5;
+    var sum = vec3f(0.);
+    var smallest = 1.;
+    for (var j = -5; j <= 5; j++) {
+        let along = f32(j) - phase.y;
+        let row = phase.x + along * .23;
+        let x = round(row);
+        for (var i = -1; i <= 1; i++) {
+            let w = rs_crease_weight(i, row - x, along);
+            sum += w * vec3f(1., x + f32(i) - phase.x, along);
+            smallest = min(smallest, w);
+        }
+    }
+    let index = 2u * (id.y * 9u + id.x);
+    results[index] = vec4f(sum, smallest);
+    // A ramp has a depth gradient but no unexplained depth energy.
+    let dz = vec2f(.001, -.002);
+    let slope = 6. * dot(dz, dz);
+    results[index+1u] = vec4f(
+        rs_crease_strength(slope, 6. * dz, .2, .03),
+        rs_crease_strength(slope + 1e-6, 6. * dz, .2, .03),
+        rs_crease_strength(slope + 1e-6, 6. * dz, .2, .4),
+        rs_crease_depth(.2, .16) + rs_crease_depth(.2, 0.));
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 9, 9) else {
+            return;
+        };
+        assert_eq!(rows.len(), 81);
+        for [gain, x, y, smallest, flat, crease, occluded, leaked] in rows {
+            assert!(smallest >= 0. && (gain - 5.).abs() < 1e-5);
+            assert!(x.abs() < 1e-5 && y.abs() < 1e-5);
+            assert_eq!([flat, crease, occluded, leaked], [0., 1., 0., 0.]);
+        }
+    }
+
+    #[test]
     fn moving_footprint_keeps_energy_and_tracks_jitter_on_gpu() {
         let sky = crate::wgsl!("sky_resolve.wgsl");
         let start = sky.find("fn rs_motion_weight(").unwrap();

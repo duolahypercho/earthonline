@@ -1521,6 +1521,72 @@ fn rs_motion_weight(ij: vec2f, phase: vec2f) -> f32 {
     return w.x * w.y;
 }
 
+// Reversed depth is affine across a plane. Project the nine offsets onto
+// x and y (each basis vector has squared length six). Only the residual
+// can indicate a crease. A slanted flat wall must not trigger this path.
+fn rs_crease_strength(moment: f32, gradient: vec2f, depth: f32, spread: f32) -> f32 {
+    let residual = max(moment - dot(gradient, gradient) / 6., 0.);
+    let rms = sqrt(residual) / max(3. * depth, 1e-8);
+    return smoothstep(.00003, .0003, rms) * (1. - smoothstep(.065, .15, spread));
+}
+
+// The cross section stays three pixels wide. Its first moment follows
+// the jitter, including as the nearest column changes along a tilted edge.
+fn rs_crease_weight(i: i32, phase: f32, along: f32) -> f32 {
+    let v = phase * phase + .55;
+    let w = select(.5 * (v + f32(i) * phase), 1. - v, i == 0);
+    return w * max(0., 1. - abs(along) / 5.);
+}
+
+fn rs_crease_depth(depth: f32, other: f32) -> f32 {
+    return 1. - smoothstep(.0225, .045, abs(other - depth) / max(depth, 1e-8));
+}
+
+// A grazing face can appear as a broken line in a single jitter phase.
+// Integrate its coverage along the depth contour in the current HDR
+// image. Never extend the lifetime of a reprojected sample.
+fn rs_crease_colour(p: vec2i, dims: vec2i, depth: f32, gradient: vec2f, jitter: vec2f, vol: vec4f, fallback: vec3f) -> vec3f {
+    let vertical = abs(gradient.x) >= abs(gradient.y);
+    let g = select(gradient.yx, gradient, vertical);
+    let shift = select(jitter.yx, jitter, vertical);
+    let slope = clamp(-g.y / select(1., g.x, abs(g.x) > 1e-9), -1., 1.);
+    var total = vec3f(0.);
+    var weight = 0.;
+    for (var j = -5; j <= 5; j++) {
+        let along = f32(j) - shift.y;
+        let row = shift.x + slope * along;
+        // A noisy 3x3 gradient cannot locate a second contour reliably.
+        // Fade the ends before the search drifts two columns sideways.
+        let taper = 1. - smoothstep(1., 2., abs(row - shift.x));
+        if (taper <= 0.) { continue; }
+        let column = round(row);
+        for (var i = -1; i <= 1; i++) {
+            let offset = vec2i(i32(column) + i, j);
+            let q = p + select(offset.yx, offset, vertical);
+            if (any(q < vec2i(0)) || any(q >= dims)) { continue; }
+            let z = rs_crease_depth(depth, textureLoad(rs_depth, q, 0));
+            if (z <= 0.) { continue; }
+            let light = max(textureLoad(rs_hdr, q, 0).rgb, vec3f(0.));
+            // Downweight isolated glints without giving black pixels
+            // unbounded influence. Normalization preserves flat colour.
+            let ratio = max(lk_luma(light), 0.) / max(lk_luma(fallback), 1e-5);
+            let w = taper * z * rs_crease_weight(i, row - column, along) * inverseSqrt(1. + ratio);
+            total += light * w;
+            weight += w;
+        }
+    }
+    let resolved = total / max(weight, 1e-6) * vol.a + vol.rgb;
+    return mix(fallback, resolved, smoothstep(.25, 1., weight));
+}
+
+fn rs_room_coverage(p: vec2i, dims: vec2i, depth: f32, gradient: vec2f, jitter: vec2f, vol: vec4f,
+                    scene: vec3f, colour: vec3f, footprint: vec3f, crease: f32) -> vec3f {
+    if (crease <= 0.) { return max(colour + footprint, vec3f(0.)); }
+    let pixel = scene + footprint;
+    let aligned = rs_crease_colour(p, dims, depth, gradient, jitter, vol, pixel);
+    return max(colour + footprint + crease * (aligned - pixel), vec3f(0.));
+}
+
 // sf:TSR&STABLE_EDGES+
 // Reconstruct a native pixel from its jittered samples with a separable
 // quadratic B-spline. Weights sum to one and their centroid is the jitter,
@@ -2108,6 +2174,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         var coverage_delta = vec3f(0.);
 // sf:TSR&MOTION_COVERAGE+
         var motion_delta = vec3f(0.);
+        var depth_gradient = vec2f(0.);
+        var depth_moment = 0.;
+        var crease = 0.;
 // sf:TSR&STABLE_EDGES+
         var edge_direction = vec2f(0.);
         let native_aa = !taau_on && !ssaa_on;
@@ -2173,6 +2242,8 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                 coverage_delta += rs_coverage_weight(ij, jit_px) * (sn_rgb - center_scene);
 // sf:TSR&MOTION_COVERAGE+
                 motion_delta += rs_motion_weight(ij, jit_px) * (sn_rgb - center_scene);
+                depth_gradient += ij * (dn - d);
+                depth_moment += (dn - d) * (dn - d);
 // sf:TSR&STABLE_EDGES+
             }
 // sf:TSR+
@@ -2289,6 +2360,13 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             prev_uv = mix(prev_uv, uv - cam_v, leaf);
             moving *= 1. - leaf;
         }
+// sf:TSR&MOTION_COVERAGE+
+        if (room_pixel && d > 0.) {
+            let spread = (best_d - d_min) / max(best_d, 1e-5);
+            crease = rs_crease_strength(depth_moment, depth_gradient, d, spread)
+                * (1. - max(reactive, moving));
+            // ra:coverage if (crease > 0. && dist > ra_reach(ray)) { crease = 0.; }
+        }
 // sf:TSR+
         if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
             *out_conf = vec2<f32>(0.0, 0.0);
@@ -2296,7 +2374,8 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             // Fresh pixels at either side of a turn have no previous footprint.
             if (native_aa) {
                 let edge = (best_d - d_min) / max(best_d, 1e-5);
-                c_cur = max(c + mix(coverage_delta, motion_delta, smoothstep(.03, .25, edge)), vec3f(0.));
+                let footprint = mix(coverage_delta, motion_delta, smoothstep(.03, .25, edge));
+                c_cur = rs_room_coverage(p, dims, d, depth_gradient, jit_px, vol, center_scene, c, footprint, crease);
             }
 // sf:TSR&MOTION_VECTORS+
             return rs_out(rs_vel_debug(max(c_cur, vec3<f32>(0.0)), p, dims), dist);
@@ -2458,7 +2537,9 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             let split = max(geom_disocc, moving) * smoothstep(.03, .25, depth_edge);
             let spatial = max(split, hf) * pan;
             if (room_pixel) {
-                c_cur = max(c + mix(coverage_delta, motion_delta, spatial), vec3f(0.));
+                let footprint = mix(coverage_delta, motion_delta, spatial);
+                crease *= pan;
+                c_cur = rs_room_coverage(p, dims, d, depth_gradient, jit_px, vol, center_scene, c, footprint, crease);
                 // Thin features can have opposing gradients inside one
                 // footprint. Geometry, motion and colour still veto reuse.
                 valid_pan = valid;
@@ -2553,6 +2634,8 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         // warmup, disocclusion and motion response during a pan.
         let settled = room_reuse * (1. - smoothstep(.1, 1., speed));
         a = mix(a, min(a, 1. / 32.), settled);
+        // At a moving crease let the integrated frame outweigh the old phase.
+        a = max(a, crease * .55);
 // sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
         let quiet_leaf = leaf * smoothstep(.3, .8, prev_conf) * (1. - smoothstep(.1, 1., speed));
         a = mix(a, min(a, .02), quiet_leaf);
