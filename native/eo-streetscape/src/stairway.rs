@@ -128,7 +128,51 @@ pub struct StairwayRun {
     pub centerline_3d: Vec<[f64; 3]>,
 }
 
+struct FlightSpec {
+    y_lo: f64,
+    y_hi: f64,
+    n_risers: usize,
+    riser_h: f64,
+    min_run: f64,
+    max_run: f64,
+    target_s0: f64,
+    target_s1: f64,
+}
+
 impl StairwayRun {
+    /// Keep a flight level across its width and uniform along its length. Where the
+    /// terrain rises early, move the risers closer together and give the released
+    /// length to the upper landing. The rise and both landing heights stay fixed.
+    fn fit_tread_depth(
+        &self,
+        terrain: &dyn ElevationSampler,
+        flight: &FlightSpec,
+        [start, end]: [f64; 2],
+        depth: f64,
+        minimum: f64,
+    ) -> f64 {
+        let mut fit = depth;
+        // Probe each quarter of the shortest legal tread. Even at a crest the
+        // required riser must precede the first sample above the previous step.
+        let n = ((end - start) / (minimum * 0.25)).ceil().max(1.0) as usize;
+        let ds = (end - start) / n as f64;
+        for i in 1..=n {
+            let (p, _, right, width) = self.sample_frame(start + i as f64 * ds);
+            let (half, _) = self.half_widths_at(width);
+            for offset in [-half, 0.0, half] {
+                let [x, z] = add(p, scale(right, offset));
+                let Some(floor) = terrain.paving_floor(x, z) else { continue };
+                let rises = ((floor - flight.y_lo) / flight.riser_h).ceil();
+                // The first riser is at the start of the flight.
+                if rises > 1.0 {
+                    let available = (i - 1) as f64 * ds;
+                    fit = fit.min((available / (rises - 1.0)).max(minimum));
+                }
+            }
+        }
+        fit
+    }
+
     /// Sample `(center_2d, unit_tangent, right_normal, total_width)` at longitudinal station `s`.
     pub fn sample_frame(&self, s: f64) -> (P2, P2, P2, f64) {
         let n = self.spine_2d.len();
@@ -607,16 +651,6 @@ fn build_stairway_from_spine(
         s_active_hi
     };
 
-    struct FlightSpec {
-        y_lo: f64,
-        y_hi: f64,
-        n_risers: usize,
-        riser_h: f64,
-        min_run: f64,
-        max_run: f64,
-        target_s0: f64,
-        target_s1: f64,
-    }
     let mut fspecs: Vec<FlightSpec> = Vec::with_capacity(k_flights);
     for f in 0..k_flights {
         let y_lo = flight_y[f];
@@ -729,13 +763,34 @@ fn build_stairway_from_spine(
         }
     }
 
-    // Construct exact `StairLanding` and `StairFlight` records.
-    let mut landings: Vec<StairLanding> = Vec::with_capacity(k_flights + 1);
-    let mut flights: Vec<StairFlight> = Vec::with_capacity(k_flights);
-    let mut step_count = 0usize;
+    let avg_total_w = spine_total_w.iter().sum::<f64>() / spine_total_w.len().max(1) as f64;
+    let clear_width_m = (avg_total_w - 2.0 * cheek_w).max(0.5);
+    let mut run = StairwayRun {
+        id,
+        switchback_corridor_idx,
+        standalone_corridor_idx,
+        paving_corridor_idx,
+        flank_side,
+        spine_2d,
+        spine_s,
+        spine_total_w,
+        total_length_m: total_len,
+        total_rise_m: total_rise,
+        clear_width_m,
+        cheek_width_m: cheek_w,
+        cheek_proud_m: cheek_proud,
+        landings: Vec::with_capacity(k_flights + 1),
+        flights: Vec::with_capacity(k_flights),
+        step_count: 0,
+        handrails: Vec::new(),
+        footprint_polygon: Vec::new(),
+        clear_polygon: Vec::new(),
+        flank_clip_polygon,
+        centerline_3d: Vec::new(),
+    };
 
     // Bottom landing `[0, fs0[0]]` at exact `y_bot`.
-    landings.push(StairLanding {
+    run.landings.push(StairLanding {
         s_start: 0.0,
         s_end: fs0[0],
         elevation_y: y_bot,
@@ -745,12 +800,17 @@ fn build_stairway_from_spine(
     for f in 0..k_flights {
         let sp = &fspecs[f];
         let s0 = fs0[f];
-        let s1 = fs1[f];
+        let mut s1 = fs1[f];
         let n_risers = sp.n_risers;
         let riser_h = sp.riser_h;
         let n_treads = n_risers.saturating_sub(1);
         let tread_d = if n_treads > 0 {
-            ((s1 - s0) / n_treads as f64).max(st.tread_min_m * 0.99)
+            let depth = ((s1 - s0) / n_treads as f64).max(st.tread_min_m * 0.99);
+            let fit = run.fit_tread_depth(terrain, sp, [s0, s1], depth, st.tread_min_m);
+            if fit < depth {
+                s1 = s0 + n_treads as f64 * fit;
+            }
+            fit
         } else {
             st.tread_min_m
         };
@@ -769,8 +829,8 @@ fn build_stairway_from_spine(
                 tread_d: if k + 1 < n_risers { tread_d } else { 0.0 },
             });
         }
-        step_count += n_risers;
-        flights.push(StairFlight {
+        run.step_count += n_risers;
+        run.flights.push(StairFlight {
             s_start: s0,
             s_end: s1,
             y_start: sp.y_lo,
@@ -781,40 +841,13 @@ fn build_stairway_from_spine(
         });
 
         let next_s = if f + 1 < k_flights { fs0[f + 1] } else { total_len };
-        landings.push(StairLanding {
+        run.landings.push(StairLanding {
             s_start: s1,
             s_end: next_s,
             elevation_y: sp.y_hi,
             role: if f + 1 < k_flights { 1 } else { 2 },
         });
     }
-
-    let avg_total_w = spine_total_w.iter().sum::<f64>() / spine_total_w.len().max(1) as f64;
-    let clear_width_m = (avg_total_w - 2.0 * cheek_w).max(0.5);
-
-    let mut run = StairwayRun {
-        id,
-        switchback_corridor_idx,
-        standalone_corridor_idx,
-        paving_corridor_idx,
-        flank_side,
-        spine_2d,
-        spine_s,
-        spine_total_w,
-        total_length_m: total_len,
-        total_rise_m: total_rise,
-        clear_width_m,
-        cheek_width_m: cheek_w,
-        cheek_proud_m: cheek_proud,
-        landings,
-        flights,
-        step_count,
-        handrails: Vec::new(),
-        footprint_polygon: Vec::new(),
-        clear_polygon: Vec::new(),
-        flank_clip_polygon,
-        centerline_3d: Vec::new(),
-    };
 
     // Build exact 2D footprint (including cheek-walls) and clear-walk polygons.
     let mut left_out: Vec<P2> = Vec::with_capacity(run.spine_2d.len());

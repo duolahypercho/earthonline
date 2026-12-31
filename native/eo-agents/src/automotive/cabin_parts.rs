@@ -69,6 +69,26 @@ fn root(p: &mut [u32], mut a: u32) -> u32 {
     a
 }
 
+/// Keep only whole pieces of trim inside a selection. A strip that only
+/// passes near a dial must keep its original finish, including the end
+/// inside the dial's radius. Disconnected pieces can share a material.
+pub(crate) fn whole_trim(body: &CookedBody, selected: impl Fn(&crate::AgentVertex) -> bool) -> Vec<usize> {
+    let outside = body.vertices.len() as u32;
+    let mut groups: Vec<u32> = body.vertices.iter().enumerate()
+        .map(|(i, v)| if selected(v) { i as u32 } else { outside })
+        .chain([outside]).collect();
+    for face in body.opaque.chunks_exact(3).chain(body.glass.chunks_exact(3)) {
+        let mut a = root(&mut groups, face[0]);
+        for &i in &face[1..] {
+            let b = root(&mut groups, i);
+            // The outside sentinel is the largest index and stays a root.
+            groups[a.min(b) as usize] = a.max(b);
+            a = a.max(b);
+        }
+    }
+    (0..body.vertices.len()).filter(|&i| root(&mut groups, i as u32) != outside).collect()
+}
+
 /// A body whose cabin names no floor or headliner: its one dark material, by index.
 fn dash_of(body: &CookedBody) -> Option<usize> {
     let named = |p: &str| body.material_names.iter().any(|n| super::blender_slot(n).0 == p);
@@ -83,12 +103,15 @@ pub(crate) fn one_material(body: &CookedBody) -> bool {
 }
 
 /// Split body `id`'s one-material cabin in place. A body that already names a floor or a
-/// headliner is left as it is.
-pub(crate) fn split(id: &str, body: &mut CookedBody) {
+/// headliner is left as it is. Return the source vertex of each appended
+/// seam vertex in order, so both sides of the seam deform together.
+pub(crate) fn split(id: &str, body: &mut CookedBody) -> Vec<u32> {
     let Some(dash) = dash_of(body) else {
-        return;
+        return vec![];
     };
-    let tris: Vec<[u32; 3]> = body.opaque.chunks_exact(3).filter(|t| body.vertices[t[0] as usize].tag & 0xffff == dash as u32).map(|t| [t[0], t[1], t[2]]).collect();
+    let (offsets, tris): (Vec<_>, Vec<_>) = body.opaque.chunks_exact(3).enumerate()
+        .filter(|(_, t)| body.vertices[t[0] as usize].tag & 0xffff == dash as u32)
+        .map(|(n, t)| (3 * n, [t[0], t[1], t[2]])).unzip();
     // Weld by position: a piece is what hangs together.
     let mut at = HashMap::new();
     let mut weld = |i: u32| {
@@ -142,13 +165,14 @@ pub(crate) fn split(id: &str, body: &mut CookedBody) {
             part => part,
         }
     }).collect();
-    // A vertex has one material: a triangle that shares one with the dash stays dash.
+    // Leave the dashboard's vertices in place. Where two finishes meet,
+    // each side uses its own copy of the corner. Keep the original draw
+    // order and index ranges for the wear masks and the glass pass.
     let held: std::collections::HashSet<u32> = tris.iter().zip(&parts).filter(|p| *p.1 == Part::Dash).flat_map(|p| *p.0).collect();
     let mut made: Vec<(Part, u32)> = vec![];
-    for (t, &part) in tris.iter().zip(&parts) {
-        if t.iter().any(|i| held.contains(i)) {
-            continue;
-        }
+    let mut copies = HashMap::new();
+    let mut sources = Vec::new();
+    for ((t, offset), part) in tris.iter().zip(offsets).zip(parts) {
         let name = match part {
             Part::Dash => continue,
             Part::Seat if leather => "VehicleLeather",
@@ -169,9 +193,23 @@ pub(crate) fn split(id: &str, body: &mut CookedBody) {
             made.push((part, index));
             index
         });
-        for &i in t {
-            let tag = &mut body.vertices[i as usize].tag;
-            *tag = (*tag & !0xffff) | index;
+        for (&i, corner) in t.iter().zip(&mut body.opaque[offset..offset + 3]) {
+            let mut vertex = body.vertices[i as usize];
+            let current = vertex.tag & 0xffff;
+            if current == index {
+                continue;
+            }
+            vertex.tag = (vertex.tag & !0xffff) | index;
+            if current == dash as u32 && !held.contains(&i) {
+                body.vertices[i as usize] = vertex;
+            } else {
+                *corner = *copies.entry((i, index)).or_insert_with(|| {
+                    let next = body.vertices.len() as u32;
+                    body.vertices.push(vertex);
+                    sources.push(i);
+                    next
+                });
+            }
         }
     }
     // The leather trims' seat stripes are perforated hide, not the cloth slot's weave.
@@ -180,6 +218,7 @@ pub(crate) fn split(id: &str, body: &mut CookedBody) {
             *n = "VehicleSeatInsert@perforated-hide".into();
         }
     }
+    sources
 }
 
 /// Whether body `id` has finishes of its own in `car-trim.json`.
@@ -269,7 +308,7 @@ mod tests {
             crate::vehicles::cook_body_with(&glb, &crate::vehicles::LampColours::from_js(&js), false).unwrap()
         };
         let lods = [0, 1, 2].map(|l| Some(cook(&format!("fleet-v5/sedan-lod{l}.glb"))));
-        let out = commercial_paint("sedan", &lods);
+        let (out, _) = commercial_paint("sedan", &lods);
         let set = Bindings::default();
         let bound = |b: &CookedBody, i: usize| {
             let mut m = b.materials[i];
@@ -289,6 +328,69 @@ mod tests {
             }
         }
         assert_eq!(own_colours(&cook("studio-cars/sedanLuxe-lod0.glb")), vec![]);
+    }
+
+    #[test]
+    fn car_cabin_shared_edges_keep_each_faces_finish_and_corner_data() {
+        // One wall joins a carpet and a lining. Both sheets share vertices
+        // with the wall and with the other triangle of their own finish.
+        let vertices = [
+            [-0.6, 0., 0.], [0.6, 0., 0.], [-0.6, 1., 0.], [0.6, 1., 0.],
+            [-0.6, 0., -1.], [0.6, 0., -1.], [-0.6, 1., -1.], [0.6, 1., -1.],
+        ].into_iter().enumerate().map(|(i, pos)| crate::AgentVertex {
+            pos, uv: [i as u16, 65535], tag: 9 << 16, normal: [0, 127, 0, i as i8], ..Default::default()
+        }).collect::<Vec<_>>();
+        let corners = vec![0, 1, 2, 1, 3, 2, 0, 4, 1, 1, 4, 5, 2, 3, 6, 3, 7, 6];
+        let mut body = CookedBody {
+            vertices: vertices.clone(), opaque: corners.clone(),
+            materials: vec![Default::default()], material_names: vec![DASH.into()],
+            ..Default::default()
+        };
+        let seams = split("sedan", &mut body);
+        assert_eq!(body.opaque.len(), corners.len());
+        for (face, tri) in body.opaque.chunks_exact(3).enumerate() {
+            for (j, &i) in tri.iter().enumerate() {
+                let v = body.vertices[i as usize];
+                let name = &body.material_names[(v.tag & 0xffff) as usize];
+                assert_eq!(name, [DASH, "VehicleFloor", "VehicleHeadliner"][face / 2]);
+                let old = &vertices[corners[face * 3 + j] as usize];
+                let plain = crate::AgentVertex { tag: v.tag & !0xffff, ..v };
+                assert_eq!(bytemuck::bytes_of(&plain), bytemuck::bytes_of(old));
+            }
+        }
+        assert_eq!(body.vertices.len(), vertices.len() + 4);
+        assert_eq!(seams.len(), 4);
+        for (i, &src) in seams.iter().enumerate() {
+            assert_eq!(body.vertices[vertices.len() + i].pos, vertices[src as usize].pos);
+        }
+        let before = body.opaque.clone();
+        assert!(split("sedan", &mut body).is_empty());
+        assert_eq!(body.opaque, before);
+    }
+
+    #[test]
+    fn car_cabin_each_studio_hatch_triangle_keeps_one_finish() {
+        let js = crate::catalog::AgentsJs::load().unwrap();
+        let lamps = crate::vehicles::LampColours::from_js(&js);
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"),
+            "/../../public/assets/vehicles/studio-cars/compactHatch-lod0.glb")).unwrap();
+        let mut body = crate::vehicles::cook_body_opts(&bytes, &lamps, true, true).unwrap();
+        let original = body.clone();
+        let seams = split("compactHatch", &mut body);
+        assert!(!seams.is_empty());
+        assert_eq!(body.vertices.len(), original.vertices.len() + seams.len());
+        assert_eq!(body.opaque.len(), original.opaque.len());
+        assert_eq!(body.glass, original.glass);
+        for (tri, old) in body.opaque.chunks_exact(3).zip(original.opaque.chunks_exact(3)) {
+            let material = body.vertices[tri[0] as usize].tag & 0xffff;
+            for (&i, &j) in tri.iter().zip(old) {
+                let v = body.vertices[i as usize];
+                let src = original.vertices[j as usize];
+                assert_eq!(v.tag & 0xffff, material, "corners {old:?}");
+                let restored = crate::AgentVertex { tag: (v.tag & !0xffff) | (src.tag & 0xffff), ..v };
+                assert_eq!(bytemuck::bytes_of(&restored), bytemuck::bytes_of(&src));
+            }
+        }
     }
 
     #[test]

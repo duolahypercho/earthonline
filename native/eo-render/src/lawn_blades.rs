@@ -732,6 +732,15 @@ impl SkirtHeights {
     }
 }
 
+/// The streamed ground, regular paving and at-grade steps share a vertex
+/// buffer. Steps also count when the paving itself uses a plain material.
+#[derive(Clone, Copy)]
+pub struct LawnPaving<'a> {
+    pub ground: &'a [u32],
+    pub street: &'a [u32],
+    pub steps: &'a [u32],
+}
+
 /// Update `verts` heights/normals from streamed `ground_overlay` triangles (plus fine 0.25 m
 /// overlay height/grass slots under `--lawn-photoreal`) and set `mask` / `wall_mask` bits from
 /// streamed `Street` paving triangles.
@@ -756,6 +765,7 @@ fn apply_street_pack_into(
     verts: &[Vertex],
     ground_indices: &[u32],
     street_indices: &[u32],
+    stair_indices: &[u32],
 ) -> StreetPackDirty {
     let mut dirty_verts: HashSet<u32> = HashSet::new();
     let mut dirty_mask: HashSet<u32> = HashSet::new();
@@ -1278,7 +1288,9 @@ fn apply_street_pack_into(
     let flush_margin_sq = 0.004f32 * 0.004f32;
     let wall_margin_sq = 0.025f32 * 0.025f32;
     let wall_scale = mask_side / LB_WALL_SIDE;
-    for tri in street_indices.chunks_exact(3) {
+    for (tri, is_step) in street_indices.chunks_exact(3).map(|tri| (tri, false))
+        .chain(stair_indices.chunks_exact(3).map(|tri| (tri, true)))
+    {
         let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
         if ia >= verts.len() || ib >= verts.len() || ic >= verts.len() {
             continue;
@@ -1347,6 +1359,16 @@ fn apply_street_pack_into(
                         let px = cx_world + (mx as f32 + 0.5) * mask_step;
                         let dist_sq = paving_distance_sq(px, pz, a, b, c, reach);
                         if dist_sq > max_margin_sq {
+                            continue;
+                        }
+                        // The terrain lattice can be above or below an actual step.
+                        // Keep just its at-grade walking face free of blades. Leave
+                        // the bank and the classification of walls beside it alone.
+                        if is_step {
+                            if !already_masked && dist_sq == 0. {
+                                chunk_mask[word_idx] |= bit_mask;
+                                mask_changed = true;
+                            }
                             continue;
                         }
                         let vx = (mx / m_to_v).min(CHUNK_SIDE - 1);
@@ -2262,6 +2284,17 @@ impl LawnBladesData {
         ground_indices: &[u32],
         street_indices: &[u32],
     ) -> (Vec<u32>, Vec<u32>) {
+        let paving = LawnPaving { ground: ground_indices, street: street_indices, steps: &[] };
+        self.apply_street_paving_cpu(pack_min, pack_max, verts, paving)
+    }
+
+    pub fn apply_street_paving_cpu(
+        &mut self,
+        pack_min: [f32; 3],
+        pack_max: [f32; 3],
+        verts: &[Vertex],
+        paving: LawnPaving<'_>,
+    ) -> (Vec<u32>, Vec<u32>) {
         let dirty = apply_street_pack_into(
             self.origin_x,
             self.origin_z,
@@ -2280,8 +2313,9 @@ impl LawnBladesData {
             pack_min,
             pack_max,
             verts,
-            ground_indices,
-            street_indices,
+            paving.ground,
+            paving.street,
+            paving.steps,
         );
         (dirty.verts, dirty.mask)
     }
@@ -2574,8 +2608,7 @@ impl LawnRaster {
         pack_min: [f32; 3],
         pack_max: [f32; 3],
         verts: &[Vertex],
-        ground_indices: &[u32],
-        street_indices: &[u32],
+        paving: LawnPaving<'_>,
     ) -> StreetPackDirty {
         let mut st = self.state.lock().unwrap();
         let LawnMutableState {
@@ -2604,8 +2637,9 @@ impl LawnRaster {
             pack_min,
             pack_max,
             verts,
-            ground_indices,
-            street_indices,
+            paving.ground,
+            paving.street,
+            paving.steps,
         )
     }
 
@@ -3129,11 +3163,10 @@ impl LawnBladesGpu {
         pack_min: [f32; 3],
         pack_max: [f32; 3],
         verts: &[Vertex],
-        ground_indices: &[u32],
-        street_indices: &[u32],
+        paving: LawnPaving<'_>,
     ) {
         if self.raster.overlaps(pack_min, pack_max) {
-            let dirty = self.raster.prepare(pack_min, pack_max, verts, ground_indices, street_indices);
+            let dirty = self.raster.prepare(pack_min, pack_max, verts, paving);
             self.publish_street_pack(queue, dirty);
         }
     }
@@ -3749,7 +3782,7 @@ mod tests {
                 apply_street_pack_into(
                     x, z, 64.0, 2.0, 1, 1, &[0], &mut [LbVert { y: 0.0, packed: 0 }; CHUNK_VERTS], &mut mask,
                     &mut walls, &mut [], &mut vec![], side, photoreal, [x, 0.0, z], [x + 64.0, 1.0, z + 64.0],
-                    &verts, &[], &[0, 1, 2],
+                    &verts, &[], &[0, 1, 2], &[],
                 );
                 for mz in 0..side {
                     for mx in 0..side {
@@ -3813,7 +3846,7 @@ mod tests {
         let dirty = apply_street_pack_into(
             0., 0., 64., 2., 1, 1, &[0], &mut [LbVert { y: 20., packed: 0 }; CHUNK_VERTS],
             &mut vec![0; side * side / 32], &mut [0; LB_WALL_WORDS], &mut slots, &mut data,
-            side, true, [-5., 20., 2.], [65., 21., 61.], &verts, &[0, 1, 2], &[],
+            side, true, [-5., 20., 2.], [65., 21., 61.], &verts, &[0, 1, 2], &[], &[],
         );
         assert_eq!(dirty.ov_data_slots, [0]);
         for oz in 0..LB_OV_SIDE {
@@ -3823,6 +3856,50 @@ mod tests {
                 let expected = point_in_or_near_tri_2d(px, pz, points[0], points[1], points[2], 0.08 * 0.08);
                 assert_eq!(read_ov_u16(&data, slots[0], ox, oz) & 1 != 0, expected, "overlay at {ox},{oz}");
             }
+        }
+    }
+
+    #[test]
+    fn streamed_steps_stay_clear_when_a_bank_overlaps_their_edge() {
+        let side = LB_PHOTOREAL_MASK_SIDE;
+        let mut data = LawnBladesData {
+            origin_x: 0., origin_z: 0., chunk_m: 64., step_m: 2., grid_w: 1, grid_h: 1, grid: vec![0],
+            verts: vec![LbVert { y: 20., packed: 0 }; CHUNK_VERTS], mask_side: side,
+            mask: vec![0; side * side / 32], wall_mask: vec![0; LB_WALL_WORDS],
+            ov_slots: vec![0], ov_data: vec![0; LB_OV_SLOT_WORDS], trees: vec![], chunk_count: 1,
+        };
+        data.ov_data[0] = 20_f32.to_bits();
+        for oz in 0..4 {
+            for ox in 0..6 {
+                write_ov_u16(&mut data.ov_data, 0, ox, oz, pack_ov_cell(true, true, 20.25, 20.));
+            }
+        }
+        // The same buried paving extends beyond the step on the right.
+        let v = [[0.,20.,0.], [1.,20.,0.], [1.,20.,1.], [0.,20.,1.], [1.5,20.,0.], [1.5,20.,1.]]
+            .map(|pos| Vertex { pos, normal: 0, color: 0 });
+        let regular = [0,1,2, 2,3,0, 1,4,5, 5,2,1];
+        let paving = LawnPaving { ground: &[], street: &regular, steps: &regular[..6] };
+        let apply = |data: &mut LawnBladesData| {
+            data.apply_street_paving_cpu([0.,20.,0.], [1.5,20.,1.], &v, paving)
+        };
+        let (_, dirty) = apply(&mut data);
+        assert_eq!(dirty, [0]);
+        for row in 0..8 {
+            assert_eq!(data.mask[row * side / 32], 0xff, "bank at row {row}");
+        }
+        assert_eq!(data.mask[8 * side / 32], 0);
+        assert!(data.wall_mask.iter().all(|&w| w == 0));
+        assert!(apply(&mut data).1.is_empty());
+        // The terrain lattice also spans drops greater than one step.
+        for y in [17., 23.] {
+            data.mask.fill(0);
+            data.ov_slots.fill(u32::MAX);
+            data.verts.fill(LbVert { y, packed: 0 });
+            assert_eq!(apply(&mut data).1, [0]);
+            for row in 0..8 {
+                assert_eq!(data.mask[row * side / 32], 0xff);
+            }
+            assert!(data.wall_mask.iter().all(|&w| w == 0));
         }
     }
 
@@ -3839,7 +3916,7 @@ mod tests {
         apply_street_pack_into(
             0., 0., 64., 2., 1, 1, &[0], &mut [LbVert { y: 20., packed: 0 }; CHUNK_VERTS],
             &mut mask, &mut [0; LB_WALL_WORDS], &mut [0], &mut data,
-            side, true, [0., 20., 0.], [4., 20., 4.], &verts, &[], &[0, 1, 2],
+            side, true, [0., 20., 0.], [4., 20., 4.], &verts, &[], &[0, 1, 2], &[],
         );
         assert_eq!(mask[0] & 0xff, 0b0011_0011);
         assert_eq!(mask[side / 32] & 0xff, 0b0011_0011);

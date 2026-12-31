@@ -25,11 +25,9 @@ flaky      eo-server  test:integration  network::loss_reorder_and_duplicates_los
 # Time limits the shared runner misses on some runs and meets on others
 # (the owner's choice, 2026-12-09): each may pass, or fail with its limit's
 # message, the text after the test name; any other failure fails the run.
-# Local runs still hold them to the limit. In the pull request runs on
-# 2026-12-09 the Lombard tile took 1015.6-2563 ms against 1000 ms (failed 4
-# of 6), a sea grid 41.8 ms against 40 ms, and a wave plan 3.35 ms against
-# 2 ms; each also passed in other runs.
-timing     eo-street  test:integration  switchback_streets::real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end  ms (>= 1000 ms budget)
+# Local runs still hold them to the limit. In pull request runs on
+# 2026-12-09 a sea grid took 41.8 ms against 40 ms and a wave plan took
+# 3.35 ms against 2 ms. Each also passed in other runs.
 timing     eo-water   test:integration  sea::a_grid_is_cheap_enough_to_build_several_times_a_second  ms a grid
 timing     eo-water   test:integration  waves::plan_build_is_cheap  a plan takes
 
@@ -276,6 +274,7 @@ needs-gpu  eo-render  test:integration  people_hero::phase1_gpu_strands_probe_an
 needs-gpu  eo-render  test:integration  people_hero::phase2_16_heroes_decoupled_hd_layers_and_38_grooms_on_metal
 needs-gpu  eo-render  test:integration  people_hero::zero_cost_bypass_when_hero_features_off
 needs-gpu  eo-render  test:integration  photo_finish::the_photo_pass_is_the_cpu_camera_and_off_is_the_old_pass
+needs-gpu  eo-render  test:integration  posed_page_cull::people_page_lists_require_virtual_shadow_views
 needs-gpu  eo-render  test:integration  probe_counts::a_capture_s_crowded_first_face_is_drawn_to_its_own_count
 needs-gpu  eo-render  test:integration  probe_grid::a_recapture_fades_in_with_no_step_between_frames
 needs-gpu  eo-render  test:integration  probe_grid::the_grid_captures_one_face_a_frame_in_the_single_probes_place_settles_and_holds

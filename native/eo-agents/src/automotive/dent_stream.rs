@@ -427,10 +427,21 @@ fn midpoint(a: &crate::AgentVertex, b: &crate::AgentVertex, uv0_words: bool) -> 
 
 /// A cooked body's stream: the `strongest` words of each vertex of its GLB's primitives (a
 /// part the cook adds after them is in no cage file: `point_words`).
-pub fn body_words(cage: &Cage, prims: &[[u32; 4]]) -> Result<Vec<[u32; DENT_WEIGHTS]>> {
+/// A fitted plate follows the bumper at its mounted position. Reuse the
+/// cook's interpolation for new positions and preserve all authored
+/// weights on the rest of the body, including the rigid wheels.
+pub fn body_words(cage: &Cage, prims: &crate::vehicles::CookedPrimitives) -> Result<Vec<[u32; DENT_WEIGHTS]>> {
     let map = cook_to_cage(prims, &cage.primitives)?;
     ensure!(map.iter().all(|&v| (v as usize) < cage.vertices()), "a cooked vertex past the cage's {}", cage.vertices());
-    Ok(map.iter().map(|&v| strongest(cage, v as usize)).collect())
+    let mut words: Vec<_> = map.iter().map(|&v| strongest(cage, v as usize)).collect();
+    for &(i, position) in &prims.mounted {
+        ensure!(i < words.len(), "mount outside the cooked vertex table");
+        if words[i] != [0; DENT_WEIGHTS] {
+            words[i] = point_words(&cage.points, position.into());
+            ensure!(words[i].iter().map(|w| w >> 16).sum::<u32>() == FULL, "incomplete mount weights at vertex {i}");
+        }
+    }
+    Ok(words)
 }
 
 /// A coarser level's words, from the finest level's (`words`, one a vertex of `finest`). Where
@@ -720,6 +731,30 @@ mod tests {
         assert_eq!(cook_to_cage(&prims, &cage_prims).unwrap(), vec![9, 0, 1, 2, 3, 4]);
         assert!(cook_to_cage(&[[7, 0, 0, 1]], &cage_prims).is_err(), "a primitive the cage lacks");
         assert!(cook_to_cage(&[[5, 0, 0, 2]], &cage_prims).is_err(), "a count that differs");
+    }
+
+    #[test]
+    fn mounted_corners_follow_the_new_location_without_moving_other_vertices() {
+        // Cook the two primitives in reverse order. Only the first
+        // drawn corner moves. The second remains rigid at the same point.
+        let mut source = vec![0; 24];
+        source[0] = FULL << 16 | 1;
+        source[8] = FULL << 16 | 2;
+        let mut cage = cage_of(10, source, vec![[0, 0, 1], [1, 0, 2]]);
+        for (i, p) in cage.points.iter_mut().enumerate() {
+            *p = [i as f32, 0., 0.];
+        }
+        let mut prims = crate::vehicles::CookedPrimitives::default();
+        prims.push([1, 0, 0, 2]);
+        prims.push([0, 0, 2, 1]);
+        let file = body_words(&cage, &prims).unwrap();
+        assert_eq!(file, [[FULL << 16 | 2, 0, 0, 0], [0; 4], [FULL << 16 | 1, 0, 0, 0]]);
+        prims.mounted.extend([(0, cage.points[6]), (1, cage.points[6])]);
+        let mounted = body_words(&cage, &prims).unwrap();
+        assert_eq!(mounted[0], [FULL << 16 | 6, 0, 0, 0]);
+        assert_eq!(mounted[1..], file[1..]);
+        prims.mounted.push((file.len(), cage.points[4]));
+        assert!(body_words(&cage, &prims).is_err());
     }
 
     /// A level from a file of its own (another caliper, another seal) is still dented.

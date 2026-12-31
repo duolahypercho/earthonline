@@ -14,6 +14,25 @@ sys.modules[spec.name] = ci
 spec.loader.exec_module(ci)
 
 
+class GpuExpectation(unittest.TestCase):
+    def test_adapter_is_the_only_accepted_failure(self):
+        binary = ci.Binary("eo-test", "lib", "unused", Path.cwd(), "0.0.1")
+        entry = ci.Expect("needs-gpu", binary.package, binary.target, "mirror", 1)
+        for status, output, accepted in [
+            ("failed", "no GPU adapter", True),
+            ("failed", "a mirror leaked outside its frame", False),
+            ("ok", "", False),
+            ("ignored", "", False),
+        ]:
+            with self.subTest(status=status, output=output):
+                result = ci.Result(binary, entry.test, status, output=output)
+                run = ci.Run(binary, 0.0, int(status == "failed"), [result], suite_seen=True)
+                problems, _, counts = ci.check([run], [entry], {entry.key}, [])
+                self.assertEqual(not problems, accepted)
+                if status == "ignored":
+                    self.assertEqual(counts["unexpected"], 1)
+
+
 class CityProcess(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

@@ -1215,18 +1215,14 @@ mod tests {
         assert!((walk_s(0.6) - 0.6 / WALK_MPS).abs() < 1e-9 && walk_s(4.0) < 1.6);
     }
 
-    /// The openings' switch is the process's: the tests that walk up to a car take turns.
-    static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     /// (`--car-openings`) A sedan and a van: in from the passenger's side across the seats, and out
     /// across them again when something stands against the driver's door. The hand takes the
     /// handle within 3 cm on both sides.
     #[test]
     fn either_side_in_and_out_with_the_hand_on_the_handle() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let _doors = crate::drive_switches::test_openings(true);
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
-        openings::set_on(true);
         assert_new(&lib, "sedan", "fleet-v5/");
         assert_new(&lib, "deliveryVan", "studio-cars/");
         for model in [VehicleModel::Sedan, VehicleModel::DeliveryVan] {
@@ -1279,7 +1275,6 @@ mod tests {
             assert_eq!(player.mode, Mode::OnFoot);
             assert!(player.character.feet().x < -0.8, "{model:?} {}", player.character.feet());
         }
-        openings::set_on(false);
     }
 
     fn moved_most(most: f32, moved: &[Vec3]) -> f32 {
@@ -1291,9 +1286,8 @@ mod tests {
     #[test]
     fn contacts_and_timing_measured() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let _doors = crate::drive_switches::test_openings(true);
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
-        openings::set_on(true);
         assert_new(&lib, "sedan", "fleet-v5/");
         assert_new(&lib, "deliveryVan", "studio-cars/");
         let rig = lib.player_live_rig.as_ref().unwrap();
@@ -1484,13 +1478,12 @@ mod tests {
             }
         }
         assert!(through.is_empty(), "{through:#?}");
-        openings::set_on(false);
     }
 
     /// A second F (or a move key) before the first foot is in runs the get-in back to the mark.
     #[test]
     fn a_get_in_is_given_up_until_the_first_foot_is_in() {
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let _doors = crate::drive_switches::test_openings(false);
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         for (after, gives_up) in [(0.3, true), (0.7, false)] {
@@ -1516,7 +1509,7 @@ mod tests {
 
     #[test]
     fn entry_from_the_passenger_side_walks_around_each_playable_car() {
-        let _turn = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        let _doors = crate::drive_switches::test_openings(false);
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
         assert_new(&lib, "sedan", "fleet-v5/");

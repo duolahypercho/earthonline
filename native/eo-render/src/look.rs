@@ -51,6 +51,13 @@ pub const Q_AO: u32 = 10;
 pub const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const AO_Z_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const VIEW_STRIDE: u64 = 256;
+
+/// The three cascades are always present. Only a virtual shadow layout
+/// reserves the additional matrices that the per-page draws read.
+pub(crate) const fn shadow_view_bytes(virtual_maps: bool) -> u64 {
+    VIEW_STRIDE * (CASCADES as u64 + if virtual_maps { crate::virtual_shadow::VIEW_COUNT } else { 0 })
+}
+
 /// Counter words: commands per cascade [0..3), triangles per cascade [3..6),
 /// pad, then per cascade the bounded lists' guards (bounds.rs): the ring
 /// [8..11), the wide [11..14), pad.
@@ -7127,7 +7134,7 @@ impl LookGpu {
         let uni = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let look_buf = buffer("look", std::mem::size_of::<LookUniform>() as u64, crate::light_samples::sample_usage(uni));
         let cull_buf = buffer("shadow-cull", std::mem::size_of::<ShadowCullParams>() as u64, uni);
-        let view_buf = buffer("shadow-views", VIEW_STRIDE * (CASCADES as u64 + if shader_features().virtual_shadow_maps { crate::virtual_shadow::VIEW_COUNT } else { 0 }), uni);
+        let view_buf = buffer("shadow-views", shadow_view_bytes(shader_features().virtual_shadow_maps), uni);
         let n = init.object_count.max(1) as u64;
         let draws_bytes = n * CASCADES as u64 * crate::DRAW_ARGS_BYTES;
         let shadow_draws = buffer("shadow-draws", draws_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST); // COPY_DST: the count emulation and the bounded draws zero it

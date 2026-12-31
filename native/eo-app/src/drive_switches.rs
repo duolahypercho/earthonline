@@ -54,6 +54,29 @@ pub(crate) fn launch(raw: &[String]) {
     }
 }
 
+/// A boarding fixture owns the same lock as a launch. Parsing arguments in
+/// another test must not switch doors in the middle of an approach or exit.
+#[cfg(test)]
+pub(crate) fn test_openings(enabled: bool) -> impl Drop {
+    use eo_agents::occupants::openings;
+
+    struct Doors {
+        _launch: std::sync::MutexGuard<'static, [bool; SWITCHES.len()]>,
+        previous: bool,
+    }
+
+    impl Drop for Doors {
+        fn drop(&mut self) {
+            openings::set_on(self.previous);
+        }
+    }
+
+    let launch = LAUNCHED.lock().unwrap_or_else(|err| err.into_inner());
+    let guard = Doors { _launch: launch, previous: openings::on() };
+    openings::set_on(enabled);
+    guard
+}
+
 /// Once a frame: a changed live setting reaches its system.
 pub(crate) fn sync() {
     static SEEN: Mutex<Option<u64>> = Mutex::new(None);

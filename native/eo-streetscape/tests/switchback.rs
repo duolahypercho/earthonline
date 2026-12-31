@@ -738,6 +738,52 @@ fn assert_stairway_rulebook_invariants(
 }
 
 #[test]
+fn an_uphill_edge_clears_the_treads_without_moving_the_landing_heights() {
+    struct Crest {
+        ground: SlopedHillTerrain,
+        x: f64,
+        y: f64,
+    }
+    impl ElevationSampler for Crest {
+        fn sample_ground(&self, x: f64, z: f64) -> f64 {
+            self.ground.sample_ground(x, z)
+        }
+        fn paving_floor(&self, x: f64, z: f64) -> Option<f64> {
+            ((x - self.x).abs() < 0.1 && z > 0.1).then_some(self.y)
+        }
+    }
+    let rb = Rulebook::bundled("un-vienna-baseline").unwrap();
+    let mut net = make_network("rising-edge", "un-vienna-baseline");
+    net.ways.push(SourceWay::simple("steps", "Steps", "steps", vec![[0.0, 0.0], [48.0, 0.0]]));
+    let solve = |terrain: &dyn ElevationSampler| {
+        StreetscapeWorld::build_with_build_options(&net, &rb, terrain, StreetscapeBuildOptions {
+            switchback_streets: true,
+            ..Default::default()
+        }).unwrap()
+    };
+    let hill = SlopedHillTerrain { base_y: 10.0, grade_x: 0.20, grade_z: 0.0 };
+    let plain = solve(&hill);
+    let stairs = &plain.switchbacks.stairways[0];
+    let flight = &stairs.flights[0];
+    let step = &flight.steps[flight.steps.len() / 2];
+    let station = (step.s_riser + step.s_tread_end) * 0.5;
+    let (p, _, _, _) = stairs.sample_frame(station);
+    let crest = Crest { ground: hill, x: p[0], y: step.y_top + 0.5 * step.riser_h };
+    assert!(stairs.walk_y_at(station) < crest.y);
+    let fitted = solve(&crest);
+    let run = &fitted.switchbacks.stairways[0];
+    assert!(run.walk_y_at(station) >= crest.y);
+    assert_eq!(run.step_count, stairs.step_count);
+    assert_eq!(run.total_length_m, stairs.total_length_m);
+    assert_eq!(run.landings.len(), stairs.landings.len());
+    for (a, b) in run.landings.iter().zip(&stairs.landings) {
+        assert_eq!(a.elevation_y, b.elevation_y);
+        assert!(a.s_end - a.s_start >= b.s_end - b.s_start);
+    }
+    assert_stairway_rulebook_invariants(&fitted, &rb, "rising edge");
+}
+
+#[test]
 fn stepped_stairways_flights_landings_and_handrails_comply_across_all_four_worldwide_rulebooks() {
     let hill22 = SlopedHillTerrain { base_y: 55.0, grade_x: -0.22, grade_z: 0.0 };
     let hill30 = SlopedHillTerrain { base_y: 35.0, grade_x: -0.30, grade_z: 0.0 };

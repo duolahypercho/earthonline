@@ -354,6 +354,9 @@ pub struct Standards {
     /// Pedestrian push buttons (`ped-push-button-location`, CA MUTCD 4I.05): mounting height
     /// above the sidewalk (m).
     pub ped_button_height: f64,
+    /// Side setback and maximum distances to the crossing edge and kerb,
+    /// from CA MUTCD 4D.10 and 4I.05, in metres.
+    pub ped_signal_limits: [f64; 3],
     /// The push button's R10-3e(CA) sign over it (`ped-push-button-sign`): width, height (m).
     pub ped_button_sign: [f64; 2],
     /// Overhead Street Name signs' upper-case letter height (`street-name-sign-overhead-letter-height`), m.
@@ -407,6 +410,11 @@ impl Standards {
             },
             signal_arms: signals::ArmClass::table(ca)?,
             ped_button_height: ca.metric_key("ped-push-button-location", "heightApprox")?,
+            ped_signal_limits: [
+                ca.metric("signal-lateral-offset")?,
+                ca.metric_key("ped-push-button-location", "fromCrosswalkEdgeMax")?,
+                ca.metric_key("ped-push-button-location", "fromCurbFaceMax")?,
+            ],
             ped_button_sign: [ca.metric_key("ped-push-button-sign", "r10_3eWidth")?, ca.metric_key("ped-push-button-sign", "r10_3eHeight")?],
             overhead_name_cap: ca.metric_key("street-name-sign-overhead-letter-height", "upper")?,
             signal_bottom_min: ca.metric_key("signal-mounting-height-over-roadway", "min")?,

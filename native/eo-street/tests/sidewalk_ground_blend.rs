@@ -128,7 +128,7 @@ fn push_quad(m: &mut TileMesh, layer: Layer, pts: [[f64; 3]; 4]) {
     m.layers.push(layer);
 }
 
-fn tri_height(m: &TileMesh, t: usize, x: f64, z: f64) -> Option<f64> {
+pub(super) fn tri_height(m: &TileMesh, t: usize, x: f64, z: f64) -> Option<f64> {
     let [a, b, c] = [m.indices[3 * t], m.indices[3 * t + 1], m.indices[3 * t + 2]]
         .map(|i| m.positions[i as usize]);
     let (ax, az, bx, bz, cx, cz) = (

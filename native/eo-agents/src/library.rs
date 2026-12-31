@@ -483,7 +483,7 @@ impl Builder {
                 let l = length;
                 ([-0.9, 0.0, -l / 2.0], [0.9, 1.5, l / 2.0])
             });
-        let lods = &*crate::automotive::commercial_paint(id, lods); // (car-paint.json car/paint/commercial)
+        let (lods, seams) = crate::automotive::commercial_paint(id, lods); // (car-paint.json car/paint/commercial)
         let boxed = box_body(min, max);
         let mut meshes = [NO_MESH; LODS];
         // One block of cage offsets serves every level (agents_dents.wgsl): their cages' points must agree.
@@ -510,7 +510,13 @@ impl Builder {
                 Ok(mut w) => {
                     // (a part the cook added is in no cage file)
                     let mut c = c.clone();
-                    w.extend(c.vertices[w.len().min(c.vertices.len())..].iter().map(|v| point_words(&cages[0].points, v.pos.into())));
+                    let original = c.vertices.len() - seams[k].len();
+                    w.extend(c.vertices[w.len().min(original)..original].iter().map(|v| point_words(&cages[0].points, v.pos.into())));
+                    // Copies must inherit the exact cage weights, including
+                    // any authored corrections at the seam.
+                    for &source in &seams[k] {
+                        w.push(w[source as usize]);
+                    }
                     // (not the far level: at its distance no part shows through)
                     let rows = if k < 2 { split_long(&mut c, &mut w, &cages[0].points, SPLIT_M) } else { vec![] };
                     if k == 0 {
@@ -940,6 +946,7 @@ fn cache_key(repo_root: &Path, js: &AgentsJs, people: &PeopleSource, motions: &M
     h.update(crate::car_paint::text()); // the commercial bodies
     h.update(include_bytes!("automotive/surface.rs"));
     h.update(include_bytes!("automotive/cabin_parts.rs"));
+    h.update(include_bytes!("cockpit.rs"));
     h.update(include_bytes!("../data/car-trim.json"));
     h.update(include_bytes!("automotive/records.rs"));
     h.update(include_bytes!("automotive/rebind.rs"));
