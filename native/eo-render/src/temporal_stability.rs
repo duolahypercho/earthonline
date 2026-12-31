@@ -277,6 +277,40 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     }
 
     #[test]
+    fn a_bevel_follows_the_projected_crease_from_either_side_on_gpu() {
+        let shader = crate::wgsl!("rt_composite.wgsl");
+        let start = shader.find("fn rc_strip_support(").unwrap();
+        let stop = shader.find("fn rc_edge_irradiance(").unwrap();
+        let src = shader[start..stop].to_owned() + r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let front = vec3f(0., 0., 1.);
+    let side = normalize(vec3f(4., 1., 0.));
+    let n = select(front, side, id.x == 1u);
+    let m = select(side, front, id.x == 1u);
+    let at = vec3f(.7, -.5, 2.);
+    let a = rc_crease(at, n, m, n, n, n);
+    let b = rc_crease(at, n, n, m, n, n);
+    let plain = rc_crease(at, n, n, n, n, n);
+    let offset = rc_strip_offset(0, 12, a.xy, true);
+    let delta = vec3f(.02, 0., .02);
+    results[2u * id.x] = vec4f(a.w, b.w, plain.w, length(a.xyz - b.xyz));
+    results[2u * id.x + 1u] = vec4f(vec2f(offset), abs(dot(a.xyz, at)),
+        rc_strip_weight(n, m, vec3f(0.)) + rc_strip_weight(n, n, delta));
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 2, 1) else {
+            eprintln!("No GPU adapter for the projected crease test");
+            return;
+        };
+        for row in rows {
+            assert_eq!(row[..6], [1., 1., 0., 0., -3., 12.]);
+            assert!(row[6] < 1e-5 && row[7] == 0., "{row:?}");
+        }
+    }
+
+    #[test]
     fn narrow_light_samples_cover_consecutive_rows_without_drift_on_gpu() {
         let shader = crate::wgsl!("rt_composite.wgsl");
         let start = shader.find("fn rc_strip_offset(").unwrap();

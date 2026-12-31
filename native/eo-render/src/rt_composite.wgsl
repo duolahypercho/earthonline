@@ -138,8 +138,25 @@ fn rc_strip_support(n: vec3f, l: vec3f, r: vec3f, u: vec3f, d: vec3f) -> vec2f {
     return 1. - smoothstep(vec2f(.65), vec2f(.95), same);
 }
 
-// Along a plane's projected contour the ray/normal dot product
-// is constant. Step along its major axis without crossing the bevel.
+// A single change of plane can also be a bevel, wider than the
+// six-pixel stencil on one side. The intersection of the two faces
+// projects to a line. Its plane through the eye is perpendicular to
+// both the view ray and the intersection. Reversing the faces flips
+// the sign but preserves the sampling direction.
+fn rc_crease(at: vec3f, n: vec3f, l: vec3f, r: vec3f, u: vec3f, d: vec3f) -> vec4f {
+    let x = select(l, r, dot(n, r) < dot(n, l));
+    let y = select(u, d, dot(n, d) < dot(n, u));
+    let other = select(x, y, dot(n, y) < dot(n, x));
+    let plane = other * dot(n, at) - n * dot(other, at);
+    let strip = rc_strip_support(n, l, r, u, d);
+    // A parallel neighbour supplies no tangent. Keep the original
+    // two-sided support in that case instead of smoothing a flat wall.
+    let valid = dot(plane, plane) > 1e-6;
+    let strength = select(max(strip.x, strip.y), 1. - smoothstep(.65, .95, dot(n, other)), valid);
+    return vec4f(select(n, plane, valid), strength);
+}
+
+// Step along the projected contour without crossing the bevel.
 fn rc_strip_offset(i: i32, j: i32, gradient: vec2f, vertical: bool) -> vec2i {
     let g = select(gradient.yx, gradient, vertical);
     let slope = clamp(-g.y / select(1., g.x, abs(g.x) > 1e-7), -1., 1.);
@@ -157,7 +174,7 @@ fn rc_strip_tap(i: i32, j: i32, gradient: vec2f, vertical: bool) -> vec2i {
 // Follow the face for up to the existing unresolved-ridge reach, but
 // keep the 12 mm plane tolerance of a resolved edge.
 fn rc_strip_weight(n: vec3f, other: vec3f, delta: vec3f) -> f32 {
-    let facing = smoothstep(.95, .99, dot(n, other));
+    let facing = smoothstep(.985, .99, dot(n, other));
     let plane = 1. - smoothstep(.006, .012, abs(dot(delta, n)));
     let dist = length(delta);
     return facing * plane * (1. - smoothstep(.15, .21, dist)) * exp(-dist / .12);
@@ -187,22 +204,29 @@ fn rc_edge_irradiance(p: vec2i, at: vec3f, n: vec3f, kind: f32, base: vec3f, int
     if (kind < .5 || kind >= RC_GLASS_ALPHA || any(p < vec2i(1)) || any(p >= fd - 1)) {
         return base;
     }
-    let support = rc_edge_support(n,
-        textureLoad(rc_gb_n, p - vec2i(1, 0), 0).xyz * 2. - 1.,
-        textureLoad(rc_gb_n, p + vec2i(1, 0), 0).xyz * 2. - 1.,
-        textureLoad(rc_gb_n, p - vec2i(0, 1), 0).xyz * 2. - 1.,
-        textureLoad(rc_gb_n, p + vec2i(0, 1), 0).xyz * 2. - 1.);
-    var strip = vec2f(0.);
-    // Check three half-resolution GI cells to either side. Only rooms
-    // use the wider search. Preserve the border and exterior resolve.
-    if (interior && all(p >= vec2i(6)) && all(p < fd - 6)) {
-        strip = rc_strip_support(n,
-            textureLoad(rc_gb_n, p - vec2i(6, 0), 0).xyz * 2. - 1.,
-            textureLoad(rc_gb_n, p + vec2i(6, 0), 0).xyz * 2. - 1.,
-            textureLoad(rc_gb_n, p - vec2i(0, 6), 0).xyz * 2. - 1.,
-            textureLoad(rc_gb_n, p + vec2i(0, 6), 0).xyz * 2. - 1.);
+    let left = textureLoad(rc_gb_n, p - vec2i(1, 0), 0).xyz * 2. - 1.;
+    let right = textureLoad(rc_gb_n, p + vec2i(1, 0), 0).xyz * 2. - 1.;
+    let up = textureLoad(rc_gb_n, p - vec2i(0, 1), 0).xyz * 2. - 1.;
+    let down = textureLoad(rc_gb_n, p + vec2i(0, 1), 0).xyz * 2. - 1.;
+    let support = rc_edge_support(n, left, right, up, down);
+    var narrow = 0.;
+    var tangent_plane = n;
+    // Steer from the stronger crease at one pixel or three GI cells.
+    // Only the receiving surface contributes light, using the existing
+    // depth, probe ownership and distance checks below.
+    if (interior) {
+        let dx = vec2i(6, 0);
+        let dy = vec2i(0, 6);
+        let l = textureLoad(rc_gb_n, max(p - dx, vec2i(0)), 0).xyz * 2. - 1.;
+        let r = textureLoad(rc_gb_n, min(p + dx, fd - 1), 0).xyz * 2. - 1.;
+        let u = textureLoad(rc_gb_n, max(p - dy, vec2i(0)), 0).xyz * 2. - 1.;
+        let d = textureLoad(rc_gb_n, min(p + dy, fd - 1), 0).xyz * 2. - 1.;
+        let outer = rc_crease(at, n, l, r, u, d);
+        let inner = rc_crease(at, n, left, right, up, down);
+        let crease = select(outer, inner, inner.w > outer.w);
+        tangent_plane = crease.xyz;
+        narrow = crease.w;
     }
-    let narrow = max(strip.x, strip.y);
     let hd = vec2i(rc_view.size.xy);
     let center = min(p / 2, hd - 1);
     // Probe keys describe the sample at 2*center. Only apply that key
@@ -214,7 +238,7 @@ fn rc_edge_irradiance(p: vec2i, at: vec3f, n: vec3f, kind: f32, base: vec3f, int
     // lp:edge isolated = rc_isolated_receiver(interior, owner.z, owned);
     let edge = max(support.x, narrow);
     if (!isolated && edge <= 0.) { return base; }
-    let gradient = vec2f(dot(n, look.inv_view_proj[0].xyz), -dot(n, look.inv_view_proj[1].xyz)) / vec2f(fd);
+    let gradient = vec2f(dot(tangent_plane, look.inv_view_proj[0].xyz), -dot(tangent_plane, look.inv_view_proj[1].xyz)) / vec2f(fd);
 
     // The usual two-cell radius can stay entirely inside a rejected
     // probe footprint. Expand only on a resolved plane. Strips and
@@ -229,7 +253,7 @@ fn rc_edge_irradiance(p: vec2i, at: vec3f, n: vec3f, kind: f32, base: vec3f, int
         for (var i = -width; i <= width; i++) {
             var q = center + stride * vec2i(i, j);
             if (narrow > 0.) {
-                q = center + rc_strip_tap(i, j, gradient, strip.x >= strip.y);
+                q = center + rc_strip_tap(i, j, gradient, abs(gradient.x) >= abs(gradient.y));
             }
             if (any(q < vec2i(0)) || any(q >= hd)) { continue; }
             let g = textureLoad(rc_gb_n, q * 2, 0);
