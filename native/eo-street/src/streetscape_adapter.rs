@@ -46,6 +46,9 @@ pub const TERRACE_GROUND_MARK: u32 = 0xa9;
 /// `VertexSemantics::flags` of the surfaces `eo-streetscape` solves on a grade-separated
 /// level (`level_id > 0`: bridges, viaducts, freeway ramps; `< 0`: tunnels).
 const GRADE_SEPARATED_FLAGS: u32 = sem_flags::ELEVATED | sem_flags::UNDERGROUND;
+const PAVING_LIFT_M: f64 = 0.022;
+const FIXED_ELEVATION: u32 =
+    GRADE_SEPARATED_FLAGS | sem_flags::STAIR_TREAD | sem_flags::STAIR_RISER | sem_flags::STAIR_LANDING;
 
 /// How far (m) over (or under) the drawn ground carpet an unflagged triangle along a
 /// grade-separated run must sit to be that run's (its kerbs, walks, walls) rather than the
@@ -566,14 +569,18 @@ struct DatumRun {
 
 impl<'a> StreetWorldSampler<'a> {
     fn for_tile(world: &'a StreetWorld, key: (i32, i32)) -> Self {
+        Self::for_tiles(world, key, key)
+    }
+
+    fn for_tiles(world: &'a StreetWorld, lo: (i32, i32), hi: (i32, i32)) -> Self {
         let mut spans = Vec::new();
         if world.o.structures.is_none() && world.o.landings.is_empty() {
-            return Self::with_datum_runs(world, spans, key);
+            return Self::with_datum_runs(world, spans, lo, hi);
         }
-        let tile_x0 = key.0 as f64 * crate::STREET_TILE_M - 60.0;
-        let tile_x1 = (key.0 + 1) as f64 * crate::STREET_TILE_M + 60.0;
-        let tile_z0 = key.1 as f64 * crate::STREET_TILE_M - 60.0;
-        let tile_z1 = (key.1 + 1) as f64 * crate::STREET_TILE_M + 60.0;
+        let tile_x0 = lo.0 as f64 * crate::STREET_TILE_M - 60.0;
+        let tile_x1 = (hi.0 + 1) as f64 * crate::STREET_TILE_M + 60.0;
+        let tile_z0 = lo.1 as f64 * crate::STREET_TILE_M - 60.0;
+        let tile_z1 = (hi.1 + 1) as f64 * crate::STREET_TILE_M + 60.0;
         let has_cuts = world.ground_cut.get().is_some();
         let near_cut_raw = |qx: f64, qz: f64| -> bool {
             if !has_cuts {
@@ -608,9 +615,9 @@ impl<'a> StreetWorldSampler<'a> {
                 .entry((ei, idx))
                 .or_insert_with(|| near_cut_raw(sx, sz))
         };
-        for dj in -1..=1 {
-            for di in -1..=1 {
-                let Some(refs) = world.tiles.get(&(key.0 + di, key.1 + dj)) else {
+        for j in lo.1 - 1..=hi.1 + 1 {
+            for i in lo.0 - 1..=hi.0 + 1 {
+                let Some(refs) = world.tiles.get(&(i, j)) else {
                     continue;
                 };
                 for &(ei, si) in &refs.spans {
@@ -681,25 +688,25 @@ impl<'a> StreetWorldSampler<'a> {
                 }
             }
         }
-        Self::with_datum_runs(world, spans, key)
+        Self::with_datum_runs(world, spans, lo, hi)
     }
 
     /// The sampler with its street datum field (`--streetscape-level-sections`): the
-    /// citywide topology's ground streets whose reach touches the tile's 60 m window.
-    fn with_datum_runs(world: &'a StreetWorld, spans: Vec<ApproachSpan>, key: (i32, i32)) -> Self {
+    /// citywide topology's ground streets whose reach touches the solve window.
+    fn with_datum_runs(world: &'a StreetWorld, spans: Vec<ApproachSpan>, lo: (i32, i32), hi: (i32, i32)) -> Self {
         let mut out = Self { world, spans, datum_runs: Vec::new(), datum_cells: HashMap::new() };
         if !crate::options::streetscape_level_sections() {
             return out;
         }
         let Some(global) = world.streetscape_global_grade_footprint() else { return out };
         let pad = 60.0 + DATUM_REACH_PAST_M;
-        let (x0, x1) = (key.0 as f64 * crate::STREET_TILE_M - pad, (key.0 + 1) as f64 * crate::STREET_TILE_M + pad);
-        let (z0, z1) = (key.1 as f64 * crate::STREET_TILE_M - pad, (key.1 + 1) as f64 * crate::STREET_TILE_M + pad);
+        let (x0, x1) = (lo.0 as f64 * crate::STREET_TILE_M - pad, (hi.0 + 1) as f64 * crate::STREET_TILE_M + pad);
+        let (z0, z1) = (lo.1 as f64 * crate::STREET_TILE_M - pad, (hi.1 + 1) as f64 * crate::STREET_TILE_M + pad);
         let mut seen: HashSet<usize> = HashSet::new();
         let cell = |v: f64| (v / DATUM_CELL_M).floor() as i32;
-        for dj in -1..=1 {
-            for di in -1..=1 {
-                let Some(idxs) = global.ground_by_tile.get(&(key.0 + di, key.1 + dj)) else { continue };
+        for j in lo.1 - 1..=hi.1 + 1 {
+            for i in lo.0 - 1..=hi.0 + 1 {
+                let Some(idxs) = global.ground_by_tile.get(&(i, j)) else { continue };
                 for &gi in idxs {
                     if !seen.insert(gi) {
                         continue;
@@ -760,6 +767,10 @@ impl<'a> StreetWorldSampler<'a> {
 }
 
 impl<'a> ElevationSampler for StreetWorldSampler<'a> {
+    fn paving_floor(&self, x: f64, z: f64) -> Option<f64> {
+        Some(self.world.carpet_y(x, z) + PAVING_LIFT_M)
+    }
+
     /// (`--streetscape-level-sections`) The ground where the streets reaching (x, z) run:
     /// each one's centreline ground at the point's station, blended by nearness; a street
     /// whose paving holds the point outweighs one only reaching it (past its paving its
@@ -2472,7 +2483,7 @@ impl StreetWorld {
             let raw = sw
                 .heights
                 .eval_sidewalk_y(p, best_q, best_d, walk_slope_cap_m, &sampler);
-            raw.max(self.carpet_y(p[0], p[1]) + 0.022)
+            raw.max(self.carpet_y(p[0], p[1]) + PAVING_LIFT_M)
         };
 
         // Emit a vertical concrete retaining/cheek wall quad clipped strictly to this tile.
@@ -3546,7 +3557,7 @@ impl StreetWorld {
             let raw = sw
                 .heights
                 .eval_sidewalk_y(p, best_q, best_d, walk_slope_cap_m, &sampler);
-            let solved = raw.max(self.carpet_y(p[0], p[1]) + 0.022);
+            let solved = raw.max(self.carpet_y(p[0], p[1]) + PAVING_LIFT_M);
             // Use S9's solved height for points outside this tile. At stacked streets choose
             // the sidewalk at the intended level, never the highest deck.
             walk_mesh.as_ref().and_then(|tile| {
@@ -6177,7 +6188,6 @@ impl StreetWorld {
                 net.lots.extend(access.lots);
             }
         }
-        let sampler = StreetWorldSampler::for_tile(self, key);
         // Canonical sorted way-ID order so even fallback tile-local builds never drift by scan order.
         net.ways.sort_by(|a, b| a.id.cmp(&b.id));
         // Ultra-fast O(N) zero-copy pre-check: on 99.9% of city tiles this returns `None`
@@ -6226,6 +6236,17 @@ impl StreetWorld {
             }
         }
         let has_stairway = sb_active && net.ways.iter().any(|w| w.stairway);
+        // A run may start beyond the current tile's halo. Every tile needs the
+        // street datum at both ends to compute the same risers and landings.
+        let (mut lo, mut hi) = (key, key);
+        let bounds = sb_aabb.into_iter().flat_map(|(min, max)| [min, max]);
+        let steps = net.ways.iter().filter(|w| w.stairway).flat_map(|w| w.points.iter().copied());
+        for [x, z] in bounds.chain(steps) {
+            let (i, j) = crate::tile_key(x, z);
+            lo = (lo.0.min(i), lo.1.min(j));
+            hi = (hi.0.max(i), hi.1.max(j));
+        }
+        let sampler = StreetWorldSampler::for_tiles(self, lo, hi);
         let opts = StreetscapeBuildOptions {
             paving_overlay: overlay,
             real_paving: self.real_paving_for_tile(key),
@@ -7064,7 +7085,9 @@ impl StreetWorld {
             }
             semantics[vi] = sem;
             let is_red = (sem.flags & sem_flags::RED_CURB) != 0;
-            let is_ground_lvl = (sem.flags & (sem_flags::ELEVATED | sem_flags::UNDERGROUND)) == 0;
+            // Treads and landings share a solved profile with risers, cheeks and rails.
+            // Moving a single corner to the terrain turns a level step into a ramp.
+            let is_ground_lvl = sem.flags & FIXED_ELEVATION == 0;
             let is_switchback_grass =
                 self.switchbacks_active() && sem.surface_kind == SurfaceKind::Grass as u8;
             if is_ground_lvl
@@ -7083,7 +7106,7 @@ impl StreetWorld {
                 } else if is_switchback_grass {
                     0.025
                 } else {
-                    0.022
+                    PAVING_LIFT_M
                 };
                 let floor = (self.carpet_y(p[0] as f64, p[2] as f64) + lift) as f32;
                 if positions[vi][1] < floor {
@@ -7330,33 +7353,28 @@ impl StreetWorld {
             best
         };
 
-        let push_hw_quad = |mesh: &mut TileMesh,
-                            q: [[f64; 3]; 4],
-                            n: [f32; 3],
-                            rgba: u32,
-                            layer: Layer,
-                            sk: SurfaceKind| {
+        // Hardware is an overlay. Flush iron shares a finish with handrails, never their collision role.
+        let push_hw_quad = |mesh: &mut TileMesh, q: [[f64; 3]; 4], n: [f32; 3], rgba: u32, finish: SurfaceKind| {
             let base = mesh.positions.len() as u32;
             for pt in &q {
                 mesh.positions.push([pt[0] as f32, pt[1] as f32, pt[2] as f32]);
                 mesh.normals.push(n);
                 mesh.colors.push(rgba);
-                mesh.kerb.push(if layer == Layer::Marking { 0.5 } else { -1.0 });
+                mesh.kerb.push(0.5);
                 mesh.semantics.push(VertexSemantics {
-                    surface_kind: sk as u8,
-                    material_id: sk as u8,
+                    surface_kind: SurfaceKind::Marking as u8,
+                    material_id: finish as u8,
                     lane_id: 0,
                     uv: [pt[0] as f32, pt[2] as f32],
                     wheel_path_coord: -2.0,
                     stop_line_dist_m: -1.0,
-                    gutter_dist_m: if layer == Layer::Marking { 0.5 } else { 0.0 },
+                    gutter_dist_m: 0.5,
                     wear_seed: seed,
                     flags: 0,
                 });
             }
             mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-            mesh.layers.push(layer);
-            mesh.layers.push(layer);
+            mesh.layers.extend_from_slice(&[Layer::Marking; 2]);
         };
 
         // 1. Class IV White Flexible Tubular Delineator Posts with Dual Silver Reflective Bands.
@@ -7414,7 +7432,6 @@ impl StreetWorld {
                     ],
                     side_n,
                     rubber_base,
-                    Layer::Marking,
                     SurfaceKind::Marking,
                 );
                 push_hw_quad(
@@ -7427,7 +7444,6 @@ impl StreetWorld {
                     ],
                     [mid_a.cos() as f32 * 0.5, 0.866, mid_a.sin() as f32 * 0.5],
                     rubber_top,
-                    Layer::Marking,
                     SurfaceKind::Marking,
                 );
                 // White shaft + dual silver reflective bands.
@@ -7443,7 +7459,6 @@ impl StreetWorld {
                             ],
                             side_n,
                             col,
-                            Layer::Marking,
                             SurfaceKind::Marking,
                         );
                     }
@@ -7528,7 +7543,6 @@ impl StreetWorld {
                     [p(r_outer, a0, 0.008), p(r_outer, a1, 0.008), p(r_mid, a1, 0.010), p(r_mid, a0, 0.010)],
                     [0.0, 1.0, 0.0],
                     iron_rim,
-                    Layer::Marking,
                     SurfaceKind::Handrail,
                 );
                 // Middle weathered iron annulus.
@@ -7537,7 +7551,6 @@ impl StreetWorld {
                     [p(r_mid, a0, 0.010), p(r_mid, a1, 0.010), p(r_inner, a1, 0.010), p(r_inner, a0, 0.010)],
                     [0.0, 1.0, 0.0],
                     iron_lid,
-                    Layer::Marking,
                     SurfaceKind::Handrail,
                 );
                 // Inner cast-iron pattern disc.
@@ -7549,7 +7562,7 @@ impl StreetWorld {
                     mesh.colors.push(if k % 2 == 0 { iron_ring } else { iron_lid });
                     mesh.kerb.push(-1.0);
                     mesh.semantics.push(VertexSemantics {
-                        surface_kind: SurfaceKind::Handrail as u8,
+                        surface_kind: SurfaceKind::Marking as u8,
                         material_id: SurfaceKind::Handrail as u8,
                         lane_id: 0,
                         uv: [tp[0] as f32, tp[2] as f32],
@@ -7657,11 +7670,11 @@ impl StreetWorld {
                 [p(u0, v0), p(u1, v0), p(u1, v1), p(u0, v1)]
             };
             // Cast-iron outer frame.
-            push_hw_quad(mesh, rect(-hl, hl, -hw, hw, 0.007), [0.0, 1.0, 0.0], iron_frame, Layer::Marking, SurfaceKind::Handrail);
+            push_hw_quad(mesh, rect(-hl, hl, -hw, hw, 0.007), [0.0, 1.0, 0.0], iron_frame, SurfaceKind::Handrail);
             // Dark recessed catch-basin cavity inside frame.
             let in_l = hl - 0.045;
             let in_w = hw - 0.045;
-            push_hw_quad(mesh, rect(-in_l, in_l, -in_w, in_w, 0.009), [0.0, 1.0, 0.0], cavity, Layer::Marking, SurfaceKind::Handrail);
+            push_hw_quad(mesh, rect(-in_l, in_l, -in_w, in_w, 0.009), [0.0, 1.0, 0.0], cavity, SurfaceKind::Handrail);
             // 5 longitudinal cast-iron slotted grate bars across the cavity.
             let n_bars = 5usize;
             for bi in 0..n_bars {
@@ -7673,7 +7686,6 @@ impl StreetWorld {
                     rect(-in_l, in_l, vc - bw, vc + bw, 0.011),
                     [0.0, 1.0, 0.0],
                     iron_bar,
-                    Layer::Marking,
                     SurfaceKind::Handrail,
                 );
             }
@@ -7978,7 +7990,7 @@ impl StreetWorld {
                 let is_ground_paving = matches!(
                     layer,
                     Layer::Carriageway | Layer::CurbTop | Layer::Sidewalk | Layer::Ramp | Layer::Marking
-                ) && (mesh.semantics[i0 as usize].flags & (sem_flags::ELEVATED | sem_flags::UNDERGROUND)) == 0;
+                ) && mesh.semantics[i0 as usize].flags & FIXED_ELEVATION == 0;
                 if !is_ground_paving {
                     new_indices.extend_from_slice(&[i0, i1, i2]);
                     new_layers.push(layer);
@@ -7987,7 +7999,7 @@ impl StreetWorld {
                 let p0 = mesh.positions[i0 as usize];
                 let p1 = mesh.positions[i1 as usize];
                 let p2 = mesh.positions[i2 as usize];
-                let lift = if layer == Layer::Marking { 0.035 } else { 0.022 };
+                let lift = if layer == Layer::Marking { 0.035 } else { PAVING_LIFT_M };
                 // Split an edge ONLY when > max_edge_m AND its midpoint actually dips below
                 // `carpet_y + lift` (pure function of the two edge endpoints -> 100% conformal,
                 // zero T-junctions, and ZERO extra vertices on flat/valley tiles!).

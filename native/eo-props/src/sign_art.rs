@@ -140,6 +140,10 @@ pub fn read_verified(root: &Path, man: &Manifest) -> Result<HashMap<String, Vec<
     Ok(out)
 }
 
+/// Extent of the clearance diamond from the centre of its atlas cell,
+/// in fractions of the cell's width and height.
+pub(crate) const CLEARANCE_DIAMOND_RADIUS: f64 = 0.48;
+
 /// The verified art: parsed layouts, the Overpass faces and the calibrations.
 pub struct SignArt {
     pub root: PathBuf,
@@ -889,8 +893,8 @@ impl SignArt {
         let cx = dx + dw * 0.5;
         let cy = dy + dh * 0.5;
         let diamond = |scale: f64| {
-            let rx = dw * 0.48 * scale;
-            let ry = dh * 0.48 * scale;
+            let rx = dw * CLEARANCE_DIAMOND_RADIUS * scale;
+            let ry = dh * CLEARANCE_DIAMOND_RADIUS * scale;
             let mut pb = PathBuilder::new();
             pb.move_to(cx as f32, (cy - ry) as f32);
             pb.line_to((cx + rx) as f32, cy as f32);

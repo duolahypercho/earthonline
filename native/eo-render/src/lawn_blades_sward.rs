@@ -1237,9 +1237,9 @@ impl SwardGpu {
     }
 
     /// Streamed street ground and paving into the overlapping chunks (lawn_blades.rs `apply_street_pack`).
-    pub fn apply_street_pack(&self, pack_min: [f32; 3], pack_max: [f32; 3], verts: &[Vertex], ground_indices: &[u32], street_indices: &[u32]) {
+    pub fn apply_street_pack(&self, pack_min: [f32; 3], pack_max: [f32; 3], verts: &[Vertex], paving: crate::lawn_blades::LawnPaving<'_>) {
         let Ok(mut st) = self.store.lock() else { return };
-        let (dv, dm) = st.data.apply_street_pack_cpu(pack_min, pack_max, verts, ground_indices, street_indices);
+        let (dv, dm) = st.data.apply_street_paving_cpu(pack_min, pack_max, verts, paving);
         st.dirty.extend(dv);
         st.dirty.extend(dm);
     }

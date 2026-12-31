@@ -3213,7 +3213,7 @@ impl PropsGpu {
                 if packed.is_some() { vec![[true; 2]; lib.meshes.len()] } else { lib.meshes.iter().map(|m| [m.count > 0, m.cut_count > 0]).collect() },
             ))
         });
-        let page_bounds = crate::props_page_cull::asked().then(|| crate::props_page_cull::model_bounds(lib)).flatten();
+        let page_bounds = crate::props_page_cull::for_shadow_views(&pi.shadow_views).then(|| crate::props_page_cull::model_bounds(lib)).flatten();
         let foliage = packed.map(|p| Population::new(d, p.stream));
         let material_rows = grove_arena.as_ref().map_or(&lib.materials, |g| &g.materials);
         let materials = init("prop-materials", bytemuck::cast_slice(material_rows), U::STORAGE);

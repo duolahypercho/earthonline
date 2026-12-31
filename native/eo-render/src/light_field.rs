@@ -130,7 +130,7 @@ fn lf_feed_sky(@builtin(global_invocation_id) gid: vec3<u32>) {{
 ", &text[from..to], crate::sky_visibility::read_source());
     // the helpers' record lines belong to the probe feed alone
     let pass: String = pass.lines().filter(|l| !l.trim_start().starts_with("// lf-proof:")).map(|l| format!("{l}\n")).collect();
-    crate::rt_scene::module_source(&pass)
+    crate::rt_scene::module_source_for(&pass, false)
 }
 
 fn compose(guard: bool) -> String {
@@ -144,7 +144,7 @@ fn compose(guard: bool) -> String {
         cache = cache.replace(call, "lrc_connected(world+normal*lf_receiver_start(),pos)");
     }
     let pass = format!("{cache}\n{}", crate::wgsl!("light_field.wgsl"));
-    crate::rt_scene::module_source(&pass)
+    crate::rt_scene::module_source_for(&pass, false)
 }
 
 struct State {

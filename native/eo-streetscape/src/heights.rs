@@ -36,6 +36,12 @@ pub(crate) const WALK_FADE_START: f64 = 0.80;
 /// Terrain elevation query trait (works with real SF `ElevationGrid` or worldwide synthetic terrain).
 pub trait ElevationSampler: Send + Sync {
     fn sample_ground(&self, x: f64, z: f64) -> f64;
+    /// Minimum paving elevation where a separate terrain mesh remains under the walk.
+    /// A bare elevation survey alone does not impose this constraint.
+    fn paving_floor(&self, _x: f64, _z: f64) -> Option<f64> {
+        None
+    }
+
     /// The ground a ground-level street's paving is laid from at (x, z): by default the
     /// ground there. A sampler may level it across the street (the ground where the
     /// street's centreline passes, blended between the streets reaching the point) so a
