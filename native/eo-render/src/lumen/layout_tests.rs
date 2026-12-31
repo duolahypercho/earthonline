@@ -122,7 +122,7 @@ const LAUNCHED: &[&str] = &[
     "--restir-final-visibility", "--restir-ordered-proposals", "--restir-split-direct", "--water-gi", "--rt-map-hold", "--rt-scene-match",
     "--probe-direction-jitter", "--probe-share-rest", "--reflect-read-only", "--hero-station-lamps", "--hero-bounce-light", "--hero-bounce-even",
     "--light-by-cause", "--bounce-by-ray", "--probe-spatial-filter", "--probe-direction-r2", "--car-rt-maps-sealed", "--one-light-cache",
-    "--open-windows", "--window-glass", "--tower-glass", "--reflected-city", "--facade-sun", "--room-people", "--window-habits",
+    "--open-windows", "--window-glass", "--tower-glass", "--reflected-city", "--facade-sun", "--window-habits",
     "--listed-lamps-once", "--wheel-blur", "--local-light-updates", "--smooth-doors", "--sea-near-fine",
 ];
 

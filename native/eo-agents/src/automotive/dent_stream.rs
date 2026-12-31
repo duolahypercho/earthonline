@@ -828,14 +828,9 @@ mod tests {
             models: vec![DentModel { model: 3, points: vec![[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]], wheels: [wheel, WheelSolid::default(), wheel, wheel], cuts: [0, 1] }],
             cuts: vec![[5, 9, 1 | 2 << 10, 3 << 20]],
         });
-        for (write, read, name) in [
-            (crate::library::write_cache as fn(&std::path::Path, &crate::library::Library) -> Result<()>, crate::library::read_cache as fn(&std::path::Path) -> Result<crate::library::Library>, "eoal"),
-            (crate::library::write_hum1_cache, crate::library::read_hum1_cache, "hum1"),
-        ] {
-            let p = dir.join(format!("dents.{name}"));
-            write(&p, &lib).unwrap();
-            assert_eq!(read(&p).unwrap().dents, lib.dents, "{name}");
-        }
+        let path = dir.join("dents.eoal");
+        crate::library::write_cache(&path, &lib).unwrap();
+        assert_eq!(crate::library::read_cache(&path).unwrap().dents, lib.dents);
         lib.dents = None;
         crate::library::write_cache(&plain, &lib).unwrap();
         assert_eq!(std::fs::read(&plain).unwrap(), before, "no dents, the cache's bytes as before");

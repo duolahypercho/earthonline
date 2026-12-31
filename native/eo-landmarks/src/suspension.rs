@@ -444,6 +444,8 @@ pub fn side_span_sag(main_sag: f64, main_span: f64, side_span: f64) -> f64 {
 }
 
 pub struct CableSpec {
+    /// The far beams' thickness over the cable's.
+    pub far_scale: f64,
     pub half_plane: f64,
     pub diameter: f64,
     pub colour: Rgb,
@@ -454,7 +456,7 @@ pub struct CableSpec {
 
 /// `mainCables` (step 12, farStep 60, farScale 2).
 pub fn main_cables(near: &mut MeshArrays, far: &mut MeshArrays, frame: &Frame, runs: &[Run], o: &CableSpec) {
-    let (step, far_step, far_scale) = (12.0, 60.0, 2.0);
+    let (step, far_step, far_scale) = (12.0, 60.0, o.far_scale);
     for s in [-o.half_plane, o.half_plane] {
         for r in runs {
             let one = [*r];

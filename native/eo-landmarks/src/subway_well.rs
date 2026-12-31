@@ -358,14 +358,14 @@ impl Well {
         for s in [MOUTH_M, self.s_top, self.s_foot, self.s_end - PLATE_M] {
             let q = self.at(s, x, self.flight_y(s));
             if let Some(a) = prev {
-                b.wall_over(a, q, 0.2, guard_m);
+                b.guard_over(a, q, 0.2, guard_m);
             }
             prev = Some(q);
         }
         let path = self.rail_path(GATE_M * 0.25);
         for w in path.windows(2) {
             let (a, c) = (w[0], w[1]);
-            b.wall_over([a[0], sy(a), a[1]], [c[0], sy(c), c[1]], 0.2, guard_m);
+            b.guard_over([a[0], sy(a), a[1]], [c[0], sy(c), c[1]], 0.2, guard_m);
         }
     }
 

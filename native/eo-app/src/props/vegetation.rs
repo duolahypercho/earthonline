@@ -1116,7 +1116,8 @@ pub fn instances(plants: &[Plant], out: &mut Vec<GpuPropInstance>, counts: &mut 
             yaw: p.yaw as f32,
             scale: p.scale,
             model: model_of(p.kind),
-            variant: (p.rank * 255.0) as u32 | if crown.is_some() {1<<30} else {0},
+            variant: (p.rank * 255.0) as u32 | if crown.is_some() {1<<30} else {0}
+                | if matches!(p.kind, Kind::Shrub(_)) && p.tip == eo_landmarks::headland::TIP_FAR_SCRUB { vm::FAR_SCRUB_BIT } else {0},
             // the alpha byte carries the grass tip word (eo_landmarks::vegetation::meadow_tip; 255 none).
             lamp: (pack_tint(p.tint) & 0x00ff_ffff) | ((p.tip as u32) << 24),
             slope: p.rank,

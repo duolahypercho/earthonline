@@ -78,6 +78,135 @@ fn iv_empty() -> IvEval {
     );
 }
 
+// (`--true-sources`) Which space a lamp and a surface are in: the sky-sealed volumes' own
+// boxes, no fades (interior_volumes.rs `lamp_shares_space`, its mirror).
+fn iv_sealed_holds(i: u32, p: vec3<f32>, m: f32) -> bool {
+    let idx = i + iv_nu(p.y);
+    let yb = lx_interiors[idx].y_bounds_flags;
+    if (p.y < yb.x - max(m, 0.05) || p.y > yb.y + m + 0.1 || (u32(max(yb.z, 0.0) + 0.5) & IV_SEAL_SKY) == 0u) {
+        return false;
+    }
+    let oe = lx_interiors[idx].origin_extent;
+    let ib = lx_interiors[idx].inv_basis;
+    let dp = p.xz - oe.xy;
+    let q = vec2<f32>(dot(dp, ib.xy), dot(dp, ib.zw));
+    return oe.z > 0.0 && oe.w > 0.0 && all(q >= vec2<f32>(-m)) && all(q <= oe.zw + vec2<f32>(m));
+}
+
+// Where a surface is: the air before it. A point of a wall stands on the edge of the rooms' boxes,
+// so rounding can put its pixels now in the room, now in the next one or outside, each with that
+// space's lamps.
+const IV_AIR_M: f32 = 0.1;
+fn iv_air(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return p + n * IV_AIR_M;
+}
+
+// the first sealed volume holding `p`, or -1
+fn iv_room_at(p: vec3<f32>) -> i32 {
+    let n = iv_count();
+    if (n == 0u || !iv_possible(p, look.lx[53], look.lx[54], look.lx[55], look.lx[56], look.lx[57], look.lx[58])) {
+        return -1;
+    }
+    for (var i = 0u; i < n; i = i + 1u) {
+        if (iv_sealed_holds(i, p, 0.05)) {
+            return i32(i);
+        }
+    }
+    return -1;
+}
+
+// Parts of one room mirror one reflection box (room_base.rs `rooms_of`).
+fn iv_same_room(i: u32, j: u32, y: f32) -> bool {
+    let a = i + iv_nu(y);
+    let b = j + iv_nu(y);
+    return all(lx_interiors[a].probe_box_min.xyz == lx_interiors[b].probe_box_min.xyz)
+        && all(lx_interiors[a].probe_box_max.xyz == lx_interiors[b].probe_box_max.xyz);
+}
+
+const IV_OPENINGS_BIT: u32 = 64u; // room_base.rs `IV_ROOM_BASE`: the spans are packed
+
+// Does the way from `a`, in volume `i`, to `b`, outside it, leave through a declared opening?
+// The side's span along it and the openings' heights, as room_base.rs packs them.
+fn iv_through_opening(i: u32, a: vec3<f32>, b: vec3<f32>) -> bool {
+    let idx = i + iv_nu(a.y);
+    let yb = lx_interiors[idx].y_bounds_flags;
+    if ((u32(max(yb.z, 0.0) + 0.5) & IV_OPENINGS_BIT) == 0u) {
+        return false;
+    }
+    let oe = lx_interiors[idx].origin_extent;
+    let ib = lx_interiors[idx].inv_basis;
+    let da = a.xz - oe.xy;
+    let db = b.xz - oe.xy;
+    let p = vec3<f32>(dot(da, ib.xy), a.y, dot(da, ib.zw));
+    let d = vec3<f32>(dot(db, ib.xy), b.y, dot(db, ib.zw)) - p;
+    let lo = vec3<f32>(0.0, yb.x, 0.0);
+    let hi = vec3<f32>(oe.z, yb.y, oe.w);
+    var t = vec3<f32>(2.0);
+    for (var k = 0; k < 3; k++) {
+        if (abs(d[k]) > 1e-6) { t[k] = (select(lo[k], hi[k], d[k] > 0.0) - p[k]) / d[k]; }
+    }
+    let out = min(t.x, min(t.y, t.z));
+    if (out > 1.0 || t.y <= min(t.x, t.z)) {
+        return false; // never leaves, or by the floor or the ceiling
+    }
+    // 0 front (z 0), 1 back, 2 left (x 0), 3 right
+    var side = select(2u, 3u, d.x > 0.0);
+    if (t.z < t.x) { side = select(0u, 1u, d.z > 0.0); }
+    let pr = lx_interiors[idx].portal_rect;
+    if ((u32(max(pr.z, 0.0) + 0.5) & (1u << side)) == 0u) {
+        return false;
+    }
+    let hit = p + d * max(out, 0.0);
+    let span = u32(lx_interiors[idx].haze_params[side]);
+    let tall = u32(lx_interiors[idx].probe_box_max.w);
+    var along = hit.x / oe.z;
+    if (side >= 2u) { along = hit.z / oe.w; }
+    let up = (hit.y - yb.x) / max(yb.y - yb.x, 0.01);
+    return along >= f32(span >> 12u) / 4095.0 && along <= f32(span & 4095u) / 4095.0
+        && up >= f32(tall >> 12u) / 4095.0 && up <= f32(tall & 4095u) / 4095.0;
+}
+
+// The volumes whose lamps light a surface at `p` in `room` with no opening between, a bit each
+// (at most 32, interior_volumes.rs `MAX_INTERIOR_VOLUMES`): the room, its other parts, what else holds `p`.
+fn iv_room_parts(room: i32, p: vec3<f32>) -> u32 {
+    if (room < 0) {
+        return 0u;
+    }
+    let r = u32(room);
+    var parts = 1u << r;
+    for (var i = 0u; i < iv_count(); i = i + 1u) {
+        if (i != r && (iv_same_room(r, i, p.y) || iv_sealed_holds(i, p, 0.05))) {
+            parts = parts | (1u << i);
+        }
+    }
+    return parts;
+}
+
+// A surface in a sealed room takes its room's lamps, and another's only through the openings.
+// Outside every room, a room's own fitting (`practical`) comes out through the openings only;
+// other lamps pass.
+// `parts` is `iv_room_parts(room, p)`, asked once a surface: a station hall of 30 boxes under 64
+// lamps read every box for every lamp of every pixel.
+fn iv_lamp_shares(room: i32, parts: u32, p: vec3<f32>, lamp: vec3<f32>, practical: bool) -> bool {
+    if (room < 0) {
+        if (!practical) { return true; }
+        let home = iv_room_at(lamp);
+        return home < 0 || iv_through_opening(u32(home), lamp, p);
+    }
+    var left = parts;
+    while (left != 0u) {
+        if (iv_sealed_holds(firstTrailingBit(left), lamp, 0.1)) {
+            return true;
+        }
+        left = left & (left - 1u);
+    }
+    if (!iv_through_opening(u32(room), p, lamp)) {
+        return false;
+    }
+    let home = iv_room_at(lamp);
+    return home < 0 || iv_through_opening(u32(home), lamp, p);
+}
+
 // Evaluate all active `lx_interiors` at `world` with lazy SSBO field loads (1 vec4 Y-cull
 // before XZ/payload reads) and early exit once a volume reaches full containment (`w >= 0.999`).
 // Zero storage reads when `iv_count() == 0u` (bit-identical outdoor `medium`).
@@ -212,7 +341,9 @@ fn iv_env_fallback(r: vec3<f32>, tint: vec3<f32>, base_irrad: f32) -> vec3<f32> 
     let floor_col = vec3<f32>(0.65, 0.63, 0.60) * 0.34;
     let wall_col = vec3<f32>(0.53, 0.52, 0.50) * 0.44;
     let ceil_col = vec3<f32>(0.96, 0.94, 0.90) * 0.70;
-    let t = select(vec3<f32>(1.0), tint, any(tint > vec3<f32>(1e-4)));
+    // (`--true-sources`) no tint is no light: these colours are a painted room, and a volume
+    // without its floor of light reflects only what its probes and rays find
+    let t = select(select(vec3<f32>(1.0), tint, any(tint > vec3<f32>(1e-4))), tint, TRUE_SOURCES);
     return mix(mix(floor_col, wall_col, up), ceil_col, ceil_hi) * t * base_irrad;
 }
 
@@ -226,6 +357,8 @@ fn iv_env_fallback_crisp(r: vec3<f32>, tint: vec3<f32>, base_irrad: f32) -> vec3
     let floor_col = vec3<f32>(0.56, 0.55, 0.53) * 0.24;
     let wall_col = vec3<f32>(0.46, 0.45, 0.44) * 0.36;
     let ceil_col = vec3<f32>(0.98, 0.96, 0.92) * (0.78 + 0.42 * overhead_band);
-    let t = select(vec3<f32>(1.0), tint, any(tint > vec3<f32>(1e-4)));
+    // (`--true-sources`) no tint is no light: these colours are a painted room, and a volume
+    // without its floor of light reflects only what its probes and rays find
+    let t = select(select(vec3<f32>(1.0), tint, any(tint > vec3<f32>(1e-4))), tint, TRUE_SOURCES);
     return mix(mix(floor_col, wall_col, up), ceil_col, ceil_hi) * t * base_irrad;
 }

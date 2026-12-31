@@ -108,11 +108,12 @@ fn {VERTEX}(
 @fragment
 fn {FRAGMENT}(in: SolidOut{index}) {{
     // A cut-out, or a record whose own maps can cut (`pbr_core`).
-    let holes = (materials[in.material].flags & {mask}u) != 0u || materials[in.material].emissive.w < 0.0;
+    let holes = (materials[in.material].flags & {mask}u) != 0u || materials[in.material].emissive.w < 0.0{panes};
     if ({test}holes) {{ discard; }}
 }}
 "#,
         mask = crate::authored::F_ALPHA_MASK,
+        panes = crate::room_base::pane_holes(),
     )
 }
 

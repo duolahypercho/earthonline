@@ -532,7 +532,7 @@ pub(super) fn compose_support(mut s: String, guard: bool, exit: bool) -> String 
         "if (!(os.w>0.)) {lf_support_cascade(c,1u,0.,0.,0.,0.,0.);return vec4f(0.);}");
     one(&mut s, "if (coverage<=0.) {return vec4f(0.);}",
         "if (coverage<=0.) {lf_support_cascade(c,2u,coverage,0.,0.,0.,os.w);return vec4f(0.);}");
-    one(&mut s, "if(state.w<.5){continue;}", "if (lf_support_row != LF_SUPPORT_NO) { lf_support_corner(c,i,slot,state.w,lrc_weight(f,q)); } if(state.w<.5){continue;}");
+    one(&mut s, "if(state.w<.5 && state.w!=-1. && state.w!=-4.){continue;}", "if (lf_support_row != LF_SUPPORT_NO) { lf_support_corner(c,i,slot,state.w,lrc_weight(f,q)); } if(state.w<.5 && state.w!=-1. && state.w!=-4.){continue;}");
     let connection = if guard {"if(!lrc_connected(world+normal*lf_receiver_start(),pos)){continue;}"} else {"if(!lrc_connected(world,pos)){continue;}"};
     one(&mut s, connection, &connection.replace("{continue;}", "{lf_support_stage(2u,0.);continue;}"));
     one(&mut s, "if(!(moments.w>0.)){continue;}", "if(!(moments.w>0.)){lf_support_stage(3u,0.);continue;}");

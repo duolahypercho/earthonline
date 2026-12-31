@@ -378,7 +378,7 @@ fn hl_night_windows(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: 
     let gf = g ^ (hl_face(n) << 24u);
     let cell = i32(floor(along / bay));
     let hb = hl_h3(g, 0, 11u);
-    let base = skyu.bloom_w2.z * 25.0 / LK_PI * dusk;
+    let base = skyu.bloom_w2.z * 25.0 / LK_PI * dusk * (1.0 - look.sources.x); // every far lit window (`lights_out`)
 // sf:LIT_WINDOWS+
     // (`--lit-windows`) homes light by the room, offices by the floor: a low building or a residential tower
     if (!tower || (in.flags & HL_RESIDENTIAL) != 0u) {
@@ -802,8 +802,15 @@ fn hl_windows(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: vec3<f
     if (!sky_on(skyu.flags.x, SKY_LIGHTS) || dusk <= 0.0 || glass <= 0.0 || abs(n.y) > 0.3) {
         return vec3<f32>(0.0);
     }
+    if (WL_ON) {
+        return hl_rule_night(in, world, n, glass, dpx, dpy, dusk);
+    }
     if (FL_NIGHT) {
-        return hl_night_windows(in, world, n, glass, dpx, dpy, dusk);
+        var lit_room = hl_night_windows(in, world, n, glass, dpx, dpy, dusk);
+        if (FL_WALL_LIFE) {
+            lit_room = lit_room * cw_night_vary(in, world, n, dpx, dpy);
+        }
+        return lit_room;
     }
     let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
     let cell = floor(vec2<f32>(dot(world.xz, t) / 2.6, world.y / 3.2));
@@ -814,7 +821,7 @@ fn hl_windows(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: vec3<f
     let col = select(vec3<f32>(1.0, 0.62, 0.34), vec3<f32>(0.86, 0.93, 1.0), cool > 0.5);
     let px = max(length(dpx), length(dpy)) / 2.6;
     let k = mix(lit, occ, smoothstep(0.25, 0.6, px));
-    let level = skyu.bloom_w2.z * 25.0 / LK_PI * dusk * (0.6 + 0.8 * st_hash(cell + 5.1));
+    let level = skyu.bloom_w2.z * 25.0 / LK_PI * dusk * (0.6 + 0.8 * st_hash(cell + 5.1)) * (1.0 - look.sources.x);
     return col * (glass * k * level);
 }
 
@@ -895,6 +902,151 @@ fn hl_glass_sky(in: HlOut, n: vec3<f32>, v: vec3<f32>, cov: f32) -> vec3<f32> {
     let sky = hl_reflect_env(r); // the city below the horizon
     let env_i = look.ambient.w * look.env_class.y;
     return sky * env_i * extra * cov;
+}
+
+// ---- (`--far-roofs`, far_wear.rs) rooftop plant that stands up ----
+// A far flat roof's plant was a flat rectangle painted on the membrane. Here
+// each square of the roof may hold a box with a height: the eye's ray is
+// followed up from the roof to find its top or the side it sees, and the key
+// light's ray finds what it shades. INFERRED sizes, from aerial photographs
+// of the city's downtown and south-of-Market roofs: ducts, condensers, air
+// handlers 1.6-4.5 m, 0.8-3.2 m tall; lift and stair penthouses on towers.
+const CW_PLANT_SHARE: vec2<f32> = vec2<f32>(0.46, 0.72); // squares holding a box: low roofs, towers
+const CW_PLANT_HMAX: f32 = 3.2;
+const CW_PLANT_SIDE: f32 = 0.55; // a side's albedo against its top's
+const CW_PLANT_SHADOW: f32 = 0.5;
+
+// the box of the roof square `at` lies in: x its height where `at` is inside it (else 0), y its tone.
+fn cw_box(at: vec2<f32>, g: u32, tower: bool) -> vec2<f32> {
+    let size = select(6.0, 8.5, tower);
+    let c = vec2<i32>(floor(at / size));
+    let key = c.x * 389 + c.y * 977;
+    let h0 = hl_h3(g, key, 92u);
+    if (h0 >= select(CW_PLANT_SHARE.x, CW_PLANT_SHARE.y, tower)) {
+        return vec2<f32>(0.0);
+    }
+    let h1 = hl_h3(g, key, 93u);
+    let h2 = hl_h3(g, key, 94u);
+    let h3 = hl_h3(g, key, 95u);
+    let w = vec2<f32>(0.22 + 0.50 * h1, 0.20 + 0.44 * h2);
+    let lo = vec2<f32>(0.06, 0.06) + (vec2<f32>(0.88) - w) * vec2<f32>(h3, fract(h1 * 7.31));
+    let q = fract(at / size) - lo;
+    if (q.x < 0.0 || q.y < 0.0 || q.x > w.x || q.y > w.y) {
+        return vec2<f32>(0.0);
+    }
+    return vec2<f32>(mix(0.8, CW_PLANT_HMAX, h2 * h2), h3);
+}
+
+// the roof at `p` with its plant: xyz the albedo, w the light left (1 open, less in a box's shadow).
+fn cw_roof_plant(p: vec2<f32>, v: vec3<f32>, g: u32, tower: bool, fw: f32, roof: vec3<f32>) -> vec4<f32> {
+    let fade = smoothstep(1.2, 3.2, fw);
+    let share = select(CW_PLANT_SHARE.x, CW_PLANT_SHARE.y, tower);
+    let mean = vec4<f32>(mix(roof, vec3<f32>(0.24, 0.24, 0.235), share * 0.2), 1.0 - share * 0.14);
+    if (fade >= 1.0) {
+        return mean;
+    }
+    var col = roof;
+    var light = 1.0;
+    let rise = v.xz / max(v.y, 0.3); // metres along the roof toward the eye, a metre up
+    var seen = false;
+    for (var i = 0; i <= 4; i = i + 1) {
+        let z = CW_PLANT_HMAX * (1.0 - 0.25 * f32(i));
+        let b = cw_box(p + rise * z, g, tower);
+        if (b.x > 0.0 && b.x >= z) {
+            // galvanised, painted white, dark louvred or the roof's own stucco (a penthouse)
+            var tone = select(vec3<f32>(0.27, 0.28, 0.29), vec3<f32>(0.46, 0.45, 0.42), b.y > 0.58);
+            if (b.y < 0.2) {
+                tone = vec3<f32>(0.085, 0.085, 0.09);
+            } else if (b.y > 0.86) {
+                tone = roof * 1.25;
+            }
+            col = tone * select(1.0, CW_PLANT_SIDE, b.x - z > 0.81);
+            seen = true;
+            break;
+        }
+    }
+    let l = look.key_dir.xyz;
+    if (!seen && l.y > 0.03) {
+        let toward = l.xz / max(l.y, 0.12); // metres along the roof toward the sun, a metre up
+        for (var i = 1; i <= 4; i = i + 1) {
+            let z = 0.55 * f32(i);
+            if (cw_box(p + toward * z, g, tower).x >= z) {
+                light = 1.0 - CW_PLANT_SHADOW;
+                break;
+            }
+        }
+    }
+    return mix(vec4<f32>(col, light), mean, fade);
+}
+
+// ---- (`--far-walls`, far_wear.rs) a far wall's windows one by one, and its weather ----
+// The far cell's picture holds one glass for every window: by day a tower read
+// as one stamped pattern and by night its lit windows as one flat white.
+// Each window here has its own blind (part down, its own cloth), its own
+// room's brightness and, by night, its own lamp; each wall the streaks the
+// rain leaves under its parapet and its sills. All of it gives way to its
+// mean as a window shrinks under a pixel. INFERRED shares, from photographs
+// of the downtown's towers by day and at dusk.
+const CW_BLIND_SHARE: f32 = 0.42;
+const CW_BLIND_TONE: vec3<f32> = vec3<f32>(0.30, 0.27, 0.22);
+const CW_STONE_F0: f32 = 0.055; // punched windows in stone and precast: nearly clear glass
+const CW_NIGHT_GAIN: f32 = 0.80;
+const CW_NIGHT_WARM: vec3<f32> = vec3<f32>(1.10, 0.90, 0.66);
+
+// one window's room behind its blind: xyz the albedo to add over `room`, filtered to its mean.
+fn cw_day_room(room: vec3<f32>, gf: u32, along: f32, y: f32, bay: f32, storey: f32, fx: f32, fy: f32) -> vec3<f32> {
+    let wide = max(bay, 1.4);
+    let cell = i32(floor(along / wide));
+    let fl = i32(floor(y / storey));
+    let key = fl * 977 + cell;
+    let h = hl_h3(gf, key, 96u);
+    let drop_to = mix(0.15, 0.85, hl_h3(gf, key, 97u));
+    let up = fract(y / storey);
+    let blind = step(h, CW_BLIND_SHARE) * step(1.0 - drop_to, up);
+    let cloth = CW_BLIND_TONE * mix(0.45, 1.25, hl_h3(gf, key, 98u));
+    let one = mix(room * mix(0.3, 2.2, hl_h3(gf, key, 99u)), cloth, blind);
+    let mean = mix(room * 1.25, CW_BLIND_TONE * 0.85, CW_BLIND_SHARE * 0.5);
+    return mix(one, mean, smoothstep(0.35, 1.0, max(fx / wide, fy / storey)));
+}
+
+// one lit window's own lamp and blind, over the far night's (a factor, mean under 1).
+fn cw_night_vary(in: HlOut, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) -> vec3<f32> {
+    let grid = hl_grid(in);
+    let wide = max(grid.x, 1.4);
+    let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+    let fx = abs(dot(dpx.xz, t)) + abs(dot(dpy.xz, t));
+    let fy = abs(dpx.y) + abs(dpy.y);
+    let y = world.y / grid.y - grid.z;
+    let gf = in.group ^ (hl_face(n) << 24u);
+    let key = i32(floor(y)) * 977 + i32(floor(dot(world.xz, t) / wide));
+    let level = mix(0.3, 1.45, hl_h3(gf, key, 100u));
+    let warm = mix(vec3<f32>(1.0), CW_NIGHT_WARM, hl_h3(gf, key, 102u));
+    let blind = step(hl_h3(gf, key, 103u), CW_BLIND_SHARE) * step(1.0 - mix(0.15, 0.85, hl_h3(gf, key, 104u)), fract(y));
+    let one = warm * level * mix(1.0, 0.4, blind);
+    let mean = mix(vec3<f32>(1.0), CW_NIGHT_WARM, 0.5) * 0.78;
+    return mix(one, mean, smoothstep(0.35, 1.0, max(fx / wide, fy / grid.y))) * CW_NIGHT_GAIN;
+}
+
+
+// (`--window-rule`, rooms.wgsl `wl_window`) the far window by the near rooms' own rule: window by
+// window, then its storey's mean once a bay is under a pixel, then the building's once a storey is.
+fn hl_rule_night(in: HlOut, world: vec3<f32>, n: vec3<f32>, glass: f32, dpx: vec3<f32>, dpy: vec3<f32>, dusk: f32) -> vec3<f32> {
+    let tower = (in.flags & HL_TOWER) != 0u;
+    let office = (in.flags & HL_RESIDENTIAL) == 0u;
+    let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+    let fx = abs(dot(dpx.xz, t)) + abs(dot(dpy.xz, t));
+    let fy = abs(dpx.y) + abs(dpy.y);
+    let up = fract(world.y / WL_STOREY_M);
+    let a1 = smoothstep(0.35, 0.9, fx / WL_BAY_M);
+    var light = wl_far_light(in.group, n, world, office, fx, fy, look.rooms_env, look.rooms_work);
+    // the slab and spandrel between a storey's head and the next sill stay dark
+    let slab = mix(1.0 - smoothstep(0.78, 0.86, up) * 0.9, 0.82, smoothstep(0.45, 1.0, fy / WL_STOREY_M));
+    // a lit lobby and entrance at a tower's foot
+    let foot = in.world.y - hl_group_top[in.group].x;
+    if (tower && foot < 6.0 && !TRUE_SOURCES) { // (a floor under the lobby's storeys: `--true-sources` drops it)
+        light = max(light, vec3<f32>(0.7, 0.52, 0.32) * (WL_LEVEL * (1.0 - 0.5 * a1)));
+    }
+    return light * (glass * slab * skyu.bloom_w2.z * 25.0 / LK_PI * dusk) * (1.0 - look.sources.x);
 }
 
 // ---- (`--far-facades`, facade_age.wgsl `ff_on()`) the far roofs and glass ----
@@ -1766,9 +1918,40 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
     if (SF_FAR_RELIEF) {
         rm_emit = rm_emit * fr_lit;
     }
+    // (`--night-colors`) a lit street lights the fronts beside it: the far lamp map's light on the
+    // ground just out from the wall, a share of it up the first two or three storeys (INFERRED)
+    if (!LK_FL_ON && !TRUE_SOURCES && skyu.fog2.z > 0.0 && abs(n.y) < 0.4 && skyu.spare.w > 0.0) {
+        let dark = sky_dark_weight(look.sun.y);
+        if (dark > 0.0) {
+            let street = in.world.xz + n.xz * 7.0;
+            let uv = (street - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / (LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE);
+            let up = max(in.world.y - hl_group_top[in.group].x - 3.0, 0.0);
+            let e = lk_lamp_texel(uv) * 0.5 * exp(-up / 7.0) * dark;
+            rm_emit = rm_emit + albedo * sky_district_lamp(street) * (dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * e / LK_PI);
+        }
+    }
+    // (`--real-crowns`, assets/sf-lit-crowns.json) only the towers with a sourced lit top
+    if (CL_ON && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
+        // (`--city-lights`, rooms.wgsl `cl_light`)
+        let cl_b = hl_group_top[in.group];
+        rm_emit = rm_emit + albedo * lk_far_wall_light(in.world, n, in.world.y - cl_b.x);
+        let cl_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+        let cl_fx = abs(dot(dpx.xz, cl_t)) + abs(dot(dpy.xz, cl_t));
+        rm_emit = rm_emit + cl_light(in.world, n, in.group, cl_b.x, cl_b.y, true, albedo, cl_fx, abs(dpx.y) + abs(dpy.y))
+            * (skyu.bloom_w2.z * look.rooms_env.x);
+    }
+    if (CROWN_REAL && (in.flags & HL_TOWER) != 0u && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
+        for (var i = 0u; i < CROWN_N; i = i + 1u) {
+            var at = CROWN_AT;
+            var rgb = CROWN_RGB;
+            if (distance(in.world.xz, at[i].xy) < at[i].z && hl_group_top[in.group].y - in.world.y < at[i].w) {
+                rm_emit = rm_emit + rgb[i] * (skyu.bloom_w2.z * 60.0 / LK_PI * look.rooms_env.x) * (1.0 - look.sources.x);
+            }
+        }
+    }
     // (`--tower-crowns`) a tall tower's crown, on its glass and its opaque wall alike.
-    if (FL_TOWER_CROWNS && (in.flags & HL_TOWER) != 0u && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
-        let crown_base = skyu.bloom_w2.z * 25.0 / LK_PI * look.rooms_env.x;
+    if (!CROWN_REAL && FL_TOWER_CROWNS && (in.flags & HL_TOWER) != 0u && !roofish && sky_on(skyu.flags.x, SKY_LIGHTS) && look.rooms_env.x > 0.0) {
+        let crown_base = skyu.bloom_w2.z * 25.0 / LK_PI * look.rooms_env.x * (1.0 - look.sources.x);
         rm_emit = rm_emit + hl_tower_crown(in, in.world, n, abs(dpx.y) + abs(dpy.y), crown_base);
     }
 // sf:AAA_BUILDINGS-
@@ -1829,6 +2012,15 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
             let mat_mix = select(0.46, mix(0.42, 0.68, smoothstep(0.24, 0.52, roof_luma)), !ff_on());
             var r_alb = mix(s.albedo, roof_mat, mat_mix);
             var r_rough = mix(s.rough, roof_r, 0.65);
+            if (FL_ROOF_TOPS && !is_pitched) {
+                // (`--far-roofs`) the roof's own measured colour, not a palette's: a flat
+                // roof here is dark bitumen, grey gravel or a pale coating, seldom clay.
+                let t = hl_h3(in.group, 23, 91u);
+                let grey = vec3<f32>(dot(s.albedo, vec3<f32>(0.2126, 0.7152, 0.0722)));
+                let lay = select(select(1.55, 0.95, t < 0.72), 0.55, t < 0.34);
+                r_alb = clamp(mix(s.albedo, grey, 0.45) * lay, vec3<f32>(0.05), vec3<f32>(0.50));
+                r_rough = select(0.92, 0.80, t >= 0.72);
+            }
 
             // Multi-scale tar-membrane & gravel weathering breakup (survives out to 3.5 km).
             let m_keep = 1.0 - smoothstep(2.4, 9.5, fw_r);
@@ -1870,7 +2062,12 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 let u_sz = select(5.2, 7.2, (in.flags & HL_TOWER) != 0u);
                 let u_fw = fw_r / u_sz;
                 let u_keep = 1.0 - smoothstep(0.32, 1.15, u_fw);
-                if (u_keep > 0.01) {
+                if (FL_ROOF_TOPS) {
+                    let roof_top = cw_roof_plant(in.world.xz, v, in.group, (in.flags & HL_TOWER) != 0u, fw_r, r_alb);
+                    r_alb = roof_top.rgb;
+                    s.ao = s.ao * roof_top.a;
+                }
+                if (!FL_ROOF_TOPS && u_keep > 0.01) {
                     let up = in.world.xz / u_sz;
                     let uc = vec2<i32>(floor(up));
                     let uf = fract(up);
@@ -2081,6 +2278,13 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
             let bld_val = 0.90 + 0.22 * hl_h3(in.group, 3, 53u);
             let bld_hue = mix(vec3<f32>(1.04, 1.00, 0.94), vec3<f32>(0.94, 0.99, 1.05), hl_h3(in.group, 5, 54u));
             wall_albedo = wall_albedo * (broad_g * bld_val) * mix(vec3<f32>(1.0), bld_hue, 0.65);
+            if (WV_ON) {
+                // (`--wall-variance`, rooms.wgsl `wv_wall`)
+                let wv_b = hl_group_top[in.group];
+                let wv_t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+                let wv_fx = abs(dot(dpx.xz, wv_t)) + abs(dot(dpy.xz, wv_t));
+                wall_albedo = wall_albedo * wv_wall(in.group, n, in.world, wv_b.x, wv_b.y, select(0.0, 1.0, is_tower && glass_cov > 0.36), wv_fx, abs(dpx.y) + abs(dpy.y));
+            }
 
             // (3) Coherent multi-floor tenant suite blind/interior brightness bands & panel reflectance jitter.
             let suite_h = mix(8.5, 14.0, hl_h3(in.group, 0, 44u));
@@ -2101,8 +2305,28 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 let bay_run = i32(floor(along_m / mix(12.0, 22.0, hl_h3(in.group, s_idx, 48u))));
                 let lit_suite = smoothstep(0.38, 0.78, s_val) * (0.40 + 0.60 * hl_h3(gf, s_idx * 97 + bay_run, 49u));
                 let o_col = mix(vec3<f32>(1.0, 0.80, 0.55), vec3<f32>(0.86, 0.93, 1.0), step(0.58, hl_h3(gf, s_idx, 50u)));
-                rm_emit = rm_emit + o_col * (glass_cov * lit_suite * late_day * shaded * 0.048);
+                rm_emit = rm_emit + o_col * (glass_cov * lit_suite * late_day * shaded * 0.048) * select(1.0, 0.0, TRUE_SOURCES); // (a painted day glow)
             }
+        }
+
+        if (TG_ON) {
+            // (`--true-glass`, rooms.wgsl) coated office glass, or nearly clear glass in masonry
+            let coated = (mat_cls >= 1u && mat_cls <= 3u) || (mat_cls == 0u && is_tower);
+            let g_l = max(dot(glass_f0, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-3);
+            glass_f0 = glass_f0 / g_l * select(TG_PLAIN, TG_COATED, coated);
+        }
+        if (FL_WALL_LIFE) {
+            if (mat_cls >= 4u) {
+                glass_f0 = vec3<f32>(CW_STONE_F0); // windows that differ from the wall round them
+            }
+            let bt_w = hl_group_top[in.group];
+            if (!WW_ON) {
+                wall_albedo = wall_albedo * cw_streaks(gf, along_m, in.world.y, max(bt_w.y - in.world.y, 0.0), grid.y, fx_m, 1.0);
+            }
+        }
+        if (WW_ON) {
+            // (`--wall-weather`, rooms.wgsl) the marks the near walls carry, by the same keys
+            wall_albedo = wall_albedo * ww_marks(in.group, n, in.world, hl_group_top[in.group].y, fx_m);
         }
 
         if (SF_AAA_BRDF) {
@@ -2165,9 +2389,19 @@ fn hl_shade(in: HlOut) -> vec4<f32> {
                 let a2_hl = r0_hl * r0_hl * r0_hl * r0_hl + (HL_PANE_JIT.x * HL_PANE_JIT.x + HL_PANE_JIT.y * HL_PANE_JIT.y) / 12.0 * (1.0 - near_p * near_p);
                 aaa_glass_rough = sqrt(sqrt(a2_hl));
 // sf:AAA_BUILDINGS+
-                aaa_glass_f0 = clamp(glass_f0 * (1.0 + batch_h), vec3<f32>(0.09), vec3<f32>(0.46));
+                aaa_glass_f0 = clamp(glass_f0 * (1.0 + batch_h), vec3<f32>(select(0.09, 0.045, FL_WALL_LIFE || TG_ON)), vec3<f32>(select(0.46, 0.2, TG_ON)));
                 aaa_glass_n = gn_hl;
                 aaa_glass_room = room_albedo * select(0.75, 0.28, is_tower && glass_cov > 0.36) * slab_hl;
+                if (FL_WALL_LIFE) {
+                    // (`--far-walls`) each window its own room and blind
+                    let base_room = room_albedo * select(0.75, 0.45, is_tower && glass_cov > 0.36);
+                    aaa_glass_room = cw_day_room(base_room, gf, along_m, in.world.y, grid.x, grid.y, fx_m, fy_m) * slab_hl;
+                }
+                if (WV_ON) {
+                    // floors and runs of rooms differ, and each window sits under its lintel's shadow
+                    aaa_glass_room = aaa_glass_room * wv_glass(in.group, n, in.world, fx_m, fy_m)
+                        * wv_lintel(n, look.key_dir.xyz, in.world.y / grid.y - grid.z, grid.y, 0.62, fy_m);
+                }
             }
         } else {
             aaa_bldg_on = true;

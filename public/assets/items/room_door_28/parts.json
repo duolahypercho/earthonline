@@ -1,0 +1,37 @@
+{
+ "item": "room_door_28",
+ "front": "+Z",
+ "units": "m; plan axes x right, y back (away from the front), up; same origin as the GLB, where plan (x, y, up) is GLB (x, up, -y)",
+ "parts": [
+  {
+   "id": "leaf",
+   "nodes": [
+    "leaf"
+   ],
+   "motion": {
+    "type": "hinge",
+    "pivot": [
+     -0.3545,
+     0.005,
+     0.0
+    ],
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "open_deg": 92.0
+   },
+   "handle": [
+    0.2885,
+    -0.1,
+    0.93
+   ],
+   "prompt": "Closet door",
+   "seconds": 1.2,
+   "collider": true,
+   "drives": [],
+   "opened_by": "hand"
+  }
+ ]
+}

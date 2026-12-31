@@ -6,6 +6,12 @@
 // coastal-heat dome grade); every sun-only term is computed on the CPU
 // (eo-look) and arrives in `look`.
 
+// (`--true-sources`, true_sources.rs) set where this file is composed
+const TRUE_SOURCES: bool = false;
+// (street_retro.rs) the fragment's retroreflective cover: rgb its tint (0 to 1), w its class
+// (1 sign sheeting, 2 beaded lane paint, 3 plate; 0 none)
+var<private> sky_retro: vec4<f32>;
+
 struct Look {
     // xyz toward the key light, w shadow strength (0..1)
     key_dir: vec4<f32>,
@@ -142,7 +148,10 @@ struct Look {
     // 59-62 sun tile size, axes and clip origins. 63-70 packed page addresses.
     // 71-82 (`--real-windows`) the kinds of window glass (glass_types.rs), two rows each.
     // 83-84 (`--open-windows`, `--insect-screens`) the shares that are open and screened (window_openings.rs).
-    lx: array<vec4<f32>, 86>,
+    // (`--true-sources`, true_sources.rs) x 1 with every source out (`lights_out`), y the switch
+    sources: vec4<f32>,
+    // 85-111 hold shadow pages. Row 112 points to individual surface overrides.
+    lx: array<vec4<f32>, 113>,
 };
 
 // Multi-volume interior lighting descriptor (interior_volumes.rs `InteriorVolume`, 128 B = 8 x vec4<f32>).
@@ -292,7 +301,7 @@ const LX_BIT_SMOOTH_TIME: u32 = 128u;
 // inheritance. The two key arrays use exact integer pairs, including u32::MAX.
 const OP_DETAIL: bool = false;
 const OP_ON: bool = false;
-const OP_START: u32 = 83u;
+const OP_START: u32 = 112u;
 @group(1) @binding(31) var op_data: texture_2d<f32>;
 fn op_load(i: u32) -> vec4f {
     let width = textureDimensions(op_data).x;
@@ -541,6 +550,10 @@ fn lk_smooth(e0: f32, e1: f32, x: f32) -> f32 {
 // Shared finite-size diffuser attenuation for interior practical lights.
 // The near distance floor is for attenuation, not for the cone or range.
 fn lk_interior_diffuser_d2(distance_squared: f32, size: f32) -> f32 {
+// sf:SUPERMARKET&BULB_LIGHT+
+    // (`--bulb-light`) below 0 a bulb: the light of a globe that large, as from its middle
+    if (size < 0.0) { return max(distance_squared, size * size); }
+// sf:SUPERMARKET+
     return max(distance_squared, 0.04) + 0.45 * clamp(size, 0.25, 1.2) + 0.22;
 }
 // sf:end
@@ -679,19 +692,21 @@ fn lk_ground_field(d: vec3<f32>) -> vec3<f32> {
 
 // `sampleSkyRadiance`: the dome, and below the horizon the street field.
 fn lk_sky_sample(d: vec3<f32>) -> vec3<f32> {
-    let sky = lk_sky_upper(d);
+    // (`lights_out`) the dome is worked out here from the atmosphere, not read from a light that
+    // goes out with the others: it is a source, and goes out here
+    let sky = lk_sky_upper(d) * (1.0 - look.sources.x);
     if (d.y >= 0.0) {
         return sky;
     }
     let t = lk_smooth(0.0, 0.0157074, -d.y);
-    return mix(sky, lk_ground_field(d), t);
+    return mix(sky, lk_ground_field(d) * (1.0 - look.sources.x), t);
 }
 
 // `lk_sky_sample` without its branch, for use deep inside a very long shader. Apple's compiler lost
 // values kept since the shader's start in the few pixels that took the branch below the horizon:
 // black specks on the cars' clear coats. Above the horizon the weight is 0 and the sky unchanged.
 fn lk_sky_sample_flat(d: vec3<f32>) -> vec3<f32> {
-    return mix(lk_sky_upper(d), lk_ground_field(d), lk_smooth(0.0, 0.0157074, -d.y));
+    return mix(lk_sky_upper(d), lk_ground_field(d), lk_smooth(0.0, 0.0157074, -d.y)) * (1.0 - look.sources.x);
 }
 
 fn lk_grade_dome(rgb: vec3<f32>, to_horizon: f32, horizon_desat: f32) -> vec3<f32> {
@@ -779,7 +794,8 @@ fn lk_sky_dome(dir: vec3<f32>) -> vec3<f32> {
     let b = 1.0 - clamp(abs(d.y) / bw, 0.0, 1.0);
     let band = b * b * bp;
     let below = lk_smooth(0.035, -0.02, d.y);
-    return mix(base, haze, clamp(band + below * 0.94, 0.0, 1.0));
+    // (`lights_out`) the dome is a real source
+    return mix(base, haze, clamp(band + below * 0.94, 0.0, 1.0)) * (1.0 - look.sources.x);
 }
 // ---- Glass optics: the one place for the glass maths every pipeline shares ----
 // Building panes, city glass, car and rail glass, far facades and the traced

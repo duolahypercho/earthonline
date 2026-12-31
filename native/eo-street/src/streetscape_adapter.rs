@@ -5793,6 +5793,7 @@ impl StreetWorld {
                     switchback_streets: false,
                     auto_merge_gaps: self.o.auto_merge_gaps,
                     procedural_signs: self.o.procedural_signs,
+                    deep_footings: self.o.ground_banks,
                 };
                 // A tile that does not solve draws no street at all: say why (the solve is
                 // cached per tile, so this prints once a tile).
@@ -6254,6 +6255,7 @@ impl StreetWorld {
             switchback_streets: sb_aabb.is_some() || has_stairway,
             auto_merge_gaps: self.o.auto_merge_gaps,
             procedural_signs: self.o.procedural_signs,
+            deep_footings: self.o.ground_banks,
         };
         StreetscapeWorld::build_with_build_options(&net, rb, &sampler, opts).ok()
     }

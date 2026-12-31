@@ -686,6 +686,34 @@ pub fn site_openings() -> Vec<Vec<[f64; 2]>> {
     SITE_OPENINGS.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// The openings (`set_site_openings`' rings) over a footprint with a floor of its own: a walk-in
+/// house's or shop's boards. No paving, patch, cover, drain or lot surface of the street is drawn
+/// or walked on inside its outer wall line. Ear clipping, each triangle a ring of four.
+pub fn floor_openings(ring: &[[f64; 2]]) -> Vec<Vec<[f64; 2]>> {
+    let mut p: Vec<[f64; 2]> = ring.to_vec();
+    if p.len() > 1 && p.first() == p.last() {
+        p.pop();
+    }
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let area: f64 = (1..p.len().saturating_sub(1)).map(|i| cross(p[0], p[i], p[i + 1])).sum();
+    let turn = if area >= 0.0 { 1.0 } else { -1.0 };
+    let mut out = vec![];
+    while p.len() >= 3 {
+        let n = p.len();
+        let ear = (0..n).find(|&i| {
+            let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+            cross(a, b, c) * turn > 0.0
+                && !p.iter().any(|&q| q != a && q != b && q != c && cross(a, b, q) * turn >= 0.0 && cross(b, c, q) * turn >= 0.0 && cross(c, a, q) * turn >= 0.0)
+        });
+        let i = ear.unwrap_or(0);
+        let (a, b, c) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+        // (a quad with its fourth corner on a side: a ring with a doubled corner clips nothing)
+        out.push(vec![a, b, [(b[0] + c[0]) * 0.5, (b[1] + c[1]) * 0.5], c]);
+        p.remove(i);
+    }
+    out
+}
+
 /// Register surveyed commercial/site driveway curb cuts (`--gas-station`, etc.)
 /// before `plan::build_plan`. Empty by default (zero effect on standard runs).
 pub fn set_site_driveways(cuts: Vec<SiteDriveway>) {
@@ -2923,6 +2951,8 @@ impl StreetWorld {
                     m.open_site(&self.site_openings_vol());
                 }
                 fillmore_geary::apply_tile_detail(self, key, &mut m);
+                // a floor of its own (`floor_openings`): cut on the native path too, with lots or without
+                m.open_site(&self.site_openings_vol());
                 // The mesh is cached (`mesh_cache`, by its buffers' capacity) and the load's
                 // city-wide sweeps read every tile's: give back what its pushes over-allocated.
                 m.shrink_to_fit();

@@ -6,7 +6,7 @@ use glam::DVec3;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WalkingLens {
     pub close: bool,
-    focus: bool,
+    pub(super) focus: bool,
 }
 
 impl WalkingLens {
@@ -46,14 +46,15 @@ mod tests {
     #[test]
     fn walking_lens_follows_play_and_its_capture_without_changing_plain_benches() {
         for (flags, close, focus, oval) in [
-            (&[][..], true, true, true),
+            (&[][..], true, true, false),
             (&["--bench"], false, false, false),
-            (&["--bench", "--play-look"], true, true, true),
-            (&["--no-close-camera"], false, false, true),
-            (&["--default-camera"], false, false, true),
-            (&["--no-player-focus"], true, false, true),
-            (&["--no-close-camera", "--player-focus"], false, true, true),
-            (&["--no-close-camera", "--close-camera", "--no-player-focus", "--player-focus"], true, true, true),
+            (&["--bench", "--play-look"], true, true, false),
+            (&["--no-close-camera"], false, false, false),
+            (&["--default-camera"], false, false, false),
+            (&["--no-player-focus"], true, false, false),
+            (&["--no-close-camera", "--player-focus"], false, true, false),
+            (&["--no-close-camera", "--close-camera", "--no-player-focus", "--player-focus"], true, true, false),
+            (&["--anamorphic"], true, true, true),
             (&["--no-anamorphic"], true, true, false),
             (&["--bench", "--play-look", "--no-close-camera", "--no-anamorphic"], false, false, false),
         ] {

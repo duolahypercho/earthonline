@@ -1,5 +1,5 @@
 use super::*;
-use crate::{GpuModel, CLASS_PERSON, library::Library, wardrobe::Generator};
+use crate::{library::Library, wardrobe::Generator};
 use std::path::PathBuf;
 
 fn base(vehicle_poses: bool) -> Library {
@@ -8,14 +8,8 @@ fn base(vehicle_poses: bool) -> Library {
     // A vehicle may already have a palette. Check that offsets are in
     // matrices, not bytes or rows, even when starting away from zero.
     lib.bones.resize(7 * 3, [0.; 4]);
-    crate::humans::bake(&mut lib, vehicle_poses, true);
-    lib.models.push(GpuModel {
-        class: CLASS_PERSON, joints: 55, skeleton: 7, ..Default::default()
-    });
-    lib.meta.people_models.push(0);
-    lib.meta.family_heights.push(1.75);
-    lib.meta.model_names.push("base".into());
-    lib.meta.motion.person_group.push(0);
+    crate::humans::bake(&mut lib, vehicle_poses);
+    lib.meta.reference_palette = 7;
     lib
 }
 
@@ -25,6 +19,529 @@ fn optional() -> Option<(PathBuf,PathBuf)> {
         return None;
     };
     Some((std::env::var_os("EO_METAHUMAN_ACTOR").expect("supply corresponding actor pack").into(),dir.into()))
+}
+
+fn assert_live_knees(lib: &Library, model: u32, registered: bool) {
+    use crate::{HERO_FLAG_KNEES, HERO_MAX_JOINTS, feed::player_body,
+                pose_pool::{LiveHeroRequest, LivePosePool}};
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    assert_eq!(cast.knee_rig(model).is_some(), registered);
+    let model_mesh = lib.models[model as usize];
+    let full = lib.meshes[model_mesh.meshes[0] as usize].base_vertex as usize;
+    let next = lib.meshes[model_mesh.meshes[1] as usize].base_vertex as usize;
+    let live = lib.meshes[cast.portrait_mesh_for(model).unwrap() as usize].base_vertex as usize;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut counts = [0; 2];
+    for (index, weight) in cast.knee_weights() {
+        let i = index as usize;
+        assert!(seen.insert(i));
+        assert!((full..next).contains(&i) || i >= live);
+        counts[usize::from(i >= live)] += 1;
+        assert_eq!(lib.hero_extra[i].morph_vertex, u32::MAX);
+        assert!(lib.vertices[i].joints.iter().all(|&joint| joint < 55));
+        assert_eq!(weight.weights.iter().map(|&w| w as u16).sum::<u16>(), 255);
+        assert!(weight.joints.iter().all(|&joint| joint < 63));
+    }
+    if registered {
+        assert!(counts[0] > 1000 && counts[1] > 50 && counts[1] < counts[0], "{counts:?}");
+        // A stale table still passes a body-role check after two reduced
+        // vertices are exchanged. Reject it before a pose reaches the GPU.
+        cast.validate_knee_vertices(lib).unwrap();
+        let mut stale = cast.clone();
+        let rows = &mut stale.fitted.get_mut(&model).unwrap().knees.as_mut().unwrap().vertices;
+        let a = rows.iter().position(|&(i, _)| i as usize >= live).unwrap();
+        let b = rows.iter().position(|&(i, _)| i as usize >= live
+            && lib.vertices[i as usize].pos != lib.vertices[rows[a].0 as usize].pos).unwrap();
+        (rows[a].1, rows[b].1) = (rows[b].1, rows[a].1);
+        let err = stale.validate_knee_vertices(lib).unwrap_err();
+        assert!(err.to_string().contains("stale knee binding"));
+    } else {
+        assert_eq!(counts, [0; 2]);
+    }
+    let mut pool = LivePosePool::new(1);
+    let mut moved = false;
+    for tick in 0..40 {
+        let time = tick as f64 / 60.;
+        let z = time * 1.3;
+        let mut agent = player_body(lib, [0., 0., z], 0., 1.3, z / 1.43, time).unwrap();
+        agent.flags = 0;
+        agent.model = model;
+        agent.scale = lib.meta.model_scale(model) as f32;
+        let request = LiveHeroRequest {
+            citizen_key: 42, agent_index: 0, agent: &agent, rich: None,
+            region_origin: [0.; 2], dist_to_cam: 1.14, seated_wheel_local: None,
+            seated_steer_rad: 0., ev100: 14., cold_fog: 0., rain_wetness: 0.,
+            wind_world: Vec3::ZERO, emit_strands: false, pose_override: None,
+        };
+        let (frame, _) = pool.evaluate(lib, &[request], time, |_, _| 0.);
+        assert_eq!(frame.live_bones.len(), HERO_MAX_JOINTS * 3);
+        let info = frame.instances[0].rig_info;
+        assert_eq!(info[1], 55);
+        assert_eq!(info[3] & HERO_FLAG_KNEES != 0, registered);
+        if let Some(knees) = cast.knee_rig(model) {
+            let rows = knees.evaluate(&frame.live_bones[..165]).unwrap();
+            assert_eq!(frame.live_bones[165..189], rows);
+            moved |= rows.iter().any(|row| row[3].abs() > 0.001);
+        }
+    }
+    assert_eq!(moved, registered);
+}
+
+#[test]
+fn metahuman_authored_actor_needs_the_matching_bind_and_keeps_measured_size() {
+    let Some(root) = std::env::var_os("EO_METAHUMAN_STUDIES").map(PathBuf::from) else {
+        eprintln!("skipping optional paired source solves");
+        return;
+    };
+    let mut origins = std::collections::BTreeSet::new();
+    let mut fits = std::collections::BTreeSet::new();
+    let mut heights = Vec::new();
+    for (name, other, male) in [("female", "male", false), ("male", "female", true)] {
+        let pack = root.join(name);
+        let actor = pack.join("actor");
+        let profile = pack.join("fit");
+        let raw = std::fs::read(profile.join("surface.bin")).unwrap();
+        assert_eq!(raw.len(), BIND);
+        let pivots = raw.chunks_exact(12).map(|s| xyz(s).to_array()).collect::<Vec<_>>();
+        assert!(base(false).with_metahuman_actor(&actor).is_err());
+        assert!(base(false).with_metahuman_fit(&actor, &root.join(other).join("fit")).is_err());
+        let mut proof: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(actor.join("1/provenance.json")).unwrap()).unwrap();
+        let hash = hex_digest(&std::fs::read(actor.join("cast.json")).unwrap());
+        proof["inputs"]["authored_rest"]["bind_sha256"] = "ba".repeat(32).into();
+        assert!(Fit::read(&profile, &hash, &pivots, &proof).is_err());
+        let source = base(false);
+        let original = source.bones.clone();
+        let lib = source.with_styled_portrait(&actor, Some(&profile), true, crate::PortraitHair::Source).unwrap();
+        let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+        let model = cast.models[0];
+        assert_eq!(cast.source_male(0), Some(male));
+        assert_live_knees(&lib, model, profile.join("knees.bin").exists());
+        origins.insert(cast.source_head(0).unwrap().to_owned());
+        fits.insert(cast.fitted_head(0).unwrap().to_owned());
+        assert_eq!(cast.actor_bind(model).unwrap(), pivots);
+        assert_eq!(lib.meta.model_scale(model), eo_data::groundscale::people());
+        assert_eq!(&lib.bones[..original.len()], original);
+        heights.push(cast.stature_for(model).unwrap());
+        assert_fitted_distant_surfaces(&lib, lib.models[model as usize].meshes, &pivots);
+    }
+    assert_eq!(origins.len(), 1);
+    assert_eq!(fits.len(), 2);
+    assert!(heights[1] - heights[0] > 0.10);
+}
+
+#[test]
+fn metahuman_ensemble_keeps_each_pose_and_vertex_map_on_its_own_model() {
+    use std::collections::BTreeSet;
+    use crate::library::metahuman::expressions::PAIR_KEYS;
+    let Some(root) = std::env::var_os("EO_METAHUMAN_ENSEMBLE").map(PathBuf::from) else {
+        eprintln!("skipping optional assembled portrait studies");
+        return;
+    };
+    let actor = root.join("actor");
+    let fit = root.join("fit");
+    let style = crate::PortraitHair::Source;
+    assert!(base(false).with_styled_portrait(&actor, None, true, style).is_err());
+    assert!(base(false).with_styled_portrait(&actor, Some(&fit.join("1")), true, style).is_err());
+    let lib = base(false).with_styled_portrait(&actor, Some(&fit), true, style).unwrap();
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    let count = cast.models.len();
+    assert!((2..=8).contains(&count));
+    let index = Ensemble::read(&fit, &cast.manifest_sha256, count).unwrap();
+    assert_eq!(cast.fit_sha256.as_deref(), Some(index.digest.as_str()));
+    assert_eq!(cast.models, lib.meta.people_models);
+    assert_eq!(cast.models[0], lib.meta.player_model);
+    let mut palettes = BTreeSet::new();
+    let mut faces = BTreeSet::new();
+    for (slot, &id) in cast.models.iter().enumerate() {
+        let target = cast.target_index(slot).unwrap();
+        let dir = (target + 1).to_string();
+        let raw = std::fs::read(fit.join(&dir).join("surface.bin")).unwrap();
+        let bind = raw.chunks_exact(12).map(|s| xyz(s).to_array()).collect::<Vec<_>>();
+        assert_eq!(bind.len(), 55);
+        assert_eq!(cast.actor_bind(id).unwrap(), bind);
+        assert_eq!(crate::pose_pool::actor_rest(&lib, id).unwrap().bind.as_slice(), bind);
+        assert_eq!(lib.meta.model_scale(id), eo_data::groundscale::people());
+        assert_eq!(cast.portrait_hair_for(id), Some(index.hair(target)));
+        assert!(faces.insert(cast.fitted_head(slot).unwrap().to_owned()));
+        let model = lib.models[id as usize];
+        assert!(palettes.insert(model.skeleton));
+        for mesh in model.meshes {
+            assert_eq!(lib.meshes[mesh as usize].pad[..2], [model.skeleton, 55]);
+        }
+        let [lod0, lod1, lod2, _] = model.meshes.map(|m| lib.meshes[m as usize].base_vertex as usize);
+        let sources = cast.actor_lod1_sources(id).unwrap();
+        assert_eq!(sources.len(), lod2 - lod1);
+        for (i, &source) in sources.iter().enumerate() {
+            assert!((source as usize) < lod1 - lod0);
+            let original = &lib.vertices[lod0 + source as usize];
+            let reduced = &lib.vertices[lod1 + i];
+            assert_eq!(original.pos, reduced.pos);
+        }
+        let (span, trace) = cast.reduced_trace(id).unwrap();
+        assert_eq!(trace.len(), sources.len());
+        assert!(trace.iter().all(|&j| j < span));
+        let live = cast.portrait_mesh_for(id).unwrap();
+        assert_eq!(lib.meshes[live as usize].pad[..2], [model.skeleton, 55]);
+        assert!(cast.speech_rig_for(id));
+        let expression = std::fs::read(actor.join(dir).join("expressions.eoa")).unwrap();
+        super::super::actions::measured::assert_fitted_action_surfaces(&lib, id, lod0..lod1);
+        if expression.starts_with(b"EOA2") {
+            let mut found = [0usize; 3];
+            for v in &lib.hero_extra[lod0..lod1] {
+                let Some(header) = lib.morph_headers.get(v.morph_vertex as usize) else { continue };
+                let start = header.delta_offset as usize;
+                for d in &lib.morph_deltas[start..start + header.delta_count as usize] {
+                    let (key, p, n) = crate::morphs::unpack_morph_delta(*d);
+                    if let Some(k) = PAIR_KEYS.iter().position(|&k| k == key as usize) {
+                        assert!(p.is_finite() && n.is_finite());
+                        found[k] += 1;
+                    }
+                }
+            }
+            assert!(found.iter().all(|&n| n > 1000), "missing speech pairs {found:?}");
+        }
+        assert_fitted_distant_surfaces(&lib, model.meshes, &bind);
+    }
+    assert!(cast.actor_bind(u32::MAX).is_none());
+    assert!(cast.reduced_trace(u32::MAX).is_none());
+    cast.validate_knee_vertices(&lib).unwrap();
+}
+
+fn assert_paired_eye_charts(lib: &Library) {
+    use std::collections::{HashMap, HashSet};
+    let lead = lib.meta.metahuman_actor.as_ref().unwrap();
+    let crowd = lib.meta.metahuman_crowd.as_ref().unwrap();
+    let donor = lead.models[0];
+    assert_eq!(lead.optical_source(donor), Some(donor));
+    let source = lib.meta.hero_models.iter().find(|h| h.model == donor).unwrap();
+    let range = source.base_vertex as usize..(source.base_vertex + source.vertex_count) as usize;
+    let mut chart = HashMap::new();
+    let mut ordinary = HashSet::new();
+    let mut materials = [None; 2];
+    for i in range {
+        let ex = lib.hero_extra[i];
+        if !matches!(ex.attrs, [156, _, _, 0x54 | 0x55]) { continue; }
+        let v = lib.vertices[i];
+        let role = crate::vertex_role(v.tag);
+        chart.insert((v.joints[0], ex.hd_uv), v.uv);
+        ordinary.insert((v.joints[0], v.uv));
+        materials[(role - 4) as usize] = Some(v.tag & 0xffff);
+    }
+    assert_eq!(chart.len(), 1604);
+    for &model in &crowd.models {
+        assert_eq!(crowd.optical_source(model), Some(donor));
+        let hero = lib.meta.hero_models.iter().find(|h| h.model == model).unwrap();
+        let (skin, body) = crate::people::unpack_hd_layer(hero.hd_head_layer);
+        assert_eq!(body, source.hd_head_layer);
+        assert_ne!(skin, body);
+        let levels = lib.models[model as usize].meshes;
+        let live = crowd.portrait_mesh_for(model);
+        for id in levels.into_iter().chain(live) {
+            let mesh = lib.meshes[id as usize];
+            let close = id == levels[0] || Some(id) == live;
+            let first = mesh.first_index as usize;
+            let mut eyes = HashSet::new();
+            for &index in &lib.indices[first..first + mesh.index_count as usize] {
+                let i = mesh.base_vertex as usize + index as usize;
+                let v = lib.vertices[i];
+                let role = crate::vertex_role(v.tag);
+                if !matches!(role, 4 | 5) { continue; }
+                assert_eq!(Some(v.tag & 0xffff), materials[(role - 4) as usize]);
+                if close {
+                    let ex = lib.hero_extra[i];
+                    assert_eq!(ex.attrs[0], 156);
+                    assert_eq!(ex.attrs[3], 0x50 | role as u8);
+                    let key = (v.joints[0], ex.hd_uv);
+                    assert_eq!(chart[&key], v.uv);
+                    eyes.insert(key);
+                } else {
+                    // A collapsed ordinary triangle can toggle one UNORM16 bit.
+                    // No reduced vertex may wander outside the donor chart.
+                    let [u, w] = v.uv;
+                    assert!([[u, w], [u ^ 1, w], [u, w ^ 1], [u ^ 1, w ^ 1]]
+                        .into_iter().any(|uv| ordinary.contains(&(v.joints[0], uv))));
+                }
+            }
+            if close { assert_eq!(eyes.len(), chart.len()); }
+        }
+    }
+}
+
+// Check the actual uploaded bytes, including non-face islands and channels
+// that share an RGBA row with the transferred surface.
+fn assert_resident_surfaces(lib: &Library, crowd: &std::path::Path, paired: bool) {
+    const PLANE: usize = 256 * 256 * 4;
+    let cast = lib.meta.metahuman_crowd.as_ref().unwrap();
+    let first = lib.atlases.len() - cast.target_count();
+    for slot in 0..cast.target_count() {
+        let raw = std::fs::read(crowd.join((slot + 1).to_string()).join("crowd.rgba")).unwrap();
+        assert_eq!(raw.len(), 3 * PLANE);
+        let target = &lib.atlases[first + slot].maps;
+        let mut changed = 0;
+        for i in (0..PLANE).step_by(4) {
+            let texel = |m: &[u8]| <[u8; 4]>::try_from(&m[i..i + 4]).unwrap();
+            let original: [[u8; 4]; 3] = std::array::from_fn(|plane| texel(&raw[plane * PLANE..]));
+            let actual = target.each_ref().map(|map| texel(map));
+            if original == actual {
+                continue;
+            }
+            assert!(paired && i / 4 % 256 < 128 && i / 4 / 256 < 192);
+            let donor = &lib.atlases[first - 1].maps;
+            let mut expected = original;
+            expected[1][..2].copy_from_slice(&donor[1][i..i + 2]);
+            expected[2][1] = donor[2][i + 1];
+            assert_eq!(actual, expected, "resident {slot}, texel {}", i / 4);
+            changed += 1;
+        }
+        if paired {
+            assert!(changed > 20_000, "resident {slot} restored only {changed} texels");
+        }
+    }
+}
+
+#[test]
+fn metahuman_crowd_fits_one_look_per_head_and_keeps_the_player() {
+    use crate::PortraitHair;
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD").map(PathBuf::from) else {
+        eprintln!("skipping optional resident pack");
+        return;
+    };
+    let actor = optional();
+    for mixed in [false, true] {
+        let mut lib = base(true);
+        let player = lib.meta.player_model;
+        if mixed {
+            let Some((root, fit)) = &actor else { continue };
+            lib = lib.with_styled_portrait(root, Some(fit), true, PortraitHair::Bun).unwrap();
+        }
+        let old_layers = lib.hd_heads.len();
+        let lib = lib.with_local_crowd(&crowd, PortraitHair::Varied, mixed, mixed.then_some(42)).unwrap();
+        assert_resident_surfaces(&lib, &crowd, mixed);
+        let cast = lib.meta.metahuman_crowd.as_ref().unwrap();
+        let heads = cast.target_count();
+        assert_eq!(cast.models.len(), heads);
+        assert_eq!(lib.meta.player_model, player);
+        assert_eq!(&lib.meta.people_models[cast.first_pool..], cast.models);
+        assert_eq!(cast.first_pool, usize::from(mixed));
+        assert_eq!(lib.meta.people_models.len(), lib.meta.motion.person_group.len());
+        assert_eq!(lib.meta.people_models.len(), lib.meta.family_heights.len());
+        assert_eq!(lib.hd_heads.len(), old_layers + if mixed { 1 } else { heads });
+        assert_eq!(lib.meta.metahuman_actor.is_some(), mixed);
+        let fitted: std::collections::BTreeSet<_> = (0..heads).map(|slot| cast.fitted_head(slot).unwrap()).collect();
+        assert_eq!(fitted.len(), heads);
+        if let Some(lead) = &lib.meta.metahuman_actor {
+            assert_paired_eye_charts(&lib);
+            let matches: Vec<_> = (0..heads).filter(|&slot| cast.shares_face(slot, lead)).collect();
+            assert_eq!(matches.len(), 1);
+            assert_eq!(cast.fitted_head(matches[0]), lead.fitted_head(0));
+            assert_eq!(cast.source_head(matches[0]), lead.source_head(0));
+            assert_eq!(lead.portrait_hair_for(player), Some(PortraitHair::Bun));
+        }
+        for (slot, &model) in cast.models.iter().enumerate() {
+            assert_eq!(cast.target_index(slot), Some(slot));
+            let live = cast.portrait_mesh_for(model);
+            assert_eq!(live.is_some(), mixed);
+            assert_eq!(crate::pose_pool::portrait_speech_rig(&lib, model), mixed);
+            if let Some(id) = live {
+                let reduced = lib.meshes[id as usize];
+                assert!((1..=24_000).contains(&(reduced.index_count / 3)));
+                assert!(reduced.index_count < lib.meshes[lib.models[model as usize].meshes[0] as usize].index_count);
+            }
+            assert_eq!(cast.head_tile(model), mixed.then_some(slot as u32));
+            assert_eq!(crate::rig::adult_pool(&lib, model), Some(cast.first_pool + slot));
+            assert_eq!(lib.meta.motion.person_group[cast.first_pool + slot],
+                lib.meta.motion.person_group[cast.first_pool]);
+            let meshes = lib.models[model as usize].meshes;
+            let triangles = meshes.map(|m| lib.meshes[m as usize].index_count / 3);
+            for (n, budget) in triangles[1..].iter().zip([14000, 3600, 900]) {
+                assert!((1..=budget).contains(n), "resident {slot} triangles {triangles:?}");
+            }
+            let source = lib.meta.hero_models.iter().find(|h| h.model == model).unwrap();
+            let (skin, body) = crate::people::unpack_hd_layer(source.hd_head_layer);
+            assert_eq!(skin as usize, if mixed { old_layers } else { slot });
+            let maps = &lib.hd_heads[skin as usize];
+            assert_eq!(maps.res, if mixed { 4096 } else { 1024 });
+            assert!(maps.body_albedo_bc3.is_empty());
+            if body != skin {
+                assert!(mixed && body < skin);
+                assert!(!lib.hd_heads[body as usize].body_albedo_bc3.is_empty());
+            }
+            assert_eq!(cast.portrait_hair_for(model), Some(super::super::portrait_cut(PortraitHair::Varied, slot)));
+        }
+    }
+}
+
+#[test]
+fn metahuman_profiles_reuse_binds_motions_and_clothing_at_the_requested_height() {
+    use crate::{PortraitHair, humans::Build};
+    let Some((root, fit)) = optional() else { return };
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD").map(PathBuf::from) else {
+        eprintln!("skipping optional resident pack");
+        return;
+    };
+    let lib = base(true);
+    let player = lib.meta.player_model;
+    let bind = lib.meta.motion.group_bind.clone();
+    let frames = lib.meta.clip_frames;
+    let bones = lib.bones.clone();
+    let build = Build { height_m: 1.53, hips: 0.6, shoe: -0.5, ..Build::starting(true) };
+    let lib = lib.with_portrait_build(&root, Some(&fit), true, PortraitHair::Lob.into(), Some(build)).unwrap();
+    let lib = lib.with_local_crowd(&crowd, PortraitHair::All, true, Some(37)).unwrap();
+    assert_eq!(lib.meta.player_model, player);
+    assert_eq!(lib.meta.motion.group_bind, bind);
+    assert_eq!(lib.meta.clip_frames, frames);
+    assert_eq!(&lib.bones[..bones.len()], bones);
+    let lead = lib.meta.metahuman_actor.as_ref().unwrap();
+    let model = lead.models[0];
+    assert_eq!(lead.build_for(model), Some(build));
+    assert_eq!(lead.portrait_hair_for(model), Some(PortraitHair::Lob));
+    if eo_data::stature::real() {
+        let h = lead.stature_for(model).unwrap() * lead.scale_for(model).unwrap();
+        assert!((h - build.height_m * eo_data::groundscale::people() as f32).abs() < 1e-5);
+    }
+    let residents = lib.meta.metahuman_crowd.as_ref().unwrap();
+    for (slot, &id) in residents.models.iter().enumerate() {
+        let face = residents.faces[residents.target_index(slot).unwrap()].as_ref().unwrap();
+        let index = 1 + (face.identity.saturating_sub(1) % 23) as usize;
+        let profile = residents.build_for(id).unwrap();
+        assert_eq!(profile, Build::seeded(37, index));
+        let person = lib.meta.hero_models.iter().find(|p| p.model == id).unwrap();
+        assert_eq!(person.is_male, profile.frame < 0.);
+        assert_eq!(lib.models[id as usize].joints, 55);
+        assert_eq!(lib.models[id as usize].skeleton, lib.meta.reference_palette);
+        for (mesh, cap) in lib.models[id as usize].meshes[1..].iter().zip([14_000, 3_600, 900]) {
+            assert!((1..=cap).contains(&(lib.meshes[*mesh as usize].index_count / 3)));
+        }
+    }
+}
+
+#[test]
+fn metahuman_crowd_network_births_keep_their_appearance_across_clients() {
+    use crate::feed::{Feeder, Ground};
+    use crate::library::{CookOptions, PeopleSource};
+    use crate::{PortraitHair};
+    use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE, WalkerLook};
+    use eo_sim::world::Frame;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let Some((actor, fit)) = optional() else { return };
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD").map(PathBuf::from) else {
+        eprintln!("skipping optional resident pack");
+        return;
+    };
+    let root = eo_data::DataPaths::discover().unwrap().repo_root;
+    let mut lib = Library::load_opts(&root, None, &PeopleSource::MetaHuman, CookOptions {
+        vehicle_poses: true,
+        ..Default::default()
+    }).unwrap();
+    lib.generator = Some(Generator::new(42));
+    let lib = lib.with_styled_portrait(&actor, Some(&fit), true, PortraitHair::Bun).unwrap();
+    let lib = Arc::new(lib.with_local_crowd(&crowd, PortraitHair::Varied, true, Some(42)).unwrap());
+    let fitted = lib.meta.metahuman_crowd.as_ref().unwrap();
+    let portrait = lib.meta.metahuman_actor.as_ref().unwrap();
+    let draw = |block: u32, reverse: bool, eye: f32| {
+        let mut feed = Feeder::new(lib.clone(), Ground::Flat, None, 42).unwrap();
+        feed.context.cam_pos = [0., 1.65, eye];
+        let mut region = AgentBuffer::default();
+        // Four by four nearby pages straddling the 65535-to-1 origin seam.
+        for i in 0..10_000u32 {
+            let n = if reverse { 9_999 - i } else { i };
+            let page = n % 16;
+            let origin = 1 + ((page % 4) + 255 * (page / 4) + 65535 - 512) % 65535;
+            let id = ((block + page) << 16) | (n / 16);
+            let birth = (origin << 16) | (n / 16);
+            region.walker_looks.push(WalkerLook { id, birth, cast_page: page == 0 });
+            region.walkers.push(AgentInstance {
+                id,
+                kind: KIND_WALKER_BASE,
+                pos: [(n % 20) as f32, 0., -((n / 20) as f32)],
+                ..Default::default()
+            });
+        }
+        let births: BTreeMap<_, _> = region.walker_looks.iter().map(|w| (w.id, w.birth)).collect();
+        let mut out = Vec::new();
+        feed.build(&Frame { regions: vec![region], ..Default::default() }, &mut out);
+        feed.walker_slots.iter().map(|slot| {
+            let a = out[slot.index];
+            (births[&(slot.id as u32)], (a.model, !a.color & 0x00ff_ffff, a.scale.to_bits()))
+        }).collect::<BTreeMap<_, _>>()
+    };
+    let first = draw(30, false, 1.);
+    assert_eq!(first.len(), 10_000);
+    assert_eq!(first.values().collect::<BTreeSet<_>>().len(), first.len());
+    let models: BTreeSet<_> = first.values().map(|v| v.0).collect();
+    let expected: BTreeSet<_> = (0..lib.meta.resident_count())
+        .map(|k| lib.meta.people_models[lib.meta.resident_pool(k).unwrap()])
+        .chain(std::iter::once(portrait.models[0])).collect();
+    assert_eq!(models, expected);
+    for (slot, model) in fitted.models.iter().enumerate() {
+        assert_eq!(models.contains(model), !fitted.shares_face(slot, portrait));
+    }
+    assert_eq!(first.values().filter(|v| v.0 == portrait.models[0]).count(), 1);
+    for other in [draw(190, true, 20.), draw(470, false, 1.)] {
+        assert_eq!(other.len(), first.len());
+        for (birth, appearance) in &first {
+            assert_eq!(other[birth], *appearance, "birth {birth}");
+        }
+    }
+}
+
+#[test]
+fn metahuman_profiled_walkers_keep_fitted_faces_from_the_street_to_a_closeup() {
+    use crate::feed::{Feeder, Ground};
+    use crate::library::{CookOptions, PeopleSource};
+    use crate::{PortraitHair};
+    use eo_sim::output::{AgentBuffer, AgentInstance, KIND_WALKER_BASE};
+    use eo_sim::world::Frame;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
+    let Some((actor, fit)) = optional() else { return };
+    let Some(crowd) = std::env::var_os("EO_METAHUMAN_CROWD").map(PathBuf::from) else {
+        eprintln!("skipping optional resident pack");
+        return;
+    };
+    let root = eo_data::DataPaths::discover().unwrap().repo_root;
+    let mut lib = Library::load_opts(&root, None, &PeopleSource::MetaHuman, CookOptions {
+        profile_arms: true,
+        vehicle_poses: true,
+        ..Default::default()
+    }).unwrap();
+    lib.generator = Some(Generator::new(42));
+    let lib = lib.with_styled_portrait(&actor, Some(&fit), true, PortraitHair::Waves).unwrap();
+    let lib = Arc::new(lib.with_local_crowd(&crowd, PortraitHair::All, true, Some(42)).unwrap());
+    let residents = lib.meta.metahuman_crowd.as_ref().unwrap();
+    let portrait = lib.meta.metahuman_actor.as_ref().unwrap();
+    let expected = residents.models.iter().enumerate()
+        .filter(|(i, _)| !residents.shares_face(*i, portrait))
+        .map(|(_, &id)| id).collect::<BTreeSet<_>>();
+    let draw = |eye: f32, reverse: bool| {
+        let mut feed = Feeder::new(lib.clone(), Ground::Flat, None, 42).unwrap();
+        feed.context.cam_pos = [0., 1.65, eye];
+        feed.context.local_cast = Some(Arc::from([]));
+        let mut region = AgentBuffer::default();
+        for i in 1..=500 {
+            region.walkers.push(AgentInstance {
+                id: if reverse { 501 - i } else { i },
+                kind: KIND_WALKER_BASE,
+                pos: [0., 0., -2.],
+                ..Default::default()
+            });
+        }
+        let mut out = Vec::new();
+        feed.build(&Frame { regions: vec![region], ..Default::default() }, &mut out);
+        feed.walker_slots.iter().map(|slot| {
+            let a = out[slot.index];
+            (slot.id, (a.model, !a.color & 0x00ff_ffff, a.scale.to_bits()))
+        }).collect::<BTreeMap<_, _>>()
+    };
+    let near = draw(0., false);
+    assert_eq!(near.len(), 500);
+    assert_eq!(near.values().map(|v| v.0).collect::<BTreeSet<_>>(), expected);
+    assert_eq!(near.values().collect::<BTreeSet<_>>().len(), near.len());
+    assert_eq!(near, draw(80., true));
 }
 
 #[test]
@@ -44,12 +561,12 @@ fn metahuman_fit_preserves_generator_and_routes_all_tiers() {
         assert_eq!(lib.meta.clip_base,old_offsets);
         assert_eq!(&lib.bones[..old_rows.len()],old_rows);
         let cast = lib.meta.metahuman_actor.as_ref().unwrap();
-        assert!(cast.actor_bind(0).is_none());
+        assert!(cast.actor_bind(u32::MAX).is_none());
         assert!(cast.fit_sha256.is_some());
         let id = cast.models[0];
         let bind = cast.actor_bind(id).unwrap();
         let model = lib.models[id as usize];
-        assert!(cast.actor_lod1_sources(0).is_none());
+        assert!(cast.actor_lod1_sources(u32::MAX).is_none());
         let sources = cast.actor_lod1_sources(id).unwrap();
         let lod0 = lib.meshes[model.meshes[0] as usize].base_vertex as usize;
         let lod1 = lib.meshes[model.meshes[1] as usize].base_vertex as usize;
@@ -233,7 +750,7 @@ fn metahuman_fit_live_rows_plant_the_drawn_shoes_and_retain_the_source_rig() {
 fn check_live_fitted_contact(root: PathBuf, dir: PathBuf) {
     use crate::pose_pool::{LiveHeroRequest, LivePosePool};
     use crate::{CLIP_IDLE, CLIP_PHONE, CLIP_TALK, GpuAgent};
-    use glam::{Quat, Vec4};
+    use glam::Quat;
 
     let lib = base(false).with_metahuman_fit(&root, &dir).unwrap();
     let cast = lib.meta.metahuman_actor.as_ref().unwrap();
@@ -345,7 +862,7 @@ fn check_live_fitted_contact(root: PathBuf, dir: PathBuf) {
                 let request = LiveHeroRequest {
                     citizen_key: 44, agent_index: 3, agent: &agent, rich: None, region_origin: [0.; 2],
                     dist_to_cam: 2., seated_wheel_local: None, seated_steer_rad: 0.,
-                    ev100: 10., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO, dna: None,
+                    ev100: 10., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO,
                     emit_strands: true, pose_override: None,
                 };
                 let (frame, _) = pool.evaluate(&lib, &[request], steps as f64 / 30., ground);
@@ -360,14 +877,7 @@ fn check_live_fitted_contact(root: PathBuf, dir: PathBuf) {
                 assert_eq!(instance.mesh_slice[3], 3);
                 assert_eq!(instance.pos_scale, [origin.x, origin.y, origin.z, agent.scale]);
                 let gap_at = |v: &crate::AgentVertex| {
-                    let point = Vec3::from(v.pos).extend(1.);
-                    let mut skin = Vec3::ZERO;
-                    for (joint, w) in v.joints.into_iter().zip(v.weights) {
-                        if w == 0 { continue; }
-                        let rows = &frame.live_bones[3 * joint as usize..];
-                        let q = Vec3::from_array(std::array::from_fn(|j| Vec4::from(rows[j]).dot(point)));
-                        skin += q * (f32::from(w) / 255.);
-                    }
+                    let skin = posed_vertex(v, &frame.live_bones);
                     let delta = Quat::from_array(instance.rot) * (skin * instance.pos_scale[3]);
                     delta.y - dx as f32 * delta.x - dz as f32 * delta.z
                 };
@@ -426,6 +936,195 @@ fn check_live_fitted_contact(root: PathBuf, dir: PathBuf) {
         shoes.len(), peak * 1000., groom.strands.len(), lib.morph_deltas.len());
 }
 
+
+fn posed_vertex(v: &crate::AgentVertex, bones: &[[f32; 4]]) -> Vec3 {
+    use glam::Vec4;
+    let point = Vec3::from(v.pos).extend(1.);
+    let mut skin = Vec3::ZERO;
+    for (joint, w) in v.joints.into_iter().zip(v.weights) {
+        if w == 0 {
+            continue;
+        }
+        let rows = &bones[3 * joint as usize..];
+        let q = Vec3::from_array(std::array::from_fn(|j| Vec4::from(rows[j]).dot(point)));
+        skin += q * (f32::from(w) / 255.);
+    }
+    skin
+}
+
+#[test]
+fn portrait_walker_plants_the_drawn_tread_on_bends_and_slopes() {
+    use crate::GpuAgent;
+    use glam::Quat;
+    let Some((root, dir)) = optional() else { return };
+    let lib = base(false).with_local_portrait(&root, Some(&dir), true).unwrap();
+    for (hz, speed, turn, grade) in [
+        (30, 0.84, 0., 0.10),
+        (120, 1.28, 0., 0.),
+        (30, 2.05, 0.42, -0.07),
+        (60, 0.25, 1.2, 0.07),
+    ] {
+        let ground = |x: f64, z: f64| grade * (z + 0.35 * x);
+        let cadence = if speed < 0.5 {
+            eo_sim::pedestrians::cadence_for_speed(1.28) * speed / 1.28
+        } else {
+            eo_sim::pedestrians::cadence_for_speed(speed)
+        };
+        check_drawn_tread(&lib, hz, ground, |now| {
+            let yaw: f64 = turn * now;
+            let (x, z) = if turn == 0. {
+                (0., speed * now)
+            } else {
+                ((1. - yaw.cos()) * speed / turn, yaw.sin() * speed / turn)
+            };
+            GpuAgent {
+                pos: [x as f32, ground(x, z) as f32, z as f32],
+                rot: Quat::from_rotation_y(yaw as f32).to_array(),
+                scale: 1.,
+                speed: speed as f32,
+                anim: (now * cadence * 0.5).fract() as f32,
+                ..Default::default()
+            }
+        });
+    }
+}
+
+#[test]
+fn portrait_walker_keeps_the_drawn_tread_planted_through_a_queue_stop_and_restart() {
+    use crate::GpuAgent;
+    use glam::Quat;
+    let Some((root, dir)) = optional() else { return };
+    let lib = base(false).with_local_portrait(&root, Some(&dir), true).unwrap();
+    let hz = 120;
+    let pace = 1.28;
+    let cadence = eo_sim::pedestrians::cadence_for_speed(pace);
+    let mut z = 0.0f64;
+    let mut cycle = 0.0f64;
+    let ramp = |t: f64| {
+        let t = t.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    check_drawn_tread(&lib, hz, |_, _| 0., |now| {
+        // Walk up to the queue, wait from 4.45 to 5.4 s, then step off.
+        let speed = pace * (ramp((now - 1.4) / 0.75) - ramp((now - 3.5) / 0.95)
+            + ramp((now - 5.4) / 0.6));
+        z += speed / hz as f64;
+        // A queue slows the cycle with the walker. The standing clip keeps time.
+        if speed > 0.001 {
+            cycle += 0.5 * (cadence * speed / pace) / hz as f64;
+        }
+        GpuAgent {
+            pos: [0., 0., z as f32],
+            rot: Quat::IDENTITY.to_array(),
+            scale: 1.,
+            speed: speed as f32,
+            anim: cycle.fract() as f32,
+            ..Default::default()
+        }
+    });
+}
+
+// Cross-check what is drawn. Follow each indexed tread vertex in world
+// space as long as it stays in contact, independently of the IK telemetry.
+fn check_drawn_tread(
+    lib: &Library,
+    hz: usize,
+    ground: impl Fn(f64, f64) -> f64 + Copy,
+    mut sample: impl FnMut(f64) -> crate::GpuAgent,
+) {
+    use crate::pose_pool::{LiveHeroRequest, LivePosePool};
+    use crate::CLIP_IDLE;
+    use glam::Quat;
+    let cast = lib.meta.metahuman_actor.as_ref().unwrap();
+    let model = cast.models[0];
+    let bind = cast.actor_bind(model).unwrap();
+    let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+    let mut indices = lib.indices[mesh.first_index as usize..][..mesh.index_count as usize].to_vec();
+    indices.sort_unstable();
+    indices.dedup();
+    let shoes: Vec<_> = indices
+        .into_iter()
+        .map(|i| lib.vertices[mesh.base_vertex as usize + i as usize])
+        .filter(|v| crate::vertex_role(v.tag) == crate::M_ROLE_CLOTH && v.pos[1] < bind[48][1])
+        .collect();
+    assert!(!shoes.is_empty());
+    let mut pool = LivePosePool::new(1);
+    let mut plants = vec![None; shoes.len()];
+    let mut supported = [0; 2];
+    let mut lifted = [false; 2];
+    let mut stopped = 0;
+    for k in 0..(hz * 6) {
+        let now = k as f64 / hz as f64;
+        let agent = crate::GpuAgent {
+            model,
+            clip: CLIP_IDLE,
+            clip_phase: (now / f64::from(lib.meta.clip_seconds[CLIP_IDLE as usize])).fract() as f32,
+            ..sample(now)
+        };
+        let request = LiveHeroRequest {
+            citizen_key: 7,
+            agent_index: 0,
+            agent: &agent,
+            rich: None,
+            region_origin: [0.; 2],
+            dist_to_cam: 1.25,
+            seated_wheel_local: None,
+            seated_steer_rad: 0.,
+            ev100: 10.,
+            cold_fog: 0.,
+            rain_wetness: 0.,
+            wind_world: Vec3::ZERO,
+
+            emit_strands: false,
+            pose_override: None,
+        };
+        let (frame, _) = pool.evaluate(lib, &[request], now, ground);
+        if k < hz {
+            continue;
+        }
+        let inst = frame.instances[0];
+        assert_eq!(inst.rig_info[0], 0);
+        let rot = Quat::from_array(inst.rot);
+        let origin = Vec3::from_slice(&inst.pos_scale);
+        let mut low = [f32::INFINITY; 2];
+        for (v, plant) in shoes.iter().zip(&mut plants) {
+            let p = origin + rot * (posed_vertex(v, &frame.live_bones) * inst.pos_scale[3]);
+            let gap = p.y - ground(f64::from(p.x), f64::from(p.z)) as f32;
+            let side = usize::from(v.pos[0] < 0.);
+            low[side] = low[side].min(gap);
+            if gap <= 1e-5 {
+                if let Some(start) = *plant {
+                    let drift = p.distance(start);
+                    assert!(
+                        drift < 0.001,
+                        "{hz} Hz at {} m/s, frame {k} foot {side} drifted {drift} m",
+                        agent.speed
+                    );
+                    supported[side] += 1;
+                } else {
+                    *plant = Some(p);
+                }
+            } else {
+                *plant = None;
+            }
+        }
+        assert!(low[0].min(low[1]).abs() < 1e-4, "{hz} Hz frame {k} gaps {low:?}");
+        // A stop can arrive in mid-swing. Require continuous support above,
+        // then check both soles once each foot has had time to replant.
+        stopped = if agent.speed == 0. { stopped + 1 } else { 0 };
+        if stopped > hz * 2 / 3 {
+            assert!(low[0].max(low[1]) < 1e-4, "frame {k} waiting, gaps {low:?}");
+        }
+        for i in 0..2 {
+            lifted[i] |= low[i] > 0.01;
+        }
+    }
+    assert!(
+        supported.iter().all(|n| *n > hz / 4),
+        "{hz} Hz contacts {supported:?}"
+    );
+    assert_eq!(lifted, [true, true]);
+}
 
 // The distant fitted cuts retain the body and garment surfaces that survived
 // the first reduction, including the first triangle ring beyond the neck.
@@ -750,7 +1449,7 @@ fn metahuman_fit_baked_handoff_required() {
             let request = LiveHeroRequest {
                 citizen_key: 44, agent_index: 3, agent: &agent, rich: None, region_origin: [0.; 2],
                 dist_to_cam: 2., seated_wheel_local: None, seated_steer_rad: 0.,
-                ev100: 10., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO, dna: None,
+                ev100: 10., cold_fog: 0., rain_wetness: 0., wind_world: Vec3::ZERO,
                 emit_strands: true, pose_override: None,
             };
             let (frame, _) = pool.evaluate(&lib, &[request], f64::from(step) / 60., |_, _| 0.);
@@ -831,6 +1530,9 @@ fn metahuman_fit_daily_gaze_preserves_target_height_on_hills() {
             feeder.walk_map = Some(Arc::new(map));
         }
         feeder.hero.live_pose = true;
+        // This fixture installs a single reserved lead. Bind the simulated
+        // walker to that role, exactly as a cast-page snapshot does.
+        feeder.context.local_cast = Some(Arc::from([7u64]));
         feeder.context.cam_pos = [0., floor + 1.6, 0.];
         feeder.context.cam_planes = Some([
             Vec4::new(1., 0., 0., 4.), Vec4::new(-1., 0., 0., 4.),
@@ -849,6 +1551,7 @@ fn metahuman_fit_daily_gaze_preserves_target_height_on_hills() {
         };
         let mut agents = Vec::new();
         feeder.build(&frame, &mut agents);
+        assert_eq!(feeder.hero_output.instances.len(), 1);
         let instance = feeder.hero_output.instances[0];
         assert_eq!(agents[instance.mesh_slice[3] as usize].model, model);
         assert!((instance.pos_scale[1] - floor).abs() < 1.0e-4);
@@ -864,4 +1567,210 @@ fn metahuman_fit_daily_gaze_preserves_target_height_on_hills() {
         }
         assert!(gaze(y, true, 7, false, 0.55) > level + 0.15, "lost uphill gaze");
     }
+}
+
+#[test]
+fn portrait_sculpt_keeps_the_bite_eyes_bind_and_hair_attachment() {
+    use crate::PortraitHair;
+    use crate::library::metahuman::PortraitStyle;
+    let Some((root, profile)) = optional() else { return };
+    let build = |style: PortraitStyle| {
+        base(false)
+            .with_styled_portrait(&root, Some(&profile), true, style)
+            .unwrap()
+    };
+    let source = build(PortraitHair::Ponytail.into());
+    let shaped = build(PortraitStyle {
+        hair: PortraitHair::Ponytail,
+        contour: 1.,
+        brow_width: 0.60,
+    });
+    let head = |lib: &Library| {
+        let actor = lib.meta.metahuman_actor.as_ref().unwrap();
+        lib.meshes[lib.models[actor.models[0] as usize].meshes[0] as usize]
+    };
+    let a = head(&source);
+    let b = head(&shaped);
+    let n = a.index_count as usize;
+    assert_eq!(n, b.index_count as usize);
+    let corners = &source.indices[a.first_index as usize..][..n];
+    assert_eq!(corners, &shaped.indices[b.first_index as usize..][..n]);
+    let scalp = &source.strand_grooms[0];
+    let mut cheeks = 0;
+    let mut brows = 0;
+    for &i in corners {
+        let j = a.base_vertex as usize + i as usize;
+        let k = b.base_vertex as usize + i as usize;
+        let (v, w) = (source.vertices[j], shaped.vertices[k]);
+        assert_eq!(
+            (v.tag, v.joints, v.weights, v.uv),
+            (w.tag, w.joints, w.weights, w.uv)
+        );
+        if v.pos == w.pos {
+            continue;
+        }
+        let moved = glam::Vec3::from(v.pos).distance(glam::Vec3::from(w.pos));
+        match source.hero_extra[j].attrs {
+            [0x42, _, _, 0x87] => {
+                assert!(moved < 0.0005);
+                brows += 1;
+            }
+            [_, _, _, 0x11] => {
+                assert!(moved < 0.006);
+                cheeks += 1;
+            }
+            tag => panic!("moved a fixed contact {tag:?} by {moved} m"),
+        }
+    }
+    assert!(brows > 0 && cheeks > 0);
+    for strand in &scalp.strands {
+        let t = 3 * strand.tri_idx as usize;
+        for &i in &corners[t..t + 3] {
+            assert_eq!(
+                source.vertices[a.base_vertex as usize + i as usize].pos,
+                shaped.vertices[b.base_vertex as usize + i as usize].pos
+            );
+        }
+    }
+}
+
+// Check the installed pack when present. Synthetic guide tests above cannot
+// establish that the cooked face and the groom still agree on root indices.
+#[test]
+fn portrait_hair_changes_the_silhouette_without_moving_the_face_or_body() {
+    use crate::{HERO_GROOM_LOCK, M_ROLE_HAIR, PortraitHair};
+    let Some((root, profile)) = optional() else { return };
+    let make = |style| {
+        base(false)
+            .with_styled_portrait(&root, Some(&profile), true, style)
+            .unwrap()
+    };
+    let reference = make(PortraitHair::Source);
+    let original = &reference.strand_grooms[0];
+    let cast = reference.meta.metahuman_actor.as_ref().unwrap();
+    let model = cast.models[0] as usize;
+    let rest = reference.meshes[reference.models[model].meshes[0] as usize];
+    let count = 3 * original.attach_tri_count as usize;
+    let face = &reference.indices[rest.first_index as usize..][..count];
+    for style in [PortraitHair::Bun, PortraitHair::SidePart, PortraitHair::Crop, PortraitHair::Ponytail, PortraitHair::Waves, PortraitHair::Lob] {
+        let lib = make(style);
+        let installed = lib.meta.metahuman_actor.as_ref().unwrap();
+        assert_eq!(installed.stature_m, cast.stature_m);
+        assert_eq!(installed.fit_sha256, cast.fit_sha256);
+        let groom = &lib.strand_grooms[0];
+        assert_eq!(groom.attach_tri_count, original.attach_tri_count);
+        assert_eq!(groom.strands.len(), original.strands.len());
+        for (root, old) in groom.strands.iter().zip(&original.strands) {
+            assert_eq!(
+                (root.tri_idx, root.bary_u, root.bary_v),
+                (old.tri_idx, old.bary_u, old.bary_v)
+            );
+        }
+        let meshes = lib.models[model].meshes;
+        let full = lib.meshes[meshes[0] as usize];
+        assert_eq!(&lib.indices[full.first_index as usize..][..count], face);
+        for &i in face {
+            let current = lib.vertices[full.base_vertex as usize + i as usize];
+            let before = reference.vertices[rest.base_vertex as usize + i as usize];
+            assert_eq!(current.pos, before.pos);
+            assert_eq!(current.normal, before.normal);
+        }
+        for m in meshes.into_iter().chain(installed.portrait_mesh) {
+            let mesh = lib.meshes[m as usize];
+            let corners = &lib.indices[mesh.first_index as usize..][..mesh.index_count as usize];
+            let mut ext = f32::NEG_INFINITY;
+            let mut locks = 0;
+            for &i in corners {
+                let k = mesh.base_vertex as usize + i as usize;
+                let v = lib.vertices[k];
+                if crate::vertex_role(v.tag) != M_ROLE_HAIR {
+                    continue;
+                }
+                if matches!(lib.hero_extra[k].attrs, [HERO_GROOM_LOCK, _, _, 0x86]) {
+                    locks += 1;
+                }
+                ext = ext.max(if !matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail | PortraitHair::Waves | PortraitHair::Lob) {
+                    v.pos[1] - installed.crown_y.unwrap()
+                } else {
+                    -v.pos[1] + installed.crown_y.unwrap()
+                });
+            }
+            assert!(
+                ext > if matches!(style, PortraitHair::SidePart | PortraitHair::Ponytail | PortraitHair::Waves | PortraitHair::Lob) { 0.24 } else { 0.016 },
+                "lost {style:?} on mesh {m}: {ext}"
+            );
+            if m == meshes[0] || Some(m) == installed.portrait_mesh {
+                assert!(locks > 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn fitted_phone_uses_the_same_palm_depth_in_both_socket_paths() {
+    use crate::{CLIP_PHONE, GpuAgent, motion::{Family, MotionRoots}, rig};
+    use eo_sim::output::HeldPropKind;
+    use glam::{Quat, Vec3, Vec4};
+    let Some((root, profile)) = optional() else { return };
+    let packs = MotionRoots::from_env();
+    if packs.clips.is_none() || packs.styles.is_none() {
+        eprintln!("missing motion packs, skipping the installed handset check");
+        return;
+    }
+    let mut lib = Library::motion_only_packed(42).unwrap().with_metahuman_fit(&root, &profile).unwrap();
+    lib.install_handheld_props(&eo_data::DataPaths::discover().unwrap().repo_root);
+    let model = lib.meta.metahuman_actor.as_ref().unwrap().models[0];
+    let rest = crate::pose_pool::actor_rest(&lib, model).unwrap();
+    let mesh = lib.meshes[lib.models[model as usize].meshes[0] as usize];
+    let start = mesh.base_vertex as usize;
+    let end = lib.meshes[lib.models[model as usize].meshes[1] as usize].base_vertex as usize;
+    let mut person = GpuAgent { model, clip: CLIP_PHONE, rot: Quat::IDENTITY.to_array(), scale: 1., ..Default::default() };
+    let slot = CLIP_PHONE as usize;
+    let mut checked = 0;
+    for (i, role) in lib.meta.motion.loops[slot].iter().enumerate() {
+        if !matches!(role.family, Family::Call | Family::Text) { continue; }
+        for phase in [0., 0.5, 0.9] {
+            person.clip_phase = lib.meta.motion.clip_phase(slot, i, phase);
+            let phone = crate::feed::person_held_phone_instance(&lib, &person, role.family).unwrap();
+            let attached = crate::props::emit_handheld_prop(&lib, &person, HeldPropKind::Phone, None, 0.).unwrap();
+            let centre = Vec3::from(phone.pos);
+            assert!(centre.distance(Vec3::from(attached.pos)) < 1e-5);
+            let (wrist, _, normal, _) = rig::right_hand(&lib, &person).unwrap();
+            let depth = (centre - wrist).dot(normal) - 0.5 * rig::PHONE_M[2];
+            assert!((depth - rest.phone_depth[1].unwrap()).abs() < 1e-5);
+            let rows: [[Vec4; 3]; 55] = std::array::from_fn(|j| rig::joint_rows(&lib, &person, j).unwrap());
+            let mut gap = f32::INFINITY;
+            let mut ear = f32::INFINITY;
+            let rotation = Quat::from_array(phone.rot).inverse();
+            let eye = Vec3::from(rest.bind[8]);
+            for v in &lib.vertices[start..end] {
+                let role = crate::vertex_role(v.tag);
+                let pos = Vec3::from(v.pos);
+                let hand = role == crate::M_ROLE_BODY_SKIN && v.joints.iter().zip(v.weights)
+                    .filter(|(j, _)| (31..47).contains(*j))
+                    .map(|(_, weight)| u16::from(weight)).sum::<u16>() > 127;
+                let pinna = role == crate::M_ROLE_FACE_SKIN && pos.x < -0.075
+                    && (pos.y - eye.y).abs() < 0.055 && (pos.z - eye.z + 0.075).abs() < 0.060;
+                if !hand && !pinna { continue; }
+                let p = pos.extend(1.);
+                let mut skin = Vec3::ZERO;
+                for (joint, weight) in v.joints.into_iter().zip(v.weights) {
+                    if weight == 0 { continue; }
+                    let row = rows[joint as usize];
+                    skin += Vec3::new(row[0].dot(p), row[1].dot(p), row[2].dot(p)) * (weight as f32 / 255.);
+                }
+                let local = rotation * (skin - centre);
+                if hand && local.x.abs() < 0.5 * rig::PHONE_M[0] && local.y.abs() < 0.5 * rig::PHONE_M[1] {
+                    gap = gap.min(-0.5 * rig::PHONE_M[2] - local.z);
+                }
+                if pinna { ear = ear.min(local.distance(Vec3::new(0., 0.055, 0.5 * rig::PHONE_M[2]))); }
+            }
+            assert!((0.0..0.002).contains(&gap), "{}: palm gap {gap}", role.role);
+            if role.family == Family::Call {
+                assert!(ear < 0.025, "{}: receiver distance {ear}", role.role);
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked >= 9);
 }

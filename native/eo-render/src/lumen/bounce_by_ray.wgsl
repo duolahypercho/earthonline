@@ -22,6 +22,42 @@ fn br_direct(h: RtHit, o: vec3f, d: vec3f) -> vec3f {
     return clamp(h.albedo, vec3f(0.), vec3f(.92)) * e / LK_PI + rt_emitted(h);
 }
 
+// sf:ROOM_DIFFUSE+
+// With no cached answer the incoming path used to stop at direct light.
+// Continue it once, sampling the cosine hemisphere so rho * Li is the
+// diffuse estimator. Keep a cached hit authoritative and never add the
+// same sun term a second time. Escapes use the usual seal and portal rule.
+fn br_indoor_return(h: RtHit, o: vec3f, d: vec3f) -> vec3f {
+    let p = o + h.t * d;
+    let start = p + .004 * h.n;
+    if ((h.flags & (RT_HF_WATER | RT_F_GLASS)) != 0u ||
+        rt_iv_eval(o).seal_sky <= .05 || rt_iv_eval(start).seal_sky <= .05) {
+        return vec3f(0.);
+    }
+    let rho = clamp(h.albedo, vec3f(0.), vec3f(.92));
+    var transmit = vec3f(0.);
+// sf:ROOM_DIFFUSE&INTERIOR_DAYLIGHT&LIGHT_FIELD+
+    transmit = rt_cloth_daylight(h, p, rt.fwd.w);
+// sf:ROOM_DIFFUSE+
+    let uv = rt_rand2(bitcast<vec2u>(d.xy), bitcast<u32>(d.z), 0xc15au);
+    let dir = rt_cosine(h.n, uv);
+    let q = rt_hit_trace(start, dir, .001, rt.fwd.w);
+    let missed = q.kind == RAY_QUERY_INTERSECTION_NONE;
+    let t = select(q.t, rt.fwd.w, missed);
+    let sea = lh_sea(start, dir, t);
+    if (!sea && missed) { return transmit + rho * br_sky(start, dir); }
+    if (!sea) {
+        let face = br_face(vec4u(q.instance_custom_data, q.instance_index, q.geometry_index, q.primitive_index), q);
+        let a = face.n * inverseSqrt(max(dot(face.n, face.n), 1e-30));
+        let nf = select(a, -a, dot(a, dir) > 0.);
+        let slot = br_cell(start + dir * t, nf, dir, t, face.what);
+        if (slot != LH_NONE) { return transmit + rho * lh_cells[slot].light; }
+    }
+    let last = rt_hit_shade(q, start, dir, 0., rt.fwd.w, false, 0.);
+    return transmit + rho * br_direct(last, start, dir);
+}
+// sf:end
+
 // The radiance that comes to the hit at `p0` (face `n`, reached after `t0`) along one
 // cosine-weighted ray, so albedo times it is what the hit sends back.
 fn br_incoming(at: u32, p0: vec3f, n: vec3f, t0: f32) -> vec3f {
@@ -58,5 +94,10 @@ fn br_incoming(at: u32, p0: vec3f, n: vec3f, t0: f32) -> vec3f {
         }
     }
     br_tally(2u);
+// sf:ROOM_DIFFUSE+
+    let uncached = rt_hit_shade(q, o, dir, 0., rt.fwd.w, false, 0.);
+    return br_direct(uncached, o, dir) + br_indoor_return(uncached, o, dir);
+// sf:ROOM_DIFFUSE-
     return br_direct(rt_hit_shade(q, o, dir, 0., rt.fwd.w, false, 0.), o, dir);
+// sf:end
 }

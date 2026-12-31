@@ -219,6 +219,153 @@ fn lk_pool_share(z: f32, far_z: f32, probe: bool) -> f32 {
 // sf:end
 }
 
+/// (`true_sky_level`) set by `look_light`; 0 where a module has no sky uniform.
+var<private> lk_grey_city: f32 = 0.0;
+
+// `--city-lights` (far_wear.rs). Here, not in rooms.wgsl: every module that
+// holds this file names it, also those without the rooms (agents, props).
+const CL_ON: bool = false;
+// (`--city-lights`) the light the street lamps give a street, past the frame's own lamp
+// lights: the lux of a lit street's mean where the lamp map's pools fall short of it (IES
+// RP-8 practice: about 8 lux on a residential street, 22 on an arterial), for the roadway
+// and the foot of the walls. `w`: 1 on an arterial (16 m either side of its line, from the
+// city's own roads), which also carries traffic.
+const CL_ART_N: u32 = 16u;
+const CL_ART = array<vec4<f32>, 16>(
+    vec4<f32>(-1494.0, 1755.0, -625.0, 956.0),
+    vec4<f32>(-625.0, 956.0, 285.0, 50.0),
+    vec4<f32>(285.0, 50.0, 2206.0, -1865.0),
+    vec4<f32>(2371.0, -1760.0, 614.0, -5.0),
+    vec4<f32>(614.0, -5.0, -26.0, 1420.0),
+    vec4<f32>(-26.0, 1420.0, 94.0, 3315.0),
+    vec4<f32>(-512.0, -2996.0, -329.0, -1861.0),
+    vec4<f32>(-329.0, -1861.0, 6.0, 328.0),
+    vec4<f32>(-3951.0, -342.0, -2140.0, -521.0),
+    vec4<f32>(-2140.0, -521.0, -166.0, -852.0),
+    vec4<f32>(1527.0, -914.0, 2416.0, -20.0),
+    vec4<f32>(2416.0, -20.0, 2592.0, 389.0),
+    vec4<f32>(500.0, -2737.0, 1414.0, -1939.0),
+    vec4<f32>(1393.0, -2999.0, 1907.0, -2379.0),
+    vec4<f32>(1907.0, -2379.0, 2258.0, -1885.0),
+    vec4<f32>(2258.0, -1885.0, 2574.0, -1410.0));
+const CL_LUX_STREET: f32 = 8.0;
+const CL_LUX_ARTERIAL: f32 = 22.0;
+
+fn cl_arterial(xz: vec2<f32>) -> f32 {
+    var on = 0.0;
+    for (var i = 0u; i < CL_ART_N; i = i + 1u) {
+        var art = CL_ART;
+        let s = art[i];
+        let ab = s.zw - s.xy;
+        let h = clamp(dot(xz - s.xy, ab) / max(dot(ab, ab), 1.0), 0.0, 1.0);
+        on = max(on, 1.0 - smoothstep(14.0, 22.0, distance(xz, s.xy + ab * h)));
+    }
+    return on;
+}
+
+// How far a person's screen bounce is capped as the city's is at night (0: not;
+// set by agents_draw.wgsl under `--people-city-light`).
+var<private> lk_person_night_cap: f32 = 0.0;
+// the far street lamps' colour (x units per lux x lamps on) and their gain over `xz`
+fn lk_far_lamp(xz: vec2<f32>) -> vec4<f32> {
+    // (`far_pool_gain`, natural_sky.rs; 0 reads as 1) the far pools lifted against the dusk sky
+    var far_gain = select(1.0, skyu.more.w, skyu.more.w > 0.0);
+    if (skyu.lamps.x > 0.0) {
+        // (`lamp_optics`) the same share as the near lamps' pools (sky_common.wgsl), so no
+        // line shows where the far map takes over; no lift past the night's own strength
+        far_gain = sky_dusk_lamp_share(look.sun.y, skyu.lamps.x);
+    }
+    var lamp_rgb = skyu.spare.rgb;
+    if (skyu.fog2.z > 0.0) {
+        // (`--night-colors`) the lit road under a district's lamps carries their colour
+        lamp_rgb = sky_district_lamp(xz) * dot(lamp_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    }
+    return vec4<f32>(lamp_rgb, far_gain);
+}
+
+// (`--city-lights`) the lamps' light on the foot of a wall past the frame's lamp lights: 0.6
+// of the street's illuminance on the upright face at the pavement, gone by 12 m up. Radiance
+// per albedo; `up` metres above the building's foot.
+fn lk_far_wall_light(world: vec3<f32>, n: vec3<f32>, up: f32) -> vec3<f32> {
+    if (!CL_ON || TRUE_SOURCES || LK_FL_ON || skyu.spare.w <= 0.0 || up < -1.0 || up > 12.0) {
+        return vec3<f32>(0.0);
+    }
+    let vz = dot(world - skyu.eye.xyz, skyu.cam_fwd.xyz);
+    let w = lk_pool_share(vz, skyu.cluster.y, frame.copy_step.z > 0.5);
+    if (w <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let at = world.xz + n.xz * 7.0; // the street it faces
+    let uv = (at - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / (LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE);
+    let lux = max(lk_lamp_texel(uv), mix(CL_LUX_STREET, CL_LUX_ARTERIAL, cl_arterial(at)));
+    let lamp = lk_far_lamp(at);
+    return lamp.rgb * (lamp.w * 0.6 * lux * (1.0 - smoothstep(2.0, 12.0, up)) * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
+}
+
+// (`--far-lamp-light`, far_wear.rs) The lamps' light past the frame's own lamps, on every surface
+// that is not a street (those take `lk_far_street_light`), with no distance of its own: the lamp
+// map's lux, its alpha none, its blue the lux times the lamps' foot height, so a surface knows how
+// high it stands over the street. Ground takes all of it, an upright face 0.6 of the street's in
+// front of it, gone between 2 and 10 m up. Over everything the city's own glow, sent back by haze
+// and cloud: Berlin's inner city measures 0.02-0.07 lux of it clear and 0.14-0.8 lux overcast
+// (Jechow et al. 2022, arXiv 2202.08258, table 1).
+const LK_FL_ON: bool = false;
+const LK_FL_OUT_M: f32 = 6.0;
+const LK_FL_WALL: f32 = 0.6;
+const LK_FL_UP_M: vec2<f32> = vec2<f32>(2.0, 10.0);
+const LK_FL_GLOW_LUX: vec2<f32> = vec2<f32>(0.05, 0.3);
+var<private> lk_far_street_done: bool = false;
+
+// (`--far-lamp-light`) the lower storeys of the fronts, near as far: the street lamps wash them with
+// about a fifth of the street's own lux (1 to 5 lx), gone by 12 m over the lamps' feet
+const LK_FL_FRONT: f32 = 0.2;
+const LK_FL_FRONT_M: vec2<f32> = vec2<f32>(7.0, 12.0);
+
+fn lk_lamp_front(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (!LK_FL_ON || TRUE_SOURCES || skyu.spare.w <= 0.0 || abs(n.y) > 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let at = world.xz + n.xz * LK_FL_OUT_M;
+    let uv = (at - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / (LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE);
+    let t = textureSampleLevel(lk_lamp_map, lk_ao_samp, uv, 0.0);
+    let up = world.y - t.b / max(t.r, 1e-3);
+    let lamp = lk_far_lamp(at);
+    let lux = lk_lamp_channel(t.rg, skyu.flags.x) * lamp.w * LK_FL_FRONT * (1.0 - smoothstep(LK_FL_FRONT_M.x, LK_FL_FRONT_M.y, up));
+    return lamp.rgb * (lux / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
+}
+
+/// Outgoing radiance per albedo.
+fn lk_far_lamp_surface(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (!LK_FL_ON || skyu.spare.w <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let at = world.xz + n.xz * LK_FL_OUT_M;
+    let lamp = lk_far_lamp(at);
+    var lux = mix(LK_FL_GLOW_LUX.x, LK_FL_GLOW_LUX.y, clamp(look.wx.x, 0.0, 1.0)) * (0.5 + 0.5 * n.y);
+    let vz = dot(world - skyu.eye.xyz, skyu.cam_fwd.xyz);
+    var w = lk_pool_share(vz, skyu.cluster.y, frame.copy_step.z > 0.5);
+    // (`--true-sources`) a lamp the full list leaves out lights its walls from the map, as it
+    // does the ground (`lk_far_street_light`): without this a hill's fronts are black from the
+    // list's reach to the clusters' far plane
+    if (TRUE_SOURCES) {
+        let reach = lk_list_reach();
+        if (reach > 0.0) { w = max(w, smoothstep(0.85 * reach, reach, distance(world, skyu.eye.xyz))); }
+    }
+    if (w > 0.0 && !lk_far_street_done) {
+        let uv = (at - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / (LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE);
+        let t = textureSampleLevel(lk_lamp_map, lk_ao_samp, uv, 0.0);
+        let up = world.y - t.b / max(t.r, 1e-3);
+        let face = mix(LK_FL_WALL, 1.0, clamp(n.y, 0.0, 1.0)) * clamp(1.0 + n.y, 0.0, 1.0);
+        lux = lux + lk_lamp_channel(t.rg, skyu.flags.x) * lamp.w * face * (1.0 - smoothstep(LK_FL_UP_M.x, LK_FL_UP_M.y, up)) * w;
+    }
+    return lamp.rgb * (lux / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
+}
+
+// (light_list.rs) the frame list's reach, the clusters' last word (sky_lights.wgsl; 0: all kept)
+fn lk_list_reach() -> f32 {
+    return bitcast<f32>(sky_clusters[arrayLength(&sky_clusters) - 1u]);
+}
+
 // (`--far-street-light`) a street's light from its lamps' pools past the frame's
 // lamp lights: the map's lux at the point, as outgoing Lambert radiance per albedo,
 // where the clustered lights stop (sky_light.wgsl `sky_local_lights_ao`: past the
@@ -228,7 +375,13 @@ fn lk_far_street_light(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     let vz = dot(world - skyu.eye.xyz, skyu.cam_fwd.xyz);
-    let w = lk_pool_share(vz, skyu.cluster.y, frame.copy_step.z > 0.5);
+    var w = lk_pool_share(vz, skyu.cluster.y, frame.copy_step.z > 0.5);
+    // (light_list.rs) a full light list leaves out the lamps past its reach, fading over the last
+    // 15 %: the pool takes exactly that over, so the ground's light has no gap
+    let reach = lk_list_reach();
+    if (reach > 0.0) {
+        w = max(w, smoothstep(0.85 * reach, reach, distance(world, skyu.eye.xyz)));
+    }
     if (w <= 0.0) {
         return vec3<f32>(0.0);
     }
@@ -244,7 +397,20 @@ fn lk_far_street_light(world: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
         lux = lk_nl_far_pools(world.xz);
     }
 // sf:end
-    let pool = skyu.spare.rgb * (lux * w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
+    lk_far_street_done = true;
+    var traffic = vec3<f32>(0.0);
+    if (CL_ON && !TRUE_SOURCES) {
+        // the street's mean light where the pools fall short of it, and on an arterial the
+        // traffic's head lamps (white, 6 lux over the carriageway) and tail lamps (red)
+        let art = cl_arterial(world.xz);
+        lux = max(lux, mix(CL_LUX_STREET, CL_LUX_ARTERIAL, art));
+        traffic = art * (vec3<f32>(6.0) + vec3<f32>(2.5, 0.05, 0.02));
+    }
+    let lamp = lk_far_lamp(world.xz);
+    let lamp_rgb = lamp.rgb;
+    let far_gain = lamp.w;
+    let unit = dot(lamp_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let pool = (lamp_rgb * (far_gain * lux) + traffic * unit) * (w / LK_PI) * select(1.0, EO_LIGHT_LOCAL_GAIN, EO_LIGHT_ENV_ACTIVE);
 // sf:SOURCE_LIGHTING+
     // A lamp's diffuse return belongs with local light. Routing through
     // surface emission would apply the emissive gain a second time.
@@ -780,7 +946,11 @@ var<private> lk_far_vertex: f32 = 1.0;
 // insufficient caster coverage leaves the existing cascade authoritative.
 fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
     let layout_v = look.lx[59];
+// sf:VIRTUAL_SHADOW_MAPS&!SUN_CLIPMAP+
     let span = layout_v[2u + level];
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
+    let span = 1.5 * f32(1u << level);
+// sf:VIRTUAL_SHADOW_MAPS+
     let interior = layout_v.x - 8.;
     let texel = span / interior;
     let b = look.cascade_bias[0];
@@ -794,10 +964,19 @@ fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
         return -1.;
     }
     let grid = vec2f(dot(p, look.lx[60].xyz), dot(p, look.lx[61].xyz)) / span;
+// sf:VIRTUAL_SHADOW_MAPS&!SUN_CLIPMAP+
     let cell = floor(grid) - select(look.lx[62].xy, look.lx[62].zw, level != 0u);
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
+    let origin = look.lx[85u + level / 2u];
+    let cell = floor(grid) - select(origin.xy, origin.zw, (level & 1u) != 0u);
+// sf:VIRTUAL_SHADOW_MAPS+
     if (any(cell < vec2f(0.)) || any(cell >= vec2f(8.))) { return -1.; }
     let i = level * 64u + u32(cell.y) * 8u + u32(cell.x);
+// sf:VIRTUAL_SHADOW_MAPS&!SUN_CLIPMAP+
     let word = u32(look.lx[63u + i / 16u][i / 4u % 4u]);
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
+    let word = u32(look.lx[88u + i / 16u][i / 4u % 4u]);
+// sf:VIRTUAL_SHADOW_MAPS+
     let address = (word >> ((i % 4u) * 4u)) & 15u;
     if (address == 0u) { return -1.; }
 
@@ -832,6 +1011,34 @@ fn lk_virtual_page(world: vec3f, ng: vec3f, soft: bool, level: u32) -> f32 {
 }
 // sf:end
 
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP+
+// The finest resident page from `level` up, or -1: the cascade answers.
+fn lk_clip_from(world: vec3f, ng: vec3f, soft: bool, level: u32) -> vec2f {
+    for (var l = level; l < 6u; l++) {
+        let v = lk_virtual_page(world, ng, soft, l);
+        if (v >= 0.) { return vec2f(v, f32(l)); }
+    }
+    return vec2f(-1., 6.);
+}
+
+// The level whose texel is one pixel of this receiver (sun_rule.rs `clip_level`), with the
+// last quarter of a level blended into the next.
+fn lk_clip_shadow(world: vec3f, ng: vec3f, soft: bool, fallback: f32) -> f32 {
+    let px = distance(world, look.cam_pos.xyz) * look.ao_params.y;
+    let t = max(log2(max(px * (look.lx[59].x - 8.) / 1.5, 1e-6)), 0.);
+    if (t >= 5.999) { return fallback; }
+    let level = u32(ceil(t));
+    let fine = lk_clip_from(world, ng, soft, level);
+    var v = select(fallback, fine.x, fine.x >= 0.);
+    let blend = lk_smooth(-0.25, 0., t - f32(level));
+    if (blend > 0.) {
+        let next = lk_clip_from(world, ng, soft, max(level + 1u, u32(fine.y)));
+        v = mix(v, select(fallback, next.x, next.x >= 0.), blend);
+    }
+    return v;
+}
+// sf:end
+
 fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
     var vd = dot(world - look.cam_pos.xyz, look.cam_fwd.xyz);
     let probe = frame.copy_step.z > 0.5;
@@ -862,7 +1069,7 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
         c = 2;
     }
     var vis = 0.0;
-// sf:VSM_PAGE_FIRST+
+// sf:VSM_PAGE_FIRST&!SUN_CLIPMAP+
     // Keep the original cascade value wherever either mix can use it.
     // In particular, a coarse-only mix with weight one can still round
     // differently if the compiler lowers it to a + (b - a) * t.
@@ -902,7 +1109,7 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
             }
         }
     }
-// sf:VSM_PAGE_FIRST+
+// sf:VSM_PAGE_FIRST&!SUN_CLIPMAP+
     }
     if (distance_m < 18.) {
         let a = select(vis, fine, fine >= 0.);
@@ -911,7 +1118,7 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
         vis = mix(pages, vis, lk_smooth(16., 18., distance_m));
     }
 // sf:end
-// sf:VSM_COMPACT_RECEIVERS+
+// sf:VSM_COMPACT_RECEIVERS&!SUN_CLIPMAP+
     // A single level keeps the object shaders small. Hand off to the
     // ordinary cascade over the full fine/coarse transition band.
     if (!probe && c == 0 && look.lx[59].x > 0. && vd >= 0.) {
@@ -924,7 +1131,11 @@ fn lk_shadow_ex(world: vec3<f32>, ng: vec3<f32>, soft: bool) -> f32 {
         }
     }
 // sf:end
-// sf:VIRTUAL_SHADOW_MAPS&!VSM_PAGE_FIRST&!VSM_COMPACT_RECEIVERS+
+// sf:VIRTUAL_SHADOW_MAPS&SUN_CLIPMAP&!VSM_PAGE_FIRST&!VSM_COMPACT_RECEIVERS+
+    if (!probe && c == 0 && look.lx[59].x > 0. && vd >= 0.) {
+        vis = lk_clip_shadow(world, ng, soft, vis);
+    }
+// sf:VIRTUAL_SHADOW_MAPS&!SUN_CLIPMAP&!VSM_PAGE_FIRST&!VSM_COMPACT_RECEIVERS+
     if (!probe && c == 0 && look.lx[59].x > 0.) {
         let distance_m = distance(world, look.cam_pos.xyz);
         if (distance_m < 18. && vd >= 0.) {
@@ -1396,6 +1607,13 @@ fn aaa_building_env(r: vec3<f32>, rough: f32, world: vec3<f32>, ng: vec3<f32>, a
         let opp_lit = smoothstep(-0.3, 0.85, -dot(r_hz, sun_hz));
         let city_tint = mix(vec3<f32>(0.10, 0.14, 0.20), vec3<f32>(0.44, 0.38, 0.30), opp_lit * day_w);
         var city_col = sky_up * city_tint * (0.58 + 0.42 * smoothstep(-0.7, 0.0, r.y));
+        if (lk_grey_city > 0.0) {
+            // (`true_sky_level`) what glass shows below the horizon is streets and walls, not a
+            // second blue sky: grey, a little darker on the shaded side
+            let grey_tint = mix(vec3<f32>(0.11, 0.115, 0.12), vec3<f32>(0.36, 0.33, 0.29), opp_lit * day_w);
+            let grey = vec3<f32>(lk_luma(sky_up)) * grey_tint * (0.58 + 0.42 * smoothstep(-0.7, 0.0, r.y));
+            city_col = mix(city_col, grey, lk_grey_city);
+        }
         if (!SF_SOURCE_LIGHTING && night_w > 0.01) {
             let hz_band = exp(-abs(r.y) * 9.0) * (0.45 + 0.55 * smoothstep(20.0, 180.0, world.y));
             let glow_col = mix(vec3<f32>(1.0, 0.68, 0.36), vec3<f32>(0.55, 0.72, 1.0), bay_view * 0.45);
@@ -1600,6 +1818,15 @@ fn lk_thin_glass_alpha(fv: f32, fss_luma: f32, absorption: f32, conserve: bool) 
     return clamp(1.0 - (1.0 - fv_t) * (1.0 - absorption), 0.04, 1.0);
 }
 
+// sf:STABLE_INDIRECT&LIGHT_FIELD&INTERIOR_VOLUMES+
+// Traced room light already includes visibility. Previous-screen AO
+// defaults to fully open outside the old camera, creating a moving line
+// on both local light and rough reflections. Fade out that second mask
+// across the enclosure transition. Keep material AO and the traced contacts.
+fn lk_room_visibility(screen: f32, enclosure: f32, transmissive: bool) -> f32 {
+    return select(mix(screen, 1., smoothstep(.5, 1., enclosure)), screen, transmissive);
+}
+// sf:end
 // A film changes the light that passes through the pane, independently
 // of the coating's reflective faces. The backdrop predates all glass.
 @group(1) @binding(32) var op_backdrop: texture_2d<f32>;
@@ -1638,6 +1865,7 @@ fn op_film(c: vec4f, pixel: vec2f, transparent: bool) -> vec4f {
 }
 
 fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: vec3<f32>, object: u32) -> vec4<f32> {
+    lk_grey_city = min(skyu.natural.z, 1.0);
     var s = s_in; // sky
 // sf:PALACE_LAGOON+
     let is_lagoon = s.env == ENV_PALACE_LAGOON;
@@ -1650,6 +1878,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     let iv_eff_seal_sun = iv.seal_sun * (1.0 - iv_well_open);
 // sf:INTERIOR_VOLUMES&ENCLOSED_LIGHT+
     lk_outdoor_visibility = 1.0 - iv.seal_sky * (1.0 - iv_well_open);
+    lk_room_seal = iv.seal_sky;
 // sf:INTERIOR_VOLUMES+
     if (iv_has_deck_sky) {
         // Outside sky-sealed volumes (Coit, Salesforce, Transamerica, upper street well rim):
@@ -1888,7 +2117,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
 // sf:WINDOW_SUNLIGHT+
     if ((SF_WINDOW_SUNLIGHT || SF_GLASS_RT) && glass && lk_win_f0 > 0.0) {
-        f0 = vec3<f32>(lk_win_f0);
+        // (`--wavy-glass`, rooms.wgsl) a clean uncoated pane: F0 0.043 a face, about 8 % for the two
+        // at normal incidence; coated office glass (0.2 and up) keeps its own
+        f0 = vec3<f32>(select(lk_win_f0, min(lk_win_f0, GW_F0), (GW_ON || TG_ON) && lk_win_f0 < 0.2));
     }
 // sf:end
 // sf:INTERIOR_PBR+
@@ -2034,6 +2265,15 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         SF_PHOTOREAL,
     );
     var lk_sun_col = look.key.xyz * mix(vec3<f32>(1.0), lk_sun_tint, select(cine_day, ph_day, SF_PHOTOREAL));
+    // (`--natural-twilight`) the low sun's colour is already the key's (golden.rs, a clear beam's
+    // by altitude): the golden tint on it again made the sun at 16 degrees 0.41 blue over red
+    // where the air mass of 3.6 gives 0.47-0.50 (0.17 at 8 degrees for 0.27-0.30). Under a low
+    // sun the tint keeps its light and loses its colour.
+    if (skyu.natural.x > 0.0) {
+        let lk_day_tint = select(vec3<f32>(1.105, 1.065, 0.980), vec3<f32>(1.105, 1.014, 0.972), SF_PHOTOREAL);
+        let lk_true_tint = mix(lk_day_tint, vec3<f32>(1.04), cine_low_sun);
+        lk_sun_col = mix(lk_sun_col, look.key.xyz * mix(vec3<f32>(1.0), lk_true_tint, select(cine_day, ph_day, SF_PHOTOREAL)), min(skyu.natural.x, 1.0));
+    }
 // sf:end
 // sf:WEATHER_FX_FLOOR&NEUTRAL_SUN_KEY+
     // Fade the duplicate city-only sunlight chroma toward the measured physical
@@ -2078,7 +2318,14 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         if (!lk_no_contact_shadow && sun_vis > 0.0) {
             contact_vis = sky_contact_shadow(world, ng);
         }
+// sf:SUN_ONE_ANSWER-
         let kv = vec3<f32>(sun_vis, cloud_t, contact_vis);
+// sf:SUN_ONE_ANSWER&!SHADE_FIX+
+        // (`--sun-one-answer`) the map and the screen's contact march see the same blockers
+        let kv = vec3<f32>(min(sun_vis, contact_vis), cloud_t, 1.0);
+// sf:SUN_ONE_ANSWER&SHADE_FIX+
+        let kv = vec3<f32>(sun_vis, cloud_t, contact_vis);
+// sf:end
         // Smooth geometric horizon terminator: prevents normal-mapped back-faces
         // and near-parallel grazing faces from flashing stretched shadow texels.
         var g_term = 1.0;
@@ -2136,11 +2383,21 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         lk_key_unsh = lk_key_unsh * lk_ms;
 // sf:end
 // sf:AAA_BUILDINGS+
+// sf:AAA_BUILDINGS&!SUN_ONE_ANSWER+
         if (aaa_bldg_on && SF_AAA_SKYLINE_FIELD && sf_field_on() && kv.x > 0.02 && nl > 0.01 && dot(ng, l) > 0.02) {
+// sf:AAA_BUILDINGS&SUN_ONE_ANSWER+
+        // (`--sun-one-answer`) the far rings hold the same buildings and ground: the march stands in only past them
+        let sf_ring = select(0.0, lk_far_cover(world), LK_SHADOW_FAR && lk_far_on());
+        if (aaa_bldg_on && SF_AAA_SKYLINE_FIELD && sf_field_on() && kv.x > 0.02 && nl > 0.01 && dot(ng, l) > 0.02 && sf_ring < 1.0) {
+// sf:AAA_BUILDINGS+
             // Distant 0.12-10 km tower-on-tower soft sun shadows from the max-pooled skyline heightfield
             // (skipped on already-shadowed and backlit faces to avoid redundant heightfield raymarches).
             let sf_d = length(world - look.cam_pos.xyz);
+// sf:AAA_BUILDINGS&!SUN_ONE_ANSWER+
             let sf_w = smoothstep(110.0, 220.0, sf_d);
+// sf:AAA_BUILDINGS&SUN_ONE_ANSWER+
+            let sf_w = smoothstep(110.0, 220.0, sf_d) * (1.0 - sf_ring);
+// sf:AAA_BUILDINGS+
             if (sf_w > 0.001) {
 // sf:AAA_BUILDINGS&!RT_SHADOWS+
                 key = key * mix(1.0, sf_sun_shadow(world, ng, l), sf_w);
@@ -2504,6 +2761,22 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     if (sky_ground_light_on()) {
         irr = irr * sky_ground_sky_vis(world);
     }
+    // (`natural_twilight`) after sunset the sky toward the sun is several times brighter and
+    // warm, the sky behind dim and blue: a wall takes its share by the way it faces (shares by
+    // eye, inferred), so a tower's sides differ.
+    let lk_twi = skyu.natural.x * (1.0 - smoothstep(-0.02, 0.05, look.sun.y)) * smoothstep(-0.18, -0.05, look.sun.y);
+    if (lk_twi > 0.0) {
+        let toward = dot(n.xz, look.sun.xz / max(length(look.sun.xz), 1e-4));
+        let side = mix(vec3<f32>(0.62, 0.72, 0.92), vec3<f32>(1.75, 1.35, 1.05), smoothstep(-1.0, 1.0, toward));
+        irr *= mix(vec3<f32>(1.0), side, lk_twi * (1.0 - abs(n.y)));
+    }
+    irr += lk_deck_light(world, n.y, env_i);
+    irr += lk_city_night(world, n);
+    // (`--night-colors`) after dark the light on what no lamp reaches is the city's glow off the
+    // sky, not the night rig's indigo
+    if (skyu.fog2.z > 0.0) {
+        irr = mix(irr, sky_night_glow(irr), sky_dark_weight(look.sun.y));
+    }
 // sf:GARAGE_LIGHTS+
     // (`--garage-lights`, `--no-garage-enclosure` off) inside a covered garage storey (`gl_e < 0.99`),
     // outdoor daylight enters laterally through the open perimeter bays, mixing horizon sky
@@ -2530,12 +2803,17 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // irradiance instead of unoccluded outdoor sky, preventing bright self-glow in darkness.
         gl_irr = gl_open_sky * (gl_e * mix(0.16, 0.88, clamp(n.y * 0.5 + 0.5, 0.0, 1.0)));
     }
+    // (`--true-sources`) no share of the sky painted inside a storey: its own lamps light it,
+    // and what enters by the open sides comes with the traced light
+    if (TRUE_SOURCES) {
+        gl_irr = vec3<f32>(0.0);
+    }
     irr = mix(irr, gl_irr, select(0.0, 1.0, (GL_ENCLOSURE || (SF_REF_LOOKDEV && GL_ENCLOSURE_EYE)) && gl_e < 0.99));
 // sf:end
     // the playable house (`--house-*`, SF_HOUSE): inside, the room's daylight transfer
     // or its measured irradiance; outside, the measured site irradiance.
     // LIGHT-LEDGER(house-room-floor): a room never under 30 % of the outdoor light.
-    let hr_floor = select(0.30, 0.0, SF_TRUE_DARK);
+    let hr_floor = select(0.30, 0.0, SF_TRUE_DARK || TRUE_SOURCES);
     let indoor_field = (hr_floor + (1.0 - hr_floor) * sqrt(room_daylight)) * vec3<f32>(1.0, 0.92, 0.80);
     if (SF_HOUSE && (measured_room || room_enclosure > 0.0 || measured_front > 0.0)) {
         irr = select(irr * mix(vec3<f32>(1.0), indoor_field, room_enclosure), room_diffuse * LK_PI, measured_room);
@@ -2567,6 +2845,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:INTERIOR_VOLUMES&!ENCLOSED_LIGHT+
         iv_base = select(max(lk_luma(irr) * 0.18, 0.030 / max(look.key.w, 0.25)), iv_ambient_floor_of(iv, world.y).w, iv_ambient_floor_of(iv, world.y).w > 0.0);
 // sf:INTERIOR_VOLUMES+
+        // (`--true-sources`) no authored ambient: a room has what reaches it
+        if (TRUE_SOURCES) {
+            iv_base = 0.0;
+        }
         var iv_floor_col = mix(iv_ambient_floor_of(iv, world.y).rgb * 0.90, iv_ambient_floor_of(iv, world.y).rgb * 1.08, n.y * 0.5 + 0.5) * iv_base;
         if (SF_STATION_PATINA && world.y < 1.8) {
             // Strip flat room-filling ambient wash: warm-neutral stone shadow bounce on concourse
@@ -2651,6 +2933,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             ao4 = vec4<f32>(ao4.rgb * (1.0 - measured_front), ao4.a); // (the house's measured site carries its share of the bounce)
         }
     }
+// sf:STABLE_INDIRECT&LIGHT_FIELD&INTERIOR_VOLUMES+
+    ao4.a = lk_room_visibility(ao4.a, iv.seal_sky, glass || is_water);
+// sf:end
     let ao_vis = ao_multi_bounce(ao4.a);
 // sf:SUPERMARKET+
     // (`--gas-station`, `--supermarket`) Grazing downward-facing ceilings & canopy soffits (`ng.y < -0.5`)
@@ -2769,6 +3054,12 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             scatter = mix(scatter, lk_rough_scatter(f0, dfg, rough), smoothstep(0.50, 0.52, rough));
         }
         indirect_response += s.metal * scatter;
+    }
+    // (`--true-sources`) In a shut room a rough metal mirrored a painted environment, and black
+    // once that was gone: it mirrors what stands round it, which the gather has (its irradiance
+    // over pi is a broad lobe's radiance). Nothing where nothing is gathered.
+    if (TRUE_SOURCES) {
+        indirect_response += fss * lk_gathered_metal(s.metal, rough, lk_room_seal);
     }
     var indirect_d = (irr / LK_PI) * indirect_response * ao_d;
 // sf:SURFACE_LIGHTING-
@@ -3103,6 +3394,11 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
     // (draw.wgsl `kitchen_reflection`, `floor_reflected_room`): no screen-space term,
     // ambient volume or environment intensity over it.
     let kitchen = SF_HOUSE && (s.env == ENV_LOCAL_PROBE || s.env == ENV_INTERIOR_FLOOR);
+    // The street's polished-stone coat (street_pbr.wgsl `sg_coat`) comes and goes with the view's
+    // angle. It is its own thin lobe (added where the coat is lit, below): were it to pick the
+    // road's own reflection too (its class, roughness and normal), the whole road would step where
+    // the coat starts, a ring round the camera at 30 degrees below the horizon.
+    let base_coat = coat_on && s.env != ENV_ASPHALT && s.env != ENV_SIDEWALK;
     let lk_vd = dot(world - look.cam_pos.xyz, look.cam_fwd.xyz);
     let lk_rt_near = lk_full_reflection(world, lk_vd);
     // (`--glass-rt`) Within the full-weight hardware RT reflection zone (< 290 m opaque,
@@ -3167,7 +3463,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:INTERIOR_VOLUMES&PHYSICAL_MATERIALS+
         // Inside, transition smoothly from dielectric probe lighting to a
         // conductor's traced lobe. Use the same roughness limit as outdoors.
-        finish_ray_weight = select(smoothstep(0.20, 0.50, s.metal), 1., coat_on);
+        finish_ray_weight = select(smoothstep(0.20, 0.50, s.metal), 1., base_coat);
         lk_iv_skip_rt = finish_ray_weight <= 0.;
 // sf:INTERIOR_VOLUMES&!PHYSICAL_MATERIALS+
         lk_iv_skip_rt = true;
@@ -3187,7 +3483,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     let lk_rt_blend_cov = SF_GLASS_RT && frame.copy_step.z < 0.5 && glass && (m.flags & F_BLEND) != 0u && !kitchen && !(SF_HOUSE && room_enclosure > 0.5) && !lk_blend_rt_skip && rough <= 0.20 && lk_vd > 0.0 && lk_vd < 180.0 && !lk_regional_view();
 // sf:UNIFIED_REFLECT+
-    let ur_cls = lk_refl_class(rough, s.metal, glass, coat_on, sky_streak_w, s.env);
+    let ur_cls = lk_refl_class(rough, s.metal, glass, base_coat, sky_streak_w, s.env);
     var ur_outdoor = (SF_UNIFIED_REFLECT || SF_GLASS_RT) && !kitchen && ur_cls != REFL_NONE && !(SF_HOUSE && room_enclosure > 0.5);
 // sf:UNIFIED_REFLECT&INTERIOR_VOLUMES+
     ur_outdoor = ur_outdoor && iv.seal_sky < 0.999;
@@ -3266,7 +3562,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         sky_sr_glass = glass; // (`--screen-reflect`) panes trace too
         sky_sr_interior = gl_rt_skip;
         sky_sr_brushed = gl_garage_skip && gl_is_bldg && (s.metal > 0.55 || (s.metal < 0.05 && rough < 0.12 && abs(ng.y) < 0.45));
-        var ssr_n = select(specular_n, select(ng, n, lk_no_contact_shadow), coat_on);
+        var ssr_n = select(specular_n, select(ng, n, lk_no_contact_shadow), base_coat);
         if (((gl_rt_skip && !gl_garage_skip) || (gl_garage_skip && gl_is_bldg)) && ng.y > 0.65 && s.metal < 0.55) {
             // Preserve crisp concrete micro-aggregate grain on damp concrete and dry sealed decks while allowing
             // near-mirror flatness (`0.12`) inside standing car-wash tunnel water puddles (`rough < 0.08`).
@@ -3274,10 +3570,10 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             ssr_n = normalize(mix(ng, n, wet_flat));
         }
 // sf:UNIFIED_REFLECT-
-        ssr = sky_surface_reflection(world, ssr_n, v, select(rough, sky_coat_rough, coat_on), is_water);
+        ssr = sky_surface_reflection(world, ssr_n, v, select(rough, sky_coat_rough, base_coat), is_water);
 // sf:end
 // sf:UNIFIED_REFLECT+
-        let ssr_r = select(select(rough, min(rough, 0.08), glass), sky_coat_rough, coat_on);
+        let ssr_r = select(select(rough, min(rough, 0.08), glass), sky_coat_rough, base_coat);
         ssr = sky_surface_reflection(world, ssr_n, v, ssr_r, is_water);
 // sf:end
         sky_sr_interior = false;
@@ -3288,8 +3584,8 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         sky_sr_glass = false;
         sky_sr_interior = true;
         sky_sr_brushed = gl_is_bldg && (s.metal > 0.55 || (s.metal < 0.05 && rough < 0.12 && abs(ng.y) < 0.45));
-        let ssr_n2 = select(specular_n, select(ng, n, lk_no_contact_shadow), coat_on);
-        ssr = sky_surface_reflection(world, ssr_n2, v, select(rough, sky_coat_rough, coat_on), is_water);
+        let ssr_n2 = select(specular_n, select(ng, n, lk_no_contact_shadow), base_coat);
+        ssr = sky_surface_reflection(world, ssr_n2, v, select(rough, sky_coat_rough, base_coat), is_water);
         sky_sr_interior = false;
         sky_sr_brushed = false;
     }
@@ -3764,6 +4060,13 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:end
     var lk_rt_fss = fss * spec_occ;
     var lk_rt_n = ng;
+    // (`--standing-water`) Water levels over the road's triangles: traced with
+    // the mesh's own normal, two facets of a crowned road mirrored different
+    // things and met in a clean edge.
+    if (SF_STANDING_WATER && !is_water && !glass && ng.y > 0.95 && sky_w2_water > 0.05 &&
+        dot(n, v) > 0.0 && dot(reflect(-v, n), ng) > 0.0) {
+        lk_rt_n = n;
+    }
 // sf:SURFACE_LIGHTING+
     // A normal map on exposed metal must steer the traced lobe too. Reject
     // overturned normals and reflected rays below the geometric horizon.
@@ -3904,6 +4207,17 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         }
     }
 // sf:end
+    // (`--people-city-light`) the agents are compiled without the city's block
+    // above: the same night cap on the screen bounce for a person, or the light
+    // gathered off a white sign or a lit front stands on them uncapped while the
+    // wall beside takes a thirtieth of it.
+    if (lk_person_night_cap > 0.001) {
+        let p_cap = 0.032 / max(lk_bounce_scale(), 0.5);
+        let p_pk = max(max(ao4.r, ao4.g), ao4.b);
+        if (p_pk > 1e-6) {
+            bounce = mix(bounce, ao4.rgb * (p_cap * (p_pk / (p_pk + p_cap)) / p_pk) * diffuse, lk_person_night_cap);
+        }
+    }
     // The screen bounce arrives as irradiance. Reserve the same outgoing
     // specular share as the sky irradiance before mixing in any glazing.
     if (conserve) { bounce *= saturate(diffuse_share); }
@@ -3939,7 +4253,7 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             let gr = clamp(aaa_glass_rough, 0.015, 0.22);
             let gnv = max(dot(gn, v), 1e-3);
             let g_dfg = lk_dfg(gnv, gr);
-            let g_fres = aaa_glass_f0 + (vec3<f32>(1.0) - aaa_glass_f0) * pow(1.0 - gnv, 3.6);
+            let g_fres = aaa_glass_f0 + (vec3<f32>(1.0) - aaa_glass_f0) * pow(1.0 - gnv, select(3.6, 5.0, TG_ON));
             let g_fss = max(aaa_glass_f0 * g_dfg.x + vec3<f32>(g_dfg.y), g_fres * 0.98);
             let gr_vec = reflect(-v, gn);
             let g_rt_cov = SF_GLASS_RT && frame.copy_step.z < 0.5 && (m.flags & F_BLEND) == 0u && lk_rt_near && gcov > 0.35 && abs(ng.y) < 0.72;
@@ -4421,6 +4735,17 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:POOL_RETURN&RESTIR_DI+
     local_lit += pool_back * (diffuse * diffuse_share / LK_PI * di_raster_keep);
 // sf:end
+// sf:INTERIOR_VOLUMES+
+    // (`--true-sources`) the sky's glow and the street's map reach a room only through its openings
+    local_lit += lk_far_lamp_surface(world, n) * s.albedo * select(1.0, 1.0 - iv.seal_sky, TRUE_SOURCES);
+// sf:INTERIOR_VOLUMES-
+    local_lit += lk_far_lamp_surface(world, n) * s.albedo;
+// sf:end
+// sf:INTERIOR_VOLUMES+
+    local_lit += lk_lamp_front(world, n) * s.albedo * (1.0 - iv.seal_sky);
+// sf:INTERIOR_VOLUMES-
+    local_lit += lk_lamp_front(world, n) * s.albedo;
+// sf:end
     if (wet_receiver) {
         // Bound reflected lamp radiance in exposure space. A single scale
         // preserves coloured signals and keeps the toe and diffuse shadows intact.
@@ -4512,13 +4837,25 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
         // (`--weather-fx`) subtle raindrop specular glints on standing puddles,
         // kept understated so impacts read as delicate water droplets rather than painted dots.
         let sp_light = (irr / LK_PI) * 0.42 + look.hemi_sky.xyz * 0.08 + key * 0.35 + local_lit * 0.85;
-        lit = lit + sp_light * min(sky_rain_spark, 0.45);
+        // (`--lit-rain`) a splash crown by a lamp reads in a night photograph
+        // (walls show no glint under it: a drop on a wall is not seen from metres away)
+        let splash = select(1.0, 4.0 * smoothstep(0.85, 0.95, ng.y), SF_LIT_RAIN);
+        lit = lit + sp_light * min(sky_rain_spark, 0.45) * splash;
 // sf:WEATHER_FX_FLOOR&RT_SHADOWS+
         lk_sun_u = lk_sun_u + lk_key_unsh * (0.35 * min(sky_rain_spark, 0.45));
 // sf:WEATHER_FX_FLOOR+
     }
     sky_rain_spark = 0.0;
 // sf:end
+    // (lab `wet_debug`) wet ground by class: red asphalt, green sidewalk, blue
+    // wet film, yellow other; the bands step with each triangle's own tilt
+    if (SF_STANDING_WATER && skyu.more2.x < 0.0 && skyu.more2.x > -1.5 && ng.y > 0.9) {
+        var tag = vec3<f32>(1.0, 0.9, 0.0);
+        if (s.env == ENV_ASPHALT) { tag = vec3<f32>(1.0, 0.0, 0.0); }
+        if (s.env == ENV_SIDEWALK) { tag = vec3<f32>(0.0, 1.0, 0.0); }
+        if (s.env == ENV_WET_FILM) { tag = vec3<f32>(0.0, 0.2, 1.0); }
+        lit = tag * (0.25 + 0.75 * fract((ng.x + 2.0 * ng.z) * 40.0)) * (0.4 / max(look.key.w, 0.05));
+    }
     // the house's fitted finishes and waxed oak: their clear coats over the lit base
     if (SF_HOUSE && (objects[object].kind & FITTED_ROOM_BIT) != 0u && m.thin_absorption>0. && measured_room) {
         if (any(fitted_pendant_horizontal>vec3<f32>(0.))) {
@@ -5116,3 +5453,80 @@ fn pbr_emitter_irradiance(world: vec3f, n: vec3f) -> vec3f {
     return e;
 }
 // sf:end
+
+// (`thin_fog`, a marine bank; natural_sky.rs) a sunlit fog deck is a white floor: what stands
+// above it takes its light from below, `rho E_deck` on a face turned down and half that on a
+// wall (a wide deck: no fall with height). Albedo 0.65 (stratocumulus 0.6-0.8) less the ground's
+// 0.1 already counted. Where the bank lies: the Pacific and the Golden Gate's tongue
+// (sky_volume.wgsl `vol_sf_marine_params`).
+fn lk_deck_light(world: vec3<f32>, ny: f32, env_i: f32) -> vec3<f32> {
+    let lid = skyu.cloud3.y - skyu.fog2.x;
+    if (!(skyu.lamps.w > 0.0 && skyu.cloud3.x > 0.0002 && world.y > lid - 40.0)) {
+        return vec3<f32>(0.0);
+    }
+    let gp = world.xz - vec2<f32>(-7500.0, -5700.0);
+    let along = dot(gp, vec2<f32>(0.970725, -0.240192));
+    let across = abs(dot(gp, vec2<f32>(0.240192, 0.970725)));
+    let half_w = mix(1750.0, 3400.0, clamp(along / 9000.0, 0.0, 1.0));
+    let gate = (1.0 - smoothstep(half_w * 0.45, half_w * 1.25, across))
+        * smoothstep(-4500.0, -500.0, along) * (1.0 - smoothstep(4800.0, 10800.0, along));
+    let bank = max(gate, 1.0 - smoothstep(-11200.0, -5800.0, world.x));
+    let e_deck = look.key.xyz * max(look.key_dir.y, 0.0) + look.hemi_sky.xyz + max(lk_sh(vec3<f32>(0.0, 1.0, 0.0)), vec3<f32>(0.0)) * env_i;
+    let above = smoothstep(lid - 40.0, lid + 10.0, world.y);
+    return e_deck * (0.55 * (0.5 - 0.5 * ny) * bank * above * min(skyu.lamps.w, 1.0));
+}
+
+// (`--night-colors`) The city's own light on what no lamp of the frame reaches: a wall a few
+// hundred metres off takes the light of the lit streets round it (the far lamp map, five taps over
+// some 180 m), more near the ground, in the district's colour, and a little from the lit air; the
+// lower air between it and the eye, lit by the same streets, shows as a faint veil, orange low and
+// blue-green high. In the lamps' units: 0.2 of the streets' mean lux and 0.5 lux where they are
+// bright (of the order facades lit from a street measure; the shares are INFERRED). No new light.
+fn lk_city_night(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (!(skyu.fog2.z > 0.0 && skyu.spare.w > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let dark = sky_dark_weight(look.sun.y) * skyu.fog2.z;
+    if (dark <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let span = LK_LAMP_MAP_TEXEL_M * LK_LAMP_MAP_SIZE;
+    let uv = (world.xz - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / span;
+    let r = 90.0 / span;
+    let lux = 0.2 * (lk_lamp_texel(uv) + lk_lamp_texel(uv + vec2<f32>(r, 0.0)) + lk_lamp_texel(uv - vec2<f32>(r, 0.0))
+        + lk_lamp_texel(uv + vec2<f32>(0.0, r)) + lk_lamp_texel(uv - vec2<f32>(0.0, r)));
+    let lamp_l = dot(skyu.spare.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let dist = distance(world, look.cam_pos.xyz);
+    // the veil: the air two thirds of the way out
+    let mid = mix(look.cam_pos.xyz, world, 0.65);
+    let lux_mid = lk_lamp_texel((mid.xz - vec2<f32>(LK_LAMP_MAP_ORIGIN_M)) / span);
+    let air = mix(vec3<f32>(1.45, 0.90, 0.45), vec3<f32>(0.60, 1.08, 1.40), smoothstep(10.0, 90.0, mid.y));
+    // (growing with the distance; at 0.008 a far tower's veil was too faint to see)
+    rm_emit += air * (lamp_l * (0.5 * lux_mid + 0.5 * lux + 0.4) * (1.0 - exp(-dist / 6000.0)) * 0.025 * dark);
+    // (near the eye the frame's own lamps light the walls)
+    let wall = (1.0 - smoothstep(0.35, 0.7, abs(n.y))) * smoothstep(120.0, 400.0, dist);
+    if (wall <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    // (measured in the frame with 0.2 and 0.5: walls 75-240 units against a field mean of 1044,
+    // the photograph's darkest quarter at 0.2 of it; these are some 2.3 x)
+    let e = (0.45 * lux * exp(-max(world.y - 25.0, 0.0) / 90.0) + 1.2 * smoothstep(0.0, 2.5, lux) + 1.0 * smoothstep(8.0, 20.0, lux)) * wall * dark;
+    // blue violet away from the lit streets (the sky's and the far city's light), the district's
+    // lamps among them, gold over the brightest avenues
+    let violet = vec3<f32>(0.86, 0.93, 1.55);
+    let gold = vec3<f32>(1.42, 0.95, 0.42);
+    let tint = mix(mix(violet, sky_district_lamp(world.xz), smoothstep(0.8, 6.0, lux)), gold, smoothstep(8.0, 20.0, lux));
+    let light = tint * (lamp_l * e);
+    // glass returns a little of it whatever the albedo
+    rm_emit += light * 0.012;
+    return light;
+}
+
+// How much of this point's sky the room round it shuts out (0 out of doors).
+var<private> lk_room_seal: f32 = 0.0;
+
+// The share of a surface's mirrored lobe taken from the gathered light: metals, from where the
+// lobe is broad (none of a mirror), in rooms the sky does not reach.
+fn lk_gathered_metal(metal: f32, rough: f32, seal: f32) -> f32 {
+    return metal * smoothstep(0.12, 0.24, rough) * smoothstep(0.5, 0.85, seal);
+}

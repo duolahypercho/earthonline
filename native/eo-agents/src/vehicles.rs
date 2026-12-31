@@ -332,7 +332,7 @@ fn brushed_vehicle_parts_keep_authored_optics_and_reserved_roles() {
 /// table I-a): lit with the tail lamps, amber, not brightened by the brake and no rear
 /// lamp (`automotive.rs` gives it by the part's finish name, `marker-orange` on a
 /// VehicleTaillamp part).
-pub const M_MARKER: u32 = 1 << 18;
+pub const M_MARKER: u32 = 1 << 26;
 pub const M_ROLE_SHIFT: u32 = 20;
 pub const M_ROLE_MASK: u32 = 0xf << M_ROLE_SHIFT;
 /// VehicleGlass: the windscreen, side and rear glass.
@@ -368,7 +368,7 @@ pub const ROLE_LIVERY: u32 = 13;
 pub const ROLE_BADGE: u32 = 14;
 /// Bump when `role_of`, the plates' coordinates, the normals' refinement or
 /// the contact shapes change (part of the library's cache key).
-pub const CAR_MATERIALS_VERSION: u32 = 3;
+pub const CAR_MATERIALS_VERSION: u32 = 5;
 /// Bump when the panels' normal filter or the badges change (`--car-panels`;
 /// part of the library's cache key with it).
 pub const CAR_PANELS_VERSION: u32 = 1;
@@ -594,6 +594,13 @@ pub fn role_of(name: &str) -> u32 {
         n if n.contains("Lens") => ROLE_LENS,
         _ => 0,
     }
+}
+
+/// A reflex reflector named as a lamp's part ("VehicleIndicator | reflector"): it takes the
+/// lamp's slot, and under `--true-sources` sends out nothing of its own (agents_draw.wgsl).
+pub fn reflex_flag(source: &str, flags: u32) -> u32 {
+    let lamp = flags & (M_TAIL | M_BRAKE | M_INDICATOR | M_HEAD | M_DRL | M_REVERSE) != 0;
+    if lamp && source.split(" | ").skip(1).any(|w| w == "reflector") { crate::M_REFLEX } else { 0 }
 }
 
 /// The role a material's flags carry (0: none, or a library cooked without `--car-materials`).
@@ -938,6 +945,7 @@ fn cook_model(
                     if car_materials {
                         m.flags |= role_of(slot) << M_ROLE_SHIFT;
                     }
+                    m.flags |= reflex_flag(source, m.flags);
                     if source.starts_with("Vehicle") && source.contains(" | window frame") {
                         m.flags |= crate::M_WINDOW_FRAME;
                     }
@@ -1556,4 +1564,19 @@ pub fn far_body(src: &CookedBody, target_triangles: usize, max_error_m: f32) -> 
         return box_body(src.min, src.max);
     }
     b
+}
+
+#[cfg(test)]
+mod reflex_tests {
+    use super::*;
+
+    /// The bus's marker reflector is told apart; the lit indicator and its cells are not.
+    #[test]
+    fn a_reflector_in_a_lamps_slot_is_marked_and_a_lamp_is_not() {
+        assert_eq!(reflex_flag("VehicleIndicator | reflector", M_INDICATOR), crate::M_REFLEX);
+        for name in ["VehicleIndicator", "VehicleIndicator | lamp cells", "VehicleReverse | door lamp"] {
+            assert_eq!(reflex_flag(name, M_INDICATOR), 0, "{name}");
+        }
+        assert_eq!(reflex_flag("VehicleTaillampLens | reflector", 0), 0, "no lamp, no emission to take away");
+    }
 }

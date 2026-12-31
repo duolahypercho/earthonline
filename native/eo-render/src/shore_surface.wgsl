@@ -126,6 +126,59 @@ fn lm_beach(s: ptr<function, Surface>, wp: vec3<f32>, shore: f32) {
 // sf:end
 }
 
+// (`--beach-marks`) What one sheet of sand lacks: a dark glossy band the last
+// wave left, its edge lobed along the shore; paler drier sand above it; strand
+// lines of weed; broad colour patches; footprints, a pair of tyre tracks with
+// their tread and small wind ribs near the eye. `shore`: metres inland of the
+// shoreline, so every line follows any coast. Sizes INFERRED.
+const LM_BM_K: f32 = 1.0;
+
+fn lm_beach_marks(s: ptr<function, Surface>, wp: vec3<f32>, shore: f32) {
+    if (shore < -2.0) {
+        return;
+    }
+    let c0 = (*s).albedo;
+    let dist = distance(frame.cam_pos.xyz, wp);
+    let near = lm_ss(70.0, 35.0, dist);
+    let lobe = lm_mx_noise(vec3<f32>(wp.x * 0.085, wp.z * 0.085, 4.2)) * 2.6 + lm_mx_noise(vec3<f32>(wp.x * 0.27, wp.z * 0.27, 8.1)) * 0.8;
+    let edge = 5.0 + lobe;
+    let wet = lm_ss(edge + 0.45, edge - 0.25, shore);
+    let patches = lm_mx_noise(vec3<f32>(wp.x * 0.055, wp.z * 0.055, 1.7)) * 0.6 + lm_mx_noise(vec3<f32>(wp.x * 0.31, wp.z * 0.31, 2.9)) * 0.4;
+    var c = c0 * (1.0 + 0.22 * patches);
+    // dark heavy-mineral lenses the backwash sorts out, drawn along the shore.
+    let lens = lm_ss(0.25, 0.6, lm_mx_noise(vec3<f32>(shore * 0.7 + patches * 1.5, (wp.x + wp.z) * 0.06, 5.5)));
+    c = c * (1.0 - 0.20 * lens);
+    // above the reach of the last waves the sand dries paler, in ragged tongues.
+    let dry = lm_ss(edge + 4.0, edge + 14.0, shore + patches * 5.0);
+    c = mix(c, c * vec3<f32>(1.55, 1.50, 1.42), dry);
+    // wind and water ribs a hand apart, wandering.
+    let warp = lm_mx_noise(vec3<f32>(wp.x * 0.5, wp.z * 0.5, 6.6)) * 5.0;
+    let rib = sin(shore * 21.0 + warp + (wp.x + wp.z) * 0.6);
+    c = c * (1.0 + 0.10 * rib * near * (1.0 - wet) * lm_ss(-0.1, 0.3, patches));
+    // footprints: hollows dark, the thrown rim pale.
+    if (near > 0.0 && wet < 0.5) {
+        let print = gg2_footprints(wp);
+        let rim = gg2_footprints(wp + vec3<f32>(0.05, 0.0, 0.05));
+        c = c * (1.0 - 0.34 * print * near + 0.16 * clamp(rim - print, 0.0, 1.0) * near);
+    }
+    // a vehicle's two tracks, running with the shore, with tread bars.
+    let road = shore - 17.0 - 2.5 * lm_mx_noise(vec3<f32>(wp.x * 0.02, wp.z * 0.02, 9.3));
+    let tyre = lm_ss(0.20, 0.12, abs(abs(road) - 0.85));
+    let tread = lm_ss(-0.3, 0.3, sin((wp.x + wp.z) * 38.0 + abs(road) * 9.0));
+    c = c * (1.0 - tyre * near * (0.14 + 0.18 * tread));
+    // strand lines: the last tide's at the wet edge, an older one higher.
+    let clump = lm_mx_noise(vec3<f32>(wp.x * 2.3, wp.z * 2.3, 3.3)) + 0.6 * lm_mx_noise(vec3<f32>(wp.x * 7.0, wp.z * 7.0, 0.4)) * near;
+    let line1 = lm_ss(0.9, 0.2, abs(shore - edge - 1.3 - patches));
+    let line2 = lm_ss(1.1, 0.2, abs(shore - 13.0 - 1.7 * lobe));
+    let weed = max(line1, 0.8 * line2) * lm_ss(0.12, 0.45, clump);
+    c = mix(c, vec3<f32>(0.060, 0.045, 0.026), 0.85 * weed);
+    // the wet band itself, darkest and most glossy next to the water.
+    let film = lm_ss(edge - 1.0, 0.5, shore);
+    c = mix(c, c0 * vec3<f32>(0.52, 0.53, 0.56), wet);
+    (*s).albedo = clamp(mix(c0, c, LM_BM_K), vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = mix((*s).rough, mix(0.30, 0.14, film), wet * LM_BM_K);
+}
+
 // the sand the swash wets (the water pass runs each bore up the beach
 // to about half a metre over the sea): below that reach it is dark and glossy
 // (water in its pores, about half the dry albedo), nearly a mirror within a

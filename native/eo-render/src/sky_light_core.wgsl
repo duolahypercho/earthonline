@@ -36,7 +36,7 @@ struct SkyLight {
     pad: f32,
 };
 
-const SKY_CLUSTER_CAP: u32 = 32u;
+const SKY_CLUSTER_CAP: u32 = 64u;
 
 /// Transmittance of the cloud decks toward the key at a world point: (clouds)
 /// the cloud-shadow map (62.5 m texels, filtered), from 1 (open) to 0.1 under a

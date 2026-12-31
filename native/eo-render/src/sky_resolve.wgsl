@@ -318,9 +318,9 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
                 let p = eye + ray * t;
                 let mp = rs_sf_marine_params(p.xz);
                 if (mp.x > 0.0) {
-                    let sig = mp.x * smoothstep(mp.y, mp.y - mp.z, p.y);
+                    let sig = mp.x * smoothstep(mp.y - skyu.fog2.x, mp.y - skyu.fog2.x - mp.z, p.y);
                     if (sig > 1e-6) {
-                        let below = max(mp.y - p.y, 0.0);
+                        let below = max(mp.y - skyu.fog2.x - p.y, 0.0);
                         let tau_s = sig * below / max(vol_l.y, 0.035);
                         let ms = exp(-tau_s) * (0.2 * sky_hg(cos_sun, 0.97) + 0.8 * sky_cloud_phase(cos_sun, 1.0))
                             + 0.42 * exp(-0.3 * tau_s) * sky_cloud_phase(cos_sun, 0.5)
@@ -344,7 +344,7 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
     // (2) Analytical aerial perspective + weather fog veil up to `dist`.
     if (skyu.atmo2.x > 0.5 && dist < 1e8) {
         let dh = ray.y * dist;
-        let dens = sky_path_density(dh);
+        let dens = sky_path_density(dh) * sky_above_bank(eye.y, dh, skyu.cloud3.y - skyu.fog2.x + 25.0, select(0.0, skyu.lamps.w, skyu.cloud3.x > 0.0002));
         let ray_e = AT_RAY * 0.001 * exp(-max(eye.y + 0.5 * dh, 0.0) / 8000.0);
         // (`--spectral-air`) the aerosol by its Angstrom law in each channel, as the volume's
         let spec_air = rs_spectral_air_on();
@@ -398,6 +398,57 @@ fn rs_fallback_fog(dist: f32, ray: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(max(L, vec3<f32>(0.0)), clamp(T, 0.0, 1.0));
 }
 
+/// (`thin_fog`) The volume for a pixel its four texels do not stand for. Sky: the nearest sky texels round it (its
+/// radiance is the volume's alone). A thing: the air's own colour (what the volume adds over what it takes away at a
+/// texel behind it; at a sky texel all of it) over the air's depth to the thing, which is the texel's depth scaled by
+/// the analytical depths at the two distances, so the thing stands in the same fog as what is round it.
+fn rs_thin_volume(b: vec2<i32>, vd: vec2<i32>, dist: f32, ray: vec3<f32>, plain: vec4<f32>) -> vec4<f32> {
+    var sky = vec4<f32>(0.0);
+    var sky_n = 0.0;
+    var behind = vec4<f32>(0.0);
+    var behind_z = 0.0;
+    var behind_n = 0.0;
+    let reach = select(2, 5, dist < 0.0);
+    for (var r = 0; r < reach; r = r + 1) {
+        for (var y = -r; y <= r + 1; y = y + 1) {
+            for (var x = -r; x <= r + 1; x = x + 1) {
+                if (r > 0 && x > -r && x < r + 1 && y > -r && y < r + 1) {
+                    continue; // the inner texels are done
+                }
+                let p = clamp(b + vec2<i32>(x, y), vec2<i32>(0), vd - 1);
+                let z = textureLoad(rs_volz, p, 0).r;
+                let v = textureLoad(rs_vol, p, 0);
+                if (z < 0.0) {
+                    sky = sky + v;
+                    sky_n = sky_n + 1.0;
+                } else if (dist >= 0.0 && z > dist && v.a < 0.985) {
+                    behind = behind + v;
+                    behind_z = behind_z + z;
+                    behind_n = behind_n + 1.0;
+                }
+            }
+        }
+        if (behind_n > 0.0 || sky_n > 0.0) {
+            break;
+        }
+    }
+    if (dist < 0.0) {
+        return select(plain, sky / max(sky_n, 1.0), sky_n > 0.0);
+    }
+    let own = rs_fallback_fog(dist, ray);
+    if (behind_n > 0.0) {
+        let v = behind / behind_n;
+        let far = rs_fallback_fog(behind_z / behind_n, ray);
+        let k = clamp(log(clamp(own.a, 1e-4, 0.9999)) / log(clamp(far.a, 1e-4, 0.9999)), 0.0, 1.0);
+        let t = pow(clamp(v.a, 1e-4, 1.0), k);
+        return vec4<f32>(v.rgb * ((1.0 - t) / max(1.0 - v.a, 1e-3)), t);
+    }
+    if (sky_n > 0.0) {
+        return vec4<f32>(sky.rgb / sky_n * (1.0 - own.a), own.a);
+    }
+    return own;
+}
+
 /// The volume at a full-resolution pixel: four half-resolution texels,
 /// bilinear x depth agreement.
 fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
@@ -408,11 +459,18 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
     var acc = vec4<f32>(0.0);
     var wsum = 0.0;
     var agree = 0.0; // the best depth agreement among the four
+    var missed = 0.0; // the weight of the texels with no sample
+    var near_acc = vec4<f32>(0.0); // the others, whatever their weight
+    var near_w = 0.0;
     for (var k = 0; k < 4; k = k + 1) {
         let o = vec2<i32>(k & 1, k >> 1);
         let p = clamp(b + o, vec2<i32>(0), vd - 1);
         let bw = select(1.0 - f.x, f.x, o.x == 1) * select(1.0 - f.y, f.y, o.y == 1);
         let z = textureLoad(rs_volz, p, 0).r;
+        if (z == 0.0 && skyu.lamps.w > 0.0) {
+            missed = missed + bw; // (sky_recon.wgsl) no sample here: its (0, 0, 0, 1) is a mark, not clear air
+            continue;
+        }
         var dw = 0.001;
         let v4 = textureLoad(rs_vol, p, 0);
         if (dist < 0.0) {
@@ -439,6 +497,8 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
         let w = bw * dw;
         acc = acc + v4 * w;
         wsum = wsum + w;
+        near_acc = near_acc + v4 * ((bw + 0.05) * dw);
+        near_w = near_w + (bw + 0.05) * dw;
         agree = max(agree, dw);
     }
     // Thin full-resolution geometry (bridge lattice, poles, tree tips, tower spires)
@@ -446,8 +506,34 @@ fn rs_volume(uv: vec2<f32>, dist: f32, ray: vec3<f32>) -> vec4<f32> {
     // sky/cloud texels (which would paint cloud puffs over foreground poles), nor can
     // it take zero fog (which pops dark crisp silhouettes through dense fog): evaluate
     // the smooth analytical aerial + marine fog fallback at its exact depth `dist`.
+    if (missed > 0.0) {
+        acc = near_acc;
+        wsum = near_w;
+    }
+    // A pixel none of its four half-resolution texels stands for: a sky gap a pixel or two wide in a lattice or
+    // under a cross beam, or a thing that thin in front of what the texels saw. (`thin_fog`, natural_sky.rs) takes
+    // the air from the volume itself; the analytical fallback below left dark and blue specks.
+    if (agree < 0.05 && skyu.lamps.w > 0.0) {
+        return rs_thin_volume(b, vd, dist, ray, acc / max(wsum, 1e-6));
+    }
     if (dist >= 0.0 && agree < 0.05) {
-        return rs_fallback_fog(dist, ray);
+        var fog = rs_fallback_fog(dist, ray);
+        // (`thin_fog`, natural_sky.rs) a thin thing far inside a fog bank: the fallback does not
+        // know the bank's shape and left it dark specks; where the texels beside it hold more
+        // fog than the fallback, take most of theirs
+        let thin = skyu.lamps.w * smoothstep(150.0, 800.0, dist);
+        if (thin > 0.0) {
+            var near = fog;
+            for (var k = 0; k < 4; k = k + 1) {
+                let p = clamp(b + vec2<i32>(k & 1, k >> 1), vec2<i32>(0), vd - 1);
+                let v = textureLoad(rs_vol, p, 0);
+                if (v.a < near.a) {
+                    near = v;
+                }
+            }
+            fog = mix(fog, near, 0.75 * thin);
+        }
+        return fog;
     }
     return acc / max(wsum, 1e-6);
 }
@@ -591,7 +677,53 @@ fn rs_far_pull_back(vol_in: vec4<f32>, w: f32, sunward: f32) -> vec4<f32> {
 }
 // sf:end
 
+// (`--natural-twilight`) The clouds of a low sun and the blue hour, after every branch below has
+// had its say (the blue hour's own feathering reads the cloud volume itself, so a grade of its
+// input never reached it: flat violet shapes with cut edges stood brighter than the sky). Their
+// light and cover are the volume's over some nine half-resolution texels, so the edge is soft; the
+// colour a warm grey at sunset going to a dull mauve, darker than the sky after sunset; the cover
+// eased, thin edges first.
 fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
+    return rs_no_green(rs_aaa_vol_dusk(volume, uv, dist, ray, d, sea_t));
+}
+
+// (`--true-sunset`, `more2.w`) an evening sky lit from below is orange, pink, then violet-grey:
+// where the warm light and the blue grade mix, green is held under the mean of red and blue.
+fn rs_no_green(c: vec4<f32>) -> vec4<f32> {
+    let w = skyu.more2.w * (1.0 - smoothstep(0.05, 0.12, look.sun.y)) * smoothstep(-0.14, -0.08, look.sun.y);
+    return vec4<f32>(c.r, mix(c.g, min(c.g, 0.47 * (c.r + c.b)), w), c.b, c.a);
+}
+
+fn rs_aaa_vol_dusk(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
+    let graded = rs_aaa_vol_sky(volume, uv, dist, ray, d, sea_t);
+    // (`natural.w`: the switch itself; `natural.x` is none once the sun is 2 degrees down)
+    if (!(skyu.natural.w > 0.0 && d <= 0.0 && sea_t >= 1e8 && look.sun.y < 0.10) || skyu.atmo3.x > 0.5) {
+        return graded;
+    }
+    var clear_rgb = vec3<f32>(0.0);
+    var clear_w = 0.0;
+    var soft_a = volume.a;
+    let soft = rs_soft_twi_cloud(uv, volume, &clear_rgb, &clear_w, &soft_a);
+    let cover = clamp(1.0 - soft.a, 0.0, 1.0);
+    // (a thin edge stays mostly sky: at full weight from a cover of 0.12 the clouds were cut out)
+    let w = skyu.natural.w * (1.0 - smoothstep(0.03, 0.10, look.sun.y)) * smoothstep(0.02, 0.80, cover);
+    if (!(w > 0.0)) {
+        return graded;
+    }
+    let after = smoothstep(0.0, -0.09, look.sun.y);
+    let tint = mix(vec3<f32>(1.12, 0.99, 0.86), vec3<f32>(1.02, 0.94, 1.22), after);
+    // after sunset the sky round a cloud is what lights it: half its colour is the clear sky's beside it
+    let own = tint * (lk_luma(soft.rgb) * mix(0.9, 0.52, after));
+    let beside = rs_sky_colour(clear_rgb, ray.y) * mix(0.8, 0.62, cover);
+    let light = mix(own, beside, 0.55 * after * smoothstep(0.0, 0.2, clear_w));
+    let thick = mix(1.0, soft_a, 0.75);
+    // the thin edge is the clear sky beside it, not the volume's own violet: that stood as a rim
+    let edge = after * smoothstep(0.0, 0.06, cover) * smoothstep(0.0, 0.2, clear_w);
+    let under = mix(graded, vec4<f32>(rs_sky_colour(clear_rgb, ray.y), soft_a), edge);
+    return mix(under, vec4<f32>(light, thick), w);
+}
+
+fn rs_aaa_vol_sky(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f32, sea_t: f32) -> vec4<f32> {
     var vol_in = volume;
     if (!SF_AAA_AERIAL) {
         return vol_in;
@@ -610,7 +742,7 @@ fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
         if (deep_n > 0.001) {
             let hz_w = exp(-el / 0.11);
             let indigo_grad = mix(vec3<f32>(0.24, 0.44, 1.36), vec3<f32>(0.54, 0.56, 1.08), hz_w * 0.55);
-            let target_l = select(vl * mix(0.48, 0.64, hz_w), max(vl * mix(0.56, 0.74, hz_w), 0.0011 / max(look.key.w, 0.25)), is_sky);
+            let target_l = select(vl * mix(0.48, 0.64, hz_w), max(vl * mix(0.56, 0.74, hz_w), select(0.0011, 0.0, TRUE_SOURCES) / max(look.key.w, 0.25)), is_sky);
             let ind_rgb = indigo_grad * (target_l / max(lk_luma(indigo_grad), 1e-4));
             let blend_n = deep_n * select(smoothstep(180.0, 1400.0, dist) * 0.80, 0.88, is_sky);
             let dark_veil = 1.0 - smoothstep(0.06, 0.22, vl * max(look.key.w, 0.25));
@@ -687,7 +819,7 @@ fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
                 let base_c = mix(out_rgb, sv.rgb, blur_w);
                 // Continuous twilight sky anchor: matches physical twilight gradient smoothly across large clouds.
                 let twi_grad = mix(vec3<f32>(0.50, 0.42, 0.56), vec3<f32>(0.18, 0.30, 0.64), smoothstep(0.04, 0.44, el));
-                let sv_l = max(lk_luma(sv.rgb), 0.0012 / max(look.key.w, 0.25));
+                let sv_l = max(lk_luma(sv.rgb), select(0.0012, 0.0, TRUE_SOURCES) / max(look.key.w, 0.25));
                 let fb_l = sv_l * mix(1.52, 1.38, smoothstep(0.06, 0.45, el));
                 let fallback_sky = twi_grad * (fb_l / max(lk_luma(twi_grad), 1e-4));
                 let sky_est = mix(fallback_sky, clear_sky, smoothstep(0.0, 0.45, clear_w));
@@ -696,6 +828,12 @@ fn rs_aaa_vol(volume: vec4<f32>, uv: vec2<f32>, dist: f32, ray: vec3<f32>, d: f3
                 let wisp = mix(base_c, sky_est * mix(0.95, 0.82, raw_cov), veil_w);
                 out_rgb = mix(out_rgb, wisp, dusk_n);
             }
+        }
+        // (`--night-colors`) the air's light over the far land was 8 times the sky behind it (550
+        // against 70 in the frame's units): the last hill stood lighter than the sky's foot
+        if (skyu.fog2.z > 0.0) {
+            let share = select(SKY_NIGHT_AIR_SHARE, 1.0, is_sky);
+            out_rgb = mix(out_rgb, sky_night_glow(out_rgb) * share, deep_n);
         }
         return vec4<f32>(out_rgb, out_a);
     }
@@ -907,7 +1045,14 @@ fn rs_photo_sky(rgb: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
 
 fn rs_scene(p: vec2<i32>, dims: vec2<i32>, vol: vec4<f32>) -> vec3<f32> {
     let c = textureLoad(rs_hdr, clamp(p, vec2<i32>(0), dims - 1), 0).rgb;
-    return max(c, vec3<f32>(0.0)) * vol.a + vol.rgb;
+    let out = max(c, vec3<f32>(0.0)) * vol.a + vol.rgb;
+    // the sky (no depth): here, so the pixel and the neighbours that clip its history agree
+    if (textureLoad(rs_depth, clamp(p, vec2<i32>(0), dims - 1), 0) <= 0.0) {
+        let uv = (vec2<f32>(p) + vec2<f32>(0.5)) / vec2<f32>(dims);
+        let far = look.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
+        return rs_sky_colour(out, normalize(far.xyz / far.w).y);
+    }
+    return out;
 }
 
 // sf:AIR_LENS+
@@ -1290,6 +1435,35 @@ fn rs_heat_shimmer_cs(
     return (sh_hdr - base_hdr) * vol_a;
 }
 
+// The drawn sky's low-sun colour (sky_common.wgsl `sky_twilight_colour`). `up`: the ray's rise.
+// Not the night's: `c` holds clouds, glows and stars too (`sky_night_clear`).
+fn rs_sky_colour(c: vec3<f32>, up: f32) -> vec3<f32> {
+    let night = skyu.fog2.z * sky_dark_weight(skyu.atmo.y);
+    let graded = sky_twilight_colour(c, up, skyu.natural.w * (1.0 - night), skyu.atmo.y, 0.0, 0.0);
+    return rs_twilight_chroma(graded, max(skyu.more2.w, skyu.fog2.z));
+}
+
+// (`--true-sunset`, `--night-colors`) a twilight sky as photographed over the Bay (linear): the
+// horizon's orange keeps saturation to about 0.65, the zenith's navy its 0.8 to 0.95, and between
+// them it passes through a grey mauve, never a clear cyan. From the sun 1 deg up to the night.
+fn rs_twilight_chroma(c: vec3<f32>, strength: f32) -> vec3<f32> {
+    let w = strength * (1.0 - smoothstep(0.0, 0.05, skyu.atmo.y)) * smoothstep(-0.21, -0.14, skyu.atmo.y);
+    let hi = max(c.r, max(c.g, c.b));
+    let lo = min(c.r, min(c.g, c.b));
+    let sat = (hi - lo) / max(hi, 1e-9);
+    if (!(w > 0.0) || !(sat > 0.35)) {
+        return c;
+    }
+    // how cyan: green standing near blue, well over red
+    let cyan = smoothstep(0.4, 0.8, (c.g - c.r) / max(c.b - c.r, 1e-9)) * step(c.r, c.b);
+    let cool = mix(0.95, 0.5, cyan);
+    let room = mix(cool, 0.65, smoothstep(-0.05, 0.05, (c.r - c.b) / max(hi, 1e-9))) - 0.35;
+    let to = 0.35 + room * (1.0 - exp(-(sat - 0.35) / room));
+    let y = lk_luma(c);
+    let k = to * y / max((hi - lo) - to * (hi - y), 1e-9);
+    return mix(c, vec3<f32>(y) + (c - vec3<f32>(y)) * clamp(k, 0.0, 1.0), w);
+}
+
 /// The resolved pixel and (`SF_CAMERA`) its distance for the camera's depth of field.
 fn rs_out(c: vec3<f32>, dist: f32) -> vec4<f32> {
     if (SF_CAMERA) {
@@ -1297,6 +1471,144 @@ fn rs_out(c: vec3<f32>, dist: f32) -> vec4<f32> {
     }
     return vec4<f32>(c, 1.0);
 }
+
+// sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
+// One wind vector belongs to one leaf, not to every layer visible
+// through its cutout. Only integrate layers that travel together to
+// within a pixel. A passing object or a near branch needs its own history.
+fn rs_leaf_support(wind_px: f32, parallax_px: f32, velocity_gap: f32, reactive: f32) -> f32 {
+    let separation = max(wind_px, parallax_px);
+    return (1. - smoothstep(.25, 1., separation)) * (1. - max(velocity_gap, reactive));
+}
+// sf:TSR&MOTION_COVERAGE+
+// The history exception can recover a thin line missed by a jitter
+// phase at rest. Once the footprint moves a pixel, the old colour
+// must fit the current 3x3 range in every channel. In particular, two
+// surfaces can have the same luminance but different chroma.
+fn rs_room_sample(old: vec3f, low: vec3f, high: vec3f, speed: f32) -> vec3f {
+    return mix(old, clamp(old, low, high), smoothstep(.1, 1., speed));
+}
+
+// Pixel separation in the previous image between the near and far
+// layers on the same ray. Scale the far point by the reverse-depth
+// ratio before projecting. Rotation alone leaves the layers aligned.
+fn rs_parallax_px(near_clip: vec4f, travel_clip: vec4f, spread: f32, dims: vec2f) -> f32 {
+    let far_clip = near_clip - travel_clip * spread;
+    if (min(near_clip.w, far_clip.w) <= 1e-4) { return 1.; }
+    let delta = near_clip.xy / near_clip.w - far_clip.xy / far_clip.w;
+    return length(delta * .5 * dims);
+}
+
+// A thin feature can miss the entire current neighbourhood for one
+// jitter phase. Only relax clipping on a tracked surface. Release the
+// history when even the neighbourhood range cannot explain a light change.
+fn rs_room_history(old_y: f32, low: f32, high: f32, speed: f32, confidence: f32, valid: f32) -> f32 {
+    let outside = abs(old_y - clamp(old_y, low, high));
+    let change = outside / max(max(old_y, high), 1e-5);
+    let reliable = valid * smoothstep(.25, .75, confidence);
+    let motion = smoothstep(.1, 2., speed);
+    let feature = smoothstep(.05, .35, (high - low) / max(high, 1e-5));
+    let limit = mix(mix(.45, .9, feature), .12, motion);
+    return reliable * (1. - smoothstep(limit, limit * 1.5, change));
+}
+
+// With no reliable history at a moving silhouette, reconstruct a
+// slightly wider pixel from the same nine taps. Preserve unit gain
+// and the jitter centroid at every phase, including half-pixel shifts.
+fn rs_motion_weight(ij: vec2f, phase: vec2f) -> f32 {
+    let v = phase * phase + 0.43;
+    let w = select(.5 * (v + ij * phase), 1. - v, ij == vec2f(0.));
+    return w.x * w.y;
+}
+
+// Reversed depth is affine across a plane. Project the nine offsets onto
+// x and y (each basis vector has squared length six). Only the residual
+// can indicate a crease. A slanted flat wall must not trigger this path.
+fn rs_crease_strength(moment: f32, gradient: vec2f, depth: f32, spread: f32) -> f32 {
+    let residual = max(moment - dot(gradient, gradient) / 6., 0.);
+    let rms = sqrt(residual) / max(3. * depth, 1e-8);
+    return smoothstep(.00003, .0003, rms) * (1. - smoothstep(.065, .15, spread));
+}
+
+// The cross section stays three pixels wide. Its first moment follows
+// the jitter, including as the nearest column changes along a tilted edge.
+fn rs_crease_weight(i: i32, phase: f32, along: f32) -> f32 {
+    let v = phase * phase + .55;
+    let w = select(.5 * (v + f32(i) * phase), 1. - v, i == 0);
+    return w * max(0., 1. - abs(along) / 5.);
+}
+
+fn rs_crease_depth(depth: f32, other: f32) -> f32 {
+    return 1. - smoothstep(.0225, .045, abs(other - depth) / max(depth, 1e-8));
+}
+
+// A grazing face can appear as a broken line in a single jitter phase.
+// Integrate its coverage along the depth contour in the current HDR
+// image. Never extend the lifetime of a reprojected sample.
+fn rs_crease_colour(p: vec2i, dims: vec2i, depth: f32, gradient: vec2f, jitter: vec2f, vol: vec4f, fallback: vec3f) -> vec3f {
+    let vertical = abs(gradient.x) >= abs(gradient.y);
+    let g = select(gradient.yx, gradient, vertical);
+    let shift = select(jitter.yx, jitter, vertical);
+    let slope = clamp(-g.y / select(1., g.x, abs(g.x) > 1e-9), -1., 1.);
+    var total = vec3f(0.);
+    var weight = 0.;
+    for (var j = -5; j <= 5; j++) {
+        let along = f32(j) - shift.y;
+        let row = shift.x + slope * along;
+        // A noisy 3x3 gradient cannot locate a second contour reliably.
+        // Fade the ends before the search drifts two columns sideways.
+        let taper = 1. - smoothstep(1., 2., abs(row - shift.x));
+        if (taper <= 0.) { continue; }
+        let column = round(row);
+        for (var i = -1; i <= 1; i++) {
+            let offset = vec2i(i32(column) + i, j);
+            let q = p + select(offset.yx, offset, vertical);
+            if (any(q < vec2i(0)) || any(q >= dims)) { continue; }
+            let z = rs_crease_depth(depth, textureLoad(rs_depth, q, 0));
+            if (z <= 0.) { continue; }
+            let light = max(textureLoad(rs_hdr, q, 0).rgb, vec3f(0.));
+            // Downweight isolated glints without giving black pixels
+            // unbounded influence. Normalization preserves flat colour.
+            let ratio = max(lk_luma(light), 0.) / max(lk_luma(fallback), 1e-5);
+            let w = taper * z * rs_crease_weight(i, row - column, along) * inverseSqrt(1. + ratio);
+            total += light * w;
+            weight += w;
+        }
+    }
+    let resolved = total / max(weight, 1e-6) * vol.a + vol.rgb;
+    return mix(fallback, resolved, smoothstep(.25, 1., weight));
+}
+
+fn rs_room_coverage(p: vec2i, dims: vec2i, depth: f32, gradient: vec2f, jitter: vec2f, vol: vec4f,
+                    scene: vec3f, colour: vec3f, footprint: vec3f, crease: f32) -> vec3f {
+    if (crease <= 0.) { return max(colour + footprint, vec3f(0.)); }
+    let pixel = scene + footprint;
+    let aligned = rs_crease_colour(p, dims, depth, gradient, jitter, vol, pixel);
+    return max(colour + footprint + crease * (aligned - pixel), vec3f(0.));
+}
+
+// sf:TSR&STABLE_EDGES+
+// Reconstruct a native pixel from its jittered samples with a separable
+// quadratic B-spline. Weights sum to one and their centroid is the jitter,
+// so a constant or linear ramp doesn't pulse when the phase changes.
+fn rs_coverage_weight(ij: vec2f, phase: vec2f) -> f32 {
+    let p = .5 + ij * phase;
+    let w = select(.5 * p * p, .75 - phase * phase, ij == vec2f(0.));
+    return w.x * w.y;
+}
+
+fn rs_edge_support(direction: vec2f, low: f32, high: f32, reject: f32, subtle: bool) -> f32 {
+    let span = high - low;
+    let coherence = length(direction) / max(3. * span, 1e-8);
+    let contrast = span / max(high, 1e-6);
+    // Soft shadow boundaries have a small but directional luminance
+    // change. Keep the motion and disocclusion veto at either contrast.
+    if (subtle) {
+        return smoothstep(.18, .58, coherence) * smoothstep(.01, .055, contrast) * (1. - reject);
+    }
+    return smoothstep(.30, .80, coherence) * smoothstep(.04, .20, contrast) * (1. - reject);
+}
+// sf:end
 
 fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: bool) -> vec4<f32> {
     *out_conf = vec2<f32>(0.0, 0.0);
@@ -1374,7 +1686,7 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                 // (`--garage-cinematic`) subtle midground depth separation across long covered aisles
                 // (16..120 m, zero foreground black lift < 16 m, auto-scaled to camera exposure).
                 let gl_haze = smoothstep(16.0, 120.0, dist) * (1.0 - smoothstep(180.0, 360.0, dist)) * gl_in * 0.075;
-                let gl_haze_col = vec3<f32>(0.92, 0.96, 1.03) * (0.034 / max(look.key.w, 1e-4));
+                let gl_haze_col = vec3<f32>(0.92, 0.96, 1.03) * (select(0.034, 0.0, TRUE_SOURCES) / max(look.key.w, 1e-4));
                 vol = vec4<f32>(vol.rgb + gl_haze_col * gl_haze, vol.a * (1.0 - gl_haze));
             }
         }
@@ -1667,7 +1979,7 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             }
             let floor_td = select(0.35 * (1.0 - smoothstep(0.75, 0.9, skyu.cloud0.z)), 0.0, vol_clouds);
             let td = max(raw_td, floor_td) * beam_vis;
-            let tr = at_sun(rs_trans, rs_lin, skyu.eye.y, max(sin(el_s), 0.0005)) * 230.0;
+            let tr = at_sun(rs_trans, rs_lin, skyu.eye.y, max(sin(el_s), 0.0005)) * (230.0 * (1.0 - look.sources.x)); // (the sun's disc, a real source)
             let dc = mix(tr, vec3<f32>(lk_luma(tr)), 0.75 * smoothstep(0.0, 0.08, look.sun.y)) * smoothstep(-0.0075, -0.002, el_s);
             let dl = lk_luma(dc);
             if (ang < r + px) {
@@ -1858,6 +2170,17 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         var c_min = vec3<f32>(1e6);
         var c_max = vec3<f32>(-1e6);
         var u_acc = vec3<f32>(0.0);
+// sf:TSR&STABLE_EDGES+
+        var coverage_delta = vec3f(0.);
+// sf:TSR&MOTION_COVERAGE+
+        var motion_delta = vec3f(0.);
+        var depth_gradient = vec2f(0.);
+        var depth_moment = 0.;
+        var crease = 0.;
+// sf:TSR&STABLE_EDGES+
+        var edge_direction = vec2f(0.);
+        let native_aa = !taau_on && !ssaa_on;
+// sf:TSR+
         var u_w = 0.0;
         var w_center = 0.0;
         let nb_step = select(vec2<i32>(1), max(vec2<i32>(1), vec2<i32>(round(vec2<f32>(dims) / vec2<f32>(out_dims)))), ssaa_on);
@@ -1912,6 +2235,18 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             // The disc is added after reconstruction. Include it in the sky
             // samples used to clip history, just as in the TAA paths below.
             let s = rs_ycocg(rs_tm(sn_rgb + lit + select(vec3<f32>(0.0), lunar_opt + sun_opt, dn <= 0.0)));
+// sf:TSR&STABLE_EDGES+
+            if (native_aa) {
+                let ij = vec2f(f32(ox), f32(oy));
+                edge_direction += ij * s.x;
+                coverage_delta += rs_coverage_weight(ij, jit_px) * (sn_rgb - center_scene);
+// sf:TSR&MOTION_COVERAGE+
+                motion_delta += rs_motion_weight(ij, jit_px) * (sn_rgb - center_scene);
+                depth_gradient += ij * (dn - d);
+                depth_moment += (dn - d) * (dn - d);
+// sf:TSR&STABLE_EDGES+
+            }
+// sf:TSR+
             m1 = m1 + s;
             m2 = m2 + s * s;
             c_min = min(c_min, s);
@@ -1928,6 +2263,16 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
                 c_cur = c;
             }
         }
+// sf:TSR&MOTION_COVERAGE+
+        var room_pixel = false;
+// sf:TSR&MOTION_COVERAGE&ROOM_AIR+
+        // A fresh strip exposed by a pan has no previous sample. Resolve
+        // its jittered footprint before either history rejection path.
+        // ra:coverage room_pixel = native_aa && ra.count.x > .5;
+        if (room_pixel) {
+            c_cur = max(c_cur + coverage_delta, vec3f(0.));
+        }
+// sf:TSR+
         // Frame 0 / camera cut: reset confidence and lock cleanly to 0, output clean reconstructed frame.
         if (skyu.taa.y < 0.5) {
             *out_conf = vec2<f32>(0.0, 0.0);
@@ -1937,7 +2282,8 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             return rs_out(max(c_cur, vec3<f32>(0.0)), dist);
 // sf:TSR+
         }
-        let v = textureLoad(rs_vel, best_p, 0).xy;
+        let nearest_velocity = textureLoad(rs_vel, best_p, 0);
+        let v = nearest_velocity.xy;
         let vc_vel = textureLoad(rs_vel, p, 0).xy;
         var reactive = 0.0;
 // sf:TSR&MOTION_VECTORS+
@@ -1969,8 +2315,19 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             prev_world = esc_prev_point(prev_world, skyu.wet.w, skyu.taa.w);
         }
 // sf:TSR+
-        let pc = skyu.prev_vp * vec4<f32>(prev_world, 1.0);
-        let cc = skyu.vp * vec4<f32>(cam_world, 1.0);
+// sf:TSR+
+        var pc = skyu.prev_vp * vec4f(prev_world, 1.);
+        var cc = skyu.vp * vec4f(cam_world, 1.);
+// sf:TSR&MOTION_COVERAGE+
+        // Subtract the eyes before projection. With world coordinates in
+        // kilometres, subtracting two clip positions loses subpixel motion
+        // at nearby walls. Only x, y and w of these projections are used.
+        if (native_aa) {
+            let travel = (skyu.eye.xyz - skyu.prev_eye.xyz) + (prev_world - cam_world);
+            pc = skyu.prev_vp * vec4f(best_rel + travel, 0.);
+            cc = skyu.vp * vec4f(best_rel, 0.);
+        }
+// sf:TSR+
         let cam_proj_ok = pc.w > 1e-4 && cc.w > 1e-4;
         let pc_w = select(1.0, pc.w, abs(pc.w) > 1e-4);
         let cc_w = select(1.0, cc.w, abs(cc.w) > 1e-4);
@@ -1989,8 +2346,37 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             let obj_v = select(v, v - cam_v, cam_proj_ok);
             moving = smoothstep(0.15, 0.75, length(obj_v * hist_dims));
         }
+// sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
+        var leaf = 0.;
+        if (native_aa && nearest_velocity.z > .5 && v.x < 1000. && cam_proj_ok) {
+            let wind_px = length((v - cam_v) * hist_dims);
+            let gap = select(0., length((vc_vel - v) * hist_dims), vc_vel.x < 1000.);
+            let travel = skyu.eye.xyz - skyu.prev_eye.xyz;
+            let spread = (best_d - d_min) / max(best_d, 1e-5);
+            let parallax = length(travel) * hist_dims.y * spread / max(pc.w, 1e-4);
+            leaf = rs_leaf_support(wind_px, parallax, smoothstep(.25, 1., gap), reactive);
+            // The nearest leaf can change at each jitter phase. Its
+            // subpixel sway must not advect the gaps and sky with it.
+            prev_uv = mix(prev_uv, uv - cam_v, leaf);
+            moving *= 1. - leaf;
+        }
+// sf:TSR&MOTION_COVERAGE+
+        if (room_pixel && d > 0.) {
+            let spread = (best_d - d_min) / max(best_d, 1e-5);
+            crease = rs_crease_strength(depth_moment, depth_gradient, d, spread)
+                * (1. - max(reactive, moving));
+            // ra:coverage if (crease > 0. && dist > ra_reach(ray)) { crease = 0.; }
+        }
+// sf:TSR+
         if (any(prev_uv < vec2<f32>(0.0)) || any(prev_uv > vec2<f32>(1.0))) {
             *out_conf = vec2<f32>(0.0, 0.0);
+// sf:TSR&MOTION_COVERAGE+
+            // Fresh pixels at either side of a turn have no previous footprint.
+            if (native_aa) {
+                let edge = (best_d - d_min) / max(best_d, 1e-5);
+                let footprint = mix(coverage_delta, motion_delta, smoothstep(.03, .25, edge));
+                c_cur = rs_room_coverage(p, dims, d, depth_gradient, jit_px, vol, center_scene, c, footprint, crease);
+            }
 // sf:TSR&MOTION_VECTORS+
             return rs_out(rs_vel_debug(max(c_cur, vec3<f32>(0.0)), p, dims), dist);
 // sf:TSR&!MOTION_VECTORS+
@@ -2046,6 +2432,15 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             }
         }
 
+// sf:TSR&MOTION_COVERAGE+
+        // Velocity dilation follows the nearest layer. Do not carry
+        // that layer onto the background when they move apart.
+        if (native_aa && depth_edge > .02 && cam_proj_ok) {
+            let translation = skyu.prev_vp * vec4f(skyu.eye.xyz - skyu.prev_eye.xyz, 0.);
+            let gap = rs_parallax_px(pc, translation, depth_edge, hist_dims);
+            geom_disocc = max(geom_disocc, smoothstep(.25, 1., gap));
+        }
+// sf:TSR+
         // A shoe or a door that left a still ground: the velocity here is the ground's, its depth
         // is right and, with the camera still, nothing else asks, so the old picture stayed for a
         // second. Dropped only where no mover is in the 3 x 3 (a standing car's edge keeps its own).
@@ -2073,6 +2468,13 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         let clamp_err = length((h_raw - mu) / max(sigma + vec3<f32>(0.025), vec3<f32>(0.025)));
         let color_disocc = smoothstep(2.6, 5.2, clamp_err) * smoothstep(0.35, 2.0, speed + moving * 2.0);
 
+// sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
+        // A jittered ray can alternate between the canopy and its
+        // background during a pan. A colour outside both layers still
+        // invalidates the match, as does velocity disagreement.
+        leaf *= 1. - max(vel_disc, color_disocc);
+        geom_disocc = max(vel_disc * .75, geom_disocc * (1. - leaf));
+// sf:TSR+
         // Effective thin-detail lock (active only on stable, non-disoccluded, non-reactive pixels).
         let still_w = (1.0 - smoothstep(0.15, 1.0, speed)) * (1.0 - max(moving, geom_disocc));
         let lock_eff = prev_lock * still_w * (1.0 - color_disocc) * (1.0 - smoothstep(0.05, 0.25, reactive));
@@ -2088,8 +2490,77 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
             gamma = rs_reactive_gamma(gamma, reactive);
         }
 // sf:TSR+
-        let lo = mu - gamma * sigma;
-        let hi = mu + gamma * sigma;
+        var lo = mu - gamma * sigma;
+        var hi = mu + gamma * sigma;
+// sf:TSR&STABLE_EDGES+
+        var edge_support = 0.;
+// sf:TSR&MOTION_COVERAGE+
+        var valid_pan = 0.;
+// sf:TSR&STABLE_EDGES+
+        if (native_aa) {
+            // A moving subpixel edge can take any coverage between the two
+            // visible surfaces. Preserve that range for validated history.
+            var subtle = false;
+// sf:TSR&STABLE_EDGES&EDGE_COVERAGE+
+            subtle = true;
+// sf:TSR&STABLE_EDGES+
+            let support = rs_edge_support(edge_direction, c_min.x, c_max.x, max(max(reactive, moving), geom_disocc), subtle);
+            edge_support = support * smoothstep(.30, .75, prev_conf) * (1. - color_disocc);
+            lo = mix(lo, min(lo, c_min), support);
+            hi = mix(hi, max(hi, c_max), support);
+            if (subtle) {
+                // Clipping scales all three YCoCg channels by the tightest
+                // bound. Allow chroma uncertainty proportional to the local
+                // luma range so a near-grey shadow keeps its subpixel history.
+                let width = max(c_max.x - c_min.x, 0.);
+                let faint = 1. - smoothstep(.22, .5, width / max(c_max.x, 1e-6));
+                let pad = width * support * faint * vec3f(.25, .30, .30);
+                lo -= pad;
+                hi += pad;
+            }
+// sf:TSR&MOTION_COVERAGE+
+            // In a pan, the same patch can alternate between a step and
+            // a flat footprint. Keep reconstructing across that transition.
+            // Hard disocclusions and animated surfaces retain normal rejection.
+            let pan = smoothstep(.08, 1., speed);
+            let valid = 1. - max(max(reactive, moving), max(color_disocc, geom_disocc));
+            let quiet = 1. - smoothstep(.20, .50, (c_max.x - c_min.x) / max(c_max.x, 1e-6));
+            valid_pan = pan * valid * quiet * (1. - smoothstep(.04, .15, depth_edge));
+// sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
+            valid_pan = max(valid_pan, leaf * valid);
+            lo = mix(lo, min(lo, c_min), leaf);
+            hi = mix(hi, max(hi, c_max), leaf);
+// sf:TSR&MOTION_COVERAGE+
+            // A narrow high-contrast line can lose a whole sample
+            // even when the layer behind it is at a similar depth.
+            // Widen the current footprint during motion in either case.
+            let split = max(geom_disocc, moving) * smoothstep(.03, .25, depth_edge);
+            let spatial = max(split, hf) * pan;
+            if (room_pixel) {
+                let footprint = mix(coverage_delta, motion_delta, spatial);
+                crease *= pan;
+                c_cur = rs_room_coverage(p, dims, d, depth_gradient, jit_px, vol, center_scene, c, footprint, crease);
+                // Thin features can have opposing gradients inside one
+                // footprint. Geometry, motion and colour still veto reuse.
+                valid_pan = valid;
+                lo = mix(lo, min(lo, c_min), valid);
+                hi = mix(hi, max(hi, c_max), valid);
+            } else {
+                c_cur = max(c_cur + mix(coverage_delta * max(support, valid_pan), motion_delta, spatial), vec3f(0.));
+            }
+            let history = valid_pan * smoothstep(.25, .75, prev_conf);
+            edge_support = max(edge_support, history);
+            // The box can collapse to zero on smooth paint when the
+            // current footprint misses the edge. Allow a small fraction
+            // of local luminance for indirect-light sampling noise.
+            let floor_width = mu.x * vec3f(.04, .02, .02) * history;
+            lo = min(lo, mu - floor_width);
+            hi = max(hi, mu + floor_width);
+// sf:TSR&STABLE_EDGES&!MOTION_COVERAGE+
+            c_cur = max(c_cur + coverage_delta * support, vec3f(0.));
+// sf:TSR&STABLE_EDGES+
+        }
+// sf:TSR+
 
         let ctr = 0.5 * (lo + hi);
         let ext = max(0.5 * (hi - lo), vec3<f32>(1e-5));
@@ -2100,6 +2571,22 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         if (mx > 1.0) {
             h = ctr + off / mx;
         }
+// sf:TSR&MOTION_COVERAGE+
+        // A chroma outlier cannot drag otherwise valid luma to the
+        // centre of the current box. Stay inside all three bounds.
+        h = mix(h, clamp(h_raw, lo, hi), valid_pan);
+        var room_reuse = 0.;
+        if (room_pixel) {
+            room_reuse = rs_room_history(h_raw.x, c_min.x, c_max.x, speed, prev_conf, valid_pan);
+            // With a stationary view, an edge can alternate between two
+            // unrelated depths. Trust the matched layer for that phase.
+            let boundary = max(smoothstep(.05, .25, depth_edge), prev_lock);
+            let fixed = 1. - smoothstep(.1, .6, max(speed, length(cam_v * hist_dims)));
+            let safe = 1. - smoothstep(.05, .3, max(moving, reactive));
+            room_reuse = max(room_reuse, boundary * fixed * safe * smoothstep(.2, .6, prev_conf));
+            h = mix(h, rs_room_sample(h_raw, c_min, c_max, speed), room_reuse);
+        }
+// sf:TSR+
         let clip_disocc = smoothstep(1.35, 3.0, mx) * smoothstep(0.25, 1.5, speed + moving * 1.5);
         let color_shift = max(color_disocc, clip_disocc * 0.75);
 
@@ -2138,6 +2625,21 @@ fn rs_resolve_impl(pos: vec4<f32>, out_conf: ptr<function, vec2<f32>>, pre_aa: b
         let luma_diff = abs(cur.x - h.x) / max(max(cur.x, h.x), 0.05);
         let anti_flicker = mix(1.0, 1.0 / (1.0 + 0.65 * luma_diff), still_w);
         a = a * anti_flicker;
+// sf:TSR&STABLE_EDGES+
+        // Cover a full native jitter cycle on stable edges. Keep history
+        // warmup, disocclusion and the reactive mask authoritative.
+        a = mix(a, min(a, 1. / 16.), edge_support);
+// sf:TSR&MOTION_COVERAGE+
+        // Average several jitter cycles only at rest. Keep normal
+        // warmup, disocclusion and motion response during a pan.
+        let settled = room_reuse * (1. - smoothstep(.1, 1., speed));
+        a = mix(a, min(a, 1. / 32.), settled);
+        // At a moving crease let the integrated frame outweigh the old phase.
+        a = max(a, crease * .55);
+// sf:TSR&MOTION_COVERAGE&FOLIAGE_VEL+
+        let quiet_leaf = leaf * smoothstep(.3, .8, prev_conf) * (1. - smoothstep(.1, 1., speed));
+        a = mix(a, min(a, .02), quiet_leaf);
+// sf:TSR+
         a = mix(a, 0.85, geom_disocc);
         a = max(a, 1.0 / (skyu.taa.y + 1.0));
         a = clamp(a, 0.02, 1.0);

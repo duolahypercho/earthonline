@@ -20,6 +20,7 @@ use std::sync::Arc;
 /// A house opens when its entry's mouth is this near the player (m)...
 pub(crate) const OPEN_M: f64 = 9.0;
 /// ...and closes when it is this far and the player is not inside it (m).
+const DOORWAY_M: f64 = 2.5;
 const CLOSE_M: f64 = 18.0;
 /// Houses whose outline's middle is this near are looked at (m).
 const LOOK_M: f64 = 24.0;
@@ -29,8 +30,6 @@ const TOUCH_M: f64 = 1.0;
 /// From inside, where the leaf swings to, it starts this far off, clear of its sweep.
 const TOUCH_INSIDE_M: f64 = 1.35;
 const TOUCH_RISE_M: f64 = 0.9;
-/// This near a door of an open house the camera is as close to walls as indoors (m).
-const DOORWAY_M: f64 = 2.5;
 /// A leaf shut by hand opens by itself again once the player has been this far from it (m).
 const AWAY_M: f64 = 2.4;
 /// The swing's length (s), as the Beaver Street door's.
@@ -61,6 +60,11 @@ struct OpenHouse {
 
 #[derive(Default)]
 pub struct KitDoors {
+    /// Whether the last `update` had what a body at its feet stands on: the kit was in, and a
+    /// house round the feet that can open was open.
+    pub(crate) floor_ready: bool,
+    /// A body that starts on a floor and waits for it (`holds_start`): the seconds waited, and done.
+    start_wait: (f64, bool),
     entries: HashMap<u32, Option<Arc<KitEntry>>>,
     open: HashMap<u32, OpenHouse>,
     /// Houses just closed whose leaf is still drawn open (shut at the next upload).
@@ -106,6 +110,9 @@ fn off_edge(a: [f64; 2], b: [f64; 2], feet: DVec3) -> f64 {
     let t = ((q[0] * d[0] + q[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-9)).clamp(0.0, 1.0);
     (q[0] - d[0] * t).hypot(q[1] - d[1] * t)
 }
+
+/// The longest a start waits for its floor (`holds_start`), s.
+const START_WAIT_S: f64 = 60.0;
 
 /// New house entries planned in one `KitDoors::update` at most.
 const ENTRIES_PER_FRAME: usize = 1;
@@ -243,25 +250,53 @@ impl KitDoors {
         all
     }
 
+    /// A body that starts `raised` over the ground (on a house's floor: a start or a saved place
+    /// inside one) is held until that floor is there, before its first step; not after. True:
+    /// hold it this frame. Gives up after a minute and says so.
+    pub(crate) fn holds_start(&mut self, dt: f64, raised: bool) -> bool {
+        let (waited, done) = self.start_wait;
+        if done || !raised || self.floor_ready {
+            self.start_wait.1 = true;
+            return false;
+        }
+        let waited = waited + dt;
+        let give_up = waited > START_WAIT_S;
+        if give_up {
+            eprintln!("enterable houses: the floor under the start never came in {START_WAIT_S:.0} s; letting go");
+        }
+        self.start_wait = (waited, give_up);
+        !give_up
+    }
+
     /// The houses near `feet`: open the near ones' shells, close the far ones,
     /// swing a leaf the player walks up to and advance the ones swinging.
     pub fn update(&mut self, dt: f64, feet: DVec3, cw: &mut CollisionWorld, kit: &KitRuntime) {
         self.started = false;
+        self.floor_ready = false;
         let (Some(kc), Some(sw)) = (kit.kit_city(), kit.set.streets.clone()) else { return };
-        // the houses round the player (kit tiles of 128 m), their entries planned once
+        // the houses round the player (kit tiles of 128 m)
         let (tx, tz) = ((feet.x / eo_render::kit::KIT_TILE_M).floor() as i32, (feet.z / eo_render::kit::KIT_TILE_M).floor() as i32);
+        let round = kit.set.houses_in((-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (tx + dx, tz + dz))));
+        self.update_round(dt, feet, cw, &kc, &sw, &round);
+    }
+
+    /// `update` for the buildings `round` the player: what a walk without the renderer calls.
+    pub(crate) fn update_round(&mut self, dt: f64, feet: DVec3, cw: &mut CollisionWorld, kc: &eo_kit::city::KitCity, sw: &eo_street::StreetWorld, round: &[u32]) {
+        self.started = false;
         let mut near: Vec<Arc<KitEntry>> = vec![];
-        // at most one house's entry planned a frame (a template's fit is ~1.5 ms; a block coming
-        // into range would plan a dozen in one frame): the rest wait for the frames after
+        // the houses' entries planned once, at most one a frame (a template's fit is ~1.5 ms; a
+        // block coming into range would plan a dozen in one frame): the rest wait for the frames after
         let mut planned_now = 0;
-        for dz in -1..=1 {
-            for dx in -1..=1 {
-                let Some(&t) = kit.set.tile_of_key.get(&(tx + dx, tz + dz)) else { continue };
-                for &b in &kit.set.tiles[t as usize].buildings {
+        {
+            {
+                for &b in round {
                     let poly = &kc.records[b as usize].polygon;
                     if poly.is_empty() {
                         continue;
                     }
+                    // the house round the feet does not wait its turn: its floor is what they stand on
+                    let under = poly.iter().any(|p| (p.x - feet.x).hypot(p.z - feet.z) < 40.0)
+                        && eo_player::world::point_in_ring(feet.x, feet.z, &poly.iter().map(|p| [p.x, p.z]).collect::<Vec<_>>());
                     let n = poly.len() as f64;
                     let (cx, cz) = poly.iter().fold((0.0, 0.0), |a, p| (a.0 + p.x / n, a.1 + p.z / n));
                     // a deep building's middle can be far from the door the player stands at
@@ -274,11 +309,11 @@ impl KitDoors {
                         self.entries.insert(b, e);
                     }
                     if !self.entries.contains_key(&b) {
-                        if planned_now >= ENTRIES_PER_FRAME {
+                        if planned_now >= ENTRIES_PER_FRAME && !under {
                             continue;
                         }
                         planned_now += 1;
-                        let e = eo_render::enterable::kit_entry(&kc, &sw, b).map(Arc::new);
+                        let e = eo_render::enterable::kit_entry(kc, sw, b).map(Arc::new);
                         self.new_shops.extend(e.iter().filter(|e| crate::shops::is_shop(e)).cloned());
                         self.entries.insert(b, e);
                     }
@@ -290,7 +325,8 @@ impl KitDoors {
         }
         for e in near {
             let d = door_distance(&e, feet);
-            if d <= OPEN_M && !self.open.contains_key(&e.building) {
+            // (a body deep in a house, far from its ways in, still stands on its floor)
+            if (d <= OPEN_M || inside(&e.ring, feet.x, feet.z)) && !self.open.contains_key(&e.building) {
                 let mut barrier = e.barrier.clone();
                 if let Some(extra) = self.extra_barriers.get(&e.building) {
                     barrier.extend_from_slice(extra);
@@ -306,6 +342,11 @@ impl KitDoors {
                 self.open.insert(e.building, OpenHouse { entry: e, leaf: Some(leaf), fraction: 0.0, opening: false, blocked: false, held_shut: false, held_open: false, locked: false, written: None, dirty: false });
             }
         }
+        // (every house round the feet is planned by now)
+        self.floor_ready = round.iter().all(|&b| match self.entries.get(&b) {
+            Some(Some(e)) => self.open.contains_key(&b) || !inside(&e.ring, feet.x, feet.z) || feet.y < e.floor - 0.5,
+            _ => true,
+        });
         // close the houses left behind (the player outside them)
         let far: Vec<u32> = self
             .open
@@ -461,10 +502,8 @@ impl KitDoors {
                     Some((x, m.2, m.3))
                 })
                 .collect();
-            let live: Vec<Vertex> = span
-                .closed
-                .iter()
-                .map(|rest| {
+            let live = |closed: &[Vertex]| -> Vec<Vertex> {
+                closed.iter().map(|rest| {
                     let mut v = *rest;
                     let at = DVec3::from_array(rest.pos.map(f64::from));
                     // an exit's leaf shares the door's vertex range and moves by its own part
@@ -487,8 +526,13 @@ impl KitDoors {
                     }
                     v
                 })
-                .collect();
-            renderer.write_moved(queue, span.first as u32, &live);
+                .collect()
+            };
+            for (first, closed) in std::iter::once((span.first, &span.closed)).chain(span.items.iter().map(|i| (i.0, &i.1))) {
+                if !closed.is_empty() {
+                    renderer.write_moved(queue, first as u32, &live(closed));
+                }
+            }
             h.written = Some(generation);
             h.dirty = false;
         }
@@ -1278,6 +1322,23 @@ mod tests {
     /// stands inside at the sill; with the house closed the same walk stops at
     /// its wall. The switches are not touched (the shell, the opening and the
     /// world's own separate prisms take no process-wide switch).
+    #[test]
+    fn f4_a_start_on_a_floor_waits_for_it_once_and_not_for_ever() {
+        use super::KitDoors;
+        let mut d = KitDoors::default();
+        assert!(!d.holds_start(1.0, false), "on the ground: no wait");
+        assert!(!d.holds_start(1.0, true), "and none later");
+        let mut d = KitDoors::default();
+        assert!(d.holds_start(1.0, true), "on a floor that is not there yet");
+        d.floor_ready = true;
+        assert!(!d.holds_start(1.0, true));
+        d.floor_ready = false;
+        assert!(!d.holds_start(1.0, true), "a jump later holds nothing");
+        let mut d = KitDoors::default();
+        assert!((0..59).all(|_| d.holds_start(1.0, true)));
+        assert!(!(0..3).fold(true, |_, _| d.holds_start(1.0, true)), "gives up");
+    }
+
     #[test]
     fn a_body_walks_up_the_stair_porch_into_a_stucco_row() {
         let paths = eo_data::DataPaths::discover().unwrap();

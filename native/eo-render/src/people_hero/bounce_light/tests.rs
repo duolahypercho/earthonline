@@ -62,6 +62,11 @@ fn hero_bounce_light_shaders_validate_and_leave_the_off_source_alone() {
         for ((name, off), (_, new)) in off.iter().zip(&new) {
             assert!(!off.contains("h_bounce") && !off.contains("hb_slot"), "{name}");
             assert!(new.contains("fn hero_rig_irradiance_iv("), "{name}");
+            if name.starts_with("skin ") || name.starts_with("eye ") {
+                assert!(off.contains("fn hskin_rig_share() -> f32 { return 1.0; }"), "{name}");
+                assert!(new.contains("fn hskin_rig_share() -> f32 { return 1.0 - hb_share; }"), "{name}");
+                assert!(new.contains("open_sky * hskin_rig_share()"), "{name}");
+            }
             module(name, new);
         }
     });

@@ -403,7 +403,7 @@ fn alternate(t: f32, period_s: f32, reverse: bool) -> f32 {
 }
 
 /// Required third-party attribution line (kept visible on Title per AGENTS.md).
-pub const TITLE_CREDIT: &str = "Map data \u{a9} OpenStreetMap contributors \u{b7} DataSF \u{b7} Avatars and motion: Microsoft Rocketbox Avatar Library \u{a9} 2020 Microsoft, MIT \u{b7} Walks: The 100STYLE Dataset - Ian Mason, CC BY 4.0 \u{b7} Sounds: Freesound contributors via FSD50K, CC0 / CC BY (AUDIO-CREDITS.md)";
+pub const TITLE_CREDIT: &str = "Map data \u{a9} OpenStreetMap contributors \u{b7} DataSF \u{b7} Animation tracks: Microsoft Rocketbox Avatar Library \u{a9} 2020 Microsoft, MIT \u{b7} Walks: The 100STYLE Dataset - Ian Mason, CC BY 4.0 \u{b7} Sounds: Freesound contributors via FSD50K, CC0 / CC BY (AUDIO-CREDITS.md)";
 const UNREAL_CREDITS: [&str; 2] = [
     "Earth Online uses Unreal(R) Engine. Unreal(R) is a trademark or registered trademark of Epic Games, Inc. in the United States of America and elsewhere.",
     "Unreal(R) Engine, Copyright 1998 - 2026, Epic Games, Inc. All rights reserved.",
@@ -3388,81 +3388,57 @@ fn hold_border(p: &mut Painter, key: Rect, radius: f32, progress: f32, color: Co
     p.line([x + r, y], [(x + r + left).min(mid), y], width, color);
 }
 
-/// The Clipper balance pill and the interaction prompt over the bottom edge.
+/// Draw one key and action. Only prompts attached to objects get a leader.
 fn hud_prompts(p: &mut Painter, c: &mut Ctx, ey: f32) {
     let vp = c.vp;
     let hs = c.hud;
     let pl = &c.settings.player;
-    // 5. Center-Bottom Station Clipper Balance Pill (optional) & Contextual Interaction Prompt (`[F] Enter`).
     let prompt_visible = pl.show_prompts && hs.prompt.is_some() && hs.interaction.anchor.is_none();
     if let Some(badge) = hs.clipper_badge.as_deref() {
         crate::clipper::draw_hud_clipper_badge(p, vp, ey, badge, prompt_visible);
     }
-    if pl.show_prompts {
-        let dot = |p: &mut Painter, x, y| {
-            p.ellipse(x, y, 4.1, 4.1, 0.0, rgba(10, 14, 20, 0.58));
-            p.ellipse(x, y, 2.6, 2.6, 0.0, rgba(255, 255, 255, 0.96));
-        };
-        for &[u, v] in &hs.interaction.dots {
-            dot(p, u * vp.w, v * vp.h);
-        }
-        if let Some((key, text)) = &hs.prompt {
-            if let Some([u, v]) = hs.interaction.anchor {
-                let (x, y) = (u * vp.w, v * vp.h);
-                let scale = (vp.h / 960.0).clamp(0.88, 1.35);
-                let ks = st(Stack::HudSans, 700, 14.0 * scale);
-                let ps = st(Stack::HudSans, 600, 16.0 * scale);
-                let h = 23.0 * scale;
-                let kt = p.text_width(key, ks);
-                let kw = (kt + 12.0).max(h);
-                let pad = if hs.interaction.hold.is_some() { 6.0 * scale } else { 0.0 };
-                let gap = 7.0 + pad;
-                let width = kw + gap + p.text_width(text, ps);
-                let left = (x - width * 0.5).clamp(5.0 + pad, (vp.w - width - 5.0).max(5.0 + pad));
-                let above = y > h + 24.0;
-                let top = if above { y - h - 17.0 } else { y + 17.0 };
-                let keycap = Rect::new(left, top, kw, h);
-                let white = theme::hex(0xfafaf8);
-                let ink = theme::hex(0x12171d);
-                p.rrect(Rect::new(x - 0.65, if above { y - 14.0 } else { y }, 1.3, 14.0), 0.5, white.alpha(0.8));
-                dot(p, x, y);
-                p.shadow(Rect::new(left, top, width, h), 6.0, 2.0, 10.0, ink.alpha(0.55));
-                p.rrect(keycap, 4.0, white);
-                if let Some(progress) = hs.interaction.hold {
-                    hold_border(p, keycap, 4.0, progress, white);
-                }
-                let kb = p.text.baseline(ks, top + (h - ks.size * 1.1) * 0.5, 1.1);
-                p.text(left + (kw - kt) * 0.5, kb, key, ks, ink);
-                let pb = p.text.baseline(ps, top + (h - ps.size * 1.1) * 0.5, 1.1);
-                p.text_shadowed(keycap.right() + gap, pb, text, ps, white, 0.95);
-                return;
-            }
-            let ps = st(Stack::HudSans, 600, c.len(hud::FS_PROMPT)).tracking(0.06).upper();
-            let ks = st(Stack::HudMono, 700, 12.0);
-            let kw = (p.text_width(key, ks) + 14.0).max(24.0);
-            let kh = 24.0;
-            let tw = p.text_width(text, ps);
-            let pw = 28.0 + kw + 12.0 + tw;
-            let ph = 38.0;
-            let r = Rect::new(vp.w * 0.5 - pw * 0.5, vp.h - ey - 4.0 - ph, pw, ph);
-            p.shadow(r, 10.0, 6.0, 16.0, rgba(2, 5, 10, 0.48));
-            p.rrect(r, 10.0, rgba(16, 22, 32, 0.76));
-            p.rrect_stroke(r, 10.0, 1.0, rgba(255, 255, 255, 0.18));
-            let kr = Rect::new(r.x + 12.0, r.y + (ph - kh) * 0.5, kw, kh);
-            p.rrect(kr, 5.0, ds::ACCENT.alpha(0.22));
-            p.rrect_stroke(kr, 5.0, 1.0, ds::ACCENT.alpha(0.65));
-            let kt = p.text_width(key, ks);
-            let kb = p.text.baseline(ks, kr.y + (kh - ks.size * 1.1) * 0.5, 1.1);
-            p.text(kr.x + (kw - kt) * 0.5, kb, key, ks, ds::ACCENT_BRIGHT);
-            if let Some(progress) = hs.interaction.hold {
-                hold_border(p, kr, 5.0, progress, ds::ACCENT_BRIGHT);
-            }
-            let pb = p.text.baseline(ps, r.y + (ph - ps.size * 1.15) * 0.5, 1.15);
-            p.text(kr.right() + 12.0, pb, text, ps, theme::hex(0xf6f4ef));
-        }
+    if !pl.show_prompts {
+        return;
     }
-
-    let _ = (lerp_c, TAU);
+    let dot = |p: &mut Painter, x, y| {
+        p.ellipse(x, y, 4.1, 4.1, 0.0, rgba(10, 14, 20, 0.58));
+        p.ellipse(x, y, 2.6, 2.6, 0.0, rgba(255, 255, 255, 0.96));
+    };
+    for &[u, v] in &hs.interaction.dots {
+        dot(p, u * vp.w, v * vp.h);
+    }
+    let Some((key, text)) = &hs.prompt else { return };
+    let scale = (vp.h / 960.0).clamp(0.88, 1.35);
+    let ks = st(Stack::HudSans, 700, 14.0 * scale);
+    let ps = st(Stack::HudSans, 600, 16.0 * scale);
+    let h = 23.0 * scale;
+    let kt = p.text_width(key, ks);
+    let kw = (kt + 12.0).max(h);
+    let pad = if hs.interaction.hold.is_some() { 6.0 * scale } else { 0.0 };
+    let gap = 7.0 + pad;
+    let width = kw + gap + p.text_width(text, ps);
+    let white = theme::hex(0xfafaf8);
+    let ink = theme::hex(0x12171d);
+    let (center, top) = if let Some([u, v]) = hs.interaction.anchor {
+        let (x, y) = (u * vp.w, v * vp.h);
+        let above = y > h + 24.0;
+        p.rrect(Rect::new(x - 0.65, if above { y - 14.0 } else { y }, 1.3, 14.0), 0.5, white.alpha(0.8));
+        dot(p, x, y);
+        (x, if above { y - h - 17.0 } else { y + 17.0 })
+    } else {
+        (vp.w * 0.5, vp.h - ey - h - 10.0)
+    };
+    let left = (center - width * 0.5).clamp(5.0 + pad, (vp.w - width - 5.0).max(5.0 + pad));
+    let keycap = Rect::new(left, top, kw, h);
+    p.shadow(Rect::new(left, top, width, h), 6.0, 2.0, 10.0, ink.alpha(0.55));
+    p.rrect(keycap, 4.0, white);
+    if let Some(progress) = hs.interaction.hold {
+        hold_border(p, keycap, 4.0, progress, white);
+    }
+    let kb = p.text.baseline(ks, top + (h - ks.size * 1.1) * 0.5, 1.1);
+    p.text(left + (kw - kt) * 0.5, kb, key, ks, ink);
+    let pb = p.text.baseline(ps, top + (h - ps.size * 1.1) * 0.5, 1.1);
+    p.text_shadowed(keycap.right() + gap, pb, text, ps, white, 0.95);
 }
 
 // ---------------------------------------------------------------------------

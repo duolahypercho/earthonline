@@ -41,7 +41,7 @@ pub const SWITCHES: [Switch; 22] = [
     live("car-tyre-fx"), // rubber on the road, smoke and dust off sliding tyres
     live("history-uncover"), // no old picture of a shoe or a door left on the ground (sky_resolve.wgsl)
     at_launch("newest-cars"), // only cars with a `street` share in their profile drive and park
-    at_launch("skin-real"), // generated people's skin colour, shine and relief, and their cuffs
+    at_launch("skin-real"), // skin and hair relief on fitted portraits and residents
     live("near-shadows"), // fine sun shadows on the player and their car (eo-look shadow.rs)
     at_launch("car-flake-paint"), // metallic paint as flakes under the lacquer (agents_car_paint.wgsl), the fleet's colours as they are
 ];
@@ -62,7 +62,7 @@ pub fn from_args<'a>(args: impl IntoIterator<Item = &'a str>, name: &str) -> boo
         match arg {
             UMBRELLA => preset = true,
             "--play" | "--connect" => play = true,
-            "--capture-ui" | "--ui-bench" if matches!(name, "car-hud" | "car-map-header" | "interaction-hints") => look = true,
+            "--clip" | "--capture-ui" | "--ui-bench" if matches!(name, "car-hud" | "car-map-header" | "interaction-hints") => look = true,
             "--bench" => bench = true,
             "--play-look" => look = true,
             "--no-play-look" | "--no-measured-defaults" => disabled = true,
@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn driving_map_header_follows_the_driving_hud_in_captures() {
-        for mode in ["--capture-ui", "--ui-bench", "--play"] {
+        for mode in ["--clip", "--capture-ui", "--ui-bench", "--play", "--connect"] {
             assert!(from_args([mode], "car-map-header"));
             assert!(from_args([mode], "interaction-hints"));
             assert!(!from_args([mode, "--no-interaction-hints"], "interaction-hints"));

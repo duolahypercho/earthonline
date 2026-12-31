@@ -430,7 +430,9 @@ impl PullOut {
         ]) + v(0.05 * struggle, 0.0, 0.0);
         // Drawn with the car entry's ladder: out as far as its bent reach for
         // the latch, held there while off balance, then upright.
-        let driver_entry = 0.60 * (1.0 - smooth(PULL, PULL + 0.55, u)) + 0.18 * (1.0 - smooth(PULL + 0.55, PULL + 1.05, u))
+        // The driver turns as their second leg clears the sill. Spreading that
+        // turn across the step keeps the held shoulder moving with the player.
+        let driver_entry = 0.60 * (1.0 - smooth(PULL, STUMBLE, u)) + 0.18 * (1.0 - smooth(STUMBLE, PULL + 1.05, u))
             + 0.22 * (1.0 - smooth(STUMBLE + 0.45, STUMBLE + RECOVER_S, u)) - LOOSE * struggle;
         // As the ladder faces (ahead seated, the car when out), flung toward
         // the rear, then round to whoever did it.
@@ -438,7 +440,9 @@ impl PullOut {
         // which a pulled driver does not: they keep facing out and carry on
         // round to the rear, never back through the front.
         let ladder = self.entry_root(driver_entry.max(0.40)).1;
-        let rear = smooth(PULL + 0.55, STUMBLE + 0.1, u);
+        // Complete the turn away from the seat before swinging both arms
+        // back for balance. Overlapping both turns whips the outer hand.
+        let rear = smooth(STUMBLE - 0.1, STUMBLE + 0.25, u);
         let face_back = smooth(STUMBLE + 0.35, STUMBLE + RECOVER_S, u);
         let driver_yaw = (ladder + FRAC_PI_2 * rear) * (1.0 - face_back);
         let seated_feet = [v(seat.x + 0.12, floor, seat.z + 0.52), v(seat.x - 0.12, floor, seat.z + 0.52)];

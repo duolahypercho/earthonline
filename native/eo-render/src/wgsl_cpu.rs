@@ -613,6 +613,7 @@ impl Shader {
                 Math::InverseSqrt => 1.0 / x[0].sqrt(),
                 Math::Sin => x[0].sin(),
                 Math::Cos => x[0].cos(),
+                Math::Atan2 => x[0].atan2(x[1]),
                 Math::Sign => if x[0] == 0.0 { 0.0 } else { x[0].signum() },
                 Math::Step => if x[1] >= x[0] { 1.0 } else { 0.0 },
                 Math::Mix => x[0] * (1.0 - x[2]) + x[1] * x[2],

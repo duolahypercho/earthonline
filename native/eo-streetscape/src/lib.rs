@@ -169,6 +169,9 @@ pub struct StreetscapeBuildOptions<'a> {
     /// Emit procedural traffic signs in S7 contract (`--no-procedural-signs` disables).
     /// Defaults to `true`.
     pub procedural_signs: bool,
+    /// (`--ground-banks`) Stair footings and end skirts reach 2 m further down, below the drawn
+    /// ground. Defaults to `false`.
+    pub deep_footings: bool,
 }
 
 impl<'a> Default for StreetscapeBuildOptions<'a> {
@@ -180,6 +183,7 @@ impl<'a> Default for StreetscapeBuildOptions<'a> {
             switchback_streets: false,
             auto_merge_gaps: true,
             procedural_signs: true,
+            deep_footings: false,
         }
     }
 }
@@ -1136,6 +1140,7 @@ impl StreetscapeWorld {
         } else {
             None
         };
+        switchbacks.deep_footings = opts.deep_footings;
         if !switchbacks.corridors.is_empty() {
             switchback::populate_switchback_plantings(
                 &mut switchbacks,

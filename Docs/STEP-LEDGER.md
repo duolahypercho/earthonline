@@ -187,14 +187,14 @@ The rungs are the plan's proof ladder (part 2). A step with no row stands at 0, 
 | CH4 | CH | Contact | 0 Planned |  |  |  |  |  |  |  |
 | CH1 | CH | One light model for people | 0 Planned |  |  |  |  |  |  |  |
 | CH5 | CH | Faces and eyes | 0 Planned |  |  |  |  |  |  |  |
-| CH11 | CH | A body that holds at 3 m (new) | 0 Planned |  |  |  |  |  |  |  |
+| CH11 | CH | A body that holds at 3 m | 0 Planned |  |  |  |  |  |  |  |
 | CH13 | CH | People in the colour match (new) | 0 Planned |  |  |  |  |  |  |  |
 | CH2 | CH | Real sizes and variety | 0 Planned |  |  |  |  |  |  |  |
 | CH6 | CH | Cloth and hair | 0 Planned |  |  |  |  |  |  |  |
 | CH8 | CH | The far crowd | 0 Planned |  |  |  |  |  |  |  |
 | CH7 | CH | The near ring in play | 0 Planned |  |  |  |  |  |  |  |
 | CH9 | CH | Animals | 0 Planned |  |  |  |  |  |  |  |
-| CH10 | CH | The packaged build has people | 0 Planned |  |  |  |  |  |  |  |
+| CH10 | CH | Character and motion pack provenance | 0 Planned |  |  |  |  |  |  |  |
 | CH12 | CH | Truth tools for people (new) | 0 Planned |  |  |  |  |  |  |  |
 | CH14 | CH | People inside their line (new) | 0 Planned |  |  |  |  |  |  |  |
 | CH15 | CH | People from the place record (new) | 0 Planned |  |  |  |  |  |  |  |

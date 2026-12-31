@@ -21,6 +21,18 @@ No source, agency or author listed here endorses Earth Online.
 
 ## Code
 
+### Native MetaHuman behavior evaluation
+
+The [DNA reader and evaluator](native/eo-agents/src/dna/mod.rs) adapt the
+indexed data layout and the conditional, pose-space, radial basis and
+joint evaluation algorithms from [OpenRigLogic 5.9](https://github.com/EpicGames/OpenRigLogic/tree/d3d329bbd6992ac38adc1c1b24203ceb998f75c0).
+The Rust implementation uses sparse control columns and reusable instance
+storage. The native build contains no Epic libraries or character files.
+
+Copyright (c) 2026 Epic Games, Inc. The [MIT license](native/eo-agents/LICENSES/OpenRigLogic-MIT.txt)
+applies to the upstream work. This notice concerns the evaluator only.
+Source characters and materials retain their own terms.
+
 ### MetaHuman crowd assembly
 
 Unreal Engine, Copyright 1998–2026 Epic Games, Inc. All rights reserved.
@@ -46,9 +58,15 @@ EOH1 format and mesh packing in `collection/geometry.rs` are original work.
 
 ### MetaHuman collection materials
 
-The standalone cooker and its source locks under `scripts/metahuman/`
-are supplied separately from the native actor integration. Its
-`complexion.py` adapts the low-frequency
+Names beginning with `scripts/metahuman/` below identify the separate authoring
+tools recorded by the original transfer. They identify the provenance of the
+private maps and are absent from the game source tree. The current
+[native workflow](sandbox/characters/NATIVE-AUTHORING.md) uses
+[`cook_expressions`](native/eo-agents/examples/cook_expressions/main.rs)
+and [`assemble_portraits`](native/eo-agents/examples/assemble_portraits.rs)
+with an existing verified cast, its source calibration and its fit.
+
+The transfer's `complexion.py` adapts the low-frequency
 tone projection, grading and cubic resampling in Unreal Engine 5.9.0
 (`3eff67728f3af055923319b71972e86b39cc77bd`).
 The source files under `MetaHumanCoreTechLib/Private/texture_synthesis`
@@ -115,7 +133,7 @@ These adaptations are Modified Code under the
 [Unreal Engine EULA](native/eo-agents/LICENSES/UnrealEngine-5.9.txt).
 Copyright Epic Games, Inc. All Rights Reserved.
 
-The `scripts/metahuman/regions.py` adapts
+The separate `scripts/metahuman/regions.py` adapts
 `MF_skin_regionMasks`, `MF_skin_regionAdjustments`,
 `MF_skin_region_specular`, `MF_skin_region_roughness`,
 `MF_skin_cavity` and `MF_skin_globalAdjustments` from that content revision.
@@ -152,6 +170,18 @@ derivatives remain subject to [Epic's licence](https://github.com/UnrealEngine/U
 The repository contains no grant to redistribute standalone DNA, presets,
 textures, grooms or outfits. Check the source terms of each additional
 Creator export and each item of Fab content separately.
+
+The [native body fitter](native/eo-agents/src/dna/body.rs) and
+[facial identity evaluator](native/eo-agents/src/dna/identity.rs) use
+techniques and data layouts from [Humanoit](https://github.com/azakhary/humanoit/tree/36021fae83065b0112b2a4b4ccc165bb79826857).
+Copyright (c) 2026 Avetis Zakharyan and Humanoit contributors.
+Retain the [MIT notice](native/eo-agents/LICENSES/Humanoit-MIT.txt).
+The body study covers `services/character-body/{archive,dna,geometry,rig}.mjs`
+and `src/epic/{bind,sampling,shape,solve,tapes}.js`. The face study covers
+`services/character-head/convert.py`, `src/conform/face-projection.js`
+and `src/head/{identity,ocular,occlusion,regions}.js`. The Rust versions
+read private source data locally, fit measurement constraints and transfer
+edits to the game’s registered rest surfaces.
 
 The regional PCA calibration reader in `scripts/metahuman/identities.py`
 uses the file layout documented by
@@ -304,6 +334,14 @@ Its adjacent provenance file lists the licence, sources and SHA-256.
 `native/eo-props/src/eztree/` is a Rust port of ez-tree's tree generator.
 MIT License, Copyright (c) 2024 Daniel Greenheck. Full text:
 [native/eo-props/src/eztree/LICENSE](native/eo-props/src/eztree/LICENSE).
+
+### Cloud Lab (port)
+
+[native/eo-render/cloud_lab.rs](native/eo-render/cloud_lab.rs) ports the
+[cumulus recipe and distance field](https://github.com/lovisdotio/cloud-lab/blob/ca81df11147cdfc32b9a65cac83fc8c7dc6e5ba3/engine/forms.mjs)
+by Lovis Odin. The renderer uses its own noise, weather and light.
+MIT License, Copyright (c) 2026 Lovis Odin.
+[Full licence](native/eo-render/LICENSE-cloud-lab).
 
 ### tidewater (port)
 
@@ -561,13 +599,12 @@ source, licence and SHA-256; the program refuses a file that does not match.
 - **Household items from Poly Haven** (models, or made by script around a scan; CC0 1.0):
   - [Television_01](https://polyhaven.com/a/Television_01), Gabriel Radić: `television_tube_small`
   - [alarm_clock_01](https://polyhaven.com/a/alarm_clock_01), Yann Kervran; James Ray Cock: `alarm_clock_twin_bell`
-  - [cardboard_box_01](https://polyhaven.com/a/cardboard_box_01), Rahul Chaudhary: `cardboard_box_taped`
   - [desk_lamp_arm_01](https://polyhaven.com/a/desk_lamp_arm_01), Yann Kervran; Kuutti Siitonen: `desk_lamp_jointed`
   - [dustpan](https://polyhaven.com/a/dustpan), Balen: `dustpan_painted`
   - [faded curtain panel, drawn further across, pulled toward one side](https://polyhaven.com/a/rough_linen), made by script; fabric scan by colormass and Rico Cilliers: `curtain_faded_drawn`
   - [faded curtain panel, pushed well back](https://polyhaven.com/a/rough_linen), made by script; fabric scan by colormass and Rico Cilliers: `curtain_faded_gathered`
   - [garden_hose_wall_mounted_01](https://polyhaven.com/a/garden_hose_wall_mounted_01), Kuutti Siitonen: `hose_wall_reel`
-  - [hanging_picture_frame_02](https://polyhaven.com/a/hanging_picture_frame_02), James Ray Cock: `picture_frame_white_wide`, its print from the panorama [rustig_koppie](https://polyhaven.com/a/rustig_koppie), Greg Zaal
+  - [hanging_picture_frame_02](https://polyhaven.com/a/hanging_picture_frame_02), James Ray Cock: `picture_frame_white_wide`. Its print is a chart of 1857 by the United States Coast Survey, public domain ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:1857_U.S._Coast_Survey_Chart_or_Map_of_the_Chesapeake_Bay_-_Geographicus_-_ChesapeakeBay2-uscs-1857.jpg))
   - [long wooden curtain rod with end knobs](https://polyhaven.com/a/weathered_brown_planks), made by script; wood scan by Dimitrios Savva and Rico Cilliers: `curtain_rod_long`
   - [loose square cushion](https://polyhaven.com/a/throw_pillows_01), Serhii Khromov (scan); covers by script: `cushion_loose_faded_print`, `cushion_loose_green`
   - [metal_trash_can](https://polyhaven.com/a/metal_trash_can), GurJas Studios: `trash_can_metal`, `trash_can_metal_dented`
@@ -598,19 +635,19 @@ source, licence and SHA-256; the program refuses a file that does not match.
   - [worn wooden armchair with leather cushions](https://polyhaven.com/a/modern_arm_chair_01), Vibrant Nordic (scan); wear by script: `armchair_wood_leather_worn`
   - [wall_clock](https://polyhaven.com/a/wall_clock), PierreB3D: `wall_clock_steel`
   - Parts of the everyday things, reshaped, repainted and joined by script:
-    - [potted_plant_01](https://polyhaven.com/a/potted_plant_01) and [potted_plant_02](https://polyhaven.com/a/potted_plant_02), Rico Cilliers: `plant_leafy_tall`, `plant_broadleaf_small`
     - [decorative_book_set_01](https://polyhaven.com/a/decorative_book_set_01), James Ray Cock, and the panorama [harties](https://polyhaven.com/a/harties), Greg Zaal: `bookcase_low_filled`
-    - [hanging_picture_frame_01](https://polyhaven.com/a/hanging_picture_frame_01), [hanging_picture_frame_02](https://polyhaven.com/a/hanging_picture_frame_02) and [hanging_picture_frame_03](https://polyhaven.com/a/hanging_picture_frame_03), James Ray Cock, with prints from the panoramas [alps_field](https://polyhaven.com/a/alps_field), Andreas Mischok, [flower_road](https://polyhaven.com/a/flower_road) and [kloofendal_48d_partly_cloudy](https://polyhaven.com/a/kloofendal_48d_partly_cloudy), Greg Zaal, [lake_pier](https://polyhaven.com/a/lake_pier), Alexander Scholten, and [meadow_2](https://polyhaven.com/a/meadow_2), Sergej Majboroda: `frames_wall_mixed`
+    - `frames_wall_mixed`, its frames modelled here, holds [Gray Day on the Bay](https://clevelandart.org/art/1957.423), William Merritt Chase, CC0 (Cleveland Museum of Art); a [beach](https://commons.wikimedia.org/wiki/File:AsburyParkBeach.jpg), Detroit Publishing Co., public domain; and a [street](https://commons.wikimedia.org/wiki/File:Looking_south_on_Spring_Street_from_First_Street,_Los_Angeles,_1900-1910_(CHS-2348).jpg), author unknown, public domain. The drawing and the cross stitch are ours
     - prints from the panoramas [flower_road](https://polyhaven.com/a/flower_road), [golden_bay](https://polyhaven.com/a/golden_bay), [hamburg_canal](https://polyhaven.com/a/hamburg_canal) and [lakeside](https://polyhaven.com/a/lakeside), Greg Zaal, and [gray_pier](https://polyhaven.com/a/gray_pier), Sergey Rudavin: `things_coffee_table`
+    - a print from the panorama [autumn_field](https://polyhaven.com/a/autumn_field), Sergej Majboroda: `wall_calendar_paper`
     - prints from the panoramas [lilienstein](https://polyhaven.com/a/lilienstein) and [spiaggia_di_mondello](https://polyhaven.com/a/spiaggia_di_mondello), Andreas Mischok: `papers_magnets_panel`
     - [long_life_food](https://polyhaven.com/a/long_life_food), Mia Pecina Zorko, and [yellow_onion](https://polyhaven.com/a/yellow_onion), Kuutti Siitonen: `things_counter_back`
-    - [wool_boucle](https://polyhaven.com/a/wool_boucle), colormass and Rico Cilliers: `jacket_over_chair`, `laundry_basket_full`, `towel_hand_crumpled`
-  - [hanging_picture_frame_01](https://polyhaven.com/a/hanging_picture_frame_01), James Ray Cock: `picture_frame_thin_print`. Its print is a plate
-    of 1824 by Pierre-Joseph Redouté, engraved by Langlois, public domain
-    ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Redoute_-_Rosa_gallica_purpuro-violacea_magna.jpg))
-- **Household items modelled for this project** (75; their scanned surfaces are CC0 1.0, listed next):
-  `area_drain`, `bag_cloth_slumped`, `base_cabinet`, `basin_wall_or_pedestal`, `bath_mat`, `bathtub_alcove`, `bed_double_slept_in`, `bin_swing_top`, `bookcase_low_filled`, `books_stack`, `cabinet_filler`, `ceiling_light_dining`, `coping_metal`, `coping_stucco`, `cord_extension_floor`, `cord_lamp_to_socket`, `counter_run`, `counter_short`, `counter_sink`, `dish_rack`, `downpipe`, `drawer_base`, `dryer_vent`, `entry_gate`, `entry_gate_b`, `frames_wall_mixed`, `fridge`, `furnace_grille`, `garage_door`, `garage_door_glazed`, `garage_door_plain`, `grill`, `house_number_plate`, `jacket_over_chair`, `kettle`, `ladder`, `laundry_basket_full`, `laundry_line`, `mail_pile`, `mat_woven_small`, `medicine_cabinet`, `mini_blind_122x107`, `outlet_plate`, `outlet_plate_with_plug_cord`, `papers_magnets_panel`, `papers_table_pile`, `porch_light`, `porch_light_b`, `rail_level`, `rail_post`, `rail_slope`, `range`, `shower_rail_curtain`, `sink`, `sink_base`, `slippers_cloth_pair`, `stool`, `switch_plate`, `table_lamp_cloth_shade`, `things_beside_stove`, `things_cabinet_top`, `things_coffee_table`, `things_counter_back`, `things_cutting_board`, `things_sink_side`, `toaster_two_slot`, `toilet_roll_holder`, `toilet_two_piece`, `towel_dish_on_hook`, `towel_hand_crumpled`, `towel_on_bar`, `vent_round`, `vent_square`, `wall_cabinet`, `wall_calendar_paper`.
-- **Scanned surfaces on household items** (CC0 1.0): [Chipboard004](https://ambientcg.com/a/Chipboard004) (Lennart Demes (ambientCG)); [Fabric030](https://ambientcg.com/a/Fabric030) (Lennart Demes (ambientCG)); [Ground054](https://ambientcg.com/a/Ground054) (Lennart Demes (ambientCG)); [Metal009](https://ambientcg.com/a/Metal009) (Lennart Demes (ambientCG)); [Metal032](https://ambientcg.com/a/Metal032) (Lennart Demes (ambientCG)); [Metal049A](https://ambientcg.com/a/Metal049A) (Lennart Demes (ambientCG)); [Paint001](https://ambientcg.com/a/Paint001) (Lennart Demes (ambientCG)); [PaintedWood009C](https://ambientcg.com/a/PaintedWood009C) (Lennart Demes (ambientCG)); [Paper001](https://ambientcg.com/a/Paper001) (Lennart Demes (ambientCG)); [Plastic010](https://ambientcg.com/a/Plastic010) (Lennart Demes (ambientCG)); [Plastic013B](https://ambientcg.com/a/Plastic013B) (Lennart Demes (ambientCG)); [Porcelain002](https://ambientcg.com/a/Porcelain002) (Lennart Demes (ambientCG)); [Rubber004](https://ambientcg.com/a/Rubber004) (Lennart Demes (ambientCG)); [Rust004](https://ambientcg.com/a/Rust004) (Lennart Demes (ambientCG)); [american_walnut_veneer](https://polyhaven.com/a/american_walnut_veneer) (Jenelle van Heerden); [blue_metal_plate](https://polyhaven.com/a/blue_metal_plate) (Rob Tuytel); [brown_leather](https://polyhaven.com/a/brown_leather) (Rob Tuytel); [fine_grained_wood](https://polyhaven.com/a/fine_grained_wood) (Rob Tuytel); [hessian_380](https://polyhaven.com/a/hessian_380) (colormass and Rico Cilliers); [knitted_fleece](https://polyhaven.com/a/knitted_fleece) (colormass and Rico Cilliers); [metal_trash_can](https://polyhaven.com/a/metal_trash_can) (GurJas Studios); [oak_veneer_01](https://polyhaven.com/a/oak_veneer_01) (Jenelle van Heerden); [oak_veneer_05](https://polyhaven.com/a/oak_veneer_05) (Jenelle van Heerden); [poly_wool_herringbone](https://polyhaven.com/a/poly_wool_herringbone) (colormass and Rico Cilliers); [ribbed_corduroy](https://polyhaven.com/a/ribbed_corduroy) (colormass and Rico Cilliers); [rough_linen](https://polyhaven.com/a/rough_linen) (colormass and Rico Cilliers); [weathered_brown_planks](https://polyhaven.com/a/weathered_brown_planks) (Dimitrios Savva; Rico Cilliers); [white_stucco_02](https://polyhaven.com/a/white_stucco_02) (Dimitrios Savva).
+    - [wool_boucle](https://polyhaven.com/a/wool_boucle), colormass and Rico Cilliers: `laundry_basket_full`, `towel_hand_crumpled`
+  - [hanging_picture_frame_01](https://polyhaven.com/a/hanging_picture_frame_01), James Ray Cock: `picture_frame_thin_print`. Its print is
+    [Plantae Selectae No. 5, Anona](https://clevelandart.org/art/1957.191), Georg Dionysius Ehret, 1750 to 1773,
+    CC0 (Cleveland Museum of Art)
+- **Household items modelled for this project** (91; their scanned surfaces are CC0 1.0, listed next):
+  `area_drain`, `bag_cloth_slumped`, `base_cabinet`, `basin_wall_or_pedestal`, `bath_mat`, `bathtub_alcove`, `bed_double_slept_in`, `bin_swing_top`, `bookcase_low_filled`, `books_stack`, `cabinet_filler`, `cardboard_box_taped`, `ceiling_light_dining`, `coping_metal`, `coping_stucco`, `cord_extension_floor`, `cord_lamp_to_socket`, `counter_run`, `counter_short`, `counter_sink`, `dish_rack`, `door_frame_071`, `door_frame_081_a`, `door_frame_081_b`, `door_frame_092`, `door_frame_100`, `door_frame_180`, `downpipe`, `drawer_base`, `dryer_vent`, `entry_gate`, `entry_gate_b`, `frames_wall_mixed`, `fridge`, `front_door_casing`, `front_door_lite`, `front_door_panelled`, `front_step_concrete`, `front_step_terrazzo`, `furnace_grille`, `garage_door`, `garage_door_glazed`, `garage_door_plain`, `grill`, `house_number_plate`, `jacket_over_chair`, `kettle`, `ladder`, `laundry_basket_full`, `laundry_line`, `mail_pile`, `mat_woven_small`, `medicine_cabinet`, `mini_blind_122x107`, `outlet_plate`, `outlet_plate_with_plug_cord`, `papers_magnets_panel`, `papers_table_pile`, `plant_broadleaf_small`, `plant_leafy_tall`, `porch_light`, `porch_light_b`, `rail_level`, `rail_post`, `rail_slope`, `range`, `room_door_28`, `room_door_32`, `shower_rail_curtain`, `sink`, `sink_base`, `slippers_cloth_pair`, `stool`, `switch_plate`, `table_lamp_cloth_shade`, `things_beside_stove`, `things_cabinet_top`, `things_coffee_table`, `things_counter_back`, `things_cutting_board`, `things_sink_side`, `toaster_two_slot`, `toilet_roll_holder`, `toilet_two_piece`, `towel_dish_on_hook`, `towel_hand_crumpled`, `towel_on_bar`, `vent_round`, `vent_square`, `wall_cabinet`, `wall_calendar_paper`.
+- **Scanned surfaces on household items** (CC0 1.0): [Cardboard004](https://ambientcg.com/a/Cardboard004) (Lennart Demes (ambientCG)); [Chipboard004](https://ambientcg.com/a/Chipboard004) (Lennart Demes (ambientCG)); [Fabric030](https://ambientcg.com/a/Fabric030) (Lennart Demes (ambientCG)); [Ground054](https://ambientcg.com/a/Ground054) (Lennart Demes (ambientCG)); [Metal009](https://ambientcg.com/a/Metal009) (Lennart Demes (ambientCG)); [Metal032](https://ambientcg.com/a/Metal032) (Lennart Demes (ambientCG)); [Metal049A](https://ambientcg.com/a/Metal049A) (Lennart Demes (ambientCG)); [Paint001](https://ambientcg.com/a/Paint001) (Lennart Demes (ambientCG)); [PaintedWood009C](https://ambientcg.com/a/PaintedWood009C) (Lennart Demes (ambientCG)); [Paper001](https://ambientcg.com/a/Paper001) (Lennart Demes (ambientCG)); [Plastic010](https://ambientcg.com/a/Plastic010) (Lennart Demes (ambientCG)); [Plastic013B](https://ambientcg.com/a/Plastic013B) (Lennart Demes (ambientCG)); [Porcelain002](https://ambientcg.com/a/Porcelain002) (Lennart Demes (ambientCG)); [Rubber004](https://ambientcg.com/a/Rubber004) (Lennart Demes (ambientCG)); [Rust004](https://ambientcg.com/a/Rust004) (Lennart Demes (ambientCG)); [american_walnut_veneer](https://polyhaven.com/a/american_walnut_veneer) (Jenelle van Heerden); [blue_metal_plate](https://polyhaven.com/a/blue_metal_plate) (Rob Tuytel); [concrete_floor_02](https://polyhaven.com/a/concrete_floor_02) (Rob Tuytel); [brown_leather](https://polyhaven.com/a/brown_leather) (Rob Tuytel); [fine_grained_wood](https://polyhaven.com/a/fine_grained_wood) (Rob Tuytel); [hessian_380](https://polyhaven.com/a/hessian_380) (colormass and Rico Cilliers); [knitted_fleece](https://polyhaven.com/a/knitted_fleece) (colormass and Rico Cilliers); [metal_trash_can](https://polyhaven.com/a/metal_trash_can) (GurJas Studios); [oak_veneer_01](https://polyhaven.com/a/oak_veneer_01) (Jenelle van Heerden); [oak_veneer_05](https://polyhaven.com/a/oak_veneer_05) (Jenelle van Heerden); [poly_wool_herringbone](https://polyhaven.com/a/poly_wool_herringbone) (colormass and Rico Cilliers); [ribbed_corduroy](https://polyhaven.com/a/ribbed_corduroy) (colormass and Rico Cilliers); [rough_linen](https://polyhaven.com/a/rough_linen) (colormass and Rico Cilliers); [weathered_brown_planks](https://polyhaven.com/a/weathered_brown_planks) (Dimitrios Savva; Rico Cilliers); [white_stucco_02](https://polyhaven.com/a/white_stucco_02) (Dimitrios Savva).
 - **Household couch** (`couch_three_seat_worn`): its shape was generated with Tripo
   Studio and rebuilt by script; the generated weave, normal and roughness maps
   were dropped, and its cloth is a scanned CC0 fabric. The plan the account was
@@ -650,14 +687,6 @@ source, licence and SHA-256; the program refuses a file that does not match.
 These are kept locally, untracked and ignored by Git, and are not part of
 the repository or any release. Without the optional prop and vehicle
 models the game draws simple proxies for those objects.
-
-The optional demo avatars and motions load from a local copy of
-`test/ar_rifle_demo/public`. The four civilian bodies and the motorcycle
-variants use the MakeHuman / MPFB source described above. The Tripo
-avatar is user-supplied for local use. The animation packs are authored in
-the demo projects. Source files and hashes are listed in
-[`native/assets/test-characters-manifest.json`](native/assets/test-characters-manifest.json).
-The demo's `characters/SOURCE.md` records the asset origins.
 
 - 22 street-prop models made with a text-to-3D service, whose output terms
   are not recorded: `bench`, `bikeRack`, `bollard`, `busStopFlag`,
@@ -723,36 +752,16 @@ every file. The aerial imagery and the Golden Gate survey set are not part
 of that setup: the imagery is fetched by its own tool, and the survey set is
 read from the folder `EO_SURVEY_ROOT` names.
 
-- **Microsoft Rocketbox Avatar Library**: MIT License, Copyright (c) 2020
-  Microsoft, https://github.com/microsoft/Microsoft-Rocketbox. The avatars
-  and the in-place motion clips, read from CodePawl's GLB repackaging on
-  Hugging Face. Manifests: `native/assets/people-manifest.json` and
-  `native/assets/rocketbox-motions-manifest.json`.
-- **Unified digital-human inputs** (`--player-dna`; `external/human-dna/`,
-  downloaded by `scripts/setup-assets.py --only human-dna`, never committed;
-  `scripts/blender-humans/build_all.py` builds the pack the game reads from them):
-  - **MakeHuman Community asset packs** (`makehuman_system_assets_cc0.zip`,
-    `skins01_cc0.zip`, `skins02_cc0.zip`, `cheek01_cc0.zip`, `ears01_cc0.zip`,
-    `hands01_cc0.zip`, `nose01_cc0.zip`, `faceunits01.zip`, `visemes01.zip`),
-    https://static.makehumancommunity.org/assets/assetpacks.html: CC0 1.0
-    Universal Public Domain Dedication (each pack's own records say `CC0`).
-  - **Infinite, 3D Head Scan by Lee Perry-Smith** (`scans/lpshead/`): Creative
-    Commons Attribution 3.0 Unported (CC BY 3.0), based on a work at
-    www.triplegangers.com (Infinite-Realities, http://www.ir-ltd.net/), from
-    Morgan McGuire's Computer Graphics Archive and the three.js examples. The
-    licence notice is kept beside the scan as `Infinite-Scan_License.txt`.
-  Manifest: `native/assets/human-dna-manifest.json`.
+- **Microsoft Rocketbox motion tracks** (MIT License, Copyright (c) 2020
+  Microsoft): 326 in-place clips from CodePawl's GLB repackaging. The
+  installer extracts joint transforms and animation channels and verifies
+  both the upstream and installed hashes. The original licence travels
+  with the installed joint tracks. [Microsoft Rocketbox upstream](https://github.com/microsoft/Microsoft-Rocketbox)
+  · [Motion manifest](native/assets/people-motions-manifest.json).
 - **100STYLE dataset**, Ian Mason: Creative Commons Attribution 4.0
   International (CC BY 4.0). Walking and running styles for the street people
   and player, read from a GLB repackaging. Manifest:
   `native/assets/100style-manifest.json`.
-- **Figures in the rooms behind windows** (`--room-people`;
-  `external/window-people/`, never committed): pictures of the Rocketbox
-  avatars above in their own clips (MIT), walking with one cycle of 100STYLE's
-  Neutral walk retargeted to them, the head raised (CC BY 4.0), and seated on
-  Poly Haven's Modern Arm Chair 01, Arm Chair 01 and Dining Chair 02 (CC0 1.0).
-  Made by `scripts/assets/window-people/render.py`. Manifest:
-  `native/assets/window-people-manifest.json`.
 - **HOLD: Humanoid Omniskill Loco-manipulation Dataset** (`--hero-locomotion`;
   `external/hero-motions/hold/`): RAI Institute and Boston Dynamics
   (https://github.com/rai-opensource/hold), licensed under Creative Commons
@@ -844,12 +853,22 @@ The sign art and sign font are pinned, with source URL, licence basis and
 digest per file, in `native/eo-props/data/sign-art-manifest.json`. No
 trademark or brand logo is drawn on any sign face.
 
+### Blender AgX Base sRGB
+
+`native/tools/import_agx.py` verifies and copies the user's local Blender
+5.3 `datafiles/colormanagement/luts/AgX_Base_sRGB.cube` to
+`external/agx/`. SHA-256
+`e707a36f3e90ee79bc342332febf91334c02ce3974cac700ece00ca9d4507491`.
+Blender's configuration credits [Troy Sobotka](https://github.com/sobotka/AgX)
+and [Zijun Eary Zhou, Mark Faderbauer and Sakari Kapanen](https://github.com/EaryChow/AgX).
+The table remains local and subject to the licence of the original
+distribution. This repository does not redistribute the table or Blender.
+
 ## Removed material
 
-- The third-party motion-capture pack of the earlier build has been
-  removed, because its terms do not allow redistribution. People animate
-  only from the Rocketbox (MIT) and 100STYLE (CC BY 4.0) motions above;
-  without them there are no street people.
+- An earlier motion-capture pack was removed because its terms prohibit
+  redistribution. The reusable motion sets above animate the verified
+  MetaHuman characters.
 - The NeuroMechFly body and the male CNS connectome tables were part of the
   browser build and are no longer in the repository.
 - The earlier browser build and its JavaScript dependencies have been

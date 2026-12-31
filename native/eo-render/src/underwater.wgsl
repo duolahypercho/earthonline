@@ -70,7 +70,7 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
     var out: UwView;
     out.clip = vec4<f32>(f32(i32(vi & 1u) * 4 - 1), f32(i32(vi >> 1u) * 4 - 1), 0.0, 1.0);
     out.to_near = vec3f(0.);
-    if UW_DIVE_DETAIL || UW_WAVE_OPTICS { out.to_near = uw_relative_near(out.clip.xy); }
+    if UW_DIVE_DETAIL || UW_WAVE_OPTICS || UW_WATER_LINE { out.to_near = uw_relative_near(out.clip.xy); }
     // Across the near plane depth below the tangent wave is affine in screen XY.
     // If all four corners and the eye are well above the meniscus & near-plane seal band, every fragment would discard.
     let wet_margin = select(-0.001, -0.040, UW_MENISCUS);
@@ -85,6 +85,9 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
             if UW_DIVE_DETAIL || UW_WAVE_OPTICS { delta = uw_relative_near(corner); }
             wet_corner = wet_corner || d0_vs - delta.y + dot(slope_eff, delta.xz) > wet_margin;
         }
+        // (`--water-line`) a ripple can still cut the near plane within 0.6 m,
+        // and a draining sheet covers a port that is already out
+        if (UW_WATER_LINE && (d0_vs > -0.6 || wu.particles.z > 0.0)) { wet_corner = true; }
         if (!wet_corner) {out.clip = vec4f(0., 0., 0., 1.);}
     }
     out.level = y;
@@ -132,6 +135,10 @@ fn uw_vs(@builtin(vertex_index) vi: u32) -> UwView {
             // (the depth a passing crest does not move, as the daylight's above)
             out.exposure = uw_meter(ocean, mix(depth, max(wu.grid.z - wu.cam.y, 0.0), smoothstep(0.08, 1.5, depth)), wu.fwd.y, out.window_zenith);
         }
+    }
+    if UW_WATER_LINE {
+        // one camera: the air's exposure at the surface, opening with depth
+        out.exposure = mix(vec3f(1.0), out.exposure, smoothstep(0.0, 1.5, y - wu.cam.y));
     }
     out.sway = vec2f(0.);
     if UW_MOTES {
@@ -768,6 +775,91 @@ fn uw_display(shown: vec3f, pos: vec4f, dims: vec2f) -> vec4f {
     return finish_color(shown, pos, dims);
 }
 
+// (`--water-line`) The port after it breaks the surface, `age` s ago. INFERRED.
+fn uw_drop_hash(n: f32) -> f32 {
+    return fract(sin(n) * 43758.5453);
+}
+
+
+// The drops left on the port. Each is a wide lens: it shows much of the frame,
+// upside down. They are laid over the drawn frame as a darkening plus added
+// light, never a replacement: this pass tone-maps without the camera's metered
+// gain, so a repainted disc stood out as flat grey once the meter had moved.
+// Darkening is the ratio of what the lens sees to what is behind it, added
+// light only where it sees something brighter (a gold crescent of sky over
+// dark water). A drop goes by draining: it shrinks as it slides.
+const UW_DROPS: i32 = 7;
+
+fn uw_drops(uv: vec2f, pos: vec4f, dims: vec2f, age: f32, aspect: f32) -> vec4f {
+    var out = vec4f(0.0);
+    let come = smoothstep(0.22, 0.4, age);
+    if (come <= 0.0) {
+        return out;
+    }
+    for (var k = 0; k < UW_DROPS; k = k + 1) {
+        let s = f32(k) * 12.9898 + 4.1;
+        let big = uw_drop_hash(s + 2.0) * uw_drop_hash(s + 3.0);
+        // each drains on its own time, the small ones first
+        let left = 1.0 - smoothstep(0.7 + 0.6 * big, 1.5 + 0.9 * big, age);
+        let radius = mix(0.005, 0.021, big) * sqrt(left);
+        if (radius < 0.0015) {
+            continue;
+        }
+        // the heavy ones run, the small ones hold
+        let slide = (0.004 + 0.09 * big * big) * max(age - 0.3, 0.0);
+        let centre = vec2f(uw_drop_hash(s), 0.08 + 0.8 * uw_drop_hash(s + 1.0) + slide);
+        var d = (uv - centre) * vec2f(aspect, 1.0) / radius;
+        // a ragged contact line, and a heavy drop sags: full below, drawn in above
+        let turn = atan2(d.y, d.x);
+        let ragged = 1.0 + 0.12 * sin(turn * 3.0 + s) + 0.07 * sin(turn * 5.0 + s * 1.7);
+        let sag = smoothstep(0.15, 0.6, big);
+        d.x *= 1.0 + sag * 0.45 * clamp(-d.y, 0.0, 1.0);
+        d.y *= 1.0 - sag * 0.2;
+        let r = length(d) / ragged;
+        if (r < 1.0) {
+            let edge = (1.0 - smoothstep(0.82, 1.0, r)) * come;
+            // the lens: the ray through a point of the drop comes from far to
+            // the other side of the frame
+            let from_uv = clamp(centre - (uv - centre) / (radius * 2.2) * 0.8, vec2f(0.001), vec2f(0.999));
+            let seen = uw_finite3(w_mirror_history(from_uv), vec3f(0.0));
+            let behind = uw_finite3(w_mirror_history(uv), vec3f(0.0));
+            let ratio = clamp((lk_luma(seen) + 1e-4) / (lk_luma(behind) + 1e-4), 0.0, 1.0);
+            let added = max(uw_display(seen, pos, dims).rgb - uw_display(behind, pos, dims).rgb, vec3f(0.0));
+            // the steep rim turns the light right out of the lens
+            let rim = smoothstep(0.45, 0.95, r);
+            let keep = mix(0.35, 0.9, ratio) * (1.0 - 0.45 * rim);
+            let cover = (1.0 - keep) * edge;
+            let light = added * edge * (0.55 + 0.45 * smoothstep(-0.2, 0.8, d.y)) * (1.0 - 0.6 * rim);
+            out = vec4f(light + out.rgb * (1.0 - cover), cover + out.a * (1.0 - cover));
+        } else if (sag > 0.3) {
+            // the trail a running drop leaves above it: a thin wet streak
+            let up = (centre.y - uv.y) / radius;
+            let across = abs(uv.x - centre.x + 0.15 * radius * sin(uv.y * 90.0 + s)) * aspect / radius;
+            if (up > 0.6 && up < 2.0 + 40.0 * slide / radius * 0.15 && across < 0.28) {
+                let a = 0.16 * sag * come * left * (1.0 - smoothstep(0.1, 0.28, across)) * (1.0 - smoothstep(1.0, 6.0, up));
+                out = vec4f(out.rgb * (1.0 - a), a + out.a * (1.0 - a));
+            }
+        }
+    }
+    return out;
+}
+
+fn uw_drain(uv: vec2f, pos: vec4f, dims: vec2f, age: f32) -> vec4f {
+    // The film and the lip bend the frame in the display pass (look_cine.wgsl
+    // `cn_port_water`); only the drops are laid on here.
+    if (skyu.flags.x == 0u || skyu.taa.y < 0.5) {
+        discard;
+    }
+    let drop = uw_drops(uv, pos, dims, age, dims.x / dims.y);
+    if (max(drop.a, max(drop.r, max(drop.g, drop.b))) <= 0.004) {
+        discard;
+    }
+    return drop;
+}
+
+// water_line.rs `PORT_M`
+const UW_PORT_M: f32 = 0.15;
+
 @fragment
 fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     let dims = vec2<f32>(textureDimensions(w_depth));
@@ -775,7 +867,7 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let near_h = wu.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
     var to_near = near_h.xyz / near_h.w - wu.cam.xyz;
-    if UW_DIVE_DETAIL || UW_WAVE_OPTICS { to_near = i.to_near; }
+    if UW_DIVE_DETAIL || UW_WAVE_OPTICS || UW_WATER_LINE { to_near = i.to_near; }
     let ray = normalize(to_near);
     let pixel_cone = 0.5 * max(length(dpdx(ray)), length(dpdy(ray)));
     let d0 = i.level - wu.cam.y;
@@ -790,11 +882,29 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
     // Downward rays need the clipped lake continued to the near plane.
     // On upward rays that have already exited by that plane the actual
     // sky and bank are visible. Wet those pixels as the lens front dips.
-    let lake_delta = min(to_near.y, to_near.y * wu.inland_bed.w);
-    let d_near = select(d0 - rise * length(to_near) + near_seal, d0 - lake_delta, inland);
+    // (`--water-line`) The waterline is where the surface meets the port, not
+    // the near plane: a dome port of 15 cm, so coming up the line runs down the
+    // frame over several frames. At the near plane (4.5 cm, or 50 away from the
+    // marine map) it jumped the whole frame in one. The port is wider than the
+    // near plane, so a dry pixel's sea is always beyond it and drawn.
+    var port = to_near;
+    if UW_WATER_LINE {
+        port = ray * max(length(to_near), UW_PORT_M);
+    }
+    let lake_delta = min(port.y, port.y * wu.inland_bed.w);
+    var d_near = select(d0 - rise * length(to_near) + near_seal, d0 - lake_delta, inland);
+    var split = d0 <= 0.0 || (inland && !UW_MENISCUS);
+    if (UW_WATER_LINE && !inland && abs(d0) < 2.0) {
+        // (`--water-line`) the drawn surface at this pixel of the near plane,
+        // its short waves included
+        let at = wu.cam.xyz + port;
+        w_expo_set(wu.cam.xz);
+        d_near = uw_height(at.xz, 0.02) - at.y;
+        split = true;
+    }
     // Rasterization clips the sea inside the near plane. Continue the
     // wave across that plane so a crossing can show both media in a frame.
-    let dry = (d0 <= 0.0 || (inland && !UW_MENISCUS)) && d_near <= 0.0;
+    let dry = split && d_near <= 0.0;
     // (`--no-waterline-meniscus`: a hard edge) Where the surface crosses the
     // lens, water clings to it: a film thinning above the line and a meniscus
     // whose curved face bends the light away (a dark band) and, at its foot,
@@ -818,6 +928,9 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         film = 0.28 * exp(-uw_mx * uw_mx / select(0.22, 0.36, s < 0.0));
         foot = 0.42 * exp(-(uw_mx - 0.85) * (uw_mx - 0.85) / 0.055);
         film_pixel = dry && s > -1.4 * w;
+    }
+    if (UW_WATER_LINE && dry && !film_pixel && wu.particles.z > 0.0) {
+        return uw_drain(uv, i.clip, dims, wu.particles.z);
     }
     if !UW_DIVE_DAYLIGHT && dry && !film_pixel { discard; }
     let start = select(0.0, max(d0 / min(rise, -1e-5), 0.0), d0 < 0.0);
@@ -1393,13 +1506,24 @@ fn uw_fs(i: UwView) -> @location(0) vec4<f32> {
         grains = uw_grains(origin, ray, path, lk_luma(ext), select(select(0.0, cove, look.cove.x > 0.0), 1., UW_DIVE_DAYLIGHT), pixel_cone, silt);
     }
     let vol_fb = select(
-        max(ambient * (scatter * 0.25 + ext * multiple) * exp(-ext * down0), vec3<f32>(1e-4)),
-        max((ambient + direct * max(sun.y, 0.0)) * uw_field(water, clamp(ray.y, -1.0, 1.0)) * exp(-kd * down0), vec3<f32>(1e-4)),
+        max(ambient * (scatter * 0.25 + ext * multiple) * exp(-ext * down0), vec3<f32>(select(1e-4, 0.0, TRUE_SOURCES))),
+        max((ambient + direct * max(sun.y, 0.0)) * uw_field(water, clamp(ray.y, -1.0, 1.0)) * exp(-kd * down0), vec3<f32>(select(1e-4, 0.0, TRUE_SOURCES))),
         UW_RADIANCE,
     );
     let safe_vol = max(uw_finite3(vol, vol_fb), vec3<f32>(0.0));
     let safe_bnd = max(uw_finite3(boundary, vec3<f32>(0.0)), vec3<f32>(0.0));
-    var radiance = safe_bnd * exp(-boundary_ext * path) + safe_vol
+    // (`--water-line`) Near the surface the water keeps its own colour. The
+    // light a sightline scatters there is all but direct low sun, which drew a
+    // tan murk under the same water that reads green deeper: the volume's
+    // colour is at least what 2.5 m of this water lets down, its brightness
+    // unchanged (INFERRED: skylight and multiple scattering carry the water's
+    // colour to the top of the column).
+    var shallow_tint = vec3f(1.0);
+    if UW_WATER_LINE {
+        let t_w = exp(-kd * max(2.5 - down0, 0.0));
+        shallow_tint = t_w / max(lk_luma(t_w), 1e-3);
+    }
+    var radiance = safe_bnd * exp(-boundary_ext * path) + safe_vol * shallow_tint
         + grains * grain_scatter * (ambient + direct * 0.25) * exp(-ext * diffuse_depth * down0 / 0.75);
     if UW_MOTES {
         // (`--dive-motes`, in place of the grains) the flocs and the marine snow near the eye,

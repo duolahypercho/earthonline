@@ -2279,13 +2279,21 @@ mod tests {
             let b = wsrc.find("#endif_draw").unwrap_or(wsrc.len());
             format!("{}\n{}\n{head}\n{}\n{}", crate::look::look_common_source(), crate::props::pr_types_src(), &wsrc[a..b], crate::look::LOOK_EXT_WGSL)
         };
-        // Off (default medium): no street buffer, streetscape functions, streaks or wire light.
+        // The backdrop texture also uses binding 32, in group 1. The
+        // per-vertex street table belongs exclusively to group 0.
+        let street_binding = |source: &str| {
+            let declared = source.lines().any(|line| line.contains("@group(0)") && line.contains("@binding(32)"));
+            assert_eq!(declared, source.contains("var<storage, read> street_sem:"));
+            declared
+        };
+        // Off (default medium): no streetscape functions, table, streaks or wire light.
         with_shader_features(ShaderFeatures::NONE, || {
             let s = city_shader_source_class(CITY_STREET);
             assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = false;"));
             assert!(s.contains("const SF_REAL_PAVING: bool = false;"));
             assert!(s.contains("const SF_LAMP_STREAKS: bool = false;"));
             assert!(!s.contains("fn ssl_street"), "ssl_street compiled out when off");
+            assert!(!street_binding(&s), "group 0 binding 32 compiled out when off");
             check_inputs("street-off", &validate("street-off", &s, true), false);
             for (label, class) in [
                 ("general-off", CITY_GENERAL), ("landmark-off", CITY_LANDMARK), ("special-off", CITY_SPECIAL),
@@ -2340,8 +2348,10 @@ mod tests {
                     if class == CITY_STREET {
                         assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = true;"), "{tag}-{name}");
                         assert!(s.contains("fn ssl_street"), "{tag}-{name}");
+                        assert!(street_binding(&s), "{tag}-{name}");
                     } else {
                         assert!(s.contains("const SF_STREETSCAPE_LOOK: bool = false;"), "{tag}-{name} folded false");
+                        assert!(!street_binding(&s), "{tag}-{name} omits streetscape varyings");
                     }
                 }
                 let sl = sky_lights_src();

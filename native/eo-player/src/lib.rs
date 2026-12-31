@@ -11,6 +11,7 @@ pub mod bicycle;
 pub mod breakaway; // street furniture a car knocks loose (`--breakaway-props`)
 pub mod camera;
 pub mod car_lights; // (`--car-lights`) the driver's headlamp switch, indicators and hazards
+pub mod car_fx; // what the eye sees round a driven car: smoke, dust, marks, sparks, glass
 pub mod character;
 pub mod crash_marks; // CM11: dent depth from a hit's energy, one dent per hit, the cage's inward move
 pub mod crumple;
@@ -33,6 +34,7 @@ pub mod swim; // the swimmer: floating on the drawn sea, the tidal current, the 
 pub mod traffic;
 pub mod traffic_contact;
 pub mod tyre_marks; // (`--tyre-marks`) rubber, smoke and dust from sliding tyres
+pub mod train_cab; // (`--train-boarding`) a train walked into and ridden
 pub mod people_contact;
 pub mod people_joints; // a person whom a car knocks down, as parts on joints (`--struck-joints`)
 pub mod tuning;

@@ -65,6 +65,8 @@ const PK_LAMP_FADE_M: f32 = 0.7;
 const PK_REACH_M: f32 = 90.0;
 const PK_FADE_SPAN_M: f32 = 10.0;
 const PK_LIFT_M: f32 = 0.03;
+const PK_ROOM_FEET: bool = false;
+const PK_ROOM_FEET_GAIN: f32 = 1.5;
 // The capsules' ends packed to the vertex stage's flat outputs: x and z in
 // 11 bits over +-PK_BOX_M round the feet (1.3 mm), y in 10 bits from
 // PK_BOX_FLOOR under them to PK_BOX_H over that (2.3 mm), the radius in 8
@@ -94,8 +96,7 @@ struct PkOut {
     @location(9) @interpolate(flat) c7: vec4<u32>,
 };
 
-// Joint `j`'s skinning rows as ag_pose blends them for agent `a` (the walk and
-// standing frames by ground speed).
+// Joint `j`'s skinning rows as ag_pose blends them for agent `a`.
 fn pk_rows(a: AgAgent, m: AgModel, j: u32) -> mat3x4<f32> {
     let wn = ag.clip_frames.x;
     let wf = fract(a.anim) * f32(wn);
@@ -107,7 +108,7 @@ fn pk_rows(a: AgAgent, m: AgModel, j: u32) -> mat3x4<f32> {
     let cf = fract(a.clip_phase) * f32(cn);
     let cf0 = cb + u32(floor(cf)) % cn;
     let cf1 = cb + (u32(floor(cf)) + 1u) % cn;
-    let ww = select(smoothstep(0.15, 0.60, a.speed), clamp(a.steer - 1.0, 0.0, 1.0), a.clip < 4u && a.steer >= 1.0);
+    let ww = ag_walk_weight(a.clip, a.steer, a.speed);
     let wb = ag.clip_base.x;
     return ag_joint_rows(m.skeleton, m.joints, j, wb + wf0, wb + wf1, fract(wf), cf0, cf1, fract(cf), ww, false);
 }
@@ -443,7 +444,7 @@ fn pk_factor_at(in: PkOut, g: vec3<f32>, n: vec3<f32>) -> f32 {
         e_amb = mix(e_amb, e_iv_amb, iv_seal_sky);
     }
     let lost = e_amb * (1.0 - sky_vis) + lamp_lost;
-    if (lost <= 0.0) {
+    if (lost <= 0.0 && !(PK_ROOM_FEET && sky_vis < 1.0)) {
         return 1.0;
     }
     var e_key = 0.0;
@@ -459,7 +460,13 @@ fn pk_factor_at(in: PkOut, g: vec3<f32>, n: vec3<f32>) -> f32 {
 // sf:end
     let dist_fade = 1.0 - smoothstep(max(PK_REACH_M - PK_FADE_SPAN_M, 0.0), PK_REACH_M, distance(g, eye));
     let max_dark = mix(1.0, 0.80, iv_weight);
-    let dark = min(clamp(lost / max(e_amb + e_key + e_lamps, 1e-6), 0.0, 1.0), max_dark);
+    var dark = min(clamp(lost / max(e_amb + e_key + e_lamps, 1e-6), 0.0, 1.0), max_dark);
+    // (`--people-surface`) a room's light comes from long lamps and every wall,
+    // so what a body hides of the hemisphere it hides of all of it: under the
+    // lamps' own sum alone the floor at a shoe barely darkened
+    if (PK_ROOM_FEET) {
+        dark = max(dark, min(PK_ROOM_FEET_GAIN * (1.0 - sky_vis), max_dark) * iv_weight);
+    }
     return 1.0 - dark * dist_fade * (1.0 - fog);
 }
 

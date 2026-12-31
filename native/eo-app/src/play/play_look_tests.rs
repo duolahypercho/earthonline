@@ -114,7 +114,7 @@ fn high_market_controls_parse_in_bench_and_play() {
     let shared = "--play-look --quality high --width 1920 --height 1080 --no-dynamic-res --render-scale 1 \
         --photoreal-trees --fig-assembly --nanite-pages --nanite-lod --fig-trace --fig-visible-normals \
         --rt-scene-match --foliage-velocity --lumen --lumen-radiance-cache --material-parallax --weather marine \
-        --weather-fx --taa --time-of-day 13.5 --crowd --human-generator --human-body --metahuman-actor \
+        --weather-fx --taa --time-of-day 13.5 --crowd --resident-seed 42 --metahuman-actor \
         --strand-hair --strand-depth-order --people-eye-chart --people-inset-shadows --cc0-res 4096 \
         --no-texture-stream --no-rt-shadows --no-dof --no-hdr";
     for (vt, vsm) in [(true, true), (false, true), (true, false), (false, false)] {
@@ -258,7 +258,7 @@ fn daylight_shoulder_is_opt_in_and_independent_of_shade_exposure() {
                 assert!(features(&parsed).daylight_shoulder_active());
             }
         }
-        // An explicit camera request also enables chroma and anamorphic lens options.
+        // An explicit camera request also enables chroma.
         let explicit = play(&[shade, "--cine-camera"]).0.look.sky.cam_bits;
         assert_eq!(play(&[on, shade, "--cine-camera"]).0.look.sky.cam_bits, explicit | BIT);
         let capture = main_parse(&["--play-look", shade, "--cine-camera"]);
@@ -347,11 +347,30 @@ fn natural_grade_is_an_opt_in_for_the_play_camera_and_matched_captures() {
 }
 
 #[test]
+fn natural_camera_keeps_flare_optional_in_both_argument_orders() {
+    let bit = eo_render::cine_post::CAM_BIT_ANAMORPHIC;
+    for (flags, expected) in [
+        (&["--cine-camera"][..], false),
+        (&["--anamorphic-lens", "--cine-camera"], true),
+        (&["--cine-camera", "--anamorphic-lens"], true),
+        (&["--anamorphic", "--no-anamorphic-lens", "--cine-camera"], false),
+        (&["--cine-camera", "--anamorphic-lens", "--no-anamorphic-lens"], false),
+    ] {
+        let m = main_parse(&[&["--play-look"][..], flags].concat());
+        let n = crate::net::parse_args_for_test(&raw(&[&["--connect", "local"][..], flags].concat())).unwrap();
+        for a in [play(flags).0, m, n, main_parse(flags)] {
+            assert_eq!(a.look.sky.cam_bits & bit != 0, expected, "{flags:?}");
+            assert_ne!(a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_FLARE, 0);
+        }
+    }
+}
+
+#[test]
 fn anamorphic_matches_between_play_and_captures_and_leaves_camera_flags_alone() {
     let default = play(&[]).0.look;
     let active = |a: &Args| eo_render::look::ShaderFeatures::of(&a.look, false, false, false).anamorphic;
     for (flags, enabled) in [
-        (&[][..], true),
+        (&[][..], false),
         (&["--no-anamorphic"], false),
         (&["--anamorphic"], true),
         (&["--anamorphic", "--no-anamorphic"], false),
@@ -376,8 +395,8 @@ fn anamorphic_matches_between_play_and_captures_and_leaves_camera_flags_alone() 
 #[test]
 fn cinematic_reflections_match_between_play_and_captures_independently_of_the_lens() {
     for (flags, reflections, lens) in [
-        (&[][..], false, true),
-        (&["--cinematic-reflections"], true, true),
+        (&[][..], false, false),
+        (&["--cinematic-reflections"], true, false),
         (&["--no-anamorphic"], false, false),
         (&["--no-cinematic-reflections", "--cinematic-reflections", "--anamorphic"], true, true),
         (&["--cinematic-reflections", "--anamorphic", "--no-cinematic-reflections"], false, true),
@@ -977,29 +996,6 @@ fn cc0_set_a_switches_are_read_from_the_line() {
     assert_eq!(set_a_from_args(&raw(&["--play-look", "--roof-bitumen", "--no-asphalt-cracks", "--no-roof-bitumen"])), SET_A_LEAF_LITTER);
 }
 
-/// (the merge gate's ports) `--shop-patrons` stays off in every default: a plain run,
-/// `--play`, `--play-look` and every `--quality` tier; the line turns it on, and the last of
-/// it and its `--no-` form wins, in `--play`, `--play-look` shots and `--connect` alike.
-#[test]
-fn the_shop_patrons_are_opt_in_everywhere() {
-    for tier in [&[][..], &["--quality", "high"][..], &["--quality", "hyper"][..]] {
-        assert!(!main_parse(tier).look.shop_patrons, "{tier:?}");
-        assert!(!main_parse(&[&["--play-look"], tier].concat()).look.shop_patrons, "--play-look {tier:?}");
-        assert!(!play(tier).0.look.shop_patrons, "--play {tier:?}");
-        assert!(!play(&[&["--bench", "--play-look"], tier].concat()).0.look.shop_patrons, "--play --bench --play-look {tier:?}");
-    }
-    let on = main_parse(&["--shots", "cards.json", "--out", "caps", "--play-look", "--shop-patrons"]);
-    assert!(on.look.shop_patrons && on.look.sky.shop_light > 0, "--play-look --shop-patrons: on, with the play look's shop light");
-    let f = eo_render::look::ShaderFeatures::of(&on.look, false, false, false);
-    assert!(f.shop_patrons, "compiled in with its switch and the shop light");
-    assert!(!eo_render::look::ShaderFeatures::of(&main_parse(&["--play-look"]).look, false, false, false).shop_patrons, "compiled out in the play look");
-    assert!(!eo_render::look::ShaderFeatures::of(&main_parse(&["--shop-patrons"]).look, false, false, false).shop_patrons, "no shop rooms without the shop light: nothing compiled in");
-    assert!(play(&["--shop-patrons"]).0.look.shop_patrons);
-    assert!(!play(&["--shop-patrons", "--no-shop-patrons"]).0.look.shop_patrons, "the last wins");
-    assert!(main_parse(&["--no-shop-patrons", "--shop-patrons"]).look.shop_patrons, "the last wins");
-    assert!(crate::net::parse_connect_for_test(&raw(&["--connect", "local", "--shop-patrons", "--no-shop-patrons"])).is_ok(), "--connect accepts both forms");
-}
-
 /// (the merge gate's ports) `--grade-retune` stays off in every default: a plain run,
 /// `--play`, `--play-look` and every `--quality` tier; the line turns it on (compiled in only
 /// under the cinematic look), and the last of it and its `--no-` form wins, in `--play`,
@@ -1221,12 +1217,12 @@ fn play_look_enables_realtime_gi_by_default_with_kill_switches() {
 #[test]
 fn play_look_enables_npc_hero_by_default_with_kill_switches() {
     use crate::quality::{
-        NPC_EYES, NPC_FUR, NPC_HAIR_HQ, NPC_HD_HEAD, NPC_HERO_CAST, NPC_HERO_MASK, NPC_HERO_PROBE,
+        NPC_EYES, NPC_FUR, NPC_HAIR_HQ, NPC_HD_HEAD, NPC_HERO_MASK, NPC_HERO_PROBE,
         NPC_LIVE_POSE, NPC_MORPHS, NPC_PORTRAIT_DOF, NPC_SSS, NPC_WRINKLES, NpcLifeOptions,
     };
     let (p, g) = play(&[]);
     assert_eq!(p.npc.mask(), NPC_HERO_MASK, "--play enables full --npc-hero bundle");
-    assert!(p.player_dna.is_none() && !p.npc.portrait_dof && !p.npc.any_sim());
+    assert!(p.npc.resident_seed == 42 && !p.npc.portrait_dof && !p.npc.any_sim());
     let m = main_parse(&["--play-look"]);
     assert_eq!(m.npc.mask(), NPC_HERO_MASK, "--play-look enables full --npc-hero bundle");
     assert_same_frame(&p, &g, &m, "--play vs --play-look with default --npc-hero");
@@ -1248,7 +1244,6 @@ fn play_look_enables_npc_hero_by_default_with_kill_switches() {
         ("--people-sss", "--no-people-sss", NPC_SSS),
         ("--people-eyes", "--no-people-eyes", NPC_EYES),
         ("--people-hair-hq", "--no-people-hair-hq", NPC_HAIR_HQ),
-        ("--people-hero-cast", "--no-people-hero-cast", NPC_HERO_CAST),
         ("--people-wrinkles", "--no-people-wrinkles", NPC_WRINKLES),
         ("--people-fur", "--no-people-fur", NPC_FUR),
         ("--hero-probe", "--no-hero-probe", NPC_HERO_PROBE),

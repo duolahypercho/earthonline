@@ -422,6 +422,9 @@ pub struct Lantern {
 pub struct OverheadTile {
     pub poles: Vec<OverheadPole>,
     pub wires: Vec<Wire>,
+    /// Actual contact runs joined across intersections, excluding hangers
+    /// and approach wires. As with the geometry, only the owning tile counts.
+    pub junction_contacts: usize,
     pub cabinets: Vec<Cabinet>,
     pub signs: Vec<SignAssembly>,
     pub corner_signs: Vec<CornerSign>,
@@ -3674,7 +3677,10 @@ impl Overhead {
         for &ni in &nodes {
             let np = self.node(w, ni);
             out.poles.extend(np.poles.iter().filter(|p| inside(p.pos[0], p.pos[2])).cloned());
+            let start = out.wires.len();
             take_wires(&np.spans, &mut out.wires);
+            out.junction_contacts += out.wires[start..].iter()
+                .filter(|wire| wire.kind == WireKind::Contact && wire.points.len() >= 2).count();
             out.corner_signs.extend(np.corner_signs.iter().filter(|c| inside(c.pos[0], c.pos[2])).copied());
             out.cabinets.extend(np.cabinet.iter().filter(|c| inside(c.pos[0], c.pos[2])).copied());
         }

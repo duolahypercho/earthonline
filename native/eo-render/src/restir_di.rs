@@ -753,7 +753,7 @@ impl RestirDi {
             prev_vp,
             cam_pos_valid: [cam_pos[0], cam_pos[1], cam_pos[2], if self.has_history { 1.0 } else { 0.0 }],
             size: [half_w, half_h, full_w, full_h],
-            params: [frame_idx, M_INIT, MAX_TEMPORAL_M, if mode.history { u32::from(history_valid) } else { SPATIAL_NEIGHBORS }],
+            params: [frame_idx, M_INIT | u32::from(mode.top) << 16, MAX_TEMPORAL_M, if mode.history { u32::from(history_valid) } else { SPATIAL_NEIGHBORS }],
             tuning: [SPATIAL_RADIUS_PX, DEPTH_REL_TOL, NORMAL_DOT_MIN, NORMAL_BIAS_M],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&uni));
@@ -979,6 +979,52 @@ mod visibility;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `restir_bilateral` on flat geometry (a port): a 5x5 field of one radiance with one
+    /// spike 500 times it keeps its mean under `--true-sources`, and loses it without.
+    #[test]
+    fn the_true_bilateral_keeps_a_spikes_light() {
+        const N: i32 = 17;
+        let run = |truth: bool| {
+            let x = |q: (i32, i32)| if q == (N / 2, N / 2) { 50.0f64 } else { 0.1 };
+            let k = [0.0625, 0.25, 0.375, 0.25, 0.0625];
+            let inside = |a: i32, b: i32| (0..N).contains(&a) && (0..N).contains(&b);
+            let mut total = 0.0;
+            for y in 0..N {
+                for h in 0..N {
+                    let nb: Vec<f64> = (-1..=1)
+                        .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+                        .filter(|&(dx, dy)| (dx, dy) != (0, 0) && inside(h + dx, y + dy))
+                        .map(|(dx, dy)| x((h + dx, y + dy)))
+                        .collect();
+                    let mean = nb.iter().sum::<f64>() / nb.len() as f64;
+                    let cap = if truth { f64::MAX } else { (mean * 3.5).max(0.5) };
+                    let sigma = (1.35 * mean.max(x((h, y)).min(cap))).max(0.35);
+                    let (mut sum, mut w_sum) = (0.0, 0.0);
+                    for dy in -2..=2i32 {
+                        for dx in -2..=2i32 {
+                            if !inside(h + dx, y + dy) {
+                                continue;
+                            }
+                            let v = x((h + dx, y + dy)).min(cap);
+                            let w = k[(dx + 2) as usize] * k[(dy + 2) as usize] * if truth { 1.0 } else { (-(v - mean).abs() / sigma).exp() };
+                            sum += v * w;
+                            w_sum += w;
+                        }
+                    }
+                    total += (sum / w_sum).min(cap);
+                }
+            }
+            let input = (N * N - 1) as f64 * 0.1 + 50.0;
+            total / input
+        };
+        let (on, off) = (run(true), run(false));
+        println!("kept: {on:.4} under --true-sources, {off:.4} without");
+        assert!((on - 1.0).abs() < 1e-3, "{on}");
+        assert!(off < 0.8, "{off}");
+        let shader = crate::wgsl!("restir_di.wgsl");
+        assert!(shader.contains("3.0e38, TRUE_SOURCES)") && shader.contains("1.0, TRUE_SOURCES);"));
+    }
 
     #[test]
     fn restir_di_wgsl_validates_and_struct_layouts_match() {

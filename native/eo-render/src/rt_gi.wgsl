@@ -402,6 +402,10 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
 // sf:end
 // lp:lc-radio-hit-end
+            // (`--true-sources`) the sky through a crown (rt_scene.wgsl `rt_crown_sky`)
+// sf:LIGHT_FIELD+
+            l = l + rt_sky_radiance(d) * rt_crown_sky(o, d, rt.fwd.w, h.flags);
+// sf:end
             open = 0.0;
 // sf:ENCLOSED_LIGHT+
         } else {
@@ -417,7 +421,7 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     // return (1.45x on surface hits inside active InteriorVolumes; firefly-clamped by `gi_cap`
     // below) so sunlit oak floors and warm fireplace/under-cabinet practicals visibly bounce
     // warm indirect light onto white plaster walls and ceilings.
-    if (open < 0.5) {
+    if (!TRUE_SOURCES && open < 0.5) {
         let hc_in_iv = smoothstep(0.05, 0.35, rt_iv_eval(world).weight);
         if (hc_in_iv > 0.001) {
             l = l * mix(1.0, 1.45, hc_in_iv);
@@ -446,10 +450,10 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
     let gi_lum = lk_luma(irr);
 // sf:LIGHT_FIELD-
-    if (gi_lum > gi_cap) {
+    if (!TRUE_SOURCES && gi_lum > gi_cap) {
 // sf:LIGHT_FIELD+
     // (`--light-field`) the cap is for a hit's firefly: an escaping ray's sky is bounded and stays whole
-    if (lf_hit && gi_lum > gi_cap) {
+    if (!TRUE_SOURCES && lf_hit && gi_lum > gi_cap) {
 // sf:end
         irr = irr * (gi_cap / max(gi_lum, 1e-5));
     }
@@ -465,6 +469,22 @@ fn rt_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // ---------------------------------------------------------------------------
+// sf:STABLE_INDIRECT+
+// Suppress isolated positive excursions of the proposed temporal mean.
+// The same gain in all channels retains the hue of the incoming change.
+// A luminance floor keeps a weak channel from pinning the others.
+fn rt_indirect_weight(prior: vec3f, proposed: vec3f, frames: f32) -> f32 {
+    let y = dot(prior, vec3f(.2126, .7152, .0722));
+    if (frames < 4. || y <= 1e-6) { return 1.; }
+    let scale = max(prior, vec3f(max(.125 * y, 1e-5)));
+    let rise = (proposed - prior) / scale;
+    let peak = max(rise.x, max(rise.y, rise.z));
+    // A sample that would double a settled channel can move the mean
+    // a tenth of its value. Ordinary variation and darkening pass through.
+    return max(1. - smoothstep(.10, 1., peak), .10 / max(.10, peak));
+}
+// sf:end
+
 // Stage 2: temporal. In: a this frame's sample, b this frame's normal and
 // depth, c the previous frame's, d the previous history, e its moments
 // (frame count, the guide's mean and mean square). Out: a the history, b the
@@ -492,24 +512,39 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     var angular_support = 0.;
     let finish = clamp(textureLoad(rt_gb_finish, hp * 2, 0).a, 0.5, 1.);
 // sf:end
+// sf:STABLE_INDIRECT+
+    // Keep the accepted, reprojected estimate before the neighbourhood
+    // clamp. A probe shared by all nine neighbours can fool that clamp.
+    var prior_light = vec4f(0.);
+// sf:end
     var hist = vec4<f32>(0.0);
     var mom = vec4<f32>(0.0);
     if (rt.prev_cam.w > 0.5) {
         let c = rt_pos(hp * 2);
         let world = c.xyz + rt.cam.xyz;
+// sf:INTERIOR_DAYLIGHT+
+        // The half-size trace samples full pixel 2q, whose centre is 2q+.5.
+        // Its previous texel coordinate is uv*halfSize-.25, not -.5.
+        // A quarter-texel drift each frame transports a bright curtain into
+        // an adjacent wall even when the eye and the light are stationary.
+        let room_history = rt_iv_eval(world + g.xyz * .01).seal_sky > .5;
+        let phase = select(.5, .25, room_history);
+// sf:INTERIOR_DAYLIGHT-
+        let phase = .5;
+// sf:end
         let clip = rt.prev_vp * vec4<f32>(world, 1.0);
         if (clip.w > 1e-4) {
             let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
             let dims = vec2<i32>(rt.size.xy);
 // sf:DRS-
-            let f = uv * vec2<f32>(dims) - 0.5;
+            let f = uv * vec2<f32>(dims) - phase;
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
             let expect = dot(world - rt.prev_cam.xyz, rt.prev_fwd.xyz);
 // sf:DRS+
             let packed_p = u32(max(rt.prev_fwd.w, 0.0) + 0.5);
             let pdims = select(dims, max(vec2<i32>(i32(packed_p & 4095u), i32(packed_p >> 12u)), vec2<i32>(1)), packed_p != 0u);
-            let f = uv * vec2<f32>(pdims) - 0.5;
+            let f = uv * vec2<f32>(pdims) - phase;
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
             let expect = dot(world - rt.prev_cam.xyz, rt.prev_fwd.xyz);
@@ -540,6 +575,12 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
                     continue;
                 }
+// sf:INTERIOR_DAYLIGHT+
+                // Reject parallel layers further apart than the projected
+                // half-res footprint, allowing for a grazing tangent plane.
+                if (room_history && abs(pg.w - expect) * abs(dot(g.xyz, normalize(world - rt.prev_cam.xyz)))
+                    > max(.004, 3. * expect * look.ao_params.y)) { continue; }
+// sf:end
                 let bw = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
                 hist = hist + textureLoad(rt_in_d, q, 0) * bw;
                 let prior = textureLoad(rt_in_e, q, 0);
@@ -558,6 +599,11 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (wsum > 0.05) {
                 hist = hist / wsum;
                 mom = mom / wsum;
+// sf:STABLE_INDIRECT&INTERIOR_DAYLIGHT+
+                if (room_history) { prior_light = vec4f(hist.rgb, mom.x); }
+// sf:STABLE_INDIRECT&!INTERIOR_DAYLIGHT+
+                if (rt_iv_eval(world + g.xyz * .01).seal_sky > .5) { prior_light = vec4f(hist.rgb, mom.x); }
+// sf:end
 // sf:SURFACE_LIGHTING+
                 old_angular /= max(angular_support, 1e-6);
                 var angles = vec2f(0.);
@@ -579,6 +625,10 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                         if (ng.w >= 0.0 && abs(ng.w - g.w) < 0.06 * g.w + 0.25 && dot(ng.xyz, g.xyz) > 0.75) {
 // sf:RT_REFINE+
                         if (ng.w >= 0.0 && abs(ng.w - g.w) < n_ztol && dot(ng.xyz, g.xyz) > 0.75) {
+// sf:end
+// sf:INTERIOR_DAYLIGHT+
+                            if (room_history && abs(dot(rt_ray_rel(nq, ng.w) - c.xyz, g.xyz))
+                                > max(.004, 2. * g.w * look.ao_params.y)) { continue; }
 // sf:end
                             let s = textureLoad(rt_in_a, nq, 0);
                             m1 = m1 + s;
@@ -645,6 +695,14 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
     let sky_luma = lk_luma(rt_sh(g.xyz) * (look.ambient.w * look.env_class.x));
     textureStore(rt_out_sky, hp, vec4f(sky_luma));
+// sf:STABLE_INDIRECT+
+    if (prior_light.a >= 3. && n >= 4.) {
+        let proposed = mix(hist.rgb, cur.rgb, 1. / n);
+        let keep = rt_indirect_weight(prior_light.rgb, proposed, n);
+        hist = vec4f(mix(prior_light.rgb, hist.rgb, keep), hist.a);
+        cur = vec4f(mix(prior_light.rgb, cur.rgb, keep), cur.a);
+    }
+// sf:end
     let gs = rt_guide(cur, sky_luma);
     textureStore(rt_out_a, hp, mix(hist, cur, 1.0 / n));
     textureStore(rt_out_b, hp, vec4<f32>(n, mix(mom.yz, vec2<f32>(gs, gs * gs), 1.0 / n), empty_frames));
@@ -656,6 +714,16 @@ fn rt_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // last pass, z the pass. Out: a the filtered result; the last pass also
 // writes c, the view depth (RT_NONE where there is no result).
 // ---------------------------------------------------------------------------
+
+// A viewport boundary has no geometry. Fade a tap in over one sample
+// spacing as it becomes visible. Count plane coverage separately from
+// confidence so a new wall doesn't look like an occluder.
+fn rt_room_tap(q: vec2i, dims: vec2i, stride: i32, young: f32, age: f32) -> vec2f {
+    let edge = min(q, dims - 1 - q);
+    let visible = smoothstep(0., f32(stride), f32(min(edge.x, edge.y)) + .5);
+    let support = clamp(age, 1., 8.) / 8.;
+    return vec2f(mix(1., visible, young), mix(1., support, young));
+}
 
 fn rt_ray_rel(hp: vec2<i32>, vd: f32) -> vec3<f32> {
     // the camera-relative point at view depth vd along this texel's ray.
@@ -830,11 +898,11 @@ fn rt_atrous(@builtin(global_invocation_id) gid: vec3<u32>) {
             let dist = abs(dot(pq - p0, g0.xyz));
             let wp = exp(-dist / tol_eff);
 // sf:SURFACE_LIGHTING-
-            let wl = exp(-abs(iq - i0) / lstop);
+            let wl = select(exp(-abs(iq - i0) / lstop), 1.0, TRUE_SOURCES && step == 1);
 // sf:SURFACE_LIGHTING+
             // After disocclusion or a lighting edit, a single dark sample
             // has zero variance. Do not let it reject all of its lit peers.
-            let wl = exp(-abs(iq - i0) / max(lstop, young * 4. * max(i0, iq)));
+            let wl = select(exp(-abs(iq - i0) / max(lstop, young * 4. * max(i0, iq))), 1.0, TRUE_SOURCES && step == 1);
 // sf:end
             let w = kern[dx + 2] * kern[dy + 2] * wn * wp * wl;
             sum = sum + cq * w;

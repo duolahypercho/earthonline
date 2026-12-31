@@ -23,24 +23,21 @@ const HERO_VFLAG_MICRO_GROOM: u32 = 1u << 7u;
 
 const HERO_IFLAG_MORPHS: u32 = 1u;
 const HERO_IFLAG_HD_HEAD: u32 = 2u;
-const HERO_IFLAG_HERO_CAST: u32 = 4u;
 const HERO_IFLAG_SEATED: u32 = 8u;
 const HERO_IFLAG_IN_BORE: u32 = 256u;
 const HERO_IFLAG_IS_MALE: u32 = 512u;
 const HERO_IFLAG_HAS_HD_BODY: u32 = 4096u;
-const HERO_IFLAG_STUBBLE: u32 = 32768u;
-const HERO_IFLAG_FRECKLES: u32 = 65536u;
-const HERO_IFLAG_HUMAN_DNA: u32 = 131072u;
+const HERO_JOB_PORTRAIT: u32 = 1u << 30u;
 const HERO_ROLE_CLOTH: u32 = 9u;
 
 struct HeroMorphDispatch {
     // x = active hero count (<= 64), y = total output vertices to evaluate,
-    // z = morph_headers length, w = hero_extra length
+    // z = morph_headers length, w = first vertex of hero_extra, or HERO_NO_INDEX
     counts: vec4<u32>,
     // x = hd_body_layers (0 if no 2K body array), y = hd_head_layers (0 if no 2K head array),
     // z = fallback joint stride, w = feature flags
     baked: vec4<u32>,
-    // xyz = SF world wind vector (m/s), w = elapsed time (s) for DNA secondary cloth sway
+    // xyz = SF world wind vector (m/s), w = elapsed time (s)
     wind_time: vec4<f32>,
 };
 
@@ -77,7 +74,7 @@ struct HeroMorphDelta {
     shape_and_dx: u32, // lo16 = shape index (0..66), hi16 = f16 dx
     dy_dz: u32,        // lo16 = f16 dy, hi16 = f16 dz
     dnx_dny: u32,      // lo16 = f16 dnx, hi16 = f16 dny
-    dnz_pad: u32,      // lo16 = f16 dnz, hi16 = 0
+    dnz_pad: u32,      // lo16 = f16 dnz, hi16 = optional f16 compression
 };
 
 // Matches eo_agents::HeroInstanceData (128 bytes, locked #94).
@@ -135,6 +132,17 @@ struct HeroJob {
 @group(0) @binding(8) var<storage, read> baked_bones: array<vec4<f32>>;
 @group(0) @binding(9) var<storage, read> hero_jobs: array<HeroJob>;
 @group(0) @binding(10) var<storage, read_write> hero_out: array<HeroSkinnedVertex>;
+
+// Match hero_oct_encode. Rigid globe vertices share a constant basis, so
+// the interpolation cannot cross an octahedral seam within a triangle.
+fn sm_globe_axis(n: vec3<f32>) -> vec2<f32> {
+    let p = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
+    if (n.z >= 0.0) {
+        return p;
+    }
+    let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    return (vec2<f32>(1.0) - abs(p.yx)) * s;
+}
 
 fn sm_rotate_q(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
@@ -261,6 +269,7 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var pos = vec3<f32>(v.px, v.py, v.pz);
     let bind_pos = pos;
+    var material_pos = bind_pos;
     let n_raw = sm_unpack_snorm8x4(v.normal_snorm8).xyz;
     var nrm = select(vec3<f32>(0.0, 1.0, 0.0), normalize(n_raw), dot(n_raw, n_raw) > 1e-8);
 
@@ -270,6 +279,8 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     var tan_sign = 1.0;
     var thickness = 0.72;
     var root_to_tip = 0.5;
+    var hinge_radius = 0.0;
+    var has_lock_tip = false;
     var strand_id_u8 = 230u; // defaults to high cavity AO (~0.90) on non-hair when no hero_extra
     var cavity_ao = 1.0;
     var role = (v.tag >> 24u) & 15u;
@@ -279,23 +290,34 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Decode decoupled `(skin_layer, body_layer)` packed in `inst.rig_info.z` (#264):
     //   - `HERO_NO_INDEX` -> no HD layers
-    //   - low 16 bits = `skin_layer`, high 16 bits = `0` (same as `skin_layer`, P1/Rocketbox compat)
+    //   - low 16 bits = `skin_layer`, high 16 bits = `0` (same as `skin_layer`, single layer)
     //     or `body_layer + 1` (Phase 2 independent skin vs wardrobe arrays).
     let raw_hd = inst.rig_info.z;
     let skin_hd_layer = select(HERO_NO_INDEX, raw_hd & 0xffffu, raw_hd != HERO_NO_INDEX);
     let body_hi = select(0u, (raw_hd >> 16u) & 0xffffu, raw_hd != HERO_NO_INDEX);
     let body_hd_layer = select(skin_hd_layer, body_hi - 1u, body_hi != 0u);
 
-    if (src_vi < dispatch_info.counts.w) {
-        let ex = hero_extra[src_vi];
+    let extra_first = dispatch_info.counts.w;
+    if (src_vi >= extra_first && src_vi - extra_first < arrayLength(&hero_extra)) {
+        let ex = hero_extra[src_vi - extra_first];
         let t_pack = sm_unpack_snorm8x4(ex.tangent_snorm8);
         if (dot(t_pack.xyz, t_pack.xyz) > 0.04) {
             tan_dir = normalize(t_pack.xyz);
             tan_sign = select(-1.0, 1.0, t_pack.w >= 0.0);
         }
         let attrs = sm_unpack_u8x4(ex.attrs_u8);
+        has_lock_tip = (job.pad & HERO_JOB_LOCK_CLEARANCE) != 0u
+            && lock_tip(attrs, v.joints_u8 & 255u, job.head_origin.w, job.head_origin.y - bind_pos.y);
+        if (attrs.w == 9u && attrs.x == 149u && (job.pad & HERO_JOB_PORTRAIT) != 0u) {
+            let shoe = sm_unpack_unorm16x2(ex.hd_uv_unorm16);
+            material_pos.x = (shoe.x - 0.5) * 0.16;
+            material_pos.z = shoe.y * 0.40 - 0.10;
+        }
         thickness = f32(attrs.x) / 255.0;
         root_to_tip = f32(attrs.y) / 255.0;
+        if (attrs.w == 0x52u && attrs.x == 150u && (job.pad & HERO_JOB_PORTRAIT) != 0u) {
+            hinge_radius = f32(attrs.y) * 0.0005;
+        }
         strand_id_u8 = attrs.z;
         let ex_role = attrs.w & 15u;
         if (ex_role != 0u) {
@@ -311,10 +333,11 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         let visibility = f32(attrs.z) / 255.0;
         cavity_ao = select(max(visibility, 0.15), visibility, is_eyeball_v || measured);
         // HD_HEAD (bit 0) and EYES (bit 3) select optical shading for
-        // authored globes. The fallback draws their crowd UVs as opaque
-        // atlas surfaces. Its AO must not come from a signed iris ordinate.
+        // authored globes. The ordinary atlas has its own pigment and AO.
+        // Never interpret an eye coordinate as cavity visibility.
         let source_globe = (attrs.w == 0x54u || attrs.w == 0x55u) && (attrs.x == 152u || attrs.x == 156u);
-        if (source_globe && (dispatch_info.baked.w & 9u) != 9u) {
+        let atlas_globe = (attrs.w == 4u || attrs.w == 5u) && attrs.x == 150u;
+        if (atlas_globe || (source_globe && (dispatch_info.baked.w & 9u) != 9u)) {
             vflags = 0u;
             cavity_ao = 1.0;
         }
@@ -333,13 +356,40 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         let use_hd_uv = ((vflags & HERO_VFLAG_HD_UV) != 0u && select(has_hd_head, has_hd_body, is_hd_body)) || is_micro_groom;
         if (use_hd_uv) {
             uv = sm_unpack_unorm16x2(ex.hd_uv_unorm16);
+            // Keep the authored chart in full precision until skinning.
+            // The one-based tile is set only for the shared 4K head page.
+            let tile = (job.pad >> 8u) & 31u;
+            if (tile != 0u && !is_micro_groom && !is_hd_body) {
+                let n = tile - 1u;
+                let origin = vec2<f32>(f32(n & 3u), f32(n >> 2u));
+                let inset = vec2<f32>(0.5 / 1024.0);
+                uv = (origin + clamp(uv, inset, vec2<f32>(1.0) - inset)) * 0.25;
+            }
         } else {
             vflags = vflags & (~(HERO_VFLAG_HD_UV | HERO_VFLAG_HD_BODY));
         }
         morph_vi = ex.morph_vertex;
     }
 
+    // Only live body rows carry the high bit. The two words after the
+    // expression headers are packed joint indices and weights. Retain
+    // canonical weights for baked poses and never expand a solved knee.
+    var joint_word = v.joints_u8;
+    var weight_word = v.weights_unorm8;
+    if ((iflags & 4u) != 0u && inst.rig_info.x < 64u && morph_vi != HERO_NO_INDEX
+        && (morph_vi & 0x80000000u) != 0u) {
+        let row = morph_vi & 0x7fffffffu;
+        if (row >= dispatch_info.counts.z && row < arrayLength(&morph_headers)) {
+            let skin = morph_headers[row];
+            joint_word = skin.delta_offset;
+            weight_word = skin.delta_count;
+            hinge_radius = 0.0;
+        }
+    }
     // 1. Sparse fp16 ARKit + Viseme morph target evaluation (up to 67 active shapes).
+    // Only face vertices use this interpolant for material response.
+    let portrait_skin = (job.pad & HERO_JOB_PORTRAIT) != 0u && role == 1u;
+    var compression = 0.0;
     var has_morph = 0u;
     if ((iflags & HERO_IFLAG_MORPHS) != 0u && morph_vi < dispatch_info.counts.z) {
         let hdr = morph_headers[morph_vi];
@@ -354,7 +404,11 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let dx = unpack2x16float(d.shape_and_dx).y;
                 let dyz = unpack2x16float(d.dy_dz);
                 let dnxy = unpack2x16float(d.dnx_dny);
-                let dnz = unpack2x16float(d.dnz_pad).x;
+                let last = unpack2x16float(d.dnz_pad);
+                let dnz = last.x;
+                if (portrait_skin) {
+                    compression += w * last.y;
+                }
                 dp = dp + w * vec3<f32>(dx, dyz.x, dyz.y);
                 dn = dn + w * vec3<f32>(dnxy.x, dnxy.y, dnz);
                 has_morph = 1u;
@@ -368,8 +422,8 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // 2. 4-bone linear blend skinning from 64-slot live joint palette (or baked fallback).
-    let joints = sm_unpack_u8x4(v.joints_u8);
-    let weights = sm_unpack_unorm8x4(v.weights_unorm8);
+    let joints = sm_unpack_u8x4(joint_word);
+    let weights = sm_unpack_unorm8x4(weight_word);
     let w_sum = weights.x + weights.y + weights.z + weights.w;
     let use_live = inst.rig_info.x < 64u;
 
@@ -396,6 +450,20 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
+    // Two joint rotations shorten a radial unit normal by the same
+    // factor as the radius of the cylinder they skin. Restore that
+    // lost radius along the bent normal, limiting deep flexion.
+    if (hinge_radius > 0.0) {
+        let stretch = length(sn);
+        sp += sn * (hinge_radius * clamp(1.0 - stretch, 0.0, 0.18) / max(stretch, 0.5));
+    }
+
+    if (has_lock_tip) {
+        // J_SPINE2 describes the upper torso in both the baked and live pose.
+        let torso = sm_joint_rows(inst.rig_info.x, 3u, job, use_live);
+        sp = lock_clearance(bind_pos, sp, job.head_origin, torso);
+    }
+
     // 3. Transform into world space and Gram-Schmidt orthonormalize the tangent.
     let scale = max(inst.pos_scale.w, 1e-4);
     var world = inst.pos_scale.xyz + sm_rotate_q(inst.rot, sp * scale);
@@ -409,42 +477,18 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
         wt = sm_fallback_tangent(wn);
     }
 
-    // 3b. Unified DNA GPU secondary cloth sway on loose hems, collars, sleeves & scarves:
-    //     driven by per-vertex cloth flexibility (`attrs.y = root_to_tip`) & stiffness
-    //     (`attrs.x = thickness`), with strict outward-normal projection so garments NEVER
-    //     clip into the anatomical body mesh underneath!
-    if (role == HERO_ROLE_CLOTH && (iflags & HERO_IFLAG_HUMAN_DNA) != 0u && root_to_tip > 0.01) {
-        let cloth_flex = clamp(root_to_tip, 0.0, 1.0);
-        let cloth_stiff = clamp(thickness, 0.05, 1.0);
-        let wind = dispatch_info.wind_time.xyz;
-        let t_sec = dispatch_info.wind_time.w;
-        let phase = t_sec * 3.1 + world.x * 2.4 + world.z * 2.1 + bind_pos.y * 4.5;
-        let flutter = 0.55 + 0.35 * sin(phase) + 0.15 * cos(phase * 1.67 + 0.9);
-        let sway_w = cloth_flex * cloth_flex * (1.0 - 0.65 * cloth_stiff);
-        let wind_disp = vec3<f32>(wind.x, -0.08 * length(wind.xz), wind.z) * (0.0022 * flutter);
-        let inertia_disp = -inst.hair_dynamics.xyz * 0.014;
-        let raw_disp = (wind_disp + inertia_disp) * sway_w;
-        let dlen = length(raw_disp);
-        let max_cloth_sway = 0.018;
-        let clamped_disp = select(raw_disp, raw_disp * (max_cloth_sway / dlen), dlen > max_cloth_sway);
-        // Project out inward displacement along the surface normal (zero cloth-body penetration!)
-        let dn = dot(clamped_disp, wn);
-        let safe_disp = clamped_disp - wn * min(dn + 0.0004, 0.0);
-        world = world + safe_disp;
-    }
-
     // 4. Compute exact 3D head-local anatomical coordinates (origin = bind-space eye midpoint,
     // normalized by head_h from HeroModelMeta in `job.head_origin`) before skinning so
-    // facial zones/chromophores/stubble/AO stay 100% locked across all 115 Rocketbox avatars!
+    // Keep the source texture coordinates registered to the portrait.
     let h_scale = select(0.22, job.head_origin.w, job.head_origin.w > 0.01);
     let h_center = select(vec3<f32>(0.0, 1.60, 0.04), job.head_origin.xyz, job.head_origin.w > 0.01);
     let head_local = (bind_pos - h_center) / max(h_scale, 0.10);
 
     // Pack output vertex attributes:
     //   out_flags bit 0 = HERO_VF_HD_UV, bit 1 = HERO_VF_CORNEA_SHELL,
-    //   bit 2 = HERO_VF_HD_BODY, bit 3 = HERO_VF_HERO_CAST
+    //   bit 2 = HERO_VF_HD_BODY
     let mat_id = v.tag & 0xffffu;
-    let out_flags = ((vflags >> 4u) & 7u) | (select(0u, 8u, (iflags & HERO_IFLAG_HERO_CAST) != 0u));
+    let out_flags = (vflags >> 4u) & 7u;
     let packed_tag = mat_id | ((role & 15u) << 16u) | ((out_flags & 15u) << 20u) | ((strand_id_u8 & 255u) << 24u);
     let out_layer_u32 = select(skin_hd_layer, body_hd_layer, (vflags & HERO_VFLAG_HD_BODY) != 0u);
     let hd_layer = select(0xffffu, out_layer_u32 & 0xffffu, out_layer_u32 != HERO_NO_INDEX);
@@ -452,13 +496,48 @@ fn hero_skin_morph(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var o: HeroSkinnedVertex;
     o.world_thick = vec4<f32>(world, thickness);
-    o.normal_root = vec4<f32>(wn, root_to_tip);
+    o.normal_root = vec4<f32>(wn, select(root_to_tip, clamp(compression, -0.6, 0.6), portrait_skin));
     o.tangent_sign = vec4<f32>(wt, tan_sign);
-    // Keep patterns anchored to the same rest coordinates as the crowd.
-    // Preserve the existing local coordinates for ordinary claims, including
-    // the standalone sentinel. Job.pad opts in the first walker too.
-    let use_bind = role == HERO_ROLE_CLOTH && (inst.mesh_slice.w != 0u || job.pad != 0u);
-    o.head_local_ao = vec4<f32>(select(head_local, bind_pos, use_bind), cavity_ao);
+    // Anchor textiles and fitted footwear in the same rest coordinates
+    // as the crowd, including registered portraits in slot zero.
+    let authored = (job.pad & HERO_JOB_PORTRAIT) != 0u;
+    let use_bind = role == HERO_ROLE_CLOTH && (inst.mesh_slice.w != 0u || authored);
+    o.head_local_ao = vec4<f32>(select(head_local, material_pos, use_bind), cavity_ao);
+    // HeroPeopleFeatures::eye_chart is bit 14. Chart 156 reads its iris
+    // from UV, leaving the former iris coordinates free. Preserve the side
+    // in head_local.x and the original tangent for the sclera normal map.
+    if (use_live && (job.pad & HERO_JOB_PORTRAIT) != 0u && (dispatch_info.baked.w & (1u << 14u)) != 0u
+        && (role == 4u || role == 5u) && (vflags & 0xf0u) == 0x50u && u32(round(thickness * 255.0)) == 156u) {
+        let r = sm_joint_rows(inst.rig_info.x, joints.x, job, true);
+        let forward = sm_rotate_q(inst.rot, vec3<f32>(r[0].z, r[1].z, r[2].z));
+        let right = sm_rotate_q(inst.rot, vec3<f32>(r[0].x, r[1].x, r[2].x));
+        let horizontal = sm_globe_axis(right);
+        o.head_local_ao = vec4<f32>(head_local.x, sm_globe_axis(forward), horizontal.y);
+        o.normal_root.w = horizontal.x;
+        if (body_hi != 0u) {
+            // Paired heads have no separate lid shell. Project the posed globe
+            // into the head frame so eye rotation cannot carry the shadow.
+            let head = sm_joint_rows(inst.rig_info.x, 5u, job, true);
+            let center = vec4f(h_center, 1.0);
+            let delta = sp - vec3f(dot(head[0], center), dot(head[1], center), dot(head[2], center));
+            let side = sign(head_local.x);
+            let x = side * dot(delta, vec3f(head[0].x, head[1].x, head[2].x)) * 1000.0 - 34.0;
+            let y = dot(delta, vec3f(head[0].y, head[1].y, head[2].y)) * 1000.0;
+            // Projected margins in mm, measured on both eyes of the fitted
+            // resident rig. The wide shape reverses 16% of the blink delta.
+            let blink = sm_morph_weight_raw(job.hero_slot, select(24u, 23u, side > 0.0));
+            let wide = sm_morph_weight_raw(job.hero_slot, select(36u, 35u, side > 0.0));
+            let close = clamp(blink - 0.16 * wide, -0.16, 1.0);
+            let upper = 3.5 + 0.065 * x - 0.031 * x * x;
+            let lower = -6.46 - 0.075 * x + 0.020 * x * x;
+            let seam = -6.1 + 0.016 * x * x;
+            let margins = mix(vec2f(lower, upper), vec2f(seam), close);
+            // The sign still identifies the eye. Interpolate the height
+            // through the opening before clamping at the two banks.
+            let height = (y - margins.x) / max(0.6, margins.y - margins.x);
+            o.head_local_ao.x = side * (1.5 + clamp(height, -0.45, 1.45));
+        }
+    }
     o.uv = uv;
     o.packed_tag = packed_tag;
     o.hero_aux = hero_aux;

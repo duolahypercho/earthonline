@@ -179,7 +179,7 @@ fn fg_kelvin(kelvin: f32) -> vec3<f32> {
 // a lamp at `kelvin` as the night-adapted eye sees it (FG_NIGHT_WHITE_K white), its brightest channel 1.
 fn fg_lamp(kelvin: f32) -> vec3<f32> {
     let c = fg_kelvin(kelvin) / fg_kelvin(FG_NIGHT_WHITE_K);
-    return c / max(c.r, max(c.g, c.b));
+    return c / max(c.r, max(c.g, c.b)) * (1.0 - look.sources.x); // a lamp: out with the lights
 }
 
 // (`--steady-rooms`) A draw in [0, 1) from two whole numbers. The sine draws below turn over with the
@@ -323,7 +323,11 @@ fn rm_double_fresnel(cos_t: f32) -> f32 {
 // 4200-4800 K corporate white, 2800-3200 K warm executive suites), residential homes
 // (2300-2700 K golden lamps, 3200 K warm cream, 5500 K cool kitchens, cool-blue TV rooms),
 // tower lobbies (grand warm gold vs cool glass-tower), and retail storefronts.
+// a room's lamp: its colour, and nothing with the lights out (`lights_out`)
 fn rm_atlas_lamp_tint(seed: f32, office: f32, shop: f32, lobby: bool) -> vec3<f32> {
+    return rm_lamp_hue(seed, office, shop, lobby) * (1.0 - look.sources.x);
+}
+fn rm_lamp_hue(seed: f32, office: f32, shop: f32, lobby: bool) -> vec3<f32> {
     let roll = rm_h(seed, 54.0);
     let sub = rm_h(seed, 55.0);
 // sf:WINDOW_GLASS+
@@ -1085,7 +1089,7 @@ fn rm_atlas_room(
     }
     let rd_on = SF_ROOM_DEPTH && (skyu.flags.x & SKY_ROOM_DEPTH) != 0u && shop < 0.5 && office < 0.5;
     let lit_rooms = rd_on && SF_LIT_ROOMS && (skyu.flags.x & SKY_LIT_ROOMS) != 0u;
-    let lit_share = select(0.0, skyu.night.z, lit_rooms);
+    let lit_share = select(0.0, max(skyu.night.z, skyu.more2.z), lit_rooms);
     if (lit_rooms) {
         light_rad = mix(light_rad, lamp_tint * level_in * RD_HOME_LUX * skyu.bloom_w2.z / (lk_practical_gain() * LK_PI), lit_share);
     }
@@ -1117,6 +1121,7 @@ fn rm_atlas_room(
         // Architectural ambient bounce inside grand banking halls & illuminated display windows
         night_base = max(night_col, day_alb * 0.34 + vec3<f32>(0.08));
     }
+    light_rad = light_rad * (1.0 - look.sources.x); // every lamp of the room, whatever set it
     var radiance = night_base * light_rad;
     // Physically realistic interior cavity reflectance seen through double glazing: stays deep & dark in direct
     // sunlight so glass Fresnel sky/cloud reflections read crisply instead of blowing out to flat matte chalk.
@@ -1494,10 +1499,6 @@ fn rm_hyb_shade_point(
     return direct_rad + (albedo / LK_PI) * (sky_e + bounce_e);
 }
 
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-// (`--room-people`) the open floor a curtain wall's cell is part of (`rm_office_floor`): 1 when it is,
-// the cell's number and width, the floor's draw
-var<private> rp_strip: vec4<f32> = vec4<f32>(0.0);
 // sf:HYBRID_ROOMS+
 /// Stage 2 Tier B distortion-free 5-wall box + 3-card front-to-back parallax room
 /// sampled from the Cycles-baked dual BC7 atlas (`rm_atlas` + `rm_atlas_nrd`).
@@ -1538,9 +1539,9 @@ fn rm_hybrid_room(
     let v_room = normalize(-vec3<f32>(along, up, into));
 
     // Room theme selection (0..8 office, 8..16 SF residential, 16..18 tower lobby, 18..24 retail)
-// sf:HYBRID_ROOMS&!ROOM_PEOPLE&!WINDOW_HABITS+
+// sf:HYBRID_ROOMS&!WINDOW_HABITS+
     let lobby = is_ground && (office > 0.5 || (shop > 0.5 && H >= 2.65 && rm_h(seed, 53.0) < 0.48)) && forced_room < 0;
-// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
     // (window_identity.wgsl) a window that has an identity is what that says
     let lobby_own = is_ground && (office > 0.5 || (shop > 0.5 && H >= 2.65 && rm_h(seed, 53.0) < 0.48)) && forced_room < 0;
     let lobby = select(lobby_own, wi.kind == 3u, wi.key != 0u);
@@ -1705,53 +1706,6 @@ fn rm_hybrid_room(
     var wg_hide = 0.0;
     var wg_cov = 0.0;
 // sf:HYBRID_ROOMS+
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-    // (`--room-people`) whoever the eye's ray meets in the room, lit as its furniture is
-    // (room_people.wgsl); nobody in a shop that is shut
-    let rp_at = vec3<f32>(local.x + pad_x, local.y - floor_y, 0.0);
-    let rp_dir = vec3<f32>(along, up, into);
-    let rp_size = vec3<f32>(RW, RH, depth);
-    var rp_off = vec3<f32>(0.0); // from this room's space to its people's
-    var rp_room: RpRoom;
-    if (wi.key != 0u) {
-        rp_room = rp_behind(wi, rp_dir, distance);
-        if (RM_FURNISHED && is_res_home) { rp_room.enter.y = rp_at.y; } // (they stand on this room's floor)
-        rp_off = rp_room.enter - rp_at;
-        rp_room.lo = rp_off;
-        rp_room.hi = rp_off + rp_size;
-    } else {
-        let rp_shut = shop > 0.5 && (shop_lit == 0.0 || (rm_w5.x > 0.5 && rm_w5.z > 0.5));
-        let rp_strip_on = rp_strip.x > 0.5;
-        rp_room = RpRoom(
-            rp_at, rp_dir, rp_size, vec2<f32>(pad_x, pad_x + W),
-            bitcast<u32>(rm_step(select(rw_cell, rp_strip.w, rp_strip_on))), select(select(select(0u, 2u, office > 0.5), 1u, shop > 0.5), 3u, lobby),
-            select(select(clamp(lit_in, 0.0, 1.0), 1.0, lobby || shop_lit > 0.5), 0.0, rp_shut), select(env.x, 1.0, rp_shut),
-            distance, select(vec4<f32>(0.0), vec4<f32>(rp_strip.yz, 8.0, 0.0), rp_strip_on), vec3<f32>(0.0), rp_size,
-        );
-    }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_HABITS+
-    if (wh_s.lm > 0.0) { rp_room.lit = 1.0; }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-    var who = rp_meet(rp_room);
-    rp_shift(&who, -rp_off);
-    if (who.a > 0.0) {
-        let wp = who.p + vec3<f32>(-pad_x, floor_y, 0.0);
-        who.day = rm_hyb_shade_point(wp, who.n, v_room, who.alb, 0.85, W, H, depth, blind_drop, blind_venetian, curt_lr, has_sash, tv_in);
-        let lm = (0.28 + 0.56 * (0.5 + 0.5 * who.p.y / RH)) * (0.65 + 0.35 * max(who.n.y, 0.0)) * mix(1.0, 0.72, who.p.z / depth);
-        who.night = who.alb * (0.10 + lm * 1.45);
-        if (SF_PHOTOREAL && shop > 0.5 && !lobby) {
-            who.night = who.alb * (0.16 + lm * 1.98) * vec3<f32>(1.05, 0.98, 0.88);
-        }
-        if (RM_REAL_WIN) { who.lamp = who.alb * rw_lamp_share(who.p.z, 1.0, 0.82, shop); }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_GLASS+
-        if (rw_home) {
-            let e = rw_lamp_at(rw_l, rw_l.a, rw_l.a_down, wp, who.n) + rw_lamp_at(rw_l, rw_l.b, true, wp, who.n) + rw_corner(rw_l, wp, who.n);
-            who.night = who.alb * (e * RW_LAMP_MEAN);
-        }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-        if (RM_FURNISHED) { who.night = who.alb * fr_level; }
-    }
-// sf:HYBRID_ROOMS+
 
     for (var ci = 0; ci < 3; ci = ci + 1) {
         if (acc_a > 0.96) {
@@ -1810,11 +1764,6 @@ fn rm_hybrid_room(
 // sf:HYBRID_ROOMS+
         // (its lamps' shadows and pools are in the furniture's colour)
         if (RM_FURNISHED) { c_night = cc.rgb * fr_level + vec3<f32>(cn.a * select(fix_gain, FR_SHADE, is_res_home)); }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-        if (who.a > 0.0 && who.p.z < zc) {
-            rp_over(&who, depth, &acc_day, &acc_night, &acc_alb, &rw_alb, &acc_a);
-        }
-// sf:HYBRID_ROOMS+
         let w = (1.0 - acc_a) * ca;
         acc_day = acc_day + c_day * w;
         acc_night = acc_night + c_night * w;
@@ -1833,19 +1782,6 @@ fn rm_hybrid_room(
 // sf:HYBRID_ROOMS+
     }
 
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-    if (who.a > 0.0) {
-        rp_over(&who, depth, &acc_day, &acc_night, &acc_alb, &rw_alb, &acc_a);
-    }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_GLASS+
-    if (who.p.z < wg_lamp.z) {
-        wg_hide = wg_hide + rp_shown;
-    }
-// sf:HYBRID_ROOMS&ROOM_PEOPLE&WINDOW_HABITS+
-    if (wh_s.lm > 0.0 && rp_shown > 0.0) {
-        wh_lit = wh_lit + who.alb * (wh_screen_e(wh_s, wh_size, who.p, who.n) * rp_shown);
-    }
-// sf:HYBRID_ROOMS+
     // 5-Wall Shell sampling (skipped cleanly when foreground cards already occluded > 96%)
     var ws_rad = acc_day;
     var night_col = acc_night;
@@ -1905,9 +1841,6 @@ fn rm_hybrid_room(
             n_shell = normalize(vec3<f32>(select(tn.x, -tn.x, flip_x), tn.z, -tn.y));
             day_face = 0.95;
             fr_face = 4;
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-            shell_c = vec4<f32>(shell_c.rgb * rp_floor(vec2<f32>(px + pad_x, pz)), shell_c.a);
-// sf:HYBRID_ROOMS+
         }
         var fr_lamps = 1.0;
         if (RM_FURNISHED) {
@@ -1980,9 +1913,12 @@ fn rm_hybrid_room(
     if (wi.key != 0u) { lamp_tint = mix(vec3<f32>(1.0), fg_lamp(wh_kelvin(wi.kind, wi.lamp)), 0.88); }
 // sf:HYBRID_ROOMS+
     var lit = lit_in;
-// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
     if (wi.key != 0u && (wi.kind == 0u || wi.kind == 2u)) { lit = wi.lit; }
 // sf:HYBRID_ROOMS+
+    if (WL_ON && wl_near >= 0.0) {
+        lit = wl_near; // (`--window-rule`) over the window habits' own answer
+    }
     if (lobby) {
         lit = max(lit, select(0.88, 0.96, SF_AAA_DETAIL));
     }
@@ -1992,7 +1928,7 @@ fn rm_hybrid_room(
     }
     let rd_on = SF_ROOM_DEPTH && (skyu.flags.x & SKY_ROOM_DEPTH) != 0u && shop < 0.5 && office < 0.5;
     let lit_rooms = rd_on && SF_LIT_ROOMS && (skyu.flags.x & SKY_LIT_ROOMS) != 0u;
-    let lit_share = select(0.0, skyu.night.z, lit_rooms);
+    let lit_share = select(0.0, max(skyu.night.z, skyu.more2.z), lit_rooms);
     if (lit_rooms) {
         light_rad = mix(light_rad, lamp_tint * level_in * RD_HOME_LUX * skyu.bloom_w2.z / (lk_practical_gain() * LK_PI), lit_share);
     }
@@ -2034,6 +1970,7 @@ fn rm_hybrid_room(
     if (SF_AAA_DETAIL && (lobby || (shop > 0.5 && !use_shop_light))) {
         night_base = max(night_col, day_alb * 0.34 + vec3<f32>(0.08));
     }
+    light_rad = light_rad * (1.0 - look.sources.x); // every lamp of the room, whatever set it
     var radiance = night_base * light_rad;
     var day_room = (day_alb * 0.56 + lamp_tint * day_self * 0.38) * RM_DAY_DEPTH;
 
@@ -2551,20 +2488,19 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
         let floor_lit_a = rm_ss(floor_phase_a - 0.05, floor_phase_a + 0.05, floor_share_a);
         let zone_m_a = mix(7.2, 21.6, rm_h(fract(face + storey * 0.173), 61.0));
         let zi_a = floor((zone_a + rm_h(face, 62.0) * 30.0) / zone_m_a);
-        let on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
+        var on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
+        if (WL_ON && wl_near >= 0.0) {
+            on_a = max(wl_near, OF_EGRESS * 1.4);
+        }
         let level_a = mix(0.65, 1.05, rm_h(fract(face * 3.71 + storey * 0.6180339 + zi_a * 0.4142136), 65.0));
         let is_lobby_a = rm_pane_h < 4.5 && size.y >= 2.4;
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
         wg_zone_seed = fract(face * 7.13 + storey * 0.6180339 + zi_a * 0.4142136);
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-        rp_strip = vec4<f32>(anchored.x, cell_i, cell_w, fract(face * 3.17 + storey * 0.6180339));
 // sf:HYBRID_ROOMS+
         rw_strip = select(anchored.x, 1.0, tw.found);
         var ho = rm_hybrid_room(vec2<f32>(cell_x, max(y0 - sill, 0.0)), vec2<f32>(cell_w, max(ceil_h - sill, 1.5)), dir, cseed, 0.0, 1.0, is_lobby_a, distance, on_a, level_a, env, work, -1.0, vec3<f32>(0.0), -1i);
 // sf:HYBRID_ROOMS&WINDOW_GLASS+
         wg_zone_seed = -1.0;
-// sf:HYBRID_ROOMS&ROOM_PEOPLE+
-        rp_strip = vec4<f32>(0.0);
 // sf:HYBRID_ROOMS+
         rw_strip = 0.0;
         let frame_col_a = mix(vec3<f32>(0.08, 0.085, 0.09), vec3<f32>(0.05, 0.06, 0.07), spandrel / max(frame_cov, 1e-3));
@@ -2586,7 +2522,10 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
         let floor_lit_a = rm_ss(floor_phase_a - 0.05, floor_phase_a + 0.05, floor_share_a);
         let zone_m_a = mix(7.2, 21.6, rm_h(fract(face + storey * 0.173), 61.0));
         let zi_a = floor((zone_a + rm_h(face, 62.0) * 30.0) / zone_m_a);
-        let on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
+        var on_a = max(rm_of_zone(face, storey, zi_a, floor_lit_a), OF_EGRESS * 1.4);
+        if (WL_ON && wl_near >= 0.0) {
+            on_a = max(wl_near, OF_EGRESS * 1.4);
+        }
         let level_a = mix(0.65, 1.05, rm_h(fract(face * 3.71 + storey * 0.6180339 + zi_a * 0.4142136), 65.0));
         let is_lobby_a = rm_pane_h < 4.5 && size.y >= 2.4;
         var ao = rm_atlas_room(vec2<f32>(cell_x, max(y0 - sill, 0.0)), vec2<f32>(cell_w, max(ceil_h - sill, 1.5)), dir, cseed, 0.0, 1.0, is_lobby_a, distance, on_a, level_a, env, work, -1.0, vec3<f32>(0.0));
@@ -2644,7 +2583,10 @@ fn rm_office_floor(pos: vec3<f32>, tangent: vec3<f32>, dir: vec3<f32>, local: ve
     let zq = (p.x + rm_h(face, 62.0) * 30.0) / zone_m;
     let zi = floor(zq);
     let zf = zq - zi;
-    let on = rm_of_zone(face, storey, zi, floor_lit);
+    var on = rm_of_zone(face, storey, zi, floor_lit);
+    if (WL_ON && wl_near >= 0.0) {
+        on = wl_near; // (`--window-rule`)
+    }
     let spill = max(rm_of_zone(face, storey, zi - 1.0, floor_lit) * exp(-zf * zone_m / OF_SPILL_M), rm_of_zone(face, storey, zi + 1.0, floor_lit) * exp(-(1.0 - zf) * zone_m / OF_SPILL_M)) * 0.4;
     let light = max(max(on, spill), OF_EGRESS);
     let zs = fract(face * 3.71 + storey * 0.6180339 + zi * 0.4142136);
@@ -2882,6 +2824,9 @@ fn rm_room(local_in: vec2<f32>, size: vec2<f32>, dir: vec3<f32>, seed_kind: vec4
         let zk = fract(floor_phase + rm_office_zone.x);
         let zone_share = floor_share * 0.7 / 0.93;
         lit = rm_ss(zk - band / 2.0, zk + band / 2.0, zone_share) * step(rm_h(seed, 42.0), 0.93);
+    }
+    if (WL_ON && wl_near >= 0.0) {
+        lit = wl_near; // (`--window-rule`)
     }
     // (`--look cinematic`, stage L2: work z the screens' share, w the clock; rooms.rs `drive_look`)
     let cine = SF_CINEMATIC && work.z > 0.0;
@@ -3124,7 +3069,7 @@ fn rm_room(local_in: vec2<f32>, size: vec2<f32>, dir: vec3<f32>, seed_kind: vec4
         flicker = 0.7 + 0.3 * sin(ph * 2.3) * sin(ph * 0.71 + 1.3);
         screen_color = mix(RM_SCREEN, mix(vec3<f32>(0.55, 0.75, 1.0), vec3<f32>(1.0, 0.8, 0.62), 0.5 + 0.5 * sin(ph * 0.37)), 0.45);
     }
-    lamp_color = mix(lamp_color, screen_color, tv * 0.85);
+    lamp_color = mix(lamp_color, screen_color * (1.0 - look.sources.x), tv * 0.85);
     glow = glow * (1.0 - tv) + screen * tv * 2.4 * flicker;
     if (cine) {
         illum = mix(illum, illum * flicker, tv);
@@ -3155,7 +3100,7 @@ fn rm_room(local_in: vec2<f32>, size: vec2<f32>, dir: vec3<f32>, seed_kind: vec4
     // (`--lit-rooms`) the night rig's share: the lamps' units per lux are the night
     // rig's (a day sky in them would be hundreds of times too bright), so the
     // photometric room comes in as the night does (`nightness`), the old level by day.
-    let lit_share = select(0.0, skyu.night.z, lit_rooms);
+    let lit_share = select(0.0, max(skyu.night.z, skyu.more2.z), lit_rooms);
     if (lit_rooms) {
         // (`--lit-rooms`) a home's lamp on the street lamps' photometric scale: a white
         // surface where `illum` is 1 (1.5 m from the lamp) at RD_HOME_LUX, in the lamps'
@@ -3321,7 +3266,7 @@ fn rm_room(local_in: vec2<f32>, size: vec2<f32>, dir: vec3<f32>, seed_kind: vec4
 fn rm_shop_light(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return vec4<f32>(0.0);
     }
     let vx = dot(rel, skyu.cam_right.xyz);
@@ -3381,15 +3326,6 @@ fn rm_shop_pane(f: SrFront, pos: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, distan
     let ro = vec3<f32>(clamp(f.x, 0.0, w), clamp(pos.y - f.floor, 0.0, r.size.y), max(f.z, 0.0));
     // (`--room-depth`) the lit surfaces at the street's exposure (`RD_SHOP_SURFACE`)
     sr_surface = select(1.0, RD_SHOP_SURFACE, SF_ROOM_DEPTH && (skyu.flags.x & SKY_ROOM_DEPTH) != 0u);
-    // sf:SHOP_PATRONS+
-    // (`--shop-patrons`) the people by the hour: the world clock for their sway and stroll,
-    // the shops' evening occupancy and the windows' dusk it acts by (none by day), the local
-    // hour (the cinematic look's clock, work.w; none without it: every trade open)
-    sr_anim_time = skyu.wet.w;
-    sr_shop_occ = look.rooms_env.z;
-    sr_shop_dusk = look.rooms_env.x;
-    sr_shop_hour = select(-1.0, work.w / 3600.0, work.w > 0.0);
-    // sf:end
     sr_mirrors = OP_DETAIL && !r.vacant && (r.fit == 3u || r.fit == 4u || r.fit == 9u);
     var room = sr_room(ro, vec3<f32>(dir.x, dir.y, into), r, work.y, distance);
     if (sr_mirrors && sr_share > 0.) {
@@ -3410,12 +3346,6 @@ fn rm_shop_pane(f: SrFront, pos: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, distan
         room.night = mix(room.night, sr_return.night * silver, share);
     }
     sr_mirrors = false;
-    // sf:SHOP_PATRONS+
-    sr_anim_time = 0.0;
-    sr_shop_occ = -1.0;
-    sr_shop_dusk = 1.0;
-    sr_shop_hour = -1.0;
-    // sf:end
     sr_surface = 1.0;
     // (seen as the eye adapted to this window sees it: `sr_adapt`)
     let light = select(vec3<f32>(0.0), rm_shop_override.rgb, rm_shop_override.w > 0.0) * sr_adapt(f.lum);
@@ -3680,7 +3610,15 @@ fn rm_blender_pane(
     let floor_lit = rm_ss(floor_phase - band, floor_phase + band, floor_share);
     let zone = floor(ix / mix(3.0, 6.0, rm_h(fract(b_seed + iy * 0.173), 61.0)));
     let zone_lit = rm_ss(rm_h(fract(b_seed * 7.13 + iy * 0.6180339 + zone * 0.4142136), 63.0) - 0.05, rm_h(fract(b_seed * 7.13 + iy * 0.6180339 + zone * 0.4142136), 63.0) + 0.05, floor_lit * 0.85 + 0.06);
-    let lit = mix(lit_home, max(zone_lit * step(rm_h(seed, 42.0), 0.90), 0.04), office);
+    var lit = mix(lit_home, max(zone_lit * step(rm_h(seed, 42.0), 0.90), 0.04), office);
+    var wl: WlWin;
+    let wl_take = WL_ON && env.x > 0.0 && !is_shop;
+    wl_near = -1.0;
+    if (wl_take) {
+        wl = wl_window(group, n, pos, fract(pos.y / WL_STOREY_M), is_office, env, work);
+        lit = wl.on;
+        wl_near = wl.on;
+    }
     let level = mix(mix(0.45, 1.25, rm_h(seed, 3.0)), mix(0.55, 1.05, rm_h(seed, 3.0)), office);
 
     rm_run_seed = -1.0;
@@ -3726,6 +3664,16 @@ fn rm_blender_pane(
     out = rm_atlas_room(room_local, size, dir, seed, shop, office, is_ground && (is_shop || (is_office && bldg_h >= 16.0)), distance, lit, level, env, work, -1.0, vec3<f32>(0.0));
 // sf:end
     rm_soft_frame = false;
+    wl_near = -1.0;
+    if (wl_take) {
+        out.night = mix(wl_near_night(out.night, wl), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, distance * work.y));
+        if (h_above < 4.5) {
+            out.night = out.night * WL_LOBBY;
+        }
+    }
+    if (SI_ON && env.x > 0.0 && is_shop) {
+        out.night = si_shade(out.night, group, n, pos, clamp(local.y / max(size.y, 0.3), 0.0, 1.0));
+    }
     if (SF_AAA_DETAIL) {
         out.day = vec4<f32>(out.day.xyz * mix(0.48, 1.0, rm_reveal_sun), out.day.w);
     }
@@ -3848,9 +3796,9 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
         let core = exp(-rad * rad * 2.8);
         let warm_glass = mix(vec3<f32>(1.0, 0.54, 0.16), vec3<f32>(1.0, 0.88, 0.58), core);
         let dusk = env.x;
-        let lantern_on = select(0.0, 1.0, rm_h(seed, 91.0) < 0.86);
+        let lantern_on = select(0.0, 1.0, select(rm_h(seed, 91.0) < 0.86, wl_h(group, 0, 920u) < 0.34, PL_ON));
         lo.day = vec4<f32>(mix(vec3<f32>(0.18, 0.16, 0.13), warm_glass * 0.45, dusk * lantern_on), 0.92);
-        lo.night = warm_glass * (0.45 + 1.45 * core) * dusk * lantern_on * lk_practical_gain() * 1.4;
+        lo.night = warm_glass * (0.45 + 1.45 * core) * dusk * lantern_on * lk_practical_gain() * 1.4 * (1.0 - look.sources.x);
 // sf:WINDOW_SUNLIGHT+
         if (SF_WINDOW_SUNLIGHT && rm_ws_active) {
             rm_ws_day_rad = (lo.day.rgb / LK_PI) * rm_ws_sky_irr * 0.55;
@@ -3918,14 +3866,28 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
     // (`--office-floors`) the open-plan storey behind the whole facade, with its own
     // mullions and spandrels (so `--facade-glass`'s frame below is not laid over it again)
     let office_floor = SF_OFFICE_FLOORS && (skyu.flags.x & SKY_OFFICE_FLOORS) != 0u && office * (1.0 - shop) > 0.5 && !trade;
-// sf:HYBRID_ROOMS&ROOM_PEOPLE|HYBRID_ROOMS&WINDOW_HABITS+
-    // (`--room-people`, `--window-habits`) what this window is at every distance; the near room asks the same
+// sf:HYBRID_ROOMS&WINDOW_HABITS+
+    // (`--window-habits`) what this window is at every distance; the near room asks the same
     let wi_light = select(0.0, sign(rm_shop_override.w), abs(rm_shop_override.w) < 1.5);
     wi = wi_painted(pane, pos, ng, kind, group, fa_ages[group].z, front, vec4<f32>(rm_shop_override.rgb, wi_light));
 // sf:end
+    // (`--window-rule`) by night a home's or an office's window takes the rule's answer
+    wl_near = -1.0;
+    var wl: WlWin;
+    let wl_take = WL_ON && env.x > 0.0 && kind != 2u && shop < 0.5;
+    var wl_env = env;
+    var wl_work = work;
+    if (wl_take) {
+        let mid = corner + tangent * (0.5 * size.x) + vec3<f32>(0.0, 0.5 * size.y, 0.0);
+        wl = wl_window(group, n, mid, clamp(local.y / max(size.y, 0.3), 0.0, 1.0), office > 0.5, env, work);
+        wl_near = wl.on;
+        // every lamp the room might have is on; the rule below says which show
+        wl_env.y = 1.0;
+        wl_work.x = 0.7;
+    }
     if (office_floor) {
         let anchored = vec2<f32>(select(0.0, 1.0, RM_FRAMES && qw >= 127.0 && !tw.found), select(0.0, 1.0, RM_FRAMES && abs(nwq) >= 127.0 && !tw.found));
-        r = rm_office_floor(pos, tangent, dir, local, size, anchored, plane_hash, distance, env, work);
+        r = rm_office_floor(pos, tangent, dir, local, size, anchored, plane_hash, distance, wl_env, wl_work);
     } else if (trade) {
 // sf:HYBRID_ROOMS+
         if (rm_hybrid_active() && !(OP_DETAIL && !front.vacant && (front.fit == 3u || front.fit == 4u || front.fit == 9u))) {
@@ -3938,9 +3900,19 @@ fn rm_kit_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, cam: vec3<f32>, k
         r = rm_shop_pane(front, pos, n, dir, distance, work);
 // sf:end
     } else {
-        r = rm_room(local, size, dir, vec4<f32>(seed, shop, office, distance), vec2<f32>(shop_key, pane_bottom), env, work, true, true);
+        r = rm_room(local, size, dir, vec4<f32>(seed, shop, office, distance), vec2<f32>(shop_key, pane_bottom), wl_env, wl_work, true, true);
     }
     rm_shop_override = vec4<f32>(0.0);
+    wl_near = -1.0;
+    if (wl_take) {
+        r.night = mix(wl_near_night(r.night, wl), wl_plain(wl, env.x), smoothstep(WL_ROOM_GONE.x, WL_ROOM_GONE.y, pix));
+        if (rm_pane_h < 4.5) {
+            r.night = r.night * WL_LOBBY;
+        }
+    }
+    if (SI_ON && env.x > 0.0 && (kind == 2u || shop > 0.5)) {
+        r.night = si_shade(r.night, group, n, pos, clamp(local.y / max(size.y, 0.3), 0.0, 1.0));
+    }
     if (fg && fg_block > 0.0 && !office_floor) {
         // (`--facade-glass`) the mullions and the spandrels' opaque panels behind the glass
         r.night = r.night * (1.0 - fg_block);
@@ -4093,7 +4065,16 @@ fn rm_pane_normal(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>) -> vec3<f32> {
     // stands in, most glass in the city is not new)
     wg_dirt = wg_film(dot(pos, tangent), pos.y, q * 0.5 + 0.5, cs, h1, 0.35 + 0.5 * h5, fp) * RW_FILM;
 // sf:end
-    return normalize(n + tangent * d.x + vec3<f32>(0.0, d.y, 0.0));
+    var slope = d;
+    if (GW_ON) {
+        // (`--wavy-glass`) drawn glass is not optically flat: each pane tilted a little on its own and
+        // bent over its height and width, so a house opposite breaks from pane to pane (0.1 to 0.4
+        // degrees over a pane; INFERRED within that from old sash windows).
+        let tilt = (vec2<f32>(h1, h2) - 0.5) * (2.0 * GW_TILT);
+        let bend = vec2<f32>(sin(q.y * 2.3 + h3 * 6.28), sin(q.x * 1.9 + h4 * 6.28)) * GW_BEND;
+        slope = d + (tilt + bend + q * ((h5 - 0.3) * GW_BEND)) * keep;
+    }
+    return normalize(n + tangent * slope.x + vec3<f32>(0.0, slope.y, 0.0));
 }
 
 // (`--facade-glass`) architectural glazing on Blender-built buildings (kind 4):
@@ -4695,4 +4676,1464 @@ fn wd_pane(pane: vec4<f32>, pos: vec3<f32>, ng: vec3<f32>, np: vec3<f32>, v: vec
         }
     }
     return vec2<f32>(sun, room);
+}
+
+// ---- (`--window-rule`, far_wear.rs) one rule for a lit window at every distance ----
+// Each building, storey and 3.6 m stretch of wall has one answer: whether it is
+// lit at this hour, how brightly, in what lamp's light and how far its blind is
+// down. The near and mid kit panes (`rm_kit_pane`), the modelled buildings'
+// (`rm_blender_pane`), the far cells and districts (hlod_draw.wgsl) and the far
+// box (far_box.wgsl) all ask it, keyed on the world, so a window does not change
+// as the camera moves in. Offices go by the floor (full, a few runs, or dark),
+// homes by the room, and many buildings light a stair or core column. The hour
+// is the drives' (`env.y` homes, `work.x` offices). INFERRED shares, from night
+// and dusk photographs of the city.
+const WL_ON: bool = false;
+// The one overall level of the rule's lit windows (LIGHT's to set).
+const WL_LEVEL: f32 = 2.2;
+// The share of windows lit soon after sunset on a working day, counted by eye on two photographs
+// (Highsmith's dusk view of the Financial District, about 40 % with most storeys partly lit; the
+// Twin Peaks telephoto of 1 December 2023 at 18:26, office towers about 55-70 %, apartment
+// towers 30-40 %). INFERRED from them.
+const WL_OFFICE_LIT: f32 = 1.0; // scales the offices' floor states (their mean is about 0.57 at 1)
+const WL_HOME_LIT: f32 = 0.33;
+// a ground floor's lobby light against an upper floor's (its own lamps are set bright).
+const WL_LOBBY: f32 = 0.45;
+// a kit pane's light passes its glass (draw.wgsl) where a far cell's does not: made up here.
+const WL_PANE_LOSS: f32 = 1.3;
+const WL_STOREY_M: f32 = 3.6;
+const WL_BAY_M: f32 = 3.6;
+const WL_BLIND_SHARE: f32 = 0.45;
+const WL_BLIND_PASS: f32 = 0.32; // the light a drawn blind lets through
+// how much a near room gives up its own lamp colour for the rule's.
+const WL_NEAR_TINT: f32 = 0.7;
+// the rule's answer for the near room being shaded: -1 none, else lit or not.
+var<private> wl_near: f32 = -1.0;
+
+struct WlWin {
+    on: f32,
+    // the lamp's colour times its level, and through the blind where it is down
+    light: vec3<f32>,
+}
+
+fn wl_u(x: u32) -> u32 {
+    let s = x * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+
+fn wl_h(a: u32, b: i32, c: u32) -> f32 {
+    return f32(wl_u(a ^ wl_u(bitcast<u32>(b) ^ wl_u(c))) >> 8u) / 16777216.0;
+}
+
+fn wl_face(n: vec3<f32>) -> u32 {
+    return u32(i32(floor(atan2(n.z, n.x) * 1.27323954 + 0.5)) & 7);
+}
+
+fn wl_along(pos: vec3<f32>, n: vec3<f32>) -> f32 {
+    return dot(pos.xz, normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0)));
+}
+
+// a storey's share of rooms lit: an office floor is full, part or dark.
+fn wl_floor_share(group: u32, fl: i32, office: bool, env: vec4<f32>, work: vec4<f32>) -> f32 {
+    if (OW_ON) {
+        // (the far mean's `* 0.88` for offices taken back)
+        return ow_floor_share(group, fl, office, work.w / 3600.0) / select(1.0, 0.88, office);
+    }
+    let hb = wl_h(group, 0, 301u);
+    // the drives fade both shares with the dusk: the hour's own part, against the early evening's
+    let dusk = max(env.x, 0.2);
+    if (HE_ON && !office) {
+        // (`--home-evenings`) the mean of `wl_window_of`'s rooms: 55 % living rooms and
+        // kitchens at 0.85, 45 % bedrooms at 0.2, of the homes with someone up
+        return clamp(env.y / dusk / 0.74, 0.0, 1.0) * 0.56;
+    }
+    if (!office) {
+        let hour = clamp(env.y / dusk / 0.55, 0.0, 1.4);
+        return clamp(WL_HOME_LIT * hour * (0.55 + 0.9 * hb), 0.0, 0.7);
+    }
+    if (NO_ON) {
+        // (`--night-occupancy`) lit by the hour. COUNTED by hand, windows lit of windows seen:
+        // Fri 1 Dec 2023 18:26 from Twin Peaks (CRITIC/photos/10-pyramid-dusk-2) a dark office
+        // tower 121 of 288, a beige midrise 28 of 132; Sun 7 Feb 2016 18:21 (night reference A3)
+        // one office slab 5 floors of 12; Wed 18 Jan 2023 20:42 (reference D2) one tower 22 of 51.
+        // So: 0.40 soon after sunset on a weekday, 0.26 at 20:00, 0.11 at midnight (midnight is
+        // INFERRED: no count). `s` is the drives' office share (0.55, 0.32, 0.12 at those
+        // hours). No holiday floor: December's lights are crowns and outlines, not whole floors.
+        let s = work.x / dusk;
+        let busy = 0.4 + 1.2 * hb;
+        let pf = clamp(0.75 * s * busy, 0.0, 0.75);
+        let pp = pf + clamp(0.6 * s * busy, 0.0, 0.3);
+        let own = wl_h(group, fl, 312u) < 0.25;
+        let h = wl_h(group, select((fl + i32(hb * 2.0)) >> 1u, fl + 4096, own), 302u);
+        let storey = select(select(select(0.012, 0.11, h < pp + 0.15), 0.34, h < pp), 0.85, h < pf);
+        return mix(storey, 0.85 * pf + 0.34 * (pp - pf) + 0.03, 0.15);
+    }
+    // a working day: most floors are lit soon after sunset and go out through the evening
+    var hour = clamp(work.x / dusk / 0.25, 0.0, 1.0) * WL_OFFICE_LIT;
+    if (CL_ON && CL_HOLIDAY) {
+        // (`--city-lights`) on a December evening the towers are the brightest thing from Twin Peaks
+        hour = max(hour, 0.75 * WL_OFFICE_LIT);
+    }
+    let full = clamp(0.48 * hour * (0.55 + 0.9 * hb), 0.03, 0.85);
+    let part = clamp(full + 0.30 * min(hour, 1.0), 0.0, 0.93);
+    // a tenant takes a floor or two: the state goes by pairs of floors, a quarter of them by the floor
+    let own = wl_h(group, fl, 312u) < 0.25;
+    let h = wl_h(group, select((fl + i32(hb * 2.0)) >> 1u, fl + 4096, own), 302u);
+    let storey = select(select(0.04, 0.50, h < part), 1.0, h < full);
+    if (CL_ON) {
+        // (`--city-lights`) whole dark and whole lit floors drew a tower as bars: each floor
+        // leans toward the building's usual share (the mean of the three states)
+        return mix(storey, full + 0.5 * (part - full) + 0.04 * (1.0 - part), 0.3);
+    }
+    return storey;
+}
+
+fn wl_tint(h: f32, office: bool) -> vec3<f32> {
+    if (office) {
+        // 3000 to 4500 K, mostly neutral
+        if (h < 0.34) { return vec3<f32>(1.0, 0.70, 0.43); }
+        if (h < 0.80) { return vec3<f32>(1.0, 0.79, 0.57); }
+        return vec3<f32>(1.0, 0.88, 0.75);
+    }
+    // 2300 to 4000 K, mostly warm; one in twenty a screen's blue
+    if (h < 0.35) { return vec3<f32>(1.0, 0.54, 0.22); }
+    if (h < 0.83) { return vec3<f32>(1.0, 0.66, 0.37); }
+    if (h < 0.95) { return vec3<f32>(1.0, 0.82, 0.62); }
+    return vec3<f32>(0.50, 0.66, 1.0);
+}
+
+// (`--night-colors`, natural_sky.rs) A lamp type for the building, another for one tenant floor in
+// four and for one run in eight. Linear colours at one luminance, so no window is brighter for its
+// colour. Offices: cool fluorescent 4000-4100 K with its green cast (above the blackbody locus),
+// 4000 K, 3500 K, 2800 K, 5000-6500 K LED and a few old greenish-yellow tubes; homes 2200-3000 K,
+// a few cool LED and a television's blue. The shares are INFERRED (work/RESEARCH/night-colors.md
+// was not written when these were set); what a fluorescent tube looks like to a camera balanced
+// for warm light is by eye.
+fn nc_type(h: f32, office: bool) -> vec3<f32> {
+    var c: vec3<f32>;
+    if (office) {
+        // 4100 K at Duv +0.0075 as a camera balanced at 4000 K sees it (computed: Planckian locus,
+        // Bradford adaptation)
+        if (h < 0.22) { c = vec3<f32>(0.87, 1.0, 0.83); }
+        else if (h < 0.46) { c = vec3<f32>(1.0, 0.90, 0.76); }
+        else if (h < 0.64) { c = vec3<f32>(1.0, 0.76, 0.52); }
+        else if (h < 0.80) { c = vec3<f32>(1.0, 0.60, 0.28); }
+        else if (h < 0.97) { c = vec3<f32>(0.74, 0.87, 1.0); }
+        else { c = vec3<f32>(0.90, 1.0, 0.36); }
+    } else {
+        if (h < 0.30) { c = vec3<f32>(1.0, 0.45, 0.13); }
+        else if (h < 0.68) { c = vec3<f32>(1.0, 0.60, 0.28); }
+        else if (h < 0.84) { c = vec3<f32>(1.0, 0.78, 0.55); }
+        else if (h < 0.93) { c = vec3<f32>(0.78, 0.89, 1.0); }
+        else { c = vec3<f32>(0.36, 0.50, 1.0); }
+    }
+    return c / dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn nc_tint(group: u32, fl: i32, run: i32, office: bool) -> vec3<f32> {
+    // homes choose by the flat (a run), offices by the building and the tenant's pair of floors
+    var h = wl_h(group, 0, 401u);
+    // a building of old fluorescents has them on a tenant's floors, not on all: a third at most,
+    // unless one tenant holds it (one office building in six)
+    if (office && h < 0.22 && wl_h(group, 0, 409u) > 0.16 && wl_h(group, fl >> 1u, 410u) > 0.3) {
+        h = 0.22 + 0.58 * wl_h(group, 0, 411u);
+    }
+    if (!office) {
+        h = wl_h(group, run, 402u);
+    } else if (wl_h(group, fl >> 1u, 403u) < 0.25) {
+        h = wl_h(group, fl >> 1u, 404u);
+    }
+    if (office && wl_h(group, run, 405u) < 0.12) {
+        h = wl_h(group, run, 406u);
+    }
+    return nc_type(h, office);
+}
+
+// a building's own level: one in eight nearly dark, the rest a stop and a half apart.
+fn nc_level(group: u32) -> f32 {
+    if (OW_ON) {
+        return 1.0; // one share for every building: no tower's own dimming the CPU cannot see
+    }
+    let h = wl_h(group, 0, 407u);
+    let level = select(exp2(mix(-0.9, 0.6, wl_h(group, 0, 408u))), 0.3, h < 0.125);
+    if (CL_ON) {
+        // one tower in five nearly dark, the rest a little up (the mean kept)
+        return level * select(1.17, 0.3, wl_h(group, 0, 630u) < 0.2);
+    }
+    return level;
+}
+
+// (`--city-lights`) a building's lamp: its main type (four windows in five) or its second.
+// Whole towers read gold, teal, white or violet-grey (as the Twin Peaks photographs show).
+fn cl_type(h: f32, office: bool) -> vec3<f32> {
+    var c: vec3<f32>;
+    if (!office) {
+        c = select(vec3<f32>(1.0, 0.56, 0.24), vec3<f32>(1.0, 0.72, 0.44), h > 0.6);
+    } else if (h < 0.40) { c = vec3<f32>(1.0, 0.70, 0.32); } // gold
+    else if (h < 0.45) { c = vec3<f32>(0.66, 1.0, 0.92); } // teal, one building in twenty
+    else if (h < 0.72) { c = vec3<f32>(1.0, 0.94, 0.84); } // white
+    else if (h < 0.86) { c = vec3<f32>(0.70, 0.83, 1.0); } // cool
+    else { c = vec3<f32>(0.86, 0.80, 1.0); } // violet-grey
+    return c / dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn cl_lamp(group: u32, gf: u32, run: i32, office: bool) -> vec3<f32> {
+    let second = wl_h(gf, run, 413u) > 0.8;
+    return cl_type(wl_h(group, 0, select(401u, 412u, second)), office);
+}
+
+// an accent's colour: mostly blue, then cyan, the rest red, orange, purple, pink, green
+fn cl_accent(v: f32) -> vec3<f32> {
+    if (v < 0.60) { return vec3<f32>(0.03, 0.12, 1.0); }
+    if (v < 0.75) { return vec3<f32>(0.02, 0.85, 0.9); }
+    if (v < 0.82) { return vec3<f32>(1.0, 0.03, 0.02); }
+    if (v < 0.87) { return vec3<f32>(1.0, 0.33, 0.02); }
+    if (v < 0.92) { return vec3<f32>(0.35, 0.05, 1.0); }
+    if (v < 0.96) { return vec3<f32>(1.0, 0.08, 0.4); }
+    return vec3<f32>(0.04, 1.0, 0.2);
+}
+
+// (`--night-tenants`) a lamp's colour at `k` kelvin as a camera balanced to 4000 K takes it,
+// at unit luminance (black-body ratios, through 2700, 3500, 4000 and 5000 K).
+fn nt_kelvin(k: f32) -> vec3<f32> {
+    var c = mix(vec3<f32>(1.34, 0.93, 0.50), vec3<f32>(1.11, 0.99, 0.80), clamp((k - 2700.0) / 800.0, 0.0, 1.0));
+    c = mix(c, vec3<f32>(1.0, 1.0, 1.0), clamp((k - 3500.0) / 500.0, 0.0, 1.0));
+    c = mix(c, vec3<f32>(0.87, 1.02, 1.24), clamp((k - 4000.0) / 1000.0, 0.0, 1.0));
+    return c / dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// (`--night-tenants`) the colour and level of the tenant on floor `fl`: one to three floors a
+// tenant, offices 2700 to 5000 K round the building's own, homes 2700 to 3200 K. Of office
+// tenants one in seven has gone home (its corridor lamps left), one in seven is at full work or
+// being cleaned (all INFERRED from how such floors read in night photographs).
+fn nt_tenant(group: u32, fl: i32, office: bool) -> vec3<f32> {
+    if (!office) {
+        return nt_kelvin(2700.0 + 500.0 * wl_h(group, fl, 706u));
+    }
+    let size = 1 + i32(wl_h(group, 1, 701u) * 2.99);
+    let tenant = (fl + i32(wl_h(group, 0, 702u) * 3.0)) / size;
+    if (OW_ON) {
+        // (`--one-window-rule`) warm (about 2800 K), neutral (4000 K) or cool (6000 K) lamps: a
+        // tower has its own (45, 30, 25 %), and two tenants in five fit their own. One balance
+        // round a 4000 K mean drew most far towers one grey white (INFERRED shares and colours).
+        var roll = wl_h(group, 0, 703u);
+        if (wl_h(group, tenant, 704u) < 0.4) {
+            roll = wl_h(group, tenant, 708u);
+        }
+        var c = vec3<f32>(1.0, 0.62, 0.30);
+        if (roll > 0.75) {
+            c = vec3<f32>(0.62, 0.82, 1.0);
+        } else if (roll > 0.45) {
+            c = vec3<f32>(1.0, 0.93, 0.82);
+        }
+        return c / dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)) * (0.75 + 0.5 * wl_h(group, tenant, 707u));
+    }
+    let k = clamp(2900.0 + 1700.0 * wl_h(group, 0, 703u) + 1800.0 * (wl_h(group, tenant, 704u) - 0.5), 2700.0, 5000.0);
+    let r = wl_h(group, tenant, 705u);
+    var level = 0.7 + 0.6 * wl_h(group, tenant, 707u);
+    if (r < 0.14) {
+        level = 0.14;
+    } else if (r > 0.86) {
+        level = 1.45;
+    }
+    return nt_kelvin(k) * level;
+}
+
+// (`--night-tenants`) half the office windows keep a blind drawn part way, which passes about
+// 0.4 of the light (both INFERRED); the gain keeps a wall's mean.
+fn nt_blind(gf: u32, key: i32, up: f32) -> f32 {
+    let drop = select(0.0, 0.2 + 0.6 * wl_h(gf, key, 709u), wl_h(gf, key, 708u) < 0.5);
+    return select(1.0, 0.4, up > 1.0 - drop) * 1.18;
+}
+
+// a storey's mean light in the building's own colour, at the light it had.
+fn nc_mean(mean: vec3<f32>, group: u32, fl: i32, office: bool) -> vec3<f32> {
+    if (!(skyu.fog2.z > 0.0)) {
+        return mean;
+    }
+    let lum = vec3<f32>(0.2126, 0.7152, 0.0722);
+    if (NT_ON) {
+        return nt_tenant(group, fl, office) * (dot(mean, lum) * nc_level(group));
+    }
+    if (CL_ON) {
+        // the windows' own average: the same mean light and tint a near tower shows
+        let tint = mix(cl_type(wl_h(group, 0, 401u), office), cl_type(wl_h(group, 0, 412u), office), 0.2);
+        return tint * (dot(mean, lum) * nc_level(group));
+    }
+    return nc_tint(group, fl, fl * 613, office) * (dot(mean, lum) * nc_level(group));
+}
+
+// (`--city-lights`) a building's own front: bay pitch and storey (m), the pier's share of a
+// bay, and whether it is one of the few glazed in ribbons. A model that has its facade's data
+// passes it (landmarks_surface.wgsl `lm_rule_light`); the rest draw by building (INFERRED
+// from the night photographs: fine separate points, each tower its own rhythm).
+struct WlFace {
+    bay: f32,
+    storey: f32,
+    pier: f32,
+    ribbon: bool,
+}
+
+fn wl_front(group: u32) -> WlFace {
+    if (!CL_ON) {
+        return WlFace(WL_BAY_M, WL_STOREY_M, 0.0, false);
+    }
+    let ribbon = wl_h(group, 0, 620u) < 0.15;
+    let pier = select(mix(0.28, 0.52, wl_h(group, 0, 623u)), 0.04, ribbon);
+    return WlFace(mix(1.8, 3.2, wl_h(group, 0, 621u)), WL_STOREY_M, pier, ribbon);
+}
+
+// the window of the wall at `pos` facing `n`; `up` its height up the pane or storey (0..1).
+fn wl_window(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool, env: vec4<f32>, work: vec4<f32>) -> WlWin {
+    return wl_window_of(group, n, pos, up, office, env, work, wl_front(group));
+}
+
+fn wl_window_of(group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32, office: bool, env: vec4<f32>, work: vec4<f32>, front: WlFace) -> WlWin {
+    let gf = group ^ (wl_face(n) << 24u);
+    let fl = i32(floor(pos.y / front.storey));
+    let bay = i32(floor(wl_along(pos, n) / front.bay));
+    let key = fl * 977 + bay;
+    var w: WlWin;
+    let share = wl_floor_share(group, fl, office, env, work);
+    // an office's tenant lights a run of bays together; a home, one room.
+    let run = select(key, fl * 613 + (bay >> 2u), office);
+    var on = step(wl_h(gf, run, 303u), share);
+    if (office && on > 0.5 && share < 0.99) {
+        on = step(wl_h(gf, key, 304u), 0.88);
+    }
+    var level = exp2(mix(-2.2, 0.35, wl_h(gf, key, 305u)));
+    if (office) {
+        level = exp2(mix(-1.3, 0.2, wl_h(gf, run, 306u))) * mix(0.8, 1.05, wl_h(gf, key, 307u));
+    }
+    if (CL_ON) {
+        // most lit windows are dim (a blind, a desk lamp, a corridor), a few many times
+        // brighter; the building's mean light kept (x 1.09: the city's mean as before)
+        let was = select(share, share * 0.88, office);
+        let mean_level = select(0.598, 0.66, office);
+        // (`--night-occupancy`: the share of windows on is the share asked, not 1.4 of it)
+        let lit = min(select(1.4, 1.0, NO_ON) * was, 0.95);
+        let tenant = fl * 613 + (bay >> select(1u, 3u, front.ribbon));
+        let run_on = step(wl_h(gf, tenant, 303u), lit);
+        let z = wl_h(gf, key, 306u) - 0.5;
+        if (front.ribbon) {
+            on = run_on;
+            level = exp2(0.7 * (wl_h(gf, tenant, 307u) - 0.5));
+        } else {
+            on = step(wl_h(gf, key, 304u), mix(lit, run_on, 0.45));
+            let q = wl_h(gf, key, 305u);
+            // shares 50 / 38 / 12 % at 0.22, 0.8 and 1.9 of the mean; E = their mean
+            if (q < 0.5) { level = 0.22 * exp2(1.2 * z); }
+            else if (q < 0.88) { level = 0.80 * exp2(z); }
+            else { level = 1.90 * exp2(0.9 * z); }
+            level = level / 0.656;
+        }
+        level = level * mean_level * 1.09 * was / max(lit, 1e-3);
+    }
+    var tint = wl_tint(wl_h(gf, run, 308u), office);
+    // the stair or lift core: one column in nine, lit on every floor.
+    if (wl_h(gf, 0, 309u) < 0.45 && ((bay + i32(wl_h(gf, 0, 310u) * 9.0)) % 9) == 0) {
+        on = 1.0;
+        // (`--office-panes`) a stair seen through glass is dim, or it reads as a column of lit windows
+        level = select(0.3, 0.06, PN_ON);
+        tint = select(vec3<f32>(1.0, 0.70, 0.43), vec3<f32>(0.90, 0.93, 1.0), office);
+    }
+    if (PN_ON) {
+        level = min(level, 1.35);
+    }
+    if (skyu.fog2.z > 0.0) {
+        if (NT_ON) {
+            tint = nt_tenant(group, fl, office) * dot(tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+        } else if (CL_ON) {
+            tint = cl_lamp(group, gf, run, office) * dot(tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+        } else {
+            tint = nc_tint(group, fl, run, office) * dot(tint, vec3<f32>(0.2126, 0.7152, 0.0722));
+        }
+        level = level * nc_level(group);
+        if (NT_ON && office) {
+            level = level * nt_blind(gf, key, up);
+        }
+    }
+    if (HE_ON && !office) {
+        // (`--home-evenings`) a household's rooms. `env.y` is 0.74 of the homes with someone
+        // awake (window_habits.rs, published hours). On the street front 55 % of rooms are
+        // living rooms or kitchens, lit in 0.85 of those homes; bedrooms 0.2; a third curtained;
+        // a television in 0.35 of living rooms (all shares INFERRED).
+        let awake = clamp(env.y / max(env.x, 0.2) / 0.74, 0.0, 1.0);
+        let room = fl * 977 + (bay >> 1u);
+        let living = wl_h(gf, room, 801u) < 0.55;
+        on = step(wl_h(gf, room, 802u), select(0.2, 0.85, living) * awake);
+        level = 0.45 + 0.4 * wl_h(gf, key, 803u);
+        tint = wl_tint(wl_h(gf, room, 804u), false);
+        if (wl_h(gf, key, 805u) < 0.35) {
+            level = level * 0.4; // drawn curtains
+            tint = tint * vec3<f32>(1.08, 0.95, 0.78);
+        }
+        if (living && on > 0.0 && wl_h(gf, room, 806u) < 0.35) {
+            // the set's picture changes the room's light every few seconds
+            let t = skyu.wet.w + 40.0 * wl_h(gf, room, 807u);
+            let cut = wl_h(gf, i32(floor(t / 2.3)), 808u);
+            tint = vec3<f32>(0.45, 0.62, 1.0) * (0.7 + 0.6 * cut);
+            level = 0.55;
+        }
+    }
+    // (`--city-lights`) a few homes' rooms in a colour (a screen's blue, a purple or pink
+    // strip; red and green rare), one window in sixty; an office keeps its building's lamps
+    // but for a rare screen left on
+    if (CL_ON && wl_h(gf, key, 640u) < select(0.0175, 0.003, office)) {
+        let v = wl_h(gf, key, 641u);
+        var room = vec3<f32>(0.03, 0.12, 1.0);
+        if (!office) {
+            if (v > 0.96) { room = select(vec3<f32>(1.0, 0.03, 0.02), vec3<f32>(0.04, 1.0, 0.2), v > 0.98); }
+            else if (v > 0.88) { room = vec3<f32>(0.02, 0.85, 0.9); }
+            else if (v > 0.80) { room = vec3<f32>(1.0, 0.08, 0.4); }
+            else if (v > 0.52) { room = vec3<f32>(0.35, 0.05, 1.0); }
+        }
+        tint = room * 1.5;
+        level = max(level, 0.9);
+    }
+    if (OW_ON) {
+        // (`--one-window-rule`) lit or dark by the one rule; a lit window's level keeps the
+        // storey mean `wl_storey_mean` draws far off
+        on = select(0.0, 1.0, ow_lit(gf, fl, bay, office, work.w / 3600.0));
+        level = select(0.459, 0.508, office) * exp2(mix(-1.2, 0.9, wl_h(gf, key, 913u))) / (0.983 * 0.9);
+    }
+    var blind = 1.0;
+    if (wl_h(gf, key, 311u) < WL_BLIND_SHARE && up > 1.0 - mix(0.2, 0.85, wl_h(gf, key, 312u))) {
+        blind = WL_BLIND_PASS;
+    }
+    w.on = on;
+    w.light = tint * (level * blind * WL_LEVEL) * src_on();
+    return w;
+}
+
+// the mean light of a storey's windows (rgb, over lit and dark), for a window under a pixel.
+fn wl_storey_mean(share: f32, office: bool) -> vec3<f32> {
+    let tint = select(vec3<f32>(0.97, 0.66, 0.39), vec3<f32>(1.0, 0.78, 0.57), office);
+    let lit = select(share, share * 0.88, office);
+    return tint * ((lit * select(0.56, 0.62, office) * 0.82 + select(select(0.025, 0.006, NO_ON), 0.0, TRUE_SOURCES)) * WL_LEVEL) * src_on();
+}
+
+// the rule's light off a far wall (rgb, a unit diffuser's share): window by window, then the
+// storey's mean once a bay is under a pixel, then the building's once a storey is. `fx`, `fy`:
+// the pixel's footprint along the wall and up it, metres.
+fn wl_far_light(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>) -> vec3<f32> {
+    return wl_far_light_of(group, n, pos, office, fx, fy, env, work, wl_front(group), 1.0);
+}
+
+// the share of its bay and storey that is window, as a factor whose mean is 1: the piers and
+// spandrels between the points, gone to the mean once a bay (a storey) is under a pixel
+fn wl_piers(n: vec3<f32>, pos: vec3<f32>, fx_px: f32, fy_px: f32, front: WlFace) -> f32 {
+    // (`--night-steady`: a band under two pixels goes to its mean rather than sparkle)
+    let fx = fx_px * select(1.0, 2.0, NS_ON);
+    let fy = fy_px * select(1.0, 2.5, NS_ON);
+    let wide = 1.0 - front.pier;
+    // (where the bays are gone to their mean the spandrels are what is left to read)
+    let high = mix(select(0.78, 0.62, front.ribbon), 0.55, smoothstep(0.5, 1.2, fx / front.bay));
+    let px = mix(wv_pulse(wl_along(pos, n) / front.bay, wide, fx / front.bay), wide, smoothstep(0.7, 1.3, fx / front.bay));
+    let py = mix(wv_pulse(pos.y / front.storey, high, fy / front.storey), high, smoothstep(0.7, 1.3, fy / front.storey));
+    return (px / wide) * (py / high);
+}
+
+// `piers`: how much of the pier pattern to lay on (0 where the caller's own glass mask still
+// resolves them)
+// (`--city-lights`) a building's mean window light on storey `fl`, runs of bays more or less
+// (a smooth walk along the wall, three bays a step: grain that a moving camera cannot catch
+// on an edge)
+fn wl_floor_light(group: u32, fl: i32, along: f32, office: bool, env: vec4<f32>, work: vec4<f32>, front: WlFace) -> vec3<f32> {
+    let mean = nc_mean(wl_storey_mean(wl_floor_share(group, fl, office, env, work), office), group, fl, office);
+    let x = along / (3.0 * front.bay);
+    let i = i32(floor(x));
+    let f = fract(x);
+    let walk = mix(wl_h(group, fl * 977 + i, 670u), wl_h(group, fl * 977 + i + 1, 670u), f);
+    return mean * (0.5 + walk);
+}
+
+// (`--city-lights`) the light the pixel takes in: its footprint, twice over so that a tenth
+// of a pixel moves no edge by more than a twentieth, laid over the windows it covers
+// (analytic, at most two bays by two storeys); windows under one and a half pixels go to
+// their floor's mean, floors under one and a half pixels to the mean of four.
+fn wl_far_steady(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>, front: WlFace) -> vec3<f32> {
+    let along = wl_along(pos, n);
+    // (`--one-window-rule`) every window keeps its own state until it is about a pixel: under the
+    // storey's mean a tower's drawn panes all lit at one brightness, a full grid
+    let wide = clamp(select(3.0, 1.2, OW_ON) * fx, 0.05, front.bay);
+    let high = clamp(select(3.0, 1.2, OW_ON) * fy, 0.05, front.storey);
+    // single windows while a bay is six pixels, all gone to their floor's light at three
+    // (a window of 1.5 to 2 px)
+    let gone_x = smoothstep(front.bay * select(1.0 / 6.0, 0.7, OW_ON), front.bay * select(1.0 / 3.0, 1.4, OW_ON), fx);
+    let gone_y = smoothstep(front.storey * select(1.0 / 8.0, 0.7, OW_ON), front.storey * select(1.0 / 3.5, 1.4, OW_ON), fy);
+    var light = vec3<f32>(0.0);
+    if (gone_x < 1.0 && gone_y < 1.0) {
+        let x = (along - 0.5 * wide) / front.bay;
+        let y = (pos.y - 0.5 * high) / front.storey;
+        let nx = clamp(((floor(x) + 1.0 - x) * front.bay) / wide, 0.0, 1.0);
+        let ny = clamp(((floor(y) + 1.0 - y) * front.storey) / high, 0.0, 1.0);
+        let tangent = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+        for (var k = 0; k < 4; k = k + 1) {
+            let right = (k & 1) == 1;
+            let up = k > 1;
+            let share = select(nx, 1.0 - nx, right) * select(ny, 1.0 - ny, up);
+            if (share <= 0.0) {
+                continue;
+            }
+            // the middle of that bay and storey
+            let bx = (floor(x) + select(0.5, 1.5, right)) * front.bay;
+            let by = (floor(y) + select(0.5, 1.5, up)) * front.storey;
+            let q = vec3<f32>(pos.x + tangent.x * (bx - along), by, pos.z + tangent.y * (bx - along));
+            let w = wl_window_of(group, n, q, 0.5, office, env, work, front);
+            light += w.light * (w.on * share);
+        }
+    }
+    // the floor's mean, blended between storey centres; four storeys' once floors are gone
+    let t = pos.y / front.storey - 0.5;
+    let fl = i32(floor(t));
+    let one = mix(wl_floor_light(group, fl, along, office, env, work, front),
+        wl_floor_light(group, fl + 1, along, office, env, work, front), smoothstep(0.0, 1.0, fract(t)));
+    light = mix(light, one, gone_x);
+    if (gone_y > 0.0) {
+        let u = pos.y / (4.0 * front.storey) - 0.5;
+        let j = i32(floor(u));
+        var four = array<vec3<f32>, 2>(vec3<f32>(0.0), vec3<f32>(0.0));
+        for (var b = 0; b < 2; b = b + 1) {
+            for (var k = 0; k < 4; k = k + 1) {
+                four[b] += 0.25 * wl_floor_light(group, (j + b) * 4 + k, along, office, env, work, front);
+            }
+        }
+        light = mix(light, mix(four[0], four[1], fract(u)), gone_y);
+    }
+    return light;
+}
+
+fn wl_far_light_of(group: u32, n: vec3<f32>, pos: vec3<f32>, office: bool, fx: f32, fy: f32, env: vec4<f32>, work: vec4<f32>, front: WlFace, piers: f32) -> vec3<f32> {
+    if (CL_ON) {
+        var steady = wl_far_steady(group, n, pos, office, fx, fy, env, work, front);
+        // the piers and spandrels, over the same footprint, gone with the windows
+        let wd = 1.0 - front.pier;
+        let hi = select(0.78, 0.62, front.ribbon);
+        let wx = clamp(3.0 * fx, 0.05, front.bay);
+        let wy = clamp(3.0 * fy, 0.05, front.storey);
+        let px = wv_pulse(wl_along(pos, n) / front.bay, wd, wx / front.bay) / wd;
+        let py = wv_pulse(pos.y / front.storey, hi, wy / front.storey) / hi;
+        let px_w = piers * (1.0 - smoothstep(front.bay / 6.0, front.bay / 3.0, fx));
+        let py_w = piers * (1.0 - smoothstep(front.storey / 8.0, front.storey / 3.5, fy));
+        steady = steady * mix(1.0, px, px_w) * mix(1.0, py, py_w);
+        return steady;
+    }
+    let fl = i32(floor(pos.y / front.storey));
+    let w = wl_window_of(group, n, pos, fract(pos.y / front.storey), office, env, work, front);
+    var a1 = smoothstep(0.35, 0.9, fx / front.bay);
+    var a2 = smoothstep(0.45, 1.0, fy / front.storey);
+    var near = w.light * w.on;
+    if (skyu.fog2.z > 0.0 && a1 + a2 > 0.0) {
+        // (`--night-colors`) a tower 4 km off sparkles: a few windows lit and bright. Up to three
+        // bays or storeys a pixel the pixel is the mean of the windows under it, not of a whole
+        // storey or building (which drew flat tan slabs)
+        let t = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0)) * (0.25 * min(fx, 4.0 * front.bay));
+        let up = 0.25 * min(fy, 4.0 * front.storey);
+        near = vec3<f32>(0.0);
+        for (var k = 0; k < 4; k = k + 1) {
+            let q = pos + vec3<f32>(t.x, 0.0, t.y) * select(-1.0, 1.0, (k & 1) == 1) + vec3<f32>(0.0, up * select(-1.0, 1.0, k > 1), 0.0);
+            let s = wl_window_of(group, n, q, fract(q.y / front.storey), office, env, work, front);
+            near += 0.25 * s.light * s.on;
+        }
+        // (`--city-lights`: finer bays, so the mean comes in sooner)
+        // (the bright windows are few now: the mean comes in once a bay is near a pixel,
+        // before they can twinkle)
+        a1 = smoothstep(select(3.0, 0.9, CL_ON), select(4.0, 1.8, CL_ON), fx / front.bay);
+        a2 = smoothstep(select(3.0, 0.9, CL_ON), select(4.0, 1.8, CL_ON), fy / front.storey);
+    }
+    var light = mix(near, nc_mean(wl_storey_mean(wl_floor_share(group, fl, office, env, work), office), group, fl, office), a1);
+    if (a2 > 0.0) {
+        var mean = vec3<f32>(0.0);
+        for (var k = 0; k < 4; k = k + 1) {
+            mean = mean + nc_mean(wl_storey_mean(wl_floor_share(group, fl + k - 2, office, env, work), office), group, fl + k - 2, office);
+        }
+        light = mix(light, mean * 0.25, a2);
+    }
+    if (CL_ON) {
+        // the storeys keep their own levels after the windows are gone (mean 1)
+        let gone = smoothstep(0.6, 1.4, fx / front.bay) * (1.0 - smoothstep(0.6, 1.2, fy / front.storey));
+        var own_level = exp2(1.4 * (wl_h(group, fl, 650u) - 0.5));
+        if (NS_ON) {
+            // blended between storey centres, and gone before a storey is two pixels
+            let t = pos.y / front.storey - 0.5;
+            let lo = i32(floor(t));
+            own_level = mix(exp2(1.4 * (wl_h(group, lo, 650u) - 0.5)), exp2(1.4 * (wl_h(group, lo + 1, 650u) - 0.5)), smoothstep(0.0, 1.0, fract(t)));
+            own_level = mix(own_level, 1.04, smoothstep(0.25, 0.55, fy / front.storey));
+        }
+        light = light * mix(1.0, own_level / 1.04, gone);
+    }
+    if (CL_ON && piers > 0.0) {
+        light = light * mix(1.0, wl_piers(n, pos, fx, fy, front), piers);
+    }
+    return light;
+}
+
+// past this pixel footprint on the pane (metres) its room cannot be seen: the window is the
+// rule's own light, as the far layer draws it, so a kit pane a kilometre off (`--lens-detail`)
+// is as bright and as often lit as the far cell it stands in for.
+const WL_ROOM_GONE: vec2<f32> = vec2<f32>(0.35, 0.90);
+
+// the rule's lit window as a plain diffuser: the far layer's unit (25 lux, hlod_draw.wgsl).
+fn wl_plain(w: WlWin, dusk: f32) -> vec3<f32> {
+    return w.light * (w.on * skyu.bloom_w2.z * 25.0 / LK_PI * dusk * WL_PANE_LOSS) * (1.0 - look.sources.x);
+}
+
+// a near room's night radiance under the rule: the rule's lamp colour over the room's own picture.
+fn wl_near_night(night: vec3<f32>, w: WlWin) -> vec3<f32> {
+    let lum = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let mine = w.light / max(dot(w.light, lum), 1e-4);
+    let painted = mix(night, mine * dot(night, lum), WL_NEAR_TINT);
+    return painted * (w.on * dot(w.light, lum) * 1.6) * (1.0 - look.sources.x);
+}
+
+// ---- (`--wall-weather`, far_wear.rs) one wear rule for a wall at every distance ----
+// A wall was one even material from the street. It is now marked by the same
+// keys near and far (the building, the face, the place on the wall): the runs
+// below its parapet and under its sills, panels a little apart in tone, and a
+// cast of its own for each building. INFERRED from photographs of downtown walls.
+const WW_ON: bool = false;
+const CW_STREAK: f32 = 0.30;
+const WW_PANEL: f32 = 0.16; // panel to panel, the whole spread
+
+// the rain's marks on a wall: a factor on its albedo, streaks under the parapet and under the sills.
+// `sills`: how much of the runs under the sills to draw (they stand on `storey`'s own grid)
+fn cw_streaks(gf: u32, along: f32, y: f32, depth_top: f32, storey: f32, fx: f32, sills: f32) -> f32 {
+    let col = i32(floor(along / 0.9));
+    let h = wl_h(gf, col, 105u);
+    let reach = mix(3.0, 26.0, wl_h(gf, col, 106u));
+    let run = smoothstep(0.55, 0.95, h) * (1.0 - smoothstep(0.0, reach, depth_top));
+    let sill = smoothstep(0.70, 0.98, wl_h(gf, i32(floor(along / 0.6)) + i32(floor(y / storey)) * 613, 107u)) * fract(y / storey) * sills;
+    let broad = wl_h(gf, i32(floor(along / 5.5)), 108u) - 0.5;
+    let keep = 1.0 - smoothstep(0.45, 1.8, fx);
+    return 1.0 - CW_STREAK * (mix(0.16, max(run, 0.6 * sill), keep)) + 0.10 * broad;
+}
+
+// the marks: streaks and panel tones (the far layer lays its building tone on them itself).
+fn ww_marks(group: u32, n: vec3<f32>, pos: vec3<f32>, top_y: f32, fx: f32) -> f32 {
+    let gf = group ^ (wl_face(n) << 24u);
+    let along = wl_along(pos, n);
+    let key = i32(floor(along / 3.2)) * 977 + i32(floor(pos.y / 3.6));
+    let panel = (wl_h(gf, key, 111u) - 0.5) * WW_PANEL * (1.0 - smoothstep(0.8, 2.4, fx)) * wv_grid(fx);
+    return cw_streaks(gf, along, pos.y, max(top_y - pos.y, 0.0), 3.6, fx, wv_grid(fx)) * (1.0 + panel);
+}
+
+// a near wall's factor: the marks and the building's own tone and cast, as hlod_draw.wgsl
+// tones the far wall (its `broad_g`, `bld_val` and `bld_hue`, the same keys).
+fn ww_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, top_y: f32, fx: f32) -> vec3<f32> {
+    let gf = group ^ (wl_face(n) << 24u);
+    let broad = 0.92 + 0.16 * wl_h(gf, i32(floor(wl_along(pos, n) / 18.0)) * 73 + i32(floor(pos.y / 38.0)), 52u);
+    let value = 0.90 + 0.22 * wl_h(group, 3, 53u);
+    let hue = mix(vec3<f32>(1.04, 1.00, 0.94), vec3<f32>(0.94, 0.99, 1.05), wl_h(group, 5, 54u));
+    return mix(vec3<f32>(1.0), hue, 0.65) * (ww_marks(group, n, pos, top_y, fx) * broad * value);
+}
+
+// ---- (`--shop-interiors`, far_wear.rs) a shop is a room with pools of light and dark corners ----
+// A lit shop drew as one flat bright panel. Its light now falls in pools under
+// the fittings, dimmer toward the floor and the corners, each shop its own
+// level and lamp colour, and no part of it past a display's luminance.
+// Interiors run 300 to 750 lux (IES practice by trade), which on goods and
+// walls is a mean near 50 cd/m2 and a peak near `SI_CAP_CD`.
+const SI_ON: bool = false;
+const SI_LEVEL: f32 = 0.4; // LIGHT's knob: the shop rooms' level
+const SI_CAP_CD: f32 = 110.0;
+
+fn si_shade(night: vec3<f32>, group: u32, n: vec3<f32>, pos: vec3<f32>, up: f32) -> vec3<f32> {
+    let along = wl_along(pos, n);
+    let shop = i32(floor(along / 6.0));
+    let own = mix(0.55, 1.25, wl_h(group, shop, 401u));
+    // pools under fittings about 2 m apart, a slow unevenness, and the floor's and ends' shade
+    let pool = 0.72 + 0.28 * cos(along * 3.0 + wl_h(group, shop, 402u) * 6.28);
+    let c = i32(floor(along / 0.7)) * 613 + i32(floor(pos.y / 0.6));
+    let patch_k = 0.75 + 0.5 * wl_h(group, c, 403u);
+    let height = mix(0.55, 1.05, smoothstep(0.0, 0.75, up)) * (1.0 - 0.25 * smoothstep(0.85, 1.0, up));
+    let tint = mix(vec3<f32>(1.14, 0.93, 0.68), vec3<f32>(1.04, 0.98, 0.88), step(0.7, wl_h(group, shop, 404u)));
+    let lit = night * tint * (SI_LEVEL * own * pool * patch_k * height);
+    let cap = max(skyu.bloom_w2.z * SI_CAP_CD * lk_practical_gain(), 1e-6);
+    let peak = max(max(lit.x, lit.y), lit.z);
+    return lit / (1.0 + peak / cap);
+}
+
+// ---- (`--wavy-glass`, far_wear.rs) old glass's shape ----
+const GW_ON: bool = false;
+const GW_F0: f32 = 0.043; // one face of uncoated glass
+const GW_TILT: f32 = 0.0035; // radians either way, pane to pane
+const GW_BEND: f32 = 0.0028; // radians, over the pane
+
+// ---- (`--wall-variance`, far_wear.rs) no wall is one fill ----
+// Floors, runs of bays and panels each a little their own, slab joints, a plant floor every
+// fourteen storeys of a tall block, a base of another tone, the south side bleached. Every term is
+// box filtered against its own size (so the scales that are wider than a pixel stay at 1 km) and
+// averages to the wall's colour. Keyed by world storeys of 3.6 m and bays of 3.2 m, so the near
+// wall and the far one draw the same. Amplitudes INFERRED from photographs of downtown.
+const WV_ON: bool = false;
+const WV_S: f32 = 3.6;
+const WV_B: f32 = 3.2;
+
+fn wv_fade(fw: f32, size: f32) -> f32 {
+    return 1.0 - smoothstep(0.45, 1.4, fw / size);
+}
+
+// the share of [x - w/2, x + w/2] in pulses of `duty` starting at each whole number
+fn wv_pulse(x: f32, duty: f32, w: f32) -> f32 {
+    let width = max(w, 1e-4);
+    let a = x - 0.5 * width;
+    let b = x + 0.5 * width;
+    let ia = floor(a) * duty + min(fract(a), duty);
+    let ib = floor(b) * duty + min(fract(b), duty);
+    return clamp((ib - ia) / width, 0.0, 1.0);
+}
+
+// The floor and bay terms are keyed by their own 3.6 x 3.2 m grid, which is not the building's.
+// Where its windows are drawn and can be counted, that grid showed as a second, fainter set of
+// windows between and under the real ones. Its weight (and that of every other fixed-grid mark):
+// none under 0.7 m a pixel, all of it from 1.6 m, where the real grid is no longer read.
+// The double grid showed from the street (centimetres a pixel). From the air the floors and
+// panels are all a tower's wall has, so they are on again from about 0.12-0.35 m a pixel.
+fn wv_grid(fw: f32) -> f32 {
+    return smoothstep(0.12, 0.35, fw);
+}
+
+// smooth value noise, no edge anywhere: stains and uneven weathering at any distance
+fn wv_noise(seed: u32, p: vec2<f32>) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let k = f * f * (3.0 - 2.0 * f);
+    let a = mix(wl_h(seed, i.x * 977 + i.y, 660u), wl_h(seed, (i.x + 1) * 977 + i.y, 660u), k.x);
+    let b = mix(wl_h(seed, i.x * 977 + i.y + 1, 660u), wl_h(seed, (i.x + 1) * 977 + i.y + 1, 660u), k.x);
+    return mix(a, b, k.y) - 0.5;
+}
+
+fn wv_wall(group: u32, n: vec3<f32>, pos: vec3<f32>, base: f32, top: f32, curtain: f32, fx: f32, fy: f32) -> vec3<f32> {
+    let gf = group ^ (wl_face(n) << 24u);
+    let along = wl_along(pos, n);
+    let fl = i32(floor(pos.y / WV_S));
+    let storey = (wl_h(gf, fl, 501u) - 0.5) * 0.16 * wv_fade(fy, WV_S);
+    let block = (wl_h(gf, i32(floor(pos.y / (3.0 * WV_S))), 502u) - 0.5) * 0.14 * wv_fade(fy, 3.0 * WV_S);
+    let run = (wl_h(gf, i32(floor(along / (3.0 * WV_B))), 503u) - 0.5) * 0.12 * wv_fade(fx, 3.0 * WV_B);
+    let panel = (wl_h(gf, i32(floor(along / WV_B)) * 977 + fl, 504u) - 0.5) * 0.16 * min(wv_fade(fx, WV_B), wv_fade(fy, WV_S));
+    let grid = wv_grid(max(fx, fy));
+    var tone = 1.0 + (storey + block + run + panel) * mix(1.0, 0.45, curtain) * grid;
+    tone *= 1.0 - 0.22 * (wv_pulse(pos.y / WV_S, 0.07, fy / WV_S) - 0.07) * grid;
+    // broad uneven weathering (11 x 17 m) and upright stains (1.7 m wide), neither on a grid
+    tone *= 1.0 + 0.22 * wv_noise(gf, vec2<f32>(along / 11.0, pos.y / 17.0)) * wv_fade(max(fx, fy), 11.0)
+        + 0.14 * wv_noise(gf ^ 7919u, vec2<f32>(along / 1.7, pos.y / 23.0)) * wv_fade(fx, 1.7);
+    let tall = top - base;
+    if (tall > 40.0) {
+        let off = floor(wl_h(group, 1, 506u) * 14.0) / 14.0;
+        let plant = wv_pulse(pos.y / (14.0 * WV_S) + off, 1.0 / 14.0, fy / (14.0 * WV_S));
+        tone *= 1.0 - 0.40 * (plant - 1.0 / 14.0) * grid;
+    }
+    if (tall > 20.0) {
+        let at_base = 1.0 - smoothstep(7.5 - fy, 7.5 + fy, pos.y - base);
+        tone = mix(tone, tone * select(0.68, 1.16, wl_h(group, 2, 505u) > 0.55), at_base);
+        tone *= 1.0 + 0.09 * (1.0 - smoothstep(3.0 - fy, 3.0 + fy, top - pos.y));
+    }
+    // the north of the world is -z: south faces bleach warm, north faces hold grime
+    tone *= 1.0 + 0.07 * n.z;
+    return tone * (vec3<f32>(1.0) + n.z * vec3<f32>(0.018, 0.0, -0.018));
+}
+
+// the rooms behind a floor's glass differ floor by floor and run by run (blinds, lights, tenants)
+fn wv_glass(group: u32, n: vec3<f32>, pos: vec3<f32>, fx: f32, fy: f32) -> f32 {
+    let gf = group ^ (wl_face(n) << 24u);
+    let fl = i32(floor(pos.y / WV_S));
+    let floor_k = (wl_h(gf, fl, 511u) - 0.5) * 0.9 * wv_fade(fy, WV_S);
+    let run_k = (wl_h(gf, i32(floor(wl_along(pos, n) / (2.0 * WV_B))) * 977 + fl, 512u) - 0.5) * 0.8 * min(wv_fade(fx, 2.0 * WV_B), wv_fade(fy, WV_S));
+    return 1.0 + (floor_k + run_k) * wv_grid(max(fx, fy));
+}
+
+// the shadow a 0.2 m reveal's head casts down a window whose sill is at phase 0 and head at `wh`
+// of its storey: a factor on the room behind the glass
+fn wv_lintel(n: vec3<f32>, sun: vec3<f32>, up: f32, storey: f32, wh: f32, fy: f32) -> f32 {
+    let toward = dot(n, sun);
+    var drop = 0.10;
+    if (toward > 0.05 && sun.y > 0.0) {
+        drop = clamp(0.2 * sun.y / toward, 0.10, 0.9);
+    }
+    let share = min(drop / storey, wh * 0.6);
+    return 1.0 - 0.75 * wv_pulse(up - (wh - share), share, fy / storey);
+}
+
+// ---- (`--true-glass`, far_wear.rs) a far pane mirrors as glass does ----
+// Uncoated glass reflects 4-8 % face on, coated office glass 15-25 %. The
+// landmark and far shaders drew 16-36 %, so a dark window matched its wall and
+// a front washed out to the wall's tone. With the switch: punched windows
+// in stone and precast F0 `TG_PLAIN`, curtain walls `TG_COATED`; the opening of
+// a landmark's punched grid is its glass and the shadowed reveal round it.
+const TG_ON: bool = false;
+const TG_PLAIN: f32 = 0.05;
+const TG_COATED: f32 = 0.15;
+const TG_REVEAL: vec2<f32> = vec2<f32>(1.15, 1.2);
+
+// the share of a landmark grid's module and storey that reads dark
+fn tg_opening(glaze: vec2<f32>) -> vec2<f32> {
+    if (!TG_ON || glaze.x * glaze.y >= 0.5) {
+        return glaze;
+    }
+    return min(glaze * TG_REVEAL, vec2<f32>(0.85));
+}
+
+// ---- (`--city-lights`, far_wear.rs) what is lit from outside, and by signs ----
+// Tower tops and edges, floodlit landmarks, neon on the streets that have it and
+// the red aviation lights (FAA AC 70/7460-1: steady L-810, flashing L-864 on the
+// taller ones). Colour is the light's own spectrum; every pattern is box filtered
+// to its mean share, so a light keeps its colour at one pixel. The table is
+// assets/sf-night-lights.json; other tall towers draw shares read from the night
+// photographs (INFERRED), no more colour than they show.
+const CL_DAY: u32 = 0u; // days since 1970, set when the shader is composed
+const CL_BALANCE: bool = false; // (`--night-balance`; far_wear.rs)
+const NT_ON: bool = false; // (`--night-tenants`; far_wear.rs)
+const NO_ON: bool = false; // (`--night-occupancy`; far_wear.rs)
+const NS_ON: bool = false; // (`--night-steady`; far_wear.rs)
+const GF_ON: bool = false; // (`--ground-floors`; far_wear.rs)
+const PN_ON: bool = false; // (`--office-panes`; far_wear.rs)
+// (`--true-sources`, `lights_out`; true_sources.rs) x 1, or 0 with every source out: on each
+// real source of this file and the landmarks' (lit windows, lamps, floods, screens, crowns)
+fn src_on() -> f32 {
+    return 1.0 - look.sources.x;
+}
+const HE_ON: bool = false; // (`--home-evenings`; far_wear.rs)
+const FJ_ON: bool = false; // (`--filtered-joints`; far_wear.rs)
+const PL_ON: bool = false; // (`--porch-lamps`; far_wear.rs)
+const OW_ON: bool = false; // (`--one-window-rule`; far_wear.rs)
+// (`--one-window-rule`) the one table: the share of windows lit at each hour from 00:00.
+// Offices: counted on dated photographs for the evening (18:00 0.44, 20:00 0.26, midnight
+// 0.11), a working day's lamps after. Homes: 0.56 of those at home and awake (window_lit.rs
+// checks it against building_hours.rs's published hours), never under 0.05.
+const OW_OFFICE: array<f32, 24> = array<f32, 24>(0.11, 0.10, 0.09, 0.09, 0.09, 0.09, 0.15, 0.30, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.60, 0.44, 0.33, 0.26, 0.20, 0.15, 0.13);
+const OW_HOME: array<f32, 24> = array<f32, 24>(0.1131, 0.0582, 0.0500, 0.0500, 0.0500, 0.0680, 0.1394, 0.2145, 0.1582, 0.1036, 0.1218, 0.1296, 0.1322, 0.1341, 0.1347, 0.1380, 0.1492, 0.2078, 0.3716, 0.4693, 0.4561, 0.4432, 0.3690, 0.2243);
+
+fn ow_share(office: bool, hour: f32) -> f32 {
+    let q = hour - 24.0 * floor(hour / 24.0);
+    let i = i32(floor(q)) % 24;
+    var t = OW_HOME;
+    if (office) {
+        t = OW_OFFICE;
+    }
+    return mix(t[i], t[(i + 1) % 24], fract(q));
+}
+
+// a storey's share: an office's storeys lean up or down about the hour's share.
+fn ow_floor_share(gf: u32, fl: i32, office: bool, hour: f32) -> f32 {
+    let s = ow_share(office, hour);
+    if (!office) {
+        return s;
+    }
+    // (the storey's lean is the building's, not the face's: the far mean has no face)
+    let side = select(-1.0, 1.0, wl_h(gf & 0x00ffffffu, fl, 910u) < 0.5);
+    return s + side * 0.6 * min(s, 1.0 - s);
+}
+
+// is the window lit: the one answer for every layer, mirrored by window_lit.rs.
+// `gf`: the building's group with its facing's octant in the top bits.
+fn ow_lit(gf: u32, fl: i32, bay: i32, office: bool, hour: f32) -> bool {
+    if (office) {
+        return wl_h(gf, fl * 977 + bay, 912u) < ow_floor_share(gf, fl, true, hour);
+    }
+    let room = fl * 977 + (bay >> 1u);
+    let living = wl_h(gf, room, 911u) < 0.55;
+    return wl_h(gf, room, 912u) < ow_share(false, hour) * select(0.39, 1.5, living);
+}
+
+const CL_HOLIDAY: bool = false; // the light calendar (far_wear.rs): late November to 11 January
+// city-lights table: begin (tools/night_lights.py)
+const CL_N: u32 = 39u;
+const CL_AT = array<vec4<f32>, 39>(
+    vec4<f32>(4.000, -140.000, 140.000, 8.000),
+    vec4<f32>(4.000, -140.000, 140.000, 9.000),
+    vec4<f32>(-2550.000, -2756.000, 75.000, 8.000),
+    vec4<f32>(513.000, -1531.000, 48.000, 5.000),
+    vec4<f32>(-326.000, -3088.000, 45.000, 250.000),
+    vec4<f32>(2391.000, -888.000, 40.000, 60.000),
+    vec4<f32>(1193.000, -2698.000, 35.000, 10.000),
+    vec4<f32>(2806.000, 1114.000, 35.000, 0.000),
+    vec4<f32>(1658.000, -876.000, 35.000, 0.000),
+    vec4<f32>(805.000, -2605.000, 35.000, 0.000),
+    vec4<f32>(-2552.000, -2756.000, 35.000, 0.000),
+    vec4<f32>(854.000, -1636.000, 35.000, 0.000),
+    vec4<f32>(793.000, -1500.000, 35.000, 0.000),
+    vec4<f32>(910.000, -1077.000, 35.000, 0.000),
+    vec4<f32>(1562.000, -1277.000, 35.000, 0.000),
+    vec4<f32>(1991.000, -1589.000, 35.000, 0.000),
+    vec4<f32>(-109.000, -66.000, 35.000, 0.000),
+    vec4<f32>(1375.000, -1559.000, 35.000, 0.000),
+    vec4<f32>(1887.000, -1644.000, 35.000, 0.000),
+    vec4<f32>(2116.000, -1294.000, 35.000, 0.000),
+    vec4<f32>(1980.000, -1302.000, 34.000, 80.000),
+    vec4<f32>(1980.000, -1302.000, 34.000, 90.000),
+    vec4<f32>(1980.000, -1302.000, 34.000, 60.000),
+    vec4<f32>(2351.000, -1883.000, 33.000, 7.000),
+    vec4<f32>(2324.000, -1906.000, 33.000, 7.000),
+    vec4<f32>(2298.000, -1928.000, 33.000, 7.000),
+    vec4<f32>(2272.000, -1950.000, 33.000, 7.000),
+    vec4<f32>(2246.000, -1973.000, 33.000, 7.000),
+    vec4<f32>(2220.000, -1995.000, 33.000, 7.000),
+    vec4<f32>(2402.000, -1010.000, 28.000, 300.000),
+    vec4<f32>(1706.000, -966.000, 24.000, 8.000),
+    vec4<f32>(1462.000, -1898.000, 22.000, 80.000),
+    vec4<f32>(1462.000, -1898.000, 22.000, 100.000),
+    vec4<f32>(14.000, -141.000, 22.000, 14.000),
+    vec4<f32>(14.000, -141.000, 20.000, 12.000),
+    vec4<f32>(14.000, -141.000, 20.000, 12.000),
+    vec4<f32>(1462.000, -1898.000, 12.000, 150.000),
+    vec4<f32>(2268.000, -1929.000, 12.000, 14.000),
+    vec4<f32>(2268.000, -1929.000, 9.000, 45.000));
+const CL_Y = array<vec4<f32>, 39>(
+    vec4<f32>(16.800, 44.800, 1.000, 1.000),
+    vec4<f32>(16.800, 44.800, 1.000, 1.000),
+    vec4<f32>(1.400, 51.400, 1.000, 3.000),
+    vec4<f32>(91.000, 146.000, 1.000, 1.000),
+    vec4<f32>(17.000, 17.100, 0.000, 1.000),
+    vec4<f32>(196.000, 210.000, 0.000, 1.000),
+    vec4<f32>(89.900, 155.900, 1.000, 6.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(0.000, 1.000, 0.000, 1.000),
+    vec4<f32>(284.700, 329.700, 0.000, 5.000),
+    vec4<f32>(306.700, 329.700, 0.000, 1.000),
+    vec4<f32>(284.700, 306.700, 0.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(1.500, 18.500, 1.000, 1.000),
+    vec4<f32>(133.000, 133.100, 0.000, 5.000),
+    vec4<f32>(99.000, 137.000, 1.000, 1.000),
+    vec4<f32>(199.000, 264.000, 2.000, 1.000),
+    vec4<f32>(199.000, 254.000, 2.000, 1.000),
+    vec4<f32>(48.800, 68.800, 1.000, 1.000),
+    vec4<f32>(68.800, 102.800, 1.000, 1.000),
+    vec4<f32>(68.800, 102.800, 1.000, 1.000),
+    vec4<f32>(254.000, 266.000, 0.000, 1.000),
+    vec4<f32>(17.500, 76.500, 1.000, 1.000),
+    vec4<f32>(50.500, 58.500, 0.000, 1.000));
+const CL_WHEN = array<u32, 39>(1u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 2u, 0u, 1u, 2u, 2u, 0u, 0u);
+const CL_MODEL = array<u32, 39>(1u, 1u, 0u, 0u, 0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 0u, 0u, 0u);
+const CL_RIBS = array<u32, 39>(0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 32u, 16u, 16u, 0u, 0u, 0u);
+const CL_RGB = array<vec3<f32>, 234>(
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.520, 0.090),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(1.000, 0.320, 0.020),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.030, 0.820, 0.740),
+    vec3<f32>(1.000, 0.070, 0.380),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.030, 1.000, 0.220),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(0.020, 0.070, 1.000),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(1.000, 0.020, 0.010),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(0.320, 0.040, 1.000),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(1.000, 0.720, 0.450),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000),
+    vec3<f32>(0.820, 0.920, 1.000));
+const CL_STREETS: u32 = 9u;
+const CL_ST = array<vec4<f32>, 9>(
+    vec4<f32>(851.000, -2155.000, 1718.000, -2293.000),
+    vec4<f32>(1088.000, -2192.000, 1234.000, -1252.000),
+    vec4<f32>(500.000, -2737.000, 1389.000, -1964.000),
+    vec4<f32>(-43.000, 1201.000, 82.000, 2848.000),
+    vec4<f32>(936.000, -1345.000, 1032.000, -720.000),
+    vec4<f32>(18.000, -565.000, 886.000, -703.000),
+    vec4<f32>(35.000, -462.000, 758.000, -577.000),
+    vec4<f32>(676.000, -1092.000, 796.000, -465.000),
+    vec4<f32>(403.000, -943.000, 1165.000, -1065.000));
+const CL_ST_SHARE = array<f32, 9>(0.45, 0.45, 0.30, 0.30, 0.35, 0.30, 0.30, 0.25, 0.30);
+// city-lights table: end
+
+// how much of a band of `size` metres a pixel `fw` metres tall still lands in
+fn cl_band(d: f32, lo: f32, hi: f32, fw: f32) -> f32 {
+    let w = max(fw, 0.05);
+    return clamp((min(d + 0.5 * w, hi) - max(d - 0.5 * w, lo)) / w, 0.0, 1.0);
+}
+
+fn cl_neon(roll: f32) -> vec3<f32> {
+    if (roll < 0.40) { return vec3<f32>(1.0, 0.08, 0.0); } // neon's red-orange
+    if (roll < 0.55) { return vec3<f32>(0.10, 0.20, 1.0); } // argon blue
+    if (roll < 0.65) { return vec3<f32>(0.03, 0.82, 0.74); }
+    if (roll < 0.75) { return vec3<f32>(0.03, 1.0, 0.22); }
+    if (roll < 0.86) { return vec3<f32>(1.0, 0.07, 0.38); }
+    if (roll < 0.93) { return vec3<f32>(0.82, 0.92, 1.0); }
+    return vec3<f32>(1.0, 0.64, 0.16);
+}
+
+// The landmark models that light themselves (floodlight rigs, the LED sculpture)
+// keep their own shading and picture; a listing only gives them its colour.
+
+// a floodlight's contribution `lit` (the model's own, with its directions and
+// relief) in the listed colour of the night. The row is the one within reach
+// whose height band the point is in or nearest to, so no part of a building is
+// left white between two bands. The light keeps the model's falloff: it is rolled
+// off toward `CL_FLOOD_KNEE` cd/m2 instead of clipping, and washes toward white
+// where it is bright, as a filtered floodlight does on pale stone.
+const CL_FLOOD_KNEE: f32 = 4.0;
+
+fn cl_recolor(lit: vec3<f32>, pos: vec3<f32>, n: vec3<f32>, fw: f32) -> vec3<f32> {
+    let w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let unit = skyu.bloom_w2.z * look.rooms_env.x; // one cd/m2 in the frame's units
+    if (!CL_ON || unit <= 0.0) {
+        return lit;
+    }
+    // rows composite from the widest to the tightest, each fading over 3 m at its edge and
+    // its band's ends, so two colours mix softly and no part is cut off
+    var best = 1e9;
+    var tone = vec3<f32>(0.0);
+    var centre = vec4<f32>(0.0);
+    var band = vec4<f32>(0.0);
+    var ribs = 0.0;
+    var mixed = 0.0;
+    for (var i = 0u; i < CL_N; i = i + 1u) {
+        var at = CL_AT;
+        var ys = CL_Y;
+        var when = CL_WHEN;
+        var model = CL_MODEL;
+        let a = at[i];
+        let y = ys[i];
+        let dist = distance(pos.xz, a.xy);
+        if (model[i] == 0u || u32(y.z) != 1u || dist > a.z + 3.0
+            || (when[i] != 0u && (when[i] == 2u) != CL_HOLIDAY)) {
+            continue;
+        }
+        var rgb = CL_RGB;
+        let c = rgb[i * 6u + (CL_DAY + i) % max(u32(y.w), 1u)];
+        let off = max(max(y.x - pos.y, pos.y - y.y), 0.0) + a.z * 0.001;
+        let weight = (1.0 - smoothstep(a.z - 3.0, a.z + 3.0, dist)) * (1.0 - smoothstep(0.0, 4.0, off - a.z * 0.001));
+        if (off < best && mixed <= 0.0) {
+            best = off;
+            tone = c;
+            centre = a;
+            band = y;
+        }
+        if (weight > 0.0) {
+            best = 0.0;
+            tone = select(c, mix(tone, c, weight), mixed > 0.0);
+            if (weight > 0.5 || mixed <= 0.0) {
+                centre = a;
+                band = y;
+                var rib = CL_RIBS;
+                ribs = f32(rib[i]);
+            }
+            mixed = max(mixed, weight);
+        }
+    }
+    if (best >= 1e9) {
+        return lit;
+    }
+    // the stone's own structure, which a few large triangles lose at a distance: brightest at
+    // the foot of the band, the flanks and tops of columns and cornices off the floods,
+    // undersides catching them, and a dome's ribs (a drum's colonnade)
+    let out = pos.xz - centre.xy;
+    let r = max(length(out), 1.0);
+    let rise = clamp((pos.y - band.x) / max(band.y - band.x, 1.0), 0.0, 1.0);
+    // brightest at the foot, fading up; dark under the cornice at the band's head
+    var shape = mix(1.6, 0.35, sqrt(rise)) * mix(1.0, 0.35, smoothstep(0.86, 0.95, rise));
+    shape *= 0.45 + 0.55 * clamp(dot(n.xz, out / r), 0.0, 1.0);
+    shape *= 1.0 - 0.55 * max(n.y, 0.0) + 0.2 * max(-n.y, 0.0);
+    if (ribs > 0.0) {
+        let pitch = 6.2831853 * r / ribs;
+        let turn = atan2(out.y, out.x) * ribs / 6.2831853;
+        let bars = mix(wv_pulse(turn, 0.6, fw / pitch), 0.6, smoothstep(0.6, 1.2, fw / pitch)) / 0.6;
+        shape *= mix(1.0, bars, 0.75);
+    } else {
+        // the column bays (4.6 m): light on the columns, shade between them
+        let along = wl_along(pos, n) / 4.6;
+        let bays = mix(wv_pulse(along, 0.45, fw / 4.6), 0.45, smoothstep(0.6, 1.2, fw / 4.6));
+        // and no two stretches of a long front alike (lamps spaced and aged unevenly)
+        let run = wl_along(pos, n) / 14.0;
+        let patch_i = i32(floor(run));
+        let uneven = mix(wl_h(7u, patch_i, 671u), wl_h(7u, patch_i + 1, 671u), fract(run));
+        shape *= (0.45 + 1.22 * bays) * (0.45 + 1.1 * uneven);
+    }
+    let white = dot(lit, w) / unit * shape; // cd/m2 the model's white light would show
+    let level = white / (1.0 + white / CL_FLOOD_KNEE);
+    let wash = 0.10 + 0.35 * smoothstep(8.0, 40.0, white);
+    let c = mix(tone, vec3<f32>(1.0), wash);
+    // a filter passes less light than it is given: never brighter than the white's level
+    return c * (level / max(dot(c, w), 0.45) * unit);
+}
+
+// the Salesforce crown's own picture (lm_led4's figures) in the night's colours,
+// 40-150 cd/m2, less at dusk against the sky
+fn cl_led(picture: vec3<f32>, y_rel: f32, crown_m: f32) -> vec3<f32> {
+    if (!CL_ON) {
+        return picture;
+    }
+    var pal = select(vec3<f32>(0.02, 0.10, 1.0), vec3<f32>(0.30, 0.17, 1.0), y_rel > 0.5 * crown_m);
+    if (!CL_HOLIDAY) {
+        var plain = array<vec3<f32>, 3>(vec3<f32>(0.82, 0.92, 1.0), vec3<f32>(0.02, 0.10, 1.0), vec3<f32>(1.0, 0.07, 0.38));
+        pal = plain[CL_DAY % 3u];
+    }
+    let w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let level = clamp(dot(picture, w) * 16.0, 8.0, 150.0) * mix(0.35, 1.0, smoothstep(0.02, -0.14, look.sun.y));
+    return pal * (level * 0.6 / max(dot(pal, w), 0.35)) * src_on();
+}
+
+// Luminance (cd/m2, as colour) a wall point shows from outside lights. `base`,
+// `top`: the building's own, where the layer knows them (`own` true); `albedo`
+// the wall's, which a floodlight falls on. Aviation lamps are lamps, not walls
+// (eo-landmarks lights.rs `tower_beacons`).
+fn cl_light(pos: vec3<f32>, n: vec3<f32>, group: u32, base: f32, top: f32, own: bool, albedo: vec3<f32>, fx_px: f32, fy_px: f32) -> vec3<f32> {
+    // (`--night-steady`) lit lines and bands filtered over two pixels
+    let fx = fx_px * select(1.0, 2.0, NS_ON);
+    let fy = fy_px * select(1.0, 2.0, NS_ON);
+    if (abs(n.y) > 0.9) {
+        return vec3<f32>(0.0);
+    }
+    let along = wl_along(pos, n);
+    var lit = vec3<f32>(0.0);
+    var listed = false;
+    for (var i = 0u; i < CL_N; i = i + 1u) {
+        var at = CL_AT;
+        var ys = CL_Y;
+        let a = at[i];
+        if (distance(pos.xz, a.xy) > a.z) {
+            continue;
+        }
+        listed = true;
+        var model = CL_MODEL;
+        if (model[i] != 0u) {
+            continue; // the model draws it (cl_recolor, cl_led)
+        }
+        var when = CL_WHEN;
+        if (when[i] != 0u && (when[i] == 2u) != CL_HOLIDAY) {
+            continue;
+        }
+        let y = ys[i];
+        var rgb = CL_RGB;
+        let c = rgb[i * 6u + (CL_DAY + i) % max(u32(y.w), 1u)];
+        let kind = u32(y.z);
+        let inside = cl_band(pos.y, y.x, y.y, fy);
+        if (kind == 1u && TRUE_SOURCES) {
+            continue; // (`--true-sources`) floods at the foot with no fitting drawn
+        }
+        if (kind == 1u) {
+            // floodlights at the foot, aimed in: brightest low and on faces turned out,
+            // so recesses and column flanks fall off
+            let out = pos.xz - a.xy;
+            let face = clamp(dot(n.xz, out / max(length(out), 1.0)), 0.0, 1.0);
+            let fall = mix(1.3, 0.6, clamp((pos.y - y.x) / max(y.y - y.x, 1.0), 0.0, 1.0));
+            // (`--night-balance`) a lit front some ten times the road (3 cd/m2); the Ferry's
+            // tower and faces (10 cd/m2 and up) stay the brightest
+            // (the Ferry front has its own projectors: its rows, at 7 cd/m2, go out)
+            let level = select(a.w, select(min(a.w, 3.1), 0.0, a.w == 7.0), CL_BALANCE && a.w < 10.0);
+            lit += c * clamp(albedo * 1.8, vec3<f32>(0.0), vec3<f32>(1.3)) * (level * inside * fall * (0.3 + 0.7 * face));
+        } else if (kind == 2u) {
+            // two 0.15 m lines every 7 m
+            lit += c * (a.w * inside * wv_pulse(along / 7.0, 0.043, fx / 7.0));
+        } else {
+            // a crown behind fins, its lamps at the foot (mean kept about)
+            let rise = clamp((pos.y - y.x) / max(y.y - y.x, 0.1), 0.0, 1.0);
+            let fins = mix(wv_pulse(along / 1.2, 0.6, fx / 1.2), 0.6, smoothstep(0.6, 1.2, fx / 1.2)) / 0.6;
+            lit += c * (a.w * inside * mix(1.6, 0.35, sqrt(rise)) * fins);
+        }
+    }
+    if (!own || abs(n.y) > 0.55) {
+        return lit * src_on();
+    }
+    let tall = top - base;
+    let under = top - pos.y;
+    if (!listed && tall > 40.0) {
+        // one dressing a building at most: an outline line, a coloured crown band, vertical
+        // lines, a floodlit crown, a lit plant floor, a lobby and podium wall or a coloured
+        // panel (shares INFERRED: what brings the tower field to the photograph's colour)
+        let r = wl_h(group, 2, 602u);
+        let v = wl_h(group, 3, 603u);
+        let k = wl_h(group, 4, 606u);
+        let tone = cl_accent(v);
+        if (r < 0.03) {
+            // a roof line on a few blocks only, white, warm or blue
+            var line = vec3<f32>(0.82, 0.92, 1.0);
+            if (v > 0.7) { line = vec3<f32>(0.03, 0.12, 1.0); } else if (v > 0.4) { line = vec3<f32>(1.0, 0.72, 0.45); }
+            lit += line * (110.0 * cl_band(under, 0.2, 0.8, fy));
+        } else if (r < 0.12) {
+            // a crown band behind fins, brightest at its foot where the lamps stand
+            let tall_band = 4.5 + 3.0 * k;
+            let fade = mix(0.3, 1.5, clamp((under - 0.5) / (tall_band - 0.5), 0.0, 1.0));
+            let fins = mix(wv_pulse(along / 1.2, 0.55, fx / 1.2), 0.55, smoothstep(0.6, 1.2, fx / 1.2)) / 0.55;
+            let c = cl_accent(v * 0.75); // blue or cyan
+            lit += c * (24.0 * fade * fins * cl_band(under, 0.5, tall_band, fy));
+        } else if (r < 0.185) {
+            // vertical lines: one building in forty, thin, white, warm white or blue only
+            var line = vec3<f32>(0.03, 0.12, 1.0);
+            if (v > 0.7) { line = vec3<f32>(1.0, 0.72, 0.45); } else if (v > 0.4) { line = vec3<f32>(0.82, 0.92, 1.0); }
+            let pitch = 6.0 + 9.0 * k;
+            let reach = (0.25 + 0.55 * wl_h(group, 5, 607u)) * tall;
+            lit += line * (85.0 * cl_band(under, 0.0, reach, fy) * wv_pulse(along / pitch, 0.1 / pitch, fx / pitch));
+        } else if (r >= 0.19 && r < 0.23 && !TRUE_SOURCES) {
+            let c = select(vec3<f32>(0.82, 0.92, 1.0), vec3<f32>(1.0, 0.72, 0.42), v < 0.5);
+            let deep = 4.0 + 5.0 * k;
+            let fade = mix(0.25, 1.6, clamp(under / deep, 0.0, 1.0));
+            let bays = mix(wv_pulse(along / 3.0, 0.5, fx / 3.0), 0.5, smoothstep(0.6, 1.2, fx / 3.0)) * 1.2 + 0.4;
+            lit += c * clamp(albedo * 1.8, vec3<f32>(0.0), vec3<f32>(1.3)) * ((5.0 + 6.0 * k) * fade * bays * cl_band(under, 0.0, deep, fy));
+        } else if (r < 0.33) {
+            // behind 0.35 m louvres and past the posts
+            let louvre = mix(wv_pulse(pos.y / 0.35, 0.3, fy / 0.35), 0.3, smoothstep(0.2, 0.5, fy));
+            let posts = mix(wv_pulse(along / 1.5, 0.85, fx / 1.5), 0.85, smoothstep(0.8, 1.5, fx));
+            let foot = mix(0.35, 1.6, clamp((under - 7.0) / 3.6, 0.0, 1.0));
+            lit += cl_accent(v * 0.75) * (45.0 * louvre * posts * foot * cl_band(under, 7.0, 10.6, fy));
+        } else if (r < 0.41 && !TRUE_SOURCES) {
+            let c = select(vec3<f32>(0.03, 0.12, 1.0), vec3<f32>(0.02, 0.85, 0.9), v < 0.35);
+            lit += c * (22.0 * cl_band(pos.y - base, 0.0, 6.5, fy) * mix(wv_pulse(along / 4.0, 0.8, fx / 4.0), 0.8, smoothstep(2.0, 4.0, fx)));
+        } else if (r < 0.43) {
+            let at = fract(along / 40.0);
+            lit += tone * (14.0 * step(at, 0.08) * cl_band(under, 3.0, 0.6 * tall, fy));
+        }
+    }
+    // neon, only where a sign is under three pixels: the tubes' mean over the shop's
+    // share (near, the game's own signs and their light are the neon)
+    let far = smoothstep(0.6, 1.0, fx);
+    let up = pos.y - base;
+    if (far > 0.0 && up > 2.0 && up < 7.0) {
+        var share = 0.0;
+        for (var i = 0u; i < CL_STREETS; i = i + 1u) {
+            var st = CL_ST;
+            let s = st[i];
+            let ab = s.zw - s.xy;
+            let h = clamp(dot(pos.xz - s.xy, ab) / max(dot(ab, ab), 1.0), 0.0, 1.0);
+            if (distance(pos.xz, s.xy + ab * h) < 24.0) {
+                var sh = CL_ST_SHARE;
+                share = max(share, sh[i]);
+            }
+        }
+        if (share > 0.0) {
+            let cell = i32(floor(along / 6.0));
+            if (wl_h(group, cell, 604u) < share) {
+                // a 1.6 x 0.8 m sign of 12 mm tubes: about 150 cd/m2 over its box
+                let c = cl_neon(wl_h(group, cell, 605u));
+                lit += c * (150.0 * far * cl_band(up, 3.1, 3.9, fy) * wv_pulse(along / 6.0, 0.27, fx / 6.0));
+            }
+        }
+    }
+    return lit * src_on();
 }

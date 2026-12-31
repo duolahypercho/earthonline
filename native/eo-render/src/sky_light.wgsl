@@ -141,6 +141,15 @@ const SKY_CINE_SRC_STREET: f32 = 0.3;
 const SKY_CINE_SRC_HEADLAMP: f32 = 0.09;
 const SKY_CINE_SPEC_CAP: f32 = 16.0;
 
+/// (`--lamp-optics`) A street luminaire's candela over its nadir's, `c` the cosine
+/// from the nadir: the road batwing (IES type III, as eo-sky `street_lamp_lux`
+/// states it): `1 + 1.5 sin^2` up to its 60 deg peak, none past 80 deg. With the
+/// nadir at 30 lux this is about 6,000 lm; on a 5.1 m post 18 lux at 5 m and 5 at
+/// 10 m (the narrowed cobra with `--lamp-pool-gaps` gave 8 and 0.5: black road).
+fn sky_lamp_batwing(c: f32) -> f32 {
+    return (1.0 + 1.5 * min(max(1.0 - c * c, 0.0), 0.75)) * smoothstep(0.1736, 0.5, c);
+}
+
 /// The cobra head's intensity over its nadir's toward `-l` (eo-sky `cobra_shape`).
 fn sky_cine_cobra(l: vec3<f32>, dir: vec3<f32>) -> f32 {
 // sf:NIGHT_LIGHT+
@@ -276,6 +285,16 @@ const SKY_CINE_STREAK_F0: f32 = 0.02;
 const SKY_CINE_STREAK_ALONG: f32 = 0.14;
 const SKY_CINE_STREAK_ACROSS: f32 = 0.02;
 const SKY_CINE_PUDDLE_ALPHA: f32 = 0.006;
+// (`--true-wet-streaks`, true_streaks.rs) one slope spread both ways, and the
+// water over the asphalt's texture as the share that mirrors
+const SKY_TRUE_STREAK_ALPHA: f32 = 0.05;
+// (on when `skyu.more2.x` is -2: natural_sky.rs `more2`)
+const SKY_ROAD_TEXTURE_MM: f32 = 0.6;
+// the patch noise's level above which a share x of a road mirrors: a - b x
+const SKY_MIRROR_AT: vec2<f32> = vec2<f32>(0.76, 0.53);
+fn sky_film_cover(w: f32) -> f32 {
+    return clamp(-0.08 * log(1.0 - clamp(w, 0.0, 0.995)) / SKY_ROAD_TEXTURE_MM, 0.0, 1.0);
+}
 const SKY_CINE_STREAK_LENS: f32 = 0.35;
 const SKY_CINE_STREAK_HEAD_LENS: f32 = 0.06;
 const SKY_STREAK_CAP: u32 = 48u;
@@ -499,11 +518,14 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
     let a_pud = select(SKY_CINE_PUDDLE_ALPHA, max(SKY_CINE_PUDDLE_ALPHA, sky_w2_pud_alpha), SKY_W2_FULL);
     // (`--wet-relief`) the film's lobes as smooth as the surface under it (`sky_wr_film_k`; 1 without)
     let a_k = select(1.0, sky_wr_alpha_k, SKY_WR_FULL);
-    let a_along = mix(SKY_CINE_STREAK_ALONG * a_k, a_pud, sky_streak_pud);
-    let a_across = mix(SKY_CINE_STREAK_ACROSS * a_k, a_pud, sky_streak_pud);
+    let true_streaks = skyu.more2.x < -1.5;
+    let film_along = select(SKY_CINE_STREAK_ALONG, SKY_TRUE_STREAK_ALPHA, true_streaks);
+    let film_across = select(SKY_CINE_STREAK_ACROSS, SKY_TRUE_STREAK_ALPHA, true_streaks);
+    let a_along = mix(film_along * a_k, a_pud, sky_streak_pud);
+    let a_across = mix(film_across * a_k, a_pud, sky_streak_pud);
     let ring_w = select(0.0, sky_w2_ring * sky_streak_pud, SKY_W2_FULL);
-    let r_along = mix(SKY_CINE_STREAK_ALONG, SKY_W2_RING_LOBE.y, sky_streak_pud);
-    let r_across = mix(SKY_CINE_STREAK_ACROSS, SKY_W2_RING_LOBE.y, sky_streak_pud);
+    let r_along = mix(film_along, SKY_W2_RING_LOBE.y, sky_streak_pud);
+    let r_across = mix(film_across, SKY_W2_RING_LOBE.y, sky_streak_pud);
     let lobes = select(1, 2, SKY_W2_FULL && ring_w > 0.0);
     // Subtle asphalt micro-aggregate slope breakup on non-puddle wet film so
     // night taillight and streetlamp streaks shimmer organically over coarse road grain.
@@ -564,6 +586,9 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
             let cb = car_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578, li.size > 0.5);
             shape = max(cb, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha))) * side;
 // sf:end
+            if (TRUE_SOURCES && li.size < 0.5) {
+                shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+            }
             src = SKY_CINE_SRC_HEADLAMP;
         } else if (li.kind == SKY_NEON_KIND) {
             // Neon fascia/blade/window sign: soft broad area lobe reflected down wet
@@ -601,7 +626,7 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
         let wide = src / (2.0 * dist);
         // (`--wet-surfaces`, in rain) the rings' lobe over their share (one
         // call site: the lit pipelines stand at Apple's compiler's limit)
-        let is_day_tail = SF_PHOTOREAL && li.kind == 64u && skyu.night.z < 0.25;
+        let is_day_tail = SF_PHOTOREAL && !true_streaks && !TRUE_SOURCES && li.kind == 64u && skyu.night.z < 0.25;
         let al_base = select(a_along, max(a_along, 0.15), is_day_tail);
         let ac_base = select(a_across, max(a_across, 0.068), is_day_tail);
         var f = 0.0;
@@ -620,12 +645,26 @@ fn sky_cine_streaks(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
 // sf:SOURCE_LIGHTING+
         e *= incident;
 // sf:end
-        out = out + li.color * e * min(f, d2 / (LK_PI * src * src));
+        var hue_gain = 1.0;
+        if (SF_STANDING_WATER && !true_streaks && !TRUE_SOURCES) {
+            // (`--standing-water`) signals, signs and lanterns: their coloured
+            // trails were lost under the white lamps'
+            let top = max(li.color.r, max(li.color.g, li.color.b));
+            let sat = (top - min(li.color.r, min(li.color.g, li.color.b))) / max(top, 1e-4);
+            hue_gain = 1.0 + 2.5 * smoothstep(0.3, 0.85, sat);
+        }
+        out = out + li.color * (e * hue_gain) * min(f, d2 / (LK_PI * src * src));
     }
     // Suppress grazing streak fireflies along sharply bent curb arrises & tilted curb-ramp flares
     // (`n.y < 0.90`) while keeping 100% full headlight/streetlamp streaks on wet streets & puddles.
     let streak_up = smoothstep(0.78, 0.96, n.y);
-    return out * (sky_streak_w * streak_up);
+    // (`--standing-water`) the trails' strength, `skyu.more2.x`
+    // (`--true-sources`: a road returns no more of a lamp than the lamp sends)
+    let wet_gain = select(1.0, skyu.more2.x, skyu.more2.x > 0.0 && !TRUE_SOURCES);
+    if (true_streaks) {
+        return out * (max(sky_film_cover(sky_streak_w), sky_streak_pud) * streak_up);
+    }
+    return out * (sky_streak_w * streak_up * wet_gain);
 }
 
 /// The clustered city lights at a surface.
@@ -642,6 +681,21 @@ fn sky_source_diffuse(d: vec3<f32>, l: vec3<f32>, v: vec3<f32>, direct: bool) ->
     return d * (31.0 / 32.0 + (257.0 / 32.0) * retro);
 }
 // sf:end
+// (street_retro.rs) The coefficient per lux square to the beam at the observation angle
+// (|v - l| radians): sheeting and plates cd/lx/m2, paint its R_L in cd/m2/lx.
+fn sky_retro_ra(d: vec3<f32>, cos_ent: f32, kind: f32) -> f32 {
+    let a2 = dot(d, d);
+    let cut = 1.0 - smoothstep(0.07, 0.14, sqrt(a2));
+    let ent = pow(clamp(cos_ent, 0.0, 1.0), 5.0);
+    if (kind > 2.5) {
+        return 95.0 / (1.0 + a2 / 3.36e-5) * ent * cut;
+    }
+    if (kind > 1.5) {
+        return 0.224 / (1.0 + a2 / 6.76e-4) * cut;
+    }
+    return 490.0 / (1.0 + a2 / 3.36e-5) * ent * cut;
+}
+
 fn sky_local_lights(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f32> {
     return sky_local_lights_ao(world, n, v, diffuse, f0, rough, 1.0);
 }
@@ -764,7 +818,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
     }
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return vec3<f32>(0.0);
     }
     let vx = dot(rel, skyu.cam_right.xyz);
@@ -805,6 +859,15 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:end
 // sf:GARAGE_LIGHTS+
     var gl_deck = 0.0; // (`--garage-lights`) the deck fill's light here (the most of its pieces')
+// sf:end
+// sf:INTERIOR_VOLUMES+
+    var lamp_room = -1; // (`--true-sources`) the sealed room this surface is in
+    let lamp_air = iv_air(world, n);
+    var lamp_parts = 0u;
+    if (TRUE_SOURCES) {
+        lamp_room = iv_room_at(lamp_air);
+        lamp_parts = iv_room_parts(lamp_room, lamp_air);
+    }
 // sf:end
 // sf:PT_RESTIR_DI+
     let di_loop_count = select(count, 0u, sky_restir_direct_scale <= 0.001);
@@ -872,6 +935,13 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             continue;
         }
 // sf:end
+// sf:INTERIOR_VOLUMES+
+        // (`--true-sources`) a lamp lights its own space: no light through a wall
+        // (after the cheap tests: this one reads the rooms' boxes)
+        if (TRUE_SOURCES && !iv_lamp_shares(lamp_room, lamp_parts, lamp_air, li.pos, (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0)) {
+            continue;
+        }
+// sf:end
         var shape = 1.0;
         var li_col = li.color;
 // sf:GARAGE_LIGHTS+
@@ -883,6 +953,16 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             if (cine) {
                 shape = sky_cine_cobra(l, li.dir); // (`--look cinematic`) the cobra head's pool
             }
+            // (`--lamp-pool-gaps`, natural_sky.rs) cut off faster away from the nadir (l.y the
+            // cosine from it), so each head keeps its own pool
+            if (skyu.extra.y > 0.0) {
+                shape *= pow(max(l.y, 1e-4), 1.5 * skyu.extra.y);
+            }
+            // (`--lamp-optics`) the luminaire's own distribution, in place of both
+            if (skyu.lamps.x > 0.0) {
+                shape = mix(shape, sky_lamp_batwing(l.y), skyu.lamps.x);
+            }
+            shape *= sky_dusk_lamp_share(skyu.atmo.y, skyu.lamps.x);
 // sf:SOURCE_LIGHTING+
             if (fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }
 // sf:end
@@ -931,6 +1011,9 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             let hold = clamp(max(dist, 0.4) / CAR_BEAM_NEAR_M, 0.0, 1.0);
             shape = car_beam(dep, atan2(dot(hl, right), dot(hl, ha)) * 57.29578, li.size > 0.5) * side * hold * hold;
 // sf:end
+                if (TRUE_SOURCES && li.size < 0.5) {
+                shape = sf_head_lamp_shape(l, li.dir); // (head_lamp.rs) the rule's beam
+            }
         } else if (li.kind >= 2u) {
             // A props street light: the JS lamp practical's spot (three.js
             // SpotLight: smoothstep(cos angle, cos (angle (1 - penumbra))));
@@ -947,6 +1030,22 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             // A virtual district spot can share the map too. Tunnels
             // and independent spots have no such handoff.
             if (li.kind == 3u && fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }
+// sf:end
+            // (`--lamp-pool-gaps`) the props slice's street lamps that stay spots, as the cobra heads
+            if (skyu.extra.y > 0.0 && li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
+                shape *= pow(max(l.y, 1e-4), 1.5 * skyu.extra.y);
+            }
+            if (li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
+                if (skyu.lamps.x > 0.0) {
+                    var share = 1.0; // the map's handover, as above
+// sf:SOURCE_LIGHTING+
+                    share = select(1.0, 1. - sky_street_pool.w, fract(li.pad) == 0.25);
+// sf:end
+                    shape = mix(shape, sky_lamp_batwing(l.y) * share, skyu.lamps.x);
+                }
+                shape *= sky_dusk_lamp_share(skyu.atmo.y, skyu.lamps.x);
+            }
+// sf:SOURCE_LIGHTING+
 // sf:end
             if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
                 shape = sf_rear_lamp_shape(-l, li.dir); // (`--car-lamps`) a car's rear lamp's field (agents.rs)
@@ -1038,7 +1137,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             shape = max(ca, 0.0);
             d2_eff = d2 + area / LK_PI;
 // sf:end
-            if (rated) {
+            if (rated || TRUE_SOURCES) {
                 // Candela = luminance times area. The projected factor
                 // already includes both cosines and the inverse square.
                 d2_eff = max(li.size, 1e-4) / LK_PI;
@@ -1432,6 +1531,12 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
 // sf:PHOTOREAL_CITY&!SOURCE_LIGHTING+
             out = out + ph_col * ph_e * (diffuse / LK_PI + ph_spec);
 // sf:end
+            // (`--true-sources`, street_retro.rs) sheeting and beads send this lamp's light back
+            // toward it (the light square to the beam is e / nl), and that share not diffusely
+            if (TRUE_SOURCES && sky_retro.w > 0.0) {
+                out = out + li_col * e * sky_retro.rgb * (sky_retro_ra(v - l, nl, sky_retro.w) / (max(nl, 0.1) * max(nl, 0.3))
+                    - select(0.0, 0.3, sky_retro.w < 1.5) * diffuse / LK_PI);
+            }
 // sf:GARAGE_LIGHTS&REF_LOOKDEV_CITY+
             if (GL_CINEMATIC && li.kind == GL_KIND && !gl_soffit_wash) {
                 let gl_perp = vec2<f32>(-gl_aisle_dir.y, gl_aisle_dir.x);
@@ -1640,7 +1745,7 @@ fn gl_enclosure(world: vec3<f32>) -> f32 {
     }
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return 1.0;
     }
     let vx = dot(rel, skyu.cam_right.xyz);
@@ -1735,7 +1840,7 @@ fn sky_far_windows(world: vec3<f32>, n: vec3<f32>, object: u32, dpx: vec3<f32>, 
     let mean = occ * 0.33;
     let k = mix(pane * lit, mean, smoothstep(0.25, 0.6, px));
     let level = skyu.bloom_w2.z * 25.0 / LK_PI * dusk * (0.6 + 0.8 * st_hash(cell + 5.1));
-    return col * k * level;
+    return col * k * level * (1.0 - look.sources.x);
 }
 
 // ---- wet ground (wet-surface-reflection.js puddleMaskNode, environment-ibl.js
@@ -2144,7 +2249,7 @@ fn sky_wet_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>
     let graze = smoothstep(select(0.28, 0.38, asphalt), 0.05, abs(dot(n_geom, v))) * select(0.0, 1.0, n_geom.y > 0.95);
     let film = mix(wet_rough, select(0.16, 0.06, asphalt), graze * select(0.68, 0.92, asphalt));
     let pud_rough = select(0.04, mix(0.042, 0.018, pud_depth), fx);
-    (*s).rough = mix(mix((*s).rough, film, w), pud_rough, pud);
+    (*s).rough = mix(mix((*s).rough, film, select(w, sky_film_cover(w), skyu.more2.x < -1.5)), pud_rough, pud);
     // Gravity-level puddle normals and smooth flat-road quad facet jumps so triangle diagonals
     // never slice nighttime headlight streaks or daytime puddle reflections in half.
     let detail_n = (*s).n - n_geom;
@@ -2791,7 +2896,10 @@ fn sky_w2_puddle(p: vec2<f32>, kerb: f32, fill: f32, fp: f32) -> vec3<f32> {
     }
     let depth = sky_w2_hollow(p, kerb, fp) - (SKY_W2_LEVEL.x - SKY_W2_LEVEL.y * pow(fill, SKY_W2_LEVEL.z));
     // the shore: soft capillary meniscus widened to the pixel footprint
-    let shore = select(max(0.018, 0.62 * fp), 0.085 + 0.95 * fp, SF_WET_OPTICS);
+    var shore = select(max(0.018, 0.62 * fp), 0.085 + 0.95 * fp, SF_WET_OPTICS);
+    if (SF_STANDING_WATER) {
+        shore = 0.012 + 0.6 * fp; // the pond's edge as the eye sees it: sharp
+    }
     let pud = smoothstep(-0.5 * shore, 0.5 * shore, depth);
     let halo = smoothstep(-SKY_W2_HALO, 0.0, depth) * (1.0 - pud) * clamp(fill * 2.5, 0.0, 1.0);
     return vec3f(pud, select(halo, 0.0, SF_WET_OPTICS), depth * SP_POND_DRAIN_M);
@@ -2912,6 +3020,16 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
         sky_streak_w = select(max(soak, pud), max(soak * select(0.45, 0.92, SF_PHOTOREAL), pud), relief && !asphalt) * walk_flat;
         sky_streak_pud = pud * walk_flat;
     }
+    // (`--standing-water`) Between the hollows a soaked road still carries a
+    // thin film that mirrors in patches: the water fills the asphalt's voids
+    // and the stone tops stand out of it. `road_share` is the mirroring part.
+    var road_share = 0.0;
+    // Concrete is closer grained and drains better: a thinner, duller film.
+    if (SF_STANDING_WATER && n_geom.y > 0.95 && skyu.more.z > 0.0) {
+        let patch_n = st_noise(world.xz * 0.45 + vec2<f32>(3.1, 7.7)) * 0.65 + st_noise(world.xz * 2.3) * 0.35;
+        road_share = skyu.more.z * soak * (1.0 - pud) * smoothstep(0.2, 0.75, patch_n) * select(0.7, 1.0, asphalt);
+        sky_streak_pud = max(sky_streak_pud, select(0.35, 0.6, asphalt) * road_share);
+    }
     sky_w2_water = max(soak, pud);
     if (held) {
         // (`--wet-relief`) Lekner & Dorf: the film and the ground under a pond alike
@@ -2954,7 +3072,20 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
         film = mix(film, mix(0.32, 0.16, riv_k), hill_k * 0.85);
         (*s).albedo = (*s).albedo * mix(1.0, mix(0.82, 0.68, riv_k), hill_k * soak);
     }
-    let soak_r = pow(clamp(soak, 0.0, 1.0), select(0.78, 0.62, SF_PHOTOREAL));
+    var soak_r = pow(clamp(soak, 0.0, 1.0), select(0.78, 0.62, SF_PHOTOREAL));
+    if (skyu.more2.x < -1.5) {
+        // (`--true-wet-streaks`) only where the water stands over the texture does
+        // the road mirror the traced scene: that share of it, in patches (their
+        // mean share once a pixel is as wide as a patch), the rest as dry
+        let share = sky_film_cover(soak);
+        let patch_t = st_noise(world.xz * 0.45 + vec2<f32>(3.1, 7.7)) * 0.65 + st_noise(world.xz * 2.3) * 0.35;
+        let at = SKY_MIRROR_AT.x - SKY_MIRROR_AT.y * share;
+        let patched = smoothstep(at - 0.05, at + 0.05, patch_t);
+        soak_r = mix(patched, share, smoothstep(0.2, 0.8, fp));
+        road_share = road_share * share;
+        sky_streak_pud = max(pud * select(0.0, 1.0, n_geom.y > 0.92), select(0.35, 0.6, asphalt) * road_share);
+        sky_w2_water = max(soak_r * soak, pud);
+    }
     (*s).rough = mix(mix((*s).rough, film, soak_r), min(film, max(SKY_W2_WATER_ROUGH * 4.5, 0.095)), ph.y * 0.65);
     if (SF_PHOTOREAL) {
         (*s).rough = max((*s).rough, 0.088);
@@ -2964,10 +3095,22 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
     // never slice nighttime headlights or daytime puddle reflections cleanly in half.
     let detail_n = (*s).n - n_geom;
     let flat_film = smoothstep(0.955, 0.992, n_geom.y);
-    let film_up = select(0.45, 0.95, asphalt) * flat_film * soak;
+    let film_up = select(0.45, 0.95, asphalt || SF_STANDING_WATER) * flat_film * soak;
     let film_base = normalize(mix(n_geom, vec3<f32>(0.0, 1.0, 0.0), film_up));
     let flat_k = select(select(0.70, 0.75, asphalt), select(0.18, 0.22, asphalt), SF_PHOTOREAL);
     var n = normalize(film_base + detail_n * (1.0 - clamp(soak * flat_k, 0.0, 1.0)));
+    // (`--standing-water`) soaked paving sends back about half what it did dry
+    // (with the darkening above), and a pond's bed all but disappears
+    if (SF_STANDING_WATER) {
+        (*s).albedo *= mix(1.0, 0.75, soak) * mix(1.0, 0.6, pud);
+    }
+    // (`road_share`) the film's patches polish the surface toward water's
+    if (road_share > 0.0) {
+        (*s).rough = mix((*s).rough, min((*s).rough, select(0.2, 0.1, asphalt)), road_share);
+        if (!asphalt) {
+            (*s).albedo *= 1.0 - 0.18 * road_share; // wet concrete darkens
+        }
+    }
     var w2_spark = 0.0;
     if (pud > 0.01) {
         let pud_r = select(sky_w2_lobe(fp), max(sky_w2_lobe(fp), 0.068), SF_PHOTOREAL);
@@ -2977,6 +3120,10 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
             (*s).rough = sqrt(mix(film_r * film_r, pud_r * pud_r, pud));
         } else {
             (*s).rough = mix((*s).rough, pud_r, pud);
+        }
+        if (SF_STANDING_WATER) {
+            // still water over the hollow: a mirror, whatever lies under it
+            (*s).rough = mix((*s).rough, 0.035, smoothstep(0.5, 0.95, pud));
         }
         let wn_fx = sky_w2_water_normal_fx(world, n_geom, fp, gain);
         let cover = smoothstep(0.0, 1.0, pud);
@@ -2990,7 +3137,7 @@ fn sky_w2_street(s: ptr<function, Surface>, world: vec3<f32>, n_geom: vec3<f32>,
             n = normalize(mix(n, wn_fx.xyz, cover));
         }
         w2_spark = wn_fx.w * select(pud, mix(0.35 * soak, 1.0, pud), SF_WET_OPTICS && !SF_STANDING_WATER);
-    } else if (!SF_STANDING_WATER && soak > 0.25 && n_geom.y > 0.95 && skyu.wet.z > 0.5) {
+    } else if ((!SF_STANDING_WATER || SF_LIT_RAIN) && soak > 0.25 && n_geom.y > 0.95 && skyu.wet.z > 0.5) {
         // Subtle rain impact dimples & splash glints on soaked asphalt film in steady/heavy rain.
         let film_fx = sky_rain_rings_multi(world, n_geom, fp);
         n = normalize(n + vec3<f32>(film_fx.x, 0.0, film_fx.y) * (0.24 * soak));

@@ -54,8 +54,14 @@ pub mod on_foot {
     pub const RUN_DISTANCE: f64 = 4.83;
     // At 50° vertical and 16:9, half a metre of shoulders fills 14% of the width.
     // Keep the same rest pitch. Running gives the player a view of the ground again.
-    pub const CLOSE_WALK_M: f64 = 2.15;
-    pub const CLOSE_RUN_M: f64 = 3.05;
+    pub const CLOSE_WALK_M: f64 = 2.9;
+    pub const CLOSE_RUN_M: f64 = 3.3;
+    /// The close camera outdoors: the lens about at the shoulders (its elevation over the pivot,
+    /// rad), this far to the side (m) and aimed this much over the line to the pivot (m), so the
+    /// body stands on the left third, low in the picture.
+    pub const CLOSE_ELEVATION: f64 = 0.04;
+    pub const CLOSE_SHOULDER: f64 = 0.9;
+    pub const CLOSE_AIM_UP: f64 = 0.22;
     pub const AIM_DISTANCE: f64 = 2.2;
     pub const COVER_DISTANCE: f64 = 3.0;
     pub const WALK_FOV: f64 = 50.0;
@@ -99,6 +105,9 @@ pub mod on_foot {
     pub const RISE_RATE: f64 = 6.0;
     pub const RISE_MIN_GAIN_M: f64 = 0.6;
     pub const MIN_DISTANCE: f64 = 0.35;
+    /// The lens stays this far off a wall nearer than `MIN_DISTANCE`: more than the picture's near
+    /// plane (0.075 m), so the wall is never cut open.
+    pub const WALL_KEEP_M: f64 = 0.1;
     pub const BODY_CULL_DISTANCE: f64 = 0.95;
     pub const BODY_REVEAL_DISTANCE: f64 = 1.18;
     pub const SOFT_IGNORE_DISTANCE: f64 = 0.34;
@@ -140,6 +149,10 @@ pub mod on_foot {
     pub const INTERIOR_BODY_CULL_DISTANCE: f64 = 0.48;
     pub const INTERIOR_BODY_REVEAL_DISTANCE: f64 = 0.58;
     pub const CEILING_CLEARANCE_M: f64 = 0.34;
+    /// How long before a rail stands behind a sinking rider the lens starts to lift over it, s (the
+    /// lift is nearly up in two of `RISE_RATE`'s time constants), and the most it looks ahead, m.
+    pub const STEP_OVER_AHEAD_S: f64 = 0.4;
+    pub const STEP_OVER_AHEAD_M: f64 = 0.8;
     pub fn interior_rest_elevation() -> f64 {
         ((INTERIOR_LENS_HEIGHT_M - PIVOT_HEIGHT_M) / INTERIOR_WALK_DISTANCE).asin()
     }
@@ -358,6 +371,60 @@ impl CameraEnclosure {
     }
 }
 
+/// The head of a walking person: up and down twice a stride, side to side once, in metres.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeadBob {
+    /// Steps taken (a whole one a footfall).
+    steps: f64,
+    /// How much of the movement is on, 0..1: none standing, less on stairs.
+    on: f64,
+}
+
+/// A step's length (m), and the head's rise and sway either side of rest (m).
+const STEP_M: f64 = 0.72;
+const BOB_UP_M: f64 = 0.01;
+const BOB_SIDE_M: f64 = 0.01;
+
+impl HeadBob {
+    /// The frame's (up, right) offset of the eye for a body covering `speed` m/s across the
+    /// ground and `climb` m/s up or down.
+    pub fn step(&mut self, speed: f64, climb: f64, dt: f64) -> (f64, f64) {
+        // A tentative step should not trigger a full stride's sway.
+        // Reach full amplitude at two steps per second.
+        let walking = ((speed - 0.25) / (2.0 * STEP_M - 0.25)).clamp(0., 1.);
+        let want = walking * if climb.abs() > 0.25 { 0.45 } else { 1.0 };
+        self.on += (want - self.on) * (1.0 - (-6.0 * dt).exp());
+        self.steps += speed.min(3.0) * dt / STEP_M;
+        let turn = std::f64::consts::PI * self.steps;
+        (-BOB_UP_M * (2.0 * turn).cos() * self.on, BOB_SIDE_M * turn.sin() * self.on)
+    }
+}
+
+/// How long the lens takes between the chase view and the eye (s).
+pub const VIEW_BLEND_S: f64 = 0.55;
+
+/// The way from the chase view (0) to the eye (1), eased: a room's threshold moves the lens
+/// there instead of cutting. `state` is None until the first call, which is at its view at once.
+pub fn view_blend(state: &mut Option<f64>, eye: bool, dt: f64) -> f64 {
+    let want = f64::from(u8::from(eye));
+    let at = state.map_or(want, |at| at + (want - at).clamp(-dt / VIEW_BLEND_S, dt / VIEW_BLEND_S));
+    *state = Some(at);
+    at * at * (3.0 - 2.0 * at)
+}
+
+/// `to`, or the last place on the way there from `from` that is `keep` metres short of a wall.
+fn short_of_wall(probe: &mut dyn CameraProbe, from: DVec3, to: DVec3, keep: f64) -> DVec3 {
+    let way = to - from;
+    let far = way.length();
+    if far < 1e-3 {
+        return to;
+    }
+    match probe.probe(from, way / far, far, None) {
+        Some(h) if h.distance.is_finite() && !h.soft && h.distance < far => from + way / far * (h.distance - keep).max(0.0),
+        _ => to,
+    }
+}
+
 /// Persistent filter state of the on-foot rig (the JS `state` object).
 #[derive(Clone, Debug, Default)]
 pub struct OnFootCamera {
@@ -375,6 +442,8 @@ pub struct OnFootCamera {
     enclosure: f64,
     height: f64,
     follow: (f64, f64),
+    /// The way the feet go, m/s, smoothed over the steps of a stair.
+    drift: DVec3,
     rise: f64,
     boom: Option<f64>,
     handover: f64,
@@ -577,11 +646,13 @@ impl OnFootCamera {
             self.height += dy;
         }
         self.height = clamp(damp(self.height, feet.y + pivot_height, 14.0, dt), feet.y + pivot_height - c::PIVOT_SLACK, feet.y + pivot_height + c::PIVOT_SLACK);
+        let velocity = prev_feet.filter(|_| !teleported && dt > 0.0).map_or(DVec3::ZERO, |f| (feet - f) / dt);
+        self.drift = if teleported { DVec3::ZERO } else { self.drift.lerp(velocity, 1.0 - (-8.0 * dt).exp()) };
         // Move the pivot a little into the turn before probing walls. Mouse look still
         // controls the view direction immediately. A hard cut never carries the old turn.
         let close = if self.close_follow { (1.0 - interior) * (1.0 - enc_blend) * (1.0 - self.aim) * (1.0 - cover) } else { 0.0 };
+        let turn = if teleported || dt == 0.0 { 0.0 } else { wrap_angle(yaw - self.last_yaw.unwrap_or(yaw)) / dt };
         if close > 0.0 && !teleported && dt > 0.0 {
-            let turn = wrap_angle(yaw - self.last_yaw.unwrap_or(yaw)) / dt;
             // At most ~3% of the screen, even on a fast mouse flick.
             self.turn_shift = damp(self.turn_shift, -0.11 * (turn / 2.0).clamp(-1.0, 1.0), 8.0, dt);
         } else if teleported || close == 0.0 {
@@ -592,7 +663,8 @@ impl OnFootCamera {
         self.follow = (damp(self.follow.0, feet.x, follow_rate, dt), damp(self.follow.1, feet.z, follow_rate, dt));
         let right = DVec3::new(-yaw.cos(), 0.0, yaw.sin());
         let side_sign = if shoulder_side < 0.0 { -1.0 } else { 1.0 };
-        let shoulder = (base_shoulder + self.aim * c::AIM_SHOULDER + side_sign * self.turn_shift * close) * shoulder_side.abs();
+        let out = base_shoulder + (c::CLOSE_SHOULDER - base_shoulder) * close;
+        let shoulder = (out + self.aim * c::AIM_SHOULDER + side_sign * self.turn_shift * close) * shoulder_side.abs();
         let lateral = right * side_sign;
         let sealed_cab = active_enc.is_some_and(|enc| enc.door_open <= 0.65);
         let mut pivot = DVec3::new(self.follow.0, self.height, self.follow.1);
@@ -614,9 +686,13 @@ impl OnFootCamera {
         pivot.x += lateral.x * side_distance;
         pivot.z += lateral.z * side_distance;
         pivot.y += self.aim * c::AIM_RISE;
+        // `follow` trails the body: round a corner the shoulder was still behind the wall
+        pivot = short_of_wall(probe, DVec3::new(feet.x, pivot.y, feet.z), pivot, c::RADIUS);
         if let Some(enc) = active_enc {
             pivot = enc.clamp_pivot(pivot);
         }
+        // (the close camera outdoors rides at the shoulders)
+        let base_rest_elev = base_rest_elev + (c::CLOSE_ELEVATION - base_rest_elev) * close;
         let rest = clamp(i.pitch + base_rest_elev * (1.0 - self.aim), c::ELEVATION_MIN, c::ELEVATION_MAX);
         let walk_distance = base_walk_dist + (c::COVER_DISTANCE.min(base_walk_dist) - base_walk_dist) * cover;
         let free_distance = walk_distance + (base_run_dist - walk_distance) * self.run + c::SPRINT_DISTANCE_ADD * sprint * (1.0 - 0.5 * interior) * (1.0 - enc_blend);
@@ -624,10 +700,10 @@ impl OnFootCamera {
         let max_eye_y = i.ceiling_y.map(|ceil| ceil - c::CEILING_CLEARANCE_M);
         let min_dist = if active_enc.is_some() { c::CAB_MIN_DISTANCE } else { c::MIN_DISTANCE };
         let arm_for = |angle: f64, swing: f64| DVec3::new(-(yaw + swing).sin() * angle.cos(), angle.sin(), -(yaw + swing).cos() * angle.cos());
-        let mut reach = |arm: DVec3| -> Reach {
+        let mut reach = |arm: DVec3, from: DVec3| -> Reach {
             let mut r = Reach { allowed: desired, blocked: false, soft_blocked: false, hard_blocked: false };
             if let Some(enc) = active_enc {
-                if let Some(t_enc) = enc.ray_limit(pivot, arm, r.allowed) {
+                if let Some(t_enc) = enc.ray_limit(from, arm, r.allowed) {
                     let clamped = t_enc.max(min_dist);
                     if clamped < r.allowed {
                         r.allowed = clamped;
@@ -638,7 +714,7 @@ impl OnFootCamera {
             }
             if let Some(ceil_cap) = max_eye_y {
                 if arm.y > 1e-4 {
-                    let t_ceil = ((ceil_cap - pivot.y) / arm.y).max(min_dist);
+                    let t_ceil = ((ceil_cap - from.y) / arm.y).max(min_dist);
                     if t_ceil < r.allowed {
                         r.allowed = t_ceil;
                         r.blocked = true;
@@ -656,7 +732,7 @@ impl OnFootCamera {
             let flat = if flat == 0.0 { 1.0 } else { flat };
             let (rail_x, rail_z) = (-arm.z / flat, arm.x / flat);
             for (lat, vert) in [(0.0, 0.0), (-c::RADIUS, 0.0), (c::RADIUS, 0.0), (0.0, -c::RADIUS), (0.0, c::RADIUS)] {
-                let origin = DVec3::new(pivot.x + rail_x * lat, pivot.y + vert, pivot.z + rail_z * lat);
+                let origin = DVec3::new(from.x + rail_x * lat, from.y + vert, from.z + rail_z * lat);
                 let Some(h) = probe.probe(origin, arm, desired + c::CLEARANCE, None) else { continue };
                 if !h.distance.is_finite() || h.distance >= desired + c::CLEARANCE {
                     continue;
@@ -673,10 +749,14 @@ impl OnFootCamera {
                     continue;
                 }
                 r.allowed = r.allowed.min(min_dist.max(h.distance - c::CLEARANCE));
+                if lat == 0.0 && vert == 0.0 {
+                    // the least distance is no reason to go through the wall
+                    r.allowed = r.allowed.min((h.distance - c::WALL_KEEP_M).max(0.0));
+                }
                 r.blocked = true;
                 r.hard_blocked = true;
             }
-            if let Some(s) = probe.probe(pivot, arm, desired + c::CLEARANCE, Some(c::SWEEP_RADIUS)) {
+            if let Some(s) = probe.probe(from, arm, desired + c::CLEARANCE, Some(c::SWEEP_RADIUS)) {
                 if s.distance.is_finite() && s.distance < desired + c::CLEARANCE && !s.soft {
                     r.allowed = r.allowed.min(min_dist.max(s.distance + c::SWEEP_RADIUS - c::CLEARANCE));
                     r.blocked = true;
@@ -685,7 +765,7 @@ impl OnFootCamera {
             }
             r
         };
-        let mut best = reach(arm_for(rest, 0.0));
+        let mut best = reach(arm_for(rest, 0.0), pivot);
         let mut rise = 0.0;
         let aiming_against_car = self.aim >= 0.5 && best.soft_blocked && !best.hard_blocked;
         // When the player intentionally tilts up to look at the sky, sun or tall
@@ -700,12 +780,36 @@ impl OnFootCamera {
         };
         let ground_hit = looking_up && best.allowed >= ground_clear - 0.35;
         let allow_rise = interior < 0.5 && max_eye_y.is_none() && active_enc.is_none() && enc_blend < 0.25;
+        // Indoors the lens lifts only over what it can clear, a stair's or an escalator's rail that
+        // climbs behind the shoulder, and only under the ceiling (`reach`); a wall behind gains nothing.
+        let allow_step_over = !allow_rise && active_enc.is_none() && enc_blend < 0.25;
+        // On a way down it lifts before the rail stands in the way: it looks from where the rider
+        // will be by the time the lens is up.
+        let ahead = if self.drift.y < -0.05 { (self.drift * c::STEP_OVER_AHEAD_S).clamp_length_max(c::STEP_OVER_AHEAD_M) } else { DVec3::ZERO };
+        if allow_step_over && !looking_up && self.aim < 0.5 {
+            let from = pivot + ahead;
+            let level = reach(arm_for(rest, 0.0), from).allowed;
+            let mut most = level;
+            for step in c::RISE_STEPS {
+                if most >= desired * c::RISE_TARGET {
+                    break;
+                }
+                let angle = clamp(rest + step, c::ELEVATION_MIN, c::ELEVATION_MAX);
+                let lifted = reach(arm_for(angle, 0.0), from).allowed;
+                if lifted > most && lifted - level >= c::RISE_MIN_GAIN_M {
+                    (most, rise) = (lifted, angle - rest);
+                }
+            }
+            if rise > 0.0 {
+                best = reach(arm_for(rest + rise, 0.0), pivot);
+            }
+        }
         if best.blocked && best.allowed < desired * c::RISE_TARGET && !aiming_against_car && !looking_up && allow_rise {
             let at_eye = best.allowed;
             let gain_needed = if at_eye >= c::BODY_REVEAL_DISTANCE { c::RISE_MIN_GAIN_M } else { 0.0 };
             for step in c::RISE_STEPS {
                 let angle = clamp(rest + step, c::ELEVATION_MIN, c::ELEVATION_MAX);
-                let lifted = reach(arm_for(angle, 0.0));
+                let lifted = reach(arm_for(angle, 0.0), pivot);
                 if lifted.allowed > best.allowed && lifted.allowed - at_eye >= gain_needed {
                     best = lifted;
                     rise = angle - rest;
@@ -727,7 +831,7 @@ impl OnFootCamera {
                     let offset = sign * step;
                     for &lift in lifts {
                         let angle = clamp(rest + lift, c::ELEVATION_MIN, c::ELEVATION_MAX);
-                        let trial = reach(arm_for(angle, offset));
+                        let trial = reach(arm_for(angle, offset), pivot);
                         if trial.allowed < desired * c::RISE_TARGET {
                             continue;
                         }
@@ -749,7 +853,7 @@ impl OnFootCamera {
                 for step in c::WALL_SWING_STEPS {
                     for sign in [preferred, -preferred] {
                         let offset = sign * step;
-                        let trial = reach(arm_for(rest, offset));
+                        let trial = reach(arm_for(rest, offset), pivot);
                         if trial.allowed < desired * c::WALL_SWING_REACH {
                             continue;
                         }
@@ -780,12 +884,12 @@ impl OnFootCamera {
         self.rise = damp(self.rise, rise, c::RISE_RATE, dt);
         let elevation = clamp(rest + self.rise, c::ELEVATION_MIN, c::ELEVATION_MAX);
         let back = arm_for(elevation, self.swing);
-        let r = if self.rise == rise && self.swing == swing { best } else { reach(back) };
+        let r = if self.rise == rise && self.swing == swing { best } else { reach(back, pivot) };
         let (allowed, blocked, soft_blocked) = (r.allowed, r.blocked, r.soft_blocked);
         let handover = (self.handover - dt).max(0.0);
         self.handover = handover;
         let recover_rate = c::RECOVER_RATE + (c::INTERIOR_RECOVER_RATE - c::RECOVER_RATE) * interior;
-        let boom = match self.boom {
+        let mut boom = match self.boom {
             None => allowed,
             Some(b) if handover > 0.0 => {
                 let next = damp(b, allowed, c::HANDOVER_RATE, dt);
@@ -801,9 +905,41 @@ impl OnFootCamera {
                 }
             }
         };
+        // A jamb can cross the orbit in one frame. Sweep upcoming
+        // shoulder rays, spreading the pull-in over the time to contact.
+        // Never delay a real hit, rotate the view, or anticipate a body cut.
+        if self.close_follow && in_interior && active_enc.is_none() && !i.aiming && !i.in_cover
+            && let Some(prior) = self.boom
+            && turn.abs() * c::STEP_OVER_AHEAD_S * prior > c::SWEEP_RADIUS
+        {
+            let horizon = c::STEP_OVER_AHEAD_S.min(c::SWING_STEPS[0] / turn.abs());
+            let samples = ((desired * turn.abs() * horizon) / (2.0 * c::SWEEP_RADIUS)).ceil().max(1.) as usize;
+            let interval = horizon / samples as f64;
+            for n in 1..=samples {
+                let t = interval * n as f64;
+                let angle = turn * t;
+                let shifted = DVec3::new(-(yaw + angle).cos(), 0., (yaw + angle).sin());
+                let from = pivot + (shifted - right) * (side_sign * side_distance) + self.drift * t;
+                let dir = arm_for(elevation, self.swing + angle);
+                if let Some(hit) = probe.probe(from, dir, desired + c::CLEARANCE, Some(c::SWEEP_RADIUS))
+                    && !hit.soft && hit.distance.is_finite()
+                {
+                    let target = (hit.distance - c::CLEARANCE).max(c::INTERIOR_BODY_REVEAL_DISTANCE);
+                    if target < boom || target < prior {
+                        // Contact can begin immediately after the previous
+                        // sample. Budget the approach to that side of the gap.
+                        let time = (t - interval).max(dt);
+                        let rate = (desired - c::INTERIOR_BODY_REVEAL_DISTANCE) / horizon;
+                        boom = boom.min(prior - ((prior - target) / time).clamp(0., rate) * dt);
+                    }
+                }
+            }
+        }
         self.boom = Some(boom);
         let mut position = pivot + back * boom;
         let mut target = pivot - back * 8.0;
+        // (the close camera looks over the body, not at it: the aim is 8 m on)
+        target.y += c::CLOSE_AIM_UP * 8.0 / free_distance.max(1.0) * close;
         let whisker_weight = if active_enc.is_some() || enc_blend > 0.25 {
             0.0
         } else {
@@ -1950,11 +2086,12 @@ mod tests {
             let walk = camera.update(&input, &mut ground);
             let forward = (walk.target - walk.position).normalize();
             let width = 0.5 / (2.0 * walk.boom * (walk.fov_deg * 0.5).to_radians().tan() * 16.0 / 9.0);
-            assert!((0.135..0.145).contains(&width) && walk.body_visible && walk.fov_deg == 50.0);
-            assert!((walk.position.y - 1.70).abs() < 0.02);
-            assert!((forward.y + on_foot::rest_elevation().sin()).abs() < 1e-6);
+            assert!((0.095..0.115).contains(&width) && walk.body_visible && walk.fov_deg == 50.0, "{width}");
+            // the lens at the shoulders, looking about level
+            assert!((walk.position.y - (on_foot::PIVOT_HEIGHT + on_foot::CLOSE_WALK_M * on_foot::CLOSE_ELEVATION.sin())).abs() < 0.02, "{}", walk.position.y);
+            assert!(forward.y.abs() < 0.05, "{forward}");
             let mut last = walk;
-            for (speed, distance) in [(5.6, 3.05), (7.2, 3.45), (0.0, 2.15)] {
+            for (speed, distance) in [(5.6, 3.3), (7.2, 3.7), (0.0, 2.9)] {
                 for _ in 0..hz * 3 {
                     input.speed = speed;
                     input.feet.z += speed * input.delta;
@@ -1964,6 +2101,29 @@ mod tests {
                     last = pose;
                 }
                 assert!((last.boom - distance).abs() < 0.005, "{hz} Hz, {speed} m/s: {last:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn shoulder_turn_approaches_a_jamb_without_a_snap_or_delayed_look() {
+        struct Jamb;
+        impl CameraProbe for Jamb {
+            fn probe(&mut self, _: DVec3, dir: DVec3, far: f64, _: Option<f64>) -> Option<ProbeHit> {
+                (dir.x < -0.5 && dir.z < -0.5 && far >= 1.1).then_some(ProbeHit { distance: 1.1, soft: false })
+            }
+        }
+        for hz in [30, 60, 120] {
+            let mut rig = OnFootCamera { close_follow: true, ..Default::default() };
+            let mut prev = on_foot::INTERIOR_WALK_DISTANCE;
+            for frame in 0..hz {
+                let yaw = frame as f64 / hz as f64;
+                let pose = rig.update(&OnFootInput { yaw, interior: true, delta: 1. / hz as f64, ..Default::default() }, &mut Jamb);
+                let view = pose.target - pose.position;
+                assert!((view.x.atan2(view.z) - yaw).abs() < 1e-6);
+                assert!((prev - pose.boom).abs() < 5. / hz as f64, "at {frame}/{hz}: {prev} -> {}", pose.boom);
+                if yaw > 0.55 { assert!(pose.boom < 1.1); }
+                prev = pose.boom;
             }
         }
     }
@@ -1979,17 +2139,17 @@ mod tests {
             let pose = camera.update(&input, &mut ground);
             let forward = pose.target - pose.position;
             assert!(wrap_angle(forward.x.atan2(forward.z) - input.yaw).abs() < 1e-6);
-            assert!((0.389..0.5).contains(&pose.pivot.with_y(0.0).length()));
+            assert!((0.789..0.9).contains(&pose.pivot.with_y(0.0).length()));
         }
         for _ in 0..60 {
             camera.update(&input, &mut ground);
         }
         let settled = camera.update(&input, &mut ground);
-        assert!((settled.pivot.with_y(0.0).length() - 0.5).abs() < 0.001);
+        assert!((settled.pivot.with_y(0.0).length() - on_foot::CLOSE_SHOULDER).abs() < 0.001);
         input.yaw = 0.0;
         input.feet.x = 20.0;
         let cut = camera.update(&input, &mut ground);
-        assert!((cut.pivot.x - 19.5).abs() < 1e-6);
+        assert!((cut.pivot.x - (20.0 - on_foot::CLOSE_SHOULDER)).abs() < 1e-6);
         ground.wall_z = Some(-1.5);
         let blocked = camera.update(&input, &mut ground);
         assert!(blocked.position.z > -1.5, "{blocked:?}");
@@ -2024,6 +2184,55 @@ mod tests {
         assert!(pose.position.y > 0.25, "camera lens stays cleanly above the ground: y={}", pose.position.y);
         // Noon sun in SF (~52 deg) must lie well inside the camera's upward gaze.
         assert!(look_up_deg > 65.0, "expected upward look > 65 deg, got {look_up_deg:.1} deg");
+    }
+
+    /// Through a door in a wall, at every slant and with a turn just past the frame, the lens is
+    /// never on the other side of the wall from the body: neither the shoulder, which trails round
+    /// the corner, nor the least distance behind it goes through (it did: the picture was the brown
+    /// face of the wall beside a home's front door, then its black inside).
+    #[test]
+    fn no_wall_comes_between_the_body_and_the_lens_at_a_door() {
+        /// Boxes, low and high corners.
+        struct Boxes(Vec<(DVec3, DVec3)>);
+        impl CameraProbe for Boxes {
+            fn probe(&mut self, from: DVec3, dir: DVec3, max: f64, radius: Option<f64>) -> Option<ProbeHit> {
+                let grow = DVec3::splat(radius.unwrap_or(0.0));
+                let met = self.0.iter().filter_map(|(lo, hi)| {
+                    let (a, b) = ((*lo - grow - from) / dir, (*hi + grow - from) / dir);
+                    let (enter, leave) = (a.min(b).max_element(), a.max(b).min_element());
+                    (leave >= enter.max(0.0) && enter <= max).then_some(enter.max(0.0))
+                });
+                met.min_by(f64::total_cmp).map(|distance| ProbeHit { distance, soft: false })
+            }
+        }
+        // the wall is 0.2 m thick, along x at z 0, the opening 1 m wide
+        let wall = |x0: f64, x1: f64| (DVec3::new(x0, 0.0, -0.1), DVec3::new(x1, 3.0, 0.1));
+        let mut probe = Boxes(vec![wall(-4.0, -0.5), wall(0.5, 4.0)]);
+        let dt = 1.0 / 60.0;
+        let mut steps = 0;
+        for slant in [-0.5, -0.25, 0.0, 0.25, 0.5] {
+            for (turn, close) in [(-1.2, true), (0.0, true), (1.2, true), (-1.2, false), (0.0, false), (1.2, false)] {
+                let mut camera = OnFootCamera { close_follow: close, ..Default::default() };
+                let way = DVec3::new(f64::sin(slant), 0.0, f64::cos(slant));
+                for k in -90..90 {
+                    // (0.3 m clear of the frame, as the body's own size keeps it)
+                    let mut feet = way * (f64::from(k) * dt * 1.4);
+                    if feet.z.abs() < 0.4 {
+                        feet.x = feet.x.clamp(-0.2, 0.2);
+                    }
+                    let input = OnFootInput { feet, yaw: slant + if k > 12 { turn * (f64::from(k - 12) / 20.0).min(1.0) } else { 0.0 }, speed: 1.4, delta: dt, ..Default::default() };
+                    let pose = camera.update(&input, &mut probe);
+                    let head = DVec3::new(feet.x, pose.pivot.y, feet.z);
+                    for (what, from, to) in [("shoulder", head, pose.pivot), ("lens", pose.pivot, pose.position)] {
+                        let far = (to - from).length();
+                        let hit = (far > 1e-6).then(|| probe.probe(from, (to - from) / far, far, None)).flatten();
+                        assert!(hit.is_none(), "slant {slant} turn {turn} close {close} step {k}: the {what} is behind the wall, {from:.2} to {to:.2}");
+                    }
+                    steps += 1;
+                }
+            }
+        }
+        assert_eq!(steps, 5 * 6 * 180);
     }
 
     #[test]
@@ -2209,6 +2418,45 @@ mod tests {
             on_foot::INTERIOR_WALK_DISTANCE,
             pose.boom
         );
+    }
+
+    /// Down a 30-degree escalator between its handrails, from the landing on: the rail that climbs
+    /// behind the rider's shoulder blocks a level boom, and the lens fell into the head for it.
+    #[test]
+    fn the_lens_stays_behind_a_rider_on_an_escalator() {
+        const RAIL_M: f64 = 1.05;
+        fn flight(z: f64) -> f64 {
+            -z.clamp(0.0, 9.0) * 30f64.to_radians().tan()
+        }
+        struct Escalator;
+        impl CameraProbe for Escalator {
+            fn probe(&mut self, o: DVec3, d: DVec3, max: f64, radius: Option<f64>) -> Option<ProbeHit> {
+                let pad = radius.unwrap_or(0.0);
+                let solid = |p: DVec3| {
+                    let f = flight(p.z);
+                    let rail = (-0.5..9.5).contains(&p.z) && (0.5 - pad..=0.75 + pad).contains(&p.x.abs()) && p.y < f + RAIL_M + pad;
+                    p.y < f + pad || rail
+                };
+                (0..=(max / 0.01) as usize).map(|k| k as f64 * 0.01).find(|t| solid(o + d * *t)).map(|distance| ProbeHit { distance, soft: false })
+            }
+        }
+        let ceiling = 3.0;
+        for off in [-0.12, 0.0, 0.12] {
+            let mut cam = OnFootCamera::default();
+            let (mut shortest, mut last, mut quickest) = (f64::MAX, None::<f64>, 0f64);
+            for frame in 0..60 * 9 {
+                let z = -2.5 + frame as f64 / 60.0 * 1.3;
+                let input = OnFootInput { feet: DVec3::new(off, flight(z), z), pitch: 0.05, speed: 1.3, shoulder_side: 1.0, interior: true, ceiling_y: Some(ceiling), delta: 1.0 / 60.0, ..Default::default() };
+                let pose = cam.update(&input, &mut Escalator);
+                assert!(pose.body_visible, "{off} m off the middle at {z:.2}: the lens is in the head, boom {:.2}", pose.boom);
+                assert!(pose.position.y <= ceiling - on_foot::CEILING_CLEARANCE_M + 1e-6);
+                shortest = shortest.min(pose.boom);
+                quickest = quickest.max(last.map_or(0.0, |b| b - pose.boom));
+                last = Some(pose.boom);
+            }
+            assert!(shortest > 0.95, "{off} m off the middle: the boom falls to {shortest:.2} m");
+            assert!(quickest < 0.35, "{off} m off the middle: the boom jumps by {quickest:.2} m");
+        }
     }
 
     #[test]
@@ -2448,6 +2696,42 @@ mod tests {
 
     /// The camera with `--camera-feel` off is the port's `driveCameraPose`, bit for bit, over
     /// headings, speeds, look offsets, pull-ins and vehicles of every height.
+    #[test]
+    fn walking_head_recovers_quietly_and_sway_tracks_pace() {
+        let peak = |speed, hz| {
+            let mut head = HeadBob::default();
+            let mut high = 0.0_f64;
+            for _ in 0..hz * 4 {
+                let (up, side) = head.step(speed, 0., 1. / hz as f64);
+                high = high.max(up.abs()).max(side.abs());
+            }
+            for _ in 0..hz { head.step(0., 0., 1. / hz as f64); }
+            let (up, side) = head.step(0., 0., 1. / hz as f64);
+            assert!(up.hypot(side) < 0.00005);
+            high
+        };
+        assert_eq!(peak(0., 60), 0.);
+        for hz in [30, 60, 120] {
+            assert!(peak(0.3, hz) < 0.001);
+            assert!(peak(1.5, hz) > 0.009);
+        }
+    }
+
+    #[test]
+    fn the_view_blend_starts_at_its_view_and_moves_without_a_cut() {
+        let mut state = None;
+        assert_eq!(view_blend(&mut state, false, 1.0 / 60.0), 0.0, "the first frame is at its view");
+        let mut last = 0.0;
+        for _ in 0..40 {
+            let at = view_blend(&mut state, true, 1.0 / 60.0);
+            assert!(at >= last && at - last < 0.06, "a jump: {last} to {at}");
+            last = at;
+        }
+        assert_eq!(last, 1.0);
+        assert_eq!(view_blend(&mut state, false, 0.0), 1.0, "no time, no move");
+        assert_eq!(view_blend(&mut None, true, 0.0), 1.0);
+    }
+
     #[test]
     fn camera_feel_off_drive_pose_is_the_legacy_pose_bit_for_bit() {
         let mut n = 0;

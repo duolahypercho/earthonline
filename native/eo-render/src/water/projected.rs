@@ -79,8 +79,8 @@ pub(super) fn source(base: &str) -> Option<String> {
                 wp_anchor_flags = wp_projected(vec2i(frag.xy), s0);"#)?;
     insert("let tap = w_ppr_colour(uvq);", r#"
     wp_sample = vec2i(clamp(uvq,vec2f(0.),vec2f(.99999)) * vec2f(w_active_dims()));"#)?;
-    insert("acc_ppr_w = acc_ppr_w + tap.w * wk * fk;", r#"
-                    if (tap.w * wk * fk > 0.) {
+    insert("acc_ppr_w = acc_ppr_w + tap.w * ppr_fade * wk * fk;", r#"
+                    if (tap.w * ppr_fade * wk * fk > 0.) {
                         wp_facet |= wp_anchor_flags | wp_colour | select(16u, 0u, wp_close(wp_sample));
                     }"#)?;
     insert("sky0 = acc / acc_f;", r#"

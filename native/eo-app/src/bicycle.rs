@@ -35,7 +35,7 @@ pub fn instances(lib: &Library, player: &Player, visible: bool, out: &mut Vec<Gp
         }
         out.push(body);
     }
-    if !visible || lib.meta.people_models.is_empty() {
+    if !visible || !lib.meta.people_models.contains(&lib.meta.player_model) {
         return;
     }
     let Some(rider) = rider else {
@@ -52,10 +52,7 @@ pub fn instances(lib: &Library, player: &Player, visible: bool, out: &mut Vec<Gp
         color: u32::MAX,
         ..Default::default()
     };
-    if let Some(g) = lib.generator {
-        avatar.scale = lib.meta.model_scale(avatar.model) as f32;
-        avatar.color = g.player();
-    }
+    avatar.scale = lib.meta.model_scale(avatar.model) as f32;
     let phase = (bike.crank_angle / std::f64::consts::TAU) as f32;
     let pose = if rider.mount_fraction >= 1.0 {
         Posture::Pedal(phase)

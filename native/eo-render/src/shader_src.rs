@@ -40,7 +40,9 @@ pub(crate) fn current(name: &str, original: &'static str) -> std::borrow::Cow<'s
 }
 
 macro_rules! live_wgsl {
-    ($name:literal) => {
+    // (`tt`, not `literal`: a `literal` handed on to `wgsl!` never matches its "look_common.wgsl"
+    // arm, and the world's shaders were built with `TRUE_SOURCES` false under `--true-sources`)
+    ($name:tt) => {
         (&*$crate::shader_src::current($name, $crate::wgsl!($name)))
     };
 }
@@ -209,6 +211,9 @@ impl From<WgslSrc> for std::borrow::Cow<'static, str> {
 #[cfg(not(feature = "disk-shaders"))]
 #[macro_export]
 macro_rules! wgsl {
+    ("look_common.wgsl") => {
+        $crate::true_sources::patched(include_str!("look_common.wgsl"), $crate::true_sources::on())
+    };
     ($path:literal) => {
         include_str!($path)
     };
@@ -217,6 +222,9 @@ macro_rules! wgsl {
 #[cfg(feature = "disk-shaders")]
 #[macro_export]
 macro_rules! wgsl {
+    ("look_common.wgsl") => {
+        $crate::true_sources::patched($crate::shader_src::load(file!(), "look_common.wgsl"), $crate::true_sources::on())
+    };
     ($path:literal) => {
         $crate::shader_src::load(file!(), $path)
     };

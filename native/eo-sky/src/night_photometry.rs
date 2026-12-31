@@ -155,6 +155,38 @@ fn current_night_solve(f: &LookFrame, cinematic: bool) -> f64 {
 /// lenses). By day (no night share, no gain) the frame and terms are
 /// returned exactly as given.
 pub fn apply(f: &mut LookFrame, t: &mut SkyTerms, cinematic: bool) -> f64 {
+    apply_meter(f, t, cinematic, false)
+}
+
+/// Exposure for a scene-linear display input. The lamp scale converts
+/// cd/m² to scene radiance once, just as in the light gather.
+pub fn linear_meter_exposure(units_per_lux: f64) -> f64 {
+    let card = meter_card_cd();
+    adapted_key(card) / (card * units_per_lux)
+}
+
+/// Keep the lamp scale, meter and diffuse sky in the same units. A darker
+/// sky (including true darkness) is never boosted to the spill allowance.
+/// Moon and local emitters are separate sources and retain their full flux.
+pub fn apply_calibrated(f: &mut LookFrame, t: &mut SkyTerms, cinematic: bool, linear: bool) {
+    apply_meter(f, t, cinematic, linear);
+    let share = night::exposure_nightness(f.model.sun.altitude_deg);
+    if share <= 0.0 {
+        return;
+    }
+    let lux = if night::night_light() { night::NIGHT_LIGHT_UNLIT_LUX } else { NIGHT_UNLIT_PHYSICAL_LUX };
+    let limit = lux * t.lamp_units_per_lux;
+    let fill = night::ground_fill(f, night::SIDEWALK_ENV);
+    if fill > limit && limit > 0.0 {
+        let scale = (limit / fill).powf(share);
+        f.hemi_sky = f.hemi_sky.map(|v| v * scale);
+        f.hemi_ground = f.hemi_ground.map(|v| v * scale);
+        f.ambient = f.ambient.map(|v| v * scale);
+        f.rig.environment_intensity *= scale;
+    }
+}
+
+fn apply_meter(f: &mut LookFrame, t: &mut SkyTerms, cinematic: bool, linear: bool) -> f64 {
     let alt = f.model.sun.altitude_deg;
     let g = practical_gain(alt);
     if g > 1.0 {
@@ -162,7 +194,11 @@ pub fn apply(f: &mut LookFrame, t: &mut SkyTerms, cinematic: bool) -> f64 {
     }
     let n = night::exposure_nightness(alt);
     if n > 0.0 {
-        let meter = meter_exposure(lamp_units_per_lux(alt), cinematic);
+        let meter = if linear {
+            linear_meter_exposure(t.lamp_units_per_lux)
+        } else {
+            meter_exposure(lamp_units_per_lux(alt), cinematic)
+        };
         t.exposure_target += (meter - current_night_solve(f, cinematic)) * n;
         f.exposure = t.exposure_target;
     }
@@ -258,6 +294,43 @@ mod tests {
                 assert_eq!(f.exposure, f0.exposure);
             }
         }
+    }
+
+    #[test]
+    fn calibrated_night_meters_linear_radiance_and_bounds_only_diffuse_spill() {
+        for o in [FrameOptions::default(), CINE] {
+            for kind in [crate::Kind::Clear, crate::Kind::Overcast, crate::Kind::Damp] {
+                let (mut f, mut t) = frame_at(22.0, kind, o);
+                let key = f.key;
+                let fill = night::ground_fill(&f, night::SIDEWALK_ENV);
+                apply_calibrated(&mut f, &mut t, o.cinematic, true);
+                let k = t.lamp_units_per_lux;
+                let card = meter_card_cd() * k * f.exposure;
+                assert!((card - adapted_key(meter_card_cd())).abs() < 1e-6, "{kind:?} {card}");
+                assert_eq!(f.exposure, t.exposure_target);
+                assert_eq!(f.key, key);
+                let actual = night::ground_fill(&f, night::SIDEWALK_ENV);
+                assert!(actual <= fill + 1e-9 && actual / k <= NIGHT_UNLIT_PHYSICAL_LUX + 1e-9);
+                assert!((linear_meter_exposure(2.0 * k) * 2.0 - f.exposure).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn calibrated_night_leaves_day_and_zero_fill_alone() {
+        let (mut f, mut t) = frame_at(12.5, crate::Kind::Clear, CINE);
+        let (mut other, mut terms) = (f, t);
+        apply(&mut f, &mut t, true);
+        apply_calibrated(&mut other, &mut terms, true, true);
+        assert_eq!((other.exposure, other.hemi_sky, other.hemi_ground, other.ambient, other.rig.environment_intensity),
+                   (f.exposure, f.hemi_sky, f.hemi_ground, f.ambient, f.rig.environment_intensity));
+        assert_eq!(t.lamp_units_per_lux, terms.lamp_units_per_lux);
+        let (mut f, mut t) = frame_at(22.0, crate::Kind::Clear, CINE);
+        f.hemi_sky = [0.; 3];
+        f.ambient = [0.; 3];
+        f.rig.environment_intensity = 0.;
+        apply_calibrated(&mut f, &mut t, true, true);
+        assert_eq!(night::ground_fill(&f, night::SIDEWALK_ENV), 0.);
     }
 
     #[test]

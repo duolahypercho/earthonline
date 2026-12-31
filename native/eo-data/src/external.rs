@@ -1,6 +1,6 @@
 //! Where the optional open assets are read from.
 //!
-//! Each set (the street people, their motions and walking styles, the
+//! Each public set (motion clips and walking styles, the
 //! scanned CC0 surfaces, the sounds, the sign art, the far-shore elevation)
 //! lives in `<repo>/external/<set>/`, a git-ignored folder that
 //! `scripts/setup-assets.py` fills from the set's manifest. The set's
@@ -30,9 +30,7 @@ pub struct Set {
     pub dir: &'static str,
 }
 
-/// Rocketbox avatars (`native/assets/people-manifest.json`).
-pub const PEOPLE: Set = Set { env: "EO_PEOPLE_ROOT", dir: "people" };
-/// Rocketbox motion clips (`native/assets/rocketbox-motions-manifest.json`).
+/// Avatar-free clips (`native/assets/people-motions-manifest.json`).
 pub const PEOPLE_MOTIONS: Set = Set { env: "EO_PEOPLE_MOTIONS_ROOT", dir: "people-motions" };
 /// 100STYLE walking styles (`native/assets/100style-manifest.json`).
 pub const PEOPLE_STYLES: Set = Set { env: "EO_PEOPLE_STYLES_ROOT", dir: "people-styles" };
@@ -48,9 +46,6 @@ pub const SURVEY: Set = Set { env: "EO_SURVEY_ROOT", dir: "survey" };
 pub const PARCELS: Set = Set { env: "EO_PARCELS_DIR", dir: "parcels" };
 /// Far-shore elevation tiles (`native/assets/dem-manifest.json`).
 pub const DEM: Set = Set { env: "EO_DEM_ROOT", dir: "dem" };
-/// (`--player-dna`) The unified digital-human pack's inputs and its generated
-/// identities, skins, wardrobe and strand grooms (`native/assets/human-dna-manifest.json`).
-pub const HUMAN_DNA: Set = Set { env: "EO_HUMAN_DNA_ROOT", dir: "human-dna" };
 /// (`--hero-locomotion`) Curated 60 fps continuous athletic locomotion captures
 /// for player motion matching (`native/assets/hero-motions-manifest.json`).
 pub const HERO_MOTIONS: Set = Set { env: "EO_HERO_MOTIONS_ROOT", dir: "hero-motions" };
@@ -102,9 +97,12 @@ pub const HOUSEHOLD_ITEMS: Set = Set { env: "EO_HOUSEHOLD_ITEMS_ROOT", dir: "hou
 
 /// A privately cooked collection. Never fetched by setup-assets.py.
 pub const METAHUMAN_ACTOR: Set = Set { env: "EO_METAHUMAN_ACTOR", dir: "metahuman-actor" };
+/// Fitted bodies and the resident collection follow the same private packaging rules.
+pub const METAHUMAN_FIT: Set = Set { env: "EO_METAHUMAN_FIT", dir: "metahuman-fit" };
+pub const METAHUMAN_CROWD: Set = Set { env: "EO_METAHUMAN_CROWD", dir: "metahuman-crowd" };
 
 /// Every set, in the order `scripts/setup-assets.py` fills them.
-pub const ALL: [Set; 9] = [PEOPLE, PEOPLE_MOTIONS, PEOPLE_STYLES, CC0, AUDIO, SIGN_ART, DEM, HUMAN_DNA, HERO_MOTIONS];
+pub const ALL: [Set; 7] = [PEOPLE_MOTIONS, PEOPLE_STYLES, CC0, AUDIO, SIGN_ART, DEM, HERO_MOTIONS];
 
 static DEFAULT_ON: AtomicBool = AtomicBool::new(true);
 
@@ -133,6 +131,18 @@ impl Set {
             Some(v) => Some(PathBuf::from(v)),
             None => repo_root.map(|r| r.join(DIR).join(self.dir)),
         }
+    }
+
+    /// Skip an optional pack only when the default directory is absent.
+    /// Keep overrides, broken links and incomplete installs for the loader
+    /// to diagnose, even when they do not contain a readable manifest.
+    pub fn installed(&self, var: Option<OsString>, repo_root: Option<&Path>) -> Option<PathBuf> {
+        let explicit = var.as_ref().is_some_and(|v| !v.is_empty());
+        let root = self.resolve(var, repo_root)?;
+        if !explicit && matches!(root.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return None;
+        }
+        Some(root)
     }
 
     /// Where a file that a record names by its repository path is read from: one under

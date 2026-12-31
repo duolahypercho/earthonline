@@ -628,7 +628,7 @@ fn lb_shade(in: LbOut, front: bool) -> vec4<f32> {
     let shade_lift = mix(vec3<f32>(1.0), vec3<f32>(1.10, 1.24, 1.46), shade_bounce * (0.68 + 0.32 * graz));
 
     var s: Surface;
-    s.albedo = in.leaf_alb * sun_self * shade_lift;
+    s.albedo = in.leaf_alb * sun_self * select(shade_lift, vec3<f32>(1.0), TRUE_SOURCES);
     s.rough = rough;
     s.metal = 0.0;
     s.ao = ao;

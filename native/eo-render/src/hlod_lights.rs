@@ -84,6 +84,16 @@ pub(crate) fn far_lamps(lamps: &[eo_sky::lights::LampLight]) -> Vec<FarLamp> {
         .collect()
 }
 
+/// In the water's list a point lamp (a bridge's string, a tower's) says that it
+/// shines all ways; a street lantern does not, however high its street stands.
+pub(crate) fn mark_all_round(columns: &mut [FarLamp], lamps: &[eo_sky::lights::LampLight]) {
+    for (c, l) in columns.iter_mut().zip(lamps) {
+        if l.kind == eo_sky::lights::LampKind::Point {
+            c.pad = crate::water_columns::ALL_ROUND;
+        }
+    }
+}
+
 /// Group 2's layout: the lamp records and the frame's parameters, and with
 /// lamp ownership the sky's light counter (the vertex stage reads its bits).
 pub(crate) fn layout_entries(lamp_ownership: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
@@ -114,7 +124,9 @@ pub(crate) fn claim_window(near_lenses: bool) -> Option<wgpu::BufferSize> {
 /// This draw's shader: the far city's source, then this file's text with its
 /// switch's blocks in or out.
 pub(crate) fn shader_source() -> String {
-    format!("{}\n{}", crate::look::city_shader_source_far(), crate::look::sf_select(&WGSL))
+    let src = format!("{}\n{}", crate::look::city_shader_source_far(), crate::look::sf_select(&WGSL));
+    // (`--far-shore-lights`) the far shore's records keep their colours and depth
+    if crate::far_shore_lights::on() { crate::far_shore_lights::patch(&src) } else { src }
 }
 
 /// The far lamps' draw, from the WGSL in force (`FarLights::new`, and again in the resident
@@ -178,11 +190,29 @@ impl FarLights {
         // depth eligibility.
         let claims = i.sky.lamp_ownership();
         debug_assert_eq!(claims, crate::look::shader_features().lamp_ownership_active(), "the sky and this draw are compiled for one feature set");
-        let lamps = far_lamps(i.lamps);
+        let mut lamps = far_lamps(i.lamps);
         // The gather may leave a lamp's lens to these sprites only once they exist.
         i.sky.set_far_lamps(lamps.len() as u32);
+        // (`--far-shore-lights`) after the city's, which the ownership bits index
+        crate::far_shore_lights::append_to(&mut lamps);
         let data: Vec<FarLamp> = if lamps.is_empty() { vec![FarLamp::zeroed()] } else { lamps.clone() };
         let buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("hlod-far-lamps"), contents: bytemuck::cast_slice(&data), usage: wgpu::BufferUsages::STORAGE });
+        // (`--long-reflections`) their columns on the water, by position, with
+        // the lights drawn as surfaces that have no lamp of their own
+        if crate::long_reflections::on() {
+            let mut columns = lamps.clone();
+            mark_all_round(&mut columns, i.lamps);
+            let gains = crate::natural_sky::lamp_gains();
+            let mut extra = far_lamps(&crate::landmarks::sky_lamps(&eo_landmarks::lights::reflection_lights()));
+            for l in &mut extra {
+                l.pad = crate::water_columns::ALL_ROUND;
+                if gains[3] > 0.0 {
+                    l.color = crate::natural_sky::balanced(l.color.map(f64::from), gains).map(|c| c as f32);
+                }
+            }
+            columns.extend(extra);
+            i.sky.set_far_columns(columns);
+        }
         let params = d.create_buffer(&wgpu::BufferDescriptor { label: Some("hlod-far-lamp-params"), size: std::mem::size_of::<Params>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hlod-far-lamps-bgl"), entries: &layout_entries(claims),
@@ -255,7 +285,7 @@ mod tests {
 
     /// hlod_lights.wgsl's bytes before either switch (8f7704d5): what is left
     /// of the file with the switches' blocks cut out.
-    const PRE_SWITCH_BYTES: usize = 3917;
+    const PRE_SWITCH_BYTES: usize = 5826; // 3917, plus the `--lamp-optics` block (run-time: off by its uniform)
 
     fn validate(label: &str, src: &str) -> naga::Module {
         let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{label}:\n{}", e.emit_to_string(src)));
@@ -304,8 +334,12 @@ mod tests {
     }
 
     /// hlod_lights.wgsl `fl_has_core` over the counter words bound as the bits.
+    /// The first claim word: eight counts, two reaches and 2 x 64 distance bins come before it
+    /// (sky_lights.wgsl `LT_HIST_WORD + 2 * LT_BINS`).
+    const CLAIM_WORD: usize = 8 + 2 + 2 * 64;
+
     fn owned(words: &[u32], index: u32) -> bool {
-        let word = 8 + (index >> 5) as usize;
+        let word = CLAIM_WORD + (index >> 5) as usize;
         word < words.len() && words[word] & (1 << (index & 31)) != 0
     }
 
@@ -368,7 +402,11 @@ mod tests {
                     .validate(&fx_module)
                     .unwrap_or_else(|e| panic!("near lenses, {name}: {e:?}"));
                 let counter = crate::sky::light_counter_bytes(ownership);
-                assert_eq!(counter, if ownership { 32 + 8192 } else { 32 }, "{name}: the counter");
+                assert_eq!(counter, if ownership { 552 + 8192 } else { 552 }, "{name}: the counter");
+                assert_eq!(crate::sky::LIGHT_COUNTER_BYTES as usize, 4 * CLAIM_WORD, "the claims follow the counts, reaches and bins");
+                // The gather writes a claim where the far draw reads it.
+                assert!(gather.contains("const LT_HIST_WORD: u32 = 10u;") && gather.contains("const LT_BINS: u32 = 64u;"), "{name}: the bins' place");
+                assert_eq!(sf_select(&WGSL).contains(&format!("let word = {CLAIM_WORD}u + (index >> 5u);")), ownership, "{name}: the claims' first word");
 
                 for samples in [1u32, 4] {
                     // The city pass's depth: single-sample and bindable (the fx pass
@@ -412,7 +450,7 @@ mod tests {
                     for word in ["lt_far_lens", "lt_lens_eye", "LT_FLAG_FAR_LAMPS", "LT_LENS_DISC", "+ 8.0"] {
                         assert!(!gather.contains(word), "{name}: {word} in the gather without the switch");
                     }
-                    assert_eq!(crate::sky::light_counter_bytes(f.lamp_ownership_active()), 32, "{name}: the counter is its eight words");
+                    assert_eq!(crate::sky::light_counter_bytes(f.lamp_ownership_active()), 552, "{name}: the counter is its counts, reaches and bins");
                 }
             });
         }

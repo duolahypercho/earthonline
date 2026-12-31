@@ -469,6 +469,18 @@ pub fn ferry_interior() -> bool {
     FERRY_INTERIOR.load(Ordering::Relaxed)
 }
 
+/// (`--true-sources`, eo-render `true_sources`) Set once at start-up: the landmarks' own
+/// surfaces take their materials' real albedo.
+pub fn set_true_sources(on: bool) {
+    TRUE_SOURCES.store(on, Ordering::Relaxed);
+}
+
+pub fn true_sources() -> bool {
+    TRUE_SOURCES.load(Ordering::Relaxed)
+}
+
+static TRUE_SOURCES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn set_ferry_interior(on: bool) {
     FERRY_INTERIOR.store(on, Ordering::Relaxed);
 }

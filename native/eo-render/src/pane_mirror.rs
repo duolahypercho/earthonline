@@ -101,7 +101,7 @@ pub(crate) fn leaf_depth_packed() -> bool {
     *ON.get_or_init(|| depth_asked(&std::env::args().collect::<Vec<_>>()))
 }
 
-fn depth_asked<S: AsRef<str>>(args: &[S]) -> bool {
+pub fn depth_asked<S: AsRef<str>>(args: &[S]) -> bool {
     let on = asked(args);
     named(args, 10).unwrap_or(on[1] && on[2])
 }
@@ -372,6 +372,25 @@ fn pm_outdoors(p: vec3f) -> f32 {
     return 1.0 - clamp(closed, 0.0, 1.0);
 }
 
+// What stands close round `p` leaves of the sky there. The ambient volume's cells are metres wide: it
+// knows a street, not a porch, a stair or a recess, and gave a wall in one all of the open sky. Asked
+// where the pane stands close to what it mirrors (`t`), so in such a place with it: three short rays,
+// up over the surface and to either side of that.
+const PM_NEAR_M: vec2f = vec2f(4.0, 6.0);
+fn pm_near_sky(p: vec3f, n: vec3f, t: f32) -> f32 {
+    let near = 1.0 - smoothstep(PM_NEAR_M.x, PM_NEAR_M.y, t);
+    if (near <= 0.0) { return 1.0; }
+    let o = p + n * 0.02;
+    let side = normalize(cross(n, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9)));
+    var seen = 0.0;
+    for (var k = -1; k <= 1; k++) {
+        let across = f32(k);
+        let d = normalize(n + vec3f(0.0, 0.95 - 0.55 * abs(across), 0.0) + side * across);
+        seen += rt_sun_visible(o, d, 8.0) / 3.0;
+    }
+    return mix(1.0, seen, near);
+}
+
 // What a hit sends back. Its sun, lamps and own light are rt_hit_light_ex's; its indirect light is
 // `pm_irradiance`. A window on a facade mirrors its own street once, over the room behind it, with
 // rt_reflect.wgsl `wg_window_hit`'s glass (F0 0.04 a face low down, 0.14 high up, a sealed unit).
@@ -392,7 +411,7 @@ fn pm_light(first: RtHit, o: vec3f, d: vec3f, env_s: f32) -> vec3f {
         var rad = rt_hit_light_ex(h, from_p, dir, select(0.72, 0.0, plain), 760.0, 1.0, k == 0u && !pane);
 // sf:end
         if (plain) {
-            rad += clamp(h.albedo, vec3f(0.0), vec3f(1.0)) / LK_PI * pm_irradiance(p, h.n) * pm_outdoors(p);
+            rad += clamp(h.albedo, vec3f(0.0), vec3f(1.0)) / LK_PI * pm_irradiance(p, h.n) * pm_outdoors(p) * pm_near_sky(p, h.n, h.t);
         }
         if (!pane) {
             sum += rad * share;

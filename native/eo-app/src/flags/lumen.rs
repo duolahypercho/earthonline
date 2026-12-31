@@ -64,6 +64,7 @@ pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
         eo_render::restir_di::penumbra::PICK_SWITCHES,
         eo_render::restir_di::penumbra::HISTORY_SWITCHES,
         eo_render::restir_di::penumbra::TUBE_SWITCHES,
+        eo_render::restir_di::penumbra::TOP_SWITCHES,
         eo_render::light_shadow::LAMP_PROP_CAPACITY_SWITCHES,
         eo_render::agents::PEOPLE_RECEIVER_SWITCHES,
     ].into_iter().chain(PAIRS)
@@ -170,9 +171,13 @@ impl Request {
         }
     }
 
+    pub(crate) fn group_enabled(self) -> bool {
+        self.group.into_iter().all(|v| v)
+    }
+
     fn requested(self, on: &str) -> Option<bool> {
         if on == GROUP[0] {
-            return Some(self.group.into_iter().all(|v| v));
+            return Some(self.group_enabled());
         }
         if on == CACHE[0] {
             return Some(self.radiance_cache);
@@ -366,6 +371,7 @@ mod tests {
             eo_render::restir_di::penumbra::PICK_SWITCHES,
             eo_render::restir_di::penumbra::HISTORY_SWITCHES,
             eo_render::restir_di::penumbra::TUBE_SWITCHES,
+            eo_render::restir_di::penumbra::TOP_SWITCHES,
             eo_render::light_shadow::LAMP_PROP_CAPACITY_SWITCHES,
             eo_render::agents::PEOPLE_RECEIVER_SWITCHES,
         ] {

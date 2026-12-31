@@ -49,7 +49,7 @@ use eo_agents::remote::{RemoteBody, RemoteInput, emote_family};
 use eo_net::client::{ClientConfig, Event, NetClient, Phase};
 use eo_net::game::{GameWorld, rebuild_player};
 use eo_net::presence::{Emote, SkyClock, SkySmoother, Viewpoint, flag, unpack_anim};
-use eo_net::proto::{TravelReply, TravelResult, msg, read_roster};
+use eo_net::proto::{TravelReply, TravelResult, TravelTarget, msg, read_roster};
 use eo_net::link::Conditions;
 use eo_net::predict::Predictor;
 use eo_net::proto::SpawnHint;
@@ -58,7 +58,7 @@ use eo_net::wire::read_player_state;
 use eo_player::world::{BuildingSet, CollisionWorld, ElevationGround, GroundProvider};
 use eo_player::{CameraView, Mode, Player, StepInput};
 use eo_render::camera::Camera;
-use eo_render::{GpuContext, GpuOptions, QUERIES_PER_FRAME, Renderer, Targets, read_mapped, wgpu};
+use eo_render::{GpuContext, GpuOptions, Renderer, Targets, wgpu};
 use eo_sim::output::{AgentBuffer, AgentInstance};
 use glam::{DVec3, Vec3};
 use serde_json::json;
@@ -107,7 +107,7 @@ struct NetOpts {
 /// What the client draws of the other players (each a kill switch).
 #[derive(Clone, Copy, Debug)]
 pub struct Presence {
-    /// Rocketbox bodies moved by `eo_agents::remote` (off: the previous drawing).
+    /// MetaHuman residents moved by `eo_agents::remote`.
     pub bodies: bool,
     pub tags: bool,
     /// The server's hour and weather (off: this client's own).
@@ -139,6 +139,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     let mut raw = crate::measured::world_args(raw);
     crate::play::apply_population_default(&mut raw);
     Some(parse(&raw).and_then(|(args, o)| {
+        eo_agents::motion::set_enabled(args.people_motions);
         if let Some(v) = o.people_gait {
             eo_agents::motion::set_realistic_gait(v);
         }
@@ -307,8 +308,7 @@ fn base_args() -> Args {
         bicycle: false,
         vehicle_occupants: false,
         vehicle_entry: false,
-        rocketbox: true, // people
-        rocketbox_motions: true,
+        people_motions: true,
         sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
@@ -316,7 +316,6 @@ fn base_args() -> Args {
         sf_city_bus: false,
         walk_in_vehicles: false,
         lounge_motions: true, // `--no-lounge` turns off
-        test_character: None,
         props: true,
         props2: Default::default(),
         boat_interiors: false,
@@ -339,7 +338,7 @@ fn base_args() -> Args {
         animal_sounds: true,
         metahuman_actor: None,
         metahuman_fit: None,
-        player_dna: None, // `--player-dna`: not online
+        metahuman_crowd: None,
         supermarket: false, // `--supermarket` (accepted, no effect online)
         gas_station: false, // `--gas-station` (accepted, no effect online)
         aged_signs: true, // `--aged-signs` / `--no-aged-signs` (accepted, no effect online)
@@ -364,6 +363,10 @@ pub(crate) fn parse_args_for_test(raw: &[String]) -> Result<Args> {
 /// Whether `--connect`'s parser takes `name` (`--switch-census`).
 pub(crate) fn census_parse(name: &str) -> Result<()> {
     parse(&["--connect".to_string(), "local".to_string(), name.to_string()]).map(|_| ())
+}
+
+pub(crate) fn census_start(raw: &[String]) -> Result<Args> {
+    parse(raw).map(|(args, _)| args)
 }
 
 fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
@@ -486,6 +489,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-cloud-fringe" => a.look.sky.cloud_fringe = false,
             "--cloud-sculpt" => a.look.sky.cloud_sculpt = true,
             "--no-cloud-sculpt" => a.look.sky.cloud_sculpt = false,
+            "--cloud-lab" => a.look.sky.cloud_lab = true,
+            "--no-cloud-lab" => a.look.sky.cloud_lab = false,
             "--spectral-sky" => a.look.sky.spectral_sky = true,
             "--no-spectral-sky" => a.look.sky.spectral_sky = false,
             "--market-corridor-look" | "--no-market-corridor-look" => {
@@ -507,10 +512,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--cine-camera" | "--no-cine-camera" => {
                 let on = s == "--cine-camera";
                 a.look.sky.cine_camera = on;
-                let keep = a.look.sky.cam_bits
-                    & (eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE | eo_render::cine_post::CAM_BIT_ADAPT_GLARE
-                       | eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER);
-                a.look.sky.cam_bits = if on { eo_render::cine_post::CAM_BITS_ALL | keep } else { 0 };
+                a.look.sky.cam_bits = eo_render::cine_post::camera_preset_bits(a.look.sky.cam_bits, on);
             }
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
             "--cinematic-reflections" | "--no-cinematic-reflections" => a.look.cinematic_reflections = s == "--cinematic-reflections",
@@ -535,7 +537,6 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-continuous-weather" => a.look.sky.continuous_weather = false,
             "--no-weather-fx" => a.look.sky.weather_fx = false,
             // the shop rooms' people by the hour (render-only, opt-in; with `--shop-light`)
-            "--shop-patrons" | "--no-shop-patrons" => a.look.shop_patrons = s == "--shop-patrons",
             // the cinematic grade's retuned day and golden hours (render-only, opt-in)
             "--grade-retune" | "--no-grade-retune" => a.look.grade_retune = s == "--grade-retune",
             // the trees' crowns over the ground (render-only, opt-in; eo-render canopy.rs)
@@ -663,7 +664,6 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--landmark-access" => a.landmark_access = true,
             "--no-landmark-access" => a.landmark_access = false, // the landmark decks and lifts (a local server follows)
             "--no-agents" => a.agents = false,
-            "--no-rocketbox" => a.rocketbox = false, // people
             "--people-gait" | "--no-people-gait" => o.people_gait = Some(s == "--people-gait"),
             "--hero-locomotion" | "--no-hero-locomotion" => o.hero_locomotion = Some(s == "--hero-locomotion"),
             "--npc-hero-gait" | "--no-npc-hero-gait" => o.npc_hero_gait = Some(s == "--npc-hero-gait"),
@@ -746,7 +746,51 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
             s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
+            s if eo_render::surface_wear::accepts(s) => {} // read by eo-render (surface_wear.rs)
+            s if crate::agents::life_switch(s) => {} // `--people-loose`, `--car-street-mix` (agents.rs)
+            s if eo_agents::people_variety::accepts(s) => {} // read by eo-agents (people_variety.rs)
+            s if eo_render::plate_blur::accepts(s) => {} // read by eo-render (plate_blur.rs)
+            s if eo_render::animal_coats::accepts(s) => {} // read by eo-render (animal_coats.rs)
+            s if eo_render::people_surface::accepts(s) => {} // read by eo-render (people_surface.rs)
+            s if eo_agents::alive::accepts(s) => {} // read by eo-agents (alive.rs)
+            s if eo_agents::unique::accepts(s) => {} // read by eo-agents (unique.rs)
+            s if eo_player::train_cab::accepts(s) => {} // read by eo-player (train_cab.rs)
+            s if eo_agents::props::umbrella_hold_accepts(s) => {} // read by eo-agents (props.rs)
+            s if eo_render::far_cars::accepts(s) => {} // read by eo-render (far_cars.rs)
             s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
+            s if eo_render::lens_detail::accepts(s) => {} // read by eo-render (lens_detail.rs)
+            s if eo_render::still_water::accepts(s) || eo_render::lit_rain::accepts(s) || eo_render::long_reflections::accepts(s) || eo_render::true_streaks::accepts(s) || eo_render::rain_beads::accepts(s) || eo_render::bay_water::accepts(s) || eo_render::water_line::accepts(s) || eo_render::surf::accepts(s) => {} // read by eo-render (the water's switches)
+            s if eo_render::crown_gaps::accepts(s) => {} // read by eo-render (crown_gaps.rs)
+            s if eo_render::crown_form::accepts(s) => {} // read by eo-render (crown_form.rs)
+            s if eo_render::crown_rim::accepts(s) => {} // read by eo-render (crown_rim.rs)
+            s if eo_render::leaf_size::accepts(s) => {} // read by eo-render (leaf_size.rs)
+            s if eo_render::leaf_glow::accepts(s) => {} // read by eo-render (leaf_glow.rs)
+            s if eo_render::lawn_patches::accepts(s) => {} // read by eo-render (lawn_patches.rs)
+            s if eo_render::lamp_leaves::accepts(s) => {} // read by eo-render (lamp_leaves.rs)
+            s if eo_render::twig_groups::accepts(s) => {} // read by eo-render (twig_groups.rs)
+            s if eo_render::wild_slopes::accepts(s) => {} // read by eo-render (wild_slopes.rs)
+            s if eo_render::tree_individual::accepts(s) => {} // read by eo-render (tree_individual.rs) and props/surveyed.rs
+            s if eo_render::crown_shade::accepts(s) => {} // read by eo-render (crown_shade.rs)
+            s if eo_render::bluff_relief::accepts(s) => {} // read by eo-render (bluff_relief.rs)
+            s if eo_landmarks::headland::bluffs_accepts(s) => {} // read by eo-landmarks (headland.rs)
+            s if eo_render::park_soil_tone::accepts(s) => {} // read by eo-render (park_soil_tone.rs)
+            s if crate::props::tree_stature_accepts(s) => {} // read by eo-app (props/surveyed.rs)
+            s if eo_render::scattered_undersides::accepts(s) => {} // read by eo-render (scattered_undersides.rs)
+            s if eo_render::motion_blur::accepts(s) => {} // read by eo-render (motion_blur.rs)
+            "--light-calendar" => {
+                let v = val()?;
+                if !["plain", "holiday", "auto"].contains(&v.as_str()) {
+                    return Err(anyhow::anyhow!("--light-calendar plain|holiday|auto, not {v}"));
+                }
+            }
+            s if eo_render::far_wear::accepts(s) => {} // read by eo-render (far_wear.rs)
+            s if eo_render::edge_history::accepts(s) => {} // read by eo-render (edge_history.rs)
+            s if eo_render::history_sharp::accepts(s) => {} // read by eo-render (history_sharp.rs)
+            s if eo_render::light_list::accepts(s) => {} // read by eo-render (light_list.rs)
+            s if eo_render::true_sources::accepts(s) => {} // read by eo-render (true_sources.rs)
+            s if eo_render::landmarks::accepts_flood(s) => {} // read by eo-render (landmarks.rs)
+            s if eo_render::lamp_air::accepts(s) => {} // read by eo-render (lamp_air.rs)
+            s if eo_render::cloud_form::accepts(s) => {} // read by eo-render (cloud_form.rs)
             s if eo_render::mirrored_windows::SWITCHES.contains(&s) => {}
             s if eo_render::surface_optics::SWITCHES.contains(&s) => {}
             s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
@@ -759,11 +803,15 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
             s if eo_render::probe_handover::accepts(s) => {} // read by eo-render (probe_handover.rs)
             s if eo_render::thin_edges::accepts(s) => {} // read by eo-render (thin_edges.rs)
+            s if eo_render::plain_stucco::accepts(s) => {} // read by eo-render (plain_stucco.rs)
             s if eo_render::fence_boards::accepts(s) => {} // read by eo-render (fence_boards.rs)
             s if eo_render::one_exposure_meter::accepts(s) => {} // read by eo-render (one_exposure_meter.rs)
             s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
             s if eo_render::foot_dirt::accepts(s) => {} // read by eo-render (foot_dirt.rs)
             s if eo_render::sill_runs::accepts(s) => {} // read by eo-render (sill_runs.rs)
+            s if eo_street::options::accepts(s) => {} // read by eo-street (options.rs)
+            s if eo_landmarks::headland::accepts(s) => {} // read by eo-landmarks (headland.rs)
+            s if eo_props::bed_variety::accepts(s) => {} // read by eo-props (bed_variety.rs)
             s if eo_render::front_yard::PLAIN_SWITCHES.contains(&s) => {} // read by eo-render (front_yard.rs)
             s if eo_render::front_fit::SWITCHES.contains(&s) => {} // read by eo-render (front_fit.rs)
             s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
@@ -771,6 +819,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
             s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
+            s if eo_render::natural_sky::accepts(s) => {} // read by eo-render (natural_sky.rs)
             s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
             s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
             s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)
@@ -778,10 +827,33 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
             s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
             s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
+            s if eo_render::bounce_by_ray::ROOM_SWITCHES.contains(&s) || eo_render::agx::SWITCHES.contains(&s) || eo_render::temporal_stability::accepts(s) || eo_render::sun_rule::accepts(s) => {} // read by eo-render (sun_rule.rs)
             s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
             s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
             s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
             s if eo_render::rooms_reflect_rooms::accepts(s) => {} // read by eo-render (rooms_reflect_rooms.rs)
+            s if eo_render::rooms_traced_light::accepts(s) => {} // read by eo-render (rooms_traced_light.rs)
+            s if eo_render::room_bounce_mean::accepts(s) => {} // read by eo-render (room_bounce_mean.rs)
+            s if eo_render::room_light_frames::accepts(s) => {} // read by eo-render (room_light_frames.rs)
+            s if eo_render::room_light_frames::STILL_SWITCHES.contains(&s) => {} // read by eo-render (room_light_frames.rs)
+            s if eo_render::room_base::accepts(s) => {} // read by eo-render (room_base.rs)
+            s if eo_render::room_smooth::accepts(s) => {} // read by eo-render (room_smooth.rs)
+            s if eo_render::room_edge_light::accepts(s) => {} // read by eo-render (room_edge_light.rs)
+            s if eo_render::room_lamp_limit::accepts(s) => {} // read by eo-render (room_lamp_limit.rs)
+            s if eo_render::room_lamp_body::accepts(s) => {} // read by eo-render (room_lamp_body.rs)
+            s if eo_render::room_cell_blend::accepts(s) => {} // read by eo-render (room_cell_blend.rs)
+            s if eo_render::room_cell_memory::accepts(s) => {} // read by eo-render (room_cell_memory.rs)
+            s if eo_render::room_sun_patch::accepts(s) => {} // read by eo-render (room_sun_patch.rs)
+            s if eo_render::ray_true_albedo::accepts(s) => {} // read by eo-render (ray_true_albedo.rs)
+            s if eo_render::bulb_light::accepts(s) => {} // read by eo-render (bulb_light.rs)
+            s if eo_render::room_contact_shade::accepts(s) => {} // read by eo-render (room_contact_shade.rs)
+            s if eo_render::thin_cloth::accepts(s) => {} // read by eo-render (thin_cloth.rs)
+            s if eo_render::room_shared_weights::accepts(s) => {} // read by eo-render (room_shared_weights.rs)
+            s if eo_render::room_window_rays::accepts(s) => {} // read by eo-render (room_window_rays.rs)
+            s if eo_render::indoor_meter::REACH_SWITCHES.contains(&s) => {} // read by eo-render (indoor_meter.rs)
+            s if eo_render::coat_ledger::accepts(s) => {} // read by eo-render (coat_ledger.rs)
+            s if eo_render::ray_turf::accepts(s) => {} // read by eo-render (ray_turf.rs)
+            s if eo_render::room_air::accepts(s) => {} // read by eo-render (room_air.rs)
             s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
             s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
             s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
@@ -891,21 +963,27 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         }
     }
     tier.apply(&mut a);
-    // (`--npc-hero`, `--player-dna`) accepted (Switches::take), no effect online yet: the people
-    // drawn as before, the player's own body as before.
-    // Network players use the shared fitted bodies and the account look from the wire.
-    // The online feed has no live hero poses.
-    a.npc = crate::quality::NpcLifeOptions {
-        human_generator: a.npc.human_generator,
-        human_body: a.npc.human_body,
-        human_skeleton: a.npc.human_skeleton,
-        no_human_cache: a.npc.no_human_cache,
-        ..crate::quality::NpcLifeOptions::OFF
+    // Snapshots already supply the walk cycle and identity. Keep the
+    // requested render path for residents without starting local
+    // routines or replacing an account's body with a camera-dependent one.
+    use crate::quality::{NPC_HERO_ALL, NpcLifeOptions};
+    let detail = a.npc.people_portrait && (a.metahuman_actor.is_some() || a.metahuman_crowd.is_some());
+    let render = if detail { a.npc.mask() & NPC_HERO_ALL } else { 0 };
+    a.npc = NpcLifeOptions {
+        resident_seed: a.npc.resident_seed,
+        resident_variants: a.npc.resident_variants,
+        portrait_hair: a.npc.portrait_hair,
+        portrait_hair_all: a.npc.portrait_hair_all,
+        portrait_sculpt: a.npc.portrait_sculpt,
+        portrait_tint: a.npc.portrait_tint,
+        human_proportions: a.npc.human_proportions,
+        live_motion: detail && a.npc.live_motion,
+        realism: detail && a.npc.realism,
+        ..NpcLifeOptions::from_mask(render)
     };
     crate::play::daily_life_options(raw, &mut a);
     // Vehicle authority remains on the server.
     a.vehicle_entry = false;
-    a.player_dna = None;
     crate::apply_cove_look(&mut a, raw);
     crate::apply_natural_grass(&mut a, raw);
     // The contact patches' shading compiled in only when they are drawn (`ShaderFeatures::player_contact`).
@@ -970,6 +1048,7 @@ impl NetOpts {
     fn server_sky(&self, hour: f64, day_rate: f64, weather: u8) -> eo_server::ServerConfig {
         eo_server::ServerConfig { hour, day_rate, weather, weather_seed: self.weather_seed,
             traffic_contact: crate::last_switch("traffic-contact").unwrap_or(false),
+            resident_origins: true,
             car_damage: eo_player::damage::car_damage(),
             crash_crumple: eo_player::vehicle::settings::of(eo_player::vehicle::settings::Car::Sedan).crash_crumple,
             weather_start_tick: self.weather_start_tick, weather_physics: self.weather_physics, ..Default::default() }
@@ -1051,9 +1130,56 @@ fn online_paint(lib: &eo_agents::library::Library, model: u32, old: u32, paint: 
     eo_agents::bus_livery::encode(color, eo_agents::bus_livery::decode(old))
 }
 
+/// The account's look travels in the player's kind byte. A session ID
+/// identifies the moving entity, but can change when the same account rejoins.
+fn apply_player_wardrobe(
+    lib: &eo_agents::library::Library,
+    look: u8,
+    body: &mut eo_agents::GpuAgent,
+) {
+    if let Some(generator) = lib.generator {
+        body.color = generator.online(u32::from(look));
+    }
+}
+
+fn online_walker(s: &Shown, pos: [f32; 3]) -> AgentInstance {
+    AgentInstance {
+        pos,
+        heading: s.yaw as f32,
+        speed: s.speed as f32,
+        anim: (s.anim * std::f64::consts::TAU) as f32,
+        kind: s.kind as u16,
+        flags: s.flags,
+        id: s.id & 0x3FFF_FFFF,
+    }
+}
+
+fn push_online_walker(buf: &mut AgentBuffer, s: &Shown, pos: [f32; 3]) {
+    let walker = online_walker(s, pos);
+    buf.walker_looks.push(eo_sim::output::WalkerLook {
+        id: walker.id,
+        birth: s.walker_look.unwrap_or(walker.id),
+        cast_page: s.cast_page,
+    });
+    buf.walkers.push(walker);
+}
+
 fn remote_vehicle_model(flags: u16) -> eo_player::vehicle::VehicleModel {
     // The server puts the model above the brake and driver bits.
     eo_player::vehicle::VehicleModel::from_code(((flags >> 2) & 7) as u8).unwrap_or_default()
+}
+
+struct TravelLoad {
+    target: TravelTarget,
+    accepted: bool,
+    ground: Receiver<CollisionWorld>,
+}
+
+impl TravelLoad {
+    fn matches_arrival(&self, position: [f64; 3]) -> bool {
+        let at = self.target.arrival;
+        self.accepted && (position[0] - at[0] as f64).hypot(position[2] - at[1] as f64) < 3.0
+    }
 }
 
 /// The online client's per-frame work on the render thread.
@@ -1103,9 +1229,7 @@ pub struct NetSession {
     sky_applied: Option<SkyClock>,
     /// Where this player's cars were spawned (a world rebuilt for an arrival spawns them there first).
     cars: Vec<[f32; 3]>,
-    /// A fast trip under way: the server's reply, and the world being loaded round the arrival.
-    travel: Option<(TravelReply, Option<Receiver<CollisionWorld>>)>,
-    prepared: Option<CollisionWorld>,
+    travel: Option<TravelLoad>,
     pub travel_note: Option<(String, Instant)>,
     pub viewpoints: Vec<Viewpoint>,
     next_viewpoint: usize,
@@ -1210,7 +1334,6 @@ impl NetSession {
             sky_applied: None,
             cars: vec![],
             travel: None,
-            prepared: None,
             travel_note: None,
             viewpoints: eo_net::presence::viewpoints().unwrap_or_default(),
             next_viewpoint: 0,
@@ -1274,43 +1397,53 @@ impl NetSession {
             }
             return;
         }
+        if let Some(target) = TravelTarget::read(m) {
+            self.load_destination(target, false);
+            return;
+        }
         if let Some(r) = TravelReply::read(m) {
             let name = self.viewpoints.get(r.viewpoint as usize).map(|v| v.name.clone()).unwrap_or_else(|| format!("viewpoint {}", r.viewpoint));
             if r.result != TravelResult::Accepted {
+                if self.travel.as_ref().is_some_and(|t| !t.accepted && t.target.viewpoint == r.viewpoint) {
+                    self.travel = None;
+                }
                 self.travel_note = Some((format!("{name}: refused ({:?})", r.result), Instant::now()));
                 return;
             }
             self.travel_note = Some((format!("Travelling to {name}"), Instant::now()));
-            // The ground there is loaded off the render thread; the arrival swaps it in.
-            let game = self.game.clone();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let at = r.arrival;
-            std::thread::Builder::new()
-                .name("eo-net-travel".into())
-                .spawn(move || {
-                    let (x, z) = (at[0] as f64, at[1] as f64);
-                    let mut cw = game.collision_world(2);
-                    cw.load_blocking(DVec3::new(x, game.ground.ground_y(x, z), z), eo_player::world::LOAD_RADIUS_M);
-                    let _ = tx.send(cw);
-                })
-                .expect("spawn travel thread");
-            self.travel = Some((r, Some(rx)));
-            self.prepared = None;
+            self.load_destination(TravelTarget { viewpoint: r.viewpoint, arrival: r.arrival }, true);
         }
+    }
+
+    fn load_destination(&mut self, target: TravelTarget, accepted: bool) {
+        if let Some(load) = self.travel.as_mut().filter(|load| load.target == target) {
+            load.accepted |= accepted;
+            return;
+        }
+        let game = self.game.clone();
+        let (tx, ground) = std::sync::mpsc::channel();
+        let [x, z, _] = target.arrival.map(f64::from);
+        std::thread::Builder::new()
+            .name("eo-net-travel".into())
+            .spawn(move || {
+                let mut cw = game.collision_world(2);
+                cw.load_blocking(DVec3::new(x, game.ground.ground_y(x, z), z), eo_player::world::LOAD_RADIUS_M);
+                let _ = tx.send(cw);
+            })
+            .expect("spawn travel thread");
+        self.travel = Some(TravelLoad { target, accepted, ground });
     }
 
     /// A correction: an arrival by fast travel is adopted in the world loaded
     /// round it (when it is ready), anything else corrected in place.
     fn on_correction(&mut self, c: &eo_net::snapshot::Correction) -> Option<f64> {
         let p = self.pred.as_mut()?;
-        let arrival = self.travel.as_ref().map(|t| t.0.arrival);
-        let state = read_player_state(&c.state).ok();
-        if let (Some(at), Some(st)) = (arrival, state.as_ref()) {
-            let near = (st.character.position[0] - at[0] as f64).hypot(st.character.position[2] - at[1] as f64) < 3.0;
-            if near {
+        if let (Some(load), Ok(st)) = (&self.travel, read_player_state(&c.state)) {
+            if load.matches_arrival(st.character.position) {
+                let ground = load.ground.try_recv();
                 self.travel = None;
-                if let Some(mut cw) = self.prepared.take() {
-                    let pl = rebuild_player(&mut cw, st, &self.cars);
+                if let Ok(mut cw) = ground {
+                    let pl = rebuild_player(&mut cw, &st, &self.cars);
                     return p.adopt(pl, cw, c);
                 }
             }
@@ -1328,6 +1461,7 @@ impl NetSession {
         for ev in self.client.take_events() {
             match ev {
                 Event::Accepted(a) => {
+                    self.travel = None;
                     self.region_visit = None;
                     self.cars = a.car_spawns.clone();
                     self.own_dents.clear();
@@ -1357,12 +1491,6 @@ impl NetSession {
                     }
                 }
                 Event::Reliable(m) => self.on_reliable(&m),
-            }
-        }
-        if let Some((_, rx)) = self.travel.as_mut() {
-            if let Some(cw) = rx.as_ref().and_then(|r| r.try_recv().ok()) {
-                self.prepared = Some(cw);
-                *rx = None;
             }
         }
         if let Some(rx) = &self.joining {
@@ -1470,6 +1598,7 @@ impl NetSession {
         buf.time = v.sim_time;
         buf.vehicles.clear();
         buf.walkers.clear();
+        buf.walker_looks.clear();
         self.frame.time = v.sim_time;
         self.frame.steps += 1;
         buf.step = self.frame.steps;
@@ -1496,7 +1625,7 @@ impl NetSession {
                     buf.vehicles.push(AgentInstance { pos, heading: s.yaw as f32, speed: s.speed as f32, anim: (*t % 10_000.0) as f32, kind: s.kind as u16, flags: s.flags & !physical, id: local });
                 }
                 CLASS_WALKER => {
-                    buf.walkers.push(AgentInstance { pos, heading: s.yaw as f32, speed: s.speed as f32, anim: (s.anim * std::f64::consts::TAU) as f32, kind: s.kind as u16, flags: s.flags, id: local });
+                    push_online_walker(buf, s, pos);
                 }
                 CLASS_PLAYER if local != mine => {
                     players += 1;
@@ -1506,12 +1635,13 @@ impl NetSession {
                         self.others.push(Other { id: local, feet: s.pos, emote, speed: s.speed, head: None });
                     }
                     if self.presence.bodies {
+                        if lib.meta.resident_count() == 0 { continue; }
                         // Locomotion from the replicated speed and state, emotes, stops on a planted foot.
                         if s.flags & flag::DRIVING == 0 {
                             let body = self.bodies.entry(s.id).or_default();
                             let inp = RemoteInput { feet: s.pos, yaw: s.yaw, speed: s.speed, sprint: s.flags & flag::SPRINT != 0, airborne: s.flags & flag::AIRBORNE != 0, emote: emote_family(emote as u8), emote_count: count, key: local, look: s.kind as usize, time: v.sim_time, dt };
                             if let Some(mut b) = body.step(lib, &inp) {
-                                if let Some(g) = lib.generator { b.color = g.online(local); }
+                                apply_player_wardrobe(lib, s.kind, &mut b);
                                 // Align lounging remote players with sloped open ground (stay level on flat decks/floors).
                                 if emote.is_lounge() {
                                     let gy = self.game.ground.ground_y(s.pos[0], s.pos[2]);
@@ -1543,7 +1673,7 @@ impl NetSession {
                                         agents.extras.push(ph);
                                     }
                                 }
-                                if lib.generator.is_none() && !player_models.contains(&b.model) {
+                                if !player_models.contains(&b.model) {
                                     player_models.push(b.model);
                                 }
                                 // The ground under the shoes, shins and a crouch's seat.
@@ -1559,15 +1689,14 @@ impl NetSession {
                     }
                     // `--no-remote-bodies`: the previous drawing.
                     let r = self.remote.entry(s.id).or_insert((0.0, 0.0));
-                    let height = lib.meta.drawn_height(0);
+                    let Some(pool) = lib.meta.resident_pool(s.kind as usize) else { continue };
+                    let height = lib.meta.drawn_height(pool);
                     r.0 = eo_agents::gait::advance_phase(r.0, s.speed, dt, height);
                     if s.flags & 1 == 0 {
                         if let Some(mut b) = eo_agents::feed::player_body(lib, s.pos, s.yaw, s.speed, r.0, v.sim_time) {
-                            if let Some(g) = lib.generator { b.color = g.online(local); }
-                            if !lib.meta.people_models.is_empty() {
-                                b.model = lib.meta.people_models[s.kind as usize % lib.meta.people_models.len()];
-                                b.scale = lib.meta.model_scale(b.model) as f32;
-                            }
+                            apply_player_wardrobe(lib, s.kind, &mut b);
+                            b.model = lib.meta.people_models[pool];
+                            b.scale = lib.meta.model_scale(b.model) as f32;
                             agents.extras.push(b);
                         }
                     }
@@ -1607,7 +1736,9 @@ impl NetSession {
             let female = |m: u32| pool.iter().position(|&x| x == m).and_then(|i| lib.meta.motion.person_group.get(i)).and_then(|&g| lib.meta.motion.group_female.get(g as usize)).copied();
             for &m in &player_models {
                 let Some(i) = pool.iter().position(|&x| x == m) else { continue };
-                if let Some(to) = (1..pool.len()).map(|k| pool[(i + k) % pool.len()]).find(|&c| !player_models.contains(&c) && female(c) == female(m)) {
+                if let Some(to) = (0..lib.meta.resident_count()).filter_map(|k| lib.meta.resident_pool(i + k))
+                    .map(|k| pool[k])
+                    .find(|&c| !player_models.contains(&c) && female(c) == female(m)) {
                     agents.remap_people.push((m, to));
                 }
             }
@@ -1629,21 +1760,18 @@ impl NetSession {
                 agents.hero_rows.extend_from_slice(&self.visual.hero_rows);
             }
             // The look the server gives this player (its account's), as the others see it.
-            let look = self.shown.iter().find(|e| class_of(e.id) == CLASS_PLAYER && e.id & 0x3FFF_FFFF == mine).map(|e| e.kind as u32).unwrap_or(mine % 251);
-            let hero_model = lib.hero_locomotion.as_ref().map(|hl| hl.model);
+            let look = self.shown.iter().find(|e| class_of(e.id) == CLASS_PLAYER && e.id & 0x3FFF_FFFF == mine).map(|e| e.kind).unwrap_or((mine % 251) as u8);
             for e in &mut agents.extras[n0..] {
                 e.pos[0] += offset.x as f32;
                 e.pos[1] += offset.y as f32;
                 e.pos[2] += offset.z as f32;
-                if hero_model == Some(e.model) {
-                    if let Some(g) = lib.generator { e.color = g.online(mine); }
-                } else if (e.model == lib.meta.player_model || (lib.generator.is_some() && lib.meta.people_models.contains(&e.model))) && !lib.meta.people_models.is_empty() {
-                    if let Some(g) = lib.generator { e.color = g.online(mine); }
-                    e.model = lib.meta.people_models[look as usize % lib.meta.people_models.len()];
-                    e.scale = lib.meta.model_scale(e.model) as f32;
-                } else {
-                    e.color = online_paint(lib, e.model, e.color, PAINTS[look as usize % PAINTS.len()]);
-                }
+                    if e.model == lib.meta.player_model || lib.meta.people_models.contains(&e.model)
+                        || lib.hero_locomotion.as_ref().is_some_and(|hl| hl.model == e.model) {
+                        apply_player_wardrobe(lib, look, e);
+                    } else {
+                        e.color = online_paint(lib, e.model, e.color, PAINTS[look as usize % PAINTS.len()]);
+                    }
+
             }
         }
         agents.mark_bores(); // the players' bodies and cars in a tunnel's bore (`--tunnels`)
@@ -2015,7 +2143,7 @@ fn to_camera(v: &CameraView, aspect: f32, far: f32) -> Camera {
     let f = v.forward.normalize_or(DVec3::Z);
     let yaw = f.x.atan2(-f.z) as f32;
     let pitch = f.y.clamp(-1.0, 1.0).asin() as f32;
-    Camera { fov_y_deg: v.fov_deg as f32, far, ..Camera::new(Vec3::new(v.eye.x as f32, v.eye.y as f32, v.eye.z as f32), yaw, pitch, aspect) }
+    Camera { fov_y_deg: v.fov_deg as f32, near: eo_render::camera::INDOOR_NEAR_M, far, ..Camera::new(Vec3::new(v.eye.x as f32, v.eye.y as f32, v.eye.z as f32), yaw, pitch, aspect) }
 }
 
 fn client_config(addr: std::net::SocketAddr, name: &str, o: &NetOpts, spawn: [f64; 3], seed: u64) -> ClientConfig {
@@ -2089,7 +2217,7 @@ fn settle(g: &mut Offscreen, world: &World, props: &mut crate::props::PropsRunti
     loop {
         g.models.pump(&g.ctx, &g.renderer, world, &cam)?;
         props.pump(&g.ctx, &g.renderer, &mut g.models.uploads, cam.eye, None, 0.0);
-        agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], 0.0);
+        agents.pump_for_view(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], 0.0, Some(cam));
         g.renderer.update(&g.ctx.queue, cam);
         g.ctx.queue.submit([]);
         let _ = g.ctx.device.poll(wgpu::PollType::Poll);
@@ -2146,14 +2274,14 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         s.poll();
         s.step(&StepInput::default(), 1.0 / 60.0);
         s.draw(&mut agents, None, 1.0 / 60.0, true, DVec3::ZERO);
-        agents.pump(&g.ctx, &g.renderer, [first.eye.x as f64, first.eye.z as f64, 0.0], 1.0 / 60.0);
+        agents.pump_for_view(&g.ctx, &g.renderer, [first.eye.x as f64, first.eye.z as f64, 0.0], 1.0 / 60.0, Some(&first));
         std::thread::sleep(Duration::from_millis(16));
     }
-    let ts_frames = (4096 / QUERIES_PER_FRAME) as usize;
     // `--frames` caps the run; the script runs on wall time (`seconds`, as a player would).
     let seconds = o.seconds;
     let max_frames = o.frames.max(1);
-    let mut sets: Vec<wgpu::QuerySet> = vec![];
+    let mut timer = crate::bench::FrameTimer::new(&g.ctx, max_frames)
+        .ok_or_else(|| anyhow!("net bench requires GPU timestamps and room for {max_frames} frames"))?;
     let period = g.ctx.queue.get_timestamp_period() as f64;
     let mut script = eo_server::predict::Script::new(route, {
         let p = &s.pred.as_ref().unwrap().player;
@@ -2177,9 +2305,6 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             break;
         }
         frames = i + 1;
-        if i % ts_frames == 0 {
-            sets.push(g.ctx.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("net-ts"), ty: wgpu::QueryType::Timestamp, count: QUERIES_PER_FRAME * ts_frames as u32 }));
-        }
         let mut charged_ms = 0.0; // a prepay the wait did not absorb
         if i >= 2 {
             let (r, w) = pacer.around(&g.ctx.device, &g.ctx.queue, || g.ctx.device.poll(wgpu::PollType::Wait { submission_index: Some(subs[i - 2].clone()), timeout: None }));
@@ -2222,12 +2347,12 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         }
         props_ms.push(tp.elapsed().as_secs_f64() * 1e3);
         let ta = Instant::now();
-        agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt);
+        agents.pump_for_view(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt, Some(&cam));
         agents_ms.push(ta.elapsed().as_secs_f64() * 1e3);
         g.renderer.update(&g.ctx.queue, &cam);
         let mut enc = g.ctx.device.create_command_encoder(&Default::default());
-        let ts = sets.get(i / ts_frames).map(|q| (q, QUERIES_PER_FRAME * (i % ts_frames) as u32));
-        g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, ts);
+        g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, Some(timer.slot(i)));
+        timer.resolve_ready(&mut enc, i);
         // The tags' depth probe (its encode counted with the network's presence work).
         let tq = Instant::now();
         let probed = if s.presence.tags { probe.encode(&g.ctx.device, &g.ctx.queue, &mut enc, &g.targets.depth, &s.probe_asks) } else { None };
@@ -2241,26 +2366,9 @@ fn bench(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
         entities = entities.max(s.frame.regions[0].vehicles.len() + s.frame.regions[0].walkers.len());
     }
     g.ctx.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("{e}"))?;
-    let mut ts = vec![];
-    for (k, q) in sets.iter().enumerate() {
-        let n = QUERIES_PER_FRAME * (frames - k * ts_frames).min(ts_frames) as u32;
-        let rb = g.ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ts-resolve"), size: n as u64 * 8, usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-        let mb = g.ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("ts-read"), size: n as u64 * 8, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let mut enc = g.ctx.device.create_command_encoder(&Default::default());
-        enc.resolve_query_set(q, 0..n, &rb, 0);
-        enc.copy_buffer_to_buffer(&rb, 0, &mb, 0, n as u64 * 8);
-        g.ctx.queue.submit([enc.finish()]);
-        ts.extend(read_mapped(&g.ctx, &mb)?.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())));
-    }
-    let qp = eo_render::look::Q_POST as usize;
-    let mut gpu_ms = vec![];
-    let mut total_ms = vec![];
-    for i in 0..frames {
-        let b = i * QUERIES_PER_FRAME as usize;
-        let gm = ts[b + qp + 1].wrapping_sub(ts[b]) as f64 * period / 1e6;
-        gpu_ms.push(gm);
-        total_ms.push(cpu_ms[i] + gm);
-    }
+    let ts = timer.read(&g.ctx, frames)?;
+    let (gpu_ms, total_ms) = crate::bench::frame_times(&cpu_ms, &ts, period)
+        .ok_or_else(|| anyhow!("incomplete GPU timestamps for the connected drive"))?;
     // The first frames of the path (pipelines' first draws) are warm-up, as in the other benches.
     const WARMUP: usize = 60;
     let worst: Vec<serde_json::Value> = {
@@ -2409,7 +2517,7 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             s.step(&StepInput::default(), dt);
             s.draw(&mut agents, None, dt, true, DVec3::ZERO);
         }
-        agents.pump(&g.ctx, &g.renderer, [sa[0], sa[1], 0.0], dt);
+        agents.pump_for_view(&g.ctx, &g.renderer, [sa[0], sa[1], 0.0], dt, Some(&first));
         std::thread::sleep(Duration::from_millis(8));
     }
     // One server tick for both views: a little behind both clients' render ticks.
@@ -2429,7 +2537,7 @@ fn capture(args: &Args, o: &NetOpts, process_start: Instant) -> Result<()> {
             if props.on {
                 agents.parked = props.parked_agents(agents.lib.as_deref(), cam.eye).to_vec();
             }
-            agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], 0.0);
+            agents.pump_for_view(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], 0.0, Some(&cam));
             g.renderer.update(&g.ctx.queue, &cam);
             let mut enc = g.ctx.device.create_command_encoder(&Default::default());
             g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, None);
@@ -2608,6 +2716,8 @@ mod window {
             let pois = crate::map_pois::build(&self.world.paths, &self.world.city);
             let mut ui = eo_ui::Ui::new(&ctx.device, &ctx.queue, Some(&self.world.paths.repo_root), None, Some(eo_ui::MapInputs { city: &self.world.city, tunnels: crate::structures::options(&self.world).is_some_and(|o| o.tunnels), land: land.as_ref(), pois: Some(&pois), backdrop_centre: [self.spawn[0] as f32, self.spawn[1] as f32] }));
             ui.set_screen(eo_ui::Screen::Hud);
+            ui.set_context_hud(self.args.game.context_hud);
+            crate::game_lane::apply_play_hud(&mut ui, self.args.game.play_hud);
             let pacer = eo_render::pace::WaitPacer::new(self.args.perf.submit_pacing);
             let probe = TagProbe::new(&ctx.device);
             let fade = crate::fade::Fade::new(&ctx.device, format);
@@ -2650,7 +2760,14 @@ mod window {
                 s.step(&StepInput {
                     lift_floor,
                     interact: action == Some(Target::Lift),
-                    vehicle_toggle: action == Some(Target::Ride),
+                    vehicle_toggle: s.pred.as_ref().is_some_and(|p| match action {
+                        Some(Target::Ride) => p.player.mode != Mode::OnFoot,
+                        Some(Target::Mount(eo_player::player::MountTarget::Car(i))) => {
+                            p.player.mode == Mode::OnFoot && p.player.vehicles.len() == 1
+                                && p.player.lift.is_none() && p.player.in_reach(&p.cw, i)
+                        }
+                        _ => false,
+                    }),
                     ..StepInput::from_frame(&frame)
                 }, dt);
             }
@@ -2712,7 +2829,7 @@ mod window {
             if g.props.on {
                 g.agents.parked = g.props.parked_agents(g.agents.lib.as_deref(), cam.eye).to_vec();
             }
-            g.agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt);
+            g.agents.pump_for_view(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt, Some(&cam));
             // a lift's car on a ride, or live interactive station shafts (lifts.rs)
             if let Some(cars) = &self.world.lift_cars
                 && let Ok(mut cars) = cars.lock()
@@ -2744,19 +2861,10 @@ mod window {
             g.fade.draw(&mut enc, &view, if photo_on { 0.0 } else { s.pred.as_ref().map(|p| p.player.lift_fade()).unwrap_or(0.0) });
             let mut selection = crate::interaction::Selection::default();
             if !photo_on && let Some(p) = s.pred.as_ref() {
-                let mut focus = crate::interaction::Focus::new(&cam, &p.player, &p.cw);
-                let inside = focus.lifts(&p.player);
-                selection = focus.finish();
-                if inside.is_some() {
-                    selection.target = Some(Target::Lift);
-                    selection.prompt = inside;
-                }
-                // The server owns entry/exit of the assigned vehicle.
-                selection.target.get_or_insert(Target::Ride);
+                selection = crate::interaction::Focus::new(&cam, &p.player, &p.cw).network(&p.player);
             }
             self.interaction.present(&mut selection, g.ui.settings.player.interaction_key(), HOLD_SECONDS);
-            g.ui.hud.prompt = selection.prompt;
-            g.ui.hud.interaction = selection.hints;
+            selection.apply(&mut g.ui.hud);
             // HUD: the connection state and ping in the objective chip.
             let (title, sub) = s.hud();
             if let Some(p) = s.pred.as_ref() {
@@ -3442,7 +3550,7 @@ mod net_shots {
         if props.on {
             agents.parked = props.parked_agents(agents.lib.as_deref(), cam.eye).to_vec();
         }
-        agents.pump(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt);
+        agents.pump_for_view(&g.ctx, &g.renderer, [cam.eye.x as f64, cam.eye.z as f64, 0.0], dt, Some(cam));
         g.renderer.update(&g.ctx.queue, cam);
         let mut enc = g.ctx.device.create_command_encoder(&Default::default());
         g.renderer.encode(&mut enc, &g.view, None, &g.targets.depth, None);
@@ -3467,8 +3575,254 @@ mod net_shots {
 }
 
 #[cfg(test)]
+#[path = "net/resident_tests.rs"]
+mod resident_tests;
+
+#[cfg(test)]
 mod tests {
     use super::parse;
+
+    fn generated_library(first_model: u32) -> eo_agents::library::Library {
+        use eo_agents::wardrobe::Generator;
+
+        let mut lib = eo_agents::library::Library::default();
+        lib.generator = Some(Generator::new(42));
+        lib.models.resize(first_model as usize, Default::default());
+        lib.meta
+            .model_names
+            .resize(first_model as usize, String::new());
+        lib.meta.clip_seconds = [1.0; 4];
+        for i in 0..24 {
+            lib.meta.people_models.push(first_model + i);
+            lib.models.push(eo_agents::GpuModel {
+                class: eo_agents::CLASS_PERSON,
+                ..Default::default()
+            });
+            lib.meta.model_names.push(format!("body-{i}"));
+            lib.meta.family_heights.push(1.79);
+        }
+        lib.meta.player_model = first_model;
+        lib.meta.resident_slots = Some((1..24).collect());
+        lib
+    }
+
+    #[test]
+    fn generated_player_outfit_survives_rejoining_in_a_different_order() {
+        use eo_net::auth::{Authenticator, DevTokens};
+        use eo_net::snapshot::{
+            CLASS_PLAYER, Desired, QState, Replicator, SnapHeader, Store, net_id, show,
+        };
+
+        let draw = |session, first_model| {
+            let account = DevTokens.validate(b"dev:ada").unwrap();
+            let id = net_id(CLASS_PLAYER, session);
+            let desired = Desired {
+                id,
+                state: QState {
+                    kind: eo_server::look_of(&account),
+                    ..Default::default()
+                },
+                weight: 1000.0,
+            };
+            let (wire, _) = Replicator::new().build(SnapHeader::default(), &[desired], 1024);
+            let decoded = Store::default().decode(&wire).unwrap();
+            let (id, state) = &decoded.entities[0];
+            let shown = show(*id, state);
+            let lib = generated_library(first_model);
+            let mut body = eo_agents::remote::RemoteBody::default()
+                .step(
+                    &lib,
+                    &eo_agents::remote::RemoteInput {
+                        key: shown.id & 0x3FFF_FFFF,
+                        look: shown.kind as usize,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_ne!(body.model, lib.meta.player_model);
+            super::apply_player_wardrobe(&lib, shown.kind, &mut body);
+            assert_eq!(
+                body.color,
+                lib.generator.unwrap().online(u32::from(shown.kind))
+            );
+            (
+                lib.meta.model_names[body.model as usize].clone(),
+                body.color,
+                body.scale,
+            )
+        };
+        assert_eq!(draw(3, 1), draw(101, 7));
+    }
+
+    #[test]
+    fn generated_walkers_keep_appearance_across_two_clients_and_restarts() {
+        use eo_agents::feed::{Feeder, Ground};
+        use eo_net::snapshot::{
+            CLASS_WALKER, Desired, QState, Replicator, SnapHeader, Store, interpolate, net_id,
+        };
+        use eo_sim::output::{AgentBuffer, KIND_WALKER_BASE};
+        use eo_sim::world::Frame;
+        use std::collections::{BTreeMap, HashSet};
+        use std::sync::Arc;
+
+        let draw = |first_id, first_model, reverse, origin: Option<u16>| {
+            let lib = Arc::new(generated_library(first_model));
+            let mut feeder = Feeder::new(lib.clone(), Ground::Flat, None, 1).unwrap();
+            let mut server = Replicator::new();
+            let mut client = Store::default();
+            let mut appearances = BTreeMap::new();
+            for batch in 0..100 {
+                let start = first_id + 100 * if reverse { 99 - batch } else { batch };
+                let desired: Vec<_> = (start..start + 100)
+                    .map(|id| Desired {
+                        id: net_id(CLASS_WALKER, id),
+                        state: QState {
+                            x: ((id % 10) * 256) as i32,
+                            z: ((id / 10 % 10) * 256) as i32,
+                            kind: KIND_WALKER_BASE as u8,
+                            ..Default::default()
+                        }
+                        .with_walker_origin(origin.unwrap_or_default()),
+                        weight: 1.0,
+                    })
+                    .collect();
+                let header = SnapHeader {
+                    tick: batch + 1,
+                    ..Default::default()
+                };
+                let (wire, stats) = server.build(header, &desired, 4096);
+                assert_eq!(stats.deferred, 0);
+                let decoded = client.decode(&wire).unwrap();
+                server.ack(decoded.header.seq);
+                let mut shown = Vec::new();
+                interpolate(&decoded, &decoded, f64::from(batch + 1), 0.0, &mut shown);
+                if reverse {
+                    shown.reverse();
+                }
+                let mut buf = AgentBuffer::default();
+                for s in &shown {
+                    let pos = [s.pos[0] as f32, 0.0, s.pos[2] as f32];
+                    super::push_online_walker(&mut buf, s, pos);
+                }
+                assert_eq!(buf.walker_looks.len(), 100);
+                let frame = Frame {
+                    regions: vec![buf],
+                    time: f64::from(batch),
+                    ..Default::default()
+                };
+                let mut out = Vec::new();
+                feeder.build(&frame, &mut out);
+                assert_eq!(feeder.walker_slots.len(), 100);
+                for slot in &feeder.walker_slots {
+                    let body = out[slot.index];
+                    assert_ne!(body.model, lib.meta.player_model);
+                    let name = &lib.meta.model_names[body.model as usize];
+                    let appearance = (name.clone(), body.color & 0x00ff_ffff, body.scale.to_bits());
+                    let ordinal = slot.id - u64::from(first_id);
+                    assert!(ordinal < 10_000);
+                    assert!(appearances.insert(ordinal, appearance).is_none());
+                }
+            }
+            assert_eq!(appearances.len(), 10_000);
+            appearances
+        };
+        // The server allocates walker IDs in blocks. The first fits the
+        // generator's direct range. Later blocks use its extended ID path.
+        for block in [2, 6] {
+            let first_id = block * eo_server::regions::ID_BLOCK;
+            let ascending = draw(first_id, 1, false, None);
+            let descending = draw(first_id, 7, true, None);
+            assert_eq!(ascending, descending);
+            assert_eq!(
+                ascending
+                    .values()
+                    .map(|a| &a.0)
+                    .collect::<HashSet<_>>()
+                    .len(),
+                23
+            );
+            if block == 2 {
+                assert_eq!(
+                    ascending
+                        .values()
+                        .map(|a| a.1)
+                        .collect::<HashSet<_>>()
+                        .len(),
+                    10_000
+                );
+            }
+        }
+
+        // Restarting the server may change which region gets the first
+        // transport block. Birth order and region still pick the same look.
+        let first = draw(2 << 16, 1, false, Some(61507));
+        let second = draw(6007 << 16, 7, true, Some(61507));
+        assert_eq!(first, second);
+        assert_eq!(first.values().map(|a| a.1).collect::<HashSet<_>>().len(), 10_000);
+        let older_server = draw(6 << 16, 1, true, Some(0));
+        assert_ne!(first, older_server);
+        assert_eq!(older_server.values().map(|a| a.1).collect::<HashSet<_>>().len(), 10_000);
+    }
+
+    #[test]
+    fn resident_origins_follow_the_client_into_a_local_server() {
+        for seed in [42, 17] {
+            let args = ["--connect", "local", "--resident-seed", &seed.to_string()].map(String::from);
+            let (game, network) = parse(&args).unwrap();
+            assert_eq!(game.npc.resident_seed, seed);
+            assert!(network.server_sky(12., 1., 0).resident_origins);
+        }
+    }
+
+    #[test]
+    fn network_walkers_keep_the_requested_render_detail_and_the_server_clock() {
+        let raw = ["--connect", "local", "--resident-seed", "17", "--metahuman-crowd", "local",
+            "--npc-hero", "--people-portrait", "--people-wardrobe",
+            "--portrait-hair", "--strand-hair", "--people-eye-chart"].map(String::from);
+        let configured = |extra: &[&str]| {
+            let flags: Vec<_> = raw.iter().cloned().chain(extra.iter().map(|s| s.to_string())).collect();
+            parse(&flags).unwrap().0.npc
+        };
+        let npc = configured(&[]);
+        assert_eq!(npc.resident_seed, 17);
+        assert!(npc.people_portrait && npc.people_wardrobe);
+        assert!(!npc.human_proportions);
+        let cast = configured(&["--human-proportions", "--portrait-sculpt", "--portrait-tint", "--portrait-hair-all"]);
+        assert!(cast.human_proportions && cast.portrait_tint && cast.portrait_sculpt);
+        assert_eq!(cast.portrait_hair_all, Some(true));
+        assert!(configured(&["--human-proportions", "--metahuman-crowd", "local", "--resident-variants"]).resident_variants);
+        assert!(!cast.any_sim());
+        assert!(npc.live_pose && npc.hd_head && npc.morphs && npc.eyes && npc.sss && npc.eye_chart);
+        assert!(npc.strand_hair && npc.hair_hq && npc.portrait_hair == Some(true));
+        assert!(!npc.any_sim());
+        let off = configured(&["--no-npc-hero"]);
+        assert!(!off.live_pose && !off.people_portrait && !off.people_wardrobe);
+        let original = configured(&["--no-people-portrait"]);
+        assert!(!original.any_hero());
+        let no_body = configured(&["--no-metahumans"]);
+        assert!(!no_body.any_hero());
+    }
+
+    #[test]
+    fn metahuman_crowd_keeps_network_resident_settings() {
+        let raw = ["--connect", "local", "--resident-seed", "17", "--no-metahumans", "--metahuman-crowd", "local"]
+            .map(String::from);
+        let (args, _) = parse(&raw).unwrap();
+        assert_eq!(args.metahuman_crowd, Some(crate::quality::ActorSource::Directory("local".into())));
+        assert_eq!(args.npc.resident_seed, 17);
+        assert!(args.metahuman_actor.is_none() && args.metahuman_fit.is_none());
+    }
+
+    #[test]
+    fn a_destination_hint_can_never_move_the_client() {
+        let (_, ground) = std::sync::mpsc::channel();
+        let target = super::TravelTarget { viewpoint: 6, arrival: [40., -20., 0.] };
+        let mut load = super::TravelLoad { target, ground, accepted: false };
+        assert!(!load.matches_arrival([40., 10., -20.]));
+        load.accepted = true;
+        assert!(!load.matches_arrival([40., 10., -23.]));
+        assert!(load.matches_arrival([40., 10., -20.]));
+    }
 
     #[test]
     fn bus_livery_number_survives_the_online_paint() {

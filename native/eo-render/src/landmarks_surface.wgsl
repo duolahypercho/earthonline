@@ -56,7 +56,13 @@ fn lm_steel_height(uv: vec2<f32>) -> vec2<f32> {
     let seam = (1.0 - lm_ss(0.0, 0.02, min(seam_x, seam_y))) * -LM_PS_SEAM_DEPTH;
     let along = lm_line(uv.x, LM_PS_RIVET_PITCH);
     let across = abs(seam_y - 0.06);
-    let rivet = lm_ss(LM_PS_RIVET_RADIUS, 0.0, length(vec2<f32>(along, across))) * LM_PS_RIVET_HEIGHT;
+    var rivet = lm_ss(LM_PS_RIVET_RADIUS, 0.0, length(vec2<f32>(along, across))) * LM_PS_RIVET_HEIGHT;
+    if (LM_STEEL_PLATES) {
+        // a row each side of the upright seams, where each course of plates has them.
+        let ux = uv.x + LM_PS_PLATE_U * LM_SP_K * lm_cell_hash(vec3<f32>(floor(uv.y / LM_PS_PLATE_V), 3.0, 7.0));
+        let up = vec2<f32>(abs(lm_line(ux, LM_PS_PLATE_U) - 0.06), lm_line(uv.y, LM_PS_RIVET_PITCH));
+        rivet = max(rivet, lm_ss(LM_PS_RIVET_RADIUS, 0.0, length(up)) * LM_PS_RIVET_HEIGHT);
+    }
     return vec2<f32>(seam, rivet);
 }
 
@@ -94,10 +100,14 @@ fn lm_surface(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<
         return;
     }
 // sf:end
+    let before_flood = rm_emit;
     if (LM_V3) {
         lm_flood3(s, m, world); // projector rigs (eo-landmarks towers3.rs)
     } else {
         lm_flood(s, m, world, n);
+    }
+    if (CL_ON) {
+        rm_emit = before_flood + cl_recolor(rm_emit - before_flood, world, n, max(length(dpx), length(dpy))); // (`--city-lights`)
     }
 }
 
@@ -234,7 +244,7 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
                         let raw_hdr = face_cd * skyu.bloom_w2.z * 0.22;
                         let bloom_hdr = clamp(raw_hdr, select(0.85, 1.85, n.y < -0.45), select(1.80, 3.80, n.y < -0.45));
                         let lens_rgb = select(vec3<f32>(1.04, 0.98, 0.86), LM_GG_LENS_RGB, is_amber_lens);
-                        rm_emit = rm_emit + lens_rgb * (bloom_hdr * lamps);
+                        rm_emit = rm_emit + lens_rgb * (bloom_hdr * lamps) * src_on();
                     }
                     return;
                 }
@@ -250,7 +260,7 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
                     (*s).env = 0;
                     let cov_on = max(skyu.night.x, 0.70);
                     let hdr = clamp(LM_BAY_LOWER_LENS_CD * skyu.bloom_w2.z * 0.30, 1.85, 3.60);
-                    rm_emit = rm_emit + LM_BAY_LOWER_LENS_RGB * (hdr * cov_on);
+                    rm_emit = rm_emit + LM_BAY_LOWER_LENS_RGB * (hdr * cov_on) * src_on();
                     return;
                 }
             }
@@ -264,11 +274,17 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
             + lm_noise(local / LM_PS_FINE_PATCH_M + vec3<f32>(13.1, 7.7, 3.3)) * LM_PS_FINE_PATCH_TONE * kf;
         // Salt grime: darkest at the water, gone by grimeHeightM over it.
         let grime = mix(LM_PS_GRIME_TONE, 1.0, lm_ss(0.0, LM_PS_GRIME_HEIGHT_M, world.y));
-        let streak = lm_noise(vec3<f32>(uv.x * 1.7, uv.y * 0.07, 0.0)) * LM_PS_STREAK_TONE * vertical;
+        var streak = lm_noise(vec3<f32>(uv.x * 1.7, uv.y * 0.07, 0.0)) * LM_PS_STREAK_TONE * vertical;
+        if (LM_STEEL_PLATES) {
+            streak = streak * (1.0 - LM_SP_CALM * LM_SP_K);
+        }
         let chalk = lm_ss(0.4, 0.95, up) * LM_PS_CHALK_TONE;
         (*s).albedo = (*s).albedo * (vec3<f32>((1.0 + tone - abs(streak)) * grime) + chalk);
         if (bridge) {
             (*s).albedo = (*s).albedo * lm_bridge_plating(uv, du, dv, vertical);
+            if (LM_STEEL_PLATES) {
+                lm_steel_plates(s, world, uv, du, dv, footprint, vertical);
+            }
             (*s).ao = (*s).ao * lm_gg_deck_contact(world) * lm_bridge_sky_vis(world, n);
             lm_key_vis = lm_deck_key(world);
             lm_rim_vis = lm_bridge_rim();
@@ -288,6 +304,12 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
                 }
                 lm_gg_age_paint(s, world, n, uv, footprint, vertical, ud.x);
             }
+            if (LM_STEEL_PLATES) {
+                lm_paint_age(s, world, n, uv, footprint, vertical);
+            }
+        }
+        if (LM_PAINT_WEATHER) {
+            lm_paint_weather(s, world, n, uv, footprint, vertical);
         }
         let fs = lm_fade(footprint, LM_PS_PLATE_U);
         let fr2 = lm_fade(footprint, LM_PS_RIVET_PITCH);
@@ -318,7 +340,9 @@ fn lm_surface_kind(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: 
                 let c_gg = dot(world.xz - LM_GG_ORIGIN, LM_GG_AXIS);
                 let deck_band = 1.0 - lm_ss(3.5, 10.0, abs(world.y - lm_gg_deck_top(c_gg)));
                 let near_spec = lm_fade(footprint, 0.28);
-                let collar_floor = mix(LM_AGE_ROUGH, 0.56, near_spec * (0.60 * deck_band + 0.30 * lm_ss(0.35, 0.85, abs(n.y))));
+                // (`--steel-plates`) an old coat, not a chalk board: 0.66.
+                let aged_rough = select(LM_AGE_ROUGH, mix(LM_AGE_ROUGH, 0.66, LM_PA_K), LM_STEEL_PLATES);
+                let collar_floor = mix(aged_rough, 0.56, near_spec * (0.60 * deck_band + 0.30 * lm_ss(0.35, 0.85, abs(n.y))));
                 (*s).rough = clamp(max((*s).rough, collar_floor) - 0.38 * rivet_crown + 0.09 * seam_crev, 0.34, 0.96);
                 (*s).ao = (*s).ao * (1.0 - 0.16 * seam_crev);
             }
@@ -405,7 +429,7 @@ fn lm_floodlit(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
     let h = clamp((p.y - LM_GG_DECK_Y) / max(LM_GG_TOP_Y - LM_GG_DECK_Y, 1.0), 0.0, 1.0);
     let facing = max(1.0 - abs(n.y), -n.y);
     let e = LM_FLOOD_LUX * (1.4 - 0.8 * h) * facing;
-    return albedo * (e / 3.14159265) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB;
+    return albedo * (e / 3.14159265) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB * src_on();
 }
 
 // The box-filtered share of [x - f/2, x + f/2] that lines `w` wide at a
@@ -431,10 +455,179 @@ fn lm_lines(x: f32, f: f32, pitch: f32, w: f32) -> f32 {
 fn lm_bridge_plating(uv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, vertical: f32) -> f32 {
     let fx = abs(du.x) + abs(dv.x);
     let fy = abs(du.y) + abs(dv.y);
-    let seam = max(lm_lines(uv.x, fx, LM_PS_PLATE_U, 0.04), lm_lines(uv.y, fy, LM_PS_PLATE_V, 0.04));
+    // (`--steel-plates`) each row of plates starts somewhere else: no seam
+    // runs the height of a member (which read as cloth).
+    var ux = uv.x;
+    if (LM_STEEL_PLATES) {
+        ux = uv.x + LM_PS_PLATE_U * LM_SP_K * lm_cell_hash(vec3<f32>(floor(uv.y / LM_PS_PLATE_V), 3.0, 7.0));
+    }
+    let seam = max(lm_lines(ux, fx, LM_PS_PLATE_U, 0.04), lm_lines(uv.y, fy, LM_PS_PLATE_V, 0.04));
     let lit_row = lm_lines(uv.y - 0.06, fy, LM_PS_PLATE_V, 0.03) + lm_lines(uv.y + 0.06, fy, LM_PS_PLATE_V, 0.03);
     let shade_row = lm_lines(uv.y - 0.085, fy, LM_PS_PLATE_V, 0.025) + lm_lines(uv.y + 0.035, fy, LM_PS_PLATE_V, 0.025);
-    return 1.0 - 0.38 * seam + (0.10 * lit_row - 0.16 * shade_row) * vertical;
+    var rows = 0.10 * lit_row - 0.16 * shade_row;
+    var line = seam;
+    if (LM_STEEL_PLATES) {
+        // a filtered line still beats with the pixel grid into a net: past a few
+        // pixels a plate, each pattern goes to its own mean (rivets gone by 30 m).
+        let fp = max(fx, fy);
+        line = mix(seam, mix(0.04 / LM_PS_PLATE_U + 0.04 / LM_PS_PLATE_V, seam, lm_fade(fp, 0.7)), LM_SP_K);
+        let row_mean = (0.10 * 0.06 - 0.16 * 0.05) / LM_PS_PLATE_V;
+        rows = mix(rows, mix(row_mean, rows, lm_fade(fp, 0.25)), LM_SP_K);
+    }
+    return 1.0 - 0.38 * line + rows * vertical;
+}
+
+// (`--steel-plates`, surface_wear.rs) The strength, here so the lab can overlay
+// it (0: the coat as before, its scan with it).
+const LM_SP_K: f32 = 1.0;
+// How much of the tall soft streaks goes: a painted plate is nearly even.
+const LM_SP_CALM: f32 = 0.75;
+// The lifts the members were erected in, a splice band at each joint.
+// INFERRED: about 35 ft apart, the band 0.6 m, from photographs.
+const LM_SP_LIFT_M: f32 = 10.7;
+const LM_SP_BAND_M: f32 = 0.6;
+
+// The share of a pixel `f` wide at `x` that the span [lo, hi] covers.
+fn lm_sp_span(x: f32, f: f32, lo: f32, hi: f32) -> f32 {
+    let ff = max(f, 1e-4);
+    return clamp((min(x + 0.5 * ff, hi) - max(x - 0.5 * ff, lo)) / ff, 0.0, 1.0);
+}
+
+// Riveted plates on upright painted steel: each plate its own tone, splice
+// bands with a lit lip, a shadow and two rows of rivets, run-off below them
+// and a few spots where the coat has broken to rust.
+fn lm_steel_plates(s: ptr<function, Surface>, world: vec3<f32>, uv: vec2<f32>, du: vec2<f32>, dv: vec2<f32>, footprint: f32, vertical: f32) {
+    let c0 = (*s).albedo;
+    let fx = abs(du.x) + abs(dv.x);
+    let fy = abs(du.y) + abs(dv.y);
+    let row = floor(uv.y / LM_PS_PLATE_V);
+    let ux = uv.x + LM_PS_PLATE_U * lm_cell_hash(vec3<f32>(row, 3.0, 7.0));
+    let plate = lm_cell_hash(vec3<f32>(floor(ux / LM_PS_PLATE_U), row, 29.0)) - 0.5;
+    var c = c0 * (1.0 + select(0.15, 0.06, LM_PAINT_WEATHER) * plate * lm_fade(footprint, LM_PS_PLATE_U));
+    // `b`: the height over the joint below, wrapped to +-half a lift.
+    let b = fract(world.y / LM_SP_LIFT_M + 0.5) * LM_SP_LIFT_M - 0.5 * LM_SP_LIFT_M;
+    let h = 0.5 * LM_SP_BAND_M;
+    let band = lm_sp_span(b, fy, -h, h) * vertical;
+    let lip = lm_sp_span(b, fy, h - 0.07, h) * vertical;
+    let shade = lm_sp_span(b, fy, -h - 0.16, -h) * vertical;
+    c = c * (1.0 + 0.07 * band + 0.30 * lip - 0.42 * shade);
+    let heads = lm_lines(uv.x, fx, 0.16, 0.06) * (lm_sp_span(b, fy, 0.11, 0.17) + lm_sp_span(b, fy, -0.17, -0.11)) * vertical;
+    c = c * (1.0 - 0.34 * heads);
+    // run-off under each band: a few columns, rust-brown, fading within 4 m.
+    let under = LM_SP_LIFT_M * fract((-b - h) / LM_SP_LIFT_M);
+    let col = lm_noise(vec3<f32>(uv.x / 0.45, floor((world.y - h) / LM_SP_LIFT_M + 0.5) * 7.0, 33.0));
+    let run = lm_ss(0.25, 0.7, col) * exp(-under / 2.2) * lm_fade(fx, 0.45) * vertical;
+    c = mix(c, LM_WX_RUST_RGB, 0.45 * run);
+    // the coat broken at a rivet or an edge.
+    let chip = lm_ss(0.66, 0.8, lm_noise(vec3<f32>(uv.x / 0.21, uv.y / 0.13, 51.0))) * lm_fade(max(fx, fy), 0.13);
+    c = mix(c, LM_WX_RUST_RGB, 0.7 * chip);
+    // International Orange as it stands: a shade darker than new, dusty.
+    let dust = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    c = mix(c, vec3<f32>(dust) * vec3<f32>(1.15, 0.98, 0.86), 0.10) * 0.86;
+    // what rain washes off each ledge: rust and dirt, in narrow runs a few metres long.
+    if (lm_is_gg(world)) {
+        let drop = lm_gg_drop(world);
+        let lane = floor(uv.x / 0.35);
+        let wet = lm_ss(0.66, 0.9, lm_cell_hash(vec3<f32>(lane, 5.0, 61.0)));
+        let long = 1.5 + 6.0 * lm_cell_hash(vec3<f32>(lane, 9.0, 13.0));
+        let ledge = wet * exp(-drop / long) * lm_fade(fx, 0.35) * vertical * (0.6 + 0.4 * lm_noise(vec3<f32>(uv.x / 0.09, world.y / 0.8, 2.0)));
+        c = mix(c, LM_WX_RUST_RGB * 0.8, clamp(0.75 * ledge, 0.0, 1.0));
+        c = c * (1.0 - 0.22 * exp(-drop / 1.2) * vertical);
+    }
+    (*s).albedo = clamp(mix(c0, c, LM_SP_K), vec3<f32>(0.03), vec3<f32>(0.85));
+}
+
+// (`--steel-plates`) The coat years out in the salt and sun, at sizes that
+// read across the strait: chalked and faded unevenly (most on the west and
+// south faces, which take the wind, and on what faces the sky), stretches of
+// newer, fuller paint, red-lead touch-ups, dirty run-off under the joints,
+// rust weeping from them and a dirty underside. 0: the coat without it.
+// Sizes and strengths INFERRED from photographs.
+const LM_PA_K: f32 = 1.0;
+
+fn lm_paint_age(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, uv: vec2<f32>, footprint: f32, vertical: f32) {
+    let c0 = (*s).albedo;
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let gg = lm_is_gg(world);
+    let big = lm_noise(world / 19.0);
+    let mid = lm_noise(world / vec3<f32>(4.5, 7.0, 4.5) + vec3<f32>(11.0, 3.0, 5.0)) * lm_fade(footprint, 4.5);
+    let small = lm_noise(world / 1.3 + vec3<f32>(37.0, 1.0, 9.0)) * lm_fade(footprint, 1.3);
+    let weather = 0.35 + 0.65 * max(dot(n, vec3<f32>(-0.85, 0.2, 0.48)), 0.0) + 0.3 * max(n.y, 0.0);
+    let fade = clamp(weather * (0.55 + 0.9 * big + 0.6 * mid), 0.0, 1.0);
+    // chalk: the pigment loose on the face, paler and dustier than the coat.
+    let chalk = vec3<f32>(dot(c0, luma)) * select(vec3<f32>(1.08, 1.05, 1.02), vec3<f32>(1.55, 1.04, 0.90), gg) * 1.25;
+    var c = mix(c0, chalk, 0.62 * fade);
+    c = c * (1.0 + 0.20 * mid + 0.16 * small);
+    // a stretch of newer paint, its edges on the plate rows.
+    let cell = floor(vec2<f32>(uv.x / 3.2, uv.y / 5.35));
+    let fresh = select(0.0, 1.0, lm_cell_hash(vec3<f32>(cell.x, cell.y, 83.0)) < 0.14) * lm_fade(footprint, 3.2);
+    c = mix(c, c0 * vec3<f32>(0.72, 0.58, 0.55), 0.85 * fresh);
+    // red-lead touch-ups where rust was cut back.
+    let tc = floor(vec2<f32>(uv.x / 0.85, uv.y / 0.6));
+    let touch = select(0.0, 1.0, lm_cell_hash(vec3<f32>(tc.x, tc.y, 91.0)) < 0.035) * lm_fade(footprint, 0.6);
+    c = mix(c, select(vec3<f32>(0.20, 0.20, 0.19), vec3<f32>(0.23, 0.075, 0.035), gg), 0.8 * touch);
+    // run-off: thin dark columns under each lift joint, longer under some.
+    let lift = floor(world.y / LM_SP_LIFT_M);
+    let under = LM_SP_LIFT_M * fract(-world.y / LM_SP_LIFT_M);
+    let col = lm_noise(vec3<f32>(uv.x / 0.42, lift * 13.0, 71.0)) + 0.5 * lm_noise(vec3<f32>(uv.x / 0.13, lift * 7.0, 17.0));
+    let length_m = 2.0 + 5.0 * lm_cell_hash(vec3<f32>(floor(uv.x / 0.42), lift, 3.0));
+    let run = mix(0.22, lm_ss(0.0, 0.7, col), lm_fade(footprint, 0.42)) * exp(-under / length_m) * vertical;
+    c = c * (1.0 - 0.48 * run);
+    // rust weeping from the joint itself.
+    let at_joint = min(under, LM_SP_LIFT_M - under);
+    let weep = lm_ss(0.05, 0.5, lm_noise(vec3<f32>(uv.x / 0.7, lift * 5.0, 23.0)));
+    let seam = (1.0 - lm_ss(0.15, 0.45 + footprint, at_joint)) * weep;
+    let bleed = weep * exp(-under / 1.6) * lm_ss(0.2, 0.6, col) * vertical;
+    c = mix(c, LM_WX_RUST_RGB, clamp(0.7 * seam + 0.6 * bleed, 0.0, 0.85));
+    // the underside, which no sun cleans.
+    c = c * (1.0 - 0.28 * lm_ss(-0.2, -0.8, n.y));
+    c = mix(vec3<f32>(dot(c, luma)), c, 0.90) * 0.92;
+    (*s).albedo = clamp(mix(c0, c, LM_PA_K), vec3<f32>(0.03), vec3<f32>(0.85));
+}
+
+// (`--paint-weather`, surface_age.rs holds the sums) Painted steel out in the salt and sun,
+// on any structure: bleached and chalky where the sun and the wind reach (south, west, the
+// tops), stretches of fresh paint, dark run-off under the joints, rust bleeding from the
+// plate seams, and soot by the Golden Gate's deck. Its brightness is one factor with a
+// mean of 1; the colour changes keep their brightness. Amounts INFERRED from photographs.
+const LM_PAINT_GAIN: f32 = 1.10;
+
+fn lm_paint_weather(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, uv: vec2<f32>, footprint: f32, vertical: f32) {
+    let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let c0 = (*s).albedo;
+    let gg = lm_is_gg(world);
+    let big = lm_noise(world / 17.0);
+    let mid = lm_noise(world / vec3<f32>(3.5, 6.0, 3.5) + vec3<f32>(5.0, 9.0, 2.0)) * lm_fade(footprint, 3.5);
+    let sun = clamp(0.25 + 0.75 * max(dot(n, vec3<f32>(-0.70, 0.0, 0.71)), 0.0) + 0.5 * max(n.y, 0.0), 0.0, 1.0);
+    let fade = clamp(sun * (0.7 + 0.9 * big + 0.7 * mid), 0.0, 1.0);
+    let cell = floor(uv / vec2<f32>(4.0, 6.0));
+    // soft edges, a quarter of a metre wide, along the plate rows
+    let at = fract(uv / vec2<f32>(4.0, 6.0));
+    let edge = lm_ss(0.0, 0.07, at.x) * lm_ss(0.0, 0.07, 1.0 - at.x) * lm_ss(0.0, 0.045, at.y) * lm_ss(0.0, 0.045, 1.0 - at.y);
+    let fresh = select(0.0, 1.0, lm_cell_hash(vec3<f32>(cell.x, cell.y, 211.0)) < 0.16) * edge * lm_fade(footprint, 4.0);
+    // the hue: chalked toward a pale salmon (grey steel toward a pale grey), or newly painted.
+    // a repainted plate is the same paint: its chalk goes on from its neighbours', a shade less,
+    // and only its lightness differs (a few per cent); its hue never does.
+    var hue = mix(c0, vec3<f32>(dot(c0, lw)) * select(vec3<f32>(1.05, 1.02, 1.0), vec3<f32>(1.75, 0.98, 0.82), gg), 0.55 * fade * (1.0 - 0.05 * fresh));
+    // run-off under each joint, longer under some; rust weeping from the plate seams.
+    let lift = floor(world.y / LM_SP_LIFT_M);
+    let under = LM_SP_LIFT_M * fract(-world.y / LM_SP_LIFT_M);
+    let col = lm_noise(vec3<f32>(uv.x / 0.55, lift * 13.0, 141.0));
+    let run = mix(0.2, lm_ss(0.05, 0.65, col), lm_fade(footprint, 0.55)) * exp(-under / 4.5) * vertical;
+    let row = floor(uv.y / LM_PS_PLATE_V);
+    let below = fract(uv.y / LM_PS_PLATE_V);
+    let weep = lm_ss(0.25, 0.7, lm_noise(vec3<f32>(uv.x / 0.3, row * 7.0, 57.0))) * (1.0 - lm_ss(0.0, 0.45, 1.0 - below));
+    let seam = weep * lm_fade(footprint, 0.3) * vertical;
+    hue = mix(hue, vec3<f32>(0.12, 0.045, 0.02), 0.75 * max(seam, 0.4 * run));
+    var soot = 0.0;
+    if (gg) {
+        let deck = lm_gg_deck_top(dot(world.xz - LM_GG_ORIGIN, LM_GG_AXIS));
+        soot = exp(-abs(world.y - deck) / 6.0);
+    }
+    let v = (1.0 + 0.20 * big + 0.16 * mid) * (1.0 + 0.12 * fade) * (1.0 - 0.05 * fresh) * (1.0 - 0.42 * run) * (1.0 - 0.45 * seam) * (1.0 - 0.22 * soot);
+    let tone = hue * (dot(c0, lw) / max(dot(hue, lw), 1e-4));
+    (*s).albedo = clamp(tone * v * LM_PAINT_GAIN, vec3<f32>(0.03), vec3<f32>(0.85));
+    (*s).rough = clamp((*s).rough + 0.1 * fade - 0.04 * fresh, 0.45, 0.95);
 }
 
 // The key light's visibility a bridge's surface sets for look_light (1 for
@@ -804,6 +997,11 @@ fn lm_floodlit2(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
         let d = length(to);
         let l = to / max(d, 1e-3);
         let facing = dot(nl, l);
+        // (`--true-sources`) this flood's own lens (set.rs `gg_fittings`): a 400 W sodium
+        // flood, about 60,000 cd (INFERRED beam) over its 0.03 m2
+        if (TRUE_SOURCES && d < 0.2 && dot(nl, LM_GG_FLOOD_AIM[i]) > 0.8) {
+            return vec3<f32>(60000.0 / 0.03) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB * src_on();
+        }
         let beam = lm_ss(LM_FLOOD_COS_OUT, LM_FLOOD_COS_IN, dot(-l, LM_GG_FLOOD_AIM[i]));
         if (facing <= 0.0 || beam <= 0.0) {
             continue;
@@ -830,7 +1028,7 @@ fn lm_floodlit2(p: vec3<f32>, n: vec3<f32>, albedo: vec3<f32>) -> vec3<f32> {
         lux0 = LM_FLOOD_LUX_B;
     }
     let lux = lux0 * (LM_FLOOD_PROFILE.x + LM_FLOOD_PROFILE.y * h) * 0.5 * e;
-    return albedo * (lux / 3.14159265) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB;
+    return albedo * (lux / 3.14159265) * skyu.bloom_w2.z * lamps * LM_FLOOD_RGB * src_on();
 }
 
 // sf:AAA_BUILDINGS+
@@ -964,7 +1162,12 @@ fn lm_aaa_masonry(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx
     let dv_b = lm_line(v, bh);
     let j_w = select(0.014, 0.008, is_brick);
     let j_str = select(select(0.24, 0.16, is_trim), 0.30, is_brick) * select(1.0, 0.32, is_polished);
-    let joint = max(1.0 - lm_ss(0.003, j_w, du_b), 1.0 - lm_ss(0.003, j_w, dv_b)) * keep_block * j_str;
+    var joint = max(1.0 - lm_ss(0.003, j_w, du_b), 1.0 - lm_ss(0.003, j_w, dv_b)) * keep_block * j_str;
+    if (FJ_ON) {
+        // (`--filtered-joints`) the joint's share of the pixel: a 14 mm line sampled at a
+        // point on a 10 cm pixel drew dashes and speckle
+        joint = max(lm_lines(u + stagger, fp, bw, 2.0 * j_w), lm_lines(v, fp, bh, 2.0 * j_w)) * j_str;
+    }
 
     // Subtle vertical rain-drip streaks under cornices, stringcourses & storey window sills,
     // plus beveled architectural stringcourse ledge highlights & honed/polished ground plinths.
@@ -994,7 +1197,7 @@ fn lm_aaa_masonry(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, dpx
     if (ledge_top > 0.01 || ledge_under > 0.01) {
         (*s).n = normalize((*s).n + vec3<f32>(0.0, 0.34 * ledge_top - 0.28 * ledge_under, 0.0));
     }
-    if (keep_fine > 0.02 && !is_polished) {
+    if (keep_fine > 0.02 && !is_polished && !(FJ_ON && fp > 2.0 * j_w)) {
         let j_amp = select(0.009, 0.005, is_brick) * keep_block * select(1.0, 0.65, is_trim);
         let g_amp = 0.0035 * keep_fine;
         let h0 = -j_amp * joint + g_amp * fine;
@@ -1075,8 +1278,8 @@ fn lm_conservatory_glass(
         let view_dir = normalize(world - frame.cam_pos.xyz);
         let sky_dir = normalize(vec3<f32>(view_dir.x, max(view_dir.y, 0.06), view_dir.z));
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
-        let sky_raw = lk_sky_sample(sky_dir) * env_i;
-        let sky_l = max(lk_luma(sky_raw), 0.35);
+        let sky_raw = lk_sky_sample(sky_dir) * env_i * (1.0 - look.sources.x); // (the sky: a source)
+        let sky_l = max(lk_luma(sky_raw), 0.35 * ci_fill());
         // Authentic 1879 San Francisco Conservatory translucent whitewashed / humid greenhouse glass:
         // bright misty cream-silver daylight glowing overhead while preserving soft sky blue tint.
         let mist_col = vec3<f32>(sky_l * 1.48) * vec3<f32>(1.02, 1.01, 0.97);
@@ -1520,8 +1723,8 @@ fn park_bridge_water_level(world: vec3<f32>, floor_y: f32) -> vec2<f32> {
 fn lm_conservatory_vault_refl(world: vec3<f32>, r_dir: vec3<f32>) -> vec3<f32> {
     let r_up = normalize(vec3<f32>(r_dir.x, max(r_dir.y, 0.04), r_dir.z));
     let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
-    let sky_raw = lk_sky_sample(r_up) * env_i;
-    let sky_l = max(lk_luma(sky_raw), 0.28);
+    let sky_raw = lk_sky_sample(r_up) * env_i * (1.0 - look.sources.x); // (the sky: a source)
+    let sky_l = max(lk_luma(sky_raw), 0.28 * ci_fill());
 
     // Deep atmospheric glassy vault panes (rich translucent slate-emerald reflection, never milky grey),
     // so sunlit white Victorian arch ribs pop crisply with high photographic contrast at noon & golden hour.
@@ -2296,7 +2499,7 @@ fn lm_victorian_woodwork(
             floor_rad = (vec3<f32>(0.68, 0.34, 0.20) * (brick_w * 0.14)
                 + vec3<f32>(0.20, 0.38, 0.16) * (flora_w * 0.045)) * (sky_irr + sun_irr);
         }
-        rm_emit = rm_emit + (*s).albedo * (sky_irr * 0.16 + floor_rad) * (env_i / LK_PI);
+        rm_emit = rm_emit + (*s).albedo * (sky_irr * 0.16 + floor_rad) * (env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -2654,7 +2857,7 @@ fn lm_oak_vertical(
             let bounce_w = clamp(low_w * 0.55 + under_w * 0.75, 0.0, 1.0);
             let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
             let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
-            rm_emit = rm_emit + alb * vec3<f32>(0.64, 0.38, 0.19) * irr * (0.11 * bounce_w * (*s).ao * env_i / LK_PI);
+            rm_emit = rm_emit + alb * vec3<f32>(0.64, 0.38, 0.19) * irr * (0.11 * bounce_w * (*s).ao * env_i / LK_PI) * ci_fill();
         }
 // sf:AAA_BUILDINGS+
         aaa_bldg_on = true;
@@ -2796,7 +2999,7 @@ fn lm_oak_vertical(
         let bounce_w = clamp(low_w * 0.55 + under_w * 0.75, 0.0, 1.0);
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
-        rm_emit = rm_emit + alb * vec3<f32>(0.64, 0.38, 0.19) * irr * (0.11 * bounce_w * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + alb * vec3<f32>(0.64, 0.38, 0.19) * irr * (0.11 * bounce_w * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -2919,7 +3122,7 @@ fn lm_timber_plank(
             let under_w = lm_ss(0.25, -0.78, bn.y);
             let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
             let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
-            rm_emit = rm_emit + alb * vec3<f32>(0.66, 0.39, 0.19) * irr * (0.12 * under_w * (*s).ao * env_i / LK_PI);
+            rm_emit = rm_emit + alb * vec3<f32>(0.66, 0.39, 0.19) * irr * (0.12 * under_w * (*s).ao * env_i / LK_PI) * ci_fill();
         }
 // sf:AAA_BUILDINGS+
         aaa_bldg_on = true;
@@ -3063,7 +3266,7 @@ fn lm_timber_plank(
         let under_w = lm_ss(0.25, -0.78, bn.y);
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
-        rm_emit = rm_emit + alb * vec3<f32>(0.66, 0.39, 0.19) * irr * (0.12 * under_w * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + alb * vec3<f32>(0.66, 0.39, 0.19) * irr * (0.12 * under_w * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -3154,7 +3357,7 @@ fn lm_lime_plaster(
         let warm_reach = 1.0 - lm_ss(0.8, 5.2, h_rel);
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.22;
-        rm_emit = rm_emit + alb * vec3<f32>(0.74, 0.52, 0.31) * irr * (0.085 * (0.35 + 0.65 * warm_reach) * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + alb * vec3<f32>(0.74, 0.52, 0.31) * irr * (0.085 * (0.35 + 0.65 * warm_reach) * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -3380,7 +3583,7 @@ fn lm_basalt_rockery(
 
         if (moss_mask > 0.05) {
             let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
-            rm_emit = rm_emit + moss_col * (look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.12) * (0.055 * moss_mask * ao * env_i / LK_PI);
+            rm_emit = rm_emit + moss_col * (look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.12) * (0.055 * moss_mask * ao * env_i / LK_PI) * ci_fill();
         }
 // sf:AAA_BUILDINGS+
         aaa_bldg_on = true;
@@ -3511,7 +3714,7 @@ fn lm_basalt_rockery(
     // Subtle skylight wrap sheen on velvety moss cushions so rockery stays lush inside fern shade.
     if (moss_mask > 0.05) {
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
-        rm_emit = rm_emit + moss_col * (look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.12) * (0.055 * moss_mask * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + moss_col * (look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.12) * (0.055 * moss_mask * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -4150,7 +4353,11 @@ fn lm_conservatory_botanical(
         let sss_sun = look.key.xyz * (back_lobe * 0.22 + wrap_trans * 0.095);
         let sss_sky = look.hemi_sky.xyz * (dome_trans * 0.135);
         let thickness = select(0.85 + 0.30 * frond_age, 0.58, is_pad);
-        rm_emit = rm_emit + leaf_c * chloro_tint * (sss_sun + sss_sky) * (thickness * (*s).ao * env_i / LK_PI);
+        var ci_sun = 1.0;
+        if (TRUE_SOURCES) {
+            ci_sun = lk_shadow(world, n);
+        }
+        rm_emit = rm_emit + leaf_c * chloro_tint * (sss_sun * ci_sun + sss_sky * ci_fill()) * (thickness * (*s).ao * env_i / LK_PI);
     } else if (is_palm_trunk) {
         // Dedicated 4K fibrous ringed tropical palm-trunk bark (horizontal leaf-base scars, vertical shredded fibers & warm organic bark).
         let fp = max(length(du), length(dv));
@@ -4199,7 +4406,11 @@ fn lm_conservatory_botanical(
             let l_p = look.key_dir.xyz;
             let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
             let back_p = pow(clamp(dot(v_p, normalize(-l_p - n * 0.35)), 0.0, 1.0), 2.2) * lm_ss(0.02, 0.35, l_p.y);
-            rm_emit = rm_emit + petal_c * vec3<f32>(1.10, 0.98, 0.90) * (look.hemi_sky.xyz * 0.14 + look.key.xyz * (back_p * 0.16)) * (env_i / LK_PI);
+            var ci_sun = 1.0;
+            if (TRUE_SOURCES) {
+                ci_sun = lk_shadow(world, n);
+            }
+            rm_emit = rm_emit + petal_c * vec3<f32>(1.10, 0.98, 0.90) * (look.hemi_sky.xyz * 0.14 * ci_fill() + look.key.xyz * (back_p * 0.16 * ci_sun)) * (env_i / LK_PI);
         } else {
             let is_terra = col.r > col.g * 1.45 && col.r > 0.14;
             if (is_terra) {
@@ -4430,7 +4641,7 @@ fn lm_bridge_roman(
         let under_w = lm_ss(-0.15, -0.78, p4.n.y);
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.24;
-        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.34, 0.54, 0.46) * irr * (0.11 * under_w * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.34, 0.54, 0.46) * irr * (0.11 * under_w * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -4581,7 +4792,7 @@ fn lm_bridge_brick(
         let under_w = lm_ss(-0.10, -0.78, p4.n.y);
         let env_i = mix(look.ambient.w * look.env_class.y, 1.0, lk_phys());
         let irr = look.hemi_sky.xyz + look.key.xyz * max(look.key_dir.y, 0.0) * 0.26;
-        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.36, 0.56, 0.46) * irr * (0.14 * under_w * (*s).ao * env_i / LK_PI);
+        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.36, 0.56, 0.46) * irr * (0.14 * under_w * (*s).ao * env_i / LK_PI) * ci_fill();
     }
 // sf:AAA_BUILDINGS+
     aaa_bldg_on = true;
@@ -4598,7 +4809,7 @@ fn lm_bridge_brick(
 // The pane itself reflects as a dielectric of F0 0.043 (look_light's glazing lobe).
 fn lm_shop_units() -> f32 {
     let w = clamp(max(skyu.night.x, skyu.night.z), 0.0, 1.0);
-    return LM_SHOP_DAY_UNITS * pow(max(skyu.bloom_w2.z / LM_SHOP_DAY_UNITS, 1.0), w);
+    return LM_SHOP_DAY_UNITS * pow(max(skyu.bloom_w2.z / LM_SHOP_DAY_UNITS, 1.0), w) * src_on();
 }
 
 fn lm_shop_stock(i: f32) -> vec3<f32> {
@@ -4626,7 +4837,13 @@ fn lm_shop_shelves(x: f32, y: f32, top: f32, salt: f32, fp: f32) -> vec3<f32> {
     // the shelf lip at the foot of the row, the stock above it, the gap over the stock in the
     // shelf above's shade (a quarter of the lip's light: INFERRED, the shelf above cuts the
     // luminous ceiling's view from it)
-    var c = select(stock * (0.85 + 0.3 * fract(fx)), LM_SHOP_SHELF * 0.25, fy > fill);
+    var goods = stock * (0.85 + 0.3 * fract(fx));
+    if (SI_ON) {
+        // (`--shop-interiors`) goods in packets and boxes are muted and uneven, not a chart of swatches
+        let grey = vec3<f32>(dot(goods, vec3<f32>(0.2126, 0.7152, 0.0722)));
+        goods = mix(goods, grey * vec3<f32>(1.08, 0.98, 0.84), 0.6) * (0.45 + 0.75 * wl_h(u32(i32(floor(fx)) + 4096), i32(floor(fx * 0.37 + fy * 11.0)), 405u));
+    }
+    var c = select(goods, LM_SHOP_SHELF * 0.25, fy > fill);
     c = select(c, LM_SHOP_SHELF, fy < 0.09);
     // past a facing a pixel: the row's mean (lip 0.09, stock to a mean fill of 0.725, the gap)
     let mean = LM_SHOP_SHELF * 0.09 + LM_SHOP_STOCK_MEAN * (0.725 - 0.09) + LM_SHOP_SHELF * 0.25 * 0.275;
@@ -4636,6 +4853,53 @@ fn lm_shop_shelves(x: f32, y: f32, top: f32, salt: f32, fp: f32) -> vec3<f32> {
 // The byte a pane's vertex colour carries (eo-landmarks shopfront.rs `meshes`: sRGB bytes, decoded by 2.2).
 fn lm_shop_byte(c: f32) -> f32 {
     return round(pow(max(c, 0.0), 1.0 / 2.2) * 255.0);
+}
+
+// (`--ground-floors`) a tower lobby after dark at the ray's hit, luminance in cd/m2 before the
+// lamps' colour: stone at a few cd/m2, a lift wall (three steel doors in lit jambs, two warm
+// washes) on the back wall every 14 m, a reception desk halfway in with a lit top and a guard
+// behind it. All sizes and levels INFERRED (EN 12464-1 gives an entrance hall 100 lx; a lobby
+// after hours is lit well under that).
+fn lm_lobby_night(hit: u32, hp: vec3<f32>, hy: f32, world: vec3<f32>, d: vec3<f32>, t: f32, depth: f32, dz: f32, tt: vec2<f32>, floor_y: f32, fp: f32) -> vec3<f32> {
+    let far = lm_ss(0.12, 0.6, fp);
+    let along = dot(hp.xz, tt);
+    let q = fract(along / 14.0) * 14.0 - 7.0;
+    var lum = vec3<f32>(0.45 * 25.0 / LK_PI);
+    if (hit == 1u) {
+        lum = vec3<f32>(0.25 * 45.0 / LK_PI);
+    } else if (hit == 2u) {
+        // small downlights every 3.6 m, their mean from far off
+        let c = fract(vec2<f32>(along, dot(hp.xz, vec2<f32>(-tt.y, tt.x))) / 3.6) * 3.6 - 1.8;
+        let lens = mix(1.0 - lm_ss(0.07, 0.07 + max(fp, 0.01), length(c)), 0.0016, far);
+        lum = vec3<f32>(0.7 * 12.0 / LK_PI + 1500.0 * lens);
+    } else {
+        // the washes' pools on the stone, and the lift doors
+        let w = exp(-pow(abs(q) - 4.6, 2.0) / 0.7) * exp(-pow(hy - 2.3, 2.0) / 1.6);
+        lum = vec3<f32>(0.45 * (25.0 + 160.0 * w) / LK_PI);
+        let door = abs(fract((q + 3.3) / 2.2) * 2.2 - 1.1);
+        if (hit == 0u && abs(q) < 3.3 && hy < 2.45) {
+            var lift = vec3<f32>(0.18 * 40.0 / LK_PI);
+            if (door > 0.55 && door < 0.68 || hy > 2.3) { lift = vec3<f32>(0.6 * 70.0 / LK_PI); }
+            if (door < 0.012) { lift = vec3<f32>(0.3); }
+            lum = mix(lift, vec3<f32>(0.3 * 45.0 / LK_PI), far);
+        }
+    }
+    // the desk and its guard, a plane 45 % of the way in
+    let td = depth * 0.45 / dz;
+    if (td < t) {
+        let y = world.y + d.y * td - floor_y;
+        let x = fract((dot(world.xz + d.xz * td, tt) - 1.5) / 14.0) * 14.0 - 7.0;
+        if (abs(x) < 1.7 && y > 0.0 && y < 1.15) {
+            lum = vec3<f32>(select(0.09 * 30.0 / LK_PI, 18.0, y > 1.07));
+        }
+        let g = vec2<f32>(x - 0.5, y);
+        let head = length((g - vec2<f32>(0.0, 1.62)) / vec2<f32>(0.11, 0.14)) < 1.0;
+        let body = abs(g.x) < 0.27 - 0.25 * max(g.y - 1.38, 0.0) && g.y >= 1.15 && g.y < 1.48;
+        if (head || body) {
+            lum = vec3<f32>(select(0.04, 0.14, head) * 30.0 / LK_PI);
+        }
+    }
+    return lum;
 }
 
 fn lm_shopfront(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
@@ -4738,11 +5002,46 @@ fn lm_shopfront(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         lum = vec3<f32>(LM_SHOP_RHO_W * LM_SHOP_E_VERT * e_k / LK_PI);
     }
     // the tenancy's lamps' colour (luminance 1: shopfront.rs `cct_rgb`)
-    lum = lum * cct;
+    var lamp = cct;
+    var deep = 1.0;
+    if (GF_ON && look.rooms_env.x > 0.0) {
+        // (`--ground-floors`) after dark by the hour. A shop closes at its trade's time (a third
+        // dine, 22:00 +/- 1.25; the rest retail, 19:30 +/- 2: eo-sky shops.rs's rows) and then
+        // half keep a night light at a fifth, half go out; a lobby is the dim stone hall.
+        let h = look.rooms_work.w / 3600.0;
+        let late = select(h, h + 24.0, h < 5.0);
+        if (shop) {
+            let dine = st_hash(tid + vec2<f32>(11.7, 3.1)) < 0.33;
+            let roll = st_hash(tid + vec2<f32>(2.2, 9.4)) - 0.5;
+            let close = select(19.5 + 4.0 * roll, 22.0 + 2.5 * roll, dine);
+            if (late >= close || (h >= 5.0 && h < 9.0)) {
+                lum = lum * select(0.012, 0.1, st_hash(tid + vec2<f32>(7.9, 1.3)) < 0.5);
+            }
+        } else {
+            lum = lm_lobby_night(hit, hp, hy, world, d, t, depth, dz, tt, floor_y, fp) * select(1.0, 0.6, late >= 21.0);
+            lamp = vec3<f32>(1.27, 0.955, 0.637);
+        }
+        // the room falls off toward its back and by bays of 5 m, and columns 6 m apart stand
+        // 60 % of the way in, darker than what they hide (INFERRED); its lamps stay
+        let tc = depth * 0.6 / dz;
+        if (tc < t && fract(dot(world.xz + d.xz * tc, tt) / 6.0) < 0.1) {
+            lum = vec3<f32>(0.35 * 40.0 / LK_PI);
+        } else if (hit != 2u) {
+            let bay = st_hash(vec2<f32>(floor(dot(hp.xz, tt) / 5.0), 17.3) + tid);
+            deep = mix(1.25, 0.35, clamp(hz / depth, 0.0, 1.0)) * mix(0.3, 1.1, bay);
+        }
+    }
+    lum = lum * lamp * deep;
     // through the pane: Schlick's Fresnel at the view's incidence, the glass's transmittance
     let f = LM_SHOP_F0 + (1.0 - LM_SHOP_F0) * pow(1.0 - dz, 5.0);
     let through = LM_SHOP_TV * (1.0 - f) / (1.0 - LM_SHOP_F0);
-    rm_emit = rm_emit + lum * lm_shop_units() * through;
+    var shop_light = lum * lm_shop_units() * through;
+    if (SI_ON && look.rooms_env.x > 0.0 && !GF_ON) {
+        // (`--shop-interiors`, rooms.wgsl `si_shade`) the same pools, shade and cap as the city's shop rooms
+        let group = bitcast<u32>(m.params.z) ^ (bitcast<u32>(m.params.w) * 2654435761u);
+        shop_light = si_shade(shop_light, group, n, world, clamp((world.y - floor_y) / max(ceil_y - floor_y, 0.5), 0.0, 1.0));
+    }
+    rm_emit = rm_emit + shop_light;
     (*s).albedo = vec3<f32>(0.0);
     (*s).metal = 0.0;
     (*s).rough = 0.02;
@@ -5044,7 +5343,7 @@ fn lm_ferry_concrete_floor(
     let day_sky_refl = vec3<f32>(0.26, 0.37, 0.50) * (fres * sky_band * day_w * gloss_w * wear_mod);
     let day_cross_refl = vec3<f32>(0.68, 0.44, 0.18) * (fres_warm * (shop_flank * bay_spec * 0.35 + cross_warm * 0.92) * day_w * gloss_w * wear_mod);
     let night_amber_refl = vec3<f32>(1.45, 0.74, 0.21) * (fres_warm * (0.14 + 0.95 * shop_flank * bay_spec + 0.88 * aisle_pend + 0.85 * cross_warm) * night_w * gloss_w * wear_mod);
-    rm_emit = rm_emit + day_sky_refl + day_cross_refl + night_amber_refl;
+    rm_emit = rm_emit + (day_sky_refl + day_cross_refl + night_amber_refl) * ci_fill();
 }
 
 // 2F 1898 Hand-Laid Speckled Venetian Marble Tesserae Mosaic Floor (`LM_FERRY_MOSAIC_FLOOR`):
@@ -5185,7 +5484,7 @@ fn lm_ferry_mosaic_floor(
         let fres_m = 0.04 + 0.96 * pow(1.0 - nv_m, 4.0);
         let day_m = 1.0 - clamp(skyu.night.x, 0.0, 1.0);
         let pol_m = 1.0 - lm_ss(0.14, 0.42, (*s).rough);
-        rm_emit = rm_emit + vec3<f32>(0.16, 0.19, 0.23) * (fres_m * pol_m * day_m * (0.85 + 0.30 * patina));
+        rm_emit = rm_emit + vec3<f32>(0.16, 0.19, 0.23) * (fres_m * pol_m * day_m * (0.85 + 0.30 * patina)) * ci_fill();
         return;
     }
 
@@ -5235,7 +5534,8 @@ fn lm_ferry_pendant_opal(s: ptr<function, Surface>, m: Material, world: vec3<f32
         let sky_base = mix(vec3<f32>(0.76, 0.85, 0.94), vec3<f32>(0.48, 0.72, 1.04), pow(grad, 0.85));
         let day_sky = mix(sky_base, vec3<f32>(0.96, 0.98, 1.00), lm_ss(0.48, 0.82, cloud_n) * (0.28 + 0.22 * (1.0 - grad)));
         let night_sky = vec3<f32>(0.024, 0.042, 0.082);
-        rm_emit = rm_emit + mix(day_sky, night_sky, lamps);
+        // the skylight shows the sky's own radiance, nothing when there is none
+        rm_emit = rm_emit + select(mix(day_sky, night_sky, lamps), look.hemi_sky.xyz / LK_PI, TRUE_SOURCES);
         return;
     }
     (*s).rough = 0.28;
@@ -5247,7 +5547,7 @@ fn lm_ferry_pendant_opal(s: ptr<function, Surface>, m: Material, world: vec3<f32
     let bottom_core = clamp(0.5 - 0.5 * n.y, 0.0, 1.0);
     let day_opal = mix(vec3<f32>(1.55, 1.05, 0.42), vec3<f32>(2.10, 1.48, 0.68), bottom_core);
     let night_opal = mix(vec3<f32>(2.35, 1.08, 0.24), vec3<f32>(3.15, 1.72, 0.52), bottom_core);
-    rm_emit = rm_emit + mix(day_opal, night_opal, lamps);
+    rm_emit = rm_emit + mix(day_opal, night_opal, lamps) * src_on();
 }
 
 // Ferry Building Great Nave Interior Brick & Vaulted Plaster Indirect Warmth (`LM_FERRY_INTERIOR_WARM`):
@@ -5267,7 +5567,7 @@ fn lm_ferry_interior_warm(s: ptr<function, Surface>, m: Material, world: vec3<f3
     if (day_w > 0.001 && n.y < -0.45 && h_rel > 4.2 && h_rel < 5.15) {
         let in_cross = 1.0 - lm_ss(13.5, 18.5, abs(p_uv.x));
         let pend_pool = 0.65 + 0.55 * pow(clamp(0.5 + 0.5 * cos(p_uv.x * 0.8526) * cos(p_uv.y * 0.54), 0.0, 1.0), 1.6);
-        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.52, 0.31, 0.105) * (in_cross * pend_pool * day_w);
+        rm_emit = rm_emit + (*s).albedo * vec3<f32>(0.52, 0.31, 0.105) * (in_cross * pend_pool * day_w) * ci_fill();
     }
 
     // Warm ~2700K architectural evening radiosity across 1F buff brick arches, crossing walls, vaulted
@@ -5280,7 +5580,13 @@ fn lm_ferry_interior_warm(s: ptr<function, Surface>, m: Material, world: vec3<f3
         let in_shop_bay = lm_ss(4.4, 5.8, abs(p_uv.y)) * (1.0 - lm_ss(3.8, 5.0, h_rel));
         let soffit_boost = select(1.0, 1.38, n.y < -0.35);
         let warm_str = (arch_1f * 0.74 + in_shop_bay * 0.42 + gallery_2f * 0.18 + vault_hi * 0.42) * bay_mod * soffit_boost;
-        rm_emit = rm_emit + (*s).albedo * vec3<f32>(1.42, 0.72, 0.23) * (warm_str * lamps);
+        var spill = (*s).albedo * vec3<f32>(1.42, 0.72, 0.23) * (warm_str * lamps);
+        if (SI_ON && in_shop_bay > 0.0) {
+            // (`--shop-interiors`) the open shop alcoves take the same shade and cap
+            let alcove = si_shade(spill, 0x46455252u, n, world, clamp(h_rel / 4.4, 0.0, 1.0));
+            spill = mix(spill, alcove, in_shop_bay);
+        }
+        rm_emit = rm_emit + spill * ci_fill(); // the hall's own lamps light it
     }
 }
 
@@ -5441,7 +5747,7 @@ fn lm_conservatory_surface(
         (*s).metal = 0.0;
         let lamps = skyu.night.x;
         if (lamps > 0.001 && abs(n.y) < 0.35 && world.y < floor_y) {
-            rm_emit = rm_emit + vec3<f32>(2.35, 2.18, 1.82) * lamps;
+            rm_emit = rm_emit + vec3<f32>(2.35, 2.18, 1.82) * lamps * src_on();
         }
         return;
     }
@@ -5454,9 +5760,16 @@ fn lm_conservatory_surface(
     let lamps_cl = skyu.night.x;
     if (lamps_cl > 0.001) {
         let is_vert = 1.0 - lm_ss(0.25, 0.55, abs(n.y));
-        let vert_glow = vec3<f32>(0.94, 0.62, 0.26);
+        var vert_glow = vec3<f32>(0.94, 0.62, 0.26);
+        if (WL_ON) {
+            // (`--window-rule`) each arch its own: a few dark, the rest uneven and warm
+            let arch = i32(floor(wl_along(world, n) / 5.0));
+            let h = wl_h(0x46455252u, arch, 313u);
+            let lamp = mix(vec3<f32>(1.0, 0.56, 0.24), vec3<f32>(1.0, 0.76, 0.50), wl_h(0x46455252u, arch, 314u));
+            vert_glow = lamp * (select(0.1, mix(0.3, 0.95, wl_h(0x46455252u, arch, 315u)), h > 0.2) * WL_LEVEL);
+        }
         let roof_glow = vec3<f32>(0.34, 0.25, 0.14);
-        rm_emit = rm_emit + mix(roof_glow, vert_glow, is_vert) * lamps_cl;
+        rm_emit = rm_emit + mix(roof_glow * ci_fill(), vert_glow * src_on(), is_vert) * lamps_cl;
     }
 }
 
@@ -5713,6 +6026,12 @@ const LM_ZONE_M: f32 = 6.0;
 // 61st floor' (Wikipedia, Salesforce Tower).
 const LM_LED_CROWN_M: f32 = 45.72;
 
+// (`--true-sources`) the weight of a term that added light no source gives: a fill from the
+// sun and sky that nothing checks reaches the point, or a painted glow. 0 under the switch.
+fn ci_fill() -> f32 {
+    return select(1.0, 0.0, TRUE_SOURCES);
+}
+
 fn lm_crown_led(u_m: f32, y_rel: f32, crown_m: f32) -> vec3<f32> {
     let px = floor(vec2<f32>(u_m, y_rel) / 1.2);
     let top = lm_ss(crown_m * 0.33 - 0.6, crown_m * 0.33 + 0.6, y_rel);
@@ -5720,7 +6039,104 @@ fn lm_crown_led(u_m: f32, y_rel: f32, crown_m: f32) -> vec3<f32> {
         * (0.55 + 0.45 * lm_ss(-0.2, 0.4, lm_noise(vec3<f32>(px.x * 0.5, px.y * 0.5, 9.1))));
     let white = vec3<f32>(0.93, 0.96, 1.0) * (2.0 + 12.0 * figure);
     let wash = vec3<f32>(0.42, 0.55, 1.0) * 4.0;
-    return mix(wash, white, top);
+    return mix(wash, white, top) * src_on();
+}
+
+// (`--window-rule`) a landmark tower's glazing by the one rule (rooms.wgsl `wl_far_light`);
+// its building is told apart by where it stands (the style's `params`).
+// (`--city-lights`) a glowing glass crown (`sf-crown-glow-glass`, its `nightLit` 0.85) falls
+// off up each storey and stands between fins, not one flat slab
+fn lm_crown_glow(world: vec3<f32>, n: vec3<f32>, night_lit: f32, v: f32, fv: f32, fx: f32) -> f32 {
+    if (!CL_ON || night_lit < 0.8 || night_lit > 1.0) {
+        return 1.0;
+    }
+    let fins = mix(wv_pulse(wl_along(world, n) / 1.5, 0.55, fx / 1.5), 0.55, smoothstep(0.6, 1.2, fx / 1.5)) / 0.55;
+    return 0.6 * fins * mix(1.5, 0.3, mix(fract(v), 0.5, smoothstep(0.4, 1.0, fv)));
+}
+
+// (`--office-panes`) what a lit office window shows from the street: the view ray followed 5 m
+// into the storey to its ceiling (strip lamps in rows 2.4 m apart), back wall or floor, a
+// monitor or two, and a blind drawn to its own height; a factor of mean about 1 on the rule's
+// light, gone to 1 as a pane's detail falls under a pixel. All sizes and levels INFERRED.
+// `across`: metres along the pane; `up`: 0..1 up the glass of height `high`; `fp`: metres a pixel.
+fn lm_office_pane(world: vec3<f32>, n: vec3<f32>, across: f32, up: f32, high: f32, fp: f32, key: vec2<f32>) -> vec3<f32> {
+    let gone = lm_ss(0.2, 0.6, fp);
+    if (gone >= 1.0) {
+        return vec3<f32>(1.0);
+    }
+    let d = normalize(world - frame.cam_pos.xyz);
+    let nh = normalize(n.xz + vec2<f32>(1e-5, 0.0));
+    let dz = max(dot(d.xz, -nh), 0.08);
+    let dx = dot(d.xz, vec2<f32>(-nh.y, nh.x));
+    let py = 0.8 + up * high;
+    let ceil_h = max(2.75, 0.85 + high);
+    var t = 5.0 / dz;
+    var hit = 0u;
+    if (d.y > 0.0 && (ceil_h - py) / d.y < t) {
+        t = (ceil_h - py) / d.y;
+        hit = 2u;
+    }
+    if (d.y < 0.0 && py / -d.y < t) {
+        t = py / -d.y;
+        hit = 1u;
+    }
+    let x = across + dx * t;
+    let y = py + d.y * t;
+    let z = dz * t;
+    var v = vec3<f32>(0.62);
+    if (hit == 2u) {
+        let row = wv_pulse(z / 2.4 + 0.4, 0.16, max(fp, 0.02) / 2.4);
+        let run = wv_pulse(x / 1.5, 0.82, max(fp, 0.02) / 1.5);
+        v = vec3<f32>(0.75 + 2.4 * row * run);
+    } else if (hit == 1u) {
+        v = vec3<f32>(0.22);
+    } else {
+        v = vec3<f32>(select(0.34, 0.66, y > 1.15) * mix(1.0, 0.75, lm_ss(1.8, 2.7, y)));
+        let mx = fract(x / 1.8 + st_hash(key + 4.7)) * 1.8;
+        if (st_hash(vec2<f32>(floor(x / 1.8), 3.1) + key) < 0.45 && mx < 0.55 && y > 0.9 && y < 1.3) {
+            v = vec3<f32>(1.1, 1.5, 2.2);
+        }
+    }
+    let drop = select(0.0, 0.12 + 0.68 * st_hash(key + 9.3), st_hash(key + 1.9) < 0.6);
+    if (up > 1.0 - drop) {
+        v = vec3<f32>(0.66, 0.6, 0.5) * (0.92 + 0.08 * sin(py * 90.0) * (1.0 - lm_ss(0.02, 0.05, fp)));
+    }
+    return mix(v / 0.8, vec3<f32>(1.0), gone);
+}
+
+fn lm_rule_light(m: Material, world: vec3<f32>, n: vec3<f32>, fx: f32, fy: f32) -> vec3<f32> {
+    var group = bitcast<u32>(m.params.z) ^ (bitcast<u32>(m.params.w) * 2654435761u);
+    if (!CL_ON) {
+        return wl_far_light(group, n, world, true, fx, fy, look.rooms_env, look.rooms_work);
+    }
+    // (`--city-lights`) the facade's own module, storey and glass share, not the rule's grid;
+    // its own draws by its storey origin and style
+    let i = min(u32(round(max(m.rough_flatten, 0.0))), max(LM_FACADE_COUNT, 1u) - 1u) * LM_FACADE_ROWS;
+    let r0 = LM_FACADES[i];
+    group = group ^ (u32(abs(m.thin_absorption) * 37.0) + i * 2654435u);
+    let module_m = max(r0.x, 0.5);
+    let bay = module_m * max(1.0, round(2.2 / module_m));
+    let front = WlFace(bay, clamp(r0.y, 2.8, 6.0), clamp(1.0 - r0.z, 0.12, 0.5), false);
+    // (the caller's glass mask draws the piers itself while a module is over two pixels)
+    // (`--one-window-rule`) storeys counted from the facade's own foot, as its glass is drawn
+    let at = world - vec3<f32>(0.0, select(0.0, m.thin_absorption, OW_ON), 0.0);
+    let rule = wl_far_light_of(group, n, at, true, fx, fy, look.rooms_env, look.rooms_work, front, smoothstep(0.4, 0.8, fx / module_m));
+    if (!PN_ON) {
+        return rule;
+    }
+    let tw = normalize(vec2<f32>(-n.z, n.x) + vec2<f32>(1e-5, 0.0));
+    let u = dot(world.xz, tw) / module_m;
+    let storey = max(r0.y, 0.05);
+    let v = (world.y - m.thin_absorption) / storey;
+    let gy = clamp(r0.w, 0.2, 1.0);
+    return rule * lm_office_pane(world, n, fract(u) * module_m + floor(u) * module_m, clamp(fract(v) / gy, 0.0, 1.0), gy * storey, max(fx, fy), floor(vec2<f32>(u, v)) + m.params.zw * 0.013);
+}
+
+// The rule's light is a unit diffuser's share. With `--night-colors` it takes the far layer's 25 lux
+// (hlod_draw.wgsl `hl_rule_night`), a style's own window luminance (`windowCd`, 3 cd/m2 for most) kept as a
+// ratio, so a landmark tower stands as bright as the towers beside it.
+fn lm_rule_unit(window_cd: f32) -> f32 {
+    return select(max(window_cd, 0.1), 25.0 / LK_PI * clamp(window_cd / 3.0, 0.5, 1.8), skyu.fog2.z > 0.0);
 }
 
 fn lm_authored(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>, dpx: vec3<f32>, dpy: vec3<f32>) {
@@ -5791,7 +6207,12 @@ fn lm_authored(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3
             pane_mod0 = mix(1.0, clamp(mix(cg0 * vb0, cg0 * 0.46 * vs0, ib0), 0.24, 1.24), 1.0 - a_lm0);
         }
         // The far boxes' window luminance: 25 lux on a diffuser (sky_far_windows).
-        rm_emit = rm_emit + col * (k * pane_mod0) * glass * level * 25.0 / LK_PI;
+        if (WL_ON) {
+            let fw = abs(dpx) + abs(dpy);
+            rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * 25.0 / LK_PI;
+        } else {
+            rm_emit = rm_emit + col * (k * pane_mod0) * glass * level * 25.0 / LK_PI * src_on();
+        }
     }
 }
 
@@ -5802,7 +6223,8 @@ fn lm_authored(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3
 // down); the lit surface's diffuse radiance, E x albedo / pi, in the
 // floodlights' colour, in the night lighting's units (lamp_k a lux).
 fn lm_flood(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f32>) {
-    if ((m.flags & LM_F_FLOOD) == 0u) {
+    // (`--true-sources`) a band of light with no fitting anywhere: no flood
+    if (TRUE_SOURCES || (m.flags & LM_F_FLOOD) == 0u) {
         return;
     }
     let dusk = look.rooms_env.x;
@@ -5815,7 +6237,7 @@ fn lm_flood(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f3
     let band = lm_ss(y1 + 2.0, y1 - 1.0, world.y) * lm_ss(y0 - 1.0, y0 + 0.5, world.y);
     let facing = clamp(1.0 - abs(n.y), 0.0, 1.0) + max(n.y, 0.0) * 0.35;
     let e = m.base.x * mix(1.0, 0.25, pow(t, 0.7)) * band * facing;
-    rm_emit = rm_emit + (*s).albedo * (1.0 - 0.6 * (*s).metal) * LM_TOWER_FLOOD_RGB * e * skyu.bloom_w2.z * dusk / LK_PI;
+    rm_emit = rm_emit + (*s).albedo * (1.0 - 0.6 * (*s).metal) * LM_TOWER_FLOOD_RGB * e * skyu.bloom_w2.z * dusk * src_on() / LK_PI;
 }
 
 
@@ -5840,17 +6262,20 @@ fn lm_flood(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec3<f3
 
 const LM_CROWN_LED_PITCH_M: f32 = 1.6;
 
-fn lm_led3(u_m: f32, y_rel: f32, crown_m: f32, open: f32) -> vec3<f32> {
+fn lm_led3(u_m: f32, y_rel: f32, crown_m: f32, open: f32, fp: f32) -> vec3<f32> {
     let t = skyu.wet.w;
     let p = vec2<f32>(u_m, y_rel) / LM_CROWN_LED_PITCH_M;
     // the figures: soft blobs drifting sideways and fading (Day for Night's walkers, INFERRED motion).
     let f0 = lm_noise(vec3<f32>(p.x * 0.11 - t * 0.09, p.y * 0.07, t * 0.05 + 3.7));
     let f1 = lm_noise(vec3<f32>(floor(p.x) * 0.31 + t * 0.13, floor(p.y) * 0.23, 9.1));
-    let figure = lm_ss(0.15, 0.55, f0) * (0.7 + 0.3 * f1);
+    // (`--night-steady`) a dot's own flicker and the figures go to their mean from far off.
+    let still = select(0.0, lm_ss(0.4, 1.4, fp), NS_ON);
+    let dot_own = mix(f1, 0.5, still);
+    let figure = mix(lm_ss(0.15, 0.55, f0) * (0.7 + 0.3 * f1), 0.15, still);
     let upper = lm_ss(crown_m * 0.33 - 1.5, crown_m * 0.33 + 1.5, y_rel);
     let wash = vec3<f32>(0.32, 0.5, 1.0) / dot(vec3<f32>(0.32, 0.5, 1.0), vec3<f32>(0.2126, 0.7152, 0.0722));
     let white = vec3<f32>(0.9, 0.95, 1.0);
-    let l = wash * LM_LED_WASH_CD * (0.8 + 0.2 * f1) + white * LM_LED_FIGURE_CD * figure * upper;
+    let l = wash * LM_LED_WASH_CD * (0.8 + 0.2 * dot_own) + white * LM_LED_FIGURE_CD * figure * upper;
     return l * (open + 0.33 * (1.0 - open));
 }
 
@@ -5879,8 +6304,9 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
     let view = normalize(frame.cam_pos.xyz - world);
     let nh = normalize(n.xz + vec2<f32>(1e-5, 0.0));
     let vn = max(dot(view.xz, nh), 0.08);
-    let gx = max(r0.z - r2.w * abs(dot(view.xz, t)) / vn / module_m, 0.0);
-    let gy = max(r0.w - r2.w * abs(view.y) / vn / storey_m, 0.0);
+    let open_g = tg_opening(r0.zw);
+    let gx = max(open_g.x - r2.w * abs(dot(view.xz, t)) / vn / module_m, 0.0);
+    let gy = max(open_g.y - r2.w * abs(view.y) / vn / storey_m, 0.0);
     let pu = mix(lm_pulse(u, fu, gx), gx, lm_ss(0.5, 1.0, fu));
     let pv = mix(lm_pulse(v, fv, gy), gy, lm_ss(0.5, 1.0, fv));
     let glass = pu * pv * vertical;
@@ -5913,7 +6339,7 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             let gl_hue = mix(vec3<f32>(1.0), clamp(r1.xyz / gl_l, vec3<f32>(0.70), vec3<f32>(1.26)), 0.55);
             let gl_var = 1.0 + (st_hash(cell * vec2<f32>(3.1, 1.7) + seed) - 0.5) * 0.14 * (1.0 - gl_far);
             let gl_f0 = clamp(max(mix(vec3<f32>(0.04), r1.xyz, r3.x) * mix(1.0, 1.2, cw), mix(0.18, 0.26, cw) * gl_hue) * gl_var, vec3<f32>(0.16), vec3<f32>(0.36));
-            (*s).albedo = mix((*s).albedo, gl_f0, glass);
+            (*s).albedo = mix((*s).albedo, select(gl_f0, mix(TG_PLAIN, TG_COATED, cw) * gl_hue, TG_ON), glass);
             (*s).metal = mix((*s).metal, 0.90, glass);
             (*s).rough = mix((*s).rough, clamp(mix(0.022, 0.050, gl_far), 0.018, 0.055), glass);
         }
@@ -5924,7 +6350,13 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         lm_glaze = polish * vertical;
         let curtain_w = lm_ss(0.35, 0.68, r0.z * r0.w);
         if (SF_AAA_DETAIL && curtain_w < 0.58) {
+            let n_flat = (*s).n;
             lm_aaa_masonry(s, world, n, dpx, dpy, seed, storey_m, false);
+            if (FJ_ON) {
+                // the stone's relief is the wall's, not the pane's: a ray off the glass
+                // from a joint's tilted normal drew noise in the reflection
+                (*s).n = normalize(mix((*s).n, n_flat, glass));
+            }
         }
         // Crisp anodized metallic mullions on glass curtain walls vs honed stone piers.
         if (curtain_w > 0.42) {
@@ -5958,6 +6390,14 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         aaa_glass_f0 = pane_f0;
         aaa_glass_n = gn;
         aaa_glass_room = room_c3;
+        if (TG_ON) {
+            // `--true-glass`: the pane's own reflectance, and each tower its own floors, plant
+            // floors and tone (keyed by its storey origin and style)
+            aaa_glass_f0 = mix(TG_PLAIN, TG_COATED, curtain_w) * g_hue;
+            let own = u32(abs(m.thin_absorption) * 37.0) ^ (i * 2654435u);
+            (*s).albedo = (*s).albedo * wv_wall(own, n, world, m.thin_absorption, m.thin_absorption + 300.0, curtain_w, fu * module_m, fv * storey_m);
+            aaa_glass_room = aaa_glass_room * wv_glass(own, n, world, fu * module_m, fv * storey_m);
+        }
         if (SF_GLASS_RT) {
             lm_glaze = max(glass, polish * vertical);
         }
@@ -5978,7 +6418,7 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
     }
     let level = skyu.bloom_w2.z * dusk;
     if (r2.z > 0.5) {
-        rm_emit = rm_emit + lm_led3(u * module_m, world.y - m.thin_absorption, LM_LED_CROWN_M, glass) * level * vertical;
+        rm_emit = rm_emit + cl_led(lm_led3(u * module_m, world.y - m.thin_absorption, LM_LED_CROWN_M, glass, max(fu * module_m, fv * storey_m)), world.y - m.thin_absorption, LM_LED_CROWN_M) * level * vertical;
     }
     if (r2.y > 0.0) {
         let bay = max(r3.z, 1.0);
@@ -5999,7 +6439,12 @@ fn lm_authored3(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         let col = select(warm_c, cool_c, cool > 0.5);
         // past a bay a pixel, the mean (the floors' mean share x the mean dimming).
         let k = mix(lit * dim, occ * 0.78, lm_ss(0.25, 0.6, max(fu / bay, fv)));
-        rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1);
+        if (WL_ON) {
+            let fw = abs(dpx) + abs(dpy);
+            rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * lm_rule_unit(r3.w);
+        } else {
+            rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1) * src_on();
+        }
     }
 }
 
@@ -6082,6 +6527,9 @@ fn lm_led4(u_m: f32, y_rel: f32, crown_m: f32, fp: f32) -> vec3<f32> {
         let bright = 0.65 + 0.35 * st_hash(vec2<f32>(k, 13.0 + f32(lane)));
         lum = max(lum, present * bright * lm_ss(w, -w, d));
     }
+    // (`--night-steady`) walkers a few pixels tall read as flashing: their mean from a distance.
+    let still = select(0.0, lm_ss(0.25, 0.9, fp), NS_ON);
+    lum = mix(lum, 0.2, still);
     let upper = lm_ss(lower - 1.5, lower + 1.5, y_rel);
     // the three floors below: a slow colour field (blue to violet to teal); the upper field's ground a dim grey-blue.
     let hue = 0.5 + 0.5 * sin(t * 0.05 + u_m * 0.01);
@@ -6091,7 +6539,7 @@ fn lm_led4(u_m: f32, y_rel: f32, crown_m: f32, fp: f32) -> vec3<f32> {
     let white = vec3<f32>(0.95, 0.97, 1.0);
     // the figures on a dim ground, the colour field below.
     // the scene the walkers cross, dimmed (a filmed street at night's playback): about 0.4 of the wash.
-    let scene = 0.3 + 0.2 * lm_noise(vec3<f32>(q.x * 0.05 - t * 0.02, q.y * 0.08, 4.1));
+    let scene = 0.3 + 0.2 * mix(lm_noise(vec3<f32>(q.x * 0.05 - t * 0.02, q.y * 0.08, 4.1)), 0.5, still);
     let top = mix(ground * LM_LED_WASH_CD * scene, white * LM_LED_FIGURE_CD, lum);
     let base_led = mix(fl * LM_LED_WASH_CD, top, upper);
 // sf:AAA_BUILDINGS+
@@ -6165,7 +6613,8 @@ fn lm_aaa_night_col(bld_h: f32, suite_h: f32, curtain_w: f32, night_temp: f32) -
 /// Architectural night accent palette (`r5.w` 0..5 from `skyline.rs`, `#110`).
 fn lm_aaa_night_accent(code: u32) -> vec3<f32> {
     if (code == 1u) { return vec3<f32>(1.30, 0.62, 0.18) / 0.7330; } // 2500K golden-amber uplight/arcade (Ferry belfry/arches)
-    if (code == 2u) { return vec3<f32>(1.02, 0.98, 0.90) / 0.9827; } // 4800K champagne-white outline strip (Embarcadero 1-4)
+    // (`--city-lights`) the Embarcadero Center's outlines burn in the holiday weeks only
+    if (code == 2u) { return select(vec3<f32>(1.02, 0.98, 0.90) / 0.9827, vec3<f32>(0.0), CL_ON && !CL_HOLIDAY); } // 4800K champagne-white outline strip (Embarcadero 1-4)
     if (code == 3u) { return vec3<f32>(1.65, 0.14, 0.10) / 0.4581; } // maritime ruby-red pier beacon
     if (code == 4u) { return vec3<f32>(0.12, 1.38, 0.42) / 1.0428; } // maritime emerald-green pier beacon
     if (code == 5u) { return vec3<f32>(0.22, 0.68, 1.48) / 0.6401; } // luminous sapphire-cyan crown wash
@@ -6201,8 +6650,9 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
     let nh = normalize(n.xz + vec2<f32>(1e-5, 0.0));
     let vn = max(dot(view.xz, nh), 0.08);
     let depth = r2.w;
-    let gx_raw = r0.z - depth * abs(dot(view.xz, t)) / vn / module_m;
-    let gy_raw = r0.w - depth * abs(view.y) / vn / storey_m;
+    let open_g = tg_opening(r0.zw);
+    let gx_raw = open_g.x - depth * abs(dot(view.xz, t)) / vn / module_m;
+    let gy_raw = open_g.y - depth * abs(view.y) / vn / storey_m;
     let gx = max(gx_raw, 0.0);
     let gy = max(gy_raw, 0.0);
     let pu = mix(lm_pulse(u, fu, gx), gx, lm_ss(0.5, 1.0, fu));
@@ -6255,7 +6705,7 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             let gl_hue = mix(vec3<f32>(1.0), clamp(r1.xyz / gl_l, vec3<f32>(0.70), vec3<f32>(1.26)), 0.55);
             let gl_var = 1.0 + (st_hash(cell * vec2<f32>(3.1, 1.7) + seed) - 0.5) * 0.14 * (1.0 - gl_far);
             let gl_f0 = clamp(max(mix(vec3<f32>(0.04), r1.xyz, r3.x) * mix(1.0, 1.2, cw), mix(0.18, 0.26, cw) * gl_hue) * gl_var, vec3<f32>(0.16), vec3<f32>(0.36));
-            (*s).albedo = mix((*s).albedo, gl_f0, glass);
+            (*s).albedo = mix((*s).albedo, select(gl_f0, mix(TG_PLAIN, TG_COATED, cw) * gl_hue, TG_ON), glass);
             (*s).metal = mix((*s).metal, 0.90, glass);
             (*s).rough = mix((*s).rough, clamp(mix(0.022, 0.050, gl_far), 0.018, 0.055), glass);
         }
@@ -6274,7 +6724,13 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         lm_glaze = polish * vertical;
         let curtain_w = lm_ss(0.35, 0.68, r0.z * r0.w);
         if (SF_AAA_DETAIL && curtain_w < 0.58) {
+            let n_flat = (*s).n;
             lm_aaa_masonry(s, world, n, dpx, dpy, seed, storey_m, false);
+            if (FJ_ON) {
+                // the stone's relief is the wall's, not the pane's: a ray off the glass
+                // from a joint's tilted normal drew noise in the reflection
+                (*s).n = normalize(mix((*s).n, n_flat, glass));
+            }
         }
         if (curtain_w > 0.42) {
             (*s).rough = mix((*s).rough, 0.22, curtain_w * 0.85);
@@ -6375,6 +6831,14 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         aaa_glass_f0 = clamp(pane_f0 * (1.0 + (st_hash(cell * vec2<f32>(3.1, 1.7) + seed) - 0.5) * 0.16 * near_k + mac_batch + (suite_v - 0.5) * 0.10), vec3<f32>(select(0.050, 0.18, SF_GLASS_RT)), vec3<f32>(select(0.26, 0.40, SF_GLASS_RT)));
         aaa_glass_n = gn;
         aaa_glass_room = pane_room;
+        if (TG_ON) {
+            // `--true-glass`: the pane's own reflectance, and each tower its own floors, plant
+            // floors and tone (keyed by its storey origin and style)
+            aaa_glass_f0 = mix(TG_PLAIN, TG_COATED, curtain_w) * g_hue;
+            let own = u32(abs(m.thin_absorption) * 37.0) ^ (i * 2654435u);
+            (*s).albedo = (*s).albedo * wv_wall(own, n, world, m.thin_absorption, m.thin_absorption + 300.0, curtain_w, fu * module_m, fv * storey_m);
+            aaa_glass_room = aaa_glass_room * wv_glass(own, n, world, fu * module_m, fv * storey_m);
+        }
         if (SF_GLASS_RT) {
             lm_glaze = max(eff_glass, polish * vertical);
         }
@@ -6430,12 +6894,12 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         if (y_crown >= 0.0) {
             in_far_crown = true;
             let fp = max(fu * module_m, fv * storey_m);
-            rm_emit = rm_emit + lm_led4(u * module_m, y_crown, LM_LED_CROWN_M, fp) * (glass + 0.6 * (1.0 - glass)) * level * vertical;
+            rm_emit = rm_emit + cl_led(lm_led4(u * module_m, y_crown, LM_LED_CROWN_M, fp), y_crown, LM_LED_CROWN_M) * (glass + 0.6 * (1.0 - glass)) * level * vertical;
         }
     } else if (r2.z > 0.5) {
         let fp = max(fu * module_m, fv * storey_m);
         // through the panels' perforation (the glass share here), the panels' faces lit 0.6 as much (the light reflected out through them).
-        rm_emit = rm_emit + lm_led4(u * module_m, world.y - m.thin_absorption, LM_LED_CROWN_M, fp) * (glass + 0.6 * (1.0 - glass)) * level * vertical;
+        rm_emit = rm_emit + cl_led(lm_led4(u * module_m, world.y - m.thin_absorption, LM_LED_CROWN_M, fp), world.y - m.thin_absorption, LM_LED_CROWN_M) * (glass + 0.6 * (1.0 - glass)) * level * vertical;
     }
     if (r2.y > 0.0 && !in_far_crown) {
         let bay = max(r3.z, 1.0);
@@ -6454,7 +6918,7 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
         let col = select(warm_c, cool_c, cool > 0.5);
 // sf:AAA_BUILDINGS-
         let k = mix(lit * dim, occ * 0.78, lm_ss(0.25, 0.6, max(fu / bay, fv)));
-        rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1);
+        rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1) * src_on();
 // sf:end
 // sf:AAA_BUILDINGS+
         if (SF_AAA_DETAIL) {
@@ -6465,7 +6929,10 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
             if (r2.x >= 0.5 || accent_code > 0u) {
                 let col_acc = lm_aaa_night_accent(accent_code);
                 let acc_gain = select(1.0, 1.45, accent_code == 1u);
-                rm_emit = rm_emit + col_acc * glass * level * max(r3.w, 0.1) * acc_gain;
+                rm_emit = rm_emit + col_acc * glass * level * max(r3.w, 0.1) * acc_gain * src_on();
+            } else if (WL_ON) {
+                let fw = abs(dpx) + abs(dpy);
+                rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * lm_rule_unit(r3.w) * lm_crown_glow(world, n, r2.y, v, fv, length(abs(dpx.xz) + abs(dpy.xz)));
             } else {
                 // Multi-scale irregular office/residential tenant suites surviving at 1.5-4 km:
                 // never collapses to a uniform per-floor neon blind at Bay Bridge distance.
@@ -6531,11 +6998,15 @@ fn lm_authored4(s: ptr<function, Surface>, m: Material, world: vec3<f32>, n: vec
                     let a_p4 = max(a_bay, a_fl);
                     pane_mod4 = mix(1.0, clamp(mix(cg4 * vb4, cg4 * 0.46 * vs4, ib4) * desk4, 0.24, 1.24), 1.0 - a_p4);
                 }
-                rm_emit = rm_emit + col_a * (ka * pane_mod4) * lit_glazing * level * max(r3.w, 0.1) * 0.92;
+                rm_emit = rm_emit + col_a * (ka * pane_mod4) * lit_glazing * level * max(r3.w, 0.1) * 0.92 * src_on();
             }
+        } else if (WL_ON) {
+            // the landmark class folds `SF_AAA_DETAIL` (look.rs `landmark_class_source`), so its towers land here
+            let fw = abs(dpx) + abs(dpy);
+            rm_emit = rm_emit + lm_rule_light(m, world, n, length(fw.xz), fw.y) * glass * level * lm_rule_unit(r3.w) * lm_crown_glow(world, n, r2.y, v, fv, length(abs(dpx.xz) + abs(dpy.xz)));
         } else {
             let k = mix(lit * dim, occ * 0.78, lm_ss(0.25, 0.6, max(fu / bay, fv)));
-            rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1);
+            rm_emit = rm_emit + col * k * glass * level * max(r3.w, 0.1) * src_on();
         }
 // sf:end
     }
@@ -6571,13 +7042,26 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
     let f0 = mix(vec3<f32>(0.04), (*s).albedo, (*s).metal);
     let rough = clamp((*s).rough, 0.05, 1.0);
     var lo = vec3<f32>(0.0);
+    var lens = vec3<f32>(0.0);
     for (var k = first; k < min(first + count, LM_PROJ_COUNT); k = k + 1u) {
         let a = LM_PROJ[3u * k];
         let b = LM_PROJ[3u * k + 1u];
         let c = LM_PROJ[3u * k + 2u];
         let d = origin + a.xyz - world;
-        let d2 = max(dot(d, d), 0.25);
-        let l = d * inverseSqrt(d2);
+        // (`--true-sources`) this lamp's own lens (eo-landmarks set.rs `flood_fittings`):
+        // its candela over 0.03 m2
+        if (TRUE_SOURCES && dot(d, d) < 0.03 && dot(nn, b.xyz) > 0.8) {
+            lens = LM_TOWER_FLOOD_RGB * (a.w / 0.03);
+            continue;
+        }
+        // (`--night-balance`) a floodlight has a size and stands off its wall: nearer than some
+        // 5 m its light no longer grows, and it throws none on a face turned up (the ground, a step)
+        let own_flood = LM_CUTOFF && c.z < 0.5;
+        if (own_flood && nn.y > 0.5) {
+            continue;
+        }
+        let l = d * inverseSqrt(max(dot(d, d), 0.25));
+        let d2 = max(dot(d, d), select(0.25, 25.0, own_flood));
         let ct = dot(-l, b.xyz);
         let beam = lm_ss(b.w, c.x, ct) + c.y * step(0.0, ct);
         if (beam <= 0.0) {
@@ -6607,7 +7091,7 @@ fn lm_flood3(s: ptr<function, Surface>, m: Material, world: vec3<f32>) {
         lo = lo + e * nl * (diffuse / LK_PI + lk_ggx(nn, v, l, f0, rough)) * rgb;
     }
     let ao = ao_multi_bounce(ao_fetch(world).a);
-    rm_emit = rm_emit + lo * ao * skyu.bloom_w2.z * dusk;
+    rm_emit = rm_emit + (lo * ao + lens) * skyu.bloom_w2.z * dusk * src_on();
 }
 
 fn lm_precast_height(uv: vec2<f32>, cellm: vec2<f32>) -> f32 {
@@ -6746,7 +7230,8 @@ fn lm_weather(s: ptr<function, Surface>, world: vec3<f32>, local: vec3<f32>, n: 
     let c0 = (*s).albedo;
     let up = n.y;
     let plate = vec2<f32>(LM_PS_PLATE_U, LM_PS_PLATE_V);
-    let fp = lm_fade(footprint, LM_PS_PLATE_U * 3.0);
+    // (`--steel-plates`) a plate's own chalk goes with the plate, not three plates on.
+    let fp = lm_fade(footprint, select(LM_PS_PLATE_U * 3.0, LM_PS_PLATE_U, LM_STEEL_PLATES));
     let fid = floor(dot(n, vec3<f32>(1.0, 3.0, 7.0)) * 2.0 + 0.5);
     let cell = floor(uv / plate);
     let age = mix(0.5, lm_cell_hash(vec3<f32>(cell.x, cell.y, fid + 17.0)), fp);
@@ -6771,7 +7256,8 @@ fn lm_weather(s: ptr<function, Surface>, world: vec3<f32>, local: vec3<f32>, n: 
     let rivet = floor(uv.x / LM_PS_RIVET_PITCH);
     let is_on = select(0.0, 1.0, lm_cell_hash(vec3<f32>(rivet, floor(uv.y / LM_PS_PLATE_V * 2.0 + 0.5), fid + 5.0)) < p_rust);
     let spot = mix(p_rust, is_on, lm_fade(fx, LM_PS_RIVET_PITCH));
-    c = mix(c, LM_WX_RUST_RGB, clamp(rows * spot * 0.85 * vertical, 0.0, 1.0));
+    let rust_seen = select(1.0, mix(1.0, lm_fade(fy, 0.5), LM_SP_K), LM_STEEL_PLATES);
+    c = mix(c, LM_WX_RUST_RGB, clamp(rows * spot * 0.85 * vertical * rust_seen, 0.0, 1.0));
     // dirt on the ledges.
     let ledge = LM_WX_LEDGE * lm_ss(0.55, 0.95, up) * (0.65 + 0.35 * lm_noise(local / 1.7 + vec3<f32>(2.2, 0.0, 9.1)));
     c = mix(c, c * 0.5 + vec3<f32>(0.012, 0.010, 0.008), ledge);
@@ -6791,7 +7277,7 @@ fn lm_weather(s: ptr<function, Surface>, world: vec3<f32>, local: vec3<f32>, n: 
     }
     let fr = lm_fade(footprint, 1.2);
     let stripes = mix(0.5, lm_ss(-0.1, 0.6, lm_noise(vec3<f32>(uv.x * 0.9, world.y * 0.025, 6.3))), fr);
-    let run = LM_WX_RUN_TONE * exp(-drop / LM_WX_RUN_M) * stripes * vertical;
+    let run = LM_WX_RUN_TONE * exp(-drop / LM_WX_RUN_M) * stripes * vertical * select(1.0, 1.0 - LM_SP_CALM * LM_SP_K, LM_STEEL_PLATES);
     c = c * (1.0 - run);
     (*s).albedo = c;
 }
@@ -7158,13 +7644,14 @@ fn lm_gg_age_paint(s: ptr<function, Surface>, world: vec3<f32>, n: vec3<f32>, uv
         c = mix(c, LM_AGE_CHALK_RGB, clamp(k, 0.0, 1.0));
     }
     if (LM_AGE_GRIME_ON) {
-        c = c * (1.0 + tone);
+        // (`--steel-plates`) the soft section tone at a third: it read as stained cloth.
+        c = c * (1.0 + tone * select(1.0, 1.0 - 0.65 * LM_SP_K, LM_STEEL_PLATES));
         // run-off streaks down the vertical faces, strongest under the ledge above, some rust-brown.
         let drop = lm_gg_drop(world);
         let fs = lm_fade(footprint, LM_AGE_STREAK_M.x);
         let sn = lm_noise(vec3<f32>(uv.x / LM_AGE_STREAK_M.x, world.y / LM_AGE_STREAK_M.y, fid + 23.0));
         let st = mix(LM_AGE_MEAN_SS_0_06, lm_ss(0.0, 0.6, sn), fs);
-        let k = LM_AGE_STREAK_TONE * st * (0.5 + 0.5 * exp(-drop / LM_AGE_STREAK_DECAY_M)) * vertical;
+        let k = LM_AGE_STREAK_TONE * st * (0.5 + 0.5 * exp(-drop / LM_AGE_STREAK_DECAY_M)) * vertical * select(1.0, 1.0 - LM_SP_CALM * LM_SP_K, LM_STEEL_PLATES);
         let rn = lm_noise(vec3<f32>(uv.x / (LM_AGE_STREAK_M.x * 3.0), world.y / LM_AGE_STREAK_M.y, fid + 41.0));
         let rust = LM_AGE_STREAK_RUST * mix(0.5, lm_ss(-0.2, 0.4, rn), fs);
         c = mix(c * (1.0 - k), LM_WX_RUST_RGB, k * rust);
@@ -8037,7 +8524,7 @@ fn nt_turf(s: ptr<function, Surface>, w: vec2<f32>, world: vec3<f32>, n: vec3<f3
         // (strictly gated to daylight under `SF_PHOTOREAL` so night grass verges stay grounded).
         moist_k = (1.0 - smoothstep(0.56, 0.90, sky_v)) * w.x * smoothstep(0.15, 0.65, share);
         let wall_crush = 1.0 - smoothstep(0.15, 0.72, sky_v);
-        wall_lift = 1.0 + 0.95 * wall_crush * (1.0 - share) * w.x * day_turf;
+        wall_lift = 1.0 + 0.95 * wall_crush * (1.0 - share) * w.x * day_turf * ci_fill();
     }
     let canopy_tint = mix(vec3<f32>(1.0), select(vec3<f32>(0.76, 0.90, 0.80), vec3<f32>(0.88, 0.92, 0.76), LB_LAWN_MIX || LB_LAWN_PHOTOREAL), moist_k * 0.55);
     var shade_base_t = select(vec3<f32>(0.84, 1.05, 1.14), vec3<f32>(1.06, 1.01, 0.82), LB_LAWN_MIX);
@@ -8207,7 +8694,7 @@ fn nt_turf(s: ptr<function, Surface>, w: vec2<f32>, world: vec3<f32>, n: vec3<f3
             let mid_sh_lift = mix(vec3<f32>(1.38, 1.56, 1.12), vec3<f32>(1.36, 1.66, 1.54), high_sun_t);
             let floor_sh_lift = mix(vec3<f32>(1.14, 1.16, 0.82), vec3<f32>(0.68, 0.66, 0.54), high_sun_t);
             let target_lift = mix(mid_sh_lift, floor_sh_lift, soil_floor_w);
-            let cast_lift = mix(vec3<f32>(1.0), target_lift, cast_sh);
+            let cast_lift = mix(vec3<f32>(1.0), target_lift, cast_sh * ci_fill());
             shade_base_t = shade_base_t * cast_lift;
         }
         let ao_mid_sun = mix(0.72, 0.68, high_sun_t);
@@ -8231,7 +8718,7 @@ fn nt_turf(s: ptr<function, Surface>, w: vec2<f32>, world: vec3<f32>, n: vec3<f3
             let gold_graz_t = 0.80 + 0.42 * graz;
             let gold_base = mix(alb * canopy_eff, (*s).albedo, clamp(pr_wear.y * 0.75, 0.0, 0.75));
             let gold_emit = gold_base * look.key.xyz * vec3<f32>(0.132, 0.128, 0.056) * (pr_gold_cast * gold_graz_t * (1.0 - pr_collar.x) / 3.14159265);
-            rm_emit = rm_emit + gold_emit;
+            rm_emit = rm_emit + gold_emit * ci_fill();
         }
     }
 // sf:end

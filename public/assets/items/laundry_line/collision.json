@@ -1,7 +1,6 @@
 {
  "item": "laundry_line",
  "front": "+Z",
- "frame": "GLB axes: +Y up, +Z front, same origin",
  "boxes": [
   {
    "min": [

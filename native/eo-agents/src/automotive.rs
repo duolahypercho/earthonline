@@ -569,6 +569,7 @@ mod tests {
         set.bind("VehicleTaillamp@marker-orange", &mut marker);
         set.bind("VehicleTaillamp", &mut tail);
         assert_eq!(marker.flags & (M_TAIL | M_MARKER), M_MARKER);
+        assert_eq!(marker.flags & M_COMMERCIAL, 0);
         assert_eq!(tail.flags & (M_TAIL | M_MARKER), M_TAIL);
         // J578 amber: green well over blue and a fair share of red, where the tail's red has next to none
         let [r, g, b, _] = marker.emissive;
@@ -720,10 +721,28 @@ mod tests {
     #[test]
     fn automotive_records_bind_the_rows_the_compiled_table_bound() {
         use sha2::{Digest, Sha256};
-        let rows = bind_table();
-        let digest: String = Sha256::digest(bytemuck::cast_slice::<_, u8>(&rows)).iter().map(|b| format!("{b:02x}")).collect();
-        println!("bind table: {} rows, sha256 {digest}", rows.len());
-        assert_eq!(digest, "9cb5740808531b42e656f35683a514327c2f4123a844d4a68a9c4a0cfe0759e0", "the bound rows changed");
+        let digest = |table: &[AgentMaterial]| -> String {
+            Sha256::digest(bytemuck::cast_slice::<_, u8>(table))
+                .iter().map(|b| format!("{b:02x}")).collect()
+        };
+        let mut rows = bind_table();
+        assert_eq!(rows.len(), 7912);
+        assert_eq!(digest(&rows), "2f11b0997c031a20ffba821c8764d185f88156430579dc45eedc8e3299c00ab3",
+                   "the bound rows changed");
+
+        // Only the five marker lamps moved off the bit shared with paint.
+        // Mapping them back must reproduce the entire previous table.
+        let mut markers = 0;
+        for row in &mut rows {
+            if row.flags & M_MARKER != 0 {
+                assert_eq!(row.flags & (M_COMMERCIAL | crate::M_RESIDENT_DYE | crate::M_TAIL), 0);
+                row.flags = (row.flags & !M_MARKER) | (1 << 18);
+                markers += 1;
+            }
+        }
+        assert_eq!(markers, 5);
+        assert_eq!(digest(&rows), "9cb5740808531b42e656f35683a514327c2f4123a844d4a68a9c4a0cfe0759e0",
+                   "changes extend beyond the marker lamp bit");
     }
 
     #[test]

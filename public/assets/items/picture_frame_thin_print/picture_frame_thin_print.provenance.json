@@ -1,82 +1,97 @@
 {
- "version": "things-picture_frame_thin_print-v1",
- "title": "framed rose plate",
- "author": "this project",
- "page": "not published: cut and reprinted from the sources below",
+ "version": "items-picture_frame_thin_print-v2",
+ "title": "faded botanical plate in a thin wood frame",
+ "author": "this project (script) on the sources listed",
+ "page": "https://clevelandart.org/art/1957.191",
  "licence": "CC0-1.0",
+ "aiGenerated": false,
  "front": "+Z",
  "changes": [
-  "frame rails cut to a shorter length (mitres and moulding section unchanged), glass and placeholder poster removed, new mount and plate, hung 0.5 degree off"
+  "the rose plate replaced by an 18th century pawpaw plate under a wide yellowed mount, as one flat smooth face (2 triangles); the moulding is the installed one; its white liner is aged to ivory and a scrawled mark on it painted out",
+  "the face is smooth (roughness 0.08-0.15 with wiped arcs and dust) so the room window gives a sheen; no glass surface"
  ],
  "pivotAnchor": "middle of the back, on the wall; front +Z",
  "assets": {
   "picture_frame_thin_print": {
-   "path": "external/household-items/picture_frame_thin_print/picture_frame_thin_print.glb",
-   "sha256": "45f71ec3ba3d4b456f93dfddec6c1f4a8ceb4831119cd1d03276875d08e96462",
-   "bytes": 1946924,
-   "triangles": 3090,
+   "path": "external/household-items/picture_frame_thin_print/picture_frame_thin_print-2cead182.glb",
+   "sha256": "2cead182ad4cd8da0c01c54cb1029ea1604a413105536a7d25fe63f6eee60eb7",
+   "bytes": 2262560,
+   "triangles": 2708,
    "dimensionsM": [
     0.4349,
     0.5637,
     0.0157
    ],
-   "sourceSha256": "45f71ec3ba3d4b456f93dfddec6c1f4a8ceb4831119cd1d03276875d08e96462",
-   "sourceBytes": 1946924
+   "sourceSha256": "2cead182ad4cd8da0c01c54cb1029ea1604a413105536a7d25fe63f6eee60eb7",
+   "sourceBytes": 2262560
   }
  },
  "sourceFiles": [
+  {
+   "file": "walls2/work/src/botanical.jpg",
+   "title": "Plantae Selectae:  No. 5 - Anona",
+   "author": "Georg Dionysius Ehret (German, 1708\u20131770)",
+   "date": "published 1750\u201373",
+   "page": "https://clevelandart.org/art/1957.191",
+   "url": "https://openaccess-cdn.clevelandart.org/1957.191/1957.191_print.jpg",
+   "licence": "CC0 (Cleveland Museum of Art)",
+   "credit": "",
+   "note": "",
+   "sha256": "9c76d542bad5bb4b4e0998b0bd7c3ab9512b28c19e009198f1fb62427fd1f22a",
+   "bytes": 6398845,
+   "fetched": "2026-12-24",
+   "use": "the botanical plate"
+  },
   {
    "file": "items/out/picture_frame_tall_poster/picture_frame_tall_poster.glb",
    "page": "https://polyhaven.com/a/hanging_picture_frame_01",
    "author": "James Ray Cock",
    "licence": "CC0-1.0",
    "sha256": "4dc73944dc4b578ddfc155277aa3663502bb6e140d6870ab744e369f91963e52",
-   "bytes": 1827860
-  },
-  {
-   "file": "downloads/prints/redoute_rose.jpg",
-   "page": "https://commons.wikimedia.org/wiki/File:Redoute_-_Rosa_gallica_purpuro-violacea_magna.jpg",
-   "author": "Pierre-Joseph Redoute (engraved by Langlois)",
-   "date": "1824",
-   "licence": "Public domain",
-   "url": "https://upload.wikimedia.org/wikipedia/commons/9/9b/Redoute_-_Rosa_gallica_purpuro-violacea_magna.jpg",
-   "sha256": "26a435cd0e0ec0bc7c49577d9c6d1472608f358d65736ddcc790043d07339341",
-   "bytes": 1009156
+   "bytes": 1827860,
+   "use": "the frame, unchanged from the installed file"
   }
  ],
- "fonts": [],
  "generator": {
   "scripts": {
-   "lib.py": "f49583fc4de1bd940067b8b2c6059849b09f5fb2f0e2927e980437047e6184cf",
-   "build.py": "5ded4132785cc1e160b2d27bbd3e01237ab156ad3693f82e381c0632b0c0d752",
-   "check.py": "9fe9fd6ab603e5c0c9b714cdbe47466b42a0d6f66cdf07f0ec06b8d9ae67cecf",
-   "picture_frame_thin_print.py": "e057877a2b166e0da9ebe5ba236b2fcd52626bf3268a40dd9e290038fb5cfd1b"
+   "walls.py": "c44bfbed6551e47e0891f27456c29f9a5104c1d2e243ad72de3949c1c5885d49",
+   "common.py": "dbe0dc7fff6e6aef37f9582c1bfbfc99922157ed64c49e409045c3dba54f4e13",
+   "art.py": "74defcc09133671d87a4496aaa90a1d89fbd29510fa4b98345ea20dcc6d214f0",
+   "glbw.py": "e288762bff629e2cc90c5ab3eed6e5b14f80eb53c5973984b4512a58f3f0d388",
+   "uvlib.py": "48ac3c6de8c402eb791f3058e51eeb79fa76baf2e3b263e834ce9d511765322b",
+   "lib.py": "2db3c711f24a6a90f7b9bf341ed0b3fd4d8a7b2273cd7f70f95422374657b73e"
   },
-  "blender": "5.3.0",
+  "blender": "4.5.3 LTS",
   "date": "2026-12-24"
  },
  "original": {
-  "author": "this project",
-  "link": "not published: cut and reprinted from the sources below",
+  "author": "this project (script) on the sources listed",
+  "link": "https://clevelandart.org/art/1957.191",
   "licence": "CC0-1.0",
   "files": [
+   {
+    "file": "walls2/work/src/botanical.jpg",
+    "title": "Plantae Selectae:  No. 5 - Anona",
+    "author": "Georg Dionysius Ehret (German, 1708\u20131770)",
+    "date": "published 1750\u201373",
+    "page": "https://clevelandart.org/art/1957.191",
+    "url": "https://openaccess-cdn.clevelandart.org/1957.191/1957.191_print.jpg",
+    "licence": "CC0 (Cleveland Museum of Art)",
+    "credit": "",
+    "note": "",
+    "sha256": "9c76d542bad5bb4b4e0998b0bd7c3ab9512b28c19e009198f1fb62427fd1f22a",
+    "bytes": 6398845,
+    "fetched": "2026-12-24",
+    "use": "the botanical plate"
+   },
    {
     "file": "items/out/picture_frame_tall_poster/picture_frame_tall_poster.glb",
     "page": "https://polyhaven.com/a/hanging_picture_frame_01",
     "author": "James Ray Cock",
     "licence": "CC0-1.0",
     "sha256": "4dc73944dc4b578ddfc155277aa3663502bb6e140d6870ab744e369f91963e52",
-    "bytes": 1827860
-   },
-   {
-    "file": "downloads/prints/redoute_rose.jpg",
-    "page": "https://commons.wikimedia.org/wiki/File:Redoute_-_Rosa_gallica_purpuro-violacea_magna.jpg",
-    "author": "Pierre-Joseph Redoute (engraved by Langlois)",
-    "date": "1824",
-    "licence": "Public domain",
-    "url": "https://upload.wikimedia.org/wikipedia/commons/9/9b/Redoute_-_Rosa_gallica_purpuro-violacea_magna.jpg",
-    "sha256": "26a435cd0e0ec0bc7c49577d9c6d1472608f358d65736ddcc790043d07339341",
-    "bytes": 1009156
+    "bytes": 1827860,
+    "use": "the frame, unchanged from the installed file"
    }
   ]
  }

@@ -276,6 +276,10 @@ impl BoatMotion {
             }
         }
         self.send_hulls(ctx, renderer, eye);
+        if eo_render::room_base::asked() || eo_render::true_sources::on() {
+            eo_render::room_base::set_moving("boats", self.cabins(eye));
+            eo_render::room_base::set_moving_lamps("boats", self.cabin_lamps(eye, renderer.look.time_of_day()));
+        }
         if let Some(tr) = self.trace.as_mut() {
             use std::io::Write;
             let _ = writeln!(tr.out, "frame,{t:.4},{:.4},{floated}", float_s * 1e3);
@@ -291,6 +295,39 @@ impl BoatMotion {
 }
 
 impl BoatMotion {
+    /// (`--interior-light`) The cabins of the boats within `CABINS_M`, their poses held to 5 cm and
+    /// half a degree so a boat at its berth does not rewrite the table every frame.
+    fn cabins(&self, eye: Vec3) -> Vec<eo_render::interior_volumes::InteriorVolume> {
+        const CABINS_M: f32 = 40.0;
+        let step = |v: f32, by: f64| (f64::from(v) / by).round() * by;
+        self.instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| Vec3::from(i.pos).distance(eye) < CABINS_M)
+            .filter_map(|(k, i)| {
+                let body = eo_props::boats::BODIES.get((self.models[k] - eo_render::props_lib2::BOAT_BASE) as usize)?;
+                let at = [step(i.pos[0], 0.05), step(i.pos[1], 0.05), step(i.pos[2], 0.05)];
+                eo_render::room_base::boat_room(body, at, step(i.yaw, 0.5f64.to_radians()))
+            })
+            .collect()
+    }
+
+    /// (`--interior-light`) The lamps of those cabins, at the same poses.
+    fn cabin_lamps(&self, eye: Vec3, hour: f64) -> Vec<eo_render::shop_lights::GpuShopLight> {
+        let step = |v: f32, by: f64| (f64::from(v) / by).round() * by;
+        self.instances
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| Vec3::from(i.pos).distance(eye) < 40.0)
+            .filter_map(|(k, i)| {
+                let body = eo_props::boats::BODIES.get((self.models[k] - eo_render::props_lib2::BOAT_BASE) as usize)?;
+                let at = [step(i.pos[0], 0.05), step(i.pos[1], 0.05), step(i.pos[2], 0.05)];
+                Some(eo_render::room_base::boat_lamps(body, at, step(i.yaw, 0.5f64.to_radians()), hour))
+            })
+            .flatten()
+            .collect()
+    }
+
     /// (dry hulls) The hulls nearest the camera, at their poses this frame, to the sea.
     fn send_hulls(&mut self, ctx: &GpuContext, renderer: &Renderer, eye: Vec3) {
         let Some(water) = renderer.water.get() else { return };

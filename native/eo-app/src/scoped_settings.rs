@@ -17,6 +17,7 @@ pub(crate) const CITY: &str = "sf";
 
 /// The layer this run started with, and its file.
 static START: OnceLock<(PathBuf, Layer)> = OnceLock::new();
+static RESUMED: OnceLock<Layer> = OnceLock::new();
 
 struct Plan {
     streets: Streets,
@@ -90,7 +91,14 @@ pub(crate) fn store() -> Result<Store> {
 
 /// What the run started with.
 pub(crate) fn start() -> Option<&'static Layer> {
-    START.get().map(|(_, layer)| layer)
+    RESUMED.get().or_else(|| START.get().map(|(_, layer)| layer))
+}
+
+/// The supervisor restores editor fields after the first frame. Install the scoped
+/// layer now so startup-only settings take effect before the agent library is cooked.
+pub(crate) fn resume(layer: Layer) -> Result<()> {
+    store()?.set_layer(layer.clone())?;
+    RESUMED.set(layer).map_err(|_| anyhow!("live settings: resumed twice"))
 }
 
 /// Startup layers and live edits must agree about which draw paths exist.

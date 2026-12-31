@@ -29,6 +29,9 @@ pub const ENTRANCE: u32 = 4;
 pub const GANTRY: u32 = 5;
 /// Bit nine is free on cars. Station modules use it for their platform fit.
 pub const CABIN_LIGHT: u32 = 1 << 9;
+/// The first car of a train in its travel: the only one whose headlamps are on.
+/// (Bit 23: clear of the car's stop and progress in bits 12..22.)
+pub const LEAD: u32 = 1 << 23;
 pub const ENTRANCE_LENGTH: f32 = 10.;
 
 #[derive(Clone, Copy)]
@@ -603,9 +606,36 @@ pub fn install(
     Ok(models)
 }
 
+/// A car model's near triangles and, for each, whether it is a door leaf (parts
+/// 15 to 20; `rail/lrv4.rs`): what a body aboard is kept in by
+/// (eo-player `train_cab::CarShell`).
+pub fn car_triangles(lib: &Library, model: u32) -> Vec<([glam::Vec3; 3], bool)> {
+    let Some(mesh) = lib.models.get(model as usize).and_then(|m| lib.meshes.get(m.meshes[0] as usize)) else { return Vec::new() };
+    let run = |first: u32, count: u32| &lib.indices[first as usize..(first + count) as usize];
+    let corner = |i: u32| &lib.vertices[(i as i32 + mesh.base_vertex) as usize];
+    run(mesh.first_index, mesh.index_count)
+        .chunks_exact(3)
+        .chain(run(mesh.glass_first, mesh.glass_count).chunks_exact(3))
+        .map(|t| ([0, 1, 2].map(|k| glam::Vec3::from(corner(t[k]).pos)), (15..=20).contains(&((corner(t[0]).tag >> 16) & 255))))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// People and hero loaders leave meshes without a count. A car placed after
+    /// them must keep its own counts, and its start line must not read past them.
+    #[test]
+    fn rail_a_placed_set_keeps_its_triangle_counts_behind_a_host_that_misses_some() {
+        let mesh = |n: u32| crate::GpuMesh { index_count: n * 3, ..Default::default() };
+        let mut host = Library { meshes: vec![mesh(5), mesh(6), mesh(7)], ..Default::default() };
+        host.meta.mesh_triangles = vec![5];
+        let mut set = Library { meshes: vec![mesh(8), mesh(9)], ..Default::default() };
+        set.meta.mesh_triangles = vec![8, 9];
+        place(&mut host, set, |_| true).unwrap();
+        assert_eq!([0, 3, 4, 5].map(|m| host.triangles(m)), [5, 8, 9, 0]);
+    }
 
     #[test]
     fn rail_shelter_windscreens_and_roof_use_only_the_glass_pass() {

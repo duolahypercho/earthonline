@@ -81,6 +81,12 @@ impl RtShadowConfig {
         }
     }
 
+    /// (`--sun-footprint`) the traced answer out to where the scene holds the casters of this sun.
+    pub(crate) fn for_footprint(self, scene_radius_m: f32, drop_radius_m: f32, sin_alt: f32) -> Self {
+        let (fade_start_m, fade_end_m) = crate::sun_rule::traced_fade(scene_radius_m, sin_alt);
+        Self { fade_start_m, fade_end_m, reach_m: drop_radius_m.max(self.reach_m), ..self }
+    }
+
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
         if let Ok(v) = std::env::var("EO_RT_SHADOW_DEBUG") {
@@ -119,6 +125,7 @@ struct RtShad {
     params: [f32; 4],
     limits: [f32; 4],
     size: [u32; 4],
+    rule: [f32; 4],
 }
 
 /// Per-frame pass stats for bench JSON (`RtShadow::stats`).
@@ -158,7 +165,15 @@ struct MovingGoldViews {
     geometry: [wgpu::TextureView; 2],
 }
 
+struct Edge {
+    out: wgpu::TextureView,
+    z: wgpu::TextureView,
+    groups: [wgpu::BindGroup; 2],
+}
+
 struct Targets {
+    full: Option<(u32, u32)>,
+    edge: Option<Edge>,
     size: (u32, u32),
     out_view: wgpu::TextureView,
     z_view: wgpu::TextureView,
@@ -172,6 +187,8 @@ struct Targets {
 }
 
 struct State {
+    /// (fade start, fade end, reach) of the last trace, for the composite.
+    limits: Option<(f32, f32, f32)>,
     frame: u32,
     made: Option<Cam>,
     targets: Option<Targets>,
@@ -196,6 +213,7 @@ pub struct RtShadow {
     sun: Option<sun::Recorder>,
     temporal: wgpu::ComputePipeline,
     atrous: wgpu::ComputePipeline,
+    edge: wgpu::ComputePipeline,
     /// (`--rt-contact`, `ShaderFeatures::rt_contact`) the contact refinement (rt_shadow.wgsl `rs_refine`) and its layout.
     refine: Option<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
     state: Mutex<State>,
@@ -373,6 +391,7 @@ impl RtShadow {
         };
         let temporal = pipe(&module, "rs_temporal", &bgl_temporal);
         let atrous = pipe(&module, "rs_atrous", &bgl_atrous);
+        let edge = pipe(&module, "rs_edge", &bgl_atrous);
         // (`--rt-contact`) only with its code compiled in: the pass as before without it.
         let refine = crate::look::shader_features().rt_contact.then(|| {
             let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -396,8 +415,9 @@ impl RtShadow {
             sun,
             temporal,
             atrous,
+            edge,
             refine,
-            state: Mutex::new(State { frame: 0, made: None, targets: None, frame_bg: None, active_size: None, stats: RtShadowStats::default() }),
+            state: Mutex::new(State { limits: None, frame: 0, made: None, targets: None, frame_bg: None, active_size: None, stats: RtShadowStats::default() }),
         }
     }
 
@@ -436,7 +456,7 @@ impl RtShadow {
         self.state.lock().unwrap().targets.as_ref().map(|t| t.bytes).unwrap_or(0)
     }
 
-    fn make_targets(&self, size: (u32, u32)) -> Targets {
+    fn make_targets(&self, size: (u32, u32), full: Option<(u32, u32)>) -> Targets {
         let d = &self.device;
         let cur = target(d, "rt-shadow-sample", size, RESULT_FORMAT);
         let g = [target(d, "rt-shadow-g0", size, G_FORMAT), target(d, "rt-shadow-g1", size, G_FORMAT)];
@@ -486,6 +506,17 @@ impl RtShadow {
             }
             v
         });
+        let edge = full.map(|s| {
+            let e_out = target(d, "rt-shadow-full", s, RESULT_FORMAT);
+            let e_z = target(d, "rt-shadow-full-z", s, Z_FORMAT);
+            let groups = [0, 1].map(|p| {
+                let slots = [(0, &out), (1, &g[p]), (4, &e_out), (6, &e_z)];
+                let mut entries: Vec<_> = slots.iter().map(|&(binding, v)| wgpu::BindGroupEntry { binding, resource: T(v) }).collect();
+                entries.push(wgpu::BindGroupEntry { binding: 7, resource: self.step_bufs[0].as_entire_binding() });
+                bg(&self.bgl_atrous, &entries)
+            });
+            Edge { out: e_out, z: e_z, groups }
+        });
         let px = size.0 as u64 * size.1 as u64;
         // cur(8) + g[2](32) + hist[2](16) + mom[2](16) + ping[2](16) + out(8) + z(4) = 100 B/half-px
         let bytes = px * (8 + 2 * 16 + 2 * 8 + 2 * 8 + 2 * 8 + 8 + 4 + if refined.is_some() { 8 } else { 0 });
@@ -494,7 +525,8 @@ impl RtShadow {
         let moving_gold = crate::light_samples::moving_gold_requested().then(|| MovingGoldViews {
             raw: cur, refined, history: hist, moments: mom, geometry: g,
         });
-        Targets { size, out_view: out, z_view: z, trace, refine, temporal, atrous, moving_gold, bytes }
+        let bytes = bytes + full.map_or(0, |s| s.0 as u64 * s.1 as u64 * 12);
+        Targets { size, full, edge, out_view: out, z_view: z, trace, refine, temporal, atrous, moving_gold, bytes }
     }
 
     /// Encode trace, temporal accumulation, and 2x a-trous filtering at half
@@ -547,8 +579,13 @@ impl RtShadow {
         };
         let cfg = self.config.for_view(scene.regional);
         let alloc_half = ((alloc_full.0 / 2).max(1), (alloc_full.1 / 2).max(1));
-        if st.targets.as_ref().map(|t| t.size) != Some(alloc_half) {
-            st.targets = Some(self.make_targets(alloc_half));
+        // (`--sun-footprint`, sun_rule.rs) a full-resolution answer, fixed rays, reach by the scene
+        let sharp = crate::sun_rule::footprint_on();
+        let full = sharp.then_some(alloc_full);
+        let cfg = if sharp && !scene.regional { cfg.for_footprint(scene.config.scene_radius_m, scene.config.drop_radius_m, look.key_sine()) } else { cfg };
+        st.limits = Some((cfg.fade_start_m, cfg.fade_end_m, cfg.reach_m));
+        if st.targets.as_ref().map(|t| (t.size, t.full)) != Some((alloc_half, full)) {
+            st.targets = Some(self.make_targets(alloc_half, full));
             st.made = None;
         }
         let size_full = st.active_size.map_or(alloc_full, |(w, h)| (w.clamp(1, alloc_full.0.max(1)), h.clamp(1, alloc_full.1.max(1))));
@@ -575,6 +612,21 @@ impl RtShadow {
             crate::cache_log::history("shadow_history", st.made.is_some(), u64::from(size.0) * u64::from(size.1));
         }
         let tan_half = (0.5 * (cfg.sun_diameter_deg as f64).to_radians()).tan() as f32;
+        let air = if sharp && crate::sun_rule::interior_daylight()
+            && crate::room_air::on() && look.sky.god_rays_on()
+            && look.in_interior_volume(eye.to_array())
+            && (!crate::lumen_haze::wanted() || crate::lumen_haze::beams::wanted())
+        {
+            // Use the same clear aerosol as the near march. Its sun term is
+            // replaced only on paths that end in the eye's room.
+            let sigma = crate::lumen_haze::extinction()[0];
+            if sigma > 0. {
+                look.sky.traced_room_air(&self.queue);
+            }
+            sigma
+        } else {
+            0.0
+        };
         let u = RtShad {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
@@ -589,6 +641,7 @@ impl RtShadow {
             params: [cfg.origin_m, cfg.origin_per_m, tan_half, cfg.max_frames],
             limits: [cfg.fade_start_m, cfg.fade_end_m, cfg.weight, cfg.debug as f32],
             size: [size.0, size.1, size_full.0, size_full.1],
+            rule: [u32::from(sharp) as f32, crate::sun_rule::SHARP_PX, air, 0.0],
         };
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
         let p = (st.frame % 2) as usize;
@@ -618,6 +671,11 @@ impl RtShadow {
                 pass.set_bind_group(2, b, &[]);
                 pass.dispatch_workgroups(groups.0, groups.1, 1);
             }
+            if let Some(edge) = &t.edge {
+                pass.set_pipeline(&self.edge);
+                pass.set_bind_group(2, &edge.groups[p], &[]);
+                pass.dispatch_workgroups(size_full.0.div_ceil(8), size_full.1.div_ceil(8), 1);
+            }
         }
         if let (Some(sensor), Some(ticket)) = (&self.sun, ticket) {
             sensor.finish(scene, enc, ticket);
@@ -639,7 +697,7 @@ impl RtShadow {
             m.capture(enc, "sun_moments", &v.moments[p]);
             m.capture(enc, "sun_geometry", &v.geometry[p]);
         }
-        let out = (t.out_view.clone(), t.z_view.clone());
+        let out = t.edge.as_ref().map_or_else(|| (t.out_view.clone(), t.z_view.clone()), |e| (e.out.clone(), e.z.clone()));
         st.made = Some(Cam { vp, eye, fwd, hour, prev_half: st.active_size.map(|_| size) });
         st.stats.traced_frames += 1;
         let ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -654,7 +712,10 @@ impl RtShadow {
     }
 
     pub(crate) fn composite_input_for_view<'a>(&self, result: &'a wgpu::TextureView, z: &'a wgpu::TextureView, regional: bool) -> crate::rt_composite::RtResult<'a> {
-        let c = self.config.for_view(regional);
+        let mut c = self.config.for_view(regional);
+        if let Some(limits) = self.state.lock().unwrap().limits {
+            (c.fade_start_m, c.fade_end_m, c.reach_m) = limits;
+        }
         crate::rt_composite::RtResult { result, z, weight: c.weight, fade: (c.fade_start_m, c.fade_end_m), keep: c.reach_m, debug: c.debug }
     }
 
@@ -676,6 +737,102 @@ mod tests {
             src.push('\n');
         }
         src
+    }
+
+    #[test]
+    fn interior_daylight_gpu_shaft_respects_the_lit_path_and_room_boundary() {
+        let mut src = wgsl_functions(&[(crate::wgsl!("rt_shadow.wgsl"), "rs_air")]);
+        // A window lights only the interval [1, 3] metres in a four metre
+        // room. Sum the strata covering one reconstruction kernel.
+        src += r#"
+struct Rs { cam: vec4f, fwd: vec4f, rule: vec4f }
+struct Look { sun: vec3f }
+struct Iv { seal_sky: f32, seal_sun: f32 }
+var<private> look: Look;
+var<private> rs: Rs;
+var<private> shutter: f32;
+fn rt_iv_eval(p: vec3f) -> Iv { return Iv(select(0., 1., p.x >= 0. && p.x < 4.01), shutter); }
+fn rt_solar_transmission() -> f32 { return 1.; }
+fn rt_sun_visibility_primary(p: vec3f, l: vec3f, bias: f32, reach: f32) -> vec3f {
+    return vec3f(select(0., 1., p.x >= 1. && p.x <= 3.), 0., 0.);
+}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let i = 2u * (4u * id.y + id.x);
+    look.sun.y = 1.;
+    rs.rule.z = .001;
+    let n = vec3f(-1., 0., 0.);
+    let sun = vec3f(0., 1., 0.);
+    let c = vec3f(4., 0., 0.);
+    let open = rs_air(c, n, id.xy, sun);
+    let short = rs_air(c * .2, n, id.xy, sun);
+    let outside = rs_air(c * 2., n, id.xy, sun);
+    shutter = 1.;
+    let shut = rs_air(c, n, id.xy, sun);
+    shutter = 0.;
+    rs.cam.x = -1.;
+    let street = rs_air(c, n, id.xy, sun);
+    rs.cam.x = 0.;
+    rs.rule.z = 0.;
+    results[i] = vec4f(open, short, outside, shut);
+    results[i+1u] = vec4f(street, rs_air(c, n, id.xy, sun), 0., 0.);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 4, 4) else { return };
+        assert!(rows.iter().all(|r| r[1..].iter().all(|v| *v == 0.)));
+        assert!((rows.iter().map(|r| r[0]).sum::<f32>() / 16. - 2.).abs() < 1e-5);
+    }
+
+    // Uniform sky and normal-incidence sunlight each supply unit radiance.
+    // Check the transmitted energy, blockers, untagged hits and the room boundary.
+    #[test]
+    fn interior_daylight_gpu_cloth_conserves_energy() {
+        let scene = crate::wgsl!("rt_scene.wgsl");
+        let mut src = wgsl_functions(&[
+            (scene, "rt_basis"), (scene, "rt_cosine"), (scene, "rt_cloth_daylight"),
+        ]);
+        src += r#"
+const LK_PI = 3.14159265;
+struct Camera { sun: vec3f, key_dir: vec4f, key: vec3f }
+struct Iv { seal_sky: f32, seal_sun: f32 }
+struct RtHit { n: vec3f, albedo: vec3f, cloth_ratio: f32 }
+var<private> look: Camera;
+var<private> inside: f32;
+var<private> shutter: bool;
+fn rt_iv_eval(p: vec3f) -> Iv { return Iv(inside, 0.); }
+fn rt_solar_transmission() -> f32 { return 1.; }
+fn rt_blocked(p: vec3f, d: vec3f, lo: f32, hi: f32) -> bool {
+    return shutter || d.z <= 0. || p.z <= 0.;
+}
+fn rt_sun_visible(p: vec3f, d: vec3f, hi: f32) -> f32 {
+    return select(1., 0., rt_blocked(p, d, 0., hi));
+}
+fn rt_sky_radiance(d: vec3f) -> vec3f { return vec3f(1.); }
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let i = 2u * (2u * id.y + id.x);
+    inside = f32(id.x);
+    shutter = id.y == 1u;
+    look.sun.y = 1.;
+    look.key_dir = vec4f(0., 0., 1., 1.);
+    look.key = vec3f(LK_PI);
+    var h = RtHit(vec3f(0., 0., -1.), vec3f(.37, .95, 0.), .20 / .37);
+    results[i] = vec4f(rt_cloth_daylight(h, vec3f(0.), 10.), 0.);
+    h.cloth_ratio = 0.;
+    results[i+1u] = vec4f(rt_cloth_daylight(h, vec3f(0.), 10.), 0.);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 2, 2) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            let mut expected = [0.; 8];
+            if i == 1 {
+                expected[0] = 0.40;
+                expected[1] = 0.10;
+            }
+            assert!(row.iter().zip(expected).all(|(x, y)| (*x - y).abs() < 0.0001), "{i} {row:?}");
+        }
     }
 
     #[test]
@@ -1145,7 +1302,7 @@ fn furnace(@builtin(global_invocation_id) gid: vec3u) {
                         wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
                             .validate(&m)
                             .unwrap_or_else(|e| panic!("rt_contact={rt_contact} rt_refine={rt_refine} interior_pbr={interior_pbr} glass_rt={glass_rt}: {e:?}"));
-                        for ep in ["rs_trace", "rs_temporal", "rs_atrous"] {
+                        for ep in ["rs_trace", "rs_temporal", "rs_atrous", "rs_edge"] {
                             assert!(m.entry_points.iter().any(|e| e.name == ep), "missing entry point {ep}");
                         }
                         // (`--rt-contact`) the contact refinement only with its code compiled in

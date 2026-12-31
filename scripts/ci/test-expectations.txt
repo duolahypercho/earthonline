@@ -138,6 +138,7 @@ needs-gpu  eo-render  test:integration  agents::a_car_casts_a_sun_shadow_and_peo
 needs-gpu  eo-render  test:integration  agents::a_car_in_a_bore_is_lit_by_the_bore_not_the_sun
 needs-gpu  eo-render  test:integration  agents::a_creature_is_skinned_from_its_own_clips_and_culled_in_its_own_tiers
 needs-gpu  eo-render  test:integration  agents::automotive_profile_is_local_to_one_car
+needs-gpu  eo-render  test:integration  agents::fitted_closeup_crowd_respects_the_lens_and_keeps_its_caster
 needs-gpu  eo-render  test:integration  agents::wheel_finish_changes_both_axles_and_only_the_wheel_areas
 needs-gpu  eo-render  test:integration  agents::car_contact_darkens_the_street_at_the_car_alone
 needs-gpu  eo-render  test:integration  agents::car_detail_draws_a_far_body_and_keeps_more_near_cars_whole
@@ -267,10 +268,7 @@ needs-gpu  eo-render  test:integration  micro_shadow::micro_shadow_on_the_gpu_is
 needs-gpu  eo-render  test:integration  occlusion::a_slow_turn_keeps_the_late_list_tight_and_draws_every_box
 needs-gpu  eo-render  test:integration  occlusion::hidden_boxes_are_culled_and_visible_ones_drawn
 needs-gpu  eo-render  test:integration  occlusion::hidden_boxes_are_culled_with_msaa
-needs-gpu  eo-render  test:integration  people_hero::gpu_morph_and_live_skinning_outputs_morphed_positions_and_orthonormal_tangents
-needs-gpu  eo-render  test:integration  people_hero::metal_compiles_people_hero_alongside_heavy_agents_draw_without_abort
-needs-gpu  eo-render  test:integration  people_hero::phase1_gpu_strands_probe_and_portrait_dof_run_cleanly_on_metal
-needs-gpu  eo-render  test:integration  people_hero::phase2_16_heroes_decoupled_hd_layers_and_38_grooms_on_metal
+needs-gpu  eo-render  test:integration  people_hero::hero_skinning_numeric_contract_without_packs
 needs-gpu  eo-render  test:integration  people_hero::zero_cost_bypass_when_hero_features_off
 needs-gpu  eo-render  test:integration  photo_finish::the_photo_pass_is_the_cpu_camera_and_off_is_the_old_pass
 needs-gpu  eo-render  test:integration  posed_page_cull::people_page_lists_require_virtual_shadow_views
@@ -317,10 +315,8 @@ needs-gpu  eo-render  test:integration  shader_features::unified_reflect_and_win
 needs-gpu  eo-render  test:integration  shop_lights_gpu::a_crowded_cluster_keeps_its_street_lamps_and_drops_shops
 needs-gpu  eo-render  test:integration  shop_lights_gpu::an_open_shop_lights_the_sidewalk_in_front_of_its_window
 needs-gpu  eo-render  test:integration  shop_lights_gpu::open_shops_are_gathered_and_closed_ones_by_their_security_light
-needs-gpu  eo-render  test:integration  shop_rooms::every_trade_draws_a_lit_room_with_things_in_it
 needs-gpu  eo-render  test:integration  shop_rooms::mirrors_show_the_room_only_inside_the_exposed_glass
-needs-gpu  eo-render  test:integration  shop_rooms::shop_patrons_by_day_keep_the_people_by_the_hours_alone
-needs-gpu  eo-render  test:integration  shop_rooms::shop_patrons_follow_the_hours_and_leave_the_room_as_before_at_rest
+needs-gpu  eo-render  test:integration  shop_rooms::every_trade_draws_a_lit_room_with_things_in_it
 needs-gpu  eo-render  test:integration  shop_rooms::the_rooms_find_the_same_front_as_the_placement
 needs-gpu  eo-render  test:integration  sky::a_street_lamp_lights_the_ground_at_night_only
 needs-gpu  eo-render  test:integration  sky::a_waterside_lamp_glitters_on_the_sea_and_an_inland_one_does_not

@@ -453,6 +453,7 @@ benches and captures the rows name.
 | Network | `cargo test --release -p eo-net -p eo-server` |
 | Sound | `cargo test --release -p eo-audio` |
 | Renderer, materials, a pass, streaming | `cargo test --release -p eo-render -p eo-app`; `eo-app --bench --check-max`; two matched captures (below) for anything visible |
+| A lamp, an emission, exposure, fog, water, the temporal resolve or an environment picture | `python3 scripts/verify/look-check.py` `night`, `flash` and `dark` on captures of its places ([light rule](Docs/LIGHT-SOURCES.md)) |
 | Anything that can cost frame time | The cost per bench path from `python3 tools/bench_ab.py run` (with and without the change, two rounds; no idle machine needed), and `eo-app --bench --check-max` |
 | A quality tier, or a feature switch a tier sets | `cargo test --release -p eo-app -p eo-ui`; `eo-app --bench --check-max --quality <tier>` for each tier that changes, against that tier's budget (native/README.md, Quality tiers), and for `hyper` also with `--structures --tunnels`; the default (`medium`) must not change |
 | Menus, settings, HUD | `cargo test --release -p eo-ui -p eo-app`; `eo-app --capture-ui <screen>` before and after, looked at; `eo-app --ui-bench` (menus 1.0 ms) |

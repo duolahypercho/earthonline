@@ -311,6 +311,15 @@ pub struct StreetOptions {
     /// curbs, dark running-bond brick bridge sidewalks, 4-corner pale concrete aprons, ADA ramps,
     /// and aligned continental crosswalks. On by default when `underpass_bridge_fix` is on.
     pub fillmore_geary_detail: bool,
+    /// (`--ground-banks` / `--no-ground-banks`) Where the street ground sheet's open edge stands
+    /// above what is drawn beside it (the eye sees under the sheet), close it with a bank of the
+    /// same ground down to the paving or the terrain below. Off by default.
+    pub ground_banks: bool,
+}
+
+/// The words every parser takes for [`StreetOptions::ground_banks`].
+pub fn accepts(s: &str) -> bool {
+    s == "--ground-banks" || s == "--no-ground-banks"
 }
 
 /// `--urban-curb-edges` for every street world this process builds (as `set_tapers`).
@@ -854,6 +863,10 @@ impl StreetOptions {
                 options.real_switchbacks = true;
             } else if arg == "--no-real-switchbacks" {
                 options.real_switchbacks = false;
+            } else if arg == "--ground-banks" {
+                options.ground_banks = true;
+            } else if arg == "--no-ground-banks" {
+                options.ground_banks = false;
             } else if arg == "--underpass-bridge-fix" {
                 options.underpass_bridge_fix = true;
             } else if arg == "--no-underpass-bridge-fix" {
@@ -1017,6 +1030,7 @@ impl StreetOptions {
             urban_curb_edges: urban_curb_edges(),
             underpass_bridge_fix: true,
             fillmore_geary_detail: true,
+            ground_banks: false,
         };
         if gutter_pan() { built.with_gutter_pan() } else { Ok(built) }
     }
@@ -1080,6 +1094,7 @@ impl StreetOptions {
             (self.real_switchbacks && !self.streetscape, "real-switchbacks-v1"),
             (self.urban_curb_edges, "urban-curb-edges-v1"),
             (!self.fillmore_geary_detail, "no-fillmore-geary-detail-v1"),
+            (self.ground_banks, "ground-banks-v2"),
         ] {
             if on {
                 tag.push_str(if tag.is_empty() { "street:" } else { ":" });

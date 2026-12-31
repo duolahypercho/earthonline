@@ -630,14 +630,14 @@ pub(crate) fn apply_feature_overrides_with(
 fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
     // A saved graphics tier selects neither the startup map nor its actors.
     let npc = a.npc;
-    let player_dna = a.player_dna.take();
-    let crowd = a.metahuman_actor.take();
+    let actor = a.metahuman_actor.take();
+    let crowd = a.metahuman_crowd.take();
     let fit = a.metahuman_fit.take();
     let interiors = (a.look.interior_volumes, a.look.station_patina, a.look.station_gi);
     sw.apply(a);
     a.npc = npc;
-    a.player_dna = player_dna;
-    a.metahuman_actor = crowd;
+    a.metahuman_actor = actor;
+    a.metahuman_crowd = crowd;
     a.metahuman_fit = fit;
     (a.look.interior_volumes, a.look.station_patina, a.look.station_gi) = interiors;
 }
@@ -749,6 +749,7 @@ pub(crate) fn apply_live_settings(
                 a.look.sky.volumetric_clouds = saved_sky.volumetric_clouds;
                 a.look.sky.weather_fx = saved_sky.weather_fx;
                 a.look.sky.cloud_sculpt = saved_sky.cloud_sculpt;
+                a.look.sky.cloud_lab = saved_sky.cloud_lab;
                 a.look.sky.spectral_sky = saved_sky.spectral_sky;
                 a.look.sky.cine_camera = saved_sky.cine_camera;
                 a.look.sky.cam_bits = saved_sky.cam_bits;
@@ -829,6 +830,10 @@ pub(crate) fn apply_live_settings(
 /// Whether the `--ui` parser takes `name` (no stored settings read): `--switch-census`.
 pub(crate) fn census_parse(name: &str) -> Result<()> {
     Flags::parse_with(&["--ui".to_string(), name.to_string()], None).map(|_| ())
+}
+
+pub(crate) fn census_start(raw: &[String]) -> Result<Args> {
+    Flags::parse_with(raw, Some(&Default::default())).map(|flags| flags.args)
 }
 
 impl Flags {
@@ -1000,6 +1005,8 @@ impl Flags {
                 "--no-cloud-fringe" => args.look.sky.cloud_fringe = false,
                 "--cloud-sculpt" => args.look.sky.cloud_sculpt = true,
                 "--no-cloud-sculpt" => args.look.sky.cloud_sculpt = false,
+                "--cloud-lab" => args.look.sky.cloud_lab = true,
+                "--no-cloud-lab" => args.look.sky.cloud_lab = false,
                 "--spectral-sky" => args.look.sky.spectral_sky = true,
                 "--no-spectral-sky" => args.look.sky.spectral_sky = false,
                 "--photo-tonemap" => args.look.photo_tonemap = true,
@@ -1056,7 +1063,6 @@ impl Flags {
                 "--traffic-emergencies" | "--no-traffic-emergencies" => crate::agents::set_traffic_emergencies(s == "--traffic-emergencies"),
                 "--structure-weather" | "--no-structure-weather" => args.look.structure_weather = s == "--structure-weather",
                 "--car-signals" | "--no-car-signals" => args.look.car_signals = s == "--car-signals",
-                "--shop-patrons" | "--no-shop-patrons" => args.look.shop_patrons = s == "--shop-patrons",
                 "--grade-retune" | "--no-grade-retune" => args.look.grade_retune = s == "--grade-retune",
                 "--injury-fx" | "--no-injury-fx" => {
                     let on = s == "--injury-fx";
@@ -1157,7 +1163,45 @@ impl Flags {
                 s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
                 s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
                 s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
+                s if eo_render::surface_wear::accepts(s) => {} // read by eo-render (surface_wear.rs)
+                s if crate::agents::life_switch(s) => {} // `--people-loose`, `--car-street-mix` (agents.rs)
+                s if eo_agents::people_variety::accepts(s) => {} // read by eo-agents (people_variety.rs)
+                s if eo_render::plate_blur::accepts(s) => {} // read by eo-render (plate_blur.rs)
+                s if eo_render::animal_coats::accepts(s) => {} // read by eo-render (animal_coats.rs)
+                s if eo_render::people_surface::accepts(s) => {} // read by eo-render (people_surface.rs)
+                s if eo_agents::alive::accepts(s) => {} // read by eo-agents (alive.rs)
+                s if eo_agents::unique::accepts(s) => {} // read by eo-agents (unique.rs)
+                s if eo_player::train_cab::accepts(s) => {} // read by eo-player (train_cab.rs)
+                s if eo_agents::props::umbrella_hold_accepts(s) => {} // read by eo-agents (props.rs)
+                s if eo_render::far_cars::accepts(s) => {} // read by eo-render (far_cars.rs)
                 s if eo_render::model_lods::accepts(s) => {} // read by eo-render (model_lods.rs)
+                s if eo_render::lens_detail::accepts(s) => {} // read by eo-render (lens_detail.rs)
+                s if eo_render::still_water::accepts(s) || eo_render::lit_rain::accepts(s) || eo_render::long_reflections::accepts(s) || eo_render::true_streaks::accepts(s) || eo_render::rain_beads::accepts(s) || eo_render::bay_water::accepts(s) || eo_render::water_line::accepts(s) || eo_render::surf::accepts(s) => {} // read by eo-render (the water's switches)
+                s if eo_render::crown_gaps::accepts(s) => {} // read by eo-render (crown_gaps.rs)
+                s if eo_render::crown_form::accepts(s) => {} // read by eo-render (crown_form.rs)
+                s if eo_render::crown_rim::accepts(s) => {} // read by eo-render (crown_rim.rs)
+                s if eo_render::leaf_size::accepts(s) => {} // read by eo-render (leaf_size.rs)
+                s if eo_render::leaf_glow::accepts(s) => {} // read by eo-render (leaf_glow.rs)
+                s if eo_render::lawn_patches::accepts(s) => {} // read by eo-render (lawn_patches.rs)
+                s if eo_render::lamp_leaves::accepts(s) => {} // read by eo-render (lamp_leaves.rs)
+                s if eo_render::twig_groups::accepts(s) => {} // read by eo-render (twig_groups.rs)
+                s if eo_render::wild_slopes::accepts(s) => {} // read by eo-render (wild_slopes.rs)
+                s if eo_render::tree_individual::accepts(s) => {} // read by eo-render (tree_individual.rs) and props/surveyed.rs
+                s if eo_render::crown_shade::accepts(s) => {} // read by eo-render (crown_shade.rs)
+                s if eo_render::bluff_relief::accepts(s) => {} // read by eo-render (bluff_relief.rs)
+                s if eo_landmarks::headland::bluffs_accepts(s) => {} // read by eo-landmarks (headland.rs)
+                s if eo_render::park_soil_tone::accepts(s) => {} // read by eo-render (park_soil_tone.rs)
+                s if crate::props::tree_stature_accepts(s) => {} // read by eo-app (props/surveyed.rs)
+                s if eo_render::scattered_undersides::accepts(s) => {} // read by eo-render (scattered_undersides.rs)
+                s if eo_render::motion_blur::accepts(s) => {} // read by eo-render (motion_blur.rs)
+                s if eo_render::far_wear::accepts(s) => {} // read by eo-render (far_wear.rs)
+                s if eo_render::edge_history::accepts(s) => {} // read by eo-render (edge_history.rs)
+                s if eo_render::history_sharp::accepts(s) => {} // read by eo-render (history_sharp.rs)
+                s if eo_render::light_list::accepts(s) => {} // read by eo-render (light_list.rs)
+                s if eo_render::true_sources::accepts(s) => {} // read by eo-render (true_sources.rs)
+                s if eo_render::landmarks::accepts_flood(s) => {} // read by eo-render (landmarks.rs)
+                s if eo_render::lamp_air::accepts(s) => {} // read by eo-render (lamp_air.rs)
+                s if eo_render::cloud_form::accepts(s) => {} // read by eo-render (cloud_form.rs)
                 s if eo_render::glass_runs::accepts(s) => {} // read by eo-render (glass_runs.rs)
                 s if eo_render::light_by_cause::accepts(s) => {} // read by eo-render (light_by_cause.rs)
                 s if eo_render::bounce_by_ray::accepts(s) => {} // read by eo-render (bounce_by_ray.rs)
@@ -1168,11 +1212,15 @@ impl Flags {
                 s if eo_render::own_detail::accepts(s) => {} // read by eo-render (own_detail.rs)
                 s if eo_render::probe_handover::accepts(s) => {} // read by eo-render (probe_handover.rs)
                 s if eo_render::thin_edges::accepts(s) => {} // read by eo-render (thin_edges.rs)
+                s if eo_render::plain_stucco::accepts(s) => {} // read by eo-render (plain_stucco.rs)
                 s if eo_render::fence_boards::accepts(s) => {} // read by eo-render (fence_boards.rs)
                 s if eo_render::one_exposure_meter::accepts(s) => {} // read by eo-render (one_exposure_meter.rs)
                 s if eo_render::trim_on_masonry::accepts(s) => {} // read by eo-render (trim_on_masonry.rs)
                 s if eo_render::foot_dirt::accepts(s) => {} // read by eo-render (foot_dirt.rs)
                 s if eo_render::sill_runs::accepts(s) => {} // read by eo-render (sill_runs.rs)
+                s if eo_street::options::accepts(s) => {} // read by eo-street (options.rs)
+                s if eo_landmarks::headland::accepts(s) => {} // read by eo-landmarks (headland.rs)
+                s if eo_props::bed_variety::accepts(s) => {} // read by eo-props (bed_variety.rs)
                 s if eo_render::front_yard::PLAIN_SWITCHES.contains(&s) => {} // read by eo-render (front_yard.rs)
                 s if eo_render::front_fit::SWITCHES.contains(&s) => {} // read by eo-render (front_fit.rs)
                 s if eo_render::indoor_finish::accepts(s) => {} // read by eo-render (indoor_finish.rs)
@@ -1180,6 +1228,7 @@ impl Flags {
                 s if eo_render::frontage_walk_tone::accepts(s) => {} // read by eo-render (frontage_walk_tone.rs)
                 s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
                 s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
+                s if eo_render::natural_sky::accepts(s) => {} // read by eo-render (natural_sky.rs)
                 s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
                 s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
                 s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)
@@ -1187,10 +1236,33 @@ impl Flags {
                 s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
                 s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
                 s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
+                s if eo_render::bounce_by_ray::ROOM_SWITCHES.contains(&s) || eo_render::agx::SWITCHES.contains(&s) || eo_render::temporal_stability::accepts(s) || eo_render::sun_rule::accepts(s) => {} // read by eo-render (sun_rule.rs)
                 s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
                 s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
                 s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
                 s if eo_render::rooms_reflect_rooms::accepts(s) => {} // read by eo-render (rooms_reflect_rooms.rs)
+                s if eo_render::rooms_traced_light::accepts(s) => {} // read by eo-render (rooms_traced_light.rs)
+                s if eo_render::room_bounce_mean::accepts(s) => {} // read by eo-render (room_bounce_mean.rs)
+                s if eo_render::room_light_frames::accepts(s) => {} // read by eo-render (room_light_frames.rs)
+                s if eo_render::room_light_frames::STILL_SWITCHES.contains(&s) => {} // read by eo-render (room_light_frames.rs)
+                s if eo_render::room_base::accepts(s) => {} // read by eo-render (room_base.rs)
+                s if eo_render::room_smooth::accepts(s) => {} // read by eo-render (room_smooth.rs)
+                s if eo_render::room_edge_light::accepts(s) => {} // read by eo-render (room_edge_light.rs)
+                s if eo_render::room_lamp_limit::accepts(s) => {} // read by eo-render (room_lamp_limit.rs)
+                s if eo_render::room_lamp_body::accepts(s) => {} // read by eo-render (room_lamp_body.rs)
+                s if eo_render::room_cell_blend::accepts(s) => {} // read by eo-render (room_cell_blend.rs)
+                s if eo_render::room_cell_memory::accepts(s) => {} // read by eo-render (room_cell_memory.rs)
+                s if eo_render::room_sun_patch::accepts(s) => {} // read by eo-render (room_sun_patch.rs)
+                s if eo_render::ray_true_albedo::accepts(s) => {} // read by eo-render (ray_true_albedo.rs)
+                s if eo_render::bulb_light::accepts(s) => {} // read by eo-render (bulb_light.rs)
+                s if eo_render::room_contact_shade::accepts(s) => {} // read by eo-render (room_contact_shade.rs)
+                s if eo_render::thin_cloth::accepts(s) => {} // read by eo-render (thin_cloth.rs)
+                s if eo_render::room_shared_weights::accepts(s) => {} // read by eo-render (room_shared_weights.rs)
+                s if eo_render::room_window_rays::accepts(s) => {} // read by eo-render (room_window_rays.rs)
+                s if eo_render::indoor_meter::REACH_SWITCHES.contains(&s) => {} // read by eo-render (indoor_meter.rs)
+                s if eo_render::coat_ledger::accepts(s) => {} // read by eo-render (coat_ledger.rs)
+                s if eo_render::ray_turf::accepts(s) => {} // read by eo-render (ray_turf.rs)
+                s if eo_render::room_air::accepts(s) => {} // read by eo-render (room_air.rs)
                 s if eo_render::city_bins::old_light::accepts(s) => {} // read by eo-render (city_bins/old_light.rs)
                 s if eo_render::city_bins::surfaces::accepts(s) => {} // read by eo-render (city_bins/surfaces.rs)
                 s if eo_render::hex_skip::accepts(s) => {} // read by eo-render (hex_skip.rs)
@@ -1504,8 +1576,7 @@ fn default_args() -> Args {
         vehicle_occupants: false,
         bicycle: false,
         vehicle_entry: false,
-        rocketbox: true, // people
-        rocketbox_motions: true,
+        people_motions: true,
         sf_patrol_sedan: false,
         fleet_v4: false, // `--fleet-v4`
         studio_cars: false,
@@ -1513,7 +1584,6 @@ fn default_args() -> Args {
         sf_city_bus: false,
         walk_in_vehicles: false,
         lounge_motions: true, // `--no-lounge` turns off
-        test_character: None,
         props: true, // props
         props2: Default::default(),
         boat_interiors: false,
@@ -1536,7 +1606,7 @@ fn default_args() -> Args {
         animal_sounds: true,
         metahuman_actor: None,
         metahuman_fit: None,
-        player_dna: None,
+        metahuman_crowd: None,
         supermarket: false,
         gas_station: false, // `--gas-station`
         aged_signs: true, // `--aged-signs` / `--no-aged-signs`
@@ -1548,6 +1618,7 @@ fn default_args() -> Args {
 
 pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     let flags = flags?;
+    eo_agents::motion::set_enabled(flags.args.people_motions);
     flags.args.lighting_launch.apply_auxiliary(&flags.raw, &flags.args.look);
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
     eo_render::optics_pbr::set_from_args(&flags.raw);
@@ -1914,15 +1985,15 @@ fn demo_hud(player: [f32; 2], heading: f32) -> HudState {
     }
 }
 
-struct Offscreen {
-    color: wgpu::Texture,
+pub(crate) struct Offscreen {
+    pub(crate) color: wgpu::Texture,
     scene: wgpu::TextureView,
     /// SDR blends over stored sRGB values. HDR blends in linear light.
-    ui: wgpu::TextureView,
-    ui_format: wgpu::TextureFormat,
+    pub(crate) ui: wgpu::TextureView,
+    pub(crate) ui_format: wgpu::TextureFormat,
 }
 
-fn offscreen(ctx: &GpuContext, w: u32, h: u32, hdr: bool) -> Offscreen {
+pub(crate) fn offscreen(ctx: &GpuContext, w: u32, h: u32, hdr: bool) -> Offscreen {
     let format = crate::display::capture_format(hdr);
     let ui_format = format.remove_srgb_suffix();
     let color = ctx.device.create_texture(&wgpu::TextureDescriptor {
@@ -2165,7 +2236,7 @@ fn gpu() -> Result<GpuContext> {
     GpuContext::new(GpuContext::create_instance(&opts), None, opts)
 }
 
-fn make_ui(ctx: &GpuContext, city: &eo_data::City, land: Option<&eo_data::LandCover>, paths: &eo_data::DataPaths, settings: Option<PathBuf>, tunnels: bool) -> Ui {
+pub(crate) fn make_ui(ctx: &GpuContext, city: &eo_data::City, land: Option<&eo_data::LandCover>, paths: &eo_data::DataPaths, settings: Option<PathBuf>, tunnels: bool) -> Ui {
     let t = Instant::now();
     let pois = crate::map_pois::build(paths, city);
     let ui = Ui::new(&ctx.device, &ctx.queue, Some(&paths.repo_root), settings, Some(eo_ui::MapInputs { city, land, tunnels, pois: Some(&pois), backdrop_centre: crate::bench::spawn() }));
@@ -2452,20 +2523,16 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     ui.hud.health = 0.82;
                     ui.hud.armour = 0.65;
                     ui.hud.wanted = 2;
-                    ui.hud.prompt = Some(if eo_data::drive_next::on("interaction-hints") {
+                    ui.hud.prompt = Some((ui.settings.player.interaction_key().into(), "Enter".into()));
+                    if eo_data::drive_next::on("interaction-hints") {
                         ui.hud.interaction.anchor = Some([0.45, 0.56]);
                         ui.hud.interaction.dots.push([0.68, 0.48]);
-                        ("F".into(), "Enter".into())
-                    } else if args.game.context_hud {
-                        ("F".into(), "Enter car".into())
-                    } else {
-                        ("E".into(), "Enter vehicle".into())
-                    });
+                    }
                     cam_kind = Some("street");
                 } else if name == "hud-clipper" {
                     ui.hud.mode = HudMode::OnFoot;
                     ui.hud.clipper_badge = Some("CLIPPER  $17.60".into());
-                    ui.hud.prompt = Some(("E".into(), "Use Clipper Ticket Machine".into()));
+                    ui.hud.prompt = Some((ui.settings.player.interaction_key().into(), "Use Clipper Ticket Machine".into()));
                     cam_kind = Some("street");
                 } else if name == "hud-devlogs" {
                     ui.hud.mode = HudMode::OnFoot;
@@ -3739,6 +3806,22 @@ mod tests {
     }
 
     #[test]
+    fn metahuman_crowd_survives_saved_play_settings() {
+        let mut saved = Settings::default();
+        saved.apply_feature_preset("maxCinematic");
+        let raw = line(&["--play", "--resident-seed", "17", "--metahuman-crowd", "local",
+                        "--metahuman-actor", "cast", "--metahuman-fit", "fit"]);
+        let mut play = crate::play::parse_play_for_test(&raw).unwrap();
+        let original = play.clone();
+        apply_play_settings(&saved, &raw, &mut play);
+        assert_eq!(play.quality, Quality::Hyper);
+        assert_eq!(play.metahuman_crowd, Some(crate::quality::ActorSource::Directory("local".into())));
+        assert_eq!(play.metahuman_actor, original.metahuman_actor);
+        assert_eq!(play.metahuman_fit, original.metahuman_fit);
+        assert_eq!(play.npc, original.npc);
+    }
+
+    #[test]
     fn metahuman_actor_survives_saved_play_settings() {
         let mut saved = Settings::default();
         saved.apply_feature_preset("maxCinematic");
@@ -3754,7 +3837,7 @@ mod tests {
             assert_eq!(play.quality, Quality::Hyper);
             assert_eq!(play.npc, initial);
             assert_eq!(play.metahuman_actor, enabled.then(|| crate::quality::ActorSource::Directory("cast".into())));
-            assert_eq!(play.npc.human_generator, None);
+            assert_eq!(play.npc.resident_seed, 42);
         }
     }
 
@@ -3790,14 +3873,6 @@ mod tests {
         // these forms leave the process-wide switches at their default for the other tests
         let base = args(&["--ui"], None);
         assert!(same(&args(&["--ui", "--no-stucco-variety", "--no-wall-palette-v2", "--stucco-storey-heights", "--real-doors", "--front-walk-floor", "--row-front-floor", "--front-yards"], None), &base));
-    }
-
-    /// (`--shop-patrons`) the `--ui` line takes it and its `--no-` form; off by default.
-    #[test]
-    fn the_ui_line_takes_the_shop_patrons() {
-        assert!(!args(&["--ui"], None).look.shop_patrons);
-        assert!(args(&["--ui", "--shop-patrons"], None).look.shop_patrons);
-        assert!(!args(&["--ui", "--shop-patrons", "--no-shop-patrons"], None).look.shop_patrons);
     }
 
     /// (`--grade-retune`) the `--ui` line takes it and its `--no-` form; off by default.

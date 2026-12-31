@@ -130,6 +130,161 @@ struct WHulls {
 };
 @group(0) @binding(30) var<uniform> w_hulls: WHulls;
 
+// (`--long-reflections`) the lamps that reflect here, by wedge of azimuth
+// about the eye (water_columns.rs): 0..W_WEDGES are the wedges' heads (pos.y
+// the count, pos.z how many of them are sums), then W_SLOTS records a wedge.
+struct WLampRec {
+    pos: vec3<f32>,
+    candela: f32,
+    color: vec3<f32>,
+    pad: f32,
+};
+@group(0) @binding(25) var<storage, read> w_lamps: array<WLampRec>;
+const W_WEDGES: u32 = 1024u;
+const W_SLOTS: u32 = 19u;
+
+// Smith's Lambda for a ray `c` (cosine from the vertical) over a sea of whole
+// mean square slope `mss` (Walter et al. 2007's fit; water_columns.rs `smith_lambda`)
+fn w_lamp_lambda(c: f32, mss: f32) -> f32 {
+    let x = clamp(c, 1e-4, 1.0);
+    let a = x / sqrt(max(mss * (1.0 - x * x), 1e-12));
+    if (a >= 1.6) {
+        return 0.0;
+    }
+    return (1.0 - 1.259 * a + 0.396 * a * a) / (3.535 * a + 2.181 * a * a);
+}
+
+// the slope variance along and across the sight line for a lamp: the
+// unresolved waves', and across as much more as the pixel's own footprint
+// spans (three pixels of `pix` rad, so a lamp draws no needle); the light
+// over the sea is the same (water_columns.rs `lamp_var`)
+fn w_lamp_var(var_u: f32, up: f32, short: f32, pix: f32) -> vec2<f32> {
+    let least = 3.0 * pix / max(up * short, 1e-6);
+    return vec2<f32>(var_u, var_u + min(least * least, 0.25));
+}
+
+// One lamp in the sea (Cox and Munk 1954): the radiance toward the eye of the
+// facets at `p` that turn it there. The slope those need, s_h, is met by the
+// drawn wave's slope `s_d` and the slopes the pixel does not resolve
+// (variance `var_u` an axis). `to_l` runs from `p` to the lamp; `ci` is its
+// colour x candela. (water_columns.rs `glint`)
+fn w_lamp_glint(v: vec3<f32>, nv: f32, s_d: vec2<f32>, va: vec2<f32>, axis: vec2<f32>, mss: f32, to_l: vec3<f32>, ci: vec3<f32>) -> vec3<f32> {
+    let d2 = max(dot(to_l, to_l), 1.0);
+    let h = normalize(v + to_l * inverseSqrt(d2));
+    let hy = max(h.y, 0.05);
+    let e = -h.xz / hy - s_d;
+    let ea = dot(e, axis);
+    let ec = e.y * axis.x - e.x * axis.y;
+    let prob = exp(-0.5 * (ea * ea / va.x + ec * ec / va.y)) / (6.2831853 * sqrt(va.x * va.y));
+    let f = 0.02 + 0.98 * pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
+    // masked and shadowed by the waves: without it a grazing view grows without limit
+    let g2 = 1.0 / (1.0 + w_lamp_lambda(v.y, mss) + w_lamp_lambda(to_l.y * inverseSqrt(d2), mss));
+    return ci * (f * prob * g2 / (4.0 * hy * hy * hy * hy * nv * d2));
+}
+
+fn w_erf(x: f32) -> f32 {
+    let y = x * x;
+    return sign(x) * sqrt(1.0 - exp(-y * (1.2732395 + 0.147 * y) / (1.0 + 0.147 * y)));
+}
+
+// the summed records of wedge `j`: their lamps stand evenly over its width and
+// evenly over a range of distance (pos at the middle, pad -(1 + half the
+// range)). Over the bearings the across slope integrates out; along, the
+// needed slope tan((th_l - th_v) / 2) runs with the distance, and
+// dd / |to|^2 = d th_l / h, so the range's light is the Gaussian's share between
+// the slopes its two ends need: no lamp stands at any one place
+// (water_columns.rs `sum_light`)
+fn w_lamp_sums(j: u32, p: vec3<f32>, bearing: vec2<f32>, v: vec3<f32>, nv: f32, s_d: vec2<f32>, var_u: f32, mss: f32) -> vec3<f32> {
+    let head = w_lamps[j];
+    let count = u32(head.pos.y + 0.5);
+    let x = length(p.xz - wu.cam.xz);
+    let th_v = atan2(wu.cam.y - p.y, x);
+    let s_a = dot(s_d, bearing);
+    var sum = vec3<f32>(0.0);
+    for (var k = count - min(u32(head.pos.z + 0.5), count); k < count; k = k + 1u) {
+        let l = w_lamps[W_WEDGES + j * W_SLOTS + k];
+        let mid = length(l.pos.xz - wu.cam.xz);
+        let half = max(-l.pad - 1.0, 0.01 * mid);
+        let lo = max(mid - half, x + 1.0);
+        let hi = mid + half;
+        if (hi <= lo) {
+            continue;
+        }
+        let up_h = max(l.pos.y - p.y, 0.5);
+        let near = lo;
+        let far = hi;
+        let e_near = tan(0.5 * (atan2(up_h, near - x) - th_v)) - s_a;
+        let e_far = tan(0.5 * (atan2(up_h, far - x) - th_v)) - s_a;
+        let z = 1.0 / sqrt(2.0 * var_u);
+        let share = 0.5 * (w_erf(e_near * z) - w_erf(e_far * z));
+        if (share <= 1e-6) {
+            continue;
+        }
+        // the rest of the rule at the range's own mean slope under that Gaussian
+        let za = (e_near - s_a) * z;
+        let zb = (e_far - s_a) * z;
+        let mean = s_a + (exp(-zb * zb) - exp(-za * za)) * sqrt(var_u) / (2.5066 * share);
+        let th = th_v + 2.0 * atan(mean);
+        var d = far;
+        if (th > 0.0) {
+            d = clamp(x + up_h / tan(th), near, far);
+        }
+        let at = wu.cam.xz + bearing * d;
+        let to_l = vec3<f32>(at.x, l.pos.y, at.y) - p;
+        let l_dir = normalize(to_l);
+        let h = normalize(v + l_dir);
+        let hy = max(h.y, 0.05);
+        let f = 0.02 + 0.98 * pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
+        let g2 = 1.0 / (1.0 + w_lamp_lambda(v.y, mss) + w_lamp_lambda(l_dir.y, mss));
+        let e = tan(0.5 * (atan2(up_h, d - x) - th_v));
+        let dist = 2.0 * share / (up_h * (1.0 + e * e));
+        let across = (v.y + l_dir.y) * max(d - x, 0.0) / d;
+        sum += l.color * (l.candela * f * g2 * dist * across / (4.0 * hy * hy * hy * hy * nv * (2.0 * half) * (6.2831853 / f32(W_WEDGES))));
+    }
+    return sum;
+}
+
+// every lamp's light in the water at `p` with the drawn normal `n`; `m2` the
+// mean square slope the pixel does not resolve
+fn w_lamp_light(p: vec3<f32>, n: vec3<f32>, m2: f32, mss: f32) -> vec3<f32> {
+    let gain = skyu.bloom_w2.z * skyu.night.x * skyu.more.y * (1.0 - look.sources.x);
+    let rel = p.xz - wu.cam.xz;
+    let dist = length(rel);
+    if (!(gain > 0.0) || wu.cam.y - wu.grid.z < 0.3 || dist < 1.0) {
+        return vec3<f32>(0.0);
+    }
+    let v = normalize(wu.cam.xyz - p);
+    let var_u = max(0.5 * m2, 1e-4);
+    // the facets' share is per area of the mean sea (Cox and Munk): what the
+    // waves hide at a grazing view is the masking's (`w_lamp_lambda`)
+    let nv = max(v.y, 1e-4);
+    let s_d = -n.xz / max(n.y, 0.2);
+    let turns = fract(atan2(rel.y, rel.x) / 6.2831853 + 1.0) * f32(W_WEDGES);
+    let wedge = u32(turns) % W_WEDGES;
+    let count = min(u32(w_lamps[wedge].pos.y + 0.5), W_SLOTS);
+    var sum = vec3<f32>(0.0);
+    for (var k = 0u; k < count; k = k + 1u) {
+        let l = w_lamps[W_WEDGES + wedge * W_SLOTS + k];
+        if (l.pad < 0.0) {
+            continue;
+        }
+        // (faded out inside the angle it is listed over, so no wedge cuts it)
+        let to = l.pos.xz - wu.cam.xz;
+        let off = abs(atan2(rel.x * to.y - rel.y * to.x, dot(rel, to)));
+        if (off >= l.pad) {
+            continue;
+        }
+        let to_l = l.pos - p;
+        let va = w_lamp_var(var_u, v.y + normalize(to_l).y, length(to_l.xz) / max(length(to), 1.0), 2.0 * skyu.cluster.z * skyu.res.w);
+        sum += w_lamp_glint(v, nv, s_d, va, rel / dist, mss, to_l, l.color * l.candela) * (1.0 - wg_smooth(0.7 * l.pad, l.pad, off));
+    }
+    let f = clamp(turns - f32(wedge) - 0.5, -0.5, 0.5);
+    let next = (wedge + select(W_WEDGES - 1u, 1u, f > 0.0)) % W_WEDGES;
+    let bearing = rel / dist;
+    sum += mix(w_lamp_sums(wedge, p, bearing, v, nv, s_d, var_u, mss), w_lamp_sums(next, p, bearing, v, nv, s_d, var_u, mss), abs(f));
+    return sum * gain;
+}
+
 // (dry hulls) the waterline's half-beam of hull k at body z (between its stations; none past its ends)
 fn w_hull_beam(k: u32, z: f32) -> f32 {
     let e = w_hulls.h[k].ends;
@@ -170,6 +325,9 @@ fn w_hemi_oct_encode(d: vec3<f32>) -> vec2<f32> {
     return vec2<f32>(p.x + p.y, p.x - p.y) * 0.5 + 0.5;
 }
 
+// the reflected ray's height (sine) over which the cloud dome comes in
+const W_DOME_UP: vec2<f32> = vec2<f32>(0.15, 0.35);
+
 /// Composites the hemispherical off-screen cloud & marine-horizon reflection dome onto `base_dome`
 /// when `--volumetric-clouds` is active (`--no-volumetric-clouds` returns `base_dome` untouched).
 fn w_vc_cloud_dome(d: vec3<f32>, base_dome: vec3<f32>) -> vec3<f32> {
@@ -178,11 +336,20 @@ fn w_vc_cloud_dome(d: vec3<f32>, base_dome: vec3<f32>) -> vec3<f32> {
     if (!sky_vol_clouds_on(skyu.cirrus) || (!has_clouds && !has_marine) || skyu.taa.y < 0.5) {
         return base_dome;
     }
+    // (`--wave-reflections`) Low in the mirror the dome laid a warm light no
+    // drawn cloud had, on one side of a straight vertical line across the sea
+    // (s32, s41; with the dome off the line is gone). Cause inside the dome's
+    // drawing not found; far clouds that low are lost in the haze, so there the
+    // mirror keeps the sky. Fades in from 9 to 20 degrees up.
+    let up = select(1.0, wg_smooth(W_DOME_UP.x, W_DOME_UP.y, d.y), W_WAVE_REFL);
+    if (up <= 0.0) {
+        return base_dome;
+    }
     let cr = textureSampleLevel(w_cloud_refl, w_clamp, w_hemi_oct_encode(d), 0.0);
     var comp = base_dome * (1.0 - clamp(cr.a, 0.0, 1.0)) + max(cr.rgb, vec3<f32>(0.0));
     // Soft ceiling matching `w_drawn_sky` so direct sun-rim cloud peaks never blow out water reflections.
     comp = comp * min(1.0, (lk_luma(base_dome) * 3.0 + 1e-4) / max(lk_luma(comp), 1e-6));
-    return comp;
+    return mix(base_dome, comp, up);
 }
 // sf:UNIFIED_REFLECT_ALL+
 /// (`--unified-reflect`) 4-step heightfield skyline silhouette reflection for water surfaces,
@@ -412,9 +579,24 @@ fn w_atmo_dome(d: vec3<f32>) -> vec3<f32> {
     }
     // (the graded dome only where the slice still blends it in: under a deck, at dusk)
     if (skyu.atmo2.y >= 0.999) {
-        return at;
+        return w_sky_grade(at, d.y);
     }
-    return mix(lk_sky_dome(d), at, skyu.atmo2.y);
+    return w_sky_grade(mix(lk_sky_dome(d), at, skyu.atmo2.y), d.y);
+}
+
+// The sky the water mirrors off the screen takes the drawn sky's grade: without
+// it the blue hour's bay mirrored the tables' raw primary blue (b/y 2.6 where the
+// sky over it stood at 1.6), with a step where the screen's own sky took over.
+fn w_sky_grade(c: vec3<f32>, up: f32) -> vec3<f32> {
+    return sky_twilight_colour(c, up, skyu.natural.w, skyu.atmo.y, skyu.fog2.z, skyu.fog2.w);
+}
+
+// (`--natural-twilight`) The mirror as a whole takes the drawn sky's low-sun
+// colour, whichever lookup it came from (the sky, a probe, a cloud or skyline
+// texture): the dusk bay mirrored blue-primary light (b/y 5) no sky over it
+// stood at. Warm and white light is under the grade's threshold and unchanged.
+fn w_mirror_grade(c: vec3<f32>) -> vec3<f32> {
+    return sky_twilight_colour(c, 1.0, skyu.natural.w, skyu.atmo.y, 0.0, 0.0);
 }
 
 @group(1) @binding(0) var<uniform> look: Look;
@@ -1233,6 +1415,9 @@ fn w_scene_uv(uv: vec2<f32>) -> vec2<f32> {
 // outer half texel still has a bilinear neighbour across the edge, and
 // the short mirror smear can extend farther. Keep the old sampler on
 // rollback. Only the image uses the clamp, never the periodic sky maps.
+// (`--far-shore-lights`) the sea's facet tilt along the view, one sigma (rad)
+const W_STREAK_SIGMA: f32 = 0.12;
+
 fn w_mirror_history(uv: vec2f) -> vec3f {
     if (W_REPROJECT) {
         return textureSampleLevel(sky_prev, w_clamp, uv, 0.0).rgb;
@@ -1336,7 +1521,22 @@ fn fs_far_mirror(r: vec3<f32>, dome: vec3<f32>) -> vec3<f32> {
     if (dz <= 0.0 || dz >= 1e-12) {
         return dome;
     }
-    return mix(dome, w_mirror_history(uv), 0.65);
+    return mix(dome, w_far_land(uv, dome), 0.65);
+}
+
+// (`--far-shore-lights`) the far land in the mirror at night: a facet tilted
+// below the mirror samples the horizon row, where the far shore's lamps stand,
+// and each screen column repeated its lamp down the whole bay (bars). A lamp's
+// reflection is the facet integral below (w_shade), so here the land is held
+// to twice the sky's light. Day, and the switch off: the frame as it was.
+fn w_far_land(uv: vec2f, dome: vec3f) -> vec3f {
+    let h = w_mirror_history(uv);
+    if (W_FAR_LAMP_WATER && skyu.night.z > 0.05) {
+        let l = dot(h, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let cap = 2.0 * dot(dome, vec3<f32>(0.2126, 0.7152, 0.0722)) + 1e-4;
+        return h * mix(1.0, min(1.0, cap / max(l, 1e-6)), wg_smooth(0.05, 0.4, skyu.night.z));
+    }
+    return h;
 }
 
 // (brdf) the land standing in the mirror past the reflection march: whatever
@@ -1369,7 +1569,7 @@ fn fs_far_mirror2(r: vec3<f32>, dome: vec3<f32>, view_dist: f32) -> vec3<f32> {
         return dome; // sky there
     }
     let beyond = wg_smooth(view_dist * 1.5, view_dist * 3.0, sd);
-    return mix(dome, w_mirror_history(uv), 0.85 * beyond * e);
+    return mix(dome, w_far_land(uv, dome), 0.85 * beyond * e);
 }
 
 // the dome for a direction off the last frame, carried by what the sky
@@ -1828,7 +2028,7 @@ fn wo_underwater(depth: f32, l: vec3<f32>) -> vec3<f32> {
     let mu = max(-ls.y, 0.15);
     let d = max(depth, 0.0);
     let direct = mix(vec3<f32>(1.0), exp(-sig_t * d / mu), wg_smooth(0.0, 0.08, d));
-    let amb = mix(vec3<f32>(1.0), exp(-sig_t * d * 1.2) * 0.85 + vec3<f32>(0.0, 0.02, 0.04) * exp(-d * 0.1), wg_smooth(0.0, 0.1, d));
+    let amb = mix(vec3<f32>(1.0), exp(-sig_t * d * 1.2) * 0.85 + vec3<f32>(0.0, 0.02, 0.04) * exp(-d * 0.1) * select(1.0, 0.0, TRUE_SOURCES), wg_smooth(0.0, 0.1, d));
     return mix(amb, direct, 0.6);
 }
 
@@ -2249,6 +2449,14 @@ fn w_ppr_colour(uv: vec2<f32>) -> vec3<f32> {
 }
 
 const W_PPR_SMEAR_WEIGHTS = array<f32, 4>(0.4, 0.27, 0.2, 0.13);
+
+// a number in 0..1 that differs pixel by pixel and frame by frame (interleaved
+// gradient noise, Jimenez 2014): where a mirror tap falls between its
+// neighbours, so no source repeats as a stripe or ends on one row
+fn w_ppr_ign(frag: vec2<f32>) -> f32 {
+    let p = floor(frag) + skyu.jitter.xy * 977.0;
+    return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y));
+}
 // What the mirror shows of the frame's geometry along the reflected ray r
 // from the water at `world` (this fragment at `frag`): the flat mirror's
 // source here gives the distance to what stands in the mirror; the wave-tilted
@@ -2274,16 +2482,13 @@ fn w_ppr_reflect(world: vec3<f32>, r: vec3<f32>, frag: vec2<f32>, smear: f32) ->
     var col = vec3<f32>(0.0);
     var hits = 0.0;
     for (var k = 0; k < 4; k = k + 1) {
-        let uk = uvq + vec2<f32>(0.0, smear * f32(k) * 0.5);
+        let uk = uvq + vec2<f32>(0.0, smear * max(f32(k) + w_ppr_ign(frag) - 0.5, 0.0) * 0.5);
         let sk = w_ppr_src3(vec2<i32>(floor(uk * dims)));
         if (sk.x >= 0) {
             let su = (vec2<f32>(sk) + 0.5) / dims;
             let tap = w_ppr_colour(su);
             col = col + tap * W_PPR_SMEAR_WEIGHTS[k];
             hits = hits + W_PPR_SMEAR_WEIGHTS[k];
-        } else if (SF_LIQUID_PHYSICS && k == 0 && s0.x < 0) {
-            // Early-out on open-sky pixels when both flat PPR and primary reflected ray miss.
-            return vec4<f32>(0.0);
         }
     }
     if (hits <= 0.0) {
@@ -2381,6 +2586,166 @@ fn w_capillary(p: vec2<f32>, bands: vec2f) -> vec2<f32> {
     return b0 * (WC_GAIN.x * bands.x) + b1 * (WC_GAIN.y * bands.y);
 }
 
+// (`--foam-lace`) Near foam as photographs of surf show what a breaker leaves:
+// thin connected strands 1 to 4 cm wide, broken and varying, round holes of
+// about 8 to 60 cm that are larger where the foam is old and thin, the cells
+// drawn out along the current, bubbles clumped where strands gather, and
+// closed soft mounds where it is fresh. Its outline tears within the foam
+// mask and never follows the mask's edge. Mirrored on the CPU to judge it
+// (work/WATER/lace/lace.py). Sizes INFERRED from photographs.
+//
+// An integer hash: fract(sin(x) 43758) lost all its precision at the world's
+// cell numbers (tens of thousands) and put every cell's point in the same
+// place, which drew a square net.
+fn w_pcg2(c: vec2<i32>, seed: u32) -> vec2<f32> {
+    var v = vec2<u32>(c) * 1664525u + vec2<u32>(1013904223u + seed, 1013904223u);
+    v.x = v.x + v.y * 1664525u;
+    v.y = v.y + v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    v.x = v.x + v.y * 1664525u;
+    v.y = v.y + v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    return vec2<f32>(v >> vec2<u32>(8u)) / 16777216.0;
+}
+
+fn w_vn(p: vec2<f32>, seed: u32) -> f32 {
+    let fl = floor(p);
+    let f = p - fl;
+    let u = f * f * (3.0 - 2.0 * f);
+    let i = vec2<i32>(fl);
+    let a = w_pcg2(i, seed).x;
+    let b = w_pcg2(i + vec2<i32>(1, 0), seed).x;
+    let c = w_pcg2(i + vec2<i32>(0, 1), seed).x;
+    let d = w_pcg2(i + vec2<i32>(1, 1), seed).x;
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// the curl of value noise at `freq` per metre: a swirl with no sources
+fn w_curl(q: vec2<f32>, freq: f32, seed: u32) -> vec2<f32> {
+    let x = q * freq;
+    let dx = (w_vn(x + vec2<f32>(0.1, 0.0), seed) - w_vn(x - vec2<f32>(0.1, 0.0), seed)) / 0.2;
+    let dy = (w_vn(x + vec2<f32>(0.0, 0.1), seed) - w_vn(x - vec2<f32>(0.0, 0.1), seed)) / 0.2;
+    return vec2<f32>(dy, -dx);
+}
+
+// strands of cells `size` m across, half width `h` (m): (cover, ridge);
+// `dx`, `dy` the pixel's steps in the cells' frame
+fn w_lace_cells(q: vec2<f32>, size: f32, h: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
+    let g = q / size;
+    let fl = floor(g);
+    let f = g - fl;
+    let i = vec2<i32>(fl);
+    var d1 = 8.0;
+    var d2 = 8.0;
+    var r1 = vec2<f32>(0.0);
+    var r2 = vec2<f32>(0.0);
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let r = vec2<f32>(f32(x), f32(y)) + w_pcg2(i + vec2<i32>(x, y), 77u) - f;
+            let d = length(r);
+            if (d < d1) {
+                d2 = d1;
+                r2 = r1;
+                d1 = d;
+                r1 = r;
+            } else if (d < d2) {
+                d2 = d;
+                r2 = r;
+            }
+        }
+    }
+    let across = normalize(r2 - r1 + vec2<f32>(1e-5, 0.0));
+    let e = (d2 - d1) * 0.5 * size;
+    let fw = max(abs(dot(across, dx)) + abs(dot(across, dy)), 1e-4);
+    // softer on the lee side of a strand
+    let soft = fw + h * 1.6 * clamp(-across.x, 0.0, 1.0);
+    var s = clamp((h - e) / soft + 0.5, 0.0, 1.0) - clamp((-h - e) / soft + 0.5, 0.0, 1.0);
+    // cells finer than the pixel: the mean
+    s = mix(s, clamp(3.2 * h / size, 0.0, 1.0), wg_smooth(0.3 * size, 0.8 * size, fw));
+    return vec2<f32>(s, 1.0 - clamp(e / max(h, 1e-4), 0.0, 1.0));
+}
+
+// (cover, relief) of the foam at `p` where its mask covers `cov`
+fn w_foam_cells(p: vec2<f32>, t: f32, cov: f32) -> vec2<f32> {
+    let cur = w_sea_wind_dir(p.x);
+    let q = p - cur * (0.3 * t);
+    // curl warp: bends about a metre long, tears of a decimetre, so no
+    // strand runs straight for two holes
+    let wq = q + w_curl(q, 1.3, 3u) * 0.20 + w_curl(q, 4.1, 5u) * 0.05 + w_curl(q, 13.0, 9u) * 0.012;
+    // the current's frame, the cells drawn out 2.4 times along it
+    let along = vec2<f32>(cur.x / 2.4, cur.y / 2.4);
+    let cross_c = vec2<f32>(-cur.y, cur.x);
+    let uv = vec2<f32>(dot(wq, along), dot(wq, cross_c));
+    let dx = vec2<f32>(dot(w_wdx, along), dot(w_wdx, cross_c));
+    let dy = vec2<f32>(dot(w_wdy, along), dot(w_wdy, cross_c));
+    let wid = w_vn(q * 3.1, 11u);
+    let h = 0.005 + 0.020 * wid * wid + 0.006 * w_vn(q * 11.0, 13u);
+    let broken = wg_smooth(0.14, 0.34, w_vn(q * 6.3, 17u));
+    let age = 1.0 - wg_smooth(0.15, 0.6, cov);
+    // three sizes mixed by patch, larger where the foam is old
+    let pick = w_vn(q * 1.7, 23u) * 0.75 + w_vn(q * 4.3, 59u) * 0.25 + 0.4 * (age - 0.5);
+    let w1 = 1.0 - wg_smooth(0.34, 0.46, pick);
+    let w3 = wg_smooth(0.54, 0.66, pick);
+    let w2 = clamp(1.0 - w1 - w3, 0.0, 1.0);
+    let thread = w3 * wg_smooth(0.55, 0.75, w_vn(q * 2.2, 29u));
+    var small = vec2<f32>(0.0);
+    var l = vec2<f32>(0.0);
+    if (w1 > 0.0 || thread > 0.0) {
+        small = w_lace_cells(uv, 0.11, h * 0.8, dx, dy);
+        l += small * w1;
+    }
+    if (w2 > 0.0) {
+        l += w_lace_cells(uv, 0.24, h, dx, dy) * w2;
+    }
+    if (w3 > 0.0) {
+        l += w_lace_cells(uv + vec2<f32>(3.7, 1.3), 0.52, h * 1.25, dx, dy) * w3;
+    }
+    // a few fine threads inside the large holes
+    let s = max(l.x, small.x * 0.55 * thread) * (0.25 + 0.75 * broken);
+    // the patch's own outline: torn and gradual, never the mask's edge
+    let tear = w_vn(wq * 2.6, 31u) * 0.6 + w_vn(wq * 7.0, 37u) * 0.4;
+    let here = wg_smooth(tear * 0.55 - 0.12, tear * 0.55 + 0.18, cov);
+    let veil = 0.22 * wg_smooth(0.05, 0.55, cov) * w_vn(uv * 9.0, 41u);
+    var cover = clamp(s * here * wg_smooth(0.0, 0.2, cov) + veil * (1.0 - s), 0.0, 1.0);
+    let raft = wg_smooth(0.60, 0.80, w_vn(wq * 3.3, 61u) * 0.7 + w_vn(wq * 9.0, 67u) * 0.3) * wg_smooth(0.15, 0.5, cov) * here;
+    cover = mix(cover, 0.75, raft * clamp(s * 2.0 + 0.45, 0.0, 1.0));
+    // fresh foam is closed: soft mounds
+    let fresh = wg_smooth(0.55, 0.85, cov + 0.25 * (tear - 0.5));
+    let px = max(abs(w_wdx.x) + abs(w_wdy.x), abs(w_wdx.y) + abs(w_wdy.y));
+    let fine = 1.0 - wg_smooth(0.008, 0.025, px);
+    let mound = w_vn(q * 14.0, 43u) * 0.6 + w_vn(q * 37.0, 47u) * 0.4 * fine;
+    cover = mix(cover, 0.93 + 0.07 * mound, fresh);
+    let bubble = w_vn(q * 75.0, 53u) * fine;
+    let relief = select(clamp(l.y * 0.6 + bubble * 0.5, 0.0, 1.0), mound, fresh > 0.5);
+    return vec2<f32>(cover, relief);
+}
+
+// (`--foam-lace`) capillary ripples of 2 to 5 cm: each kept while the pixel
+// holds it along the wave's own direction, so at a grazing eye the crests
+// running away from it stay where the one mip for both ways had dropped all.
+fn w_ripples_cm(p: vec2<f32>, t: f32) -> vec2<f32> {
+    var lengths = array<f32, 6>(0.048, 0.037, 0.029, 0.023, 0.041, 0.019);
+    var turns = array<f32, 6>(-0.7, 0.4, -0.1, 0.9, 1.45, -1.35);
+    let wind = w_sea_wind_dir(p.x);
+    let warp = vec2<f32>(mx_noise(vec3<f32>(p * 7.0, t * 0.7)), mx_noise(vec3<f32>(p.yx * 7.0 + 3.0, t * 0.7))) * 0.035;
+    var s = vec2<f32>(0.0);
+    for (var i = 0; i < 6; i = i + 1) {
+        let c = cos(turns[i]);
+        let n = sin(turns[i]);
+        let dir = vec2<f32>(wind.x * c - wind.y * n, wind.x * n + wind.y * c);
+        let k = 6.2831853 / lengths[i];
+        let px = (abs(dot(dir, w_wdx)) + abs(dot(dir, w_wdy))) / lengths[i];
+        let keep = 1.0 - wg_smooth(0.25, 0.55, px);
+        if (keep <= 0.0) {
+            continue;
+        }
+        // omega^2 = g k + (sigma / rho) k^3
+        let om = sqrt(9.81 * k + 7.3e-5 * k * k * k);
+        s += dir * (0.045 * keep * cos(k * dot(dir, p + warp) - om * t + f32(i) * 1.9));
+    }
+    return s;
+}
+
 const WS_CHOP_OCTAVES = array<vec3<f32>, 3>(WS_OCT0, WS_OCT1, WS_OCT2);
 fn w_chop(p: vec2<f32>, t: f32, footprint: f32, fine_fade: f32, rough: f32) -> vec2<f32> {
     var sx = 0.0;
@@ -2447,6 +2812,24 @@ fn w_vc_cloud_shadow(world: vec3<f32>, l: vec3<f32>) -> vec2<f32> {
 
 const W_WALL_TAPS = array<f32, 3>(3.0, 9.0, 20.0);
 const W_FACET_NODES = array<f32, 6>(-2.0, -1.2, -0.4, 0.4, 1.2, 2.0);
+// (`--bay-colour`) remote-sensing reflectance (1/sr) of the bay at the render's
+// 610, 550 and 460 nm (eo-water optics.rs `RGB_NM`), about 20 g/m3 of
+// suspended matter.
+// - SPECTRUM SHAPE, measured: Fichot et al. 2016 (Environ. Sci. Technol. 50,
+//   573, doi 10.1021/acs.est.5b03518), the airborne PRISM spectrum at station 2
+//   of the San Francisco Bay-Delta (21 FNU, 3.4 mg/L DOC, 1.2 ug/L chlorophyll),
+//   read off the figure to about 0.0005: 0.0214, 0.0229, 0.0128, and 0.0189 at
+//   665 nm. That station is in the eastern estuary, not the central bay.
+// - LEVEL: Nechad, Ruddick and Park 2010 (Remote Sens. Environ. 114, 854),
+//   SPM = A rw / (1 - rw / C) + B at 665 nm with A 355.85, B 1.74 g/m3 and
+//   C 0.1728 (the values as later papers and ACOLITE-style processing list
+//   them): SPM 20 gives rw 0.0396, Rrs 0.0126. The spectrum is scaled to that,
+//   by 0.666. SPM 20 is the middle of the 10-30 mg/L eo-water optics.rs takes
+//   from USGS at Alcatraz.
+// ESTIMATES: carrying the shape to the central bay; the shallows' plume (the
+// same hue, at the old plume's brightness) and the silt's fifth more.
+const W_BAY_SPM_RRS: vec3<f32> = vec3<f32>(0.0143, 0.0153, 0.0085);
+const W_BAY_SPM_PLUME: vec3<f32> = vec3<f32>(0.076, 0.082, 0.046);
 fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) -> Shade {
     let t = wu.cam.w;
     w_frag_px = frag.xy;
@@ -2572,6 +2955,20 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let ln = textureSampleLevel(w_detail, w_repeat, vec2<f32>(al / 2600.0, ac / 28.0) + vec2<f32>(0.37, 0.11), 0.0).z;
         let lines = wg_smooth(0.66, 0.78, ln) * (1.0 - det.y * 0.7) * wg_smooth(9.0, 3.0, wv_u10(p.x));
         det.z = max(det.z * (1.0 - far_sl), lines);
+    }
+    // (`--sea-patches`) The wind lays the small waves unevenly: patches 20 to
+    // 200 m across, drawn out along it, where the ripples stand or lie down.
+    if (W_SEA_PATCHES) {
+        let pw = w_sea_wind_dir(p.x);
+        let pm = p - pw * (t * wv_u10(p.x) * 0.5);
+        let q = vec2<f32>(dot(pm, pw) * 0.45, dot(pm, vec2<f32>(-pw.y, pw.x)));
+        let pn = mx_noise(vec3<f32>(q / 90.0, t * 0.008)) * 0.6 + mx_noise(vec3<f32>(q / 33.0 + vec2<f32>(7.3, 2.1), t * 0.02)) * 0.4
+            + mx_noise(vec3<f32>(q / 13.0 + vec2<f32>(1.7, 9.4), t * 0.05)) * 0.2;
+        let patch_k = wg_smooth(-0.3, 0.3, pn);
+        // a patch is lost once it is smaller than a few pixels
+        let keep = 1.0 - wg_smooth(400.0, 1600.0, view_dist);
+        det.x = det.x * mix(1.0, mix(0.35, 1.5, patch_k), keep);
+        det.y = clamp(det.y + (patch_k - 0.5) * 0.7 * keep, 0.0, 1.0);
     }
     // (`FEAT_AERIAL_OCEAN`) Non-periodic macro wind-squall envelope & octave cross-fade weight
     // at incommensurate scales (~830 m and rotated 31 deg ~370 m) to shatter FFT tile repetition
@@ -3241,6 +3638,14 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             sx = sx + g.x * near;
             sz = sz + g.y * near;
         }
+        if (wu.particles.w > 0.5) {
+            let cm = (1.0 - wg_smooth(9.0, 18.0, length(p - wu.cam.xz))) * min(rough, 1.0) * mix(1.0, 0.45, harbor_lee);
+            if (cm > 0.0) {
+                let g = w_ripples_cm(p, t);
+                sx = sx + g.x * cm;
+                sz = sz + g.y * cm;
+            }
+        }
     }
     let crest_cover = whitecap;
     // rain on the water: rings where a pixel resolves them (+ splash crowns & sparkles under `--weather-fx`).
@@ -3667,7 +4072,14 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         // one to show (a cube from another hour read as "geometry" and painted
         // the sea a stale blue).
         let sky_like = max(wg_smooth(0.55, 0.85, min(lp, la) / max(max(lp, la), 1e-6)), sky_height);
-        dome = mix(pr, dome, sky_like);
+        // (`--wave-reflections`) One cube, taken where the viewer stands and
+        // read by direction alone, stands for the mirror only near that point:
+        // farther out, the shore it saw beside the viewer was reflected by the
+        // sea at every distance, ending in a straight vertical edge across the
+        // water. 16-64 m: parallax under a twentieth of a shore hundreds of
+        // metres off (ESTIMATE). Past it the drawn sky and far land stand.
+        let near = select(1.0, 1.0 - wg_smooth(16.0, 64.0, length(world.xz - wu.probe.xz)), W_WAVE_REFL);
+        dome = mix(dome, mix(pr, dome, sky_like), near);
     } else if (sky_height < 1.0 && pg_live()) {
         // the probe grid (`--probe-grid`, probe_grid.wgsl) in the single probe's
         // place: the probes round this point of the water, the same test of
@@ -3703,7 +4115,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         // 2010 integrate the same product over the slope distribution).
         // The drawn sky's ratio to the dome at the main direction (its clouds,
         // haze and far land) carries over to every tilt.
-        let spread = wc_reflection_spread(m2, max(wv_var_all - wv_var_res, 0.0), wv_var_lat_un);
+        var spread = wc_reflection_spread(m2, max(wv_var_all - wv_var_res, 0.0), wv_var_lat_un);
         let vh = normalize(v.xz + vec2<f32>(1e-5, 0.0));
 
         let carry = dome / max(dome_main, vec3<f32>(1e-5));
@@ -3739,10 +4151,48 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             ppr_in = 1.0;
 // sf:end
         }
+        // (`--wave-reflections`) The waves turn a ray up and down by twice their
+        // slope, so water beyond the flat mirror's outline still finds what
+        // stands there on some facet: look for it up and down the frame by that
+        // much, and read with the whole of the slopes' spread. Without this the
+        // image ended in the flat mirror's straight edge.
+        // how far from the image's own rows its source was found (1: here), so
+        // the image thins toward the search's reach and ends on no row
+        var ppr_fade = 1.0;
+        if (W_WAVE_REFL && ppr_blur) {
+            let sig = clamp(sqrt(max(wv_var_all, m2)), 0.03, 0.18);
+            if (t0 < 0.0) {
+                let flat_r = vec3<f32>(-v.x, max(v.y, 0.002), -v.z);
+                let c0 = wu.view_proj * vec4<f32>(world + flat_r * 200.0, 1.0);
+                let c1 = wu.view_proj * vec4<f32>(world + (flat_r + vec3<f32>(0.0, 2.0 * sig, 0.0)) * 200.0, 1.0);
+                if (c0.w > 1e-3 && c1.w > 1e-3) {
+                    let step_px = (c1.y / c1.w - c0.y / c0.w) * -0.5 * f32(w_active_dims().y);
+                    // the nearest first, on a slant that differs pixel by pixel
+                    // so the search's own steps do not show
+                    let jit = 0.75 + 0.5 * fract(52.9829189 * fract(dot(frag.xy, vec2<f32>(0.06711056, 0.00583715))));
+                    for (var j = 0; j < 8; j = j + 1) {
+                        let away = f32(j / 2 + 1) * 0.3 * jit * select(1.0, -1.0, (j & 1) == 1);
+                        let s1 = w_ppr_src3(vec2<i32>(frag.xy + vec2<f32>(0.0, step_px * away)));
+                        if (s1.x >= 0) {
+                            t0 = length(w_px_world(s1) - world);
+                            ppr_fade = 1.0 - f32(j / 2) * 0.25;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (t0 > 0.0) {
+                spread.x = max(spread.x, 0.7 * sig);
+                ppr_in = 1.0;
+            }
+        }
         let crs = vec2<f32>(-vh.y, vh.x);
         // the unresolved spread across the view: half the isotropic part (under the spectrum's cut, foam, rain) and the cascades' own
         for (var k = 0; k < 6; k = k + 1) {
-            let a = W_FACET_NODES[k] * spread.x;
+            // (under a mirror tap each node is spread over its share of the
+            // slopes, so six points do not draw six copies)
+            let jit = w_ppr_ign(frag.xy + vec2<f32>(f32(k) * 17.0, f32(k) * 29.0));
+            let a = (W_FACET_NODES[k] + select(0.0, (jit - 0.5) * 0.9, ppr_blur && t0 > 0.0)) * spread.x;
             let nk = normalize(vec3<f32>(n.x + vh.x * a * n.y, n.y, n.z + vh.y * a * n.y));
             let cv = dot(nk, v);
             if (cv <= 0.0) {
@@ -3766,12 +4216,12 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             let ppr_rk_min = select(-0.02, -0.06, SF_LIQUID_PHYSICS);
             if (ppr_blur && t0 > 0.0 && rk.y > ppr_rk_min) {
                 // (ppr blur) the sideways turn: + and - the spread across the view on alternate tilts
-                let jl = select(-spread.y, spread.y, (k & 1) == 0);
+                let jl = spread.y * (2.0 * w_ppr_ign(frag.xy + vec2<f32>(f32(k) * 41.0, 7.0)) - 1.0) * 1.4;
                 let nj = normalize(vec3<f32>(nk.x + crs.x * jl * nk.y, nk.y, nk.z + crs.y * jl * nk.y));
                 let tap = w_ppr_tap(world, reflect(-v, nj), t0);
                 if (tap.w > 0.0) {
-                    lk = mix(lk, min(tap.rgb, max(lk * WS_SCENE_CEIL, vec3<f32>(WS_SCENE_CEIL_FLOOR))), tap.w);
-                    acc_ppr_w = acc_ppr_w + tap.w * wk * fk;
+                    lk = mix(lk, min(tap.rgb, max(lk * WS_SCENE_CEIL, vec3<f32>(WS_SCENE_CEIL_FLOOR))), tap.w * ppr_fade);
+                    acc_ppr_w = acc_ppr_w + tap.w * ppr_fade * wk * fk;
                 }
                 w_dbg_ppr = w_dbg_ppr + vec2<f32>(tap.w * wk * fk, select(0.0, 1.0, t0 > 0.0));
             }
@@ -3785,7 +4235,7 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             w_dbg_ppr.x = w_dbg_ppr.x / acc_f;
 // sf:LIQUID_PHYSICS_ALL+
             if (ppr_blur) {
-                if (t0 > 0.0 && acc_ppr_w > 0.04 * acc_f) {
+                if (t0 > 0.0 && (W_WAVE_REFL || acc_ppr_w > 0.04 * acc_f)) {
                     ppr_in = 1.0;
                 } else if (t0 <= 0.0) {
                     // Signal `fs_copy` that flat PPR already missed (skip redundant 5-tap `w_ppr_reflect`
@@ -3860,7 +4310,8 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     }
     // at night the city's glow on the low sky stands in the water
     // between the lamp columns (never darker than half the horizon's glow)
-    let night_floor_on = skyu.night.z > 0.6 && (!at_spectral_sky_on(skyu.atmo_g.w) || skyu.atmo.y < -0.105);
+    // (`--true-sources`: the sky the water mirrors, never raised)
+    let night_floor_on = !TRUE_SOURCES && skyu.night.z > 0.6 && (!at_spectral_sky_on(skyu.atmo_g.w) || skyu.atmo.y < -0.105);
     if (night_floor_on) {
         // (night only: at blue hour the pink horizon band floored the bay magenta)
         let hg = w_atmo_dome(normalize(vec3<f32>(r.x, 0.03, r.z)));
@@ -3979,6 +4430,13 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
                 let ae_glint_s = wg_smooth(0.10, 0.45, w_fp_lat) * (0.68 + 0.32 * wg_smooth(0.22, 0.62, v.y));
                 let g_cap = mix(14.0, 2.2, ae_glint_s);
                 g_mul = mix(min(g_mul, g_cap), 1.0, ae_glint_s);
+            }
+            // (`--foam-lace`) a pixel flashes only for the facets it does not
+            // resolve: near the eye the drawn normal carries the slopes, and
+            // the count's square world cells showed as confetti
+            if (wu.particles.w > 0.5) {
+                let unres = clamp(max(wv_var_all - wv_var_res, 0.0) / max(wv_var_all, 1e-6), 0.0, 1.0);
+                g_mul = min(g_mul, 1.0 + 10.0 * unres * unres);
             }
             spec = min(spec, WO_SPEC_CEILING) * g_mul;
 // sf:end
@@ -4257,6 +4715,11 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             fill = vec3f(1.0) - exp(-mass.kd * (deep + up));
             vol.tview = wp_bottom_transmission(mass, deep, up);
         }
+        // (`--bay-colour`) the estuary's measured reflectance in place of the
+        // model's green, the silt-stirred shallows a fifth brighter
+        if (W_BAY_SPM && !W_PROFILES) {
+            rrs = mix(rrs, W_BAY_SPM_RRS * (1.0 + 0.2 * silt), 1.0 - ocean);
+        }
         vol.inscatter = rrs * e_d * fill / (1.0 - WO_F0);
         // the bottom through the same water, down and back up (what it does
         // not send back, the body above has); the clear constants' underwater
@@ -4272,6 +4735,9 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
         let bay_plume_rrs = vec3<f32>(0.032, 0.092, 0.092);
         let silt_plume_rrs = vec3<f32>(0.052, 0.146, 0.156);
         var p_rrs = mix(mix(bay_plume_rrs, pac_plume_rrs, ocean), silt_plume_rrs, silt * 0.65);
+        if (W_BAY_SPM) {
+            p_rrs = mix(W_BAY_SPM_PLUME, p_rrs, ocean);
+        }
         p_rrs = mix(p_rrs, vec3<f32>(lk_luma(p_rrs)) * vec3<f32>(0.88, 1.00, 1.05), 0.68 * ovc);
         let p_cov = clamp(w_fm.z * (1.0 - 0.18 * ovc), 0.0, 0.88);
         let p_rad = p_rrs * e_d_body / (1.0 - WO_F0);
@@ -4389,6 +4855,16 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
             foam_own = alb * (e_sun + wi_foam(e_amb, downwelling, 1., nf)) / WG_PI;
         }
         foam_rad = sf_foam_light(foam_own, foam, sf_foam_share(foam, surf_cov, beach, p.x), n, shadow, relief, v, downwelling); // the surf's foam lit by the light it receives (water_surf.wgsl)
+    }
+
+    // (`--foam-lace`) near the eye the foam's cover is its lace
+    if (wu.particles.w > 0.5 && foam_w > 0.004) {
+        let near_f = 1.0 - wg_smooth(12.0, 24.0, view_dist);
+        if (near_f > 0.0) {
+            let cells = w_foam_cells(p, t, clamp(foam_w * 1.3, 0.0, 1.0));
+            foam_w = mix(foam_w, 0.85 * cells.x, near_f);
+            foam_rad = foam_rad * mix(1.0, 0.78 + 0.34 * cells.y, near_f);
+        }
     }
 
     // --- the fog (three's range fog on view depth).
@@ -4517,10 +4993,10 @@ fn w_shade(world: vec3<f32>, base: vec2<f32>, frag: vec4<f32>, with_copy: bool) 
     let k_t = (1.0 - fres) * water;
     var rain_splash_rad = vec3<f32>(0.0);
     if (rain_spark > 0.001) {
-        let sky_s = max(dome, look.horizon.xyz) * 0.95 + look.key.xyz * ndl * shadow * 0.75 + vec3<f32>(1.0, 0.78, 0.52) * skyu.night.x * 0.32;
+        let sky_s = max(dome, look.horizon.xyz) * 0.95 + look.key.xyz * ndl * shadow * 0.75 + vec3<f32>(1.0, 0.78, 0.52) * skyu.night.x * select(0.32, 0.0, TRUE_SOURCES);
         rain_splash_rad = sky_s * min(rain_spark, 1.1) * water;
     }
-    s.own = ((vol.inscatter + sss) * k_t + foam_rad * foam_w + glint + rain_splash_rad) * (1.0 - fog) + look.fog_color.xyz * fog;
+    s.own = ((vol.inscatter + sss) * k_t + foam_rad * foam_w + glint + rain_splash_rad + w_lamp_light(world, n, m2, max(0.003 + 0.00512 * wv_u10(p.x), m2)) * water) * (1.0 - fog) + look.fog_color.xyz * fog;
     s.body = (vol.inscatter + sss) * k_t;
     s.gl = glint;
     s.terms = vec3<f32>(fres, fres * water * (1.0 - fog), fog);
@@ -4794,7 +5270,9 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
     // lamps' heads are drawn after the water), what is brighter than 0.8 at
     // the exposure, weighted by how likely the chop tilts a facet that far
     // (Gaussian, 0.13 rad), on the facets that face the eye.
-    if (skyu.night.z > 0.05 && s.dash > 0.0 && skyu.taa.y > 0.5) {
+    // (with every far lamp's column drawn from its place, nothing of a lamp is
+    // read off the screen here: no taps, no pattern, no screen edge)
+    if (!W_LAMP_COLUMNS && skyu.night.z > 0.05 && s.dash > 0.0 && skyu.taa.y > 0.5) {
         let dims_f = vec2<f32>(w_active_dims());
         let px = i.clip.xy / dims_f;
         let hc = wu.view_proj * vec4<f32>(normalize(vec3<f32>(wu.fwd.x, 0.0, wu.fwd.z) + vec3<f32>(1e-5, 0.0, 0.0)), 0.0);
@@ -4802,7 +5280,10 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         let ym = max(2.0 * yh - px.y, 0.0);
         let v_fs = normalize(wu.cam.xyz - i.world);
         let ae_night_w = select(0.0, wg_smooth(12.0, 55.0, wu.cam.y - wu.grid.z) * wg_smooth(0.01, 0.04, px.y - yh), wv_feat(16384u));
-        let y_top = select(ym, max(min(ym, yh), px.y - 0.46), ae_night_w > 0.005);
+        // (`--far-shore-lights`) a facet tilted the other way shows what stands
+        // above the flat mirror's point (a bridge's light strings), so the taps
+        // start that much higher
+        let y_top = select(select(ym, max(ym - 0.07, 0.0), W_FAR_LAMP_WATER), max(min(ym, yh), px.y - 0.46), ae_night_w > 0.005);
         let y_bot = mix(yh, max(yh, px.y - 0.010), ae_night_w);
         let alpha_v = atan2(max(v_fs.y, 0.01), max(length(v_fs.xz), 0.05));
         var col = vec3<f32>(0.0);
@@ -4815,7 +5296,9 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
             max(lk_luma(look.horizon.xyz), lk_luma(w_atmo_dome(normalize(vec3<f32>(-v_fs.x, 0.025, -v_fs.z))))),
             at_spectral_sky_on(skyu.atmo_g.w),
         );
-        let thr = max(0.8, 3.0 * hor_l * ex);
+        // (the far lamps' rule takes all that stands out of the sky, lit tower
+        // faces too: the mirrored sky itself is counted by the sky's term)
+        let thr = select(max(0.8, 3.0 * hor_l * ex), max(0.05, 1.5 * hor_l * ex), W_FAR_LAMP_WATER);
         // (each facet tilted sideways shifts the column across: wavy, not a ruled bar)
 // sf:AAA_BUILDINGS-
         let xw_base = px.x + s.side * 0.05;
@@ -4837,15 +5320,75 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
 // sf:end
             // Quadratic spacing when aerial packs dense taps right above the water pixel (capturing
             // thin Bay Bridge decks & LED light strands cleanly) while tapering upward to tall towers.
-            let fk_u = mix(fk, 1.0 - (1.0 - fk) * (1.0 - fk), ae_night_w);
-            let yy = mix(y_top, y_bot, fk_u);
+            var fk_u = mix(fk, 1.0 - (1.0 - fk) * (1.0 - fk), ae_night_w);
+            // (`--far-shore-lights`) the taps stand the same from frame to frame:
+            // shifted by the pixel's column alone. A shift per pixel and frame
+            // wove a dot pattern and shimmered; by column each lamp's streak
+            // is a steady vertical one.
+            var fk_s = fk;
+            if (W_FAR_LAMP_WATER) {
+                let col_h = (u32(i.clip.x) * 2654435761u) >> 8u;
+                fk_s = (f32(k) + f32(col_h) / 16777216.0) / 16.0;
+                fk_u = mix(fk_s, 1.0 - (1.0 - fk_s) * (1.0 - fk_s), ae_night_w);
+            }
+            var yy = mix(y_top, y_bot, fk_u);
+            // (`--far-shore-lights`) half the taps in the band just over the
+            // horizon where the far shores' lamps stand, so every shore light
+            // with water before it is found; spread over the whole span, a
+            // 3 pixel row of lamps was missed by most
+            var lamp_span = abs(y_bot - y_top);
+            var lamp_taps = 16.0;
+            if (W_FAR_LAMP_WATER && ae_night_w <= 0.005) {
+                let band = max(yh - 0.025, 0.0);
+                // (from the frame's top: a bridge's light strings stand far over
+                // the flat mirror's point of the water near the eye)
+                let high = min(0.0, band);
+                if (k < 8) {
+                    yy = mix(band, yh, fk_s * 2.0);
+                    lamp_span = yh - band;
+                } else {
+                    yy = mix(high, band, fk_s * 2.0 - 1.0);
+                    lamp_span = band - high;
+                }
+                lamp_taps = 8.0;
+            }
             let dy_s = max(px.y - yy, 0.0);
             let xw = xw_base + select(0.0, s.side * dy_s * 0.075, ae_night_w > 0.005);
             var wk = 0.0;
             let uv_tap = clamp(vec2<f32>(xw, yy), vec2<f32>(0.001), vec2<f32>(0.999));
             var c = vec3<f32>(0.0);
             var lum = 0.0;
-            if (ae_night_w > 0.005 && yy > yh) {
+            if (W_FAR_LAMP_WATER) {
+                // One rule for all far water with the far shore lit: each tap is
+                // weighted by the share of facets tilted to show it (a Gaussian
+                // that sums to one over the tilt), so a lamp is diluted by its
+                // streak and can never wash the bay. Water is never a source (a
+                // bright reflection re-reflected ran down the whole column).
+                let tap_px = vec2<i32>(clamp(uv_tap * dims_f, vec2<f32>(0.0), dims_f - vec2<f32>(1.0)));
+                if (textureLoad(w_depth, tap_px, 0) <= 0.0) {
+                    continue;
+                }
+                let rel = w_px_world(tap_px) - i.world;
+                if (rel.y + i.world.y <= wu.grid.z + 0.65 || dot(rel.xz, -v_fs.xz) < -25.0) {
+                    continue;
+                }
+                let tau = 0.5 * (alpha_v - atan2(max(rel.y, 0.0), max(length(rel.xz), 5.0)));
+                let p11 = length(vec3<f32>(wu.view_proj[0].y, wu.view_proj[1].y, wu.view_proj[2].y));
+                let dtau = lamp_span / max(p11, 0.1) / lamp_taps * mix(1.0, 2.0 * (1.0 - fk), ae_night_w);
+                // The facets' tilt along the view as Cox and Munk (1954, J. Opt.
+                // Soc. Am. 44, 838) measured it: mean square slope 0.003 +
+                // 0.00512 U, 0.029 at 5 m/s, 0.12 rad one sigma an axis. (0.025
+                // left a lamp no streak: from 144 m up the water halfway to it
+                // needs 0.11 rad.) No gain: a lamp's light times the share of
+                // facets that show it, and Fresnel outside.
+                wk = min(exp(-tau * tau / (2.0 * W_STREAK_SIGMA * W_STREAK_SIGMA)) / (W_STREAK_SIGMA * 2.5066) * dtau, 1.0);
+                let pu = w_prev_uv(uv_tap);
+                if (wk < 0.002 || (W_REPROJECT && !w_uv_valid(pu))) {
+                    continue;
+                }
+                c = w_mirror_history(clamp(pu, vec2<f32>(0.001), vec2<f32>(0.999)));
+                lum = lk_luma(c) * ex;
+            } else if (ae_night_w > 0.005 && yy > yh) {
                 // (`FEAT_AERIAL_OCEAN`) At aerial altitudes bridges, lamps and downtown skylines
                 // project below the geometric horizon `yh`. Sample solid above-water emitters and
                 // blazing cable/deck lights while rejecting water-surface pixels to avoid self-feedback,
@@ -4903,7 +5446,8 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
 // sf:end
 // sf:AAA_BUILDINGS+
             var c_col = c * (max(lum - thr, 0.0) / max(lum, 1e-4));
-            let tap_cap = mix(2.2, 4.2, ae_night_w) / max(ex, 0.15);
+            // (no cap on a lamp under the far lamps' rule: it would cut its light)
+            let tap_cap = select(mix(2.2, 4.2, ae_night_w), 64.0, W_FAR_LAMP_WATER) / max(ex, 0.15);
             c_col = c_col * min(1.0, tap_cap / max(lk_luma(c_col), 1e-5));
             col = col + c_col * wk;
 // sf:end
@@ -4953,9 +5497,12 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
             brk = mix(brk, brk_ae, ae_night_w);
         }
 // sf:end
-        let col_w = mix(0.4, 0.75, ae_night_w);
-        let twr_w = mix(0.6, 0.30, ae_night_w);
-        refl = refl + (col * col_w + twr * twr_w) * (s.dash * skyu.night.z * brk);
+        // (the normalised sum is the whole reflection: no gains, windows once)
+        let col_w = select(mix(0.4, 0.75, ae_night_w), 1.0, W_FAR_LAMP_WATER);
+        let twr_w = select(mix(0.6, 0.30, ae_night_w), 0.0, W_FAR_LAMP_WATER);
+        // (a lamp's mirror does not dim with the hour: in full from early dusk)
+        let hour_w = select(skyu.night.z, min(1.0, 4.0 * skyu.night.z), W_FAR_LAMP_WATER);
+        refl = refl + (col * col_w + twr * twr_w) * (s.dash * hour_w * brk);
     }
     // EO_WATER_DEBUG=3: the water's own light only; 4: the reflection only; 5: the bottom only; 6 the body's light; 7 the glint;
     // 8 (Fresnel, the reflection's weight before haze, the fog) as colour; 9 the reflected radiance unweighted.
@@ -4963,6 +5510,7 @@ fn fs_copy(i: VsOut) -> @location(0) vec4<f32> {
         let parts = array<vec3<f32>, 8>(s.own, refl * s.refl_k, bottom * s.through, s.body, s.gl, s.terms, refl, w_dbg_ed * 0.01);
         return vec4<f32>(parts[min(max(u32(W_DEBUG + 0.5), 3u) - 3u, 7u)], 1.0); // (W_DEBUG is a constant: no u32 underflow to evaluate)
     }
+    refl = w_mirror_grade(refl);
     var out = s.own + refl * s.refl_k + bottom * s.through;
     if (wv_feat(16u)) {
         // (glint) never a NaN or an infinity into the frame (min / max keep the finite operand)
@@ -4978,7 +5526,7 @@ fn fs_blend(i: VsOut) -> @location(0) vec4<f32> {
     let s = w_shade(i.world, i.base, i.clip, false);
     // Premultiplied: own + reflection, the frame behind through one scalar.
     let through = clamp(dot(s.through, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    var out = s.own + s.sky * s.refl_k;
+    var out = s.own + w_mirror_grade(s.sky) * s.refl_k;
     if (wv_feat(16u)) {
         out = min(max(out, vec3<f32>(0.0)), vec3<f32>(6.0e4));
     }

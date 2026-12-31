@@ -1399,13 +1399,14 @@ fn {WHOLE}(in: SolidOut, @builtin(primitive_index) triangle: u32) -> @location(0
 // The same for a class that can drop fragments, unless its material can have holes.
 @fragment
 fn {CUT}(in: SolidOut, @builtin(primitive_index) triangle: u32) -> @location(0) vec2<u32> {{
-    let holes = (materials[in.material].flags & {mask}u) != 0u || materials[in.material].emissive.w < 0.0;
+    let holes = (materials[in.material].flags & {mask}u) != 0u || materials[in.material].emissive.w < 0.0{panes};
     if ({test}holes) {{ discard; }}
     return vec2<u32>(in.object + 1u, triangle);
 }}
 "#,
         crate::city_solid::source(src, owned),
         mask = crate::authored::F_ALPHA_MASK,
+        panes = crate::room_base::pane_holes(),
     )
 }
 

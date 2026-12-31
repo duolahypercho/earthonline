@@ -112,6 +112,12 @@ pub fn drawn_care() -> Care {
     table().default
 }
 
+/// The drawn turf's mean colour (one_lawn.wgsl `ol_turf` over its fields; no worn place).
+pub fn mean_albedo() -> [f32; 3] {
+    let (t, c) = (table(), drawn_care().cured);
+    std::array::from_fn(|i| t.green[i] * (1.0 - c) + t.straw[i] * c)
+}
+
 /// What the cull and the draws are told this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Live {
@@ -179,7 +185,7 @@ pub fn wgsl() -> String {
         crate::lawn_blades::sward::light::LAI_PER_M as f32,
         crate::lawn_blades::sward::light::constants(),
         crate::wgsl!("lawn_blades_sward_light.wgsl"),
-        crate::wgsl!("one_lawn.wgsl"),
+        crate::lawn_patches::source(crate::wgsl!("one_lawn.wgsl")),
     )
 }
 

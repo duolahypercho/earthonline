@@ -574,6 +574,7 @@ fn cam_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<f32> {
     let o = array<vec2<i32>, 4>(vec2<i32>(0, -1), vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, 1));
     var mn4 = 1.0;
     var mx4 = 0.0;
+    var gradient = vec2f(0.);
     var sum = 0.0;
     for (var k = 0; k < 4; k = k + 1) {
         let v = max(textureLoad(hdr, clamp(p + o[k], vec2<i32>(0), dims - 1), 0).rgb, vec3<f32>(0.0));
@@ -581,6 +582,7 @@ fn cam_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<f32> {
         let l = select(l0 / (1.0 + l0), ec, l0 != l0);
         mn4 = min(mn4, l);
         mx4 = max(mx4, l);
+        gradient += vec2f(o[k]) * l;
         sum = sum + l;
     }
     let mn = min(mn4, ec);
@@ -590,7 +592,8 @@ fn cam_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<f32> {
     let hit_max = (1.0 - mx) / min(4.0 * mn4 - 4.0, -1e-6);
     // its noise term: a pixel unlike the mean of its neighbours by its range's whole width.
     let nz = 1.0 - 0.5 * clamp(abs(0.25 * sum - ec) / max(mx - mn, 1e-6), 0.0, 1.0);
-    let gate = smoothstep(CAM_SHARPEN_GATE.x, CAM_SHARPEN_GATE.y, (mx - mn) / max(mx, 1e-5));
+    let gate = smoothstep(CAM_SHARPEN_GATE.x, CAM_SHARPEN_GATE.y, (mx - mn) / max(mx, 1e-5))
+        * edge_sharpen_weight(gradient, mx - mn);
     let lobe = max(-0.1875, min(max(-hit_min, hit_max), 0.0)) * strength * nz * gate;
     var ls = clamp((lobe * sum + ec) / (4.0 * lobe + 1.0), 0.0, 0.999);
     if (SF_CAM_SHARPEN && cine.cam5.y > 0.0) {
@@ -637,7 +640,8 @@ fn cam_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<f32> {
         }
         ls = clamp(ls + amt * (ec - blur), max(mn9 - ov, 0.0), min(mx9 + ov, 0.999));
     }
-    let ratio = (ls / (1.0 - ls)) / max(lc0, 1e-9);
+    let resolved = edge_luma(hdr, p, dims, e, gradient, mn, mx, ec, ls);
+    let ratio = (resolved / (1.0 - resolved)) / max(lc0, 1e-9);
     return c * select(1.0, clamp(ratio, 0.5, 2.0), lc0 > 1e-9);
 }
 
@@ -712,6 +716,19 @@ fn cam_lens(pos: vec2<f32>, dims: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
 /// frame's vertical field gives, at f-number `cam4.w`, focused at the meter's
 /// `focus` (dioptres): (f^2 / N) |1/S - 1/D| on the sensor.
 fn cam_coc(a: f32, dims: vec2<f32>) -> f32 {
+    // (eo-app --clip, `focus_m` / `f_number`) the clip's own lens: the thin lens focused at
+    // `cine.bloom.z` dioptres at f-number `-cine.bloom.w`, the frame 36 mm wide (photo mode's
+    // reckoning of focal lengths), at most 14 px across on a 1080-line frame.
+    if (cine.bloom.w < 0.0) {
+        if (!(a >= 2.0)) {
+            return 0.0;
+        }
+        let dioptres = select(1.0 / max(a - 2.0, 0.05), 0.0, a > 60000.0);
+        let high_mm = 36.0 * dims.y / dims.x;
+        let lens_mm = 0.5 * high_mm / max(skyu.cluster.z, 1e-3);
+        let px = lens_mm * lens_mm / -cine.bloom.w * 0.001 / high_mm * dims.y * abs(dioptres - cine.bloom.z);
+        return min(px, 14.0 * dims.y / 1080.0);
+    }
     // sf:PORTRAIT_DOF+
     // (`--npc-hero`) the portrait focus: on the nearest hero's eyes (`cine.bloom.z`, dioptres)
     // at its f-number (`cine.bloom.w`), the head and its plane held sharp (no blur within a
@@ -1295,6 +1312,12 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         if (cine.cam7.w > 0.0) {
             wbg = wbg * clamp(cine.cam7.xyz, vec3<f32>(0.5), vec3<f32>(2.0));
         }
+        // (`--low-sun-balance`, natural_sky.rs) on surfaces (the sky's alpha is 65504) a
+        // camera's preset in place of the hour's warm one
+        if (skyu.extra2.w > 0.0 && centre.a < 60000.0) {
+            let hour = select(vec3<f32>(1.0), clamp(cine.cam7.xyz, vec3<f32>(0.5), vec3<f32>(2.0)), cine.cam7.w > 0.0);
+            wbg = wbg * mix(vec3<f32>(1.0), skyu.extra2.xyz / hour, skyu.extra2.w);
+        }
         c = c * wbg;
         // the hour's saturation as the camera's colour rendering (about the colour's luminance;
         // the display transform's gamut edge takes what passes it)
@@ -1324,6 +1347,21 @@ fn cine_camera(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     c = c * vig;
 // sf:end
     var d: vec3<f32>;
+    if (AGX_ACTIVE) {
+        let gain = select(1., cam_state.gain, cam_state.init > .5 && cam_state.gain > 0.);
+        let exposure = e0 * gain;
+        var sensor = c * exposure;
+        // Optional lens effects belong to the exposed image before the
+        // display transform. The Hyper camera has its own return above.
+// sf:ANAMORPHIC_FLARE+
+        let spikes = select(.42, .32, SF_CAM_ANAMORPHIC);
+        sensor += (cam_flare(pos, dims) + spikes * cam_spikes(pos, dims)) * (wbg * vig);
+// sf:end
+        if (SF_CAM_ANAMORPHIC) {
+            sensor += cam_anamorphic(pos, pos / dims, dims, exposure) * (wbg * vig);
+        }
+        return finish_agx(sensor, pos);
+    }
     var exposed: vec3<f32>;
     if (SF_ONE_CAMERA) {
         // (`--one-camera`, CA1; one_camera.rs) the metered exposure alone (no local exposure, push,

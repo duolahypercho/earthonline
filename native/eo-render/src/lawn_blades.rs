@@ -1574,7 +1574,7 @@ impl LawnBladesData {
         let is_mapped_park_lawn = |wx: f32, wz: f32| -> bool {
             match &park_cover {
                 // (the sward) the tended lawns and the park's surveyed open lawn (`--no-sward-park-map`: the tended only)
-                Some(c) if tended => c.sward_lawn_at(wx as f64, wz as f64),
+                Some(c) if tended => c.sward_lawn_at(wx as f64, wz as f64) || c.small_park_lawn_at(wx as f64, wz as f64),
                 Some(c) if clump_park_map => c.tone_name_at(wx as f64, wz as f64) == Some("grass") || c.sward_lawn_at(wx as f64, wz as f64),
                 Some(c) => c.tone_name_at(wx as f64, wz as f64) == Some("grass") && !(beside_sward && c.sward_lawn_at(wx as f64, wz as f64)),
                 None => true,

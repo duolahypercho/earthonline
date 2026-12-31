@@ -84,7 +84,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -332,31 +332,61 @@ def test_module_files(src_files: list[Path]) -> set[Path]:
     return out
 
 
+# A test can quote half a shader, including its opening brace. Mask literals
+# and comments for the item boundaries, returning the original lines to scan.
+_RUST_NON_CODE = re.compile(
+    r'//[^\n]*|/\*|\b[bc]?r(?P<hash>#*)".*?"(?P=hash)|"(?:[^"\\]|\\.)*"'
+    r"|'(?:[^'\\\n]|\\.)'", re.DOTALL)
+_BLOCK_COMMENT = re.compile(r"/\*|\*/")
+
+
+def rust_structure(text: str) -> str:
+    chunks = []
+    pos = 0
+    while match := _RUST_NON_CODE.search(text, pos):
+        chunks.append(text[pos:match.start()])
+        pos = match.end()
+        if match[0] == "/*":
+            depth = 1
+            while depth:
+                token = _BLOCK_COMMENT.search(text, pos)
+                if not token:
+                    pos = len(text)
+                    break
+                depth += 1 if token[0] == "/*" else -1
+                pos = token.end()
+        chunks.append(" " + "\n" * text.count("\n", match.start(), pos))
+    return "".join(chunks) + text[pos:]
+
+
 def non_test_lines(text: str) -> list[tuple[int, str]]:
     """The file's lines outside `#[cfg(test)]` inline modules, with 1-based numbers."""
     lines = text.splitlines()
+    if "#[cfg(test)]" not in text:
+        return list(enumerate(lines, 1))
+    code = rust_structure(text).split("\n")
     keep: list[tuple[int, str]] = []
     i = 0
     n = len(lines)
     while i < n:
         line = lines[i]
-        if re.match(r"\s*#\[cfg\(test\)\]", line):
-            # the item it guards: skip to its end by brace depth (strings ignored: good enough here)
+        if re.match(r"\s*#\[cfg\(test\)\]", code[i]):
+            # The guarded item ends at a semicolon or the matching brace.
             j = i + 1
-            while j < n and re.match(r"\s*#\[", lines[j]):
+            while j < n and re.match(r"\s*#\[", code[j]):
                 j += 1
-            if j < n and re.search(r"\bmod\s+\w+\s*;", lines[j]):
+            if j < n and re.search(r"\bmod\s+\w+\s*;", code[j]):
                 i = j + 1
                 continue
             depth = 0
             opened = False
             while j < n:
-                depth += lines[j].count("{") - lines[j].count("}")
-                if "{" in lines[j]:
+                depth += code[j].count("{") - code[j].count("}")
+                if "{" in code[j]:
                     opened = True
                 if opened and depth <= 0:
                     break
-                if not opened and lines[j].rstrip().endswith(";"):
+                if not opened and code[j].rstrip().endswith(";"):
                     break
                 j += 1
             i = j + 1
@@ -404,6 +434,9 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
     by position (`.iter().enumerate()`) without a named carrier gives `via: "index"`
     (read by position, not proven). `detail`, when given, receives the carrier table."""
     files = rust_sources() if files is None else files
+    # A diagnostic can report an enabled feature even if its last call in
+    # the game was deleted. It must never count as the missing consumer.
+    files = [p for p in files if "switch_census" not in p.parts]
     helper_scopes = Helpers()
     helper_forms, closure_params = helper_names(files, helper_scopes)
     HELPER_CALL = helper_call_re(set(helper_forms))
@@ -471,12 +504,17 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
                 chunks = tuples if tuples else [body]
                 for chunk in chunks:
                     carriers = [c for c in UPPER_IDENT.findall(chunk)] + [f"." + m for m in MUT_FIELD.findall(chunk)]
+                    # ("feature", crate::module::set, crate::module::get).
+                    # Registering the callbacks alone cannot prove the game reads the value.
+                    pair = re.search(r',\s*(\w+::\w+::)\w+,\s*\1(\w+)\s*$', chunk)
+                    if switch_list and pair:
+                        carriers.append(pair.group(1) + pair.group(2) + "()")
                     names = [m.group(1) for m in LIT.finditer(chunk)]
                     bare = []
                     struct_flag = re.search(r'\bflag\s*:\s*"([a-z][a-z0-9-]*[a-z0-9])"', chunk) if switch_list else None
                     if struct_flag:
                         bare = [struct_flag.group(1)]
-                    elif switch_list and (tuples or re.search(r"SWITCHES\s*:\s*\[&str", code)):
+                    elif switch_list and (tuples or re.search(r"SWITCHES\s*:\s*\[&str", list_defs[(rel, in_list)])):
                         bare = [b.group(1) for b in BARE.finditer(chunk) if not b.group(1).startswith("-")]
                         if tuples:
                             bare = bare[:1] if re.match(r'\s*"[a-z]', chunk) else []
@@ -507,9 +545,12 @@ def scan(files: list[Path] | None = None, detail: dict | None = None) -> dict:
                 for b in BARE.finditer(args):
                     for pre in helper_forms[m.group(1)]:
                         sites[f"{pre}{b.group(1)}"].append({"file": rel, "line": no, "crate": crate, "kind": "read"})
-            if in_list and depth <= 0:
+            # Rustfmt can put the whole array on the line after the '='.
+            if in_list and depth <= 0 and not (opened_here and not after.strip()):
                 list_name = None
         texts[f] = rows
+        if f.parts[-3:] == ("eo-render", "src", "sky.rs"):
+            sky_option_sites(sites, rows, rel)
     # a prefix reader (`a.strip_prefix("--map-palette-")`) reads every name under it
     for prefix, where in prefixes:
         for name in list(sites):
@@ -612,10 +653,31 @@ def module_reads(texts: dict, list_defs: dict) -> set[tuple[str, str]]:
                     chain.append(other)
         return False
 
+    # A grouped parser can store whole switch pairs in a second array.
+    # Count a pair only if a reachable function actually resolves the
+    # matched index. Listing the pair or accepting both forms is insufficient.
+    pair_tables = defaultdict(list)
+    for (home, table), declaration in list_defs.items():
+        if not re.search(r":\s*\[\s*\[&str;\s*2\]", declaration):
+            continue
+        for _, line, parent in texts[rels[home]]:
+            if parent == table:
+                for pair in re.findall(r"\b([A-Z][A-Z0-9_]*_SWITCHES)\b", line):
+                    pair_tables[pair].append((home, table))
+    unique = Counter(name for _, name in list_defs)
     read: set[tuple[str, str]] = set()
     for rel, name in list_defs:
         if not name.endswith("SWITCHES"):
             continue
+        if unique[name] == 1:
+            for home, table in pair_tables[name]:
+                lookup = re.compile(rf"\b{table}\.iter\(\)\.position\(")
+                value = re.compile(rf"\b{table}\[\w+\]\[0\]")
+                readers = [fn for fn in fns[home] if fn["name"] != "accepts"
+                           and lookup.search(bodies[id(fn)]) and value.search(bodies[id(fn)])]
+                if readers and reaches_out(home, readers):
+                    read.add((rel, name))
+                    break
         own = re.compile(rf"\b{name}\b")
         away = re.compile(rf"\b{re.escape(module_name(rel))}::{name}\b")
         for home, of_file in fns.items():
@@ -633,14 +695,51 @@ def module_reads(texts: dict, list_defs: dict) -> set[tuple[str, str]]:
     return read
 
 
+def sky_option_sites(sites: dict, rows: list, rel: str) -> None:
+    """eo-app/build.rs emits both forms for every public bool in SkyOptions.
+
+    A generated setter is registration. Require a consumer of the field in
+    the renderer before crediting it as read, just as for a hand-written list.
+    """
+    inside = False
+    for no, code, _ in rows:
+        if not inside:
+            inside = code.strip() == "pub struct SkyOptions {"
+            continue
+        if code.startswith("}"):
+            return
+        match = re.fullmatch(r"\s*pub (\w+)\s*:\s*bool,?\s*", code)
+        if match:
+            field = match.group(1)
+            name = "contact-shadows" if field == "contact" else field.replace("_", "-")
+            for prefix in ("--", "--no-"):
+                sites[prefix + name].append({"file": rel, "line": no, "crate": "eo-render",
+                    "kind": "list", "list": "SkyOptions", "carriers": ["." + field]})
+
+
 def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | None, wgsl: list[Path] | None = None) -> None:
     """Mark each list site `via`: "carrier" (its bit or field is named where it acts),
     "index" (its list is walked by position, carrier not named), or None."""
     # one pass over the lines outside every const list: which constants and fields act
     used_const: set[str] = set()
     used_field: set[str] = set()
+    sky_reads: set[str] = set()
+    getters = {v[:-2] for ss in sites.values() for site in ss
+               for v in site.get("carriers", []) if v.endswith("()")}
+    called: set[str] = set()
+    in_crate: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for name in getters:
+        crate, module, fn = name.split("::")
+        in_crate[crate.replace("_", "-")].add((module, fn))
     walk_lines: list[tuple[Path, str]] = []
     for f, rows in texts.items():
+        owner = next((part for part in f.parts if part in in_crate), None)
+        if owner:
+            source = "\n".join(code for _, code, table in rows if not table)
+            for module, fn in in_crate[owner]:
+                bare = f.stem == module and re.search(rf"(?<![.:\w])(?<!\bfn ){fn}\s*\(\s*\)", source)
+                if bare or re.search(rf"\b{module}::{fn}\s*\(\s*\)", source):
+                    called.add(f"{owner.replace('-', '_')}::{module}::{fn}()")
         for _, code, in_list in rows:
             if in_list:
                 continue
@@ -649,6 +748,8 @@ def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | N
             if not CONST_DEF.search(re.sub(r'"(?:\\.|[^"\\])*"', '""', code)):
                 used_const.update(UPPER_IDENT.findall(code))
             used_field.update(m.group(1) for m in re.finditer(r"\.([a-z_][a-z0-9_]*)\b(?!\s*[(:<])", code))
+            if "eo-render" in f.parts:
+                sky_reads.update(re.findall(r"\.([a-z_][a-z0-9_]*)\b(?!\s*(?:[(:]|=(?!=)))", code))
             if ".enumerate(" in code or ".zip(" in code:
                 walk_lines.append((f, code))
 
@@ -732,7 +833,10 @@ def resolve_carriers(sites: dict, texts: dict, list_defs: dict, detail: dict | N
                     via = "index"
             if not carriers and (s["file"], s["index"]) in index_consts:
                 carriers.extend(index_consts[(s["file"], s["index"])])
-            if any((field_used(c[1:]) if c.startswith(".") else const_used(c)) for c in carriers):
+            if s.get("list") == "SkyOptions":
+                if carriers[0][1:] in sky_reads:
+                    via = "carrier"
+            elif any(c in called or (field_used(c[1:]) if c.startswith(".") else const_used(c)) for c in carriers):
                 via = "carrier"
             if via is None and key in by_module:
                 via = "module"
@@ -791,7 +895,10 @@ def run_census(eo_app: Path, names: list[str]) -> dict:
         cmd = [str(eo_app), "--switch-census", str(inp), str(out)]
         if RUN_EO.exists():
             cmd = [str(RUN_EO), *cmd]
-        r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, "EO_RUN_CLASS": "free"})
+        # The same fresh profile on a developer host and a headless runner.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("EO_")}
+        env.update(EO_UI_SETTINGS=str(Path(tmp) / "settings.json"), EO_RUN_CLASS="free")
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if r.returncode != 0 or not out.exists():
             sys.exit(f"switch census failed ({r.returncode}): {r.stderr[-2000:]}")
         return json.loads(out.read_text())
@@ -833,7 +940,7 @@ def recorded_census(reg: dict) -> dict:
     for d in reg.get("documented", []):
         if d.get("parser") is not None:
             names.append({"name": d["name"], **{k: {"verdict": x} for k, x in d["parser"].items()}})
-    return {"names": names, "play_look_defaults": play_look}
+    return {"names": names, "play_look_defaults": play_look, "launch": reg.get("launch")}
 
 
 def uncommitted_sources() -> list[str]:
@@ -944,7 +1051,8 @@ def build(eo_app: Path | None, files: list[Path] | None = None, census: dict | N
         "generated_by": "native/tools/switch_registry.py build",
         "census_ran": bool(census),
         "rule": RULE,
-        "note": "Generated from committed code; no line numbers are stored. added = author date of the oldest non-test line naming the switch when the row was first written, kept after (git blame moves it later whenever a line is edited). stream_by name/crate is a keyword rule, not an owner's assignment. play_look_default comes from eo-app's play_look_defaults; tiers set fields, not names, and are not listed yet. documented: names a README gives that no code names.",
+        "note": "Generated from committed code. added records the oldest non-test line when a row is first written. stream_by estimates a family by name or crate. play_look_default records the play-look rule alone. launch lists the arguments supplied, the defaults inserted and the settings read back from each fresh profile. An absent value is unknown. Only runtime observations establish a visible effect. documented lists names found only in guides.",
+        "launch": census.get("launch") if census else None,
         "counts": {
             "features": len(rows),
             "names": sum(1 for r in rows for n in (r["on"], r["off"]) if n),
@@ -1024,6 +1132,8 @@ def commit_exists(c: str) -> bool:
 def compare(old: dict, reg: dict, old_md: str | None = None, md: str | None = None) -> list[str]:
     """What differs between the tracked registry and a fresh build, row by row."""
     errs = []
+    if old.get("launch") != reg.get("launch"):
+        errs.append("Launch profiles differ from the engine. Check settings and overrides before regenerating.")
     a = {r["feature"]: r for r in old.get("switches", [])}
     b = {r["feature"]: r for r in reg["switches"]}
     for f in sorted(set(b) - set(a)):
@@ -1056,8 +1166,105 @@ def ratchet(old: dict, base: dict | None) -> tuple[list[str], str | None]:
     return errs, None
 
 
-def registry_at(rev: str, out_dir: Path) -> dict | None:
-    rel = (out_dir / "switches.json").resolve().relative_to(ROOT).as_posix()
+def player_feature(row):
+    """A public mode accepts a control with no additional argument."""
+    return any(verdict.get(mode) == "accepted"
+               for verdict in row["parser"].values() if verdict
+               for mode in ("play", "main_play_look", "net", "ui"))
+
+
+def launch_changes(base, current):
+    """Show what changed, including profile overrides that leave the parser intact."""
+    changed = defaultdict(set)
+    before = {r["feature"]: r for r in base["switches"] if player_feature(r)}
+    after = {r["feature"]: r for r in current["switches"] if player_feature(r)}
+    for name in before.keys() ^ after.keys():
+        changed[name].add("introduced" if name in after else "retired")
+    for name in before.keys() & after.keys():
+        for key in ("play_look_default", "off", "on", "read"):
+            if before[name][key] != after[name][key]:
+                changed[name].add(key)
+    old, new = base.get("launch"), current.get("launch")
+    if old:
+        if not new or old["profiles"].keys() - new["profiles"].keys():
+            raise ValueError("A recorded launch profile disappeared")
+        for key in ("prerequisites", "aliases"):
+            for name in old[key].keys() | new[key].keys():
+                if old[key].get(name) != new[key].get(name):
+                    changed[name].add(key)
+        for mode, a in old["profiles"].items():
+            b = new["profiles"][mode]
+            if (a["quality"], a["arguments"]) != (b["quality"], b["arguments"]):
+                changed["quality"].add(mode)
+            for name in a["resolved"].keys() | b["resolved"].keys():
+                if a["resolved"].get(name) != b["resolved"].get(name):
+                    changed[name].add(mode)
+            for flag in set(a["inserted"]) ^ set(b["inserted"]):
+                if flag.startswith("--"):
+                    changed[feature_of(flag)].add(mode)
+    return changed
+
+
+def decisions(groups):
+    """A review can cover related controls that share an owner and behavior test."""
+    rows = {}
+    for group in groups:
+        entry = {k: v for k, v in group.items() if k != "features"}
+        for name in group["features"]:
+            if name in rows:
+                raise ValueError(f"Duplicate shipping decision for {name}")
+            rows[name] = entry
+    return rows
+
+
+def review_errors(base, current, old_groups, groups, root=ROOT):
+    if not base:
+        return []
+    old, new = decisions(old_groups), decisions(groups)
+    errors = []
+    rows = {r["feature"]: r for r in current["switches"]}
+    changes = launch_changes(base, current)
+    # Recheck standing decisions too. A later patch can remove a behavior
+    # test without changing a single switch or touching this registry.
+    for name in sorted(changes.keys() | new.keys()):
+        why = ", ".join(sorted(changes.get(name, ())))
+        decision = new.get(name)
+        if not decision or (why and old.get(name) == decision):
+            errors.append(f"{name} ({why}) needs a current shipping decision and behavior test in decisions.json")
+            continue
+        status = decision.get("decision")
+        if status not in ("normal", "conditional", "optional", "experimental", "retired"):
+            errors.append(f"{name} has no shipping decision")
+        absent = name not in rows or not player_feature(rows[name])
+        if absent != (status == "retired") and name != "quality":
+            errors.append(f"{name} retirement disagrees with the parser census")
+        if status == "normal" and name != "quality":
+            play = current.get("launch", {}).get("profiles", {}).get("play", {})
+            if play.get("resolved", {}).get(name) is not True:
+                errors.append(f"{name} needs a positive resolved value in fresh play to ship as normal")
+        if status in ("experimental", "conditional", "retired") and not decision.get("condition", "").strip():
+            errors.append(f"{name} needs its enabling condition or migration")
+        owner = decision.get("owner", "")
+        if not re.fullmatch(r"eo-[a-z0-9-]+", owner) or not (root / "native" / owner / "Cargo.toml").is_file():
+            errors.append(f"{name} needs an owning crate")
+        if status in ("normal", "conditional", "optional") and not rows.get(name, {}).get("read"):
+            errors.append(f"{name} has no engine reader")
+        if not decision.get("reason", "").strip():
+            errors.append(f"{name} needs a reason for the change")
+        path, _, test = decision.get("test", "").partition("#")
+        source = (root / path).resolve()
+        if not (source.is_relative_to(root / "native") and source.suffix == ".rs" and source.is_file()
+                and re.fullmatch(r"\w+", test) and re.search(
+                    rf"#\[test\]\s*(?:#\[[^]]+\]\s*)*fn\s+{re.escape(test)}\s*\(",
+                    source.read_text())):
+            errors.append(f"{name} needs a Rust behavior test at native/...rs#function")
+    for name in old.keys() - new.keys():
+        errors.append(f"{name} lost its shipping decision")
+    return errors
+
+
+def registry_at(rev: str, out_dir: Path, file="switches.json") -> dict | None:
+    rel = (out_dir / file).resolve().relative_to(ROOT).as_posix()
     r = subprocess.run(["git", "show", f"{rev}:{rel}"], cwd=ROOT, capture_output=True, text=True)
     return json.loads(r.stdout) if r.returncode == 0 else None
 
@@ -1095,10 +1302,15 @@ def main(argv: list[str] | None = None) -> int:
             sys.exit(f"no eo-app at {a.eo_app}: build it first (cargo build --release)")
         errs = check(a.out, a.eo_app if a.census else None)
         if a.base:
-            grown, note = ratchet(json.loads((a.out / "switches.json").read_text()), registry_at(a.base, a.out))
+            current = json.loads((a.out / "switches.json").read_text())
+            baseline = registry_at(a.base, a.out)
+            grown, note = ratchet(current, baseline)
             if note:
                 print(f"census ratchet: {note}")
             errs += grown
+            prior = registry_at(a.base, a.out, "decisions.json") or []
+            reviews = a.out / "decisions.json"
+            errs += review_errors(baseline, current, prior, json.loads(reviews.read_text()) if reviews.exists() else [])
         for e in errs[:60]:
             print(e, file=sys.stderr)
         if errs:

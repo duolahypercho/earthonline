@@ -249,6 +249,9 @@ fn ag_ct_lamp_shape(li: SkyLight, l: vec3<f32>, dist: f32, cine: bool) -> vec2<f
             let hr = vec2<f32>(-ha.y, ha.x);
             vert = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578);
         }
+        if (TRUE_SOURCES && li.size < 0.5) {
+            return vec2<f32>(sf_head_lamp_shape(l, li.dir), SKY_CINE_SRC_HEADLAMP); // (head_lamp.rs)
+        }
         var beam = vert * side * near * near;
         // car-beam-site: beam = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist);
         return vec2<f32>(beam, SKY_CINE_SRC_HEADLAMP);
@@ -278,7 +281,7 @@ fn ag_ct_lamps(world: vec3<f32>, n: vec3<f32>, p: vec3<f32>, a: AgAgent, b: arra
     }
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return r;
     }
     let vx = dot(rel, skyu.cam_right.xyz);
@@ -509,6 +512,9 @@ fn ag_ct_streak_shape(li: SkyLight, l: vec3<f32>) -> vec2<f32> {
         let ha = normalize(vec2<f32>(li.dir.x, li.dir.z) + vec2<f32>(1e-6, 0.0));
         let hr = vec2<f32>(-ha.y, ha.x);
         let side = smoothstep(li.cos_outer, li.cos_inner, dot(hl, ha));
+        if (TRUE_SOURCES && li.size < 0.5) {
+            return vec2<f32>(sf_head_lamp_shape(l, li.dir), SKY_CINE_SRC_HEADLAMP); // (head_lamp.rs)
+        }
         var beam = sky_cine_low_beam(dep, atan2(dot(hl, hr), dot(hl, ha)) * 57.29578) * side;
         // car-beam-site: beam = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, 100.0);
         return vec2<f32>(max(beam, SKY_CINE_STREAK_HEAD_LENS * smoothstep(-0.2, 0.2, dot(hl, ha))), SKY_CINE_SRC_HEADLAMP);
@@ -618,7 +624,7 @@ fn ag_ct_prev_luma(p: vec3<f32>, lod: f32) -> f32 {
 fn ag_ct_wet_lamps(world: vec3<f32>, n: vec3<f32>) -> f32 {
     let rel = world - skyu.eye.xyz;
     let vz = dot(rel, skyu.cam_fwd.xyz);
-    if (vz < skyu.cluster.x || vz > skyu.cluster.y) {
+    if (vz <= 0.0 || vz > skyu.cluster.y) {
         return 0.0;
     }
     let vx = dot(rel, skyu.cam_right.xyz);

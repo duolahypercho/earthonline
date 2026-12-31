@@ -16,6 +16,11 @@ pub fn swim_lens(cam: &mut eo_render::camera::Camera, swimming_in_waves: bool) {
 
 /// The city lens clips at half a metre. A diver can inspect objects within arm's reach.
 pub fn dive_lens(world: &crate::World, cam: &mut eo_render::camera::Camera) {
+    // (`--water-line`) crossing the surface anywhere at sea level: the half
+    // metre near plane cut the sea beside the lens out of the frame.
+    if eo_render::water_line::on() && (cam.eye.y - SEA).abs() < eo_render::water_line::NEAR_BAND_M {
+        cam.near = cam.near.min(eo_render::water_line::NEAR_M);
+    }
     if cam.eye.y <= SEA + 0.3
         && let Some(sample) = &world.marine_floor
         && sample(Vec2::new(cam.eye.x, cam.eye.z))

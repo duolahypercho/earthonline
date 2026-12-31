@@ -91,7 +91,7 @@ fn mist_km() -> f32 {
 }
 
 /// The street haze's extinction (1/m) on a clear day, in mist and in thick mist; the toggle is in per cent.
-fn extinction() -> [f32; 3] {
+pub(crate) fn extinction() -> [f32; 3] {
     let k = crate::lab::toggle_u32("lumen_haze_density", 100).min(2000) as f32 / 100.0;
     let km = mist_km();
     let thick = if km > 0.0 { eo_sky::lit_fog::mist_ext_per_km(f64::from(km)) } else { eo_sky::lit_fog::THICK_MIST_EXT_PER_KM };
@@ -331,7 +331,7 @@ impl Haze {
         let on = |b: bool| if b && source.is_some() { 1.0 } else { 0.0 };
         let part = |toggle| on(crate::lab::toggle_bool(toggle, true));
         // LhzParams: whether it is drawn and its extinctions, then its parts
-        let parts = [on(beams), part("lumen_haze_far"), part("lumen_haze_walls"), 0.0];
+        let parts = [on(beams), part("lumen_haze_far"), part("lumen_haze_walls"), crate::natural_sky::far_haze_cut()];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[[on(true), clear, mist, thick], parts]));
     }
 

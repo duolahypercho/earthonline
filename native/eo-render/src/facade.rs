@@ -548,7 +548,7 @@ pub fn given_switch(args: &[String], on: &str, off: &str) -> Option<bool> {
     args.iter().rev().find(|a| *a == on || *a == off).map(|a| a == on)
 }
 
-fn last_switch_default(args: &[String], on: &str, off: &str, default: bool) -> bool {
+pub(crate) fn last_switch_default(args: &[String], on: &str, off: &str, default: bool) -> bool {
     given_switch(args, on, off).unwrap_or(default)
 }
 

@@ -632,6 +632,28 @@ mod tests {
         });
     }
 
+    /// (`--true-sources`) The sealed probe reads take every later patch: posed receivers,
+    /// their coverage and the link history.
+    #[test]
+    fn light_field_sealed_reads_take_the_posed_and_history_patches() {
+        crate::radiance_cache::with_lumen_radiance_cache(true, || {
+            with_shader_features(ShaderFeatures {
+                source_lighting: true, interior_pbr: true, physical_materials: true,
+                rt_reflect: true, rt_interior_emitters: true, ..on(true, true)
+            }, || {
+                let plain = compose(true);
+                let sealed = crate::probe_seal::seal(plain.clone());
+                assert_ne!(plain, sealed);
+                let posed = posed::specialize(sealed.clone());
+                let covered = posed::with_coverage(posed.clone());
+                for base in [sealed, posed, covered] {
+                    validate(&base, "sealed light field");
+                    validate(&history::specialize(base.clone()), "sealed light field with history");
+                }
+            });
+        });
+    }
+
     #[test]
     fn light_field_receiver_guard_requires_explicit_request() {
         let [a,b] = RECEIVER_SWITCHES;
@@ -809,7 +831,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
                 let gi = with_shader_features(f, crate::rt_gi::shader_source);
                 validate(&gi, &format!("rt_gi dl={dl} refine={refine}"));
                 assert!(gi.contains("l = rt_sky_radiance(d);") && !gi.contains("l = rt_hemi_radiance(d);"));
-                assert!(gi.contains("if (lf_hit && gi_lum > gi_cap)"));
+                // (`--true-sources` lifts the cap: a constant, so the line is the same in every variant)
+                assert!(gi.contains("if (!TRUE_SOURCES && lf_hit && gi_lum > gi_cap)"));
                 let rc = with_shader_features(f, crate::radiance_cache::shader_source);
                 validate(&rc, &format!("radiance_cache dl={dl} refine={refine}"));
                 assert!(rc.contains("var sky_rad = rt_sky_radiance(d);") && !rc.contains("var sky_rad = rt_open_radiance(d);"));

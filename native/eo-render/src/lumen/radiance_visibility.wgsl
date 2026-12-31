@@ -39,8 +39,15 @@ fn lrc_revalidate(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_ind
     if(i==0u && probe.published.w>.5) {
         lrc_observe(48u);
         if(atomicLoad(&lrc_changed)!=0u){
-            var revoked=RcProbe();
-            revoked.published.w=-1.; // Hard veto until a fresh trace owns this slot.
+            // State -1: the stored directions are vetoed (radiance_resolve.wgsl) until a fresh
+            // trace owns the slot. Its place and its irradiance stay whole, and the irradiance
+            // field keeps reading them: an emptied probe took the bounce out of the roads and
+            // walls round it for the frames until its turn came.
+            var revoked=probe;
+            revoked.published.w=-1.;
+// sf:DYNAMIC_LIGHTING+
+            revoked.queued=revoked.published;
+// sf:end
             rc_state_rw[index]=revoked;
             lrc_observe(49u);
         }

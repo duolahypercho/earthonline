@@ -41,7 +41,7 @@ pub(crate) fn check(scene: &RtScene, d: &wgpu::Device, q: &wgpu::Queue, look: &w
     q.write_buffer(look, 21 * 16, bytemuck::cast_slice(&inverse));
     let u = RtShad {
         cam:[0.,1.,0.,1.], fwd:[0.,-1.,0.,50.], prev_vp:[[0.;4];4], prev_cam:[0.;4],
-        prev_fwd:[0.;4], params:[0.01,0.,0.,1.], limits:[40.,50.,1.,0.], size:[2,1,4,2],
+        prev_fwd:[0.;4], params:[0.01,0.,0.,1.], limits:[40.,50.,1.,0.], size:[2,1,4,2], rule:[0.;4],
     };
     let frame = |p: &RtShadow| {
         q.write_buffer(&p.uni_buf, 0, bytemuck::bytes_of(&u));
