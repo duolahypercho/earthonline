@@ -1,5 +1,5 @@
 //! The owner-approved survey set around the Golden Gate, read where it lies
-//! (the folder `EO_SURVEY_ROOT` names; no default), every file checked
+//! (`external/survey` or the folder `EO_SURVEY_ROOT` names), every file checked
 //! against its size and SHA-256 in `native/assets/survey-manifest.json`
 //! (written by `native/tools/survey-manifest.mjs`) before it is read:
 //!
@@ -8,8 +8,7 @@
 //! * [`bathy`]: NOAA NCEI CUDEM 1/9 arc-second topobathy (group B1);
 //! * [`scan`]: Poly Haven scanned rocks and plants (groups S1, S2).
 //!
-//! Real readers, tested, called by nothing yet. With the variable unset, its
-//! folder missing or a file not matching the manifest, `Root::discover` or
+//! With the folder missing or a file not matching the manifest, `Root::discover` or
 //! the reader answers None or an error and the caller draws as before.
 //! Heights stay in their survey's datum (NAVD88 metres) and positions in
 //! longitude and latitude (NAD83, which this area's survey-grade frames hold
@@ -32,7 +31,7 @@ use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 
 /// The variable naming the survey folder.
-pub const ROOT_ENV: &str = "EO_SURVEY_ROOT";
+pub const ROOT_ENV: &str = eo_data::external::SURVEY.env;
 
 /// One file of the manifest.
 #[derive(Clone, Debug, Deserialize)]
@@ -85,10 +84,9 @@ pub struct Root {
 }
 
 impl Root {
-    /// The folder `EO_SURVEY_ROOT` names, if it is set and is a folder.
+    /// An explicit survey path wins even if missing. `--no-external` disables discovery.
     pub fn discover() -> Option<Root> {
-        let v = std::env::var_os(ROOT_ENV).filter(|v| !v.is_empty())?;
-        Root::at(PathBuf::from(v))
+        eo_data::external::SURVEY.root().and_then(Root::at)
     }
 
     /// A survey folder at `dir`, if it is one.

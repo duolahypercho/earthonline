@@ -346,8 +346,8 @@ struct Installed {
 
 fn load() -> Installed {
     let mut out = Installed { fences: vec![], grounds: vec![] };
-    let Some(root) = std::env::var_os("EO_PARCELS_DIR").map(PathBuf::from) else {
-        eprintln!("yards: EO_PARCELS_DIR not set; no fences or yard ground drawn");
+    let Some(root) = eo_data::external::PARCELS.root() else {
+        eprintln!("yards: no external parcel directory configured; no fences or yard ground drawn");
         return out;
     };
     let Ok(dir) = std::fs::read_dir(&root) else {

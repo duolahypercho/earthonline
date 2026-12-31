@@ -556,6 +556,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     if !raw.iter().any(|a| a == "--play") {
         return None;
     }
+    let mut raw = crate::measured::world_args(raw);
     apply_population_default(&mut raw);
     Some(prepare_play(&raw).and_then(|(args, opts, settings_apply)| {
         if opts.bench { bench(&args, &opts, process_start) } else { window::run(&args, &opts, &raw, settings_apply, process_start) }

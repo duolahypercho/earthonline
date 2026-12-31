@@ -1860,6 +1860,7 @@
    "builder": null,
    "builder_in_repo": null,
    "readers": [
+    "eo-data",
     "eo-farshore",
     "eo-landmarks"
    ],

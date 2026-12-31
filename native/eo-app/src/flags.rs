@@ -275,6 +275,26 @@ fn survey_active(surface: &Value, family: &str) -> bool {
         }))
 }
 
+fn world_controls(status: &mut Value, compiled: &eo_render::look::ShaderFeatures, args: &[String]) {
+    use serde_json::json;
+    for &(name, parents) in crate::measured::WORLD {
+        let configured = match name {
+            "natural-grass" => compiled.natural_grass && compiled.nature & eo_render::look::NATURE_TURF != 0,
+            "water-waves" => compiled.water_waves,
+            "wave-optics" => compiled.wave_optics,
+            "tree-tone" => compiled.tree_tone,
+            "palm-leaf-albedo" => eo_landmarks::features::palm_leaf_albedo(),
+            _ => continue,
+        };
+        status["launch_switches"][name] = json!({
+            "control":"launch", "switches":[format!("--{name}"),format!("--no-{name}")],
+            "default":true, "unit":"on/off", "range":[0,1], "restart_required":true,
+            "requested":crate::last_switch_in(args, name).unwrap_or(configured),
+            "configured":configured, "default_depends_on":parents
+        });
+    }
+}
+
 /// Configured options, selected shader specialization and asset coverage.
 pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTreeMap<String, u32>) -> Value {
     use serde_json::json;
@@ -465,6 +485,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    world_controls(&mut status, &compiled, &args);
     status["launch_switches"]["tree-volume"] = json!({
         "control":"launch", "switches":["--tree-volume","--no-tree-volume"],
         "default":false, "unit":"on/off", "range":[0,1], "restart_required":true,
@@ -1134,6 +1155,20 @@ mod tests {
             s[field] = json!(false);
             assert!(!survey_active(&s, "ways") && !survey_active(&s, "asphalt_parking"));
             s[field] = json!(true);
+        }
+    }
+
+    #[test]
+    fn world_controls_report_the_request_and_actual_shader_separately() {
+        let mut status = serde_json::json!({});
+        world_controls(&mut status, &eo_render::look::ShaderFeatures::NONE, &["--natural-grass".into()]);
+        let controls = &status["launch_switches"];
+        assert_eq!(controls["natural-grass"]["requested"], true);
+        assert_eq!(controls["natural-grass"]["configured"], false);
+        for &(name, _) in crate::measured::WORLD {
+            assert_eq!(controls[name]["default"], true);
+            assert_eq!(controls[name]["restart_required"], true);
+            assert_eq!(controls[name]["switches"][1], format!("--no-{name}"));
         }
     }
 

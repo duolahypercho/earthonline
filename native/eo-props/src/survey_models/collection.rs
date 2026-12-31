@@ -262,6 +262,29 @@ mod tests {
     }
 
     #[test]
+    fn inspection_crowns_keep_their_own_leaves_with_measured_street_trees() -> Result<()> {
+        // The engine configures these process-wide switches once, before any trees load.
+        const CHILD: &str = "EO_TEST_INSPECTION_CROWNS";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .env(CHILD, "1")
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .status()?;
+            ensure!(status.success(), "inspection tree load failed");
+            return Ok(());
+        }
+        configure(true, true);
+        forms::set(true);
+        set_natural_leaves(true);
+        set_leaf_geometry(true);
+        leaf_shapes::set(true);
+        leaf_shapes::set_measured(true);
+        leaf_shapes::set_full(true);
+        assert!(leaf_area(manifest()?.rows[0]).is_some());
+        collection_excludes_all_street_rows_and_empty_sites()
+    }
+
+    #[test]
     fn street_pack_keeps_only_two_verified_species_and_all_distances() -> Result<()> {
         if !SET
             .root()
