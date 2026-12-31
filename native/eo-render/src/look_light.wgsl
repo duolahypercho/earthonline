@@ -1818,6 +1818,15 @@ fn lk_thin_glass_alpha(fv: f32, fss_luma: f32, absorption: f32, conserve: bool) 
     return clamp(1.0 - (1.0 - fv_t) * (1.0 - absorption), 0.04, 1.0);
 }
 
+// sf:STABLE_INDIRECT&LIGHT_FIELD&INTERIOR_VOLUMES+
+// Traced room light already includes visibility. Previous-screen AO
+// defaults to fully open outside the old camera, creating a moving line
+// on both local light and rough reflections. Fade out that second mask
+// across the enclosure transition. Keep material AO and the traced contacts.
+fn lk_room_visibility(screen: f32, enclosure: f32, transmissive: bool) -> f32 {
+    return select(mix(screen, 1., smoothstep(.5, 1., enclosure)), screen, transmissive);
+}
+// sf:end
 // A film changes the light that passes through the pane, independently
 // of the coating's reflective faces. The backdrop predates all glass.
 @group(1) @binding(32) var op_backdrop: texture_2d<f32>;
@@ -2924,6 +2933,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
             ao4 = vec4<f32>(ao4.rgb * (1.0 - measured_front), ao4.a); // (the house's measured site carries its share of the bounce)
         }
     }
+// sf:STABLE_INDIRECT&LIGHT_FIELD&INTERIOR_VOLUMES+
+    ao4.a = lk_room_visibility(ao4.a, iv.seal_sky, glass || is_water);
+// sf:end
     let ao_vis = ao_multi_bounce(ao4.a);
 // sf:SUPERMARKET+
     // (`--gas-station`, `--supermarket`) Grazing downward-facing ceilings & canopy soffits (`ng.y < -0.5`)
@@ -5365,7 +5377,9 @@ fn look_light(s_in: Surface, m: Material, v: vec3<f32>, world: vec3<f32>, ng: ve
 // sf:MICRO_SHADOW+
     lk_mat_ao = 1.0; // (`--micro-shadow`) the next surface sets its own
 // sf:end
-    op_face_light = (direct_s + indirect_s) * (1. - lk_fog_out);
+    if (op_pane_row != 0u) {
+        op_face_light = (direct_s + indirect_s) * (1. - lk_fog_out);
+    }
     // RT_GI_HOOK
     return vec4<f32>(lit, alpha);
 }

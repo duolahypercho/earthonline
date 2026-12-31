@@ -528,6 +528,7 @@ pub const SWITCHES: &[Switch] = &[
         .probe(|a, _| Some(a.look.clump_sward)),
     row("", "--no-sward-park-map", C::CommandLine, L::Leaves, true, true, "eo-landmarks park_verge_life::sward_park_map (with --turf-sward; ground_cover.rs sward_lawn_at, eo-render lawn_blades.rs tufts_beside_sward, groundcover.rs init_lawn)", "with --turf-sward, Golden Gate Park's surveyed open lawn on the sward (in place of the park's lawn mats) and today's tufts on the grass the sward leaves")
         .calls(&["set_turf_sward(", "sward_park_map(", "sward_lawn_at(", "tufts_beside_sward("]),
+    row("--canopy-bounce", "--no-canopy-bounce", C::CommandLine, L::Leaves, false, false, "eo-render natural_sky::canopy_bounce", "indirect light on near and distant foliage"),
     row("--far-canopy", "--no-far-canopy", C::CommandLine, L::Leaves, false, false, "eo-render farshore.rs far_canopy (farshore.wgsl, the fc: blocks)", "(with --hill-cover) the far trees' canopy on the far terrain past the far plane"),
     row("--canopy-light", "--no-canopy-light", C::Args, L::Leaves, false, false, "eo-render canopy.rs (ShaderFeatures::canopy_light)", "the trees' crowns over the ground in the occlusion pass (opt-in in every mode)")
         .probe(|a, _| Some(a.look.canopy_light)),
@@ -593,7 +594,7 @@ pub const SWITCHES: &[Switch] = &[
         .calls(&["set_a_from_args(", "SET_A_LEAF_LITTER"]),
     row("--natural-ground", "--no-natural-ground", C::Args, L::Leaves, false, false, "eo-render look natural_ground (terrain_cover.rs, terrain_cover.wgsl; ShaderFeatures::natural_ground)", "unbuilt, unirrigated ground (hills, coastal scrub, wild grassland) as a statistical canopy of grass, scrub and wood over its floor (opt-in, not in the play look)")
         .probe(|a, _| Some(a.look.natural_ground)),
-    row("--natural-grass", "--no-natural-grass", C::Args, L::Leaves, false, false, "eo-render look natural_grass (lawn_blades.rs, draw.wgsl; ShaderFeatures::natural_grass)", "opt-in natural lawn turf variation and sward floor field (with --turf, not in the play look)")
+    row("--natural-grass", "--no-natural-grass", C::Args, L::Leaves, false, false, "eo-render look natural_grass (lawn_blades.rs, draw.wgsl; ShaderFeatures::natural_grass)", "natural lawn turf variation and sward floor field (with --turf, enabled by the shared launch defaults)")
         .probe(|a, _| Some(a.look.natural_grass)),
     // ---- the street trees' leaf light by tier (eo-render look AAA bits) ----
     row("--leaf-tint", "--no-leaf-tint", C::Tier, L::Tier, false, true, "eo-render look AAA_LEAF_TINT (props_draw.wgsl t_col)", "the street trees' light through their leaves tinted a fixed yellow-green")
@@ -1003,14 +1004,14 @@ pub const UI_ONLY: &[&str] = &[];
 /// census keeps this list exact; the window's parsing is A2's (`--ui` is not the play look).
 pub const UI_REFUSES: &[&str] = &[
     "--bare-ground", "--canopy-light", "--crown-light", "--far-canopy", "--far-palms", "--ground-cover", "--hill-cover", "--house-street-garden", "--lawn-albedo",
-    "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--measured-canopy", "--mown-grass", "--natural-grass", "--natural-ground",
+    "--lawn-keep", "--lawn-mask-threads", "--lawn-pattern", "--lawn-tone", "--leaf-diag", "--leaf-shade", "--leaf-venation", "--measured-canopy", "--mown-grass", "--natural-ground",
     "--no-bare-ground", "--no-blade-shading", "--no-bloom-date", "--no-bluff-scrub", "--no-canopy-light", "--no-city-canopy-trees",
     "--no-city-grass", "--no-city-planting", "--no-cliff-rock-cover", "--no-crown-light", "--no-far-canopy", "--no-far-palms", "--no-far-species",
     "--no-far-tree-density", "--no-far-tree-light", "--no-flora", "--no-flora-flowers", "--no-gg2-far",
     "--no-gg3-vegetation", "--no-golden-gate-park-all", "--no-grass-color-variety", "--no-grass-ramp", "--no-grass2", "--no-grass3",
     "--no-hill-cover", "--no-hlod-trees", "--no-house-street-garden", "--no-lawn-albedo", "--no-lawn-keep", "--no-lawn-mask-threads",
     "--no-lawn-pattern", "--no-lawn-tone", "--no-leaf-shade", "--no-leaf-venation", "--no-lidar-trees", "--no-mat-free-meadow", "--no-measured-canopy", "--no-meadow-breakup", "--no-meadow-cover",
-    "--no-meadow-types", "--no-mown-grass", "--no-naip-planting", "--no-natural-grass", "--no-natural-ground", "--no-palm-detail", "--no-palm-leaflets", "--no-palm-variety",
+    "--no-meadow-types", "--no-mown-grass", "--no-naip-planting", "--no-natural-ground", "--no-palm-detail", "--no-palm-leaflets", "--no-palm-variety",
     "--no-park-aaa-assets", "--no-park-aerial-ground", "--no-park-bank-flowers", "--no-park-bed-edges", "--no-park-canopy", "--no-park-conservatory",
     "--no-park-crown-views", "--no-park-cycle-verge", "--no-park-flower-detail", "--no-park-ground-cover", "--no-park-habitat", "--no-park-margins",
     "--no-park-materials", "--no-park-polo-hedge", "--no-park-trees", "--no-park-turf-fibres", "--no-park-verge-life", "--no-scrub-bloom",

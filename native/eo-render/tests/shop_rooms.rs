@@ -30,6 +30,9 @@ fn harness() -> String {
         "@group(0) @binding(0) var<storage, read> lx_shop_fronts: array<vec4<u32>>;\n{}\n{}",
         eo_render::look::sf_select(&shop_lights::rooms_wgsl()),
         r#"
+// A standalone storefront has its own lamps enabled, as in the default look.
+struct ShopLook { sources: vec4f }
+var<private> look: ShopLook;
 struct Hp { eye: vec4<f32>, win: vec4<f32>, room: vec4<f32>, info: vec4<u32> };
 @group(0) @binding(1) var<uniform> hp: Hp;
 @group(0) @binding(2) var<storage, read_write> img: array<vec4<f32>>;

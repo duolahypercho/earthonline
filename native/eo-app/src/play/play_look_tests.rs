@@ -258,7 +258,7 @@ fn daylight_shoulder_is_opt_in_and_independent_of_shade_exposure() {
                 assert!(features(&parsed).daylight_shoulder_active());
             }
         }
-        // An explicit camera request also enables chroma and anamorphic lens options.
+        // An explicit camera request also enables chroma.
         let explicit = play(&[shade, "--cine-camera"]).0.look.sky.cam_bits;
         assert_eq!(play(&[on, shade, "--cine-camera"]).0.look.sky.cam_bits, explicit | BIT);
         let capture = main_parse(&["--play-look", shade, "--cine-camera"]);
@@ -347,11 +347,30 @@ fn natural_grade_is_an_opt_in_for_the_play_camera_and_matched_captures() {
 }
 
 #[test]
+fn natural_camera_keeps_flare_optional_in_both_argument_orders() {
+    let bit = eo_render::cine_post::CAM_BIT_ANAMORPHIC;
+    for (flags, expected) in [
+        (&["--cine-camera"][..], false),
+        (&["--anamorphic-lens", "--cine-camera"], true),
+        (&["--cine-camera", "--anamorphic-lens"], true),
+        (&["--anamorphic", "--no-anamorphic-lens", "--cine-camera"], false),
+        (&["--cine-camera", "--anamorphic-lens", "--no-anamorphic-lens"], false),
+    ] {
+        let m = main_parse(&[&["--play-look"][..], flags].concat());
+        let n = crate::net::parse_args_for_test(&raw(&[&["--connect", "local"][..], flags].concat())).unwrap();
+        for a in [play(flags).0, m, n, main_parse(flags)] {
+            assert_eq!(a.look.sky.cam_bits & bit != 0, expected, "{flags:?}");
+            assert_ne!(a.look.sky.cam_bits & eo_render::cine_post::CAM_BIT_FLARE, 0);
+        }
+    }
+}
+
+#[test]
 fn anamorphic_matches_between_play_and_captures_and_leaves_camera_flags_alone() {
     let default = play(&[]).0.look;
     let active = |a: &Args| eo_render::look::ShaderFeatures::of(&a.look, false, false, false).anamorphic;
     for (flags, enabled) in [
-        (&[][..], true),
+        (&[][..], false),
         (&["--no-anamorphic"], false),
         (&["--anamorphic"], true),
         (&["--anamorphic", "--no-anamorphic"], false),
@@ -376,8 +395,8 @@ fn anamorphic_matches_between_play_and_captures_and_leaves_camera_flags_alone() 
 #[test]
 fn cinematic_reflections_match_between_play_and_captures_independently_of_the_lens() {
     for (flags, reflections, lens) in [
-        (&[][..], false, true),
-        (&["--cinematic-reflections"], true, true),
+        (&[][..], false, false),
+        (&["--cinematic-reflections"], true, false),
         (&["--no-anamorphic"], false, false),
         (&["--no-cinematic-reflections", "--cinematic-reflections", "--anamorphic"], true, true),
         (&["--cinematic-reflections", "--anamorphic", "--no-cinematic-reflections"], false, true),

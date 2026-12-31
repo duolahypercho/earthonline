@@ -16,7 +16,8 @@
 //! names them (`thinCloth`), with measured numbers and their source. The G-buffer carries the ratio
 //! above a roughness of 1, which every reader takes as fully rough.
 //!
-//! Not done: light that a lit curtain sends on into the room (rays that meet it see its front).
+//! With `--interior-daylight`, traced hits also carry transmitted sun and sky back into the room
+//! (rt_scene.wgsl `rt_cloth_daylight`). The visible sheet still receives its back light here.
 use crate::rt_waves::swap;
 
 pub const SWITCHES: [&str; 2] = ["--thin-cloth-light", "--no-thin-cloth-light"];

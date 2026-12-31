@@ -95,6 +95,9 @@ const KNOWN: &[(&str, Line)] = &[
     ("rtg_a = vec4<f32>(select((indirect_d + bounce) * rg_keep, ", Line::Hook),
     ("rtg_c = vec4f(select(indirect_s * rg_keep_s + rg_cc_ind, ", Line::Hook),
     ("rtg_c = vec4<f32>(select(indirect_s * rg_keep_s + rg_cc_ind, ", Line::Hook),
+    // The city sort keeps glass and blend out of near lists. Only a pane
+    // (or a vehicle in the separate agent shader) can set op_pane_row.
+    ("op_face_light = (direct_s + indirect_s) * (1. - lk_fog_out);", Line::Never),
     ("return vec4<f32>(lit, alpha);", Line::Free),
 ];
 
@@ -102,6 +105,8 @@ const KNOWN: &[(&str, Line)] = &[
 const SHADE: &[(&str, Line)] = &[
     ("let lit = look_light(s, m, v, in.world, n_light, in.object);", Line::Free),
     ("return vec4<f32>(lit.rgb / max(lit.a, 0.08), lit.a);", Line::Never),
+    ("return op_film(vec4<f32>(lit.rgb / max(lit.a, 0.08), lit.a), in.clip.xy, true);", Line::Never),
+    ("return op_film(lit, in.clip.xy, (m.flags & F_BLEND) != 0u);", Line::Never),
     // (a tunnel's mouth)
     ("return mix(bore_interior, lit, bore_mix);", Line::Scale("bore_mix")),
     ("return vec4<f32>(lit.rgb, 0.25);", Line::Free),

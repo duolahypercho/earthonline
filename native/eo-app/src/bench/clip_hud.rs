@@ -8,17 +8,18 @@ use eo_ui::{HudMode, HudState, Input, Screen, Ui};
 
 use crate::{Args, World};
 
-// The clip cameras follow keyframes, a mount or a target. None selects
-// the player's first-person camera. Speed still controls map zoom.
-fn clip_mode(kmh: Option<f64>) -> HudMode {
-    kmh.map_or(HudMode::OnFoot, |speed| HudMode::Drive { speed_kph: speed as f32, first_person: false })
+// Only player clips can select the cockpit. Both driving views use
+// the recorded speed for map zoom.
+fn clip_mode(kmh: Option<f64>, first_person: bool) -> HudMode {
+    kmh.map_or(HudMode::OnFoot, |speed| HudMode::Drive { speed_kph: speed as f32, first_person })
 }
 
 #[test]
 fn clip_camera_keeps_navigation_speed_without_driver_instruments() {
-    assert_eq!(clip_mode(None), HudMode::OnFoot);
+    assert_eq!(clip_mode(None, false), HudMode::OnFoot);
     for speed in [0.0, 67.6] {
-        assert_eq!(clip_mode(Some(speed)), HudMode::Drive { speed_kph: speed as f32, first_person: false });
+        assert_eq!(clip_mode(Some(speed), true), HudMode::Drive { speed_kph: speed as f32, first_person: true });
+        assert_eq!(clip_mode(Some(speed), false), HudMode::Drive { speed_kph: speed as f32, first_person: false });
     }
 }
 
@@ -39,15 +40,20 @@ impl Hud {
         ui.capture_startup();
         ui.set_screen(Screen::Hud);
         ui.settings.player = Default::default();
+        ui.set_context_hud(args.game.context_hud);
         crate::game_lane::apply_play_hud(&mut ui, args.game.play_hud);
         ui.set_screen_age(0.0);
         let off = crate::ui::offscreen(ctx, w, h, false);
         Ok(Self { ui, off, size: (w, h), frames: 0 })
     }
 
+    pub(super) fn interaction_key(&self) -> &'static str {
+        self.ui.settings.player.interaction_key()
+    }
+
     /// `rgba` (the frame) with the HUD over it, for a player at `at` (x, z) heading `heading`
     /// (compass rad) at `hour`, driving at `kmh` or on foot.
-    pub(super) fn over(&mut self, ctx: &GpuContext, rgba: &[u8], at: [f64; 2], heading: f64, hour: f64, kmh: Option<f64>, selection: Option<&crate::interaction::Selection>) -> Result<Vec<u8>> {
+    pub(super) fn over(&mut self, ctx: &GpuContext, rgba: &[u8], at: [f64; 2], heading: f64, hour: f64, kmh: Option<f64>, first_person: bool, selection: Option<&crate::interaction::Selection>) -> Result<Vec<u8>> {
         let (w, h) = self.size;
         anyhow::ensure!(rgba.len() == (w * h * 4) as usize, "hud: the frame is not {w}x{h} RGBA");
         ctx.queue.write_texture(
@@ -56,13 +62,11 @@ impl Hud {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        let mode = clip_mode(kmh);
-        self.ui.hud = HudState {
-            player: at.map(|v| v as f32), heading: heading as f32, hour: hour as f32, mode,
-            prompt: selection.and_then(|s| s.prompt.clone()),
-            interaction: selection.map(|s| s.hints.clone()).unwrap_or_default(),
-            ..HudState::default()
-        };
+        let mode = clip_mode(kmh, first_person);
+        self.ui.hud = HudState { player: at.map(|v| v as f32), heading: heading as f32, hour: hour as f32, mode, ..HudState::default() };
+        if let Some(selected) = selection {
+            selected.clone().apply(&mut self.ui.hud);
+        }
         // the clip's own time, past the HUD's arrival
         let time = 100.0 + f64::from(self.frames) / 30.0;
         let warm = if self.frames == 0 { 4 } else { 1 };

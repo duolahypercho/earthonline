@@ -174,6 +174,7 @@ fn cam_hyper_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<
     let o = array<vec2<i32>, 4>(vec2<i32>(0, -1), vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, 1));
     var mn4 = 1.0;
     var mx4 = 0.0;
+    var gradient = vec2f(0.);
     var sum = 0.0;
     for (var k = 0; k < 4; k = k + 1) {
         let v = max(textureLoad(hdr, clamp(p + o[k], vec2<i32>(0), dims - 1), 0).rgb, vec3<f32>(0.0));
@@ -181,6 +182,7 @@ fn cam_hyper_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<
         let l = select(l0 / (1.0 + l0), ec, l0 != l0);
         mn4 = min(mn4, l);
         mx4 = max(mx4, l);
+        gradient += vec2f(o[k]) * l;
         sum = sum + l;
     }
     let mn = min(mn4, ec);
@@ -188,7 +190,8 @@ fn cam_hyper_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<
     let hit_min = mn / max(4.0 * mx4, 1e-6);
     let hit_max = (1.0 - mx) / min(4.0 * mn4 - 4.0, -1e-6);
     let nz = 1.0 - 0.5 * clamp(abs(0.25 * sum - ec) / max(mx - mn, 1e-6), 0.0, 1.0);
-    let gate = smoothstep(CAM_SHARPEN_GATE.x, CAM_SHARPEN_GATE.y, (mx - mn) / max(mx, 1e-5));
+    let gate = smoothstep(CAM_SHARPEN_GATE.x, CAM_SHARPEN_GATE.y, (mx - mn) / max(mx, 1e-5))
+        * edge_sharpen_weight(gradient, mx - mn);
     let lobe = max(-0.1875, min(max(-hit_min, hit_max), 0.0)) * strength * nz * gate;
     var ls = clamp((lobe * sum + ec) / (4.0 * lobe + 1.0), 0.0, 0.999);
     if (SF_CAM_SHARPEN && cine.cam5.y > 0.0) {
@@ -210,7 +213,8 @@ fn cam_hyper_sharpen(p: vec2<i32>, c: vec3<f32>, e: f32, strength: f32) -> vec3<
         let amt = cine.cam5.y * nz * gate * sil;
         ls = clamp(ls + amt * (ec - blur), max(mn9, 0.0), min(mx9, 0.999));
     }
-    let ratio = (ls / (1.0 - ls)) / max(lc0, 1e-9);
+    let resolved = edge_luma(hdr, p, dims, e, gradient, mn, mx, ec, ls);
+    let ratio = (resolved / (1.0 - resolved)) / max(lc0, 1e-9);
     return c * select(1.0, clamp(ratio, 0.5, 2.0), lc0 > 1e-9);
 }
 
@@ -283,6 +287,28 @@ fn cam_night_toe(x: vec3<f32>, toe: f32) -> vec3<f32> {
 /// restrained coated-prime cos^4 vignette -> single global physical exposure ->
 /// restrained flare + full `--anamorphic-lens` HDR streaks -> ISO sensor noise ->
 /// unified C1 sensitometric AgX + neutral-safe Oklab color -> sRGB -> dither.
+// sf:ROOM_AGX+
+fn cam_room_agx(xr: vec3f) -> vec3f {
+    // The meter targets a display median of .1005 at night and .151
+    // by day. Re-key the input to AgX at those same points without
+    // moving exposure for any pixel beyond the window. EV100 held
+    // manually is already in scene-linear units.
+    let daylight = smoothstep(-6., 0., degrees(asin(clamp(skyu.atmo.y, -1., 1.))));
+    let patch_share = clamp(1. - cam_state.k_shadow, 0., 1.);
+    let key = mix(mix(.443, .453, patch_share), mix(.475, .484, patch_share), daylight);
+    return to_srgb(agx_linear(xr * select(key, 1., cine.cam10.y > 0.)));
+}
+// Resolve stores radial distance + 2 in A. Use the air pass's room union,
+// including open interior doors. Leave the view through the glass alone.
+fn cam_room_surface(pos: vec2f, dims: vec2f, depth: f32) -> bool {
+    if (ra.count.x < .5 || depth < 2. || depth >= 65000.) { return false; }
+    let ndc = (pos / dims * 2. - 1.) * vec2f(1., -1.);
+    let w = look.inv_view_proj * vec4f(ndc, 1., 1.);
+    let reach = ra_reach(normalize(w.xyz / w.w));
+    return depth - 2. <= reach + .05;
+}
+// sf:end
+
 fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     let centre = textureLoad(hdr, vec2<i32>(pos), 0);
     var c = cam_lens(pos, dims, centre.rgb);
@@ -319,6 +345,11 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let facing = smoothstep(0.42, 0.92, dot(normalize(skyu.cam_fwd.xyz), normalize(skyu.atmo.xyz)));
         let low = 1.0 - smoothstep(0.2, 0.35, skyu.atmo.y);
         g_exp = g_exp * exp2(-1.5 * facing * low * sun_up);
+    }
+    // Keep the meter's full range in dark interiors. Its gain already
+    // adapts across the threshold so no per-surface exposure split is needed.
+    if (AGX_ACTIVE && cine.cam10.x > 0. && cam_state.init > .5 && cam_state.gain > 0.) {
+        g_exp = mix(g_exp, clamp(cam_state.gain, .015625, 16384.), clamp(cine.cam10.x, 0., 1.));
     }
     let e_exp = e0 * g_exp;
 
@@ -415,17 +446,20 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
 
     // 5. Single global physical exposure (no local bilateral shadow lift, no veiling floor),
     //    but for the street through a room's window (`--window-view`).
-    var x = c * (e_exp * cam_window_view(pos, c * e0, g_exp));
+    var x = c * e_exp;
+    if (!AGX_ACTIVE) {
+        x = c * (e_exp * cam_window_view(pos, c * e0, g_exp));
+    }
     // (`--room-local-exposure`) out of doors at a door, as it does in the room (`cam10.w`: the
     // wall beside it is held down), else its share (0 unless the lab asks)
     let local_out = max(cine.cam12.y, clamp(cine.cam10.w, 0.0, 1.0));
-    if (cine.cam12.x > 0.0 && local_out > 0.0 && room_w < 1.0) {
+    if (!AGX_ACTIVE && cine.cam12.x > 0.0 && local_out > 0.0 && room_w < 1.0) {
         x = x * exp2(cine.cam12.x * local_out * (1.0 - room_w) * cam_room_local(pos, c * e0, g_exp));
     }
     // (`--room-exposure`, `cam10.w`) at a door the dark seen through it is lifted, the mirror of
     // `--window-view`: by the light of the neighbourhood (four taps 6 px off), so the contrast
     // inside is kept, and only in the middle of the frame
-    if (cine.cam10.w > 0.0) {
+    if (!AGX_ACTIVE && cine.cam10.w > 0.0) {
         let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
         let p = vec2<i32>(pos);
         let most = vec2<i32>(textureDimensions(hdr)) - 1;
@@ -439,7 +473,7 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         x = x * exp2(cine.cam11.y * clamp(cine.cam10.w, 0.0, 1.0) * dark * middle);
     }
 
-    if (CAM_NIGHT_EXPOSURE > 0.0 && cam_state.init > 0.5) {
+    if (!AGX_ACTIVE && CAM_NIGHT_EXPOSURE > 0.0 && cam_state.init > 0.5) {
         x = cam_night_toe(x, clamp(1.0 - cam_state.k_shadow, 0.0, 1.0) * (1.0 - room_w));
     }
 
@@ -459,6 +493,30 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
     // 7. Physical ISO-coupled luminance sensor noise (clean in daylight, natural at night).
     let seed = u32(max(look.post2.w, 0.0)) % 4096u;
     x = cam_hyper_sensor_noise(x, pos, seed, e_exp);
+
+    // Apply AgX to the whole exposed frame, including sky and glass.
+    // Hyper's daylight sensor was calibrated for stronger colour separation.
+    // Fit in scene-linear light to the existing sun, shade and sky responses.
+    // The rows sum to one. Neutrals only get the 0.22 EV offset measured
+    // in the daylight comparison. Both corrections fade at doors and dusk.
+    if (AGX_ACTIVE) {
+        let light = cam_daylight(look.sun.y) * (1.0 - room_w);
+// sf:NEUTRAL_AGX+
+        // The scene and Blender's AgX input are already linear Rec.709.
+        // Keep the scalar exposure, with no second colour transform.
+        let sensor = x * exp2(.22 * light);
+// sf:NEUTRAL_AGX-
+        let daylight_ccm = mat3x3f(vec3f(1.51, -.08, -.08),
+                                   vec3f(-.22, 1.13, -.30),
+                                   vec3f(-.29, -.05, 1.38));
+        // The previous daylight camera separated blues more strongly.
+        // A symmetric gain clips the blue channel in warm sunlit colours.
+        let blue = max(0., x.b - max(x.g, x.r));
+        let calibrated = daylight_ccm * x + vec3f(0., 0., 1.16 * blue);
+        let sensor = mix(x, calibrated, light) * exp2(.22 * light);
+// sf:end
+        return finish_agx(max(sensor, vec3f(0.)), pos);
+    }
 
     // 8. One display transform for the resolved HDR scene and optical effects.
     let day = cam_daylight(look.sun.y);
@@ -489,6 +547,11 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         if (cine.cam12.x > 0.0) {
             xr = xr * exp2(cine.cam12.x * cam_room_local(pos, c * e0, clamp(cam_state.gain, 0.015625, 16384.0)));
         }
+// sf:ROOM_AGX+
+        if (cam_room_surface(pos, dims, centre.a)) {
+            d = mix(d, cam_room_agx(xr), room_w);
+        } else {
+// sf:end
         // over 1 (about three stops over the walls) the shoulder takes the light at 0.7 of its
         // stops: a sunlit rug keeps its pattern, and only the glass goes near white
         // the view out of a window (well over the walls, past the sun patches) is held down by
@@ -503,6 +566,9 @@ fn cine_camera_hyper(pos: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
         let py = dot(printed, vec3<f32>(0.2126, 0.7152, 0.0722));
         printed = mix(printed, vec3<f32>(py), 0.4 * smoothstep(0.6, 0.95, py));
         d = mix(d, to_srgb(printed), room_w);
+// sf:ROOM_AGX+
+        }
+// sf:end
     }
 
     // 9. Triangular display dither (+-1 step of 8-bit) to prevent dark-toe and sky banding.

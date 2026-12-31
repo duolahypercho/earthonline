@@ -3940,6 +3940,18 @@ impl SkyGpu {
         s.jitter = [(halton(i, 2) - 0.5) * 2.0 / w, (halton(i, 3) - 0.5) * 2.0 / h];
     }
 
+    pub(crate) fn room_air_buffer(&self) -> Option<&wgpu::Buffer> {
+        self.room_air.as_ref()
+    }
+
+    /// The full-size sun pass supplied the near beam this frame. The room
+    /// upload clears this word every frame, including when tracing drops out.
+    pub(crate) fn traced_room_air(&self, queue: &wgpu::Queue) {
+        if let Some(rooms) = &self.room_air {
+            queue.write_buffer(rooms, crate::room_air::TRACED_OFFSET, bytemuck::bytes_of(&1.0f32));
+        }
+    }
+
     /// (`--room-air`) The rooms about the camera, for this frame's resolve.
     pub(crate) fn set_rooms(&self, queue: &wgpu::Queue, eye: [f32; 3], volumes: &[crate::interior_volumes::InteriorVolume]) {
         if let Some(rooms) = &self.room_air {

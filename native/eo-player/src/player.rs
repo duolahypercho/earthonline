@@ -180,6 +180,7 @@ impl CameraView {
         CameraView {
             eye: own.eye + way.normalize_or_zero() * clear,
             forward: self.forward.lerp(own.forward, s).normalize_or(own.forward),
+            fov_deg: self.fov_deg + (own.fov_deg - self.fov_deg) * s,
             body_visible: self.body_visible && s < 0.65 && clear > crate::camera::on_foot::MIN_VISIBLE_DISTANCE,
             ..self
         }
@@ -2205,6 +2206,10 @@ impl Player {
             inner: WorldProbe { world, exclude: None, filter: LENS_MEETS },
             enclosure,
         };
+        // The door threshold controls when to enter first person. The
+        // shoulder rig needs indoor clearance on both sides of that threshold.
+        let shoulder = feet + DVec3::Y * self.on_foot_cam.shoulder_height();
+        let enclosed = self.on_foot_cam.close_follow && world.in_open_shell(shoulder);
         let pose: CameraPose = self.on_foot_cam.update(
             &OnFootInput {
                 feet,
@@ -2216,7 +2221,7 @@ impl Player {
                 cover_lift: 0.0,
                 shoulder_side: 1.0,
                 in_cover: false,
-                interior: interior || in_cab,
+                interior: interior || in_cab || enclosed,
                 ceiling_y: eff_ceiling,
                 enclosure,
                 delta: frame_dt,
@@ -2286,6 +2291,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shoulder_view_uses_the_shell_only_between_floor_and_roof() {
+        let mut world = CollisionWorld::new(Arc::new(FlatGround), Arc::new(BuildingSet::empty()), 1);
+        let ring = [[-4., -4.], [4., -4.], [4., 4.], [-4., 4.]];
+        let floor = [[[-4., 0., -4.], [4., 0., -4.], [4., 0., 4.]]];
+        let wall = [[[-4., 0., 4.], [4., 0., 4.], [4., 3., 4.]]];
+        world.open_building(1, &ring, &floor, &wall);
+        let view = |cw: &CollisionWorld, feet| {
+            let mut player = Player::new(feet, 0.);
+            player.on_foot_cam.close_follow = true;
+            player.camera(cw, 1. / 60., 16. / 9.)
+        };
+        let inside = view(&world, DVec3::ZERO);
+        assert!(inside.body_visible);
+        assert_eq!(inside.fov_deg, camera::on_foot::INTERIOR_WALK_FOV);
+        for at in [DVec3::Y * 3., -DVec3::Y * 3., DVec3::X * 5.] {
+            assert_eq!(view(&world, at).fov_deg, camera::on_foot::WALK_FOV);
+        }
+        world.close_building(1);
+        assert_eq!(view(&world, DVec3::ZERO).fov_deg, camera::on_foot::WALK_FOV);
+    }
+
     /// Out of a room by a door 0.9 m wide, the walk's lens round the corner behind the wall: on the
     /// whole way from the eye to it the lens stays on the head's side, with no wall within its own
     /// size. It went straight through the frame, and the picture was the inside of the wall.
@@ -2315,6 +2342,8 @@ mod tests {
         let free = CameraView { eye: DVec3::new(0.0, 1.7, 2.4), ..walk };
         assert!((free.toward_eye(own, 0.0, &cw).eye - free.eye).length() < 1e-9);
         assert_eq!(free.toward_eye(own, 1.0, &cw).eye, own.eye);
+        let eye = CameraView { fov_deg: 50., ..own };
+        assert_eq!(free.toward_eye(eye, 0.5, &cw).fov_deg, 55.);
     }
 
     #[test]

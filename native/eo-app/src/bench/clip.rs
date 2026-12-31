@@ -820,7 +820,12 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         Some((lib.creature(closed).map(|m| m.model), lib.creature(open).map(|m| m.model)))
     });
     let mut tracked_at: Option<DVec3> = None;
-    for _ in 0..48 {
+    // Start the shot's meter after streaming, as for still captures. Allow the
+    // scene reading and the camera's one-second cut response to settle at the
+    // first pose without advancing the clip clock or the simulation.
+    io.renderer.look.sky.snap_adaptation();
+    io.renderer.look.sky.set_clock(base, 1.0 / 60.0);
+    for _ in 0..64 {
         super::draw(io.ctx, io.renderer, io.attach, io.resolve, &io.targets.depth, &cam0);
     }
     let (w, h) = (io.color.width(), io.color.height());
@@ -839,7 +844,10 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         })
         .collect();
     let mut hud = if c.hud { Some(clip_hud::Hud::start(io.ctx, world, io.args, w, h)?) } else { None };
-    io.renderer.look.sky.set_clock(base, 1.0 / 60.0);
+    let interaction_key = hud.as_ref().map_or_else(
+        || eo_ui::settings::PlayerSettings::default().interaction_key(),
+        clip_hud::Hud::interaction_key,
+    );
     let mut sound = c.sound.then(|| crate::audio::AudioRuntime::for_clip(world, io.args)).transpose().with_context(|| format!("clip {}", c.name))?;
     // under a schedule the sea is re-planned as the weather moves: the water
     // as play runs it then (a new plan eased in, no foam rebuilt from nothing;
@@ -1052,6 +1060,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }
         if let Some(f) = &mut foot {
             f.after_pump(io);
+            f.present(&cam, interaction_key);
         }
         if io.props.on {
             io.props.pump(io.ctx, io.renderer, &mut io.models.uploads, cam.eye, Some(io.agents.sim_time), 1.0 / 60.0);
@@ -1235,7 +1244,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                         (None, Some((at, heading, kmh))) => (at, heading, Some(kmh)),
                         (None, None) => ([f64::from(cam.eye.x), f64::from(cam.eye.z)], f64::from(cam.yaw), None),
                     };
-                    hud.over(io.ctx, &rgba, at, heading, io.renderer.look.time_of_day(), kmh, foot.as_ref().map(|f| &f.selection))?
+                    hud.over(io.ctx, &rgba, at, heading, io.renderer.look.time_of_day(), kmh, foot.as_ref().is_some_and(|f| f.first_person()), foot.as_ref().map(|f| f.selection()))?
                 }
                 None => rgba,
             };

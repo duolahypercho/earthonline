@@ -604,6 +604,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
     if !raw.iter().any(|a| a == "--play") {
         return None;
     }
+    let mut raw = crate::measured::world_args(raw);
     apply_population_default(&mut raw);
     Some(prepare_play(&raw).and_then(|(args, opts, settings_apply)| {
         if opts.bench { bench(&args, &opts, process_start) } else { window::run(&args, &opts, &raw, settings_apply, process_start) }
@@ -1720,7 +1721,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
             s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
             s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
-            s if eo_render::sun_rule::accepts(s) => {} // read by eo-render (sun_rule.rs)
+            s if eo_render::bounce_by_ray::ROOM_SWITCHES.contains(&s) || eo_render::agx::SWITCHES.contains(&s) || eo_render::temporal_stability::accepts(s) || eo_render::sun_rule::accepts(s) => {} // read by eo-render (sun_rule.rs)
             s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
             s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
             s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
@@ -2365,14 +2366,14 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
     let fade = a.npc.daily;
     crate::agents::launch::apply(&mut a, raw, fade, g.people_capsules.unwrap_or(false));
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
-    crate::drive_switches::launch(raw);
     // The play look drives with the weighted camera (the boom trails, the lens rides its
     // spring, the aim leads), unshaken; any of the feel's own switches decides instead.
     let asked = |s: &String| matches!(s.as_str(), "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake");
-    if look_defaults && !raw.iter().any(|s| asked(s) || s == "--no-measured-defaults") {
-        o.camera_feel = eo_player::camera::feel::FeelSwitches { on: true, no_shake: true };
+    if o.camera_feel.on && !raw.iter().any(asked) {
+        o.camera_feel.no_shake = true;
     }
     o.head_bob = o.head_bob.or(Some(look_defaults));
+    crate::drive_switches::launch(raw);
     a.apply_lake_defaults(raw);
     Ok((a, o, g))
 }
@@ -2408,6 +2409,7 @@ pub fn play_look_defaults(raw: &[String], a: &mut Args, g: &mut PlayGlobals) {
     play_look_defaults_with(a, g, &mut |on, off, group| match group {
         Some(grp) if grp == ROUND3 => group_flag_default(raw, on, off, grp.0, grp.1, false),
         Some((g_on, g_off)) => group_flag_default(raw, on, off, g_on, g_off, true),
+        None if on == "--anamorphic" => flag_default(raw, on, off, false),
         None if on == "--dof" => flag_default(
             raw, on, off,
             flag_default(raw, "--portrait-dof", "--no-portrait-dof", false)
@@ -2469,7 +2471,7 @@ pub(crate) fn play_look_default_table() -> Vec<(String, String, bool)> {
         let on_by_default = match group {
             Some(grp) if grp == ROUND3 => group_flag_default(&raw, on, off, grp.0, grp.1, false),
             Some((g_on, g_off)) => group_flag_default(&raw, on, off, g_on, g_off, true),
-            None if on == "--dof" => false,
+            None if matches!(on, "--dof" | "--anamorphic") => false,
             None => flag_default(&raw, on, off, true),
         };
         rows.push((on.to_string(), off.to_string(), on_by_default));
@@ -3334,6 +3336,9 @@ fn on_foot_eye_view(player: &Player, eye: bool, view: CameraView) -> CameraView 
     if player.mode == Mode::OnFoot && eye {
         let crouch_drop = 2. * (eo_player::tuning::capsule::CENTER_FROM_FEET_M - player.character.half_extent_y());
         CameraView {
+            // Keep the first-person lens independent of chase distance,
+            // sprint and the wider indoor shoulder framing.
+            fov_deg: eo_player::camera::on_foot::WALK_FOV,
             // (`--no-player-interp`: the feet at the newest step) the eye over the body as drawn
             eye: player.drawn_feet() + DVec3::Y * (f64::from(crate::bench::EYE_HEIGHT_M) - crouch_drop),
             forward: DVec3::new(player.yaw.sin() * player.pitch.cos(), -player.pitch.sin(), player.yaw.cos() * player.pitch.cos()),
@@ -6431,6 +6436,8 @@ mod window {
                     input.brake = 1.0;
                     input.handbrake = true;
                 }
+                // F (VehicleToggle) accepts a quick tap between redraws.
+
                 if self.player.is_swimming(&self.cw) {
                     input.jump |= frame.held(eo_player::input::Action::Jump);
                 }
@@ -7255,7 +7262,7 @@ mod window {
                 selection = Default::default();
             }
             self.interaction.present(&mut selection, interaction_key, self.hold_seconds);
-            let hud_prompt = status.or(selection.prompt);
+            selection.prompt = status.or(selection.prompt);
 
             let clipper_badge = self.subway_life.as_ref().and_then(|s| s.clipper_badge(pos));
             let mut ui_event = None;
@@ -7274,7 +7281,7 @@ mod window {
                     ui.hud.player = [pos.x as f32, pos.z as f32];
                     ui.hud.heading = self.player.yaw as f32;
                     ui.hud.hour = g.renderer.look.time_of_day().rem_euclid(24.0) as f32;
-                    ui.hud.prompt = hud_prompt.clone();
+                    selection.apply(&mut ui.hud);
                     ui.hud.clipper_badge = clipper_badge.clone();
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
                     crate::devlog::sync_ui(ui, &mut g.devlogs_seq);
@@ -7357,7 +7364,7 @@ mod window {
                 let _ = ui.prepare(&g.ctx.device, &g.ctx.queue, &mut enc, g.config.width, g.config.height, &eo_ui::Input::default());
                 ui.update_backdrop_from_texture(&g.ctx.device, &g.ctx.queue, &mut enc, frame_texture, None);
                 ui.draw(&g.ctx.device, &mut enc, &ui_view, ui_format, None);
-            } else if !fly_on && (self.play_hud || self.context_hud || drive_hud || !selection.hints.dots.is_empty() || hud_prompt.is_some() || self.subway_life.is_some()) {
+            } else if !fly_on && (self.play_hud || self.context_hud || drive_hud || !selection.hints.dots.is_empty() || selection.prompt.is_some() || self.subway_life.is_some()) {
                 // (`--play-hud`) on every frame of play, not only with a prompt
                 // Live gameplay HUD with unmistakable on-screen contextual prompts (elevator, faregates, TVMs, agent booths, benches)
                 // and underground Clipper balance pill.
@@ -7386,8 +7393,7 @@ mod window {
                     }
                     g.agents.screen_rows = crate::ui::car_screen_rows(eo_data::drive_next::on("car-hud"), Some(&*ui), &self.player, &self.cw, g.agents.lib.as_deref(),
                         match self.player.mode { Mode::Driving(i) => g.visual.override_body(i), _ => None }, g.renderer.look.time_of_day() as f32);
-                    ui.hud.interaction = selection.hints;
-                    ui.hud.prompt = hud_prompt;
+                    selection.apply(&mut ui.hud);
                     ui.hud.clipper_badge = clipper_badge;
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
                     if crate::devlog::hud_visible() {
@@ -7411,8 +7417,7 @@ mod window {
                     ui.set_screen(eo_ui::Screen::Hud);
                     ui.photo = None;
                     ui.hud_chrome = false;
-                    ui.hud.interaction = Default::default();
-                    ui.hud.prompt = None;
+                    crate::interaction::Selection::default().apply(&mut ui.hud);
                     ui.hud.clipper_badge = None;
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
                     crate::devlog::sync_ui(ui, &mut g.devlogs_seq);
@@ -9640,6 +9645,10 @@ mod play_defaults_tests {
     fn camera_feel_switches_reach_the_player_options() {
         use eo_player::camera::feel::FeelSwitches;
         let o = |v: &[&str]| parse_full(&raw(v)).unwrap().1.camera_feel;
+        let play = FeelSwitches { on: true, no_shake: true };
+        assert_eq!(o(&["--play"]), play, "play drives with the weighted camera, unshaken");
+        assert_eq!(o(&["--play", "--no-play-look"]), FeelSwitches::default());
+        assert_eq!(o(&["--play", "--bench"]), FeelSwitches::default(), "a bench is as before");
         for line in [&["--play"][..], &["--play", "--play-look"], &["--play", "--bench", "--play-look"]] {
             let (args, opts, _) = parse_full(&raw(line)).unwrap();
             assert!(!args.game.play_hud && opts.camera_feel.on, "{line:?}");
@@ -9650,10 +9659,6 @@ mod play_defaults_tests {
             assert_eq!(opts.camera_feel, FeelSwitches::default(), "{line:?}");
         }
         assert!(!o(&["--play", "--no-camera-shake"]).shaking());
-        let play = FeelSwitches { on: true, no_shake: true };
-        assert_eq!(o(&["--play"]), play, "play drives with the weighted camera, unshaken");
-        assert_eq!(o(&["--play", "--no-play-look"]), FeelSwitches::default());
-        assert_eq!(o(&["--play", "--bench"]), FeelSwitches::default(), "a bench is as before");
         assert_eq!(o(&["--play", "--camera-feel"]), FeelSwitches { on: true, no_shake: false });
         assert!(o(&["--play", "--camera-feel"]).shaking());
         assert_eq!(o(&["--play", "--camera-feel", "--no-camera-shake"]), FeelSwitches { on: true, no_shake: true });

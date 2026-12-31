@@ -1319,14 +1319,6 @@ fn ag_vehicle_instance(src: Material, a: AgAgent) -> Material {
     return m;
 }
 
-// The world's change along `d`, a change of `in.local` across the pixel: the vertex's own turn
-// (agents_common.wgsl `ag_pose`). Not from `in.world`: it holds half a millimetre 6 km from the
-// map's origin, a pixel's width from the driver's seat, so each pixel's face normal came out at
-// random and its sun shadow with it (black specks on sunlit trim and on panels seen close).
-fn ag_step(d: vec3f, a: AgAgent) -> vec3f {
-    return ag_rotate(a.rot, d * select(1., a.scale, ag_models[a.model].model_class == AG_VEHICLE));
-}
-
 // (`--true-sources`) Below ground, a face shows what its lamp sends, in the station's
 // units (lux's, as its lamps in lux):
 // - a saloon diffuser: 12 lamps x 1800 lm over its 6.65 m2, L = flux / (pi area);
@@ -1353,6 +1345,14 @@ fn ag_rail_face(src: Material, m: Material) -> vec3<f32> {
         return m.emissive.rgb * (AG_SIGN_NITS * AG_UNITS_PER_CD / 1.9);
     }
     return m.emissive.rgb;
+}
+
+// The world's change along `d`, a change of `in.local` across the pixel: the vertex's own turn
+// (agents_common.wgsl `ag_pose`). Not from `in.world`: it holds half a millimetre 6 km from the
+// map's origin, a pixel's width from the driver's seat, so each pixel's face normal came out at
+// random and its sun shadow with it (black specks on sunlit trim and on panels seen close).
+fn ag_step(d: vec3f, a: AgAgent) -> vec3f {
+    return ag_rotate(a.rot, d * select(1., a.scale, ag_models[a.model].model_class == AG_VEHICLE));
 }
 
 fn ag_surface(in: AgOut, bore: bool) -> AgSurf {
@@ -2881,23 +2881,6 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
         g.m.emissive = vec4f(0.);
     }
     lk_no_contact_shadow = ag_is_car && stable_sh;
-// sf:CAR_DAY_GLASS+
-    sky_silvered = ag_silver.x > 0.0;
-    if (OP_ON && sky_silvered) {
-        op_front = dot(in.normal, g.v) >= 0.;
-        let wing = select(2u, 1u, in.local.x >= 0.);
-        op_uv = in.uv;
-        op_car = vec2u(in.agent + 1u, select(wing, 3u, in.glass_pane == 8u));
-        let row = op_at(in.world, 0u, op_car, false);
-        if (row != 0u) {
-            let refl = op_load(row + 2u).z;
-            let tint = op_load(row + 3u).xyz;
-            if (refl >= 0.) { ag_silver = vec3f(refl); }
-            if (tint.x >= 0.) { ag_silver *= tint; }
-            if (!op_reflects(row, op_front)) { ag_silver = vec3f(0.); }
-        }
-    }
-// sf:end
     // (`--people-city-light`) past the frame's lamp lights the ground takes the
     // lamp map's pools (draw.wgsl); so does a person standing on it.
     var far_pool = vec3<f32>(0.0);
@@ -2923,6 +2906,23 @@ fn ag_shade_all(in: AgOut) -> vec4<f32> {
     if ((rail_agent.clip & 0x00ff0000u) == 0x00ab0000u && in.local.y > 0.55) {
         g.s.albedo = ag_canopy(rail_agent.clip & 31u, in.local, g.s.albedo);
     }
+// sf:CAR_DAY_GLASS+
+    sky_silvered = ag_silver.x > 0.0;
+    if (OP_ON && sky_silvered) {
+        op_front = dot(in.normal, g.v) >= 0.;
+        let wing = select(2u, 1u, in.local.x >= 0.);
+        op_uv = in.uv;
+        op_car = vec2u(in.agent + 1u, select(wing, 3u, in.glass_pane == 8u));
+        let row = op_at(in.world, 0u, op_car, false);
+        if (row != 0u) {
+            let refl = op_load(row + 2u).z;
+            let tint = op_load(row + 3u).xyz;
+            if (refl >= 0.) { ag_silver = vec3f(refl); }
+            if (tint.x >= 0.) { ag_silver *= tint; }
+            if (!op_reflects(row, op_front)) { ag_silver = vec3f(0.); }
+        }
+    }
+// sf:end
     var c = look_light(g.s, g.m, g.v, in.world, sh_ng, 0u);
     if (ts_bore > 0.0) {
         let bore = sx_bore_light_at(g.s, g.m, g.v, in.world, 0u, -1.0).rgb + g.m.emissive.rgb * (1.0 - look.sources.x);
@@ -6905,6 +6905,7 @@ fn agent_fs(in: AgOut /* CAR_WEAR_IN */) -> @location(0) vec4<f32> {
     return ag_shade(in);
 }
 
+// sf:SHARED_CITY_VT-
 // The glass list is grouped by mesh. Only completely covered fragments
 // can occlude other meshes before the transparent colour pass. Reuse the
 // colour shader's coverage, including cutouts, pane identities and UVs.
@@ -6917,6 +6918,7 @@ fn agent_film_depth(in: AgOut /* CAR_WEAR_IN */) -> @location(0) vec4f {
     }
     return c;
 }
+// sf:end
 
 // (`agent_solid`) The depth of the solid part (its colour is not written).
 @fragment

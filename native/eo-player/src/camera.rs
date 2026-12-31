@@ -389,7 +389,9 @@ impl HeadBob {
     /// The frame's (up, right) offset of the eye for a body covering `speed` m/s across the
     /// ground and `climb` m/s up or down.
     pub fn step(&mut self, speed: f64, climb: f64, dt: f64) -> (f64, f64) {
-        let walking = if speed > 0.25 { 1.0 } else { 0.0 };
+        // A tentative step should not trigger a full stride's sway.
+        // Reach full amplitude at two steps per second.
+        let walking = ((speed - 0.25) / (2.0 * STEP_M - 0.25)).clamp(0., 1.);
         let want = walking * if climb.abs() > 0.25 { 0.45 } else { 1.0 };
         self.on += (want - self.on) * (1.0 - (-6.0 * dt).exp());
         self.steps += speed.min(3.0) * dt / STEP_M;
@@ -649,8 +651,8 @@ impl OnFootCamera {
         // Move the pivot a little into the turn before probing walls. Mouse look still
         // controls the view direction immediately. A hard cut never carries the old turn.
         let close = if self.close_follow { (1.0 - interior) * (1.0 - enc_blend) * (1.0 - self.aim) * (1.0 - cover) } else { 0.0 };
+        let turn = if teleported || dt == 0.0 { 0.0 } else { wrap_angle(yaw - self.last_yaw.unwrap_or(yaw)) / dt };
         if close > 0.0 && !teleported && dt > 0.0 {
-            let turn = wrap_angle(yaw - self.last_yaw.unwrap_or(yaw)) / dt;
             // At most ~3% of the screen, even on a fast mouse flick.
             self.turn_shift = damp(self.turn_shift, -0.11 * (turn / 2.0).clamp(-1.0, 1.0), 8.0, dt);
         } else if teleported || close == 0.0 {
@@ -887,7 +889,7 @@ impl OnFootCamera {
         let handover = (self.handover - dt).max(0.0);
         self.handover = handover;
         let recover_rate = c::RECOVER_RATE + (c::INTERIOR_RECOVER_RATE - c::RECOVER_RATE) * interior;
-        let boom = match self.boom {
+        let mut boom = match self.boom {
             None => allowed,
             Some(b) if handover > 0.0 => {
                 let next = damp(b, allowed, c::HANDOVER_RATE, dt);
@@ -903,6 +905,36 @@ impl OnFootCamera {
                 }
             }
         };
+        // A jamb can cross the orbit in one frame. Sweep upcoming
+        // shoulder rays, spreading the pull-in over the time to contact.
+        // Never delay a real hit, rotate the view, or anticipate a body cut.
+        if self.close_follow && in_interior && active_enc.is_none() && !i.aiming && !i.in_cover
+            && let Some(prior) = self.boom
+            && turn.abs() * c::STEP_OVER_AHEAD_S * prior > c::SWEEP_RADIUS
+        {
+            let horizon = c::STEP_OVER_AHEAD_S.min(c::SWING_STEPS[0] / turn.abs());
+            let samples = ((desired * turn.abs() * horizon) / (2.0 * c::SWEEP_RADIUS)).ceil().max(1.) as usize;
+            let interval = horizon / samples as f64;
+            for n in 1..=samples {
+                let t = interval * n as f64;
+                let angle = turn * t;
+                let shifted = DVec3::new(-(yaw + angle).cos(), 0., (yaw + angle).sin());
+                let from = pivot + (shifted - right) * (side_sign * side_distance) + self.drift * t;
+                let dir = arm_for(elevation, self.swing + angle);
+                if let Some(hit) = probe.probe(from, dir, desired + c::CLEARANCE, Some(c::SWEEP_RADIUS))
+                    && !hit.soft && hit.distance.is_finite()
+                {
+                    let target = (hit.distance - c::CLEARANCE).max(c::INTERIOR_BODY_REVEAL_DISTANCE);
+                    if target < boom || target < prior {
+                        // Contact can begin immediately after the previous
+                        // sample. Budget the approach to that side of the gap.
+                        let time = (t - interval).max(dt);
+                        let rate = (desired - c::INTERIOR_BODY_REVEAL_DISTANCE) / horizon;
+                        boom = boom.min(prior - ((prior - target) / time).clamp(0., rate) * dt);
+                    }
+                }
+            }
+        }
         self.boom = Some(boom);
         let mut position = pivot + back * boom;
         let mut target = pivot - back * 8.0;
@@ -2074,6 +2106,29 @@ mod tests {
     }
 
     #[test]
+    fn shoulder_turn_approaches_a_jamb_without_a_snap_or_delayed_look() {
+        struct Jamb;
+        impl CameraProbe for Jamb {
+            fn probe(&mut self, _: DVec3, dir: DVec3, far: f64, _: Option<f64>) -> Option<ProbeHit> {
+                (dir.x < -0.5 && dir.z < -0.5 && far >= 1.1).then_some(ProbeHit { distance: 1.1, soft: false })
+            }
+        }
+        for hz in [30, 60, 120] {
+            let mut rig = OnFootCamera { close_follow: true, ..Default::default() };
+            let mut prev = on_foot::INTERIOR_WALK_DISTANCE;
+            for frame in 0..hz {
+                let yaw = frame as f64 / hz as f64;
+                let pose = rig.update(&OnFootInput { yaw, interior: true, delta: 1. / hz as f64, ..Default::default() }, &mut Jamb);
+                let view = pose.target - pose.position;
+                assert!((view.x.atan2(view.z) - yaw).abs() < 1e-6);
+                assert!((prev - pose.boom).abs() < 5. / hz as f64, "at {frame}/{hz}: {prev} -> {}", pose.boom);
+                if yaw > 0.55 { assert!(pose.boom < 1.1); }
+                prev = pose.boom;
+            }
+        }
+    }
+
+    #[test]
     fn close_camera_leads_the_turn_without_delaying_look_or_clipping() {
         let mut ground = FlatGround { y: 0.0, wall_z: None };
         let mut camera = OnFootCamera { close_follow: true, ..Default::default() };
@@ -2641,6 +2696,27 @@ mod tests {
 
     /// The camera with `--camera-feel` off is the port's `driveCameraPose`, bit for bit, over
     /// headings, speeds, look offsets, pull-ins and vehicles of every height.
+    #[test]
+    fn walking_head_recovers_quietly_and_sway_tracks_pace() {
+        let peak = |speed, hz| {
+            let mut head = HeadBob::default();
+            let mut high = 0.0_f64;
+            for _ in 0..hz * 4 {
+                let (up, side) = head.step(speed, 0., 1. / hz as f64);
+                high = high.max(up.abs()).max(side.abs());
+            }
+            for _ in 0..hz { head.step(0., 0., 1. / hz as f64); }
+            let (up, side) = head.step(0., 0., 1. / hz as f64);
+            assert!(up.hypot(side) < 0.00005);
+            high
+        };
+        assert_eq!(peak(0., 60), 0.);
+        for hz in [30, 60, 120] {
+            assert!(peak(0.3, hz) < 0.001);
+            assert!(peak(1.5, hz) > 0.009);
+        }
+    }
+
     #[test]
     fn the_view_blend_starts_at_its_view_and_moves_without_a_cut() {
         let mut state = None;

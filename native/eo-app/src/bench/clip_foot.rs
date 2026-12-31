@@ -23,6 +23,7 @@
 //! the car ahead and behind the stop line at a light that is not green; touching a car fails. `heading` is a compass bearing (0 north, 90 east), `pitch` in
 //! degrees, up positive. On foot the view is play's first person (F5); `{"do": "view",
 //! "third": true}` takes the chase view for what follows (the car's camera is its own).
+//! A leading view step selects the lens before settling and costs no simulation tick.
 //! A walk that stands still fails the job. After the last step the player stands. The body meets traffic,
 //! people and trains, and the prompts are play's (on the frame with `"hud": true`).
 //! With `--train-boarding` a `walk` through an open door boards, `{"do": "ride",
@@ -40,7 +41,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::shots::Io;
-use crate::interaction::{Selection, Target};
+use crate::interaction::{Focus, Interaction, Selection, Target, HOLD_SECONDS};
+use crate::subway_life::{BenchSitInput, BenchSitPhase, BenchSitStep};
 use crate::{Args, World};
 
 const DT: f64 = 1.0 / 60.0;
@@ -127,6 +129,15 @@ pub(super) fn parse(c: &Value) -> Result<Option<Spec>> {
     Ok(Some(spec))
 }
 
+impl Spec {
+    fn initial_view(&self) -> (bool, usize) {
+        match self.steps.first() {
+            Some(Step::View { third }) => (*third, 1),
+            _ => (false, 0),
+        }
+    }
+}
+
 /// The most a calm driver brakes, m/s2, and the room left standing behind a car or a line, m.
 const EASE_BRAKE: f64 = 1.8;
 const STAND_M: f64 = 1.5;
@@ -204,10 +215,11 @@ pub(super) struct Foot {
     people: eo_player::people_contact::PeopleBodies,
     solids: eo_player::moving_solids::MovingSolids,
     impacts: eo_player::impacts::Impacts,
-    /// The same resolved interaction that Play draws and handles.
-    pub(super) selection: Selection,
-    interaction: crate::interaction::Interaction,
-    hold_seconds: f64,
+    /// Resolve once after the camera and streamed handles settle. Both the
+    /// written HUD and the next scripted press use this selection.
+    selection: Selection,
+    interaction: Interaction,
+    bench: BenchSitStep,
     /// Walks that stood still and steps that could not be played.
     troubles: Vec<String>,
     /// On foot: the chase view instead of the eye.
@@ -348,7 +360,8 @@ impl Foot {
         let pitch = -spec.pitch.to_radians();
         player.pitch = pitch;
         let view = CameraView { eye: start + DVec3::Y * f64::from(crate::bench::EYE_HEIGHT_M), forward: DVec3::new(yaw.sin(), 0.0, yaw.cos()), fov_deg: f64::from(eo_render::camera::GAME_FOV_Y_DEG), body_visible: false, roll: 0.0 };
-        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), selection: Selection::default(), interaction: Default::default(), hold_seconds: crate::game_lane::hud_number("ui/hud.hold_seconds", crate::interaction::HOLD_SECONDS), troubles: vec![], third: false, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), car_goal: None, keys: Default::default(), rail_s: None, pilot: None, view, step: 0, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
+        let (third, step) = spec.initial_view();
+        Self { spec, cw, player, visual, doors, hands, subway, access: Default::default(), traffic: Default::default(), people: Default::default(), solids: Default::default(), impacts: Default::default(), selection: Default::default(), interaction: Default::default(), bench: Default::default(), troubles: vec![], third, skip_s: 0.0, gap: None, lanes: Default::default(), waited: (usize::MAX, 0.0), ridden: (0, false), car_goal: None, keys: Default::default(), rail_s: None, pilot: None, view, step, step_s: 0.0, mark: (0.0, start), goal: (yaw, pitch), rate: (0.0, 0.0), pitch, aspect }
     }
 
     /// The body held at its start while the houses round it open (a seated one stays seated).
@@ -384,7 +397,7 @@ impl Foot {
         for _ in 0..120 {
             self.frame_camera(io.world);
         }
-        self.select(&self.camera(io.args.far), Some(io));
+        self.present(&self.camera(io.args.far), "F");
         Ok(())
     }
 
@@ -431,9 +444,17 @@ impl Foot {
         if let Some(io) = io.as_deref() {
             self.look_ahead(io);
         }
-        let input = self.input();
-        let action = self.interaction.input(input.interact || input.vehicle_toggle, false, DT, self.hold_seconds);
-        let mut interact = input.interact && action.is_some();
+        let mut input = self.input();
+        let pressed = input.interact || input.vehicle_toggle;
+        let action = self.interaction.input(pressed, pressed, DT, HOLD_SECONDS)
+            .filter(|t| !input.vehicle_toggle || matches!(t, Target::Mount(_) | Target::Part(..) | Target::Ride));
+        input.interact = action == Some(Target::Lift);
+        let entry = io.as_deref().is_none_or(|io| io.args.vehicle_entry);
+        input.vehicle_toggle = if self.player.mode == Mode::OnFoot && !self.access.is_active() {
+            crate::interaction::select_mount(action, &mut self.player, &mut self.access, entry)
+        } else {
+            action == Some(Target::Ride)
+        };
         let feet = self.player.position(&self.cw);
         if self.player.mode == Mode::OnFoot {
             if let Some(io) = io.as_deref_mut() {
@@ -448,13 +469,8 @@ impl Foot {
             }
         }
         if let Some(hi) = &mut self.hands {
-            if interact && self.player.mode == Mode::OnFoot {
-                if let Some(Target::House(target)) = action
-                    && hi.in_reach(feet, target)
-                    && hi.trigger(target, &mut self.player, Some(&mut self.doors), &mut self.cw)
-                {
-                    interact = false;
-                }
+            if let Some(Target::House(target)) = action && self.player.mode == Mode::OnFoot {
+                hi.trigger(target, &mut self.player, Some(&mut self.doors), &mut self.cw);
             }
             hi.step(DT, &mut self.player, input.move_y > 0.1, Some(&self.doors), &mut self.cw);
             self.doors.set_exit_moves(hi.exit_moves());
@@ -462,17 +478,30 @@ impl Foot {
         if let Some(subway) = &mut self.subway {
             let on_foot = self.player.mode == Mode::OnFoot && !self.access.is_active();
             subway.set_walkers(io.as_deref().and_then(|io| io.agents.daily_walkers()));
-            let done = subway.step(DT, feet, on_foot, interact && on_foot && action == Some(Target::Transit), &mut self.cw);
-            interact &= !done.consumed_interact;
+            let standing = on_foot && self.player.lift.is_none() && subway.bench_sit_phase() == BenchSitPhase::Standing;
+            let done = subway.step(DT, feet, standing, standing && action == Some(Target::Transit), &mut self.cw);
+            self.bench = subway.step_bench_sit(DT, BenchSitInput {
+                feet,
+                look_yaw: self.player.yaw,
+                facing_yaw: self.player.facing_yaw,
+                interact: action == Some(Target::Bench),
+                eligible: on_foot && self.player.lift.is_none() && !self.player.in_lift_cab(&self.cw)
+                    && !self.player.is_swimming(&self.cw),
+            });
+            self.visual.set_bench_sit(self.bench.visual_pose, self.bench.camera_drop_m);
+            if let Some(yaw) = self.bench.look_yaw_override { self.player.yaw = yaw; }
+            if let Some(yaw) = self.bench.facing_yaw_override { self.player.facing_yaw = yaw; }
+            if let Some(at) = self.bench.feet_override {
+                self.player.character.teleport_feet(at);
+                self.player.ground_speed = 0.0;
+            }
             if let Some(io) = io.as_deref_mut() {
                 for (at, verts) in done.door_writes {
                     io.renderer.write_vertices(&io.ctx.queue, at, &verts);
                 }
             }
         }
-        interact &= action == Some(Target::Lift);
-        let mut input = StepInput { interact, ..input };
-        if self.doors.swinging() || self.hands.as_ref().is_some_and(|h| h.is_seated()) {
+        if self.bench.controls_locked || self.doors.swinging() || self.hands.as_ref().is_some_and(|h| h.is_seated()) {
             (input.move_x, input.move_y) = (0.0, 0.0);
         }
         // traffic, people, dogs and trains are solid to the body, as in play
@@ -516,12 +545,9 @@ impl Foot {
         }
         self.keys = input;
         let lib = io.as_deref().and_then(|io| io.agents.lib.as_deref());
-        let entry = io.as_deref().is_none_or(|io| io.args.vehicle_entry);
-        if input.vehicle_toggle && self.player.mode == Mode::OnFoot && !self.access.is_active() {
-            input.vehicle_toggle = crate::interaction::select_mount(action, &mut self.player, &mut self.access, entry);
-        }
         let (access, visual) = (&mut self.access, &self.visual);
         self.impacts.advance(&mut self.player, &mut self.cw, input, DT, |player, cw, input, dt| {
+            if self.bench.controls_locked { return; }
             if entry {
                 access.advance_all(player, cw, lib, visual, input, dt);
             } else {
@@ -540,32 +566,6 @@ impl Foot {
         if let Some(world) = world {
             self.frame_camera(world);
         }
-    }
-
-    /// Use the camera after motion and streamed furniture have settled.
-    /// The next scripted input consumes this exact selection.
-    fn select(&mut self, cam: &Camera, io: Option<&Io>) {
-        let player = &self.player;
-        let world = &self.cw;
-        if self.access.is_active() || player.mode != Mode::OnFoot {
-            self.selection = Selection { target: Some(Target::Ride), ..Default::default() };
-            self.interaction.present(&mut self.selection, "F", self.hold_seconds);
-            return;
-        }
-        let house = self.hands.as_ref();
-        self.selection = crate::interaction::Focus::new(cam, player, world).resolve(
-            player, house, self.subway.as_ref(), |focus| {
-                if !player.is_swimming(world) && player.lift.is_none() && player.aboard_boat(world).is_none() {
-                    focus.mounts(player, &self.access, |i| io.and_then(|io| io.agents.lib.as_deref()).is_none_or(|lib|
-                        eo_agents::vehicle_rig::may_enter(lib, self.visual.vehicle_body(i, &player.vehicles[i]))));
-                    if let Some(hi) = house {
-                        hi.offer(player.character.feet(), focus);
-                    }
-                }
-                None
-            },
-        );
-        self.interaction.present(&mut self.selection, "F", self.hold_seconds);
     }
 
     /// (`drive`) The room ahead: to the nearest car in the way (moving or standing) and to the
@@ -775,8 +775,12 @@ impl Foot {
         let feet = self.player.position(&self.cw);
         let kit_room = self.doors.room_at(self.player.character.feet());
         let ceiling = self.subway.as_ref().and_then(|s| s.ceiling_y_at(feet));
-        self.view = crate::play::player_view_ext(&mut self.player, &self.cw, world, true, !self.third, ceiling, kit_room, DT, self.aspect);
-        if let Some(hi) = &self.hands {
+        self.view = crate::play::player_view_ext(&mut self.player, &self.cw, world, !self.third, !self.third, ceiling, kit_room && !self.third, DT, self.aspect);
+        if self.bench.camera_drop_m > 1e-4 {
+            let drop = self.bench.camera_drop_m * if self.third { 0.72 } else { 1.0 };
+            self.view.eye.y = (self.view.eye.y - drop).max(feet.y + if self.third { 0.65 } else { 0.55 });
+            if !self.third { self.view.eye += self.bench.eye_seat_offset; }
+        } else if let Some(hi) = &self.hands {
             let drop = hi.camera_drop_m();
             if drop > 1e-4 {
                 self.view.eye.y = (self.view.eye.y - drop).max(feet.y + 0.55);
@@ -812,8 +816,6 @@ impl Foot {
         if let Some(kit) = io.models.kit.as_ref() {
             self.doors.upload(kit, io.renderer, &io.ctx.queue);
         }
-        let cam = self.camera(io.args.far);
-        self.select(&cam, Some(io));
         if let Some(hi) = &mut self.hands {
             self.visual.house_action = hi.player_action_pose();
             hi.upload(io.renderer, &io.ctx.queue, io.models.stucco_house_light_base, io.models.shop_lights_generation);
@@ -848,9 +850,38 @@ impl Foot {
             Mode::Cycling(_) => "bicycle",
             Mode::Boating(_) => "boat",
         };
-        json!({ "feet": feet.to_array(), "step": self.step, "mode": mode, "body": self.view.body_visible, "prompt": self.selection.prompt, "anchor": self.selection.hints.anchor, "dots": self.selection.hints.dots, "aboard": self.player.aboard.is_some() })
+        json!({ "feet": feet.to_array(), "step": self.step, "mode": mode, "body": self.view.body_visible, "prompt": self.selection.prompt, "aboard": self.player.aboard.is_some() })
     }
 
+    pub(super) fn present(&mut self, camera: &Camera, key: &str) {
+        let mut selection = self.resolve(camera);
+        self.interaction.present(&mut selection, key, HOLD_SECONDS);
+        self.selection = selection;
+    }
+
+    fn resolve(&self, camera: &Camera) -> Selection {
+        let player = &self.player;
+        if player.mode != Mode::OnFoot || self.access.is_active() {
+            return Selection { target: Some(Target::Ride), ..Selection::default() };
+        }
+        Focus::new(camera, player, &self.cw).resolve(player, self.hands.as_ref(), self.subway.as_ref(), |focus| {
+            if !self.bench.controls_locked {
+                focus.mounts(player, &self.access, |_| true);
+                if let Some(hands) = &self.hands {
+                    hands.offer(player.position(&self.cw), focus);
+                }
+            }
+            None
+        })
+    }
+
+    pub(super) fn first_person(&self) -> bool {
+        !self.third
+    }
+
+    pub(super) fn selection(&self) -> &Selection {
+        &self.selection
+    }
 
     /// Where the HUD stands: (x, z), heading (compass rad) and the car's speed (km/h).
     pub(super) fn hud(&self) -> ([f64; 2], f64, Option<f64>) {
@@ -912,6 +943,16 @@ mod tests {
         for bad in [json!([]), json!([{"do": "fly"}]), json!([{"do": "walk", "to": [0, 0], "pace": 3}])] {
             assert!(parse(&json!({"player": {"at": [0, 0], "heading": 0, "steps": bad}})).is_err());
         }
+    }
+
+    #[test]
+    fn initial_view_does_not_delay_the_walk_or_skip_later_view_changes() {
+        let mut c = json!({"player": {"at": [1, 2], "heading": 90, "steps": [
+            {"do":"view","third":true}, {"do":"wait","s":1}, {"do":"view","third":false}]}});
+        let spec = parse(&c).unwrap().unwrap();
+        assert_eq!(spec.initial_view(), (true, 1));
+        c["player"]["steps"].as_array_mut().unwrap().remove(0);
+        assert_eq!(parse(&c).unwrap().unwrap().initial_view(), (false, 0));
     }
 
     #[test]
@@ -1207,7 +1248,7 @@ mod tests {
                 let seconds = clip["seconds"].as_f64().unwrap();
                 let name = clip["name"].as_str().unwrap();
                 let began = std::time::Instant::now();
-                foot.select(&foot.camera(eo_render::camera::GAME_FAR_M), None);
+                foot.present(&foot.camera(eo_render::camera::GAME_FAR_M), "F");
                 let mut step = 0;
                 let mut met: Vec<(DVec3, std::collections::BTreeSet<String>)> = vec![];
                 let mut looked = DVec3::ZERO;
@@ -1233,8 +1274,8 @@ mod tests {
                     // the view as the clip draws it
                     let ceiling = foot.subway.as_ref().and_then(|s| s.ceiling_y_at(f));
                     let kit_room = foot.doors.room_at(foot.player.character.feet());
-                    foot.view = crate::play::walk_view(&mut foot.player, &foot.cw, kit_room, !foot.third, ceiling, None, DT, foot.aspect);
-                    foot.select(&foot.camera(eo_render::camera::GAME_FAR_M), None);
+                    foot.view = crate::play::walk_view(&mut foot.player, &foot.cw, kit_room && !foot.third, !foot.third, ceiling, None, DT, foot.aspect);
+                    foot.present(&foot.camera(1000.0), eo_ui::settings::PlayerSettings::default().interaction_key());
                     let on_foot = matches!(foot.player.mode, Mode::OnFoot);
                     // (0: the walk's camera; a home, a train and the way through their doors are seen by the body's own eye)
                     let own_eye = foot.player.view_blend.unwrap_or(0.0);

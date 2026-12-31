@@ -612,6 +612,21 @@ impl RtShadow {
             crate::cache_log::history("shadow_history", st.made.is_some(), u64::from(size.0) * u64::from(size.1));
         }
         let tan_half = (0.5 * (cfg.sun_diameter_deg as f64).to_radians()).tan() as f32;
+        let air = if sharp && crate::sun_rule::interior_daylight()
+            && crate::room_air::on() && look.sky.god_rays_on()
+            && look.in_interior_volume(eye.to_array())
+            && (!crate::lumen_haze::wanted() || crate::lumen_haze::beams::wanted())
+        {
+            // Use the same clear aerosol as the near march. Its sun term is
+            // replaced only on paths that end in the eye's room.
+            let sigma = crate::lumen_haze::extinction()[0];
+            if sigma > 0. {
+                look.sky.traced_room_air(&self.queue);
+            }
+            sigma
+        } else {
+            0.0
+        };
         let u = RtShad {
             cam: [eye.x, eye.y, eye.z, (st.frame % (1 << 23)) as f32],
             fwd: [fwd.x, fwd.y, fwd.z, cfg.reach_m],
@@ -626,7 +641,7 @@ impl RtShadow {
             params: [cfg.origin_m, cfg.origin_per_m, tan_half, cfg.max_frames],
             limits: [cfg.fade_start_m, cfg.fade_end_m, cfg.weight, cfg.debug as f32],
             size: [size.0, size.1, size_full.0, size_full.1],
-            rule: [u32::from(sharp) as f32, crate::sun_rule::SHARP_PX, 0.0, 0.0],
+            rule: [u32::from(sharp) as f32, crate::sun_rule::SHARP_PX, air, 0.0],
         };
         self.queue.write_buffer(&self.uni_buf, 0, bytemuck::bytes_of(&u));
         let p = (st.frame % 2) as usize;
@@ -722,6 +737,102 @@ mod tests {
             src.push('\n');
         }
         src
+    }
+
+    #[test]
+    fn interior_daylight_gpu_shaft_respects_the_lit_path_and_room_boundary() {
+        let mut src = wgsl_functions(&[(crate::wgsl!("rt_shadow.wgsl"), "rs_air")]);
+        // A window lights only the interval [1, 3] metres in a four metre
+        // room. Sum the strata covering one reconstruction kernel.
+        src += r#"
+struct Rs { cam: vec4f, fwd: vec4f, rule: vec4f }
+struct Look { sun: vec3f }
+struct Iv { seal_sky: f32, seal_sun: f32 }
+var<private> look: Look;
+var<private> rs: Rs;
+var<private> shutter: f32;
+fn rt_iv_eval(p: vec3f) -> Iv { return Iv(select(0., 1., p.x >= 0. && p.x < 4.01), shutter); }
+fn rt_solar_transmission() -> f32 { return 1.; }
+fn rt_sun_visibility_primary(p: vec3f, l: vec3f, bias: f32, reach: f32) -> vec3f {
+    return vec3f(select(0., 1., p.x >= 1. && p.x <= 3.), 0., 0.);
+}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let i = 2u * (4u * id.y + id.x);
+    look.sun.y = 1.;
+    rs.rule.z = .001;
+    let n = vec3f(-1., 0., 0.);
+    let sun = vec3f(0., 1., 0.);
+    let c = vec3f(4., 0., 0.);
+    let open = rs_air(c, n, id.xy, sun);
+    let short = rs_air(c * .2, n, id.xy, sun);
+    let outside = rs_air(c * 2., n, id.xy, sun);
+    shutter = 1.;
+    let shut = rs_air(c, n, id.xy, sun);
+    shutter = 0.;
+    rs.cam.x = -1.;
+    let street = rs_air(c, n, id.xy, sun);
+    rs.cam.x = 0.;
+    rs.rule.z = 0.;
+    results[i] = vec4f(open, short, outside, shut);
+    results[i+1u] = vec4f(street, rs_air(c, n, id.xy, sun), 0., 0.);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 4, 4) else { return };
+        assert!(rows.iter().all(|r| r[1..].iter().all(|v| *v == 0.)));
+        assert!((rows.iter().map(|r| r[0]).sum::<f32>() / 16. - 2.).abs() < 1e-5);
+    }
+
+    // Uniform sky and normal-incidence sunlight each supply unit radiance.
+    // Check the transmitted energy, blockers, untagged hits and the room boundary.
+    #[test]
+    fn interior_daylight_gpu_cloth_conserves_energy() {
+        let scene = crate::wgsl!("rt_scene.wgsl");
+        let mut src = wgsl_functions(&[
+            (scene, "rt_basis"), (scene, "rt_cosine"), (scene, "rt_cloth_daylight"),
+        ]);
+        src += r#"
+const LK_PI = 3.14159265;
+struct Camera { sun: vec3f, key_dir: vec4f, key: vec3f }
+struct Iv { seal_sky: f32, seal_sun: f32 }
+struct RtHit { n: vec3f, albedo: vec3f, cloth_ratio: f32 }
+var<private> look: Camera;
+var<private> inside: f32;
+var<private> shutter: bool;
+fn rt_iv_eval(p: vec3f) -> Iv { return Iv(inside, 0.); }
+fn rt_solar_transmission() -> f32 { return 1.; }
+fn rt_blocked(p: vec3f, d: vec3f, lo: f32, hi: f32) -> bool {
+    return shutter || d.z <= 0. || p.z <= 0.;
+}
+fn rt_sun_visible(p: vec3f, d: vec3f, hi: f32) -> f32 {
+    return select(1., 0., rt_blocked(p, d, 0., hi));
+}
+fn rt_sky_radiance(d: vec3f) -> vec3f { return vec3f(1.); }
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let i = 2u * (2u * id.y + id.x);
+    inside = f32(id.x);
+    shutter = id.y == 1u;
+    look.sun.y = 1.;
+    look.key_dir = vec4f(0., 0., 1., 1.);
+    look.key = vec3f(LK_PI);
+    var h = RtHit(vec3f(0., 0., -1.), vec3f(.37, .95, 0.), .20 / .37);
+    results[i] = vec4f(rt_cloth_daylight(h, vec3f(0.), 10.), 0.);
+    h.cloth_ratio = 0.;
+    results[i+1u] = vec4f(rt_cloth_daylight(h, vec3f(0.), 10.), 0.);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 2, 2) else { return };
+        for (i, row) in rows.iter().enumerate() {
+            let mut expected = [0.; 8];
+            if i == 1 {
+                expected[0] = 0.40;
+                expected[1] = 0.10;
+            }
+            assert!(row.iter().zip(expected).all(|(x, y)| (*x - y).abs() < 0.0001), "{i} {row:?}");
+        }
     }
 
     #[test]

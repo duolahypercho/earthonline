@@ -323,14 +323,13 @@ impl GroundCover {
         min: [f32; 3],
         max: [f32; 3],
         verts: &[crate::scene::Vertex],
-        ground_indices: &[u32],
-        street_indices: &[u32],
+        paving: crate::lawn_blades::LawnPaving<'_>,
     ) {
         if let Some(l) = self.lawn() {
-            l.apply_street_pack(queue, min, max, verts, ground_indices, street_indices);
+            l.apply_street_pack(queue, min, max, verts, paving);
         }
         if let Some(s) = self.sward() {
-            s.apply_street_pack(min, max, verts, ground_indices, street_indices);
+            s.apply_street_pack(min, max, verts, paving);
         }
     }
 

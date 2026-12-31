@@ -415,11 +415,9 @@ pub struct Args {
 
 impl Args {
     fn set_cine_camera(&mut self, enabled: bool) {
-        use eo_render::cine_post::{CAM_BITS_ALL, CAM_BIT_ADAPT_GLARE, CAM_BIT_DAYLIGHT_SHOULDER, CAM_BIT_SHADE_EXPOSURE};
         let sky = &mut self.look.sky;
         sky.cine_camera = enabled;
-        let added = sky.cam_bits & (CAM_BIT_SHADE_EXPOSURE | CAM_BIT_ADAPT_GLARE | CAM_BIT_DAYLIGHT_SHOULDER);
-        sky.cam_bits = if enabled { CAM_BITS_ALL | added } else { 0 };
+        sky.cam_bits = eo_render::cine_post::camera_preset_bits(sky.cam_bits, enabled);
     }
 
     fn set_signals(&mut self, on: bool) {
@@ -620,23 +618,15 @@ fn apply_cove_look(args: &mut Args, raw: &[String]) {
     }
 }
 
-// Apply after the tier and play defaults so the opt-in works for a plain
-// capture too. The parent turf switch still disables the whole lawn pass.
+// Apply after the tier and play defaults. A disabled parent suppresses both
+// grass paths, and a later explicit re-enable wins like the other switches.
 fn apply_natural_grass(args: &mut Args, raw: &[String]) {
     args.look.tree_shadow_detail = args.props2.tree_shadow_detail;
-    if args.look.natural_grass {
-        if raw.iter().any(|s| s == "--no-turf" || s == "--no-foliage-light") {
-            args.look.natural_grass = false;
-        } else {
-            args.look.nature |= eo_render::look::NATURE_TURF;
-        }
-    }
-    if args.look.clump_sward {
-        if raw.iter().any(|s| s == "--no-turf" || s == "--no-foliage-light") {
-            args.look.clump_sward = false;
-        } else {
-            args.look.nature |= eo_render::look::NATURE_TURF;
-        }
+    if last_switch_in(raw, "turf") == Some(false) || last_switch_in(raw, "foliage-light") == Some(false) {
+        args.look.natural_grass = false;
+        args.look.clump_sward = false;
+    } else if args.look.natural_grass || args.look.clump_sward {
+        args.look.nature |= eo_render::look::NATURE_TURF;
     }
 }
 
@@ -718,7 +708,7 @@ fn configure_survey_foliage(a: &Args) -> Result<()> {
 }
 
 fn parse_args() -> Result<Args> {
-    let mut raw = std::env::args().skip(1).collect();
+    let mut raw = measured::world_args(std::env::args().skip(1).collect());
     play::apply_population_default(&mut raw);
     parse_args_from(&raw)
 }
@@ -1592,7 +1582,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
             s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
             s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
-            s if eo_render::sun_rule::accepts(s) => {} // read by eo-render (sun_rule.rs)
+            s if eo_render::bounce_by_ray::ROOM_SWITCHES.contains(&s) || eo_render::agx::SWITCHES.contains(&s) || eo_render::temporal_stability::accepts(s) || eo_render::sun_rule::accepts(s) => {} // read by eo-render (sun_rule.rs)
             s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
             s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
             s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
@@ -1761,7 +1751,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--streetscape-verge-banks" | "--no-streetscape-verge-banks"
             | "--streetscape-paint-over" | "--no-streetscape-paint-over"
             | "--smooth-curb-step" | "--no-smooth-curb-step"
-            // (`--camera-feel`, `--no-camera-shake`; opt-in) play.rs reads them into eo-player `Player::camera_feel`
+            // (`--camera-feel`, `--no-camera-shake`; on in play) play.rs reads them into eo-player `Player::camera_feel`
             | "--camera-feel" | "--no-camera-feel" | "--camera-shake" | "--no-camera-shake" | "--head-bob" | "--no-head-bob"
             | "--real-time-clock" | "--no-real-time-clock"
             | "--no-live-editor"
@@ -2395,7 +2385,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --species-bark | --no-species-bark  With --leaf-geometry, a welded near stem in the species' scanned bark (off)\n\
     --natural-leaves     Curve leaf clusters and grow individual blades on nearby survey trees (--no-natural-leaves)\n\
     --no-photoreal-trees-cache  Rebuild the prop library with generated forms\n\
-    --yard-detail        Measured rear yards, fences, plantings & back stairs (requires EO_PARCELS_DIR)\n\
+    --yard-detail        Measured rear yards, fences, plantings & back stairs (external/parcels or EO_PARCELS_DIR)\n\
     --underpass-dressing The 7th & Harrison lots under I-80 dressed: OSM fences as Caltrans A85 chain link\n\
     --water-profiles     Vary clarity and colour with the water body, depth and suspended matter\n\
     --no-water-profiles  Restore the original marine and lake optics (default)\n\
@@ -2404,7 +2394,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --[no-]water-ppr     Project scene geometry into visible Bay water (on by default)\n\
     --water-gi           Receive cache irradiance on Bay water and foam (--no-water-gi by default)\n\
     --water-waves        Inland wind waves, reflected light and depth-dependent clarity\n\
-    --no-water-waves     Restore the previous inland surface (default)\n\
+    --no-water-waves     Restore the previous inland surface\n\
     --no-lake-gusts     Restore the previous inland ripple pattern under --wave-optics (--lake-gusts re-enables gusts)\n\
     --wave-optics       Filter lake reflections, ripples and submerged light (--no-wave-optics restores the previous optics)\n\
     --beach-life       Beach picnics, walking groups and anchored boats (--no-beach-life by default)\n\
@@ -2457,9 +2447,11 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --cinematic-surfaces Global material, reflection and daylight lens response (--no-cinematic-surfaces restores the prior look)\n\
     --cine-camera        Cinematic camera response, tone, white balance, halation, flare & photo mode (--look, --photo-finish, --no-photo-mode,\n\
                          --taa, --tsr, --cmaa2, --metalfx, --aniso-16x, --procedural-aa, --taa-polish, --render-scale <0.5..=2.0>, --taau, --ssaa [1.0..=2.0], --rcas, --auto-exposure-v2, --dof, --motion-blur, --bloom, --bloom-karis)\n\
-    --anamorphic         Oval bokeh and lens ghosts (default in --play and --play-look)\n\
+    --agx / --no-agx     Native AgX display transform (default on, verified color table or analytic fit)\n\
+    --anamorphic         Optional oval bokeh and lens ghosts for cinematic shots and photo mode\n\
     --lens-streaks       A long level line through each bright lamp under --anamorphic, in place of short spikes (off)\n\
-    --no-anamorphic      Restore the standard aperture and diffraction\n\
+    --no-anamorphic      Restore the standard aperture and diffraction (default)\n\
+    --anamorphic-lens    Optional cylindrical horizontal flare, off by default\n\
     --no-close-camera    Restore the wider walking camera and scene autofocus in --play\n\
     --no-player-focus    Use scene autofocus with the close walking camera in --play\n\
     --hyper-tonemap      Unified global exposure, sensitometric AgX & neutral-safe Oklab color (on in --play / --play-look; --no-hyper-tonemap: off)\n\
@@ -6001,7 +5993,7 @@ mod tests {
             .chain(eo_render::people_strands::CORE_SKIP_SWITCHES.iter().chain(&eo_render::people_strands::STACKS_SWITCHES))
             .chain(eo_render::people_strands::RECORD_EARLY_SWITCHES.iter().chain(&eo_render::people_strands::SPREAD_SWITCHES))
             // (one link for the five: each link of this chain is one more level of its type, and the compiler has a limit)
-            .chain([&eo_render::room_base::SWITCHES, &eo_render::rooms_traced_light::SWITCHES, &eo_render::room_bounce_mean::SWITCHES, &eo_render::room_light_frames::SWITCHES, &eo_render::room_light_frames::STILL_SWITCHES, &eo_render::room_smooth::SWITCHES, &eo_render::room_edge_light::SWITCHES, &eo_render::room_lamp_limit::SWITCHES, &eo_render::room_lamp_body::SWITCHES, &eo_render::room_cell_blend::SWITCHES, &eo_render::room_cell_memory::SWITCHES, &eo_render::room_sun_patch::SWITCHES, &eo_render::ray_true_albedo::SWITCHES, &eo_render::room_shared_weights::SWITCHES, &eo_render::room_contact_shade::SWITCHES, &eo_render::room_air::SWITCHES, &eo_render::indoor_meter::REACH_SWITCHES, &eo_render::ray_turf::SWITCHES, &eo_render::coat_ledger::SWITCHES, &eo_render::thin_cloth::SWITCHES, &eo_render::room_window_rays::SWITCHES, &eo_render::bulb_light::SWITCHES, &eo_render::lumen_haze::SWITCHES, &eo_render::plain_stucco::SWITCHES].into_iter().flatten())
+            .chain([&eo_render::room_base::SWITCHES, &eo_render::rooms_traced_light::SWITCHES, &eo_render::room_bounce_mean::SWITCHES, &eo_render::room_light_frames::SWITCHES, &eo_render::room_light_frames::STILL_SWITCHES, &eo_render::room_smooth::SWITCHES, &eo_render::room_edge_light::SWITCHES, &eo_render::room_lamp_limit::SWITCHES, &eo_render::room_lamp_body::SWITCHES, &eo_render::room_cell_blend::SWITCHES, &eo_render::room_cell_memory::SWITCHES, &eo_render::room_sun_patch::SWITCHES, &eo_render::ray_true_albedo::SWITCHES, &eo_render::room_shared_weights::SWITCHES, &eo_render::room_contact_shade::SWITCHES, &eo_render::gi_contact::SWITCHES, &eo_render::room_air::SWITCHES, &eo_render::indoor_meter::REACH_SWITCHES, &eo_render::ray_turf::SWITCHES, &eo_render::coat_ledger::SWITCHES, &eo_render::thin_cloth::SWITCHES, &eo_render::room_window_rays::SWITCHES, &eo_render::bulb_light::SWITCHES, &eo_render::lumen_haze::SWITCHES, &eo_render::plain_stucco::SWITCHES].into_iter().flatten())
             .chain(&eo_render::city_solid::SWITCHES)
             .chain(&eo_render::city_bins::SWITCHES)
             .chain(&eo_render::city_counts::SWITCHES)
@@ -6788,7 +6780,7 @@ mod tests {
         assert_eq!(a.look.nature, eo_render::look::NATURE_ALL);
         assert!(a.underwater_habitats && a.look.ocean_life && a.look.ocean_reef && a.look.coastal_habitat && a.cove_detail && a.look.water_optics && a.look.dive_exposure);
         assert_eq!((a.look.car_materials, a.look.car_contact, a.look.car_reflections, a.look.car_finish), (1, 1, 1, 1));
-        assert!(a.look.sky.cine_camera && a.look.sky.cam_bits == eo_render::cine_post::CAM_BITS_ALL);
+        assert!(a.look.sky.cine_camera && a.look.sky.cam_bits == (eo_render::cine_post::CAM_BITS_ALL & !eo_render::cine_post::CAM_BIT_ANAMORPHIC));
         assert!(a.props2.tree_keep && a.props2.tree_sizes && a.props2.tree_species && a.props2.tree_basins);
         assert_ne!(a.look.water_features & eo_render::water::FEAT_WIND, 0);
         assert_eq!(a.look.water_parts_off, 0);

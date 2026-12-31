@@ -725,6 +725,86 @@ pub fn plan_streetscape_signal_specs(
     props
 }
 
+/// An uncovered countdown can be anchored to a painted crossing end, over
+/// the kerb or a drain. Move the complete pedestal only when the solved walk
+/// has a furnishing strip wide enough for its base. The original crossing
+/// remains the live signal's reference point.
+fn countdown_foot(
+    w: &PropsWorld,
+    signal: &eo_data::street_contract::SignalHeadSpec,
+    heads: &[eo_data::street_contract::SignalHeadSpec],
+    drawn: &[Prop],
+) -> Option<P2> {
+    use eo_streetscape::geom2d::{point_in_polygon, project_point_to_segment};
+    fn clearance(p: P2, ring: &[P2]) -> f64 {
+        ring.iter().zip(ring.iter().cycle().skip(1))
+            .map(|(a, b)| project_point_to_segment(p, *a, *b).2)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    let [x, _, z] = signal.pole_pos_3d;
+    let radius = POLE_COLLAR_BASE_RADIUS_M;
+    if w.roadway.hit(x, z, radius).is_none()
+        && !w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(x, z, radius)
+    {
+        return None;
+    }
+    let key = eo_street::tile_key(x, z);
+    let tile = w.street.streetscape_tile(key)?;
+    let crossing = tile.contract.pedestrian_graph.crosswalks.iter().find(|c| {
+        c.cluster_id == signal.junction_id && c.level_id == signal.level_id && c.center_line[0] == [x, z]
+    })?;
+    let [end_x, end_z] = crossing.center_line[1];
+    let len = (end_x - x).hypot(end_z - z);
+    if !(len > 0.0) {
+        return None;
+    }
+    let dx = (end_x - x) / len;
+    let dz = (end_z - z) / len;
+    let [from_kerb, beside, behind] = w.std.ped_signal_limits;
+    let fit = |pt: P2| {
+        let [a, b] = pt;
+        // Keep a single owner at tile seams. A rendered base and head must
+        // also stay out of both ramps and the pedestrian throughway.
+        if eo_street::tile_key(a, b) != key
+            || w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(a, b, radius)
+            || w.street.streetscape_in_stairway_at(a, b, radius)
+            || w.roadway.hit(a, b, radius).is_some()
+            || w.roadway.ramp_hit(a, b, radius)
+            || !w.street.streetscape_is_walk_surface_at(a, b)
+            || heads.iter().any(|h| h.id != signal.id && (h.pole_pos_3d[0] - a).hypot(h.pole_pos_3d[2] - b) < 2.0 * radius)
+            || drawn.iter().any(|p| p.model == Model::SignalPole && (p.pos[0] - a).hypot(p.pos[2] - b) < 2.0 * radius)
+        {
+            return false;
+        }
+        tile.blocks.blocks.iter().any(|block| {
+            let (Some(strip), Some(lot)) = (&block.furnishing_inner_loop, &block.sidewalk_inner_loop) else {
+                return false;
+            };
+            if block.solid_pedestrian_island || strip.len() < 3 || lot.len() < 3
+                || !point_in_polygon(pt, &block.kerb_loop) || point_in_polygon(pt, strip) || point_in_polygon(pt, lot)
+            {
+                return false;
+            }
+            let setback = clearance(pt, &block.kerb_loop);
+            setback >= from_kerb.max(w.std.kerb_vertical_offset + radius)
+                && setback <= behind
+                && clearance(pt, strip) >= radius
+                && clearance(pt, lot) >= radius + w.std.throughway_min
+        }) && matches!(w.street.ground_at(a, b).class, eo_street::GroundClass::Paving(eo_street::Layer::Sidewalk))
+    };
+    for depth in [from_kerb + radius, (from_kerb + behind) * 0.5, behind] {
+        for side in [from_kerb, -from_kerb, beside, -beside] {
+            let lateral = side.signum() * crossing.width_m * 0.5 + side;
+            let p = [x - dx * depth + dz * lateral, z - dz * depth - dx * lateral];
+            if fit(p) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 fn plan_streetscape_signal_specs_with(
     w: &PropsWorld,
     heads: &[eo_data::street_contract::SignalHeadSpec],
@@ -755,8 +835,15 @@ fn plan_streetscape_signal_specs_with(
 
     for ((_, _, _), group) in by_pole {
         let first = group[0];
-        let px = first.pole_pos_3d[0];
-        let pz = first.pole_pos_3d[2];
+        let node_xz = [first.pole_pos_3d[0], first.pole_pos_3d[2]];
+        let placement = if group.len() == 1 && matches!(first.kind, SignalHeadKind::PedCountdown)
+            && first.placement == SignalPlacementStyle::FarSideMastArm && first.arm_length_m == 0.0
+        {
+            countdown_foot(w, first, heads, out)
+        } else {
+            None
+        };
+        let [px, pz] = placement.unwrap_or(node_xz);
         let base_y = w.ground(px, pz);
 
         let is_mast = group.iter().any(|h| {
@@ -860,12 +947,10 @@ fn plan_streetscape_signal_specs_with(
             }
         }
 
-        let node_xz = [px, pz];
         for h in group {
             let layout = regional_signal_layout(h);
             let rel_y = (h.head_pos_3d[1] - h.pole_pos_3d[1]).max(if is_mast { 4.8 } else { 2.3 });
-            let hx = h.head_pos_3d[0];
-            let hz = h.head_pos_3d[2];
+            let [hx, hz] = placement.unwrap_or([h.head_pos_3d[0], h.head_pos_3d[2]]);
             let bearing = (h.face_yaw_rad + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU);
             match h.kind {
                 SignalHeadKind::PedCountdown => {
@@ -2073,4 +2158,57 @@ fn plan_ped(w: &PropsWorld, node: &Node, np: &mut NodePlan, rules: &mut Rules) {
             np.fittings.truncate(mark.2);
         }
     }
+}
+
+#[test]
+fn countdown_clears_the_apron_and_keeps_the_crossing_live() {
+    use eo_street::{BuildingIndex, GroundClass, Layer, StreetCity, StreetOptions, StreetWorld, Terrain};
+    use std::sync::Arc;
+
+    let paths = eo_data::DataPaths::discover().unwrap();
+    let city = eo_data::City::load(&paths).unwrap();
+    let mut options = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    options.streetscape = true;
+    options.sidewalk_blend = true;
+    options.driveway_cuts = true;
+    options.real_paving = true;
+    options.switchback_streets = true;
+    let rings = city.buildings.iter().map(|b| {
+        b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect()
+    }).collect();
+    let terrain = Terrain {
+        grid: Arc::new(eo_data::ElevationGrid::load(&paths).unwrap()),
+        carpet_lift: options.open_ground_lift,
+    };
+    let street = StreetWorld::build(options, StreetCity::load_with_park_widths(true).unwrap(), terrain, BuildingIndex::new(rings));
+    street.prebuild_streetscape_topology(Some(&city));
+    let std = crate::Standards::load(&eo_data::CaStandards::load(&paths).unwrap()).unwrap();
+    let w = PropsWorld::new(Arc::new(street), Arc::new(crate::JsProps::load().unwrap()), std);
+    let key = (-4, 1);
+    let heads = w.street.streetscape_signal_heads(key);
+    let spec = heads.iter().find(|h| {
+        matches!(h.kind, eo_data::street_contract::SignalHeadKind::PedCountdown)
+            && (h.pole_pos_3d[0] + 450.39151).hypot(h.pole_pos_3d[2] - 240.20295) < 0.001
+    }).expect("countdown by the Octavia drain");
+    let [x, _, z] = spec.pole_pos_3d;
+    let r = POLE_COLLAR_BASE_RADIUS_M;
+    assert!(w.roadway.hit(x, z, r).is_some() || w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(x, z, r));
+    let pieces = plan_streetscape_signals_uncovered(&w, key);
+    let matching: Vec<_> = pieces.iter().filter(|p| {
+        p.model == Model::PedHead && matches!(p.live, Live::Pedestrian { node, .. } if node == [x, z])
+    }).collect();
+    assert_eq!(matching.len(), 1);
+    let head = matching[0];
+    let [a, y, b] = head.pos;
+    assert_eq!(head.yaw, spec.face_yaw_rad);
+    assert_eq!(eo_street::tile_key(a, b), key);
+    assert_eq!(w.street.ground_at(a, b).class, GroundClass::Paving(Layer::Sidewalk));
+    assert!(w.roadway.hit(a, b, r).is_none() && !w.roadway.ramp_hit(a, b, r));
+    assert!(!w.street.streetscape_on_curb_ramp_or_crosswalk_apron_at(a, b, r));
+    let poles: Vec<_> = pieces.iter().filter(|p| {
+        p.model == Model::SignalPole && (p.pos[0] - a).hypot(p.pos[2] - b) < 2.0 * r
+    }).collect();
+    assert_eq!(poles.len(), 1);
+    assert_eq!(poles[0].pos, [a, w.ground(a, b), b]);
+    assert!((y - poles[0].pos[1] - (spec.head_pos_3d[1] - spec.pole_pos_3d[1])).abs() < 1e-8);
 }

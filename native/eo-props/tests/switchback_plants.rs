@@ -593,3 +593,60 @@ fn lombard_exit_flares_wide_and_stacks_one_way_above_do_not_enter() {
         );
     }
 }
+
+#[test]
+fn a_distribution_pole_keeps_its_light_without_blocking_a_stair() {
+    use eo_props::overhead::{self, PoleKind};
+
+    let (street, props) = build_sf_worlds(true);
+    let expected = [
+        "distribution-pole:sf-street-402111597:2:-1:0",
+        "distribution-pole:sf-street-402111597:7:-1:1",
+        "distribution-pole:sf-street-402111597:8:-1:0",
+    ];
+    // Points inside the ten homes served by these poles. Check the houses,
+    // independent of which crossarm has a clear route to each wall.
+    let homes = [
+        (-1., -2677.), (18., -2640.), (84., -2649.), (-6., -2692.), (96., -2657.),
+        (71., -2696.), (71., -2653.), (77., -2703.), (92., -2698.), (80., -2696.),
+    ].map(|(x, z)| street.buildings.at(x, z).expect("house on the distribution run"));
+    let mut served = HashSet::new();
+    let mut found = HashSet::new();
+    let mut blocked = Vec::new();
+    for key in [(-1, -21), (0, -21), (1, -21), (10, 16), (10, 17)] {
+        let tile = overhead::plan_tile(&props, key);
+        for wire in tile.wires.iter().filter(|w| w.kind == overhead::WireKind::Drop) {
+            let [x, _, z] = wire.points.last().unwrap().map(f64::from);
+            let Some(house) = street.buildings.at(x, z).filter(|i| homes.contains(i)) else { continue };
+            assert!(served.insert(house), "duplicate service drop to building {house}");
+            let [px, _, pz] = wire.points[0].map(f64::from);
+            let d = [x - px, z - pz];
+            let length = d[0].hypot(d[1]);
+            let hit = street.buildings.ray_wall([px, pz], d, length).expect("service must land on a wall");
+            assert_eq!(hit.building, house, "wire passes through a neighbouring house");
+            assert!(length - hit.t < 0.5, "wire passes through the house before it ends");
+        }
+        for pole in &tile.poles {
+            let [x, _, z] = pole.pos;
+            if street.streetscape_in_stairway_at(x, z, pole.radius_base) {
+                blocked.push(pole.id.clone());
+            }
+            if expected.contains(&pole.id.as_str()) {
+                assert!(found.insert(pole.id.clone()));
+                assert_eq!(pole.kind, PoleKind::Distribution);
+                let lamp = pole.lamp(props.furniture()).expect("a distribution lamp must follow its pole");
+                assert_eq!(lamp.base, pole.pos);
+                assert!(lamp.intensity > 0.);
+                assert!(!street.streetscape_in_switchback_roadway_at(x, z, pole.radius_base));
+                assert!(!street.streetscape_in_switchback_terrace_at(x, z, pole.radius_base));
+                assert!(!props.roadway.ramp_hit(x, z, pole.radius_base));
+                assert!(props.roadway.hit(x, z, pole.radius_base).is_none());
+            }
+        }
+    }
+    assert_eq!(served.len(), homes.len(), "lost a home while moving the light");
+    for id in expected {
+        assert!(found.contains(id), "lost {id}");
+    }
+    assert!(blocked.is_empty(), "pole shafts on stairs {blocked:?}");
+}

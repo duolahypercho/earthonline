@@ -305,6 +305,23 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["merge_command_buffers"] = json!(eo_render::pipeline_threads::merge_command_buffers());
     status["quiet_probe_faces"] = json!(eo_render::quiet_probe_faces::active());
     status["far_shade_by_ray"] = json!(eo_render::far_shade_by_ray::on());
+    status["room_diffuse"] = json!(eo_render::bounce_by_ray::room_diffuse());
+    status["agx"] = json!({"requested": eo_render::agx::requested(), "active": eo_render::agx::enabled(),
+        "view": "AgX", "display": "sRGB", "look": "None", "reference_table": eo_render::agx::reference_table()});
+    if eo_render::agx::reference_table() {
+        status["agx"]["grid"] = json!(57);
+        status["agx"]["interpolation"] = json!("tetrahedral");
+    }
+    status["interior_daylight"] = json!(eo_render::sun_rule::interior_daylight());
+    status["calibrated_night"] = json!(eo_render::natural_sky::calibrated_night());
+    status["neutral_agx"] = json!(eo_render::natural_sky::neutral_agx());
+    status["canopy_bounce"] = json!(eo_render::natural_sky::canopy_bounce());
+    status["night_adaptation"] = json!(eo_render::natural_sky::night_adaptation());
+    status["shade_transport"] = json!(eo_render::natural_sky::shade_transport());
+    status["motion_coverage"] = json!(eo_render::temporal_stability::motion_coverage());
+    status["edge_coverage"] = json!(eo_render::temporal_stability::coverage());
+    status["stable_edges"] = json!(eo_render::temporal_stability::edges());
+    status["stable_indirect"] = json!(eo_render::temporal_stability::indirect());
     status["sun_footprint"] = json!(eo_render::sun_rule::footprint_on());
     status["sun_clipmap"] = json!(eo_render::sun_rule::clipmap_on());
     status["sun_one_answer"] = json!(eo_render::sun_rule::one_answer_on());
@@ -324,7 +341,9 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["room_cell_memory"] = json!(eo_render::room_cell_memory::on());
     status["room_sun_patch"] = json!(eo_render::room_sun_patch::on());
     status["bulb_light"] = json!(eo_render::bulb_light::on());
-    status["room_contact_shade"] = json!(eo_render::room_contact_shade::percent());
+    let integrated = view_trace && renderer.gi_contact_active();
+    status["gi_contact"] = json!(integrated);
+    status["room_contact_shade"] = json!(if integrated { 0 } else { eo_render::room_contact_shade::percent() });
     status["thin_cloth_light"] = json!(eo_render::thin_cloth::percent());
     status["room_shared_weights"] = json!(eo_render::room_shared_weights::on());
     status["room_window_rays"] = json!(eo_render::room_window_rays::on());
@@ -354,6 +373,26 @@ fn survey_active(surface: &Value, family: &str) -> bool {
                 _ => false,
             }
         }))
+}
+
+fn world_controls(status: &mut Value, compiled: &eo_render::look::ShaderFeatures, args: &[String]) {
+    use serde_json::json;
+    for &(name, parents) in crate::measured::WORLD {
+        let configured = match name {
+            "natural-grass" => compiled.natural_grass && compiled.nature & eo_render::look::NATURE_TURF != 0,
+            "water-waves" => compiled.water_waves,
+            "wave-optics" => compiled.wave_optics,
+            "tree-tone" => compiled.tree_tone,
+            "palm-leaf-albedo" => eo_landmarks::features::palm_leaf_albedo(),
+            _ => continue,
+        };
+        status["launch_switches"][name] = json!({
+            "control":"launch", "switches":[format!("--{name}"),format!("--no-{name}")],
+            "default":true, "unit":"on/off", "range":[0,1], "restart_required":true,
+            "requested":crate::last_switch_in(args, name).unwrap_or(configured),
+            "configured":configured, "default_depends_on":parents
+        });
+    }
 }
 
 /// Configured options, selected shader specialization and asset coverage.
@@ -546,6 +585,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--fit-front-to-slope".into(), "--no-fit-front-to-slope".into()));
     registered.insert(("--frontage-walk-tone".into(), "--no-frontage-walk-tone".into()));
     registered.insert(("--lens-streaks".into(), "--no-lens-streaks".into()));
+    registered.insert(("--anamorphic".into(), "--no-anamorphic".into()));
+    registered.insert(("--anamorphic-lens".into(), "--no-anamorphic-lens".into()));
     registered.insert(("--indoor-finish".into(), "--no-indoor-finish".into()));
     registered.insert(("--local-light-updates".into(), "--no-local-light-updates".into()));
     registered.insert(("--lamp-kinds".into(), "--no-lamp-kinds".into()));
@@ -570,6 +611,19 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--true-sunset".into(), "--no-true-sunset".into()));
     registered.insert(("--night-exposure".into(), "--no-night-exposure".into()));
     registered.insert(("--far-sun-shade".into(), "--no-far-sun-shade".into()));
+    registered.insert(("--room-diffuse".into(), "--no-room-diffuse".into()));
+    registered.insert(("--agx".into(), "--no-agx".into()));
+    registered.insert(("--calibrated-night".into(), "--no-calibrated-night".into()));
+    registered.insert(("--gi-contact".into(), "--no-gi-contact".into()));
+    registered.insert(("--neutral-agx".into(), "--no-neutral-agx".into()));
+    registered.insert(("--canopy-bounce".into(), "--no-canopy-bounce".into()));
+    registered.insert(("--night-adaptation".into(), "--no-night-adaptation".into()));
+    registered.insert(("--shade-transport".into(), "--no-shade-transport".into()));
+    registered.insert(("--motion-coverage".into(), "--no-motion-coverage".into()));
+    registered.insert(("--edge-coverage".into(), "--no-edge-coverage".into()));
+    registered.insert(("--stable-edges".into(), "--no-stable-edges".into()));
+    registered.insert(("--stable-indirect".into(), "--no-stable-indirect".into()));
+    registered.insert(("--interior-daylight".into(), "--no-interior-daylight".into()));
     registered.insert(("--sun-footprint".into(), "--no-sun-footprint".into()));
     registered.insert(("--sun-clipmap".into(), "--no-sun-clipmap".into()));
     registered.insert(("--sun-one-answer".into(), "--no-sun-one-answer".into()));
@@ -701,6 +755,41 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     let mut status = rendering_status(renderer);
     status["options"] = json!(options);
     status["launch_switches"] = json!(launch_switches);
+    status["launch_switches"]["room-diffuse"]["requires"] = json!(["interior volumes", "--lumen-hit-cache and --bounce-by-ray"]);
+    status["launch_switches"]["room-diffuse"]["restart_required"] = json!(true);
+    status["launch_switches"]["room-diffuse"]["default"] = json!(false);
+    status["launch_switches"]["agx"]["optional"] = json!("verified AgX_Base_sRGB.cube in external/agx or EO_AGX_ROOT, otherwise native fit");
+    status["launch_switches"]["agx"]["restart_required"] = json!(true);
+    status["launch_switches"]["agx"]["default"] = json!(true);
+    for key in ["anamorphic", "anamorphic-lens"] {
+        status["launch_switches"][key]["default"] = json!(false);
+        status["launch_switches"][key]["restart_required"] = json!(true);
+    }
+    for (key, requirements) in [
+        ("calibrated-night", "night photometry, automatic camera for gain control"),
+        ("neutral-agx", "Hyper camera with AgX enabled"),
+        ("canopy-bounce", "leaf lighting on near and distant trees"),
+        ("night-adaptation", "calibrated night with night photometry and automatic metering"),
+        ("shade-transport", "bulb lighting with fabric shades on physical lamps"),
+        ("motion-coverage", "native TSR with stable edges and edge coverage"),
+        ("gi-contact", "RT GI with light field, Lumen screen probes and probe spatial filtering"),
+        ("edge-coverage", "native TSR with stable edges"),
+        ("stable-edges", "native TSR for coverage, RCAS or cinematic camera for sharpening"),
+        ("stable-indirect", "traced diffuse lighting and interior volumes"),
+    ] {
+        status["launch_switches"][key]["requires"] = json!([requirements]);
+        status["launch_switches"][key]["restart_required"] = json!(true);
+        status["launch_switches"][key]["default"] = json!(false);
+    }
+    status["launch_switches"]["interior-daylight"]["requires"] = json!([
+        "interior volumes", "--rt-shadows and --sun-footprint for shadow edges",
+        "--rt-gi for indirect light", "--light-field and --thin-cloth-light for fabric",
+        "--room-air, --sun-footprint and god rays for indoor shafts",
+        "--room-air, --room-exposure and --hyper-tonemap for indoor AgX",
+    ]);
+    status["launch_switches"]["interior-daylight"]["restart_required"] = json!(true);
+    status["launch_switches"]["interior-daylight"]["default"] = json!(false);
+    world_controls(&mut status, &compiled, &args);
     status["launch_switches"]["tree-volume"] = json!({
         "control":"launch", "switches":["--tree-volume","--no-tree-volume"],
         "default":false, "unit":"on/off", "range":[0,1], "restart_required":true,
@@ -1481,6 +1570,20 @@ mod tests {
     }
 
     #[test]
+    fn world_controls_report_the_request_and_actual_shader_separately() {
+        let mut status = serde_json::json!({});
+        world_controls(&mut status, &eo_render::look::ShaderFeatures::NONE, &["--natural-grass".into()]);
+        let controls = &status["launch_switches"];
+        assert_eq!(controls["natural-grass"]["requested"], true);
+        assert_eq!(controls["natural-grass"]["configured"], false);
+        for &(name, _) in crate::measured::WORLD {
+            assert_eq!(controls[name]["default"], true);
+            assert_eq!(controls[name]["restart_required"], true);
+            assert_eq!(controls[name]["switches"][1], format!("--no-{name}"));
+        }
+    }
+
+    #[test]
     fn rendering_inventory_includes_live_rail_and_launch_indirect_lighting() {
         let keys = LOOK_OPTIONS.iter().map(|(key, _)| *key).collect::<Vec<_>>();
         for field in ["rail_lighting", "rail_finish", "interior_volumes", "lighting.rt_gi", "hybrid_reflect", "surface_lighting"] {
@@ -1492,6 +1595,23 @@ mod tests {
         let pairs = crate::switch_census::play_switch_pairs();
         assert!(pairs.contains(&("--rt-gi".into(), "--no-rt-gi".into())));
         assert!(pairs.contains(&("--interior-volumes".into(), "--no-interior-volumes".into())));
+        for [on, off] in [
+            eo_render::gi_contact::SWITCHES,
+            eo_render::agx::SWITCHES,
+            ["--anamorphic", "--no-anamorphic"],
+            ["--anamorphic-lens", "--no-anamorphic-lens"],
+            eo_render::natural_sky::NEUTRAL_AGX,
+            eo_render::natural_sky::CANOPY_BOUNCE,
+            eo_render::natural_sky::NIGHT_ADAPTATION,
+            eo_render::natural_sky::SHADE_TRANSPORT,
+            eo_render::temporal_stability::MOTION_COVERAGE,
+            eo_render::temporal_stability::EDGES,
+            eo_render::temporal_stability::INDIRECT,
+        ] {
+            assert!(pairs.contains(&(on.into(), off.into())));
+        }
+        let [on, off] = eo_render::sun_rule::DAYLIGHT_SWITCHES;
+        assert!(pairs.contains(&(on.into(), off.into())) && !is_live("interior_daylight"));
         assert!(SHADER_OPTIONS.iter().any(|(key, _)| *key == "rt_gi"));
         assert!(keys.contains(&"virtual_shadow_maps") && !is_live("virtual_shadow_maps"));
         assert!(pairs.contains(&("--virtual-shadow-maps".into(), "--no-virtual-shadow-maps".into())));

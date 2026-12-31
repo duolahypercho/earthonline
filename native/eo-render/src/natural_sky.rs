@@ -164,7 +164,8 @@ pub const TWILIGHT_AEROSOL: f64 = 0.43;
 /// See `TWILIGHT`.
 pub const LENS_SPILL: [&str; 2] = ["--lamp-lens-spill", "--no-lamp-lens-spill"];
 
-const PAIRS: &[[&str; 2]] = &[TWILIGHT, BILLOWS, FOG_SEA, DUSK_CLOUDS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE, crate::far_sun_shade::SWITCHES, ROOM_EXPOSURE, ROOM_LOCAL_EXPOSURE];
+const PAIRS: &[[&str; 2]] = &[NEUTRAL_AGX, CANOPY_BOUNCE, NIGHT_ADAPTATION, SHADE_TRANSPORT,
+     TWILIGHT, BILLOWS, FOG_SEA, DUSK_CLOUDS, SKY_LEVEL, LAMP_WHITE, DUSK, LOW_BALANCE, RIDER_LIGHT, POOL_GAPS, LOW_BEAM, LENS_SPILL, LAMP_OPTICS, LAMPS_COME_ON, NIGHT_COLORS, SUN_EXPOSURE, TRUE_SUNSET, NIGHT_EXPOSURE, CALIBRATED_NIGHT, crate::far_sun_shade::SWITCHES, ROOM_EXPOSURE, ROOM_LOCAL_EXPOSURE];
 
 pub fn accepts(arg: &str) -> bool {
     PAIRS.iter().any(|p| p.contains(&arg))
@@ -522,6 +523,43 @@ pub fn home_lights_share(sun_alt_deg: f64) -> f64 {
 /// (hyper_tonemap.wgsl).
 pub const NIGHT_EXPOSURE: [&str; 2] = ["--night-exposure", "--no-night-exposure"];
 
+/// Feed the exposed Rec.709 signal straight to the Blender transform.
+pub const NEUTRAL_AGX: [&str; 2] = ["--neutral-agx", "--no-neutral-agx"];
+
+pub fn neutral_agx() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), NEUTRAL_AGX))
+}
+
+pub const CANOPY_BOUNCE: [&str; 2] = ["--canopy-bounce", "--no-canopy-bounce"];
+
+pub fn canopy_bounce() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), CANOPY_BOUNCE))
+}
+
+pub const NIGHT_ADAPTATION: [&str; 2] = ["--night-adaptation", "--no-night-adaptation"];
+
+pub fn night_adaptation() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), NIGHT_ADAPTATION))
+}
+
+pub const SHADE_TRANSPORT: [&str; 2] = ["--shade-transport", "--no-shade-transport"];
+
+pub fn shade_transport() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), SHADE_TRANSPORT))
+}
+
+/// Match radiance and automatic exposure to the shared night light rig.
+pub const CALIBRATED_NIGHT: [&str; 2] = ["--calibrated-night", "--no-calibrated-night"];
+
+pub fn calibrated_night() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| requested(std::env::args(), CALIBRATED_NIGHT))
+}
+
 /// The night meter's strength (0 without the switch; lab toggle `night_exposure`).
 pub fn night_exposure() -> f32 {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -648,12 +686,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn calibrated_night_gpu_preserves_day_manual_and_highlight_protection() {
+        let meter = crate::wgsl!("cine_camera.wgsl");
+        let start = meter.find("fn cam_calibrated_correction(").unwrap();
+        let end = start + meter[start..].find("\n}").unwrap() + 2;
+        let src = meter[start..end].to_owned() + r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace() {
+    results[0] = vec4f(cam_calibrated_correction(3., .5, false),
+                       cam_calibrated_correction(3., -.5, false),
+                       cam_calibrated_correction(-2., -.5, false),
+                       cam_calibrated_correction(3., -.5, true));
+    results[1] = vec4f(cam_calibrated_correction(2., sin(radians(-6.)), false),
+                       cam_calibrated_correction(2., 0., false),
+                       cam_calibrated_correction(14., -1., false),
+                       cam_calibrated_correction(0., -.5, false));
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 1, 1) else {
+            eprintln!("No GPU adapter for night meter");
+            return;
+        };
+        for (got, expected) in rows[0].into_iter().zip([3., 0., -2., 3., 1., 2., 0., 0.]) {
+            assert!((got - expected).abs() < 1e-4, "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn night_adaptation_is_bounded_monotone_and_automatic_only() {
+        let meter = crate::wgsl!("cine_camera.wgsl");
+        let start = meter.find("fn cam_calibrated_correction(").unwrap();
+        let end = meter.find("fn cam_night_share(").unwrap();
+        let src = meter[start..end].to_owned() + r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace() {
+    results[0] = vec4f(cam_adapted_correction(3., .5, false),
+                       cam_adapted_correction(3., -.5, true),
+                       cam_adapted_correction(-2., -.5, false),
+                       cam_adapted_correction(0., -.5, false));
+    results[1] = vec4f(cam_adapted_correction(.25, -.5, false),
+                       cam_adapted_correction(2., -.5, false),
+                       cam_adapted_correction(16., -.5, false),
+                       cam_adapted_correction(2., sin(radians(-6.)), false));
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 1, 1) else { return };
+        let [day, manual, stop_down, zero, low, mid, high, twilight] = rows[0];
+        assert_eq!([day, manual, stop_down, zero], [3., 3., -2., 0.]);
+        assert!(0. < low && low < 0.25 && low < mid && mid < high && high <= 1.);
+        assert!(mid < twilight && twilight < 2.);
+    }
+
+    #[test]
     fn natural_sky_switches_read_the_last_form() {
+        for pair in [NEUTRAL_AGX, NIGHT_ADAPTATION, CANOPY_BOUNCE, SHADE_TRANSPORT] {
+            assert!(pair.iter().all(|s| accepts(s)));
+            assert!(!requested(pair.into_iter(), pair));
+            assert!(requested(pair.into_iter().rev(), pair));
+        }
         let on = |a: &[&str]| requested(a.iter(), TWILIGHT);
         assert!(!on(&[]));
         assert!(on(&["--natural-twilight"]));
         assert!(!on(&["--natural-twilight", "--no-natural-twilight"]));
         assert!(!on(&["--fog-billows"]));
+        assert!(CALIBRATED_NIGHT.iter().all(|s| accepts(s)));
+        assert!(!requested(CALIBRATED_NIGHT.into_iter(), CALIBRATED_NIGHT));
+        assert!(requested(CALIBRATED_NIGHT.into_iter().rev(), CALIBRATED_NIGHT));
         assert!(accepts("--no-fog-billows") && !accepts("--fog"));
         assert!(accepts("--true-sky-level") && accepts("--no-lamp-white-balance"));
         assert!(accepts("--dusk-contrast") && accepts("--no-low-sun-balance"));

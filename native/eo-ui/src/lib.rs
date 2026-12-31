@@ -2362,6 +2362,18 @@ mod tests {
             assert!(frame(&mut ui) > track);
             assert_eq!(glyphs(&ui), fixed);
         }
+        // Without an anchor, only placement and leader change. The glyphs
+        // keep the same ink, case and key, including on a confirmed hold.
+        let ink = |ui: &Ui| ui.list.verts.iter().filter(|v| v.mode == draw::MODE_GLYPH)
+            .map(|v| (v.uv, v.color)).collect::<Vec<_>>();
+        let focused = ink(&ui);
+        ui.hud.interaction.anchor = None;
+        let bottom = frame(&mut ui);
+        assert_eq!(ink(&ui), focused);
+        assert_ne!(glyphs(&ui), fixed);
+        ui.hud.interaction.hold = None;
+        assert!(frame(&mut ui) < bottom);
+        assert_eq!(ink(&ui), focused);
         ui.settings.player.show_prompts = false;
         ui.hud.interaction.dots.push([0.25, 0.4]);
         assert_eq!(frame(&mut ui), idle);

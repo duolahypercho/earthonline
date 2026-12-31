@@ -878,7 +878,7 @@ impl Flags {
         if !(has("--ui") || has("--capture-ui") || has("--ui-bench")) {
             return None;
         }
-        Some(Self::parse(&raw))
+        Some(Self::parse(&crate::measured::world_args(raw)))
     }
 
     /// The line, and in the `--ui` window the player's stored settings under it.
@@ -967,6 +967,7 @@ impl Flags {
                 "--water-life" | "--no-water-life" => args.water_life = s == "--water-life",
                 "--beach-life" | "--no-beach-life" => args.beach_life = s == "--beach-life",
                 "--clear-water" | "--no-clear-water" => args.look.clear_water = s == "--clear-water",
+                "--natural-grass" | "--no-natural-grass" => args.look.natural_grass = s == "--natural-grass",
                 "--water-waves" | "--no-water-waves" => args.look.water_waves = s == "--water-waves",
                 "--wave-optics" | "--no-wave-optics" => args.look.wave_optics = s == "--wave-optics",
                 "--liquid-micro" | "--no-liquid-micro" => args.look.liquid_micro = s == "--liquid-micro",
@@ -1277,7 +1278,7 @@ impl Flags {
                 s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
                 s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
                 s if eo_render::quiet_probe_faces::accepts(s) => {} // read by eo-render (quiet_probe_faces.rs)
-                s if eo_render::sun_rule::accepts(s) => {} // read by eo-render (sun_rule.rs)
+                s if eo_render::bounce_by_ray::ROOM_SWITCHES.contains(&s) || eo_render::agx::SWITCHES.contains(&s) || eo_render::temporal_stability::accepts(s) || eo_render::sun_rule::accepts(s) => {} // read by eo-render (sun_rule.rs)
                 s if eo_render::far_shade_by_ray::accepts(s) => {} // read by eo-render (far_shade_by_ray.rs)
                 s if eo_render::rays_leave_stand_ins::accepts(s) => {} // read by eo-render (rays_leave_stand_ins.rs)
                 s if eo_render::probe_rest::accepts(s) => {} // read by eo-render (probe_rest.rs)
@@ -1365,6 +1366,7 @@ impl Flags {
         }
         tier.apply(&mut args);
         crate::apply_cove_look(&mut args, raw);
+        crate::apply_natural_grass(&mut args, raw);
         let apply = Self::settings_apply(&mode, raw);
         if let Some(s) = stored {
             apply_feature_overrides(s, raw, &mut args, false);
@@ -1417,6 +1419,7 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
     l.grime = start.grime;
     l.water_profiles = start.water_profiles;
     l.clear_water = start.clear_water;
+    l.natural_grass = start.natural_grass;
     l.water_waves = start.water_waves;
     l.wave_optics = start.wave_optics;
     l.anamorphic = start.anamorphic;
@@ -2577,20 +2580,16 @@ fn capture(args: &Args, list: &[String], process_start: Instant) -> Result<()> {
                     ui.hud.health = 0.82;
                     ui.hud.armour = 0.65;
                     ui.hud.wanted = 2;
-                    ui.hud.prompt = Some(if eo_data::drive_next::on("interaction-hints") {
+                    ui.hud.prompt = Some((ui.settings.player.interaction_key().into(), "Enter".into()));
+                    if eo_data::drive_next::on("interaction-hints") {
                         ui.hud.interaction.anchor = Some([0.45, 0.56]);
                         ui.hud.interaction.dots.push([0.68, 0.48]);
-                        ("F".into(), "Enter".into())
-                    } else if args.game.context_hud {
-                        ("F".into(), "Enter car".into())
-                    } else {
-                        ("E".into(), "Enter vehicle".into())
-                    });
+                    }
                     cam_kind = Some("street");
                 } else if name == "hud-clipper" {
                     ui.hud.mode = HudMode::OnFoot;
                     ui.hud.clipper_badge = Some("CLIPPER  $17.60".into());
-                    ui.hud.prompt = Some(("E".into(), "Use Clipper Ticket Machine".into()));
+                    ui.hud.prompt = Some((ui.settings.player.interaction_key().into(), "Use Clipper Ticket Machine".into()));
                     cam_kind = Some("street");
                 } else if name == "hud-devlogs" {
                     ui.hud.mode = HudMode::OnFoot;

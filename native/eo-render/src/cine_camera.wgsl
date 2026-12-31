@@ -124,20 +124,22 @@ const CAM_ROOM_SUN_OVER_EV: f32 = 2.5;
 const CAM_ROOM_SUN_WARM: f32 = 2.2;
 const CAM_ROOM_SUN_SHARE: vec2<f32> = vec2<f32>(0.04, 0.10);
 const CAM_ROOM_SUN_BIN_EV: f32 = (CAM_HIST_HI - CAM_HIST_LO) / 32.0;
-// (the room's meter is slow, 1/s, for a change of under an EV or two: the camera moving in a room
-// does not pump it)
+// The room's meter adapts in stops, including turns past lamps and windows.
 const CAM_ROOM_RATE: f32 = 0.25;
 // (the doorway meter, 1/s)
 const CAM_DOOR_RATE: f32 = 1.4;
-// (a doorway, or a jump of over `CAM_JUMP_EV`: the meter runs in stops a second, opening and
-// closing, for `CAM_CROSSING_S` after)
-const CAM_JUMP_EV: f32 = 1.5;
 // (deep shade by day: a frame with no sunlit part, its 90th percentile under `.x` (log2 of the
 // hour-exposed light; fading out to `.y`), is let up to `CAM_SHADE_MOST_EV` stops toward
 // `CAM_SHADE_KEY.x + CAM_SHADE_KEY.y * mean`, so a porch or a shaded front reads and stays shade)
 const CAM_SHADE_P90: vec2<f32> = vec2<f32>(-4.5, -3.5);
 const CAM_SHADE_KEY: vec2<f32> = vec2<f32>(-1.5, -0.75);
 const CAM_SHADE_MOST_EV: f32 = 5.0;
+// Start fast adaptation only when the eye crosses the midpoint of the
+// indoor blend. A pan can move the meter several stops inside one volume.
+fn cam_crossed_door(previous: f32, current: f32) -> bool {
+    return (previous > .5) != (current > .5);
+}
+
 const CAM_CROSSING_S: f32 = 1.6;
 const CAM_OPEN_EV_S: f32 = 4.0;
 const CAM_CLOSE_EV_S: f32 = 7.0;
@@ -653,7 +655,23 @@ var<workgroup> wa_af: array<vec2<f32>, 64>;
 // of the whole frame), its brightest sources (`CAM_TOP_SHARE`), and its 99.98% peak (`GLARE_PEAK_SHARE`).
 var<workgroup> wa_range: array<f32, 4>;
 
+// Match eo_sky::night::exposure_nightness. The hour already exposes
+// a lit grey card. Allow the meter to stop down for brighter subjects.
+fn cam_calibrated_correction(ev: f32, sun_y: f32, manual: bool) -> f32 {
+    if (manual || ev <= 0.) { return ev; }
+    let altitude = degrees(asin(clamp(sun_y, -1., 1.)));
+    return ev * smoothstep(-9., -3., altitude);
+}
+
 // The night rule's share: 0 with the sun less than 2 deg under the horizon, 1 from 6 deg.
+// A bounded automatic lift in stops. Match the meter's slope at zero,
+// retain some response in dim rooms and approach one stop in deep dark.
+fn cam_adapted_correction(ev: f32, sun_y: f32, manual: bool) -> f32 {
+    if (manual || ev <= 0. || sun_y >= sin(radians(-3.))) { return ev; }
+    let lift = 1. - exp(-ev);
+    return lift + cam_calibrated_correction(ev - lift, sun_y, false);
+}
+
 fn cam_night_share() -> f32 {
     return smoothstep(2.0, 6.0, -degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))));
 }
@@ -980,8 +998,8 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
         // the median: the window, sun patches and lamps do not count) is put 2.5 stops (a room
         // of 2 cd/m2) to 1.5 stops (12 cd/m2 and up) under 1 on the room's curve, and the balance
         // takes a fifth of a mild cast of its mid-tones to three fifths of a strong one.
-        let room_w = clamp(cine.cam10.x, 0.0, 1.0);
-        if (room_w > 0.0 && total > 0.5) {
+        let share_now = clamp(cine.cam10.x, 0.0, 1.0);
+        if (share_now > 0.0 && total > 0.5) {
             // the median of the frame's blocks, every one counting once
             let blocks = f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 4u]));
             var below = 0.0;
@@ -1008,6 +1026,11 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                 // toe is eased): a room is as bright in the picture as its kind is printed,
                 // whatever its light
                 let day = smoothstep(-6.0, 0.0, degrees(asin(clamp(skyu.atmo.y, -1.0, 1.0))));
+// sf:AGX+
+                // Anchor the block median directly in linear light. 18% grey
+                // by day, fading to the AgX inverse of the night print level.
+                let lo = mix(log2(.104), log2(.18), day);
+// sf:AGX-
                 let want = mix(CAM_ROOM_PRINT_NIGHT, CAM_ROOM_PRINT_DAY, day);
                 let toe = mix(0.27, 0.17, patch_w);
                 var lo = -12.0;
@@ -1020,14 +1043,15 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                         hi = at;
                     }
                 }
+// sf:end
                 var room_ev = clamp(lo - median, -4.0, CAM_ROOM_MOST_EV);
                 // (lab toggle `room_ev_centi`, `cam10.y`: a shot's EV100 held by hand; the gain
                 // that gives it, from the hour's exposure, ISO 2720's K = 12.5)
                 if (cine.cam10.y > 0.0) {
                     room_ev = log2(0.18 * CAM_CD_PER_UNIT / max(look.key.w, 1e-12) * 100.0 / 12.5) - cine.cam10.y;
                 }
-                corr = mix(corr, room_ev, room_w);
-                lift_limit = mix(lift_limit, max(lift_limit, CAM_ROOM_MOST_EV), room_w);
+                corr = mix(corr, room_ev, share_now);
+                lift_limit = mix(lift_limit, max(lift_limit, CAM_ROOM_MOST_EV), share_now);
             }
             let rn = f32(atomicLoad(&cam_hist[CAM_ROOM_SLOT + 3u]));
             if (!SF_CAM_WB && rn > 8.0 * CAM_ROOM_SCALE) {
@@ -1088,6 +1112,15 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             corr = corr + open_ev;
             lift_limit = lift_limit + open_ev;
         }
+        if (CAM_CALIBRATED_NIGHT && SF_NIGHT_PHOTOMETRY && look.fog.z > 0.) {
+            // Apply once, after both the room and the entrance have metered.
+            let manual = share_now > 0. && cine.cam10.y > 0.;
+            if (CAM_NIGHT_ADAPTATION) {
+                corr = cam_adapted_correction(corr, skyu.atmo.y, manual);
+            } else {
+                corr = cam_calibrated_correction(corr, skyu.atmo.y, manual);
+            }
+        }
         let target_ev = ev_hour + corr;
         // a cut (no history), the first frame, or a far jump snaps; else converge.
         // (`cam11.w`: the CPU saw the eye jump or turn right round in a room)
@@ -1109,29 +1142,23 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     // (`--night-exposure`) about a second either way: a passing car does not pump it
                     rate = mix(rate, CAM_NIGHT_RATE, night_w);
                     rate = mix(rate, CAM_DOOR_RATE, door_w);
-                    // (`--room-exposure`) a large change (through a door) still goes at once
-                    rate = mix(rate, CAM_ROOM_RATE, room_w * (1.0 - smoothstep(1.5, 3.0, abs(diff))));
+                    rate = mix(rate, CAM_ROOM_RATE, share_now);
                     ev = st.ev + eff * (1.0 - exp(-dt * rate));
                 }
             } else {
-                ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * mix(mix(CAM_ADAPT_RATE, CAM_NIGHT_RATE, night_w), CAM_ROOM_RATE, room_w * (1.0 - smoothstep(1.5, 3.0, abs(target_ev - st.ev))))));
+                ev = st.ev + (target_ev - st.ev) * (1.0 - exp(-dt * mix(mix(CAM_ADAPT_RATE, CAM_NIGHT_RATE, night_w), CAM_ROOM_RATE, share_now)));
             }
         }
-        // (`--room-exposure`) through a doorway (the eye's share in a room changing), or at a jump
-        // of over 1.5 stops, the meter is made up in stops a second (no overshoot: a step never
-        // passes the target), for long enough to arrive; only within a room is it slow.
-        let share_now = clamp(cine.cam10.x, 0.0, 1.0);
         let in_cut_room = cine.cam11.x > 0.0 && (share_now > 0.0 || st.room_prev > 0.0);
         var crossing = select(st.crossing, 0.0, cut || !(st.crossing == st.crossing));
         if (cut && (in_cut_room || cine.cam11.w > 1.5)) {
             crossing = -CAM_SETTLE_S;
         }
-        let in_rooms = cine.cam11.x > 0.0 && (share_now > 0.0 || st.room_prev > 0.0);
-        if (!cut && crossing >= 0.0 && in_rooms && (abs(share_now - st.room_prev) > 0.01 || abs(target_ev - st.ev) > CAM_JUMP_EV)) {
+        if (!cut && crossing >= 0.0 && in_cut_room && cam_crossed_door(st.room_prev, share_now)) {
             crossing = CAM_CROSSING_S;
         }
         // (a held exposure is the exposure at once)
-        if (room_w > 0.0 && cine.cam10.y > 0.0) {
+        if (share_now > 0.0 && cine.cam10.y > 0.0) {
             ev = target_ev;
         } else if (!cut && crossing < 0.0) {
             // settling after a cut
@@ -1142,14 +1169,16 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             let gap = target_ev - st.ev;
             let per_s = select(CAM_CLOSE_EV_S, CAM_OPEN_EV_S, gap > 0.0);
             ev = st.ev + sign(gap) * min(abs(gap), max(per_s * dt, abs(gap) * (1.0 - exp(-dt * 2.5))));
-            crossing = crossing - dt;
+            // Negative time is reserved for cuts, including on the last step.
+            crossing = max(0.0, crossing - dt);
         }
         st.crossing = crossing;
+        let stayed_inside = share_now > .5 && st.room_prev > .5;
         st.room_prev = share_now;
         // Looking away from the opening releases the target immediately. Keep the
         // previous exposure in range while it converges to that darker scene.
         let prev_gain = select(1.0, max(st.gain, 1e-6), st.init > 0.5 && st.gain > 0.0 && st.gain == st.gain);
-        let rel = clamp(ev - ev_hour, -max(history_limit, max(4.0 * night_w, 4.0 * room_w)), lift_limit);
+        let rel = clamp(ev - ev_hour, -max(history_limit, max(4.0 * night_w, 4.0 * share_now)), lift_limit);
         st.ev = ev_hour + rel;
         st.gain = exp2(rel);
         if (SF_CAM_SUNLIT) {
@@ -1313,6 +1342,7 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
             st.k_shadow = st.k_shadow + (ks - st.k_shadow) * f;
             st.k_high = st.k_high + (kh - st.k_high) * f;
         }
+        let last_lamp = st.lo;
         st.lo = lo;
         // (a room at night) the excess the display takes on top of the lamps' balance, in `lo`,
         // which the hyper camera does not read in a room
@@ -1332,6 +1362,10 @@ fn cam_adapt(@builtin(local_invocation_index) li: u32) {
                     break;
                 }
                 below = below + v;
+            }
+            if (!cut && stayed_inside && last_lamp >= 0. && last_lamp <= CAM_LAMP_EXTRA.y) {
+                let dt = clamp(skyu.taa.w, 1. / 240., .25);
+                excess = mix(last_lamp, excess, 1. - exp(-dt * CAM_DOOR_RATE));
             }
             st.lo = excess;
         }

@@ -15,8 +15,8 @@ tests, takes its share (by the recorded times in scripts/ci/test-times.tsv,
 so the jobs end together), runs each binary on its share, and reads each
 test's result and time from the test harness's JSON events.
 
-City-scale tests are those whose recorded time is CITY_S or more. A pull
-request's run (`--mode pr`) leaves them out; the full run (`--mode full`,
+City-scale tests are those whose recorded time is CITY_S or more. A selected
+crate run (`--mode pr`) leaves them out; the full run (`--mode full`,
 nightly on main and by hand) runs each alone in its own process, after the
 rest of its binary, so its memory is its own.
 
@@ -95,7 +95,7 @@ ALONE_TIMEOUT_S = 3600.0
 # has failed with ENOMEM (2026-12-10, three jobs ended there): try this many
 # times, this many seconds apart, before giving up.
 SPAWN_TRIES, SPAWN_WAIT_S = 30, 2.0
-# A pull request's run aims at about this many seconds of tests per job,
+# A selected crate run aims at about this many seconds of tests per job,
 # in at most PR_SHARDS jobs; the full run always uses FULL_SHARDS.
 PR_TARGET_S = 300.0
 PR_SHARDS = 6
@@ -586,6 +586,9 @@ def check(runs: list[Run], expects: list[Expect], mine: set[tuple[str, str, str]
                                 f"(cgroup kill count {t.oom_kills}). {first_panic(t.output)}".strip())
             elif t.status == "ignored":
                 counts["ignored"] += 1
+                if e is not None and e.outcome == "needs-gpu":
+                    counts["unexpected"] += 1
+                    problems.append(f"{b.key} {t.name}: ignored instead of checking for a GPU adapter")
             elif t.status == "ok":
                 counts["passed"] += 1
                 if e is not None and e.outcome not in ("flaky", "timing"):

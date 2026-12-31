@@ -309,6 +309,27 @@ impl crate::tile_cache::HeapBytes for TileMesh {
 }
 
 impl TileMesh {
+    /// Walkable stair faces at street level. Use the source tags even
+    /// when the renderer does not request a semantic vertex buffer.
+    pub fn stair_paving(&self) -> Vec<u32> {
+        use eo_streetscape::sem_flags as flags;
+        let step = flags::STAIR_TREAD | flags::STAIR_LANDING;
+        let separate = flags::ELEVATED | flags::UNDERGROUND;
+        if self.semantics.is_empty() || self.semantics.len() != self.positions.len() {
+            return Vec::new();
+        }
+        let mut indices = Vec::new();
+        for tri in self.indices.chunks_exact(3) {
+            if tri.iter().all(|&i| {
+                let f = self.semantics[i as usize].flags;
+                f & step != 0 && f & separate == 0
+            }) {
+                indices.extend_from_slice(tri);
+            }
+        }
+        indices
+    }
+
     /// Give back the capacity its buffers' pushes over-allocated (a cached tile is counted by
     /// capacity, `HeapBytes`).
     pub(crate) fn shrink_to_fit(&mut self) {
@@ -4924,4 +4945,25 @@ fn far_walk_cut(e: &crate::plan::Entry, g: &EntryGeom, k: usize, st: usize, walk
     let (Some(a), Some(b)) = (g.stations.get(st), g.stations.get(st + 1)) else { return false };
     let mid_s = (a.s + b.s) / 2.0;
     e.walk_yield_spans[k].iter().any(|sp| mid_s >= sp[0] && mid_s <= sp[1]) || g.walk_met(k, st, walk) || g.walk_met(k, st + 1, walk)
+}
+
+#[test]
+fn only_ground_level_stair_tops_displace_grass() {
+    use eo_streetscape::sem_flags as flag;
+    let mut tile = crate::TileMesh::default();
+    for f in [
+        flag::STAIR_TREAD, flag::STAIR_LANDING, flag::STAIR_RISER, flag::STAIR_TREAD | flag::ELEVATED,
+        flag::STAIR_LANDING | flag::UNDERGROUND, 0,
+    ] {
+        for _ in 0..3 {
+            tile.indices.push(tile.positions.len() as u32);
+            tile.positions.push([0.; 3]);
+            tile.semantics.push(eo_streetscape::VertexSemantics { flags: f, ..Default::default() });
+        }
+    }
+    assert_eq!(tile.stair_paving(), [0, 1, 2, 3, 4, 5]);
+    tile.semantics[1].flags = flag::STAIR_RISER;
+    assert_eq!(tile.stair_paving(), [3, 4, 5]);
+    tile.semantics.clear();
+    assert!(tile.stair_paving().is_empty());
 }

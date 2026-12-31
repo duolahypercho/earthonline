@@ -715,6 +715,33 @@ fn real_sf_lombard_vermont_switchbacks_and_kill_switch_end_to_end() {
     // And verify Vermont St z = 2176.0 cross-tile continuity < 5 mm!
     let v_top = w_on.drawn_mesh((10, 16));
     let v_bot = w_on.drawn_mesh((10, 17));
+    // Where a snapped chord crosses the verge, the soil used to disappear down to
+    // the terrain under the street. Test both sides of the tile boundary and the
+    // kerb at the lower bend. A second layer or an invisible floor also fails.
+    for (mesh, x, z) in [
+        // Sightlines under the bank from the uphill stairs and the crossing.
+        (&v_top, 1353.1327, 2156.4363),
+        (&v_top, 1354.7976, 2156.4539),
+        (&v_bot, 1366.9679, 2198.3785),
+        (&v_top, 1355.933, 2164.422),
+        (&v_top, 1357.796, 2175.040),
+        (&v_bot, 1358.133, 2176.613),
+        (&v_bot, 1361.469, 2185.329),
+        (&v_bot, 1361.966, 2186.666),
+        (&v_bot, 1364.808, 2197.730),
+        (&v_bot, 1366.304, 2197.137),
+        (&v_bot, 1359.898, 2199.162),
+    ] {
+        let faces: Vec<_> = mesh.layers.iter().enumerate()
+            .filter(|(_, layer)| **layer == Layer::Ground)
+            .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(mesh, t, x, z))
+            .collect();
+        assert_eq!(faces.len(), 1, "expected one ground surface at ({x}, {z}), got {faces:?}");
+        let ground = w_on.ground_at(x, z);
+        assert_eq!(ground.class, eo_street::GroundClass::StreetGround, "at ({x}, {z})");
+        assert!((faces[0] - ground.y).abs() < 0.001, "contact disagrees with soil at ({x}, {z})");
+        assert!(ground.y > w_on.carpet_y(x, z), "exposed buried terrain at ({x}, {z})");
+    }
     let v_seam_pts = |m: &eo_street::TileMesh, sk: SurfaceKind| -> Vec<[f32; 3]> {
         m.positions
             .iter()
@@ -950,4 +977,109 @@ fn localized_real_switchbacks_activates_lombard_hyde_and_leavenworth_only() {
         nw_unpainted_red_curb_faces, 0,
         "red-curb zone z = -2690.5..-2688.0 must have zero unpainted grey CurbFace patches"
     );
+}
+
+#[test]
+fn a_switchback_junction_has_a_face_between_the_road_and_the_lower_bank() {
+    let paths = DataPaths::discover().unwrap();
+    let city = City::load(&paths).unwrap();
+    let grid = Arc::new(ElevationGrid::load(&paths).unwrap());
+    let rings = city.buildings.iter()
+        .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        .collect::<Vec<Vec<_>>>();
+    for whole_city in [false, true] {
+        let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+        o.real_switchbacks = true;
+        o.urban_curb_edges = true;
+        o.streetscape = whole_city;
+        o.sidewalk_blend = whole_city;
+        o.driveway_cuts = whole_city;
+        o.real_paving = whole_city;
+        o.switchback_streets = whole_city;
+        let terrain = Terrain { grid: grid.clone(), carpet_lift: o.open_ground_lift };
+        let w = StreetWorld::build(o, StreetCity::load().unwrap(), terrain, BuildingIndex::new(rings.clone()));
+        w.prebuild_streetscape_topology(Some(&city));
+        // Look horizontally under the lower crossing. Project the mesh into
+        // x,y so that the existing triangle query returns depth along z.
+        let mut section = (*w.drawn_mesh((10, 17))).clone();
+        for p in &mut section.positions {
+            p.swap(1, 2);
+        }
+        // Sample the actual pavement at bends in the road profile. The
+        // wall should stop at the road in either street configuration.
+        let drawn = w.drawn_mesh((10, 17));
+        let bends = [(1360.26, 2205.94), (1360.55, 2205.695), (1362.12, 2204.371), (1363.2, 2203.462)];
+        // Both ends can disappear where the last two ground samples are
+        // under paving. Probe 2 cm into the road along the surveyed edge.
+        let (x0, z0) = (1359.791748046875_f64, 2206.310546875_f64);
+        let (dx, dz) = (1364.454345703125 - x0, 2202.37744140625 - z0);
+        let len = dx.hypot(dz);
+        let ends = [0.05, 0.18, 0.32, 4.8, 5.25, 5.8, 6.04, 6.07].map(|s| {
+            (x0 + (dx * s - dz * 0.02) / len, z0 + (dz * s + dx * 0.02) / len)
+        });
+        for (x, z) in bends.into_iter().chain(ends) {
+            let road = drawn.layers.iter().enumerate()
+                .filter(|(_, layer)| **layer == Layer::Carriageway)
+                .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(&drawn, t, x, z))
+                .min_by(f64::total_cmp)
+                .expect("road above the exposed bank");
+            if x == 1363.2 {
+                // The last fixed ray below straddles the two road profiles.
+                assert_eq!(road < 52.38, whole_city, "unexpected pavement height {road}");
+            }
+            for (height, count) in [(road - 0.001, 1), (road + 0.001, 0)] {
+                let hits = section.layers.iter().enumerate()
+                    .filter(|(_, layer)| **layer == Layer::CurbFace)
+                    .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(&section, t, x, height))
+                    .filter(|&d| (d - z).abs() < 0.05)
+                    .count();
+                assert_eq!(hits, count, "edge at ({x}, {height}, {z}), road={road}, streetscape={whole_city}");
+            }
+        }
+        for (x, y, z, count) in [
+            (1361.51, 52.09, 2204.88, 1), (1361.94, 51.94, 2204.51, 1),
+            // Follow the exposed edge until the bank reaches the road.
+            (1362.42, 51.85, 2204.09, 1), (1362.72, 52.125, 2203.84, 1),
+            (1363.2, 52.38, 2203.44, usize::from(!whole_city)),
+        ] {
+            let hits = section.layers.iter().enumerate()
+                .filter(|(_, layer)| **layer == Layer::CurbFace)
+                .filter_map(|(t, _)| super::sidewalk_ground_blend::tri_height(&section, t, x, y))
+                .filter(|&d| (d - z).abs() < 0.05)
+                .count();
+            assert_eq!(hits, count, "unexpected junction wall at ({x}, {y}, {z}), streetscape={whole_city}");
+        }
+    }
+}
+
+#[test]
+fn a_bank_crossing_a_tile_boundary_stops_at_the_other_tiles_sidewalk() {
+    let paths = DataPaths::discover().unwrap();
+    let city = City::load(&paths).unwrap();
+    let grid = Arc::new(ElevationGrid::load(&paths).unwrap());
+    let rings = city.buildings.iter()
+        .map(|b| b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect())
+        .collect();
+    let mut o = StreetOptions::parse(eo_street::options::OPTIONS_JSON).unwrap();
+    o.real_switchbacks = true;
+    o.urban_curb_edges = true;
+    o.tapers = true;
+    o.bikeways = true;
+    o.bike_lane_green = true;
+    o.survey_parking = true;
+    o.midblock = true;
+    o.lot_surface = true;
+    let terrain = Terrain { grid, carpet_lift: o.open_ground_lift };
+    let w = StreetWorld::build(o, StreetCity::load().unwrap(), terrain, BuildingIndex::new(rings));
+    w.prebuild_streetscape_topology(Some(&city));
+    // The west side of the boundary runs under the next tile's sidewalk.
+    let (x, z) = (-0.10416667, -2666.5376);
+    assert_eq!(w.paved_layer_at(x, z), Some(Layer::Sidewalk));
+    let mesh = w.drawn_mesh((0, -21));
+    for (i, layer) in mesh.layers.iter().enumerate() {
+        if *layer == Layer::Ground {
+            assert!(super::sidewalk_ground_blend::tri_height(&mesh, i, x, z).is_none(),
+                    "soil from the east tile extends under the sidewalk at {x}, {z}");
+        }
+    }
 }

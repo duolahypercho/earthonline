@@ -30,16 +30,19 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let gray = vec3f(sample.w);
     if (i < 2u) {
         pixels[i] = vec4f(display_linear(vec3f(0.25, 0.5, 0.75), sample.rgb, sample.w), 1.);
+    } else if (i >= 10u) {
+        pixels[i] = finish_agx(sample.rgb, vec2f(0.));
     } else {
         pixels[i] = finish_output(gray, sample.rgb);
     }
 }
 "#;
-    let input: [[f32; 4]; 10] = [
+    let input: [[f32; 4]; 14] = [
         [32., 8., 2., 0.], [32., 8., 2., 1.], // disabled and no current headroom
         [0., 0., 0., 0.], [0.5, 0.5, 0.5, 0.5], [1., 1., 1., 1.],
         [2., 2., 2., 1.], [4., 4., 4., 1.], [16., 16., 16., 1.], [65504., 65504., 65504., 1.],
         [8., 4., 2., 1.],
+        [0.18, 0.18, 0.18, 1.], [4., 4., 4., 1.], [16., 16., 16., 1.], [65504., 65504., 65504., 1.],
     ];
     let mut look = super::LookUniform::zeroed();
     look.post2[2] = 1.; // linear target
@@ -60,12 +63,13 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let read = device.create_buffer(&wgpu::BufferDescriptor {
         label: None, size: pixels.size(), usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
     });
+    let table = crate::agx::upload(device);
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None, layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
+        entries: &crate::agx::bind(&table, vec![
             wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: pixels.as_entire_binding() },
-        ],
+        ]),
     });
     let run = || {
         let mut enc = device.create_command_encoder(&Default::default());
@@ -100,6 +104,17 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     let [r, g, b, _] = out[9].map(|c| c - out[4][0]);
     assert!(b > 0. && (r - 2. * g).abs() < 1e-5 && (g - 2. * b).abs() < 1e-5, "{out:?}");
 
+    // A highlight which reached white on the SDR AgX view must retain
+    // its relative brightness on a display with extra headroom.
+    assert!(out[11][0] > 1. && out[13][0] > 3.9, "{out:?}");
+    assert!(out[10..14].windows(2).all(|w| w[0][0] < w[1][0]));
+    look.shadow_tint[3] = 0.;
+    ctx.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&look));
+    ctx.queue.write_buffer(&pixels, 0, bytemuck::cast_slice(&input));
+    let sdr = run();
+    assert!((sdr[10][0] - out[10][0]).abs() < 1e-5);
+    assert!(sdr[10..].iter().all(|p| p[0] <= 1.00001));
+
     // Changing paper white moves the diffuse patch. The same display
     // peak must hold for the brightest patch at both ends of the slider.
     for paper in [0.5, 1.5] {
@@ -110,6 +125,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
         let calibrated = run();
         assert!((calibrated[3][0] - 0.214041 * paper).abs() < 1e-5);
         assert!((calibrated[4][0] - paper).abs() < 1e-5);
+        assert!((2.99..=3.).contains(&calibrated[13][0]), "{calibrated:?}");
         assert!((2.99..=3.).contains(&calibrated[8][0]), "{calibrated:?}");
         assert!(calibrated[4..9].windows(2).all(|p| p[0][0] < p[1][0]));
     }

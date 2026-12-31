@@ -332,7 +332,7 @@ fn close_shoot(raw: &[i16; 12], pos: &[i16; 3], seed: u64) -> (Sprig, ramify::Sh
 /// has too few cards for wood of their own.
 pub(in crate::survey_models) fn net(crown: &Crown, tree: &Growth, level: usize, close: bool, nodes: &[[i16; 5]]) -> Result<Option<ramify::Net>> {
     let own = crate::survey_models::botanical_box() && tree.key == box_tree::KEY;
-    if !leaf_shapes::full() || level > 1 || own {
+    if !leaf_shapes::full() || level > 1 || own || !leaf_shapes::measured_for(tree.row) {
         return Ok(None);
     }
     let shoots: Vec<ramify::Shoot> = if close {

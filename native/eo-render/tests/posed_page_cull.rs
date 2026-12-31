@@ -110,6 +110,39 @@ fn run(ctx: &eo_render::GpuContext, props: &PropLibrary, people: &Library, weath
     })
 }
 
+// A play preset may request page lists even when its shadow layout has
+// only the three cascades. Attach the actual people pipeline in both layouts.
+#[test]
+fn people_page_lists_require_virtual_shadow_views() {
+    let ctx = ctx();
+    let paths = eo_data::DataPaths::discover().unwrap();
+    let people = Library::load(&paths.repo_root, Some(&eo_assets::default_cache_dir())).unwrap();
+    let mut v = Vec::new();
+    let mut i = Vec::new();
+    let mut o = Vec::new();
+    boxed(&mut v, &mut i, &mut o, Vec3::new(-20.0, -1.0, -20.0), Vec3::new(20.0, 0.0, 20.0), ObjectKind::Terrain);
+    let previous = eo_render::props_page_cull::asked();
+    for (virtual_shadow_maps, requested) in [(false, true), (true, true), (true, false), (false, false)] {
+        let opts = LookOptions { virtual_shadow_maps, ao: false, shadow_map: SIDE, ..Default::default() };
+        with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+            let mut r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+            r.look.set_options(&ctx.device, opts);
+            eo_render::props_page_cull::set_asked(requested);
+            let result = r.attach_agents(&ctx, &people);
+            eo_render::props_page_cull::set_asked(previous);
+            result.unwrap();
+            let status = r.posed_page_cull_status();
+            let pages = &status["people_pages"];
+            if virtual_shadow_maps && requested {
+                assert_eq!(pages.as_array().unwrap().len(), 8);
+            } else {
+                assert!(pages.is_null(), "{status}");
+            }
+            assert_eq!(r.look.shadow_view_buffer().size(), if virtual_shadow_maps { 2816 } else { 768 });
+        });
+    }
+}
+
 #[test]
 #[ignore = "requires a GPU"]
 fn pages_with_their_own_tree_lists_hold_the_same_depth() {

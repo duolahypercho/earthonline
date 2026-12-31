@@ -51,6 +51,13 @@ pub const Q_AO: u32 = 10;
 pub const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const AO_Z_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const VIEW_STRIDE: u64 = 256;
+
+/// The three cascades are always present. Only a virtual shadow layout
+/// reserves the additional matrices that the per-page draws read.
+pub(crate) const fn shadow_view_bytes(virtual_maps: bool) -> u64 {
+    VIEW_STRIDE * (CASCADES as u64 + if virtual_maps { crate::virtual_shadow::VIEW_COUNT } else { 0 })
+}
+
 /// Counter words: commands per cascade [0..3), triangles per cascade [3..6),
 /// pad, then per cascade the bounded lists' guards (bounds.rs): the ring
 /// [8..11), the wide [11..14), pad.
@@ -2164,6 +2171,7 @@ pub struct LookGpu {
     /// (`EO_LIVE_GAME=1`) a watched look_post.wgsl drawn in the real frame instead of `post_pipeline`.
     pub(crate) live_post: Mutex<Option<wgpu::RenderPipeline>>,
     post_bgl: wgpu::BindGroupLayout,
+    agx: Option<wgpu::Buffer>,
     post: Mutex<Option<PostTarget>>,
     /// (`--photo-finish`) the photo pass (photo.rs), made the first time the option is on.
     photo: Option<crate::photo::PhotoGpu>,
@@ -2223,9 +2231,9 @@ pub struct LookGpu {
 
 pub(crate) const DISPLAY_SHADER: crate::shader_src::WgslSrc = crate::shader_src::WgslSrc(|| {
     static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let compose = || format!("{}\n{}\n{}", crate::wgsl!("photo_camera_response.wgsl"), crate::wgsl!("display_output.wgsl"), crate::wgsl!("look_finish.wgsl"));
+    let compose = || format!("{}\n{}\n{}\n{}\n{}", crate::temporal_stability::sharpen_shader(), crate::agx::shader(), crate::wgsl!("photo_camera_response.wgsl"), crate::wgsl!("display_output.wgsl"), crate::wgsl!("look_finish.wgsl"));
     // (the resident lab) composed from the sources in force each time, so a rebuild reads an edit
-    if crate::lab::enabled() { crate::lab::intern(compose()) } else { S.get_or_init(compose).as_str() }
+    if crate::lab::enabled() || cfg!(test) { crate::lab::intern(compose()) } else { S.get_or_init(compose).as_str() }
 });
 
 /// WGSL of the city shader: draw.wgsl + the look's shared code and lighting.
@@ -4238,7 +4246,7 @@ fn sf_select_full(
     vsm_page_first: bool,
 ) -> String {
     sf_select_receiver(src, weather_fx_floor, aaa_buildings, park_aaa_mask, interior_volumes,
-        tag_iv_for_props, world_decals_mask, virtual_textures, vsm_page_first, false, false)
+        tag_iv_for_props, world_decals_mask, virtual_textures, vsm_page_first, CityReceiver::Other)
 }
 
 fn sf_select_receiver(
@@ -4251,8 +4259,7 @@ fn sf_select_receiver(
     world_decals_mask: u32,
     virtual_textures: bool,
     vsm_page_first: bool,
-    regional_lawn: bool,
-    forward_phase: bool,
+    receiver: CityReceiver,
 ) -> String {
     let f = shader_features();
     let on = |name: &str, iv_on: bool| match name {
@@ -4367,7 +4374,7 @@ fn sf_select_receiver(
         // (`--whole-panes`) the shared pane model without the joints it guesses
         "WHOLE_PANES" => f.pane_grid && crate::whole_panes::on(),
         // (`--rt-shadows`) Primary hardware RT sun shadows (GSlot::K export in city near pipelines; full pass in rt_shadow/rt_composite)
-        "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || regional_lawn),
+        "RT_SHADOWS" => f.rt_shadows && (weather_fx_floor || receiver == CityReceiver::RegionalLawn),
         "RT_SHADOWS_ALL" => f.rt_shadows,
         "RT_LEAF_SHADOWS" => f.rt_shadows && f.rt_leaf_shadows,
         "FOLIAGE_VEL" => f.foliage_velocity,
@@ -4472,6 +4479,16 @@ fn sf_select_receiver(
         "INTERIOR_VOLUMES" => f.interior_volumes_active() && iv_on,
         "INTERIOR_VOLUMES_AGENTS" => f.interior_volumes,
         "INTERIOR_VOLUMES_ALL" => f.interior_volumes_active(),
+        "ROOM_DIFFUSE" => f.interior_volumes_active() && crate::bounce_by_ray::room_diffuse(),
+        "AGX" => crate::agx::enabled(),
+        "STABLE_EDGES" => crate::temporal_stability::edges(),
+        "MOTION_COVERAGE" => crate::temporal_stability::motion_coverage(),
+        "NEUTRAL_AGX" => crate::natural_sky::neutral_agx(),
+        "EDGE_COVERAGE" => crate::temporal_stability::coverage(),
+        "STABLE_INDIRECT" => f.interior_volumes_active() && crate::temporal_stability::indirect(),
+        "ROOM_AIR" => crate::room_air::built(),
+        "ROOM_AGX" => crate::cine_post::room_agx(f),
+        "INTERIOR_DAYLIGHT" => f.interior_volumes_active() && crate::sun_rule::interior_daylight(),
         // (`--path-trace`, `--realtime-pt`) real-time path tracing passes
         "PATH_TRACE" => f.path_trace,
         "PT_RESTIR_DI" => f.pt_restir_di,
@@ -4557,9 +4574,10 @@ fn sf_select_receiver(
         "TEXTURE_STREAM" => crate::pbr_pipeline::texture_stream() && weather_fx_floor,
         "TEXTURE_STREAM_ALL" => crate::pbr_pipeline::texture_stream(),
         "VIRTUAL_TEXTURES" => virtual_textures,
-        // The full city builder passes single_probe as its building capability.
-        // Only the instance variant pairs VT with an analytic probe stand-in.
-        "VT_PROBE_STAND_IN" => virtual_textures && !aaa_buildings,
+        // Agent frames always use the analytic sky. Their film depth pass
+        // keeps ordinary material lookups even when the instance table
+        // replaces the zeroed probe buffer with the city's page table.
+        "VT_PROBE_STAND_IN" => matches!(receiver, CityReceiver::Agents { .. }) || (virtual_textures && !aaa_buildings),
         "SHARED_CITY_VT" => crate::virtual_texture::shared_city(),
         "FAR_SURFACE" => crate::pbr_pipeline::far_surface(),
         "MATERIAL_PARALLAX" => crate::pbr_pipeline::material_parallax(),
@@ -4605,7 +4623,7 @@ fn sf_select_receiver(
         "DYNAMIC_LIGHTING" => f.dynamic_lighting && f.radiance_cache,
         "REFLECTION_BOUNCE" => crate::rt_scene::reflection_bounce(f),
         "LIGHT_FIELD" => f.light_field && f.rt_gi && f.radiance_cache,
-        "LF_PHASE_CORRECT" => forward_phase || f.lf_phase_correct_active(),
+        "LF_PHASE_CORRECT" => matches!(receiver, CityReceiver::Agents { forward_phase: true }) || f.lf_phase_correct_active(),
         "GLOBAL_PATINA" => f.global_patina && weather_fx_floor,
         "GLOBAL_PATINA_ALL" => f.global_patina,
         // (`--ground-contact-blend`) the scanned rock's ground-contact band (ground_contact.rs)
@@ -6274,8 +6292,7 @@ fn city_shader_source_variant_ex(ambient: crate::ambient::ShaderLevels, shadow: 
             world_decals_mask,
             virtual_textures,
             vsm_page_first,
-            receiver == CityReceiver::RegionalLawn,
-            matches!(receiver, CityReceiver::Agents { forward_phase: true }),
+            receiver,
         )
     });
     if virtual_textures {
@@ -7117,7 +7134,7 @@ impl LookGpu {
         let uni = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let look_buf = buffer("look", std::mem::size_of::<LookUniform>() as u64, crate::light_samples::sample_usage(uni));
         let cull_buf = buffer("shadow-cull", std::mem::size_of::<ShadowCullParams>() as u64, uni);
-        let view_buf = buffer("shadow-views", VIEW_STRIDE * (CASCADES as u64 + if shader_features().virtual_shadow_maps { crate::virtual_shadow::VIEW_COUNT } else { 0 }), uni);
+        let view_buf = buffer("shadow-views", shadow_view_bytes(shader_features().virtual_shadow_maps), uni);
         let n = init.object_count.max(1) as u64;
         let draws_bytes = n * CASCADES as u64 * crate::DRAW_ARGS_BYTES;
         let shadow_draws = buffer("shadow-draws", draws_bytes, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST); // COPY_DST: the count emulation and the bounded draws zero it
@@ -7393,7 +7410,7 @@ impl LookGpu {
         // Post.
         let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post-bgl"),
-            entries: &[
+            entries: &crate::agx::layout(vec![
                 entry(0, vf, ubuf),
                 entry(1, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 // the sky uniform, the bloom, its sampler.
@@ -7403,7 +7420,7 @@ impl LookGpu {
                 // the camera look's table and its sampler (look_camera.wgsl).
                 entry(5, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }),
                 entry(6, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
-            ],
+            ]),
         });
         let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("post-layout"), bind_group_layouts: &[Some(&post_bgl)], immediate_size: 0 });
         let post_pipeline = post_pipeline_make(device, &post_layout, init.output_format);
@@ -7499,6 +7516,7 @@ impl LookGpu {
             post_pipeline,
             live_post: Mutex::new(None),
             post_bgl,
+            agx: crate::agx::upload(device),
             post: Mutex::new(None),
             photo: None, // (`--photo-finish`) made by `set_options`
             cine: None,  // (`--look cinematic`) made by `set_options`
@@ -8287,12 +8305,12 @@ impl LookGpu {
         // `--photo-finish`: the photo pass, made the first time it is on (its bind
         // groups follow at the next `hdr_target`); the sky's air and bloom (sky.rs).
         if options.photo_finish > 0 && self.photo.is_none() {
-            self.photo = Some(crate::photo::PhotoGpu::new(device, self.output_format));
+            self.photo = Some(crate::photo::PhotoGpu::new(device, self.output_format, self.agx.clone()));
         }
         self.sky.set_photo_finish(options.photo_finish);
         // `--look cinematic`: the cinematic post pass, made the first time the look is on.
         if options.look.is_cinematic() && self.cine.is_none() {
-            self.cine = Some(crate::cine_post::CineGpu::new(device, self.output_format));
+            self.cine = Some(crate::cine_post::CineGpu::new(device, self.output_format, self.sky.room_air_buffer(), self.agx.clone()));
         }
         if options.look != self.options.look {
             self.state.lock().unwrap().frame = None; // the look's night exposure and fill (`cinematic_night`)
@@ -9052,7 +9070,12 @@ impl LookGpu {
             return;
         }
         let Some(t) = terms else { return };
-        eo_sky::night_photometry::apply(f, t, self.options.look.is_cinematic());
+        let cinematic = self.options.look.is_cinematic();
+        if crate::natural_sky::calibrated_night() {
+            eo_sky::night_photometry::apply_calibrated(f, t, cinematic, crate::agx::enabled());
+        } else {
+            eo_sky::night_photometry::apply(f, t, cinematic);
+        }
     }
 
     /// the weather and night terms of the frame in force (None with every sky stage off).
@@ -10139,7 +10162,7 @@ impl LookGpu {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("post-bg"),
                     layout: &self.post_bgl,
-                    entries: &[
+                    entries: &crate::agx::bind(&self.agx, vec![
                         wgpu::BindGroupEntry { binding: 0, resource: self.look_buf.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
                         wgpu::BindGroupEntry { binding: 2, resource: self.sky.uniform.as_entire_binding() }, // sky
@@ -10147,7 +10170,7 @@ impl LookGpu {
                         wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(self.sky.linear_sampler()) },
                         wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.cam_lut.view) },
                         wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.cam_lut.sampler) },
-                    ],
+                    ]),
                 })
             };
             let h0 = self.sky.history_view(0).unwrap_or_else(|| self.sky.dummy_hist.clone());
@@ -10286,7 +10309,7 @@ impl LookGpu {
         let post = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(if photo_mode { "post-bg-photo-mode" } else { "post-bg-live-hdr" }),
             layout: &self.post_bgl,
-            entries: &[
+            entries: &crate::agx::bind(&self.agx, vec![
                 wgpu::BindGroupEntry { binding: 0, resource: self.look_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
                 wgpu::BindGroupEntry { binding: 2, resource: self.sky.uniform.as_entire_binding() },
@@ -10294,7 +10317,7 @@ impl LookGpu {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(self.sky.linear_sampler()) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.cam_lut.view) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.cam_lut.sampler) },
-            ],
+            ]),
         });
         let photo = self.photo.as_ref().map(|p| p.bind_group_over(&self.device, &self.look_buf, src, &self.sky.uniform, bloom, self.sky.linear_sampler()));
         let cine = self.cine.as_ref().map(|c| c.bind_group_over(&self.device, &self.look_buf, src, &self.sky.uniform, bloom, self.sky.linear_sampler(), photo_mode));

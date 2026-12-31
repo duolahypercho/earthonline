@@ -464,11 +464,12 @@ pub fn shader_source() -> String {
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
-    crate::room_edge_light::gather(crate::room_shared_weights::specialize(crate::room_window_rays::specialize(crate::thin_cloth::specialize(crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
+    let source = crate::room_edge_light::gather(crate::room_shared_weights::specialize(crate::room_window_rays::specialize(crate::thin_cloth::specialize(crate::class_turns::specialize(crate::even_classes::specialize(lumen::probe_filter::specialize(lumen::jitter::specialize(assemble(
         &lumen::shader(crate::wgsl!("rt_gi.wgsl"), trace, inspect),
         !trace,
         lumen_probe_visibility_enabled().then_some(inspect),
-    )))))))))
+    )))))))));
+    crate::gi_contact::gather(source)
 }
 
 fn assemble(raw: &str, receiver: bool, guarded: Option<bool>) -> String {
@@ -507,7 +508,10 @@ impl RtGi {
         self.probes.as_ref().is_some_and(|p| p.aim.is_some())
     }
 
-    #[cfg(test)]
+    pub(crate) fn gi_contact_active(&self) -> bool {
+        self.lumen_screen_probes_active() && self.probe_filter_built() && lumen::probe_filter::code() > 0.
+    }
+
     pub(crate) fn probe_filter_built(&self) -> bool {
         self.probes.as_ref().is_some_and(|p| p.filter.is_some())
     }

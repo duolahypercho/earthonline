@@ -1245,8 +1245,8 @@ mod tests {
 
     fn check_either_side() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let _doors = crate::drive_switches::test_openings(true);
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
-        openings::set_on(true);
         assert_new(&lib, "sedan", "fleet-v5/");
         assert_new(&lib, "deliveryVan", "studio-cars/");
         for model in [VehicleModel::Sedan, VehicleModel::DeliveryVan] {
@@ -1299,7 +1299,6 @@ mod tests {
             assert_eq!(player.mode, Mode::OnFoot);
             assert!(player.character.feet().x < -0.8, "{model:?} {}", player.character.feet());
         }
-        openings::set_on(false);
     }
 
     fn moved_most(most: f32, moved: &[Vec3]) -> f32 {
@@ -1315,8 +1314,8 @@ mod tests {
 
     fn check_contacts_and_timing() {
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
+        let _doors = crate::drive_switches::test_openings(true);
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
-        openings::set_on(true);
         assert_new(&lib, "sedan", "fleet-v5/");
         assert_new(&lib, "deliveryVan", "studio-cars/");
         let rig = lib.player_live_rig.as_ref().unwrap();
@@ -1507,7 +1506,6 @@ mod tests {
             }
         }
         assert!(through.is_empty(), "{through:#?}");
-        openings::set_on(false);
     }
 
     /// A second F (or a move key) before the first foot is in runs the get-in back to the mark.
@@ -1517,6 +1515,7 @@ mod tests {
     }
 
     fn check_cancel() {
+        let _doors = crate::drive_switches::test_openings(false);
         assert!(!openings::on());
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();
@@ -1547,6 +1546,7 @@ mod tests {
     }
 
     fn check_walk_around() {
+        let _doors = crate::drive_switches::test_openings(false);
         assert!(!openings::on());
         let repo = eo_data::DataPaths::discover().unwrap().repo_root;
         let lib = eo_agents::game_people::library(&repo, new_cars()).unwrap();

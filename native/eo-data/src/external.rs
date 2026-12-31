@@ -40,6 +40,10 @@ pub const CC0: Set = Set { env: "EO_CC0_ROOT", dir: "cc0" };
 pub const AUDIO: Set = Set { env: "EO_AUDIO_ROOT", dir: "audio" };
 /// Official sign art and the sign font (`native/eo-props/data/sign-art-manifest.json`).
 pub const SIGN_ART: Set = Set { env: "EO_SIGN_ART_ROOT", dir: "sign-art" };
+/// Optional measured terrain, water depths and planting imagery (survey-manifest.json).
+pub const SURVEY: Set = Set { env: "EO_SURVEY_ROOT", dir: "survey" };
+/// Cooked yard ground and canopy, grouped by area.
+pub const PARCELS: Set = Set { env: "EO_PARCELS_DIR", dir: "parcels" };
 /// Far-shore elevation tiles (`native/assets/dem-manifest.json`).
 pub const DEM: Set = Set { env: "EO_DEM_ROOT", dir: "dem" };
 /// (`--hero-locomotion`) Curated 60 fps continuous athletic locomotion captures
@@ -183,6 +187,20 @@ mod tests {
             let want = repo.join("external").join(set.dir);
             assert_eq!(set.resolve(None, Some(repo)), Some(want.clone()), "{}", set.env);
             assert_eq!(set.resolve(Some(OsString::new()), Some(repo)), Some(want), "{} empty", set.env);
+        }
+    }
+
+    #[test]
+    fn survey_and_parcels_respect_external_and_explicit_roots() {
+        let repo = Path::new("repo");
+        for (set, name) in [(SURVEY, "survey"), (PARCELS, "parcels")] {
+            let local = repo.join("external").join(name);
+            assert_eq!(set.resolve(None, Some(repo)), Some(local.clone()));
+            assert_eq!(set.resolve(Some(OsString::new()), Some(repo)), Some(local));
+            assert_eq!(set.resolve(None, None), None);
+            for root in [None, Some(repo)] {
+                assert_eq!(set.resolve(Some("custom".into()), root), Some(PathBuf::from("custom")));
+            }
         }
     }
 

@@ -153,6 +153,9 @@ pub trait GroundProvider: Send + Sync {
     }
     /// Mapped carriageway nearest this elevation for an arrival with no height hint.
     fn arrival_road_y(&self, _x: f64, _z: f64, _near_y: f64) -> Option<f64> { None }
+    /// Graded paving or exposed soil above the terrain. A map arrival must
+    /// confirm the support against the resident collision mesh.
+    fn arrival_grade_y(&self, _x: f64, _z: f64) -> Option<f64> { None }
     /// True when an arrival probe at `(x, z, y)` only met an earth/ground skirt
     /// (no street, sidewalk, or deck paving at that level), so an elevated
     /// graded approach overhead should still be checked.
@@ -1131,6 +1134,13 @@ pub trait TileFeed: Send + Sync {
     }
 }
 
+struct OpenBuilding {
+    id: u32,
+    ring: Vec<[f64; 2]>,
+    floor: f64,
+    top: f64,
+}
+
 /// The Rapier world plus the tile stream.
 pub struct CollisionWorld {
     pub walking_bodies: crate::people_contact::WalkingBodies,
@@ -1172,7 +1182,7 @@ pub struct CollisionWorld {
     open: HashMap<u32, Vec<ColliderHandle>>,
     /// The open buildings' outlines and lowest floors: inside one the building owns the
     /// ground (its storey below the terrain on a sloping lot; `open_ground_at`).
-    open_ground: Vec<(u32, Vec<[f64; 2]>, f64)>,
+    open_ground: Vec<OpenBuilding>,
     /// Resident tiles asked to be cooked again now that a late solid source is ready.
     refreshing: HashSet<TileKey>,
     /// Those cooked again, waiting to be swapped in (out of `pending`, which drops resident keys).
@@ -2056,21 +2066,28 @@ impl CollisionWorld {
         }
     }
 
-    /// A map arrival starts on a road where one is drawn. A graded tunnel
-    /// approach can be well above the underlying terrain. Existing walkers
+    /// A map arrival has no previous level. Prefer a mapped road, then
+    /// a verified grade above the normal ground probe. Existing walkers
     /// and parked cars with a known floor use level-relative probes instead.
     pub fn arrival_y(&self, x: f64, z: f64) -> f64 {
         let local = self.surface_y(x, z);
-        if !self.multi_level()
-            || (local > self.floor_y(x, z) + tuning::capsule::CONTROLLER_OFFSET_M
-                && !self.ground.arrival_on_ground_skirt(x, z, local))
-        {
-            return local;
-        }
-        let Some(road) = self.ground.arrival_road_y(x, z, local) else { return local };
-        if road <= local { return local; }
+        let on_floor = local <= self.floor_y(x, z) + tuning::capsule::CONTROLLER_OFFSET_M;
+        let road = (self.multi_level() && (on_floor || self.ground.arrival_on_ground_skirt(x, z, local)))
+            .then(|| self.ground.arrival_road_y(x, z, local))
+            .flatten();
+        let support = road.or_else(|| {
+            if !on_floor { return None; }
+            let grade = self.ground.arrival_grade_y(x, z)?;
+            if self.open_ground_at(x, z).is_some() || self.is_underground(x, z, local)
+                || self.ground.terrain_cut(x, z).is_some()
+            {
+                return None;
+            }
+            Some(grade)
+        });
+        let Some(y) = support.filter(|y| *y > local) else { return local };
         let margin = tuning::kerb::GROUND_CONTACT_TOLERANCE_M;
-        self.raycast(DVec3::new(x, road + margin, z), DVec3::NEG_Y, 2.0 * margin, layer::STREET, None)
+        self.raycast(DVec3::new(x, y + margin, z), DVec3::NEG_Y, 2.0 * margin, layer::STREET, None)
             .map_or(local, |hit| hit.point.y)
     }
 
@@ -2224,7 +2241,8 @@ impl CollisionWorld {
         self.open.insert(b, handles);
         let lowest = walk.iter().flatten().map(|p| p[1]).fold(f64::INFINITY, f64::min);
         if ring.len() >= 3 && lowest.is_finite() {
-            self.open_ground.push((b, ring.to_vec(), lowest));
+            let top = barrier.iter().chain(walk).flatten().map(|p| p[1]).fold(lowest, f64::max);
+            self.open_ground.push(OpenBuilding { id: b, ring: ring.to_vec(), floor: lowest, top });
         }
     }
 
@@ -2238,7 +2256,13 @@ impl CollisionWorld {
 
     /// The open building whose outline holds (x, z), and its lowest floor.
     pub fn open_at(&self, x: f64, z: f64) -> Option<(u32, f64)> {
-        self.open_ground.iter().find(|(_, ring, _)| point_in_ring(x, z, ring)).map(|e| (e.0, e.2))
+        self.open_ground.iter().find(|b| point_in_ring(x, z, &b.ring)).map(|b| (b.id, b.floor))
+    }
+
+    /// The actual shell bounds apply even in a recessed doorway. A camera
+    /// above the roof or underneath the building keeps its own framing.
+    pub(crate) fn in_open_shell(&self, at: DVec3) -> bool {
+        self.open_ground.iter().any(|b| at.y >= b.floor && at.y < b.top && point_in_ring(at.x, at.z, &b.ring))
     }
 
     /// Whether a body inside open building `b` meets collider `h`: its shell, or anything that
@@ -2256,7 +2280,7 @@ impl CollisionWorld {
             }
             self.set_prism_enabled(b, true);
         }
-        self.open_ground.retain(|e| e.0 != b);
+        self.open_ground.retain(|e| e.id != b);
     }
 
     /// Whether building `b` stands open (`open_building`).
@@ -2593,6 +2617,39 @@ mod movable_tests {
             p.fixed_step(&mut cw, &StepInput { move_y: 1.0, sprint: true, jump: k % 20 == 0, ..Default::default() });
         }
         assert!(p.character.feet().z > 0.2, "over the rail: {:?}", p.character.feet());
+    }
+
+    #[test]
+    fn exposed_soil_only_carries_an_arrival_where_its_surface_is_solid_and_open() {
+        struct Bank;
+        impl GroundProvider for Bank {
+            fn ground_y(&self, _: f64, _: f64) -> f64 { 0.0 }
+            fn arrival_grade_y(&self, _: f64, _: f64) -> Option<f64> { Some(5.0) }
+            fn terrain_cut(&self, x: f64, _: f64) -> Option<f64> { (x > 6.0).then_some(0.0) }
+            fn surface_tile(&self, key: TileKey) -> Option<SurfaceMesh> {
+                if key != TileKey::of(4.0, 4.0) { return None; }
+                Some(SurfaceMesh {
+                    street: vec![
+                        [[1., 5., 1.], [1., 5., 9.], [9., 5., 9.]],
+                        [[1., 5., 1.], [9., 5., 9.], [9., 5., 1.]],
+                    ],
+                    ..SurfaceMesh::default()
+                })
+            }
+        }
+        let mut world = CollisionWorld::new(Arc::new(Bank), Arc::new(BuildingSet::empty()), 1);
+        assert_eq!(world.arrival_y(3., 4.), 0., "no resident tile yet");
+        world.load_blocking(DVec3::new(4., 0., 4.), 8.);
+        assert!((world.arrival_y(3., 4.) - 5.).abs() < 0.001);
+        assert_eq!(world.arrival_y(3., 10.), 0., "the mesh ends before the hint");
+        assert_eq!(world.arrival_y(7., 4.), 0., "cut below a hillside");
+        assert_eq!(world.surface_below(3., 4., 0.5), 0., "a walker on a lower floor stays there");
+        let ring = [[2., 3.], [4., 3.], [4., 5.], [2., 5.]];
+        let floor = [[[2., 0., 3.], [2., 0., 5.], [4., 0., 5.]], [[2., 0., 3.], [4., 0., 5.], [4., 0., 3.]]];
+        world.open_building(1, &ring, &floor, &[]);
+        assert_eq!(world.arrival_y(3., 4.), 0., "open building owns its floor");
+        world.close_building(1);
+        assert!((world.arrival_y(3., 4.) - 5.).abs() < 0.001);
     }
 
     #[test]

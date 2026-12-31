@@ -114,7 +114,7 @@ fn by_ray(s: &mut String) {
         "return rt_sky_radiance(d);"
     };
     s.push_str(&format!("fn br_sky(o: vec3f, d: vec3f) -> vec3f {{\n    {sky}\n}}\n"));
-    s.push_str(crate::wgsl!("bounce_by_ray.wgsl"));
+    s.push_str(&crate::look::sf_select(crate::wgsl!("bounce_by_ray.wgsl")));
     crate::ray_turf::bounce(s);
 }
 

@@ -286,6 +286,7 @@ fn cine_frame(pos: vec4<f32>) -> vec4<f32> {
     if (lens) {
         x = ph_noise(x, vec2<i32>(pos.xy));
     }
+    if (AGX_ACTIVE) { return finish_agx(x, pos.xy); }
     var d = to_srgb(cn_tone(x));
     // the hour's grade (cine_post.rs bakes the table when the hour or the weather moves it).
     d = textureSampleLevel(cine_lut, cine_samp, d * cine.grade.y + vec3<f32>(cine.grade.z), 0.0).rgb;

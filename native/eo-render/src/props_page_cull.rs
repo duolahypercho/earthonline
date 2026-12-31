@@ -17,7 +17,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::props_lib::{GpuPropMesh, GpuPropModel, PropLibrary, PropVertex};
 
 /// Virtual page slots (virtual_shadow `SLOTS`).
-const PAGES: u64 = 8;
+const PAGES: u64 = crate::virtual_shadow::VIEW_COUNT;
 
 static ASKED: OnceLock<AtomicBool> = OnceLock::new();
 
@@ -34,6 +34,13 @@ pub fn accepts(arg: &str) -> bool {
 
 pub fn asked() -> bool {
     cell().load(Ordering::Relaxed)
+}
+
+/// The page shaders bind all cascades and all virtual views together.
+/// Use the layout the renderer actually built, including on a worker
+/// thread where the current shader options may belong to a different view.
+pub(crate) fn for_shadow_views(views: &wgpu::Buffer) -> bool {
+    asked() && views.size() >= crate::look::shadow_view_bytes(true)
 }
 
 /// Overrides the command line, for tests (before the props are attached).

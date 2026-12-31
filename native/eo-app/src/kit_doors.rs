@@ -20,6 +20,7 @@ use std::sync::Arc;
 /// A house opens when its entry's mouth is this near the player (m)...
 pub(crate) const OPEN_M: f64 = 9.0;
 /// ...and closes when it is this far and the player is not inside it (m).
+const DOORWAY_M: f64 = 2.5;
 const CLOSE_M: f64 = 18.0;
 /// Houses whose outline's middle is this near are looked at (m).
 const LOOK_M: f64 = 24.0;
@@ -430,6 +431,11 @@ impl KitDoors {
             let top = e.interior.floors.last().map_or(e.sill, |f| f.0) + ROOM_ABOVE_TOP_FLOOR_M;
             inside(&e.ring, feet.x, feet.z) && depth_inside(e, feet) > ROOM_PAST_LEAF_M && feet.y > bottom && feet.y < top
         })
+    }
+
+    /// Whether `feet` stand in an open house or at one of its doors: the walls are close there.
+    pub fn close_quarters(&self, feet: DVec3) -> bool {
+        self.open.values().any(|h| inside(&h.entry.ring, feet.x, feet.z) || door_distance(&h.entry, feet) < DOORWAY_M)
     }
 
     /// Whether a leaf is swinging now (the player waits for it, playing the door clip).

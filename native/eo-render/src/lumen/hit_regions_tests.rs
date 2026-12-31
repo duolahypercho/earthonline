@@ -308,6 +308,23 @@ fn lumen_hit_regions_take_a_binding_of_their_own() {
 }
 
 #[test]
+fn room_diffuse_matches_the_room_cache_and_fits_the_stage() {
+    crate::bounce_by_ray::ROOM_TEST.set(true);
+    crate::sun_rule::DAYLIGHT_TEST.set(true);
+    let seen = std::cell::Cell::new(0);
+    let body = || crate::one_light_cache::with_launched(|| each(|kernel, entry, text, _| {
+        if text.contains("fn br_indoor_return(") {
+            assert!(validate(text, entry) <= BUFFERS, "{kernel} {entry}");
+            seen.set(seen.get() + 1);
+        }
+    }));
+    crate::room_sun_patch::with(true, || crate::room_bounce_mean::with(true, body));
+    crate::sun_rule::DAYLIGHT_TEST.set(false);
+    crate::bounce_by_ray::ROOM_TEST.set(false);
+    assert!(seen.get() > 0);
+}
+
+#[test]
 fn room_sun_patch_kernels_validate_and_fit_the_stage() {
     let seen = std::cell::Cell::new(0);
     crate::room_sun_patch::with(true, || crate::one_light_cache::with_launched(|| each(|kernel, entry, text, _| {

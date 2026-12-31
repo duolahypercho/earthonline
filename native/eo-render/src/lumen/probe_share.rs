@@ -94,7 +94,11 @@ pub(crate) fn source(listing: &str) -> String {
         swap(&mut s, SELECT, SELECT_SHARED);
     }
     swap(&mut s, RAY, RAY_SHARED);
-    swap(&mut s, TEXEL, TEXEL_SHARED);
+    if s.contains("fn gc_read(") {
+        swap(&mut s, "gc_read(textureLoad(rt_in_a, vec2i(p), 0),", "gc_read(lg_texel[lg_index(stencil.tile[j]) * 64u + i],");
+    } else {
+        swap(&mut s, TEXEL, TEXEL_SHARED);
+    }
     swap(&mut s, PREPARE, "    lg_prepare(gid.xy);\n");
     s.push_str(&shared);
     crate::rt_gi::lumen::jitter::appended(s)

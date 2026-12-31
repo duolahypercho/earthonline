@@ -715,6 +715,50 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 }
 
 #[test]
+fn room_history_responds_to_nearby_edits_and_actual_door_crossings() {
+    let scene = crate::wgsl!("rt_scene.wgsl");
+    let camera = crate::wgsl!("cine_camera.wgsl");
+    let start = scene.find("struct RtWaterParams {").unwrap();
+    let end = start + scene[start..].find("\n};").unwrap() + 3;
+    let mut src = scene[start..end].to_string();
+    src += "\nconst LK_PI: f32 = 3.14159265;\nvar<private> rt_water: RtWaterParams;\n";
+    src += crate::room_light_frames::EDIT_REACH;
+    for (shader, name) in [(&scene[..], "fn rt_changed_near("), (&camera[..], "fn cam_crossed_door(")] {
+        let start = shader.find(name).unwrap();
+        let end = start + shader[start..].find("\n}").unwrap() + 2;
+        src += &shader[start..end];
+        src += "\n";
+    }
+    src += r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace() {
+    // A large streamed block subtends many probe directions, even at 60 m.
+    let p = vec3f(0.);
+    let n = vec3f(0., 0., 1.);
+    rt_water.lights.w = 1.;
+    rt_water.changes[0][0] = vec4f(-40., -10., 60., 0.);
+    rt_water.changes[0][1] = vec4f(40., 20., 90., 0.);
+    let room = rlf_edit_reach(220., 1., 10.);
+    let street = rlf_edit_reach(220., 0., 10.);
+    let far_inside = rt_changed_near(p, n, room);
+    let far_outside = rt_changed_near(p, n, street);
+    rt_water.changes[0][0] = vec4f(-1., -1., 2., 0.);
+    rt_water.changes[0][1] = vec4f(1., 1., 2.1, 0.);
+    results[0] = vec4f(select(0., 1., far_inside), select(0., 1., far_outside),
+        select(0., 1., rt_changed_near(p, n, room)), rlf_edit_reach(3., 1., 10.));
+    results[1] = vec4f(select(0., 1., cam_crossed_door(1., 1.)),
+        select(0., 1., cam_crossed_door(.94, .74)), select(0., 1., cam_crossed_door(.49, .51)),
+        select(0., 1., cam_crossed_door(1., 0.)));
+}
+"#;
+    let Some(rows) = read_grid(src, 1, 1) else {
+        return;
+    };
+    assert_eq!(rows[0], [0., 1., 1., 3., 0., 0., 1., 1.]);
+}
+
+#[test]
 fn sparse_history_invalidates_only_nearby_visible_edits() {
     let scene = crate::wgsl!("rt_scene.wgsl");
     let start = scene.find("struct RtWaterParams {").unwrap();
@@ -1231,6 +1275,11 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 }
 
 pub(crate) fn read_grid(src: String, steps: u32, views: u32) -> Option<Vec<[f32; 8]>> {
+    read_grid_with_input(src, steps, views, None)
+}
+
+pub(crate) fn read_grid_with_input(src: String, steps: u32, views: u32, input: Option<(u32, &[u8])>) -> Option<Vec<[f32; 8]>> {
+    use wgpu::util::DeviceExt;
     let shader = wgpu::naga::front::wgsl::parse_str(&src)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
     wgpu::naga::valid::Validator::new(
@@ -1273,13 +1322,17 @@ pub(crate) fn read_grid(src: String, steps: u32, views: u32) -> Option<Vec<[f32;
     };
     let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
     let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: out.as_entire_binding() }];
+    let data = input.map(|(binding, contents)| (binding, d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("test input"), contents, usage: wgpu::BufferUsages::STORAGE,
+    })));
+    if let Some((binding, buffer)) = &data {
+        entries.push(wgpu::BindGroupEntry { binding: *binding, resource: buffer.as_entire_binding() });
+    }
     let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipe.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: out.as_entire_binding(),
-        }],
+        entries: &entries,
     });
     let mut enc = d.create_command_encoder(&Default::default());
     {

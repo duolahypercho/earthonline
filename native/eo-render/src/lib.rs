@@ -121,6 +121,8 @@ pub mod facade; // facade
 pub mod far_box; // the far box's facade
 pub mod far_shadow; // the far sun shadow hook (lighting)
 mod probe_seal; // (`--true-sources`) probe reads with no floor
+pub mod agx;
+pub mod temporal_stability;
 pub mod sun_rule; // (`--sun-footprint`, `--sun-one-answer`)
 pub mod far_sun_shade; // (`--far-sun-shade`) hills' and buildings' shade past the cascades
 pub mod far_city; // the far layer's fallback draw path and the built city's switches
@@ -265,6 +267,7 @@ pub mod ray_guards; // (`--mirror-shell-late`, `--leaf-query-cards-only`) rays n
 pub mod drawn_ground; // (`--drawn-ground-plane`) the ground here from the drawn street
 pub mod reflect_read_only; // (`--reflect-read-only`) no reflection ray the composite never reads
 pub mod room_bounce_mean; // (`--room-bounce-mean`) a room's hit cells average more bounce rays
+pub mod gi_contact;
 pub mod room_contact_shade; // (`--room-contact-shade`) small things in rooms shade the floor they stand on
 pub mod coat_ledger; // (`--coat-ledger`) the glaze and sheen of things in rooms keep the traced light
 pub mod ray_turf; // (`--ray-turf-tone`) the rays see a lawn in the colour it is drawn
@@ -5593,7 +5596,14 @@ impl Renderer {
         let wire_overlay = city_view && !ug.no_sky_portal && !self.debug_ids && depth.texture().sample_count() == 1 && self.landmarks.get().is_some_and(|l| l.overlay());
         // (`--taa-polish`) draw unjittered tent-CDF street + bridge wires onto non-history `post_hdr`
         // AFTER `sky-resolve` and BEFORE DoF / Motion Blur / `sky-bloom` (never touching `t.hist[parity]`).
-        let post_resolve_wires = city_view && allow_scale && self.look.taa_polish_active() && self.look.sky.options().any_post();
+        // The overlay projects a steady wire but tests it against jittered depth.
+        // Through an opening even a stationary frame can alternate between
+        // foreground and sky. Draw street wires with their occluders so the
+        // temporal resolve sees one coverage sample for both.
+        let post_resolve_wires = city_view && allow_scale && self.look.taa_polish_active()
+            && self.look.sky.options().any_post()
+            && !(temporal_stability::motion_coverage() && room_air::on()
+                && self.look.in_interior_volume(*self.last_eye.lock().unwrap()));
         let resolved_scalp = self.agents.get().filter(|_| city_view).and_then(|a| a.resolved_scalp());
         let keep_depth = keep_depth || wire_overlay || post_resolve_wires || resolved_scalp.is_some();
         // photo mode's depth of field reads it after the sky passes.

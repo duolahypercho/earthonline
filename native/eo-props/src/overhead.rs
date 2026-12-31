@@ -194,6 +194,44 @@ pub const JUNCTION_LINK_M: f64 = 30.0;
 /// (the cabinet model) Stations past the JS's (m from the approach's trim) a cabinet tries when
 /// none of those has room for it along the kerb (modelling values).
 const CABINET_MORE_STATIONS_M: [f64; 4] = [14.0, 17.0, 20.0, 24.0];
+
+/// Retry only inside the original search interval. The preferred stations
+/// are in placement order, so a short approach can fit a later, closer one.
+/// Fill the spaces between them at half the actual pad width.
+fn cabinet_walk_stations(preferred: &[f64], available: f64, half_pad: f64) -> Vec<f64> {
+    let stations = preferred.iter().chain(&CABINET_MORE_STATIONS_M).copied();
+    let first = stations.clone().fold(f64::INFINITY, f64::min);
+    let last = available.min(stations.clone().fold(f64::NEG_INFINITY, f64::max));
+    if last < first || !half_pad.is_finite() || half_pad <= 0.0 {
+        return Vec::new();
+    }
+    let mut result: Vec<_> = stations.filter(|&s| s <= last).collect();
+    let count = ((last - first) / half_pad).ceil() as usize;
+    for i in 1..=count {
+        let at = (first + i as f64 * half_pad).min(last);
+        if !result.contains(&at) {
+            result.push(at);
+        }
+    }
+    result
+}
+
+#[test]
+fn cabinet_retry_respects_short_approaches_and_pad_width() {
+    let priority = [4.5, 6.5, 3.2, 8.5, 11.0];
+    let width = 0.9144 + 2.0 * 0.06;
+    assert!(cabinet_walk_stations(&priority, 3.1, width / 2.0).is_empty());
+    assert_eq!(cabinet_walk_stations(&priority, 3.2, width / 2.0), [3.2]);
+    let mut short = cabinet_walk_stations(&priority, 4.1, width / 2.0);
+    assert_eq!(short[0], 3.2);
+    assert_eq!(*short.last().unwrap(), 4.1);
+    short.sort_by(f64::total_cmp);
+    assert!(short.windows(2).all(|s| s[1] - s[0] <= width / 2.0 + 1e-10));
+    let full = cabinet_walk_stations(&priority, 50.0, width / 2.0);
+    assert!(full.starts_with(&priority));
+    assert!(full.iter().all(|s| (3.2..=CABINET_MORE_STATIONS_M[3]).contains(s)));
+}
+
 /// How far inside the edge zone's offset a cabinet's back may come (the kerb line's drawing
 /// tolerance: the lateral is laid out from the approach's half width, the kerb face found a
 /// centimetre or two off it).
@@ -1000,6 +1038,8 @@ struct DistPole {
     x: f64,
     z: f64,
     base_y: f64,
+    /// Position on the distribution run before stepping clear of a staircase.
+    service: [f64; 2],
     yaw: f64,
     rx: f64,
     rz: f64,
@@ -1074,6 +1114,24 @@ pub struct DropBuilding {
 }
 
 impl DropBuilding {
+    /// Nearest legal point on each facade. When a shifted crossarm cannot
+    /// see that point, also try the middle and the two ends clear of corners.
+    fn anchors(&self, from: [f64; 2], alternatives: bool) -> impl Iterator<Item = ([f64; 2], f64)> + '_ {
+        self.ring.iter().enumerate().flat_map(move |(i, a)| {
+            let c = self.ring[(i + 1) % self.ring.len()];
+            let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
+            let l2 = dx * dx + dz * dz;
+            let l2 = if l2 == 0.0 { 1.0 } else { l2 };
+            let len = l2.sqrt();
+            let margin = if len > 1.8 { (0.35 / len).min(0.18) } else { 0.0 };
+            let near = (((from[0] - a[0]) * dx + (from[1] - a[1]) * dz) / l2).clamp(margin, 1.0 - margin);
+            [near, 0.5, margin, 1.0 - margin].into_iter().take(if alternatives { 4 } else { 1 }).map(move |t| {
+                let (x, z) = (a[0] + dx * t, a[1] + dz * t);
+                ([x, z], (from[0] - x).hypot(from[1] - z))
+            })
+        })
+    }
+
     /// From the loader's buildings: height as resolved, and the JS record's
     /// `stories` (sf-data.js: a measured storey count, which the native data
     /// does not carry, else `max(1, round(height / 3.2))`).
@@ -1087,6 +1145,7 @@ impl DropBuilding {
 }
 
 const BUILDING_CELL_M: f64 = 64.0;
+const DROP_INSET_M: f64 = 0.28;
 
 fn cached<K: std::hash::Hash + Eq + Copy, V>(m: &Mutex<HashMap<K, Arc<V>>>, k: K, cap: usize, f: impl FnOnce() -> V) -> Arc<V> {
     if let Some(v) = m.lock().unwrap().get(&k) {
@@ -2049,6 +2108,11 @@ impl Overhead {
         }
         let f = e.frame(s, true);
         let (x, z) = (f.x + f.nx * side * lateral * f.miter, f.z + f.nz * side * lateral * f.miter);
+        self.support_pole_site(w, x, z, inputs, poles)
+    }
+
+    fn support_pole_site(&self, w: &PropsWorld, x: f64, z: f64, inputs: &Inputs, poles: &[[f64; 2]]) -> Option<[f64; 3]> {
+        let h = &self.h;
         if w.roadway.hit(x, z, h.pole_r_base).is_some()
             || w.roadway.ramp_hit(x, z, h.pole_r_base)
             || w.street.streetscape_in_switchback_roadway_at(x, z, h.pole_r_base + 0.20)
@@ -2748,7 +2812,15 @@ impl Overhead {
         } else {
             vec![]
         };
-        for ai in ordered {
+        // Exhaust every preferred position before following the bends of
+        // the actual kerb. On a divided street the other nodes get their
+        // normal turn first. Only the last can retry a missing cabinet.
+        let retry = model.is_some() && one_cabinet()
+            && self.junction_of.get(ni).and_then(|&j| self.junctions.get(j as usize))
+                .and_then(|nodes| nodes.last()).copied() == Some(ni as u32);
+        let attempts = ordered.iter().map(|&i| (i, false))
+            .chain(ordered.iter().filter(|_| retry).map(|&i| (i, true)));
+        for (ai, follow_walk) in attempts {
             let app = &n.approaches[ai];
             let e = &w.street.plan.entries[app.entry];
             if e.points.len() < 2 || e.cum.len() != e.points.len() {
@@ -2784,20 +2856,34 @@ impl Overhead {
                 }
                 // (the model) further along the block where the JS's stations find no room
                 let more: &[f64] = if model.is_some() { &CABINET_MORE_STATIONS_M } else { &[] };
-                for &station in h.cabinet_stations.iter().chain(more) {
+                let last = run_length - 1.5;
+                let along_walk;
+                let (preferred, extra): (&[f64], &[f64]) = if follow_walk {
+                    along_walk = cabinet_walk_stations(&h.cabinet_stations, last - trim, hd);
+                    (&along_walk, &[])
+                } else {
+                    (&h.cabinet_stations, more)
+                };
+                for &station in preferred.iter().chain(extra) {
                     let along = trim + station;
-                    if along > run_length - 1.5 {
+                    if along > last {
                         break;
                     }
-                    let x = n.position[0] + app.u[0] * along - app.u[1] * sign * lateral;
-                    let z = n.position[1] + app.u[1] * along + app.u[0] * sign * lateral;
+                    let ([x, z], ux, uz) = if follow_walk {
+                        let (s, side) = if app.at_start { (along, sign) } else { (e.length - along, -sign) };
+                        let frame = crate::station_at(e, s, false);
+                        (frame.at(side * lateral), frame.tx * side, frame.tz * side)
+                    } else {
+                        let x = n.position[0] + app.u[0] * along - app.u[1] * sign * lateral;
+                        let z = n.position[1] + app.u[1] * along + app.u[0] * sign * lateral;
+                        ([x, z], app.u[0] * sign, app.u[1] * sign)
+                    };
                     if inputs.any_signal_within(x, z, h.cabinet_clearance) {
                         continue;
                     }
                     if poles.iter().any(|p| (p[0] - x).hypot(p[1] - z) < h.cabinet_clearance) {
                         continue;
                     }
-                    let (ux, uz) = (app.u[0] * sign, app.u[1] * sign);
                     let corners = [(-hw, -hd), (-hw, hd), (hw, -hd), (hw, hd)];
                     let pt = |a: f64, f: f64| (x - uz * a + ux * f, z + ux * a + uz * f);
                     if w.roadway.hit(x, z, 0.05).is_some() || corners.iter().any(|&(a, f)| {
@@ -3035,6 +3121,61 @@ impl Overhead {
 
     // ---- section 4b: overhead distribution -----------------------------------
 
+    /// The survey band of a hairpin follows the road. The stair beside it
+    /// follows the block. Look for a foot along that stair's outer edge,
+    /// still inside the strip the street solver left clear of crossings.
+    fn stair_pole_site(
+        &self,
+        w: &PropsWorld,
+        origin: [f64; 2],
+        radius: f64,
+        arm: [f64; 2],
+        mut check: impl FnMut([f64; 2]) -> Option<[f64; 3]>,
+    ) -> Option<([f64; 3], [f64; 2])> {
+        use eo_streetscape::geom2d::{
+            add, arc_lengths, distance_to_ring_boundary, point_in_polygon, project_point_to_polyline,
+            right_normal, sample_polyline, scale,
+        };
+
+        let reach = radius + COBRA_LENS_M[0];
+        let target = add(origin, scale(arm, reach));
+        let tile = w.street.streetscape_tile(eo_street::tile_key(origin[0], origin[1]))?;
+        for flank in tile.switchbacks.corridors.iter().flat_map(|c| &c.flanks) {
+            if flank.flank_clip_polygon.is_empty()
+                || !(point_in_polygon(origin, &flank.polygon) || distance_to_ring_boundary(origin, &flank.polygon) <= radius)
+            {
+                continue;
+            }
+            let edge: Vec<_> = flank.outer_edge_3d.iter().map(|p| [p[0], p[2]]).collect();
+            let Some((s, _, _, _)) = project_point_to_polyline(origin, &edge) else { continue };
+            let stations = arc_lengths(&edge);
+            for &along in &self.h.nudges {
+                // The replacement lamp aims back toward the walk. Keep the
+                // lens at the requested station and allow for its arm.
+                let offset = if along == 0.0 { 0.0 } else { along + reach.copysign(along) };
+                let (at, tangent) = sample_polyline(&edge, &stations, s + offset);
+                let outward = scale(right_normal(tangent), f64::from(flank.side));
+                for &inset in &self.h.insets {
+                    let p = add(at, scale(outward, inset));
+                    if !point_in_polygon(p, &flank.flank_clip_polygon)
+                        || distance_to_ring_boundary(p, &flank.flank_clip_polygon) < radius
+                        || w.street.streetscape_in_stairway_at(p[0], p[1], radius)
+                        || w.street.buildings.push_outside(p[0], p[1], reach + radius).is_some()
+                    {
+                        continue;
+                    }
+                    if let Some(foot) = check(p) {
+                        // Keep the light aimed at the same section of the walk.
+                        let d = [target[0] - p[0], target[1] - p[1]];
+                        let len = d[0].hypot(d[1]);
+                        return Some((foot, if len > 1e-6 { scale(d, 1.0 / len) } else { scale(outward, -1.0) }));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// One entry's distribution chains. `gap_against` are the poles it must keep the lower-quartile spacing from.
     fn plan_dist_entry(&self, w: &PropsWorld, ei: usize, gap_against: &[[f64; 2]]) -> DistEntry {
         let mut out = DistEntry { chains: vec![] };
@@ -3088,7 +3229,7 @@ impl Overhead {
             let mut chain = Chain { entry: ei as u32, side, compass: d.compass, name: if name.is_empty() { key.clone() } else { name.clone() }, poles: vec![] };
             for k in 0..=n {
                 let ideal = run_start + run * k as f64 / n as f64;
-                let mut got: Option<(f64, [f64; 3])> = None;
+                let mut got = None;
                 'search: for crown_clear in [true, false] {
                     for &nudge in &h.nudges {
                         if (k == 0 && nudge < 0.0) || (k == n && nudge > 0.0) {
@@ -3099,36 +3240,49 @@ impl Overhead {
                             continue;
                         }
                         let Some(g) = self.support_pole_at(w, e, sf, s, &band, windows, &inputs, &supports) else { continue };
-                        if w.roadway.hit(g[0], g[2], comm_offset).is_some()
-                            || w.street.streetscape_in_switchback_roadway_at(g[0], g[2], comm_offset + 0.25)
-                            || w.street.streetscape_in_switchback_terrace_at(g[0], g[2], 0.25)
-                        {
-                            continue;
-                        }
-                        if mine.iter().chain(gap_against.iter()).any(|p| (p[0] - g[0]).hypot(p[1] - g[2]) < min_gap) {
-                            continue;
-                        }
-                        if crown_clear {
-                            let mut hit = false;
-                            inputs.drawn_grid.near(g[0], g[2], crown, |j| {
-                                let t = inputs.drawn[j];
-                                if t.tree && (t.x - g[0]).hypot(t.z - g[2]) < crown {
-                                    hit = true;
-                                }
-                            });
-                            if hit {
-                                continue;
+                        let legal = |[x, z]: [f64; 2]| {
+                            if w.roadway.hit(x, z, comm_offset).is_some()
+                                || w.street.streetscape_in_switchback_roadway_at(x, z, comm_offset + 0.25)
+                                || w.street.streetscape_in_switchback_terrace_at(x, z, 0.25)
+                                || mine.iter().chain(gap_against.iter()).any(|p| (p[0] - x).hypot(p[1] - z) < min_gap)
+                            {
+                                return false;
                             }
+                            let mut hit = false;
+                            if crown_clear {
+                                inputs.drawn_grid.near(x, z, crown, |j| {
+                                    let t = inputs.drawn[j];
+                                    if t.tree && (t.x - x).hypot(t.z - z) < crown {
+                                        hit = true;
+                                    }
+                                });
+                            }
+                            !hit
+                        };
+                        let site = [g[0], g[2]];
+                        if !legal(site) {
+                            continue;
                         }
-                        got = Some((s, g));
+                        let f = e.frame(s, true);
+                        let arm = [-f.nx * sf, -f.nz * sf];
+                        let (foot, dir) = if w.street.streetscape_in_stairway_at(g[0], g[2], comm_offset) {
+                            let Some(moved) = self.stair_pole_site(w, site, comm_offset, arm, |p| {
+                                if !legal(p) || w.roadway.ramp_hit(p[0], p[1], comm_offset) {
+                                    return None;
+                                }
+                                self.support_pole_site(w, p[0], p[1], &inputs, &supports)
+                            }) else { continue };
+                            moved
+                        } else {
+                            (g, arm)
+                        };
+                        got = Some((foot, dir, site));
                         break 'search;
                     }
                 }
-                let Some((s, g)) = got else { continue };
-                let f = e.frame(s, true);
-                let (rx, rz) = (-f.nx * sf, -f.nz * sf);
+                let Some((g, [rx, rz], service)) = got else { continue };
                 mine.push([g[0], g[2]]);
-                chain.poles.push(DistPole { id: format!("distribution-pole:{key}:{side}:{k}"), x: g[0], z: g[2], base_y: g[1], yaw: (-rz).atan2(rx), rx, rz });
+                chain.poles.push(DistPole { service, id: format!("distribution-pole:{key}:{side}:{k}"), x: g[0], z: g[2], base_y: g[1], yaw: (-rz).atan2(rx), rx, rz });
             }
             if !chain.poles.is_empty() {
                 out.chains.push(chain);
@@ -3332,6 +3486,52 @@ impl Overhead {
         }
     }
 
+    /// Prefer the house's original station. A neighbouring pole can serve it
+    /// if the new position is hidden behind another building.
+    fn clear_drop(
+        w: &PropsWorld,
+        house: &DropBuilding,
+        poles: &[DistPole],
+        first: usize,
+        seats: &[Seat],
+        spacing: f64,
+    ) -> Option<(usize, [f64; 2], [f64; 3])> {
+        let mut best = None;
+        let mut shortest = f64::INFINITY;
+        for i in std::iter::once(first).chain((0..poles.len()).filter(|&i| i != first)) {
+            let pole = &poles[i];
+            if (pole.x - house.ring[0][0]).abs() > spacing + 60.0 || (pole.z - house.ring[0][1]).abs() > spacing + 60.0 {
+                continue;
+            }
+            for ([x, z], gap) in house.anchors([pole.x, pole.z], true) {
+                if !(1.0..=spacing).contains(&gap) {
+                    continue;
+                }
+                for seat in seats {
+                    let p = Self::seat_at(pole, seat);
+                    let d = [x - p[0], z - p[2]];
+                    let len = d[0].hypot(d[1]);
+                    if !(1.0..=spacing).contains(&len) || len >= shortest {
+                        continue;
+                    }
+                    // Continue straight into the receiving wall. Turning towards a
+                    // concave house's centre can drag the lead through its neighbour.
+                    let end = [x + DROP_INSET_M * d[0] / len, z + DROP_INSET_M * d[1] / len];
+                    if eo_streetscape::geom2d::point_in_polygon(end, &house.ring)
+                        && w.street.buildings.ray_wall([p[0], p[2]], d, len - 1e-6).is_none()
+                    {
+                        best = Some((i, [x, z], p));
+                        shortest = len;
+                    }
+                }
+            }
+            if i == first && best.is_some() {
+                break;
+            }
+        }
+        best
+    }
+
     /// Service drops from the distribution poles owned by `key`.
     fn service_drops(&self, w: &PropsWorld, key: (i32, i32), near_entries: &[u32], out: &mut Vec<Wire>) {
         let spacing = self.js.consts["distributionSpacingM"].as_f64().unwrap();
@@ -3373,44 +3573,35 @@ impl Overhead {
                 continue;
             }
             let p0 = b.ring[0];
-            let mut best: Option<(usize, f64, f64, f64)> = None;
+            // Assign houses at the surveyed stations, before any stair clearance.
+            let mut best: Option<(usize, [f64; 2], f64)> = None;
             for (pi, pole) in poles.iter().enumerate() {
-                if (pole.x - p0[0]).abs() > spacing + 60.0 || (pole.z - p0[1]).abs() > spacing + 60.0 {
+                if (pole.service[0] - p0[0]).abs() > spacing + 60.0 || (pole.service[1] - p0[1]).abs() > spacing + 60.0 {
                     continue;
                 }
-                for i in 0..b.ring.len() {
-                    let (a, c) = (b.ring[i], b.ring[(i + 1) % b.ring.len()]);
-                    let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
-                    let mut l2 = dx * dx + dz * dz;
-                    if l2 == 0.0 {
-                        l2 = 1.0;
-                    }
-                    // Keep service-drop anchors slightly inside sharp corners on long facade edges so
-                    // drops land on solid upper wall masonry rather than floating past recessed porches/bays.
-                    let edge_len = l2.sqrt();
-                    let margin = if edge_len > 1.8 { (0.35 / edge_len).min(0.18) } else { 0.0 };
-                    let t = (((pole.x - a[0]) * dx + (pole.z - a[1]) * dz) / l2).clamp(margin, 1.0 - margin);
-                    let (x, z) = (a[0] + dx * t, a[1] + dz * t);
-                    let gap = (pole.x - x).hypot(pole.z - z);
-                    if best.is_none_or(|bb| gap < bb.3) {
-                        best = Some((pi, x, z, gap));
+                for (anchor, gap) in b.anchors(pole.service, false) {
+                    if best.is_none_or(|bb| gap < bb.2) {
+                        best = Some((pi, anchor, gap));
                     }
                 }
             }
-            let Some((pi, x, z, gap)) = best else { continue };
-            if gap > spacing || gap < 1.0 || !own.contains(&pi) {
+            let Some((pi, anchor, gap)) = best else { continue };
+            if !(1.0..=spacing).contains(&gap) {
                 continue;
             }
             let pole = &poles[pi];
-            let mut seat: Option<([f64; 3], f64)> = None;
-            for s in &low {
-                let ws = Self::seat_at(pole, s);
-                let d = (ws[0] - x).hypot(ws[2] - z);
-                if seat.is_none_or(|m| d < m.1) {
-                    seat = Some((ws, d));
-                }
+            let moved = pole.service != [pole.x, pole.z];
+            let (pi, [x, z], seat_pos) = if moved {
+                let Some(route) = Self::clear_drop(w, b, &poles, pi, &low, spacing) else { continue };
+                route
+            } else {
+                let gap = |p: &[f64; 3]| (p[0] - anchor[0]).hypot(p[2] - anchor[1]);
+                let seat = low.iter().map(|s| Self::seat_at(pole, s)).min_by(|a, b| gap(a).total_cmp(&gap(b))).unwrap();
+                (pi, anchor, seat)
+            };
+            if !own.contains(&pi) {
+                continue;
             }
-            let seat_pos = seat.unwrap().0;
             let base_y = self.footway(w, x, z);
             // CPUC GO 95 Rule 54.8 / PG&E residential service drop: anchor cleanly at the upper eave /
             // parapet weatherhead (below the pole's crossarm) and inset slightly inside the footprint
@@ -3424,9 +3615,9 @@ impl Overhead {
             };
             let (cx, cz) = b.ring.iter().fold((0.0, 0.0), |(sx, sz), p| (sx + p[0], sz + p[1]));
             let n = b.ring.len() as f64;
-            let (ix, iz) = (cx / n - x, cz / n - z);
+            let (ix, iz) = if moved { (x - seat_pos[0], z - seat_pos[2]) } else { (cx / n - x, cz / n - z) };
             let idist = ix.hypot(iz).max(1e-6);
-            let inset = 0.28f64.min(idist * 0.25);
+            let inset = if moved { DROP_INSET_M } else { DROP_INSET_M.min(idist * 0.25) };
             let end = [x + ix / idist * inset, base_y + attach_h, z + iz / idist * inset];
             if let Some(wr) = self.hang(seat_pos, end, WireKind::Drop) {
                 out.push(wr);

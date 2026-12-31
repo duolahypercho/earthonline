@@ -237,10 +237,11 @@ struct RtIvSample {
     weight: f32,
     ambient: vec3<f32>,
     controls_sky: bool,
+    edit_reach: f32,
 };
 
 fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
-    var out = RtIvSample(0.0, 0.0, 0.0, vec3<f32>(0.0), false);
+    var out = RtIvSample(0.0, 0.0, 0.0, vec3<f32>(0.0), false, 0.0);
     if (look.lx[21].w < 0.5) {
         return out;
     }
@@ -296,6 +297,7 @@ fn rt_iv_eval(world: vec3<f32>) -> RtIvSample {
                 sun_k = clamp(v.portal_rect.y, 0.0, 1.0);
             }
             out.weight = wt;
+            out.edit_reach = length(vec3f(w, y1 - y0, d)) + fade;
             out.seal_sun = wt * sun_k;
             out.seal_sky = wt * sky_k;
 // sf:INTERIOR_VOLUMES_ALL&ENCLOSED_LIGHT+
@@ -1378,6 +1380,9 @@ struct RtHit {
 // sf:PALACE_LAGOON+
     palace_garden: bool,
 // sf:end
+// sf:INTERIOR_DAYLIGHT&LIGHT_FIELD+
+    cloth_ratio: f32,
+// sf:end
     // lc:member
 };
 
@@ -2089,6 +2094,12 @@ fn rt_hit_ex(o: vec3<f32>, d: vec3<f32>, tmin: f32, tmax: f32, stop_on_bf: bool,
         r = rt_finish(r, finish.x, finish.y);
     }
 // sf:end
+// sf:INTERIOR_DAYLIGHT&LIGHT_FIELD+
+    // Same material tag and enabled share as thin_cloth::hook / tl_ratio.
+    if (m_hit.thin_absorption < -512. && m_hit.thin_absorption >= -514.) {
+        r.cloth_ratio = (-512. - m_hit.thin_absorption) * f32((u32(rt_water.lamps.z + .5) >> 4u) & 4095u) * .01;
+    }
+// sf:end
     // REGION_TRACE_FINISH
     if (kind == 6u || kind == 7u || kind == 1u) {
         r.flags = r.flags | RT_HF_STREET;
@@ -2644,6 +2655,34 @@ fn rt_night_streetlamps(p: vec3<f32>, n: vec3<f32>, night_w: f32) -> vec3<f32> {
     let lamp_col = mix(vec3<f32>(1.18, 0.78, 0.40), vec3<f32>(1.05, 0.90, 0.72), step(0.5, h2));
     return lamp_col * (pool * up_w * height_fade * night_w * 0.42 * inv_ex);
 }
+
+// sf:INTERIOR_DAYLIGHT&LIGHT_FIELD+
+// Diffuse return to a ray that met the room side of a thin sheet. The
+// surface stays opaque to direct shadow rays. Integrate just the opposite
+// hemisphere here, leaving reflected light to the usual hit evaluation.
+fn rt_cloth_daylight(h: RtHit, p: vec3f, reach: f32) -> vec3f {
+    if (h.cloth_ratio <= 0. || look.sun.y <= -.04) { return vec3f(0.); }
+    let iv = rt_iv_eval(p + .01 * h.n);
+    if (iv.seal_sky <= .05 || iv.seal_sun >= 1.) { return vec3f(0.); }
+    let back = -h.n;
+    let o = p + back * .004;
+    let l = look.key_dir.xyz;
+    var incoming = vec3f(0.);
+    let nl = dot(back, l);
+    if (nl > 0. && look.key_dir.w > 0.) {
+        incoming = look.key.xyz * (nl * rt_solar_transmission() * rt_sun_visible(o, l, reach) / LK_PI);
+    }
+    // Cosine-weighted sky samples already include the Lambertian 1/pi.
+    // A second fold, closed shutter or wall must block them.
+    for (var i = 0u; i < 4u; i++) {
+        let d = rt_cosine(back, vec2f((f32(i) + .5) * .25, fract(.618034 * f32(i))));
+        if (!rt_blocked(o, d, .001, reach)) { incoming += .25 * rt_sky_radiance(d); }
+    }
+    let rho = clamp(h.albedo, vec3f(0.), vec3f(1.));
+    let tau = min(h.cloth_ratio * rho, vec3f(1.) - rho);
+    return incoming * tau * (1. - iv.seal_sun);
+}
+// sf:end
 
 // A geometric miss may be a seam in a registered enclosure. Apply the
 // same continuous portal transmission to all escaped paths, including the
@@ -3205,6 +3244,9 @@ fn rt_hit_light_ex(h: RtHit, o: vec3<f32>, d: vec3<f32>, sky: f32, reach: f32, e
         }
 // sf:end
     }
+// sf:INTERIOR_DAYLIGHT&LIGHT_FIELD+
+    if (h.cloth_ratio > 0.) { out += rt_cloth_daylight(h, o + d * h.t, reach); }
+// sf:end
     return out;
 }
 

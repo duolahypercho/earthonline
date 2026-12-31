@@ -16,6 +16,18 @@ mod tests;
 
 pub const SWITCHES: [&str; 2] = ["--bounce-by-ray", "--no-bounce-by-ray"];
 
+pub const ROOM_SWITCHES: [&str; 2] = ["--room-diffuse", "--no-room-diffuse"];
+
+pub fn room_diffuse() -> bool {
+    #[cfg(test)]
+    if ROOM_TEST.get() { return true; }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::args().filter(|s| ROOM_SWITCHES.contains(&s.as_str())).last().as_deref() == Some(ROOM_SWITCHES[0]))
+}
+
+#[cfg(test)]
+thread_local! { pub(crate) static ROOM_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
 pub fn accepts(arg: &str) -> bool {
     SWITCHES.contains(&arg)
 }

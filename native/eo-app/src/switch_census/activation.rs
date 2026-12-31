@@ -170,7 +170,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
         .map(|(name, on)| (name.to_owned(), on)));
     // These command-line readers use the last explicit form. Their shared
     // pairs also supply the names used to build the shader or asset variant.
-    use eo_render::{restir_di::penumbra, sun_rule};
+    use eo_render::{restir_di::penumbra, sun_rule, temporal_stability as temporal};
+    result.insert("agx".into(), eo_render::agx::choose(raw));
     for (name, value) in process_options() {
         // Some owners apply the final play choices after parsing the command
         // line. The process state supplies only choices not already resolved.
@@ -190,6 +191,8 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     for [on, off] in [
         ["--far-city", "--no-far-city"], ["--city-clusters", "--no-city-clusters"],
         ["--cluster-models", "--no-cluster-models"],
+        temporal::EDGES, temporal::COVERAGE, temporal::MOTION_COVERAGE, temporal::INDIRECT,
+        sun_rule::DAYLIGHT_SWITCHES, eo_render::bounce_by_ray::ROOM_SWITCHES, eo_render::gi_contact::SWITCHES,
         eo_render::animal_coats::SWITCHES, eo_render::carried_history::SWITCHES,
         eo_render::cloud_form::SWITCHES, eo_render::edge_history::SWITCHES,
         eo_render::history_sharp::SWITCHES, eo_render::lamp_air::SWITCHES,
@@ -219,6 +222,13 @@ pub(crate) fn values(args: &Args, raw: &[String]) -> Values {
     let set_a = eo_render::cc0::set_a_from_args(raw);
     for (name, bit) in eo_render::cc0::SET_A_SWITCHES {
         result.insert(name.to_owned(), set_a & bit != 0);
+    }
+    // Motion coverage uses the edge coverage pass and its stable resolve.
+    if !result["stable-edges"] {
+        result.insert("edge-coverage".into(), false);
+    }
+    if !result["edge-coverage"] {
+        result.insert("motion-coverage".into(), false);
     }
     // This must follow the component switches. The interior bundle supplies
     // defaults for its members, and each explicit opt-out takes precedence.
@@ -473,7 +483,8 @@ pub(super) fn profile(start: &[String]) -> Result<Value> {
                 || eo_player::train_cab::accepts(&flag), "no reset for {name}"),
         }
     }
-    let mut raw = measured::launch_line(start, || false).unwrap_or_else(|| start.to_vec());
+    let line = measured::launch_line(start, || false).unwrap_or_else(|| start.to_vec());
+    let mut raw = measured::world_args(line);
     let (args, choices) = match start.first().map(String::as_str) {
         Some("--play") => crate::play::census_start(&mut raw),
         Some("--ui" | "--ui-bench") => crate::ui::census_start(&raw),
@@ -3474,10 +3485,24 @@ mod tests {
             assert_eq!(p["trial"]["resolved"][name], true, "{name} did not reach the world trial");
         }
         assert_eq!(p["bare"]["quality"], "medium");
+        for (mode, row) in p.as_object().unwrap() {
+            for &(name, _) in measured::WORLD {
+                assert_eq!(row["resolved"][name], true, "{mode} {name}");
+            }
+        }
+        for mode in ["", "--play", "--play-look", "--ui", "--connect local"] {
+            let flags = format!("{mode} --no-water-waves --no-natural-grass --no-tree-tone --no-palm-leaf-albedo");
+            let args: Vec<_> = flags.split_whitespace().map(String::from).collect();
+            let off = profile(&args).unwrap();
+            for &(name, _) in measured::WORLD {
+                assert_eq!(off["resolved"][name], false, "{mode} {name}");
+            }
+        }
         assert_eq!(launch["prerequisites"]["car-map-header"], json!(["car-hud"]));
         for mode in ["play", "connected", "capture", "shared"] {
             assert_eq!(p[mode]["resolved"]["car-hud"], true, "{mode}");
             assert_eq!(p[mode]["resolved"]["car-map-header"], true, "{mode}");
+            assert_eq!(p[mode]["resolved"]["agx"], true, "{mode}");
         }
         let footer = profile(&["--play".into(), "--no-car-map-header".into()]).unwrap();
         assert_eq!(footer["resolved"]["car-map-header"], false);
@@ -3485,6 +3510,11 @@ mod tests {
         for mode in ["play", "low", "medium", "high", "hyper", "trial"] {
             assert_eq!(p[mode]["resolved"]["npc-voice"], false, "{mode}");
             assert_eq!(p[mode]["resolved"]["npc-llm-mind"], false, "{mode}");
+        }
+        let controls = ["--play", "--no-agx", "--stable-edges", "--edge-coverage", "--motion-coverage", "--no-stable-edges"];
+        let overrides = profile(&controls.map(String::from)).unwrap();
+        for control in ["agx", "stable-edges", "edge-coverage", "motion-coverage"] {
+            assert_eq!(overrides["resolved"][control], false, "{control}");
         }
         let start = ["--play", "--no-car-hud", "--no-vehicle-entry"].map(String::from);
         let off = profile(&start).unwrap();

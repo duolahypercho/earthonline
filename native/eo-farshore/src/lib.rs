@@ -25,7 +25,7 @@
 
 pub mod dem;
 pub mod planet;
-pub mod survey; // the Golden Gate survey set under EO_SURVEY_ROOT (NAIP, 1 m DEM, CUDEM, scans); called by nothing yet
+pub mod survey; // measured aerial imagery, elevation, bathymetry and scans
 pub use half; // the far layer uploads its heights as half floats
 
 use anyhow::{Context, Result, anyhow, bail};

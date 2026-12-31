@@ -181,11 +181,19 @@ pub(crate) fn select_mount(
     true
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Selection {
     pub target: Option<Target>,
     pub prompt: Option<(String, String)>,
     pub hints: InteractionHints,
+}
+
+impl Selection {
+    /// The label and screen-space hints always belong to the same view.
+    pub fn apply(self, hud: &mut eo_ui::HudState) {
+        hud.prompt = self.prompt;
+        hud.interaction = self.hints;
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -332,25 +340,56 @@ impl<'a> Focus<'a> {
                 || "Ride".into(),
             );
         }
-        for (i, car) in player.vehicles.iter().enumerate() {
+        for i in 0..player.vehicles.len() {
             if !player.in_reach(world, i) {
                 continue;
             }
             if let Some((k, at, label)) = access.part_hint(player, world, i) {
                 self.offer(Target::Part(i, k), at, Hint::Direct, || label.into());
             } else if ready(i) {
-                let datum = car.datum(world);
-                let rotation = car.pose(world).1;
-                let local = rotation.inverse() * (self.hand - datum);
-                let half = car.spec.width * 0.5;
-                let at = datum + rotation * DVec3::new(local.x.signum() * half, 1.0, 0.0);
-                if at.distance(self.hand) <= eo_player::tuning::VEHICLE_INTERACT_RANGE_M {
-                    self.offer(Target::Mount(MountTarget::Car(i)), at, Hint::Direct, || {
-                        "Enter".into()
-                    });
-                }
+                self.car(player, i);
             }
         }
+    }
+
+    fn car(&mut self, player: &Player, i: usize) {
+        let car = &player.vehicles[i];
+        let datum = car.datum(self.world);
+        let rotation = car.pose(self.world).1;
+        let local = rotation.inverse() * (self.hand - datum);
+        let half = car.spec.width * 0.5;
+        let at = datum + rotation * DVec3::new(local.x.signum() * half, 1.0, 0.0);
+        if at.distance(self.hand) <= eo_player::tuning::VEHICLE_INTERACT_RANGE_M {
+            self.offer(Target::Mount(MountTarget::Car(i)), at, Hint::Direct, || "Enter".into());
+        }
+    }
+
+    /// The wire toggle carries no slot. Only the server-assigned car can be offered.
+    pub fn network(mut self, player: &Player) -> Selection {
+        if player.mode != eo_player::Mode::OnFoot {
+            return Selection { target: Some(Target::Ride), ..Selection::default() };
+        }
+        if let Some(prompt) = self.lifts(player) {
+            return Selection { target: Some(Target::Lift), prompt: Some(prompt), ..Selection::default() };
+        }
+        if player.lift.is_none() && player.vehicles.len() == 1 && player.in_reach(self.world, 0) {
+            self.car(player, 0);
+        }
+        self.finish()
+    }
+
+    /// An unanchored station message is feedback, not an extra action.
+    pub fn transit(&mut self, station: &crate::subway_life::SubwayLife) -> Option<(String, String)> {
+        let (key, label) = station.hud_prompt()?;
+        let Some((target, at)) = station.prompt_anchor() else {
+            return Some((key, label));
+        };
+        if target == Target::Bench {
+            self.offer(target, at, Hint::Discover, || "Sit".into());
+        } else {
+            self.offer_control(target, at, Hint::Discover, &key, None, || label);
+        }
+        None
     }
 
     pub fn lifts(&mut self, player: &Player) -> Option<(String, String)> {
@@ -408,21 +447,8 @@ impl<'a> Focus<'a> {
                 ..Default::default()
             };
         }
-        if let Some(station) = station
-            && let Some((key, label)) = station.hud_prompt()
-        {
-            if let Some((target, at)) = station.prompt_anchor() {
-                if target == Target::Bench {
-                    self.offer(target, at, Hint::Discover, || "Sit".into());
-                } else {
-                    self.offer_control(target, at, Hint::Discover, &key, None, || label);
-                }
-            } else {
-                return Selection {
-                    prompt: Some((key, label)),
-                    ..Default::default()
-                };
-            }
+        if let Some(prompt) = station.and_then(|s| self.transit(s)) {
+            return Selection { prompt: Some(prompt), ..Default::default() };
         }
         // A status message that replaces a prompt must also remove its target.
         if let Some(message) = house
@@ -550,6 +576,51 @@ mod tests {
         assert_eq!(result.target, Some(Target::Shelf(4)));
         assert_eq!(result.hints.dots.len(), 1);
         assert_eq!(result.hints.anchor, Some([0.5, 0.5]));
+    }
+
+    #[test]
+    fn interaction_network_offers_only_the_assigned_car_in_view_and_reach() {
+        let (mut world, mut player, mut cam) = scene();
+        let id = player.spawn_vehicle(&mut world, 2.4, 0., 0.);
+        let choose = |player: &Player, cam: &Camera| {
+            let mut focus = Focus::new(cam, player, &world);
+            focus.enable_spatial();
+            focus.network(player)
+        };
+        cam.yaw = std::f32::consts::FRAC_PI_2;
+        let car = choose(&player, &cam);
+        assert_eq!(car.target, Some(Target::Mount(MountTarget::Car(id))));
+        assert!(car.hints.anchor.is_some());
+        cam.yaw *= -1.;
+        assert!(choose(&player, &cam).target.is_none());
+        cam.yaw *= -1.;
+        player.character.teleport_feet(DVec3::X * 20.);
+        assert!(choose(&player, &cam).target.is_none());
+    }
+
+    #[test]
+    fn interaction_hud_keeps_the_full_snapshot_and_clears_lost_focus() {
+        let (world, player, cam) = scene();
+        let mut focus = Focus::new(&cam, &player, &world);
+        focus.enable_spatial();
+        focus.offer(Target::Store(7), DVec3::new(0., 1.1, -1.2), Hint::Discover, || "rob store".into());
+        focus.offer(Target::Door, DVec3::new(0.7, 1.1, -1.2), Hint::Discover, || "Open".into());
+        let mut state = Interaction::default();
+        let selected = focus.finish();
+        state.present(&mut selected.clone(), "E", HOLD_SECONDS);
+        assert_eq!(state.input(true, true, 0., HOLD_SECONDS), None);
+        assert_eq!(state.input(false, true, HOLD_SECONDS * 0.5, HOLD_SECONDS), None);
+        let mut next = selected;
+        state.present(&mut next, "E", HOLD_SECONDS);
+        let mut hud = eo_ui::HudState::default();
+        next.apply(&mut hud);
+        assert_eq!(hud.prompt, Some(("E".into(), "Hold to rob store".into())));
+        assert_eq!(hud.interaction.anchor, Some([0.5, 0.5]));
+        assert_eq!(hud.interaction.dots.len(), 1);
+        assert_eq!(hud.interaction.hold, Some(0.5));
+        Selection::default().apply(&mut hud);
+        assert_eq!(hud.prompt, None);
+        assert_eq!(hud.interaction, InteractionHints::default());
     }
 
     #[test]

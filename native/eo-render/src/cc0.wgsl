@@ -86,6 +86,7 @@ struct Cc0View {
     px: vec3f,
     py: vec3f,
     depth: f32,
+    uniform_paint: bool,
 }
 
 // Blend direct-light visibility using the same weights as the colour
@@ -447,7 +448,9 @@ fn cc0_hex_tap(uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>, layer: i32, view: Cc
     let c0 = 1.0 + (h0.y - 0.5) * 0.24;
     let c1 = 1.0 + (h1.y - 0.5) * 0.24;
     let c2 = 1.0 + (h2.y - 0.5) * 0.24;
-    let cell_tone = c0 * wn.x + c1 * wn.y + c2 * wn.z;
+    // A continuous coat has no batch boundaries. Keep the rotated scan's
+    // grain, height and normals, without printing the tile grid into paint.
+    let cell_tone = select(c0 * wn.x + c1 * wn.y + c2 * wn.z, 1.0, view.uniform_paint);
     var out: Cc0Tap;
     out.alb = vec4<f32>((t0.alb.rgb * wn.x + t1.alb.rgb * wn.y + t2.alb.rgb * wn.z) * cell_tone, t0.alb.a * wn.x + t1.alb.a * wn.y + t2.alb.a * wn.z);
     out.n = t0.n * wn.x + t1.n * wn.y + t2.n * wn.z;
@@ -818,7 +821,7 @@ const CC0_TOOLED_EDGE_FRAC: f32 = 0.055;
 fn cc0_scan_view(world: vec3f, px: vec3f, py: vec3f, layer: i32) -> Cc0View {
 // sf:MATERIAL_PARALLAX+
     let depth = cc0_scan_depth(layer);
-    return Cc0View(world, px, py, depth);
+    return Cc0View(world, px, py, depth, false);
 // sf:MATERIAL_PARALLAX-
     return Cc0View();
 // sf:end
@@ -1323,7 +1326,7 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
 // sf:MATERIAL_PARALLAX+
     // Preserve authoring overrides, including an explicit zero.
     if ((m.flags & (F_GLASS | F_BLEND | F_ALPHA_MASK)) == 0u) {
-        view = Cc0View(world, dpx, dpy, e3.x * (1. - smoothstep(32., 48., dist)));
+        view = Cc0View(world, dpx, dpy, e3.x * (1. - smoothstep(32., 48., dist)), false);
     }
 // sf:MATERIAL_PARALLAX-
     var pom_sh = 1.0;
@@ -1344,6 +1347,13 @@ fn cc0_surface(s: ptr<function, Surface>, m: Material, mi: u32, world: vec3<f32>
         let vt = vec3<f32>(dot(v, fr.t), dot(v, fr.b), dot(v, fr.n));
         let fade = 1.0 - smoothstep(CC0_POM_FAR * 0.6, CC0_POM_FAR, dist);
         uv = cc0_pom(uv, gx, gy, layer, vt, e3.x, inv, fade);
+    }
+// sf:end
+// sf:INTERIOR_DAYLIGHT&INTERIOR_VOLUMES&INDOOR_FINISH+
+    view.uniform_paint = mode == CC0_MODE_PAINTED && ivf_indoors;
+// sf:INTERIOR_DAYLIGHT&INTERIOR_VOLUMES&!INDOOR_FINISH+
+    if (mode == CC0_MODE_PAINTED) {
+        view.uniform_paint = iv_eval(world + .05 * n).seal_sky > .5;
     }
 // sf:end
 // sf:POURED_PATHS-
