@@ -1279,6 +1279,7 @@ pub struct Renderer {
     /// (`--subway-art`) High-res UV0 station signs & backlit ad posters (group 0 binding 41, station.rs;
     /// 38-40 are the park's 4K arrays).
     station_signs: Option<(wgpu::Texture, wgpu::TextureView)>,
+    lawn_soil: Option<one_lawn::detail::Soil>,
     gltf_maps: Option<wgpu::TextureView>,
     /// runtime switches (facade::RUN_*), read by draw.wgsl from the frame uniform.
     pub facade_flags: std::sync::atomic::AtomicU32,
@@ -1503,6 +1504,7 @@ fn make_draw_bg(
     park_pbr4k: Option<&park_pbr4k::ParkPbr4kGpu>, // the true-4K park PBR arrays (`--park-aaa-assets`, bindings 38-40)
     station_signs: Option<&wgpu::TextureView>, // the station's signs and posters (`--subway-art`, binding 41)
     gltf_maps: Option<&wgpu::TextureView>,
+    lawn_soil: Option<&one_lawn::detail::Soil>,
 ) -> wgpu::BindGroup {
     let (av, nv, mv) = (array_view(kit[0]), array_view(kit[1]), array_view(kit[2]));
     let cb = cc0.bind(); // cc0
@@ -1581,6 +1583,9 @@ fn make_draw_bg(
     }
     if let Some(view) = gltf_maps {
         entries.push(wgpu::BindGroupEntry { binding: 42, resource: wgpu::BindingResource::TextureView(view) });
+    }
+    if let Some(soil) = lawn_soil {
+        entries.push(wgpu::BindGroupEntry { binding: 43, resource: wgpu::BindingResource::TextureView(&soil.view) });
     }
     d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("draw-bg"), layout, entries: &entries })
 }
@@ -2205,6 +2210,14 @@ impl Renderer {
         if gltf_maps.is_some() {
             draw_entries.push(tex_entry(42));
         }
+        let lawn_soil = (lawn_blades::clump_sward_enabled() && one_lawn::detail::relief()).then(|| {
+            draw_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 43, visibility: fs,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            });
+            one_lawn::detail::Soil::new(d, &ctx.queue)
+        });
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("draw-bgl"), entries: &draw_entries });
         // the JS street scans' sampler (`configureSurfaceTexture`: repeat, trilinear, anisotropy 8).
         let street_sampler = d.create_sampler(&wgpu::SamplerDescriptor {
@@ -2493,8 +2506,8 @@ impl Renderer {
         });
         let yard_gpu = yards::YardGroundGpu::new(d); // the rear yards' ground (`--yard-detail`)
         let street_sem_gpu = street::StreetSemGpu::new(d); // per-vertex streetscape semantics (`--streetscape-look`)
-        let draw_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
-        let probe_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &probe_gpu.frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
+        let draw_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref(), lawn_soil.as_ref()));
+        let probe_bg = [0, 1].map(|f| make_draw_bg(d, &draw_bgl, &probe_gpu.frame_buf, &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref(), lawn_soil.as_ref()));
         // (`--npc-hero`) the hero probe, made only with it.
         let (hero_probe, hero_probe_draw_bgs) = if people_hero::hero_features().hero_probe {
             let hp = people_hero_probe::HeroProbeGpu::new(
@@ -2513,7 +2526,7 @@ impl Renderer {
             );
             let bgs = [0, 1].map(|f| {
                 std::array::from_fn(|face| {
-                    make_draw_bg(d, &draw_bgl, &hp.frame_bufs[face], &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
+                    make_draw_bg(d, &draw_bgl, &hp.frame_bufs[face], &object_buf, &material_buf, [&albedo_tex, &normal_tex, &orm_tex], &sampler, [&street_albedo, &street_nra], &street_sampler, &facade_gpu, &probe_gpu.cube_views[f], &probe_gpu.sampler, &probe_gpu.lobe_buf, &cc0_gpu, None, &sign_gpu.view, &aerial_gpu.view, &rooms_gpu.view, rooms_gpu.nrd_view(), Some(&yard_gpu.buf), street_sem_gpu.buffer(), park_margins.as_ref(), park_aerial.as_ref(), park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref(), lawn_soil.as_ref())
                 })
             });
             (Some(hp), Some(std::sync::Mutex::new(bgs)))
@@ -2529,7 +2542,7 @@ impl Renderer {
             draws: draw_bytes + (COUNTER_WORDS * 4) as u64 + occlusion_gpu.vis_buf.size(), // + per-object flags
             materials: material_buf.size(),
             groups: std::mem::size_of_val(groups.as_slice()) as u64 + hlod_map_buf.size() + hlod_state_buf.size() + hlod_flags_buf.size(), // + the far layer's per-group words
-            textures: ab + nb + mb + look_gpu.bytes + facade_gpu.bytes + probe_gpu.bytes + hero_probe_bytes + sign_gpu.bytes + aerial_gpu.bytes + rooms_gpu.bytes + field.map_or(0, |f| f.rgba.len() as u64) + hybrid_rooms.as_ref().map_or(0, |h| h.bytes) + station_signs_bytes + gltf_maps.as_ref().map_or(0, gltf_map_bytes), // shadow map, shadow lists, uniforms; ages, weather; hero probe, signs, aerial ground, room atlas, park margins, Tier A rooms & station signs
+            textures: ab + nb + mb + look_gpu.bytes + facade_gpu.bytes + probe_gpu.bytes + hero_probe_bytes + sign_gpu.bytes + aerial_gpu.bytes + rooms_gpu.bytes + field.map_or(0, |f| f.rgba.len() as u64) + hybrid_rooms.as_ref().map_or(0, |h| h.bytes) + station_signs_bytes + lawn_soil.as_ref().map_or(0, |s| s.bytes) + gltf_maps.as_ref().map_or(0, gltf_map_bytes), // shadow map, shadow lists, uniforms; ages, weather; hero probe, signs, aerial ground, room atlas, park margins, Tier A rooms & station signs
         };
         if let Some(c) = &cluster_draw {
             let s = c.stats();
@@ -2588,6 +2601,7 @@ impl Renderer {
                     None,
                     station_signs_view,
                     gltf_maps.as_ref(),
+                    lawn_soil.as_ref(),
                 )
             }))
         });
@@ -2878,6 +2892,7 @@ impl Renderer {
             park_aerial,
             park_pbr4k,
             station_signs,
+            lawn_soil,
             gltf_maps,
             facade_flags: std::sync::atomic::AtomicU32::new(facade::RUN_AGE | facade::RUN_DETAIL | facade::RUN_ATLAS2 | facade::RUN_PROBE | facade::RUN_ROOMS | facade::RUN_AGENT_HZB | facade::RUN_PROBE_DEFER), // + rooms, agent pyramid test, probe deferral
             bytes,
@@ -4264,7 +4279,7 @@ impl Renderer {
         let kit = [&self.kit_textures[0], &self.kit_textures[1], &self.kit_textures[2]];
         let station_signs_view = self.station_signs.as_ref().map(|(_, v)| v);
         let gltf_maps = &self.gltf_maps;
-        [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, objects, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, counter_clone, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()))
+        [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.frame_buf, objects, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, counter_clone, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref(), self.lawn_soil.as_ref()))
     }
 
     /// rebuild group 0 of the city pass and of the probe face pass
@@ -4281,7 +4296,7 @@ impl Renderer {
         let kit = [&self.kit_textures[0], &self.kit_textures[1], &self.kit_textures[2]];
         let station_signs_view = self.station_signs.as_ref().map(|(_, v)| v);
         let gltf_maps = &self.gltf_maps;
-        let pbg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.probe.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, None, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref()));
+        let pbg = [0, 1].map(|f| make_draw_bg(device, &self.draw_bgl, &self.probe.frame_buf, &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, None, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref(), self.lawn_soil.as_ref()));
         *self.draw_bg.lock().unwrap() = bg;
         if let (Some(bgl), Some(slot)) = (&self.blend_rt_draw_bgl, &self.blend_rt_draw_bg) {
             let brt = [0, 1].map(|f| {
@@ -4311,6 +4326,7 @@ impl Renderer {
                     None,
                     station_signs_view,
                     gltf_maps.as_ref(),
+                    self.lawn_soil.as_ref(),
                 )
             });
             *slot.lock().unwrap() = brt;
@@ -4320,7 +4336,7 @@ impl Renderer {
         if let (Some(hp), Some(hp_bgs)) = (&self.hero_probe, &self.hero_probe_draw_bgs) {
             let bgs = [0, 1].map(|f| {
                 std::array::from_fn(|face| {
-                    make_draw_bg(device, &self.draw_bgl, &hp.frame_bufs[face], &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, None, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref())
+                    make_draw_bg(device, &self.draw_bgl, &hp.frame_bufs[face], &self.object_buf, &self._material_buf, kit, &self.kit_sampler, [&st[0], &st[1]], &self.street_sampler, &self.facade, &self.probe.cube_views[f], &self.probe.sampler, &self.probe.lobe_buf, &self.cc0, None, &self.signs.view, &self.aerial.view, &self.rooms.view, self.rooms.nrd_view(), Some(&self.yards.buf), self.street_sem.buffer(), self.park_margins.as_ref(), self.park_aerial.as_ref(), self.park_pbr4k.as_ref(), station_signs_view, gltf_maps.as_ref(), self.lawn_soil.as_ref())
                 })
             });
             *hp_bgs.lock().unwrap() = bgs;

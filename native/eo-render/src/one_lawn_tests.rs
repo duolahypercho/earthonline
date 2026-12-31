@@ -552,10 +552,12 @@ fn lawn_detail_preserves_canopy_care_and_validates_the_material_shaders() {
     look::with_shader_features(play(), || {
         let draw = blades(&crate::lawn_blades::draw_wgsl());
         validate(&detail::blades(&draw));
+        validate(&detail::blade_shader(&draw,true));
         for mask in [0, crate::pbr_pipeline::BIT_HEX_TILING] {
             crate::pbr_pipeline::with_mask(mask, || {
                 let city = ground(&look::city_shader_source());
                 validate(&look::sf_select(&detail::ground(&city)));
+                validate(&look::sf_select(&detail::ground_shader(&city,true)));
             });
         }
     });

@@ -2709,6 +2709,7 @@ pub struct LawnBladesGpu {
     pages: Option<pages::GrassPages>,
     camera_late: AtomicBool,
     active: AtomicBool,
+    casts: AtomicBool,
 }
 
 // Shared with the cut-local planetary view. Binding zero is always a
@@ -3160,6 +3161,7 @@ impl LawnBladesGpu {
             vel: std::sync::OnceLock::new(),
             camera_late: AtomicBool::new(false),
             active: AtomicBool::new(false),
+            casts: AtomicBool::new(false),
         }
     }
 
@@ -3329,8 +3331,13 @@ impl LawnBladesGpu {
         };
         // (`--one-lawn`) the lawn's height and cover, as set
         let lane = if self.clump_sward && crate::one_lawn::on() { crate::one_lawn::live(cam.eye.x as f64, cam.eye.z as f64).cull_lane() } else { 0.0 };
-        // (`--one-lawn`: the blades cast into no map, so no caster needs keeping out of view)
-        let casters = self.pages.is_some() && look.sun_shadow_active() && !(self.clump_sward && crate::one_lawn::on());
+        // Only widen culling for the scoped close-up lawn when the sun pass
+        // can use the same bent blade geometry as the color pass.
+        let casts = !(self.clump_sward && crate::one_lawn::on()) ||
+            (crate::one_lawn::detail::relief() &&
+             crate::one_lawn::look_lane_at(cam.eye.x as f64, cam.eye.z as f64) >= 128.);
+        self.casts.store(casts, Ordering::Relaxed);
+        let casters = self.pages.is_some() && look.sun_shadow_active() && casts;
         let p = LbParams {
             planes: if casters {
                 pages::caster_planes(cam, look.shadow_refresh().2, 0.36)
@@ -3395,8 +3402,7 @@ impl LawnBladesGpu {
     }
 
     pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, cascade: usize, view: usize, look: &LookGpu, page: Option<usize>) {
-        // (`--one-lawn`) the canopy model holds the lawn's own shade: the blades cast into no map
-        if self.clump_sward && crate::one_lawn::on() {
+        if !self.casts.load(Ordering::Relaxed) {
             return;
         }
         if cascade == 0 && self.active.load(Ordering::Relaxed) && let Some(pages) = &self.pages {
@@ -3407,8 +3413,7 @@ impl LawnBladesGpu {
     /// (`--posed-page-cull`) Before the sun pages are drawn: each page's own
     /// tufts. False when the pages draw the whole selection.
     pub(crate) fn encode_page_cull(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, look: &LookGpu, pages: u32) -> bool {
-        // (`--one-lawn`: the blades cast into no page)
-        let casts = !(self.clump_sward && crate::one_lawn::on());
+        let casts = self.casts.load(Ordering::Relaxed);
         let Some(grass) = self.pages.as_ref().filter(|_| casts && crate::props_page_cull::on() && self.active.load(Ordering::Relaxed)) else { return false };
         let at = pages::ReachInputs { frame: &self.frame, sky: &look.sky.uniform, tufts: &self.tufts_buf, bend: &self.bend_buf, views: look.shadow_view_buffer() };
         grass.encode_page_cull(device, queue, enc, &at, pages)

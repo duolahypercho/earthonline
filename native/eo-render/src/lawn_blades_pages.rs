@@ -390,7 +390,10 @@ impl GrassPages {
         } else {
             super::draw_wgsl()
         };
-        let drawn = shape.source(src);
+        let mut drawn = shape.source(src);
+        if shape == Shape::Clump && crate::one_lawn::detail::relief() {
+            drawn = crate::one_lawn::detail::casters(&drawn);
+        }
         let module = crate::pipeline_threads::module(d, Some("grass shared pose"), &drawn);
         let reach = (shape == Shape::Clump && crate::props_page_cull::asked())
             .then(|| reach::ReachCull::new(d, &drawn, capacity as u32));
@@ -952,6 +955,11 @@ mod tests {
                         } else {
                             super::super::draw_wgsl()
                         };
+                        if shape == Shape::Clump {
+                            let lawn = crate::one_lawn::blades(&src);
+                            let close = crate::one_lawn::detail::blade_shader(&lawn, true);
+                            validate(&crate::one_lawn::detail::casters(&shape.source(close)));
+                        }
                         validate(&shape.source(src));
                     })
                 });
