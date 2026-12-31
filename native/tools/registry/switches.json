@@ -21637,6 +21637,9 @@
    "east-span-optics": [
     "east-span-lighting"
    ],
+   "edge-coverage": [
+    "stable-edges"
+   ],
    "facade-clutter": [
     "kit"
    ],
@@ -22080,6 +22083,9 @@
    ],
    "mission-stations": [
     "trains"
+   ],
+   "motion-coverage": [
+    "edge-coverage"
    ],
    "muni-lrv4": [
     "trains"
