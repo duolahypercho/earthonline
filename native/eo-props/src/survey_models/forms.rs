@@ -128,13 +128,19 @@ pub(super) struct Base {
     size: [u32; 4],
 }
 
+fn shapes_with_pack(bytes: Option<&[u8]>) -> Result<Vec<Record>> {
+    let mut shapes = load()?;
+    if let Some(bytes) = bytes {
+        super::collection::replace_primary_shapes(&mut shapes, bytes)?;
+    }
+    Ok(shapes)
+}
+
 /// The records in slot order, and each one's sizes (`None`: the slot keeps the
 /// model it has with the switch off). Each stem is set to its listed diameter.
 pub(super) fn records(botanical: bool) -> Result<(Vec<Growth>, Vec<foliage::Crown>, Vec<Option<Base>>)> {
     let kept = kept_row(botanical)?;
-    if super::collection::active() {
-        eprintln!("survey trees: --tree-forms draws its own shapes, so --street-tree-pack's trees are not used");
-    }
+    let shapes = shapes_with_pack(super::collection::active_bytes())?;
     let mut original = None;
     if let Some(row) = kept {
         let meta = manifest()?;
@@ -144,7 +150,7 @@ pub(super) fn records(botanical: bool) -> Result<(Vec<Growth>, Vec<foliage::Crow
         original = Some((trees.swap_remove(slot), crowns.swap_remove(slot)));
     }
     let (mut trees, mut crowns, mut bases) = (Vec::new(), Vec::new(), Vec::new());
-    for r in load()? {
+    for r in shapes {
         if Some(r.tree.row) == kept {
             if r.shape == 0 {
                 let (tree, crown) = original.take().ok_or_else(|| anyhow::anyhow!("Brisbane box repeated"))?;
@@ -677,6 +683,47 @@ impl Reshape {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn the_street_pack_fits_only_two_primary_shapes_and_keeps_all_survey_slots() -> Result<()> {
+        let Some(bytes) = super::super::collection::installed_street_data()? else {
+            eprintln!("optional street tree pack not installed");
+            return Ok(());
+        };
+        let original = shapes_with_pack(None)?;
+        let shapes = shapes_with_pack(Some(&bytes))?;
+        assert!(shapes_with_pack(Some(&bytes[..bytes.len()/2])).is_err());
+        let ez = EzData::get()?;
+        assert_eq!(shapes.len(), original.len());
+        let mut changed = Vec::new();
+        for (before, after) in original.iter().zip(shapes) {
+            assert_eq!((before.shape, before.size, before.tree.row, &before.tree.key),
+                (after.shape, after.size, after.tree.row, &after.tree.key));
+            if before.tree.wood == after.tree.wood {
+                assert_eq!(before.tree.leaves, after.tree.leaves);
+                continue;
+            }
+            assert_eq!(after.shape, 0);
+            changed.push(after.tree.key.clone());
+            let (tree, crown, base) = after.fitted()?;
+            let near = leaf_shapes::plain(|| tree.mesh(0, ez.bark, ez.bark, Some(&crown)))?;
+            let fit = Reshape::of(&near, base)?;
+            for (level, close, limit) in [(0, true, 60000), (0, false, 2500), (1, false, 420), (2, false, 80)] {
+                let mut mesh = tree.mesh_with_detail(level, ez.bark, ez.bark, Some(&crown), close)?;
+                fit.apply(&mut mesh);
+                assert!(mesh.triangles() <= limit && mesh.user.leaf_triangles > 0 && mesh.user.wood_triangles > 0);
+                for (pos, part) in mesh.positions.iter().zip(&mesh.part) {
+                    assert!(pos[0].hypot(pos[2]) <= WIDTH * 0.5 + 0.001 && pos[1] <= HEIGHT + 0.001,
+                        "{} level {level} close {close} outside envelope at {pos:?}", tree.key);
+                    assert!(*part == 0 || pos[1] >= fit.base - 0.001);
+                }
+                assert!(mesh.normals.iter().all(|n| (n.iter().map(|x| x * x).sum::<f32>() - 1.).abs() < 0.01));
+            }
+        }
+        changed.sort();
+        assert_eq!(changed, ["Corymbia citriodora", "Cupressus macrocarpa"]);
+        Ok(())
+    }
 
     /// The ten species of the contact sheet.
     const WANTED: [&str; 10] = [

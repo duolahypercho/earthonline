@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 from check_interior_containment import accessor, local_matrix, read_glb
+from beaver_metric_placement import clearance, fitted_assemblies
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -398,6 +399,8 @@ def cook(portable, lighting=None):
         ramps=ramps,
         lights=lights,
     )
+    info["metric_assemblies"] = fitted_assemblies(target, info, nodes)
+    info["clearance"] = clearance(info, True, fitted=True)
     path.with_suffix(".provenance.json").write_text(json.dumps(info, indent=2) + "\n")
     for field in maps:
         src = PUBLIC / field["url"].lstrip("/")

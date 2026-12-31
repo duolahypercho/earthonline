@@ -434,11 +434,9 @@ pub struct VariantAttach {
     pub report: Report,
 }
 
-/// The cook flags of the play look (`--crown-v2 --crown-bake --trunk-base --leaf-cards2
-/// --arbor2`, eo-app play.rs; `--arbor-fit` is opt-in, so off), as the cook acts on them
-/// (`CookFlags::effective`).
+/// The effective cook flags for a fresh High play launch, including the measured fit.
 pub fn play_look_flags() -> CookFlags {
-    CookFlags { crown_v2: true, crown_bake: true, trunk_base: true, cards_v2: true, arbor2: true, arbor_fit: false }.effective()
+    CookFlags { crown_v2: true, crown_bake: true, trunk_base: true, cards_v2: true, arbor2: true, arbor_fit: true }.effective()
 }
 
 /// Every grown (`--arbor2`) variant's near level at the play look's cook flags, measured (on

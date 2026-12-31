@@ -257,9 +257,9 @@ pub struct Props2Args {
     pub fig_visible_normals: bool,
     /// Replace the paired fig's ordinary ray proxy after a complete pose.
     pub fig_trace: bool,
-    /// `--tree-walk-room` (opt-in in every mode, the play look's included, until its play-look
-    /// captures and bench are taken; `--no-tree-walk-room` and `--no-street-trees` keep every
-    /// seat's through route inside the band): a list tree on a walk narrower than SF's minimum
+    /// High and Hyper play enable `--tree-walk-room`. Both `--no-tree-walk-room` and
+    /// `--no-street-trees` keep the through route inside the band. With room enabled,
+    /// a list tree on a walk narrower than SF's minimum
     /// sidewalk for a street tree (2.286 m) takes its through route on the footway the street
     /// draws behind the band, to the first building footprint (eo-props
     /// `furniture::set_tree_walk_room`); the Valencia Street row the survey parking narrows is placed.
@@ -279,8 +279,8 @@ pub struct Props2Args {
     /// and its tips closed (`mesh.rs` `wood2`); a surveyed tree takes a variant of its own recorded
     /// diameter's size class (`arbor::assign_variants_sized`). Off: the arbor trees as before.
     pub arbor2: bool,
-    /// `--arbor-fit` (off by default and in the play look until captures and a blind review; with
-    /// `--arbor --arbor2`; `--no-arbor-fit`): each arbor taxon's grown variants planned from the
+    /// High and Hyper play enable `--arbor-fit` with `--arbor --arbor2`. The
+    /// fitted variants for each arbor taxon are planned from the
     /// inventory's trees of their size class (eo-props `data/arbor-fit-plan.json`,
     /// `arbor::grow2::plan_fit`), each placed arbor tree drawn by a variant of its own size class
     /// grown to about the height it draws at, stretched at most `eo_props::arbor::fit::FIT_RANGE`
@@ -572,6 +572,10 @@ impl Props2Args {
         self.eztree && self.photoreal_trees && self.natural_leaves && self.leaf_geometry
     }
 
+    pub fn boat_motion(&self) -> bool {
+        self.boats && self.features & eo_render::props::F_AFLOAT != 0
+    }
+
     /// One command-line flag; false when it is not a props2 flag.
     pub fn parse_flag(&mut self, s: &str) -> bool {
         match s {
@@ -580,6 +584,10 @@ impl Props2Args {
             }
             "--signals" => self.set_signals(true),
             "--no-signals" => self.set_signals(false),
+            "--boats" => self.boats = true,
+            "--no-boats" => self.boats = false,
+            "--boat-motion" => self.features |= eo_render::props::F_AFLOAT,
+            "--no-boat-motion" => self.features &= !eo_render::props::F_AFLOAT,
             "--signal-light" => self.signal_light = true,
             "--no-signal-light" => self.signal_light = false,
             "--pole-lamps" => self.pole_lamps = true,
@@ -1378,6 +1386,8 @@ enum Slot {
 
 #[derive(Clone, Debug, Default)]
 pub struct PropsStats {
+    fleet: crate::boats::FleetModels,
+    pub(crate) plant_models: vegetation::observed::Models,
     pub tiles_planned: usize,
     pub plan_ms_total: f64,
     pub plan_ms_max: f64,
@@ -1476,7 +1486,7 @@ pub struct PropsRuntime {
     planet_plants: Option<OnDemand<eo_render::planet::PlantLibrary>>,
     rx: Option<Receiver<Result<Loaded, String>>>,
     #[allow(clippy::type_complexity)]
-    gpu_rx: Option<Receiver<Result<(eo_render::props::PropsGpu, Arc<PropsWorld>, Arc<eo_sim::native::NativeSource>, LibFacts), String>>>,
+    gpu_rx: Option<Receiver<Result<(eo_render::props::PropsGpu, Arc<PropsWorld>, Arc<eo_sim::native::NativeSource>, LibFacts, vegetation::observed::Models), String>>>,
     p2: Props2Args,
     fig_bricks: bool,
     wire_alloc: eo_render::kit::RangeAlloc,
@@ -1798,7 +1808,7 @@ impl PropsRuntime {
             eprintln!("fig assembly skipped, requires street props (check --no-props and --no-streets)");
         }
         if let (Some(f), Some(w)) = (&world.fleet, &world.water) {
-            if args.props2.boats && args.props2.features & eo_render::props::F_AFLOAT != 0 {
+            if args.props2.boat_motion() {
                 let models = world.fleet_bodies.iter().map(|&b| lib2::BOAT_BASE + b as u32).collect();
                 let dry_hulls = args.look.water_features & eo_render::water::FEAT_HULLS != 0;
                 rt.boat_motion = Some(crate::boats::BoatMotion::new(f.clone(), models, w.clone(), world.paths.repo_root.clone(), dry_hulls));
@@ -2579,6 +2589,7 @@ impl PropsRuntime {
                         });
                         let (tx, rx) = std::sync::mpsc::channel();
                         let Loaded { world, mut lib, source, mut facts, wire_look, boats, fences, ti } = l;
+                        self.stats.fleet = crate::boats::FleetModels::read(&lib.models);
                         let prop_options = self.p2;
                         let fig_bricks = self.fig_bricks;
                         self.ti = ti;
@@ -2621,7 +2632,7 @@ impl PropsRuntime {
                                     g.set_wire_look(wire_look);
                                     g.set_features(features);
                                     g.set_grade_model(grade);
-                                    (g, world, source, facts)
+                                    (g, world, source, facts, vegetation::observed::models(&lib))
                                 }));
                                 if let Some((send, layout)) = picture_bake {
                                     use eo_render::tree_impostors::plant_pictures as pp;
@@ -2658,8 +2669,9 @@ impl PropsRuntime {
             if let Some(r) = Self::load_result(rx, "eo-props-gpu") {
                 self.gpu_rx = None;
                 match r {
-                    Ok((g, world, source, facts)) => {
+                    Ok((g, world, source, facts, plant_models)) => {
                         renderer.attach_props_gpu(g);
+                        self.stats.plant_models = plant_models;
                         if let Some(s) = world.clear_structures() {
                             // A tunnel can be visible down the bore beneath the terrain.
                             for lamp in s.all_tunnel_lights() {
@@ -2773,12 +2785,10 @@ impl PropsRuntime {
             }
         }
         if self.boat_block.1 > 0 {
-            if let Some(bm) = self.boat_motion.as_mut() {
-                // The initial staged copy must precede writes of changed poses.
-                self.boat_block_ready = self.boat_block_ready || !uploads.pending_tag(TAG_PROPS | TAG_BOATS);
-                if self.boat_block_ready {
-                    bm.update(ctx, renderer, self.boat_block, eye);
-                }
+            // The initial copy precedes both inventory reports and pose updates.
+            self.boat_block_ready = self.boat_block_ready || !uploads.pending_tag(TAG_PROPS | TAG_BOATS);
+            if self.boat_block_ready && let Some(bm) = self.boat_motion.as_mut() {
+                bm.update(ctx, renderer, self.boat_block, eye);
             }
         }
         self.pump_placed(ctx, renderer);
@@ -3550,6 +3560,17 @@ impl PropsRuntime {
         self.parked = out;
         self.stats.parked_submitted = self.parked.len();
         &self.parked
+    }
+
+    pub(crate) fn boat_inventory(&self) -> crate::boats::Inventory {
+        let poses = self.boat_motion.as_ref().map_or(&[][..], |boats| boats.poses());
+        self.stats.fleet.inventory(self.boat_block_ready, self.rt_boats.iter().map(|b| b.model), poses)
+    }
+
+    /// Use the same slots as the live survey. A requested tile has no evidence yet.
+    pub(crate) fn has_resident_tile(&self) -> bool {
+        self.slots.values().chain(self.rings.iter().flat_map(|r| r.slots.values()))
+            .any(|slot| matches!(slot, Slot::Resident { .. }))
     }
 
     pub fn resident_counts(&self) -> HashMap<String, usize> {
@@ -4343,7 +4364,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
         HashMap::new()
     };
     for (pi, p) in props.iter().enumerate() {
-        // the walk's kinds (hydrants ... signal cabinets) are `--no-furniture`'s.
+        // The furniture pass owns the sidewalk props from hydrants through signal cabinets.
         if (p.model as u32) >= Model::Hydrant as u32 && p.model != Model::TreeBasin && !p2.furniture {
             continue;
         }
@@ -4548,7 +4569,7 @@ fn cook(world: &PropsWorld, source: &eo_sim::native::NativeSource, junctions: &M
     // the district lights' luminaires (kept for the night lighting), and a
     // tunnel bore's lamps (`--tunnels`, eo-props `PropsWorld::tunnel_lights`;
     // none otherwise): lit round the clock in the tunnel lamps' colour
-    // (eo-render structures.rs `TUNNEL_LAMP_FLAG`), kept with `--no-furniture` too.
+    // (eo-render structures.rs `TUNNEL_LAMP_FLAG`), kept when the furniture pass is off.
     let bore = world.clear_structures().map(|s| s.tunnel_lights(key)).unwrap_or_default();
     // (`--luminaires`) a district light's post (its yaw and scale) by its foot, for its sockets.
     let posts: Vec<&eo_props::Prop> = if facts.sockets.is_empty() { vec![] } else { props.iter().filter(|p| matches!(p.model, Model::LampCobra | Model::LampBanner | Model::LampHistoric | Model::LampEmbarcadero)).collect() };
@@ -4803,6 +4824,7 @@ impl PropsRuntime {
             "plan_ms_max": s.plan_ms_max,
             "resident_tiles": self.slots.values().filter(|x| matches!(x, Slot::Resident { .. })).count(),
             "resident_by_model": self.resident_counts(),
+            "plant_models": s.plant_models,
             "instance_slots_peak": s.peak_slots,
             "lamp_channels": s.lamp_channels,
             "parked_cars_submitted": s.parked_submitted,
@@ -5590,7 +5612,7 @@ mod tests {
         }
     }
 
-    /// (`--arbor-fit`) off by default and parsed both ways (`--no-props2` keeps it); with it a
+    /// With `--arbor-fit` (enabled by measured High and Hyper play) a
     /// tagged tree keeps its tagged variant (the walk picked it by the drawn height, the same at
     /// every level and far), stretched from the height the variant stands for
     /// (`fit::planned_heights`) and held inside `FIT_RANGE` on every axis, and the falling leaves

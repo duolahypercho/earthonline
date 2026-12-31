@@ -54,7 +54,11 @@ pub const PITCH_LIMIT: f64 = 1.5;
 
 /// Whether fly mode exists in this run (`--no-fly-mode`: none of it).
 pub fn enabled() -> bool {
-    !std::env::args().any(|a| a == "--no-fly-mode")
+    enabled_in(std::env::args())
+}
+
+pub(crate) fn enabled_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    !args.into_iter().any(|a| a.as_ref() == "--no-fly-mode")
 }
 
 pub struct FlyMode {
@@ -276,7 +280,11 @@ pub fn walkable_road(r: &eo_data::Road) -> bool {
 
 /// Whether the pause map teleports in this run (`--no-map-teleport`: the map as before).
 pub fn map_teleport_enabled() -> bool {
-    !std::env::args().any(|a| a == "--no-map-teleport")
+    map_teleport_in(std::env::args())
+}
+
+pub(crate) fn map_teleport_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    !args.into_iter().any(|a| a.as_ref() == "--no-map-teleport")
 }
 
 #[cfg(test)]

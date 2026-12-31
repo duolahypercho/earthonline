@@ -1,4 +1,4 @@
-//! (`--arbor-fit`, with `--arbor2`; off by default, `--arbor-fit` turns it on) Each placed arbor
+//! High and Hyper play use `--arbor-fit` with `--arbor2`. Each placed arbor
 //! tree drawn by a grown variant of its own size class planned at the sizes of the trees it stands
 //! for, stretched at most the lane brief's window (`FIT_RANGE`; the vegetation plan's section 4.7
 //! asks for about 10 %, `PLAN_STRETCH`), at true leaf size.

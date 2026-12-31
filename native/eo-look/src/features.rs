@@ -173,7 +173,7 @@ pub fn spectral_air() -> bool {
 /// The colour and camera track's switch names (the roll-up first, then the
 /// kill switches); eo-app accepts them. `--no-gg3` (every round-3 track's
 /// roll-up) turns the colour track off too.
-pub const GG3_SWITCHES: &[&str] = &["--no-gg3-colour", "--no-sun-spectrum2", "--no-sky-calibration", "--no-camera-style", "--no-meter-highlights", "--no-haze-visibility"];
+pub const GG3_SWITCHES: &[&str] = &["--no-gg3-colour", "--no-sun-spectrum2", "--no-meter-highlights"];
 
 /// Which of the colour and camera track's features are on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -94,7 +94,7 @@ impl Session {
         }
         let w = self.walk.as_ref().unwrap();
         match cmd {
-            Command::Status { actor } if actor == &w.owner => Ok(()),
+            Command::Status { actor, .. } if actor == &w.owner => Ok(()),
             Command::Memory {}
             | Command::Logs { .. }
             | Command::Events { .. }

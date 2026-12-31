@@ -96,6 +96,12 @@ impl Lamp {
         self.new_centre
     }
 
+    pub(super) fn place(&mut self, entry: &super::portal::Placement<'_>) {
+        let installed = |p: [f32; 3]| entry.point(p.map(f64::from)).map(|x| x as f32);
+        self.new_centre = installed(self.new_centre);
+        self.old_centre = installed(self.old_centre);
+    }
+
     pub(super) fn camera(&self, house: &House) -> (Vec3, f32) {
         let [x, y, z] = self.new_centre;
         (

@@ -39,20 +39,16 @@ pub const MAP_W: u32 = 256;
 /// No map for this agent (agents_rt_common.wgsl `AG_RT_NONE`).
 pub const NONE: u32 = u32::MAX;
 
-pub const IN_VIEW_SWITCHES: [&str; 2] = ["--car-rt-maps-in-view", "--no-car-rt-maps-in-view"];
-
 fn in_view_only() -> bool {
     static LAUNCHED: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {
-        crate::facade::given_switch(crate::rt_gi::process_args(), "--car-rt-maps-in-view", "--no-car-rt-maps-in-view")
+        crate::agents::car_maps_in_view_in(crate::rt_gi::process_args())
     });
     crate::lab::toggle_bool("car_rt_maps_in_view", LAUNCHED.unwrap_or_else(crate::rt_reflect::mirror::active))
 }
 
-pub const SEALED_SWITCHES: [&str; 2] = ["--car-rt-maps-sealed", "--no-car-rt-maps-sealed"];
-
 fn sealed_only() -> bool {
     static LAUNCHED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-        crate::facade::given_switch(crate::rt_gi::process_args(), "--car-rt-maps-sealed", "--no-car-rt-maps-sealed").unwrap_or(false)
+        crate::agents::car_maps_sealed_in(crate::rt_gi::process_args())
     });
     crate::lab::toggle_bool("car_rt_maps_sealed", *LAUNCHED)
 }

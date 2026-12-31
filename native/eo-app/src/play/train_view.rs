@@ -130,6 +130,8 @@ mod tests {
         assert!(parse(&["--play", "--no-realtime-gi", "--ride-train", "BART"]));
         assert!(parse(&["--play", "--ride-train", "BART"]));
         assert!(!parse(&["--play", "--no-rail-lighting", "--ride-train", "T"]));
+        assert!(!parse(&["--play", "--rail-lighting", "--no-train-platform-light", "--ride-train", "T"]));
+        assert!(parse(&["--play", "--no-train-platform-light", "--rail-lighting", "--ride-train", "T"]));
         assert!(parse(&["--play", "--no-rail-lighting", "--rail-lighting", "--no-rail-riders"]));
         // `--unified-gi` enables rail/platform lighting & hybrid reflections unless killed.
         let ugi = super::super::parse(&["--play", "--unified-gi"].map(str::to_owned)).unwrap().0.look;
@@ -190,6 +192,22 @@ mod tests {
         }
         assert!(parse(&["--play", "--ride-train", "X"]).is_err());
         assert!(parse(&["--play", "--ride-train"]).is_err());
+    }
+
+    #[test]
+    fn cancelling_a_train_start_restores_the_normal_spawn_without_removing_service() {
+        let raw = |args: &[&str]| args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut cancelled = raw(&["--play", "--ride-train", "BART", "--no-ride-train"]);
+        let (app, opts) = super::super::parse(&cancelled).unwrap();
+        assert!(opts.ride_train.is_none());
+        assert!(app.agents);
+        let values = crate::switch_census::activation::values(&app, &cancelled);
+        assert!(values["trains"] && values["subway"]);
+        let preset = super::super::startup_args(cancelled.clone(), || true);
+        assert!(preset.windows(2).any(|p| p == ["--vehicle", "local-coupe"]));
+        cancelled.extend(raw(&["--ride-train", "N"]));
+        assert_eq!(super::super::parse(&cancelled).unwrap().1.ride_train, Some(line("N").unwrap()));
+        assert_eq!(super::super::startup_args(cancelled.clone(), || true), cancelled);
     }
 
     #[test]

@@ -159,6 +159,12 @@ fn opaque_candidate(o: &scene::GpuObject, rows: &[eo_render::authored::GpuMateri
         && cluster_geometry::submission::opaque_material(rows, o.material as usize).unwrap_or(false)
 }
 
+/// Cluster occlusion alone can require the same cooked geometry as a request
+/// for clustered draws. Multiplying a scene still disables both paths.
+pub(crate) fn cook_requested(args: &Args, hzb: bool) -> bool {
+    args.multiply == 1 && (args.geometry != Geometry::Ordinary || hzb)
+}
+
 pub(crate) fn prepare(
     world: &World,
     args: &Args,
@@ -176,7 +182,7 @@ pub(crate) fn prepare(
     if nanite_lod && !nanite_pages {
         eprintln!("startup: --nanite-lod requires --nanite-pages");
     }
-    if args.multiply != 1 || (args.geometry == Geometry::Ordinary && !hzb) {
+    if !cook_requested(args, hzb) {
         if nanite_pages {
             eprintln!("startup: --nanite-pages skipped, shared static geometry unavailable");
         }

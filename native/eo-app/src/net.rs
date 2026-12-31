@@ -152,6 +152,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         if let Some(on) = crate::last_switch_in(&raw, "foliage-light") {
             eo_landmarks::features::set_palm_detail(on);
         }
+        crate::configure_tree_volume(&args);
         crate::props::ground_plants::apply(&args);
         eo_render::optics_pbr::set_from_args(&raw);
         eo_render::pbr_pipeline::set_from_args(&raw);
@@ -161,11 +162,7 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
         eo_street::options::set_real_switchbacks_from_args(&raw);
         args.lighting_launch.apply_auxiliary(&raw, &args.look);
         eo_render::rt_match::set_from_args(&raw); // (`--rt-scene-match`) before the traced scene or the agents
-        if o.mode == Mode2::Window {
-            let [car_damage, folds] = cars_fold(&raw);
-            eo_player::damage::set_car_damage(car_damage);
-            eo_player::vehicle::settings::set_crash_crumple(folds);
-        }
+        apply_window_damage(&raw, o.mode);
         Ok((args, o))
     }).and_then(|(mut args, o)| match o.mode {
         Mode2::Window => {
@@ -183,6 +180,8 @@ pub fn intercept(process_start: Instant) -> Option<Result<()>> {
 fn base_args() -> Args {
     Args {
         lighting_launch: Default::default(),
+        realtime_gi: false,
+        unified_gi: false,
         game: Default::default(),
         interior_lighting: true,
         house_finishes: false,
@@ -315,6 +314,7 @@ fn base_args() -> Args {
         fleet_v5: false,
         sf_city_bus: false,
         walk_in_vehicles: false,
+        transit: Default::default(),
         lounge_motions: true, // `--no-lounge` turns off
         props: true,
         props2: Default::default(),
@@ -335,7 +335,7 @@ fn base_args() -> Args {
         npc: crate::quality::NpcLifeOptions::OFF, // the server runs the simulation: no residents online
         pigeons: false,
         crows: false,
-        animal_sounds: true,
+        animal_sounds: false,
         metahuman_actor: None,
         metahuman_fit: None,
         metahuman_crowd: None,
@@ -365,8 +365,38 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
     parse(&["--connect".to_string(), "local".to_string(), name.to_string()]).map(|_| ())
 }
 
-pub(crate) fn census_start(raw: &[String]) -> Result<Args> {
-    parse(raw).map(|(args, _)| args)
+pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census::activation::Choices)> {
+    let (args, opts) = parse(raw)?;
+    apply_window_damage(raw, opts.mode);
+    let at_station = opts.spawn.is_none() && opts.subway_spawn;
+    let launch = [
+        ("connect", true),
+        ("hud", opts.hud),
+        ("spawn-subway", at_station),
+        ("net-bench", opts.mode == Mode2::Bench),
+        ("net-capture", opts.mode == Mode2::Capture),
+        ("shared-sky", opts.presence.shared_sky),
+        ("remote-bodies", opts.presence.bodies),
+        ("name-tags", opts.presence.tags),
+    ];
+    let switches = launch.into_iter().map(|(name, on)| (name.to_owned(), on)).collect();
+    let link = opts.cond.send;
+    let choices = crate::switch_census::activation::Choices::new(&args, raw, switches, &[
+        ("frames", serde_json::json!(opts.frames)),
+        ("seconds", serde_json::json!(opts.seconds)),
+        ("bots", serde_json::json!(opts.bots)),
+        ("day-rate", serde_json::json!(opts.day_rate)),
+        ("net-sim", serde_json::json!([link.latency_ms * 2.0, link.jitter_ms, link.loss * 100.0])),
+    ]);
+    Ok((args, choices))
+}
+
+fn apply_window_damage(raw: &[String], mode: Mode2) {
+    if mode == Mode2::Window {
+        let [car_damage, folds] = cars_fold(raw);
+        eo_player::damage::set_car_damage(car_damage);
+        eo_player::vehicle::settings::set_crash_crumple(folds);
+    }
 }
 
 fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
@@ -415,6 +445,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--parked-knock" | "--no-parked-knock" => crate::agents::parked::set_parked_knock(s == "--parked-knock"),
             "--parked-occupants" | "--no-parked-occupants" => crate::agents::parked::set_parked_occupants(s == "--parked-occupants"),
             "--npc-life" | "--no-npc-life" | "--npc-dogs" | "--no-npc-dogs" | "--dog-physics" | "--no-dog-physics" => {}
+            "--yard-detail" | "--no-yard-detail" => {} // The common roof and yard setup runs before connecting.
             // (`--pigeons`, `--crows`) accepted, no effect online: the server runs the simulation, and it has no flocks yet.
             "--pigeons" | "--no-pigeons" | "--crows" | "--no-crows" | "--animal-sounds" | "--no-animal-sounds" => {}
             // (`--npc-interact`) accepted, no effect online: the server's cars and walkers are not the player's to take.
@@ -498,6 +529,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
                 eo_landmarks::features::set_market_corridor_look(on);
                 eo_render::street_pbr::set_market_corridor_look(on);
             }
+            s if s == eo_landmarks::features::PLAZA_SURVEYS_SWITCH => {}
             "--photo-tonemap" => a.look.photo_tonemap = true,
             "--no-photo-tonemap" => a.look.photo_tonemap = false,
             "--hyper-tonemap" => a.look.hyper_tonemap = true,
@@ -509,11 +541,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-shade-exposure" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_SHADE_EXPOSURE,
             "--daylight-shoulder" => a.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
             "--no-daylight-shoulder" => a.look.sky.cam_bits &= !eo_render::cine_post::CAM_BIT_DAYLIGHT_SHOULDER,
-            "--cine-camera" | "--no-cine-camera" => {
-                let on = s == "--cine-camera";
-                a.look.sky.cine_camera = on;
-                a.look.sky.cam_bits = eo_render::cine_post::camera_preset_bits(a.look.sky.cam_bits, on);
-            }
+            "--cine-camera" | "--no-cine-camera" => a.set_cine_camera(s == "--cine-camera"),
             "--anamorphic" | "--no-anamorphic" => a.look.anamorphic = s == "--anamorphic",
             "--cinematic-reflections" | "--no-cinematic-reflections" => a.look.cinematic_reflections = s == "--cinematic-reflections",
             "--lawn-mix" | "--no-lawn-mix" => {}
@@ -562,6 +590,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--liquid-micro" | "--no-liquid-micro" => a.look.liquid_micro = s == "--liquid-micro",
             "--citywide-lakes" => a.citywide_lakes = true,
             "--no-citywide-lakes" => a.citywide_lakes = false,
+            s if crate::environment_options::water_surface(s, &mut a.look.water_features, true) => {}
             "--water-ppr" => a.look.water_features |= eo_render::water::FEAT_PPR,
             "--no-water-ppr" => a.look.water_features &= !eo_render::water::FEAT_PPR,
             "--aerial-ocean" => a.look.water_features |= eo_render::water::FEAT_AERIAL_OCEAN,
@@ -628,14 +657,15 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-kit" => a.kit = false,
             "--no-models" => a.models = false,
             "--no-props" => a.props = false,
-            "--signals" | "--no-signals" => {
-                let on = s == "--signals";
-                a.props2.set_signals(on);
-                a.look.sky.signal_spill = on;
-            }
+            "--floating-docks" | "--no-floating-docks" => a.floating_docks = s == "--floating-docks",
+            "--signals" | "--no-signals" => a.set_signals(s == "--signals"),
             "--street-trees" | "--no-street-trees"
             | "--tree-tone" | "--no-tree-tone"
-            | "--palm-leaf-albedo" | "--no-palm-leaf-albedo" => {
+            | "--palm-leaf-albedo" | "--no-palm-leaf-albedo"
+            | "--prop-room-light" | "--no-prop-room-light"
+            | "--tree-shadow-detail" | "--no-tree-shadow-detail"
+            | "--tree-volume" | "--no-tree-volume"
+            | "--boats" | "--no-boats" | "--boat-motion" | "--no-boat-motion" => {
                 a.props2.parse_flag(s);
             }
             // the furniture walk's poster hoardings (eo-props `furniture::set_poster_hoardings`).
@@ -655,6 +685,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--wire-junctions" | "--no-wire-junctions" | "--wire-gauge" | "--no-wire-gauge" => {
                 a.props2.parse_flag(s);
             }
+            // The client cooks the tree models when its world loads.
+            "--arbor" | "--no-arbor" | "--arbor2" | "--no-arbor2" | "--arbor-fit" | "--no-arbor-fit" => {
+                a.props2.parse_flag(s);
+            }
             // the street trees' species table and size corrections, (`--inventory-trees`) the
             // inventory's trees the exported list lacks and (`--tree-walk-room`) a list tree's
             // through route over the drawn footway (render-only: the server needs none).
@@ -672,8 +706,9 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--studio-cars" | "--no-studio-cars" => a.studio_cars = s == "--studio-cars",
             "--fleet-v5" | "--no-fleet-v5" => a.fleet_v5 = s == "--fleet-v5", // the next road cars (off by default)
             "--sf-city-bus" | "--no-sf-city-bus" => a.sf_city_bus = crate::sf_city_bus(s)?, // the new city bus (off by default)
-            "--bus-livery" => eo_agents::bus_livery::set_chosen(Some(eo_agents::bus_livery::Choice::named(&val()?)?)), // its paint schemes (main.rs)
-            "--no-bus-livery" => eo_agents::bus_livery::set_chosen(None),
+            s if a.transit.parse(s, &mut val)? => {}
+            "--street-pbr" | "--no-street-pbr" => a.look.street_pbr = s == "--street-pbr",
+            s if crate::models::street_detail_switch(s) => {}
             "--lounge" | "--no-lounge" => a.lounge_motions = s == "--lounge", // ground-lounging loops & controls (on by default)
             "--no-thread-priority" => a.perf.thread_priority = false,
             "--no-submit-pacing" => a.perf.submit_pacing = false,
@@ -684,7 +719,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
                 val()?;
             }
             "--low-camera" | "--default-camera" => {}
-            s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
+            s if crate::environment_options::visual(s) => {}
             "--no-external" => {} // main's `external_flag`
             eo_landmarks::palace::SWITCH | eo_landmarks::palace::CACHE_SWITCH | eo_landmarks::palace::CINEMATIC | eo_landmarks::palace::NO_CINEMATIC
             | eo_landmarks::palace::GARDEN | eo_landmarks::palace::NO_GARDEN
@@ -705,7 +740,10 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             "--no-russian-hill-detail" | "--no-russian-hill-detail-cache" => {} // Russian Hill steep streetscape detail
             "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // Filbert Street Steps 1:1
             "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life
+            s if crate::agents::launch::VISUAL.contains(&s) => {}
+            "--people-capsules" | "--no-people-capsules" => {}
             s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
+            "--no-sky" | "--no-cc0" | "--no-farshore" => {} // shared look and terrain readers
             "--cc0-4k" | "--no-cc0-4k" | "--rough-mips" | "--no-rough-mips" => {} // main's `cc0_res_flags`
             s if eo_render::pbr_pipeline::SWITCHES.contains(&s) => {} // read by its crate (Priorities 2-8)
             s if s == eo_render::pbr_pipeline::TEXTURE_POOL_MB_SWITCH => { val()?; }
@@ -745,6 +783,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
             s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
             s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
+            s if crate::site_options::art_switch(s) => {}
+            s if crate::flags::renderer_override(s, &mut a.look) => {}
             s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
             s if eo_render::surface_wear::accepts(s) => {} // read by eo-render (surface_wear.rs)
             s if crate::agents::life_switch(s) => {} // `--people-loose`, `--car-street-mix` (agents.rs)
@@ -820,6 +860,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
             s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
             s if eo_render::natural_sky::accepts(s) => {} // read by eo-render (natural_sky.rs)
+            s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by PlantDetail
             s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
             s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
             s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)
@@ -888,6 +929,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             s if eo_render::people_hero::station_lamps::accepts(s) => {} // read by eo-render (people_hero/station_lamps.rs)
             s if eo_render::people_hero::bounce_light::accepts(s) => {} // read by eo-render (people_hero/bounce_light.rs)
             s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
+            s if crate::SURFACE_OVERRIDES.contains(&s) => {}
             s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
             s if eo_render::pipeline_threads::loop_switch(s) => {}
             s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
@@ -912,6 +954,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             | "--grove-ovate" | "--no-grove-ovate"
             | "--nanite-city" | "--no-nanite-city" => {}
             "--light-field" | "--no-light-field" => {} // render-only (quality.rs `apply_light_field`)
+            "--one-lawn" | "--no-one-lawn" => {}
+            "--rt-contact" | "--no-rt-contact" => a.look.rt_contact = s == "--rt-contact",
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
             "--civic-entrance" | "--no-civic-entrance"
             | "--coit-openings" | "--no-coit-openings"
@@ -979,6 +1023,8 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
         human_proportions: a.npc.human_proportions,
         live_motion: detail && a.npc.live_motion,
         realism: detail && a.npc.realism,
+        carry_grip: detail && a.npc.carry_grip,
+        no_dogs: crate::last_switch_in(raw, "npc-dogs") == Some(false),
         ..NpcLifeOptions::from_mask(render)
     };
     crate::play::daily_life_options(raw, &mut a);
@@ -1001,8 +1047,11 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
     {
         a.studio_cars = true;
     }
-    crate::bus_livery_needs(raw, &mut a);
+    crate::bus_livery_needs(&mut a);
+    crate::quality::apply_dynamic_lighting(raw, &mut a);
+    crate::quality::apply_light_field(raw, &mut a);
     crate::flags::resolve_cli(raw, &mut a.look);
+    crate::agents::launch::apply(&mut a, raw, false, crate::last_switch_in(raw, "people-capsules").unwrap_or(false));
     a.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut a.look);
     o.weather_physics = a.look.sky.weather_fx;
     crate::drive_switches::launch(raw);
@@ -1047,7 +1096,7 @@ struct LocalServer {
 impl NetOpts {
     fn server_sky(&self, hour: f64, day_rate: f64, weather: u8) -> eo_server::ServerConfig {
         eo_server::ServerConfig { hour, day_rate, weather, weather_seed: self.weather_seed,
-            traffic_contact: crate::last_switch("traffic-contact").unwrap_or(false),
+            traffic_contact: eo_server::TrafficOptions::process().contact,
             resident_origins: true,
             car_damage: eo_player::damage::car_damage(),
             crash_crumple: eo_player::vehicle::settings::of(eo_player::vehicle::settings::Car::Sedan).crash_crumple,
@@ -3581,6 +3630,25 @@ mod resident_tests;
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn connected_capture_options_keep_the_session_and_selected_shots() {
+        crate::switch_census::isolated_test("net::tests::connected_capture_options_keep_the_session_and_selected_shots", || {
+            let line = "--connect local --net-shots route.json --name TestDriver --shots-only platform,stairs --pair-before baseline --day-rate 1.5 --bots 2 --net-sim 80,20,2"
+                .split_whitespace().map(String::from).collect::<Vec<_>>();
+            let (_, opts) = parse(&line).unwrap();
+            assert!(matches!(opts.mode, super::Mode2::Shots));
+            assert_eq!(opts.connect, "local");
+            assert_eq!(opts.name, "TestDriver");
+            assert_eq!(opts.shots.as_deref(), Some(std::path::Path::new("route.json")));
+            assert_eq!(opts.pair_before.as_deref(), Some(std::path::Path::new("baseline")));
+            assert_eq!(opts.only.as_deref(), Some("platform,stairs"));
+            assert_eq!((opts.day_rate, opts.bots), (1.5, 2));
+            for link in [opts.cond.send, opts.cond.recv] {
+                assert_eq!((link.latency_ms, link.jitter_ms, link.loss), (40.0, 20.0, 0.02));
+            }
+        });
+    }
 
     fn generated_library(first_model: u32) -> eo_agents::library::Library {
         use eo_agents::wardrobe::Generator;

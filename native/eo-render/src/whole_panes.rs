@@ -21,7 +21,7 @@
 /// The switch, and the form that takes it out again.
 pub const SWITCHES: [&str; 2] = ["--whole-panes", "--no-whole-panes"];
 
-fn asked(args: &[String]) -> bool {
+pub fn asked(args: &[String]) -> bool {
     let last = |names: [&str; 2]| args.iter().rev().find(|a| names.contains(&a.as_str())).map(|a| a == names[0]);
     last(SWITCHES).or_else(|| last(crate::window_joinery::SWITCHES)).unwrap_or(false)
 }

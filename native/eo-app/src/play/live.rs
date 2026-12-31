@@ -39,6 +39,8 @@ use std::time::{Instant, SystemTime};
 enum Command {
     Status {
         actor: String,
+        #[serde(default)]
+        include_features: bool,
     },
     Assets {
         actor: String,
@@ -213,6 +215,7 @@ pub(super) struct Session {
     seen: VecDeque<(String, String, String, Value)>,
     started: Option<Instant>,
     test_seconds: Option<u64>,
+    test_agents_from: Option<Instant>,
     /// (`EO_LIVE_RESUME`, opt-in) on-foot pose saved by the previous live process.
     resume: Option<ResumePose>,
 }
@@ -354,6 +357,26 @@ impl Session {
             .is_some_and(|(t, seconds)| t.elapsed().as_secs() >= seconds)
     }
 
+    // A private release run needs a presented agent feed. A window, a disabled
+    // feed or a terminal loader error must never turn an ordinary live session
+    // into a waiting worker. Use the existing driver startup limit.
+    fn test_ready(ready: bool, failed: bool, elapsed: u64) -> Result<bool> {
+        ensure!(!failed, "agent startup failed");
+        ensure!(ready || elapsed < 1800, "agent startup timed out");
+        Ok(ready)
+    }
+
+    // A moving view need never settle completely. A settled view can also
+    // legitimately have no tiles, including when props are disabled.
+    fn test_props_ready(resident: bool, settled: bool, errors: &[String], elapsed: u64) -> Result<bool> {
+        if let Some(error) = errors.first() {
+            bail!("prop startup failed: {error}");
+        }
+        let ready = resident || settled;
+        ensure!(ready || elapsed < 1800, "prop startup timed out");
+        Ok(ready)
+    }
+
     pub(super) fn from_env(allow_reload: bool) -> Result<Option<Self>> {
         let enabled = match std::env::var("EO_LIVE").as_deref() {
             Err(std::env::VarError::NotPresent) | Ok("off") => return Ok(None),
@@ -408,6 +431,8 @@ impl Session {
             roofs: editor::Roofs::default(),
             seen: VecDeque::new(),
             started: None,
+            test_agents_from: (std::env::var("EO_LIVE_WAIT_FOR_AGENTS").as_deref() == Ok("1"))
+                .then(Instant::now),
             test_seconds: std::env::var("EO_LIVE_TEST_SECONDS")
                 .ok()
                 .map(|n| n.parse())
@@ -494,7 +519,7 @@ impl Session {
                     self.previews.as_ref(),
                 )?
             }
-            Command::Status { actor } => {
+            Command::Status { actor, .. } => {
                 self.touch(actor)?;
                 let recording = self.recording.has_pending();
                 let restart_blocked = if self.walk_busy() {
@@ -608,6 +633,7 @@ impl Session {
                 "rebuild":"Rust, new pipeline layouts and modules outside hot_reload.shaders require a build or reload."});
                 // (apart: one more entry is past the macro's recursion limit)
                 features["planting.<id>"] = editor::planting_features();
+                features["paired_renderer_status"] = json!(true);
                 features["parts"] = json!({"object.<id>.parts.<part or role>":"a finish name, a colour RRGGBB, both, or null for the detected one; one placed car, and wins over its body's","vehicle.<name>.parts.<part or role>":"the same for every car of a body","list":"earth_assets prefix vehicle/<name>/parts gives a body's roles; prefix material/car/ every finish by group"});
                 features["slow_spots"] = json!("false off; true or a number of ms (0.1-1000, true is 10): write a record where 30 frames in a row take longer (slow_spots.py)");
                 features
@@ -1106,6 +1132,8 @@ impl Session {
         planet: Option<(&crate::planet::Flight, &crate::fly::FlyMode)>,
         region_readback: Option<Result<region_clusters::Readback>>,
         city_sources: (&crate::models::ModelRuntime, &crate::props::PropsRuntime),
+        agents: &crate::agents::AgentRuntime,
+        context_hud: bool,
         vehicle_ground: impl FnOnce() -> Option<Value>,
     ) -> bool {
         self.frame = frame;
@@ -1207,14 +1235,6 @@ impl Session {
                         p.data["city_return"] = receipt;
                     }
                 }
-                Command::Features {} => {
-                    p.data["rendering"] =
-                        crate::flags::rendering(renderer, &self.scene.catalog.models);
-                    crate::switch_census::activation::attach(
-                        &mut p.data["rendering"], city_sources.1, &self.scene.revision(),
-                        renderer.planet_scene().is_some(),
-                    );
-                }
                 Command::Edit { .. } => {
                     if let (Some(w), Some(fields)) = (&written, p.data["applied"].as_object())
                         && fields.keys().any(|k| k.starts_with(materials::KEY))
@@ -1223,6 +1243,23 @@ impl Session {
                     }
                 }
                 _ => {}
+            }
+            // A status request can opt in to the same feature survey as
+            // earth_features, sampled on this submission, even as play advances.
+            let survey = match &p.request.command {
+                Command::Features {} => Some("rendering"),
+                Command::Status { include_features: true, .. } => Some("feature_rendering"),
+                _ => None,
+            };
+            if let Some(key) = survey {
+                p.data[key] = crate::flags::rendering(renderer, &self.scene.catalog.models);
+                // Use the setting the UI consumed on this submission. A later
+                // read from the editor may already describe the next frame.
+                p.data[key]["context_hud"] = json!({"configured": context_hud});
+                crate::switch_census::activation::attach(
+                    &mut p.data[key], city_sources.1, &self.scene.revision(),
+                    renderer.planet_scene().is_some(),
+                );
             }
             p.data["presented_frame"] = json!(frame);
             p.data["presented_revision"] = json!(self.scene.revision());
@@ -1256,7 +1293,7 @@ impl Session {
                 p.data["camera"] = camera();
                 p.data["performance"] = self.stats.clone();
             }
-            if let Command::Status { actor } = &p.request.command
+            if let Command::Status { actor, .. } = &p.request.command
                 && let Some(w) = self.walk.as_ref()
                 && w.belongs_to(actor)
             {
@@ -1268,6 +1305,28 @@ impl Session {
             })).is_ok();
             if let Some(w) = self.walk.as_mut() {
                 w.handoff(&p.request.command, frame, delivered && Instant::now() < p.request.deadline);
+            }
+        }
+        // Keep streaming and presenting while the private proof waits for
+        // both feeds. Use one startup deadline and keep the RPC timeout.
+        if self.started.is_none() && self.test_seconds.is_some() && offscreen && !self.enabled
+            && let Some(start) = self.test_agents_from
+        {
+            let elapsed = start.elapsed().as_secs();
+            let ready = Self::test_ready(agents.ready(), agents.startup_failed(), elapsed).and_then(|agents_ready| {
+                if !agents_ready || renderer.planet_scene().is_some() {
+                    return Ok(agents_ready);
+                }
+                let props = city_sources.1;
+                Self::test_props_ready(props.has_resident_tile(), props.settled(), &props.errors, elapsed)
+            });
+            match ready {
+                Ok(false) => return false,
+                Ok(true) => {}
+                Err(error) => {
+                    eprintln!("Earth live proof failed: {error}");
+                    return true;
+                }
             }
         }
         let t = self.started.get_or_insert_with(|| {

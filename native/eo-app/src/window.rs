@@ -53,26 +53,47 @@ struct App {
     first_frame_reported: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OpeningView {
+    Site(eo_render::seabed::Habitat),
+    Underwater,
+    Lake,
+    Street,
+}
+
+pub(crate) fn opening_view(args: &Args, has_park: bool) -> OpeningView {
+    if let Some(habitat) = args.dive_site {
+        OpeningView::Site(habitat)
+    } else if args.start_underwater {
+        OpeningView::Underwater
+    } else if has_park {
+        OpeningView::Lake
+    } else {
+        OpeningView::Street
+    }
+}
+
 pub fn run(args: &Args, process_start: Instant) -> Result<()> {
     if args.perf.thread_priority {
         eo_render::hitch::raise_render_thread(); // render thread above the streaming workers
     }
     let world = load_world(args)?;
     let aspect = args.width as f32 / args.height as f32;
-    let mut cam = if let Some(habitat) = args.dive_site {
-        let site = world.dive_sites.iter().find(|s| s.habitat == habitat)
-            .ok_or_else(|| anyhow::anyhow!("the requested dive site requires water and a shallow, submerged bed"))?;
-        if args.surface_start && site.beach.is_none() { anyhow::bail!("the cove beach waterline is unavailable"); }
-        if args.surface_start { site.surface_camera(aspect, args.far) } else { site.camera(aspect, args.far) }
-    } else if world.park.is_some() {
-        crate::park::cameras(&world, aspect, args.far)[1].1
-    } else if args.start_underwater {
-        crate::bench::dive_camera(&world, aspect, args.far)
-            .ok_or_else(|| anyhow::anyhow!("the underwater start requires an open-water point above the bay bed"))?
-    } else {
-        let spawn = crate::bench::spawn();
-        let ground = world.elevation.ground(spawn[0] as f64, spawn[1] as f64) as f32;
-        Camera::new(Vec3::new(spawn[0], ground + 1.7, spawn[1]), 0.8, 0.0, aspect)
+    let mut cam = match opening_view(args, world.park.is_some()) {
+        OpeningView::Site(habitat) => {
+            let site = world.dive_sites.iter().find(|s| s.habitat == habitat)
+                .ok_or_else(|| anyhow::anyhow!("the requested dive site requires water and a shallow, submerged bed"))?;
+            if args.surface_start && site.beach.is_none() { anyhow::bail!("the cove beach waterline is unavailable"); }
+            if args.surface_start { site.surface_camera(aspect, args.far) } else { site.camera(aspect, args.far) }
+        }
+        OpeningView::Underwater => crate::bench::dive_camera(&world, aspect, args.far)
+            .ok_or_else(|| anyhow::anyhow!("the underwater start requires an open-water point above the bay bed"))?,
+        OpeningView::Lake => crate::park::cameras(&world, aspect, args.far)[1].1,
+        OpeningView::Street => {
+            let spawn = crate::bench::spawn();
+            let ground = world.elevation.ground(spawn[0] as f64, spawn[1] as f64) as f32;
+            Camera::new(Vec3::new(spawn[0], ground + 1.7, spawn[1]), 0.8, 0.0, aspect)
+        }
     };
     let lab = args.shader_lab.then(|| {
         let mut lab = crate::shader_lab::Lab::new(&world, &mut cam, args.far);

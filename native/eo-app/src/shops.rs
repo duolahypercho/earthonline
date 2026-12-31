@@ -38,7 +38,7 @@ pub fn on() -> bool {
 pub const LIFE_SWITCHES: [&str; 2] = ["--cafe-life", "--no-cafe-life"];
 
 /// Whether `args` turn it on (neither switch: off; the last of the two wins).
-fn life_in(args: &[String]) -> bool {
+pub(crate) fn life_in(args: &[String]) -> bool {
     args.iter().rev().find(|a| LIFE_SWITCHES.contains(&a.as_str())).is_some_and(|a| a == LIFE_SWITCHES[0])
 }
 

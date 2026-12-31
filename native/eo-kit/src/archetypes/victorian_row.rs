@@ -94,8 +94,7 @@ static POST_FIX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(
 /// Victorian stoop run from the stoop top to the hood over the door, on any
 /// ground. Off restores the posts as they were, lifted twice by the building's
 /// base height and so up to the roof line (frontage design v2, D1), for A/B.
-/// Until eo-app wires the flag (frontage J1), `EO_VICTORIAN_POST_FIX=off` turns
-/// it off.
+/// With no command-line override, `EO_VICTORIAN_POST_FIX=off` turns it off.
 pub fn set_post_fix(on: bool) {
     POST_FIX.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
 }
@@ -130,8 +129,8 @@ static CLAD_BASEMENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8:
 /// Sanfranman59, CC BY-SA 4.0; a garage door cut into the sided basement),
 /// Victorians in Noe Valley (Commons, Yaman32, CC BY-SA 3.0; siding under the
 /// stair) and the Westerfeld House on Fulton St (HABS CA-2218-1, public
-/// domain). No size changes, only the plinth's slot. Until eo-app wires the
-/// flag (frontage J1), `EO_VICTORIAN_CLAD_BASEMENT=off` turns it off.
+/// domain). Only the plinth's slot changes. With no command-line override,
+/// `EO_VICTORIAN_CLAD_BASEMENT=off` turns it off.
 pub fn set_clad_basement(on: bool) {
     CLAD_BASEMENT.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
 }

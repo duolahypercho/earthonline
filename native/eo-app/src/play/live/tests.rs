@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn timed_proof_requires_the_agent_feed_or_a_terminal_result() {
+    assert!(!Session::test_ready(false, false, 0).unwrap());
+    assert!(Session::test_ready(true, false, 8).unwrap());
+    assert!(Session::test_ready(false, true, 1).is_err());
+    assert!(Session::test_ready(true, true, 1).is_err());
+    assert!(Session::test_ready(false, false, 1800).is_err());
+}
+
+#[test]
+fn timed_proof_waits_for_a_resident_prop_tile_or_a_settled_empty_view() {
+    assert!(!Session::test_props_ready(false, false, &[], 8).unwrap());
+    assert!(Session::test_props_ready(true, false, &[], 9).unwrap());
+    assert!(Session::test_props_ready(false, true, &[], 9).unwrap());
+    assert!(Session::test_props_ready(true, true, &["upload failed".into()], 9).is_err());
+    assert!(Session::test_props_ready(false, true, &["worker stopped".into()], 9).is_err());
+    assert!(Session::test_props_ready(false, false, &[], 1800).is_err());
+}
+
+#[test]
+fn status_feature_survey_is_opt_in() {
+    let mut request = json!({"op":"status","actor":"observe"});
+    let decode = |input| serde_json::from_value::<Command>(input);
+    assert!(matches!(decode(request.clone()), Ok(Command::Status { include_features: false, .. })));
+    request["include_features"] = json!(true);
+    assert!(matches!(decode(request.clone()), Ok(Command::Status { include_features: true, .. })));
+    request["include_features"] = json!("yes");
+    assert!(decode(request).is_err());
+}
+
+#[test]
 fn grove_frames_reject_stale_presentations_and_retire_gaps_and_cut_epochs() {
     let mut frames = GroveFrames::default();
     let sample = |frame: u64, epoch: u64| Some(json!({"frame":frame,"epoch":epoch}));
@@ -378,7 +408,7 @@ fn thirty_connections_share_one_socket_and_receive_their_own_reply() {
             .map(|_| inbox.recv_timeout(Duration::from_secs(3)).unwrap())
             .collect::<Vec<_>>();
         for req in requests.drain(..).rev() {
-            let Command::Status { actor } = req.command else {
+            let Command::Status { actor, .. } = req.command else {
                 panic!("unexpected command")
             };
             assert!(

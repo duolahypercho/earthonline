@@ -581,8 +581,12 @@ pub fn set_far_facades(on: bool) {
 /// because combining it with `--quality high` aborts Apple Metal's shader compiler
 /// on `hlod-draw` (`XPC_ERROR_CONNECTION_INTERRUPTED`).
 pub fn far_from_args() -> bool {
-    let args: Vec<String> = std::env::args().collect();
-    last_switch_default(&args, "--far-facades", "--no-far-facades", FAR_FACADES_DEFAULT.load(Ordering::Relaxed))
+    far_in(&std::env::args().collect::<Vec<_>>())
+}
+
+/// Apply explicit far-layer switches over the user's stored preference.
+pub fn far_in(args: &[String]) -> bool {
+    last_switch_default(args, "--far-facades", "--no-far-facades", FAR_FACADES_DEFAULT.load(Ordering::Relaxed))
 }
 
 /// `--facade-weather` (`--no-facade-weather`; off by default): the kit walls'

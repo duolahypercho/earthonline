@@ -352,7 +352,9 @@ pub(crate) fn apply_feature_overrides_with(
             args.look.sky.luminaires = v;
             args.props2.luminaires = v;
             args.look.sky.rear_lamps = v;
-            args.look.sky.signal_spill = v;
+            if !cli_has_any(raw, &["--signals", "--no-signals"]) {
+                args.look.sky.signal_spill = v;
+            }
             args.look.sky.lit_rooms = v;
             args.look.sky.wire_light = v;
             if v {
@@ -386,20 +388,24 @@ pub(crate) fn apply_feature_overrides_with(
     }
     if let Some(v) = f.aaa_buildings {
         if !cli_has_any(raw, &["--aaa-buildings", "--no-aaa-buildings", "--kit-detail", "--no-kit-detail", "--facade-clutter", "--no-facade-clutter"]) {
+            let mut launch = crate::quality::Switches::default();
+            launch.overlay_launch(raw);
+            let layers = launch.building_layers(if v { eo_render::look::AAA_ALL } else { 0 });
+            args.look.aaa_buildings = layers;
+            args.look.sky.aaa_aerial = layers & eo_render::look::AAA_AERIAL != 0;
             if v {
-                args.look.aaa_buildings = eo_render::look::AAA_ALL;
-                args.look.sky.aaa_aerial = true;
                 args.kit_detail = true;
                 if args.facade_clutter == 0 {
                     args.facade_clutter = 1;
                 }
             } else {
-                args.look.aaa_buildings = 0;
-                args.look.sky.aaa_aerial = false;
                 args.kit_detail = false;
                 args.facade_clutter = 0;
             }
             if apply_globals {
+                if let Some(globals) = &mut args.play_globals {
+                    globals.set_facade_defaults(v);
+                }
                 eo_render::facade::set_play_defaults(v);
             }
         }
@@ -431,11 +437,25 @@ pub(crate) fn apply_feature_overrides_with(
         }
     }
     if let Some(v) = f.signals_furniture {
-        if !cli_has_any(raw, &["--signals", "--no-signals", "--no-props", "--no-furniture", "--surveyed-furniture", "--no-surveyed-furniture", "--stand-ins", "--no-stand-ins"]) {
-            args.props2.surveyed_furniture = v;
-            args.props2.stand_ins = v;
-            args.props2.signal_models = v;
-            args.props2.sign_models = v;
+        if !cli_has_any(raw, &["--signals", "--no-signals", "--no-props", "--no-props2"]) {
+            // A stored group sits below individual command-line overrides.
+            let parsed = args.props2;
+            args.props2.set_signals(v);
+            if cli_has_any(raw, &["--signal-light", "--no-signal-light"]) {
+                args.props2.signal_light = parsed.signal_light;
+            }
+            if cli_has_any(raw, &["--wall-meter-model", "--no-wall-meter-model"]) {
+                args.props2.wall_meter_model = parsed.wall_meter_model;
+            }
+            if !cli_has_any(raw, &["--surveyed-furniture", "--no-surveyed-furniture"]) {
+                args.props2.surveyed_furniture = v;
+            }
+            if !cli_has_any(raw, &["--stand-ins", "--no-stand-ins"]) {
+                args.props2.stand_ins = v;
+            }
+            if !cli_has_any(raw, &["--signal-spill", "--no-signal-spill", "--night-photometry", "--no-night-photometry"]) {
+                args.look.sky.signal_spill = v;
+            }
         }
     }
     if let Some(level) = f.beaver_house.as_deref() {
@@ -460,17 +480,18 @@ pub(crate) fn apply_feature_overrides_with(
         }
     }
     if let Some(v) = f.street_trees {
+        // A saved choice overrides the launcher's defaults. Explicit switches still win.
+        let raw = &raw[crate::measured::inserted_count(raw)..];
         if !cli_has_any(raw, &["--street-trees", "--no-street-trees", "--tree-keep", "--no-tree-keep", "--tree-sizes", "--no-tree-sizes", "--tree-species", "--no-tree-species", "--tree-basins", "--no-tree-basins"]) {
             args.props2.tree_keep = v;
             args.props2.tree_sizes = v;
             args.props2.tree_species = v;
             args.props2.tree_basins = v;
         }
-        // (`--inventory-trees`, opt-in) the preset's street trees off take it off; on leaves it as given.
+        // Disabling the group suppresses its implicit inventory and walk clearance.
         if !v && !cli_has_any(raw, &["--street-trees", "--no-street-trees", "--inventory-trees", "--no-inventory-trees"]) {
             args.props2.inventory_trees = false;
         }
-        // (`--tree-walk-room`, opt-in) the same.
         if !v && !cli_has_any(raw, &["--street-trees", "--no-street-trees", "--tree-walk-room", "--no-tree-walk-room"]) {
             args.props2.tree_walk_room = false;
         }
@@ -534,7 +555,9 @@ pub(crate) fn apply_feature_overrides_with(
             eo_agents::feed::set_personal_space(v);
             eo_render::agents::set_people_shading(v);
             eo_render::agents::set_people_bounce(v);
-            eo_render::agents::set_people_capsules(v);
+            if !cli_has_any(raw, &["--people-capsules", "--no-people-capsules"]) {
+                eo_render::agents::set_people_capsules(v);
+            }
             eo_render::agents::set_people_lamps(v);
             eo_agents::motion::set_steady_heads(v);
             eo_agents::motion::set_more_idles(v);
@@ -625,6 +648,7 @@ pub(crate) fn apply_feature_overrides_with(
             }
         }
     }
+    crate::flags::apply_layer_limits(raw, &mut args.look);
 }
 
 fn apply_play_tier(sw: &crate::quality::Switches, a: &mut Args) {
@@ -686,6 +710,7 @@ pub(crate) fn apply_play_settings(s: &eo_ui::settings::Settings, raw: &[String],
                 args.look.unified_reflect,
                 args.look.window_sunlight,
             );
+            sw.overlay_launch(raw);
             apply_play_tier(&sw, args);
             args.structures = saved_structures;
             args.look.sky.cam_bits = saved_cam_bits;
@@ -742,6 +767,7 @@ pub(crate) fn apply_live_settings(
                     a.look.unified_reflect,
                     a.look.window_sunlight,
                 );
+                sw.overlay_launch(raw);
                 apply_play_tier(&sw, &mut a);
                 a.structures = saved_structures;
                 // Keep live-runtime sky weather and play-mode extras intact when stepping tier.
@@ -832,8 +858,16 @@ pub(crate) fn census_parse(name: &str) -> Result<()> {
     Flags::parse_with(&["--ui".to_string(), name.to_string()], None).map(|_| ())
 }
 
-pub(crate) fn census_start(raw: &[String]) -> Result<Args> {
-    Flags::parse_with(raw, Some(&Default::default())).map(|flags| flags.args)
+pub(crate) fn census_start(raw: &[String]) -> Result<(Args, crate::switch_census::activation::Choices)> {
+    let flags = Flags::parse_with(raw, Some(&Default::default()))?;
+    let views = [
+        ("ui-bench".into(), matches!(flags.mode, Mode::Bench)),
+        ("capture-ui".into(), matches!(flags.mode, Mode::Capture(_))),
+        ("ui".into(), matches!(flags.mode, Mode::Window)),
+        ("settings-apply".into(), flags.apply),
+    ];
+    let choices = crate::switch_census::activation::Choices::new(&flags.args, raw, views.into_iter().collect(), &[]);
+    Ok((flags.args, choices))
 }
 
 impl Flags {
@@ -890,11 +924,7 @@ impl Flags {
                 it.by_ref().take(n).for_each(drop); // the value it took, if any
                 continue;
             }
-            if let Some(n) = crate::devlog::consume_cli_flag(s, it.as_slice().first().map(String::as_str)) {
-                it.by_ref().take(n).for_each(drop);
-                continue;
-            }
-            if let Some(n) = crate::perf_log::consume_cli_flag(s, it.as_slice().first().map(String::as_str)) {
+            if let Some(n) = crate::diagnostics::take(s, it.as_slice().first().map(String::as_str))? {
                 it.by_ref().take(n).for_each(drop);
                 continue;
             }
@@ -941,6 +971,7 @@ impl Flags {
                 "--water-waves" | "--no-water-waves" => args.look.water_waves = s == "--water-waves",
                 "--wave-optics" | "--no-wave-optics" => args.look.wave_optics = s == "--wave-optics",
                 "--liquid-micro" | "--no-liquid-micro" => args.look.liquid_micro = s == "--liquid-micro",
+                s if crate::environment_options::water_surface(s, &mut args.look.water_features, false) => {}
                 "--water-gi" => args.look.water_features |= eo_render::water::FEAT_WATER_GI,
                 "--no-water-gi" => args.look.water_features &= !eo_render::water::FEAT_WATER_GI,
                 "--water-bubbles" => args.look.water_features |= eo_render::water::FEAT_BUBBLES,
@@ -951,6 +982,7 @@ impl Flags {
                 "--no-aerial-ocean" => args.look.water_features &= !eo_render::water::FEAT_AERIAL_OCEAN,
                 "--no-settings-apply" => {} // read by `settings_apply`
                 "--time-of-day" | "--time" => args.time_of_day = val()?.parse()?,
+                "--no-sky" | "--no-cc0" | "--no-farshore" => {} // shared look and terrain readers
                 "--weather" => args.look.sky.weather = parse_weather_mode(&val()?)?,
                 "--sky-quality" => {
                     args.look.sky.quality = match val()?.as_str() {
@@ -1040,7 +1072,7 @@ impl Flags {
                 "--no-foliage-light" => args.look.nature &= !eo_render::look::NATURE_FOLIAGE,
                 "--water-detail" => { args.look.water_features |= eo_render::water::FEAT_WIND; args.look.water_parts_off = 0; args.floating_docks = true; }
                 "--no-water-detail" => { args.look.water_features &= !eo_render::water::FEAT_WIND; args.look.water_parts_off = eo_water::switches::LEAN; args.floating_docks = false; }
-                "--cine-camera" | "--no-cine-camera" => args.look.sky.cine_camera = s == "--cine-camera",
+                "--cine-camera" | "--no-cine-camera" => args.set_cine_camera(s == "--cine-camera"),
                 "--anamorphic" | "--no-anamorphic" => args.look.anamorphic = s == "--anamorphic",
                 "--cinematic-reflections" | "--no-cinematic-reflections" => args.look.cinematic_reflections = s == "--cinematic-reflections",
                 "--camera-hue" => args.look.sky.cam_bits |= eo_render::cine_post::CAM_BIT_HUE,
@@ -1089,8 +1121,6 @@ impl Flags {
                 | "--sidewalk-blend" | "--no-sidewalk-blend"
                 | "--driveway-cuts" | "--no-driveway-cuts"
                 | "--real-paving" | "--no-real-paving"
-                | "--signals" | "--no-signals"
-                | "--street-trees" | "--no-street-trees"
                 | "--crowd" | "--no-crowd"
                 | "--people-gait" | "--no-people-gait"
                 | "--hero-locomotion" | "--no-hero-locomotion"
@@ -1112,20 +1142,25 @@ impl Flags {
                 | "--grove-transmission" | "--no-grove-transmission"
                 | "--grove-ovate" | "--no-grove-ovate"
                 | "--nanite-city" | "--no-nanite-city" => {}
+                "--signals" | "--no-signals" => args.set_signals(s == "--signals"),
                 s if args.props2.parse_flag(s) => {}
+                s if eo_render::transport::is_switch(s) => {}
                 // read by main's `groundscale_flags`.
                 "--ground-scale" | "--height-scale" | "--people-scale" | "--vehicle-scale" => {
                     val()?;
                 }
                 "--low-camera" | "--default-camera" => {}
                 "--no-real-stature" => {} // read by eo-data (stature.rs)
-                "--no-roof-colours" | "--no-roof-contrast" | "--no-roof-parapet" | "--no-roof-patches" | "--no-roof-plant" => {} // main's `roofs_flags`
-                "--no-wall-paint" | "--no-ground-green" | "--no-ground-hills" | "--no-ground-contact" | "--yard-lidar-trees" | "--no-yard-lidar-trees" | "--yard-detail" | "--no-yard-detail" | "--no-yard-plants" | "--no-yard-objects" | "--no-yard-stairs" | "--no-yard-wood" | "--tree-crowns" | "--no-tree-crowns" | "--species-lod" | "--no-species-lod" => {} // main's `roofs_flags`
+                s if crate::site_options::SWITCHES.contains(&s) => {}
+                "--market-corridor-look" | "--no-market-corridor-look" => {}
+                s if crate::agents::launch::VISUAL.contains(&s) => {}
+                "--people-capsules" | "--no-people-capsules" => {}
+                "--yard-detail" | "--no-yard-detail" | "--tree-crowns" | "--no-tree-crowns" | "--species-lod" | "--no-species-lod" => {} // main's `roofs_flags`
                 "--lot-surface" | "--no-lot-surface" | "--lot-oil" | "--no-lot-oil" | "--lot-cars" | "--no-lot-cars" | "--garage-structures" | "--no-garage-structures" | "--garage-excavation" | "--no-garage-excavation" | "--garage-lights" | "--no-garage-lights" | "--garage-deck-fill" | "--no-garage-deck-fill" | "--garage-enclosure" | "--no-garage-enclosure" | "--garage-cinematic" | "--no-garage-cinematic" | "--garage-grime" | "--no-garage-grime" | "--ref-lookdev" | "--no-ref-lookdev" | "--garage-deck-finish" | "--no-garage-deck-finish" | "--garage-floor" | "--no-garage-floor" | "--garage-floor-decals" | "--no-garage-floor-decals" | "--garage-patina" | "--no-garage-patina" | "--garage-arrows" | "--no-garage-arrows" | "--garage-pillars" | "--no-garage-pillars" | "--garage-bays" | "--no-garage-bays" | "--garage-recorded-levels" | "--no-garage-recorded-levels" | "--garage-cores" | "--no-garage-cores" | "--garage-ceiling" | "--no-garage-ceiling" | "--kerb-stalls" | "--no-kerb-stalls" => {} // main: the car parks and garages
                 s if crate::SUBWAY_SWITCHES.contains(&s) => {} // main: underground stations (opt-in, `subway_flags`)
                 // the map's marks over its cartography (map_pois.rs), and only its places built by hand
                 "--map-pois" | "--no-map-pois" | "--map-places" | "--no-map-places" | "--map-rail-lines" | "--no-map-rail-lines" | "--map-station-icons" | "--no-map-station-icons" | "--map-layers" | "--no-map-layers" | "--map-hide-lines" | "--no-map-hide-lines" | "--map-declutter" | "--no-map-declutter" | "--map-walk-time" | "--no-map-walk-time" | "--map-palette" | "--no-map-palette" | "--map-palette-harbor" | "--map-palette-signal" | "--map-palette-glass" => {}
-                s if eo_landmarks::suspension::SWITCHES.contains(&s) => {} // eo_landmarks::suspension::features
+                s if crate::environment_options::local(s) => {}
                 s if eo_render::cc0::SET_A_FLAGS.contains(&s) => {} // the CC0 set A uses (models.rs, eo-landmarks rocks::scan)
                 "--no-external" => {} // main's `external_flag`
                 s if s == eo_data::tables::NO_LIVE_DATA_SWITCH => {} // eo-data tables.rs: every data table from the binary's built-in copy
@@ -1149,6 +1184,8 @@ impl Flags {
                 "--no-filbert-steps" | "--no-filbert-steps-cache" => {} // Filbert Street Steps 1:1
                 "--corridor-life" | "--no-corridor-life" => {} // 4-corridor SF street life
                 s if s == eo_landmarks::vegetation::DOLORES_PALM_RECORDS_SWITCH => {} // the Dolores palm rows as their records give them
+                s if args.transit.parse(s, &mut val)? => {}
+                s if crate::models::street_detail_switch(s) => {}
                 "--lounge" | "--no-lounge" => args.lounge_motions = s == "--lounge",
                 "--no-chinatown" => {} // eo-kit and the props setup read this once at startup
                 "--rt-interior-emitters" | "--no-rt-interior-emitters" => {}
@@ -1162,6 +1199,8 @@ impl Flags {
                 s if eo_render::city_solid::accepts(s) => {} // read by eo-render (city_solid.rs)
                 s if eo_render::city_bins::accepts(s) => {} // read by eo-render (city_bins.rs)
                 s if eo_render::city_counts::accepts(s) => {} // read by eo-render (city_counts.rs)
+                s if crate::site_options::art_switch(s) => {}
+                s if crate::flags::renderer_override(s, &mut args.look) => {}
                 s if eo_render::city_clusters::accepts(s) => {} // read by eo-render (city_clusters.rs)
                 s if eo_render::surface_wear::accepts(s) => {} // read by eo-render (surface_wear.rs)
                 s if crate::agents::life_switch(s) => {} // `--people-loose`, `--car-street-mix` (agents.rs)
@@ -1229,9 +1268,12 @@ impl Flags {
                 s if eo_render::lens_streaks::accepts(s) => {} // read by eo-render (lens_streaks.rs)
                 s if eo_render::lamp_kinds::accepts(s) => {} // read by eo-render (lamp_kinds.rs)
                 s if eo_render::natural_sky::accepts(s) => {} // read by eo-render (natural_sky.rs)
+            s if eo_landmarks::vegetation::PLANT_DETAIL_SWITCHES.contains(&s) => {} // read by PlantDetail
                 s if eo_render::lamp_maps_rest::accepts(s) => {} // read by eo-render (lamp_maps_rest.rs)
                 s if eo_render::rt_scene::room::accepts(s) => {} // read by eo-render (rt_scene/room.rs)
                 s if eo_render::rt_leaf::every_tree::accepts(s) => {} // read by eo-render (rt_leaf/every_tree.rs)
+                s if eo_render::mirrored_windows::SWITCHES.contains(&s) => {}
+                s if eo_render::surface_optics::SWITCHES.contains(&s) => {}
                 s if eo_render::pane_mirror::accepts(s) => {} // read by eo-render (pane_mirror.rs)
                 s if eo_render::lumen_haze::accepts(s) => {} // read by eo-render (lumen_haze.rs)
                 s if eo_render::sealed_rooms::accepts(s) => {} // read by eo-render (sealed_rooms.rs)
@@ -1285,6 +1327,9 @@ impl Flags {
                 s if eo_render::ray_guards::accepts(s) => {} // read by eo-render (ray_guards.rs)
                 s if eo_render::water::near_fine::accepts(s) => {} // read by eo-render (water/near_fine.rs)
                 s if eo_render::light_field::accepts_history(s) => {} // read by eo-render (light_field/history.rs)
+                "--one-lawn" | "--no-one-lawn" | "--light-field" | "--no-light-field"
+                | "--dynamic-lighting" | "--no-dynamic-lighting" => {}
+                "--rt-contact" | "--no-rt-contact" => args.look.rt_contact = s == "--rt-contact",
                 s if eo_render::rt_scene::local::accepts(s) => {} // read by eo-render (rt_scene/local.rs)
                 s if eo_render::rt_scene::refit::accepts(s) => {} // read by eo-render (rt_scene/refit.rs)
                 s if eo_render::rt_scene::moved::accepts(s) => {} // read by eo-render (rt_scene/moved.rs)
@@ -1297,6 +1342,7 @@ impl Flags {
                 s if eo_render::people_hero::station_lamps::accepts(s) => {} // read by eo-render (people_hero/station_lamps.rs)
                 s if eo_render::people_hero::bounce_light::accepts(s) => {} // read by eo-render (people_hero/bounce_light.rs)
                 s if eo_render::rooms::STEADY_SWITCHES.contains(&s) => {} // read by eo-render (rooms.rs)
+                s if crate::SURFACE_OVERRIDES.contains(&s) => {}
                 s if eo_render::people_strands::accepts(s) => {} // read by eo-render (people_strands.rs)
                 s if eo_render::pipeline_threads::loop_switch(s) => {}
                 s if eo_render::pipeline_threads::ray_structure_switch(s) => {}
@@ -1331,7 +1377,14 @@ impl Flags {
                 None => crate::display::apply_settings(&mut args, raw, &Default::default()),
             }
         }
+        crate::play::apply_reef_layers(&mut args, |on, off, current| {
+            crate::play::group_flag_default(raw, on, off, "--underwater-habitats", "--no-underwater-habitats", current)
+        });
+        crate::quality::apply_dynamic_lighting(raw, &mut args);
+        crate::quality::apply_light_field(raw, &mut args);
         crate::flags::resolve_cli(raw, &mut args.look);
+        crate::agents::launch::apply(&mut args, raw, false, crate::last_switch_in(raw, "people-capsules").unwrap_or(false));
+        crate::bus_livery_needs(&mut args);
         args.lighting_launch = crate::flags::lumen::Launch::resolve(raw, &mut args.look);
         Ok(Flags { mode, args, raw: raw.to_vec(), apply })
     }
@@ -1450,6 +1503,8 @@ pub(crate) fn live_look(start: &eo_render::look::LookOptions, wanted: &eo_render
 fn default_args() -> Args {
     Args {
         lighting_launch: Default::default(),
+        realtime_gi: false,
+        unified_gi: false,
         game: Default::default(),
         interior_lighting: true,
         house_finishes: false,
@@ -1583,6 +1638,7 @@ fn default_args() -> Args {
         fleet_v5: false,
         sf_city_bus: false,
         walk_in_vehicles: false,
+        transit: Default::default(),
         lounge_motions: true, // `--no-lounge` turns off
         props: true, // props
         props2: Default::default(),
@@ -1620,6 +1676,7 @@ pub fn run(flags: Result<Flags>, process_start: Instant) -> Result<()> {
     let flags = flags?;
     eo_agents::motion::set_enabled(flags.args.people_motions);
     flags.args.lighting_launch.apply_auxiliary(&flags.raw, &flags.args.look);
+    crate::configure_tree_volume(&flags.args);
     crate::props::ground_plants::apply(&flags.args); // the ground plants' parts, before anything is built
     eo_render::optics_pbr::set_from_args(&flags.raw);
     eo_render::pbr_pipeline::set_from_args(&flags.raw);
@@ -3775,6 +3832,58 @@ mod tests {
     }
 
     #[test]
+    fn signal_controls_keep_the_same_hardware_across_launchers_and_saved_settings() {
+        crate::switch_census::isolated_test(
+            "ui::tests::signal_controls_keep_the_same_hardware_across_launchers_and_saved_settings",
+            verify_signal_controls,
+        );
+    }
+
+    fn verify_signal_controls() {
+        use eo_render::props;
+        let hardware = |a: &Args, on: bool| {
+            let p = &a.props2;
+            for selected in [p.signal_models, p.signal_poles, p.arm_rise, p.arm_name_signs,
+                p.push_buttons, p.cabinet_model, p.pull_boxes, p.sign_models, p.sign_channels] {
+                assert_eq!(selected, on);
+            }
+        };
+        for (flag, on) in [("--no-signals", false), ("--signals", true)] {
+            let mut saved = Settings::default();
+            saved.features.signals_furniture = Some(!on);
+            let menu = args(&["--ui", flag], Some(&saved));
+            hardware(&menu, on);
+            assert_eq!(menu.look.sky.signal_spill, on);
+            hardware(&crate::parse_args_from(&line(&["--play-look", flag])).unwrap(), on);
+            hardware(&crate::net::parse_args_for_test(&line(&["--connect", "local", flag])).unwrap(), on);
+            let mut play = crate::play::parse_play_for_test(&line(&["--play", flag])).unwrap();
+            apply_play_settings(&saved, &line(&["--play", flag]), &mut play);
+            hardware(&play, on);
+            let saved_only = args(&["--ui"], Some(&saved));
+            hardware(&saved_only, !on);
+            assert_eq!(saved_only.look.sky.signal_spill, !on);
+            saved_only.install_signals();
+            let _other = crate::parse_args_from(&line(&["--play-look", flag])).unwrap();
+            assert_eq!(eo_props::signal_models::active().is_some(), !on);
+            for value in [props::signal_chroma(), props::signal_unlit(), props::signal_hold_all(),
+                props::signal_unlit_look(), props::signal_bounce(), props::signal_light()] {
+                assert_eq!(value, !on, "another parser changed the installed optics");
+            }
+        }
+        let mut saved = Settings::default();
+        saved.features.signals_furniture = Some(true);
+        let line_overrides = args(&["--ui", "--no-signal-light", "--no-signal-spill",
+            "--no-wall-meter-model", "--no-surveyed-furniture"], Some(&saved));
+        hardware(&line_overrides, true);
+        line_overrides.install_signals();
+        assert!(eo_props::signal_models::active().is_some() && !props::signal_light());
+        assert!(!line_overrides.props2.signal_light && !line_overrides.look.sky.signal_spill);
+        assert!(!line_overrides.props2.wall_meter_model && !line_overrides.props2.surveyed_furniture);
+        let old = args(&["--ui", "--no-props2"], Some(&saved));
+        assert!(!old.props2.signal_models && !old.props2.signal_poles && !old.props2.sign_models);
+    }
+
+    #[test]
     fn feature_settings_expand_under_cli_flags_and_never_affect_fresh_play() {
         // Max Cinematic preset turns on photoreal groups + tunnels, never Metal-caution flags.
         let mut s = Settings::default();
@@ -3803,6 +3912,81 @@ mod tests {
         let before = format!("{play_args:?}");
         apply_play_settings(&Settings::default(), &line(&["--play"]), &mut play_args);
         assert_eq!(format!("{play_args:?}"), before);
+    }
+
+    #[test]
+    fn saved_street_trees_disable_inserted_walk_room_but_preserve_explicit_choices() {
+        crate::switch_census::isolated_test("ui::tests::saved_street_trees_disable_inserted_walk_room_but_preserve_explicit_choices", || {
+            for preset in [None, Some("low"), Some("medium"), Some("high"), Some("hyper"), Some("maxCinematic")] {
+                let mut saved = Settings::default();
+                if let Some(tier) = preset {
+                    saved.apply_feature_preset(tier);
+                }
+                saved.features.street_trees = Some(false);
+                let trees = |words: &[&str], in_play: bool| {
+                    let raw = crate::measured::completed(&line(words)).unwrap();
+                    let mut args = crate::play::parse_play_for_test(&raw).unwrap();
+                    if in_play {
+                        apply_play_settings(&saved, &raw, &mut args);
+                    } else {
+                        apply_feature_overrides(&saved, &raw, &mut args, true);
+                    }
+                    let p = args.props2;
+                    (p.tree_keep, p.inventory_trees, p.tree_walk_room)
+                };
+                // A settings preview respects a stored override below the explicit switches.
+                let walk_room = |words: &[&str]| trees(words, false).2;
+                assert!(!walk_room(&["--play"]));
+                assert!(walk_room(&["--play", "--tree-walk-room"]));
+                assert!(walk_room(&["--play", "--street-trees"]));
+                assert!(!walk_room(&["--play", "--street-trees", "--no-tree-walk-room"]));
+                assert_eq!(trees(&["--play"], false), (false, false, false), "{preset:?}");
+                // Older presets wrote false without a player choice. They cannot change the play map.
+                let play = |words: &[&str]| trees(words, true);
+                assert_eq!(play(&["--play"]), (true, true, true), "{preset:?}");
+                assert_eq!(play(&["--play", "--no-street-trees"]), (false, false, false), "{preset:?}");
+                assert_eq!(play(&["--play", "--no-tree-walk-room"]), (true, true, false), "{preset:?}");
+                assert_eq!(play(&["--play", "--no-tree-walk-room", "--tree-walk-room"]), (true, true, true));
+                assert_eq!(saved.features.street_trees, Some(false));
+            }
+        });
+    }
+
+    #[test]
+    fn saved_graphics_keep_explicit_building_layers_and_quality_choices() {
+        use eo_render::look::*;
+        crate::switch_census::isolated_test("ui::tests::saved_graphics_keep_explicit_building_layers_and_quality_choices", || {
+            let mut saved = Settings::default();
+            saved.apply_feature_preset("maxCinematic");
+            let play = |settings: &Settings, flags: &[&str]| {
+                let mut raw = line(&["--play"]);
+                raw.extend(line(flags));
+                let mut a = crate::play::parse_play_for_test(&raw).unwrap();
+                apply_play_settings(settings, &raw, &mut a);
+                a
+            };
+            let plain = play(&saved, &["--no-aaa-buildings", "--no-kit-detail", "--no-facade-clutter", "--no-rt-gi"]);
+            assert_eq!(plain.quality, Quality::Hyper);
+            assert_eq!(plain.look.aaa_buildings, 0);
+            assert!(!plain.kit_detail && plain.facade_clutter == 0 && !plain.look.lighting.rt_gi);
+            saved.features.aaa_buildings = Some(true);
+            for (off, bit) in [
+                ("--no-skyline-aerial", AAA_AERIAL), ("--no-skyline-bounce", AAA_BOUNCE),
+                ("--no-skyline-brdf", AAA_BRDF), ("--no-skyline-detail", AAA_DETAIL),
+                ("--no-skyline-field", AAA_SKYLINE_FIELD), ("--no-building-clouds", AAA_CLOUD_REFL),
+                ("--no-night-indigo", AAA_NIGHT_INDIGO), ("--no-leaf-tint", AAA_LEAF_TINT),
+                ("--no-leaf-sky-wrap", AAA_LEAF_SKY_WRAP),
+            ] {
+                for a in [play(&saved, &[off]), args(&["--ui", off], Some(&saved))] {
+                    assert_eq!(a.look.aaa_buildings, AAA_ALL & !bit, "{off}");
+                    assert_eq!(a.look.sky.aaa_aerial, bit != AAA_AERIAL, "{off}");
+                }
+            }
+            saved.features.aaa_buildings = Some(false);
+            let a = play(&saved, &["--skyline-brdf", "--no-shade-fill", "--leaf-palette"]);
+            assert_eq!(a.look.aaa_buildings, AAA_BRDF | AAA_NIGHT_INDIGO | AAA_LEAF_PALETTE);
+            assert!(!a.look.sky.aaa_aerial && !a.kit_detail && a.facade_clutter == 0);
+        });
     }
 
     #[test]

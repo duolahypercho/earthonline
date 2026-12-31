@@ -582,6 +582,14 @@ pub fn set_tyre_slip(on: bool) {
     set_shared("tyre_slip", on);
 }
 
+/// The fleet setting, independent of a single vehicle opting into sliding tyres.
+pub fn tyre_slip() -> bool {
+    let records = records();
+    let (_, set) = records.sets().next().expect("one vehicle set");
+    Reader::new(set.get(ALL).expect("shared vehicle settings"))
+        .switch("tyre_slip").expect("validated tyre setting")
+}
+
 /// (`--car-own-drive`) Whether every car has its own engine, gears, drag, speed limiter and wheels.
 pub fn set_own_drive(on: bool) {
     set_shared("own_drive", on);

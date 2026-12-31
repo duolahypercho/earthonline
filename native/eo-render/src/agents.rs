@@ -106,11 +106,15 @@ pub fn set_relaxed_math(on: bool) {
     RELAXED_MATH.store(on, Ordering::Relaxed);
 }
 
+pub fn relaxed_math() -> bool {
+    RELAXED_MATH.load(Ordering::Relaxed)
+}
+
 /// The draw module's label for the features compiled in now: the mark only
 /// with the cinematic look, whose car-paint clearcoat is what went wrong
 /// (without it the module compiles exactly as before).
 pub fn draw_module_label() -> &'static str {
-    draw_module_label_for(RELAXED_MATH.load(Ordering::Relaxed), crate::look::shader_features().cinematic)
+    draw_module_label_for(relaxed_math(), crate::look::shader_features().cinematic)
 }
 
 pub fn draw_module_label_for(relaxed: bool, cinematic: bool) -> &'static str {
@@ -517,8 +521,17 @@ pub fn car_rt_maps() -> bool {
 /// (`--car-rt-maps`) the near cars' traced environment maps.
 #[path = "agents_car_rt.rs"]
 mod car_rt_maps;
-pub use car_rt_maps::IN_VIEW_SWITCHES as CAR_MAPS_IN_VIEW_SWITCHES;
-pub use car_rt_maps::SEALED_SWITCHES as CAR_MAPS_SEALED_SWITCHES;
+pub const CAR_MAPS_IN_VIEW_SWITCHES: [&str; 2] = ["--car-rt-maps-in-view", "--no-car-rt-maps-in-view"];
+pub const CAR_MAPS_SEALED_SWITCHES: [&str; 2] = ["--car-rt-maps-sealed", "--no-car-rt-maps-sealed"];
+
+/// None keeps the live mirror setting in control.
+pub fn car_maps_in_view_in(args: &[String]) -> Option<bool> {
+    crate::facade::given_switch(args, CAR_MAPS_IN_VIEW_SWITCHES[0], CAR_MAPS_IN_VIEW_SWITCHES[1])
+}
+
+pub fn car_maps_sealed_in(args: &[String]) -> bool {
+    crate::facade::given_switch(args, CAR_MAPS_SEALED_SWITCHES[0], CAR_MAPS_SEALED_SWITCHES[1]).unwrap_or(false)
+}
 
 /// (`--car-split`) the cars' pipelines compiled for the materials each one draws.
 #[path = "agents_car_split.rs"]

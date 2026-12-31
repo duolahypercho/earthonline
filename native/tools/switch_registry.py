@@ -11,6 +11,10 @@ on, and what each of eo-app's parsers says about each form.
     python3 native/tools/switch_registry.py build [--eo-app PATH]
     python3 native/tools/switch_registry.py check             # static: no eo-app (CI)
     python3 native/tools/switch_registry.py check --census [--eo-app PATH]
+    python3 native/tools/switch_registry.py check --parser-tests
+
+Use `--parser-tests` with build, check or inspect while a game is running.
+It calls the same parser through a focused release test without a game launch.
 
 `build` writes `native/tools/registry/switches.json` (the registry) and
 `native/tools/registry/inert-census.md` (QA12's static census). It refuses
@@ -86,6 +90,9 @@ import sys
 import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
+from typing import Literal, Union
+
+CensusSource = Union[Path, Literal["parser-tests"]]
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / "native"
@@ -604,7 +611,7 @@ def functions_of(rows: list[tuple[int, str, str | None]]) -> list[dict]:
 
 
 def module_reads(texts: dict, list_defs: dict) -> set[tuple[str, str]]:
-    """The `..SWITCHES` consts that their module reads: (file, const name).
+    """The switch lists and named on/off pairs that their module reads.
 
     The pattern: `pub const SWITCHES: [&str; 2]`, `accepts()` for the parsers, and a fn
     that looks for the const's entries in the command line (`SWITCHES[0]`), reached by
@@ -664,10 +671,30 @@ def module_reads(texts: dict, list_defs: dict) -> set[tuple[str, str]]:
             if parent == table:
                 for pair in re.findall(r"\b([A-Z][A-Z0-9_]*_SWITCHES)\b", line):
                     pair_tables[pair].append((home, table))
+    def chooses(body: str, pair: str) -> bool:
+        prefix = rf"\b{re.escape(pair)}"
+        return bool(re.search(prefix + r"\.contains\(", body)
+                    and re.search(r"==\s*" + prefix + r"\[0\]", body))
+
     unique = Counter(name for _, name in list_defs)
     read: set[tuple[str, str]] = set()
     for rel, name in list_defs:
         if not name.endswith("SWITCHES"):
+            # A module can own several pairs. Require an actual choice
+            # between the two forms, either here or in a local resolver.
+            if not re.search(r":\s*\[\s*&str\s*;\s*2\s*\]", list_defs[(rel, name)]):
+                continue
+
+            readers = [fn for fn in fns[rel] if fn["name"] != "accepts" and chooses(bodies[id(fn)], name)]
+            for helper in fns[rel]:
+                body = bodies[id(helper)]
+                param = re.search(r"\b(\w+)\s*:\s*&\s*\[\s*&str\s*;\s*2\s*\]\s*\)", body)
+                if not param or not chooses(body, param.group(1)):
+                    continue
+                call = re.compile(rf"\b{re.escape(helper['name'])}\([^;]*?,\s*&{name}\s*\)")
+                readers.extend(fn for fn in fns[rel] if fn["name"] != "accepts" and call.search(bodies[id(fn)]))
+            if readers and reaches_out(rel, readers):
+                read.add((rel, name))
             continue
         if unique[name] == 1:
             for home, table in pair_tables[name]:
@@ -887,21 +914,70 @@ def blame_dates(sites: dict[str, list[dict]]) -> dict[tuple[str, int], tuple[str
     return out
 
 
-def run_census(eo_app: Path, names: list[str]) -> dict:
+def check_editor_backend(launch: dict) -> None:
+    """Check the native socket backend before comparing or writing the shared registry."""
+    unix = os.name == "posix"
+    for name, profile in launch["profiles"].items():
+        if "--play" not in profile.get("arguments", ()):
+            continue
+        resolved = profile["resolved"]
+        for key in ("live-editor", "hot-reload"):
+            if resolved.get(key) is not unix:
+                raise SystemExit(f"launch.profiles.{name}.resolved.{key} expected {unix}, got {resolved.get(key)!r}")
+            # The checked-in registry uses the Unix values. Raw requests, including
+            # inspect and the live game, always report the actual native values.
+            resolved[key] = True
+
+
+def run_census(eo_app: CensusSource, names: list[str]) -> dict:
+    census = census_request(eo_app, "\n".join(names) + "\n")
+    check_editor_backend(census["launch"])
+    return census
+
+
+def census_request(eo_app: CensusSource, request: str, *, cwd: Path | None = None) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         inp = Path(tmp) / "names.txt"
         out = Path(tmp) / "census.json"
-        inp.write_text("\n".join(names) + "\n")
-        cmd = [str(eo_app), "--switch-census", str(inp), str(out)]
-        if RUN_EO.exists():
-            cmd = [str(RUN_EO), *cmd]
+        inp.write_text(request)
         # The same fresh profile on a developer host and a headless runner.
         env = {key: value for key, value in os.environ.items() if not key.startswith("EO_")}
         env.update(EO_UI_SETTINGS=str(Path(tmp) / "settings.json"), EO_RUN_CLASS="free")
-        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        if eo_app == "parser-tests":
+            env.update(EO_TEST_SWITCH_CENSUS=str(inp.resolve()), EO_TEST_SWITCH_CWD=str(Path.cwd()))
+            cmd = ["cargo", "test", "--release", "-p", "eo-app", "--bin", "eo-app",
+                   "switch_census::tests::offline_parser_census", "--", "--exact", "--test-threads=1"]
+            r = subprocess.run(cmd, cwd=NATIVE, capture_output=True, text=True, env=env)
+        else:
+            cmd = [str(eo_app), "--switch-census", str(inp), str(out)]
+            if RUN_EO.exists():
+                cmd = [str(RUN_EO), *cmd]
+            r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
         if r.returncode != 0 or not out.exists():
-            sys.exit(f"switch census failed ({r.returncode}): {r.stderr[-2000:]}")
-        return json.loads(out.read_text())
+            sys.exit(f"switch census failed ({r.returncode}): {r.stderr[-2000:]} {r.stdout[-2000:]}")
+        return json.loads(out.read_text(encoding="utf-8"))
+
+
+def check_package_profiles(binary: Path) -> None:
+    """Compare each platform's extracted game with the same committed launch data."""
+    expected = json.loads((OUT_DIR / "switches.json").read_text(encoding="utf-8"))["launch"]
+    binary = binary.resolve()
+    # An empty name list asks the game to resolve every fresh profile without
+    # starting a renderer, a network connection or an optional service.
+    actual = census_request(binary, "", cwd=binary.parent)["launch"]
+    check_editor_backend(actual)
+
+    def check(want, got, path):
+        if isinstance(want, dict) and isinstance(got, dict):
+            for key in sorted(want.keys() | got.keys()):
+                if key not in want or key not in got:
+                    raise SystemExit(f"packaged game has {'lost' if key in want else 'added'} {path}.{key}")
+                check(want[key], got[key], f"{path}.{key}")
+        elif type(want) is not type(got) or want != got:
+            raise SystemExit(f"packaged game differs at {path}, expected {want!r}, got {got!r}")
+
+    check(expected, actual, "launch")
+    print(f"Verified {len(actual['profiles'])} launch profiles in {binary.name}")
 
 
 def doc_names() -> dict[str, list[str]]:
@@ -935,6 +1011,8 @@ def recorded_census(reg: dict) -> dict:
             if v is None:
                 continue
             names.append({"name": n, "skipped": "ends the process"} if v == {} else {"name": n, **{k: {"verdict": x} for k, x in v.items()}})
+            if n == r.get("on") and "argument" in r:
+                names[-1]["argument"] = r["argument"]
         if r.get("play_look_default") is not None:
             play_look.append({"on": r["on"] or r["off"], "off": r["off"] or r["on"], "on_in_play_look": r["play_look_default"] == "on"})
     for d in reg.get("documented", []):
@@ -949,7 +1027,7 @@ def uncommitted_sources() -> list[str]:
     return [ln[3:] for ln in out.splitlines() if re.match(r"native/eo-[^/]+/src/.*\.rs$", ln[3:])]
 
 
-def build(eo_app: Path | None, files: list[Path] | None = None, census: dict | None = None, old: dict | None = None) -> tuple[dict, str]:
+def build(eo_app: CensusSource | None, files: list[Path] | None = None, census: dict | None = None, old: dict | None = None) -> tuple[dict, str]:
     """The registry and the census page. `old` is the tracked registry: its rows keep their
     `added` and `added_commit`. With files given (tests), no git and no README is read."""
     sites = scan(files)
@@ -1014,6 +1092,8 @@ def build(eo_app: Path | None, files: list[Path] | None = None, census: dict | N
             "added_commit": added_commit,
             "parser": {n: (None if not verdicts.get(n) else {k: verdicts[n][k]["verdict"] for k in PARSERS if k in verdicts[n]}) for n in forms},
         }
+        if argument := verdicts.get(row["on"], {}).get("argument"):
+            entry["argument"] = argument
         status = []
         if census:
             if all(v is False for v in acc.values()):
@@ -1141,6 +1221,8 @@ def compare(old: dict, reg: dict, old_md: str | None = None, md: str | None = No
     for f in sorted(set(a) - set(b)):
         errs.append(f"{f}: in the registry and named by no code")
     for f in sorted(set(a) & set(b)):
+        if "argument" in a[f] and "argument" not in b[f]:
+            errs.append(f"{f}: missing argument example")
         for k in b[f]:
             if a[f].get(k) != b[f][k]:
                 errs.append(f"{f}: {k} recorded {a[f].get(k)!r}, now {b[f][k]!r}")
@@ -1167,10 +1249,13 @@ def ratchet(old: dict, base: dict | None) -> tuple[list[str], str | None]:
 
 
 def player_feature(row):
-    """A public mode accepts a control with no additional argument."""
-    return any(verdict.get(mode) == "accepted"
+    """A public mode accepts the switch or a verified example with its value."""
+    modes = ("play", "main_play_look", "net", "ui")
+    argument = row.get("argument", {})
+    return any(mode in argument.get("modes", ()) for mode in modes) or any(
+               verdict.get(mode) == "accepted"
                for verdict in row["parser"].values() if verdict
-               for mode in ("play", "main_play_look", "net", "ui"))
+               for mode in modes)
 
 
 def launch_changes(base, current):
@@ -1181,6 +1266,8 @@ def launch_changes(base, current):
     for name in before.keys() ^ after.keys():
         changed[name].add("introduced" if name in after else "retired")
     for name in before.keys() & after.keys():
+        if before[name].get("argument") != after[name].get("argument"):
+            changed[name].add("argument")
         for key in ("play_look_default", "off", "on", "read"):
             if before[name][key] != after[name][key]:
                 changed[name].add(key)
@@ -1188,10 +1275,17 @@ def launch_changes(base, current):
     if old:
         if not new or old["profiles"].keys() - new["profiles"].keys():
             raise ValueError("A recorded launch profile disappeared")
-        for key in ("prerequisites", "aliases"):
-            for name in old[key].keys() | new[key].keys():
-                if old[key].get(name) != new[key].get(name):
+        for key in ("prerequisites", "requires_any", "excluded_by", "implied_by", "mode_requirements", "aliases"):
+            prior, latest = old.get(key, {}), new.get(key, {})
+            for name in prior.keys() | latest.keys():
+                if prior.get(name) != latest.get(name):
                     changed[name].add(key)
+        # Older registries predate the distinction between storing a request
+        # and having an active renderer or simulation consumer.
+        a, b = old.get("inactive", {}), new.get("inactive", {})
+        for name in a.keys() | b.keys():
+            if a.get(name) != b.get(name):
+                changed[name].add("inactive")
         for mode, a in old["profiles"].items():
             b = new["profiles"][mode]
             if (a["quality"], a["arguments"]) != (b["quality"], b["arguments"]):
@@ -1217,6 +1311,16 @@ def decisions(groups):
     return rows
 
 
+def active_tests(source: Path) -> set[str]:
+    """Skip examples, comments and ignored functions on either side of #[test]."""
+    code = rust_structure(source.read_text())
+    names = set()
+    for attributes, name in re.findall(r"((?:#\[[^]]+\]\s*)+)fn\s+(\w+)\s*\(", code):
+        if "#[test]" in attributes and not re.search(r"#\[ignore\b", attributes):
+            names.add(name)
+    return names
+
+
 def review_errors(base, current, old_groups, groups, root=ROOT):
     if not base:
         return []
@@ -1224,6 +1328,7 @@ def review_errors(base, current, old_groups, groups, root=ROOT):
     errors = []
     rows = {r["feature"]: r for r in current["switches"]}
     changes = launch_changes(base, current)
+    tests = {}
     # Recheck standing decisions too. A later patch can remove a behavior
     # test without changing a single switch or touching this registry.
     for name in sorted(changes.keys() | new.keys()):
@@ -1253,10 +1358,10 @@ def review_errors(base, current, old_groups, groups, root=ROOT):
             errors.append(f"{name} needs a reason for the change")
         path, _, test = decision.get("test", "").partition("#")
         source = (root / path).resolve()
-        if not (source.is_relative_to(root / "native") and source.suffix == ".rs" and source.is_file()
-                and re.fullmatch(r"\w+", test) and re.search(
-                    rf"#\[test\]\s*(?:#\[[^]]+\]\s*)*fn\s+{re.escape(test)}\s*\(",
-                    source.read_text())):
+        if source not in tests:
+            valid = source.is_relative_to(root / "native") and source.suffix == ".rs" and source.is_file()
+            tests[source] = active_tests(source) if valid else set()
+        if test not in tests[source]:
             errors.append(f"{name} needs a Rust behavior test at native/...rs#function")
     for name in old.keys() - new.keys():
         errors.append(f"{name} lost its shipping decision")
@@ -1269,7 +1374,7 @@ def registry_at(rev: str, out_dir: Path, file="switches.json") -> dict | None:
     return json.loads(r.stdout) if r.returncode == 0 else None
 
 
-def check(out_dir: Path, eo_app: Path | None) -> list[str]:
+def check(out_dir: Path, eo_app: CensusSource | None) -> list[str]:
     old = json.loads((out_dir / "switches.json").read_text())
     census = run_census(eo_app, sorted({n for r in old["switches"] for n in (r["on"], r["off"]) if n} | {d["name"] for d in old.get("documented", [])})) if eo_app else recorded_census(old)
     reg, md = build(None, census=census, old=old)
@@ -1287,18 +1392,39 @@ def check(out_dir: Path, eo_app: Path | None) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["scan", "build", "check"])
-    ap.add_argument("--eo-app", type=Path, default=default_eo_app())
+    ap.add_argument("cmd", choices=["scan", "build", "check", "inspect"])
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument("--eo-app", type=Path, default=default_eo_app())
+    source.add_argument("--parser-tests", action="store_true", help="use the release parser test with no game launch")
     ap.add_argument("--census", action="store_true", help="check: also ask a built eo-app about every name")
     ap.add_argument("--out", type=Path, default=OUT_DIR)
     ap.add_argument("--base", help="check: fail when a name joined a census list since this commit")
-    a = ap.parse_args(argv)
+    words = sys.argv[1:] if argv is None else argv
+    split = words.index("--") if "--" in words else len(words)
+    a = ap.parse_args(words[:split])
+    if a.parser_tests:
+        if a.cmd == "scan":
+            ap.error("scan uses source files only")
+        a.census = True
+        a.eo_app = "parser-tests"
+    if a.cmd == "inspect":
+        if split == len(words):
+            ap.error("put the launch arguments after -- (example: inspect -- --play)")
+        if not a.parser_tests and not a.eo_app.exists():
+            sys.exit(f"no eo-app at {a.eo_app}: build it first (cargo build --release)")
+        data = census_request(a.eo_app, json.dumps({"launch": words[split + 1:]}))
+        if "resolved" not in data or "controls" not in data:
+            sys.exit("this eo-app does not support a launch query, rebuild it first")
+        print(json.dumps(data, indent=2))
+        return 0
+    if split < len(words):
+        ap.error("only inspect accepts launch arguments")
     if a.cmd == "scan":
         sites = scan()
         print(json.dumps({"names": len(sites), "features": len({feature_of(n) for n in sites})}, indent=1))
         return 0
     if a.cmd == "check":
-        if a.census and not a.eo_app.exists():
+        if a.census and not a.parser_tests and not a.eo_app.exists():
             sys.exit(f"no eo-app at {a.eo_app}: build it first (cargo build --release)")
         errs = check(a.out, a.eo_app if a.census else None)
         if a.base:
@@ -1316,12 +1442,13 @@ def main(argv: list[str] | None = None) -> int:
         if errs:
             print(f"registry stale: {len(errs)} differences; commit the code, then run switch_registry.py build", file=sys.stderr)
             return 1
-        print("registry fresh" + (" (parser verdicts asked of eo-app)" if a.census else " (static; parser verdicts as recorded)"))
+        label = "release parser test" if a.parser_tests else "parser verdicts asked of eo-app" if a.census else "static; parser verdicts as recorded"
+        print(f"registry fresh ({label})")
         return 0
     dirty = uncommitted_sources()
     if dirty:
         sys.exit(f"uncommitted crate sources ({len(dirty)}, first {dirty[0]}): commit them first, so the registry describes a commit")
-    if not a.eo_app.exists():
+    if not a.parser_tests and not a.eo_app.exists():
         sys.exit(f"no eo-app at {a.eo_app}: build it first (cargo build --release)")
     old_path = a.out / "switches.json"
     old = json.loads(old_path.read_text()) if old_path.exists() else None

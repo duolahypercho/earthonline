@@ -261,7 +261,7 @@ pub fn set_sea_ease(on: bool) {
 /// Opt in to matching current water depth with previous-frame colour.
 pub const WATER_REPROJECTION_SWITCHES: &[&str] = &["--water-reprojection", "--no-water-reprojection"];
 
-fn water_reprojection_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+pub fn water_reprojection_in(args: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     args.into_iter()
         .filter_map(|s| match s.as_ref() {
             "--water-reprojection" => Some(true),

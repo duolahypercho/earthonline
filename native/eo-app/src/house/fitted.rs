@@ -85,6 +85,8 @@ pub(super) struct Recipe {
     surfaces: Vec<Surface>,
     pub replaced_boxes: Vec<usize>,
     pub boxes: Vec<[Point; 8]>,
+    pub metric_assemblies: Vec<super::dimensions::MetricAssembly>,
+    pub clearance: super::dimensions::Clearance,
     pub replaced_ramps: Vec<usize>,
     pub ramps: Vec<[Point; 4]>,
 }
@@ -197,17 +199,14 @@ impl Recipe {
         Ok((spec, pages))
     }
 
-    pub fn load(&self, root: &Path, table: &mut MaterialTable, first_layer: usize, treads: &mut Vec<([Point; 3], bool)>) -> Result<Room> {
+    pub fn load(&self, root: &Path, table: &mut MaterialTable, first_layer: usize,
+                treads: &mut Vec<([Point; 3], bool)>, layout: &super::dimensions::Layout) -> Result<Room> {
         let data = glb::read_verified(&self.geometry.path(root), &self.geometry)?;
-        treads.extend(super::stair_treads(&data, &Default::default(), |name|
+        treads.extend(super::stair_treads(&data, &layout.nodes, |name|
             matches!(name, super::LOWER_TREADS | "Bound wool runner over twenty nosings"))?);
-        let (mut model, mut uv) = if self.window.is_some() {
-            let (model, uv, _, _) =
-                glb::cook_furnished_glb(&data, &Default::default(), false, Some(Window::replaces))?;
-            (model, uv)
-        } else {
-            glb::cook_glb_with_uv0(&data)?
-        };
+        let omit = self.window.is_some().then_some(Window::replaces as fn(&str) -> bool);
+        let (mut model, mut uv, _, _) =
+            glb::cook_furnished_glb(&data, &layout.nodes, false, omit)?;
         if let Some(survey) = &self.kitchen {
             survey.board.apply(&mut model, &mut uv)?;
         }

@@ -29,6 +29,10 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 pub(crate) mod activation;
+mod arguments;
+use arguments::argument_example;
+#[cfg(test)]
+mod overrides;
 
 /// The registry file the build carries, as `switch_registry.py` wrote it.
 const REGISTRY_JSON: &str = include_str!("../../tools/registry/switches.json");
@@ -71,7 +75,11 @@ pub fn census(names: &[String]) -> Value {
         let play = verdict(crate::play::census_parse(name));
         let net = verdict(crate::net::census_parse(name));
         let ui = verdict(crate::ui::census_parse(name));
-        rows.push(json!({"name": name, "main": main, "main_play_look": main_pl, "play": play, "net": net, "ui": ui}));
+        let mut row = json!({"name": name, "main": main, "main_play_look": main_pl, "play": play, "net": net, "ui": ui});
+        if let Some(argument) = argument_example(name) {
+            row["argument"] = argument;
+        }
+        rows.push(row);
     }
     let play_look: Vec<Value> = crate::play::play_look_default_table()
         .into_iter()
@@ -101,18 +109,89 @@ pub(super) fn isolated_test(name: &str, check: impl FnOnce()) {
             "{name}: {stdout}\n{}", String::from_utf8_lossy(&result.stderr));
 }
 
+/// The shared engine admits a two-file census as an offline tool. Accept a
+/// single launch query here too, so this check never needs a game slot.
+fn census_request(text: &str) -> Result<Value> {
+    if text.trim_start().starts_with('{') {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Query { launch: Vec<String> }
+        let query: Query = serde_json::from_str(text).context("read switch launch request")?;
+        return launch_help(&query.launch);
+    }
+    let names: Vec<String> = text.lines().map(str::trim).filter(|l| l.starts_with('-')).map(String::from).collect();
+    let mut result = census(&names);
+    result["launch"] = activation::profiles()?;
+    Ok(result)
+}
+
 /// `--switch-census IN OUT`: the census of the names in IN, written to OUT.
 pub fn run(args: &[String]) -> Result<()> {
     let i = args.iter().position(|a| a == "--switch-census").context("--switch-census IN OUT")?;
     let input = args.get(i + 1).context("--switch-census IN OUT: no IN")?;
     let output = args.get(i + 2).context("--switch-census IN OUT: no OUT")?;
     let text = std::fs::read_to_string(input).with_context(|| format!("read {input}"))?;
-    let names: Vec<String> = text.lines().map(str::trim).filter(|l| l.starts_with('-')).map(String::from).collect();
-    let mut out = census(&names);
-    out["launch"] = activation::profiles()?;
+    let out = census_request(&text)?;
     std::fs::write(output, serde_json::to_string_pretty(&out)?).with_context(|| format!("write {output}"))?;
-    eprintln!("switch census: {} names asked; written to {output}", names.len());
+    if let Some(rows) = out["names"].as_array() {
+        eprintln!("switch census: {} names asked; written to {output}", rows.len());
+    } else {
+        eprintln!("switch launch report written to {output}");
+    }
     Ok(())
+}
+
+pub fn wants_launch_help(raw: &[String]) -> bool {
+    raw.iter().any(|s| skipped(s)) && raw.iter().any(|s| s == "--switch-report")
+}
+
+/// Resolve a single launch without creating a window or opening a connection.
+/// Keep unobserved switches distinct from ones the selected profile turns off.
+pub fn launch_help(raw: &[String]) -> Result<Value> {
+    // With help, the pair asks for this report. In an offline query the same
+    // switch on its own is part of the launch being inspected.
+    let help = wants_launch_help(raw);
+    let start: Vec<_> = raw.iter().filter(|s| !skipped(s) && !(help && *s == "--switch-report")).cloned().collect();
+    let parser = match start.first().map(String::as_str) {
+        Some("--play") => "play",
+        Some("--connect") => "net",
+        Some("--ui" | "--ui-bench") => "ui",
+        _ if start.iter().any(|s| s == "--play-look") => "main_play_look",
+        _ => "main",
+    };
+    let profile = activation::profile(&start)?;
+    let registry: Value = serde_json::from_str(REGISTRY_JSON)?;
+    let mut controls = std::collections::BTreeMap::new();
+    for row in registry["switches"].as_array().context("missing switch registry")? {
+        if row["read"] != true { continue; }
+        let feature = row["feature"].as_str().context("unnamed switch")?;
+        let form = |key: &str| row[key].as_str().filter(|flag| row["parser"][*flag][parser] == "accepted");
+        let (on, off) = (form("on"), form("off"));
+        let argument = &row["argument"];
+        let takes_value = argument["modes"].as_array().is_some_and(|modes| modes.iter().any(|m| m == parser));
+        if on.is_some() || off.is_some() || takes_value {
+            let mut entry = json!({"on": on, "off": off});
+            if let Some(reason) = registry["launch"]["inactive"][feature].as_str() {
+                entry["inactive_reason"] = json!(reason);
+            }
+            if let Some(extra) = registry["launch"]["mode_requirements"][feature][parser].as_object() {
+                entry.as_object_mut().unwrap().extend(extra.clone());
+            }
+            if takes_value {
+                entry["argument"] = argument.clone();
+            }
+            controls.insert(feature, entry);
+        }
+    }
+    Ok(json!({
+        "parser": parser, "quality": profile["quality"], "resolved": profile["resolved"],
+        "parameters": profile.get("parameters").cloned().unwrap_or_else(|| json!({})),
+        "controls": controls, "aliases": registry["launch"]["aliases"],
+        "prerequisites": registry["launch"]["prerequisites"],
+        "requires_any": registry["launch"]["requires_any"],
+        "excluded_by": registry["launch"]["excluded_by"],
+        "implied_by": registry["launch"]["implied_by"],
+    }))
 }
 
 /// The registry's switch names (every form it lists).
@@ -188,6 +267,105 @@ pub fn report_line(raw: &[String]) -> String {
 mod tests {
     use super::*;
 
+    // Cargo can exercise the release parsers while the shared game owns the
+    // window. Keep both tools on census_request, including error handling.
+    #[test]
+    fn offline_parser_census() {
+        isolated_test("switch_census::tests::offline_parser_census", || {
+            let Some(input) = std::env::var_os("EO_TEST_SWITCH_CENSUS") else {
+                let probe = census_request(r#"{"launch":["--play","--no-boats","--boats"]}"#).unwrap();
+                assert_eq!(probe["resolved"]["boats"], true);
+                assert!(census_request(r#"{"launch":["--play","--qa-unknown-control"]}"#).is_err());
+                return;
+            };
+            let path = std::path::Path::new(&input);
+            // The test runs alone in a child. Interpret relative settings
+            // files from the same directory as the calling tool.
+            std::env::set_current_dir(std::env::var_os("EO_TEST_SWITCH_CWD").unwrap()).unwrap();
+            let result = census_request(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let mut file = std::fs::File::create_new(path.with_file_name("census.json")).unwrap();
+            std::io::Write::write_all(&mut file, &serde_json::to_vec(&result).unwrap()).unwrap();
+        });
+    }
+
+    #[test]
+    fn value_controls_publish_only_examples_the_selected_mode_accepts() {
+        isolated_test("switch_census::tests::value_controls_publish_only_examples_the_selected_mode_accepts", || {
+            let start = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+            let help = launch_help(&start("--play --switch-report --help")).unwrap();
+            for flag in ["quality", "ride-train", "bus-sign-route", "bus-livery", "planet-at", "planet-package"] {
+                let item = &help["controls"][flag];
+                assert!(item["on"].is_null(), "{flag} requires a value");
+                let sample = item["argument"]["example"].as_array().unwrap();
+                assert_eq!(sample[0], format!("--{flag}"));
+                let mut raw = start("--play");
+                raw.push(sample[0].as_str().unwrap().into());
+                assert!(activation::profile(&raw).is_err());
+                raw.push(sample[1].as_str().unwrap().into());
+                activation::profile(&raw).unwrap();
+            }
+            assert_eq!(help["controls"]["ride-train"]["off"], "--no-ride-train");
+            let net = launch_help(&start("--connect local --switch-report --help")).unwrap();
+            assert!(net["controls"].get("ride-train").is_none());
+            assert_eq!(net["controls"]["bus-sign-route"]["argument"]["example"], json!(["--bus-sign-route", "14"]));
+            assert!(activation::profile(&start("--play --planet-at 91,0,0")).is_err());
+            assert!(activation::profile(&start("--play --ride-train unknown")).is_err());
+        });
+    }
+
+    #[test]
+    fn launch_help_uses_the_selected_parser_and_leaves_unknown_values_unset() {
+        isolated_test("switch_census::tests::launch_help_uses_the_selected_parser_and_leaves_unknown_values_unset", || {
+            let args = |line: &str| line.split_whitespace().map(String::from).collect::<Vec<_>>();
+            for plain in ["--play --help", "--play --switch-report", "--help"] {
+                assert!(!wants_launch_help(&args(plain)));
+            }
+            let start = args("--play --help --switch-report");
+            assert!(wants_launch_help(&start));
+            let base = launch_help(&start).unwrap();
+            assert_eq!(base["parser"], "play");
+            assert_eq!(base["resolved"]["npc-daily"], true);
+            assert_eq!(base["resolved"]["npc-interact"], true);
+            assert_eq!(base["resolved"]["npc-voice"], false);
+            assert_eq!(base["controls"]["boats"]["off"], "--no-boats");
+            assert_eq!(base["controls"]["boat-motion"]["on"], "--boat-motion");
+            assert_eq!(base["prerequisites"]["boat-motion"], json!(["boats", "water"]));
+            assert_eq!(base["aliases"]["car-door-animation"], "vehicle-entry");
+            assert!(base["resolved"].get("car-door-animation").is_none());
+            assert_eq!(census_request(r#"{"launch":["--play"]}"#).unwrap(), base);
+            assert_eq!(base["resolved"]["switch-report"], false);
+            let requested = census_request(r#"{"launch":["--play","--switch-report"]}"#).unwrap();
+            assert_eq!(requested["resolved"]["switch-report"], true);
+            assert_eq!(requested["resolved"]["npc-daily"], base["resolved"]["npc-daily"]);
+            assert!(census_request(r#"{"launch":[],"unexpected":true}"#).is_err());
+            assert!(census_request(r#"{"launch":true}"#).is_err());
+            let off = launch_help(&args("--play --no-npc-interact --no-boats --no-car-door-animation --switch-report -h")).unwrap();
+            for flag in ["npc-interact", "boats", "boat-motion", "vehicle-entry"] {
+                assert_eq!(off["resolved"][flag], false, "{flag}");
+            }
+            let net = launch_help(&args("--connect local --switch-report --help")).unwrap();
+            assert_eq!(net["parser"], "net");
+            assert!(net.get("arguments").is_none());
+            assert!(launch_help(&args("--play --switch-report --help --qa-planted-no-such-switch")).is_err());
+        });
+    }
+
+    #[test]
+    fn retired_unwired_controls_are_rejected_in_every_launch_mode() {
+        let controls = ["camera-style", "haze-visibility", "sky-calibration",
+            "swash-line", "terminator-bias", "veg-scans", "car-traffic", "people-near"];
+        let names: Vec<_> = controls.iter().flat_map(|name|
+            [format!("--{name}"), format!("--no-{name}")]).collect();
+        let report = census(&names);
+        let rows = report["names"].as_array().unwrap();
+        assert_eq!(rows.len(), names.len());
+        for row in rows {
+            for mode in ["main", "main_play_look", "play", "net", "ui"] {
+                assert_eq!(row[mode]["verdict"], "unknown", "{mode} {row}");
+            }
+        }
+    }
+
     #[test]
     fn switch_census_knows_a_real_switch_and_refuses_a_made_up_one() {
         let out = census(&["--play-look".to_string(), "--qa-planted-no-such-switch".to_string()]);
@@ -239,8 +417,34 @@ mod tests {
         let names: Vec<String> = want.iter().map(|(n, _)| n.clone()).collect();
         let got = census(&names);
         let mut wrong = Vec::new();
+        let by_name: std::collections::BTreeMap<_, _> = got["names"].as_array().unwrap().iter()
+            .filter_map(|r| Some((r["name"].as_str()?, &r["argument"]))).collect();
+        for row in reg["switches"].as_array().unwrap() {
+            let Some(on) = row["on"].as_str() else { continue };
+            let example = by_name.get(on).copied().unwrap_or(&Value::Null);
+            // A recognized flag with a missing operand must not disappear from
+            // the review just because none of the parsers accept it by itself.
+            if example.is_null() && row["parser"][on].as_object().is_some_and(|modes|
+                modes.values().any(|v| v == "error") && modes.values().all(|v| v != "accepted"))
+            {
+                wrong.push(format!("{on} needs a complete launch example"));
+            }
+            if *example != row["argument"] || example["modes"].as_array().is_some_and(Vec::is_empty) {
+                wrong.push(format!("{on} argument differs from the parser probe or has no accepted example"));
+            }
+        }
         let _guard = crate::house_furnishings::house_plan_guard();
-        let launch = activation::profiles().unwrap();
+        let mut launch = activation::profiles().unwrap();
+        // Validate the socket backend before comparing with the portable registry.
+        // Raw launch reports still describe the current platform.
+        for (name, profile) in launch["profiles"].as_object_mut().unwrap() {
+            if profile["arguments"].as_array().unwrap().iter().any(|arg| arg == "--play") {
+                for key in ["live-editor", "hot-reload"] {
+                    assert_eq!(profile["resolved"][key], cfg!(unix), "{name}.{key}");
+                    profile["resolved"][key] = Value::Bool(true);
+                }
+            }
+        }
         for (key, value) in launch.as_object().unwrap() {
             if reg["launch"][key] != *value {
                 wrong.push(format!("launch {key} differs from the fresh mode parsers"));

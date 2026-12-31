@@ -1,5 +1,6 @@
 //! Site and collision integration for the Blender-built terrace at 21 Beaver Street.
 mod dimensions;
+mod portal;
 mod fitted;
 mod fitted_board;
 mod window_linen;
@@ -76,6 +77,8 @@ struct Manifest {
     ramps: Vec<[Point; 4]>,
     #[serde(default)]
     metric_assemblies: Vec<dimensions::MetricAssembly>,
+    metric_portal: Option<portal::Portal>,
+    clearance: Option<dimensions::Clearance>,
     #[serde(default)]
     ground_components: Vec<GroundComponent>,
     #[serde(default)]
@@ -599,7 +602,7 @@ impl House {
             |f| f.directory.clone(),
         );
         let patina = finishes.is_some_and(|f| !f.scans.is_empty());
-        let manifest: Manifest =
+        let mut manifest: Manifest =
             serde_json::from_slice(&std::fs::read(dir.join("terrace.provenance.json"))?)?;
         if let Some(r) = finishes {
             ensure!(
@@ -655,6 +658,9 @@ impl House {
             }
         }
         let fitted_recipe = finishes.and_then(|f| f.fitted.as_ref());
+        if fitted_recipe.is_none() && let Some(plan) = &manifest.clearance {
+            layout.arrange(plan, across, back)?;
+        }
         let furnished = finishes.is_some_and(|f| f.furniture);
         let room_meter = finishes.and_then(|f| f.room_light.as_ref())
             .map(|light| [light.mean_sky_return, light.exposure_range_ev, light.exterior_exposed_beam]);
@@ -755,7 +761,13 @@ impl House {
         let front_daylight = finishes.and_then(|f| f.front_daylight.clone());
         let wall_daylight_layer = finishes.filter(|f| f.wall_daylight.is_some()).map(|_| scans);
         let after_wall = scans + usize::from(wall_daylight_layer.is_some());
-        let porch_light = finishes.and_then(|f| f.porch_light.as_ref()).map(|(lamp, _)| (lamp.clone(), after_wall));
+        let mut porch_light = finishes.and_then(|f| f.porch_light.as_ref()).map(|(lamp, _)| (lamp.clone(), after_wall));
+        if let Some(portal) = &manifest.metric_portal {
+            portal.place(&manifest.door, across.length(), back.length())?.install(
+                &mut model, &mut manifest.door, &mut manifest.boxes,
+                porch_light.as_mut().map(|(lamp, _)| lamp),
+            );
+        }
         let garden_base = after_wall + usize::from(porch_light.is_some());
         let garden = finishes.and_then(|f| f.garden.as_ref())
             .map(|g| g.load(root, materials, garden_base, front_daylight.is_some())).transpose()?;
@@ -764,7 +776,15 @@ impl House {
         let first_fitted = first_stoop + finishes.map_or(0, |f| f.stoop_maps.len());
         let mut treads = stair_treads(&raw, &layout.nodes,
             |name| name == UPPER_TREADS || (fitted_recipe.is_none() && name == LOWER_TREADS))?;
-        let fitted = fitted_recipe.map(|r| r.load(root,materials,first_fitted, &mut treads)).transpose()?;
+        let fitted_layout = fitted_recipe.map(|r| -> Result<_> {
+            let mut layout = dimensions::Layout::new(
+                &r.metric_assemblies, r.boxes.len(), across, back, height_scale,
+            )?;
+            layout.arrange(&r.clearance, across, back)?;
+            Ok(layout)
+        }).transpose()?;
+        let fitted = fitted_recipe.zip(fitted_layout.as_ref())
+            .map(|(r, layout)| r.load(root, materials, first_fitted, &mut treads, layout)).transpose()?;
         let mut h = Self {
             window_optics: finishes.and_then(|f| f.window_optics.clone()),
             site_camera_exposure: finishes.and_then(|f| f.site_camera_exposure),
@@ -819,9 +839,10 @@ impl House {
             measure_boxes: vec![],
             measure_assemblies,
         };
-        if let Some(fit) = fitted_recipe {
-            for pts in &fit.boxes {
-                h.solid_box_corners(pts);
+        if let Some((fit, installed)) = fitted_recipe.zip(fitted_layout) {
+            for (pts, matrix) in fit.boxes.iter().zip(installed.boxes) {
+                let corners = matrix.map_or(*pts, |m| pts.map(|p| m.transform_point3(DVec3::from(p)).to_array()));
+                h.solid_box_corners(&corners);
             }
         }
         for (index, ([a, b], matrix)) in manifest.boxes.into_iter().zip(layout.boxes).enumerate() {

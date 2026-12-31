@@ -427,7 +427,7 @@ impl Regions {
     fn open(&mut self, key: RegionKey, car_block: u32, walker_block: u32, warm: bool, v: &Viewer) {
         let mut cfg = RegionConfig::game_default(self.seed);
         // `--no-traffic-recycle-spread`: the recycler's JS placement rule (eo-sim `RegionConfig::recycle_spread`).
-        cfg.recycle_spread = !std::env::args_os().any(|a| a == "--no-traffic-recycle-spread");
+        cfg.recycle_spread = crate::TrafficOptions::process().recycle_spread;
         cfg.vehicle_pool = 0;
         cfg.spawn_radius = Some(0.0);
         cfg.people = People::Bubble(eo_sim::consts::CrowdBubble::for_level(eo_sim::consts::DEFAULT_PEOPLE_LEVEL));

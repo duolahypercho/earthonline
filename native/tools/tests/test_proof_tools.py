@@ -71,6 +71,182 @@ class TestReports(unittest.TestCase):
 
 
 class SwitchRegistry(unittest.TestCase):
+    def test_package_uses_the_extracted_binary_and_catches_a_changed_launch(self):
+        from unittest import mock
+        import copy
+        import subprocess
+
+        with tempfile.TemporaryDirectory(prefix="release profiles ") as tmp:
+            bundle = Path(tmp).resolve()
+            binary = bundle / "eo-app.exe"
+            expected = {"profiles": {"play": {"quality": "high", "resolved": {"boats": True}},
+                                     "medium": {"quality": "medium", "resolved": {"boats": False}}},
+                        "aliases": {"boat": "boats"}}
+            (bundle / "switches.json").write_text(json.dumps({"launch": expected}))
+
+            def run(cmd, **kwargs):
+                self.assertEqual(cmd[:2], [str(binary), "--switch-census"])
+                self.assertEqual(kwargs["cwd"], bundle)
+                self.assertFalse(Path(kwargs["env"]["EO_UI_SETTINGS"]).exists())
+                self.assertEqual(Path(cmd[2]).read_text().strip(), "")
+                Path(cmd[3]).write_text(json.dumps({"launch": actual}))
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.object(registry, "OUT_DIR", bundle), \
+                 mock.patch.object(registry, "RUN_EO", bundle / "no-wrapper"), \
+                 mock.patch.object(registry.subprocess, "run", side_effect=run):
+                actual = copy.deepcopy(expected)
+                registry.check_package_profiles(binary)
+                actual["profiles"]["play"]["resolved"]["boats"] = False
+                with self.assertRaisesRegex(SystemExit, "play.*boats"):
+                    registry.check_package_profiles(binary)
+                actual = copy.deepcopy(expected)
+                del actual["profiles"]["medium"]
+                with self.assertRaisesRegex(SystemExit, "medium"):
+                    registry.check_package_profiles(binary)
+                actual = copy.deepcopy(expected)
+                actual["aliases"].clear()
+                with self.assertRaisesRegex(SystemExit, "aliases"):
+                    registry.check_package_profiles(binary)
+
+    def test_editor_socket_is_platform_specific_but_every_profile_stays_exact(self):
+        from unittest import mock
+        import copy
+
+        data = json.loads((registry.OUT_DIR / "switches.json").read_text(encoding="utf-8"))["launch"]
+        play = {"play", "low", "medium", "high", "hyper", "shared", "trial"}
+        self.assertEqual(set(data["profiles"]), play | {"bare", "capture", "connected", "title"})
+        self.assertEqual({n for n, p in data["profiles"].items() if "--play" in p["arguments"]}, play)
+        keys = ("live-editor", "hot-reload")
+        binary = ROOT / "eo-app"
+        for backend in ("nt", "posix"):
+            host = copy.deepcopy(data)
+            for name in play:
+                for key in keys:
+                    self.assertIs(data["profiles"][name]["resolved"][key], True)
+                    host["profiles"][name]["resolved"][key] = backend == "posix"
+
+            def request(*args, **kwargs):
+                return {"launch": copy.deepcopy(host)}
+
+            with mock.patch.object(registry, "os") as platform, \
+                 mock.patch.object(registry, "census_request", side_effect=request):
+                platform.name = backend
+                registry.check_package_profiles(binary)
+                self.assertEqual(registry.run_census(binary, [])["launch"], data)
+                for name in sorted(play):
+                    resolved = host["profiles"][name]["resolved"]
+                    for key in keys:
+                        correct = resolved.pop(key)
+                        for invalid in (None, not correct, int(correct)):
+                            if invalid is not None:
+                                resolved[key] = invalid
+                            with self.subTest(backend=backend, name=name, key=key, value=invalid):
+                                with self.assertRaisesRegex(SystemExit, f"{name}.*{key}"):
+                                    registry.check_package_profiles(binary)
+                        resolved[key] = correct
+                host["profiles"]["bare"]["resolved"]["hot-reload"] = False
+                with self.assertRaisesRegex(SystemExit, "bare.*hot-reload"):
+                    registry.check_package_profiles(binary)
+                del host["profiles"]["bare"]["resolved"]["hot-reload"]
+                host["profiles"]["play"]["resolved"]["car-own-drive"] = False
+                with self.assertRaisesRegex(SystemExit, "play.*car-own-drive"):
+                    registry.check_package_profiles(binary)
+
+    def test_release_parser_test_uses_a_private_request_and_fails_on_missing_output(self):
+        from unittest import mock
+        import subprocess
+
+        request = json.dumps({"launch": ["--play", "--no-boats", "--boats"]})
+        answer = {"resolved": {"boats": True}, "controls": {}}
+
+        def run(cmd, **kwargs):
+            self.assertEqual(cmd[:5], ["cargo", "test", "--release", "-p", "eo-app"])
+            self.assertIn("switch_census::tests::offline_parser_census", cmd)
+            self.assertIn("--exact", cmd)
+            self.assertEqual(kwargs["cwd"], registry.NATIVE)
+            env = kwargs["env"]
+            self.assertEqual(env["EO_TEST_SWITCH_CWD"], str(Path.cwd()))
+            path = Path(env["EO_TEST_SWITCH_CENSUS"])
+            self.assertEqual(path.read_text(), request)
+            self.assertFalse(Path(env["EO_UI_SETTINGS"]).exists())
+            path.with_name("census.json").write_text(json.dumps(answer))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(registry.subprocess, "run", side_effect=run):
+            self.assertEqual(registry.census_request("parser-tests", request), answer)
+        for status in [0, 1]:
+            with mock.patch.object(registry.subprocess, "run",
+                                   return_value=subprocess.CompletedProcess([], status, "no matching test", "")):
+                with self.assertRaisesRegex(SystemExit, "no matching test"):
+                    registry.census_request("parser-tests", request)
+
+    def test_value_examples_do_not_turn_malformed_flags_into_bare_switches(self):
+        raw = {"feature": "stop", "parser": {"--stop": {"play": "error"}},
+               "on": "--stop", "off": None, "read": True, "play_look_default": None}
+        example = {"label": "route", "example": ["--stop", "14"], "modes": ["play"]}
+        complete = dict(raw, argument=example)
+        self.assertFalse(registry.player_feature(raw))
+        self.assertFalse(registry.player_feature(dict(raw, argument=dict(example, modes=[]))))
+        self.assertTrue(registry.player_feature(complete))
+        old = {"switches": [complete]}
+        record, = registry.recorded_census(old)["names"]
+        self.assertEqual(record["play"]["verdict"], "error")
+        self.assertEqual(record["argument"], example)
+        self.assertEqual(registry.launch_changes(old, {"switches": [raw]})["stop"], {"retired"})
+        edited = dict(complete, argument=dict(example, modes=["play", "net"]))
+        self.assertEqual(registry.launch_changes(old, {"switches": [edited]})["stop"], {"argument"})
+
+    def test_inspect_keeps_order_and_arguments_on_the_offline_census_path(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        launch = ["--play", "--no-boats", "--boats", "--settings-layer", "file with spaces.json"]
+        probe = ["inspect", "--eo-app", sys.executable, "--", *launch]
+        report = {"resolved": {"boats": True}, "controls": {"boats": {"on": "--boats"}}}
+        output = io.StringIO()
+        with mock.patch.object(registry, "census_request", return_value=report) as request:
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(registry.main(probe), 0)
+            self.assertEqual(json.loads(request.call_args.args[1]), {"launch": launch})
+            self.assertEqual(json.loads(output.getvalue()), report)
+            request.return_value = {"names": [], "launch": {}}
+            with self.assertRaisesRegex(SystemExit, "rebuild"):
+                registry.main(probe)
+
+    def test_a_decision_alone_exercises_the_census_owner_and_linked_crate(self):
+        select = load("test_changed", ROOT / "scripts/test-changed.py")
+        control = "native/tools/registry/switches.json"
+        self.assertEqual(select.control_targets({control}, "HEAD"), {"eo-app"})
+        self.assertEqual(select.control_targets({"README.md"}, "HEAD"), set())
+        previous = dict(features=["light"], owner="eo-look",
+                        test="native/eo-render/src/camera.rs#meters", decision="optional")
+        untouched = dict(features=["ride"], owner="eo-sim",
+                         test="native/eo-player/src/car.rs#ride", decision="normal")
+        before = [previous, untouched]
+        self.assertEqual(select.review_crates(before, list(reversed(before))), {"eo-app"})
+        accepted = dict(previous, decision="normal")
+        self.assertEqual(select.review_crates(before, [untouched, accepted]),
+                         {"eo-look", "eo-render", "eo-app"})
+        self.assertEqual(select.review_crates([], [untouched]), {"eo-sim", "eo-player", "eo-app"})
+        with self.assertRaises(ValueError):
+            select.review_crates([], [dict(previous, test="elsewhere.rs#meters")])
+
+    def test_commented_quoted_and_ignored_checks_cannot_justify_a_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "checks.rs"
+            source.write_text('''
+                /* #[test] fn old() {} */
+                // #[test] fn commented() {}
+                const EXAMPLE: &str = r#"#[test] fn example() {}"#;
+                #[ignore] #[test] fn missing() {}
+                #[test] #[ignore = "not running"] fn skipped() {}
+                #[test] #[should_panic] fn rejects() {}
+                #[test] fn active() {}
+            ''')
+            self.assertEqual(registry.active_tests(source), {"rejects", "active"})
+
     def test_shader_fragments_inside_tests_cannot_hide_real_launch_controls(self):
         rust = r'''#[cfg(test)]
 mod tests {
@@ -87,6 +263,17 @@ mod tests {
 pub const SWITCH: &'static str = "--no-underground-cull";'''
         lines = rust.splitlines()
         self.assertEqual(registry.non_test_lines(rust), [(len(lines), lines[-1])])
+
+    def test_a_census_example_does_not_supply_a_missing_engine_reader(self):
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "native" / "eo-app" / "src"
+            examples = source / "switch_census" / "arguments.rs"
+            examples.parent.mkdir(parents=True)
+            examples.write_text('fn example() { command.push("--qa-scene"); }')
+            main = source / "main.rs"
+            main.write_text('fn parse() { match arg {\n    "--qa-scene" => {}\n} }')
+            sites = registry.scan([main, examples])["--qa-scene"]
+            self.assertEqual([s["kind"] for s in sites], ["noop_arm"])
 
     def test_a_planted_inert_switch_and_a_refused_one_are_caught(self):
         with tempfile.TemporaryDirectory() as d:
@@ -307,6 +494,30 @@ fn draw() {
             by = self._status(self._files(d, {"quiet.rs": self.MODULE, "lib.rs": caller}))
             self.assertEqual(by["qa-module"], (None, ["accepted_unread"]))
 
+    def test_multiple_pairs_require_their_own_reachable_value_read(self):
+        text = """
+pub const SLATS: [&str; 2] = ["--qa-slats", "--no-qa-slats"];
+pub const COVER: [&str; 2] = ["--qa-cover", "--no-qa-cover"];
+pub const SPARE: [&str; 2] = ["--qa-spare", "--no-qa-spare"];
+fn last_of(args: &[String], pair: &[&str; 2]) -> bool {
+    args.iter().rev().find(|a| pair.contains(&a.as_str())).is_some_and(|a| a == pair[0])
+}
+pub fn active(args: &[String]) -> bool {
+    let _ = SPARE.contains(&"");
+    let slats = args.iter().rev().find(|a| SLATS.contains(&a.as_str())).is_some_and(|a| a == SLATS[0]);
+    slats && last_of(args, &COVER)
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            def status(body, call="fn run() { let _ = quiet::active(&[]); }"):
+                return self._status(self._files(d, {"quiet.rs": body, "main.rs": call}))
+            result = status(text)
+            self.assertEqual(result["qa-slats"], ("module", []))
+            self.assertEqual(result["qa-cover"], ("module", []))
+            self.assertEqual(result["qa-spare"], (None, ["accepted_unread"]))
+            self.assertEqual(status(text, "")["qa-slats"], (None, ["accepted_unread"]))
+            self.assertEqual(status(text.replace("a == pair[0]", "true"))["qa-cover"], (None, ["accepted_unread"]))
+
     def test_grouped_pairs_require_a_live_reader_and_an_actual_choice(self):
         definition = 'pub const QA_SWITCHES: [&str; 2] =\n    ["--qa-on", "--no-qa-on"];'
         parser = """
@@ -350,6 +561,19 @@ pub fn read(arg: &str) -> bool {
             self.assertTrue(any("qa-module" in e and "read" in e for e in errors), errors)
             rebuilt = measured(self.CALLER)
             self.assertEqual(registry.review_errors(base, rebuilt, [], []), [])
+            rebuilt["launch"]["inactive"] = {"qa-module": "No active reader"}
+            self.assertIn("inactive", registry.launch_changes(base, rebuilt)["qa-module"])
+            self.assertIn("inactive", registry.launch_changes(rebuilt, base)["qa-module"])
+            del rebuilt["launch"]["inactive"]
+            for key, value in [
+                ("mode_requirements", {"net": {"inactive_reason": "The server owns this action."}}),
+                ("implied_by", ["qa-apron"]),
+            ]:
+                rebuilt["launch"][key] = {"qa-module": value}
+                for before, after in ((base, rebuilt), (rebuilt, base)):
+                    self.assertEqual(registry.launch_changes(before, after)["qa-module"], {key})
+                    self.assertTrue(any("qa-module" in error for error in registry.review_errors(before, after, [], [])))
+                del rebuilt["launch"][key]
             rebuilt["launch"]["profiles"]["play"]["resolved"]["qa-module"] = False
             self.assertIn("play", registry.launch_changes(base, rebuilt)["qa-module"])
             invalid = [{"features": ["qa-module"], "owner": "eo-app", "decision": "experimental"}]

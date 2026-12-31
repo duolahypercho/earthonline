@@ -680,9 +680,8 @@ fn play_look_turns_the_arbor_switches_on() {
     assert!(!off.props2.arbor && !off.props2.leaf_pbr, "the kill switches");
     assert!(!main_parse(&["--play-look", "--no-leaf-pbr"]).props2.leaf_pbr && main_parse(&["--play-look", "--no-leaf-pbr"]).props2.arbor, "one without the other");
     assert!(main_parse(&["--play-look", "--no-arbor", "--arbor"]).props2.arbor, "the last wins");
-    // (`--arbor-fit`) opt-in: off in the play look until captures and a blind review, on in
-    // both when asked, and its `--no-` form wins when last
-    assert!(!p.props2.arbor_fit && !m.props2.arbor_fit, "--arbor-fit is not in the play look");
+    // The launcher supplies the measured fit. Both parsers also support unexpanded input.
+    assert!(!p.props2.arbor_fit && !m.props2.arbor_fit, "raw parsers must leave --arbor-fit to launch policy");
     let (fp, fg) = play(&["--arbor-fit"]);
     let fm = main_parse(&["--play-look", "--arbor-fit"]);
     assert!(fp.props2.arbor_fit && fm.props2.arbor_fit, "--play --arbor-fit and --play-look --arbor-fit");

@@ -324,7 +324,7 @@ pub fn cache_dir_in(args: &[String], env: Option<std::ffi::OsString>) -> Option<
     if args.iter().any(|a| a == "--no-cache") {
         return None;
     }
-    if let Some(i) = args.iter().position(|a| a == "--cache") {
+    if let Some(i) = args.iter().rposition(|a| a == "--cache") {
         return args.get(i + 1).map(std::path::PathBuf::from);
     }
     Some(env.map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../cache")))
@@ -371,6 +371,8 @@ mod tests {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(cache_dir_in(&args(&["eo-app", "--no-cache"]), Some("e".into())), None);
         assert_eq!(cache_dir_in(&args(&["eo-app", "--cache", "c"]), Some("e".into())), Some("c".into()));
+        assert_eq!(cache_dir_in(&args(&["--cache", "c", "--cache", "d"]), Some("e".into())), Some("d".into()));
+        assert_eq!(cache_dir_in(&args(&["--no-cache", "--cache", "c"]), Some("e".into())), None);
         assert_eq!(cache_dir_in(&args(&["eo-app"]), Some("e".into())), Some("e".into()));
         assert!(cache_dir_in(&args(&["eo-app"]), None).is_some_and(|p| p.ends_with("../cache")));
     }

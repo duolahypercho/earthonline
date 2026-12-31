@@ -45,7 +45,7 @@ const PROBE_AT: usize = 16;
 
 /// Its own switch, or the cars' look together (`--car-full`): dark cabins without the
 /// reflections in front of them read as flat black glass.
-fn launched_in(args: &[String]) -> bool {
+pub fn launched_in(args: &[String]) -> bool {
     crate::facade::given_switch(args, "--car-sharp-reflections", "--no-car-sharp-reflections")
         .or_else(|| crate::facade::given_switch(args, "--car-full", "--no-car-full"))
         .unwrap_or_else(|| crate::facade::last_switch(args, "--surface-optics", "--no-surface-optics"))

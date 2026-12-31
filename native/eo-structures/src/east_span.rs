@@ -94,9 +94,7 @@ impl ShoulderSection {
 }
 
 pub fn shoulders_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::args().any(|s| s == "--no-east-span-shoulders")
-        && std::env::args().any(|s| s == "--east-span-shoulders"))
+    crate::road_review().shoulders
 }
 
 /// A transverse joint on the two registered carriageways, as an east-facing

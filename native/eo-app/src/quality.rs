@@ -981,6 +981,21 @@ pub(crate) const PBR_SWITCHES: &[(&str, u16)] = &[
 ];
 
 impl Switches {
+    /// A saved play tier is a starting point. Replay the already validated
+    /// quality arguments in the same order as the title and play parsers.
+    pub(crate) fn overlay_launch(&mut self, raw: &[String]) {
+        let mut args = raw.iter();
+        while let Some(flag) = args.next() {
+            if let Ok(Some(count)) = self.take(flag, args.as_slice().first().map(String::as_str)) {
+                args.by_ref().take(count).for_each(drop);
+            }
+        }
+    }
+
+    pub(crate) fn building_layers(&self, fallback: u32) -> u32 {
+        (self.aaa_buildings.unwrap_or(fallback) | self.aaa_set) & !self.aaa_clr
+    }
+
     /// Takes `flag` if it is `--quality`, a lighting switch or a world switch
     /// (`--structures`, `--tunnels` and their `--no-` forms); `next` is the
     /// argument after it, not yet consumed. Returns None when the flag is not
@@ -1827,9 +1842,13 @@ impl Switches {
                 0
             }
             "--npc-hero" | "--no-npc-hero" => {
-                self.npc_hero = Some(flag == "--npc-hero");
-                self.hero_set = 0;
-                self.hero_clr = 0;
+                // Enabling the base group supplies the pose, head and hair a
+                // separately requested portrait needs. Disabling it clears all layers.
+                let on = flag == "--npc-hero";
+                self.npc_hero = Some(on);
+                let replaced = if on { NPC_HERO_MASK } else { NPC_HERO_ALL };
+                self.hero_set &= !replaced;
+                self.hero_clr &= !replaced;
                 0
             }
             "--people-live-pose" | "--no-people-live-pose"
@@ -2010,7 +2029,7 @@ impl Switches {
             a.look.water_features &= !eo_render::water::FEAT_WIND;
         }
         a.look.water_parts_off = if self.water_lean.or(t.water_lean).unwrap_or(false) { 0 } else { eo_water::switches::LEAN };
-        let aaa = (self.aaa_buildings.or(t.aaa_buildings).unwrap_or(0) | self.aaa_set) & !self.aaa_clr;
+        let aaa = self.building_layers(t.aaa_buildings.unwrap_or(0));
         a.look.aaa_buildings = aaa;
         a.look.sky.aaa_aerial = (aaa & eo_render::look::AAA_AERIAL) != 0;
         let mut l = t.lighting;
@@ -2237,8 +2256,9 @@ impl Switches {
         // (`--global-gi`, `--global-patina`): opt-in everywhere; (`--realtime-gi` -> `--unified-gi` + `--rt-gi`):
         // off on all `--quality` tiers, enabled by default in `--play` / `--play-look` via `play::play_tier`.
         a.look.global_gi = self.global_gi.unwrap_or(false);
-        let realtime_gi = self.realtime_gi.unwrap_or(false);
         let unified_gi = self.unified_gi.unwrap_or(realtime_gi);
+        a.realtime_gi = realtime_gi;
+        a.unified_gi = unified_gi;
         a.look.hybrid_reflect = self.hybrid_reflect.unwrap_or(unified_gi);
         a.look.radiance_cache = self.radiance_cache.unwrap_or(unified_gi);
         a.look.underwater_gi_atten = self.underwater_gi_atten.unwrap_or(a.look.radiance_cache);
@@ -3687,6 +3707,18 @@ mod tests {
         assert!(!parse(&["--play-look", on, "--no-people-live-pose"]).npc.carry_grip);
         let off = parse(&["--play-look", on, "--no-npc-carry-grip"]);
         assert_eq!(off.npc, parse(&["--play-look"]).npc);
+    }
+
+    #[test]
+    fn the_hero_preset_preserves_separate_portrait_requests_in_either_order() {
+        let early = parse(&["--people-portrait", "--strand-hair", "--npc-hero"]).npc;
+        let late = parse(&["--npc-hero", "--people-portrait", "--strand-hair"]).npc;
+        assert_eq!(early, late);
+        assert_eq!(early.mask(), NPC_HERO_MASK | NPC_PEOPLE_PORTRAIT | NPC_STRAND_HAIR);
+        let off = parse(&["--people-portrait", "--npc-hero", "--no-people-live-pose"]).npc;
+        assert!(!off.people_portrait && !off.live_pose);
+        let all_off = parse(&["--people-portrait", "--npc-hero", "--no-npc-hero"]).npc;
+        assert_eq!(all_off, NpcLifeOptions::OFF);
     }
 
     #[test]

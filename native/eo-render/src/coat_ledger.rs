@@ -123,7 +123,7 @@ mod tests {
         let kept: Vec<&str> = off.lines().filter(|l| !on.contains(l)).collect();
         assert_eq!(kept.len(), 2, "the hook's coat lines alone are changed: {kept:?}");
         assert_eq!((with(false, card_word), with(true, card_word)), (0, BIT));
-        assert_eq!(BIT, 1 << crate::transport::FEATURES.len(), "over transport.rs's bits");
+        assert_eq!(BIT, 1 << crate::transport::TRANSPORT_SWITCHES.len(), "over transport.rs's bits");
         assert!(SWITCHES.iter().all(|s| accepts(s)) && !accepts("--coat"));
     }
 

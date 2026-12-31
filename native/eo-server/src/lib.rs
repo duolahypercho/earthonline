@@ -36,6 +36,8 @@ pub mod predict;
 pub mod regions;
 pub mod sys;
 pub mod tiles;
+mod traffic_options;
+pub use traffic_options::TrafficOptions;
 
 use eo_net::auth::{Account, Authenticator, DevTokens};
 use eo_net::bits::{ByteReader, PutLe};
@@ -1410,15 +1412,12 @@ pub fn load_with_traffic_plan(
 
 /// Apply the same traffic preview switches to the standalone and embedded simulations.
 pub fn configure_traffic_previews(source: eo_sim::native::NativeSource) -> anyhow::Result<eo_sim::native::NativeSource> {
-    let bend_braking = std::env::args_os()
-        .filter(|arg| arg == "--traffic-bend-braking" || arg == "--no-traffic-bend-braking")
-        .last().is_some_and(|arg| arg == "--traffic-bend-braking");
-    configure_model_footprints(source.with_bend_braking(bend_braking))
+    configure_model_footprints(source.with_bend_braking(TrafficOptions::process().bend_braking))
 }
 
 /// Opt-in cooked chassis dimensions for the local and dedicated servers.
 pub fn configure_model_footprints(source: eo_sim::native::NativeSource) -> anyhow::Result<eo_sim::native::NativeSource> {
-    if std::env::args_os().any(|a| a == "--no-traffic-model-footprints") {
+    if !TrafficOptions::process().model_footprints {
         return Ok(source);
     }
     let Some(path) = std::env::var_os("EO_TRAFFIC_MODEL_FOOTPRINTS").filter(|p| !p.is_empty()) else {

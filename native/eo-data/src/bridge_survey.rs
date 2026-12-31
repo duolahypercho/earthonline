@@ -5,21 +5,48 @@ pub use crate::bridge_readings::*;
 #[path = "golden_gate_south_landing_readings.rs"]
 mod gate_landing;
 
+/// Survey switches use a veto. A negative switch anywhere on the line
+/// wins over its positive form, including features brought by another flag.
+#[derive(Clone, Copy)]
+pub struct RoadRequests<'a>(pub &'a [String]);
+
+impl RoadRequests<'_> {
+    pub fn has(self, flag: &str) -> bool {
+        self.0.iter().any(|arg| arg == flag)
+    }
+
+    /// Keep both flag literals at the caller so the road cache can discover them.
+    pub fn selected(self, on: &str, off: &str) -> bool {
+        self.has(on) && !self.has(off)
+    }
+
+    pub fn gate_surfaces(self) -> bool {
+        let surfaces = std::env::var("EO_GOLDEN_GATE_SURFACES").is_ok_and(|v| v == "on");
+        (surfaces || self.has("--golden-gate-surfaces"))
+            && !self.has("--no-golden-gate-surfaces") && !self.has("--no-golden-gate-finish")
+    }
+
+    pub fn gate_landing(self) -> bool {
+        self.gate_surfaces() && self.selected("--golden-gate-road-landings", "--no-golden-gate-road-landings")
+    }
+
+    pub fn toll_lanes(self) -> bool {
+        (self.has("--golden-gate-toll-lanes") || self.selected("--golden-gate-toll-canopy", "--no-golden-gate-toll-canopy"))
+            && !self.has("--no-golden-gate-toll-lanes")
+    }
+
+    pub fn toll_canopy(self) -> bool {
+        self.toll_lanes() && self.selected("--golden-gate-toll-canopy", "--no-golden-gate-toll-canopy")
+    }
+
+    pub fn toll_cushions(self) -> bool {
+        self.toll_canopy() && self.selected("--golden-gate-toll-cushions", "--no-golden-gate-toll-cushions")
+    }
+}
+
 pub fn gate_south_landing_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let mut surfaces = std::env::var("EO_GOLDEN_GATE_SURFACES").is_ok_and(|v| v == "on");
-        let mut landings = false;
-        for arg in std::env::args() {
-            match arg.as_str() {
-                "--golden-gate-surfaces" => surfaces = true,
-                "--golden-gate-road-landings" => landings = true,
-                "--no-golden-gate-surfaces" | "--no-golden-gate-finish" | "--no-golden-gate-road-landings" => return false,
-                _ => {}
-            }
-        }
-        surfaces && landings
-    })
+    *ON.get_or_init(|| crate::bridge_survey::RoadRequests(&std::env::args().collect::<Vec<_>>()).gate_landing())
 }
 
 /// The two mapped carriageways and their lane ways at the measured landing.
@@ -54,8 +81,7 @@ pub fn gate_south_landing(at: [f64; 2]) -> Option<(f64, f64)> {
 
 pub fn toll_lanes_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| (std::env::args().any(|a| a == "--golden-gate-toll-lanes") || crate::toll_plaza::requested())
-        && !std::env::args().any(|a| a == "--no-golden-gate-toll-lanes"))
+    *ON.get_or_init(|| crate::bridge_survey::RoadRequests(&std::env::args().collect::<Vec<_>>()).toll_lanes())
 }
 
 /// The single-lane approaches crossing the shared eight-lane plaza in the

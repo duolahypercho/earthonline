@@ -47,39 +47,59 @@ pub const SWITCHES: &[&str] = &[
     "--no-prop-colliders",
 ];
 
-fn switched_off(cell: &'static OnceLock<bool>, name: &str) -> bool {
-    *cell.get_or_init(|| std::env::args().any(|a| a == name))
+/// The collision sources requested at launch, before the world supplies meshes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SolidOptions {
+    pub landmarks: bool,
+    pub swap: bool,
+    pub prisms: bool,
+    pub parts: bool,
+    pub props: bool,
+}
+
+impl SolidOptions {
+    pub fn from_args(args: &[String]) -> Self {
+        let enabled = |flag: &str| !args.iter().any(|arg| arg == flag);
+        let landmarks = enabled("--no-landmark-colliders");
+        Self {
+            landmarks,
+            swap: landmarks && enabled("--no-claimed-prism-swap"),
+            prisms: enabled("--no-kit-prisms"),
+            parts: enabled("--no-kit-part-colliders"),
+            props: enabled("--no-prop-colliders"),
+        }
+    }
+}
+
+fn options() -> &'static SolidOptions {
+    static OPTIONS: OnceLock<SolidOptions> = OnceLock::new();
+    OPTIONS.get_or_init(|| SolidOptions::from_args(&std::env::args().collect::<Vec<_>>()))
 }
 
 /// (`--no-landmark-colliders` off) the landmarks' drawn meshes collide.
 pub fn landmark_colliders() -> bool {
-    static C: OnceLock<bool> = OnceLock::new();
-    !switched_off(&C, "--no-landmark-colliders")
+    options().landmarks
 }
 
 /// (`--no-claimed-prism-swap` off) a record a landmark draws loses its prism
 /// where the landmark's own meshes collide over its footprint.
 pub fn claimed_prism_swap() -> bool {
-    static C: OnceLock<bool> = OnceLock::new();
-    !switched_off(&C, "--no-claimed-prism-swap") && landmark_colliders()
+    options().swap
 }
 
 /// (`--no-kit-prisms` off) a kit building's prism spans its drawn floor to its drawn top.
 pub fn kit_prisms() -> bool {
-    static C: OnceLock<bool> = OnceLock::new();
-    !switched_off(&C, "--no-kit-prisms")
+    options().prisms
 }
 
 /// (`--no-kit-part-colliders` off) the kit's parts outside a footprint collide.
 pub fn kit_part_colliders() -> bool {
-    static C: OnceLock<bool> = OnceLock::new();
-    !switched_off(&C, "--no-kit-part-colliders")
+    options().parts
 }
 
 /// (`--no-prop-colliders` off) the street props and the parked cars collide.
 pub fn prop_colliders() -> bool {
-    static C: OnceLock<bool> = OnceLock::new();
-    !switched_off(&C, "--no-prop-colliders")
+    options().props
 }
 
 /// One oriented cuboid, world metres: its centre, half extents along its own

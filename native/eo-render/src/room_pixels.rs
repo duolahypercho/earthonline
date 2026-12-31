@@ -11,7 +11,7 @@
 pub const SWITCHES: [&str; 2] = ["--room-pixels", "--no-room-pixels"];
 
 /// Whether `args` ask for it (the last of the two wins).
-fn asked(args: &[String]) -> bool {
+pub fn asked(args: &[String]) -> bool {
     args.iter().rev().find(|a| SWITCHES.contains(&a.as_str())).is_some_and(|a| a == SWITCHES[0])
 }
 
@@ -29,7 +29,7 @@ pub fn on() -> bool {
 /// down every edge, and a middle several per cent too bright.
 pub const SLATS: [&str; 2] = ["--even-slats", "--no-even-slats"];
 
-fn slats_asked(args: &[String]) -> bool {
+pub fn slats_asked(args: &[String]) -> bool {
     args.iter().rev().find(|a| SLATS.contains(&a.as_str())).map_or_else(|| asked(args), |a| a == SLATS[0])
 }
 

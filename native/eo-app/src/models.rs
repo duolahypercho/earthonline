@@ -95,6 +95,51 @@ pub(crate) fn opt_street_switch(name: &str, default: bool) -> bool {
     }
 }
 
+/// Individual inspection switches affect only their own surface detail.
+/// The parent pass still controls whether the shared street material runs.
+pub(crate) const STREET_DETAILS: [(&str, u32); 7] = [
+    ("street-wear", eo_render::look::STREET_WEAR),
+    ("street-glare", eo_render::look::STREET_GLARE),
+    ("street-aggregate", eo_render::look::STREET_AGGREGATE),
+    ("plaza-setts", eo_render::look::PLAZA_SETTS),
+    ("walk-relief", eo_render::look::WALK_RELIEF),
+    ("matte-wheel-paths", eo_render::look::MATTE_WHEEL_PATHS),
+    ("aged-aggregate", eo_render::look::AGED_AGGREGATE),
+];
+
+pub(crate) fn street_detail_switch(flag: &str) -> bool {
+    matches!(flag, "--street-wear" | "--no-street-wear" | "--street-glare" | "--no-street-glare"
+        | "--street-aggregate" | "--no-street-aggregate" | "--plaza-setts" | "--no-plaza-setts"
+        | "--walk-relief" | "--no-walk-relief" | "--matte-wheel-paths" | "--no-matte-wheel-paths"
+        | "--aged-aggregate" | "--no-aged-aggregate")
+}
+
+pub(crate) fn street_detail_bits(raw: &[String], street_pbr: bool) -> u32 {
+    if !street_pbr {
+        return 0;
+    }
+    let mut bits = 0;
+    for (name, mask) in STREET_DETAILS {
+        if crate::last_switch_in(raw, name).unwrap_or(true) {
+            bits |= mask;
+        }
+    }
+    // Stone ageing runs inside the aggregate shader.
+    if bits & eo_render::look::STREET_AGGREGATE == 0 {
+        bits &= !eo_render::look::AGED_AGGREGATE;
+    }
+    bits
+}
+
+/// Used by both the compiled pipeline and the benchmark record.
+pub(crate) fn street_material_enabled(args: &Args) -> bool {
+    let layout = eo_street::options::streetscape()
+        && opt_street_switch("streetscape-look", true);
+    opt_street_switch("street-pbr", args.look.street_pbr
+        || PLAY_STREET_DEFAULTS.load(Ordering::Relaxed)
+        || layout || eo_street::options::pavement_distress())
+}
+
 pub struct Bases {
     pub models: ArenaBase,
     pub kit: KitArena,
@@ -804,6 +849,25 @@ fn static_rooms(world: &World) -> Vec<eo_render::interior_volumes::InteriorVolum
     rooms
 }
 
+/// Ground transport inherits the visibility test when ground bounce is active.
+pub(crate) fn visible_bounce(args: &Args, last: impl Fn(&str) -> Option<bool>) -> bool {
+    last("visible-bounce").unwrap_or_else(|| {
+        args.look.lighting.ground_bounce_on() && last("ground-transport") == Some(true)
+    })
+}
+
+/// Path tracing requires the precise format. The compact probe variants
+/// only apply without a traced gather or the full direct-light path.
+pub(crate) fn cache_options(
+    probes: bool, gather: bool, path_trace: bool, direct: bool,
+    last_switch: impl Fn(&str) -> Option<bool>,
+) -> (bool, bool) {
+    let compact = probes && !gather && !path_trace && !direct;
+    let precision = path_trace || compact && last_switch("cache-precision") == Some(true);
+    let visibility = compact && last_switch("cache-visibility") == Some(true);
+    (precision, visibility)
+}
+
 /// Resolve hardware-dependent passes before profiling uploaded materials.
 fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatures, ray_query: bool) {
     if !ray_query && eo_render::room_base::asked() {
@@ -823,9 +887,10 @@ fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatu
     // (`--restir-di` / `--megalights`) stochastic many-light ReSTIR DI shadowing requires hardware ray queries;
     // suppressed when `--pt-restir-di` runs full-BRDF direct local lighting so neither double-counts.
     features.restir_di = args.look.restir_di && ray_query && !features.pt_restir_di;
-    let compact_cache = features.radiance_cache && !features.rt_gi && !features.path_trace && !features.pt_restir_di;
-    features.cache_precision = (compact_cache && crate::last_switch("cache-precision").unwrap_or(false)) || features.path_trace;
-    features.cache_visibility = compact_cache && crate::last_switch("cache-visibility").unwrap_or(false);
+    (features.cache_precision, features.cache_visibility) = cache_options(
+        features.radiance_cache, features.rt_gi, features.path_trace, features.pt_restir_di,
+        crate::last_switch,
+    );
     // (`--light-field`) the one indirect-light path stands on the traced gather and the world cache
     // (quality.rs `apply_light_field` asks for both); the path tracer, a reference, takes the
     // gather's place and keeps its own composite, so the light field is off beside it.
@@ -1120,9 +1185,7 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.pool_return = light.has(light_sw::POOL_RETURN);
     features.cluster_fit = light.has(light_sw::CLUSTER_FIT);
     features.true_lamp_colour = light.has(light_sw::TRUE_LAMP_COLOUR);
-    features.visible_bounce = crate::last_switch("visible-bounce").unwrap_or_else(|| {
-        args.look.lighting.ground_bounce_on() && crate::last_switch("ground-transport") == Some(true)
-    });
+    features.visible_bounce = visible_bounce(args, crate::last_switch);
     features.sky_transport = light.has(light_sw::SKY_TRANSPORT);
     // (`--shadow-grain`) on only where the camera's grain has the limiter (look_cine_camera.wgsl): the
     // cinematic camera with its tone and the cinematic shaders, without `--photoreal`, `--clear-water`
@@ -1193,20 +1256,11 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     let streetscape_auto = streetscape_on && streetscape_look;
     // `--street-pbr` canonical group: enables the street PBR pass and all round-2 street surface features together.
     // Also auto-enabled under `--streetscape` (unless `--no-streetscape-look` or `--no-street-pbr` is passed).
-    let street_pbr_on = opt_street_switch(
-        "street-pbr",
-        args.look.street_pbr || PLAY_STREET_DEFAULTS.load(Ordering::Relaxed) || streetscape_auto
-            || eo_street::options::pavement_distress(),
-    );
+    let street_pbr_on = street_material_enabled(args);
     features.street_pbr = street_pbr_on;
     if street_pbr_on {
-        features.street |= eo_render::look::STREET_WEAR
-            | eo_render::look::STREET_GLARE
-            | eo_render::look::STREET_AGGREGATE
-            | eo_render::look::PLAZA_SETTS
-            | eo_render::look::WALK_RELIEF
-            | eo_render::look::MATTE_WHEEL_PATHS
-            | eo_render::look::AGED_AGGREGATE;
+        let raw = std::env::args().skip(1).collect::<Vec<_>>();
+        features.street |= street_detail_bits(&raw, street_pbr_on);
     }
     // (`--road-wear`, `--pavement-age`) opt-in in bench/fly-through/online, on by default in interactive `--play`, high/hyper, `--street-pbr`, or `--streetscape` (`--no-*` overrides)
     let road_wear = opt_street_switch("road-wear", PLAY_ROAD_WEAR.load(Ordering::Relaxed) || street_pbr_on || crate::street_pbr());

@@ -27,8 +27,12 @@ pub const SWITCHES: [&str; 2] = ["--wheel-blur", "--no-wheel-blur"];
 pub const DISC_SWITCHES: [&str; 2] = ["--wheel-disc", "--no-wheel-disc"];
 
 fn disc() -> bool {
-    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::facade::given_switch(crate::rt_gi::process_args(), DISC_SWITCHES[0], DISC_SWITCHES[1]).unwrap_or(true));
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| disc_in(crate::rt_gi::process_args()));
     crate::lab::toggle_bool("wheel_disc", *ON)
+}
+
+pub fn disc_in(args: &[String]) -> bool {
+    crate::facade::given_switch(args, DISC_SWITCHES[0], DISC_SWITCHES[1]).unwrap_or(true)
 }
 
 /// The most wheels a frame; the largest in the picture win.
@@ -37,7 +41,7 @@ pub const MAX: usize = 48;
 const SLOWEST: f32 = 0.3;
 const SMALLEST_PX: f32 = 3.0;
 
-fn launched_in(args: &[String], play: bool) -> bool {
+pub fn launched_in(args: &[String], play: bool) -> bool {
     crate::facade::given_switch(args, SWITCHES[0], SWITCHES[1]).unwrap_or(play)
 }
 

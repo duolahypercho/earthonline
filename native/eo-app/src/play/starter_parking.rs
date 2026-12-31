@@ -524,7 +524,7 @@ mod tests {
         // Use an uncached street world; no unrelated renderer/world startup.
         let paths = eo_data::DataPaths::discover().unwrap();
         let city = Arc::new(eo_data::City::load(&paths).unwrap());
-        if args.gas_station && args.site_driveways {
+        if args.use_site_driveways() {
             let find = |id: &str| city.buildings.iter()
                 .find(|b| b.id.trim_start_matches("sf-building-") == id).unwrap();
             eo_street::set_site_driveways(crate::gas_station::surveyed_driveways(
