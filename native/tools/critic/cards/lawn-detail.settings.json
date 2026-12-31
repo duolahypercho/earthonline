@@ -1,0 +1,31 @@
+{
+  "schema": "eo-scoped-settings/1",
+  "about": "Mission Dolores Park. Use with --one-lawn --clump-sward --lawn-detail. The camera selects a 16 m square with a two metre edge fade.",
+  "at": {
+    "area/lawn-study": {
+      "outline": [
+        [
+          37.759536694,
+          -122.427179558
+        ],
+        [
+          37.759536694,
+          -122.426997711
+        ],
+        [
+          37.759681393,
+          -122.426997711
+        ],
+        [
+          37.759681393,
+          -122.427179558
+        ]
+      ],
+      "blend_m": 2.0,
+      "grass/lawn.height_m": 0.038,
+      "grass/lawn.dryness": 0.055,
+      "grass/lawn.cover": 1.0,
+      "grass/lawn.detail": 1.0
+    }
+  }
+}

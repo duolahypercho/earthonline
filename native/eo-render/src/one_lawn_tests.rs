@@ -535,3 +535,28 @@ fn the_feed_leaves_the_screen_s_occlusion_out_where_blades_stand() {
     let module = naga::front::wgsl::parse_str(&lawn).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&lawn)));
     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
 }
+
+#[test]
+fn lawn_detail_preserves_canopy_care_and_validates_the_material_shaders() {
+    let sh = Shader::new(parse(&format!("{}\n{}",crate::wgsl!("clump_sward.wgsl"), detail::scoped(&wgsl()))));
+    for step in 0..=63 {
+        let amount=step as f32/63.;
+        for care in [Live::own(),Live{height_m:0.05,cover:0.2,dryness:1.0}] {
+            let lane=detail::pack(care.look_lane(),amount);
+            let got=sh.call("ol_care",vec![V::F(lane)]).unwrap().floats();
+            assert!((got[0]-care.dryness).abs()<=0.0005);
+            assert!((got[1]-care.cover).abs()<0.00001);
+            assert!((sh.call("ol_detail",vec![V::F(lane)]).unwrap().f()-amount).abs()<0.00001);
+        }
+    }
+    look::with_shader_features(play(), || {
+        let draw = blades(&crate::lawn_blades::draw_wgsl());
+        validate(&detail::blades(&draw));
+        for mask in [0, crate::pbr_pipeline::BIT_HEX_TILING] {
+            crate::pbr_pipeline::with_mask(mask, || {
+                let city = ground(&look::city_shader_source());
+                validate(&look::sf_select(&detail::ground(&city)));
+            });
+        }
+    });
+}

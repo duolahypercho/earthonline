@@ -1,0 +1,31 @@
+{
+  "bytes": 5592400,
+  "cook": "cargo run --release -p eo-assets --example lawn_atlas",
+  "file": "detail-2048.bc7",
+  "format": "BC7 UNORM 2048 to 4, row-major quadrants. R relative reflectance, G roughness, BA OpenGL normal XY.",
+  "plates": [
+    {
+      "file": "rye.png",
+      "sha256": "4f4c582bd298180b90284b7c3653294744fdb167bb3f67bfa450f916b15b3bc2",
+      "species": "Lolium perenne"
+    },
+    {
+      "file": "clover.png",
+      "sha256": "18799f58228776ce44ac4e680d35b72f0b5e5508e00c89c47e89d442a52cbef0",
+      "species": "Trifolium repens"
+    },
+    {
+      "file": "plantain.png",
+      "sha256": "d8f13675286d349b07e9f22bac9ceeb1c1eb8e8994e7a493f1bc709dd23d3131",
+      "species": "Plantago major"
+    },
+    {
+      "file": "daisy.png",
+      "sha256": "fbf92810d273c8d3535f517a2a9e3eeea575634db25f64b886b5929abd1e6618",
+      "species": "Bellis perennis"
+    }
+  ],
+  "rights": "Owner-provided local pack under OpenAI terms of use (https://openai.com/policies/terms-of-use/). Source and cooked binaries excluded from Git.",
+  "sha256": "f96a6b53a03f3100dab23ccbde3763b3af4cca99cd7b31874698eb90ddc7f6fd",
+  "source": "OpenAI ImageGen, four AI-generated 1254 x 1254 plant surface plates. No third-party photographs or scans."
+}

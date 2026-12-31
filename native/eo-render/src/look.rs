@@ -9309,7 +9309,7 @@ impl LookGpu {
             ],
             haze_tint: v4(look.haze_tint, taau_scale_lane as f64),
             // w: (`--one-lawn`) the lawn's cover and dryness for its blades and ground; else 0
-            veil_tint: v4(look.veil_tint, if crate::lawn_blades::clump_sward_enabled() && crate::one_lawn::on() { crate::one_lawn::live(cam.eye.x as f64, cam.eye.z as f64).look_lane() as f64 } else { 0.0 }),
+            veil_tint: v4(look.veil_tint, if crate::lawn_blades::clump_sward_enabled() && crate::one_lawn::on() { crate::one_lawn::look_lane_at(cam.eye.x as f64, cam.eye.z as f64) as f64 } else { 0.0 }),
             disc: v4(f.disc, f.disc_radius.cos()),
             post0: [tone::aces_neutral_inverse(tone::HIGHLIGHT_START_DISPLAY) as f32, tone::HIGHLIGHT_SCALE as f32, look.grade_saturation as f32, look.grade_contrast as f32],
             post1: [look.grade_brightness as f32, look.finish_balance as f32, look.finish_vibrance as f32, look.finish_vignette as f32],

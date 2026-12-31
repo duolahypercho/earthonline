@@ -36,6 +36,8 @@
 
 use std::sync::OnceLock;
 
+pub mod detail;
+
 pub const SWITCH: &str = "--one-lawn";
 pub const NO_SWITCH: &str = "--no-one-lawn";
 pub const RECORD: &str = "grass/lawn";
@@ -147,6 +149,25 @@ pub fn live(x: f64, z: f64) -> Live {
         Live { height_m: n(HEIGHT, own.height_m), cover: n(COVER, own.cover), dryness: n(DRYNESS, own.dryness) }
     })
     .unwrap_or(own)
+}
+
+/// The existing scoped camera read also selects the close material, only at places
+/// that ask for it. Keep culling, canopy cover and the default uniform unchanged.
+pub fn look_lane_at(x: f64, z: f64) -> f32 {
+    use crate::veg_family::catalog::plant_settings as plants;
+    if !detail::on() {
+        return live(x, z).look_lane();
+    }
+    let own = Live::own();
+    plants::with_settings(|s| {
+        let here = plants::ground(s, x, z);
+        let lane = Live {
+            cover: plants::number(s, COVER, &here, own.cover as f64) as f32,
+            dryness: plants::number(s, DRYNESS, &here, own.dryness as f64) as f32,
+            ..own
+        };
+        detail::pack(lane.look_lane(), plants::number(s, detail::STRENGTH, &here, 0.) as f32)
+    }).unwrap_or_else(|| own.look_lane())
 }
 
 /// Say that the running renderer reads the record.
@@ -283,7 +304,8 @@ pub fn blades(src: &str) -> String {
     let s = swap(&s, "    out.edge_info = vec3<f32>(flush_edge_w, wall_k, f_stress);", "    out.edge_info = vec3<f32>(tuft_h, ol_cured, f_stress);");
     let s = span(&s, "    // Physical direct-vs-sky contrast gate", "    return look_light(s, m, v, in.world, n_terr, 0u);", BLADE_LIGHT);
     let s = swap(&s, "        discard;\n    }\n    return c;\n", &format!("        discard;\n    }}\n    return vec4<f32>(c.rgb, {BLADE_ALPHA:?});\n"));
-    format!("{s}{}", wgsl())
+    let source = format!("{s}{}", wgsl());
+    if detail::on() { detail::blades(&source) } else { source }
 }
 
 /// The far lattice's further tufts (the near lattice has its own loop), before the root's own
@@ -412,7 +434,8 @@ pub fn ground(src: &str) -> String {
     let s = swap(&s, scan, &format!("{scan}        ol_scan = vec4<f32>(p_alb, 2.0 - clamp(self_cover, 0.0, 1.0));\n"));
     let call = "cs_apply_ground(&s, in.world, n, in.color, canopy, dpx, dpy, is_park, pre_lw);";
     let s = swap(&s, call, &format!("{call}\n        m.emissive = vec4<f32>(m.emissive.rgb + ol_emit / max(lk_practical_gain(), 1e-4), m.emissive.w);"));
-    format!("{s}\n// sf:TURF&CLUMP_SWARD+\nvar<private> ol_emit: vec3<f32>;\nvar<private> ol_scan: vec4<f32>;\n{}\n// sf:end\n", wgsl())
+    let source = format!("{s}\n// sf:TURF&CLUMP_SWARD+\nvar<private> ol_emit: vec3<f32>;\nvar<private> ol_scan: vec4<f32>;\n{}\n// sf:end\n", wgsl());
+    if detail::on() { detail::ground(&source) } else { source }
 }
 
 #[cfg(test)]

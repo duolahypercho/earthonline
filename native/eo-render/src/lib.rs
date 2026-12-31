@@ -2670,7 +2670,7 @@ impl Renderer {
         let groundcover = groundcover::GroundCover::default();
         groundcover.set_debug_ids(init.debug_ids);
         if n == 1 {
-            groundcover.init_lawn(d, look_gpu.main_bind_group_layout(), init.sample_count, init.debug_ids, init.objects, init.vertices, init.indices, &aerial_gpu.view);
+            groundcover.init_lawn(ctx, look_gpu.main_bind_group_layout(), init.sample_count, init.debug_ids, init.objects, init.vertices, init.indices, &aerial_gpu.view);
         }
         if devlog::channel_on(devlog::Channel::Gpu) {
             let vram_mb = (bytes.vertex + bytes.index + bytes.objects + bytes.draws + bytes.materials + bytes.groups + bytes.textures) as f64 / 1e6;
