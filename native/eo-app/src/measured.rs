@@ -647,6 +647,14 @@ mod tests {
 
     #[test]
     fn daily_residents_preserve_explicit_vehicle_entry_and_its_alias() {
+        // Parsing full Play defaults writes process-wide switches, including the trolley wires.
+        crate::switch_census::isolated_test(
+            "measured::tests::daily_residents_preserve_explicit_vehicle_entry_and_its_alias",
+            check_vehicle_entry_alias,
+        );
+    }
+
+    fn check_vehicle_entry_alias() {
         for (tail, expected) in [
             ("--no-car-door-animation", false),
             ("--vehicle-entry --no-car-door-animation", false),
