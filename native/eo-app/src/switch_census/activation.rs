@@ -582,6 +582,8 @@ pub(super) fn profiles() -> Result<Value> {
     }
     let mut needs: BTreeMap<_, _> = measured::rows().filter(|(_, needs)| !needs.is_empty()).copied().collect();
     needs.insert("car-map-header", &["car-hud"]);
+    needs.insert("edge-coverage", &["stable-edges"]);
+    needs.insert("motion-coverage", &["edge-coverage"]);
     needs.insert("arbor2", &["arbor"]);
     needs.insert("arbor-fit", &["arbor", "arbor2"]);
     needs.insert("wire-gauge", &["wires"]);
@@ -3509,6 +3511,22 @@ mod tests {
             }
         }
         assert_eq!(launch["prerequisites"]["car-map-header"], json!(["car-hud"]));
+        assert_eq!(launch["prerequisites"]["edge-coverage"], json!(["stable-edges"]));
+        assert_eq!(launch["prerequisites"]["motion-coverage"], json!(["edge-coverage"]));
+        for mode in ["--play", "--play-look"] {
+            for bits in 0..8 {
+                let args = [
+                    mode,
+                    if bits & 1 != 0 { "--stable-edges" } else { "--no-stable-edges" },
+                    if bits & 2 != 0 { "--edge-coverage" } else { "--no-edge-coverage" },
+                    if bits & 4 != 0 { "--motion-coverage" } else { "--no-motion-coverage" },
+                ];
+                let selected = profile(&args.map(String::from)).unwrap();
+                for (name, mask) in [("stable-edges", 1), ("edge-coverage", 3), ("motion-coverage", 7)] {
+                    assert_eq!(selected["resolved"][name], bits & mask == mask, "{args:?} {name}");
+                }
+            }
+        }
         for mode in ["play", "connected", "capture", "shared"] {
             assert_eq!(p[mode]["resolved"]["car-hud"], true, "{mode}");
             assert_eq!(p[mode]["resolved"]["car-map-header"], true, "{mode}");
