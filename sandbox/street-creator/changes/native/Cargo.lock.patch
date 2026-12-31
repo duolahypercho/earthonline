@@ -1,0 +1,10 @@
+--- a/native/Cargo.lock
++++ b/native/Cargo.lock
+@@ -891,6 +891,7 @@
+  "sha2",
+  "wgpu",
+  "wgpu-hal",
++ "winit",
+ ]
+
+ [[package]]

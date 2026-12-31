@@ -1,0 +1,39 @@
+--- a/native/eo-streetscape/src/cook.rs
++++ b/native/eo-streetscape/src/cook.rs
+@@ -302,10 +302,28 @@
+         overrides,
+         stops: Vec::new(),
+         turn_restrictions: Vec::new(),
++        bicycle_stops: Vec::new(),
++        unmarked_way_ids: source.unmarked_way_ids.clone(),
++        independent_walk_ids: source.independent_walk_ids.clone(),
++        service_turns: Vec::new(),
+         garages: Vec::new(),
+         drive_throughs: Vec::new(),
+         rail_crossings: Vec::new(),
+         curb_zones: Vec::new(),
++        curb_profiles: source.curb_profiles.clone(),
++        junction_surveys: source.junction_surveys.clone(),
++        rail_tracks: source
++            .rail_tracks
++            .iter()
++            .filter(|rt| poly_hits_aabb(&rt.points, min_x, max_x, min_z, max_z))
++            .map(|rt| crate::ingest::SourceRailTrack {
++                gauge_m: rt.gauge_m,
++                id: rt.id.clone(),
++                railway: rt.railway,
++                points: shift_pts(&rt.points, origin),
++                level_id: rt.level_id,
++            })
++            .collect(),
+     };
+     (local, origin)
+ }
+@@ -442,6 +460,7 @@
+         14 => SurfaceKind::BikeLane,
+         15 => SurfaceKind::Median,
+         16 => SurfaceKind::Handrail,
++        17 => SurfaceKind::Rail,
+         other => bail!("invalid SurfaceKind discriminant {other}"),
+     })
+ }

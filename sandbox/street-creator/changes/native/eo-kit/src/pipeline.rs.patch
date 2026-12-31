@@ -1,0 +1,21 @@
+--- a/native/eo-kit/src/pipeline.rs
++++ b/native/eo-kit/src/pipeline.rs
+@@ -315,7 +315,9 @@
+ fn plan_frame(rec: &LoadedRecord, c: &Classified, probe: Frame, front: &FrontChoice) -> Option<Frame> {
+     let opts = FrameOptions { allowance: Some(ARCHETYPE_FRAME_ALLOWANCE_M), ..Default::default() };
+     let mut frame = if front.index == probe.front_edge_index { probe } else { footprint_frame(&rec.polygon, front.index, &opts)? };
+-    if rec.pcg.is_none() && c.archetype == classify::STUCCO_ROW && front.source == "street" {
++    if rec.pcg.is_none() && c.archetype == classify::STUCCO_ROW && front.source == "street"
++        && !crate::patch_entries::active(&rec.key)
++    {
+         if let Some((f, bays, notch)) = crate::row_house::row_house_front(&frame, ARCHETYPE_FRAME_ALLOWANCE_M) {
+             frame = f;
+             frame.row_house = Some(crate::frame::RowHouseInfo { bays, notch });
+@@ -698,6 +700,7 @@
+     if crate::frontage_fit::current(&rec.id).is_some() {
+         set(&mut spec, "frontageKey", json!(rec.id));
+     }
++    crate::patch_entries::place(&rec.key, &frame, &mut spec);
+     let mut plan = plan_elevation(&spec, &frame, base_y);
+     archetypes::detail_for(c.archetype, &mut plan, &frame, &spec);
+     if !garage {

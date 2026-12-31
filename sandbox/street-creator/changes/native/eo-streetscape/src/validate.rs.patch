@@ -1,0 +1,10 @@
+--- a/native/eo-streetscape/src/validate.rs
++++ b/native/eo-streetscape/src/validate.rs
+@@ -611,6 +611,7 @@
+                 x if x == SurfaceKind::CurbFace as u8
+                     || x == SurfaceKind::RetainingWall as u8
+                     || x == SurfaceKind::Handrail as u8
++                    || x == SurfaceKind::Rail as u8
+             ) {
+                 continue;
+             }

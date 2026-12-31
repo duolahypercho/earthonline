@@ -1,0 +1,9 @@
+--- a/native/eo-streetscape/Cargo.toml
++++ b/native/eo-streetscape/Cargo.toml
+@@ -16,4 +16,5 @@
+ i_overlay = "9.2.1"
+ rstar = "0.13.1"
+ serde = { version = "1.0.229", features = ["derive"] }
+-serde_json = "1.0.154"
++# Preserve each survey coordinate and sign normal through the sandbox round trip.
++serde_json = { version = "1.0.154", features = ["float_roundtrip"] }

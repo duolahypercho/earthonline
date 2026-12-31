@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Street review · Earth Online</title>
+  <link rel="stylesheet" href="walks.css">
+  <link rel="stylesheet" href="review.css">
+  <script defer src="review/index.js"></script>
+  <script defer src="review.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap mast">
+      <a class="mark" href="index.html"><svg aria-hidden="true" viewBox="0 0 44 34"><path d="M0 0h44v34H0z" fill="currentColor"/><path d="m-1 33 21-28h5l-12 28zm22 0L29 5h4l2 28z" fill="#f7f6f1"/><circle cx="10" cy="9" r="4.5" fill="#ff6c39"/></svg>Earth Online</a>
+      <span class="divider"></span><span class="section-name">Street sandbox</span>
+      <nav><a href="index.html">← Walkthroughs</a></nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="review-title">
+      <div><p class="eyebrow"><i></i>OpenStreetMap · Offline checks</p><h1>Street review</h1></div>
+      <div class="actions"><button id="restore">Import notes</button><input type="file" id="sourcefile" hidden accept=".json,application/json"><button class="primary" id="save">Export queue ↓</button></div>
+    </div>
+    <p id="notice" role="status" hidden></p>
+    <div class="totals" aria-label="Filter by evidence" id="count-strip"></div>
+    <div class="dashboard">
+      <section class="inbox" aria-label="Findings">
+        <div class="filter-panel">
+          <div class="field"><svg viewBox="0 0 24 24" width="18" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M16 16 22 22"/></svg>
+          <input type="search" id="query" placeholder="Street, issue or OSM ID" aria-label="Street, issue or OSM ID"></div>
+          <div class="selectors">
+            <select id="area" aria-label="Filter by street"><option value="">All streets</option></select>
+            <select id="kind" aria-label="Filter by topic"><option value="">All topics</option></select>
+            <select id="stage" aria-label="Filter by status"><option value="">Any status</option><option value="todo">Open</option><option value="active">Researching</option><option value="done">Reviewed</option></select>
+          </div>
+          <div class="list-top"><strong id="matches" aria-live="polite"></strong><button id="clear">Clear filters</button></div>
+        </div>
+        <div id="entries"></div>
+      </section>
+      <section class="case" id="item" aria-label="Selected location" hidden>
+        <div class="ticket-intro">
+          <div id="context-line"><span id="severity"></span><span id="site"></span>
+            <span id="arrows"><button id="previous" aria-label="Previous result">←</button><button id="next" aria-label="Next result">→</button></span></div>
+          <h2 id="problem"></h2>
+          <p id="description"></p>
+        </div>
+        <div class="map-panel">
+          <svg id="region" role="img" aria-label="Local street geometry with the selected source feature highlighted" preserveAspectRatio="xMidYMid slice"></svg>
+          <span id="north" aria-label="North is up">↑ N</span>
+          <span id="scale-bar"></span>
+          <button id="extent">Full area</button>
+        </div>
+        <div class="legend"><span><i></i>Selected feature</span><span><i></i>Walk route</span><span id="supported" hidden><i></i>Tested path</span><a id="jump" href="index.html">Closest frame ↗</a></div>
+        <div class="case-bottom">
+          <div id="links"></div>
+          <div id="explanation"><p class="eyebrow">What to check</p><p id="instruction"></p></div>
+          <section id="dated" hidden></section>
+          <div id="basis"></div>
+          <details><summary>Source records and measurements</summary><pre id="raw"></pre></details>
+          <div class="notepad"><div class="note-top"><label for="note">Research notes</label><select id="status" aria-label="Set research status"><option value="todo">Open</option><option value="active">Researching</option><option value="done">Reviewed</option></select></div>
+          <textarea id="note" rows="3" maxlength="4500" placeholder="Record a finding, its source and date."></textarea>
+          <small id="local">Review status is local. Notes never modify street geometry.</small></div>
+        </div>
+      </section>
+      <section id="empty" hidden><h2>No matching locations</h2><p>Try a different street or clear the filters.</p></section>
+    </div>
+    <footer><div><strong id="source-total"></strong><p>Mapped features, measurement conflicts and model estimates are tracked separately. A flag calls for a closer look. It does not establish that a road is wrong.</p></div><div><a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors · ODbL 1.0</a><p><a href="credits/records/sources.json">Source records</a> · <a href="index.html#native">Native player</a></p></div></footer>
+  </main>
+</body>
+</html>

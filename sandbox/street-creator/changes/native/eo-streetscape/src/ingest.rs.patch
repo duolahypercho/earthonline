@@ -1,0 +1,627 @@
+--- a/native/eo-streetscape/src/ingest.rs
++++ b/native/eo-streetscape/src/ingest.rs
+@@ -138,6 +138,10 @@
+     pub turn_lanes_forward: Vec<LaneRoleHint>,
+     pub turn_lanes_backward: Vec<LaneRoleHint>,
+     pub width_m: Option<f64>,
++    /// Opposing surveyed curb pairs represented as [center x, center z, span].
++    /// Project the pair at both ends of each clipped single-lane corridor.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub measured_single_lane: Option<[[f64;3];2]>,
+     pub median_width_m: Option<f64>,
+     /// In surveyed frontage mode both sides measure from the curb face to
+     /// the back of the public walk, including the curb top. Normalize input
+@@ -153,6 +157,9 @@
+     #[serde(default, skip_serializing_if = "no_tracks")]
+     pub kerbside_tracks: [Option<KerbsideTrack>; 2],
+     pub bus_lane: bool,
++    /// Restricted-lane counts in travel order, before joining divided ways.
++    #[serde(default)]
++    pub transit_counts: [u32; 2],
+     pub parking_left: ParkingSideHint,
+     pub parking_right: ParkingSideHint,
+     pub maxspeed_mps: Option<f64>,
+@@ -256,6 +263,38 @@
+ }
+
+ impl SourceWay {
++    /// Resolve a count-only restriction from the kerb inward. Honour
++    /// designated positions and keep dedicated turn pockets available.
++    pub(crate) fn allocate_transit(&mut self, side: eo_data::standards::DrivingSide) {
++        if !self.bus_lane {return;}
++        let mut count=self.transit_counts;
++        let explicit=self.turn_lanes_forward.iter().chain(&self.turn_lanes_backward).any(|v|*v==LaneRoleHint::BusOnly);
++        let n=self.lanes.unwrap_or(2);
++        let sizes=match self.oneway {
++            SourceOneway::Both=>{
++                let f=self.lanes_forward.unwrap_or(n/2);
++                [f,self.lanes_backward.unwrap_or(n.saturating_sub(f))]
++            }
++            SourceOneway::Forward=>[self.lanes_forward.unwrap_or(n),0],
++            SourceOneway::Reverse=>[0,self.lanes_backward.unwrap_or(n)],
++        };
++        if count==[0;2] && !explicit {count=sizes.map(|n|u32::from(n>=2));}
++        for (i,roles) in [&mut self.turn_lanes_forward,&mut self.turn_lanes_backward].into_iter().enumerate() {
++            let len=sizes[i] as usize;
++            let mut left=(count[i] as usize).saturating_sub(roles.iter().filter(|r|**r==LaneRoleHint::BusOnly).count());
++            if left==0 || len==0 {continue;}
++            if roles.len()<len {roles.resize(len,LaneRoleHint::AllMovements);}
++            for k in 0..len {
++                let j=if side==eo_data::standards::DrivingSide::Right {len-1-k} else {k};
++                if matches!(roles[j], LaneRoleHint::ThroughOnly|LaneRoleHint::AllMovements) {
++                    roles[j]=LaneRoleHint::BusOnly;
++                    left-=1;
++                    if left==0 {break;}
++                }
++            }
++        }
++    }
++
+     pub fn simple(id: &str, name: &str, highway: &str, points: Vec<P2>) -> Self {
+         let is_mini_rb = highway.eq_ignore_ascii_case("mini_roundabout");
+         Self {
+@@ -269,6 +308,7 @@
+             turn_lanes_forward: Vec::new(),
+             turn_lanes_backward: Vec::new(),
+             width_m: None,
++            measured_single_lane: None,
+             median_width_m: None,
+             sidewalk_left_m: None,
+             sidewalk_right_m: None,
+@@ -279,6 +319,7 @@
+             bike_separated: false,
+             kerbside_tracks: [None; 2],
+             bus_lane: false,
++            transit_counts: [0;2],
+             parking_left: ParkingSideHint::None,
+             parking_right: ParkingSideHint::None,
+             maxspeed_mps: None,
+@@ -360,23 +401,12 @@
+         }
+
+         // Directionality (`oneway`).
+-        if let Some(ow) = get("oneway") {
+-            match ow.to_ascii_lowercase().as_str() {
+-                "yes" | "true" | "1" => self.oneway = SourceOneway::Forward,
+-                "-1" | "reverse" => self.oneway = SourceOneway::Reverse,
+-                "no" | "false" | "0" => self.oneway = SourceOneway::Both,
+-                _ => {}
+-            }
++        if let Some((direction, _)) = crate::osm_basis::direction(tags) {
++            self.oneway = direction;
+         }
+
+         // Lane counts (`lanes`, `lanes:forward`, `lanes:backward`, `lanes:both_ways`).
+-        let parse_u32 = |s: &str| -> Option<u32> {
+-            s.trim()
+-                .parse::<f64>()
+-                .ok()
+-                .filter(|v| v.is_finite() && *v >= 1.0)
+-                .map(|v| v.round() as u32)
+-        };
++        let parse_u32 = crate::osm_basis::lane_count;
+         if let Some(v) = get("lanes").and_then(parse_u32) {
+             self.lanes = Some(v);
+         }
+@@ -391,13 +421,13 @@
+         }
+
+         // Turn-lane allocations (`turn:lanes`, `turn:lanes:forward`, `turn:lanes:backward`).
+-        if let Some(tl) = get("turn:lanes:forward").or_else(|| get("turn:lanes")) {
++        if let Some(tl) = get("turn:lanes:forward").or_else(|| if self.oneway != SourceOneway::Reverse {get("turn:lanes")} else {None}) {
+             let parsed = parse_turn_lanes_spec(tl);
+             if !parsed.is_empty() {
+                 self.turn_lanes_forward = parsed;
+             }
+         }
+-        if let Some(tl) = get("turn:lanes:backward") {
++        if let Some(tl) = get("turn:lanes:backward").or_else(|| if self.oneway == SourceOneway::Reverse {get("turn:lanes")} else {None}) {
+             let parsed = parse_turn_lanes_spec(tl);
+             if !parsed.is_empty() {
+                 self.turn_lanes_backward = parsed;
+@@ -556,6 +586,18 @@
+                 &mut self.bike_separated,
+             );
+         }
++        // On a one-way road a bicycle exception can use the single
++        // separated track in either direction. Side-specific signs win.
++        if self.oneway!=SourceOneway::Both && get("oneway:bicycle").is_some_and(is_no) {
++            let left=get("cycleway:left")==Some("track");
++            let right=get("cycleway:right")==Some("track");
++            if left && !right && get("cycleway:left:oneway").is_none() {
++                self.bike_two_way_left=true;
++            }
++            if right && !left && get("cycleway:right:oneway").is_none() {
++                self.bike_two_way_right=true;
++            }
++        }
+         if get("cycleway:left:oneway").is_some_and(is_no)
+             || get("cycleway:left:lanes").and_then(parse_u32).is_some_and(|n| n >= 2)
+         {
+@@ -765,7 +807,7 @@
+             self.drive_through = true;
+         }
+
+-        // Railways (`railway=tram|light_rail|rail`).
++        // Railways (`railway=tram|light_rail|rail` or `embedded_rails=tram|light_rail|yes`).
+         if let Some(rw) = get("railway") {
+             match rw.to_ascii_lowercase().as_str() {
+                 "tram" => self.railway = Some(RailwayKind::Tram),
+@@ -774,6 +816,16 @@
+                     self.railway = Some(RailwayKind::HeavyRail);
+                 }
+                 _ => {}
++            }
++        }
++        if self.railway.is_none() {
++            if let Some(er) = get("embedded_rails") {
++                match er.to_ascii_lowercase().as_str() {
++                    "tram" | "yes" => self.railway = Some(RailwayKind::Tram),
++                    "light_rail" => self.railway = Some(RailwayKind::LightRail),
++                    "rail" => self.railway = Some(RailwayKind::HeavyRail),
++                    _ => {}
++                }
+             }
+         }
+
+@@ -784,9 +836,35 @@
+             || get("bus:lanes").is_some_and(|v| v.contains("designated"))
+             || get("bus:lanes:forward").is_some_and(|v| v.contains("designated"))
+             || get("bus:lanes:backward").is_some_and(|v| v.contains("designated"))
+-            || get("lanes:bus").and_then(parse_u32).is_some()
++            || ["lanes:bus", "lanes:psv"].into_iter()
++                .any(|key| get(key).and_then(parse_u32).is_some_and(|count| count > 0))
++            || ["psv:lanes", "psv:lanes:forward", "psv:lanes:backward"].into_iter()
++                .any(|key| get(key).is_some_and(|v| v.split('|').any(|lane| lane.trim() == "designated")))
+         {
+             self.bus_lane = true;
++        }
++        for (i,suffix) in [":forward", ":backward"].into_iter().enumerate() {
++            let generic = matches!((self.oneway, i), (SourceOneway::Forward,0)|(SourceOneway::Reverse,1));
++            let hints=if i==0 {&mut self.turn_lanes_forward} else {&mut self.turn_lanes_backward};
++            for base in ["bus","psv"] {
++                let count=format!("lanes:{base}");
++                let count_dir=format!("{count}{suffix}");
++                if let Some(n)=get(&count_dir).or_else(||if generic {get(&count)} else {None}).and_then(parse_u32) {
++                    self.transit_counts[i]=self.transit_counts[i].max(n);
++                    self.bus_lane |= n>0;
++                }
++                let lane_key=format!("{base}:lanes");
++                let lane_dir=format!("{lane_key}{suffix}");
++                if let Some(v)=get(&lane_dir).or_else(||if generic {get(&lane_key)} else {None}) {
++                    for (k,entry) in v.split('|').enumerate() {
++                        if entry.trim()=="designated" {
++                            if hints.len()<=k {hints.resize(k+1,LaneRoleHint::AllMovements);}
++                            hints[k]=LaneRoleHint::BusOnly;
++                            self.bus_lane=true;
++                        }
++                    }
++                }
++            }
+         }
+         if let Some(bb) = get("bus_bay") {
+             match bb.to_ascii_lowercase().as_str() {
+@@ -976,7 +1054,7 @@
+ }
+
+ /// Parse OSM length/height values in metres (supporting `"4.5"`, `"4.5 m"`, `"14'6\""`, `"14 ft 6 in"`).
+-fn parse_osm_length_m(raw: &str) -> Option<f64> {
++pub(crate) fn parse_osm_length_m(raw: &str) -> Option<f64> {
+     let s = raw.trim().to_ascii_lowercase();
+     if s.is_empty() || matches!(s.as_str(), "default" | "none" | "below_default") {
+         return None;
+@@ -988,7 +1066,7 @@
+         let inches = if in_str.is_empty() {
+             0.0
+         } else {
+-            in_str.parse::<f64>().unwrap_or(0.0)
++            in_str.parse::<f64>().ok().filter(|i| (0.0..12.0).contains(i))?
+         };
+         let m = ft * 0.3048 + inches * 0.0254;
+         return (m.is_finite() && m >= 0.0).then_some(m);
+@@ -1005,7 +1083,7 @@
+         let inches = if in_str.is_empty() {
+             0.0
+         } else {
+-            in_str.parse::<f64>().unwrap_or(0.0)
++            in_str.parse::<f64>().ok().filter(|i| (0.0..12.0).contains(i))?
+         };
+         let m = ft * 0.3048 + inches * 0.0254;
+         return (m.is_finite() && m >= 0.0).then_some(m);
+@@ -1015,14 +1093,15 @@
+         let m = ft * 0.3048;
+         return (m.is_finite() && m >= 0.0).then_some(m);
+     }
+-    let clean = s
+-        .trim_end_matches("metres")
+-        .trim_end_matches("meters")
+-        .trim_end_matches('m')
+-        .trim();
++    // Strip a single *whole* length unit. In particular, "mm" is not "m".
++    let (clean, scale) = [("metres", 1.), ("meters", 1.), ("mm", 0.001), ("cm", 0.01), ("km", 1000.), ("m", 1.)]
++        .into_iter()
++        .find_map(|(suffix, scale)| s.strip_suffix(suffix).map(|text| (text.trim(), scale)))
++        .unwrap_or((&s, 1.));
+     clean
+         .parse::<f64>()
+         .ok()
++        .map(|distance| distance * scale)
+         .filter(|v| v.is_finite() && *v >= 0.0)
+ }
+
+@@ -1111,6 +1190,45 @@
+     pub all_way: bool,
+ }
+
++/// Surveyed stop control applying to one directional cycle lane only.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct SourceBicycleStop {
++    pub plate_id: String,
++    pub pos: P2,
++    pub junction_id: u64,
++    pub corridor_id: u64,
++    pub direction: i8,
++    pub lane_id: u64,
++    pub source_way_ids: Vec<String>,
++}
++
++/// A witnessed service pattern across an unmarked lane slot. It grants
++/// no general motor access and cannot override a posted turn restriction.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct SourceServiceTurn {
++    pub id: String,
++    pub agency: String,
++    pub route_id: String,
++    pub shape_id: String,
++    pub feed_sha256: String,
++    pub via_id: u64,
++    pub pos: P2,
++    pub junction_id: u64,
++    pub from_way: String,
++    pub to_way: String,
++    pub from_corridor_id: u64,
++    pub to_corridor_id: u64,
++    pub from_direction: i8,
++    pub to_direction: i8,
++    pub from_lane_id: u64,
++    pub to_lane_id: u64,
++    pub movement: crate::contract::TurnMovement,
++    pub handles_m: [f64; 2],
++    pub lane_control_xz: [P2; 4],
++    pub rear_control_xz: [P2; 4],
++    pub rear_stations_m: [f64; 2],
++}
++
+ /// Surveyed or OSM turn restriction relation (`sf-traffic-turns.json` / OSM `type=restriction`).
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+ pub struct SourceTurnRestriction {
+@@ -1147,6 +1265,19 @@
+     pub host_way_id: Option<String>,
+     #[serde(default)]
+     pub maxheight_m: Option<f64>,
++}
++
++/// Surface railway / tram / light-rail track centerline polyline.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct SourceRailTrack {
++    /// Measured track gauge in metres. Missing values use the standard gauge.
++    #[serde(default)]
++    pub gauge_m: Option<f64>,
++    pub id: String,
++    pub railway: RailwayKind,
++    pub points: Vec<P2>,
++    #[serde(default)]
++    pub level_id: i8,
+ }
+
+ /// Highway-rail or light-rail level crossing node.
+@@ -1197,6 +1328,110 @@
+     pub evidence: String,
+     pub override_lanes: Option<u32>,
+     pub override_corner_radius_m: Option<f64>,
++}
++
++/// Measured after pairing opposite ways and splitting intersections. One sample
++/// describes the whole curb-to-curb span, not the width of either OSM half.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct ObservedSection {
++    pub width_m: f64,
++    pub parking: [Option<bool>; 2],
++    pub samples: u32,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub trackside: Option<ObservedTrackside>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub divider: Option<ObservedDivider>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub curb_span: Option<ObservedCurbSpan>,
++}
++
++/// Distances in the fitted corridor frame and the two municipal line records.
++/// A loading or parking sample does not imply a full additional lane.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct ObservedCurbSpan {
++    pub offsets_m: [f64;2],
++    pub curb_ids: [u64;2],
++    pub parking_samples: [u32;2],
++}
++
++/// Repeated measurements across both outer curbs and the island between
++/// them. Offsets relative to the resolved centre line increase to the right.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct ObservedDivider {
++    pub blockfaces: [u64; 4],
++    pub offsets_m: [f64; 4],
++    pub samples: u32,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub median_parking: Option<MedianParking>,
++    #[serde(default,skip_serializing_if = "Option::is_none")]
++    pub curb_reserve: Option<MedianCurbReserve>,
++}
++
++/// Curb zones continue along the same divider, without any individual
++/// stall fixtures in this section. Reserve their pavement but never infer
++/// new parking spaces across a driveway or a transit stop.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct MedianCurbReserve {
++    pub edge: u64,
++    pub zone: u64,
++    pub outer: [u64;2],
++}
++
++/// One row faces the raised divider. The two outer curb policies are
++/// recorded independently of the stalls, in corridor left-to-right order.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct MedianParking {
++    pub side: i8,
++    pub zone: u64,
++    pub outer: [OuterCurbUse; 2],
++    pub fixtures: Vec<MedianStall>,
++}
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct OuterCurbUse {
++    pub zone: u64,
++    pub loading: bool,
++}
++
++/// A signed stall without an observed stripe angle. Positions use game XZ.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct MedianStall {
++    pub number: u32,
++    pub post: ParkingFixture,
++    pub stop: ParkingFixture,
++}
++
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct ParkingFixture {
++    pub asset: String,
++    pub point: P2,
++    pub size_m: [f64; 2],
++}
++
++/// Corroborated curb offsets and track centre in the same local reference
++/// as the way. Only an independently registered at-grade track can use it.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct ObservedTrackside {
++    pub left_m: f64,
++    pub right_m: f64,
++    pub axis_m: f64,
++    pub track_ids: Vec<String>,
++    pub samples: u32,
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub boarding: Vec<BoardingAccess>,
++}
++
++/// Short raised rail landing registered to an at-grade public crossing.
++/// The access coordinates are sidewalk, lower landing and upper threshold.
++/// Platform corners start at the rail-side end of the threshold, then go
++/// around the boarding edge to the curb side. All positions are world x/z.
++#[derive(Clone, Debug, Serialize, Deserialize)]
++pub struct BoardingAccess {
++    pub platform_id: String,
++    pub way_id: String,
++    pub height_m: f64,
++    pub corners: [P2; 4],
++    pub access: [P2; 3],
+ }
+
+ #[derive(Clone, Debug, Serialize, Deserialize)]
+@@ -1219,6 +1454,18 @@
+     pub stops: Vec<SourceControlNode>,
+     #[serde(default)]
+     pub turn_restrictions: Vec<SourceTurnRestriction>,
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub bicycle_stops: Vec<SourceBicycleStop>,
++    /// Source ways explicitly tagged without longitudinal lane markings.
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub unmarked_way_ids: Vec<String>,
++    /// An independently surveyed walking route may run briefly parallel
++    /// to a roadway. Preserve its junctions and track instead of treating
++    /// the entire way as lateral evidence for the nearest street.
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub independent_walk_ids: Vec<String>,
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub service_turns: Vec<SourceServiceTurn>,
+     #[serde(default)]
+     pub garages: Vec<SourceGaragePortal>,
+     #[serde(default)]
+@@ -1227,6 +1474,12 @@
+     pub rail_crossings: Vec<SourceRailCrossing>,
+     #[serde(default)]
+     pub curb_zones: Vec<SourceCurbZone>,
++    #[serde(default)]
++    pub rail_tracks: Vec<SourceRailTrack>,
++    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
++    pub curb_profiles: HashMap<u64, ObservedSection>,
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub junction_surveys: Vec<crate::junction::registered::JunctionSurvey>,
+ }
+
+ impl SourceNetwork {
+@@ -1248,10 +1501,17 @@
+             overrides: HashMap::new(),
+             stops: Vec::new(),
+             turn_restrictions: Vec::new(),
++            bicycle_stops: Vec::new(),
++            unmarked_way_ids: Vec::new(),
++            independent_walk_ids: Vec::new(),
++            service_turns: Vec::new(),
+             garages: Vec::new(),
+             drive_throughs: Vec::new(),
+             rail_crossings: Vec::new(),
+             curb_zones: Vec::new(),
++            rail_tracks: Vec::new(),
++            curb_profiles: HashMap::new(),
++            junction_surveys: Vec::new(),
+         }
+     }
+
+@@ -1361,6 +1621,80 @@
+                 let ring: Vec<P2> = b.ring.iter().map(|p| [p[0] as f64, p[1] as f64]).collect();
+                 if ring.iter().any(|&p| keep_pt(p)) {
+                     net.buildings.push(ring);
++                }
++            }
++        }
++
++        // 9. Mapped surface rail / tram / light-rail tracks (`city.rail_ways`, skipping subway/funicular).
++        if let Some(c) = city {
++            for rw in &c.rail_ways {
++                let rkind = match rw.railway.as_str() {
++                    "tram" => RailwayKind::Tram,
++                    "light_rail" => RailwayKind::LightRail,
++                    "rail" => RailwayKind::HeavyRail,
++                    _ => continue,
++                };
++                if rw.points64.len() < 2 || !rw.points64.iter().any(|&p| keep_pt(p)) {
++                    continue;
++                }
++                net.rail_tracks.push(SourceRailTrack {
++                    gauge_m: None,
++                    id: format!("rail-{}", rw.id),
++                    railway: rkind,
++                    points: rw.points64.clone(),
++                    level_id: 0,
++                });
++            }
++            // Detect perpendicular level crossings between mapped surface rail tracks and ground street ways.
++            if !net.rail_tracks.is_empty() {
++                let seg_intersect_2d = |a: P2, b: P2, c: P2, d: P2| -> Option<P2> {
++                    let r = crate::geom2d::sub(b, a);
++                    let s = crate::geom2d::sub(d, c);
++                    let denom = r[0] * s[1] - r[1] * s[0];
++                    if denom.abs() < 1e-7 {
++                        return None;
++                    }
++                    let qp = crate::geom2d::sub(c, a);
++                    let t = (qp[0] * s[1] - qp[1] * s[0]) / denom;
++                    let u = (qp[0] * r[1] - qp[1] * r[0]) / denom;
++                    if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
++                        let rn = crate::geom2d::normalize(r);
++                        let sn = crate::geom2d::normalize(s);
++                        if crate::geom2d::dot(rn, sn).abs() < 0.72 {
++                            return Some([a[0] + r[0] * t, a[1] + r[1] * t]);
++                        }
++                    }
++                    None
++                };
++                for rt in &net.rail_tracks {
++                    // Only heavy-rail grade crossings get gated railroad crossings + RXR + yellow
++                    // railroad boxes; street-running trams / light-rail use flush recessed rails.
++                    if !matches!(rt.railway, RailwayKind::HeavyRail) {
++                        continue;
++                    }
++                    for rseg in rt.points.windows(2) {
++                        for sw in &net.ways {
++                            if sw.layer != 0 || sw.bridge || sw.tunnel || sw.points.len() < 2 {
++                                continue;
++                            }
++                            for wseg in sw.points.windows(2) {
++                                if let Some(ix) = seg_intersect_2d(rseg[0], rseg[1], wseg[0], wseg[1]) {
++                                    if keep_pt(ix)
++                                        && !net.rail_crossings.iter().any(|rc| dist(rc.pos, ix) < 12.0)
++                                    {
++                                        net.rail_crossings.push(SourceRailCrossing {
++                                            id: format!("rx-{}-{}", rt.id, sw.id),
++                                            pos: ix,
++                                            railway: rt.railway,
++                                            road_way_id: Some(sw.id.clone()),
++                                            rail_way_id: Some(rt.id.clone()),
++                                            gated: matches!(rt.railway, RailwayKind::HeavyRail),
++                                        });
++                                    }
++                                }
++                            }
++                        }
++                    }
+                 }
+             }
+         }
+@@ -1397,6 +1731,15 @@
+             }
+         };
+
++        // In a survey-backed patch build only bays with positive evidence.
++        // Do this before applying OSM and the municipal curb survey, so records
++        // on either side can independently restore their measured parking.
++        if bundle.parking_osm.is_some() || bundle.street_survey.is_some() {
++            for way in &mut net.ways {
++                way.parking_left=ParkingSideHint::None;
++                way.parking_right=ParkingSideHint::None;
++            }
++        }
+         // Track which ways received authoritative per-side parking from `sf-parking-osm`.
+         let mut osm_parking_left_known: HashSet<usize> = HashSet::new();
+         let mut osm_parking_right_known: HashSet<usize> = HashSet::new();
+@@ -1478,6 +1821,22 @@
+                 };
+                 if rec.class != 2 && rec.class != 4 {
+                     continue;
++                }
++                // A single close point at a fork does not identify the route on a
++                // ramp or service spur. Require the central half to follow the
++                // surveyed line, within the estimated road envelope on both sides.
++                if w.highway.ends_with("_link") || w.highway == "service" {
++                    let half_width = w.width_m.unwrap_or_else(|| {
++                        3.6 * f64::from(w.lanes.unwrap_or(1)) + 2.4
++                    }) * 0.5;
++                    if [0.25, 0.5, 0.75].iter().any(|fraction| {
++                        let (p, _) = sample_polyline(&w.points, &cum, len * fraction);
++                        let p = [p[0] / scale, p[1] / scale];
++                        project_point_to_polyline(p, &rec.line)
++                            .is_none_or(|(_, _, d, _)| d > half_width / scale)
++                    }) {
++                        continue;
++                    }
+                 }
+                 let sep = if rec.barrier & B_PARKING != 0 {
+                     BikeSeparationKind::ParkingProtected
+@@ -1740,10 +2099,19 @@
+                         maxheight_m: None,
+                     });
+                 } else {
++                    // Cap inward point strictly near the lot entry (<= 7.0 m from curb) so huge
++                    // parcel centroids never extrude 20-80 m driveway runways across city blocks!
++                    let to_c = crate::geom2d::sub(centroid, m.pos);
++                    let d_c = crate::geom2d::len(to_c);
++                    let capped_inner = if d_c > 7.0 {
++                        crate::geom2d::add(m.pos, crate::geom2d::scale(to_c, 7.0 / d_c))
++                    } else {
++                        centroid
++                    };
+                     net.driveways.push(SourceDriveway {
+                         id: format!("sf-lot-mouth-{}:{mi}", lot.id),
+                         curb_point: m.pos,
+-                        inner_point: centroid,
++                        inner_point: capped_inner,
+                         width_m: None,
+                     });
+                 }
+@@ -1798,6 +2166,7 @@
+             });
+         }
+
++        // from_sf_sim_source already loaded alignments and crossings.
+         net
+     }
+ }

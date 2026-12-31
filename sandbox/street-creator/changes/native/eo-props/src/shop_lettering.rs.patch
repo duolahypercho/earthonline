@@ -1,0 +1,51 @@
+--- a/native/eo-props/src/shop_lettering.rs
++++ b/native/eo-props/src/shop_lettering.rs
+@@ -132,6 +132,30 @@
+             }
+         }
+         faces.iter().any(|f| f.is_some()).then_some(Self { faces })
++    }
++
++    /// Find a local face for a multilingual panel without changing the
++    /// default faces used by storefronts. A font with only some of the
++    /// characters is not a usable fallback.
++    pub fn supporting_text(text: &str) -> Option<Self> {
++        if text.trim().is_empty() {
++            return None;
++        }
++        let mut dirs = font_dirs();
++        dirs.push("/usr/share/fonts/opentype/noto".into());
++        for dir in dirs {
++            for name in ["Hiragino Sans GB.ttc", "Songti.ttc", "NotoSansCJK-Regular.ttc", "msjh.ttc"] {
++                let path = dir.join(name);
++                let Ok(bytes) = std::fs::read(&path) else { continue };
++                let Ok(font) = FontVec::try_from_vec(bytes) else { continue };
++                let faces = [Some((font, path)), None, None, None];
++                let fonts = Self { faces };
++                if fonts.face_for(FACE_BOLD, text).is_some() {
++                    return Some(fonts);
++                }
++            }
++        }
++        None
+     }
+
+     /// The file each slot resolved to (None: it takes a fallback).
+@@ -422,6 +446,17 @@
+     }
+
+     #[test]
++    fn multilingual_fallback_rejects_missing_glyphs() {
++        assert!(LetterFonts::supporting_text(" ").is_none());
++        assert!(LetterFonts::supporting_text("行人\u{10ffff}").is_none());
++        let text = "僅在行人通行信號亮時起步";
++        if let Some(fonts) = LetterFonts::supporting_text(text) {
++            let cell = CellSpec { text, face: FACE_BOLD, stacked: false, aspect: 12. };
++            assert!(rasterise_cell(&fonts, &cell).unwrap().chunks_exact(2).any(|p| p[0] > 0));
++        }
++    }
++
++    #[test]
+     fn mip_chain_halves_to_one_texel() {
+         let levels = mip_chain(vec![255; (CELL_W * CELL_H * 2 * 3) as usize], CELL_W, CELL_H, 3);
+         assert_eq!(levels.len(), 10, "512 x 96 has ten levels");

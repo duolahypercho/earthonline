@@ -1,0 +1,189 @@
+--- a/native/eo-streetscape/src/geom2d.rs
++++ b/native/eo-streetscape/src/geom2d.rs
+@@ -683,6 +683,35 @@
+     out
+ }
+
++/// Boolean trimming can leave a zero-area spike (A -> B -> A) at the
++/// mouth of a gutter. Earcut drops arbitrary copies of A. If the two
++/// adjacent faces refer to different copies they cease to share their
++/// diagonal and graded subdivision turns the split into a vertical fin.
++fn paving_boundary(points:&[P2])->Vec<P2>{
++    let mut out=clean_ring(points,1e-5);
++    let mut k=0;
++    let mut visited=0;
++    while out.len()>=3 && visited<out.len() {
++        let n=out.len();
++        k%=n;
++        let a=out[(k+n-1)%n];
++        let b=out[k];
++        let c=out[(k+1)%n];
++        let reversed=dot(sub(a,b),sub(c,b))>0.0;
++        if dist(a,b)<1e-5 || dist(a,c)<1e-5 ||
++           (reversed && orient2d(a,b,c).abs() < 1e-5 * dist(a,b).max(dist(c,b))) {
++            out.remove(k);
++            k=if k==0 {out.len()-1}else{k-1};
++            visited=0;
++        }else{
++            k+=1;
++            visited+=1;
++        }
++    }
++    out
++}
++
++
+ /// Triangulate a simple polygon (with optional holes) using workspace-existing `earcut`.
+ /// Returns flat vertex list `[P2]` and triangle index triples `[[usize; 3]]`.
+ pub fn triangulate_polygon(outer: &[P2], holes: &[Vec<P2>]) -> (Vec<P2>, Vec<[usize; 3]>) {
+@@ -691,7 +720,7 @@
+     let mut coords: Vec<f64> = Vec::with_capacity(outer.len() * 2);
+     let mut hole_indices: Vec<usize> = Vec::with_capacity(holes.len());
+
+-    let mut clean_outer = clean_ring(outer, 1e-5);
++    let mut clean_outer = paving_boundary(outer);
+     if clean_outer.len() < 3 {
+         return (Vec::new(), Vec::new());
+     }
+@@ -706,7 +735,7 @@
+     }
+     ring_ranges.push((outer_start, verts.len()));
+     for hole in holes {
+-        let mut h = clean_ring(hole, 1e-5);
++        let mut h = paving_boundary(hole);
+         if h.len() < 3 {
+             continue;
+         }
+@@ -1043,6 +1072,92 @@
+     }
+ }
+
++/// Subdivide every interior shared edge longer than `max_edge_m` at its midpoint and re-run
++/// constrained Delaunay edge-flipping (`delaunay_flip_tris`) after each pass.
++///
++/// Only edges shared by TWO triangles `(a, b, c)` and `(b, a, d)` are split, so polygon
++/// outer/hole boundary edges remain 100% invariant (0 T-junctions, exact tile-border and
++/// leg-mouth welding). Eliminates long skinny perimeter-to-perimeter chord fans across wide
++/// sloped/curved junctions so vertex elevations interpolate smoothly with zero V-folds.
++pub fn subdivide_long_interior_edges(
++    verts: &mut Vec<P2>,
++    tris: &mut Vec<[usize; 3]>,
++    max_edge_m: f64,
++) {
++    if tris.len() < 2 || max_edge_m < 0.5 {
++        return;
++    }
++    let max_len2 = max_edge_m * max_edge_m;
++    let max_verts = verts.len().saturating_add(2048);
++    for _pass in 0..20 {
++        if verts.len() >= max_verts {
++            break;
++        }
++        let mut edge_map: std::collections::HashMap<(usize, usize), (usize, usize)> =
++            std::collections::HashMap::with_capacity(tris.len() * 3);
++        for (ti, &[i0, i1, i2]) in tris.iter().enumerate() {
++            edge_map.insert((i0, i1), (ti, i2));
++            edge_map.insert((i1, i2), (ti, i0));
++            edge_map.insert((i2, i0), (ti, i1));
++        }
++        // Collect interior shared edges exceeding `max_edge_m`, sorted longest-first deterministically
++        let mut long_edges: Vec<(f64, usize, usize, usize, usize, usize, usize)> = Vec::new();
++        for (&(a, b), &(ti, c)) in &edge_map {
++            if a >= b {
++                continue;
++            }
++            let Some(&(tj, d)) = edge_map.get(&(b, a)) else {
++                continue;
++            };
++            if ti == tj || c == d {
++                continue;
++            }
++            let dx = verts[b][0] - verts[a][0];
++            let dy = verts[b][1] - verts[a][1];
++            let l2 = dx * dx + dy * dy;
++            if l2 > max_len2 {
++                long_edges.push((l2, a, b, ti, c, tj, d));
++            }
++        }
++        if long_edges.is_empty() {
++            break;
++        }
++        long_edges.sort_by(|x, y| {
++            y.0.total_cmp(&x.0)
++                .then_with(|| x.1.cmp(&y.1))
++                .then_with(|| x.2.cmp(&y.2))
++        });
++        let mut used_tri = vec![false; tris.len()];
++        let mut splits = 0usize;
++        for (_, a, b, ti, c, tj, d) in long_edges {
++            if verts.len() >= max_verts {
++                break;
++            }
++            if used_tri[ti] || used_tri[tj] {
++                continue;
++            }
++            let (pa, pb, pc, pd) = (verts[a], verts[b], verts[c], verts[d]);
++            if orient2d(pa, pb, pc) <= 1e-7 || orient2d(pb, pa, pd) <= 1e-7 {
++                continue;
++            }
++            let pm = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])];
++            let im = verts.len();
++            verts.push(pm);
++            tris[ti] = [a, im, c];
++            tris.push([im, b, c]);
++            tris[tj] = [b, im, d];
++            tris.push([im, a, d]);
++            used_tri[ti] = true;
++            used_tri[tj] = true;
++            splits += 1;
++        }
++        if splits == 0 {
++            break;
++        }
++        delaunay_flip_tris(verts, tris);
++    }
++}
++
+ // ---------------------------------------------------------------------------
+ // Exact Snap-Rounded 64-bit Integer 2D Boolean & Offset Core (`i_overlay`)
+ // ---------------------------------------------------------------------------
+@@ -1361,12 +1476,21 @@
+     if pts.len() < 2 || polys.is_empty() {
+         return Vec::new();
+     }
+-    let inside_ok = |p: P2| -> bool {
+-        polys.iter().any(|poly| {
+-            point_in_polygon(p, poly)
+-                && (inward_margin_m <= 0.0 || distance_to_ring_boundary(p, poly) >= inward_margin_m)
+-        })
+-    };
++    clip_path_by_region(pts, |p| polys.iter().any(|poly| {
++        point_in_polygon(p, poly)
++            && (inward_margin_m <= 0.0 || distance_to_ring_boundary(p, poly) >= inward_margin_m)
++    }))
++}
++
++pub(crate) fn clip_polyline_to_regions(pts: &[P2], regions: &[PolyShape], margin: f64) -> Vec<Vec<P2>> {
++    clip_path_by_region(pts, |p| regions.iter().any(|r| {
++        point_in_polygon(p, &r.outer)
++            && distance_to_ring_boundary(p, &r.outer) >= margin
++            && r.holes.iter().all(|h| !point_in_polygon(p,h) && distance_to_ring_boundary(p,h)>=margin)
++    }))
++}
++
++fn clip_path_by_region(pts: &[P2], inside_ok: impl Fn(P2) -> bool) -> Vec<Vec<P2>> {
+     let mut out: Vec<Vec<P2>> = Vec::new();
+     let mut current: Vec<P2> = Vec::new();
+     for seg in pts.windows(2) {
+@@ -1729,3 +1853,11 @@
+         assert!(poly_overlap_area(&diff[0].outer, &clip[0]) < 1e-4);
+     }
+ }
++
++/// Common interpolation for the edges of an island and its painted borders.
++pub(crate) fn bridge_point(a: P2, fwd: P2, b: P2, out: P2, t: f64) -> P2 {
++    let h = 0.33 * dist(a, b);
++    let w = t * t * (3.0 - 2.0 * t);
++    let p = add(scale(a, 1.0 - w), scale(b, w));
++    add(p, scale(sub(scale(fwd, 1.0 - t), scale(out, t)), h * t * (1.0 - t)))
++}

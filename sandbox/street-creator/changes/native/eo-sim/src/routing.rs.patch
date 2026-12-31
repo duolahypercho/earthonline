@@ -1,0 +1,20 @@
+--- a/native/eo-sim/src/routing.rs
++++ b/native/eo-sim/src/routing.rs
+@@ -697,7 +697,7 @@
+         if !lane.alive {
+             continue;
+         }
+-        let any_legal = lane.links.iter().any(|k| k.drivable && k.legal);
++        let any_legal = lane.links.iter().any(|k| k.drivable && k.legal && k.fits_vehicle(vehicle_len, vehicle_wid));
+         let ctrl_delay = match lane.control {
+             ControlKind::Signal { .. } => signal_delay_s,
+             ControlKind::Stop { enforced: true, hold_s, .. } => hold_s,
+@@ -706,7 +706,7 @@
+         };
+
+         for (k, link) in lane.links.iter().enumerate() {
+-            if !link.drivable {
++            if !link.drivable || !link.fits_vehicle(vehicle_len, vehicle_wid) {
+                 continue;
+             }
+             if any_legal && !link.legal {

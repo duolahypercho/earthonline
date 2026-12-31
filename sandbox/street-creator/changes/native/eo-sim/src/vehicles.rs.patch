@@ -1,0 +1,63 @@
+--- a/native/eo-sim/src/vehicles.rs
++++ b/native/eo-sim/src/vehicles.rs
+@@ -89,7 +89,7 @@
+     let mut any_legal = false;
+     let mut any_drivable = false;
+     for link in &lane.links {
+-        if !link.drivable || !net.lanes[link.to as usize].allows_vehicle(kind, len, wid) {
++        if !link.drivable || !link.fits_vehicle(len, wid) || !net.lanes[link.to as usize].allows_vehicle(kind, len, wid) {
+             continue;
+         }
+         any_drivable = true;
+@@ -102,6 +102,7 @@
+     }
+     !lane.links.iter().any(|link| {
+         link.drivable
++            && link.fits_vehicle(len, wid)
+             && (!any_legal || link.legal)
+             && net.lanes[link.to as usize].allows_vehicle(kind, len, wid)
+             && !net.lanes[link.to as usize].terminus
+@@ -2595,6 +2596,9 @@
+                 if i == j { continue; }
+                 let other = &self.cars[j];
+                 let holder = MovementFootprint::new(slot.node, slot.movement[k] as usize, other);
++                if net.measured_claim_conflict((node, m), (slot.node, holder.movement)) {
++                    return false;
++                }
+                 let (from, ix) = net.nodes[slot.node as usize].movements[holder.movement];
+                 let holder_lane = &net.lanes[from as usize];
+                 let link = &holder_lane.links[ix as usize];
+@@ -3008,7 +3012,10 @@
+         self.weights.clear();
+         let mut any_legal = false;
+         for (k, link) in lane.links.iter().enumerate() {
+-            if !net.lanes[link.to as usize].allows_vehicle(u16::from(c.kind), c.len, c.wid) || !net.link_reachable(c.lane, k, c.arc) {
++            if !link.fits_vehicle(c.len, c.wid)
++                || !net.lanes[link.to as usize].allows_vehicle(u16::from(c.kind), c.len, c.wid)
++                || !net.link_reachable(c.lane, k, c.arc)
++            {
+                 continue;
+             }
+             if link.legal {
+@@ -4142,7 +4149,7 @@
+         let (len, wid, speed, arc) = (c.len, c.wid, c.speed, c.arc);
+         let cur_is_term = lane.links.get(current).is_some_and(|l| net.lanes[l.to as usize].terminus);
+         for (ix, link) in lane.links.iter().enumerate() {
+-            if ix == current || !link.legal || !link.drivable {
++            if ix == current || !link.legal || !link.drivable || !link.fits_vehicle(len, wid) {
+                 continue;
+             }
+             let to = &net.lanes[link.to as usize];
+@@ -5426,7 +5433,11 @@
+         let from = c.lane;
+         let link_index = c.next;
+         let lane = &net.lanes[from as usize];
+-        let memo = lane.links[link_index as usize].plan.as_ref();
++        let link = &lane.links[link_index as usize];
++        if !link.fits_vehicle(c.len, c.wid) {
++            return false;
++        }
++        let memo = link.plan.as_ref();
+         let remaining = lane.length - c.arc;
+         let replan = match memo {
+             Some(p) if remaining < p.entry_setback - 1e-6 => match net.plan_from_arc(from, link_index as usize, c.arc) {

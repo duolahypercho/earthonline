@@ -1,0 +1,2699 @@
+--- a/native/eo-streetscape/src/contract.rs
++++ b/native/eo-streetscape/src/contract.rs
+@@ -32,6 +32,14 @@
+     SignalPlacementStyle,
+ };
+ pub use eo_data::street_contract::*;
++mod continuity;
++mod signal_split;
++mod wall;
++mod median_stalls;
++pub mod transit_letter;
++mod observed;
++pub use observed::ServiceMovement;
++pub(crate) mod turn_fit;
+ use serde::{Deserialize, Serialize};
+ use std::collections::{HashMap, HashSet};
+
+@@ -139,6 +147,8 @@
+ pub struct TrafficGraph {
+     pub lanes: Vec<DrivableLane>,
+     pub turn_arcs: Vec<TurnArc>,
++    #[serde(default, skip_serializing_if = "Vec::is_empty")]
++    pub service_movements: Vec<ServiceMovement>,
+     pub tapers: Vec<TaperTransition>,
+     pub merges: Vec<MergeZone>,
+     pub conflicts: Vec<TurnConflict>,
+@@ -333,6 +343,75 @@
+     pub traffic_plan: TrafficPlan,
+ }
+
++// A continuous stripe is one path, even across a source-way cut. Only join a
++// unique pair of matching ends. Branches, crossings and changes in paint style
++// remain separate. Millimetre keys match the precision of the street overlay.
++fn connect_stripes(lines: &mut Vec<MarkingSpec>, borders: &HashSet<u64>) -> HashSet<u64> {
++    type Key = (i8, MarkingKind, i64, i64);
++    let mut ends: HashMap<Key, Vec<(usize, usize)>> = HashMap::new();
++    for (i, m) in lines.iter().enumerate() {
++        if m.dashed || m.points.len() < 2 ||
++            !(borders.contains(&m.id) || matches!(m.kind, MarkingKind::CenterLineDouble | MarkingKind::CenterLineSingle)) {
++            continue;
++        }
++        for (e,p) in [m.points[0], *m.points.last().unwrap()].into_iter().enumerate() {
++            let k=(m.level_id,m.kind,(p[0]*1000.).round() as i64,(p[1]*1000.).round() as i64);
++            ends.entry(k).or_default().push((i,e));
++        }
++    }
++    let mut next=vec![[None;2];lines.len()];
++    for group in ends.values() {
++        let &[(a,ea),(b,eb)]=group.as_slice() else { continue };
++        if a==b || lines[a].color_rgb!=lines[b].color_rgb ||
++            (lines[a].width_m-lines[b].width_m).abs()>1e-6 {continue;}
++        let tangent=|i:usize,e:usize| {
++            let v=&lines[i].points;
++            let k=v.len()-1;
++            normalize(if e==0 {sub(v[1],v[0])} else {sub(v[k-1],v[k])})
++        };
++        if dot(tangent(a,ea),tangent(b,eb)) > -0.75 {continue;}
++        next[a][ea]=Some((b,eb));
++        next[b][eb]=Some((a,ea));
++    }
++    let mut seen=vec![false;lines.len()];
++    let mut joined=HashSet::new();
++    for first in 0..lines.len() {
++        if seen[first] || next[first].iter().filter(|x| x.is_some()).count()!=1 { continue; }
++        let mut whole=Vec::new();
++        let mut id=lines[first].id;
++        let mut cur=Some((first,if next[first][0].is_none(){0}else{1}));
++        while let Some((index,enter))=cur {
++            if seen[index] {break;}
++            seen[index]=true;
++            let m=&mut lines[index];
++            id=id.min(m.id);
++            if enter==1 {m.points.reverse();}
++            if !whole.is_empty() {whole.pop();}
++            whole.append(&mut m.points);
++            cur=next[index][1-enter];
++        }
++        lines[first].points=whole;
++        lines[first].id=id;
++        joined.insert(id);
++    }
++    lines.retain(|m| !m.points.is_empty());
++    joined
++}
++
++// Keep the original vertices and use a uniform distance bound for new ones.
++// Stripe sampling then follows paint width rather than source vertex density.
++fn sample_border(points: &[P2], width: f64) -> Vec<P2> {
++    let mut out=vec![points[0]];
++    for ab in points.windows(2) {
++        let n=(dist(ab[0],ab[1])/(1.5*width)).ceil().max(1.) as usize;
++        for i in 1..n {
++            out.push(add(ab[0],scale(sub(ab[1],ab[0]),i as f64/n as f64)));
++        }
++        out.push(ab[1]);
++    }
++    out
++}
++
+ fn rect_along(p0: P2, p1: P2, half_w: f64) -> Vec<P2> {
+     let d = normalize(sub(p1, p0));
+     let rn = right_normal(d);
+@@ -370,46 +449,207 @@
+ /// pavement word legends (`KEEP CLEAR`). `x` runs left-to-right, `y` runs bottom-to-top in the
+ /// arriving driver's reading direction.
+ fn pavement_glyph_strokes(ch: char) -> &'static [(f64, f64, f64, f64)] {
++    // Non-overlapping clean miter-free segments so horizontal crossbars meet vertical stems
++    // edge-to-edge without coplanar triangle overlap in elongated CA MUTCD pavement legends.
+     match ch {
+         'K' => &[
+             (0.0, 0.0, 0.0, 1.0),
+-            (1.0, 1.0, 0.0, 0.45),
+-            (0.28, 0.60, 1.0, 0.0),
++            (1.0, 1.0, 0.24, 0.52),
++            (0.48, 0.48, 1.0, 0.0),
+         ],
+         'E' => &[
+             (0.0, 0.0, 0.0, 1.0),
+-            (0.0, 1.0, 1.0, 1.0),
+-            (0.0, 0.52, 0.85, 0.52),
+-            (0.0, 0.0, 1.0, 0.0),
++            (0.24, 0.96, 1.0, 0.96),
++            (0.24, 0.52, 0.85, 0.52),
++            (0.24, 0.04, 1.0, 0.04),
+         ],
+         'P' => &[
+             (0.0, 0.0, 0.0, 1.0),
+-            (0.0, 1.0, 0.90, 1.0),
+-            (0.90, 1.0, 0.90, 0.50),
+-            (0.90, 0.50, 0.0, 0.50),
++            (0.24, 0.96, 0.90, 0.96),
++            (0.90, 0.90, 0.90, 0.56),
++            (0.90, 0.50, 0.24, 0.50),
+         ],
+         'C' => &[
+-            (1.0, 1.0, 0.0, 1.0),
++            (0.24, 0.96, 1.0, 0.96),
+             (0.0, 1.0, 0.0, 0.0),
+-            (0.0, 0.0, 1.0, 0.0),
++            (0.24, 0.04, 1.0, 0.04),
+         ],
+         'L' => &[
+             (0.0, 1.0, 0.0, 0.0),
+-            (0.0, 0.0, 1.0, 0.0),
++            (0.24, 0.04, 1.0, 0.04),
+         ],
+         'A' => &[
+-            (0.0, 0.0, 0.50, 1.0),
+-            (0.50, 1.0, 1.0, 0.0),
+-            (0.22, 0.36, 0.78, 0.36),
++            (0.0, 0.0, 0.44, 0.96),
++            (0.56, 0.96, 1.0, 0.0),
++            (0.34, 0.36, 0.66, 0.36),
+         ],
+         'R' => &[
+             (0.0, 0.0, 0.0, 1.0),
+-            (0.0, 1.0, 0.90, 1.0),
+-            (0.90, 1.0, 0.90, 0.52),
+-            (0.90, 0.52, 0.0, 0.52),
+-            (0.42, 0.52, 1.0, 0.0),
++            (0.24, 0.96, 0.90, 0.96),
++            (0.90, 0.90, 0.90, 0.56),
++            (0.90, 0.50, 0.24, 0.50),
++            (0.56, 0.44, 1.0, 0.0),
++        ],
++        'B' => &[
++            (0.0, 0.0, 0.0, 1.0),
++            (0.24, 0.96, 0.90, 0.96),
++            (0.90, 0.90, 0.90, 0.56),
++            (0.90, 0.50, 0.24, 0.50),
++            (0.90, 0.44, 0.90, 0.10),
++            (0.90, 0.04, 0.24, 0.04),
++        ],
++        'U' => &[
++            (0.0, 1.0, 0.0, 0.06),
++            (0.0, 0.04, 1.0, 0.04),
++            (1.0, 0.06, 1.0, 1.0),
++        ],
++        'S' => &[
++            (0.0, 0.96, 1.0, 0.96),
++            (0.0, 0.90, 0.0, 0.56),
++            (0.0, 0.50, 1.0, 0.50),
++            (1.0, 0.44, 1.0, 0.10),
++            (1.0, 0.04, 0.0, 0.04),
++        ],
++        'O' => &[
++            (0.0, 0.96, 1.0, 0.96),
++            (0.0, 0.90, 0.0, 0.10),
++            (1.0, 0.90, 1.0, 0.10),
++            (0.0, 0.04, 1.0, 0.04),
++        ],
++        'N' => &[
++            (0.0, 0.0, 0.0, 1.0),
++            (0.15, 0.93, 0.85, 0.07),
++            (1.0, 0.0, 1.0, 1.0),
++        ],
++        'Y' => &[
++            (0.0, 1.0, 0.50, 0.52),
++            (1.0, 1.0, 0.50, 0.52),
++            (0.50, 0.49, 0.50, 0.0),
+         ],
+         _ => &[],
++    }
++}
++
++/// Orient the same elongated lettering along a directed lane or a junction approach.
++#[allow(clippy::too_many_arguments)]
++fn pavement_word(
++    markings: &mut Vec<MarkingSpec>, domain: &str, row_id: &str, word: &str,
++    row_c: P2, fdir: P2, usable_w: f64, word_h: f64, white_rgb: [u8; 3], level_id: i8,
++) {
++    let rdir = right_normal(fdir);
++    let n_ch = word.len();
++    let pitch = (usable_w / (n_ch as f64)).min(word_h * 0.34);
++    let cw = pitch * 0.64;
++    let stroke_w = (cw * 0.22).clamp(0.05, 0.095);
++    let ch = word_h;
++    let x_start = -0.5 * ((n_ch as f64 - 1.0) * pitch);
++    for (ci_ch, ch_val) in word.chars().enumerate() {
++        let xc = x_start + (ci_ch as f64) * pitch;
++        if domain == "mark-transit" {
++            let base = add(add(row_c, scale(rdir, xc - 0.5 * cw)), scale(fdir, -0.5 * ch));
++            let cells = transit_letter::cells(ch_val, base, scale(rdir, cw), scale(fdir, ch));
++            if !cells.is_empty() {
++                for (i, (points, width_m)) in cells.into_iter().enumerate() {
++                    markings.push(MarkingSpec {
++                        id: stable_id(domain, &format!("{row_id}:{ci_ch}:{i}")),
++                        kind: MarkingKind::TurnArrow, color_rgb: white_rgb,
++                        width_m, dashed: false, points: points.to_vec(), level_id,
++                    });
++                }
++                continue;
++            }
++        }
++        let strokes = pavement_glyph_strokes(ch_val);
++        for (sk_i, &(ax, ay, bx, by)) in strokes.iter().enumerate() {
++            let p_a = add(
++                add(row_c, scale(rdir, xc + (ax - 0.5) * cw)),
++                scale(fdir, (ay - 0.5) * ch),
++            );
++            let p_b = add(
++                add(row_c, scale(rdir, xc + (bx - 0.5) * cw)),
++                scale(fdir, (by - 0.5) * ch),
++            );
++            markings.push(MarkingSpec {
++                id: stable_id(
++                    domain,
++                    &format!("{row_id}:{ci_ch}:{sk_i}"),
++                ),
++                kind: MarkingKind::TurnArrow,
++                color_rgb: white_rgb,
++                width_m: stroke_w,
++                dashed: false,
++                points: vec![p_a, p_b],
++                level_id,
++            });
++        }
++    }
++}
++
++/// A junction inserted to split the two halves of a divided road, or
++/// to attach a short slip lane, is not a second cross street. Preserve
++/// surveyed crossings there, but do not generate another family of bars
++/// at every mouth of the same short link.
++fn channelized_branch(net: &CleanedNetwork, j: &crate::junction::JunctionArea) -> bool {
++    use crate::ingest::SourceOneway;
++    let arms: Vec<_> = j.leg_mouths.iter().filter_map(|m| {
++        let c=&net.corridors[m.corridor_idx];
++        (c.highway != "service" && !c.is_pedestrian_only()).then_some((m,c))
++    }).collect();
++    if arms.len()!=3 {return false;}
++    let roads:Vec<_>=arms.iter().filter(|(_,c)|!c.highway.ends_with("_link")).collect();
++    if roads.len()==2 {
++        let a=roads[0];
++        let b=roads[1];
++        return j.kind == crate::network::JunctionKind::SlipLaneTriangle
++            && !a.1.name.is_empty() && a.1.name == b.1.name && dot(a.0.out_dir,b.0.out_dir)< -0.94;
++    }
++    let one_way:Vec<_>=arms.iter().filter(|(_,c)|c.oneway!=SourceOneway::Both).collect();
++    if roads.len()!=3 || one_way.len()!=2 || roads[0].1.name.is_empty()
++        || roads.iter().any(|(_,c)|c.name!=roads[0].1.name) {return false;}
++    let outward=|(m,c):&(&crate::junction::LegMouth,&crate::network::Corridor)|
++        m.at_start == (c.oneway==SourceOneway::Forward);
++    outward(one_way[0])!=outward(one_way[1])
++        && dot(one_way[0].0.out_dir,one_way[1].0.out_dir)>0.80
++}
++
++fn permitted(
++    restrictions: &[&crate::ingest::SourceTurnRestriction],
++    from: &crate::network::Corridor,
++    to: &crate::network::Corridor,
++) -> bool {
++    restrictions.iter().all(|r| {
++        !from.source_way_ids.contains(&r.from_way)
++            || to.source_way_ids.contains(&r.to_way) == r.only
++    })
++}
++
++fn add_turn_conflicts(j_arcs: &[TurnArc], conflicts: &mut Vec<TurnConflict>) {
++    for a in 0..j_arcs.len() {
++        for b in (a + 1)..j_arcs.len() {
++            if j_arcs[a].from_lane_id == j_arcs[b].from_lane_id {
++                continue;
++            }
++            let pa = &j_arcs[a].points_3d;
++            let pb = &j_arcs[b].points_3d;
++            'seg_check: for wa in pa.windows(2) {
++                for wb in pb.windows(2) {
++                    if let Some((pt, _, _)) = intersect_segments(
++                        [wa[0][0], wa[0][2]],
++                        [wa[1][0], wa[1][2]],
++                        [wb[0][0], wb[0][2]],
++                        [wb[1][0], wb[1][2]],
++                        0.01,
++                    ) {
++                        conflicts.push(TurnConflict {
++                            arc_a: j_arcs[a].id,
++                            arc_b: j_arcs[b].id,
++                            point_xz: pt,
++                        });
++                        break 'seg_check;
++                    }
++                }
++            }
++        }
+     }
+ }
+
+@@ -439,6 +679,23 @@
+     rb: &Rulebook,
+     procedural_signs: bool,
+ ) -> Result<StreetContract> {
++    build_street_contract_at_grade(source, net, sections, jlayout, blocks, access, rb, procedural_signs, None)
++}
++
++/// Where an elevation profile is available, exclude a discontinuous bank
++/// before generating unsurveyed crossing, ramp and daylighting geometry.
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn build_street_contract_at_grade(
++    source: &SourceNetwork,
++    net: &CleanedNetwork,
++    sections: &[CorridorSection],
++    jlayout: &JunctionLayout,
++    blocks: &BlockLayout,
++    access: &AccessAndRoadsideLayout,
++    rb: &Rulebook,
++    procedural_signs: bool,
++    profile: Option<&dyn ElevationSampler>,
++) -> Result<StreetContract> {
+     let side = rb.driving_side();
+     let sign_style = rb.sign_style();
+     let sig_placement = rb.signal_placement();
+@@ -451,6 +708,7 @@
+     let headroom_fwy = rb.headroom_freeway()?;
+     let corner_r_max = rb.corner_radius_max()?;
+     let lane_w_urban = rb.lane_width_urban()?;
++    let legend = rb.pavement_word_dimensions()?;
+     let par_len = rb.parking_parallel_length()?;
+     let par_min_len = rb.parking_parallel_min_length()?;
+     let par_w = rb.parking_parallel_width()?;
+@@ -462,7 +720,11 @@
+     let cw_min_w = rb.crosswalk_min_width()?;
+     let cw_bar_w = rb.crosswalk_bar_width()?;
+     let cw_bar_sp = rb.crosswalk_bar_spacing()?;
+-    let stop_bar_w = rb.limit_line_width()?;
++    let stop_bar_w_min = rb.limit_line_width()?;
++    let stop_bar_w = match rb.limit_line_width_max() {
++        Ok(mx) if mx > stop_bar_w_min => 0.5 * (stop_bar_w_min + mx),
++        _ => stop_bar_w_min,
++    };
+     let stop_bar_setback = rb.limit_line_setback()?;
+     let line_w_min = rb.line_width_local_min()?;
+     let line_w_max = rb.line_width_local_max()?;
+@@ -523,8 +785,11 @@
+     let mut no_park_masks: Vec<NoParkMask> = Vec::new();
+     let mut parking_bays: Vec<ParkingBay> = Vec::new();
+     let mut markings: Vec<MarkingSpec> = Vec::new();
++    let mut bike_borders = HashSet::new();
+     let mut signs: Vec<SignSpec> = Vec::new();
+     let mut signal_heads: Vec<SignalHeadSpec> = Vec::new();
++    // Keep control indices stable for mounted inventory hardware.
++    let mut opposite_walk_heads = Vec::new();
+     let mut rail_crossings: Vec<RailCrossingControl> = Vec::new();
+     let mut keep_clear_boxes: Vec<KeepClearBox> = Vec::new();
+     let mut ramp_meters: Vec<RampMeterSpec> = Vec::new();
+@@ -535,6 +800,77 @@
+     // Map `(corridor_idx, arriving_at_end: bool)` -> list of lane indices for junction turn arcs.
+     let mut corridor_lanes: HashMap<usize, Vec<usize>> = HashMap::new();
+
++    struct PendingCorridorStripe {
++        corridor_idx: usize,
++        u_anchor: f64,
++        u_fixed_delta: f64,
++        id: u64,
++        kind: MarkingKind,
++        color_rgb: [u8; 3],
++        width_m: f64,
++        dashed: bool,
++        level_id: i8,
++    }
++    let tapered_offset_pts = |pts: &[P2],
++                              s_start_abs: f64,
++                              sec: &CorridorSection,
++                              tc: &crate::junction::TrimmedCorridor,
++                              u_anchor: f64,
++                              u_fixed_delta: f64|
++     -> Vec<P2> {
++        if pts.len() < 2 {
++            return pts.to_vec();
++        }
++        let cum = arc_lengths(pts);
++        let svecs = crate::geom2d::offset_station_vecs(
++            pts,
++            |ds| sec.carriageway_half_left_at(s_start_abs + ds) * tc.left_scale,
++            |ds| sec.carriageway_half_right_at(s_start_abs + ds) * tc.right_scale,
++        );
++        pts.iter()
++            .enumerate()
++            .map(|(i, &p)| {
++                let u_s = sec.map_strip_u_at(
++                    u_anchor,
++                    s_start_abs + cum[i],
++                    tc.left_scale,
++                    tc.right_scale,
++                ) + u_fixed_delta;
++                add(p, scale(svecs[i], u_s))
++            })
++            .collect()
++    };
++    let hermite_bridge_pts = |p0: P2, dir_in0: P2, p1: P2, dir_out1: P2| -> Vec<P2> {
++        let chord = dist(p0, p1);
++        if chord < 0.35 {
++            return vec![p0, p1];
++        }
++        let ab = sub(p1, p0);
++        let lat0 = cross(dir_in0, ab).abs();
++        let lat1 = cross(dir_out1, ab).abs();
++        if dot(dir_in0, dir_out1) >= 0.995 && lat0.max(lat1) <= 0.03 {
++            return vec![p0, p1];
++        }
++        let steps = ((chord / 1.5).ceil() as usize).clamp(4, 10);
++        let mut pts = Vec::with_capacity(steps + 1);
++        for i in 0..=steps {
++            let t = i as f64 / steps as f64;
++            pts.push(crate::geom2d::bridge_point(p0, dir_in0, p1, dir_out1, t));
++        }
++        pts
++    };
++    let mut pending_corr_stripes: Vec<PendingCorridorStripe> = Vec::new();
++    let mut corr_line_trim_start: Vec<f64> = vec![0.0; jlayout.trimmed_corridors.len()];
++    let mut corr_line_trim_end: Vec<f64> = vec![0.0; jlayout.trimmed_corridors.len()];
++    let mut corr_park_clear_start: Vec<f64> = vec![0.0; jlayout.trimmed_corridors.len()];
++    let mut corr_park_clear_end: Vec<f64> = vec![0.0; jlayout.trimmed_corridors.len()];
++    let mut stop_bar_segs: Vec<[P2; 2]> = Vec::new();
++    let mut red_curb_segs: Vec<[P2; 2]> = Vec::new();
++
++    let unmarked = |c: &crate::network::Corridor| {
++        !c.source_way_ids.is_empty() && c.source_way_ids.iter()
++            .all(|id| source.unmarked_way_ids.contains(id))
++    };
+     // 1. Emit drivable lanes, bike lanes, taper/merge transitions, emergency shoulders,
+     //    and non-parkable masks (travel lanes, bike lanes, bridge decks, tunnel bores).
+     for (tc, (c, sec)) in jlayout
+@@ -588,7 +924,7 @@
+                 || s.kind == StripKind::Tramway
+             {
+                 let u = s.center_u();
+-                let mut pts2 = offset_polyline(&tc.centerline, u);
++                let mut pts2 = tapered_offset_pts(&tc.centerline, tc.trim_start_m, sec, tc, u, 0.0);
+                 if s.direction < 0 {
+                     pts2.reverse();
+                 }
+@@ -652,9 +988,44 @@
+                     no_lane_change_zones: no_lc,
+                 });
+                 c_lane_indices.push(lane_idx);
++                if is_bike && s.direction==0 && (c.bike_two_way_left || c.bike_two_way_right) {
++                    let offset=s.width()*0.25*side.sign();
++                    let path=|pos| tapered_offset_pts(&tc.centerline,tc.trim_start_m,sec,tc,pos,0.0)
++                        .into_iter().map(|p|[p[0],0.0,p[1]]).collect::<Vec<_>>();
++                    let first=&mut lanes[lane_idx];
++                    first.direction=1;
++                    first.width_m=s.width()*0.5;
++                    first.envelope.max_width_m=first.envelope.max_width_m.min(first.width_m);
++                    first.centerline_3d=path(u+offset);
++                    let mut opposite=first.clone();
++                    opposite.id=stable_id("lane-reverse",&format!("{}:{}",c.id,s.ordinal));
++                    opposite.direction=-1;
++                    opposite.centerline_3d=path(u-offset);
++                    opposite.centerline_3d.reverse();
++                    c_lane_indices.push(lanes.len());
++                    lanes.push(opposite);
++                    markings.push(MarkingSpec {
++                        id:stable_id("mark-cycle-center",&format!("{}:{}",c.id,s.ordinal)),
++                        kind:MarkingKind::BikeLaneLine, color_rgb:center_rgb, width_m:line_w_min,
++                        dashed:true,points:pts2.clone(),level_id:c.level_id,
++                    });
++                }
++                if s.kind == StripKind::SharedYield && c.oneway == crate::ingest::SourceOneway::Both {
++                    lanes[lane_idx].direction = 1;
++                    let mut opposite = lanes[lane_idx].clone();
++                    opposite.id = stable_id("lane-reverse", &format!("{}:{}",c.id,s.ordinal));
++                    opposite.direction = -1;
++                    opposite.centerline_3d.reverse();
++                    c_lane_indices.push(lanes.len());
++                    lanes.push(opposite);
++                }
+
+                 // Every active travel lane, tramway, and bike lane is explicitly masked NoPark!
+-                let strip_poly = crate::geom2d::strip_polygon(&tc.centerline, |_| s.u_lo, |_| s.u_hi);
++                let strip_poly = crate::geom2d::strip_polygon(
++                    &tc.centerline,
++                    |ds| sec.map_strip_u_at(s.u_lo, tc.trim_start_m + ds, tc.left_scale, tc.right_scale),
++                    |ds| sec.map_strip_u_at(s.u_hi, tc.trim_start_m + ds, tc.left_scale, tc.right_scale),
++                );
+                 no_park_masks.push(NoParkMask {
+                     id: stable_id("nopark-strip", &format!("{}:{}", c.id, s.ordinal)),
+                     reason: if is_bike { NoParkReason::BikeLane } else { NoParkReason::TravelLane },
+@@ -673,7 +1044,7 @@
+                             color_rgb: center_rgb,
+                             width_m: line_w_max,
+                             dashed: false,
+-                            points: offset_polyline(&tc.centerline, u_edge),
++                            points: tapered_offset_pts(&tc.centerline, tc.trim_start_m, sec, tc, u_edge, 0.0),
+                             level_id: c.level_id,
+                         });
+                         markings.push(MarkingSpec {
+@@ -682,7 +1053,7 @@
+                             color_rgb: center_rgb,
+                             width_m: line_w_min,
+                             dashed: true,
+-                            points: offset_polyline(&tc.centerline, u_edge + inward_sgn * gap),
++                            points: tapered_offset_pts(&tc.centerline, tc.trim_start_m, sec, tc, u_edge, inward_sgn * gap),
+                             level_id: c.level_id,
+                         });
+                     }
+@@ -707,7 +1078,7 @@
+                 ) {
+                     let cum_l = arc_lengths(&pts2);
+                     let llen = *cum_l.last().unwrap_or(&0.0);
+-                    if llen >= 10.0 {
++                    if llen >= 16.0 {
+                         let (pm, dm) = sample_polyline(&pts2, &cum_l, (llen - 5.5).max(llen * 0.45));
+                         let rn = right_normal(dm);
+                         let tip_lat = match role {
+@@ -921,7 +1292,8 @@
+                 StripKind::Median | StripKind::RefugeIsland | StripKind::TransitPlatform
+             )
+         });
+-        if !c.is_switchback && !has_twltl && !has_phys_center_divider && c.oneway == crate::ingest::SourceOneway::Both {
++        if !unmarked(c) && !c.is_switchback && !has_twltl && !has_phys_center_divider && c.oneway == crate::ingest::SourceOneway::Both
++            && dir_counts.contains_key(&1) && dir_counts.contains_key(&-1) {
+             let u_center = sec
+                 .strips
+                 .windows(2)
+@@ -935,18 +1307,20 @@
+                 .map(|p| p[0].u_hi)
+                 .unwrap_or(0.0);
+             let half_gap = 0.5 * (double_gap + line_w_max);
+-            for (k, off) in [(u_center - half_gap), (u_center + half_gap)].into_iter().enumerate() {
+-                markings.push(MarkingSpec {
++            for (k, d_off) in [(-half_gap), half_gap].into_iter().enumerate() {
++                pending_corr_stripes.push(PendingCorridorStripe {
++                    corridor_idx: tc.corridor_idx,
++                    u_anchor: u_center,
++                    u_fixed_delta: d_off,
+                     id: stable_id("mark-cl", &format!("{}:{k}", c.id)),
+                     kind: MarkingKind::CenterLineDouble,
+                     color_rgb: center_rgb,
+                     width_m: line_w_max,
+                     dashed: false,
+-                    points: offset_polyline(&tc.centerline, off),
+                     level_id: c.level_id,
+                 });
+             }
+-        } else if !c.is_switchback && has_phys_center_divider {
++        } else if !unmarked(c) && !c.is_switchback && has_phys_center_divider {
+             // Solid yellow left-edge lines flanking BOTH faces of every raised concrete center median
+             // that borders a drivable motor lane (CA MUTCD Figure 3B-1 / 3B-15).
+             let edge_clear = line_w_max + double_gap;
+@@ -961,20 +1335,22 @@
+                     .strips
+                     .iter()
+                     .any(|s| s.kind.is_drivable_motor_lane() && s.u_lo >= ms.u_hi - 0.05);
+-                for (k, has_lane, u_edge) in [
+-                    (0usize, has_lo_lane, ms.u_lo - edge_clear),
+-                    (1usize, has_hi_lane, ms.u_hi + edge_clear),
++                for (k, has_lane, u_anc, u_d) in [
++                    (0usize, has_lo_lane, ms.u_lo, -edge_clear),
++                    (1usize, has_hi_lane, ms.u_hi, edge_clear),
+                 ] {
+                     if !has_lane {
+                         continue;
+                     }
+-                    markings.push(MarkingSpec {
++                    pending_corr_stripes.push(PendingCorridorStripe {
++                        corridor_idx: tc.corridor_idx,
++                        u_anchor: u_anc,
++                        u_fixed_delta: u_d,
+                         id: stable_id("mark-med-edge", &format!("{}:{}:{k}", c.id, ms.ordinal)),
+                         kind: MarkingKind::CenterLineDouble,
+                         color_rgb: center_rgb,
+                         width_m: line_w_max,
+                         dashed: false,
+-                        points: offset_polyline(&tc.centerline, u_edge),
+                         level_id: c.level_id,
+                     });
+                 }
+@@ -983,19 +1359,23 @@
+         // Broken white dividers between adjacent same-direction lanes, solid/dashed bikeway edge
+         // lines, Class IV 45° diagonal hatched buffer bars, and CA MUTCD bicycle directional stencils!
+         let tc_cum = arc_lengths(&tc.centerline);
++        let start_is_inter = net.clusters.get(c.start_cluster).is_some_and(|cl| cl.legs.len() >= 3);
++        let end_is_inter = net.clusters.get(c.end_cluster).is_some_and(|cl| cl.legs.len() >= 3);
+         for pair in sec.strips.windows(2) {
+-            if pair[0].kind.is_drivable_motor_lane()
++            if !unmarked(c) && pair[0].kind.is_drivable_motor_lane()
+                 && pair[1].kind.is_drivable_motor_lane()
+                 && pair[0].direction == pair[1].direction
+             {
+                 let u_div = pair[0].u_hi;
+-                markings.push(MarkingSpec {
++                pending_corr_stripes.push(PendingCorridorStripe {
++                    corridor_idx: tc.corridor_idx,
++                    u_anchor: u_div,
++                    u_fixed_delta: 0.0,
+                     id: stable_id("mark-div", &format!("{}:{}", c.id, pair[0].ordinal)),
+                     kind: MarkingKind::LaneDividerBroken,
+                     color_rgb: white_rgb,
+                     width_m: line_w_min,
+                     dashed: true,
+-                    points: offset_polyline(&tc.centerline, u_div),
+                     level_id: c.level_id,
+                 });
+             }
+@@ -1005,8 +1385,10 @@
+                 || pair[1].kind == StripKind::BikeBuffer
+             {
+                 let u_div = pair[0].u_hi;
+-                let bike_edge_pts = offset_polyline(&tc.centerline, u_div);
+-                // When a bike lane borders a motor lane directly, dash the final approach
++                bike_borders.insert(stable_id("mark-bike", &format!("{}:{}", c.id, pair[0].ordinal)));
++                let bike_edge_pts = tapered_offset_pts(&tc.centerline, tc.trim_start_m, sec, tc, u_div, 0.0);
++                // When a bike lane borders a motor lane directly and approaches a REAL >=3-leg
++                // intersection (never a mid-block 2-leg through joint!), dash the final approach
+                 // (`bike-lane-dashed-before-intersection`, CA MUTCD Sec. 9E.01 para 03g) for right-turn mixing!
+                 let touches_motor = pair[0].kind.is_drivable_motor_lane()
+                     || pair[1].kind.is_drivable_motor_lane();
+@@ -1017,7 +1399,8 @@
+                 } else {
+                     0
+                 };
+-                if touches_motor && bike_dir != 0 && tc_len >= bike_dashed_approach * 1.25 {
++                let approaches_inter = (bike_dir > 0 && end_is_inter) || (bike_dir < 0 && start_is_inter);
++                if touches_motor && approaches_inter && tc_len >= bike_dashed_approach * 1.25 {
+                     let b_cum = arc_lengths(&bike_edge_pts);
+                     let b_len = *b_cum.last().unwrap_or(&0.0);
+                     let dash_span = bike_dashed_approach.min(b_len * 0.35);
+@@ -1091,8 +1474,10 @@
+                 let s_b = if side_dir >= 0.0 { s_cur + eff_w } else { s_cur };
+                 let (pa_c, da) = sample_polyline(&tc.centerline, &tc_cum, s_a);
+                 let (pb_c, db) = sample_polyline(&tc.centerline, &tc_cum, s_b);
+-                let pa = add(pa_c, scale(right_normal(da), u0));
+-                let pb = add(pb_c, scale(right_normal(db), u1));
++                let u0_s = sec.map_strip_u_at(u0, tc.trim_start_m + s_a, tc.left_scale, tc.right_scale);
++                let u1_s = sec.map_strip_u_at(u1, tc.trim_start_m + s_b, tc.left_scale, tc.right_scale);
++                let pa = add(pa_c, scale(right_normal(da), u0_s));
++                let pb = add(pb_c, scale(right_normal(db), u1_s));
+                 markings.push(MarkingSpec {
+                     id: stable_id("mark-bikebuf-hatch", &format!("{}:{}:{hi_idx}", c.id, buf.ordinal)),
+                     kind: MarkingKind::BikeLaneLine,
+@@ -1138,7 +1523,8 @@
+                 let rn = right_normal(tan);
+                 let fdir = scale(tan, flow_sgn);
+                 let lat = right_normal(fdir);
+-                let bc = add(pc, scale(rn, u_mid));
++                let u_mid_s = sec.map_strip_u_at(u_mid, tc.trim_start_m + s_pos, tc.left_scale, tc.right_scale);
++                let bc = add(pc, scale(rn, u_mid_s));
+                 let pt_local = |ds: f64, du: f64| add(add(bc, scale(fdir, ds)), scale(lat, du));
+                 // Rear & front bicycle wheels (compact diamond/octagon rings) + diamond frame + bars.
+                 let w_rear = -sym_half_l * 0.58;
+@@ -1228,6 +1614,39 @@
+     let mut all_ramps: Vec<CurbRampSpec> = Vec::new();
+     let mut crosswalks_by_cluster: HashMap<u64, Vec<usize>> = HashMap::new();
+
++    let walk_clip_polys: Vec<((P2, P2), &[P2])> = blocks
++        .blocks
++        .iter()
++        .filter(|b| b.kerb_loop.len() >= 3)
++        .map(|b| (crate::geom2d::bbox(&b.kerb_loop), b.kerb_loop.as_slice()))
++        .chain(
++            blocks
++                .exterior_strips
++                .iter()
++                .filter(|e| e.polygon.len() >= 3)
++                .map(|e| (crate::geom2d::bbox(&e.polygon), e.polygon.as_slice())),
++        )
++        .collect();
++    let pt_on_walk_poly = |p: P2| -> bool {
++        walk_clip_polys.iter().any(|&((mn, mx), poly)| {
++            p[0] >= mn[0] && p[0] <= mx[0] && p[1] >= mn[1] && p[1] <= mx[1] && point_in_polygon(p, poly)
++        })
++    };
++    let path_support = |p: P2| -> bool {
++        jlayout.trimmed_corridors.iter().any(|tc| {
++            let c = &net.corridors[tc.corridor_idx];
++            tc.level_id == 0 && c.is_pedestrian_only() && !c.stairway
++                && tc.all_carriageway_polygons().any(|poly| point_in_polygon(p, poly))
++        })
++    };
++    let cw_overlaps_walk = |poly: &[P2]| -> bool {
++        let bb = crate::geom2d::bbox(poly);
++        walk_clip_polys.iter().any(|&(wbb, wpoly)| {
++            crate::geom2d::bboxes_overlap(bb, wbb, 0.02)
++                && crate::geom2d::poly_overlap_area(poly, wpoly) > 0.04
++        })
++    };
++
+     for j in &jlayout.junctions {
+         all_ramps.extend(j.curb_ramps.clone());
+
+@@ -1244,17 +1663,26 @@
+                 let s1 = &sections[m1.corridor_idx];
+                 let tc0 = &jlayout.trimmed_corridors[m0.corridor_idx];
+                 let tc1 = &jlayout.trimmed_corridors[m1.corridor_idx];
+-                let mouth_u_to_pt = |m: &crate::junction::LegMouth, sec: &CorridorSection, tc: &crate::junction::TrimmedCorridor, u: f64| -> (f64, P2) {
+-                    let s_pos = if m.at_start { tc.trim_start_m } else { (net.corridors[m.corridor_idx].length() - tc.trim_end_m).max(0.0) };
+-                    let hl = sec.carriageway_half_left_at(s_pos).max(0.1);
+-                    let hr = sec.carriageway_half_right_at(s_pos).max(0.1);
+-                    let base_l = sec.carriage_left_m.max(0.1);
+-                    let base_r = sec.carriage_right_m.max(0.1);
+-                    let u_s = if u >= 0.0 { u * (hr / base_r) } else { u * (hl / base_l) };
++                let mouth_u_delta_to_pt = |m: &crate::junction::LegMouth,
++                                           sec: &CorridorSection,
++                                           tc: &crate::junction::TrimmedCorridor,
++                                           u_anchor: f64,
++                                           u_delta: f64|
++                 -> (f64, P2) {
++                    let s_pos = if m.at_start {
++                        tc.trim_start_m
++                    } else {
++                        (net.corridors[m.corridor_idx].length() - tc.trim_end_m).max(0.0)
++                    };
++                    let hl = (sec.carriageway_half_left_at(s_pos) * tc.left_scale).max(0.1);
++                    let hr = (sec.carriageway_half_right_at(s_pos) * tc.right_scale).max(0.1);
++                    let u_s = (sec.map_strip_u_at(u_anchor, s_pos, tc.left_scale, tc.right_scale)
++                        + u_delta)
++                        .clamp(-hl, hr);
+                     let f = if m.at_start {
+-                        ((u_s + hl) / (hl + hr)).clamp(0.02, 0.98)
++                        ((u_s + hl) / (hl + hr)).clamp(0.01, 0.99)
+                     } else {
+-                        ((hr - u_s) / (hl + hr)).clamp(0.02, 0.98)
++                        ((hr - u_s) / (hl + hr)).clamp(0.01, 0.99)
+                     };
+                     let pt = [
+                         m.left_pt[0] + (m.right_pt[0] - m.left_pt[0]) * f,
+@@ -1262,46 +1690,63 @@
+                     ];
+                     (f, pt)
+                 };
+-                // 1) Undivided two-way double centerline bridge (check actual S2 strips!).
+-                let s0_undiv = !s0.strips.iter().any(|s| {
+-                    matches!(
+-                        s.kind,
+-                        StripKind::Median | StripKind::RefugeIsland | StripKind::TransitPlatform | StripKind::TwoWayLeftTurn
+-                    )
+-                });
+-                let s1_undiv = !s1.strips.iter().any(|s| {
+-                    matches!(
+-                        s.kind,
+-                        StripKind::Median | StripKind::RefugeIsland | StripKind::TransitPlatform | StripKind::TwoWayLeftTurn
+-                    )
+-                });
+-                if c0.oneway == crate::ingest::SourceOneway::Both
+-                    && c1.oneway == crate::ingest::SourceOneway::Both
+-                    && s0_undiv
+-                    && s1_undiv
+-                {
+-                    let find_uc = |sec: &CorridorSection| {
+-                        sec.strips
+-                            .windows(2)
+-                            .find(|p| {
+-                                p[0].kind.is_drivable_motor_lane()
+-                                    && p[1].kind.is_drivable_motor_lane()
+-                                    && p[0].direction != 0
+-                                    && p[1].direction != 0
+-                                    && p[0].direction != p[1].direction
+-                            })
+-                            .map(|p| p[0].u_hi)
+-                            .unwrap_or(0.0)
++                // 1) Two-way yellow centerlines & raised-median edge lines across collinear 2-leg
++                //    through joints — smoothly bridges undivided<->undivided, median<->undivided
++                //    (CA MUTCD Fig 3B-15 raised-median nose taper!), AND median<->median with
++                //    ZERO mid-block blank asphalt gap!
++                let half_gap = 0.5 * (double_gap + line_w_max);
++                let edge_clear = line_w_max + double_gap;
++                let center_yellow_pair = |c: &crate::network::Corridor, sec: &CorridorSection| -> Option<[(f64, f64); 2]> {
++                    if unmarked(c) || c.oneway != crate::ingest::SourceOneway::Both || c.is_switchback {
++                        return None;
++                    }
++                    if sec.strips.iter().any(|s| s.kind == StripKind::TwoWayLeftTurn) {
++                        return None;
++                    }
++                    if let Some(ms) = sec
++                        .strips
++                        .iter()
++                        .find(|s| matches!(s.kind, StripKind::Median | StripKind::RefugeIsland))
++                    {
++                        let has_lo = sec.strips.iter().any(|s| s.kind.is_drivable_motor_lane() && s.u_hi <= ms.u_lo + 0.05);
++                        let has_hi = sec.strips.iter().any(|s| s.kind.is_drivable_motor_lane() && s.u_lo >= ms.u_hi - 0.05);
++                        if has_lo && has_hi {
++                            return Some([(ms.u_lo, -edge_clear), (ms.u_hi, edge_clear)]);
++                        }
++                    }
++                    if sec.strips.iter().any(|s| s.kind == StripKind::TransitPlatform) {
++                        return None;
++                    }
++                    let uc = sec
++                        .strips
++                        .windows(2)
++                        .find(|p| {
++                            p[0].kind.is_drivable_motor_lane()
++                                && p[1].kind.is_drivable_motor_lane()
++                                && p[0].direction != 0
++                                && p[1].direction != 0
++                                && p[0].direction != p[1].direction
++                        })
++                        .map(|p| p[0].u_hi)
++                        ?;
++                    Some([(uc, -half_gap), (uc, half_gap)])
++                };
++                if let (Some(pair0), Some(pair1)) = (center_yellow_pair(c0, s0), center_yellow_pair(c1, s1)) {
++                    // Pair endpoints by minimum total Euclidean distance so the two yellow lines
++                    // NEVER cross in an `X` regardless of corridor travel-direction polarity!
++                    let dir_in0 = scale(m0.out_dir, -1.0);
++                    let (_, p0_0) = mouth_u_delta_to_pt(m0, s0, tc0, pair0[0].0, pair0[0].1);
++                    let (_, p0_1) = mouth_u_delta_to_pt(m0, s0, tc0, pair0[1].0, pair0[1].1);
++                    let (_, p1_0) = mouth_u_delta_to_pt(m1, s1, tc1, pair1[0].0, pair1[0].1);
++                    let (_, p1_1) = mouth_u_delta_to_pt(m1, s1, tc1, pair1[1].0, pair1[1].1);
++                    let (q1_0, q1_1) = if dist(p0_0, p1_0) + dist(p0_1, p1_1)
++                        <= dist(p0_0, p1_1) + dist(p0_1, p1_0)
++                    {
++                        (p1_0, p1_1)
++                    } else {
++                        (p1_1, p1_0)
+                     };
+-                    let uc0 = find_uc(s0);
+-                    let uc1 = find_uc(s1);
+-                    let half_gap = 0.5 * (double_gap + line_w_max);
+-                    // Pair same physical sides across the joint (`m0`'s `+u` matches `m1`'s `-u` if directions align).
+-                    let same_sense = m0.at_start != m1.at_start;
+-                    for (k, sgn) in [(-1.0f64), (1.0f64)].into_iter().enumerate() {
+-                        let (_, p0) = mouth_u_to_pt(m0, s0, tc0, uc0 + sgn * half_gap);
+-                        let sgn1 = if same_sense { sgn } else { -sgn };
+-                        let (_, p1) = mouth_u_to_pt(m1, s1, tc1, uc1 + sgn1 * half_gap);
++                    for (k, (p0, p1)) in [(p0_0, q1_0), (p0_1, q1_1)].into_iter().enumerate() {
+                         if dist(p0, p1) >= 0.10 {
+                             markings.push(MarkingSpec {
+                                 id: stable_id("mark-jcl", &format!("{}:{k}", j.cluster_id)),
+@@ -1309,7 +1754,7 @@
+                                 color_rgb: center_rgb,
+                                 width_m: line_w_max,
+                                 dashed: false,
+-                                points: vec![p0, p1],
++                                points: hermite_bridge_pts(p0, dir_in0, p1, m1.out_dir),
+                                 level_id: j.level_id,
+                             });
+                         }
+@@ -1325,7 +1770,8 @@
+                             || pair[1].kind == StripKind::BikeBuffer
+                         {
+                             Some(MarkingKind::BikeLaneLine)
+-                        } else if pair[0].kind.is_drivable_motor_lane()
++                        } else if !unmarked(&net.corridors[tc.corridor_idx])
++                            && pair[0].kind.is_drivable_motor_lane()
+                             && pair[1].kind.is_drivable_motor_lane()
+                             && pair[0].direction == pair[1].direction
+                         {
+@@ -1334,7 +1780,7 @@
+                             None
+                         };
+                         if let Some(mk) = kind {
+-                            let (f, pt) = mouth_u_to_pt(m, sec, tc, pair[0].u_hi);
++                            let (f, pt) = mouth_u_delta_to_pt(m, sec, tc, pair[0].u_hi, 0.0);
+                             let f_norm = if flip_f { 1.0 - f } else { f };
+                             out.push((mk, f_norm, pt));
+                         }
+@@ -1343,6 +1789,7 @@
+                 };
+                 let l0 = collect_lines(m0, s0, tc0, false);
+                 let l1 = collect_lines(m1, s1, tc1, true);
++                let dir_in0 = scale(m0.out_dir, -1.0);
+                 let mut used_l1 = vec![false; l1.len()];
+                 for (li, &(mk0, f0, p0)) in l0.iter().enumerate() {
+                     let mut best: Option<(usize, f64)> = None;
+@@ -1359,13 +1806,15 @@
+                         used_l1[lj] = true;
+                         let p1 = l1[lj].2;
+                         if dist(p0, p1) >= 0.10 {
++                            let id=stable_id("mark-jline", &format!("{}:{li}", j.cluster_id));
++                            if mk0==MarkingKind::BikeLaneLine { bike_borders.insert(id); }
+                             markings.push(MarkingSpec {
+-                                id: stable_id("mark-jline", &format!("{}:{li}", j.cluster_id)),
++                                id,
+                                 kind: mk0,
+                                 color_rgb: white_rgb,
+                                 width_m: if mk0 == MarkingKind::BikeLaneLine { line_w_max } else { line_w_min },
+                                 dashed: mk0 == MarkingKind::LaneDividerBroken,
+-                                points: vec![p0, p1],
++                                points: hermite_bridge_pts(p0, dir_in0, p1, m1.out_dir),
+                                 level_id: j.level_id,
+                             });
+                         }
+@@ -1377,21 +1826,29 @@
+         if j.level_id != 0 || j.leg_mouths.len() < 3 {
+             continue;
+         }
+-        // Skip crosswalk bars at `highway=service` driveway/alley T-junctions (where fewer than
+-        // 3 through-street legs meet, e.g. Lombard St brick switchback alleys) and on service legs.
++        // Skip crosswalk bars at `highway=service` driveway/alley T-junctions or mixed
++        // motor + pedestrian-only junctions with fewer than 3 motor through-street legs.
+         let non_service_legs = j
+             .leg_mouths
+             .iter()
+-            .filter(|m| net.corridors[m.corridor_idx].highway != "service")
++            .filter(|m| {
++                let c = &net.corridors[m.corridor_idx];
++                c.highway != "service" && !c.is_pedestrian_only()
++            })
+             .count();
+         if non_service_legs < 3 {
+             continue;
+         }
+         let cl = &net.clusters[j.cluster_idx];
+         let is_protected_bike_j = !j.corner_refuge_islands.is_empty();
++        let survey = source.junction_surveys.iter().find(|s| s.cluster == j.cluster_id);
++        let branch = survey.is_none() && !cl.signalized && channelized_branch(net,j);
+         for (mi, mouth) in j.leg_mouths.iter().enumerate() {
+             let corr = &net.corridors[mouth.corridor_idx];
+-            if corr.highway == "service" {
++            let registered = survey.and_then(|s| s.crossings.iter().find(|x| x.corridor==corr.id));
++            // A single crossing can serve both arms at the stem of a fork.
++            if survey.is_some() && registered.is_none() { continue; }
++            if corr.highway == "service" || corr.is_pedestrian_only() {
+                 continue;
+             }
+             let sec = &sections[mouth.corridor_idx];
+@@ -1471,19 +1928,30 @@
+             // Protected intersection: emit aligned green `CrossbikeBand` just inside the crosswalk
+             // (between corner refuge islands and the pedestrian crosswalk) + shark-teeth yield markings!
+             let mut cw_offset = 0.2;
+-            if is_protected_bike_j {
++            if is_protected_bike_j
++                && cl.kind != JunctionKind::SlipLaneTriangle
++                && !corr.highway.ends_with("_link")
++            {
+                 let cb_w = bike_w_min.max(1.8);
+                 let cb_id = stable_id("crossbike", &format!("{}:{}:{}", j.cluster_id, mouth.corridor_idx, mi));
+                 let cb_l = add(mouth.left_pt, scale(mouth.out_dir, 0.15 + cb_w * 0.5));
+                 let cb_r = add(mouth.right_pt, scale(mouth.out_dir, 0.15 + cb_w * 0.5));
+                 let cb_poly = rect_along(cb_l, cb_r, cb_w * 0.5);
++                let cb_area = crate::geom2d::polygon_area(&cb_poly).max(0.1);
+                 let cb_mid = [(cb_l[0] + cb_r[0]) * 0.5, (cb_l[1] + cb_r[1]) * 0.5];
+                 let cb_in_j = jlayout.junctions.iter().any(|oj| {
+                     oj.level_id == j.level_id
+                         && oj.polygon.len() >= 3
+                         && point_in_polygon(cb_mid, &oj.polygon)
+                 });
+-                if !cb_in_j {
++                let cb_blocked_by_isl = j
++                    .splitter_islands
++                    .iter()
++                    .chain(j.corner_refuge_islands.iter())
++                    .map(|ip| crate::geom2d::poly_overlap_area(&cb_poly, ip))
++                    .sum::<f64>()
++                    > cb_area * 0.25;
++                if !cb_in_j && !cb_blocked_by_isl && !cw_overlaps_walk(&cb_poly) {
+                     let cb_idx = crossbikes.len();
+                     crossbikes.push(CrossbikeBand {
+                         id: cb_id,
+@@ -1537,26 +2005,150 @@
+             }
+
+             let cw_id = stable_id("crosswalk", &format!("{}:{}:{}", j.cluster_id, mouth.corridor_idx, mi));
+-            // Seat crosswalk band just outside mouth edge (or outside crossbike on protected intersections).
+-            let p_l = add(mouth.left_pt, scale(mouth.out_dir, cw_offset + cw_min_w * 0.5));
+-            let p_r = add(mouth.right_pt, scale(mouth.out_dir, cw_offset + cw_min_w * 0.5));
++            // Seat crosswalk band strictly perpendicular to the corridor and clear of ALL concave
++            // sidewalk corners & neighboring junctions! When a skewed junction mouth or tight
++            // closely-spaced corner would cause a sidewalk/red-curb fillet to slice across the
++            // first zebra stripes or block a curb ramp, advance outward along the corridor in
++            // 0.5 m increments until the full crosswalk rectangle clears all sidewalks cleanly!
++            let tc_m = &jlayout.trimmed_corridors[mouth.corridor_idx];
++            let m_cum = if tc_m.centerline.len() >= 2 {
++                arc_lengths(&tc_m.centerline)
++            } else {
++                Vec::new()
++            };
++            let m_len = *m_cum.last().unwrap_or(&0.0);
++            let mouth_skew = dot(sub(mouth.right_pt, mouth.left_pt), mouth.out_dir).abs();
++            let base_p_l = add(mouth.left_pt, scale(mouth.out_dir, cw_offset + cw_min_w * 0.5));
++            let base_p_r = add(mouth.right_pt, scale(mouth.out_dir, cw_offset + cw_min_w * 0.5));
++            let mut chosen: Option<(P2, P2, P2, f64)> = None;
++            // Try candidate 0 (exact mouth if unskewed) then squared perpendicular stations
++            // stepped outward along the trimmed corridor up to +4.0 m.
++            let mut candidates: Vec<(P2, P2, P2, f64)> = Vec::new();
++            if mouth_skew <= 0.35 {
++                candidates.push((base_p_l, base_p_r, mouth.out_dir, cw_offset));
++            }
++            if tc_m.centerline.len() >= 2 && m_len >= cw_min_w + 0.8 {
++                let s_base = cw_offset + (mouth_skew * 0.5) + cw_min_w * 0.5;
++                for step_k in 0..=8usize {
++                    let d_push = step_k as f64 * 0.5;
++                    let s_cw = s_base + d_push;
++                    if s_cw > m_len - cw_min_w * 0.5 - 0.35 {
++                        break;
++                    }
++                    let s_local = if mouth.at_start { s_cw } else { (m_len - s_cw).max(0.0) };
++                    let (pc, tan) = sample_polyline(&tc_m.centerline, &m_cum, s_local);
++                    let out_d = if mouth.at_start { tan } else { scale(tan, -1.0) };
++                    let rn_out = right_normal(out_d);
++                    let s_abs = tc_m.trim_start_m + s_local;
++                    let (hl_raw, hr_raw) = if mouth.at_start {
++                        (
++                            sec.carriageway_half_left_at(s_abs) * tc_m.left_scale,
++                            sec.carriageway_half_right_at(s_abs) * tc_m.right_scale,
++                        )
++                    } else {
++                        (
++                            sec.carriageway_half_right_at(s_abs) * tc_m.right_scale,
++                            sec.carriageway_half_left_at(s_abs) * tc_m.left_scale,
++                        )
++                    };
++                    let mut cl_pt = add(pc, scale(rn_out, -hl_raw.max(0.5)));
++                    let mut cr_pt = add(pc, scale(rn_out, hr_raw.max(0.5)));
++                    // Snap onto exact corridor kerb edges when available so curved/tapered kerbs align to 1 mm.
++                    let (lk_edge, rk_edge) = if mouth.at_start {
++                        (&tc_m.left_kerb_edge, &tc_m.right_kerb_edge)
++                    } else {
++                        (&tc_m.right_kerb_edge, &tc_m.left_kerb_edge)
++                    };
++                    if let Some((_, _, _, q)) = crate::geom2d::project_point_to_polyline(cl_pt, lk_edge) {
++                        if dist(q, cl_pt) <= 1.2 {
++                            cl_pt = q;
++                        }
++                    }
++                    if let Some((_, _, _, q)) = crate::geom2d::project_point_to_polyline(cr_pt, rk_edge) {
++                        if dist(q, cr_pt) <= 1.2 {
++                            cr_pt = q;
++                        }
++                    }
++                    candidates.push((cl_pt, cr_pt, out_d, s_cw - cw_min_w * 0.5));
++                }
++            }
++            if candidates.is_empty() {
++                candidates.push((base_p_l, base_p_r, mouth.out_dir, cw_offset));
++            }
++            for (cand_l, cand_r, cand_out, cand_off) in candidates {
++                let c_len = dist(cand_l, cand_r);
++                if c_len < 2.0 {
++                    continue;
++                }
++                let across_c = normalize(sub(cand_r, cand_l));
++                let cand_poly = rect_along(cand_l, cand_r, cw_min_w * 0.5);
++                let cand_mid = [(cand_l[0] + cand_r[0]) * 0.5, (cand_l[1] + cand_r[1]) * 0.5];
++                let cand_area = crate::geom2d::polygon_area(&cand_poly).max(0.1);
++                let in_any_j = jlayout.junctions.iter().any(|oj| {
++                    oj.level_id == j.level_id
++                        && oj.polygon.len() >= 3
++                        && crate::geom2d::point_in_polygon(cand_mid, &oj.polygon)
++                });
++                if in_any_j {
++                    continue;
++                }
++                let overlaps_cw = crosswalks.iter().any(|prev| {
++                    prev.level_id == j.level_id
++                        && crate::geom2d::poly_overlap_area(&cand_poly, &prev.polygon_2d) > cand_area * 0.12
++                });
++                if overlaps_cw {
++                    continue;
++                }
++                // Verify the crosswalk interior (inset 0.22 m from kerb ends) does NOT collide
++                // with ANY sidewalk/curb corner polygon (prevents diagonal corner clipping!).
++                let in_l = add(cand_l, scale(across_c, 0.22));
++                let in_r = sub(cand_r, scale(across_c, 0.22));
++                let inner_poly = rect_along(in_l, in_r, cw_min_w * 0.46);
++                if cw_overlaps_walk(&inner_poly) {
++                    continue;
++                }
++                // Verify BOTH kerb ends have walkable sidewalk space behind them (when curbed)
++                // so a carved ADA curb ramp can seat cleanly on both ends!
++                let supported = |end: P2, outward: P2, side: i8| {
++                    pt_on_walk_poly(add(end, scale(outward, 0.45)))
++                        || pt_on_walk_poly(add(end, scale(outward, 0.85)))
++                        || j.curb_ramps.iter().any(|r| {
++                            if r.corridor_idx != mouth.corridor_idx || r.side != side {
++                                return false;
++                            }
++                            let mid = add(end, scale(outward, 0.5 * r.run_m));
++                            point_in_polygon(mid, &r.polygon) && path_support(mid)
++                        })
++                };
++                let walk_l_ok = supported(cand_l, scale(across_c, -1.), -1);
++                let walk_r_ok = supported(cand_r, across_c, 1);
++                if !walk_l_ok || !walk_r_ok {
++                    continue;
++                }
++                chosen = Some((cand_l, cand_r, cand_out, cand_off));
++                break;
++            }
++            // Registered crossings with seated ramps can lie inside the
++            // junction pad. Its arbitrary trim is not a crossing station.
++            let chosen = registered.map(|x| x.station(mouth,cw_min_w)).or(chosen);
++            let Some((p_l, p_r, cw_out_dir, eff_cw_offset)) = chosen else {
++                continue;
++            };
++            let slope = rb.curb_ramp_slope()?;
++            let rise = rb.curb_height()?;
++            let depth = rise / slope + rb.sidewalk_throughway_min()?;
++            let blocks_landing = registered.is_none()
++                && sec.walk_left_m.min(sec.walk_right_m) < rb.sidewalk_throughway_min()?
++                && (wall::closed_landing(p_l,p_r,depth,rb.curb_ramp_width()?,&source.barriers)
++                    || (!cl.signalized && profile.is_some_and(|terrain|
++                        wall::bank_at_landing(p_l,p_r,depth,rise,slope,terrain))));
++            if (branch || blocks_landing) && !source.crossings.iter().any(|&p|
++                project_point_to_polyline(p,&[p_l,p_r]).is_some_and(|(_,_,d,_)| d<=cw_min_w)) {
++                continue;
++            }
++            cw_offset = eff_cw_offset;
++            let cw_len = dist(p_l, p_r);
+             let cw_poly = rect_along(p_l, p_r, cw_min_w * 0.5);
+-            let cw_mid = [(p_l[0] + p_r[0]) * 0.5, (p_l[1] + p_r[1]) * 0.5];
+-            let cw_area = crate::geom2d::polygon_area(&cw_poly).max(0.1);
+-            // Skip degenerate or overlapping crosswalks at tight acute 5-6 leg junctions
+-            // (e.g. Geary & Masonic) so two legs never paint overlapping skewed zebras!
+-            let in_any_junction = jlayout.junctions.iter().any(|oj| {
+-                oj.level_id == j.level_id
+-                    && oj.polygon.len() >= 3
+-                    && crate::geom2d::point_in_polygon(cw_mid, &oj.polygon)
+-            });
+-            let overlaps_existing_cw = crosswalks.iter().any(|prev| {
+-                prev.level_id == j.level_id
+-                    && crate::geom2d::poly_overlap_area(&cw_poly, &prev.polygon_2d) > cw_area * 0.12
+-            });
+-            if in_any_junction || overlaps_existing_cw {
+-                continue;
+-            }
+
+             // Match the two curb ramps on this leg mouth!
+             let ramp_l = j
+@@ -1610,7 +2202,7 @@
+                     color_rgb: white_rgb,
+                     width_m: cw_bar_w,
+                     dashed: false,
+-                    points: vec![sub(bc, scale(mouth.out_dir, bar_half)), add(bc, scale(mouth.out_dir, bar_half))],
++                    points: vec![sub(bc, scale(cw_out_dir, bar_half)), add(bc, scale(cw_out_dir, bar_half))],
+                     level_id: j.level_id,
+                 });
+             }
+@@ -1663,23 +2255,103 @@
+                 }
+             }
+
+-            // Stop bar set back upstream of crosswalk on the ARRIVING half of the roadway
+-            // (mirrored cleanly by `DrivingSide`!).
++            // Stop bar set back upstream of crosswalk spanning STRICTLY approaching motor
++            // travel lanes only (NEVER crossing into parking lanes, parking T-marks, bike lanes,
++            // gutters, or red curbs!).
+             let stop_s = cw_offset + cw_min_w + stop_bar_setback;
+-            let mid_mouth = [(mouth.left_pt[0] + mouth.right_pt[0]) * 0.5, (mouth.left_pt[1] + mouth.right_pt[1]) * 0.5];
+-            let sb_center = add(mid_mouth, scale(mouth.out_dir, stop_s));
+-            // Arriving traffic travels `-mouth.out_dir`. Its curbside side is `right_normal(-mouth.out_dir) * side.sign() = left_normal(mouth.out_dir) * side.sign()`.
+-            let arr_side_dir = scale(left_normal(mouth.out_dir), side.sign());
+-            let sb_outer = add(sb_center, scale(arr_side_dir, cw_len * 0.48));
+-            markings.push(MarkingSpec {
+-                id: stable_id("mark-stopbar", &format!("{cw_id}")),
+-                kind: MarkingKind::StopBar,
+-                color_rgb: white_rgb,
+-                width_m: stop_bar_w,
+-                dashed: false,
+-                points: vec![sb_center, sb_outer],
+-                level_id: j.level_id,
+-            });
++            let tc_m = &jlayout.trimmed_corridors[mouth.corridor_idx];
++            let m_cum = arc_lengths(&tc_m.centerline);
++            let m_len = *m_cum.last().unwrap_or(&0.0);
++            let arr_dir_sgn: i8 = if mouth.at_start { -1 } else { 1 };
++            let arr_strips: Vec<&crate::section::StripSpec> = sec
++                .strips
++                .iter()
++                .filter(|s| s.kind.is_drivable_motor_lane() && s.direction == arr_dir_sgn)
++                .collect();
++            let scale_u = |u: f64| -> f64 {
++                if u >= 0.0 {
++                    u * tc_m.right_scale
++                } else {
++                    u * tc_m.left_scale
++                }
++            };
++            let mut emitted_stop_bar = false;
++            if let Some(band) = registered {
++                if let Some(pair)=band.stop_line(mouth,sec,cw_min_w*0.5+stop_bar_setback) {
++                    markings.push(MarkingSpec {
++                        id: stable_id("mark-stopbar", &format!("{cw_id}")),
++                        kind: MarkingKind::StopBar,
++                        color_rgb: white_rgb, width_m: stop_bar_w, dashed:false,
++                        points: pair.to_vec(), level_id:j.level_id,
++                    });
++                    stop_bar_segs.push(pair);
++                    emitted_stop_bar = true;
++                }
++            } else if !arr_strips.is_empty() && tc_m.centerline.len() >= 2 && m_len > stop_s + 0.5 {
++                let s_stop_local = if mouth.at_start {
++                    stop_s
++                } else {
++                    (m_len - stop_s).max(0.0)
++                };
++                let (pc, tan) = sample_polyline(&tc_m.centerline, &m_cum, s_stop_local);
++                let rn = right_normal(tan);
++                let mut u_lo_min = f64::INFINITY;
++                let mut u_hi_max = f64::NEG_INFINITY;
++                for st in &arr_strips {
++                    u_lo_min = u_lo_min.min(scale_u(st.u_lo));
++                    u_hi_max = u_hi_max.max(scale_u(st.u_hi));
++                }
++                let is_two_way = corr.oneway == crate::ingest::SourceOneway::Both
++                    && sec
++                        .strips
++                        .iter()
++                        .any(|s| s.kind.is_drivable_motor_lane() && s.direction == -arr_dir_sgn);
++                let cl_inset = if is_two_way {
++                    (0.5 * double_gap + line_w_max + 0.08).min(0.28)
++                } else {
++                    0.08
++                };
++                let outer_inset = 0.08;
++                if u_lo_min < 0.0 && u_hi_max <= 0.05 {
++                    u_lo_min += outer_inset;
++                    u_hi_max -= cl_inset;
++                } else if u_hi_max > 0.0 && u_lo_min >= -0.05 {
++                    u_lo_min += cl_inset;
++                    u_hi_max -= outer_inset;
++                } else {
++                    u_lo_min += outer_inset;
++                    u_hi_max -= outer_inset;
++                }
++                if u_hi_max - u_lo_min >= 0.80 {
++                    let p_a = add(pc, scale(rn, u_lo_min));
++                    let p_b = add(pc, scale(rn, u_hi_max));
++                    markings.push(MarkingSpec {
++                        id: stable_id("mark-stopbar", &format!("{cw_id}")),
++                        kind: MarkingKind::StopBar,
++                        color_rgb: white_rgb,
++                        width_m: stop_bar_w,
++                        dashed: false,
++                        points: vec![p_a, p_b],
++                        level_id: j.level_id,
++                    });
++                    if j.level_id == 0 {
++                        stop_bar_segs.push([p_a, p_b]);
++                    }
++                    emitted_stop_bar = true;
++                }
++            }
++            let line_trim_need = if emitted_stop_bar {
++                stop_s + stop_bar_w * 0.5 + 0.14
++            } else {
++                cw_offset + cw_min_w + 0.25
++            };
++            if mouth.at_start {
++                corr_line_trim_start[mouth.corridor_idx] =
++                    corr_line_trim_start[mouth.corridor_idx].max(line_trim_need);
++            } else {
++                corr_line_trim_end[mouth.corridor_idx] =
++                    corr_line_trim_end[mouth.corridor_idx].max(line_trim_need);
++            }
+
+             // Multi-lane signalized arterial approaches (e.g. Octavia Blvd at Fell St):
+             // emit crisp white elongated `KEEP CLEAR` pavement word legends upstream of the
+@@ -1699,12 +2371,15 @@
+                         .iter()
+                         .filter(|s| s.kind.is_drivable_motor_lane() && s.direction == arr_dir_sgn)
+                         .collect();
+-                    let word_h = (lane_w_urban * 0.55).min(1.75);
+-                    let word_gap = word_h * 0.45;
++                    let (word_h, word_gap) = legend.unwrap_or_else(|| {
++                        let h = (lane_w_urban * 0.50).min(1.60);
++                        (h, h * 0.45)
++                    });
+                     let legend_need = stop_s + word_h * 2.5 + word_gap + 2.5;
+-                    if arr_strips.len() >= 2 && m_len >= legend_need {
+-                        // Place `KEEP` upstream (first word seen by arriving driver) and `CLEAR`
+-                        // downstream closer to the stop bar (CA MUTCD Sec. 3B.20 reading order!).
++                    // Require enough block length that opposite-end approaches and mid-block
++                    // turn arrows NEVER collide, and stamp ONE clean centered legend on a
++                    // through lane (never doubling side-by-side colliding text blocks!).
++                    if arr_strips.len() >= 2 && m_len >= (legend_need * 2.0 + 5.0).max(26.0) {
+                         let s_clear = if mouth.at_start {
+                             stop_s + word_h * 0.8 + 1.2
+                         } else {
+@@ -1715,52 +2390,62 @@
+                         } else {
+                             s_clear - (word_h + word_gap)
+                         };
+-                        if s_keep > 1.0 && s_keep < m_len - 1.0 && s_clear > 1.0 && s_clear < m_len - 1.0 {
+-                            for (si_idx, st) in arr_strips.iter().take(2).enumerate() {
++                        let mid_s = m_len * 0.5;
++                        let clear_of_mid_arrow = (s_keep - mid_s).abs() >= 3.8
++                            && (s_clear - mid_s).abs() >= 3.8;
++                        if clear_of_mid_arrow
++                            && s_keep > 1.5
++                            && s_keep < m_len - 1.5
++                            && s_clear > 1.5
++                            && s_clear < m_len - 1.5
++                        {
++                            // Pick ONE clear through-lane (`KEEP` & `CLEAR` both >= 4.2 m away from
++                            // every already-emitted `TurnArrow` / `KEEP CLEAR` marking so approach
++                            // turn arrows at `llen - 5.5 m` NEVER collide with `KEEP CLEAR`!).
++                            let pref_idx = arr_strips.len() / 2;
++                            let mut lane_order: Vec<usize> = vec![pref_idx];
++                            for k in 0..arr_strips.len() {
++                                if k != pref_idx {
++                                    lane_order.push(k);
++                                }
++                            }
++                            let (pc_keep, tan_keep) = sample_polyline(&tc_m.centerline, &m_cum, s_keep);
++                            let rn_keep = right_normal(tan_keep);
++                            let (pc_clear, tan_clear) = sample_polyline(&tc_m.centerline, &m_cum, s_clear);
++                            let rn_clear = right_normal(tan_clear);
++                            let chosen = lane_order.into_iter().find(|&idx| {
++                                let st = arr_strips[idx];
+                                 let u_scale = if st.center_u() >= 0.0 {
+                                     tc_m.right_scale
+                                 } else {
+                                     tc_m.left_scale
+                                 };
+-                                let usable_w = (st.width() * u_scale - line_w_max * 4.0).max(0.8);
++                                let ck = add(pc_keep, scale(rn_keep, st.center_u() * u_scale));
++                                let cc = add(pc_clear, scale(rn_clear, st.center_u() * u_scale));
++                                !markings.iter().any(|m| {
++                                    m.level_id == j.level_id
++                                        && m.kind == MarkingKind::TurnArrow
++                                        && m.points.iter().any(|&p| dist(p, ck) < 4.2 || dist(p, cc) < 4.2)
++                                })
++                            });
++                            if let Some(si_idx) = chosen {
++                                let st = arr_strips[si_idx];
++                                let u_scale = if st.center_u() >= 0.0 {
++                                    tc_m.right_scale
++                                } else {
++                                    tc_m.left_scale
++                                };
++                                let usable_w = (st.width() * u_scale - line_w_max * 6.0).clamp(0.8, 2.1);
+                                 for (row_k, (word, s_row)) in [("KEEP", s_keep), ("CLEAR", s_clear)].into_iter().enumerate() {
+                                     let (pc, tan) = sample_polyline(&tc_m.centerline, &m_cum, s_row);
+                                     let rn = right_normal(tan);
+                                     // Forward reading direction of arriving driver = `scale(tan, arr_dir_sgn)`
+                                     let fdir = scale(tan, arr_dir_sgn as f64);
+-                                    let rdir = right_normal(fdir);
+                                     let row_c = add(pc, scale(rn, st.center_u() * u_scale));
+-                                    let n_ch = word.len();
+-                                    let pitch = (usable_w / (n_ch as f64)).min(word_h * 0.34);
+-                                    let cw = pitch * 0.72;
+-                                    let ch = word_h;
+-                                    let x_start = -0.5 * ((n_ch as f64 - 1.0) * pitch);
+-                                    for (ci_ch, ch_val) in word.chars().enumerate() {
+-                                        let xc = x_start + (ci_ch as f64) * pitch;
+-                                        let strokes = pavement_glyph_strokes(ch_val);
+-                                        for (sk_i, &(ax, ay, bx, by)) in strokes.iter().enumerate() {
+-                                            let p_a = add(
+-                                                add(row_c, scale(rdir, xc + (ax - 0.5) * cw)),
+-                                                scale(fdir, (ay - 0.5) * ch),
+-                                            );
+-                                            let p_b = add(
+-                                                add(row_c, scale(rdir, xc + (bx - 0.5) * cw)),
+-                                                scale(fdir, (by - 0.5) * ch),
+-                                            );
+-                                            markings.push(MarkingSpec {
+-                                                id: stable_id(
+-                                                    "mark-keepclear",
+-                                                    &format!("{cw_id}:{si_idx}:{row_k}:{ci_ch}:{sk_i}"),
+-                                                ),
+-                                                kind: MarkingKind::TurnArrow,
+-                                                color_rgb: white_rgb,
+-                                                width_m: line_w_max,
+-                                                dashed: false,
+-                                                points: vec![p_a, p_b],
+-                                                level_id: j.level_id,
+-                                            });
+-                                        }
+-                                    }
++                                    pavement_word(
++                                        &mut markings, "mark-keepclear", &format!("{cw_id}:{si_idx}:{row_k}"),
++                                        word, row_c, fdir, usable_w, word_h, white_rgb, j.level_id,
++                                    );
+                                 }
+                             }
+                         }
+@@ -1771,15 +2456,24 @@
+             // Red daylighting no-park masks on BOTH sides of the approach behind the crosswalk
+             // (uses `no-parking-crosswalk-daylighting` / `no-parking-signalized-approach` from Rulebook!).
+             let clear_len = if cl.signalized { sig_clear_m.max(daylight_m) } else { daylight_m };
++            let mask_len = clear_len.max(stop_s + stop_bar_w * 0.5 + 0.65) + 0.35;
++            if mouth.at_start {
++                corr_park_clear_start[mouth.corridor_idx] =
++                    corr_park_clear_start[mouth.corridor_idx].max(mask_len);
++            } else {
++                corr_park_clear_end[mouth.corridor_idx] =
++                    corr_park_clear_end[mouth.corridor_idx].max(mask_len);
++            }
+             for (side_k, corner_pt, inward_n) in [
+                 (0usize, mouth.left_pt, right_normal(mouth.out_dir)),
+                 (1usize, mouth.right_pt, left_normal(mouth.out_dir)),
+             ] {
+                 let p0 = corner_pt;
+                 let p1 = add(corner_pt, scale(mouth.out_dir, clear_len));
+-                let p2 = add(p1, scale(inward_n, par_w + 0.3));
+-                let p3 = add(p0, scale(inward_n, par_w + 0.3));
+-                let mut poly = vec![p0, p1, p2, p3];
++                let pm1 = add(corner_pt, scale(mouth.out_dir, mask_len));
++                let p2 = add(pm1, scale(inward_n, par_w + gutter_w + 0.45));
++                let p3 = add(p0, scale(inward_n, par_w + gutter_w + 0.45));
++                let mut poly = vec![p0, pm1, p2, p3];
+                 ensure_positive_winding(&mut poly);
+                 no_park_masks.push(NoParkMask {
+                     id: stable_id("nopark-daylight", &format!("{cw_id}:{side_k}")),
+@@ -1796,6 +2490,152 @@
+                     points: vec![p0, p1],
+                     level_id: j.level_id,
+                 });
++                if j.level_id == 0 {
++                    red_curb_segs.push([p0, p1]);
++                }
++            }
++            // Also block parking across the full crosswalk + stop-bar approach envelope.
++            let mid_m = [
++                0.5 * (mouth.left_pt[0] + mouth.right_pt[0]),
++                0.5 * (mouth.left_pt[1] + mouth.right_pt[1]),
++            ];
++            let sb_mask_end = add(mid_m, scale(mouth.out_dir, stop_s + stop_bar_w * 0.5 + 0.70));
++            no_park_masks.push(NoParkMask {
++                id: stable_id("nopark-stopzone", &format!("{cw_id}")),
++                reason: NoParkReason::CrosswalkBuffer,
++                polygon_2d: rect_along(mid_m, sb_mask_end, cw_len * 0.5 + 0.35),
++                level_id: j.level_id,
++            });
++        }
++    }
++
++    // Materialize deferred longitudinal corridor stripes (double centerlines, median edges,
++    // broken lane dividers) sliced cleanly to the EXACT perpendicular stop-bar / crosswalk setback
++    // at BOTH ends of each corridor so parallel centerline stripes NEVER overhang unevenly!
++    for ps in pending_corr_stripes {
++        let tc = &jlayout.trimmed_corridors[ps.corridor_idx];
++        if tc.centerline.len() < 2 {
++            continue;
++        }
++        let tc_len = crate::geom2d::polyline_length(&tc.centerline);
++        let c_net = &net.corridors[ps.corridor_idx];
++        let dead_start = net
++            .clusters
++            .get(c_net.start_cluster)
++            .is_some_and(|cl| matches!(cl.kind, JunctionKind::DeadEnd | JunctionKind::CulDeSac));
++        let dead_end = net
++            .clusters
++            .get(c_net.end_cluster)
++            .is_some_and(|cl| matches!(cl.kind, JunctionKind::DeadEnd | JunctionKind::CulDeSac));
++        let s0 = corr_line_trim_start[ps.corridor_idx].max(if dead_start { 3.0 } else { 0.0 });
++        let s1 = tc_len - corr_line_trim_end[ps.corridor_idx].max(if dead_end { 3.0 } else { 0.0 });
++        let min_clear = if corr_line_trim_start[ps.corridor_idx] > 0.1
++            && corr_line_trim_end[ps.corridor_idx] > 0.1
++        {
++            2.0
++        } else {
++            0.75
++        };
++        if s1 - s0 < min_clear {
++            continue;
++        }
++        let base_pts = if s0 > 1e-3 || corr_line_trim_end[ps.corridor_idx] > 1e-3 {
++            crate::geom2d::slice_polyline(&tc.centerline, s0, s1)
++        } else {
++            tc.centerline.clone()
++        };
++        if base_pts.len() < 2 {
++            continue;
++        }
++        let sec_ps = &sections[ps.corridor_idx];
++        markings.push(MarkingSpec {
++            id: ps.id,
++            kind: ps.kind,
++            color_rgb: ps.color_rgb,
++            width_m: ps.width_m,
++            dashed: ps.dashed,
++            points: tapered_offset_pts(
++                &base_pts,
++                tc.trim_start_m + s0,
++                sec_ps,
++                tc,
++                ps.u_anchor,
++                ps.u_fixed_delta,
++            ),
++            level_id: ps.level_id,
++        });
++    }
++
++    // Follow the signed lane, including contra-flow transit. Skip short connectors,
++    // curved tapers and other stencils instead of stamping fragments over them.
++    for lane in lanes.iter().filter(|l| l.kind == StripKind::BusOnly) {
++        let pts: Vec<_> = lane.centerline_3d.iter().map(|p| [p[0], p[2]]).collect();
++        let cum = arc_lengths(&pts);
++        let len = cum.last().copied().unwrap_or_default();
++        let Some((h, clear)) = legend else { continue };
++        let usable = (lane.width_m - line_w_max * 6.0).min(2.1);
++        // Station-to-station spacing includes one word. Reserve the rounding
++        // error of both endpoints so the uploaded f32 vertices retain the
++        // verified minimum empty interval, even at a large projected origin.
++        let precision = pts.iter().flatten().map(|v| v.abs()).fold(len, f64::max)
++            * f64::from(f32::EPSILON);
++        let gap = h + clear + 2.0 * precision;
++        let margin = par_len + h * 0.5;
++        if len < 2.0 * margin + gap || usable < 4.0 * line_w_max || pts.len() < 2 {
++            continue;
++        }
++        let Some(tc) = jlayout.trimmed_corridors.iter().find(|tc| tc.corridor_id == lane.corridor_id) else { continue };
++        let inside = |p: P2| tc.all_carriageway_polygons().any(|poly| point_in_polygon(p, poly));
++        // Register both words as a unit to the broken divider next to
++        // this lane. Center their intervening gap on a dash, so the long
++        // strokes of the letters sit beside (and never appear to extend)
++        // a divider. Use its *trimmed* start and signed station, including
++        // when the divider runs against the bus direction.
++        let divider = markings.iter()
++            .filter(|m| m.kind==MarkingKind::LaneDividerBroken && m.dashed
++                && m.level_id==lane.level_id && m.points.len()>=2)
++            .filter_map(|m| {
++                let p=sample_polyline(&pts,&cum,len*0.5).0;
++                let (_,_,d,_)=project_point_to_polyline(p,&m.points)?;
++                (d<lane.width_m).then_some((m,d))
++            }).min_by(|a,b| a.1.total_cmp(&b.1));
++        let mut centers=Vec::new();
++        if let Some((m,_))=divider {
++            let (dash,space)=rb.broken_line_urban()?;
++            let period=dash+space;
++            let stations=arc_lengths(&m.points);
++            if period>0. && dash>0. {
++                let mut along=dash/2.;
++                while along+dash/2.<=*stations.last().unwrap_or(&0.) {
++                    let (p,t)=sample_polyline(&m.points,&stations,along);
++                    if let Some((s,_,d,_))=project_point_to_polyline(p,&pts) {
++                        let v=sample_polyline(&pts,&cum,s).1;
++                        if d<lane.width_m && (t[0]*v[0]+t[1]*v[1]).abs()>0.95 {
++                            centers.push(s/len);
++                        }
++                    }
++                    along+=period;
++                }
++                centers.sort_by(|a,b| (a-0.5).abs().total_cmp(&(b-0.5).abs()));
++            }
++        }
++        for u in centers.into_iter().chain([0.5, 0.35, 0.65]) {
++            if len * u - gap * 0.5 < margin || len * (1.0 - u) - gap * 0.5 < margin {
++                continue;
++            }
++            let mut ink = Vec::new();
++            for (word, s) in [("BUS", len*u - gap*0.5), ("ONLY", len*u + gap*0.5)] {
++                let (c, dir) = sample_polyline(&pts, &cum, s);
++                pavement_word(&mut ink, "mark-transit", &format!("{}:{word}", lane.id), word,
++                    c, dir, usable, h, white_rgb, lane.level_id);
++            }
++            let clean = ink.iter().all(|m| m.points.iter().all(|&p| inside(p) &&
++                !markings.iter().any(|other| other.level_id == lane.level_id
++                    && !matches!(other.kind, MarkingKind::RedCurbPaint)
++                    && project_point_to_polyline(p, &other.points).is_some_and(|q| q.2 < 0.35 + other.width_m * 0.5))));
++            if clean {
++                markings.extend(ink);
++                break;
+             }
+         }
+     }
+@@ -1832,13 +2672,20 @@
+     for bs in &source.bus_stops {
+         let half_l = bs.length_m.unwrap_or(par_len * 3.0) * 0.5;
+         let r_w = par_w + gutter_w;
+-        let mut poly = vec![
+-            [bs.pos[0] - half_l, bs.pos[1] - r_w],
+-            [bs.pos[0] + half_l, bs.pos[1] - r_w],
+-            [bs.pos[0] + half_l, bs.pos[1] + r_w],
+-            [bs.pos[0] - half_l, bs.pos[1] + r_w],
+-        ];
+-        ensure_positive_winding(&mut poly);
++        // Project to the closest motor kerb, so a north-south stop protects
++        // curbside bays along its block instead of crossing unrelated lanes.
++        let edge = jlayout.trimmed_corridors.iter()
++            .filter(|tc| tc.level_id == 0 && !net.corridors[tc.corridor_idx].is_nonmotor_path())
++            .flat_map(|tc| [&tc.left_kerb_edge, &tc.right_kerb_edge])
++            .filter_map(|line| project_point_to_polyline(bs.pos, line).map(|(s, _, d, q)| (d, s, q, line)))
++            .min_by(|a,b| a.0.total_cmp(&b.0));
++        let (center,tan) = if let Some((d, s, pt, line)) = edge.filter(|q| q.0 <= par_len * 2.0) {
++            let (_, tangent) = sample_polyline(line, &arc_lengths(line), s);
++            (if d > 0.0 { pt } else { bs.pos }, tangent)
++        } else {
++            (bs.pos, [1.0,0.0])
++        };
++        let poly = rect_along(add(center, scale(tan, -half_l)), add(center, scale(tan, half_l)), r_w);
+         no_park_masks.push(NoParkMask {
+             id: stable_id("nopark-bus", &bs.id),
+             reason: NoParkReason::BusZone,
+@@ -1852,6 +2699,27 @@
+         masks.iter().any(|m| {
+             m.level_id == level_id && polygons_strictly_overlap(poly, &m.polygon_2d, 0.02)
+         })
++    };
++    let pt_in_any_mask = |pt: P2, level_id: i8, masks: &[NoParkMask]| -> bool {
++        masks.iter().any(|m| {
++            m.level_id == level_id && crate::geom2d::point_in_polygon(pt, &m.polygon_2d)
++        })
++    };
++    let seg_min_dist_to_list = |a: P2, b: P2, list: &[[P2; 2]]| -> f64 {
++        let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
++        let mut best = f64::INFINITY;
++        for &[p0, p1] in list {
++            if crate::geom2d::intersect_segments(a, b, p0, p1, 1e-4).is_some() {
++                return 0.0;
++            }
++            for &q in &[a, mid, b] {
++                best = best.min(crate::geom2d::project_point_to_segment(q, p0, p1).2);
++            }
++            for &q in &[p0, p1] {
++                best = best.min(crate::geom2d::project_point_to_segment(q, a, b).2);
++            }
++        }
++        best
+     };
+
+     // 3a. Curbside bays along corridor Parking strips.
+@@ -1868,9 +2736,33 @@
+         let c_lanes = corridor_lanes.get(&tc.corridor_idx).cloned().unwrap_or_default();
+
+         for strip in sec.strips.iter().filter(|s| s.kind == StripKind::Parking) {
++            let u_scale = if strip.center_u() >= 0.0 {
++                tc.right_scale
++            } else {
++                tc.left_scale
++            };
++            // A tight curb-to-curb section can share the edge of a parallel
++            // parking row with the concrete drainage pan. Include only the
++            // contiguous pan on the curb side; never extend into travel lanes.
++            let mut bounds = [strip.u_lo, strip.u_hi];
++            if matches!(strip.parking_hint, ParkingSideHint::Parallel | ParkingSideHint::LoadingZone)
++                && strip.width() < par_w
++            {
++                let side = usize::from(strip.center_u() >= 0.);
++                for pan in sec.strips.iter().filter(|s| s.kind == StripKind::Gutter) {
++                    let outside = [pan.u_lo, pan.u_hi];
++                    if (outside[1 - side] - bounds[side]).abs() < 1e-6 {
++                        bounds[side] += (par_w - strip.width()).min(pan.width()) * if side == 0 { -1. } else { 1. };
++                        break;
++                    }
++                }
++            }
++            let [s_u_lo, s_u_hi] = bounds.map(|u| u * u_scale);
++            let s_u_mid = 0.5 * (s_u_lo + s_u_hi);
++            let s_width = (s_u_hi - s_u_lo).abs();
+             let (bay_kind, bay_len, bay_w, angle_offset) = match strip.parking_hint {
+-                ParkingSideHint::Parallel => (ParkingBayKind::ParallelCurbBay, par_len, strip.width(), 0.0),
+-                ParkingSideHint::LoadingZone => (ParkingBayKind::LoadingZone, par_len * 1.25, strip.width(), 0.0),
++                ParkingSideHint::Parallel => (ParkingBayKind::ParallelCurbBay, par_len, s_width, 0.0),
++                ParkingSideHint::LoadingZone => (ParkingBayKind::LoadingZone, par_len * 1.25, s_width, 0.0),
+                 ParkingSideHint::Angled45 => {
+                     let (sw, sl) = rb.parking_offstreet_stall()?;
+                     (ParkingBayKind::AngledCurbBay45, sw / std::f64::consts::FRAC_PI_4.sin(), sl, std::f64::consts::FRAC_PI_4)
+@@ -1898,15 +2790,23 @@
+                 .map(|l| l.id)
+                 .unwrap_or(0);
+
+-            let start_clear = daylight_m.max(ramp_clear_m);
+-            let mut s = start_clear;
++            let start_clear_lo = corr_park_clear_start[tc.corridor_idx]
++                .max(daylight_m)
++                .max(ramp_clear_m)
++                + 0.35;
++            let start_clear_hi = corr_park_clear_end[tc.corridor_idx]
++                .max(daylight_m)
++                .max(ramp_clear_m)
++                + 0.35;
++            let mut s = start_clear_lo;
+             let mut ord = 0usize;
+             let is_back_in = strip.parking_back_in;
+-            while s + bay_len <= len_m - start_clear {
++            let mut accepted_parallel: Vec<(f64, f64, usize)> = Vec::new();
++            while s + bay_len <= len_m - start_clear_hi {
+                 let s_mid = s + bay_len * 0.5;
+                 let (p_mid, dir) = sample_polyline(&tc.centerline, &cum, s_mid);
+                 let rn = right_normal(dir);
+-                let center = add(p_mid, scale(rn, strip.center_u()));
++                let center = add(p_mid, scale(rn, s_u_mid));
+                 let flow_dir = if strip.direction < 0 { scale(dir, -1.0) } else { dir };
+                 // World yaw convention shared with `eo-sim`: `atan2(dx, dz)` so `(sin(yaw), cos(yaw)) == flow_dir`.
+                 // Pull-in angled bay turns toward the curb (`-curb_side * angle_offset`, slanting downstream);
+@@ -1927,10 +2827,10 @@
+                 } else {
+                     let sw = (bay_len * angle_offset.sin() - half_stripe).max(1.8);
+                     // Clamp diagonal stall length cleanly so all 4 rotated corners stay strictly inside
+-                    // the parking strip `[strip.u_lo, strip.u_hi]` (never intruding on the travel lane!).
++                    // the parking strip `[s_u_lo, s_u_hi]` (never intruding on the travel lane!).
+                     let sin_a = angle_offset.sin().max(0.5);
+                     let cos_a = angle_offset.cos().abs();
+-                    let fit_l = ((strip.width() - sw * cos_a - 0.08) / sin_a)
++                    let fit_l = ((s_width - sw * cos_a - 0.08) / sin_a)
+                         .clamp(par_min_len * 0.60, bay_w);
+                     (fit_l, sw)
+                 };
+@@ -1939,12 +2839,40 @@
+                     add(center, scale(bdir, eff_len * 0.5)),
+                     eff_w * 0.5,
+                 );
++                let guard_poly = rect_along(
++                    sub(center, scale(bdir, eff_len * 0.5 + 0.30)),
++                    add(center, scale(bdir, eff_len * 0.5 + 0.30)),
++                    (eff_w * 0.5 - 0.02).max(0.25),
++                );
++                let is_non_lane_mask = |m: &NoParkMask| {
++                    !matches!(m.reason, NoParkReason::TravelLane | NoParkReason::BikeLane)
++                };
+                 let corners_clear = bpoly.iter().chain(std::iter::once(&center)).all(|&pt| {
+-                    !no_park_masks
+-                        .iter()
+-                        .any(|m| m.level_id == c.level_id && crate::geom2d::point_in_polygon(pt, &m.polygon_2d))
++                    !pt_in_any_mask(pt, c.level_id, &no_park_masks)
++                }) && guard_poly.iter().all(|&pt| {
++                    !no_park_masks.iter().any(|m| {
++                        m.level_id == c.level_id
++                            && is_non_lane_mask(m)
++                            && crate::geom2d::point_in_polygon(pt, &m.polygon_2d)
++                    })
+                 });
+-                if corners_clear && !overlaps_any_mask(&bpoly, c.level_id, &no_park_masks) {
++                let curb_edge_u = if strip_side > 0 { s_u_hi } else { s_u_lo };
++                let (p_s0, d_s0) = sample_polyline(&tc.centerline, &cum, s);
++                let (p_s1, d_s1) = sample_polyline(&tc.centerline, &cum, s + bay_len);
++                let curb_a = add(p_s0, scale(right_normal(d_s0), curb_edge_u));
++                let curb_b = add(p_s1, scale(right_normal(d_s1), curb_edge_u));
++                let clear_of_red_and_stop = seg_min_dist_to_list(curb_a, curb_b, &red_curb_segs) >= 0.45
++                    && seg_min_dist_to_list(curb_a, curb_b, &stop_bar_segs) >= 0.70;
++                let guard_overlaps_non_lane = no_park_masks.iter().any(|m| {
++                    m.level_id == c.level_id
++                        && is_non_lane_mask(m)
++                        && polygons_strictly_overlap(&guard_poly, &m.polygon_2d, 0.02)
++                });
++                if corners_clear
++                    && clear_of_red_and_stop
++                    && !overlaps_any_mask(&bpoly, c.level_id, &no_park_masks)
++                    && !guard_overlaps_non_lane
++                {
+                     parking_bays.push(ParkingBay {
+                         id: stable_id("bay", &format!("{}:{}:{ord}", c.id, strip.ordinal)),
+                         corridor_id: c.id,
+@@ -1967,69 +2895,8 @@
+                         polygon_2d: bpoly,
+                         back_in: is_back_in,
+                     });
+-                    // Stall divider marking: TRUE rotated 45°/60° diagonal line for angled bays,
+-                    // and iconic crisp white parallel-parking T-lines (transverse stall tick +
+-                    // longitudinal T-cap along the outer edge of the parking lane, matching SF
+-                    // SFMTA parallel-parking and Class IV parking-protected stalls!).
+                     if angle_offset.abs() < 0.01 {
+-                        let u_in = strip.u_lo + line_w_min;
+-                        let u_out = strip.u_hi - line_w_min;
+-                        let t_cap = (par_w * 0.22).min(bay_len * 0.16);
+-                        // Travel-facing edge of the parking strip (toward u=0) + buffer edge when
+-                        // parking sits inboard of a `BikeBuffer` (Class IV B_PARKING!).
+-                        let travel_edge_u = if strip_side > 0 { u_in } else { u_out };
+-                        let has_adj_buf = sec.strips.iter().any(|os| {
+-                            os.kind == StripKind::BikeBuffer
+-                                && ((os.u_lo - strip.u_hi).abs() < 0.05
+-                                    || (strip.u_lo - os.u_hi).abs() < 0.05)
+-                        });
+-                        let buf_edge_u = if strip_side > 0 { u_out } else { u_in };
+-                        for (end_k, s_tick, stem_lo, stem_hi) in [
+-                            (0usize, s, (s - t_cap).max(start_clear), (s + t_cap).min(len_m - start_clear)),
+-                            (1usize, s + bay_len, (s + bay_len - t_cap).max(start_clear), (s + bay_len + t_cap).min(len_m - start_clear)),
+-                        ] {
+-                            let (pt_c, td) = sample_polyline(&tc.centerline, &cum, s_tick);
+-                            let trn = right_normal(td);
+-                            markings.push(MarkingSpec {
+-                                id: stable_id("mark-stall", &format!("{}:{}:{ord}:{end_k}", c.id, strip.ordinal)),
+-                                kind: MarkingKind::ParkingStallTick,
+-                                color_rgb: white_rgb,
+-                                width_m: line_w_min,
+-                                dashed: false,
+-                                points: vec![add(pt_c, scale(trn, u_in)), add(pt_c, scale(trn, u_out))],
+-                                level_id: c.level_id,
+-                            });
+-                            if stem_hi - stem_lo >= 0.20 {
+-                                let (p_lo, d_lo) = sample_polyline(&tc.centerline, &cum, stem_lo);
+-                                let (p_hi, d_hi) = sample_polyline(&tc.centerline, &cum, stem_hi);
+-                                markings.push(MarkingSpec {
+-                                    id: stable_id("mark-stall-t", &format!("{}:{}:{ord}:{end_k}", c.id, strip.ordinal)),
+-                                    kind: MarkingKind::ParkingStallTick,
+-                                    color_rgb: white_rgb,
+-                                    width_m: line_w_min,
+-                                    dashed: false,
+-                                    points: vec![
+-                                        add(p_lo, scale(right_normal(d_lo), travel_edge_u)),
+-                                        add(p_hi, scale(right_normal(d_hi), travel_edge_u)),
+-                                    ],
+-                                    level_id: c.level_id,
+-                                });
+-                                if has_adj_buf {
+-                                    markings.push(MarkingSpec {
+-                                        id: stable_id("mark-stall-tb", &format!("{}:{}:{ord}:{end_k}", c.id, strip.ordinal)),
+-                                        kind: MarkingKind::ParkingStallTick,
+-                                        color_rgb: white_rgb,
+-                                        width_m: line_w_min,
+-                                        dashed: false,
+-                                        points: vec![
+-                                            add(p_lo, scale(right_normal(d_lo), buf_edge_u)),
+-                                            add(p_hi, scale(right_normal(d_hi), buf_edge_u)),
+-                                        ],
+-                                        level_id: c.level_id,
+-                                    });
+-                                }
+-                            }
+-                        }
++                        accepted_parallel.push((s, s + bay_len, ord));
+                     } else {
+                         let b_rn = right_normal(bdir);
+                         let edge_c = add(center, scale(b_rn, -eff_w * 0.5));
+@@ -2037,20 +2904,28 @@
+                             sub(edge_c, scale(bdir, eff_len * 0.48)),
+                             add(edge_c, scale(bdir, eff_len * 0.48)),
+                         );
+-                        markings.push(MarkingSpec {
+-                            id: stable_id("mark-stall", &format!("{}:{}:{ord}", c.id, strip.ordinal)),
+-                            kind: MarkingKind::ParkingStallTick,
+-                            color_rgb: white_rgb,
+-                            width_m: line_w_min,
+-                            dashed: false,
+-                            points: vec![tick_p, tick_q],
+-                            level_id: c.level_id,
+-                        });
++                        let tick_mid = [0.5 * (tick_p[0] + tick_q[0]), 0.5 * (tick_p[1] + tick_q[1])];
++                        if !pt_in_any_mask(tick_p, c.level_id, &no_park_masks)
++                            && !pt_in_any_mask(tick_mid, c.level_id, &no_park_masks)
++                            && !pt_in_any_mask(tick_q, c.level_id, &no_park_masks)
++                            && seg_min_dist_to_list(tick_p, tick_q, &red_curb_segs) >= 0.40
++                            && seg_min_dist_to_list(tick_p, tick_q, &stop_bar_segs) >= 0.65
++                        {
++                            markings.push(MarkingSpec {
++                                id: stable_id("mark-stall", &format!("{}:{}:{ord}", c.id, strip.ordinal)),
++                                kind: MarkingKind::ParkingStallTick,
++                                color_rgb: white_rgb,
++                                width_m: line_w_min,
++                                dashed: false,
++                                points: vec![tick_p, tick_q],
++                                level_id: c.level_id,
++                            });
++                        }
+                     }
+                     if bay_kind == ParkingBayKind::LoadingZone {
+                         let p0 = sample_polyline(&tc.centerline, &cum, s).0;
+                         let p1 = sample_polyline(&tc.centerline, &cum, (s + bay_len).min(len_m)).0;
+-                        let kerb_u = if strip_side > 0 { strip.u_hi } else { strip.u_lo };
++                        let kerb_u = if strip_side > 0 { s_u_hi } else { s_u_lo };
+                         markings.push(MarkingSpec {
+                             id: stable_id("mark-yellow-curb", &format!("{}:{}:{ord}", c.id, strip.ordinal)),
+                             kind: MarkingKind::YellowLoadingCurb,
+@@ -2064,6 +2939,97 @@
+                 }
+                 s += bay_len;
+                 ord += 1;
++            }
++
++            // Emit clean, non-duplicated parallel-parking T-marks (shared interior dividers) and
++            // inward L-marks (start/end of each contiguous legal bay run — NEVER projecting stems
++            // into red daylighting zones, stop-bar zones, or driveway throats!).
++            if !accepted_parallel.is_empty() {
++                let u_in = s_u_lo + line_w_min;
++                let u_out = s_u_hi - line_w_min;
++                let t_cap = (par_w * 0.22).min(bay_len * 0.16);
++                let travel_edge_u = if strip_side > 0 { u_in } else { u_out };
++                let has_adj_buf = sec.strips.iter().any(|os| {
++                    os.kind == StripKind::BikeBuffer
++                        && ((os.u_lo - strip.u_hi).abs() < 0.05
++                            || (strip.u_lo - os.u_hi).abs() < 0.05)
++                });
++                let buf_edge_u = if strip_side > 0 { u_out } else { u_in };
++                let seg_is_legal_tick = |a: P2, b: P2| -> bool {
++                    let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
++                    !pt_in_any_mask(a, c.level_id, &no_park_masks)
++                        && !pt_in_any_mask(mid, c.level_id, &no_park_masks)
++                        && !pt_in_any_mask(b, c.level_id, &no_park_masks)
++                        && seg_min_dist_to_list(a, b, &red_curb_segs) >= 0.40
++                        && seg_min_dist_to_list(a, b, &stop_bar_segs) >= 0.65
++                };
++                // Collect unique boundary stations `(s_tick, has_prev_bay, has_next_bay, key_ord)`.
++                let mut tick_stations: Vec<(f64, bool, bool, usize)> = Vec::new();
++                for (bi, &(s0, s1, b_ord)) in accepted_parallel.iter().enumerate() {
++                    let prev_adj = bi > 0 && (s0 - accepted_parallel[bi - 1].1).abs() < 0.15;
++                    let next_adj = bi + 1 < accepted_parallel.len()
++                        && (accepted_parallel[bi + 1].0 - s1).abs() < 0.15;
++                    if !prev_adj {
++                        tick_stations.push((s0, false, true, b_ord * 2));
++                    }
++                    tick_stations.push((s1, true, next_adj, b_ord * 2 + 1));
++                }
++                for (s_tick, has_prev, has_next, tk_key) in tick_stations {
++                    let (pt_c, td) = sample_polyline(&tc.centerline, &cum, s_tick);
++                    let trn = right_normal(td);
++                    let ta = add(pt_c, scale(trn, u_in));
++                    let tb = add(pt_c, scale(trn, u_out));
++                    if !seg_is_legal_tick(ta, tb) {
++                        continue;
++                    }
++                    markings.push(MarkingSpec {
++                        id: stable_id("mark-stall", &format!("{}:{}:{tk_key}", c.id, strip.ordinal)),
++                        kind: MarkingKind::ParkingStallTick,
++                        color_rgb: white_rgb,
++                        width_m: line_w_min,
++                        dashed: false,
++                        points: vec![ta, tb],
++                        level_id: c.level_id,
++                    });
++                    let stem_lo = if has_prev { (s_tick - t_cap).max(start_clear_lo) } else { s_tick };
++                    let stem_hi = if has_next {
++                        (s_tick + t_cap).min(len_m - start_clear_hi)
++                    } else {
++                        s_tick
++                    };
++                    if stem_hi - stem_lo >= 0.20 {
++                        let (p_lo, d_lo) = sample_polyline(&tc.centerline, &cum, stem_lo);
++                        let (p_hi, d_hi) = sample_polyline(&tc.centerline, &cum, stem_hi);
++                        let sa = add(p_lo, scale(right_normal(d_lo), travel_edge_u));
++                        let sb = add(p_hi, scale(right_normal(d_hi), travel_edge_u));
++                        if seg_is_legal_tick(sa, sb) {
++                            markings.push(MarkingSpec {
++                                id: stable_id("mark-stall-t", &format!("{}:{}:{tk_key}", c.id, strip.ordinal)),
++                                kind: MarkingKind::ParkingStallTick,
++                                color_rgb: white_rgb,
++                                width_m: line_w_min,
++                                dashed: false,
++                                points: vec![sa, sb],
++                                level_id: c.level_id,
++                            });
++                        }
++                        if has_adj_buf {
++                            let ba = add(p_lo, scale(right_normal(d_lo), buf_edge_u));
++                            let bb = add(p_hi, scale(right_normal(d_hi), buf_edge_u));
++                            if seg_is_legal_tick(ba, bb) {
++                                markings.push(MarkingSpec {
++                                    id: stable_id("mark-stall-tb", &format!("{}:{}:{tk_key}", c.id, strip.ordinal)),
++                                    kind: MarkingKind::ParkingStallTick,
++                                    color_rgb: white_rgb,
++                                    width_m: line_w_min,
++                                    dashed: false,
++                                    points: vec![ba, bb],
++                                    level_id: c.level_id,
++                                });
++                            }
++                        }
++                    }
++                }
+             }
+         }
+     }
+@@ -2108,9 +3074,19 @@
+         }
+     }
+
+-    // 3b. Surface parking lot stalls, ADA access-aisle hatch markings, ADA stall-head signs & driveway pads.
++    // A signed median row has a distinct owner and cannot be filled with
++    // the generic curbside bay pattern. Register against the actual edges.
++    for (tc, sec) in jlayout.trimmed_corridors.iter().zip(sections.iter()) {
++        if let Some(row) = source.curb_profiles.get(&tc.corridor_id)
++            .and_then(|p|p.divider.as_ref()).and_then(|d|d.median_parking.as_ref()) {
++            median_stalls::register(row,sec,tc,&lanes,&no_park_masks,rb,&mut parking_bays,&mut markings,blue_rgb)?;
++        }
++    }
++
++    // 3b. Surface parking lot stalls, painted stall dividers, ADA access-aisle hatch markings, ADA stall-head signs & driveway pads.
+     for lot in &access.parking_lots {
+-        for st in &lot.stalls {
++        let mut lot_stall_edges: Vec<[P2; 2]> = Vec::new();
++        for (si, st) in lot.stalls.iter().enumerate() {
+             if overlaps_any_mask(&st.polygon, 0, &no_park_masks) {
+                 continue;
+             }
+@@ -2145,6 +3121,39 @@
+                 polygon_2d: st.polygon.clone(),
+                 back_in: false,
+             });
++            // Crisp painted stall divider stripes along both sides and head of every surface lot stall!
++            if st.polygon.len() >= 4 {
++                let p0 = st.polygon[0];
++                let p1 = st.polygon[1];
++                let p2 = st.polygon[2];
++                let p3 = st.polygon[3];
++                let stripe_rgb = if st.accessible { blue_rgb } else { white_rgb };
++                for (ek, (ea, eb)) in [(p0, p1), (p3, p2), (p1, p2)].into_iter().enumerate() {
++                    if dist(ea, eb) < 0.5 {
++                        continue;
++                    }
++                    let emid = [0.5 * (ea[0] + eb[0]), 0.5 * (ea[1] + eb[1])];
++                    let edir = normalize(sub(eb, ea));
++                    let dup = lot_stall_edges.iter().any(|&[oa, ob]| {
++                        let omid = [0.5 * (oa[0] + ob[0]), 0.5 * (oa[1] + ob[1])];
++                        let odir = normalize(sub(ob, oa));
++                        dist(emid, omid) < 0.22 && crate::geom2d::dot(edir, odir).abs() > 0.96
++                    });
++                    if dup {
++                        continue;
++                    }
++                    lot_stall_edges.push([ea, eb]);
++                    markings.push(MarkingSpec {
++                        id: stable_id("mark-lot-stall", &format!("{}:{si}:{ek}", lot.id)),
++                        kind: MarkingKind::ParkingStallTick,
++                        color_rgb: stripe_rgb,
++                        width_m: line_w_min,
++                        dashed: false,
++                        points: vec![ea, eb],
++                        level_id: 0,
++                    });
++                }
++            }
+         }
+         // Diagonal blue access-aisle stripes inside each ADA access aisle.
+         for (ai, aisle_poly) in lot.ada_access_aisles.iter().enumerate() {
+@@ -2227,7 +3236,9 @@
+
+     // 4. Junction TurnArcs, TurnConflicts, and Synchronized Vehicle+Pedestrian Signal Plans!
+     let mut turn_arcs: Vec<TurnArc> = Vec::new();
++    let mut service_movements = Vec::new();
+     let mut conflicts: Vec<TurnConflict> = Vec::new();
++    let joined = continuity::join(net, source, &corridor_lanes, &lanes, rb, &mut turn_arcs, &mut tapers, &mut merges, &mut conflicts)?;
+     let mut signal_plans: Vec<IntersectionSignalPlan> = Vec::new();
+
+     for j in &jlayout.junctions {
+@@ -2235,6 +3246,22 @@
+             continue;
+         }
+         let cl = &net.clusters[j.cluster_idx];
++        let track = crate::junction::track::supported(j, net, sections, &jlayout.trimmed_corridors);
++        if let Some(span) = track.as_ref() {
++            // Through-bicycle lines continue across the side entrance. The
++            // shared junction stays motor pavement under the dotted guides.
++            for (i, (a,b)) in [(span[0],span[3]), (span[1],span[2])].into_iter().enumerate() {
++                markings.push(MarkingSpec {
++                    id: stable_id("mark-bike-access", &format!("{}:{i}", j.cluster_id)),
++                    kind: MarkingKind::CrossoverGuideDotted,
++                    color_rgb: white_rgb,
++                    width_m: line_w_max,
++                    dashed: true,
++                    points: vec![a,b],
++                    level_id: j.level_id,
++                });
++            }
++        }
+         let mut incoming: Vec<(usize, usize, P2, P2)> = Vec::new(); // (mouth_idx, lane_idx, end_pt, arrival_dir)
+         let mut outgoing: Vec<(usize, usize, P2, P2)> = Vec::new(); // (mouth_idx, lane_idx, start_pt, depart_dir)
+
+@@ -2242,7 +3269,8 @@
+             let Some(l_list) = corridor_lanes.get(&mouth.corridor_idx) else { continue };
+             for &li in l_list {
+                 let l = &lanes[li];
+-                if l.centerline_3d.len() < 2 {
++                // A bidirectional center turn strip has no single departure mouth.
++                if l.direction == 0 || l.centerline_3d.len() < 2 {
+                     continue;
+                 }
+                 // Lane arrives at this junction if:
+@@ -2287,6 +3315,9 @@
+                 if (lane_in.kind == StripKind::BikeOnly) != (lane_out.kind == StripKind::BikeOnly)
+                     || (lane_in.kind == StripKind::Tramway) != (lane_out.kind == StripKind::Tramway)
+                 {
++                    continue;
++                }
++                if joined.contains(&(j.cluster_id, lane_in.id)) {
+                     continue;
+                 }
+                 // Classify movement in `(x east, z south)`:
+@@ -2313,33 +3344,48 @@
+                     LaneRole::AllMovements | LaneRole::BusOnly | LaneRole::BikeOnly => true,
+                     LaneRole::EmergencyShoulder => false,
+                 };
+-                if !allowed {
++                let out_corr = &net.corridors[j.leg_mouths[mi_out].corridor_idx];
++                let permitted_by_survey = permitted(&j_restrictions, in_corr, out_corr);
++                let legal = allowed && permitted_by_survey;
++                // An empty slot among turn arrows is ambiguous. A verified route
++                // can use just that connector. No override of a posted ban or
++                // authority to move through an unverified signal phase.
++                let service = if !allowed && permitted_by_survey && !cl.signalized {
++                    source.service_turns.iter().find_map(|t| {
++                        observed::service_curve(t, j.cluster_id, j.center, movement,
++                            (lane_in, in_corr, p_in, d_in), (lane_out, out_corr, p_out, d_out))
++                            .map(|points| (t, points))
++                    })
++                } else { None };
++                if !allowed && service.is_none() {
+                     continue;
+                 }
+-
+-                // Evaluate surveyed/OSM turn restrictions (`only` vs `no_*`).
+-                let out_corr = &net.corridors[j.leg_mouths[mi_out].corridor_idx];
+-                let mut legal = true;
+-                for tr in &j_restrictions {
+-                    if in_corr.source_way_ids.iter().any(|w| w == &tr.from_way) {
+-                        let matches_to = out_corr.source_way_ids.iter().any(|w| w == &tr.to_way);
+-                        if (tr.only && !matches_to) || (!tr.only && matches_to) {
+-                            legal = false;
+-                            break;
+-                        }
+-                    }
+-                }
+-
+-                // Quadratic Bezier arc through junction center/control point.
+-                let ctrl = j.center;
+-                let mut pts_3d = Vec::with_capacity(9);
+-                for step in 0..=8 {
+-                    let t = step as f64 / 8.0;
+-                    let omt = 1.0 - t;
+-                    let x = omt * omt * p_in[0] + 2.0 * omt * t * ctrl[0] + t * t * p_out[0];
+-                    let z = omt * omt * p_in[1] + 2.0 * omt * t * ctrl[1] + t * t * p_out[1];
+-                    pts_3d.push([x, 0.0, z]);
+-                }
++                let arc_id = stable_id("arc", &format!("{}:{}:{}", j.cluster_id, lane_in.id, lane_out.id));
++                let pts_3d = if let Some((turn, points)) = service {
++                    service_movements.push(ServiceMovement::from_turn(arc_id, turn));
++                    points
++                } else if lane_in.kind == StripKind::BikeOnly && movement == TurnMovement::Through
++                    && track.as_ref().is_some_and(|span| crate::junction::track::joins(span, p_in, p_out))
++                {
++                    // Respect the lane centres at each mouth instead of bending the
++                    // bicycle movement toward the motor junction's central control point.
++                    (0..=8).map(|i| {
++                        let p = add(p_in, scale(sub(p_out, p_in), i as f64 / 8.));
++                        [p[0], 0., p[1]]
++                    }).collect()
++                } else {
++                    // Quadratic Bezier arc through junction center/control point.
++                    let ctrl = j.center;
++                    let mut pts_3d = Vec::with_capacity(9);
++                    for step in 0..=8 {
++                        let t = step as f64 / 8.0;
++                        let omt = 1.0 - t;
++                        let x = omt * omt * p_in[0] + 2.0 * omt * t * ctrl[0] + t * t * p_out[0];
++                        let z = omt * omt * p_in[1] + 2.0 * omt * t * ctrl[1] + t * t * p_out[1];
++                        pts_3d.push([x, 0.0, z]);
++                    }
++                    pts_3d
++                };
+
+                 // Determine which crosswalks and crossbikes this turning arc crosses (must yield!).
+                 let mut yields_to = Vec::new();
+@@ -2375,7 +3421,6 @@
+                 let protected_arrow_only = cl.signalized
+                     && lane_in.kind == StripKind::TurnOnly
+                     && movement == opposing_turn;
+-                let arc_id = stable_id("arc", &format!("{}:{}:{}", j.cluster_id, lane_in.id, lane_out.id));
+                 turn_arcs.push(TurnArc {
+                     id: arc_id,
+                     junction_id: j.cluster_id,
+@@ -2392,35 +3437,11 @@
+             }
+         }
+
++        continuity::rank_absorbed_throughs(net, source, cl, &corridor_lanes, &lanes, &mut turn_arcs, first_arc_idx);
+         // Detect pairwise geometric turn conflicts inside this junction.
+         let j_arcs = &turn_arcs[first_arc_idx..];
+-        for a in 0..j_arcs.len() {
+-            for b in (a + 1)..j_arcs.len() {
+-                if j_arcs[a].from_lane_id == j_arcs[b].from_lane_id {
+-                    continue;
+-                }
+-                let pa = &j_arcs[a].points_3d;
+-                let pb = &j_arcs[b].points_3d;
+-                'seg_check: for wa in pa.windows(2) {
+-                    for wb in pb.windows(2) {
+-                        if let Some((pt, _, _)) = intersect_segments(
+-                            [wa[0][0], wa[0][2]],
+-                            [wa[1][0], wa[1][2]],
+-                            [wb[0][0], wb[0][2]],
+-                            [wb[1][0], wb[1][2]],
+-                            0.01,
+-                        ) {
+-                            conflicts.push(TurnConflict {
+-                                arc_a: j_arcs[a].id,
+-                                arc_b: j_arcs[b].id,
+-                                point_xz: pt,
+-                            });
+-                            break 'seg_check;
+-                        }
+-                    }
+-                }
+-            }
+-        }
++        let first_conflict = conflicts.len();
++        add_turn_conflicts(j_arcs, &mut conflicts);
+
+         // Synchronized Vehicle + Pedestrian Signal Plan for every signalized junction!
+         if cl.signalized && !j_arcs.is_empty() {
+@@ -2446,6 +3467,7 @@
+             for axis in 0..2 {
+                 let axis_arcs: Vec<&TurnArc> = j_arcs
+                     .iter()
++                    .filter(|arc| arc.legal)
+                     .filter(|arc| {
+                         let p0 = arc.points_3d[0];
+                         let p1 = arc.points_3d[1];
+@@ -2453,7 +3475,14 @@
+                         (if is_axis_0(d) { 0 } else { 1 }) == axis
+                     })
+                     .collect();
+-                if axis_arcs.is_empty() {
++                // A one-way street or a transit entrance can have a marked
++                // crossing but no vehicle movement on its parallel axis.
++                // Serve it as a pedestrian-only phase with vehicles held.
++                let has_walk = j_cw_indices.iter().any(|&i| {
++                    let cw = &crosswalks[i];
++                    cw.signalized && (if is_axis_0(sub(cw.center_line[1], cw.center_line[0])) {0} else {1}) == axis
++                });
++                if axis_arcs.is_empty() && !has_walk {
+                     continue;
+                 }
+
+@@ -2542,6 +3571,24 @@
+                 phase_id += 1;
+             }
+
++            if !phases.is_empty() && conflicts.len() > first_conflict {
++                use crate::ingest::SourceOneway;
++                let inward: Vec<_> = j.leg_mouths.iter().enumerate().filter_map(|(arm, mouth)| {
++                    let corridor = &net.corridors[mouth.corridor_idx];
++                    if corridor.oneway == SourceOneway::Both
++                        || mouth.at_start == (corridor.oneway == SourceOneway::Forward) {
++                        return None;
++                    }
++                    let ids = incoming.iter().filter(|(mi,li,_,_)|
++                        *mi == arm && lanes[*li].kind.is_drivable_motor_lane())
++                        .map(|(_,li,_,_)| lanes[*li].id).collect::<Vec<_>>();
++                    let arcs = j_arcs.iter().filter(|a| a.legal && ids.contains(&a.from_lane_id))
++                        .map(|a| a.id).collect::<std::collections::HashSet<_>>();
++                    (!arcs.is_empty()).then_some(signal_split::Inward {out: mouth.out_dir, arcs})
++                }).collect();
++                signal_split::separate(&mut phases, &inward, &conflicts[first_conflict..],
++                    ped_lpi_s + ped_walk_s * 2.0 + ped_buf_s);
++            }
+             let cycle_s: f64 = phases.iter().map(|p| p.green_s + p.yellow_s + p.all_red_s).sum();
+             for p in &mut phases {
+                 for h in &mut p.ped_heads {
+@@ -2771,25 +3818,57 @@
+                     });
+                 }
+             }
+-            // Ped countdown heads for signalized crosswalks.
++            // Ped countdown heads for signalized crosswalks: seat the pole behind the kerb
++            // on the sidewalk furniture zone and laterally outside the crosswalk / ADA curb
++            // ramp clear width (away from the junction center), never inside the ramp throat.
+             for &cwi in &j_cw_indices {
+                 let cw = &crosswalks[cwi];
+                 let d_cw = normalize(sub(cw.center_line[1], cw.center_line[0]));
+                 let p0 = cw.center_line[0];
+-                signal_heads.push(SignalHeadSpec {
++                let cw_mid = [
++                    0.5 * (cw.center_line[0][0] + cw.center_line[1][0]),
++                    0.5 * (cw.center_line[0][1] + cw.center_line[1][1]),
++                ];
++                let mut lat = right_normal(d_cw);
++                let out_from_j = sub(cw_mid, j.center);
++                if lat[0] * out_from_j[0] + lat[1] * out_from_j[1] < 0.0 {
++                    lat = [-lat[0], -lat[1]];
++                }
++                let setback_m = sig_lat.clamp(0.45, 0.85);
++                let lat_off_m = cw.width_m * 0.5 + 0.55;
++                let pole_2d = add(
++                    p0,
++                    add(scale(d_cw, -setback_m), scale(lat, lat_off_m)),
++                );
++                let near = SignalHeadSpec {
+                     id: stable_id("sighead-ped", &cw.id.to_string()),
+                     junction_id: j.cluster_id,
+                     kind: SignalHeadKind::PedCountdown,
+                     placement: sig_placement,
+-                    pole_pos_3d: [p0[0], 0.0, p0[1]],
+-                    head_pos_3d: [p0[0], sig_side.min_above_sidewalk_m, p0[1]],
++                    pole_pos_3d: [pole_2d[0], 0.0, pole_2d[1]],
++                    head_pos_3d: [pole_2d[0], sig_side.min_above_sidewalk_m, pole_2d[1]],
+                     face_yaw_rad: d_cw[0].atan2(d_cw[1]),
+                     arm_length_m: 0.0,
+                     lens_order: [0, 1, 2],
+                     lane_ids: Vec::new(),
+                     phase_ids: Vec::new(),
+                     level_id: j.level_id,
+-                });
++                };
++                if cw.signalized {
++                    // A countdown on the departure corner cannot be seen
++                    // by a person crossing away from it. Both heads face
++                    // into the same band and use one pedestrian phase.
++                    let far = add(cw.center_line[1],
++                        add(scale(d_cw, setback_m), scale(lat, lat_off_m)));
++                    opposite_walk_heads.push(SignalHeadSpec {
++                        id: stable_id("sighead-ped-far", &cw.id.to_string()),
++                        pole_pos_3d: [far[0], 0., far[1]],
++                        head_pos_3d: [far[0], sig_side.min_above_sidewalk_m, far[1]],
++                        face_yaw_rad: (-d_cw[0]).atan2(-d_cw[1]),
++                        ..near.clone()
++                    });
++                }
++                signal_heads.push(near);
+             }
+             // Tokyo / Japan MLIT scramble diagonal crosswalk markings at 4+-leg signalized intersections
+             // when high-volume wide sidewalks or scramble naming is present.
+@@ -3284,6 +4363,17 @@
+                 }
+             }
+         }
++        for &(mi, li, _, _) in &incoming {
++            let road = &net.corridors[j.leg_mouths[mi].corridor_idx];
++            if source.bicycle_stops.iter().any(|stop| {
++                observed::bike_stop(stop, j.cluster_id, j.center, &lanes[li], road)
++            }) {
++                lanes[li].approach_control = ApproachControl::Stop {
++                    all_way: false,
++                    stop_offset_m: stop_bar_setback,
++                };
++            }
++        }
+     }
+
+     // 4b. Cross-Level `TurnArc`s across EVERY `LevelSeam` (`net.level_seams`)!
+@@ -3306,7 +4396,7 @@
+                 };
+                 for &li in l_list {
+                     let l = &lanes[li];
+-                    if l.centerline_3d.len() < 2 {
++                    if l.direction == 0 || l.centerline_3d.len() < 2 {
+                         continue;
+                     }
+                     let arrives = (leg.at_start && l.direction < 0) || (!leg.at_start && l.direction > 0);
+@@ -3768,7 +4858,13 @@
+                     };
+                 }
+                 let arr_dir = scale(tan, lanes[li].direction as f64);
+-                let stop_c = sub(q_pt, scale(arr_dir, setback));
++                // Project crossing onto THIS lane's actual lateral centerline (never stacking all
++                // lanes' stop bars & RXR crossbucks on top of the corridor centerline!).
++                let lane_pts_2d: Vec<P2> = lanes[li].centerline_3d.iter().map(|p| [p[0], p[2]]).collect();
++                let lane_q = project_point_to_polyline(rc.pos, &lane_pts_2d)
++                    .map(|(_, _, _, q)| q)
++                    .unwrap_or(q_pt);
++                let stop_c = sub(lane_q, scale(arr_dir, setback));
+                 let lat_n = right_normal(arr_dir);
+                 let hw_l = lanes[li].width_m * 0.45;
+                 // 15 ft RailStopBar upstream of nearest rail.
+@@ -4060,6 +5156,247 @@
+                 .push((j.polygon.clone(), bb));
+         }
+     }
++    // Final strict pole/sign sidewalk furniture-zone containment pass:
++    // Every ground-level post-mounted signal pole and roadside sign MUST stand strictly inside a
++    // ground `Sidewalk` or `Verge` polygon, >= 0.48 m behind every road/junction kerb edge, and
++    // >= 1.55 m clear of every ground crosswalk & ADA curb ramp mouth (never in roadways/gutters!).
++    {
++        let ground_roads = road_polys_by_level.get(&0);
++        let walk_blocks: Vec<(&[P2], Option<&[P2]>, (P2, P2))> = blocks
++            .blocks
++            .iter()
++            .filter(|b| b.kerb_loop.len() >= 3)
++            .map(|b| {
++                (
++                    b.kerb_loop.as_slice(),
++                    b.sidewalk_inner_loop
++                        .as_deref()
++                        .filter(|r| r.len() >= 3),
++                    crate::geom2d::bbox(&b.kerb_loop),
++                )
++            })
++            .collect();
++        let ext_walks: Vec<(&[P2], &[Vec<P2>], (P2, P2))> = blocks
++            .exterior_strips
++            .iter()
++            .filter(|e| e.polygon.len() >= 3)
++            .map(|e| (e.polygon.as_slice(), e.holes.as_slice(), crate::geom2d::bbox(&e.polygon)))
++            .collect();
++        let cw_zones: Vec<(&[P2], [P2; 2], (P2, P2))> = ped_graph
++            .crosswalks
++            .iter()
++            .filter(|cw| cw.level_id == 0 && cw.polygon_2d.len() >= 3)
++            .map(|cw| (cw.polygon_2d.as_slice(), cw.center_line, crate::geom2d::bbox(&cw.polygon_2d)))
++            .collect();
++        let ramp_zones: Vec<(&[P2], P2, (P2, P2))> = ped_graph
++            .curb_ramps
++            .iter()
++            .filter(|r| r.level_id == 0 && r.polygon.len() >= 3)
++            .map(|r| (r.polygon.as_slice(), r.kerb_point, crate::geom2d::bbox(&r.polygon)))
++            .collect();
++
++        let is_valid_pole_pt = |p: P2, min_kerb: f64, min_cw: f64| -> bool {
++            let pbb = (p, p);
++            let on_walk = walk_blocks.iter().any(|&(kl, inner, bb)| {
++                crate::geom2d::bboxes_overlap(pbb, bb, 0.05)
++                    && crate::geom2d::point_in_polygon(p, kl)
++                    && !inner.is_some_and(|in_r| crate::geom2d::point_in_polygon(p, in_r))
++            }) || ext_walks.iter().any(|&(ep, holes, bb)| {
++                crate::geom2d::bboxes_overlap(pbb, bb, 0.05)
++                    && crate::geom2d::point_in_polygon(p, ep)
++                    && !holes
++                        .iter()
++                        .any(|h| h.len() >= 3 && crate::geom2d::point_in_polygon(p, h))
++            });
++            if !on_walk {
++                return false;
++            }
++            if let Some(roads) = ground_roads {
++                for (rpoly, rbb) in roads {
++                    if !crate::geom2d::bboxes_overlap(pbb, *rbb, min_kerb + 0.1) {
++                        continue;
++                    }
++                    if crate::geom2d::point_in_polygon(p, rpoly)
++                        || crate::geom2d::distance_to_ring_boundary(p, rpoly) < min_kerb
++                    {
++                        return false;
++                    }
++                }
++            }
++            for &(cwpoly, cl, cwbb) in &cw_zones {
++                if !crate::geom2d::bboxes_overlap(pbb, cwbb, min_cw + 0.2) {
++                    continue;
++                }
++                if crate::geom2d::point_in_polygon(p, cwpoly)
++                    || crate::geom2d::distance_to_ring_boundary(p, cwpoly) < min_cw
++                    || dist(p, cl[0]) < min_cw
++                    || dist(p, cl[1]) < min_cw
++                {
++                    return false;
++                }
++            }
++            for &(rpoly, kpt, rbb) in &ramp_zones {
++                if !crate::geom2d::bboxes_overlap(pbb, rbb, min_cw + 0.2) {
++                    continue;
++                }
++                if crate::geom2d::point_in_polygon(p, rpoly)
++                    || crate::geom2d::distance_to_ring_boundary(p, rpoly) < (min_cw * 0.85)
++                    || dist(p, kpt) < min_cw
++                {
++                    return false;
++                }
++            }
++            true
++        };
++
++        let snap_pole = |raw: P2, min_kerb: f64, min_cw: f64| -> Option<P2> {
++            if is_valid_pole_pt(raw, min_kerb, min_cw) {
++                return Some(raw);
++            }
++            for &rad in &[0.45_f64, 0.85, 1.35, 1.9, 2.5, 3.2, 4.2, 5.5] {
++                for k in 0..16 {
++                    let ang = (k as f64) * std::f64::consts::TAU / 16.0;
++                    let cand = [raw[0] + rad * ang.cos(), raw[1] + rad * ang.sin()];
++                    if is_valid_pole_pt(cand, min_kerb, min_cw) {
++                        return Some(cand);
++                    }
++                }
++            }
++            None
++        };
++
++        signal_heads.append(&mut opposite_walk_heads);
++        let mut clean_signals: Vec<SignalHeadSpec> = Vec::with_capacity(signal_heads.len());
++        let mut recovered_signals = Vec::new();
++        for mut sh in signal_heads {
++            if sh.level_id != 0 || matches!(sh.kind, SignalHeadKind::RampMeter2) {
++                clean_signals.push(sh);
++                continue;
++            }
++            let raw = [sh.pole_pos_3d[0], sh.pole_pos_3d[2]];
++            let mut recovered = false;
++            let seat = snap_pole(raw, 0.48, 1.55).or_else(|| {
++                if sh.placement == SignalPlacementStyle::FarSideMastArm
++                    && sh.arm_length_m > 0.8 && !sh.phase_ids.is_empty()
++                {
++                    // A narrow approach can feed a much wider street. Its own half-width
++                    // then puts the far-side mast in the road, outside all snap radii.
++                    // Follow only the unambiguous through continuation to its curb.
++                    let junction = jlayout.junctions.iter().find(|j| j.cluster_id == sh.junction_id)?;
++                    let arm = |lane_id| {
++                        let lane = lanes.iter().find(|l| l.id == lane_id)?;
++                        junction.leg_mouths.iter().find(|m| {
++                            net.corridors[m.corridor_idx].id == lane.corridor_id
++                        })
++                    };
++                    let incoming = arm(*sh.lane_ids.first()?)?;
++                    let mut through = turn_arcs.iter().filter(|a| {
++                        a.junction_id == sh.junction_id && a.legal
++                            && a.movement == TurnMovement::Through
++                            && sh.lane_ids.contains(&a.from_lane_id)
++                    });
++                    let outgoing = arm(through.next()?.to_lane_id)?;
++                    if through.any(|a| arm(a.to_lane_id).map(|m| m.corridor_idx)
++                        != Some(outgoing.corridor_idx))
++                    {
++                        return None;
++                    }
++                    let arr = scale(incoming.out_dir, -1.0);
++                    let alignment = dot(arr, outgoing.out_dir);
++                    let old_width = dist(incoming.left_pt, incoming.right_pt);
++                    let new_width = dist(outgoing.left_pt, outgoing.right_pt);
++                    if alignment < 0.98 || new_width <= old_width {
++                        return None;
++                    }
++                    let curb = if side.sign() > 0.0 { outgoing.right_pt } else { outgoing.left_pt };
++                    let along = dot(sub(raw, curb), arr) / alignment;
++                    if along < 0.0 {
++                        return None;
++                    }
++                    let lateral = scale(right_normal(arr), side.sign());
++                    let target = add(add(curb, scale(outgoing.out_dir, along)), scale(lateral, sig_lat));
++                    let seat = snap_pole(target, 0.48, 1.55)?;
++                    if dot(sub(seat, junction.center), arr) <= 0.0
++                        || dot(sub(seat, junction.center), lateral) <= 0.0
++                    {
++                        return None;
++                    }
++                    let span = |width: f64| (0.7 * width).clamp(3.0, 9.0);
++                    sh.arm_length_m *= span(new_width) / span(old_width);
++                    let head = add(seat, scale(lateral, -sh.arm_length_m));
++                    sh.head_pos_3d[0] = head[0];
++                    sh.head_pos_3d[2] = head[1];
++                    recovered = true;
++                    return Some(seat);
++                }
++                if sh.kind != SignalHeadKind::PedCountdown {return None;}
++                // A small refuge may land between the coarse search rays.
++                // Search its own end of the crossing, away from the ramp.
++                let cw = ped_graph.crosswalks.iter().find(|c|pedestrian_display(sh.id, c.id))?;
++                let near = stable_id("sighead-ped",&cw.id.to_string()) == sh.id;
++                let a = cw.center_line[usize::from(!near)];
++                let b = cw.center_line[usize::from(near)];
++                let mut best = None;
++                let mut error = f64::INFINITY;
++                for r in 8..=24 {
++                    for k in 0..48 {
++                        let angle = std::f64::consts::TAU * k as f64 / 48.;
++                        let p = add(a,scale([angle.cos(),angle.sin()],r as f64*0.2));
++                        let d = dist(raw,p);
++                        if d < error && dist(a,p) < dist(b,p) && is_valid_pole_pt(p,0.48,1.55) {
++                            best = Some(p);
++                            error = d;
++                        }
++                    }
++                }
++                best
++            });
++            if let Some(snapped) = seat {
++                let dx = snapped[0] - raw[0];
++                let dz = snapped[1] - raw[1];
++                sh.pole_pos_3d[0] = snapped[0];
++                sh.pole_pos_3d[2] = snapped[1];
++                if sh.arm_length_m <= 0.1 {
++                    sh.head_pos_3d[0] += dx;
++                    sh.head_pos_3d[2] += dz;
++                }
++                if recovered {
++                    recovered_signals.push(sh);
++                } else {
++                    clean_signals.push(sh);
++                }
++            }
++        }
++        // Keep the original slot numbers used by the visual prop registry.
++        clean_signals.extend(recovered_signals);
++        signal_heads = clean_signals;
++
++        let mut clean_signs: Vec<SignSpec> = Vec::with_capacity(signs.len());
++        for mut s in signs {
++            if s.level_id != 0
++                || matches!(
++                    s.mount,
++                    SignMountKind::OverheadGantry
++                        | SignMountKind::MastArmMounted
++                        | SignMountKind::StallHeadPost
++                        | SignMountKind::MedianNosePost
++                )
++                || matches!(s.kind, SignKind::FreewayEntrance | SignKind::Merge { .. })
++            {
++                clean_signs.push(s);
++                continue;
++            }
++            let raw = [s.pos_3d[0], s.pos_3d[2]];
++            if let Some(snapped) = snap_pole(raw, 0.42, 1.35) {
++                s.pos_3d[0] = snapped[0];
++                s.pos_3d[2] = snapped[1];
++                clean_signs.push(s);
++            }
++        }
++        signs = clean_signs;
++    }
++
++    let joined = connect_stripes(&mut markings, &bike_borders);
+     let mut clipped_markings: Vec<MarkingSpec> = Vec::with_capacity(markings.len());
+     for m in markings {
+         if matches!(
+@@ -4092,12 +5429,27 @@
+         if search_polys.is_empty() {
+             continue;
+         }
++        if let Some(cell) = transit_letter::PaintCell::from_spec(&m) {
++            if cell.supported(&search_polys) {
++                clipped_markings.push(m);
++            }
++            continue;
++        }
+         let margin = if m.kind == MarkingKind::ParkingStallTick {
+             0.0
+         } else {
+             (m.width_m * 0.5).max(0.02)
+         };
+-        let sub_polylines = crate::geom2d::clip_polyline_to_polygons(&m.points, &search_polys, margin);
++        // At same-level through joints only the outside and holes of the
++        // combined roadway are paint boundaries. Insetting every tile and
++        // junction independently punches a paint-width hole in each join.
++        let from_chain = joined.contains(&m.id);
++        let sub_polylines = if from_chain && search_polys.len() > 1 {
++            let regions=crate::geom2d::poly_union(&search_polys.iter().map(|p|p.to_vec()).collect::<Vec<_>>());
++            crate::geom2d::clip_polyline_to_regions(&m.points, &regions, margin)
++        } else {
++            crate::geom2d::clip_polyline_to_polygons(&m.points, &search_polys, margin)
++        };
+         for (si, pts) in sub_polylines.into_iter().enumerate() {
+             if pts.len() < 2 || crate::geom2d::polyline_length(&pts) < 0.10 {
+                 continue;
+@@ -4107,6 +5459,9 @@
+             } else {
+                 stable_id("mark-clip", &format!("{}:{si}", m.id))
+             };
++            let pts = if from_chain && m.kind==MarkingKind::BikeLaneLine {
++                sample_border(&pts,m.width_m)
++            } else { pts };
+             clipped_markings.push(MarkingSpec {
+                 id,
+                 kind: m.kind,
+@@ -4120,12 +5475,15 @@
+     }
+     let markings = clipped_markings;
+
++    turn_fit::classify_reversals(net, &lanes, &mut turn_arcs);
++
+     Ok(StreetContract {
+         driving_side: side,
+         rulebook_id: rb.id().to_string(),
+         traffic_graph: TrafficGraph {
+             lanes,
+             turn_arcs,
++            service_movements,
+             tapers,
+             merges,
+             conflicts,
+@@ -4189,19 +5547,27 @@
+         terrain.sample_street_datum(xz[0], xz[1]) + heights.road_lift_m
+     };
+
+-    // Smoothly weld cross-level `TurnArc` heights from `from_lane` end to `to_lane` start.
++    // A straight joint can have no junction polygon. Interpolate these arcs
++    // between their lane grades, just as for level seams. Keep the sampled
++    // junction surface for ordinary turns, with exact endpoint heights.
++    let surface_joints: HashSet<_> = jlayout.junctions.iter().map(|j| j.cluster_id).collect();
+     for arc in &mut contract.traffic_graph.turn_arcs {
+         if let (Some(&(l_a, _, y_end_a)), Some(&(l_b, y_start_b, _))) = (
+             lane_endpoints.get(&arc.from_lane_id),
+             lane_endpoints.get(&arc.to_lane_id),
+         ) {
+-            if l_a != l_b && arc.points_3d.len() >= 2 {
++            if arc.points_3d.len() < 2 {
++                continue;
++            }
++            if l_a != l_b || !surface_joints.contains(&arc.junction_id) {
+                 let n = arc.points_3d.len() - 1;
+                 for (i, pt) in arc.points_3d.iter_mut().enumerate() {
+                     let t = i as f64 / n as f64;
+                     pt[1] = y_end_a + (y_start_b - y_end_a) * t;
+                 }
+             }
++            arc.points_3d[0][1] = y_end_a;
++            arc.points_3d.last_mut().unwrap()[1] = y_start_b;
+         }
+     }
+
+@@ -4312,3 +5678,9 @@
+         }
+     }
+ }
++
++/// Stable links survive a support being relocated onto the adjacent sidewalk.
++pub fn pedestrian_display(head: u64, crossing: u64) -> bool {
++    let key = crossing.to_string();
++    head == stable_id("sighead-ped", &key) || head == stable_id("sighead-ped-far", &key)
++}

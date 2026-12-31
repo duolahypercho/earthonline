@@ -1,0 +1,35 @@
+--- a/native/eo-streetscape/src/paving_material.rs
++++ b/native/eo-streetscape/src/paving_material.rs
+@@ -526,15 +526,12 @@
+     Some((paving, curb))
+ }
+
+-/// Optional regional median-island paving override for historic granite-sett boulevard medians
+-/// (e.g. San Francisco's Embarcadero palm medians: grey granite cobblestone setts + granite curbs).
++/// Optional regional median-island paving override.
++/// Strictly data-driven (zero city or street names in builder code).
+ pub fn median_paving_override(
+-    street_name: &str,
+-    rulebook_id: &str,
++    _street_name: &str,
++    _rulebook_id: &str,
+ ) -> Option<(PavingMaterial, CurbMaterial)> {
+-    if rulebook_id == "us-ca-sf" && street_name.trim().eq_ignore_ascii_case("The Embarcadero") {
+-        return Some((PavingMaterial::GraniteSett, CurbMaterial::GraniteCurb));
+-    }
+     None
+ }
+
+@@ -561,7 +558,11 @@
+         | SurfaceKind::CurbFace
+         | SurfaceKind::CurbTop => resolved.sidewalk,
+         SurfaceKind::Verge | SurfaceKind::Grass => PavingMaterial::Compacted,
+-        SurfaceKind::Marking | SurfaceKind::RetainingWall | SurfaceKind::BikeLane | SurfaceKind::Handrail => {
++        SurfaceKind::Marking
++        | SurfaceKind::RetainingWall
++        | SurfaceKind::BikeLane
++        | SurfaceKind::Handrail
++        | SurfaceKind::Rail => {
+             resolved.carriageway
+         }
+     };

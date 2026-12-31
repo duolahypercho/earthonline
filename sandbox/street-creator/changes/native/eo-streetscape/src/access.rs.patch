@@ -1,0 +1,246 @@
+--- a/native/eo-streetscape/src/access.rs
++++ b/native/eo-streetscape/src/access.rs
+@@ -609,7 +609,26 @@
+                     try_widths.push(cand_w);
+                 }
+             }
+-            let shift_candidates = [0.0, drv_wing, -drv_wing, drv_wing * 2.0, -drv_wing * 2.0];
++            let shift_candidates: &[f64] = if matches!(
++                archetype,
++                DrivewayArchetype::ParkingLotEntry | DrivewayArchetype::CommercialDriveThrough
++            ) {
++                &[
++                    0.0,
++                    drv_wing,
++                    -drv_wing,
++                    drv_wing * 2.0,
++                    -drv_wing * 2.0,
++                    2.0,
++                    -2.0,
++                    3.5,
++                    -3.5,
++                    5.0,
++                    -5.0,
++                ]
++            } else {
++                &[0.0, drv_wing, -drv_wing, drv_wing * 2.0, -drv_wing * 2.0, 1.8, -1.8]
++            };
+
+             for (_tier, ci, side, s_k, _d_k) in candidates {
+                 let tc = &jlayout.trimmed_corridors[ci];
+@@ -621,17 +640,35 @@
+                 let kerb_w = if side > 0 { sec.kerb_width_right_m } else { sec.kerb_width_left_m };
+                 let nominal_walk_total = kerb_w + walk_w;
+
++                let c_net = &net.corridors[ci];
++                let start_at_junc = net.clusters[c_net.start_cluster].legs.len() >= 3;
++                let end_at_junc = net.clusters[c_net.end_cluster].legs.len() >= 3;
+                 for &try_w in &try_widths {
+                     let half_total = try_w * 0.5 + drv_wing;
+-                    if kerb_len < try_w + 2.0 * drv_wing + 0.05 {
++                    let start_clear = if start_at_junc && kerb_len >= try_w + 2.0 * drv_wing + 5.5 {
++                        2.5
++                    } else {
++                        0.0
++                    };
++                    let end_clear = if end_at_junc && kerb_len >= try_w + 2.0 * drv_wing + 5.5 {
++                        2.5
++                    } else {
++                        0.0
++                    };
++                    if kerb_len < try_w + 2.0 * drv_wing + start_clear + end_clear + 0.05 {
+                         continue;
+                     }
+-                    for shift in shift_candidates {
++                    for &shift in shift_candidates {
+                         let s_req = s_k + shift;
+-                        if s_req < drv_wing * 0.5 || s_req > kerb_len - drv_wing * 0.5 {
++                        if s_req < start_clear + drv_wing * 0.5
++                            || s_req > kerb_len - end_clear - drv_wing * 0.5
++                        {
+                             continue;
+                         }
+-                        let s_center = s_req.clamp(half_total, kerb_len - half_total);
++                        let s_center = s_req.clamp(
++                            start_clear + half_total,
++                            kerb_len - end_clear - half_total,
++                        );
+                         let s_throat_lo = s_center - try_w * 0.5;
+                         let s_throat_hi = s_center + try_w * 0.5;
+                         let s_wing_lo = s_throat_lo - drv_wing;
+@@ -648,10 +685,17 @@
+                         }
+
+                         // Measure the real sidewalk depth (from `CityBlock` or `ExteriorWalkStrip`) so
+-                        // the inner ADA clear path (`>= sidewalk_throughway_min`) is exact on every block!
++                        // the inner ADA clear path stays level and walkable on every block.
+                         let host_walk_total_m = actual_sidewalk_depth(kerb_pt, out_n, nominal_walk_total)
+                             .unwrap_or(0.0);
+-                        let max_apron_for_ada = (host_walk_total_m - clear_path_min).max(kerb_w);
++                        let ada_pinch_min = clear_path_min.min(0.914);
++                        let max_apron_for_ada = if host_walk_total_m > clear_path_min + kerb_w + 0.25 {
++                            host_walk_total_m - clear_path_min
++                        } else if host_walk_total_m > ada_pinch_min + kerb_w + 0.20 {
++                            host_walk_total_m - ada_pinch_min
++                        } else {
++                            (host_walk_total_m * 0.45).max(kerb_w)
++                        };
+                         let mut eff_apron_d = drv_apron_d.min(max_apron_for_ada);
+                         if let Some(cap) = max_apron_cap_m {
+                             eff_apron_d = eff_apron_d.min(cap);
+@@ -689,7 +733,7 @@
+                                     if j.level_id != 0 {
+                                         continue;
+                                     }
+-                                    if j.curb_ramps.iter().any(|r| dist(kp, r.kerb_point) < r.width_m * 0.5 + drv_wing) {
++                                    if j.curb_ramps.iter().any(|r| dist(kp, r.kerb_point) < r.width_m + drv_wing + 0.5) {
+                                         blocked = true;
+                                         break;
+                                     }
+@@ -735,15 +779,19 @@
+                                 continue;
+                             }
+                             let inner_depth = dot(sub(inner_pt, kerb_pt), out_n);
+-                            let final_inner = if inner_depth >= host_walk_total_m {
+-                                inner_pt
++                            // Cap private driveway pad depth strictly at <= 4.0 m behind the
++                            // sidewalk back edge so huge lot centroids never extrude 20-80 m
++                            // driveway runways across blocks or through buildings!
++                            let capped_depth = inner_depth.min(host_walk_total_m + 4.0);
++                            let final_inner = if capped_depth >= host_walk_total_m {
++                                add(kerb_pt, scale(out_n, capped_depth))
+                             } else {
+                                 add(kerb_pt, scale(out_n, host_walk_total_m))
+                             };
+                             // Private pad sits strictly behind the sidewalk back edge (`host_walk_total_m`),
+                             // clipped clear of all roads, sidewalks, and parking-lot polygons (zero overlap!).
+-                            let pad_poly = if inner_depth > host_walk_total_m + 0.15 {
+-                                let pad_len = inner_depth - host_walk_total_m;
++                            let pad_poly = if capped_depth > host_walk_total_m + 0.15 {
++                                let pad_len = (capped_depth - host_walk_total_m).min(4.0);
+                                 let pad_mid = add(kerb_pt, scale(out_n, host_walk_total_m + pad_len * 0.5));
+                                 clip_pad_clear(rect_poly(pad_mid, out_n, pad_len * 0.5, try_w * 0.5))
+                             } else {
+@@ -799,7 +847,7 @@
+         if apron_poly.is_empty() {
+             return None;
+         }
+-        let pad_len = (len_m - drv_apron_d).max(0.0);
++        let pad_len = (len_m - drv_apron_d).clamp(0.0, 4.0);
+         let pad_poly = if pad_len > 0.2 {
+             let pad_mid = add(curb_hint, scale(dir, drv_apron_d + pad_len * 0.5));
+             clip_pad_clear(rect_poly(pad_mid, dir, pad_len * 0.5, width_m * 0.5))
+@@ -831,9 +879,35 @@
+         })
+     };
+
++    // The mapped end of an aisle may already lie on a drivable service
++    // road. Projecting that point to the next parallel public street cuts a
++    // second, disconnected entrance through any building between them.
++    // Compare against trimmed pavement, so a cul-de-sac set back from the
++    // lot or a road passing over the site still needs a real approach.
++    let existing_approach = |point: P2| {
++        jlayout.trimmed_corridors.iter().enumerate().any(|(i, road)| {
++            let c = &net.corridors[i];
++            c.highway == "service" && c.level_kind == crate::network::LevelKind::Ground
++                && road.level_id == 0 && road.centerline.len() >= 2
++                && sections[i].strips.iter().any(|s| s.kind.is_drivable_motor_lane())
++                && [road.centerline[0], *road.centerline.last().unwrap()].iter()
++                    .any(|&p| dist(p, point) <= 0.05)
++        })
++    };
++    let aisle_end = |lot: &crate::ingest::SourceLot, point: P2| {
++        lot.aisles.iter().any(|line| {
++            line.len() >= 2 && [line[0], *line.last().unwrap()].iter()
++                .any(|&p| dist(p, point) <= 0.05)
++        })
++    };
++
+     // 1. S5 Driveways (explicit source driveways: residential garages, double garages, drive-throughs).
+     for d in &source.driveways {
+         let archetype = classify_source_driveway(&d.id, d.width_m, res_total_max, two_way_max);
++        if archetype == DrivewayArchetype::ParkingLotEntry && existing_approach(d.curb_point)
++            && source.lots.iter().any(|lot| aisle_end(lot, d.curb_point)) {
++            continue;
++        }
+         let min_cut_w = clear_path_min.min(res_cut_max);
+         let w = match d.width_m {
+             Some(explicit) if explicit.is_finite() && explicit > 0.1 => {
+@@ -1050,7 +1124,8 @@
+             .iter()
+             .find(|d| dist(d.curb_point, lot.entry_point) < two_way_max || dist(d.inner_point, lot.entry_point) < two_way_max)
+             .map(|d| d.id);
+-        if entry_driveway_id.is_none() {
++        if entry_driveway_id.is_none() && !(aisle_end(lot, lot.entry_point)
++            && existing_approach(lot.entry_point)) {
+             let mut nearest_curb: Option<(usize, P2, f64)> = None;
+             for (ci, (tc, sec)) in jlayout.trimmed_corridors.iter().zip(sections.iter()).enumerate() {
+                 if tc.level_id != 0 || tc.centerline.len() < 2 {
+@@ -1090,6 +1165,67 @@
+                 ) {
+                     out.driveways.push(spec);
+                     entry_driveway_id = Some(did);
++                }
++            }
++            // Fallback when the first mapped mouth sits on a corner ramp or an unmouthed lot's
++            // default `entry_point` faces away from the street: try each lot-perimeter edge
++            // midpoint sorted by nearest curbed ground street so street-facing lots always carve
++            // a real depressed curb cut across the sidewalk!
++            if entry_driveway_id.is_none() && poly.len() >= 3 {
++                let mut edge_cands: Vec<(f64, P2, P2)> = Vec::new();
++                for ei in 0..poly.len() {
++                    let a = poly[ei];
++                    let b = poly[(ei + 1) % poly.len()];
++                    if dist(a, b) < 2.2 {
++                        continue;
++                    }
++                    let emid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
++                    let mut best_k: Option<(P2, f64)> = None;
++                    for (tc, (c, sec)) in jlayout
++                        .trimmed_corridors
++                        .iter()
++                        .zip(net.corridors.iter().zip(sections.iter()))
++                    {
++                        if tc.level_id != 0 || !sec.has_kerb || c.highway == "service" || tc.centerline.len() < 2 {
++                            continue;
++                        }
++                        let Some((_, u_in, _, _)) = project_point_to_polyline(center, &tc.centerline) else {
++                            continue;
++                        };
++                        let kerb_edge = if u_in >= 0.0 { &tc.right_kerb_edge } else { &tc.left_kerb_edge };
++                        if kerb_edge.len() >= 2 {
++                            if let Some((_, _, d_k, k_pt)) = project_point_to_polyline(emid, kerb_edge) {
++                                if d_k <= 22.0 && best_k.is_none_or(|bk| d_k < bk.1) {
++                                    best_k = Some((k_pt, d_k));
++                                }
++                            }
++                        }
++                    }
++                    if let Some((k_pt, d_k)) = best_k {
++                        edge_cands.push((d_k, k_pt, emid));
++                    }
++                }
++                edge_cands.sort_by(|a, b| a.0.total_cmp(&b.0));
++                for (ci_cand, (_, kerb_hint, edge_pt)) in edge_cands.into_iter().take(6).enumerate() {
++                    let did = stable_id("lotentry", &format!("{}:edge:{ci_cand}", lot.id));
++                    let inner_t = [
++                        edge_pt[0] * 0.55 + center[0] * 0.45,
++                        edge_pt[1] * 0.55 + center[1] * 0.45,
++                    ];
++                    if let Some(spec) = make_driveway_spec(
++                        did,
++                        format!("entry:{}:edge:{ci_cand}", lot.id),
++                        DrivewayArchetype::ParkingLotEntry,
++                        kerb_hint,
++                        inner_t,
++                        two_way_max,
++                        None,
++                        None,
++                    ) {
++                        out.driveways.push(spec);
++                        entry_driveway_id = Some(did);
++                        break;
++                    }
+                 }
+             }
+         }

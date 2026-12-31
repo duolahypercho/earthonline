@@ -1,0 +1,12 @@
+--- a/native/eo-streetscape/src/structures_handoff.rs
++++ b/native/eo-streetscape/src/structures_handoff.rs
+@@ -121,6 +121,9 @@
+     for (c, sec) in net.corridors.iter().zip(sections) {
+         let regime = match c.level_kind {
+             LevelKind::Ground => StructureRegime::Ground,
++            // A link class describes the turn, not a change in level. Keep
++            // at-grade slip lanes on the ground even when they climb a hill.
++            LevelKind::Ramp if c.level_id == 0 && c.end_levels == [0, 0] => StructureRegime::Ground,
+             LevelKind::BridgeDeck | LevelKind::Ramp => StructureRegime::Deck,
+             LevelKind::TunnelBore => StructureRegime::Tunnel,
+             LevelKind::CutAndCover => StructureRegime::CutAndCover,
