@@ -12768,7 +12768,7 @@
     ],
     "owner": "eo-render",
     "decision": "conditional",
-    "condition": "Both --stable-edges and --edge-coverage are enabled.",
+    "condition": "Enable --edge-coverage with --stable-edges. Disabling stable edges turns off edge coverage and motion coverage.",
     "reason": "Retain weak edges while rejecting changed geometry.",
     "test": "native/eo-render/src/temporal_stability.rs#edge_coverage_recovers_faint_shadows_and_rejects_unstable_history"
   },
@@ -12798,7 +12798,7 @@
     ],
     "owner": "eo-render",
     "decision": "conditional",
-    "condition": "--motion-coverage requires stable edges and edge coverage.",
+    "condition": "Enable --motion-coverage with --edge-coverage and --stable-edges. Disabling either prerequisite turns motion coverage off.",
     "reason": "Follow subpixel motion without accumulating stale edges.",
     "test": "native/eo-render/src/temporal_stability.rs#moving_footprint_keeps_energy_and_tracks_jitter_on_gpu"
   },
