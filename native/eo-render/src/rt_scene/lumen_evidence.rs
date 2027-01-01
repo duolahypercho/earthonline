@@ -191,7 +191,13 @@ fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result
 }
 
 fn validate_copy(bytes: &[u8], pages: u32, before: Stamp, after: Stamp) -> Result<[u32; 72]> {
-    ensure!(bytes.len() == COUNTER_BYTES as usize, "Incomplete Lumen readback");
+    ensure!(bytes.len() >= COUNTER_BYTES as usize, "Incomplete Lumen readback");
+    let (bytes, extra) = bytes.split_at(COUNTER_BYTES as usize);
+    if !extra.is_empty() {
+        let start = 116 * 4;
+        crate::gi_contact::evidence::corner::validate(
+            &bytes[start..start + crate::gi_contact::evidence::WORDS * 4], extra)?;
+    }
     let words: [u32; 72] = std::array::from_fn(|i| {
         u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
     });
@@ -274,18 +280,18 @@ impl<'a> Candidate<'a> {
             return Ok(out);
         }
         let scene = self.renderer.view_rt_scene().unwrap();
+        let cache = scene.surface_cache.as_ref().unwrap();
         let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shot Lumen counters"),
-            size: COUNTER_BYTES,
+            size: cache.sample_bytes(),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut enc = ctx.device.create_command_encoder(&Default::default());
-        ensure!(scene.lumen_surface_cache_counters(&mut enc, &buffer, 0),
+        ensure!(cache.copy_sample(&mut enc, &buffer),
             "Lumen counters unavailable for frame {saved}");
         ctx.queue.submit([enc.finish()]);
         let bytes = crate::read_mapped(ctx, &buffer)?;
-        let cache = scene.surface_cache.as_ref().unwrap();
         let words = validate_copy(&bytes, cache.page_count(), self.before.unwrap(), self.after.unwrap())?;
         // The radiance updater reads cards first. The radiosity trace has its
         // own counters, so only the remaining matches belong to the GI gather.
@@ -453,16 +459,22 @@ mod tests {
         }
         let _reset = Reset;
         TEST_OBSERVE.set(true);
-        for (light_field, cards) in [(false, true), (true, true), (true, false)] {
+        for (light_field, cards, radio) in [
+            (false, true, false), (true, true, true), (true, true, false), (true, false, false)
+        ] {
             let features = look::ShaderFeatures {
                 rt_gi: true, radiance_cache: true, light_field, ..look::ShaderFeatures::NONE
             };
             look::with_shader_features(features, || rt_gi::with_lumen_surface_cache(cards, || {
-                rt_gi::with_lumen_radiosity(cards && light_field, || {
+                rt_gi::with_lumen_radiosity(radio, || {
                     radiance_cache::with_lumen_radiance_cache(true, || {
                         let contact = rt_gi::with_process_args(&["--gi-contact","--probe-spatial-filter"], || {
                             rt_gi::with_lumen_screen_probes(true, || rt_gi::with_lumen_probe_visibility(true, || {
-                                rt_gi::lumen_source(false, false)
+                                let source = rt_gi::lumen_source(false, false);
+                                if cards && light_field {
+                                    rt_gi::lumen::scene::assert_corner_layout(&source, radio);
+                                }
+                                source
                             }))
                         });
                         let filter = rt_gi::with_process_args(&["--gi-contact","--probe-spatial-filter"], || {

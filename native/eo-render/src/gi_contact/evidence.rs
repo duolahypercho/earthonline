@@ -3,6 +3,7 @@
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
+pub(crate) mod corner;
 pub(crate) const WORDS: usize = 20;
 
 pub(super) fn instrument(source: &mut String) {
@@ -14,6 +15,7 @@ pub(super) fn instrument(source: &mut String) {
     );
     source.push('\n');
     source.push_str(crate::wgsl!("evidence.wgsl"));
+    corner::instrument(source);
 }
 
 fn counts(data: &[u8]) -> [u32; WORDS] {

@@ -36,12 +36,12 @@ impl Candidate<'_> {
         let cache = scene.surface_cache.as_ref().unwrap();
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Lumen inspector counters"),
-            size: COUNTER_BYTES,
+            size: cache.sample_bytes(),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         ensure!(
-            scene.lumen_surface_cache_counters(enc, &buffer, 0),
+            cache.copy_sample(enc, &buffer),
             "Card capture unavailable"
         );
         let (tx, done) = mpsc::sync_channel(1);

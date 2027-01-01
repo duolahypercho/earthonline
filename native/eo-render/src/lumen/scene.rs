@@ -60,6 +60,8 @@ pub(crate) const BINDING: u32 = 21;
 pub(crate) const MODEL_START: usize = far::START + far::WORDS;
 const _: () = assert!(MODEL_START == 156 && SLOTS == 8192 && crate::rt_scene::STATIC_MODEL_MAX_GEOMS <= 256);
 const _: () = assert!(crate::rt_match::SKIN_SLOTS == 32 && crate::rt_scene::DYN_GEO_WORDS == 4);
+// The optional observer follows zero or one whole visibility bank.
+const _: () = assert!(residency::BYTES % (128 * 4) == 0);
 pub(crate) const COUNTER_BYTES: u64 = ((MODEL_START + 4) * 4) as u64;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
@@ -73,6 +75,27 @@ const HEADER_WORDS: u32 = 4 + SLOTS + MESHES * 12 + PAGES * 9;
 const TEXEL_BYTES: u64 = 64;
 const BYTES: u64 =
     COUNTER_BYTES + (HEADER_WORDS as u64) * 4 + (MESHES * SIDES * RES * RES) as u64 * TEXEL_BYTES;
+
+// Compare the compiled gather interface with the host allocation. It may
+// only address the observed tail after all live texels and lighting history.
+#[cfg(test)]
+pub(crate) fn assert_corner_layout(source: &str, radio: bool) {
+    use wgpu::naga;
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    let (_, atlas) = module.global_variables.iter().find(|(_, var)| {
+        var.binding.is_some_and(|b| b.group == 0 && b.binding == BINDING)
+    }).unwrap();
+    let naga::TypeInner::Struct { members, .. } = &module.types[atlas.ty].inner else {
+        panic!("card atlas must be a storage struct");
+    };
+    let tail = members.last().unwrap();
+    let start = BYTES + if radio { radiosity::EXTRA_BYTES } else { 0 };
+    assert_eq!(u64::from(tail.offset), start);
+    assert!(matches!(module.types[tail.ty].inner, naga::TypeInner::Array {
+        size: naga::ArraySize::Dynamic, stride: 4, ..
+    }));
+}
 
 fn directional_weights(accepted: u32, counters: [u32; 16]) -> serde_json::Value {
     let total = |index| {
@@ -502,6 +525,7 @@ struct Pipelines {
     capture: wgpu::ComputePipeline,
     native_cache: bool,
     visibility: bool,
+    corner_bytes: u64,
     radiosity: Option<radiosity::Pipelines>,
 }
 
@@ -553,6 +577,13 @@ impl SurfaceCache {
             capture,
             native_cache: crate::radiance_cache::native::active(),
             visibility: residency::supported(),
+            corner_bytes: if crate::rt_scene::lumen_evidence::enabled()
+                && crate::gi_contact::requested()
+            {
+                crate::gi_contact::evidence::corner::BYTES
+            } else {
+                0
+            },
             radiosity: radiosity::lumen_radiosity_enabled()
                 .then(|| radiosity::Pipelines::new(d, &pipeline_layout)),
         });
@@ -571,6 +602,7 @@ impl SurfaceCache {
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Lumen card pages"),
             size: BYTES
+                + pipelines.corner_bytes
                 + if pipelines.visibility {
                     residency::BYTES
                 } else {
@@ -793,6 +825,13 @@ impl SurfaceCache {
         }
         if s.observed {
             enc.clear_buffer(&self.buffer, 0, Some(COUNTER_BYTES));
+            if self.pipelines.corner_bytes > 0 {
+                enc.clear_buffer(
+                    &self.buffer,
+                    self.buffer.size() - self.pipelines.corner_bytes,
+                    None,
+                );
+            }
         }
         let multiview = s.multiview.as_mut().is_some_and(|v| v.render(enc, queue));
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -826,6 +865,28 @@ impl SurfaceCache {
         enc.copy_buffer_to_buffer(&self.buffer, 0, out, offset, COUNTER_BYTES);
         true
     }
+
+    pub(crate) fn sample_bytes(&self) -> u64 {
+        COUNTER_BYTES + self.pipelines.corner_bytes
+    }
+
+    pub(crate) fn copy_sample(&self, enc: &mut wgpu::CommandEncoder, out: &wgpu::Buffer) -> bool {
+        if out.size() != self.sample_bytes() || !self.copy_counts(enc, out, 0) {
+            return false;
+        }
+        let extra = self.pipelines.corner_bytes;
+        if extra != 0 {
+            enc.copy_buffer_to_buffer(
+                &self.buffer,
+                self.buffer.size() - extra,
+                out,
+                COUNTER_BYTES,
+                extra,
+            );
+        }
+        true
+    }
+
     pub(crate) fn frames(&self) -> u64 {
         self.state.lock().unwrap().frames
     }
@@ -840,6 +901,15 @@ impl SurfaceCache {
 
     /// Keep the still receipt bounded even when thousands of candidates overflow.
     pub(crate) fn shot_report(&self, bytes: &[u8]) -> Value {
+        if bytes.len() == self.sample_bytes() as usize && self.pipelines.corner_bytes != 0 {
+            let (base, extra) = bytes.split_at(COUNTER_BYTES as usize);
+            let mut out = self.describe(Some(base), false);
+            if out["counters"]["gi_contact"].is_object() {
+                out["counters"]["gi_contact"]["corners"] =
+                    crate::gi_contact::evidence::corner::report(extra);
+            }
+            return out;
+        }
         self.describe(Some(bytes), false)
     }
 
