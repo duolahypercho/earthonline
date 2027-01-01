@@ -143,6 +143,10 @@ impl Box3 {
 
 #[derive(Default)]
 struct Held {
+    // Keep the union across overlapping writes. Neither the last range nor
+    // its box at the last build bounds all previously edited vertices.
+    swept: Option<Box3>,
+    unknown_bounds: bool,
     pending: bool,
     waited: bool,
     refits: u32,
@@ -181,6 +185,8 @@ pub(super) struct Moves {
     /// The position last written of each vertex that a structure holds.
     last: BTreeMap<u32, [f32; 3]>,
     held: BTreeMap<RtKey, Held>,
+    // A missing or arena-wide vertex range is not proof of static ownership.
+    indexed_sources: std::collections::HashSet<RtKey>,
     frame: Counts,
     total: Counts,
 }
@@ -192,6 +198,11 @@ fn ranges(geoms: &[RtGeom]) -> impl Iterator<Item = (u32, u32)> + '_ {
 impl Moves {
     /// An entry was registered. Its structure is built from the buffer as it is.
     pub fn added(&mut self, key: RtKey, geoms: &[RtGeom]) {
+        if !geoms.is_empty() && geoms.iter().all(|g| (1..=LONGEST).contains(&g.vertex_count)
+            && g.base_vertex.checked_add(g.vertex_count).is_some())
+        {
+            self.indexed_sources.insert(key);
+        }
         for (first, end) in ranges(geoms) {
             for page in first / PAGE..=(end - 1) / PAGE {
                 let keys = self.pages.entry(page).or_default();
@@ -203,7 +214,25 @@ impl Moves {
         }
     }
 
+    /// A card may trust this registration only after all position writes
+    /// are represented by the published BLAS. Expose conservative bounds to
+    /// the multiview isolation check, including previously off-card blockers.
+    pub fn card_bounds(&self, key: RtKey, min: Vec3, max: Vec3) -> Result<(Vec3, Vec3), &'static str> {
+        if !self.indexed_sources.contains(&key) {
+            return Err("incomplete static vertex ranges");
+        }
+        if let Some(h) = self.held.get(&key) {
+            if h.pending {
+                return Err("pending static refit");
+            }
+            let b = h.swept.filter(|_| !h.unknown_bounds).ok_or("unknown moved bounds")?;
+            return Ok((min.min(b.0), max.max(b.1)));
+        }
+        Ok((min, max))
+    }
+
     pub fn removed(&mut self, key: RtKey, geoms: &[RtGeom]) {
+        self.indexed_sources.remove(&key);
         self.held.remove(&key);
         for (first, end) in ranges(geoms) {
             for page in first / PAGE..=(end - 1) / PAGE {
@@ -250,8 +279,10 @@ impl Moves {
             return Vec::new();
         }
         let (mut low, mut high, mut change, mut whole) = (u32::MAX, 0, Box3::NONE, Box3::NONE);
+        let mut unknown = false;
         for (i, v) in (first..end).zip(vertices) {
             let now = Vec3::from_array(v.pos);
+            unknown |= !now.is_finite();
             whole.add(now);
             let before = self.last.insert(i, v.pos);
             if before != Some(v.pos) {
@@ -269,6 +300,8 @@ impl Moves {
         for &key in &near {
             let h = self.held.entry(key).or_default();
             h.pending = true;
+            h.unknown_bounds |= unknown;
+            h.swept = Some(h.swept.map_or(change, |b| b.joined(change)));
             h.ranges.entry(first).or_insert((whole, whole)).1 = whole;
         }
         near.into_iter().map(|k| (k, change.0, change.1)).collect()
@@ -364,6 +397,44 @@ impl Moves {
             "since_start": of(self.total),
         })
     }
+}
+
+#[test]
+fn lumen_surface_cache_refit_proof_requires_known_ranges_and_a_complete_build() {
+    let mut moves = Moves::default();
+    let key = RtKey::StaticModel(1);
+    let mut geom = RtGeom {
+        base_vertex: 0, vertex_count: LONGEST + 1, first_index: 0,
+        index_count: 3, material: 0, kind: 0,
+    };
+    let bounds = |m: &Moves| m.card_bounds(key, Vec3::ZERO, Vec3::ONE).ok();
+    assert_eq!(bounds(&moves), None);
+    moves.added(key, &[geom]);
+    assert_eq!(bounds(&moves), None, "open-ended arena span");
+    moves.removed(key, &[geom]);
+    geom.vertex_count = 3;
+    let known = [geom];
+    moves.added(key, &known);
+    assert_eq!(bounds(&moves), Some((Vec3::ZERO, Vec3::ONE)));
+    let edit = |m: &mut Moves, x| {
+        let v = Vertex { pos: [x, 0., 0.], normal: 0, color: 0 };
+        m.write(0, &[v], |_| Some(&known[..]));
+    };
+    edit(&mut moves, -2.);
+    assert_eq!(bounds(&moves), None, "waiting for the build");
+    moves.built(key);
+    assert_eq!(bounds(&moves), Some((Vec3::NEG_X * 2., Vec3::ONE)));
+    edit(&mut moves, 5.);
+    assert_eq!(bounds(&moves), None);
+    moves.built(key);
+    assert_eq!(bounds(&moves), Some((Vec3::NEG_X * 2., Vec3::new(5.,1.,1.))));
+    edit(&mut moves, f32::NAN);
+    moves.built(key);
+    assert_eq!(bounds(&moves), None, "invalid position");
+    moves.removed(key, &known);
+    assert_eq!(bounds(&moves), None);
+    moves.added(key, &known);
+    assert_eq!(bounds(&moves), Some((Vec3::ZERO, Vec3::ONE)));
 }
 
 #[cfg(test)]

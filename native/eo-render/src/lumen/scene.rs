@@ -644,13 +644,18 @@ impl SurfaceCache {
         leaves: usize,
         statics: usize,
         moving: usize,
-        objects: impl Iterator<Item = Instance>,
+        static_meshes: impl Iterator<Item = (Instance, Option<&'static str>)>,
+        moving_meshes: impl Iterator<Item = Instance>,
     ) {
         let mut s = self.state.lock().unwrap();
-        s.register_candidates(objects);
-        let stable = self.pipelines.visibility
-            && !(crate::lab::enabled() && crate::rt_scene::local::on())
-            && !crate::rt_scene::moved::on();
+        // A live override can toggle transform origins or disable refits
+        // between writes. The ordinary game instead supplies per-source
+        // evidence from the same movement index used to build this TLAS.
+        let mut veto = crate::lab::enabled().then_some("live transform or motion override");
+        s.register_candidates(static_meshes.map(|(instance, blocker)| {
+            veto = veto.or(blocker);
+            instance
+        }).chain(moving_meshes));
         let Resident {
             visibility,
             candidates,
@@ -659,7 +664,10 @@ impl SurfaceCache {
         // Selection reorders the directory. Check the original TLAS prefix
         // first, so even a single missing static blocker disables reuse.
         let prefix = candidates.partition_point(|i| matches!(i.owner, Owner::Static(_)));
-        visibility.sync(&candidates[..prefix], statics, stable);
+        visibility.sync(&candidates[..prefix], statics, self.pipelines.visibility && veto.is_none());
+        if veto.is_some() {
+            visibility.fallback = veto;
+        }
         s.submitted = submitted as u32;
         s.moving = moving as u32;
         s.pending = false;

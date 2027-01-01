@@ -3634,9 +3634,13 @@ impl RtScene {
                 }
                 owners.forget(key);
             }
-            // The card is kept: every page is captured again each frame against the
-            // structure as it is. Dropped, it would not come back, and the drop
-            // would empty the whole cache with every write.
+            // Revoke both the cached visibility and the raster export before
+            // the next query. Even an off-atlas wall can change another page.
+            // Leave the TLAS owner eligible for a fresh outer projection.
+            if let Some(cache) = &self.surface_cache {
+                cache.retire_multiview(key);
+                cache.register(&self.queue, key, None, CardMask::VertexEdit);
+            }
             // (a door, a lift: a moving structure)
             crate::light_by_cause::note(crate::light_by_cause::MOVER, min, max);
             if built.is_some() && let Some(changes) = &mut st.static_changes {
@@ -4308,6 +4312,11 @@ impl RtScene {
             // the guard that traces only moving bodies has to look at every ray once
             if !moved_blas.is_empty() {
                 self.mark_statics_changed();
+                // Also cover a refit deferred by the BLAS budget and a later
+                // rebuild under exactly the same table slot, key and bounds.
+                if self.surface_cache.is_some() && moved_blas.iter().any(|(k, ..)| st.instances.contains(k)) {
+                    self.invalidate_lumen_surface_cache();
+                }
             }
         }
         // (`--rt-scene-match`) the posed bodies' slots: built again or refitted every frame
@@ -4889,10 +4898,24 @@ impl RtScene {
                 use crate::rt_gi::lumen::scene::{Instance, Owner};
                 let static_meshes = inst.iter().enumerate().filter_map(|(slot, key)| {
                     let e = &st.entries[key];
-                    let custom = e.built.as_ref()?.table_at;
-                    Some(Instance {
-                        slot: slot as u32, custom, min: e.min, max: e.max, owner: Owner::Static(*key),
-                    })
+                    let built = e.built.as_ref()?;
+                    // Refitting keeps a table slot and instance transform.
+                    // Confirm the vertex-range index covers this registration
+                    // and all its edits are represented in the submitted BLAS.
+                    let bounds = if on {
+                        st.moves.card_bounds(*key, e.min, e.max)
+                    } else {
+                        Ok((e.min, e.max))
+                    };
+                    let veto = if built.moved || built.origin != local::static_origin(e.center()) {
+                        Some("static transform or structure changed")
+                    } else {
+                        bounds.err()
+                    };
+                    let (min, max) = bounds.unwrap_or((e.min, e.max));
+                    Some((Instance {
+                        slot: slot as u32, custom: built.table_at, min, max, owner: Owner::Static(*key),
+                    }, veto))
                 });
                 let rigid = placed.iter().enumerate().map(|(i, p)| {
                     let half = Vec3::splat(p.scale_max * st.dyn_models[&p.model_key].radius);
@@ -4922,7 +4945,7 @@ impl RtScene {
                 // Leaf twins and far boxes are outside the capture's scene mask.
                 let moving = placed.len() + skin_n + fig.groups + grove_n;
                 cache.sync(&self.queue, eye, total_inst, skin_n + fig.groups + grove_n, twins.len(),
-                    inst.len(), moving, static_meshes.chain(rigid).chain(skinned));
+                    inst.len(), moving, static_meshes, rigid.chain(skinned));
             }
             st.far_city.shown = far_inst;
             st.instances = inst;

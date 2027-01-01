@@ -97,6 +97,12 @@ fn lumen_nanite_multiview_cards_match_first_hits_gpu() {
             atlas::radiosity::with_lumen_radiosity(false, || {
                 compare(&ctx, ObjectKind::StreetPaint);
                 compare(&ctx, ObjectKind::Building);
+                // Ordinary play uses local BLAS origins and permits in-place
+                // refits. Idle instances still need cold multiview capture,
+                // warm page reuse and immediate retirement on replacement.
+                crate::rt_scene::local::with(true, || {
+                    crate::rt_scene::moved::with(true, || compare(&ctx, ObjectKind::Building))
+                });
             })
         })
     });

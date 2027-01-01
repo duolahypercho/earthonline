@@ -432,6 +432,14 @@ fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
 
 #[cfg(test)]
 #[test]
+fn lumen_surface_cache_gpu_idle_refits_keep_pages_but_vertex_edits_revoke_them() {
+    crate::rt_scene::local::with(true, || {
+        crate::rt_scene::moved::with(true, || exercise_capture(false, false, false, false))
+    });
+}
+
+#[cfg(test)]
+#[test]
 fn lumen_surface_cache_gpu_tracks_moving_offscreen_lamps() {
     exercise_capture(true, false, false, false);
 }
@@ -554,7 +562,7 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool, masked: bool) {
                         v.color = 0; // packed UV0 (0, 0)
                     }
                 }
-                let vb = upload(bytemuck::cast_slice(&vertices), B::STORAGE | B::BLAS_INPUT);
+                let vb = upload(bytemuck::cast_slice(&vertices), B::STORAGE | B::BLAS_INPUT | B::COPY_DST);
                 let ib = upload(
                     bytemuck::cast_slice(&[0u32, 1, 2]),
                     B::STORAGE | B::BLAS_INPUT,
@@ -961,6 +969,26 @@ fn read_cards(@builtin(global_invocation_id) id: vec3u) {
                     "edit must change captured depth"
                 );
                 assert_eq!(changed, capture(moved, super::SIDES));
+                if crate::rt_scene::moved::on() {
+                    // Same key, geometry span, bounds, page coordinates and
+                    // scene mask. Only the positions and the BLAS change.
+                    let mut previous = changed;
+                    for z in [-2.25, -2.75, -3.] {
+                        for v in &mut vertices[3..] {
+                            v.pos[2] = z;
+                        }
+                        let bytes = bytemuck::cast_slice(&vertices[3..]);
+                        q.write_buffer(&vb, std::mem::size_of_val(&vertices[..3]) as u64, bytes);
+                        scene.vertices_written(3, &vertices[3..]);
+                        assert_eq!(scene.lumen_surface_cache_stats()["ready"], false);
+                        let now = capture(moved, 0);
+                        assert!(now.iter().zip(&previous).any(|(a,b)| a[3] != b[3]));
+                        assert_eq!(now, capture(moved, super::SIDES));
+                        scene.invalidate_lumen_surface_cache();
+                        assert_eq!(now, capture(moved, 0), "stale in-place edit at {z}");
+                        previous = now;
+                    }
+                }
             })
         })
     });
