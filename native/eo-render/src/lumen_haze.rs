@@ -150,6 +150,77 @@ fn status_from(read_activity: impl FnOnce() -> Activity) -> serde_json::Value {
     })
 }
 
+/// Only the winning native shot reaches this path. The volume is cumulative
+/// along each view ray. Report its own light and transmission separately from
+/// the background, which is applied once by the sky resolve.
+pub(crate) fn observation(
+    ctx: &crate::GpuContext,
+    fog: &crate::lit_fog::LitFogGpu,
+) -> anyhow::Result<serde_json::Value> {
+    if !launched() {
+        return Ok(serde_json::json!({"state":"unavailable", "reason":"disabled"}));
+    }
+    let stats = fog.stats();
+    observe_volume(stats.haze, stats.dims, || fog.integrated_bytes(ctx))
+}
+
+fn observe_volume(
+    activity: Activity,
+    dims: [u32; 3],
+    read: impl FnOnce() -> Option<Vec<u8>>,
+) -> anyhow::Result<serde_json::Value> {
+    use anyhow::{Context, ensure};
+    use serde_json::json;
+    let last = activity.last.unwrap_or("no_frame");
+    if last != "active" {
+        return Ok(json!({"state":"unavailable", "reason":last}));
+    }
+    let bytes = read().context("could not read the active lit fog volume")?;
+    let [width, height, depth] = dims.map(|n| n as usize);
+    let cells = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(depth))
+        .context("invalid lit fog size")?;
+    ensure!(
+        cells > 0 && cells.checked_mul(8) == Some(bytes.len()),
+        "invalid lit fog readback"
+    );
+    let mut lit = 0usize;
+    let mut attenuated = 0usize;
+    let mut both = 0usize;
+    let mut sample = None;
+    let mut minimum = 1f32;
+    let mut maximum = 0f32;
+    for (i, raw) in bytes.chunks_exact(8).enumerate() {
+        let [r, g, b, keep] = bytemuck::pod_read_unaligned::<[u16; 4]>(raw)
+            .map(|v| eo_farshore::half::f16::from_bits(v).to_f32());
+        ensure!(
+            [r, g, b].iter().all(|v| v.is_finite() && *v >= 0.) && (0.0..=1.0).contains(&keep),
+            "invalid integrated light or transmission in lit fog cell {i}"
+        );
+        let positive = r.max(g).max(b) > 0.;
+        lit += usize::from(positive);
+        attenuated += usize::from(keep < 1.);
+        minimum = minimum.min(keep);
+        maximum = maximum.max(keep);
+        if positive && keep < 1. {
+            both += 1;
+            if sample.is_none() {
+                sample = Some(
+                    json!({"cell":[i % width, i / width % height, i / (width * height)],
+                                     "transmission":keep, "linear_rgb":[r,g,b]}),
+                );
+            }
+        }
+    }
+    Ok(
+        json!({"state":"measured", "owner":"lit_fog_sky_resolve", "dims":dims, "cells":cells,
+        "lit":lit, "attenuated":attenuated, "lit_and_attenuated":both, "sample":sample,
+        "transmission_range":[minimum,maximum],
+        "scope":"Integrated RGB and street transmission in the current volume before resolve. Receiver coverage and final image energy are separate."}),
+    )
+}
+
 // ---- the shaders ----
 
 fn part(from: &str, to: Option<&str>) -> &'static str {

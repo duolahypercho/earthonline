@@ -4,6 +4,52 @@ use wgpu::naga;
 use crate::people_hero::f32_to_f16_bits as half;
 
 #[test]
+fn lumen_haze_observation_requires_current_grid_light_and_transmission() {
+    let mut activity = Activity::default();
+    for (requested, filled, integrated) in [
+        (true, false, true),
+        (true, true, false),
+        (false, true, true),
+    ] {
+        activity.record(requested, filled, integrated);
+        let report = observe_volume(activity, [2, 1, 2], || panic!("stale grid read")).unwrap();
+        assert_eq!(report["state"], "unavailable");
+        assert_eq!(report["reason"], activity.last.unwrap());
+    }
+    activity.record(true, true, true);
+    let cells = [
+        [0., 0., 0., 1.],
+        [1., 0., 0., 1.],
+        [0., 0., 0., 0.75],
+        [0.5, 0.25, 0., 0.5],
+    ];
+    let read = |cells: [[f32; 4]; 4]| {
+        let bytes = cells.map(|c| c.map(half));
+        observe_volume(activity, [2, 1, 2], || {
+            Some(bytemuck::cast_slice(&bytes).to_vec())
+        })
+    };
+    let report = read(cells).unwrap();
+    assert_eq!(report["cells"], 4);
+    assert_eq!(report["lit"], 2);
+    assert_eq!(report["attenuated"], 2);
+    assert_eq!(report["lit_and_attenuated"], 1);
+    assert_eq!(report["sample"]["cell"], serde_json::json!([1, 0, 1]));
+    assert_eq!(report["sample"]["transmission"], 0.5);
+    assert_eq!(
+        report["sample"]["linear_rgb"],
+        serde_json::json!([0.5, 0.25, 0.])
+    );
+    assert!(observe_volume(activity, [2, 1, 2], || None).is_err());
+    assert!(observe_volume(activity, [2, 1, 2], || Some(vec![0; 31])).is_err());
+    for invalid in [1.5, -0.1, f32::INFINITY] {
+        let mut bad = cells;
+        bad[1][3] = invalid;
+        assert!(read(bad).is_err());
+    }
+}
+
+#[test]
 fn lumen_haze_current_volume_is_per_renderer_and_requires_integration() {
     let mut street = Activity::default();
     let mut water = Activity::default();
