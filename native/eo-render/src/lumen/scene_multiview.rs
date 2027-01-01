@@ -13,7 +13,7 @@ const COLS: u32 = 20;
 const ROWS: u32 = PAGES.div_ceil(COLS);
 const _: () = assert!(PAGES <= 512 && crate::rt_scene::TABLE_ENTRIES <= 1 << 23);
 type View = [u32; 12];
-pub(super) const BYTES: u64 = (COLS * ROWS * RES * RES * 20 + PAGES * 48) as u64;
+pub(crate) const BYTES: u64 = (COLS * ROWS * RES * RES * 20 + PAGES * 48) as u64;
 
 pub(crate) struct Source {
     pub(crate) complete: bool,
