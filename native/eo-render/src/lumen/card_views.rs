@@ -1,6 +1,6 @@
 //! Compare a single six-instance raster draw against the active first-hit
 //! pipeline. Both paths cover the same six pages, including empty margins.
-//! This fixture exercises the opaque building material, without changing
+//! This fixture exercises opaque paint and building glazing, without changing
 //! capture policy for cutouts, deformed geometry or the other material paths.
 use super::super::{self as atlas, RES, SIDES};
 use crate::cluster_geometry::{cook_nanite_cached, shared::faces};
@@ -49,12 +49,14 @@ fn panels() -> (Vec<Vertex>, Vec<u32>) {
 }
 
 // One row of six 16 x 16 pages. Atlas Y increases in the same direction
-// as ray-origin Y, hence the reflection in clip space. The building opacity
-// and diffuse response here are deliberately independent of the ray shader.
+// as ray-origin Y, hence the reflection in clip space. Use the native
+// tower material at the rasterized point to mark rejected window pixels.
 const RASTER: &str = r#"
 struct Output {
     @builtin(position) clip: vec4f,
     @location(0) @interpolate(flat) colour: u32,
+    @location(1) @interpolate(flat) normal: vec3f,
+    @location(2) world: vec3f,
 }
 @vertex fn project(@location(0) position: vec3f, @location(1) colour: u32,
     @builtin(instance_index) page: u32) -> Output {
@@ -63,12 +65,21 @@ struct Output {
     let local = vec3f(p[(axis+1u)%3u], p[(axis+2u)%3u], p[axis]);
     let sign_z = select(-1.,1.,(page&1u)!=0u);
     let x = (local.x + 1. + 2.*f32(page))/6. - 1.;
-    return Output(vec4f(x,-local.y,(1.-sign_z*local.z)*.5,1.),colour);
+    var normal = vec3f(0.);
+    normal[axis] = sign_z;
+    return Output(vec4f(x,-local.y,(1.-sign_z*local.z)*.5,1.),colour,normal,position);
 }
 @fragment fn shade(pixel: Output) -> @location(0) vec4f {
     let c = unpack4x8unorm(pixel.colour).rgb;
     let linear = select(pow((c+.055)/1.055,vec3f(2.4)), c/12.92, c<=vec3f(.04045));
-    return vec4f(min(linear,vec3f(.95)),pixel.clip.z);
+    let base = min(linear,vec3f(.95));
+    if (BUILDING) {
+        let surface = rt_tower_facade(base,pixel.world,pixel.normal,.01+4.*pixel.clip.z,false);
+        // A pane is the first hit but never a diffuse receiver. Retain
+        // its depth test so geometry behind it cannot leak into the page.
+        return vec4f(surface.rgb,select(pixel.clip.z,-2.,surface.a>.35));
+    }
+    return vec4f(base,pixel.clip.z);
 }"#;
 
 #[test]
@@ -83,21 +94,18 @@ fn lumen_nanite_multiview_cards_match_first_hits_gpu() {
     };
     look::with_shader_features(features, || {
         atlas::with_lumen_surface_cache(true, || {
-            atlas::radiosity::with_lumen_radiosity(false, || compare(&ctx))
+            atlas::radiosity::with_lumen_radiosity(false, || {
+                compare(&ctx, ObjectKind::StreetPaint);
+                compare(&ctx, ObjectKind::Building);
+            })
         })
     });
 }
 
-fn compare(ctx: &crate::GpuContext) {
+fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
+    let building = matches!(kind, ObjectKind::Building);
     let (vertices, indices) = panels();
-    let object = GpuObject::new(
-        ObjectKind::Building,
-        [-2.; 3],
-        [2.; 3],
-        0,
-        indices.len() as u32,
-        0,
-    );
+    let object = GpuObject::new(kind, [-2.; 3], [2.; 3], 0, indices.len() as u32, 0);
     let mesh = cook_nanite_cached(&vertices, &indices, &[object], &[0], None, &[]).unwrap();
     assert!(mesh.shared && mesh.page_report.applied && mesh.page_report.nanite_lod);
     let leaves: Vec<_> = mesh.clusters.iter().filter(|c| c.children == 0).collect();
@@ -157,7 +165,7 @@ fn compare(ctx: &crate::GpuContext) {
             vertex_count: vertices.len() as u32,
             index_count: indices.len() as u32,
             material: 0,
-            kind: ObjectKind::Building as u32,
+            kind: kind as u32,
         }],
         Vec3::splat(-2.),
         Vec3::splat(2.),
@@ -167,7 +175,14 @@ fn compare(ctx: &crate::GpuContext) {
     scene.update(&mut enc, Vec3::ZERO);
     scene.refresh_lumen_surface_cache(&mut enc, None);
     let rays = read_pages(d, &mut enc, &scene);
-    let raster = raster_pages(d, &mut enc, &vb, &leaf_indices, leaf_stream.len() as u32);
+    let raster = raster_pages(
+        d,
+        &mut enc,
+        &vb,
+        &leaf_indices,
+        leaf_stream.len() as u32,
+        building,
+    );
     q.submit([enc.finish()]);
     let count = &scene.lumen_surface_cache_stats()["lifecycle"]["visibility"]["recaptured_pages"];
     assert_eq!(count, SIDES);
@@ -175,7 +190,9 @@ fn compare(ctx: &crate::GpuContext) {
     let (ray, raster) = (values(&rays), values(&raster));
     assert_eq!(ray.len(), (RES * RES * SIDES) as usize);
     assert_eq!(ray.len(), raster.len());
+    let mut panes = 0;
     for page in 0..SIDES {
+        let mut glass = 0;
         let mut valid = 0;
         let mut near = 0;
         for y in 0..RES {
@@ -184,6 +201,11 @@ fn compare(ctx: &crate::GpuContext) {
                 let b = raster[((y * SIDES + page) * RES + x) as usize];
                 assert_eq!(a[3] >= 0., b[3] >= 0., "coverage {page}/{x}/{y}");
                 if a[3] < 0. {
+                    if b[3] == -2. {
+                        glass += 1;
+                    } else {
+                        assert_eq!(b[3], -1.);
+                    }
                     continue;
                 }
                 valid += 1;
@@ -200,10 +222,19 @@ fn compare(ctx: &crate::GpuContext) {
                 }
             }
         }
-        assert_eq!((valid, near), (144, 16), "page {page}");
+        assert_eq!((valid + glass, near), (144, 16), "page {page}");
+        if building && page / 2 != 1 {
+            assert!(
+                glass > 0 && valid > 0,
+                "pane and masonry required on side {page}"
+            );
+        } else {
+            assert_eq!((valid, near), (144, 16), "page {page}");
+        }
+        panes += glass;
     }
     eprintln!(
-        "Nanite card raster {} leaves, 1 draw, 6 pages, 864 covered, 672 empty, 96 foreground texels",
+        "Nanite card raster {} leaves, 1 draw, 6 pages, 864 covered including {panes} panes, 672 empty, 96 foreground texels",
         leaves.len()
     );
 }
@@ -267,6 +298,7 @@ fn raster_pages(
     vb: &wgpu::Buffer,
     ib: &wgpu::Buffer,
     n: u32,
+    building: bool,
 ) -> wgpu::Buffer {
     let size = wgpu::Extent3d {
         width: SIDES * RES,
@@ -289,9 +321,13 @@ fn raster_pages(
     let depth = wgpu::TextureFormat::Depth32Float;
     let output = texture(colour, T::RENDER_ATTACHMENT | T::COPY_SRC);
     let z = texture(depth, T::RENDER_ATTACHMENT);
+    let source = atlas::capture_source();
+    let facade = &source[source.find("fn rt_tower_facade(").unwrap()..];
+    let facade = &facade[..facade.find("\n}").unwrap() + 2];
+    let raster = format!("{facade}\nconst BUILDING = {building};\n{RASTER}");
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
-        source: wgpu::ShaderSource::Wgsl(RASTER.into()),
+        source: wgpu::ShaderSource::Wgsl(raster.into()),
     });
     let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
