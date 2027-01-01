@@ -876,6 +876,10 @@ pub(crate) fn shader(earth: String, pass: &str) -> String {
 }
 
 pub(crate) fn capture_source() -> String {
+    capture_source_with_sharing(true)
+}
+
+fn capture_source_with_sharing(share: bool) -> String {
     let shader = crate::wgsl!("scene_capture.wgsl");
     let radio = radiosity::lumen_radiosity_enabled();
     let mut src = if radio {
@@ -883,6 +887,20 @@ pub(crate) fn capture_source() -> String {
     } else {
         crate::rt_scene::module_source(shader)
     };
+    // Radiosity already evaluates direct light only once. For the two
+    // sky endpoints on ordinary cards, share just the sky-independent
+    // queries. Keep every other lookup and the finish in the native path.
+    if share && !radio {
+        src = src
+            .replace(
+                "rt_sun_visible(sun_o, l, reach)",
+                "lc_sun(sky, sun_o, l, reach)",
+            )
+            .replace(
+                "rt_eval_local_lights(p, h.n, h, -d, &local_metal)",
+                "lc_local(sky, p, h.n, h, -d, &local_metal)",
+            );
+    }
     if residency::supported() {
         // Only this writer needs the hit records. Append them after the
         // existing atlas so all readers retain the same bindings and offsets.

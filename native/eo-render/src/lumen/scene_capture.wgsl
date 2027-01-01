@@ -12,6 +12,26 @@ fn lc_world(p: vec3f, axis: u32) -> vec3f {
     if (axis == 1u) { return p.yzx; }
     return p;
 }
+// One invocation shades one opaque texel at sky=0 and sky=1. Its
+// direct visibility and local lamp list depend on the hit, not sky.
+// Keep them private to the invocation so edits and moving lights are
+// immediately reflected, including lights behind the camera.
+var<private> lc_sunlight: f32;
+var<private> lc_lamps: vec4f;
+var<private> lc_specular: vec3f;
+fn lc_sun(sky: f32, origin: vec3f, light: vec3f, reach: f32) -> f32 {
+    if (sky == 0.) { lc_sunlight = rt_sun_visible(origin,light,reach); }
+    return lc_sunlight;
+}
+fn lc_local(sky: f32, p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<function,vec3f>) -> vec4f {
+    if (sky == 0.) {
+        lc_lamps = rt_eval_local_lights(p,n,hit,v,spec);
+        lc_specular = *spec;
+    } else {
+        *spec = lc_specular;
+    }
+    return lc_lamps;
+}
 fn lc_lighting(h: RtHit, origin: vec3f, ray: vec3f, sky: f32) -> vec3f {
     let reach = bitcast<f32>(lc.settings.w);
 // sf:RT_REFINE-

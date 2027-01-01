@@ -252,6 +252,60 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
+    exercise_capture(false);
+}
+
+#[cfg(test)]
+#[test]
+fn lumen_surface_cache_gpu_tracks_moving_offscreen_lamps() {
+    exercise_capture(true);
+}
+
+#[test]
+fn lumen_surface_cache_gpu_queries_each_direct_term_once_per_texel() {
+    // Instrument the same two calls the scene makes on every endpoint.
+    // Keep an output parameter to catch losing the local specular term.
+    let pass = crate::wgsl!("scene_capture.wgsl");
+    let calls = &pass
+        [pass.find("var<private> lc_sunlight").unwrap()..pass.find("fn lc_lighting(").unwrap()];
+    let shader = String::from(
+        r#"
+struct RtHit { t: f32 }
+var<private> sun_count: f32;
+var<private> local_count: f32;
+fn rt_sun_visible(o: vec3f, d: vec3f, reach: f32) -> f32 {
+    sun_count += 1.;
+    return .75;
+}
+fn rt_eval_local_lights(p: vec3f, n: vec3f, h: RtHit, v: vec3f, spec: ptr<function,vec3f>) -> vec4f {
+    local_count += 1.;
+    *spec = vec3f(.5);
+    return vec4f(1.,.25,0.,1.);
+}
+"#,
+    ) + calls
+        + r#"
+@group(0) @binding(0) var<storage,read_write> result: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let p = vec3f(1.);
+    var a: vec3f;
+    var b: vec3f;
+    let s = lc_sun(0.,p,p,1.);
+    let q = lc_local(0.,p,p,RtHit(1.),p,&a);
+    let t = lc_sun(1.,p,p,1.);
+    let r = lc_local(1.,p,p,RtHit(1.),p,&b);
+    result[0] = vec4f(s,t,a.x,b.x);
+    result[1] = vec4f(sun_count,local_count,q.y,r.y);
+}
+"#;
+    if let Some(out) = crate::metal_energy_tests::read_grid(shader, 1, 1) {
+        assert_eq!(out[0], [0.75, 0.75, 0.5, 0.5, 1., 1., 0.25, 0.25]);
+    }
+}
+
+#[cfg(test)]
+fn exercise_capture(lamps: bool) {
     use crate::look::{self, ShaderFeatures};
     use crate::rt_gi::lumen::speed::gpu::waves::read_buffer;
     use crate::rt_scene::{RtGeom, RtKey, RtScene, RtSceneInit};
@@ -265,6 +319,7 @@ fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
     let features = ShaderFeatures {
         rt_gi: true,
         surface_lighting: true,
+        dynamic_lighting: lamps,
         ..ShaderFeatures::NONE
     };
     look::with_shader_features(features, || {
@@ -281,6 +336,10 @@ fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
                 };
                 let mut uniform = vec![0f32; look::LOOK_UNIFORM_BYTES / 4];
                 uniform[2] = 1.;
+                if lamps {
+                    uniform[3] = 1.; // trace the sun
+                    uniform[20 * 4 + 2] = -1.; // camera looks down -Z
+                }
                 uniform[4..8].copy_from_slice(&[1., 1.5, 2., 1.]);
                 let lighting = upload(bytemuck::cast_slice(&uniform), B::UNIFORM | B::COPY_DST);
                 let vertices = [
@@ -304,7 +363,7 @@ fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
                 let mut material = [0f32; 64];
                 material[..4].fill(0.8);
                 let mat = upload(bytemuck::cast_slice(&material), B::STORAGE);
-                let scene = RtScene::new(
+                let mut scene = RtScene::new(
                     d,
                     q,
                     RtSceneInit {
@@ -318,6 +377,31 @@ fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
                         kit_layers: 1,
                     },
                 );
+                let lamp = |x: f32| {
+                    [
+                        x,
+                        0.,
+                        0.75,
+                        150.,
+                        1.,
+                        0.25,
+                        0.25,
+                        12.,
+                        0.,
+                        0.,
+                        -1.,
+                        -1.,
+                        0.,
+                        f32::from_bits(3),
+                        0.,
+                        0.,
+                    ]
+                };
+                let lights = upload(bytemuck::cast_slice(&lamp(-1.)), B::STORAGE | B::COPY_DST);
+                let count = upload(bytemuck::cast_slice(&[0u32; 4]), B::STORAGE | B::COPY_DST);
+                if lamps {
+                    scene.bind_local_lights(&lights, &count, true);
+                }
                 let register = |base_vertex| {
                     scene.add(
                         RtKey::Cell(0, 0),
@@ -370,6 +454,24 @@ fn read_cards(@builtin(global_invocation_id) id: vec3u) {
                     compilation_options: Default::default(),
                     cache: None,
                 });
+                // Also dispatch the original two evaluations, after clearing
+                // visibility history. Compare every word, including invalid texels.
+                let reference = lamps.then(|| {
+                    let original = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("card reference"),
+                        source: wgpu::ShaderSource::Wgsl(
+                            super::capture_source_with_sharing(false).into(),
+                        ),
+                    });
+                    d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: None,
+                        layout: Some(&pl),
+                        module: &original,
+                        entry_point: Some("lc_capture"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
+                });
                 let texels = super::SIDES * RES * RES;
                 let buffer = d.create_buffer(&wgpu::BufferDescriptor {
                     label: None,
@@ -385,12 +487,22 @@ fn read_cards(@builtin(global_invocation_id) id: vec3u) {
                         resource: buffer.as_entire_binding(),
                     }],
                 });
-                let capture = |eye, reused| {
+                let run = |eye, reused, original: bool| {
                     let mut enc = d.create_command_encoder(&Default::default());
                     scene.update(&mut enc, eye);
                     scene.refresh_lumen_surface_cache(&mut enc, None);
                     {
                         let mut pass = enc.begin_compute_pass(&Default::default());
+                        if original {
+                            pass.set_pipeline(reference.as_ref().unwrap());
+                            pass.set_bind_group(0, scene.bind_group(), &[]);
+                            pass.set_bind_group(1, &bg, &[]);
+                            pass.dispatch_workgroups(
+                                RES.div_ceil(8),
+                                RES.div_ceil(8),
+                                super::SIDES,
+                            );
+                        }
                         pass.set_pipeline(&pipe);
                         pass.set_bind_group(0, scene.bind_group(), &[]);
                         pass.set_bind_group(1, &bg, &[]);
@@ -403,10 +515,42 @@ fn read_cards(@builtin(global_invocation_id) id: vec3u) {
                     assert_eq!(counters["recaptured_pages"], super::SIDES - reused);
                     bytemuck::pod_collect_to_vec::<u8, [u32; 16]>(&read_buffer(&ctx, &buffer))
                 };
+                let capture = |eye, reused| run(eye, reused, false);
                 register(0);
                 let cold = capture(Vec3::ZERO, 0);
                 let moved = Vec3::X * 0.2;
                 assert_eq!(cold, capture(moved, super::SIDES));
+                if lamps {
+                    let mut previous = cold.clone();
+                    for (x, n) in [(-1., 1u32), (1., 1), (18., 1), (0., 1), (0., 0)] {
+                        q.write_buffer(&lights, 0, bytemuck::cast_slice(&lamp(x)));
+                        q.write_buffer(&count, 0, bytemuck::bytes_of(&n));
+                        let now = capture(moved, super::SIDES);
+                        scene.invalidate_lumen_surface_cache();
+                        let baseline = run(moved, 0, true);
+                        let stale = now
+                            .chunks_exact(RES as usize * RES as usize)
+                            .zip(baseline.chunks_exact(RES as usize * RES as usize))
+                            .filter(|(a, b)| a != b)
+                            .count();
+                        assert_eq!(stale, 0, "lamp x={x}, count={n}");
+                        let increased = now
+                            .iter()
+                            .zip(&cold)
+                            .filter(|(a, b)| f32::from_bits(a[0]) > f32::from_bits(b[0]))
+                            .count();
+                        eprintln!(
+                            "offscreen lamp x={x}, count={n}, {increased} lit texels, {stale} stale pages"
+                        );
+                        if n == 0 || x > 12. {
+                            assert!(now == cold);
+                        } else {
+                            assert!(increased > 0 && now != previous);
+                        }
+                        previous = now;
+                    }
+                    return;
+                }
                 q.write_buffer(&lighting, 16, bytemuck::bytes_of(&4f32));
                 let relit = capture(moved, super::SIDES);
                 assert!(
