@@ -868,6 +868,10 @@ pub(crate) fn cache_options(
     (precision, visibility)
 }
 
+#[cfg(test)]
+#[path = "lumen_adapter.rs"]
+mod lumen_adapter;
+
 /// A disabled device feature alone cannot tell a missing adapter feature
 /// from a backend awaiting native pipeline and submission checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
