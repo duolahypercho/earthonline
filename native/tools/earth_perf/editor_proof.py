@@ -36,6 +36,28 @@ def local_shadow_camera(initial, request, status):
     raise ValueError("Atlas camera never presented first-person play")
 
 
+def settled_shadow_camera(initial, status):
+    """The F5 mode changes before the chase-to-eye blend has finished."""
+    revision = presented(initial)
+    previous, matching = None, 0
+    frame = initial["presented_frame"]
+    for _ in range(64):
+        current = status()
+        presented(current, revision)
+        if current.get("player", {}).get("first_person") is not True:
+            raise ValueError("Atlas camera left first-person play")
+        if current["presented_frame"] <= frame:
+            continue
+        frame = current["presented_frame"]
+        camera = current["camera"]
+        pose = (camera["eye_m"], camera["forward"], camera["fov_y_deg"], current["placement_m"])
+        matching = matching + 1 if pose == previous else 1
+        if matching >= 3:
+            return current
+        previous = pose
+    raise ValueError("Atlas camera did not settle before the baseline")
+
+
 def local_shadow_frame(reply):
     """Keep missing and disabled results distinct from a paired native readback."""
     revision = presented(reply)
@@ -186,7 +208,7 @@ def inspect(live, report):
     initial = status()
     atlas_check = release.load_json(report / "inputs.json", {}).get("atlas_check") is True
     if atlas_check:
-        initial = local_shadow_camera(initial, request, status)
+        initial = settled_shadow_camera(local_shadow_camera(initial, request, status), status)
         release.save_json(report / "atlas-camera.json", {k: initial[k] for k in
                           ("revision", "presented_frame", "camera", "placement_m")})
     rev = initial["revision"]

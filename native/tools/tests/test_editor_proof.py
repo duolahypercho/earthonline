@@ -150,6 +150,30 @@ class EditorProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "never presented"):
             switch(initial, request, lambda: initial)
 
+    def test_shadow_baseline_waits_for_pose_lens_and_placement_after_f5(self):
+        from unittest.mock import Mock
+
+        def sample(n, angle=50., eye=2., target=9.):
+            return dict(revision="view-3", presented_revision="view-3", presented_frame=n,
+                        player=dict(first_person=True), placement_m=[target, 2., 0.],
+                        camera=dict(eye_m=[eye, 4., 3.], forward=[0., 0., 1.], fov_y_deg=angle))
+
+        begin = sample(65, 55.477, 1.)
+        stable = sample(76)
+        status = Mock(side_effect=[
+            sample(69, 50.14, 1.95), sample(70, 50.14), sample(71, 50.14),
+            sample(72, target=8.), sample(73, target=8.), sample(74),
+            sample(74), sample(75), stable,
+        ])
+        wait = editor_proof.settled_shadow_camera
+        self.assertIs(wait(begin, status), stable)
+        with self.assertRaisesRegex(ValueError, "did not settle"):
+            wait(begin, lambda: sample(66))
+        with self.assertRaisesRegex(ValueError, "left first-person"):
+            wait(begin, lambda: dict(sample(66), player=dict(first_person=False)))
+        with self.assertRaisesRegex(ValueError, "revision"):
+            wait(begin, lambda: dict(sample(66), revision="view-4", presented_revision="view-4"))
+
     def test_local_shadow_evidence_cannot_borrow_a_status_frame(self):
         atlas = {"frame": 87, "status": "disabled"}
         frame = dict(revision="abc-2", presented_revision="abc-2", presented_frame=87, native_frame=True)
