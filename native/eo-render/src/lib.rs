@@ -2024,10 +2024,17 @@ impl Renderer {
                 }
             }
         }
-        let blas_input = if rt_live { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
-        let vertex_buf = buffer("vertices", vb_bytes, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE | blas_input);
+        let mut arena_usage = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE;
+        if rt_live {
+            arena_usage |= wgpu::BufferUsages::BLAS_INPUT;
+            // A selected mesh can enter the card budget after its CPU source was released.
+            if rt_gi::lumen::scene::requested(rt_features) {
+                arena_usage |= wgpu::BufferUsages::COPY_SRC;
+            }
+        }
+        let vertex_buf = buffer("vertices", vb_bytes, wgpu::BufferUsages::VERTEX | arena_usage);
         ctx.queue.write_buffer(&vertex_buf, 0, bytemuck::cast_slice(init.vertices));
-        let index_buf = buffer("indices", ib_bytes, wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE | blas_input);
+        let index_buf = buffer("indices", ib_bytes, wgpu::BufferUsages::INDEX | arena_usage);
         ctx.queue.write_buffer(&index_buf, 0, bytemuck::cast_slice(init.indices));
         let model_lods = lod_plan.map(|plan| {
             ctx.queue.write_buffer(&index_buf, u64::from(lod_base) * 4, bytemuck::cast_slice(&plan.indices));
