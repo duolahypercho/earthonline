@@ -54,9 +54,10 @@ use glam::Vec3;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-const BINDING: u32 = 21;
-// The original 116 counters retain their offsets. Contact observations are appended.
-pub(crate) const COUNTER_BYTES: u64 = (116 + crate::gi_contact::evidence::WORDS as u64) * 4;
+use crate::rt_scene::lumen_evidence::far;
+pub(crate) const BINDING: u32 = 21;
+// Append observations after all 136 existing counters, before the aligned header.
+pub(crate) const COUNTER_BYTES: u64 = ((far::START + far::WORDS) * 4) as u64;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
@@ -806,7 +807,8 @@ impl SurfaceCache {
             }
             json!({
                 "coverage_by_class":coverage,
-                "gi_contact":crate::gi_contact::evidence::report(&data[464..]),
+                "gi_contact":crate::gi_contact::evidence::report(&data[464..far::START * 4]),
+                "far_field":far::report(&data[far::START * 4..]),
                 "direct_lighting":{"binned_tiles":tiles[0],"unbinned_tiles":tiles[1],
                     "shared_word_reads":tiles[2],"point_word_reads":tiles[3],
                     "prepared_words":tiles[4],"stale_words":tiles[5]},
@@ -942,6 +944,12 @@ impl SurfaceCache {
 /// card capture) still needs the full segment. Keep the original reach
 /// for the light response and use identical limits for probe validation.
 pub(crate) fn regional_queries(pass: &mut String) {
+    if pass.contains("fn fc_far_query(")
+        && requested(crate::look::shader_features())
+        && crate::rt_scene::lumen_evidence::enabled()
+    {
+        far::instrument(pass);
+    }
     fn redirect(pass: &mut String, call: &str, args: &str) {
         assert_eq!(
             pass.matches(call).count(),

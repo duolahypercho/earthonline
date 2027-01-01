@@ -2,7 +2,9 @@ use super::{MASK, apart};
 use crate::look::{ShaderFeatures, with_shader_features};
 use crate::radiance_cache::{RcUniform, shader_source_for, with_lumen_radiance_cache};
 use crate::rt_gi::lumen::speed::gpu::waves::read_buffer;
+use crate::rt_gi::{lumen::scene, with_lumen_radiosity, with_lumen_surface_cache};
 use crate::rt_scene::exact_tests::{Mesh, tlas, wall};
+use crate::rt_scene::lumen_evidence::far;
 use wgpu::BufferUsages as U;
 use wgpu::util::DeviceExt;
 
@@ -30,6 +32,44 @@ fn lumen_far_field_native_gather_validates_with_sky_and_medium() {
 }
 
 #[test]
+fn lumen_far_field_instruments_only_atlas_bound_draws() {
+    let reflection = |gi| {
+        let features = ShaderFeatures {
+            rt_gi: gi,
+            rt_reflect: true,
+            unified_reflect: true,
+            glass_rt: true,
+            ..ShaderFeatures::NONE
+        };
+        with_shader_features(features, || {
+            apart(crate::rt_scene::module_source(&super::compiled(
+                crate::wgsl!("../rt_reflect.wgsl").to_string(),
+                false,
+            )))
+        })
+    };
+    let validate = |text: String, observed: bool| {
+        // Check the resource contract as well as WGSL and Metal translation.
+        assert_eq!(text.contains("@group(0) @binding(21)"), observed);
+        crate::cache_visibility_test::validate(&text);
+    };
+    with_lumen_surface_cache(true, || {
+        validate(reflection(true), false);
+        far::observing(|| {
+            validate(reflection(true), true);
+            validate(reflection(false), false);
+            validate(program(true), true);
+        });
+    });
+    with_lumen_surface_cache(false, || {
+        far::observing(|| {
+            validate(program(true), false);
+            validate(reflection(true), false);
+        })
+    });
+}
+
+#[test]
 fn lumen_far_field_detail_wins_and_distant_walls_replace_sky_gpu() {
     let Some(ctx) = crate::rt_scene::test_context() else {
         return;
@@ -50,7 +90,9 @@ fn lumen_far_field_detail_wins_and_distant_walls_replace_sky_gpu() {
             slab(7., 9., 250., MASK),
         ],
     );
-    let mut source = program(false);
+    let mut source = with_lumen_surface_cache(true, || {
+        with_lumen_radiosity(false, || far::observing(|| program(false)))
+    });
     source.push_str(r#"
 @group(1) @binding(27) var<storage,read_write> result: array<vec4f>;
 @compute @workgroup_size(1)
@@ -111,6 +153,13 @@ fn inspect(@builtin(global_invocation_id) id: vec3u) {
             entries,
         })
     };
+    // The test scene supplies the same slot and enough space for the card
+    // header and runtime array. Production uses the real scene bind group.
+    let mut atlas = vec![0u32; 16 * 1024];
+    let observed = buffer(
+        bytemuck::cast_slice(&atlas),
+        U::STORAGE | U::COPY_SRC | U::COPY_DST,
+    );
     let scene = bind(
         0,
         &[
@@ -134,9 +183,17 @@ fn inspect(@builtin(global_invocation_id) id: vec3u) {
                 binding: 4,
                 resource: geos.as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: scene::BINDING,
+                resource: observed.as_entire_binding(),
+            },
         ],
     );
-    for enabled in [false, true] {
+    for (enabled, observe) in [(false, true), (true, true), (true, false)] {
+        let end = scene::COUNTER_BYTES as usize / 4;
+        atlas[end + 1] = u32::from(observe);
+        ctx.queue
+            .write_buffer(&observed, 0, bytemuck::cast_slice(&atlas[..end + 4]));
         let mut rc = RcUniform::default();
         if enabled {
             rc.scroll_offset[0][3] = 404f32.to_bits() as i32;
@@ -176,5 +233,15 @@ fn inspect(@builtin(global_invocation_id) id: vec3u) {
             assert_eq!(rows[1], sky);
         }
         assert_eq!(rows[2..], [sky; 3], "clear, too far, and too close");
+        let data = read_buffer(&ctx, &observed);
+        let words: [u32; far::WORDS] = bytemuck::pod_read_unaligned(&data[far::START * 4..end * 4]);
+        // The fixture explicitly checks distance, then asks the native
+        // probe for radiance. Only the latter uses the far wall lighting.
+        let expected = if enabled && observe {
+            [8, 2, 1, 1, 0, 0, 0, 0]
+        } else {
+            [0; far::WORDS]
+        };
+        assert_eq!(words, expected);
     }
 }

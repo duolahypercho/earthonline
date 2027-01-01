@@ -2,6 +2,7 @@
 //! readback. The extra atomics make this unsuitable for timing measurements.
 use super::RtScene;
 mod coverage;
+pub(crate) mod far;
 pub mod live;
 pub(crate) mod front;
 mod submissions;
@@ -103,6 +104,7 @@ pub(super) fn take(owner: *const RtScene) -> bool {
 struct Stamp {
     capture: u64,
     gi: u64,
+    far: far::View,
     // Cumulative traced updates and updated probes for the directional cache.
     native: Option<(u64, u64)>,
 }
@@ -111,6 +113,7 @@ fn stamp(renderer: &Renderer) -> Option<Stamp> {
     Some(Stamp {
         capture: renderer.view_rt_scene()?.lumen_surface_cache_frames()?,
         gi: renderer.rt_gi()?.stats().traced_frames,
+        far: far::View::capture(renderer),
         native: renderer.radiance_cache().filter(|c| c.lumen_radiance_cache_active()).map(|c| {
             let stats = c.stats();
             (stats.traced_frames, stats.probes_updated)
@@ -163,7 +166,7 @@ fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result
         "Radiance refinement decisions do not cover all traced directions");
     ensure!(at(40) + at(41) == 0 || at(42) + at(43) == 0,
         "Two opaque final gathers in the same draw");
-    crate::gi_contact::evidence::validate(&extra[44 * 4..], [at(42), at(43)])?;
+    crate::gi_contact::evidence::validate(&extra[44 * 4..(far::START - 72) * 4], [at(42), at(43)])?;
     let mut totals = [0u64; 3];
     for class in 0..6 {
         let start = 8 + 3*class;
@@ -182,6 +185,7 @@ fn validate_copy(bytes: &[u8], pages: u32, before: Stamp, after: Stamp) -> Resul
     validate_counts(&words, pages)?;
     validate_card_coverage(&words, &bytes[288..], pages)?;
     validate_updates(before, after, &words)?;
+    far::validate(&bytes[far::START * 4..], words[33], before.far, after.far)?;
     Ok(words)
 }
 
@@ -275,8 +279,8 @@ mod tests {
     #[test]
     fn lumen_evidence_rejects_missing_or_stale_updater_rays() {
         let mut words = [0; 72];
-        let start = Stamp { capture: 8, gi: 17, native: Some((9, 128)) };
-        let finish = Stamp { capture: 9, gi: 18, native: Some((10, 130)) };
+        let start = Stamp { capture: 8, gi: 17, native: Some((9, 128)), far: Default::default() };
+        let finish = Stamp { capture: 9, gi: 18, native: Some((10, 130)), ..start };
         assert!(validate_updates(start, finish, &words).is_err());
         words[32] = 128;
         assert!(validate_updates(start, finish, &words).is_ok());
@@ -288,8 +292,8 @@ mod tests {
 
     #[test]
     fn lumen_evidence_pairs_one_cache_capture_and_one_traced_gather() {
-        let start = Some(Stamp { capture: 8, gi: 17, native: None });
-        let finish = |capture, gi| status(start, Some(Stamp { capture, gi, native: None }));
+        let start = Some(Stamp { capture: 8, gi: 17, native: None, far: Default::default() });
+        let finish = |capture, gi| status(start, Some(Stamp { capture, gi, native: None, far: Default::default() }));
         assert_eq!(finish(9, 18), "recorded");
         assert_eq!(finish(8, 18), "no_card_capture");
         assert_eq!(finish(9, 17), "gi_not_traced");
