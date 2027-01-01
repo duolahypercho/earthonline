@@ -225,6 +225,23 @@ impl Drawer {
         }
     }
 
+    fn after_edit(&mut self, target: &str, field: String, closed: bool) {
+        if field == "panel" {
+            self.row = 0;
+            // A pending pointer belongs to the page that was actually drawn.
+            self.pointer.clear();
+            if closed {
+                self.cancel_input();
+            }
+            return;
+        }
+        match target {
+            "Place light" if field.starts_with("light.") => self.light = Some(field),
+            "Spawn" | "Duplicate" if field.starts_with("object.") => self.object = Some(field),
+            _ => {}
+        }
+    }
+
     pub(super) fn cancel_input(&mut self) {
         self.keys.clear();
         self.pointer.clear();
@@ -441,7 +458,7 @@ impl Session {
                     if i >= PAGES.len() || self.drawer.page(&self.scene) == Some(i) { continue; }
                     let patch = Patch::from([("panel".into(), json!(PAGES[i].0))]);
                     self.scene.apply("player.ui", &self.scene.revision(), &patch)
-                        .map(|_| self.drawer.row = 0)
+                        .map(|_| self.drawer.after_edit("", "panel".into(), false))
                 }
                 PointerAction::Nav(d) => self.navigate(
                     if d < 0 { KeyCode::PageUp } else { KeyCode::PageDown },
@@ -628,6 +645,7 @@ impl Session {
                 "Repair my car" | "Repair all cars" => {
                     ensure!(key == Enter, "Enter repairs");
                     self.cars.repair(&json!(if target == "Repair my car" { "player" } else { "all" }), false)?;
+                    self.scene.operation("player", "Queued", target.into());
                     return Ok(());
                 }
                 "Dirt" | "Wear" => {
@@ -774,17 +792,11 @@ impl Session {
                 _ => return Ok(()),
             },
         };
-        if field == "panel" {
-            self.drawer.row = 0;
-        }
+        let closed = field == "panel" && v.is_null();
         let patch = Patch::from([(field.clone(), v)]);
         let actor = if field == "panel" { "player.ui" } else { "player" };
         let patch = self.scene.apply(actor, &rev, &patch)?;
-        match target {
-            "Place light" => self.drawer.light = Some(field),
-            "Spawn" | "Duplicate" => self.drawer.object = Some(field),
-            _ => {}
-        }
+        self.drawer.after_edit(target, field, closed);
         editor::send(look, &patch);
         Ok(())
     }
@@ -1028,6 +1040,24 @@ mod tests {
         assert_eq!(stale.selection, None);
         assert_eq!(cycle_key(&scene.objects, drawer.object.as_deref(), 1).as_deref(), Some("object.earlier"));
         assert!(scene.objects.contains_key("object.earlier"));
+    }
+
+    #[test]
+    fn editor_navigation_keeps_scene_identity_and_drops_hidden_input() {
+        let mut drawer = Drawer::new();
+        drawer.after_edit("Place light", "light.one".into(), false);
+        drawer.after_edit("Spawn", "object.two".into(), false);
+        for old_row in ["Place light", "Spawn", "Duplicate"] {
+            drawer.pointer.push_back(PointerAction::Tab(page("Camera")));
+            drawer.after_edit(old_row, "panel".into(), false);
+            assert!(!drawer.has_input());
+            assert_eq!(drawer.light.as_deref(), Some("light.one"));
+            assert_eq!(drawer.object.as_deref(), Some("object.two"));
+        }
+        drawer.key(true, KeyCode::Backspace, false);
+        drawer.pointer.push_back(PointerAction::Nav(-1));
+        drawer.after_edit("Spawn", "panel".into(), true);
+        assert!(!drawer.has_input());
     }
 
     #[test]
