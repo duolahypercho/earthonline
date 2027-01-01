@@ -858,6 +858,7 @@ request ID, the latest revision and just the indicated `input`.
 | --- | --- | --- |
 | `{"planet":"city","duration_ms":0}` | O | From `player` only, `city` at the SF player's camera |
 | `{"planet":"region1","duration_ms":0}` through `region4` | 6–9 | A mounted survey in launch order, up to `planet.regional_stops` when present. Check the new package revision before landing. |
+| `{"planet":"right","duration_ms":800}` | D | Move the regional flight camera to the right. Use `left`, `forward` or `back` for A, W or S. A streaming transition releases the key. |
 | `{"planet":"land","duration_ms":0}` | T | `walking` and `feet_llh` once the collision surface arrives |
 | `{"planet":"walk","duration_ms":1000}` | W | Changed feet and camera, then `input_active: false` |
 | `{"planet":"look","turn":-60,"pitch":30,"duration_ms":1000}` | Mouse look | Camera turns right and looks up in flight or while walking; no movement input |
@@ -870,7 +871,7 @@ reported view before the next action. `streaming` keeps the previous cut until
 the worker returns. `ground` means a ground-following camera without a walkable
 surface. Resume flight there with `fly`. Remote `eye_llh` and `feet_llh` are
 latitude and longitude in degrees and ellipsoid height in metres. The ordinary
-`player.feet` remains the SF player. Both `walk` and `look` take 1–1000 ms.
+`player.feet` remains the SF player. Walking, flight movements and looking take 1–1000 ms.
 Walking distance depends on completed simulation ticks. Look accepts relative
 angular rates in degrees per second (positive `turn` left, positive `pitch`
 up, each within ±180), sampled by the normal fly camera on each redraw.

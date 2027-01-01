@@ -273,6 +273,8 @@ class Performance(unittest.TestCase):
                     {"planet": "city", "duration_ms": 0},
                     {"planet": "player", "duration_ms": 0},
                     {"planet": "walk", "duration_ms": 800},
+                    *({"planet": action, "duration_ms": 500}
+                      for action in ("forward", "back", "left", "right")),
                     {"planet": "look", "turn": -60, "pitch": 30, "duration_ms": 800},
                     {"look_frame": 42, "turn": 60, "duration_ms": 500},
                     {"vehicle": True, "handbrake": True, "duration_ms": 100},

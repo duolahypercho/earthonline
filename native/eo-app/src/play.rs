@@ -6137,7 +6137,7 @@ mod window {
             // The same handler as window events and --tap-script. Walking and
             // looking are sampled per redraw and never latched into raw input.
             #[cfg(unix)]
-            let (planet_walk, planet_look) = {
+            let (planet_move, planet_look) = {
                 let view = self.planet.as_ref().zip(self.fly.as_ref())
                     .filter(|_| !self.paused && !photo_on && !self.ride.active && !self.clipper_kiosk_open
                         && self.raw.held.is_empty() && self.raw.mouse_dx == 0. && self.raw.mouse_dy == 0.)
@@ -6147,14 +6147,17 @@ mod window {
                     city_controls_idle(&self.raw) && !self.car_access.is_active()
                         && self.gfx.as_ref().is_some_and(|g| !g.visual.paint.active()),
                 )) {
-                    Some(live::PlanetInput::Key(KeyCode::KeyW)) => (true, None),
+                    Some(live::PlanetInput::Key(KeyCode::KeyW)) => (Some("KeyW"), None),
+                    Some(live::PlanetInput::Key(KeyCode::KeyA)) => (Some("KeyA"), None),
+                    Some(live::PlanetInput::Key(KeyCode::KeyS)) => (Some("KeyS"), None),
+                    Some(live::PlanetInput::Key(KeyCode::KeyD)) => (Some("KeyD"), None),
                     Some(live::PlanetInput::Key(key)) => {
                         self.key_input(key, ElementState::Pressed, false);
                         self.key_input(key, ElementState::Released, false);
-                        (false, None)
+                        (None, None)
                     }
-                    Some(live::PlanetInput::Look(look)) => (false, Some(look)),
-                    None => (false, None),
+                    Some(live::PlanetInput::Look(look)) => (None, Some(look)),
+                    None => (None, None),
                 }
             };
             // Both detached cameras leave physics at the player, move the streamed
@@ -6797,9 +6800,9 @@ mod window {
                     let before = fl.eye;
                     let held = &self.raw.held;
                     #[cfg(unix)]
-                    let walk = planet_walk.then(|| std::collections::HashSet::from(["KeyW".to_owned()]));
+                    let moving = planet_move.map(|key| std::collections::HashSet::from([key.to_owned()]));
                     #[cfg(unix)]
-                    let held = walk.as_ref().unwrap_or(held);
+                    let held = moving.as_ref().unwrap_or(held);
                     #[cfg(unix)]
                     let relative_look = planet_look.map(|look| look.delta(dt));
                     #[cfg(not(unix))]

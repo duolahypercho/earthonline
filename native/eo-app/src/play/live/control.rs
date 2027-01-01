@@ -13,6 +13,10 @@ use winit::keyboard::KeyCode;
 enum PlanetAction {
     Land,
     Walk,
+    Forward,
+    Back,
+    Left,
+    Right,
     Look,
     Fly,
     Sf,
@@ -44,7 +48,10 @@ impl PlanetAction {
         use PlanetAction::*;
         match (self, view) {
             (Land, View::Flight) | (Fly, View::Walking | View::Ground) => Some(KeyCode::KeyT),
-            (Walk, View::Walking) => Some(KeyCode::KeyW),
+            (Walk, View::Walking) | (Forward, View::Flight) => Some(KeyCode::KeyW),
+            (Back, View::Flight) => Some(KeyCode::KeyS),
+            (Left, View::Flight) => Some(KeyCode::KeyA),
+            (Right, View::Flight) => Some(KeyCode::KeyD),
             (Sf, View::Flight | View::Walking | View::Ground) => Some(KeyCode::Digit5),
             (Player, View::City) | (City, View::Player) => Some(crate::fly::TOGGLE),
             (action, View::Flight | View::Walking | View::Ground | View::City) => {
@@ -246,8 +253,10 @@ impl Control {
                 action.stop().is_none_or(|i| i < stops),
                 "regional stop is not mounted"
             );
-            if matches!(action, PlanetAction::Walk | PlanetAction::Look) {
-                ensure!(lifetime_ms > 0, "walk and look require a positive duration");
+            if matches!(action, PlanetAction::Walk | PlanetAction::Look | PlanetAction::Forward
+                | PlanetAction::Back | PlanetAction::Left | PlanetAction::Right)
+            {
+                ensure!(lifetime_ms > 0, "movement and look require a positive duration");
             } else {
                 ensure!(lifetime_ms == 0, "planet taps require duration_ms 0");
                 // Drop late taps if a stalled redraw never consumed them.
@@ -339,8 +348,8 @@ impl Control {
             }));
         }
         let key = view.and_then(|v| action.key(v));
-        // Only walking and looking may survive until another redraw.
-        if key != Some(KeyCode::KeyW) {
+        // A held movement ends on timeout, loss of control, or a view change.
+        if !matches!(key, Some(KeyCode::KeyW | KeyCode::KeyA | KeyCode::KeyS | KeyCode::KeyD)) {
             *slot = None;
         }
         key.map(PlanetInput::Key)
@@ -781,6 +790,36 @@ mod tests {
         // after a long halt nobody means it any more
         Control::schedule(&mut slot, "driver", &pulse, None, 0, start).unwrap();
         assert!(!at(&mut slot, 5_000).tapped(Action::VehicleToggle) && slot.is_none());
+    }
+
+    #[test]
+    fn planet_live_translation_uses_held_flight_keys_and_stops_at_a_cut() -> Result<()> {
+        let now = Instant::now();
+        let flight = Some(View::Flight);
+        for (action, key) in [("left", KeyCode::KeyA), ("right", KeyCode::KeyD),
+                              ("forward", KeyCode::KeyW), ("back", KeyCode::KeyS)] {
+            let cmd = input(action, 900);
+            let mut slot = None;
+            for view in [View::City, View::Walking, View::Ground, View::Player, View::Streaming] {
+                assert!(Control::schedule(&mut slot, "a", &cmd, Some(view), 0, now).is_err());
+            }
+            for length in [0, 1001] {
+                assert!(Control::schedule(&mut slot, "a", &input(action, length), flight, 0, now).is_err());
+            }
+            for lost in [None, Some(View::Streaming), Some(View::Walking)] {
+                Control::schedule(&mut slot, "a", &cmd, flight, 0, now)?;
+                assert!(Control::schedule(&mut slot, "b", &cmd, flight, 0, now).is_err());
+                for ms in [0, 500] {
+                    assert_eq!(planet_key(&mut slot, flight, now + Duration::from_millis(ms)), Some(key));
+                }
+                assert!(planet_key(&mut slot, lost, now + Duration::from_millis(501)).is_none());
+                assert!(slot.is_none());
+            }
+            Control::schedule(&mut slot, "a", &cmd, flight, 0, now)?;
+            assert!(planet_key(&mut slot, flight, now + Duration::from_millis(900)).is_none());
+            assert!(slot.is_none());
+        }
+        Ok(())
     }
 
     #[test]
