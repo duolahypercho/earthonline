@@ -4,6 +4,8 @@
 use crate::look::ShaderFeatures;
 use wgpu::{TextureFormat, TextureUsages, TextureView, TextureViewDimension};
 
+pub(crate) mod observations;
+
 #[cfg(test)]
 mod tests;
 

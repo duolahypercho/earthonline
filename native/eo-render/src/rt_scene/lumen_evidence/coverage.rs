@@ -90,6 +90,7 @@ pub(super) fn report(ctx: &GpuContext, renderer: &Renderer, frame: &Value) -> Re
     Ok(json!({
         "shot_frame":frame["shot_frame"], "gi":gi, "reflections":reflections,
         "thin_sheet_front":front,
+        "glass_layers":crate::sky::glass_history::observations::report(ctx, renderer, active)?,
         "translucency_volume":crate::lumen_haze::observation(ctx, &renderer.lit_fog)?,
         "legend":". none, - under half, + at least half, # all. Top row first.",
         "trace_submissions": {

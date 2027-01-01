@@ -692,6 +692,17 @@ fn lumen_glass_history_native_overlapping_slabs_gpu() {
                 (raw, resolved, [low(words[2][1]), low(words[2][2])])
             };
             let (raw, resolved, shifts) = capture();
+            let observed = observations::report(&ctx, &r, None).unwrap();
+            assert_eq!(observed["state"], "measured");
+            assert!(observed["mirror_selected"].as_u64().unwrap() > 0);
+            assert!(observed["changed_backing"].as_u64().unwrap() > 0);
+            assert!(
+                observed["changed_sample"]["combined_through"]
+                    .as_f64()
+                    .unwrap()
+                    > 0.
+            );
+            eprintln!("layered glass coverage {observed}");
             assert!(shifts[1] < shifts[0] && shifts[0] < 0., "{shifts:?}");
             assert!(raw[1] > raw[0], "original ray should see green");
             assert!(
@@ -703,6 +714,11 @@ fn lumen_glass_history_native_overlapping_slabs_gpu() {
                 r.debug_set_object_material(&ctx.queue, id, thin);
             }
             let (raw, resolved, shifts) = capture();
+            let thin = observations::report(&ctx, &r, None).unwrap();
+            assert!(thin["ordered"].as_u64().unwrap() > 0);
+            assert_eq!(thin["nonzero_slab_shift"], 0);
+            assert_eq!(thin["changed_backing"], 0);
+            assert!(thin["changed_sample"].is_null());
             assert_eq!(shifts, [0.; 2]);
             assert_eq!(
                 raw, resolved,
