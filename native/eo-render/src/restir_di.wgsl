@@ -604,81 +604,97 @@ fn restir_initial(
     let tile_has_surf = tile_min.x <= tile_max.x;
     let n_lights = rdi_light_count();
     let tile_mid = 0.5 * (tile_min + tile_max);
-    if (tile_has_surf && n_lights > 0u) {
-        for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
+    // Append once while testing overlap. One lane visits at most 16 of the
+    // 1024 lights. Keep those hits so dense tiles never repeat the sphere
+    // tests or fetch out-of-range records when refining the brightness cut.
+    var hits = 0u;
+    if (tile_has_surf) {
+        for (var l_idx = tid; l_idx < n_lights; l_idx += 64u) {
             let li = rdi_light_at(l_idx);
-            if (!rdi_light_eligible(li)) {
-                continue;
-            }
+            if (!rdi_light_eligible(li)) { continue; }
             let d = li.pos - clamp(li.pos, tile_min, tile_max);
             if (dot(d, d) < li.range * li.range) {
-                atomicAdd(&rdi_tile_hist[rdi_tile_bin(li, tile_mid)], 1u);
-            }
-        }
-    }
-    workgroupBarrier();
-    if (tid == 0u) {
-        var cum = 0u;
-        var cut = 64u;
-        for (var b = 0u; b < 64u; b = b + 1u) {
-            let v = atomicLoad(&rdi_tile_hist[b]);
-            if (cum + v > RDI_TILE_MAX_LIGHTS) {
-                cut = b;
-                break;
-            }
-            cum = cum + v;
-        }
-        // a first bin larger than the list keeps what it can
-        rdi_tile_cut = select(cut, 64u, cum == 0u);
-    }
-    let cut = workgroupUniformLoad(&rdi_tile_cut);
-    if (tile_has_surf && n_lights > 0u) {
-        for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
-            let li = rdi_light_at(l_idx);
-            if (!rdi_light_eligible(li)) {
-                continue;
-            }
-            let d = li.pos - clamp(li.pos, tile_min, tile_max);
-            if (dot(d, d) < li.range * li.range && rdi_tile_bin(li, tile_mid) == cut) {
-                atomicAdd(&rdi_tile_sub[rdi_tile_step(li, tile_mid)], 1u);
-            }
-        }
-    }
-    workgroupBarrier();
-    if (tid == 0u) {
-        var cum = 0u;
-        for (var b = 0u; b < min(cut, 64u); b = b + 1u) {
-            cum = cum + atomicLoad(&rdi_tile_hist[b]);
-        }
-        var sub = 0u;
-        for (var k = 0u; k < 32u; k = k + 1u) {
-            let v = atomicLoad(&rdi_tile_sub[k]);
-            if (cum + v > RDI_TILE_MAX_LIGHTS) {
-                break;
-            }
-            cum = cum + v;
-            sub = k + 1u;
-        }
-        rdi_tile_sub_cut = sub;
-    }
-    let sub_cut = workgroupUniformLoad(&rdi_tile_sub_cut);
-    if (tile_has_surf && n_lights > 0u) {
-        for (var l_idx = tid; l_idx < n_lights; l_idx = l_idx + 64u) {
-            let li = rdi_light_at(l_idx);
-            if (!rdi_light_eligible(li)) {
-                continue;
-            }
-            let d = li.pos - clamp(li.pos, tile_min, tile_max);
-            let bin = rdi_tile_bin(li, tile_mid);
-            if (dot(d, d) < li.range * li.range && (bin < cut || (bin == cut && rdi_tile_step(li, tile_mid) < sub_cut))) {
+                // A one-sided signal facing away from the entire tile must
+                // not displace a contributing lamp at the brightness cut.
+                // Test the furthest corner along the beam, retaining grazing
+                // boxes and the broad, negative-outer-cosine roof beacons.
+                if (li.kind == 2u && li.cos_outer >= 0. && li.cos_inner > li.cos_outer) {
+                    let corner = select(tile_min, tile_max, li.dir >= vec3f(0.)) - li.pos;
+                    if (dot(corner, li.dir) < -1e-6 * dot(abs(corner), abs(li.dir))) { continue; }
+                }
                 let slot = atomicAdd(&rdi_tile_count, 1u);
-                if (slot < RDI_TILE_MAX_LIGHTS) {
-                    rdi_tile_lights[slot] = l_idx;
+                if (slot < RDI_TILE_MAX_LIGHTS) { rdi_tile_lights[slot] = l_idx; }
+                if (n_lights > RDI_TILE_MAX_LIGHTS) {
+                    hits |= 1u << (l_idx / 64u);
+                    atomicAdd(&rdi_tile_hist[rdi_tile_bin(li, tile_mid)], 1u);
                 }
             }
         }
     }
     workgroupBarrier();
+    if (tid == 0u) {
+        // A list that fits is ready. If even the brightest bin overflows,
+        // keep the full count so sampling falls back to the scene roster.
+        var cut = 64u;
+        if (atomicLoad(&rdi_tile_count) > RDI_TILE_MAX_LIGHTS) {
+            var cum = 0u;
+            for (var b = 0u; b < 64u; b++) {
+                let v = atomicLoad(&rdi_tile_hist[b]);
+                if (cum + v > RDI_TILE_MAX_LIGHTS) {
+                    if (cum > 0u) {
+                        cut = b;
+                        atomicStore(&rdi_tile_count, 0u);
+                    }
+                    break;
+                }
+                cum += v;
+            }
+        }
+        rdi_tile_cut = cut;
+    }
+    let cut = workgroupUniformLoad(&rdi_tile_cut);
+    if (cut < 64u) {
+        // Only a partial final bin needs the 32-way refinement. Keep the
+        // brighter ranks immediately and retain only the cut bin per lane.
+        var tied = 0u;
+        while (hits != 0u) {
+            let bit = countTrailingZeros(hits);
+            hits &= hits - 1u;
+            let l_idx = tid + bit * 64u;
+            let li = rdi_light_at(l_idx);
+            let bin = rdi_tile_bin(li, tile_mid);
+            if (bin < cut) {
+                let slot = atomicAdd(&rdi_tile_count, 1u);
+                if (slot < RDI_TILE_MAX_LIGHTS) { rdi_tile_lights[slot] = l_idx; }
+            } else if (bin == cut) {
+                tied |= 1u << bit;
+                atomicAdd(&rdi_tile_sub[rdi_tile_step(li, tile_mid)], 1u);
+            }
+        }
+        workgroupBarrier();
+        if (tid == 0u) {
+            var cum = atomicLoad(&rdi_tile_count);
+            var sub = 0u;
+            for (var k = 0u; k < 32u; k++) {
+                let v = atomicLoad(&rdi_tile_sub[k]);
+                if (cum + v > RDI_TILE_MAX_LIGHTS) { break; }
+                cum += v;
+                sub = k + 1u;
+            }
+            rdi_tile_sub_cut = sub;
+        }
+        let sub_cut = workgroupUniformLoad(&rdi_tile_sub_cut);
+        while (tied != 0u) {
+            let l_idx = tid + countTrailingZeros(tied) * 64u;
+            tied &= tied - 1u;
+            let li = rdi_light_at(l_idx);
+            if (rdi_tile_step(li, tile_mid) < sub_cut) {
+                let slot = atomicAdd(&rdi_tile_count, 1u);
+                if (slot < RDI_TILE_MAX_LIGHTS) { rdi_tile_lights[slot] = l_idx; }
+            }
+        }
+        workgroupBarrier();
+    }
     rdi_order_tile(tid);
 
     if (!in_bounds) {

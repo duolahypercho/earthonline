@@ -38,6 +38,7 @@ enum Case {
     Sequence,
     Distribution,
     Seed,
+    ControlSeed,
     Stable,
     ChangeRed,
     ChangeBlue,
@@ -70,8 +71,8 @@ fn frames() -> Vec<Frame> {
     let back = GpuLight { dir: [0., 1., 0.], ..axial };
     let short = GpuLight { range: 1., ..axial };
     let cut = |name, mut lamps: Vec<GpuLight>, eye_z, blocker| {
-        // Exactly sixteen tile overlaps except when the edge light misses
-        // the entire tile. One additional submitted light always misses.
+        // Sixteen range overlaps before cone rejection except when the
+        // edge light misses. One additional light always misses.
         lamps.resize(TILE_EXACT_MAX as usize, back);
         lamps.push(short);
         Frame { case: Case::Sequence, name, lamps, eye_z, blocker, tied: false }
@@ -127,10 +128,10 @@ fn frames() -> Vec<Frame> {
             ..cut("skewed fresh", vec![red, green, blue], 0., false) });
     }
 
-    // All five pairs replay identical seeds and a single previous texel.
-    // Tilting one emitter changes its payload but not its contribution:
-    // cos = 0.768 is still on kind 2's flat response. Swapping sides
-    // changes both ranked payloads, preserving each colour's irradiance.
+    // All pairs replay identical seeds and a single previous texel.
+    // Tilting one emitter changes its payload and places it just inside
+    // the cone's penumbra. Swapping sides changes both ranked payloads,
+    // preserving each colour's irradiance.
     let tilt = [0., -0.96, 0.28];
     for (case, a, b) in [
         (Case::Stable, red, blue),
@@ -139,16 +140,30 @@ fn frames() -> Vec<Frame> {
         (Case::Swap, GpuLight { pos: blue.pos, ..red }, GpuLight { pos: red.pos, ..blue }),
         (Case::Reset, red, blue),
     ] {
+        // A tilt changes the proposal probabilities, even before reuse.
+        // Pair each changed cone with an unchanged replay at that same
+        // angle. Restore the straight control for the swap and reset.
+        if matches!(case, Case::ChangeRed | Case::ChangeBlue | Case::Swap) {
+            let (left, right) = if case == Case::Swap { (red, blue) } else { (a, b) };
+            frames.push(Frame { case: Case::ControlSeed,
+                ..cut("seed matched beam", vec![left, green, right], 0., false) });
+            frames.push(Frame { case: Case::Stable,
+                ..cut("stable matched beam", vec![right, green, left], 0., false) });
+        }
         frames.push(Frame { case: Case::Seed,
             ..cut("seed previous", vec![red, green, blue], 0., false) });
         frames.push(Frame { case,
             ..cut("replay permutation", vec![b, green, a], 0., false) });
     }
+    // Both lamps see the same cosine. At z=1 the signal is just outside
+    // its flat core, while the broad roof beacon is still at full power.
+    let beacon = GpuLight { cos_outer: -0.35, ..red };
+    frames.push(cut("authored signal cone", vec![red], 0.5, false));
+    frames.push(cut("broad roof beacon", vec![beacon], 0.5, false));
     frames
 }
 
-// Closed-form spot irradiance, calculated independently in f64. All
-// front-facing strobes are on the flat part of the angular response.
+// Closed-form spot irradiance, calculated independently in f64.
 // At y=2 the axial rays cross the inside of the triangle, the side rays
 // have |x| > 1 and the remaining lamps are beyond its z=1 edge.
 fn expected(frame: &Frame, x: usize) -> (usize, [f64; 3]) {
@@ -162,9 +177,22 @@ fn expected(frame: &Frame, x: usize) -> (usize, [f64; 3]) {
         let cosine = ly / dist;
         assert!(cosine > 0.65);
         if dist >= range || li.dir[1] > 0. { continue; }
+        // Kind 2 signals use the authored cone. A negative outer cosine
+        // selects the roof beacon's broader lobe. The surface cosine and
+        // the emitter's direction cosine differ for a tilted signal.
+        assert_eq!(li.kind, 2);
+        let [dx, dy, dz] = li.dir.map(f64::from);
+        let axis = (-lx * dx - ly * dy + (z - lz) * dz) / dist;
+        let (outer, inner) = if li.cos_outer < 0. {
+            (-0.35, 0.65)
+        } else {
+            (f64::from(li.cos_outer), f64::from(li.cos_inner))
+        };
+        let t = ((axis - outer) / (inner - outer)).clamp(0., 1.);
+        let cone = t * t * (3. - 2. * t);
         positive += 1;
         if frame.blocker && lx == 0. && lz == 0. { continue; }
-        let gain = f64::from(li.intensity) * cosine * (1. - (dist / range).powi(4)).powi(2)
+        let gain = f64::from(li.intensity) * cosine * cone * (1. - (dist / range).powi(4)).powi(2)
             / dist.powi(2);
         for (out, color) in rgb.iter_mut().zip(li.color) {
             *out += gain * f64::from(color);
@@ -181,6 +209,8 @@ fn verify(frames: &[Frame], data: &[u8]) {
     let mut red_draws = [0usize; 2];
     let mut samples = 0usize;
     let mut previous_center = None;
+    let mut original_center = None;
+    let mut stable_draws = Vec::new();
     let mut stable_changes = Vec::new();
     let mut repeated = [0usize; 4];
     let mut residual = [false; 2];
@@ -194,12 +224,19 @@ fn verify(frames: &[Frame], data: &[u8]) {
             let start = bank * BANK as usize + pixel * size;
             bytemuck::pod_read_unaligned::<DiReservoir>(&reservoirs[start..start + size])
         };
-        if frame.case == Case::Seed {
+        if frame.case == Case::Stable {
+            stable_changes.clear();
+            stable_draws.clear();
+        }
+        if matches!(frame.case, Case::Seed | Case::ControlSeed) {
             // prev_vp is identity, all z=0 receivers project to (0.5, 0.5).
             let centre = ((WH.1 / 2) * WH.0 + WH.0 / 2) as usize;
             let v = record(1, centre);
             assert_eq!(v, record(0, centre));
-            if let Some(before) = previous_center { assert_eq!(v, before); }
+            if frame.case == Case::Seed {
+                if let Some(before) = original_center { assert_eq!(v, before); }
+                original_center = Some(v);
+            }
             previous_center = Some(v);
         }
         for (p, rgba) in colors.chunks_exact(8).enumerate() {
@@ -256,6 +293,7 @@ fn verify(frames: &[Frame], data: &[u8]) {
                     samples += 1;
                 }
                 Case::Stable => {
+                    stable_draws.push(fresh);
                     let donor = previous_center.expect("seed before positive control");
                     if temporal.light_idx != fresh.light_idx {
                         assert_eq!(temporal.light_idx, donor.light_idx);
@@ -267,11 +305,14 @@ fn verify(frames: &[Frame], data: &[u8]) {
                     // The previous leader is unchanged. Any transition
                     // between residual ranks now involves a changed endpoint
                     // (or an explicit cut). M records proposals, not accepts.
+                    if frame.case != Case::Swap {
+                        assert_eq!(fresh, stable_draws[p], "unpaired fresh draw at {p}");
+                    }
                     assert_eq!(fresh.light_idx, temporal.light_idx, "{:?} pixel {p}", frame.case);
                     assert_eq!(fresh.p_hat, temporal.p_hat);
                     if frame.case == Case::Reset { assert_eq!(fresh, temporal); }
                 }
-                Case::Seed => assert_eq!(fresh, temporal),
+                Case::Seed | Case::ControlSeed => assert_eq!(fresh, temporal),
                 Case::Sequence => {}
             }
             if i == 0 {
@@ -282,6 +323,9 @@ fn verify(frames: &[Frame], data: &[u8]) {
                 residual[0] |= r > 0.;
                 residual[1] |= b > 0.;
             }
+        }
+        if frame.case == Case::Stable {
+            assert!(!stable_changes.is_empty(), "no donor challenge for {name}");
         }
         let negative = match frame.case {
             Case::ChangeRed => Some(0),
@@ -396,7 +440,7 @@ fn split_direct_spatial_rgb_and_current_support_gpu() {
         let (seed, history) = match frame.case {
             Case::Sequence => (i as u32, i > 0),
             Case::Distribution => (1000 + i as u32, false),
-            Case::Seed => (2000, false),
+            Case::Seed | Case::ControlSeed => (2000, false),
             Case::Reset => (2001, false),
             Case::Stable | Case::ChangeRed | Case::ChangeBlue | Case::Swap => (2001, true),
         };

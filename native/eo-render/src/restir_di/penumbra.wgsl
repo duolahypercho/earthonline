@@ -153,8 +153,7 @@ fn rdi_tube_head(li: RtLocalLight) -> vec3<f32> {
 
 // ---- the passes ----
 
-fn rdi_shaded(hp: vec2<i32>, gid: vec2<u32>, surf: RdiSurface) -> vec3<f32> {
-    let r = rdi_res_in_b[rdi_flat_idx(gid)];
+fn rdi_shaded(r: DiReservoir, surf: RdiSurface) -> vec3<f32> {
     var rgb = rdi_split_light(surf, r);
     if (rdi_top() && (r.m & RDI_TOP_MARK) != 0u) {
         for (var i = 0u; i < 2u; i++) {
@@ -173,11 +172,13 @@ fn restir_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
     let hp = vec2<i32>(gid.xy);
     var rgb = vec3<f32>(0.0);
-    if (textureLoad(rdi_surf_cur, hp, 0).w >= 0.0) {
+    // The initial pass writes m == 0 for empty tiles and unlit receivers.
+    let r = rdi_res_in_b[rdi_flat_idx(gid.xy)];
+    if (r.m != 0u) {
         let surf = rdi_load_surface(hp);
-        if (surf.valid && rdi_light_count() > 0u) {
+        if (surf.valid) {
             rdi_begin_pixel(gid.xy);
-            rgb = rdi_shaded(hp, gid.xy, surf);
+            rgb = rdi_shaded(r, surf);
         }
     }
     let peak = max(rgb.r, max(rgb.g, rgb.b));
@@ -191,13 +192,14 @@ fn restir_shade_ratio(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= rdi.size.x || gid.y >= rdi.size.y) { return; }
     let hp = vec2<i32>(gid.xy);
     var out = vec4<f32>(0.0);
-    if (textureLoad(rdi_surf_cur, hp, 0).w >= 0.0) {
+    // The initial pass writes m == 0 for empty tiles and unlit receivers.
+    let r = rdi_res_in_b[rdi_flat_idx(gid.xy)];
+    if (r.m != 0u) {
         let surf = rdi_load_surface(hp);
-        if (surf.valid && rdi_light_count() > 0u) {
+        if (surf.valid) {
             rdi_begin_pixel(gid.xy);
-            let r = rdi_res_in_b[rdi_flat_idx(gid.xy)];
             let free = vec3<f32>(r.light_pos_x, r.light_pos_y, r.light_pos_z);
-            let got = rdi_shaded(hp, gid.xy, surf);
+            let got = rdi_shaded(r, surf);
             let share = clamp(lk_luma(got) / max(lk_luma(free), 1e-6), 0.0, 1.0);
             let peak = max(free.r, max(free.g, free.b));
             out = vec4<f32>(free * (65504.0 / max(peak, 65504.0)), share + select(0.0, 2.0, rdi_hit_mover));
@@ -216,11 +218,13 @@ fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sum = vec4<f32>(0.0);
     var weight = 0.0;
     var left = 0.0;
+    var previous_uv = vec2<f32>(0.0);
     if (g_cur.w >= 0.0 && rdi.cam_pos_valid.w >= 0.5 && rdi.params.w != 0u) {
         let surf = rdi_load_surface(hp);
         let clip = rdi.prev_vp * vec4<f32>(surf.world, 1.0);
         if (surf.valid && clip.w > 1e-4) {
             let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+            previous_uv = uv;
             let dims = vec2<i32>(rdi.size.xy);
             let f = uv * vec2<f32>(dims) - 0.5;
             let base = vec2<i32>(floor(f));
@@ -245,11 +249,8 @@ fn restir_history_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (weight > 0.05) { out = vec4<f32>(sum.xyz / weight, left); }
     // (`--lamp-top-shadows`) only a still pixel counts past the sixteen
     if (rdi_top() && weight > 0.05) {
-        let surf = rdi_load_surface(hp);
-        let clip = rdi.prev_vp * vec4<f32>(surf.world, 1.0);
-        let uv = vec2<f32>(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
         let own = (vec2<f32>(hp * 2) + 0.5) / vec2<f32>(rdi.size.zw);
-        if (length((uv - own) * vec2<f32>(rdi.size.xy)) > 0.75) { out.z = min(out.z, RDI_HISTORY_FRAMES); }
+        if (length((previous_uv - own) * vec2<f32>(rdi.size.xy)) > 0.75) { out.z = min(out.z, RDI_HISTORY_FRAMES); }
     }
     textureStore(rdi_history_out, hp, out);
 }

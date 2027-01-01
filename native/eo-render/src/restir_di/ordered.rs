@@ -226,12 +226,22 @@ fn ordered_proposals_recover_same_initial_reservoir_across_atomic_permutations_g
     let surf = make_tex(d, "order test", (7,3), SURF_FORMAT);
     // Leave old ranks resident across a 1024 -> 0 -> 1 contraction.
     let cases = [(1024,false), (0,false), (1,false), (16,false), (17,false),
-                 (64,false), (65,false), (11,true)];
+                 (64,false), (65,false), (11,true), (513,false), (1023,false)];
     let dst = buf(STEP * cases.len() as u64 * 2, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
     let mut enc = d.create_command_encoder(&Default::default());
     let mut refs = Vec::new();
     for (n, rejected) in cases {
         let mut rows = lamps(n, rejected);
+        if n == 513 || n == 1023 {
+            // The last canonical rank alone survives. On the sparse tile
+            // the others are ineligible. On the dense tile the next bin
+            // ties across the cut, so no member of that bin may sneak in.
+            let last = GpuLight { pos: [0.1, 4., 0.], kind: 2, ..rows[0] };
+            rows.fill(GpuLight {
+                pos: [0., 4., 0.], intensity: 1., kind: if n == 513 { 5 } else { 2 }, ..last
+            });
+            rows[n - 1] = last;
+        }
         for flip in [false, true] {
             if flip { rows.reverse(); }
             let u = RestirUniform {
@@ -284,6 +294,9 @@ fn ordered_proposals_recover_same_initial_reservoir_across_atomic_permutations_g
             assert!(a.iter().all(|r| r.light_idx == INVALID_LIGHT && r.w == 0.));
         } else {
             assert!(a.iter().all(|r| r.light_idx < n as u32 && r.w > 0. && r.w.is_finite() && r.p_hat > 0.));
+            if n == 513 || n == 1023 {
+                assert!(a.iter().all(|r| r.light_idx == n as u32 - 1), "wrong tile support for n={n}");
+            }
             if n == 64 {
                 assert!(a.iter().any(|r| r.light_idx != a[0].light_idx), "per-pixel proposals froze");
             }
