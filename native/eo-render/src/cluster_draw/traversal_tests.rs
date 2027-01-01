@@ -220,7 +220,18 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
             "compressed GPU triangle order"
         );
     }
+    assert!(draw.rejected_candidates().is_empty());
+    assert!(draw.snapshot().is_empty());
+    draw.set_diagnostics(true);
     let (hidden, blank) = run(false, 3020);
+    let rejected = draw.rejected_candidates();
+    assert_eq!(rejected.len(), total.div_ceil(draw.sample_stride) as usize);
+    assert!(draw.snapshot().is_empty());
+    for (i, sample) in rejected.iter().enumerate() {
+        assert_eq!(sample.cluster_id, i as u32 * draw.sample_stride);
+        assert_eq!(sample.object_id, sample.cluster_id.saturating_sub(4102));
+        assert_eq!(sample.reason, "inactive object");
+    }
     assert_eq!(
         (
             hidden.nanite.candidates,
@@ -231,6 +242,8 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
     );
     assert!(blank.iter().all(|&word| word == 0));
     let (near, hot) = run(true, 3031);
+    assert!(draw.rejected_candidates().is_empty());
+    assert_eq!(draw.snapshot().len(), rejected.len());
     assert_eq!(
         (near.nanite.candidates, near.visible, near.nanite.overflow),
         (total, total, 0)
@@ -362,6 +375,7 @@ fn nanite_mixed_queue_skips_hidden_and_vacant_banks() {
         mapped_at_creation: false,
     });
     let camera = Camera::new(glam::Vec3::ZERO, 0., 0., 1.);
+    draw.set_diagnostics(true);
     for id in [1, 2] {
         let candidate = kit::Candidate {
             object: 0,
@@ -387,6 +401,7 @@ fn nanite_mixed_queue_skips_hidden_and_vacant_banks() {
             let mut pass = enc.begin_compute_pass(&Default::default());
             draw.encode(&mut pass);
         }
+        draw.feedback(&mut enc);
         enc.copy_buffer_to_buffer(candidates, 0, &read, 0, 28);
         for (i, first) in outputs.into_iter().enumerate() {
             enc.copy_buffer_to_buffer(&ib, u64::from(first) * 4, &read, 28 + i as u64 * 12, 12);
@@ -398,6 +413,15 @@ fn nanite_mixed_queue_skips_hidden_and_vacant_banks() {
         let ids = &mut words[4..4 + expected.len()];
         ids.sort_unstable();
         assert_eq!(ids, expected);
+        draw.take_feedback(q);
+        let visible: Vec<_> = draw.snapshot().iter().map(|s| s.cluster_id).collect();
+        assert_eq!(visible, expected);
+        let hidden: Vec<_> = draw.rejected_candidates().iter().map(|s| {
+            assert_eq!(s.reason, "inactive object");
+            s.object_id
+        }).collect();
+        let absent: Vec<_> = (0..3).filter(|&i| routes[i] == 1).map(|i| i as u32).collect();
+        assert_eq!(hidden, absent);
         for (i, indices) in words[7..].chunks_exact(3).enumerate() {
             assert_eq!(indices, if routes[i] >= 2 { source[i] } else { [0; 3] });
         }
@@ -406,6 +430,29 @@ fn nanite_mixed_queue_skips_hidden_and_vacant_banks() {
     check([2, 3, 4], &[0, 1, second]);
     check([1, 1, 4], &[second]);
     check([1, 1, 1], &[]);
+    // Early and late HZB culls share a clear. The late pass resets
+    // object 0's route, draws object 2 and leaves object 1 inactive.
+    q.write_buffer(&commands, 0, bytemuck::cast_slice(
+        &[0u32, 1, 2].map(|i| [0, 1, outputs[i as usize], 0, i]),
+    ));
+    for (early, routes) in [(true, [2u32, 1, 1]), (false, [1u32, 1, 4])] {
+        q.write_buffer(&draw.routes, 0, bytemuck::cast_slice(&routes));
+        let mut enc = d.create_command_encoder(&Default::default());
+        if early { draw.clear(&mut enc); }
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            draw.encode(&mut pass);
+        }
+        if !early { draw.feedback(&mut enc); }
+        q.submit([enc.finish()]);
+    }
+    d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    draw.take_feedback(q);
+    let selected: Vec<_> = draw.snapshot().iter().map(|s| (s.object_id, s.cluster_id)).collect();
+    assert_eq!(selected, [(0, 0), (2, second)]);
+    let rejected = draw.rejected_candidates();
+    assert_eq!(rejected.len(), 1);
+    assert_eq!((rejected[0].object_id, rejected[0].reason), (1, "inactive object"));
     draw.remove_kit(q, 1);
     // A vacant slot next to a live slot must not shift the latter's ID.
     check([2, 0, 4], &[0, second]);

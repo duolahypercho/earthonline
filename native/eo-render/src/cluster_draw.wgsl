@@ -67,7 +67,12 @@ const REJECT_LOD = 11u;
 fn reject_candidate(id: u32, reason: u32) {
     let stride = projection.sample_info.x;
     if (stride != 0u && id % stride == 0u) {
-        atomicStore(&feedback[projection.sample_info.y + 2u * (id / stride)], reason);
+        let row = projection.sample_info.y + 2u * (id / stride);
+        // One clear covers the early and late culls. A route reset for
+        // the second pass must not erase the first pass's actual result.
+        if (reason != REJECT_ROUTE || atomicLoad(&feedback[row]) == 0u) {
+            atomicStore(&feedback[row], reason);
+        }
     }
 }
 

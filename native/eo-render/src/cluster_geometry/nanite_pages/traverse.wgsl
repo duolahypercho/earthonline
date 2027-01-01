@@ -87,8 +87,21 @@ fn enqueue_cluster(id: u32) {
 }
 
 @compute @workgroup_size(64)
-fn seed_frontier(@builtin(global_invocation_id) thread: vec3u) {
+fn seed_frontier(@builtin(global_invocation_id) thread: vec3u,
+                 @builtin(num_workgroups) groups: vec3u) {
     let i = thread.x;
+    // A skipped root never reaches select_one. Read just the sampled
+    // static IDs, including a deep tree with more samples than root lanes.
+    let stride = projection.sample_info.x;
+    if (stride != 0u && projection.sample_info.z > 0u) {
+        let count = 1u + (projection.sample_info.z - 1u) / stride;
+        for (var row = i; row < count; row += groups.x * 64u) {
+            let id = row * stride;
+            if (clusters[id].coarse_count != 0u && routes[clusters[id].object_id] < 2u) {
+                reject_candidate(id, REJECT_ROUTE);
+            }
+        }
+    }
     if (i < traversal.roots) {
         let at = traversal.root_word + i * 2u;
         if (routes[packets[at]] >= 2u) {
@@ -97,8 +110,12 @@ fn seed_frontier(@builtin(global_invocation_id) thread: vec3u) {
     }
     if (i < traversal.kit_count) {
         let id = projection.sample_info.z + i;
-        if (clusters[id].coarse_count != 0u && routes[clusters[id].object_id] >= 2u) {
-            enqueue_cluster(id);
+        if (clusters[id].coarse_count != 0u) {
+            if (routes[clusters[id].object_id] >= 2u) {
+                enqueue_cluster(id);
+            } else {
+                reject_candidate(id, REJECT_ROUTE);
+            }
         }
     }
 }
