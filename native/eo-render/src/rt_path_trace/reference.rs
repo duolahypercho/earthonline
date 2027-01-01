@@ -7,6 +7,15 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
 impl RtPathTrace {
+    /// Only a fixed still may prove successive skin refits identical. The
+    /// token owns no renderer borrow and expires even on a failed capture.
+    pub fn fixed_reference_scene(
+        &self,
+        scene: Option<&crate::rt_scene::RtScene>,
+    ) -> Option<crate::rt_scene::FixedReferenceScene> {
+        scene.filter(|s| self.config.pt_reference && !s.regional).map(|s| s.fixed_reference_scene())
+    }
+
     /// Fixed comparisons start from the same path sequence and empty history,
     /// independent of loading frames or a preceding shot at the same camera.
     /// Lifetime submission counters continue across the cut.

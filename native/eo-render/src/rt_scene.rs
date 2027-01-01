@@ -44,6 +44,8 @@
 
 pub mod lumen_evidence;
 pub mod query_device;
+pub(crate) mod fixed_reference;
+pub use fixed_reference::FixedReferenceScene;
 pub(crate) mod posed;
 mod dented; // (`--dented-car-rays`)
 pub(crate) mod wind;
@@ -1525,6 +1527,7 @@ struct SceneState {
     /// The static TLAS instances as last built (key order).
     instances: Vec<RtKey>,
     lumen_ownership: Option<u64>,
+    fixed_reference: Option<Box<fixed_reference::Sequence>>,
     /// Number of dynamic instances placed in the last TLAS build (slots `instances.len()..`).
     dyn_count: usize,
     grove_owners: Vec<grove::Owner>,
@@ -2570,6 +2573,7 @@ impl RtScene {
                 table: RangeAlloc::new(entries),
                 instances: vec![],
                 lumen_ownership: native_cache.then_some(0),
+                fixed_reference: None,
                 dyn_count: 0,
                 grove_owners: Vec::new(),
                 grove_origin: None,
@@ -3097,6 +3101,7 @@ impl RtScene {
             wgpu::Extent3d { width: res, height: res, depth_or_array_layers: 1 },
         );
         let mut st = self.state.lock().unwrap();
+        if let Some(fixed) = &mut st.fixed_reference { fixed.invalidate(); }
         st.water_shore_ready = width > 0 && height > 0 && field_frame[2] > 1.0 && field_frame[3] > 1.0;
         st.water_params.field = field_frame;
         let ready = st.water_shore_ready;
@@ -3497,6 +3502,13 @@ impl RtScene {
                 st.people_synced_once = false;
                 st.people.clear();
             }
+            if let Some(fixed) = &mut st.fixed_reference {
+                // skin_selection has already required the bound actor library.
+                // Never attest a portrait gathered from a separate GPU pose.
+                fixed.offer((pending.is_none() && !picks.is_empty()
+                    && picks.iter().all(|p| p.live_vertex_count() == 0))
+                    .then_some(&agents.reference_pose));
+            }
             st.player_offer = offer;
             st.player_record = None;
             st.player_pending = pending;
@@ -3589,6 +3601,10 @@ impl RtScene {
     /// Writes to the same BLAS coalesce until its next build. A non-resident
     /// BLAS will pick up the latest positions when it is built.
     pub(crate) fn vertices_written(&self, first: u32, vertices: &[Vertex]) {
+        // A write can precede its BLAS refit or target an untracked range.
+        if let Some(fixed) = &mut self.state.lock().unwrap().fixed_reference {
+            fixed.invalidate();
+        }
         if moved::on() {
             return self.vertices_moved(first, vertices);
         }
@@ -3823,6 +3839,7 @@ impl RtScene {
     pub fn set_layer_means(&self, first: usize, means: &[[f32; 4]]) {
         self.mark_statics_changed();
         if !means.is_empty() {
+            if let Some(fixed) = &mut self.state.lock().unwrap().fixed_reference { fixed.invalidate(); }
             self.queue.write_buffer(&self.layer_mean_buf, first as u64 * 16, bytemuck::cast_slice(means));
         }
     }
@@ -3842,6 +3859,7 @@ impl RtScene {
             self.queue.write_buffer(lights_buf, 0, bytemuck::cast_slice(&lights[..count]));
         }
         let mut st = self.state.lock().unwrap();
+        if let Some(fixed) = &mut st.fixed_reference { fixed.invalidate(); }
         st.interior_box_gpu = packed;
         st.interior_light_count = count as u32;
         let [oe, ib, ya] = packed.unwrap_or([[0.0; 4]; 3]);
@@ -3910,8 +3928,7 @@ impl RtScene {
     pub(crate) fn lumen_generation(&self) -> (bool, (u64, u64, u64)) {
         let st = self.state.lock().unwrap();
         let live = st.tlas_live && (!st.instances.is_empty() || st.dyn_count > 0 || st.leaf.as_ref().is_some_and(|l| l.placed > 0));
-        (live, (st.lumen_ownership.unwrap_or(st.stats.tlas_builds), st.stats.tlas_builds,
-            if st.stats.skin_people == 0 { 0 } else { st.frame_seq }))
+        (live, fixed_reference::raw(&st))
     }
 
     pub fn lumen_surface_cache_frames(&self) -> Option<u64> {
@@ -4887,6 +4904,20 @@ impl RtScene {
         }
         st.stats.most_triangles_a_frame = st.stats.most_triangles_a_frame.max(built_now);
         if publish {
+            if let Some(mut fixed) = st.fixed_reference.take().filter(|f| f.active()) {
+                // Only a scheduled skin build may explain a new scene ID.
+                // This runs after admission and before clearing the dirty bits.
+                let eligible = skin_n > 0 && skin_n == st.skin_active.len()
+                    && !force_dyn && !cache_reentered && !remask && !crate::lab::enabled()
+                    && grove_n == 0 && !grove_changed && grove_build == 0
+                    && fig.groups == 0 && !fig.changed && fig.builds == 0
+                    && st.player_extra == 0 && st.stats.wind.placed == 0;
+                let unchanged = st.tlas_live && n_builds == skin_n
+                    && inst == st.instances && far_inst == st.far_city.shown
+                    && !st.skin_changed && !st.dyn_dirty && !leaf_changed;
+                fixed.publish(st, &placed, &twins, eligible, unchanged);
+                st.fixed_reference = Some(fixed);
+            }
             st.tlas_live = total_inst > 0;
             st.skin_changed = false;
             st.dyn_dirty = false;

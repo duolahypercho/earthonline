@@ -777,7 +777,7 @@ impl RtPathTrace {
             frame: look.sky.frame_index(),
             extent: full,
             fov,
-            scene: scene.lumen_generation().1,
+            scene: scene.path_generation(),
             lights: look.sky.options().lights,
             sky: crate::radiance_cache::LightingSnapshot::from_look(look, eye, false),
         });

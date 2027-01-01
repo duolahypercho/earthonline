@@ -2184,6 +2184,7 @@ pub struct AgentsGpu {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     agents: wgpu::Buffer,
+    pub(crate) reference_pose: crate::rt_scene::fixed_reference::PoseInputs,
     bones: wgpu::Buffer,
     hero_palette_offset: Option<u64>,
     hero_palette_bytes: u64,
@@ -4292,6 +4293,7 @@ impl AgentsGpu {
             tiers: Tiers::from_js(&js).with_car_detail(car_detail),
             clip_frames: lib.meta.clip_frames.map(|frames| frames.max(1)),
             clip_base: lib.meta.clip_base,
+            reference_pose: Default::default(),
             lamps: ([tail.0, tail.1, brake.0, brake.1], [head.0, head.1, ind.0, ind.1], js.hero_lamp_day_running_floor as f32),
             vbuf,
             ibuf,
@@ -4651,6 +4653,7 @@ impl AgentsGpu {
 
     pub fn upload_instruments(&self, queue: &wgpu::Queue, pose: &eo_agents::library::local_coupe::instruments::Pose) -> usize {
         let bytes = bytemuck::cast_slice(&pose.rows);
+        let _write = self.reference_pose.changing();
         queue.write_buffer(&self.bones, (pose.first_row * 16) as u64, bytes);
         bytes.len()
     }
@@ -4659,6 +4662,7 @@ impl AgentsGpu {
     pub fn upload_car_screen(&self, queue: &wgpu::Queue, rows: &[[f32; 4]]) {
         let rows = &rows[..rows.len().min((CAR_SCREEN_SLOTS * 4) as usize)];
         if !rows.is_empty() {
+            let _write = self.reference_pose.changing();
             queue.write_buffer(&self.agents, AGENT_CAPACITY as u64 * 64, bytemuck::cast_slice(rows));
         }
     }
@@ -4666,6 +4670,7 @@ impl AgentsGpu {
     /// (`--car-openings`) This frame's open doors and lids (eo-agents occupants/openings.rs).
     pub fn upload_openings(&self, queue: &wgpu::Queue, rows: &[[f32; 4]]) -> usize {
         let Some(first) = eo_agents::occupants::openings::first_row().filter(|_| !rows.is_empty()) else { return 0 };
+        let _write = self.reference_pose.changing();
         queue.write_buffer(&self.bones, first as u64 * 16, bytemuck::cast_slice(rows));
         std::mem::size_of_val(rows)
     }
@@ -4675,6 +4680,7 @@ impl AgentsGpu {
         let Some(offset) = self.hero_palette_offset else { return 0 };
         let bytes = bytemuck::cast_slice(rows);
         if !bytes.is_empty() && bytes.len() as u64 == self.hero_palette_bytes {
+            let _write = self.reference_pose.changing();
             debug_assert!(offset + bytes.len() as u64 <= self.bones.size());
             queue.write_buffer(&self.bones, offset, bytes);
             if let Some(spans) = &self.camera_spans {
@@ -4768,9 +4774,11 @@ impl AgentsGpu {
                     GpuAgent { flags, ..*a }
                 }).collect();
                 self.parked_casters.upload(&plain);
+                let _write = self.reference_pose.changing();
                 queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&plain));
             } else {
                 self.parked_casters.upload(&agents[..n]);
+                let _write = self.reference_pose.changing();
                 queue.write_buffer(&self.agents, 0, bytemuck::cast_slice(&agents[..n]));
             }
         }
