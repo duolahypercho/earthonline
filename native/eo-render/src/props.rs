@@ -492,10 +492,13 @@ fn pr_cut_rim(in: PrOut) {
 }
 
 pub(crate) fn prop_receiver_source(opaque: &str) -> String {
-    let mut src = crate::rt_composite::receiver_source(
+    // The opaque and fading entries share the clustered lamp loop with
+    // city geometry. Both hand eligible diffuse lamps to the composite.
+    let mut src = crate::rt_composite::receiver_source_with_lamps(
         opaque,
         "PrOut, @builtin(front_facing) front: bool",
         "pr_shade(in, front, false)",
+        true,
     );
     // (`--vt-visible-feedback`) this entry is added after the receiver is finished.
     let begin = if src.contains("fn vt_begin(") { crate::virtual_texture::visible::BEGIN } else { "" };
@@ -735,6 +738,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) gr
 fn physical_materials_prop_receivers_validate() {
     use crate::look::{ShaderFeatures, with_shader_features};
     for features in [
+        ShaderFeatures { physical_materials: true, restir_di: true, ..ShaderFeatures::NONE },
+        ShaderFeatures { physical_materials: true, restir_di: true, rt_reflect: true, rt_gi: true, ..ShaderFeatures::NONE },
         ShaderFeatures { physical_materials: true, rt_reflect: true, ..ShaderFeatures::NONE },
         ShaderFeatures { rt_reflect: true, rt_gi: true, rt_shadows: true, glass_rt: true, ..ShaderFeatures::ALL },
         ShaderFeatures { glass_rt: true, radiance_cache: true, cache_precision: true, ..ShaderFeatures::ALL },
@@ -4862,15 +4867,16 @@ impl PropsGpu {
     }
 
     /// Draw the opaque lists once, alongside the city's reflection receivers.
-    pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) {
-        let Some([opaque, fade]) = &self.receivers else { return };
-        if !self.active.load(Ordering::Relaxed) { return; }
+    pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu) -> bool {
+        let Some([opaque, fade]) = &self.receivers else { return false };
+        if !self.active.load(Ordering::Relaxed) { return false; }
         self.bind_draw(pass, look);
         pass.set_pipeline(opaque);
         self.draw_list(pass, 0);
         pass.set_pipeline(fade);
         self.draw_list(pass, 8);
         self.draw_list(pass, 10);
+        true
     }
 
     /// Without the G-buffer the camera pass still draws the full list.

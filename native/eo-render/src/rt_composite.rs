@@ -240,14 +240,17 @@ pub fn use_wgsl(gi: bool, refl: bool, shadows: bool) -> String {
 
 /// Same as [`use_wgsl`], activating `rtg_di_active` in `fs_rtg` when `--pt-restir-di` is compiled in.
 pub fn use_wgsl_with_local(gi: bool, refl: bool, shadows: bool, pt_restir_di: bool) -> String {
-    output_wgsl(gi, refl, shadows, pt_restir_di, "VOut", "shade(in)")
+    output_wgsl(gi, refl, shadows, pt_restir_di, "VOut", "shade(in)", true)
 }
 
 /// Opaque secondary draw lists can write the city's buffers in the same pass.
 /// The layout belongs to the view, even when a particular shader omits a lobe.
 pub(crate) fn receivers_enabled() -> bool {
     let f = crate::look::shader_features();
-    f.physical_materials && (f.rt_reflect || f.glass_rt || f.path_trace)
+    // A/B/N already carry diffuse response and the surface normal when
+    // only direct lighting is enabled. C/D belong to traced reflections.
+    f.physical_materials && (f.rt_reflect || f.glass_rt || f.path_trace
+        || (f.restir_di && !f.pt_restir_di))
 }
 
 pub(crate) fn receiver_targets() -> Vec<Option<wgpu::ColorTargetState>> {
@@ -268,6 +271,11 @@ pub(crate) fn finish_receiver(src: String) -> String {
 }
 
 pub(crate) fn receiver_source(src: &str, input: &str, shade: &str) -> String {
+    // Agents specialize their own lamp loop after the shared hook.
+    receiver_source_with_lamps(src, input, shade, false)
+}
+
+pub(crate) fn receiver_source_with_lamps(src: &str, input: &str, shade: &str, clustered: bool) -> String {
     // Keep the original forward shadow on props and vehicles. Their shaders
     // do not include the city-only direct sun, transmission or lake outputs.
     let mask = crate::look::ShaderFeatures {
@@ -279,17 +287,17 @@ pub(crate) fn receiver_source(src: &str, input: &str, shade: &str) -> String {
     };
     let hook = crate::look::with_shader_features(mask, || crate::look::sf_select(&crate::rooms_reflect_rooms::receiver_hook(src, HOOK)));
     assert!(src.contains(HOOK_MARKER), "receiver is missing the shared lighting hook");
-    let mut src = src.replace(HOOK_MARKER, &hook).replacen(
-        "const LK_RT_OPAQUE_REFL: bool = false;",
-        "const LK_RT_OPAQUE_REFL: bool = true;",
-        1,
-    );
-    // As on city geometry, the shared trace owns these opaque reflections.
-    // Drop the duplicate fragment ray marches before compiling the MRT shader.
-    src = src
-        .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
-        .replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
-    src.push_str(&crate::look::sf_select(&receiver_wgsl(input, shade)));
+    let f = crate::look::shader_features();
+    let (gi, refl) = receiver_lobes(f);
+    let mut src = src.replace(HOOK_MARKER, &hook);
+    // A direct-light-only receiver still owns its forward reflections.
+    if refl {
+        src = src
+            .replacen("const LK_RT_OPAQUE_REFL: bool = false;", "const LK_RT_OPAQUE_REFL: bool = true;", 1)
+            .replacen("const LK_FRAG_SSR_COMPLEX: bool = true;", "const LK_FRAG_SSR_COMPLEX: bool = false;", 1)
+            .replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
+    }
+    src.push_str(&crate::look::sf_select(&output_wgsl(gi, refl, f.rt_shadows, f.pt_restir_di, input, shade, clustered)));
     finish_receiver(src)
 }
 
@@ -301,10 +309,10 @@ fn receiver_lobes(f: crate::look::ShaderFeatures) -> (bool, bool) {
 pub(crate) fn receiver_wgsl(input: &str, shade: &str) -> String {
     let f = crate::look::shader_features();
     let (gi, refl) = receiver_lobes(f);
-    output_wgsl(gi, refl, f.rt_shadows, f.pt_restir_di, input, shade)
+    output_wgsl(gi, refl, f.rt_shadows, f.pt_restir_di, input, shade, false)
 }
 
-fn output_wgsl(gi: bool, refl: bool, shadows: bool, pt_restir_di: bool, input: &str, shade: &str) -> String {
+fn output_wgsl(gi: bool, refl: bool, shadows: bool, pt_restir_di: bool, input: &str, shade: &str, clustered: bool) -> String {
     let sf = crate::look::shader_features();
     let compact_ab = compact_diffuse_gbuf(gi, refl || pt_restir_di, sf);
     let gi_eff = gi || sf.radiance_cache || sf.restir_di;
@@ -321,7 +329,7 @@ fn output_wgsl(gi: bool, refl: bool, shadows: bool, pt_restir_di: bool, input: &
     s += "};\n\nfn rtg_init() {\n    rtg_a = vec4f(0.);\n    rtg_b = vec4f(0.);\n    rtg_n = vec4f(0.);\n    rtg_c = vec4f(0.);\n    rtg_d = vec4f(0.);\n    rtg_k = vec4f(0.);\n";
     if pt_restir_di {
         s += "    rtg_di_active = true;\n";
-    } else if sf.restir_di && input == "VOut" {
+    } else if sf.restir_di && clustered {
         // Forward-only and fallback draws share this module. Only fs_rtg
         // supplies the city receiver. Other receiver types specialize separately.
         s += "    sky_rdi_opaque = true;\n";

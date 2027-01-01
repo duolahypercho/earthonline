@@ -231,6 +231,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
             "tlas_live": view_trace && renderer.view_rt_scene().is_some_and(|s|s.live()),
             "rt_gi":view_trace && renderer.rt_gi().is_some(),
             "restir_di":view_trace && renderer.restir_di_active(),
+            "restir_receivers":renderer.restir_receiver_report(),
             "restir_final_visibility":view_trace && renderer.restir_final_visibility(),
             "restir_ordered_proposals":view_trace && renderer.restir_ordered_proposals(),
             "restir_split_direct":view_trace && renderer.restir_split_direct(),

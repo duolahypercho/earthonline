@@ -24,6 +24,7 @@
 //! with zero extra light-buffer VRAM duplication.
 
 pub mod evidence;
+mod receivers;
 
 use crate::rt_scene::RtScene;
 use glam::Vec3;
@@ -241,8 +242,12 @@ impl RestirDi {
 
 impl crate::Renderer {
     pub(super) fn invalidate_ordered_di(&self) {
-        if let Some(state) = &self.restir_di && order_launch_requested() {
-            state.lock().unwrap().pass.observe_ordered_view(None, false);
+        if let Some(state) = &self.restir_di {
+            let pass = &mut state.lock().unwrap().pass;
+            pass.receivers = None;
+            if pass.proposal_order.is_some() {
+                pass.observe_ordered_view(None, false);
+            }
         }
     }
 
@@ -380,6 +385,7 @@ pub struct RestirDi {
     targets: Targets,
     frame_bg: Option<(FrameBgKey, wgpu::BindGroup)>,
     has_history: bool,
+    receivers: Option<receivers::Submission>,
     parity: usize,
 }
 
@@ -552,6 +558,7 @@ impl RestirDi {
             targets,
             frame_bg: None,
             has_history: false,
+            receivers: None,
             parity: 0,
         }
     }

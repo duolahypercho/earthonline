@@ -559,6 +559,9 @@ fn people_receiver_frame(ctx: &GpuContext, opts: LookOptions, enabled: bool, cap
     let shadow_before = capture_material.then(|| r.rt_shadow().expect("native sun shadow pass").stats().traced_frames);
     let paths = encode();
     assert_eq!(di_frame(), before + 1, "receiver frame must encode DI");
+    let routes = r.restir_receiver_report();
+    assert_eq!(routes["active"], true, "{routes}");
+    assert_eq!(routes["people"]["owner"], if enabled { "megalights" } else { "raster" }, "{routes}");
     if let Some(before) = shadow_before {
         assert_eq!(r.rt_shadow().unwrap().stats().traced_frames, before + 1,
             "sample witness must survive an actual primary sun shadow dispatch");
@@ -1022,4 +1025,93 @@ fn agent_people_receiver_gpu_pictures_for_a_compiler_rule() {
     for (name, bytes) in pictures {
         std::fs::write(out.join(format!("{name}.bin")), bytes).unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires a GPU with ray queries"]
+fn standalone_direct_vehicle_receivers_follow_motion_and_exit_trace_range_gpu() {
+    let ctx = crate::rt_scene::test_context().expect("a GPU with ray queries");
+    let opts = LookOptions {
+        physical_materials: true, lighting: crate::look::LightingOptions::OFF,
+        restir_di: true, ao: false, ..Default::default()
+    };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        with_hero_features(HeroPeopleFeatures::NONE, || {
+            rt_match::with_enabled(true, || crate::rt_scene::with_test_ray_queries(|| {
+                standalone_direct_vehicle(&ctx, opts);
+            }));
+        });
+    });
+}
+
+fn standalone_direct_vehicle(ctx: &GpuContext, opts: LookOptions) {
+    use crate::rt_composite::GSlot;
+    use wgpu::TextureUsages as U;
+    let d = &ctx.device;
+    let q = &ctx.queue;
+    let verts = [[-12., 0., -12.], [-12., 0., 12.], [12., 0., 12.], [12., 0., -12.]]
+        .map(|pos| Vertex { pos, normal: 0x00007f00, color: 0xff808080 });
+    let ground = GpuObject::new(ObjectKind::Terrain, [-12., -0.01, -12.], [12., 0., 12.], 0, 6, 0);
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut r = Renderer::from_parts(ctx, &verts, &[0, 1, 2, 2, 3, 0], &[ground], format, 1).unwrap();
+    let lib = people_receiver_library();
+    r.attach_agents(ctx, &lib).unwrap();
+    r.look.set_options(d, LookOptions { sky: r.look.options.sky, ..opts });
+    let gpu = r.agents.get().unwrap();
+    let comp = r.rt_composite.as_ref().unwrap();
+    assert!(gpu.car_receiver_ready() && !comp.gi && !comp.refl && comp.compact_ab);
+    let size = wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 };
+    let view = |format, usage| d.create_texture(&wgpu::TextureDescriptor {
+        label: None, size, mip_level_count: 1, sample_count: 1,
+        dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
+    }).create_view(&Default::default());
+    let color = view(format, U::RENDER_ATTACHMENT | U::COPY_SRC);
+    let depth = view(crate::DEPTH_FORMAT, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING | U::COPY_SRC);
+    let read = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None, size: 256 * 64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let draw = |height| {
+        r.update(q, &Camera::new(Vec3::new(0., height, 2.), 0., 0., 1.));
+        let mut enc = d.create_command_encoder(&Default::default());
+        r.encode(&mut enc, &color, None, &depth, None);
+        q.submit([enc.finish()]);
+        r.restir_receiver_report()
+    };
+    draw(1.);
+    for x in [-0.65f32, 0.65] {
+        let car = GpuAgent {
+            model: 0, scale: 1., rot: [0., 0., 0., 1.], pos: [x, 0.5, -0.2],
+            color: u32::MAX, ..Default::default()
+        };
+        assert_eq!(gpu.upload(q, &[car]), 1);
+        let status = draw(1.);
+        assert_eq!(status["vehicles"]["owner"], "megalights", "{status}");
+        assert_eq!(status["people"]["owner"], "raster", "{status}");
+        let n = comp.view(GSlot::N).unwrap();
+        assert!(comp.view(GSlot::C).is_none() && comp.view(GSlot::D).is_none());
+        let mut enc = d.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(n.texture().as_image_copy(), wgpu::TexelCopyBufferInfo {
+            buffer: &read, layout: wgpu::TexelCopyBufferLayout {
+                offset: 0, bytes_per_row: Some(256), rows_per_image: Some(64),
+            },
+        }, size);
+        q.submit([enc.finish()]);
+        // Only the car faces along Z. Ground faces up, sky has no normal.
+        let normals: Vec<u32> = bytemuck::pod_collect_to_vec(&read_mapped(ctx, &read).unwrap());
+        let mut count = [0u32; 2];
+        for (i, normal) in normals.iter().copied().enumerate() {
+            if normal >> 30 != 0 && ((normal >> 20) & 1023).abs_diff(512) > 320 {
+                count[(i % 64) / 32] += 1;
+            }
+        }
+        eprintln!("standalone direct x={x} normals={count:?} {status}");
+        assert!(count[usize::from(x > 0.)] > 0);
+        assert_eq!(count[usize::from(x < 0.)], 0);
+    }
+    let outside = draw(crate::rt_scene::RT_OVERVIEW_SKIP_ALT_M + 10.);
+    assert_eq!(outside["active"], false, "{outside}");
+    assert_eq!(outside["vehicles"]["owner"], "raster");
+    assert_eq!(outside["fallback_reason"], "unsupported_view");
+    assert_eq!(draw(1.)["vehicles"]["owner"], "megalights");
 }

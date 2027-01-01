@@ -5496,9 +5496,10 @@ impl AgentsGpu {
         self.people_receiver.as_ref().map_or(&[], |r| r.ranges.early.as_slice())
     }
 
-    pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, people: bool) -> bool {
-        let Some(pipe) = &self.receiver else { return false };
-        if !self.active.load(Ordering::Relaxed) { return false; }
+    /// Vehicle command slots and whether the opaque people ranges were submitted.
+    pub(crate) fn draw_receivers(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, people: bool) -> (u32, bool) {
+        let Some(pipe) = &self.receiver else { return (0, false) };
+        if !self.active.load(Ordering::Relaxed) { return (0, false); }
         let first = depth_first::whose(!self.residents.is_empty());
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
@@ -5532,14 +5533,14 @@ impl AgentsGpu {
         if let Some(slots) = self.sampled_car_slots.get() {
             slots.store(vehicles, Ordering::Relaxed);
         }
-        let Some(r) = people else { return false };
+        let Some(r) = people else { return (vehicles, false) };
         pass.set_pipeline(&people_pipes.as_ref().expect("with the receiver").0);
         let n = people_receiver::draw(pass, &self.cmds, &r.ranges.early);
         r.submitted.store(n, Ordering::Relaxed);
         if let Some(taps) = self.sampled_people_slots.get() {
             taps[0].fetch_add(n, Ordering::Relaxed);
         }
-        true
+        (vehicles, true)
     }
 
     /// The camera's opaque command prefix actually encoded by this draw.

@@ -5696,6 +5696,8 @@ impl Renderer {
         // Only the main camera may hand an encoded receiver range to Rest.
         // Keep the decision local to this frame, even with a lab replay.
         let people_drawn = std::cell::Cell::new(false);
+        let prop_receivers = std::cell::Cell::new(false);
+        let car_receivers = std::cell::Cell::new(0);
         if let Some(a) = self.agents.get() { a.begin_people_view(); }
         let counting = self.vt_counting.as_ref().filter(|_| lab::toggle_u32("vt_visible", 1) == 0);
         // (`--drop-replaced-light`) whether this frame's near triangles may leave the replaced light out
@@ -5959,13 +5961,17 @@ impl Renderer {
             // HZB culling builds these lists between the early and late passes.
             // Submit each opaque receiver once, before tracing against this depth.
             let draw_receivers = |pass: &mut wgpu::RenderPass<'_>| {
+                let main = replay.is_none() && control.is_none();
                 if let Some(p) = self.props.get() {
-                    p.draw_receivers(pass, &self.look);
+                    let submitted = p.draw_receivers(pass, &self.look);
+                    if main { prop_receivers.set(submitted); }
                 }
                 if let Some(a) = self.agents.get() {
-                    let main = replay.is_none() && control.is_none();
-                    let submitted = a.draw_receivers(pass, &self.look, main && rest_skip & (1 << 5) == 0);
-                    if main { people_drawn.set(submitted); }
+                    let (cars, people) = a.draw_receivers(pass, &self.look, main && rest_skip & (1 << 5) == 0);
+                    if main {
+                        car_receivers.set(cars);
+                        people_drawn.set(people);
+                    }
                 }
             };
             let receivers = part == CityPart::Opaque && self.rt_receivers && (!occlusion || late);
@@ -6705,6 +6711,7 @@ impl Renderer {
                     lts,
                 );
                 st.prev_vp = cur_vp;
+                st.pass.record_receivers(frame_idx, prop_receivers.get(), car_receivers.get(), people_drawn.get(), refl_in.is_some());
                 Some(st.pass.view().clone())
             });
             if let (Some(m), Some(view)) = (samples, restir_view.as_ref()) && m.wall_diagnostics() {
