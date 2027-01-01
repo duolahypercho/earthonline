@@ -190,7 +190,20 @@ pub(super) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
             13.,
             if active { ACTIVE } else { TEXT },
         );
-        if let Some(note) = &row.note {
+        if !row.trend.is_empty() {
+            let step = (r.w - 18.) / row.trend.len() as f32;
+            let baseline = r.bottom() - 4.;
+            for (i, v) in row.trend.iter().enumerate() {
+                if let Some(v) = v.filter(|x| x.is_finite()) {
+                    let height = (v.clamp(0., 1.) * 18.).max(1.);
+                    let x = r.x + 9. + i as f32 * step;
+                    p.rect(
+                        Rect::new(x, baseline - height, (step - 0.5).max(1.), height),
+                        if active { ACTIVE } else { MUTED },
+                    );
+                }
+            }
+        } else if let Some(note) = &row.note {
             line(p, r.x + 9., y + 19., r.w - 18., note, 11.5, MUTED);
         }
         if let Some(f) = row.frac {

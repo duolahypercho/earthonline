@@ -746,7 +746,7 @@ impl Session {
                 "Car file" => d.car_file.as_ref().and_then(|f| f.file_name()).map_or_else(|| "Left/right".into(), |n| n.to_string_lossy().chars().take(21).collect()),
                 "Import car" => "Enter".into(),
                 "Make drivable" => "Enter".into(),
-                "Frame" => self.frame.to_string(),
+                "Frame" => stat["frame"].as_u64().map(|id| id.to_string()).unwrap_or_else(|| "—".into()),
                 "Wall ms" => show(&stat["wall_ms"]),
                 "CPU ms" => show(&stat["cpu_work_ms"]),
                 "Present ms" => show(&stat["present_wait_ms"]),
@@ -798,14 +798,11 @@ impl Session {
             rows.push(PhotoRow::new(&f.replace('_', " "), value, None));
         }
         match PAGES[idx].0 {
-            "Performance" => rows.extend(self.diagnostics.timing()),
-            "GPU passes" => {
-                if let Some(map) = stat["gpu"]["passes_ms"].as_object() {
-                    for (name, val) in map {
-                        rows.push(PhotoRow::new(name, format!("{} ms", show(val)), None));
-                    }
-                }
+            "Performance" => {
+                self.diagnostics.trends(&mut rows);
+                rows.extend(self.diagnostics.timing());
             }
+            "GPU passes" => return diagnostics::gpu_rows(stat),
             "History" => {
                 for e in &s.recent {
                     let mut state = match e.get("presented_frame") {

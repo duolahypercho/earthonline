@@ -3,9 +3,69 @@
 use super::*;
 use eo_ui::photo::PhotoRow;
 
+struct FrameTimes {
+    wall: f64,
+    cpu: Option<f64>,
+    present: Option<f64>,
+    gpu: Option<f64>,
+}
+
+fn duration(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|n| n.is_finite() && *n >= 0.)
+}
+
+pub(super) fn gpu_rows(stats: &Value) -> Vec<PhotoRow> {
+    let gpu = &stats["gpu"];
+    let Some(frame) = gpu["frame"].as_u64() else {
+        return vec![
+            PhotoRow::new("GPU timings", "Unavailable".into(), None)
+                .note("No timestamp results received for this session"),
+        ];
+    };
+    let mut rows = vec![
+        PhotoRow::new(
+            &format!("GPU frame {frame}"),
+            format!("{} ms", ms(&gpu["total_ms"])),
+            None,
+        )
+        .note("Measured GPU total. Nested intervals overlap their parent passes."),
+    ];
+    for (key, label, note) in [
+        (
+            "passes_ms",
+            "Serial passes",
+            "Descending duration on the selected GPU frame",
+        ),
+        (
+            "lumen_ms",
+            "Lumen detail",
+            "Nested inside other passes. Excluded from the serial sum.",
+        ),
+    ] {
+        let mut times = gpu[key]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| duration(value).map(|n| (name, n)))
+            .collect::<Vec<_>>();
+        times.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+        rows.push(PhotoRow::new(label, format!("{} measured", times.len()), None).note(note));
+        for (name, time) in times {
+            let fraction = duration(&gpu["total_ms"])
+                .filter(|total| *total > 0.)
+                .map(|total| (time / total) as f32);
+            rows.push(
+                PhotoRow::new(name, format!("{time:.2} ms"), fraction)
+                    .note(&format!("{name} · GPU frame {frame} · {label}")),
+            );
+        }
+    }
+    rows
+}
+
 #[derive(Default)]
 pub(super) struct Diagnostics {
-    samples: VecDeque<f64>,
+    samples: VecDeque<FrameTimes>,
     last: Option<u64>,
     last_features: Option<Instant>,
     fields: Vec<PhotoRow>,
@@ -175,6 +235,7 @@ impl Diagnostics {
             return;
         };
         if self.last == Some(id) {
+            self.record_gpu(stats);
             return;
         }
         if self.last.and_then(|n| n.checked_add(1)) != Some(id) {
@@ -185,12 +246,68 @@ impl Diagnostics {
             .as_f64()
             .filter(|x| *x > 0. && x.is_finite())
         {
-            self.samples.push_back(ms);
+            self.samples.push_back(FrameTimes {
+                wall: ms,
+                cpu: duration(&stats["cpu_work_ms"]),
+                present: duration(&stats["present_wait_ms"]),
+                gpu: None,
+            });
             if self.samples.len() > 120 {
                 self.samples.pop_front();
             }
+            self.record_gpu(stats);
         } else {
             self.samples.clear();
+        }
+    }
+
+    // The profiler returns asynchronous timestamps. Attach each value to
+    // the submission it measured. Never fill a missing frame with its neighbor.
+    fn record_gpu(&mut self, stats: &Value) {
+        if let (Some(id), Some(ms), Some(last)) = (
+            stats["gpu"]["frame"].as_u64(),
+            duration(&stats["gpu"]["total_ms"]),
+            self.last,
+        ) && let Some(distance) = last.checked_sub(id)
+            && distance < self.samples.len() as u64
+        {
+            let index = self.samples.len() - 1 - distance as usize;
+            self.samples[index].gpu = Some(ms);
+        }
+    }
+
+    pub(super) fn trends(&self, rows: &mut [PhotoRow]) {
+        let ceiling = self
+            .samples
+            .iter()
+            .flat_map(|s| [Some(s.wall), s.cpu, s.present, s.gpu])
+            .flatten()
+            .fold(0.0f64, f64::max);
+        if ceiling <= 0. {
+            return;
+        }
+        for row in rows {
+            let get: fn(&FrameTimes) -> Option<f64> = match row.label.as_str() {
+                "Wall ms" => |v| Some(v.wall),
+                "CPU ms" => |v| v.cpu,
+                "Present ms" => |v| v.present,
+                "GPU ms" => |v| v.gpu,
+                _ => continue,
+            };
+            let measured = self.samples.iter().filter_map(get).count();
+            if measured == 0 {
+                row.note = Some("No measurements for these frames".into());
+                continue;
+            }
+            row.trend = self
+                .samples
+                .iter()
+                .map(|s| get(s).map(|n| (n / ceiling) as f32))
+                .collect();
+            row.note = Some(format!(
+                "{measured} of {} frames · same 0–{ceiling:.2} ms scale · blanks have no sample · newest at right",
+                self.samples.len()
+            ));
         }
     }
 
@@ -217,7 +334,7 @@ impl Diagnostics {
         }
         format!(
             "{:.1}",
-            1000. * self.samples.len() as f64 / self.samples.iter().sum::<f64>()
+            1000. * self.samples.len() as f64 / self.samples.iter().map(|s| s.wall).sum::<f64>()
         )
     }
 
@@ -236,7 +353,7 @@ impl Diagnostics {
     }
 
     pub(super) fn timing(&self) -> Vec<PhotoRow> {
-        let mut values: Vec<_> = self.samples.iter().copied().collect();
+        let mut values: Vec<_> = self.samples.iter().map(|s| s.wall).collect();
         values.sort_by(f64::total_cmp);
         let mut rows = vec![
             PhotoRow::new("FPS", self.fps(), None)
@@ -289,6 +406,30 @@ fn engine_dock_distinguishes_lamp_atlas_fallback_from_active_direct_lighting() {
         rows.iter()
             .any(|r| r.note.as_deref() == Some("hardware queries enabled"))
     );
+}
+
+#[test]
+fn engine_dock_keeps_delayed_gpu_timings_on_their_frame_and_out_of_the_serial_sum() {
+    let mut d = Diagnostics::default();
+    d.observe(&json!({"frame":1,"wall_ms":40,"cpu_work_ms":4}));
+    d.observe(&json!({"frame":2,"wall_ms":20}));
+    let data = json!({"frame":3,"wall_ms":20,"gpu":{"frame":1,"total_ms":20,
+        "passes_ms":{"post":4,"sky":16,"unknown":null},"lumen_ms":{"nested":12}}});
+    d.observe(&data);
+    d.observe(&data);
+    let mut rows = vec![PhotoRow::new("GPU ms", String::new(), None)];
+    d.trends(&mut rows);
+    assert_eq!(rows[0].trend, vec![Some(0.5), None, None]);
+    let passes = gpu_rows(&data);
+    assert_eq!(passes[0].value, "20.0 ms");
+    assert_eq!(passes[2].label, "sky");
+    assert_eq!(passes[3].label, "post");
+    assert_eq!(passes[4].label, "Lumen detail");
+    assert_eq!(passes[5].label, "nested");
+    assert_eq!(passes.len(), 6);
+    d.observe(&json!({"frame":7,"wall_ms":11,"gpu":{"frame":1,"total_ms":20}}));
+    assert_eq!(d.samples.len(), 1);
+    assert_eq!(d.samples[0].gpu, None);
 }
 
 #[test]

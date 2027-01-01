@@ -20,11 +20,13 @@ pub struct PhotoRow {
     pub frac: Option<f32>,
     /// A small line under the row (for example "Only you see this").
     pub note: Option<String>,
+    /// Normalized bars in chronological order. A gap is an unobserved value.
+    pub trend: Vec<Option<f32>>,
 }
 
 impl PhotoRow {
     pub fn new(label: &str, value: String, frac: Option<f32>) -> Self {
-        Self { label: label.to_string(), value, frac, note: None }
+        Self { label: label.to_string(), value, frac, note: None, trend: Vec::new() }
     }
     pub fn note(mut self, n: &str) -> Self {
         self.note = Some(n.to_string());
