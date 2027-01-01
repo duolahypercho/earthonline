@@ -632,16 +632,37 @@ pub struct LightShadowGpu {
     maps_unread: std::sync::atomic::AtomicBool,
 }
 
+/// Submission can include an empty depth pass. Use the same conservative
+/// light-source gates as the optional resting path, even when that switch
+/// is off. Passing a gate does not establish a winning light or a texel.
+fn local_shadow_sources(s: LightShadowStats, sources: [&'static str; 2]) -> [(bool, &'static str); 2] {
+    std::array::from_fn(|i| {
+        if !s.depth_passes[i] {
+            (false, "no_depth_pass")
+        } else if i == 1 && s.agent_slots == 0 {
+            (false, "no_agents")
+        } else if sources[i] == crate::lamp_maps_rest::REST {
+            (false, "no_source")
+        } else {
+            (sources[i] != "no-gather", sources[i])
+        }
+    })
+}
+
 impl crate::Renderer {
     /// Reports the main-view atlas work actually encoded. Per-light winners
     /// and their depth remain in the explicit, untimed AtlasCandidate probe.
     pub fn local_shadow_receiver_report(&self) -> serde_json::Value {
         let s = self.light_shadow.stats();
+        let layout = Layout::of(&self.look.options.lighting);
+        let current = self.planet.is_none() && layout.is_some() && s.layout == layout && s.selection_encoded;
+        // Query only for a diagnostics request. No extra readback or render pass.
+        let sources = current.then(|| local_shadow_sources(s, self.look.sky.lamp_maps_why()));
         let reason = if self.planet.is_some() {
             Some("regional_view")
-        } else if Layout::of(&self.look.options.lighting).is_none() {
+        } else if layout.is_none() {
             Some("disabled")
-        } else if s.layout != Layout::of(&self.look.options.lighting) {
+        } else if s.layout != layout {
             Some("pending_layout")
         } else if !s.selection_encoded {
             Some(if s.rest_why[0] == "no-lights" { "no_lights" } else { "not_ready" })
@@ -649,12 +670,19 @@ impl crate::Renderer {
             Some("maps_unread")
         } else if !s.depth_passes.iter().any(|&v| v) {
             Some("resting")
+        } else if sources.is_some_and(|groups| groups.iter().all(|g| !g.0)) {
+            Some("no_shadow_sources")
         } else {
             None
         };
-        let current = self.planet.is_none() && s.layout == Layout::of(&self.look.options.lighting) && s.selection_encoded;
+        let source_gates = sources.map(|[(lamps, lamp_gate), (heads, head_gate)]| serde_json::json!({
+            "lamps": {"possible": lamps, "gate": lamp_gate},
+            "headlights": {"possible": heads, "gate": head_gate},
+            "scope": "CPU eligibility only. Selected tiles and depth require the local_shadow_atlas probe."
+        }));
         serde_json::json!({
             "scope": "main_view_atlas_submission",
+            "source_gates": source_gates,
             "active": reason.is_none(),
             "fallback_reason": reason,
             "owner": "raster_depth_atlas",
@@ -2377,6 +2405,20 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn local_shadow_sources_distinguish_submission_from_eligible_lights() {
+        let s = LightShadowStats { depth_passes: [true; 2], agent_slots: 2, ..Default::default() };
+        let dark = crate::lamp_maps_rest::REST;
+        assert_eq!(local_shadow_sources(s, [dark; 2]), [(false, "no_source"); 2]);
+        let bright = ["practical", "headlights"];
+        assert_eq!(local_shadow_sources(s, bright), [(true, "practical"), (true, "headlights")]);
+        let empty = LightShadowStats { agent_slots: 0, ..s };
+        assert_eq!(local_shadow_sources(empty, bright), [(true, "practical"), (false, "no_agents")]);
+        let heads = LightShadowStats { depth_passes: [false, true], ..s };
+        assert_eq!(local_shadow_sources(heads, bright), [(false, "no_depth_pass"), (true, "headlights")]);
+        assert!(local_shadow_sources(s, ["no-gather"; 2]).iter().all(|g| !g.0));
     }
 
     #[test]

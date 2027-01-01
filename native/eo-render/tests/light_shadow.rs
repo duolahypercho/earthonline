@@ -407,6 +407,30 @@ fn local_shadow_atlas_follows_the_current_vehicle_and_lamp_gpu() {
             assert_eq!(report["headlamp_assignments"], if enabled { 2 } else { 0 });
             assert_eq!(report["selected_vehicles"], u32::from(enabled));
             assert_eq!(shadow.bytes(), bytes);
+            let status = r.local_shadow_receiver_report();
+            assert_eq!(status["active"], true, "street lamp remains available: {status}");
+            assert_eq!(status["source_gates"]["lamps"]["possible"], true);
+            assert_eq!(status["source_gates"]["headlights"]["possible"], enabled);
+        }
+        // A headlight-only atlas can be submitted even while its whole
+        // roster is disabled. Match the status to the current GPU selection.
+        let heads = LightingOptions { headlight_shadows: 1, ..LightingOptions::OFF };
+        r.look.set_options(&ctx.device, LookOptions { lighting: heads, ..on });
+        draw(&ctx, &r, &f, &cam, None);
+        for (i, enabled) in [(6, false), (7, true)] {
+            agents.set_enabled(enabled);
+            let capture = light_shadow::AtlasCandidate::begin(&r, i);
+            draw(&ctx, &r, &f, &cam, None);
+            let report = capture.read(&ctx, i).unwrap();
+            let status = r.local_shadow_receiver_report();
+            assert_eq!(report["status"], "measured", "{report}");
+            assert_eq!(report["headlamp_assignments"], if enabled { 2 } else { 0 });
+            assert_eq!(status["active"], enabled, "{status}");
+            assert_eq!(status["source_gates"]["lamps"]["possible"], false);
+            assert_eq!(status["source_gates"]["headlights"]["possible"], enabled);
+            if !enabled {
+                assert_eq!(status["fallback_reason"], "no_shadow_sources");
+            }
         }
         eprintln!("local shadow owners 0, 1, none, 0, disabled, restored. Atlas bytes {bytes}, device ray queries {}",
             ctx.device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY));
@@ -417,6 +441,7 @@ fn local_shadow_atlas_follows_the_current_vehicle_and_lamp_gpu() {
         let status = r.local_shadow_receiver_report();
         assert_eq!(status["active"], false);
         assert_eq!(status["fallback_reason"], "disabled");
+        assert!(status["source_gates"].is_null());
         assert_eq!(status["atlas_and_buffer_bytes"], 0);
     });
 }
