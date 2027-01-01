@@ -6883,12 +6883,12 @@ mod window {
             let frame_texture = g.offscreen.as_ref().or_else(|| surf.as_ref().map(|s| &s.texture)).or(g.covered.as_ref()).unwrap();
             self.counters.presented_frames += 1;
             #[cfg(unix)]
-            if let Some(live) = &mut self.live {
+            let live_lens = if let Some(live) = &mut self.live {
                 // A loaded library alone cannot draw. Avoid advertising assets
                 // if their GPU pipelines failed to attach.
                 let available = g.renderer.agents.get().and(g.agents.lib.as_deref());
                 let temporary_view = fly_on || self.ride.active || self.car_access.boarding.is_some();
-                live.begin(&g.ctx, &mut g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
+                let lens = live.begin(&g.ctx, &mut g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
                     photo_on || self.paused || self.clipper_kiosk_open, self.first_person, temporary_view,
                     city_controls_idle(&self.raw) && !self.car_access.is_active()
                         && !self.clipper_kiosk_open && !g.visual.paint.active(),
@@ -6897,7 +6897,15 @@ mod window {
                 live.upload(&g.renderer, &g.ctx.queue);
                 live.import_cars(&g.ctx, &mut g.renderer, &mut g.agents);
                 live.sync_plants(&mut g.props, &self.cw);
-            }
+                lens
+            } else { None };
+            #[cfg(not(unix))]
+            let live_lens = None;
+            // The regional camera is rebuilt after the city camera has
+            // received live edits. Use its submitted lens for readback too.
+            let edited_fly = self.fly.as_ref().filter(|fl| fl.on).zip(live_lens)
+                .map(|(fl, fov)| fl.with_lens(fov));
+            let displayed_fly = edited_fly.as_ref().or(self.fly.as_ref());
             #[cfg(unix)]
             let editor_panel = self.live.as_mut().and_then(eo_ui::photo::EditorProject::editor_panel);
             #[cfg(not(unix))]
@@ -6905,7 +6913,7 @@ mod window {
             let tv = frame_texture.create_view(&Default::default());
             // Publish the scene before models.pump can consume old VT reads.
             // The local streamers still use the SF pose until renderer.update.
-            let remote = self.fly.as_ref().filter(|fl| fl.on)
+            let remote = displayed_fly.filter(|fl| fl.on)
                 .and_then(|fl| self.planet.as_ref()?.view(fl, aspect as f32));
             let (remote_camera, replaced) = if let Some((eye, scene, space)) = remote {
                 (Some(eye), g.renderer.set_planet(&g.ctx, Some(scene), space))
@@ -7508,7 +7516,7 @@ mod window {
             let region_readback = self.live.as_ref().filter(|_| region_requested).map(|live| {
                 live.capture_region(&g.ctx.device, &mut enc, &g.renderer,
                     self.counters.presented_frames, &cam, [g.config.width, g.config.height],
-                    self.planet.as_ref().zip(self.fly.as_ref()).expect("requested planetary controller"))
+                    self.planet.as_ref().zip(displayed_fly).expect("requested planetary controller"))
             });
             detail!("finish");
             let cbs = eo_render::hitch::timed(eo_render::hitch::Phase::Finish, || g.renderer.finish_frame(enc)); // (and the parts' workers)
@@ -7597,7 +7605,7 @@ mod window {
             #[cfg(unix)]
             if self.live.as_mut().is_some_and(|s| s.presented(
                 self.counters.presented_frames, &cam, &g.config, &g.perf, &g.renderer,
-                self.planet.as_ref().zip(self.fly.as_ref()),
+                self.planet.as_ref().zip(displayed_fly),
                 region_readback,
                 lamp_sample.map(|s| s.read(&g.ctx)),
                 (&g.models, &g.props),

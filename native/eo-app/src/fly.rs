@@ -80,6 +80,12 @@ impl Default for FlyMode {
 }
 
 impl FlyMode {
+    /// Hold the revised lens for one submission. Undo and clearing a live
+    /// override must go back to the lens inherited when flight started.
+    pub(crate) fn with_lens(&self, fov_y_deg: f32) -> Self {
+        Self { fov_y_deg, ..*self }
+    }
+
     /// Enter at the game camera's pose and lens (the cruising speed is kept from the last flight).
     pub fn enter(&mut self, cam: &Camera) {
         self.on = true;
@@ -317,6 +323,18 @@ mod tests {
         assert!((cam.forward() - game.forward()).length() < 1e-5, "the same view");
         f.leave();
         assert!(!f.on);
+    }
+
+    #[test]
+    fn a_live_lens_changes_only_the_submitted_flight_projection() {
+        let fly = flying();
+        let submitted = |f: &FlyMode| f.camera(16. / 9., 80_000_000.);
+        let before = submitted(&fly);
+        let edited = submitted(&fly.with_lens(62.));
+        assert_eq!(edited.fov_y_deg, 62.);
+        assert_ne!(before.view_proj(), edited.view_proj());
+        assert_eq!((edited.eye, edited.forward(), edited.far), (before.eye, before.forward(), before.far));
+        assert_eq!(submitted(&fly).view_proj(), before.view_proj());
     }
 
     #[test]

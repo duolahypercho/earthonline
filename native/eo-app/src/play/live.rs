@@ -952,7 +952,7 @@ impl Session {
         temporary_view: bool,
         city_idle: bool,
         planet: Option<(&crate::planet::Flight, &crate::fly::FlyMode)>,
-    ) {
+    ) -> Option<f32> {
         if let Some(hot) = &mut self.previews {
             hot.poll(renderer);
             if frozen {
@@ -1079,9 +1079,12 @@ impl Session {
             let levels = ["master", "music"].map(|k| self.scene.values[k].as_f64().unwrap() as f32);
             audio.live_mix(Some(levels));
         }
-        if !frozen && let Some(fov) = self.scene.values.get("fov").and_then(Value::as_f64) {
-            cam.fov_y_deg = fov as f32;
+        let fov = self.scene.values.get("fov").and_then(Value::as_f64)
+            .filter(|_| !frozen).map(|f| f as f32);
+        if let Some(fov) = fov {
+            cam.fov_y_deg = fov;
         }
+        fov
     }
 
     pub(super) fn upload(&mut self, renderer: &eo_render::Renderer, queue: &wgpu::Queue) {
