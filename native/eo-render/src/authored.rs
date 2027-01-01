@@ -198,6 +198,8 @@ pub struct DisplacementStats {
     pub requested: bool,
     pub tagged_assets: u32,
     pub diced_assets: u32,
+    pub projected_charts: u32,
+    pub projected_missing: u32,
     pub adaptive_charts: u32,
     pub adaptive_patches: u32,
     pub placed: u32,
@@ -209,6 +211,9 @@ pub struct DisplacementStats {
 struct HeightCharts {
     per_asset: u32,
     remaining: u32,
+    projected: bool,
+    projected_charts: u32,
+    projected_missing: u32,
     tagged: u32,
     rows: Vec<u32>,
 }
@@ -265,9 +270,38 @@ impl MaterialTable {
         self.height_charts.remaining = total;
     }
 
+    /// Match the launch that loads scanned park materials.
+    pub fn enable_projected_height(&mut self) {
+        self.height_charts.projected = true;
+    }
+
+    pub(crate) fn projected_budget(&mut self) -> Option<u32> {
+        let h = &mut self.height_charts;
+        if !h.projected || h.per_asset == 0 { return None; }
+        h.tagged += 1;
+        Some(h.per_asset.min(h.remaining))
+    }
+
+    pub(crate) fn projected_missing(&mut self) {
+        self.height_charts.projected_missing += 1;
+    }
+
+    pub(crate) fn register_projected(&mut self, original: u32, triangles: u32) -> u32 {
+        let mut row = self.gpu[original as usize];
+        row.layer = crate::park_pbr4k::GEOMETRIC_HEIGHT;
+        let id = self.push(format!("{}|geometry-height-{original}", self.names[original as usize]), row);
+        self.height_charts.remaining -= triangles;
+        self.height_charts.projected_charts += 1;
+        self.height_charts.rows.push(id);
+        id
+    }
+
     pub(crate) fn is_height_chart(&self, id: u32) -> bool {
         self.height_charts.rows.binary_search(&id).is_ok()
-            && self.gpu.get(id as usize).is_some_and(|m| m.params[3] == 0. && m.flags & F_UV0_MAPS != 0)
+            && self.gpu.get(id as usize).is_some_and(|m| {
+                (m.params[3] == 0. && m.flags & F_UV0_MAPS != 0)
+                    || crate::cluster_geometry::submission::displacement::projected::owns(m)
+            })
     }
 
     pub fn displacement_stats(&self, objects: &[GpuObject], clustered: &[u32]) -> DisplacementStats {
@@ -276,6 +310,8 @@ impl MaterialTable {
             requested: h.per_asset != 0,
             tagged_assets: h.tagged,
             diced_assets: h.rows.len() as u32,
+            projected_charts: h.projected_charts,
+            projected_missing: h.projected_missing,
             ..Default::default()
         };
         if !h.rows.is_empty() {

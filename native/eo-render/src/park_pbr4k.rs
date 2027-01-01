@@ -24,7 +24,14 @@ pub const MIN_MIP: u32 = 4;
 /// Layer indices (`0..10`), exported as `PARK_4K_*` WGSL constants.
 pub const LAYER_BRIDGE_RUSTIC: u32 = 0; // rock_wall_15 (1.85 m)
 pub const LAYER_BRIDGE_ROMAN: u32 = 1; // old_stone_wall_02 (2.085 m)
-pub const LAYER_BRIDGE_COBBLE: u32 = 2; // mossy_cobblestone (2.00 m)
+pub const LAYER_BRIDGE_COBBLE: u32 = eo_assets::park_textures_4k::L_BRIDGE_COBBLE_DECK;
+/// Existing material projection, shared by geometry and parallax.
+pub(crate) const COBBLE_DEPTH_M: f32 = 0.020;
+pub(crate) const COBBLE_LOW: f32 = 0.25;
+pub(crate) const COBBLE_HIGH: f32 = 0.64;
+pub(crate) const PLANAR_Y: f32 = 0.62;
+// A vertex-coloured projected row has no kit texture layer.
+pub(crate) const GEOMETRIC_HEIGHT: i32 = -2;
 pub const LAYER_BRIDGE_BRICK: u32 = 3; // medieval_red_brick (2.00 m)
 pub const LAYER_MOSSY_ROCK: u32 = 4; // mossy_rock (3.00 m)
 pub const LAYER_WEATHERED_TIMBER: u32 = 5; // rough_wood (0.50 m)
@@ -296,6 +303,10 @@ pub fn wgsl(active: bool) -> String {
 const PARK_4K_BRIDGE_RUSTIC: i32 = {LAYER_BRIDGE_RUSTIC};
 const PARK_4K_BRIDGE_ROMAN: i32 = {LAYER_BRIDGE_ROMAN};
 const PARK_4K_BRIDGE_COBBLE: i32 = {LAYER_BRIDGE_COBBLE};
+const PARK_4K_COBBLE_DEPTH_M: f32 = {COBBLE_DEPTH_M};
+const PARK_4K_COBBLE_RANGE: vec2f = vec2f({COBBLE_LOW}, {COBBLE_HIGH});
+const PARK_4K_PLANAR_Y: f32 = {PLANAR_Y};
+const PARK_4K_GEOMETRIC_HEIGHT: i32 = {GEOMETRIC_HEIGHT};
 const PARK_4K_BRIDGE_BRICK: i32 = {LAYER_BRIDGE_BRICK};
 const PARK_4K_MOSSY_ROCK: i32 = {LAYER_MOSSY_ROCK};
 const PARK_4K_WEATHERED_TIMBER: i32 = {LAYER_WEATHERED_TIMBER};

@@ -1435,7 +1435,7 @@ struct Park4kSample {
 fn park_pbr4k_hrange(layer: i32) -> vec2<f32> {
     if (layer == PARK_4K_BRIDGE_RUSTIC) { return vec2<f32>(0.34, 0.74); }
     if (layer == PARK_4K_BRIDGE_ROMAN) { return vec2<f32>(0.36, 0.54); }
-    if (layer == PARK_4K_BRIDGE_COBBLE) { return vec2<f32>(0.25, 0.64); }
+    if (layer == PARK_4K_BRIDGE_COBBLE) { return PARK_4K_COBBLE_RANGE; }
     if (layer == PARK_4K_BRIDGE_BRICK) { return vec2<f32>(0.44, 0.87); }
     if (layer == PARK_4K_MOSSY_ROCK) { return vec2<f32>(0.30, 0.86); }
     if (layer == PARK_4K_WEATHERED_TIMBER) { return vec2<f32>(0.42, 0.94); }
@@ -1587,7 +1587,7 @@ fn park_pbr4k_sample(
     var gx: vec2<f32>;
     var gy: vec2<f32>;
     var fp: f32;
-    if (abs(n.y) >= 0.62) {
+    if (abs(n.y) >= PARK_4K_PLANAR_Y) {
         let t0 = normalize(vec3<f32>(1.0, 0.0, 0.0) - n * n.x);
         let b0 = normalize(cross(n, t0));
         te = select(t0, b0, rot90);
@@ -4676,7 +4676,8 @@ fn lm_bridge_cobble(
     let p4 = park_pbr4k_sample(
         world, local_p, n, ft, fb, dpx, dpy,
         PARK_4K_BRIDGE_COBBLE, vec2<f32>(1.0, 1.0), vec2<f32>(0.0), false,
-        0.020, 5.0, 18.0, 0.60, 0.94,
+        select(PARK_4K_COBBLE_DEPTH_M, 0.0, m.layer == PARK_4K_GEOMETRIC_HEIGHT && n.y >= PARK_4K_PLANAR_Y),
+        5.0, 18.0, 0.60, 0.94,
     );
     let wp = p4.world_p;
 

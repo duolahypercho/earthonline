@@ -892,6 +892,7 @@ pub fn append_with_water_profiles(
     let t = std::time::Instant::now();
     let mut chunks = chunks.into_iter();
     let mut next_chunks = move || chunks.next().expect("one chunk list per mesh");
+    let scans = crate::cluster_geometry::submission::displacement::projected::Scans::default();
     // This table is built before the renderer selects its shader variants.
     let modeled_facades = eo_landmarks::towers::civic_entrance_enabled()
         || eo_landmarks::towers::dome_cladding_enabled()
@@ -1438,12 +1439,21 @@ pub fn append_with_water_profiles(
             Some(gid) if s.name.starts_with("ferry-interior:") => (crate::scene::LOD_LANDMARK_NEAR, gid),
             _ => (crate::scene::LOD_ALWAYS, crate::scene::NO_GROUP),
         };
-        let chunks = next_chunks();
+        let mut chunks = next_chunks();
+        let mut mat = mat;
+        let mut drawn = s.mesh.triangles();
         if kind == ObjectKind::Landmark
             && !s.name.contains(":lift-")
             && !s.name.contains(":esc-steps")
             && s.name != "ferry-building:clock-hands"
         {
+            if s.material.surface.as_deref() == Some("park-bridge-cobble")
+                && let Some((row, cells)) = scans.project(materials, mat, &chunks)
+            {
+                mat = row;
+                drawn = cells.iter().map(|c| c.idx.len() / 3).sum();
+                chunks = cells;
+            }
             out.note_chunks(first, &chunks);
         }
         out.objects += push_chunks(scene, chunks, kind, role, group, mat);
@@ -1503,7 +1513,7 @@ pub fn append_with_water_profiles(
                 v.normal = (v.normal & 0x00ff_ffff) | ((crate::escalators::ESC_TAG_BYTE as u8 as u32) << 24);
             }
         }
-        out.always_triangles += s.mesh.triangles();
+        out.always_triangles += drawn;
     }
     out.append_ms[2] = t.elapsed().as_secs_f64() * 1e3;
     out

@@ -46,6 +46,29 @@ fn height(maps: &BakedMaps, uv: [f32; 2]) -> f32 {
     a + (row(y.ceil() as usize) - a) * y.fract()
 }
 
+pub(crate) mod projected;
+
+fn subdivide(indices: &[u32], mut insert: impl FnMut(u32, u32) -> Option<u32>) -> Option<Vec<u32>> {
+    let mut edges = HashMap::new();
+    let mut midpoint = |a: u32, b: u32| -> Option<u32> {
+        let key = (a.min(b), a.max(b));
+        if let Some(&index) = edges.get(&key) {
+            return Some(index);
+        }
+        let index = insert(a, b)?;
+        edges.insert(key, index);
+        Some(index)
+    };
+    let mut next = Vec::new();
+    next.try_reserve_exact(indices.len().checked_mul(4)?).ok()?;
+    for tri in indices.chunks_exact(3) {
+        let [a, b, c] = [tri[0], tri[1], tri[2]];
+        let (x, y, z) = (midpoint(a, b)?, midpoint(b, c)?, midpoint(c, a)?);
+        next.extend([a, x, z, x, b, y, z, y, c, x, y, z]);
+    }
+    Some(next)
+}
+
 pub(crate) fn dice(
     mesh: &ParkAssetMesh,
     maps: &BakedMaps,
@@ -117,28 +140,14 @@ pub(crate) fn dice(
         }
     }
     while steps > 1 {
-        let mut edges = HashMap::new();
-        let mut midpoint = |a: u32, b: u32| -> Option<u32> {
-            let key = (a.min(b), a.max(b));
-            if let Some(&index) = edges.get(&key) {
-                return Some(index);
-            }
+        indices = subdivide(&indices, |a,b| {
             let (l, r) = (a as usize, b as usize);
             let index = u32::try_from(points.len()).ok()?;
             points.push((points[l] + points[r]) * 0.5);
             normals.push((normals[l] + normals[r]).try_normalize()?);
             uvs.push((uvs[l] + uvs[r]) * 0.5);
-            edges.insert(key, index);
             Some(index)
-        };
-        let mut next = Vec::new();
-        next.try_reserve_exact(indices.len().checked_mul(4)?).ok()?;
-        for tri in indices.chunks_exact(3) {
-            let [a, b, c] = [tri[0], tri[1], tri[2]];
-            let (x, y, z) = (midpoint(a, b)?, midpoint(b, c)?, midpoint(c, a)?);
-            next.extend([a, x, z, x, b, y, z, y, c, x, y, z]);
-        }
-        indices = next;
+        })?;
         steps /= 2;
     }
     let mut min = Vec3::INFINITY;
@@ -287,8 +296,7 @@ fn install_chart(
 ) -> Option<()> {
     let o = objects.get(id as usize)?;
     let m = materials.get(o.material as usize)?;
-    if m.flags & F_UV0_MAPS == 0
-        || m.params[3] != 0.
+    if !((m.flags & F_UV0_MAPS != 0 && m.params[3] == 0.) || projected::owns(m))
         || o.index_count == 0
         || !o.index_count.is_multiple_of(12)
     {

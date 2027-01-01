@@ -309,6 +309,48 @@ fn decode_rgb_image(bytes: &[u8]) -> Result<RawRgb> {
     bail!("unsupported texture format (expected baseline JPEG or PNG)")
 }
 
+/// The same verified linear height source used to build RHM blue. Keep
+/// geometry sampling independent of BC support and of the GPU mip cache.
+pub struct HeightField {
+    side: usize,
+    values: Vec<u8>,
+}
+
+impl HeightField {
+    pub fn load(root: &Path, layer: u32) -> Result<Self> {
+        available(root)?;
+        let asset = Park4kManifest::get()
+            .by_layer(layer)
+            .ok_or_else(|| anyhow!("unknown park texture layer {layer}"))?;
+        let file = asset
+            .file("height")
+            .ok_or_else(|| anyhow!("{}: no height", asset.id))?;
+        let image = decode_rgb_image(&read_verified(root, file)?)?;
+        let side = TEX_RES as usize;
+        if image.w != side || image.h != side || image.rgb.len() != side * side * 3 {
+            bail!("{}: incompatible height dimensions", asset.id);
+        }
+        Ok(Self {
+            side,
+            values: image.rgb.chunks_exact(3).map(|p| p[0]).collect(),
+        })
+    }
+
+    /// Mip zero, repeat addressing and a half-texel offset, like the surface sampler.
+    pub fn repeat(&self, uv: [f32; 2]) -> f32 {
+        let n = self.side;
+        let [x, y] = uv.map(|v| (v - v.floor()) * n as f32 - 0.5);
+        let address = |v: f32| (v.floor() as i32).rem_euclid(n as i32) as usize;
+        let row = |j: usize| {
+            let get = |i: usize| f32::from(self.values[j * n + i]) / 255.;
+            let a = get(address(x));
+            a + (get(address(x + 1.)) - a) * (x - x.floor())
+        };
+        let a = row(address(y));
+        a + (row(address(y + 1.)) - a) * (y - y.floor())
+    }
+}
+
 fn mips_rgba(base: Vec<[f32; 4]>, res: usize, renorm_normal: bool) -> Vec<Vec<[f32; 4]>> {
     let mut chain = vec![base];
     let mut r = res;

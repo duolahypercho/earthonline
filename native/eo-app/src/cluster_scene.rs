@@ -61,6 +61,9 @@ pub(crate) fn configure_height_charts(
         && crate::last_switch_in(raw, "virtual-geometry") != Some(false)
     {
         materials.enable_height_charts((MAX_INDICES / MAX_PARENTS / 3) as u32, (MAX_INDICES / 3) as u32);
+        if args.park_aaa_assets {
+            materials.enable_projected_height();
+        }
     }
 }
 
@@ -381,6 +384,7 @@ pub(crate) fn page_status(s: &eo_render::cluster_draw::ClusterStats) -> Value {
     let d = s.displacement;
     let displacement = if !d.requested { "disabled" }
         else if d.tagged_assets == 0 { "no_height_charts" }
+        else if d.diced_assets == 0 && d.projected_missing != 0 { "height_scan_unavailable" }
         else if d.diced_assets == 0 { "unsupported_or_over_budget" }
         else if d.placed == 0 { "no_static_placement" }
         else if d.clustered == 0 { "ordinary_draw" }
@@ -391,6 +395,7 @@ pub(crate) fn page_status(s: &eo_render::cluster_draw::ClusterStats) -> Value {
             "state": displacement, "tagged_assets": d.tagged_assets, "diced_assets": d.diced_assets,
             "placed": d.placed, "triangles": d.placed_triangles, "clustered": d.clustered,
             "adaptive_charts": d.adaptive_charts, "adaptive_patches": d.adaptive_patches,
+            "projected_charts": d.projected_charts, "projected_missing": d.projected_missing,
         },
         "nanite_lod": p.nanite_lod, "nanite_groups":p.nanite_groups, "requested": p.requested, "applied": p.applied, "fallback": p.fallback,
         "original_pages": if p.requested { p.original_pages } else { s.pages as usize },

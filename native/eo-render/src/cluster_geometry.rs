@@ -1369,8 +1369,12 @@ pub fn cook_camera_scene(
     if !city || !nanite_lod {
         return cook_camera_pages(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_lod);
     }
-    let heights: Vec<_> = uv0_objects.iter().copied().filter(|&id| {
-        objects.get(id as usize).is_some_and(|o| materials.is_height_chart(o.material))
+    let heights: Vec<_> = object_ids.iter().copied().filter(|&id| {
+        objects.get(id as usize).is_some_and(|o| {
+            materials.is_height_chart(o.material)
+                && (uv0_objects.contains(&id)
+                    || submission::displacement::projected::owns(&materials.gpu[o.material as usize]))
+        })
     }).collect();
     cook_camera_surface_pages(vertices, indices, objects, object_ids, cache_dir, uv0_objects,
         nanite_lod, &materials.gpu, &heights)
@@ -1494,7 +1498,7 @@ fn cook_cached_inner(
         let mapped: HashSet<_> = uv0_objects.iter().copied().collect();
         for part in &mut parts {
             part.packed_uv0 = mapped.contains(&part.id);
-            part.height_chart = part.packed_uv0 && height_objects.contains(&part.id);
+            part.height_chart = height_objects.contains(&part.id);
         }
         (nanite_pages, nanite_groups)
     } else {

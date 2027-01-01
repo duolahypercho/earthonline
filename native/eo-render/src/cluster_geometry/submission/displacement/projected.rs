@@ -1,0 +1,371 @@
+//! A world-projected scan is not a UV0 chart. Preserve its source coordinates,
+//! tile repetition, colour breaks and normals. Only displace graph surfaces
+//! whose shape remains single-valued in the shader's XZ projection.
+use super::{GpuMaterial, Vertex, chart_packets, subdivide};
+use crate::{
+    authored::{F_VERTEX_COLOUR, MaterialTable},
+    landmarks::{Chunk, detail_surface_tag},
+    park_pbr4k::{
+        COBBLE_DEPTH_M, COBBLE_HIGH, COBBLE_LOW, GEOMETRIC_HEIGHT, LAYER_BRIDGE_COBBLE,
+        LAYER_SIZE_M, PLANAR_Y,
+    },
+};
+use eo_assets::{
+    glb::unpack_normal,
+    park_textures_4k::{self, HeightField},
+};
+use glam::Vec3;
+use std::{collections::HashMap, sync::OnceLock};
+
+fn supported(m: &GpuMaterial) -> bool {
+    m.flags & F_VERTEX_COLOUR != 0
+        && m.emissive[3] >= 0.
+        && m.base[3] == 1.
+        && Some(m.rough_flatten) == detail_surface_tag(Some("park-bridge-cobble"), None)
+}
+
+pub(crate) fn owns(m: &GpuMaterial) -> bool {
+    m.layer == GEOMETRIC_HEIGHT && supported(m)
+}
+
+fn depth(field: &HeightField, [x, _, z]: [f32; 3]) -> f32 {
+    let inv = LAYER_SIZE_M[LAYER_BRIDGE_COBBLE as usize].recip();
+    let raw = field.repeat([x * inv, z * inv]);
+    let h = ((raw - COBBLE_LOW) / (COBBLE_HIGH - COBBLE_LOW)).clamp(0., 1.);
+    COBBLE_DEPTH_M * (1. - h)
+}
+
+fn dice_cell(source: &Chunk, levels: u32, field: &HeightField) -> Option<(Chunk, bool)> {
+    if source.shader_motion || source.idx.is_empty() || !source.idx.len().is_multiple_of(3) {
+        return None;
+    }
+    let mut verts = source.verts.clone();
+    let mut idx = source.idx.clone();
+    for _ in 0..levels {
+        idx = subdivide(&idx, |a, b| {
+            let a = *verts.get(a as usize)?;
+            let b = *verts.get(b as usize)?;
+            // Never interpolate a discrete tag or introduce a new basis.
+            if a.color != b.color || a.normal != b.normal || a.normal >> 24 != 0 {
+                return None;
+            }
+            let id = u32::try_from(verts.len()).ok()?;
+            let pos = ((Vec3::from(a.pos) + Vec3::from(b.pos)) * 0.5).to_array();
+            verts.push(Vertex { pos, ..a });
+            Some(id)
+        })?;
+    }
+    // Hard edges use duplicated indices, including at a cell boundary.
+    // Keep those edges on the authored envelope. Using a common subdivision
+    // level also keeps their new vertices coincident on both sides.
+    let mut edges = HashMap::new();
+    for face in idx.chunks_exact(3) {
+        for k in 0..3 {
+            let (a, b) = (face[k], face[(k + 1) % 3]);
+            let n = edges.entry((a.min(b), a.max(b))).or_insert(0u8);
+            *n += 1;
+            if *n > 2 {
+                return None;
+            }
+        }
+    }
+    let mut pinned = vec![false; verts.len()];
+    for ((a, b), count) in edges {
+        if count == 1 {
+            pinned[a as usize] = true;
+            pinned[b as usize] = true;
+        }
+    }
+    let mut moved = false;
+    let mut lo = Vec3::INFINITY;
+    let mut hi = Vec3::NEG_INFINITY;
+    for (v, locked) in verts.iter_mut().zip(pinned) {
+        let normal = unpack_normal(v.normal).try_normalize()?;
+        if !locked && normal.y >= PLANAR_Y {
+            let y = v.pos[1];
+            v.pos[1] -= depth(field, v.pos);
+            moved |= y != v.pos[1];
+        }
+        let p = Vec3::from(v.pos);
+        if !p.is_finite() {
+            return None;
+        }
+        lo = lo.min(p);
+        hi = hi.max(p);
+    }
+    // The same check protects every camera cut from inverted faces.
+    chart_packets(&idx, &verts, 0)?;
+    Some((
+        Chunk {
+            shader_motion: false,
+            verts,
+            idx,
+            min: lo.to_array(),
+            max: hi.to_array(),
+        },
+        moved,
+    ))
+}
+
+/// One verified source per landmark append. Stage every cell before publishing
+/// any changed geometry or turning off parallax on the corresponding row.
+#[derive(Default)]
+pub(crate) struct Scans {
+    cobble: OnceLock<Option<HeightField>>,
+}
+
+impl Scans {
+    pub(crate) fn project(
+        &self,
+        materials: &mut MaterialTable,
+        row: u32,
+        chunks: &[Chunk],
+    ) -> Option<(u32, Vec<Chunk>)> {
+        let m = materials.gpu.get(row as usize)?;
+        if m.layer != -1
+            || !supported(m)
+            || !crate::cluster_geometry::submission::opaque_material(&materials.gpu, row as usize)
+                .ok()?
+        {
+            return None;
+        }
+        let budget = materials.projected_budget()?;
+        let mut count = chunks.iter().try_fold(0u32, |total, c| {
+            total.checked_add(u32::try_from(c.idx.len() / 3).ok()?)
+        })?;
+        if count == 0 || count > budget / 4 {
+            return None;
+        }
+        let mut levels = 0;
+        while count <= budget / 4 && (1u32 << levels) < park_textures_4k::TEX_RES {
+            count *= 4;
+            levels += 1;
+        }
+        let Some(field) = self.cobble.get_or_init(|| {
+            let root = park_textures_4k::root()?;
+            HeightField::load(&root, LAYER_BRIDGE_COBBLE).ok()
+        }) else {
+            materials.projected_missing();
+            return None;
+        };
+        let mut any = false;
+        let mut output = Vec::with_capacity(chunks.len());
+        for source in chunks {
+            let (cell, moved) = dice_cell(source, levels, field)?;
+            any |= moved;
+            output.push(cell);
+        }
+        if !any {
+            return None;
+        }
+        Some((materials.register_projected(row, count), output))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        cluster_geometry::{cook_camera_scene, shared::views},
+        landmarks,
+        scene::Scene,
+    };
+    use eo_landmarks::park::{BRIDGE_WAYS, BridgeCollision, BridgeSite};
+
+    fn draw(set: &eo_landmarks::LandmarkSet, budget: u32) -> (Scene, MaterialTable) {
+        let mut materials = MaterialTable::new();
+        if budget > 0 {
+            materials.enable_height_charts(budget, 2 * budget);
+            materials.enable_projected_height();
+        }
+        let mut scene = Scene {
+            vertices: vec![],
+            indices: vec![],
+            objects: vec![],
+            stats: Default::default(),
+            world_min: [f32::MAX; 3],
+            world_max: [f32::MIN; 3],
+        };
+        let lm = landmarks::append(&mut scene, set, &mut materials, 0);
+        assert_eq!(lm.always_triangles, scene.indices.len() / 3);
+        assert!(
+            scene
+                .objects
+                .iter()
+                .enumerate()
+                .all(|(id, _)| lm.rigid_row(id))
+        );
+        (scene, materials)
+    }
+
+    #[test]
+    fn nanite_displacement_missing_scan_keeps_the_ordinary_material() {
+        // The loader provides an actual material role even with no optional assets.
+        let mut materials = MaterialTable::new();
+        materials.enable_height_charts(3125, 6250);
+        materials.enable_projected_height();
+        let mut row = GpuMaterial::vertex_colour();
+        row.rough_flatten = detail_surface_tag(Some("park-bridge-cobble"), None).unwrap();
+        let id = materials.named("cobble", row);
+        let scans = Scans {
+            cobble: OnceLock::from(None),
+        };
+        let cell = Chunk {
+            shader_motion: false,
+            verts: vec![],
+            idx: vec![0; 6],
+            min: [0.; 3],
+            max: [0.; 3],
+        };
+        assert!(scans.project(&mut materials, id, &[cell]).is_none());
+        assert_eq!(materials.gpu[id as usize], row);
+        let s = materials.displacement_stats(&[], &[]);
+        assert_eq!((s.projected_charts, s.projected_missing), (0, 1));
+    }
+
+    #[test]
+    #[ignore = "requires installed park-textures-4k"]
+    fn nanite_displacement_installed_scans_use_authored_projection_and_keep_borders() {
+        let root = park_textures_4k::root().expect("installed park textures");
+        let field = HeightField::load(&root, LAYER_BRIDGE_COBBLE).unwrap();
+        let streets = eo_street::StreetCity::load().unwrap();
+        let elevation =
+            eo_data::ElevationGrid::load(&eo_data::DataPaths::discover().unwrap()).unwrap();
+        let mut set = eo_landmarks::LandmarkSet::default();
+        for (id, name) in BRIDGE_WAYS {
+            let way = streets
+                .segments
+                .iter()
+                .find(|w| w.street_id.as_deref() == Some(id))
+                .unwrap();
+            let site = BridgeSite {
+                name,
+                ends: [way.points[0], *way.points.last().unwrap()],
+                clear_width: way.width,
+            };
+            let parts = site.build(
+                &|x, z| elevation.ground(x, z),
+                None,
+                &mut BridgeCollision::default(),
+            );
+            set.structures.extend(
+                parts
+                    .into_iter()
+                    .filter(|s| s.material.surface.as_deref() == Some("park-bridge-cobble")),
+            );
+        }
+        assert_eq!(set.structures.len(), 2);
+        let (old, _) = draw(&set, 0);
+        let (small, limited) = draw(&set, 1);
+        assert_eq!(small.vertices, old.vertices);
+        assert_eq!(small.indices, old.indices);
+        assert_eq!(
+            limited
+                .displacement_stats(&small.objects, &[])
+                .projected_charts,
+            0
+        );
+        let (scene, materials) = draw(&set, 3125);
+        assert_eq!(scene.objects.len(), old.objects.len());
+        let ids: Vec<_> = (0..scene.objects.len() as u32).collect();
+        let report = materials.displacement_stats(&scene.objects, &ids);
+        assert_eq!(report.projected_charts, 2);
+        assert_eq!(report.projected_missing, 0);
+        assert!(scene.indices.len() > old.indices.len() && scene.indices.len() <= 2 * 3125 * 3);
+        let mut moved = 0;
+        let mut borders = 0;
+        let mut steep = 0;
+        for (before, after) in old.objects.iter().zip(&scene.objects) {
+            assert!(owns(&materials.gpu[after.material as usize]));
+            let triangles =
+                &old.indices[before.first_index as usize..][..before.index_count as usize];
+            let actual = &scene.indices[after.first_index as usize..][..after.index_count as usize];
+            let mut expected = triangles.to_vec();
+            let nv = 1 + *triangles.iter().max().unwrap() as usize;
+            let mut positions: Vec<_> = old.vertices[before.base_vertex as usize..][..nv]
+                .iter()
+                .map(|v| Vec3::from(v.pos))
+                .collect();
+            while expected.len() < actual.len() {
+                expected = subdivide(&expected, |a, b| {
+                    let pos = (positions[a as usize] + positions[b as usize]) * 0.5;
+                    let id = positions.len() as u32;
+                    positions.push(pos);
+                    Some(id)
+                })
+                .unwrap();
+            }
+            assert_eq!(
+                expected, actual,
+                "the projection cannot reroute any source face"
+            );
+            let mut boundary = std::collections::HashSet::new();
+            for f in actual.chunks_exact(3) {
+                for k in 0..3 {
+                    let (a, b) = (f[k], f[(k + 1) % 3]);
+                    if !boundary.remove(&(b, a)) {
+                        assert!(boundary.insert((a, b)));
+                    }
+                }
+            }
+            let pinned: std::collections::HashSet<_> =
+                boundary.into_iter().flat_map(|(a, b)| [a, b]).collect();
+            for (i, p) in positions.into_iter().enumerate() {
+                let v = scene.vertices[after.base_vertex as usize + i];
+                assert_eq!([p.x, p.z], [v.pos[0], v.pos[2]]);
+                let up = unpack_normal(v.normal).normalize().y >= PLANAR_Y;
+                if pinned.contains(&(i as u32)) || !up {
+                    assert_eq!(v.pos[1], p.y);
+                    borders += usize::from(pinned.contains(&(i as u32)));
+                    steep += usize::from(!up);
+                } else {
+                    // Original material contract, independent of the generated shader constants.
+                    let raw = field.repeat([p.x * 0.5, p.z * 0.5]);
+                    let h = ((raw - 0.25) / (0.64 - 0.25)).clamp(0., 1.);
+                    assert_eq!(v.pos[1], p.y - 0.020 * (1. - h));
+                    moved += usize::from(v.pos[1] < p.y);
+                }
+            }
+        }
+        assert!(moved > 0 && borders > 0 && steep > 0);
+        let mut mesh = cook_camera_scene(
+            &scene.vertices,
+            &scene.indices,
+            &scene.objects,
+            &ids,
+            None,
+            &[],
+            true,
+            &materials,
+            true,
+        )
+        .unwrap();
+        assert_eq!(mesh.object_ids.len(), ids.len());
+        let mut all = Vec::new();
+        let _ = views::collect(&mesh, &scene.objects, true, |_, o, leaves| {
+            for (_, faces) in leaves {
+                let views::Faces::Offsets(offsets) = *faces else {
+                    panic!("expected source offsets")
+                };
+                all.extend(offsets.iter().map(|i| o.first_index + *i));
+            }
+        });
+        all.sort_unstable();
+        assert!(
+            all.into_iter()
+                .eq((0..scene.indices.len() as u32).step_by(3))
+        );
+        super::super::install_camera(
+            &mut mesh,
+            &scene.vertices,
+            &scene.indices,
+            &scene.objects,
+            &materials.gpu,
+        );
+        assert_eq!(mesh.displacement.adaptive_charts, ids.len() as u32);
+        eprintln!(
+            "verified cobble scan: {} charts, {} adaptive patches, {moved} displaced vertices, {borders} border vertices, {steep} steep or downward vertices",
+            report.projected_charts, mesh.displacement.adaptive_patches
+        );
+    }
+}
