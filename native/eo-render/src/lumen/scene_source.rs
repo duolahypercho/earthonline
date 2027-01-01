@@ -349,6 +349,10 @@ mod tests {
         assert!(plan.cards.iter().all(|c| c.face == 5 && c.extent.z < 0.25));
         assert!(plan.cards.iter().any(|c| c.near > 0 && c.center.z < 0.2));
         assert!(plan.cards.iter().any(|c| c.near == 0 && c.center.z > 0.8));
+        let outside = plan.cards.iter().find(|c| c.near == 0).unwrap();
+        let inside = plan.cards.iter().find(|c| c.near > 0).unwrap();
+        assert!(outside.score > inside.score && inside.score > 0.);
+
         let model = src
             .plan(
                 Some(&budget),

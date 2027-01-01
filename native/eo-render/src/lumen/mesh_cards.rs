@@ -4,8 +4,8 @@
 // MeshUtilities/Private/MeshCardRepresentationUtilities.cpp:127–249,
 // 351–599,600–686,690–747,809–960,965–1014. MeshCardRepresentation.cpp:55–66.
 // Earth rasterizes the same 32 parallel samples per column analytically on
-// CPU instead of querying Embree. Visibility weighting beyond the column is
-// omitted. The hardware capture still rejects the wrong instance/primitive.
+// CPU instead of querying Embree. Four diagonal visibility queries reuse
+// those sample masks. Capture still verifies the instance and primitive.
 use glam::{IVec3, Vec3};
 
 pub(super) const MAX_CARDS: usize = 24;
@@ -30,12 +30,14 @@ struct Surfel {
     coord: IVec3,
     near: i32,
     coverage: f32,
+    visible: f32,
 }
 struct Cluster {
     min: IVec3,
     max: IVec3,
     near: i32,
     weight: f32,
+    visible: f32,
 }
 impl Cluster {
     fn from(surfels: &[Surfel], near: i32) -> Self {
@@ -44,6 +46,7 @@ impl Cluster {
             max: IVec3::splat(i32::MIN),
             near,
             weight: 0.,
+            visible: 0.,
         };
         for s in surfels
             .iter()
@@ -52,6 +55,7 @@ impl Cluster {
             c.min = c.min.min(s.coord);
             c.max = c.max.max(s.coord);
             c.weight += s.coverage;
+            c.visible += s.visible;
         }
         c
     }
@@ -105,6 +109,35 @@ fn raster(cells: &mut [Cell], dim: IVec3, p: [Vec3; 3], facing: f32, work: &mut 
     Some(())
 }
 
+/// One straight view and four at 45 degrees, weighted by projected
+/// area. Every step tests all 32 sample positions with one mask lookup.
+/// Preserve geometric coverage for admission, visibility for ranking.
+fn visibility(cells: &[Cell], dim: IVec3, side: usize, origin: IVec3, bits: u32) -> f32 {
+    let front = bits.count_ones() as f32;
+    if origin.z == 0 {
+        return front / SAMPLES as f32;
+    }
+    let mut open = 0;
+    for turn in [IVec3::X, -IVec3::X, IVec3::Y, -IVec3::Y] {
+        let mut mask = bits;
+        let mut p = origin;
+        for _ in 0..origin.z {
+            p += turn - IVec3::Z;
+            if p.x < 0 || p.y < 0 || p.x >= dim.x || p.y >= dim.y {
+                break;
+            }
+            let z = if side == 0 { p.z } else { dim.z - 1 - p.z };
+            mask &= !cells[((p.x + p.y * dim.x) * dim.z + z) as usize].occupied;
+            if mask == 0 {
+                break;
+            }
+        }
+        open += mask.count_ones();
+    }
+    let cosine = std::f32::consts::FRAC_1_SQRT_2;
+    (front + cosine * open as f32) / ((1. + 4. * cosine) * SAMPLES as f32)
+}
+
 fn samples(cells: &[Cell], dim: IVec3, side: usize, limit: usize) -> Vec<Surfel> {
     let mut out = Vec::new();
     for (i, column) in cells.chunks_exact(dim.z as usize).enumerate() {
@@ -114,14 +147,14 @@ fn samples(cells: &[Cell], dim: IVec3, side: usize, limit: usize) -> Vec<Surfel>
             if cell.occupied == 0 {
                 continue;
             }
-            let mut bins = [0u8; MAX_VOXELS];
+            let mut bins = [0u32; MAX_VOXELS];
             let mut mask = cell.occupied;
             while mask != 0 {
                 let bit = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
                 let last = previous[bit];
                 if z > last + 1 && cell.facing[side] & (1 << bit) != 0 {
-                    bins[(last + 1).max(0) as usize] += 1;
+                    bins[(last + 1).max(0) as usize] |= 1u32 << bit;
                 }
                 previous[bit] = z;
             }
@@ -131,10 +164,12 @@ fn samples(cells: &[Cell], dim: IVec3, side: usize, limit: usize) -> Vec<Surfel>
                 .rev()
                 .filter(|(_, n)| **n > 0)
             {
+                let coord = IVec3::new(i as i32 % dim.x, i as i32 / dim.x, z);
                 out.push(Surfel {
-                    coord: IVec3::new(i as i32 % dim.x, i as i32 / dim.x, z),
+                    coord,
                     near: near as i32,
-                    coverage: f32::from(n) / SAMPLES as f32,
+                    coverage: n.count_ones() as f32 / SAMPLES as f32,
+                    visible: visibility(cells, dim, side, coord, n),
                 });
                 if out.len() > limit {
                     return out;
@@ -177,7 +212,7 @@ impl Axis {
             center,
             extent,
             face: (self.xyz[2] * 2 + side) as u32,
-            score: c.weight,
+            score: c.visible,
             near: c.near as u32,
         }
     }
@@ -189,7 +224,7 @@ impl Axis {
         let mut count = 0;
         while !s.is_empty() && count < MAX_CARDS {
             // The exterior card is selected first. Every other card covers
-            // the greatest remaining projected area at an admissible depth.
+            // the greatest remaining visible area at an admissible depth.
             let mut best = if count == 0 {
                 let zero = Cluster::from(&s, 0);
                 zero.valid(outer).then_some(zero)
@@ -199,7 +234,7 @@ impl Axis {
             if best.is_none() {
                 for near in 1..d.z {
                     let c = Cluster::from(&s, near);
-                    if c.valid(outer) && best.as_ref().is_none_or(|b| b.weight < c.weight) {
+                    if c.valid(outer) && best.as_ref().is_none_or(|b| b.visible < c.visible) {
                         best = Some(c);
                     }
                 }
@@ -288,4 +323,32 @@ pub(super) fn build(
         cards.truncate(MAX_CARDS);
         return Some((cards, dropped));
     }
+}
+
+#[test]
+fn lumen_mesh_card_visibility_ranks_open_surfaces_without_rejecting_recesses() {
+    let dim = IVec3::splat(5);
+    let mut cells = vec![Cell::default(); 125];
+    let index = |x: usize, y: usize, z: usize| (x + 5 * y) * 5 + z;
+    cells[index(2, 2, 2)] = Cell {
+        occupied: u32::MAX,
+        facing: [u32::MAX; 2],
+    };
+    let center = |cells: &[Cell], side| {
+        let surfels = samples(cells, dim, side, MAX_SURFELS);
+        assert_eq!(surfels.len(), 1);
+        Cluster::from(&surfels, 0)
+    };
+    let open = center(&cells, 0);
+    for (x, y) in [(1, 2), (3, 2), (2, 1), (2, 3)] {
+        cells[index(x, y, 1)].occupied = u32::MAX;
+    }
+    let recessed = center(&cells, 0);
+    assert!(recessed.valid(1.) && open.valid(1.));
+    assert_eq!(open.weight, recessed.weight);
+    assert!(recessed.visible > 0. && recessed.visible < open.visible);
+    assert_eq!(open.visible, center(&cells, 1).visible);
+    cells[index(1, 2, 1)].occupied = u32::MAX >> 1;
+    let partial = center(&cells, 0);
+    assert!(recessed.visible < partial.visible && partial.visible < open.visible);
 }

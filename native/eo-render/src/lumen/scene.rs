@@ -222,6 +222,8 @@ struct Resident {
     leaves: u32,
     meshes: u32,
     rigid: u32,
+    rigid_candidates: u32,
+    posed_people: u32,
     generation: u32,
     invalidations: u64,
     pending: bool,
@@ -246,6 +248,42 @@ fn select(eye: Vec3, objects: &mut [Instance]) -> &[Instance] {
 }
 
 impl Resident {
+    fn register_candidates(&mut self, objects: impl Iterator<Item = Instance>) {
+        self.candidates.clear();
+        self.rigid_candidates = 0;
+        self.posed_people = 0;
+        for instance in objects {
+            if instance.supported() {
+                self.rigid_candidates += u32::from(matches!(instance.owner, Owner::Rigid { .. }));
+                self.candidates.push(instance);
+            } else if matches!(
+                instance.owner,
+                Owner::Rigid {
+                    kind: crate::rt_scene::RT_DYN_KIND_PERSON,
+                    ..
+                }
+            ) {
+                self.posed_people += 1;
+            }
+        }
+    }
+
+    // Registration is per TLAS instance. Material or primitive rejection
+    // after capture is counted separately in the GPU lookup counters.
+    fn registration(&self) -> Value {
+        let class = |submitted: u32, admitted: u32| json!({"submitted":submitted, "admitted":admitted, "fallback":submitted-admitted});
+        let eligible = self.candidates.len() as u32;
+        let other = self.submitted - eligible - self.skin - self.leaves - self.posed_people;
+        json!({
+            "static":class(eligible - self.rigid_candidates, self.meshes - self.rigid),
+            "rigid":class(self.rigid_candidates, self.rigid),
+            "posed_people":class(self.posed_people, 0),
+            "skinned_figures_and_groves":class(self.skin, 0),
+            "leaf":class(self.leaves, 0),
+            "other_or_invalid":class(other, 0),
+        })
+    }
+
     fn invalidate(&mut self) -> bool {
         if self.pending || self.submitted == 0 {
             return false;
@@ -261,6 +299,8 @@ impl Resident {
         self.clustered = 0;
         self.omitted = 0;
         self.rigid = 0;
+        self.rigid_candidates = 0;
+        self.posed_people = 0;
         self.skin = 0;
         self.leaves = 0;
         self.observed = false;
@@ -541,8 +581,7 @@ impl SurfaceCache {
         objects: impl Iterator<Item = Instance>,
     ) {
         let mut s = self.state.lock().unwrap();
-        s.candidates.clear();
-        s.candidates.extend(objects.filter(Instance::supported));
+        s.register_candidates(objects);
         let stable = self.pipelines.visibility
             && !(crate::lab::enabled() && crate::rt_scene::local::on())
             && !crate::rt_scene::moved::on();
@@ -744,6 +783,7 @@ impl SurfaceCache {
         "mesh_cards":s.meshes,"rigid_dynamic":s.rigid,"supported_candidates":candidates,
         "cards":s.pages,"page_budget":{"capacity":PAGES,"clustered":s.clustered,"outer_fallback":s.pages-s.clustered,"dropped_extra":s.omitted,
             "registrations":self.budget.describe()},"side_texels":RES,"bytes":self.bytes(),"observed":s.observed,
+        "registration_by_class":s.registration(),
         "population":{"submitted":s.submitted,"capacity":MESHES,"over_capacity":candidates-s.meshes,
             "unavailable":s.submitted-candidates,"leaf_instances":s.leaves,"skinned_instances":s.skin,
             "invalid_bounds_or_unsupported":s.submitted-candidates-s.leaves-s.skin},
@@ -945,6 +985,53 @@ mod tests {
         let mut stale = tile(2, 0.);
         stale.slot = SLOTS;
         assert!(!stale.supported());
+    }
+
+    #[test]
+    fn lumen_surface_cache_reports_registration_and_fallback_by_class() {
+        let mut r = Resident {
+            submitted: MESHES + 8,
+            skin: 2,
+            leaves: 3,
+            ..Default::default()
+        };
+        let rigid = |slot, kind, x| Instance {
+            owner: Owner::Rigid { kind, model: 12 },
+            ..tile(slot, x)
+        };
+        r.register_candidates((0..MESHES).map(|i| tile(i, i as f32)).chain([
+            rigid(MESHES, crate::rt_scene::RT_DYN_KIND_PROP, 0.),
+            rigid(MESHES + 1, crate::rt_scene::RT_DYN_KIND_VEHICLE, 80.),
+            rigid(MESHES + 2, crate::rt_scene::RT_DYN_KIND_PERSON, 0.),
+        ]));
+        let words = r.directory(Vec3::ZERO);
+        assert_ne!(words[4 + MESHES as usize], 0);
+        assert_eq!(words[5 + MESHES as usize], 0);
+        assert_eq!(words[6 + MESHES as usize], 0);
+        let near = r.registration();
+        assert_eq!(near["static"]["fallback"], 1);
+        assert_eq!(
+            near["rigid"],
+            json!({"submitted":2,"admitted":1,"fallback":1})
+        );
+        for (class, count) in [
+            ("posed_people", 1),
+            ("skinned_figures_and_groves", 2),
+            ("leaf", 3),
+        ] {
+            assert_eq!(
+                near[class],
+                json!({"submitted":count,"admitted":0,"fallback":count})
+            );
+        }
+        let words = r.directory(Vec3::X * 80.);
+        assert_eq!(words[4 + MESHES as usize], 0);
+        assert_ne!(words[5 + MESHES as usize], 0);
+        assert_eq!(words[6 + MESHES as usize], 0);
+        assert!(r.invalidate());
+        for class in r.registration().as_object().unwrap().values() {
+            assert_eq!(class, &json!({"submitted":0,"admitted":0,"fallback":0}));
+        }
     }
 
     #[test]
