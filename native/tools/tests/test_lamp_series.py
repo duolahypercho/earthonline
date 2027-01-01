@@ -1,0 +1,297 @@
+"""Exercise the private lamp series against the editor wire contract."""
+import base64
+import copy
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from earth_perf import lamp_series as series, light_receipts, proof
+
+
+def plan():
+    before = dict(position=[1, 2, 3], yaw=0, phase=0)
+    after = dict(position=[2, 2, 3], yaw=5, phase=.25)
+    return dict(id="light_1", lamp=dict(position=[1, 4, 3], candela=500, kelvin=3000, range=5),
+                steps=[dict(action="before", **before), dict(action="on", **before),
+                       dict(action="move", lamp_position=[2, 4, 3], **after),
+                       dict(action="off", **after), dict(action="remove", **after), dict(action="restore")])
+
+
+class Plans(unittest.TestCase):
+    def test_exact_actions_ids_and_ranges(self):
+        self.assertIsNone(series.validate(plan()))
+        for key in ("", "a" * 49, "light.dot", "ß", True, 1):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                series.validate(dict(plan(), id=key))
+        for asset in ("vehicle/bus", "person/", "person/../x", False, None):
+            with self.subTest(asset=asset), self.assertRaises(ValueError):
+                series.validate(dict(plan(), asset=asset))
+        for field, value in (("candela", 0), ("candela", True), ("kelvin", 12001), ("range", .49),
+                             ("range", float("nan")), ("position", [0, 0, 100001]), ("color", "abc")):
+            p = plan()
+            p["lamp"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                series.validate(p)
+
+    def test_floor_and_resolved_heights_are_checked(self):
+        with self.assertRaises(ValueError):
+            series.validate(dict(plan(), relative_height=1))
+        p = dict(plan(), relative_height=True)
+        p["steps"][2]["lamp_position"][1] = 100000
+        with self.assertRaises(ValueError):
+            series.resolve_height(p, 1)
+        self.assertEqual(p["steps"][2]["lamp_position"][1], 100000)
+
+    def test_reject_missing_stale_or_partial_walk(self):
+        for index, change in ((0, {"action": "remove"}), (1, {"phase": .5}), (2, {"phase": 1}),
+                              (2, {"lamp_position": [1, 4, 3]}), (2, {"position": [1, 2, 3]}),
+                              (2, {"yaw": float("inf")}), (3, {"phase": True}), (3, {"asset": "person/b"}),
+                              (4, {"position": [0, 0]}), (5, {"yaw": 0})):
+            p = plan()
+            p["steps"][index].update(change)
+            with self.subTest(step=index, change=change), self.assertRaises(ValueError):
+                series.validate(p)
+        for bad in (None, [], {}, dict(plan(), steps=[{}] * 6), dict(plan(), steps=plan()["steps"][:-1])):
+            with self.assertRaises(ValueError):
+                series.validate(bad)
+
+
+def lighting(serial, history, lamp):
+    """Return real-size addressed probes, with an independent GPU serial."""
+    half = [960, 540]
+    route = dict(active=True, ordered=True, fresh_pick=True, path="split_direct", fallback_reason=None,
+                 shadow_history=history, shadow_history_input=False, final_visibility=True, top_shadows=False,
+                 source_list="sky_frame", dispatch=serial+20, allocation_size=series.SIZE, active_size=series.SIZE)
+    sources, taps, patches = {}, [], []
+    if lamp and lamp["candela"]:
+        payload = [*lamp["position"], 10, 1, 1, 1, lamp["range"], 0, -1, 0, 0, 0, 0, 0, 0]
+        words = list(struct.unpack("<16I", struct.pack("<16f", *payload)))
+        words[13] = 2
+        sources["0"] = dict(raw=0, matches_previous=False, words=words)
+    for uv in proof.CLIP_LIGHT_GRID:
+        pixel = light_receipts.address(uv, half)
+        lit = int(bool(sources) and not taps)
+        rgb = [lit, 0, 0]
+        tap = dict(cell=pixel, surface=[0, 1, 0, 1], ranks=[0] if lit else [], free=rgb,
+                   raw=rgb+[lit], resolved=rgb+[1])
+        if history:
+            tap.update(carried=[0, 0, 0, lit], kept=[lit]*4)
+        taps.append(tap)
+        patches.append(dict(pixel=pixel, rgba=tap["resolved"]))
+    clip = dict(state="measured", frame=serial, history=history, history_input=False, top=False,
+                dispatch=route["dispatch"], parity=serial % 2, size=half+series.SIZE, merged=False,
+                attempted=len(sources), capacity=1024, taps=taps, sources=sources)
+    samples = dict(frame=serial, uv=copy.deepcopy(proof.CLIP_LIGHT_GRID), di_clip=clip,
+                   layers=dict(restir_diffuse=dict(size=half, patches=patches)))
+    return dict(gpu_passes=dict(restir_receivers=route)), samples
+
+
+class Editor:
+    def __init__(self, history=True):
+        self.history = history
+        self.values = {"paused": False, "panel": None, "light.existing": {"range": 5}}
+        self.frame = 20
+        self.events = []
+        self.first_person = False
+        self.rewrite = lambda reply: None
+
+    def request(self, live, actor, op, args, timeout):
+        self.frame += 1
+        rev = "session-" + str(len(self.events))
+        data = {}
+        if "revision" in args and args["revision"] != rev:
+            raise AssertionError("Wrong command revision")
+        camera = dict(eye_m=[2, 3.5, 4], forward=[0, 0, -1], fov_y_deg=65)
+        player = dict(feet=[2, 2, 4], first_person=self.first_person)
+        if op == "earth_status":
+            data = dict(offscreen=True, editable=True, player=player, camera=camera, placement_m=[2, 2, 4],
+                        values=copy.deepcopy(self.values), editor_panel=None, viewport=series.SIZE)
+        elif op == "earth_play":
+            if self.first_person:
+                raise AssertionError("Switched away from first person")
+            self.first_person = args["input"]["first_person"]
+        elif op == "earth_assets":
+            data["assets"] = [k for k in ("person/b", "person/a") if k.startswith(args["prefix"])]
+        elif op == "earth_apply":
+            changes = args["changes"]
+            for key, value in changes.items():
+                if value is None:
+                    del self.values[key]
+                else:
+                    self.values[key] = copy.deepcopy(value)
+            change = len(self.events) + 1
+            rev = f"session-{change}"
+            self.events.append(dict(id=change, fields=list(changes), actor=actor, presented_frame=self.frame))
+            data = dict(actor=actor, applied=copy.deepcopy(changes), change=change, presentation="presented")
+        elif op == "earth_frame":
+            rendering, samples = lighting(self.frame+100, self.history, self.values.get("light.light_1"))
+            rendering["lamp_series"] = dict(frame=self.frame, revision=rev, samples=samples, player=player,
+                                            values=copy.deepcopy(series.scope(dict(values=self.values))))
+            png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", *series.SIZE)
+            data = dict(native_frame=args["native_frame"], camera=camera, editor_panel=None, viewport=series.SIZE,
+                        rendering=rendering, image=dict(data=base64.b64encode(png).decode()))
+        elif op == "earth_events":
+            data = dict(gap=False, events=self.events)
+        else:
+            raise AssertionError(op)
+        data.update(presented_frame=self.frame, revision=rev, presented_revision=rev)
+        if len(self.events) == 2 and op == "earth_frame":
+            self.rewrite(data)
+        return data
+
+
+class Series(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        grid = self.root / "capture/light-grid.json"
+        grid.parent.mkdir()
+        grid.write_text(json.dumps(proof.CLIP_LIGHT_GRID))
+        self.inputs = dict(editor_check=True, lamp_series=plan(), args=["--lamp-shadow-history"],
+                           clip_light_grid=dict(path="capture/light-grid.json",
+                                                sha256=light_receipts.digest(grid.read_bytes())))
+
+    def run_script(self, editor):
+        (self.root / "inputs.json").write_text(json.dumps(self.inputs))
+        with patch.object(series.game, "request", editor.request):
+            series.inspect(self.root / "live", self.root)
+        return json.loads((self.root / "lamp-series.json").read_text())
+
+    def test_walk_move_blackout_delete_and_restore(self):
+        editor = Editor()
+        baseline = copy.deepcopy(editor.values)
+        result = self.run_script(editor)
+        self.assertEqual(editor.values, baseline)
+        self.assertTrue(editor.first_person)
+        self.assertEqual(result["asset"], "person/a")
+        self.assertEqual(result["gaps"], [])
+        self.assertEqual([r["sampled_ranks_at_position"] for r in result["frames"]], [[], [0], [0], [], [], []])
+        self.assertEqual([r["action"] for r in result["frames"]], ["before", "on", "move", "off", "remove", "restore"])
+        before, on, moved, off, removed, restored = [r["values"] for r in result["frames"]]
+        self.assertNotIn(result["lamp"], before)
+        self.assertEqual(on[result["lamp"]]["position"], [1, 4, 3])
+        self.assertEqual(moved[result["lamp"]]["position"], [2, 4, 3])
+        self.assertEqual(moved["object.receiver"],
+                         dict(position=[2, 2, 3], yaw=5, clip="walk", phase=.25, asset="person/a"))
+        self.assertEqual(off[result["lamp"]], dict(moved[result["lamp"]], candela=0))
+        self.assertNotIn(result["lamp"], removed)
+        self.assertIn(result["receiver"], removed)
+        self.assertNotIn(result["receiver"], restored)
+        for i, row in enumerate(result["frames"]):
+            self.assertEqual(row["eye_offset_m"], [0, 1.5, 0])
+            self.assertEqual(row["sha256"], light_receipts.digest((self.root / row["file"]).read_bytes()))
+            self.assertEqual(row["change"], result["events"][i]["id"])
+            self.assertEqual(row["light_samples"]["frame"], row["presented_frame"]+100)
+
+    def test_explicit_person_history_off_and_second_move(self):
+        editor = Editor(False)
+        editor.first_person = True
+        self.inputs["args"] = ["--no-lamp-shadow-history"]
+        p = self.inputs["lamp_series"]
+        p["asset"] = "person/b"
+        p["steps"].insert(3, dict(p["steps"][2], lamp_position=[4, 4, 3]))
+        result = self.run_script(editor)
+        self.assertEqual(result["asset"], "person/b")
+        self.assertEqual(result["frames"][4]["values"][result["lamp"]]["position"], [4, 4, 3])
+
+    def test_source_missing_at_new_position_and_present_at_old_position(self):
+        p = plan()
+        stale = lighting(11, False, p["lamp"])[1]
+        row = dict(action="move", light_samples=stale)
+        gaps = set()
+        series.lamp_support(row, p, 2, gaps)
+        self.assertEqual(row["sampled_ranks_at_position"], [])
+        self.assertEqual(row["sampled_ranks_at_prior_positions"], [0])
+        self.assertEqual(gaps, {"02-move_source_not_sampled", "02-move_unexpected_source"})
+        row.update(action="off", light_samples=lighting(13, False, dict(p["lamp"], position=[2, 4, 3]))[1])
+        series.lamp_support(row, p, 3, gaps)
+        self.assertIn("03-off_unexpected_source", gaps)
+
+    def test_relative_heights_use_feet_and_record_absolute_positions(self):
+        self.inputs["lamp_series"]["relative_height"] = True
+        result = self.run_script(Editor())
+        self.assertEqual(result["floor_y_m"], 2)
+        self.assertFalse(result["resolved_plan"]["relative_height"])
+        self.assertEqual(result["resolved_plan"]["lamp"]["position"][1], 6)
+        self.assertEqual(result["resolved_plan"]["steps"][2]["lamp_position"][1], 6)
+        for row in result["frames"]:
+            for field, height in (("object.receiver", 4), ("light.light_1", 6)):
+                if field in row["values"]:
+                    self.assertEqual(row["values"][field]["position"][1], height)
+
+    def test_stale_serial_and_overwritten_edits(self):
+        def stale(r):
+            samples = r["rendering"]["lamp_series"]["samples"]
+            samples["frame"] -= 2
+            samples["di_clip"]["frame"] = samples["frame"]
+
+        editor = Editor()
+        editor.rewrite = stale
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            self.run_script(editor)
+
+        editor = Editor()
+        editor.rewrite = lambda r: editor.events[1].update(actor="another_writer")
+        with self.assertRaisesRegex(ValueError, "History"):
+            self.run_script(editor)
+
+        editor = Editor()
+
+        def another_writer(r):
+            editor.values["object.receiver"] = {"asset": "person/other"}
+            editor.events.append({"id": 3})
+            r["rendering"]["lamp_series"]["revision"] = "session-3"
+
+        editor.rewrite = another_writer
+        with self.assertRaisesRegex(ValueError, "presented frame"):
+            self.run_script(editor)
+        self.assertEqual(editor.values["object.receiver"]["asset"], "person/other")
+
+    def test_mismatched_images_are_rejected_and_cleaned_up(self):
+        def shot(r):
+            return r["rendering"]["lamp_series"]
+
+        for change in (
+            lambda r: r.update(native_frame=False), lambda r: r.update(editor_panel={"title": "History"}),
+            lambda r: r.update(presented_revision="wrong"), lambda r: r["image"].update(data="AAAA"),
+            lambda r: shot(r).update(frame=1), lambda r: shot(r).update(revision="session-1"),
+            lambda r: shot(r)["values"]["object.receiver"].update(phase=.7),
+            lambda r: shot(r)["values"]["object.receiver"].update(phase=False),
+            lambda r: shot(r)["values"].pop("light.existing"), lambda r: shot(r)["values"].pop("light.light_1"),
+            lambda r: shot(r)["player"].update(first_person=False), lambda r: r["camera"].update(eye_m=[1, 2, 3]),
+            lambda r: shot(r)["samples"].update(di_clip=None),
+            lambda r: shot(r)["samples"]["di_clip"].update(frame=5),
+            lambda r: shot(r)["samples"]["di_clip"]["taps"][-1].update(cell=[1, 2]),
+            lambda r: shot(r)["samples"]["uv"][-1].reverse(),
+            lambda r: r["rendering"]["gpu_passes"]["restir_receivers"].update(active=False),
+        ):
+            editor = Editor()
+            baseline = copy.deepcopy(editor.values)
+            editor.rewrite = change
+            with self.subTest(line=change.__code__.co_firstlineno):
+                with self.assertRaises(ValueError):
+                    self.run_script(editor)
+                self.assertEqual(editor.values, baseline)
+                self.assertFalse((self.root / "lamp-series.json").exists())
+
+    def test_staging_must_be_unused_and_asset_must_exist(self):
+        editor = Editor()
+        editor.values["object.receiver"] = {"asset": "person/b"}
+        with self.assertRaises(ValueError):
+            self.run_script(editor)
+        self.assertFalse(editor.first_person)
+        del editor.values["object.receiver"]
+        self.inputs["lamp_series"]["asset"] = "person/missing"
+        with self.assertRaises(ValueError):
+            self.run_script(editor)
+        self.assertFalse(editor.events)
+
+
+if __name__ == "__main__":
+    unittest.main()

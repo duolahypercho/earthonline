@@ -1,0 +1,258 @@
+"""Private editor capture of a scoped point light and a walking person.
+
+Each step except restore carries position, yaw and phase. Only move sets a
+new lamp_position. Before and on share a pose. Off keeps the last lamp at
+zero candela, remove deletes it and restore removes the staged receiver.
+"""
+import base64
+import copy
+import math
+import re
+import struct
+import uuid
+
+from . import editor_proof, game, light_receipts, lumen_receipts, release
+from .light_receipts import require
+
+RECEIVER = "object.receiver"
+SIZE = [1920, 1080]
+
+
+def number(value, lo, hi):
+    return type(value) in (float, int) and lo <= value <= hi
+
+
+def position(point):
+    require(isinstance(point, list) and len(point) == 3 and all(number(n, -100000, 100000) for n in point),
+            "Expected a three-axis world position within editor bounds")
+
+
+def person(key):
+    return (isinstance(key, str) and key.startswith("person/")
+            and all(part not in ("", ".", "..") and part.isprintable() and "\\" not in part
+                    for part in key.split("/")))
+
+
+def validate(plan):
+    """Reject malformed or ineffective scripts before opening an editor."""
+    require(isinstance(plan, dict) and set(plan) - {"asset", "relative_height"} == {"id", "lamp", "steps"}
+            and type(plan.get("relative_height", False)) is bool
+            and isinstance(plan["id"], str) and re.fullmatch(r"[A-Za-z0-9_-]{1,48}", plan["id"])
+            and ("asset" not in plan or person(plan["asset"])), "Invalid lamp id, person key or plan fields")
+    lamp = plan["lamp"]
+    require(isinstance(lamp, dict) and set(lamp) == {"position", "candela", "kelvin", "range"}
+            and number(lamp["candela"], 0, 100000) and lamp["candela"] > 0
+            and number(lamp["kelvin"], 2000, 12000) and number(lamp["range"], .5, 100),
+            "Invalid lamp photometry or fields")
+    position(lamp["position"])
+    steps = plan["steps"]
+    # The live editor retains 128 events. Leave room for the camera switch.
+    require(isinstance(steps, list) and 6 <= len(steps) <= 127 and all(isinstance(s, dict) for s in steps)
+            and [s.get("action") for s in steps] ==
+            ["before", "on"] + ["move"] * (len(steps) - 5) + ["off", "remove", "restore"]
+            and steps[-1] == {"action": "restore"}, "Expected before, on, move(s), off, remove, restore")
+    for step in steps[:-1]:
+        fields = {"action", "position", "yaw", "phase"}
+        if step["action"] == "move":
+            fields.add("lamp_position")
+            position(step.get("lamp_position"))
+        require(set(step) == fields and number(step["yaw"], -360, 360) and number(step["phase"], 0, 1),
+                "Invalid walk pose or unexpected step fields")
+        position(step["position"])
+    require(steps[1] == dict(steps[0], action="on"), "Baseline and on must share the receiver pose")
+    moves = steps[2:-3]
+    require(any(struct.pack("<3f", *s["lamp_position"]) != struct.pack("<3f", *lamp["position"]) for s in moves)
+            and any(struct.pack("<3f", *s["position"]) != struct.pack("<3f", *steps[0]["position"])
+                    and s["phase"] % 1 != steps[0]["phase"] % 1 for s in moves),
+            "Expected lamp displacement and a moving walk pose")
+
+
+def resolve_height(plan, floor):
+    require(number(floor, -100000, 100000), "Missing player floor")
+    if not plan.get("relative_height"):
+        return plan
+    resolved = copy.deepcopy(plan)
+    resolved["relative_height"] = False
+    for item in [resolved["lamp"], *resolved["steps"][:-1]]:
+        item["position"][1] += floor
+        if "lamp_position" in item:
+            item["lamp_position"][1] += floor
+    validate(resolved)
+    return resolved
+
+
+def patches(plan, asset, key):
+    lamp = plan["lamp"]
+    for step in plan["steps"]:
+        action = step["action"]
+        if action == "restore":
+            yield action, {RECEIVER: None}
+            continue
+        patch = {RECEIVER: dict(asset=asset, clip="walk", position=step["position"],
+                                yaw=step["yaw"], phase=step["phase"])}
+        if action == "move":
+            lamp = dict(lamp, position=step["lamp_position"])
+        if action == "off":
+            lamp = dict(lamp, candela=0)
+        if action != "before":
+            patch[key] = None if action == "remove" else lamp
+        yield action, patch
+
+
+def scope(state):
+    return {k: v for k, v in state["values"].items() if k.startswith(("object.", "light."))}
+
+
+def same_values(actual, expected):
+    """Allow one binary64 rounding step when the editor reads JSON coordinates."""
+    if isinstance(expected, dict):
+        return (isinstance(actual, dict) and actual.keys() == expected.keys()
+                and all(same_values(actual[k], v) for k, v in expected.items()))
+    if isinstance(expected, list):
+        return (isinstance(actual, list) and len(actual) == len(expected)
+                and all(same_values(a, b) for a, b in zip(actual, expected)))
+    if type(expected) in (float, int):
+        return type(actual) in (float, int) and abs(actual - expected) <= math.ulp(expected)
+    return type(actual) is type(expected) and actual == expected
+
+
+def read_frame(reply, edit, expected, initial, history, previous, grid, gaps):
+    rev = editor_proof.presented(reply, edit["revision"])
+    frame = reply["presented_frame"]
+    require(frame > edit["presented_frame"] and reply.get("native_frame") is True
+            and reply["viewport"] == SIZE, "Missing fresh native image")
+    editor_proof.check_panel(reply["editor_panel"], None)
+    rendering = reply["rendering"]
+    shot = rendering.get("lamp_series")
+    require(isinstance(shot, dict) and type(shot.get("frame")) is int and shot["frame"] == frame
+            and shot.get("revision") == rev and same_values(shot.get("values"), expected),
+            "Lamp or receiver state did not match the presented frame and revision")
+    camera, player = reply["camera"], shot["player"]
+    require(player["first_person"] is True and player["feet"] == initial["player"]["feet"]
+            and camera == initial["camera"] and light_receipts.xyz(player["feet"])
+            and light_receipts.xyz(camera["eye_m"]), "Unmatched first-person camera or player")
+    samples = shot.get("samples")
+    require(isinstance(samples, dict), "Missing lighting samples")
+    di = samples.get("di_clip")
+    require(isinstance(di, dict), samples.get("reason") or "Missing native DI clip")
+    require(type(samples.get("frame")) is int and samples["frame"] > 0
+            and di.get("state") == "measured" and "frame" in di,
+            di.get("reason") or "Native DI sample unavailable")
+    serial = samples["frame"]
+    step = serial - previous["serial"] if previous else 1
+    require(step > 0 and all(type(v["frame"]) is int and v["frame"] == serial
+                             for v in samples.values() if isinstance(v, dict) and "frame" in v),
+            "Stale or mixed lighting samples")
+    route = rendering["gpu_passes"]["restir_receivers"]
+    row = dict(light_samples=samples, restir_receivers=route)
+    observed = light_receipts.motion_frame(row, SIZE, history, previous, step, gaps, uv=grid)
+    row.update(revision=rev, presented_revision=reply["presented_revision"], presented_frame=frame,
+               values=shot["values"], camera=camera, player=player, viewport=SIZE,
+               eye_offset_m=[a-b for a, b in zip(camera["eye_m"], player["feet"])])
+    return row, observed
+
+
+def lamp_support(row, plan, index, gaps):
+    """Compare only the point geometry. Gather scales the authored candela."""
+    def xyz(point):
+        return struct.unpack("<3I", struct.pack("<3f", *point))
+
+    moves = [s["lamp_position"] for s in plan["steps"][:index+1] if s["action"] == "move"]
+    origin = plan["lamp"]["position"]
+    at = moves[-1] if moves else origin
+    positions = {xyz(p) for p in [origin, *moves]}
+    radius, = struct.unpack("<I", struct.pack("<f", plan["lamp"]["range"]))
+    ranks = row["light_samples"]["di_clip"]["sources"]
+    seen = {int(rank): tuple(v["words"][:3]) for rank, v in ranks.items()
+            if v["words"][13] == 2 and v["words"][7] == radius}
+    hits = sorted(rank for rank, pos in seen.items() if pos == xyz(at))
+    stale = sorted(rank for rank, pos in seen.items() if pos in positions and pos != xyz(at))
+    row.update(lamp_position=at, sampled_ranks_at_position=hits, sampled_ranks_at_prior_positions=stale)
+    active = row["action"] in ("on", "move")
+    if stale or (not active and hits):
+        gaps.add(f"{index:02d}-{row['action']}_unexpected_source")
+    if active and len(hits) != 1:
+        gaps.add(f"{index:02d}-{row['action']}_ambiguous_source" if hits else
+                 f"{index:02d}-{row['action']}_source_not_sampled")
+
+
+def inspect(live, report):
+    inputs = release.load_json(report / "inputs.json", {})
+    plan = inputs.get("lamp_series")
+    validate(plan)
+    grid = lumen_receipts.clip_grid(report, inputs)
+    history = light_receipts.flag(inputs["args"], "lamp-shadow-history")
+    require(inputs.get("editor_check") is True and grid is not None and history is not None,
+            "Lamp series needs a private editor, pinned clip grid and explicit shadow history")
+    actor, key = uuid.uuid4().hex, "light." + plan["id"]
+
+    def request(op, **args):
+        return game.request(live, actor, "earth_" + op, args, timeout=25)
+
+    def status():
+        state = request("status", include_features=False)
+        editor_proof.presented(state)
+        require(state.get("offscreen") is True and state.get("editable") is True
+                and state["values"]["paused"] is False and state["values"].get("panel") is None
+                and state["viewport"] == SIZE, "Expected private unpaused native play")
+        editor_proof.check_panel(state["editor_panel"], None)
+        return state
+
+    initial = status()
+    require({RECEIVER, key}.isdisjoint(initial["values"]), "Staging fields in use")
+    initial = editor_proof.settled_shadow_camera(editor_proof.local_shadow_camera(initial, request, status), status)
+    floor = initial["player"]["feet"][1]
+    plan = resolve_height(plan, floor)
+    rev = initial["revision"]
+    catalog = request("assets", prefix=plan.get("asset", "person/"))
+    editor_proof.presented(catalog, rev)
+    people = sorted(k for k in catalog["assets"] if person(k))
+    require(people and plan.get("asset", people[0]) in people, "Requested person unavailable")
+    asset = plan.get("asset", people[0])
+    expected = scope(initial)
+    require({RECEIVER, key}.isdisjoint(expected), "Staging fields in use")
+    previous, frame = None, catalog["presented_frame"]
+    rows, trace, gaps = [], [], set()
+    try:
+        for i, (action, patch) in enumerate(patches(plan, asset, key)):
+            edit = request("apply", revision=rev, request=uuid.uuid4().hex, changes=patch)
+            next_rev = editor_proof.presented(edit)
+            require(edit.get("actor") == actor and same_values(edit.get("applied"), patch)
+                    and edit.get("presentation") == "presented" and not edit.get("superseded")
+                    and not edit.get("replayed") and edit["presented_frame"] > frame
+                    and type(edit.get("change")) is int and edit["change"] > int(rev.rsplit("-", 1)[1])
+                    and next_rev == f"{rev.rsplit('-', 1)[0]}-{edit['change']}",
+                    "Unattributed, superseded or stale lamp series edit")
+            rev = next_rev
+            for field, value in patch.items():
+                if value is None:
+                    del expected[field]
+                else:
+                    expected[field] = value
+            trace.append({k: edit[k] for k in ("actor", "change", "revision", "applied", "presented_frame")})
+            reply = request("frame", revision=rev, native_frame=True)
+            row, previous = read_frame(reply, edit, expected, initial, history, previous, grid, gaps)
+            frame = row["presented_frame"]
+            name = f"{i:02d}-{action}.png"
+            png = base64.b64decode(reply["image"]["data"], validate=True)
+            require(png[:24] == b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", *SIZE),
+                    "Expected a native viewport PNG")
+            (report / name).write_bytes(png)
+            row.update(action=action, file=name, sha256=light_receipts.digest(png), change=edit["change"])
+            lamp_support(row, plan, i, gaps)
+            rows.append(row)
+    finally:
+        # On a failed readback, remove only our still-owned placements.
+        cleanup = {k: None for k in (key, RECEIVER) if k in expected}
+        if cleanup:
+            current = status()
+            if current["revision"] == rev and same_values(scope(current), expected):
+                request("apply", revision=rev, request=uuid.uuid4().hex, changes=cleanup)
+    journal = request("events", after=trace[0]["change"] - 1)
+    editor_proof.presented(journal, rev)
+    events = editor_proof.check_events(trace, journal)
+    release.save_json(report / "lamp-series.json", dict(
+        actor=actor, lamp=key, receiver=RECEIVER, asset=asset, history=history,
+        floor_y_m=floor, resolved_plan=plan, frames=rows, edits=trace, events=events, gaps=sorted(gaps),
+        scope="Ranks match sampled point lights by f32 position and range. The list lacks persistent emitter "
+              "IDs. Unsampled cells, intervening submissions and receiver mesh identity remain unverified."))
