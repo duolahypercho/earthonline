@@ -654,6 +654,56 @@ def camera_winners(c):
     return counts
 
 
+def camera_unculled(c, winners):
+    """Only owner/depth differences still visible at the city depth affect this verdict."""
+    runtime = (c.get("nanite_pages") or {}).get("runtime") or {}
+    u = runtime.get("unculled_reference")
+    if u is None:
+        return None
+    check(winners is not None and u["extent"] == runtime["winner_comparison"]["extent"],
+          "unculled camera missing its hardware replay")
+    width, height = u["extent"]
+    pixels = width * height
+    raw, camera = u["raw"], u["camera"]
+    def valid(row, names):
+        return all(type(row[k]) is int and row[k] >= 0 for k in names.split())
+    check(valid(u, "registered lod_selected selected_ranges unsupported_ranges invalid")
+          and u["invalid"] == 0 and u["issued_overflow"] is False and u["lod_selected"] <= u["registered"],
+          "unculled camera submission overflow or invalid mapping")
+    check(valid(raw, "live_pixels reference_pixels same_owner_depth different_pixels")
+          and valid(camera, "same_at_depth live_behind reference_behind live_in_front reference_in_front "
+                   "different_behind different_at_or_in_front different_depth_or_missing "
+                   "equal_depth_different_owner missing_in_front missing_at_tied_depth unexpected"),
+          "invalid unculled camera counters")
+    total = raw["same_owner_depth"] + raw["different_pixels"]
+    check(total <= pixels and total <= raw["live_pixels"] + raw["reference_pixels"] - raw["same_owner_depth"]
+          and raw["live_pixels"] == winners["hybrid_covered"]
+          and camera["same_at_depth"] <= raw["same_owner_depth"], "wrong unculled camera coverage")
+    for row in (raw, camera):
+        check(valid(row, "live_owners reference_owners live_only reference_only")
+              and row["live_owners"] - row["live_only"] == row["reference_owners"] - row["reference_only"] >= 0,
+              "inconsistent unculled owner sets")
+    for side in ("live", "reference"):
+        n, owners = raw[side+"_pixels"], side+"_owners"
+        check(raw["same_owner_depth"] <= n <= total and camera[owners] <= raw[owners] <= n
+              and camera[side+"_behind"] + camera[side+"_in_front"] + camera["same_at_depth"] <= n,
+              "inconsistent unculled camera pixels")
+    differences = camera["different_depth_or_missing"]
+    check(camera["different_at_or_in_front"] == differences + camera["equal_depth_different_owner"]
+          and raw["different_pixels"] == camera["different_behind"] + camera["different_at_or_in_front"]
+          and differences == camera["missing_in_front"] + camera["missing_at_tied_depth"] + camera["unexpected"],
+          "invalid unculled camera mismatch counts")
+    check(not camera["different_at_or_in_front"] and u["witness"] is None
+          and not camera["live_only"] and not camera["reference_only"]
+          and camera["live_only_example"] is None and camera["reference_only_example"] is None,
+          f"unculled camera owner or depth mismatch {camera}, witness {u['witness']}")
+    measured = all((u["registered"], u["lod_selected"], u["selected_ranges"],
+                    camera["same_at_depth"], camera["live_owners"], camera["reference_owners"]))
+    return dict(measured=int(measured), registered=u["registered"], selected=u["lod_selected"],
+                ranges=u["selected_ranges"], excluded=u["unsupported_ranges"], matched=camera["same_at_depth"],
+                hidden_differences=camera["different_behind"], owners=camera["live_owners"])
+
+
 def camera_partition(c, mesh, unsupported):
     """Account for each sampled input before culling, including unused bank holes."""
     if "clip_planes" not in c or not mesh:
@@ -917,6 +967,7 @@ def validate(path, args):
     physical_keys = set()
     bank_history = {}
     matches = Counter()
+    unculled = Counter()
     comparisons = 0
     partitions = material_frames = 0
     materials = Counter()
@@ -961,6 +1012,9 @@ def validate(path, args):
             if winners is not None:
                 comparisons += 1
                 matches.update(winners)
+            reference = camera_unculled(c, winners)
+            if reference is not None:
+                unculled.update(reference)
             material = camera_material(c)
             if material is not None:
                 materials.update(material)
@@ -1002,6 +1056,8 @@ def validate(path, args):
           f" first_mixed={mixed[0] if mixed else '-'} samples={dict(counts)}")
     if comparisons:
         print(f"  hardware_replay_frames={comparisons}/{len(frames)} matches={dict(matches)}")
+    if unculled:
+        print(f"  unculled_frames={unculled['measured']}/{len(frames)} counters={dict(unculled)}")
     if materials:
         print(f"  compute_compared_frames={material_frames}/{len(frames)} material={dict(materials)}")
     if partitions:

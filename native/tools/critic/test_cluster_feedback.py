@@ -11,6 +11,32 @@ import nanite_play as play
 
 
 class Feedback(unittest.TestCase):
+    def test_unculled_camera_separates_occluded_geometry_from_missing_owners(self):
+        owners = dict(live_owners=1, reference_owners=1, live_only=0, reference_only=0)
+        raw = dict(owners, live_pixels=6, reference_pixels=7, same_owner_depth=6, different_pixels=1)
+        camera = dict(owners, same_at_depth=6, live_behind=0, reference_behind=1, live_in_front=0,
+                      reference_in_front=0, different_behind=1, different_at_or_in_front=0,
+                      different_depth_or_missing=0, equal_depth_different_owner=0, missing_in_front=0,
+                      missing_at_tied_depth=0, unexpected=0, live_only_example=None, reference_only_example=None)
+        receipt = dict(registered=3, lod_selected=2, selected_ranges=5, unsupported_ranges=1,
+                       invalid=0, issued_overflow=False, extent=[5, 2], raw=raw, camera=camera, witness=None)
+        runtime = dict(winner_comparison=dict(extent=[5, 2]))
+        c = dict(nanite_pages=dict(runtime=runtime))
+        winners = dict(hybrid_covered=6)
+        self.assertIsNone(replay.camera_unculled(c, winners))
+        runtime["unculled_reference"] = receipt
+        self.assertEqual(replay.camera_unculled(c, winners)["hidden_differences"], 1)
+        with self.assertRaisesRegex(ValueError, "hardware replay"):
+            replay.camera_unculled(c, None)
+        for patch in (dict(issued_overflow=True), dict(extent=[2, 5]), dict(raw=dict(raw, live_pixels=7)),
+                      dict(camera=dict(camera, live_only=1)), dict(witness=dict(xy=[1, 2])),
+                      dict(camera=dict(camera, different_behind=0, different_at_or_in_front=1,
+                                       reference_behind=0, reference_in_front=1,
+                                       different_depth_or_missing=1, missing_in_front=1))):
+            runtime["unculled_reference"] = dict(receipt, **patch)
+            with self.assertRaises(ValueError):
+                replay.camera_unculled(c, winners)
+
     def test_hardware_replay_accounts_for_all_exact_winners_and_rejects_stale_or_missing_pixels(self):
         active = dict(state="measured", source_serial=2, submitted_serial=2, consumed_serial=2)
         runtime = dict(feedback=active)
