@@ -352,6 +352,7 @@ struct Readback {
 }
 struct Stream {
     parked: bool,
+    page_origin: Option<feedback::PageOrigin>,
     residency: Residency,
     fine_reads: Option<crate::cluster_geometry::fine_reads::Reader>,
     stats: ClusterStats,
@@ -832,6 +833,7 @@ impl ClusterDraw {
         cooked.pages.resize_with(page_count, Vec::new);
         let stream = Mutex::new(Stream {
             parked: false,
+            page_origin: None,
             residency: Residency::new(page_count, slot_count),
             fine_reads: prepared.reads,
             stats,
@@ -899,6 +901,7 @@ impl ClusterDraw {
         if let Some(reader) = &mut stream.fine_reads {
             stream.stats.nanite.reads = reader.retire();
         }
+        stream.page_origin = None;
         stream.stats.retire_feedback();
         stream.kit.retire_camera();
         stream.snapshot.clear();
@@ -1134,10 +1137,13 @@ impl ClusterDraw {
     }
 
     pub fn update(&self, queue: &wgpu::Queue, cam: &Camera, height_px: u32) {
+        let diagnostics = self.diagnostics.load(Ordering::Relaxed);
         {
             let mut stream = self.stream.lock().unwrap();
             stream.parked = false;
             self.consume_ready(queue, &mut stream);
+            stream.page_origin = (diagnostics && self.streaming.is_some())
+                .then(|| feedback::PageOrigin::new(&stream.stats.nanite));
         }
         if self.kit_config.is_some() {
             self.advance_kit(queue, cam);
@@ -1154,7 +1160,7 @@ impl ClusterDraw {
                 | (u32::from(self.camera_bytes() != 0) << 18)
                 | (u32::from(self.adaptive_charts) << 19),
             sample_info: [
-                if self.diagnostics.load(Ordering::Relaxed) {
+                if diagnostics {
                     self.sample_stride
                 } else {
                     0
@@ -1335,13 +1341,14 @@ impl ClusterDraw {
         frame: Option<PresentedFrame>,
         shading_active: bool,
     ) {
+        let mut stream = self.stream.lock().unwrap();
         let origin = feedback::Source {
             frame,
+            pages: stream.page_origin,
             shading_active,
             traversal: self.traversal.is_some(),
             packed: self.streaming.is_some(),
         };
-        let mut stream = self.stream.lock().unwrap();
         let slot = stream.reads.iter().position(|r| r.state.load(Ordering::Acquire) == FREE);
         stream.stats.submit_feedback(origin, slot.is_none());
         let serial = stream.stats.submitted_serial;

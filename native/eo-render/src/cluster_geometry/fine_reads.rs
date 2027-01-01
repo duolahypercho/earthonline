@@ -147,6 +147,8 @@ pub struct ReadStats {
     pub recovered: u64,
     pub degraded_pages: usize,
     pub uploaded_pages: u64,
+    pub upload_limit: usize,
+    pub peak_uploads_per_update: usize,
     pub fallback: Option<&'static str>,
     pub depth: usize,
     pub peak_depth: usize,
@@ -247,6 +249,7 @@ impl Reader {
     pub(crate) fn configure(&mut self, slots: usize, budget: usize) -> ReadStats {
         self.capacity = self.capacity.min(slots).min(budget.saturating_mul(2));
         self.stats.queue_limit = self.capacity;
+        self.stats.upload_limit = budget;
         if self.capacity == 0 {
             self.stats.active = false;
             self.stats.fallback = Some("no upload slots or budget");
@@ -411,6 +414,7 @@ impl Reader {
 
     pub(crate) fn finish(&mut self, start: Instant, uploaded: usize, full: bool) -> ReadStats {
         self.stats.uploaded_pages += uploaded as u64;
+        self.stats.peak_uploads_per_update = self.stats.peak_uploads_per_update.max(uploaded);
         self.stats.degraded_pages = self.failed.len();
         let count = self.ready.len();
         if !full {
@@ -431,13 +435,16 @@ impl Reader {
 }
 
 #[cfg(test)]
+pub(crate) use tests::drain as drain_for_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::cluster_geometry::{Residency, nanite_pages::streaming::Streaming};
     use bytemuck::Zeroable;
     use std::time::Duration;
 
-    fn drain(reader: &mut Reader) {
+    pub(crate) fn drain(reader: &mut Reader) {
         // Only the test waits. Production consumes completed messages with try_recv.
         while !reader.pending.is_empty() {
             let reply = reader.results.recv_timeout(Duration::from_secs(3)).unwrap();

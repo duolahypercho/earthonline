@@ -15,9 +15,9 @@ use wgpu::util::DeviceExt;
 
 // Two material counts, four hybrid raster counts, one slot decode count,
 // five optional kit paint diagnostics, two UV0 cutout diagnostics,
-// two tessellation counts, two split-group counts and four traversal counts.
-// The final eight use end-relative offsets.
-pub(super) const FEEDBACK: usize = 22;
+// five static assembly counts, two tessellation counts, two split-group
+// counts and four traversal counts. The last thirteen are end-relative.
+pub(super) const FEEDBACK: usize = 27;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
@@ -49,6 +49,11 @@ pub struct NaniteStats {
     pub kit_ordinary_decodes: u32,
     pub cutout_measured: u32,
     pub cutout_samples: u32,
+    pub static_pinned_triangles: u32,
+    pub static_child_triangles: u32,
+    pub static_fine_triangles: u32,
+    pub static_fallback_triangles: u32,
+    pub static_packed_resident_triangles: u32,
     pub tessellated_patches: u32,
     pub tessellated_triangles: u32,
     pub cross_page_groups: u32,
@@ -82,6 +87,8 @@ impl NaniteStats {
                 "queue_limit":self.reads.queue_limit, "retries":self.reads.retries,
                 "recovered":self.reads.recovered, "degraded_pages":self.reads.degraded_pages,
                 "uploaded_pages":self.reads.uploaded_pages,
+                "upload_limit":self.reads.upload_limit,
+                "peak_uploads_per_update":self.reads.peak_uploads_per_update,
                 "depth":self.reads.depth, "peak_depth":self.reads.peak_depth,
                 "misses":self.reads.misses, "waiting_frames":self.reads.waiting_frames,
                 "stale":self.reads.stale, "failures":self.reads.failures,
@@ -113,6 +120,8 @@ impl NaniteStats {
             self.kit_paint_decodes, self.kit_paint_measured, self.kit_visible_samples,
             self.kit_compute_reads, self.kit_fragment_decodes, self.kit_ordinary_decodes,
             self.cutout_measured, self.cutout_samples,
+            self.static_pinned_triangles, self.static_child_triangles, self.static_fine_triangles,
+            self.static_fallback_triangles, self.static_packed_resident_triangles,
             self.tessellated_patches, self.tessellated_triangles,
             self.cross_page_selected, self.cross_page_fallback,
             self.visited, self.candidates, self.decoded, self.overflow] =

@@ -208,6 +208,18 @@ fn select_range(id: u32, share_source: bool, generated: u32) -> vec4u {
     if (kind == 6u || kind == 7u) { atomicAdd(&city_counts[9], triangles); }
     if (kind == 11u || kind == 12u) { atomicAdd(&city_counts[15], triangles); }
     if (share_source) {
+        // Only ranges actually appended to the static camera list count.
+        // A child can use a resident page even at its coarse level. A
+        // refining group emits no range itself. Misses overlap the cut.
+        if (PACKED_PAGES && projection.sample_info.x != 0u && id < projection.sample_info.z) {
+            let at = projection.sample_info.y - 13u;
+            let origin = select(select(0u, 1u, c.parent != 0u), 2u, selection == 2u);
+            atomicAdd(&feedback[at + origin], triangles);
+            if (selection == 3u) { atomicAdd(&feedback[at + 3u], triangles); }
+            if (origin != 0u && (first & 0x80000000u) != 0u) {
+                atomicAdd(&feedback[at + 4u], triangles);
+            }
+        }
         // Exact triangles are represented by one offset into the original
         // object. Simplifications have their own local index triples.
         if (PACKED_PAGES && (first & 0x80000000u) != 0u) {

@@ -1,6 +1,7 @@
 //! End-to-end selection and index readback through the native camera pipeline.
 #[path = "camera_feedback.rs"]
 mod camera_feedback;
+mod page_consumption;
 
 use super::*;
 use crate::cluster_geometry::{MISSING, PageReport, nanite_pages::triangles};
@@ -186,7 +187,7 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
         assert_eq!(observed["observed_slot"], sample["source_slot"]);
         assert_eq!(observed["observed_frame"], sample["source_frame"]);
         assert_eq!(observed["observed_revision"], sample["source_revision"]);
-        for key in ["candidates", "decoded", "visited", "overflow", "visibility_input", "shading_triangles"] {
+        for key in ["candidates", "decoded", "visited", "overflow", "visibility_input", "shading_triangles", "static_assembly"] {
             assert_eq!(observed[key], runtime[key], "{key}");
         }
         assert_eq!(sample["source_serial"], stats.submitted_serial);
@@ -203,6 +204,7 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
     };
     let (cold, coarse) = run(true, 3019);
     assert_eq!(cold.nanite.fallback, None);
+    assert!(cold.nanite_runtime()["static_assembly"].is_null());
     assert!(cold.nanite.depth > 3 && cold.nanite.dispatches > 1);
     assert_eq!(
         (cold.nanite.candidates, cold.visible, cold.nanite.overflow),
@@ -241,6 +243,10 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
         (0, 0, 0)
     );
     assert!(blank.iter().all(|&word| word == 0));
+    let empty = &hidden.nanite_runtime()["static_assembly"];
+    assert_eq!(empty["supplier"], "memory");
+    assert!(empty["verified_uploads_before_draw"].is_null());
+    assert_eq!(empty["resident_leaf_detail_triangles"], 0);
     let (near, hot) = run(true, 3031);
     assert!(draw.rejected_candidates().is_empty());
     assert_eq!(draw.snapshot().len(), rejected.len());
@@ -252,6 +258,11 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
         (near.nanite.decoded, near.fallback, near.fine),
         (0, 0, compressed)
     );
+    let cuts = &near.nanite_runtime()["static_assembly"];
+    let detail: usize = vectors.iter().map(|v| v.len() / 3).sum();
+    assert_eq!(cuts["resident_leaf_detail_triangles"], detail);
+    assert_eq!(cuts["resident_child_triangles"], 0);
+    assert_eq!(cuts["pinned_triangles"], near.triangles as usize - detail);
     // Workgroups can append in arbitrary order, but may not drop,
     // duplicate or rotate triangles, nor write outside the parent range.
     let sorted = |v: &[u32]| {

@@ -27,6 +27,42 @@ impl PresentedFrame {
     }
 }
 
+/// Snapshot the page supplier before the draw. Reading current residency at
+/// consumption would credit uploads scheduled in response to this very draw.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PageOrigin {
+    supplier: &'static str,
+    uploads: Option<u64>,
+}
+
+impl PageOrigin {
+    pub(super) fn new(n: &super::NaniteStats) -> Self {
+        let reads = &n.reads;
+        let supplier = if reads.active && reads.directory_bytes != 0 {
+            "physical_cache"
+        } else if reads.active {
+            "repacked_cache"
+        } else if reads.directory_bytes != 0 {
+            "unavailable"
+        } else {
+            "memory"
+        };
+        Self { supplier, uploads: reads.active.then_some(reads.uploaded_pages) }
+    }
+
+    fn report(self, n: &super::NaniteStats) -> Value {
+        json!({
+            "supplier":self.supplier, "verified_uploads_before_draw":self.uploads,
+            "pinned_triangles":n.static_pinned_triangles,
+            "resident_child_triangles":n.static_child_triangles,
+            "resident_leaf_detail_triangles":n.static_fine_triangles,
+            "miss_fallback_triangles":n.static_fallback_triangles,
+            "packed_resident_triangles":n.static_packed_resident_triangles,
+            "scope":"Static camera index assembly before visibility. Pinned, child and leaf detail are disjoint. Miss fallback and packed resident counts are subsets."
+        })
+    }
+}
+
 /// Keep producer flags with the copy through capture recovery. The shading
 /// flag records an encoded dispatch. The GPU's issued-list guard can still
 /// retain the assembled draw, and later surfaces can occlude emitted faces.
@@ -36,6 +72,7 @@ pub(super) struct Source {
     pub(super) shading_active: bool,
     pub(super) traversal: bool,
     pub(super) packed: bool,
+    pub(super) pages: Option<PageOrigin>,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -112,6 +149,7 @@ impl super::ClusterDraw {
             "candidates": source.traversal.then_some(n.candidates),
             "overflow": source.traversal.then_some(n.overflow),
             "decoded": source.packed.then_some(n.decoded),
+            "static_assembly": source.pages.map(|pages| pages.report(&n)),
             "cross_page_selected": source.packed.then_some(n.cross_page_selected),
             "cross_page_fallback": source.packed.then_some(n.cross_page_fallback),
         }))
@@ -220,6 +258,7 @@ impl ClusterStats {
                 runtime[field] = Value::Null;
             }
         }
+        runtime["static_assembly"] = measured.pages.map_or(Value::Null, |pages| pages.report(&self.nanite));
         if !measured.packed {
             runtime["decoded"] = Value::Null;
             runtime["cross_page_selected"] = Value::Null;
@@ -264,7 +303,42 @@ mod tests {
             shading_active: true,
             traversal: true,
             packed: true,
+            pages: None,
         }
+    }
+
+    #[test]
+    fn nanite_feedback_static_assembly_belongs_to_the_encoded_upload_generation() {
+        let mut s = stats();
+        s.nanite.reads.active = true;
+        s.nanite.reads.directory_bytes = 128;
+        s.nanite.reads.uploaded_pages = 7;
+        let source = Source {
+            pages: Some(PageOrigin::new(&s.nanite)),
+            ..frame(9)
+        };
+        s.submit_feedback(source, false);
+        assert!(s.nanite_runtime()["static_assembly"].is_null());
+        assert!(s.accept_feedback(1, 0, source));
+        let mut counts = [0; super::super::traversal::FEEDBACK];
+        let base = counts.len() - 13;
+        counts[base..base + 5].copy_from_slice(&[18, 24, 20, 3, 15]);
+        s.nanite.read(&counts);
+        s.nanite.reads.uploaded_pages += 1;
+        let report = s.nanite_runtime();
+        let draw = &report["static_assembly"];
+        assert_eq!(report["fine_reads"]["uploaded_pages"], 8);
+        assert_eq!(draw["verified_uploads_before_draw"], 7);
+        assert_eq!(draw["supplier"], "physical_cache");
+        assert_eq!(draw["pinned_triangles"], 18);
+        assert_eq!(draw["resident_child_triangles"], 24);
+        assert_eq!(draw["resident_leaf_detail_triangles"], 20);
+        assert_eq!(draw["miss_fallback_triangles"], 3);
+        assert_eq!(draw["packed_resident_triangles"], 15);
+        s.submit_feedback(frame(10), true);
+        assert!(s.nanite_runtime()["static_assembly"].is_null());
+        assert!(s.accept_feedback(2, 1, frame(10)));
+        assert!(s.nanite_runtime()["static_assembly"].is_null());
     }
 
     #[test]

@@ -1663,12 +1663,15 @@ fn cook_cached_inner(
 }
 
 #[cfg(test)]
+pub(crate) use tests::grid as test_grid;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::scene::ObjectKind;
     use std::collections::BTreeMap;
 
-    pub(super) fn grid(n: u32) -> (Vec<Vertex>, Vec<u32>, GpuObject) {
+    pub(crate) fn grid(n: u32) -> (Vec<Vertex>, Vec<u32>, GpuObject) {
         // A slight ridge along the centre; indices local to a non-zero base.
         let mut vs = vec![Vertex::zeroed()];
         let mut ix = vec![u32::MAX; 3];
