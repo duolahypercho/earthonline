@@ -175,6 +175,73 @@ fn totals(rig: &Rig, stacks: &Stacks) -> [u32; 3] {
     [words[0], words[1], words[2] / 3]
 }
 
+fn draw_ordered(rig: &Rig, enc: &mut wgpu::CommandEncoder, color: &wgpu::TextureView, depth: &wgpu::TextureView) {
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: color,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: None, stencil_ops: None }),
+        ..Default::default()
+    });
+    rig.strands.draw_resolved(&mut pass, &rig.hero_bg, &rig.look, None);
+}
+
+#[test]
+#[ignore = "GPU measured scalp against the complete ordered draw"]
+fn nanite_tiled_curve_gameplay_tracks_motion_and_overflow_gpu() {
+    let rig = Rig::new().expect("GPU required");
+    rig.strands.upload_grooms(&rig.ctx.device, &rig.ctx.queue, &[scalp(CURVES)]);
+    let tiled = stacks(&rig, LIST);
+    let cramped = stacks(&rig, 64);
+    let under = noise();
+    let near = crate::camera::GAME_NEAR_M;
+    let mut previous = None;
+    for distance in [1.0, 2.0] {
+        rig.prepare_near(distance, near);
+        let mut enc = rig.ctx.device.create_command_encoder(&Default::default());
+        rig.strands.encode_sim_and_dom(&mut enc);
+        rig.ctx.queue.submit([enc.finish()]);
+        let plane = near / distance;
+        let reference = picture(&rig, &under, plane, &|enc, c, d| draw_ordered(&rig, enc, c, d));
+        let (covered, _) = difference(&reference, &under);
+        assert!(covered > 1000);
+        for (stacks, fallback) in [(&tiled, false), (&cramped, true)] {
+            let actual = picture(&rig, &under, plane, &|enc, c, d| {
+                assert!(rig.strands.draw_stacks_with(stacks, enc, &rig.hero_bg, &rig.frame, &rig.look, c, d, None));
+            });
+            assert_eq!(difference(&reference, &actual).0, 0);
+            let out = stage(&rig.ctx.device, 20);
+            let mut enc = rig.ctx.device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(&stacks.args, u64::from(TOTAL) * 4, &out, 0, 20);
+            rig.ctx.queue.submit([enc.finish()]);
+            let words: Vec<u32> = bytemuck::pod_collect_to_vec(&read_mapped(&rig.ctx, &out).unwrap());
+            let [used, found, tiles, frame, capacity] = words[..] else { unreachable!() };
+            assert_eq!(frame, rig.strands.state.lock().unwrap().frame_index);
+            assert!(found > 0);
+            assert_eq!(capacity, SIZE.0.div_ceil(8) * SIZE.1.div_ceil(8));
+            if fallback {
+                assert_eq!((used, tiles), (0, 0));
+            } else {
+                assert_eq!(used, found);
+                assert!(tiles > 0 && tiles < capacity && covered <= (tiles * 64) as usize);
+                if let Some(prev) = previous { assert_ne!(tiles, prev); }
+                previous = Some(tiles);
+            }
+            eprintln!("scalp frame={frame} tiles={tiles}/{capacity} fragments={used}/{found}");
+        }
+    }
+}
+
+#[test]
+fn nanite_tiled_curve_partial_rows_preserve_each_screen_lane() {
+    assert_eq!(tile_area(9, 17), Some(6 * 64));
+    assert_eq!(tile_area(1, 1), Some(64));
+    assert_eq!(tile_area(u32::MAX, 1), None);
+}
+
 #[test]
 fn stacked_scalp_is_the_ordered_draw_byte_for_byte() {
     let Some(rig) = Rig::new() else { return };
@@ -190,19 +257,7 @@ fn stacked_scalp_is_the_ordered_draw_byte_for_byte() {
         rig.strands.encode_sim_and_dom(&mut enc);
         rig.ctx.queue.submit([enc.finish()]);
 
-        let ordered = |enc: &mut wgpu::CommandEncoder, color: &wgpu::TextureView, depth: &wgpu::TextureView| {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: color,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: None, stencil_ops: None }),
-                ..Default::default()
-            });
-            rig.strands.draw_resolved(&mut pass, &rig.hero_bg, &rig.look, None);
-        };
+        let ordered = |enc: &mut wgpu::CommandEncoder, color: &wgpu::TextureView, depth: &wgpu::TextureView| draw_ordered(&rig, enc, color, depth);
         let stacked = |stacks: &Stacks, enc: &mut wgpu::CommandEncoder, color: &wgpu::TextureView, depth: &wgpu::TextureView| {
             assert!(rig.strands.draw_stacks_with(stacks, enc, &rig.hero_bg, &rig.frame, &rig.look, color, depth, None));
         };

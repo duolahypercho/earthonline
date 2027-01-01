@@ -12,6 +12,10 @@ struct Size {
     sections: u32,
     // Records one list holds.
     list: u32,
+    layers: u32,
+    reach: u32,
+    frame: u32,
+    spare: u32,
 };
 
 @group(0) @binding(0) var<uniform> size: Size;
@@ -21,7 +25,7 @@ struct Size {
 @group(0) @binding(3) var<storage, read_write> pixels: array<atomic<u32>>;
 // First slot of each pixel; the last entry is the total.
 @group(0) @binding(4) var<storage, read_write> bases: array<u32>;
-// Sums of 256 pixels, then sums of 256 of those.
+// Sums of 256 pixels, sums of 256 of those, then nonempty 8x8 tiles.
 @group(0) @binding(5) var<storage, read_write> blocks: array<u32>;
 // Place and record of each slot before ranking; then a pixel's first slot holds its colour.
 @group(0) @binding(6) var<storage, read_write> placed: array<vec2<u32>>;
@@ -34,12 +38,29 @@ struct Size {
 var<workgroup> lanes: array<u32, 256>;
 var<workgroup> sum: atomic<u32>;
 
+fn columns() -> u32 {
+    return (size.width + 7u) / 8u;
+}
+
+fn tile_count() -> u32 {
+    return columns() * ((size.height + 7u) / 8u);
+}
+
 fn area() -> u32 {
-    return size.width * size.height;
+    return tile_count() * SK_LISTS;
 }
 
 fn groups_of_256(n: u32) -> u32 {
     return (n + 255u) / 256u;
+}
+
+// The first padding word of the counters counts occupied tiles. Each
+// tile has one owner in sum_pixels, so this queue can never exceed the
+// allocated grid even when every curve covers the same pixel.
+var<workgroup> occupied: array<atomic<u32>, 4>;
+fn tile_base() -> u32 {
+    let n = groups_of_256(area());
+    return n + groups_of_256(n);
 }
 
 // lanes[] becomes the sum of the lanes before each. All 256 lanes call it, after a barrier.
@@ -65,9 +86,14 @@ fn sum_pixels(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
         let n = atomicLoad(&pixels[i]);
         if (n > 0u) {
             atomicAdd(&sum, n);
+            atomicStore(&occupied[lane / SK_LISTS], 1u);
         }
     }
     workgroupBarrier();
+    if (lane < 4u && atomicLoad(&occupied[lane]) != 0u) {
+        let next = atomicAdd(&counts[1], 1u);
+        blocks[tile_base() + next] = group.x * 4u + lane;
+    }
     if (lane == 0u) {
         blocks[group.x] = atomicLoad(&sum);
     }
@@ -154,13 +180,17 @@ fn plan() {
     args[SK_RANK + 2u] = 1u;
     args[SK_TEXELS] = select(0u, 6u, work > 0u);
     args[SK_TEXELS + 1u] = 1u;
-    args[SK_BLEND] = select(0u, (size.width + 7u) / 8u, work > 0u);
-    args[SK_BLEND + 1u] = (size.height + 7u) / 8u;
+    let tiles = select(0u, atomicLoad(&counts[1]), work > 0u);
+    args[SK_BLEND] = min(tiles, 65535u);
+    args[SK_BLEND + 1u] = max(1u, (tiles + 65534u) / 65535u);
     args[SK_BLEND + 2u] = 1u;
     args[SK_ORDERED] = 24u;
     args[SK_ORDERED + 1u] = select(size.sections, 0u, fits);
     args[SK_TOTAL] = work;
     args[SK_FOUND] = total;
+    args[SK_TILES] = tiles;
+    args[SK_TILES + 1u] = size.frame;
+    args[SK_TILES + 2u] = tile_count();
 }
 
 // Each record to a slot of its pixel, in no order yet.
@@ -209,12 +239,24 @@ fn texel(slot: u32) -> vec4<f32> {
     return textureLoad(shaded, vec2<i32>(i32(slot % SK_WIDTH), i32(slot / SK_WIDTH)), 0);
 }
 
+// Both passes visit the same compact list of exact ordered fragments.
+fn tile_pixel(group: vec3u, local: vec3u) -> vec3u {
+    let at = group.x + group.y * 65535u;
+    if (at >= atomicLoad(&counts[1])) {
+        return vec3u(size.width, size.height, 0u);
+    }
+    let tile = blocks[tile_base() + at];
+    let origin = vec2u(tile % columns(), tile / columns()) * 8u;
+    return vec3u(origin + local.xy, tile * SK_LISTS + local.y * 8u + local.x);
+}
+
 @compute @workgroup_size(8, 8)
-fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
+fn blend(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) local: vec3u) {
+    let id = tile_pixel(group, local);
     if (id.x >= size.width || id.y >= size.height) {
         return;
     }
-    let pixel = id.y * size.width + id.x;
+    let pixel = id.z;
     let first = bases[pixel];
     let end = bases[pixel + 1u];
     if (first == end) {
@@ -239,11 +281,12 @@ fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(8, 8)
-fn store(@builtin(global_invocation_id) id: vec3<u32>) {
+fn store(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_id) local: vec3u) {
+    let id = tile_pixel(group, local);
     if (id.x >= size.width || id.y >= size.height) {
         return;
     }
-    let pixel = id.y * size.width + id.x;
+    let pixel = id.z;
     let first = bases[pixel];
     if (first == bases[pixel + 1u]) {
         return;

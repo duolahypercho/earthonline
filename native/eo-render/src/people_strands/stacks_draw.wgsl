@@ -295,7 +295,10 @@ fn strand_stack_fs(in: StackVertOut) {
     if (n >= sk_size.list) {
         return;
     }
-    let pixel = at.y * sk_size.x + at.x;
+    // Store the 64 lanes of one tile together. Edge tiles have empty
+    // padding, so the scan never mixes two partial rows of hair.
+    let tile = (at.y >> 3u) * ((sk_size.x + 7u) >> 3u) + (at.x >> 3u);
+    let pixel = tile * SK_LISTS + list;
     atomicAdd(&sk_pixels[pixel], 1u);
     let i = list * sk_size.list + n;
     sk_tags[i] = vec2<u32>(pixel, in.place);
@@ -330,7 +333,9 @@ fn strand_texel_early_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<
     }
     let i = sk_sorted[slot];
     let pixel = sk_at[i].x;
-    let place = vec2<i32>(i32(pixel % sk_size.x), i32(pixel / sk_size.x));
+    let tile = pixel / SK_LISTS;
+    let cols = (sk_size.x + 7u) >> 3u;
+    let place = vec2<i32>(vec2u(tile % cols, tile / cols) * 8u + vec2u(pixel & 7u, (pixel >> 3u) & 7u));
     let now = textureLoad(sk_depth, place, 0);
     // Where nothing was drawn since, the raster's own test stands.
     if (now != textureLoad(sk_then, place, 0) && sk_shade[i].depth < now) {

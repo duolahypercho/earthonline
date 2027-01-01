@@ -3413,6 +3413,7 @@ impl PeopleHeroGpu {
                 "head_world_m": d.inset_center.map(|c| c.to_array()),
                 "head_distance_m": d.inset_center.map(|c| c.distance(eye)),
                 "inset_selected": inset, "scheduled_strands": scheduled,
+                "curve_tiles": strands.filter(|_| measured == Some(slot) && passes & Self::SCALP != 0).map(|s| s.curve_tiles()),
                 "complete_pose": d.complete_pose, "pose_status": pose_status, "pose_upload": pose,
                 "encoded": {
                     "morph_skin": passes & Self::MORPH != 0,

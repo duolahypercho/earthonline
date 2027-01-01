@@ -108,7 +108,8 @@ const BLEND: u32 = 10;
 const ORDERED: u32 = 13;
 const TOTAL: u32 = 17;
 const FOUND: u32 = 18;
-const ARGS: u32 = 20;
+const TILES: u32 = 19;
+const ARGS: u32 = TILES + 3;
 
 /// The constants both shaders of the pass start with.
 pub(super) fn constants(list: u32) -> String {
@@ -124,6 +125,7 @@ pub(super) fn constants(list: u32) -> String {
         ("ORDERED", ORDERED),
         ("TOTAL", TOTAL),
         ("FOUND", FOUND),
+        ("TILES", TILES),
     ]
     .iter()
     .map(|(name, value)| format!("const SK_{name}: u32 = {value}u;\n"))
@@ -224,6 +226,8 @@ pub(super) struct Stacks {
     placed: wgpu::Buffer,
     sorted: wgpu::Buffer,
     args: wgpu::Buffer,
+    samples: crate::city_counts::Ring,
+    issued: std::sync::atomic::AtomicU64,
     shaded: wgpu::Texture,
     shaded_view: wgpu::TextureView,
 
@@ -264,6 +268,41 @@ fn bind(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, entries: &[(u32, wgpu:
 
 fn words(d: &wgpu::Device, label: &str, words: u32, usage: U) -> wgpu::Buffer {
     d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: u64::from(words) * 4, usage, mapped_at_creation: false })
+}
+
+// The last scan has one lane per 256 blocks. Respect its physical limit
+// as well as the device's maximum dispatch and binding sizes. Edge pixels
+// occupy a complete tile but never emit fragments.
+fn tile_area(width: u32, height: u32) -> Option<u32> {
+    width.div_ceil(8).checked_mul(height.div_ceil(8))?.checked_mul(LISTS)
+}
+
+fn supported(d: &wgpu::Device, depth: &wgpu::Texture) -> bool {
+    let Some(area) = tile_area(depth.width(), depth.height()) else { return false };
+    let limits = d.limits();
+    let bytes = 4 * (u64::from(area) + 1);
+    area > 0 && area.div_ceil(256) <= limits.max_compute_workgroups_per_dimension.min(256 * 256)
+        && bytes <= limits.max_storage_buffer_binding_size.min(limits.max_buffer_size)
+}
+
+impl super::PeopleStrandsGpu {
+    pub(crate) fn curve_tiles(&self) -> serde_json::Value {
+        use serde_json::json;
+        let Some(stacks) = &self.stacks else {
+            return json!({"encoded":false, "reason":"stack_pipeline_unavailable"});
+        };
+        let frame = self.state.lock().unwrap().frame_index;
+        let submitted = stacks.issued.load(std::sync::atomic::Ordering::Acquire) == u64::from(frame);
+        let sample = stacks.samples.latest().map(|(age, words)| {
+            let [blended, found, tiles, source, limit] = words[..] else { unreachable!() };
+            json!({
+                "source_frame":source, "stack_draws_ago":age, "tile_capacity":limit,
+                "tiles":tiles, "recorded":found, "blended":blended,
+                "ordered_fallback":found > 0 && blended == 0,
+            })
+        });
+        json!({"encoded":submitted, "frame":frame, "tile_side":8, "latest_completed":sample})
+    }
 }
 
 impl Stacks {
@@ -505,6 +544,8 @@ impl Stacks {
             shaded_view: shaded.create_view(&Default::default()),
             shaded,
             written: Mutex::new([0; SIZE_WORDS as usize]),
+            samples: crate::city_counts::Ring::new(d, (ARGS - TOTAL) as usize),
+            issued: std::sync::atomic::AtomicU64::new(u64::MAX),
             target: Mutex::new(None),
             early: Mutex::new(None),
         }
@@ -513,6 +554,7 @@ impl Stacks {
     pub(super) fn bytes(&self) -> u64 {
         let buffers = [&self.size, &self.counts, &self.found, &self.draw, &self.tags, &self.records, &self.placed, &self.sorted, &self.args];
         buffers.iter().map(|b| b.size()).sum::<u64>()
+            + 3 * 4 * u64::from(ARGS - TOTAL)
             + u64::from(self.shaded.width() * self.shaded.height()) * 16
             + self.target.lock().unwrap().as_ref().map_or(0, |t| {
                 let depths = u64::from(t.then.is_some()) + t.own.as_ref().map_or(0, |(layers, _)| u64::from(*layers));
@@ -521,11 +563,11 @@ impl Stacks {
     }
 
     fn target(&self, d: &wgpu::Device, order: &Order, size: (u32, u32)) -> Target {
-        let area = size.0 * size.1;
+        let area = tile_area(size.0, size.1).expect("validated tile grid");
         let tops = area.div_ceil(256);
         let pixels = words(d, "scalp stacks pixels", area, U::STORAGE | U::COPY_DST);
         let bases = words(d, "scalp stacks bases", area + 1, U::STORAGE);
-        let blocks = words(d, "scalp stacks blocks", tops + tops.div_ceil(256), U::STORAGE);
+        let blocks = words(d, "scalp stacks blocks and tiles", tops + tops.div_ceil(256) + area / LISTS, U::STORAGE);
         let whole = wgpu::Buffer::as_entire_binding;
         Target {
             size,
@@ -567,7 +609,7 @@ impl Stacks {
     pub(super) fn record_early(&self, enc: &mut wgpu::CommandEncoder, s: &Scalp<'_>) {
         let depth = s.depth.texture();
         *self.early.lock().unwrap() = None;
-        if s.sections == 0 || depth.sample_count() != 1 || !depth.usage().contains(T::TEXTURE_BINDING | T::COPY_SRC) {
+        if s.sections == 0 || depth.sample_count() != 1 || !depth.usage().contains(T::TEXTURE_BINDING | T::COPY_SRC) || !supported(&s.look.device, depth) {
             return;
         }
         let mut target = self.target.lock().unwrap();
@@ -618,7 +660,7 @@ impl Stacks {
                 (layers, own.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() }))
             });
         }
-        let params = [size.0, size.1, s.sections, self.list, layers, reach, 0, 0];
+        let params = [size.0, size.1, s.sections, self.list, layers, reach, s.frame, 0];
         let mut written = self.written.lock().unwrap();
         if *written != params {
             self.queue.write_buffer(&self.size, 0, bytemuck::cast_slice(&params));
@@ -639,6 +681,7 @@ impl Stacks {
             || color.sample_count() != 1
             || depth.sample_count() != 1
             || color.size() != depth.size()
+            || !supported(&s.look.device, depth)
             || s.sections == 0
         {
             return false;
@@ -650,6 +693,8 @@ impl Stacks {
             self.record(enc, s, target, s.depth, f.stamps.as_ref());
         }
         self.blend(enc, f, target, early.map(|(_, view)| view));
+        self.samples.record(enc, &[(&self.args, 4 * u64::from(TOTAL), 4 * u64::from(ARGS - TOTAL))]);
+        self.issued.store(u64::from(s.frame), std::sync::atomic::Ordering::Release);
         true
     }
 
@@ -747,7 +792,7 @@ impl Stacks {
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("scalp stacks order"), timestamp_writes: crate::pass_stamps::stamp("scalp stacks order").compute() });
             pass.set_bind_group(0, &target.order, &[]);
-            let blocks = (size.0 * size.1).div_ceil(256);
+            let blocks = tile_area(size.0, size.1).expect("validated tile grid").div_ceil(256);
             let tops = blocks.div_ceil(256);
             for (pipe, groups) in self.scan.iter().zip([blocks, tops, 1, tops, blocks]) {
                 pass.set_pipeline(pipe);
