@@ -1664,6 +1664,119 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a real GPU device without ray queries enabled"]
+    fn lumen_software_wall_gpu_reads_real_bake_on_a_non_query_device() {
+        use wgpu::BufferUsages as B;
+        let opts = crate::GpuOptions::default();
+        let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        assert_ne!(ctx.info.backend, wgpu::Backend::Noop);
+        let queries = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        assert!(!ctx.ray_query && !ctx.device.features().contains(queries));
+        let (d,q) = (&ctx.device, &ctx.queue);
+        let spec = Spec { cells: 8, ..Spec::volume(4.).with_ground(true) };
+        let dimensions = wgpu::Extent3d {
+            width: spec.cells as u32, height: spec.cells as u32, depth_or_array_layers: 2 * LAYERS as u32,
+        };
+        let volume = d.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: dimensions, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D3, format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        // Production layer coordinates, sky, and ground texture reads on
+        // a small one-block texture. Only its dimensions are specialized.
+        let ambient = crate::ambient::wgsl(crate::ambient::ShaderLevels::Full);
+        let mut src = String::new();
+        for line in ambient.lines().filter(|l| l.starts_with("const AMB_") && !l.contains("AMB_VOLUME_TEXELS")) {
+            src.push_str(line);
+            src.push('\n');
+        }
+        for (code,name) in [
+            (include_str!("look_common.wgsl"),"lk_smooth"),
+            (ambient.as_str(),"amb_layer"), (&ambient,"amb_level"), (&ambient,"amb_ground_level"), (&ambient,"amb_vis")
+        ] {
+            let start = &code[code.find(&format!("fn {name}(")).unwrap()..];
+            src.push_str(&start[..start.find("\n}").unwrap()+2]);
+            src.push('\n');
+        }
+        src += r#"
+const AMB_VOLUME_TEXELS = 8u;
+struct Params { lx: array<vec4f,12> }
+var<private> look: Params;
+@group(0) @binding(0) var lx_ambient_volume:texture_3d<f32>;
+@group(0) @binding(1) var sky_rep:sampler;
+@group(0) @binding(2) var<storage,read_write> samples:array<vec4f>;
+@compute @workgroup_size(2)
+fn read_wall(@builtin(local_invocation_index) side:u32) {
+    look.lx[11].w = .5 / f32(AMB_LAYERS);
+    let pos = vec2f(select(6.,26.,side==1u),14.);
+    let n = vec3f(select(1.,-1.,side==1u),0.,0.);
+    let sky = amb_level(pos,1.,0u,4.,40.);
+    let ground = amb_ground_level(pos,1.,0u,4.,40.);
+    samples[side] = vec4f(amb_vis(sky,n),amb_vis(sky,-n),amb_vis(ground,n),amb_vis(ground,-n));
+}
+"#;
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None, source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("read_wall"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let output = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 32, usage: B::STORAGE | B::COPY_SRC, mapped_at_creation: false,
+        });
+        let view = volume.create_view(&Default::default());
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {binding:0, resource:wgpu::BindingResource::TextureView(&view)},
+                wgpu::BindGroupEntry {binding:1, resource:wgpu::BindingResource::Sampler(&sampler)},
+                wgpu::BindGroupEntry {binding:2, resource:output.as_entire_binding()},
+            ],
+        });
+        for x in [15.25, 300.25] {
+            let city = scene(vec![Prism { ring: rect(x,-138.,x+0.05,172.), top: 32. }], vec![]);
+            let block = bake(&city,&spec,0.,0.);
+            let bytes = volume_payload(&block);
+            assert_eq!(bytes.len(), spec.cells * spec.cells * LAYERS * 16);
+            q.write_texture(volume.as_image_copy(), &bytes, wgpu::TexelCopyBufferLayout {
+                offset:0,bytes_per_row:Some(8*dimensions.width),rows_per_image:Some(dimensions.height),
+            }, dimensions);
+            let mut enc = d.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0,&group,&[]);
+                pass.dispatch_workgroups(1,1,1);
+            }
+            q.submit([enc.finish()]);
+            let got = crate::rt_gi::lumen::speed::gpu::waves::read_buffer(&ctx,&output);
+            let rows = bytemuck::pod_collect_to_vec::<u8,[f32;4]>(&got);
+            eprintln!("{} {:?} query adapter={} device={}, volume {} B x={x} {rows:?}",
+                ctx.info.name, ctx.info.backend, ctx.adapter_features.contains(queries), ctx.ray_query, bytes.len());
+            for [front,back,ground,away] in rows {
+                if x < 32. {
+                    assert!(front < 0.25 && back > 0.4 && ground < away);
+                } else {
+                    assert_eq!([front,back,ground,away], [0.5;4]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn lumen_software_wall_rays_respect_gaps_reach_and_the_edge_budget() {
         let ring = rect(4.25, -3., 4.30, 2.);
         let east = [1., 0.];
