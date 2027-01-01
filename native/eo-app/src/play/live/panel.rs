@@ -1080,10 +1080,11 @@ mod tests {
         let mut scene = Scene::new("view".into());
         let seat = choose::role("VehicleLeather").unwrap();
         scene.catalog.parts.insert("vehicle/sedan".into(), [(seat, "leather")].into());
-        for (id, asset) in [("object.a", "person/sedan"), ("object.b", "vehicle/sedan")] {
-            scene.catalog.models.insert(asset.into(), 1);
-            let patch = Patch::from([(id.into(), json!({"asset":asset}))]);
+        for (id, asset, model) in [("object.a", "person/sedan", 1), ("object.b", "vehicle/sedan", 2)] {
+            scene.catalog.models.insert(asset.into(), model);
+            let patch = Patch::from([(id.into(), json!({"asset":asset,"position":[model,0,1]}))]);
             scene.apply("player", &scene.revision(), &patch).unwrap();
+            assert_eq!(scene.objects[id].asset, asset);
         }
         let base = PAGES[page("Objects")].1;
         let fields = |key| {
@@ -1106,8 +1107,11 @@ mod tests {
         assert_eq!(car[cycle(car.len() - 1, car.len(), 1)], "Select");
         assert!(!confirms(&car[10], KeyCode::ArrowRight));
         assert!(confirms(&car[10], KeyCode::Enter));
-        let bad = Patch::from([("object.a".into(), json!({"asset":"person/sedan","finish":"satin"}))]);
-        assert!(scene.apply("player", &scene.revision(), &bad).is_err());
+        let mut bad = scene.values["object.a"].clone();
+        bad["finish"] = json!("satin");
+        let patch = Patch::from([("object.a".into(), bad)]);
+        let refusal = scene.apply("player", &scene.revision(), &patch).unwrap_err();
+        assert!(refusal.to_string().contains("finish is a vehicle's"), "{refusal:#}");
         assert!(scene.objects["object.a"].finish.is_none());
     }
 
