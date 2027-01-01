@@ -4,6 +4,8 @@ The scheduled PR queue may remain paused. This command never publishes a
 result, changes the worker configuration or stops an active game.
 """
 import argparse
+from contextlib import ExitStack
+import errno
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
@@ -37,12 +39,24 @@ def revision(root):
     return git("rev-parse", "HEAD")
 
 
-def build(root):
+def build(root, lifetime):
     env = {k: v for k, v in os.environ.items() if not k.startswith("EO_")
            and k not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR")}
     subprocess.run(["cargo", "build", "--release", "--locked", "-p", "eo-app"],
                    cwd=root / "native", env=env, check=True)
-    return root / "native/target/release/eo-app"
+    # Cargo can unlink and republish its launch path while this proof is
+    # waiting for the shared game. Preserve the exact executable used for
+    # parser preflight without duplicating the binary on local filesystems.
+    binary = root / "native/target/release/eo-app"
+    private = lifetime.enter_context(tempfile.TemporaryDirectory(prefix=".proof-", dir=binary.parent))
+    pinned = Path(private) / binary.name
+    try:
+        os.link(binary, pinned)
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.ENOTSUP, errno.EXDEV, errno.EMLINK):
+            raise
+        shutil.copy2(binary, pinned)
+    return pinned
 
 
 PLAYER_BENCH = "--play --bench"
@@ -439,6 +453,13 @@ def path_trace_plan(task, args, frames, fixed_lighting):
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
             editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
+    with ExitStack() as lifetime:
+        return _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
+                        wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check)
+
+
+def _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
+             wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check):
     task = mode(args)
     if atlas_check and not editor_check:
         raise ValueError("--atlas-check requires --editor-check")
@@ -477,7 +498,7 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
     release.save_json(report / "inputs.json", inputs)
     if settings:
         shutil.copyfile(settings, report / "settings.json")
-    binaries = {r: build(r) for r in roots}
+    binaries = {r: build(r, lifetime) for r in roots}
     retry_parser = False
     if editor_check:
         try:

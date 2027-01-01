@@ -348,13 +348,45 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "single release check"):
                 proof.mode(args + extra)
 
+    def test_private_editor_keeps_the_preflight_binary_through_relink(self):
+        import contextlib
+        import errno
+
+        binary = self.repo / "native/target/release/eo-app"
+        binary.parent.mkdir(parents=True)
+        for copies in (False, True):
+            with self.subTest(copy_fallback=copies):
+                binary.write_bytes(b"first build")
+                binary.chmod(0o755)
+                with contextlib.ExitStack() as first:
+                    with patch.object(proof.subprocess, "run"), contextlib.ExitStack() as build:
+                        if copies:
+                            build.enter_context(patch.object(os, "link", side_effect=OSError(errno.ENOTSUP, "test")))
+                        parser = proof.build(self.repo, first)
+                    self.assertEqual(parser.name, "eo-app")
+                    self.assertEqual(parser.samefile(binary), not copies)
+                    binary.unlink()
+                    self.assertEqual(parser.read_bytes(), b"first build")
+                    binary.write_bytes(b"second build")
+                    with self.assertRaisesRegex(RuntimeError, "refused"):
+                        with contextlib.ExitStack() as second, patch.object(proof.subprocess, "run"):
+                            other = proof.build(self.repo, second)
+                            self.assertEqual(other.read_bytes(), b"second build")
+                            self.assertEqual(parser.read_bytes(), b"first build")
+                            self.assertTrue(os.access(parser, os.X_OK))
+                            raise RuntimeError("refused")
+                    self.assertFalse(other.exists())
+                    self.assertTrue(parser.exists())
+                self.assertFalse(parser.parent.exists())
+                self.assertEqual(binary.read_bytes(), b"second build")
+
     def test_capture_detects_edits_to_its_recorded_copy_before_launch(self):
         self.make_repo()
         self.git("restore", "native/input")
         wrapper = self.root / "run-eo.sh"
         wrapper.touch()
         report = self.root / "proof"
-        def edit(root):
+        def edit(root, lifetime):
             (report / "capture/clip.json").write_text("other")
         with patch.object(proof, "build", side_effect=edit), patch.object(subprocess, "call") as game:
             with self.assertRaisesRegex(ValueError, "camera plan changed"):
