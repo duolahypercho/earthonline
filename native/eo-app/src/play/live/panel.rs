@@ -120,7 +120,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PointerAction {
-    Row { index: usize, side: i8 },
+    Row { page: usize, index: usize, side: i8 },
     Nav(i8),
     Tab(usize),
     Wheel(i8),
@@ -293,7 +293,7 @@ impl Session {
         match eo_ui::photo::hit_test(&panel, viewport, pos) {
             None => false,
             Some(eo_ui::photo::PanelHit::Row { index, side }) => {
-                self.drawer.pointer.push_back(PointerAction::Row { index, side });
+                self.drawer.pointer.push_back(PointerAction::Row { page: panel.tab, index, side });
                 true
             }
             Some(eo_ui::photo::PanelHit::Nav(d)) => {
@@ -356,8 +356,8 @@ impl Session {
                     }
                     res
                 }
-                PointerAction::Row { index, side } => {
-                    let Some(page) = self.drawer.page(&self.scene) else { continue };
+                PointerAction::Row { page, index, side } => {
+                    if self.drawer.page(&self.scene) != Some(page) { continue; }
                     if index >= self.page_len(page) {
                         if index < self.rows(page).len() { self.drawer.row = index; }
                         continue;
@@ -819,7 +819,7 @@ impl Session {
                     let changes = e["changes"].as_array().into_iter().flatten()
                         .filter_map(Value::as_str).collect::<Vec<_>>().join(" · ");
                     rows.push(PhotoRow::new(
-                        &format!("r{}  {}  {}", e["id"], e["actor"].as_str().unwrap_or(""), e["kind"].as_str().unwrap_or("")),
+                        &format!("r{}  {}  {}", e["id"], work::label(e["actor"].as_str().unwrap_or("")), e["kind"].as_str().unwrap_or("")),
                         state, None,
                     ).note(&changes));
                 }
@@ -827,10 +827,10 @@ impl Session {
             "Sessions" => {
                 for (actor, time) in &self.actors {
                     rows.push(PhotoRow::new(
-                        &actor.chars().take(12).collect::<String>(),
+                        &work::label(actor),
                         format!("{}s ago", time.elapsed().as_secs()),
                         None,
-                    ));
+                    ).note(&format!("{} · {}", self.work.assignments(actor), actor)));
                 }
             }
             "Logs" => {

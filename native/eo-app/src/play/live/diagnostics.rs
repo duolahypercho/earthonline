@@ -196,7 +196,7 @@ impl Diagnostics {
 
     pub(super) fn rejection(&mut self, actor: &str, frame: u64, reason: &str) {
         self.errors.push_front(
-            PhotoRow::new(actor, format!("#{frame} refused"), None)
+            PhotoRow::new(&work::label(actor), format!("#{frame} refused"), None)
                 .note(&reason.chars().take(320).collect::<String>()),
         );
         self.errors.truncate(32);

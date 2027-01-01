@@ -1159,7 +1159,7 @@ impl Session {
         if let Some(i) = self.drawer.page(&self.scene) {
             let page = PAGES[i].0;
             self.diagnostics.presented(&self.stats, renderer, page == "Technology");
-            if matches!(page, "Tasks" | "Activity") {
+            if matches!(page, "Tasks" | "Activity" | "Sessions") {
                 self.work.update(&self.dir);
             }
             if page == "Properties" {

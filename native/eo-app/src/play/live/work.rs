@@ -33,7 +33,42 @@ fn stale(snapshot: &Value, now: f64) -> bool {
         .is_none_or(|t| !(0.0..=15.).contains(&(now - t)))
 }
 
+/// The MCP adapter's task identity is exactly "mcp-" plus the scene
+/// session ID. Never guess an identity from a path or an actor prefix.
+pub(super) fn label(actor: &str) -> String {
+    let id = actor.strip_prefix("mcp-").unwrap_or(actor);
+    if id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        format!("mcp-{}", &id[..8])
+    } else {
+        actor.to_owned()
+    }
+}
+
 impl Work {
+    pub(super) fn assignments(&self, actor: &str) -> String {
+        let now = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
+        if self.error.is_some() || stale(&self.snapshot, now) {
+            return "Assignments unavailable".into();
+        }
+        let worker = format!("mcp-{actor}");
+        let current: Vec<_> = self.snapshot["tasks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["actor"] == worker && row["state"] == "active")
+            .filter_map(|row| row["id"].as_str())
+            .take(8)
+            .collect();
+        if current.is_empty() {
+            "No matching active claim in snapshot".into()
+        } else {
+            format!("Current tasks · {}", current.join(" · "))
+        }
+    }
+
     pub(super) fn update(&mut self, dir: &Path) {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
@@ -105,7 +140,11 @@ impl Work {
                         field("action").into(),
                         None,
                     )
-                    .note(&format!("{} · {}", field("actor"), field("note"))),
+                    .note(&format!(
+                        "{} · {}",
+                        label(field("actor")),
+                        field("note")
+                    )),
                 );
             } else {
                 let detail = match (row["count"].as_u64(), row["files"][0].as_str()) {
@@ -114,7 +153,7 @@ impl Work {
                 };
                 out.push(
                     PhotoRow::new(
-                        &format!("{}  {}", field("id"), field("actor")),
+                        &format!("{}  {}", field("id"), label(field("actor"))),
                         field("state").into(),
                         None,
                     )
@@ -127,6 +166,27 @@ impl Work {
         }
         out
     }
+}
+
+#[test]
+fn engine_dock_matches_only_the_exact_mcp_session() {
+    let actor = "11223344556677889900aabbccddeeff";
+    let other = "11223344556677889900aabbccddeef0";
+    let now = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let mut work = Work::default();
+    work.snapshot = json!({"time":now, "tasks":[
+        {"state":"active", "actor":format!("mcp-{actor}"), "id":"LIVE"},
+        {"state":"accepted", "actor":format!("mcp-{actor}"), "id":"OLD"},
+        {"state":"active", "actor":format!("mcp-{other}"), "id":"OTHER"}
+    ]});
+    assert_eq!(work.assignments(actor), "Current tasks · LIVE");
+    assert_eq!(work.assignments(other), "Current tasks · OTHER");
+    assert_eq!(label(actor), label(&format!("mcp-{actor}")));
+    work.snapshot["time"] = json!(0);
+    assert_eq!(work.assignments(actor), "Assignments unavailable");
 }
 
 #[test]
