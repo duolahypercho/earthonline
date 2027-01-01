@@ -1,0 +1,193 @@
+"""Check the two native receipt formats, including their different frame clocks."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+from earth_perf import lumen_receipts as verify
+
+
+def observation():
+    # Same draw as live::Readback. One updater match and one GI gather match.
+    submitted = dict(status="submitted", requested=True, pipeline_attached=True, before=30, after=31, delta=1)
+    off = dict(status="disabled", requested=False, pipeline_attached=False, before=None, after=None, delta=None)
+    passes = {k: dict(submitted) for k in ("screen_probes", "surface_cache", "radiosity", "radiance_cache")}
+    passes.update({k: dict(off) for k in ("probe_visibility", "screen_trace_gi", "screen_trace_reflections",
+        "reflections", "rt_reflection_trace", "rt_glass_trace", "rt_sun_shadow_trace")})
+    draw = dict(shot_frame=72, same_view=True, regional=False, trace_scene_attached=True,
+                trace_camera_supported=True, trace_scene_live=True, passes=passes)
+    classes = {k: dict(captured_texels=0, lookups=0, matched=0, fallback=0)
+               for k in ("static", "rigid", "skinned", "leaf", "posed_person", "other")}
+    classes["static"].update(captured_texels=16, lookups=3, matched=2, fallback=1)
+    bent = dict(pixel=[3, 4], normal=[0, 1, 0], bent_normal=[.6, .8, 0],
+                residual=.4, relative_luma_loss=.2)
+    correction = dict(schema="eo-gi-contact/1", receivers=5, stencil_fallback=1, ineligible=1,
+                      clear=1, already_covered=1, corrected=1, bent=1, darkened=1, bounce_fallback=0,
+                      mean_bend_deg=37., mean_relative_luma_loss=.2, mean_residual=.4, bent_sample=bent)
+    counters = dict(valid_texels=16, invalid_texels=480, outside_depth=16, lookups=3,
+                    matched=2, fallback=1, unsupported=0, unregistered=1, outside_bounds=0, no_coverage=0,
+                    visibility=dict(reused_texels=200, retraced_texels=308, moving_queries=2, moving_overlaps=1),
+                    multiview=dict(covered_texels=6, raster_hits=4, confirmed_hits=1, ray_fallbacks=1),
+                    direct_lighting=dict(binned_tiles=3, unbinned_tiles=5, shared_word_reads=1,
+                                         point_word_reads=2, prepared_words=3, stale_words=0),
+                    coverage_by_class=classes, gi_contact=correction)
+    cache = dict(ready=True, observed=True, bound=True, generation=4, frames=31, cards=2, side_texels=16,
+                 lifecycle=dict(visibility=dict(active=True), awaiting_sync=False),
+                 multiview=dict(active=True), registration_by_class={
+                     kind: dict(submitted=n, admitted=n, fallback=0)
+                     for kind, n in (("static", 1), ("rigid", 0), ("skinned", 0))})
+    radio = dict(rays=32, cache_hits=6, sky_misses=24, uncached_hits=2, integrated=12,
+                 temporal=dict(active=True, retained=1, new_or_dynamic=1, capture_changed=0, ray_changed=0))
+    split = dict(cache_sum=[65536, 0], cache_y=[32768, 0], hardware_before_y=[65536, 0], hardware_residual_y=[0, 0])
+    weights = dict(full=1, partial=0, cache_sum=1, cache_y=.5, hardware_before_y=1,
+                   hardware_residual_y=0, q16_low_high=split, out_of_range=0)
+    radiance = dict(rays=64, attempted=2, accepted=1, matched_cards=1, weights=weights,
+                    reject=dict(unsupported=0, near=1, unavailable=0, projection=0, visibility_class=0,
+                                blocked=0, outside=0, stale_motion=0, moving_owner=0),
+                    refinement=dict(active=True, retained=3, moving=1, depth_or_backface=0, new_or_disabled=60))
+    return dict(state="recorded", frame=72, regional=False, submissions=draw, revision=23, cards=cache,
+                counters=counters, radiosity=radio, radiance=radiance, gi_card_matches=1,
+                final_gather=dict(lite_receivers=0, lite_fallback=0, restir_receivers=4, restir_fallback=1))
+
+
+def editor(s):
+    survey = dict(revision="abc-23", presented_revision="abc-23", same_frame=True, presented_frame=75)
+    gpu = dict(rt_gi=True, lumen_surface_cache=True)
+    status = dict(survey, rendering=dict(lumen_observation=deepcopy(s), gpu_passes=gpu))
+    features = dict(survey, rendering=dict(activation=dict(revision="abc-23")))
+    return dict(revision="abc-23", presented_frame=75, sample=s, camera=dict(fov_y_deg=60),
+                renderer=dict(earth_status=status, earth_features=features))
+
+
+def still(s):
+    cache = dict(s["cards"], counters=s["counters"], radiance_cache=s["radiance"],
+                 radiosity=dict(counts=s["radiosity"]), final_gather=s["final_gather"])
+    support = dict(shot_frame=72, card_generation=4, page_activity=cache["lifecycle"]["visibility"],
+                   awaiting_sync=False, trace_submissions=dict(ray_gi=31), gi=dict(size=[5, 5], valid=17, no_result=8),
+                   reflections=None, thin_sheet_front=None)
+    return dict(shot_frame=72, regional=False, status="recorded", draw_submissions=s["submissions"],
+                surface_cache=cache, gi_card_matches=s["gi_card_matches"], gi_trace=31, receivers=support)
+
+
+def light(receipt, scene_frame=144):
+    spec = dict(name="shop")
+    shot = dict(name="shop", input=spec, taa=dict(frames=72, fixed_frames=72,
+                scene_light=dict(frames_noted=scene_frame), lumen_evidence=receipt))
+    return verify.light(shot, spec, dict(name="shop", frame=144), 72)
+
+
+class LumenReceipts(unittest.TestCase):
+    def test_real_declarations_and_delayed_editor_match_fixed_shot(self):
+        registry = json.loads((TOOLS / "registry/migrations.json").read_bytes())
+        tasks = {"P-" + item["id"] for item in registry["items"] if item["id"].startswith("L")}
+        row = verify.editor(editor(observation()))
+        shot = light(still(observation()))
+        self.assertEqual(row["tasks"], shot["tasks"])
+        self.assertEqual(set(row["tasks"]), tasks)
+        self.assertEqual((row["frame"], row["survey_frame"], shot["scene_frame"]), (72, 75, 144))
+        self.assertEqual(shot["depth_support"]["gi"]["valid"], 17)
+        self.assertEqual(shot["cards"]["gi_gather_matches"], 1)
+        self.assertEqual(shot["tasks"]["P-L15"]["counters"]["bent_sample"]["pixel"], [3, 4])
+        self.assertEqual([k for k, v in row["tasks"].items() if v["state"] == "measured"],
+                         ["P-L06", "P-L07", "P-L08", "P-L09", "P-L10", "P-L12", "P-L13", "P-L15"])
+
+    def test_stale_survey_counters_and_wrong_scene_or_shot_frame(self):
+        for path, wrong in (("sample.revision", 22), ("sample.frame", 76),
+                            ("renderer.earth_status.presented_frame", 74),
+                            ("renderer.earth_features.rendering.activation.revision", "abc-22"),
+                            ("renderer.earth_status.rendering.lumen_observation.revision", 22),
+                            ("renderer.earth_status.rendering.gpu_passes.rt_gi", False)):
+            record = editor(observation())
+            mutate(record, path, wrong)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                verify.editor(record)
+        for path in ("shot_frame", "draw_submissions.shot_frame", "receivers.shot_frame",
+                     "receivers.card_generation", "surface_cache.frames"):
+            receipt = still(observation())
+            mutate(receipt, path, 144)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                light(receipt)
+        with self.assertRaises(ValueError):
+            light(still(observation()), 72)
+
+    def test_no_support_or_double_counting(self):
+        for path, wrong in (("submissions.trace_camera_supported", False),
+                            ("submissions.passes.surface_cache.delta", 0),
+                            ("submissions.passes.screen_probes.requested", False),
+                            ("cards.observed", False), ("cards.lifecycle.awaiting_sync", True),
+                            ("cards.registration_by_class.static.admitted", 0),
+                            ("counters.visibility.moving_overlaps", 3), ("counters.multiview.raster_hits", 5),
+                            ("counters.direct_lighting.stale_words", 1), ("gi_card_matches", 2),
+                            ("counters.coverage_by_class.static.matched", True),
+                            ("radiosity.temporal.retained", 0), ("radiance.weights.cache_sum", .6),
+                            ("radiance.weights.out_of_range", 1), ("final_gather.lite_receivers", 1),
+                            ("final_gather.restir_receivers", 3), ("counters.gi_contact.already_covered", 2),
+                            ("counters.gi_contact.bent", 0), ("counters.gi_contact.bent_sample.normal", [0, 0, 0])):
+            sample = observation()
+            mutate(sample, path, wrong)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                verify.editor(editor(sample))
+
+    def test_residency_and_submissions_cannot_claim_hits(self):
+        for state in ("waiting", "residency", "unavailable"):
+            s = dict(state=state, revision=23, reason="no surface cache or gi", cards=dict(cards=64))
+            result = verify.editor(editor(s))
+            self.assertFalse(any(row["state"] == "measured" for row in result["tasks"].values()))
+            if state == "residency":
+                self.assertEqual(result["resident_pages"], 64)
+        self.assertEqual(light(None)["state"], "unmeasured")
+        s = observation()
+        s.update(gi_card_matches=0)
+        s["radiance"]["matched_cards"] = 2
+        s["counters"]["visibility"].update(reused_texels=0, retraced_texels=508)
+        s["counters"]["direct_lighting"]["shared_word_reads"] = 0
+        s["counters"]["gi_contact"] = None
+        s["final_gather"].update(restir_receivers=0, restir_fallback=5)
+        result = light(still(s))
+        self.assertEqual(result["cards"]["gi_gather_matches"], 0)
+        for key in ("P-L06", "P-L09", "P-L12", "P-L15"):
+            self.assertNotEqual(result["tasks"][key]["state"], "measured")
+
+    def test_explicit_software_fallback_never_reports_contact_or_probe_work(self):
+        sample = observation()
+        draw = sample["submissions"]
+        disabled = draw["passes"]["probe_visibility"]
+        draw.update(trace_scene_attached=False, trace_camera_supported=False, trace_scene_live=False)
+        draw["passes"] = dict.fromkeys(draw["passes"], disabled)
+        shot = dict(status="no_surface_cache_or_gi", regional=False, shot_frame=72, draw_submissions=draw)
+        self.assertEqual(light(shot)["tasks"]["P-L15"]["state"], "fallback")
+        shot["surface_cache"] = sample["cards"]
+        with self.assertRaises(ValueError):
+            light(shot)
+
+    def test_lite_has_only_one_owner(self):
+        s = observation()
+        p = s["submissions"]["passes"]
+        p["screen_probes"] = p["probe_visibility"]
+        s["counters"]["gi_contact"] = None
+        s["final_gather"].update(restir_receivers=0, restir_fallback=0, lite_receivers=2)
+        self.assertEqual(light(still(s))["tasks"]["P-L11"]["state"], "measured")
+
+    def test_require_never_promotes_a_fallback_or_unsupported_feature(self):
+        with tempfile.TemporaryDirectory() as d, redirect_stdout(io.StringIO()):
+            directory = Path(d)
+            (directory / "inputs.json").write_text(json.dumps(dict(editor_check=True, commits={"run": "a"*40})))
+            path = directory / "04-light.lumen.json"
+            path.write_text(json.dumps(editor(observation())))
+            self.assertEqual(verify.main([str(path), "--require", "P-L15"]), 0)
+            self.assertEqual(verify.main([d, "--require", "P-L04"]), 1)
+            path.write_text(json.dumps(editor(dict(state="unavailable", reason="no surface cache or gi", revision=23))))
+            self.assertEqual(verify.main([d]), 1)
+
+
+def mutate(value, path, wrong):
+    *keys, last = path.split(".")
+    for key in keys:
+        value = value[key]
+    value[last] = wrong
