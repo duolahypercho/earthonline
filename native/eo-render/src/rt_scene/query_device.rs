@@ -15,6 +15,22 @@ pub fn preview() -> bool {
     requested(crate::rt_gi::process_args())
 }
 
+/// Respect a specific native driver during a preview. Explicit test masks
+/// and regular launches keep their existing selection.
+pub(crate) fn backends(default: wgpu::Backends) -> wgpu::Backends {
+    if default == wgpu::Backends::PRIMARY && preview() {
+        if let Some(mask) = wgpu::Backends::from_env() {
+            if (cfg!(any(target_os = "windows", target_os = "linux"))
+                && mask == wgpu::Backends::VULKAN)
+                || (cfg!(target_os = "windows") && mask == wgpu::Backends::DX12)
+            {
+                return mask;
+            }
+        }
+    }
+    default
+}
+
 pub(crate) fn eligible(
     backend: Backend,
     kind: DeviceType,
@@ -39,7 +55,14 @@ pub(crate) fn eligible(
 /// The native scene reserves these resources before the first play frame.
 /// An advertised ray-query bit alone says nothing about those limits.
 pub(crate) fn scene_limit(limits: &wgpu::Limits) -> Option<&'static str> {
-    if limits.max_tlas_instance_count < super::MAX_INSTANCES {
+    // Use the buffer budget exercised by the full native pipeline tests
+    // (lumen/layout_tests.rs). Some layouts include extra compute buffers
+    // for surface cards, interiors and the active gather.
+    if limits.max_storage_buffers_per_shader_stage < 29
+        || limits.max_buffers_and_acceleration_structures_per_shader_stage < 29
+    {
+        Some("native ray layouts require the validated 29-buffer stage budget")
+    } else if limits.max_tlas_instance_count < super::MAX_INSTANCES {
         Some("TLAS instance capacity is smaller than the scene table")
     } else if limits.max_acceleration_structures_per_shader_stage == 0 {
         Some("no acceleration structure binding available")
@@ -57,6 +80,8 @@ pub(crate) fn scene_limit(limits: &wgpu::Limits) -> Option<&'static str> {
 #[test]
 fn lumen_query_device_checks_the_scene_capacity_before_enabling_queries() {
     let limits = wgpu::Limits {
+        max_storage_buffers_per_shader_stage: 29,
+        max_buffers_and_acceleration_structures_per_shader_stage: 29,
         max_tlas_instance_count: super::MAX_INSTANCES,
         max_acceleration_structures_per_shader_stage: 1,
         max_blas_primitive_count: super::STATIC_MODEL_MAX_TRIS as u32,
@@ -65,14 +90,16 @@ fn lumen_query_device_checks_the_scene_capacity_before_enabling_queries() {
         ..Default::default()
     };
     assert_eq!(scene_limit(&limits), None);
-    for index in 0..5 {
+    for index in 0..7 {
         let mut small = limits.clone();
         match index {
             0 => small.max_tlas_instance_count -= 1,
             1 => small.max_acceleration_structures_per_shader_stage -= 1,
             2 => small.max_blas_primitive_count -= 1,
             3 => small.max_blas_geometry_count -= 1,
-            _ => small.max_storage_buffer_binding_size -= 1,
+            4 => small.max_storage_buffer_binding_size -= 1,
+            5 => small.max_storage_buffers_per_shader_stage -= 1,
+            _ => small.max_buffers_and_acceleration_structures_per_shader_stage -= 1,
         }
         assert!(scene_limit(&small).is_some());
     }

@@ -904,7 +904,6 @@ fn query_fallback(backend: wgpu::Backend, adapter: wgpu::Features, enabled: bool
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn query_device(ctx: &GpuContext) -> serde_json::Value {
     let preview = eo_render::rt_scene::query_device::preview();
     let experimental = matches!(ctx.info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12);
@@ -919,8 +918,10 @@ pub(crate) fn query_device(ctx: &GpuContext) -> serde_json::Value {
     };
     serde_json::json!({
         "backend": format!("{:?}", ctx.info.backend),
+        "requested": eo_render::rt_scene::wanted(),
+        "preview_requested": preview,
         "preview": preview && experimental,
-        "preview_denied": ctx.query_preview_fallback.is_some(),
+        "preview_denied": preview && experimental && eo_render::rt_scene::wanted() && !ctx.ray_query,
         "name": ctx.info.name,
         "advertised": ctx.adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
         "enabled": ctx.ray_query,
@@ -1335,6 +1336,9 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
     features.far_city |= eo_render::facade::far_city_from_args(); // (`--far-city`: no runtime gate, so only with its switch)
     // (`--rt-gi`, `--rt-reflect`, `--path-trace`, `--realtime-pt`) only on a device with ray queries; otherwise off, the frame as before, and one line saying so.
     resolve_ray_features(args, &mut features, ctx.ray_query);
+    if eo_render::rt_scene::query_device::preview() {
+        eprintln!("inline query device: {}", query_device(ctx));
+    }
     features.rt_interior_emitters = crate::last_switch("rt-interior-emitters").unwrap_or(false)
         && ctx.ray_query && args.look.rt_local_lights;
     let profiled = set.materials.profiles_for_upload(

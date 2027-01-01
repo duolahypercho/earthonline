@@ -703,7 +703,7 @@ impl GpuContext {
         let mut flags = wgpu::InstanceFlags::from_build_config();
         flags.set(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL, opts.indirect_validation);
         let flags = flags.with_env();
-        let desc = wgpu::InstanceDescriptor { backends: opts.backends, flags, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() };
+        let desc = wgpu::InstanceDescriptor { backends: rt_scene::query_device::backends(opts.backends), flags, ..wgpu::InstanceDescriptor::new_without_display_handle_from_env() };
         wgpu::Instance::new(desc)
     }
 
@@ -2014,6 +2014,16 @@ impl Renderer {
         // Car mirrors can use the scene directly without the city-wide
         // reflection pass. The device still has to opt into ray queries.
         let rt_live = (rt_gi_or_rc || rt_refl_on || rt_shad_on || rt_features.car_rt || rt_features.path_trace || rt_features.pt_restir_di || rt_features.sharc) && ctx.ray_query && n == 1 && !init.debug_ids;
+        if rt_live && matches!(ctx.info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12) {
+            for (kind, size) in [("vertex", vb_bytes), ("index", ib_bytes)] {
+                let cap = limits.max_storage_buffer_binding_size as u64;
+                if size > cap {
+                    return Err(anyhow!(
+                        "query preview {kind} arena ({size} B) exceeds storage binding limit ({cap} B). Retry with --no-ray-query-preview"
+                    ));
+                }
+            }
+        }
         let blas_input = if rt_live { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
         let vertex_buf = buffer("vertices", vb_bytes, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE | blas_input);
         ctx.queue.write_buffer(&vertex_buf, 0, bytemuck::cast_slice(init.vertices));
