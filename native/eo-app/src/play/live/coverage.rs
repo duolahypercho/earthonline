@@ -25,6 +25,7 @@ impl Session {
             return false;
         }
         let c = &mut self.coverage;
+        c.retain_revision(self.scene.version);
         if let Some((read, revision)) = c.pending.as_ref() {
             match read.try_read(renderer) {
                 Ok(None) => return false,
@@ -33,7 +34,7 @@ impl Session {
                     data["state"] = json!("recorded");
                     c.sample = data;
                 }
-                Err(error) => c.sample = json!({"state":"unavailable", "reason":error.to_string()}),
+                Err(error) => c.sample = json!({"state":"unavailable", "revision":revision, "reason":error.to_string()}),
             }
             c.pending = None;
         }
@@ -42,7 +43,7 @@ impl Session {
         }
         c.next = Some(Instant::now() + std::time::Duration::from_secs(1));
         if !evidence::enabled() {
-            c.sample = json!({"state":"residency",
+            c.sample = json!({"state":"residency", "revision":self.scene.version,
                 "reason":"GPU counters require --devlogs and EO_LUMEN_EVIDENCE=1 at launch",
                 "cards":renderer.view_rt_scene().map(|s| s.lumen_surface_cache_stats())});
             return false;
@@ -54,7 +55,7 @@ impl Session {
         match read {
             Ok(r) => self.coverage.pending = Some((r, self.scene.version)),
             Err(error) => {
-                self.coverage.sample = json!({"state":"unavailable","reason":error.to_string()})
+                self.coverage.sample = json!({"state":"unavailable","revision":self.scene.version,"reason":error.to_string()})
             }
         }
     }
@@ -69,6 +70,17 @@ fn pair(label: &str, matched: &Value, total: &Value, note: &str) -> PhotoRow {
 }
 
 impl Coverage {
+    /// The inspector is assembled before this frame's readback is serviced.
+    /// Keep the rate limit even if a control is being continuously adjusted.
+    pub(super) fn retain_revision(&mut self, current: u64) {
+        if self.pending.as_ref().is_some_and(|(_, revision)| *revision != current) {
+            self.pending = None;
+        }
+        if !self.sample.is_null() && self.sample["revision"].as_u64() != Some(current) {
+            self.sample = Value::Null;
+        }
+    }
+
     pub(super) fn rows(&self) -> Vec<PhotoRow> {
         let s = &self.sample;
         let Some(state) = s["state"].as_str() else {
@@ -214,4 +226,12 @@ fn engine_dock_coverage_distinguishes_cached_metadata_and_measured_hits() {
             .any(|r| r.label == "skinned" && r.frac.is_none())
     );
     assert_eq!(pair("test", &json!(6), &json!(2), "").value, "Unavailable");
+    let deadline = Instant::now() + std::time::Duration::from_secs(1);
+    c.next = Some(deadline);
+    c.retain_revision(7);
+    assert_eq!(c.rows()[0].label, "Frame 44 · r7");
+    c.retain_revision(8);
+    assert_eq!(c.rows()[0].value, "Waiting");
+    assert!(!c.rows().iter().any(|r| r.label == "Matched lookups"));
+    assert_eq!(c.next, Some(deadline));
 }

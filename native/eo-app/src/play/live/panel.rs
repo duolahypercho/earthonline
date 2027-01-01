@@ -1035,6 +1035,9 @@ impl eo_ui::photo::EditorProject for Session {
     fn editor_panel(&mut self) -> Option<PhotoPanel> {
         self.drawer.displayed = None;
         let idx = self.drawer.page(&self.scene)?;
+        if PAGES[idx].0 == "Lumen coverage" {
+            self.coverage.retain_revision(self.scene.version);
+        }
         self.drawer.displayed = Some(self.drawer.intent(&self.scene, &self.properties, idx));
         let rows = self.rows(idx);
         let d = &self.drawer;
