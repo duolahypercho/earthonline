@@ -1,6 +1,7 @@
 //! Fixed-shot ReSTIR DI inputs and sparse fresh picks or temporal reservoir pairs.
-//! CPU copies each active prefix after a single shot-end map. No shader changes.
+//! A single shot-end map returns each active prefix and the final receiver counts.
 use super::{DiReservoir, RestirUniform, Targets, penumbra::Mode};
+use crate::rt_composite::receiver_counts;
 use crate::{GpuContext, RestirState, Renderer, rt_scene::RtScene, sky::{FRAME_LIGHT_CAP, GpuLight}};
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
@@ -29,7 +30,7 @@ fn stride(ordered: bool) -> usize {
 }
 const _: () = assert!(ROW == 64 && UNIFORM == 192 && TWIN == 64 && LIMIT == 1024);
 
-pub(super) fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("EO_RESTIR_EVIDENCE").as_deref() == Ok("1"))
 }
@@ -201,7 +202,7 @@ impl Recorder {
 }
 
 /// One synchronous convergence loop. Dropping this on any early return disarms the pass.
-pub struct Shot<'a>(&'a Mutex<RestirState>);
+pub struct Shot<'a>(&'a Mutex<RestirState>, &'a Renderer);
 
 impl<'a> Shot<'a> {
     pub fn begin(renderer: &'a Renderer, fixed: Option<usize>) -> Result<Option<Self>> {
@@ -222,19 +223,23 @@ impl<'a> Shot<'a> {
         let mode = locked.pass.sample_mode();
         ensure!(!mode.fresh || (order.is_some() && locked.pass.split_direct), "DI fresh route requires ranked split");
         let bytes = frames * stride(order.is_some()) + (frames - tap_first(frames)) * tap_bytes(mode) * uv.len();
+        let counts = renderer.rt_composite.as_ref().and_then(|c| c.receiver_counts.as_ref());
         let dst = locked.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shot-di-inputs"),
-            size: bytes as u64,
+            size: bytes as u64 + counts.map_or(0, |_| receiver_counts::BYTES),
             usage: U::COPY_DST | U::MAP_READ,
             mapped_at_creation: false,
         });
+        if let Some(c) = counts {
+            c.arm(before + frames as u64, &dst);
+        }
         let seed = locked.frame_idx;
         locked.pass.recorder = Some(Box::new(Recorder {
             dst, source: None, order, mode, before, seed, frames, next: 0,
             views: Vec::with_capacity(frames), size: [0; 4], uv, error: None,
             interior: renderer.look.compiled_features().rt_interior_emitters_active(),
         }));
-        Ok(Some(Self(state)))
+        Ok(Some(Self(state, renderer)))
     }
 
     pub fn read(self, ctx: &GpuContext, saved: usize, scene_frame: Option<u64>) -> Result<(Value, Vec<u8>)> {
@@ -247,6 +252,8 @@ impl<'a> Shot<'a> {
             && locked.frame_idx == r.seed.wrapping_add(saved as u32), "DI capture not the saved shot");
         let merged = r.source.as_ref().ok_or_else(|| anyhow!("DI input owner missing"))?.3;
         let mut data = crate::read_mapped(ctx, &r.dst)?;
+        let counters = self.1.rt_composite.as_ref().and_then(|c| c.receiver_counts.as_ref())
+            .map(|_| data.split_off(data.len() - receiver_counts::BYTES as usize));
         ensure!(r.order.as_ref() == locked.pass.ordered_indices(), "DI rank owner");
         let ordered = r.order.is_some();
         // This is the actual DI input, including an optional dynamic merge.
@@ -281,13 +288,22 @@ impl<'a> Shot<'a> {
             }
         }
         describe_mode(&mut meta, r.mode);
+        let extent = [r.size[2], r.size[3]];
         drop(locked);
+        meta["receiver_contributions"] = match counters {
+            Some(bytes) => receiver_counts::report(&bytes, last, extent, &self.1.restir_receiver_report(),
+                meta["final_list"]["eligible"].as_u64().ok_or_else(|| anyhow!("DI light eligibility missing"))?)?,
+            None => json!({"state":"unavailable","reason":"no_composite_counter_binding"}),
+        };
         Ok((meta, data))
     }
 }
 
 impl Drop for Shot<'_> {
     fn drop(&mut self) {
+        if let Some(c) = self.1.rt_composite.as_ref().and_then(|c| c.receiver_counts.as_ref()) {
+            c.cancel();
+        }
         if let Ok(mut locked) = self.0.lock() {
             locked.pass.recorder = None;
         }

@@ -1,0 +1,360 @@
+//! Fixed-shot observations at the point where the composite actually adds
+//! shadowed local irradiance. No target, pass or readback in ordinary play.
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::sync::Mutex;
+use wgpu::{Buffer, BufferUsages as U};
+
+pub(super) const BINDING: u32 = 21;
+pub(crate) const BYTES: u64 = (4 + 4 * 10 + 2) * 4;
+
+// K carries traced direct sun. These secondary receivers shade the sun
+// forward, leaving K zero. The only shading read clamps K.a to [0,1] and
+// reads K.rgb unchanged. Never tag person data, glass or any nonempty K.
+pub(super) fn tag_receiver(mut source: String, props: bool) -> String {
+    let anchor = "out.k = rtg_k;";
+    let tag = if props { -1 } else { -2 };
+    assert_eq!(source.matches(anchor).count(), 1);
+    source = source.replacen(
+        anchor,
+        &format!(
+            "{anchor}
+    if (out.n.a == 0.67 && all(out.k == vec4f(0.))) {{ out.k.a = {tag}.0; }}"
+        ),
+        1,
+    );
+    source
+}
+
+pub(super) fn instrument(source: String) -> String {
+    let mut shader = source.replace("// di:proof ", "");
+    shader.push('\n');
+    shader.push_str(crate::wgsl!("receiver_counts.wgsl"));
+    shader
+}
+
+pub(crate) struct Counts {
+    pub(super) buffer: Buffer,
+    target: Mutex<Option<(u64, Buffer)>>,
+}
+
+impl Counts {
+    pub(super) fn new(device: &wgpu::Device) -> Option<Self> {
+        let limits = device.limits();
+        if limits.max_bindings_per_bind_group <= BINDING
+            || limits.max_storage_buffers_per_shader_stage < 8
+            || u64::from(limits.max_storage_buffer_binding_size) < BYTES
+        {
+            return None;
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shot-di-receiver-counts"),
+            size: BYTES,
+            usage: U::STORAGE | U::COPY_SRC | U::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Some(Self {
+            buffer,
+            target: Mutex::new(None),
+        })
+    }
+
+    pub(crate) fn arm(&self, frame: u64, dst: &Buffer) {
+        *self.target.lock().unwrap() = Some((frame, dst.clone()));
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.target.lock().unwrap().take();
+    }
+
+    // Before display, recorded_frame() names the previous image. The
+    // recorder independently verifies the completed frame and DI dispatch.
+    pub(super) fn begin(&self, queue: &wgpu::Queue, tagged: bool) -> Option<Buffer> {
+        let mut target = self.target.lock().unwrap();
+        let frame = target.as_ref()?.0;
+        if crate::scene_light::recorded_frame()?.checked_add(1)? != frame {
+            return None;
+        }
+        let mode = if tagged { 2u32 } else { 1 };
+        let header = [mode, frame as u32, (frame >> 32) as u32];
+        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&header));
+        target.take().map(|(_, dst)| dst)
+    }
+
+    pub(super) fn finish(&self, enc: &mut wgpu::CommandEncoder, dst: &Buffer) {
+        enc.copy_buffer_to_buffer(&self.buffer, 0, dst, dst.size() - BYTES, BYTES);
+        enc.clear_buffer(&self.buffer, 0, None);
+    }
+}
+
+pub(crate) fn report(
+    data: &[u8],
+    frame: u64,
+    size: [u32; 2],
+    routes: &Value,
+    eligible: u64,
+) -> Result<Value> {
+    let words = bytemuck::pod_collect_to_vec::<_, u32>(data);
+    ensure!(data.len() as u64 == BYTES, "DI receiver size");
+    if words[0] == 0 {
+        return Ok(json!({"state":"unavailable", "reason":"no_saved_composite"}));
+    }
+    ensure!(
+        matches!(words[0], 1 | 2) && words[1] == frame as u32 && words[2] == (frame >> 32) as u32,
+        "DI receiver frame"
+    );
+    ensure!(
+        routes["active"] == true && size[0] != 0 && size[1] != 0,
+        "DI receiver route"
+    );
+    let tagged = words[0] == 2;
+    let pixels = u64::from(size[0]) * u64::from(size[1]);
+    let mut classified = u64::from(words[3]);
+    let mut classes = json!({});
+    for (name, r) in ["opaque", "props", "vehicles", "people"]
+        .into_iter()
+        .zip(words[4..].chunks_exact(10))
+    {
+        let observed = r[..5].iter().copied().map(u64::from).sum::<u64>();
+        classified += observed;
+        let route = &routes[name];
+        if !tagged && matches!(name, "props" | "vehicles") {
+            ensure!(observed == 0, "DI tag without K");
+            classes[name] =
+                json!({"state":"unavailable","reason":"no_class_channel","route":route});
+            continue;
+        }
+        let routed = route["owner"] == "megalights";
+        ensure!(
+            routed || observed == 0,
+            "DI pixels outside submitted receiver {name}"
+        );
+        let accepted = u64::from(r[3]) + u64::from(r[4]);
+        ensure!(u64::from(r[9]) <= accepted, "DI fallback count");
+        let sample = if r[4] > 0 {
+            let rgb = [r[6], r[7], r[8]].map(f32::from_bits);
+            ensure!(
+                eligible != 0
+                    && u64::from(r[5]) < pixels
+                    && rgb.iter().all(|v| v.is_finite() && *v >= 0.)
+                    && rgb.iter().any(|v| *v > 0.),
+                "DI positive sample"
+            );
+            json!({"pixel":[r[5] % size[0], r[5] / size[0]], "linear_rgb":rgb})
+        } else {
+            Value::Null
+        };
+        let state = if !routed && name == "vehicles" && routes["vehicle_slots"] == 0 {
+            "no_vehicle_slots"
+        } else if !routed {
+            "no_receiver_list"
+        } else if observed == 0 {
+            "no_pixels"
+        } else if observed == u64::from(r[0]) {
+            "no_diffuse_response"
+        } else if eligible == 0 {
+            "no_eligible_lights"
+        } else if r[4] > 0 {
+            "positive"
+        } else if r[3] > 0 {
+            "accepted_dark"
+        } else if r[2] > 0 {
+            "rejected_taps"
+        } else {
+            "dark_footprint"
+        };
+        let key = if !tagged && name == "opaque" {
+            "unclassified_opaque"
+        } else {
+            name
+        };
+        classes[key] = json!({
+            "state":state, "pixels":observed, "no_response":r[0], "dark_footprint":r[1],
+            "rejected_taps":r[2], "accepted_dark":r[3], "positive":r[4], "nearest_accepted":r[9],
+            "sample":sample
+        });
+    }
+    ensure!(
+        classified + u64::from(words[44]) == pixels,
+        "DI composite pixel count"
+    );
+    Ok(json!({
+        "state":"measured", "scene_frame":frame, "size":size, "eligible_lights":eligible,
+        "vehicle_slots":routes["vehicle_slots"], "tagged":tagged, "classes":classes,
+        "glass_excluded":words[3], "no_primary":words[44],
+        "scope":"Final composite diffuse input before blending and display. Nearest is a subset of accepted pixels. Glass is excluded. Does not establish per-light visibility, motion, hair, fog or reflection energy."
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receiver_counts_keep_unknowns_and_empty_support_distinct() {
+        let mut routes = json!({"active":true,"vehicle_slots":0});
+        for k in ["opaque", "props", "people"] {
+            routes[k] = json!({"owner":"megalights"});
+        }
+        routes["vehicles"] = json!({"owner":"raster"});
+        let mut words = [0u32; BYTES as usize / 4];
+        let inspect = |w: &[u32], n| report(bytemuck::cast_slice(w), 72, [8, 8], &routes, n);
+        assert_eq!(inspect(&words, 1).unwrap()["state"], "unavailable");
+        words[..5].copy_from_slice(&[1, 72, 0, 2, 4]);
+        words[5] = 3;
+        assert!(inspect(&words, 0).is_err(), "missing fragments");
+        words[44] = 55;
+        let v = inspect(&words, 0).unwrap();
+        assert_eq!(
+            v["classes"]["unclassified_opaque"]["state"],
+            "no_eligible_lights"
+        );
+        assert_eq!(v["classes"]["props"]["reason"], "no_class_channel");
+        assert_eq!(v["no_primary"], 55);
+        words[0] = 2;
+        let v = inspect(&words, 2).unwrap();
+        assert_eq!(v["classes"]["opaque"]["state"], "dark_footprint");
+        assert_eq!(v["classes"]["props"]["state"], "no_pixels");
+        assert_eq!(v["classes"]["vehicles"]["state"], "no_vehicle_slots");
+        words[24] = 1;
+        assert!(
+            inspect(&words, 2).is_err(),
+            "vehicle without an uploaded slot"
+        );
+        words[24] = 0;
+        words[44] -= 1;
+        words[8..12].copy_from_slice(&[1, 18, 0, 0.5f32.to_bits()]);
+        assert!(inspect(&words, 0).is_err(), "energy without a source");
+        let v = inspect(&words, 1).unwrap();
+        assert_eq!(v["classes"]["opaque"]["sample"]["pixel"], json!([2, 2]));
+        words[1] = 71;
+        assert!(inspect(&words, 1).is_err(), "stale composite");
+    }
+
+    #[test]
+    fn receiver_counts_validate_the_real_fragment_variants() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        for rt_shadows in [false, true] {
+            for base in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+                let f = ShaderFeatures {
+                    rt_shadows,
+                    restir_di: true,
+                    pt_restir_di: false,
+                    path_trace: false,
+                    ..base
+                };
+                let shader = with_shader_features(f, crate::rt_composite::shader_source);
+                crate::cache_visibility_test::validate(&instrument(shader));
+            }
+        }
+    }
+
+    // The ordinary and instrumented variants run the actual K packing,
+    // solar visibility clamp and DI acceptance/addition on identical inputs.
+    // A single invocation can inspect all its counters without a GPU race.
+    fn run(mark: bool) -> Vec<[f32; 8]> {
+        let src = crate::wgsl!("../rt_composite.wgsl");
+        let begin = src.find("fn rc_multi_bounce(").unwrap();
+        let end = src[begin..].find("// sf:INTERIOR_PBR+").unwrap() + begin;
+        let sample = &src[begin..end];
+        let di = &src[src.find("var sample_di =").unwrap()..];
+        let di = &di[..di.find("// sf:end").unwrap()];
+        let solar = |name: &str| src.lines().find(|l| l.contains(name)).unwrap();
+        let pack = |props| {
+            let raw = String::from("out.k = rtg_k;");
+            if mark { tag_receiver(raw, props) } else { raw }
+        };
+        let mut kernel = format!(
+            r#"
+{sample}
+struct View {{ restir: vec4f, size: vec4f }}
+struct Out {{ n: vec4f, k: vec4f }}
+var<private> rc_view: View;
+var<private> key: vec4f;
+var<private> test: u32;
+const RC_GLASS_ALPHA = 0.85;
+fn response(p: vec2i, level: i32) -> vec4f {{
+    return vec4f(select(vec3f(0.5), vec3f(0.), test == 7u), 1.);
+}}
+fn rc_upsample_restir(p: vec2i, vd: f32, n_full: vec3f) -> RcSample {{
+    // di:proof rc_positive_tap = test != 5u;
+    // di:proof rc_nearest_di = test == 2u;
+    return rc_value(select(vec4f(1., 2., 3., 1.), vec4f(0.), test == 8u),
+                    select(1., 0., test == 5u || test == 6u));
+}}
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    if (id.x != 0u) {{ return; }}
+    rc_view = View(vec4f(1.,1.,0.,0.), vec4f(5.,1.,10.,1.));
+    for (var i=0u; i<10u; i++) {{
+        test = i;
+        let p = vec2i(i32(i), 0);
+        let gn = vec4f(.5, .5, 1., select(select(.67, .333, i == 3u), 1., i == 4u));
+        let rtg_k = select(vec4f(0.), vec4f(0.5, 0.25, 0.125, 0.75), i == 0u || i == 9u);
+        var out: Out;
+        out.n = gn;
+        if (i == 1u || i == 5u) {{ {props} }} else {{ {cars} }}
+        key = out.k;
+        let gk = key;
+        {clamp}
+        {unshaded}
+        var add = sun_unshad * vis_csm;
+        let debug_view = false;
+        let vd = 1.;
+        let n_up = vec3f(0., 0., 1.);
+        var any_term = false;
+        {di}
+        results[i*2u] = vec4f(add, vis_csm);
+    }}
+    // di:proof results[1] = vec4f(f32(atomicLoad(&rc_counts.rows[4])), f32(atomicLoad(&rc_counts.rows[14])), f32(atomicLoad(&rc_counts.rows[24])), f32(atomicLoad(&rc_counts.rows[34])));
+    // di:proof results[3] = vec4f(f32(atomicLoad(&rc_counts.rows[11])), f32(atomicLoad(&rc_counts.rows[22])), f32(atomicLoad(&rc_counts.rows[20])), f32(atomicLoad(&rc_counts.rows[23])));
+    // di:proof results[5] = vec4f(f32(atomicLoad(&rc_counts.glass)), f32(atomicLoad(&rc_counts.rows[29])), f32(atomicLoad(&rc_counts.rows[25])), bitcast<f32>(atomicLoad(&rc_counts.rows[28])));
+}}
+"#,
+            props = pack(true),
+            cars = pack(false),
+            clamp = solar("let vis_csm = clamp(gk.a"),
+            unshaded = solar("let sun_unshad = max(gk.rgb")
+        );
+        if mark {
+            kernel = instrument(kernel);
+        }
+        let kernel = kernel
+            .replace("textureLoad(rc_gb_k, p, 0)", "key")
+            .replace("textureLoad(rc_gb_b, ", "response(");
+        let mut words = [0u32; BYTES as usize / 4];
+        words[0] = 2;
+        crate::metal_energy_tests::read_grid_with_input(
+            kernel,
+            10,
+            1,
+            mark.then_some((BINDING, bytemuck::cast_slice(&words))),
+        )
+        .expect("GPU readback required")
+    }
+
+    #[test]
+    fn receiver_counts_gpu_keeps_colour_and_recovers_actual_classes() {
+        let base = run(false);
+        let marked = run(true);
+        for (i, (a, b)) in base.iter().zip(&marked).enumerate() {
+            assert_eq!(&a[..4], &b[..4], "RGB and solar visibility changed at {i}");
+        }
+        assert_eq!(
+            &marked[0][4..],
+            &[2., 1., 1., 1.],
+            "lit opaque, props, cars and people"
+        );
+        assert_eq!(
+            &marked[1][4..],
+            &[1., 1., 1., 1.],
+            "dark, rejected, no response and accepted dark"
+        );
+        assert_eq!(
+            &marked[2][4..],
+            &[1., 1., 2., 1.5],
+            "excluded glass, nearest, car pixel and blue channel"
+        );
+    }
+}

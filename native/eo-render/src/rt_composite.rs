@@ -19,6 +19,8 @@
 use crate::lighting;
 use crate::virtual_texture::visible;
 
+pub(crate) mod receiver_counts;
+
 /// A G-buffer value (rt_gi_use.wgsl): `A` the indirect diffuse added and the
 /// environment's class; `B` what multiplies an irradiance, the screen-space
 /// visibility; `N` the vertex/bowed normal, coverage; `C` the environment
@@ -298,6 +300,9 @@ pub(crate) fn receiver_source_with_lamps(src: &str, input: &str, shade: &str, cl
             .replacen("const LK_FRAG_SSR_ANY: bool = true;", "const LK_FRAG_SSR_ANY: bool = false;", 1);
     }
     src.push_str(&crate::look::sf_select(&output_wgsl(gi, refl, f.rt_shadows, f.pt_restir_di, input, shade, clustered)));
+    if f.restir_di && !f.pt_restir_di && f.rt_shadows && crate::restir_di::evidence::enabled() {
+        src = receiver_counts::tag_receiver(src, clustered);
+    }
     finish_receiver(src)
 }
 
@@ -547,6 +552,7 @@ pub struct RtComposite {
     /// 1 x 1 stand-ins for what an option does not make (rgba16float, r32float).
     stand_in: (wgpu::TextureView, wgpu::TextureView),
     state: std::sync::Mutex<State>,
+    pub(crate) receiver_counts: Option<receiver_counts::Counts>,
 }
 
 /// The composite's shader source.
@@ -702,6 +708,15 @@ impl RtComposite {
         if restir_di {
             bgl_entries.push(f(17, tex));
         }
+        let receiver_counts = if restir_di && !pt_restir_di && crate::restir_di::evidence::enabled() {
+            receiver_counts::Counts::new(device)
+        } else { None };
+        if receiver_counts.is_some() {
+            bgl_entries.push(f(receiver_counts::BINDING, wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false, min_binding_size: None,
+            }));
+        }
         if pt_restir_di {
             bgl_entries.push(f(18, tex));
             bgl_entries.push(f(19, tex));
@@ -729,7 +744,10 @@ impl RtComposite {
             (None, None)
         };
         let shade_fix = crate::shade_fix::enabled();
-        let source = crate::shade_fix::with_enabled(shade_fix, shader_source);
+        let mut source = crate::shade_fix::with_enabled(shade_fix, shader_source);
+        if receiver_counts.is_some() {
+            source = receiver_counts::instrument(source);
+        }
         // (`--drop-replaced-light`) not where A is compact: it has no sign
         let kept_source = (crate::city_bins::old_light::requested() && !sf.path_trace && !compact_ab && !rc_compact)
             .then(|| crate::city_bins::old_light::composite_source(&source))
@@ -841,6 +859,7 @@ impl RtComposite {
             replace,
             kept,
             room_shade,
+            receiver_counts,
             stand_in,
             state: std::sync::Mutex::new(State { direct_routes: DirectRoutes::default(), gbuf: None, bg: None, rc_half: None, active_size: None, kept_on: false, replacing: false, kept: None, room_shade: None }),
         }
@@ -1305,6 +1324,11 @@ impl RtComposite {
                 bg_entries.push(wgpu::BindGroupEntry { binding: 18, resource: tv(di_r) });
                 bg_entries.push(wgpu::BindGroupEntry { binding: 19, resource: tv(di_z) });
             }
+            if let Some(counts) = &self.receiver_counts {
+                bg_entries.push(wgpu::BindGroupEntry {
+                    binding: receiver_counts::BINDING, resource: counts.buffer.as_entire_binding(),
+                });
+            }
             if self.room_shade {
                 bg_entries.push(wgpu::BindGroupEntry { binding: crate::room_contact_shade::BINDING, resource: tv(st.room_shade.as_ref().unwrap_or(&self.stand_in.0)) });
             }
@@ -1380,6 +1404,8 @@ impl RtComposite {
             end_of_pass_write_index: Some(b + lighting::Q_RT_COMPOSITE + 1),
         });
         st.replacing = debug.0 > 0 || debug.1 > 0 || debug.2 > 0 || rc_dbg_active > 0;
+        let observation = self.receiver_counts.as_ref().filter(|_| restir_active && !st.replacing)
+            .and_then(|c| c.begin(&self.queue, self.shadows).map(|dst| (c, dst)));
         let kept_view = st.kept.as_ref().filter(|_| st.kept_on).map(|k| &k.1);
         let kept = self.kept.as_ref().zip(kept_view);
         let attachments = [
@@ -1408,6 +1434,10 @@ impl RtComposite {
             pass.set_bind_group(3, rbg, &[]);
         }
         pass.draw(0..3, 0..1);
+        drop(pass);
+        if let Some((counts, dst)) = observation {
+            counts.finish(enc, &dst);
+        }
     }
 }
 

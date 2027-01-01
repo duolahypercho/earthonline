@@ -613,6 +613,7 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
     // The nearest fallback shares this footprint. Fetch it once, even on
     // lit pixels. A debug view still needs coverage for dark surfaces.
     let taps = rc_di_taps(p, hd);
+    // di:proof rc_positive_tap = rc_di_has_light(taps);
     if (!rc_debug() && !rc_di_has_light(taps)) {
         return rc_value(vec4f(0.), 0.);
     }
@@ -658,6 +659,7 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
     }
     if (wsum <= 1e-6) {
         if (any_fb) {
+            // di:proof rc_nearest_di = true;
             return rc_value(taps[best_index], 1.0);
         }
         return rc_value(vec4<f32>(0.0), 0.0);
@@ -730,6 +732,7 @@ fn rc_receiver_fade(limits: vec2f, vd: f32, radius: f32) -> f32 {
 fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     let p = vec2<i32>(frag.xy);
     let gn = textureLoad(rc_gb_n, p, 0);
+    // di:proof if (rc_counts.mode != 0u && gn.a < 0.25) { atomicAdd(&rc_counts.no_primary, 1u); }
     if (gn.a < 0.25) {
         discard;
     }
@@ -1198,19 +1201,23 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     }
 // sf:end
 // sf:RESTIR_DI+
+    // di:proof if (rc_counts.mode != 0u && gn.a >= RC_GLASS_ALPHA) { atomicAdd(&rc_counts.glass, 1u); }
     var sample_di = rc_view.restir.x > 0.5 && gn.a < RC_GLASS_ALPHA;
     if (sample_di && !debug_view) {
         sample_di = rc_view.restir.y != 0.;
     }
     if (sample_di) {
         let rdi_s = rc_upsample_restir(p, vd, n_up);
+        // di:proof if (rc_counts.mode != 0u && rdi_s.w <= 0.) { rc_count_di(p, gn.a, textureLoad(rc_gb_b, p, 0).rgb, false, vec3f(0.)); }
         if (rdi_s.w > 0.0) {
             let gb_rdi = textureLoad(rc_gb_b, p, 0);
             // `gb_rdi.rgb` carries `albedo / PI * diffuse_share * s.ao * rg_keep`
             // (scaled by 3.0 when compact `Rgba8Unorm` G-buffer is active: `rc_view.restir.x > 1.5`).
             let gb_rdi_rgb = gb_rdi.rgb * select(1.0, 1.0 / 3.0, rc_view.restir.x > 1.5);
             let ao_rdi = rc_multi_bounce(mix(gb_rdi.a, 1.0, 0.35));
-            add = add + max(rdi_s.v.rgb, vec3<f32>(0.0)) * gb_rdi_rgb * ao_rdi * rc_view.restir.y;
+            let direct_rgb = max(rdi_s.v.rgb, vec3<f32>(0.0)) * gb_rdi_rgb * ao_rdi * rc_view.restir.y;
+            add = add + direct_rgb;
+            // di:proof if (rc_counts.mode != 0u) { rc_count_di(p, gn.a, gb_rdi_rgb, true, direct_rgb); }
             any_term = true;
         }
     }
