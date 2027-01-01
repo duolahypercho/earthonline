@@ -44,7 +44,14 @@ struct Ticket {
     slot: usize,
     distance: u32,
 }
+#[derive(Default, Clone, Copy)]
+struct Sweep {
+    pending: usize,
+    scrolled: usize,
+    oldest: u64,
+}
 pub(super) struct Clipmaps {
+    sweep: [Sweep; CASCADES],
     pub source: super::native::History,
     pub origins: [[i32; 3]; CASCADES],
     slots: Vec<Slot>,
@@ -66,6 +73,7 @@ pub(super) struct Clipmaps {
 impl Default for Clipmaps {
     fn default() -> Self {
         Self {
+            sweep: Default::default(),
             source: Default::default(),
             origins: [[0; 3]; CASCADES],
             slots: vec![Slot::default(); TOTAL_PROBES],
@@ -84,6 +92,33 @@ impl Default for Clipmaps {
 }
 
 impl Clipmaps {
+    /// The update kernel can replace the reserved tail on the GPU. Only
+    /// attribute the guaranteed prefix to individual grids.
+    pub(super) fn schedule_report(&self) -> serde_json::Value {
+        if self.restart {
+            return serde_json::json!({"valid":false});
+        }
+        let rays = super::MAX_RAYS_PER_PROBE;
+        let grids: [_; CASCADES] = std::array::from_fn(|level| {
+            let total = super::CASCADE_COUNTS[level];
+            let sweep = self.sweep[level];
+            let covered = total - sweep.pending;
+            let scheduled = self.levels[level] * rays;
+            serde_json::json!({
+                "cells":total, "scheduled_since_placement":covered,
+                "coverage":covered as f64 / total as f64,
+                "pending_cells":sweep.pending, "scrolled_cells":sweep.scrolled,
+                "oldest_before_update_frames":sweep.oldest,
+                "scheduled_rays":scheduled, "rays_per_cell":scheduled as f64 / total as f64
+            })
+        });
+        serde_json::json!({
+            "valid":true, "grids":grids,
+            "unassigned_rays":self.room.1 * rays as usize,
+            "scope":"CPU schedule only. Promotions clear scheduling dates. GPU hole repair owns the unassigned tail. Visibility and motion rejection can reduce usable coverage."
+        })
+    }
+
     pub(super) fn invalidate(&mut self) -> bool {
         let fresh = !self.restart;
         if fresh {
@@ -142,32 +177,37 @@ impl Clipmaps {
         reset.clear();
         updates.clear();
         self.levels = [0; CASCADES];
-        self.max_age = 0;
-        self.pending = 0;
-        self.scrolled = 0;
+        self.sweep.fill(Sweep::default());
         for queue in &mut self.buckets {
             queue.clear();
         }
         for (level, dims) in CASCADE_DIMS.iter().copied().enumerate() {
+            let sweep = &mut self.sweep[level];
             self.origins[level] = origin(eye, level);
+            // Wrap once per axis. At most one seam lies inside each grid.
+            let start: [u32; 3] =
+                std::array::from_fn(|a| toroidal_wrap(self.origins[level][a], dims[a]));
             for z in 0..dims[2] {
                 for y in 0..dims[1] {
                     for x in 0..dims[0] {
                         let coord = [x, y, z];
                         let world =
                             std::array::from_fn(|a| self.origins[level][a] + coord[a] as i32);
-                        let t = std::array::from_fn(|a| toroidal_wrap(world[a], dims[a]));
+                        let t = std::array::from_fn(|a| {
+                            let u = start[a] + coord[a];
+                            if u < dims[a] { u } else { u - dims[a] }
+                        });
                         let slot = probe_flat_index(level, t);
                         let entry = &mut self.slots[slot];
                         if self.restart || entry.world != world {
-                            self.scrolled += usize::from(!self.restart);
+                            sweep.scrolled += usize::from(!self.restart);
                             reset.push(slot as u32);
                             *entry = Slot { world, traced: 0 };
                         }
                         if entry.traced == 0 {
-                            self.pending += 1;
+                            sweep.pending += 1;
                         } else {
-                            self.max_age = self.max_age.max(self.frames - entry.traced);
+                            sweep.oldest = sweep.oldest.max(self.frames - entry.traced);
                         }
                         let distance = (0..3)
                             .map(|a| (coord[a].abs_diff(dims[a] / 2)).pow(2))
@@ -202,12 +242,16 @@ impl Clipmaps {
             }
             for t in &bucket[..n] {
                 let slot = &mut self.slots[t.slot];
-                self.pending -= usize::from(slot.traced == 0);
+                let level = t.entry[0] as usize;
+                self.sweep[level].pending -= usize::from(slot.traced == 0);
                 slot.traced = self.frames;
-                self.levels[t.entry[0] as usize] += 1;
+                self.levels[level] += 1;
                 updates.push(t.entry);
             }
         }
+        self.scrolled = self.sweep.iter().map(|g| g.scrolled).sum();
+        self.pending = self.sweep.iter().map(|g| g.pending).sum();
+        self.max_age = self.sweep.iter().map(|g| g.oldest).max().unwrap_or(0);
         // The room for revoked probes (`radiance_holes.rs`): the next in turn, not counted as
         // traced, so those the kernel writes over lose nothing.
         let want = updates.len() + spare;
@@ -317,6 +361,83 @@ mod tests {
         all.dedup();
         assert_eq!(all.len(), 1024, "no probe twice");
     }
+    #[test]
+    fn lumen_radiance_cache_cascade_coverage_follows_motion_and_recovery() {
+        use super::super::{CASCADE_COUNTS, CASCADE_OFFSETS, MAX_ACTIVE_PROBES, MAX_RAYS_PER_PROBE};
+        let mut grid = Clipmaps::default();
+        let (mut reset, mut work) = (vec![], vec![]);
+        assert_eq!(grid.schedule_report()["valid"], false);
+        grid.step(Vec3::ZERO, TOTAL_PROBES, &mut reset, &mut work);
+        // Walk all three grids in both directions, then teleport far enough to
+        // invalidate every slot. Stop there until every level has recovered.
+        let poses = (1..=12).chain((-12..=0).rev()).chain(
+            std::iter::repeat_n(128, TOTAL_PROBES.div_ceil(MAX_ACTIVE_PROBES))
+        );
+        for step in poses {
+            let eye = Vec3::new(1.0, -0.5, -1.0) * (step as f32 * spacing(0));
+            let before = grid.slots.clone();
+            if step == -5 {
+                grid.holes.changed();
+            }
+            grid.step(eye, MAX_ACTIVE_PROBES, &mut reset, &mut work);
+            // Return two empty hole counts, as the GPU does after repair.
+            if grid.room.1 > 0 {
+                grid.holes.counted(grid.room.0, 0, grid.room.1 as u32);
+            }
+            let report = grid.schedule_report();
+            let mut distinct = work.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            assert_eq!(distinct.len(), MAX_ACTIVE_PROBES);
+            let mut remaining = 0;
+            let mut scheduled = 0;
+            let mut moved = 0;
+            for level in 0..CASCADES {
+                let mut traced = 0usize;
+                let mut scrolled = 0usize;
+                let mut age = 0;
+                let start = CASCADE_OFFSETS[level] as usize;
+                let end = start + CASCADE_COUNTS[level];
+                for index in start..end {
+                    let slot = grid.slots[index];
+                    let t = std::array::from_fn(|a| {
+                        toroidal_wrap(slot.world[a], CASCADE_DIMS[level][a])
+                    });
+                    assert_eq!(index, probe_flat_index(level, t));
+                    if before[index].world != slot.world {
+                        scrolled += 1;
+                        assert!(slot.traced == 0 || slot.traced == grid.frames);
+                    } else if before[index].traced != 0 {
+                        age = age.max(grid.frames - before[index].traced);
+                        assert!(slot.traced >= before[index].traced);
+                    }
+                    traced += usize::from(slot.traced != 0);
+                }
+                let updates = work[..work.len() - grid.room.1].iter()
+                    .filter(|t| t[0] as usize == level).count();
+                let cells = end - start;
+                let stats = &report["grids"][level];
+                assert_eq!(stats["coverage"], traced as f64 / cells as f64);
+                assert_eq!(stats["pending_cells"], cells - traced);
+                assert_eq!(stats["scrolled_cells"], scrolled);
+                assert_eq!(stats["oldest_before_update_frames"], age);
+                assert_eq!(stats["scheduled_rays"], updates * MAX_RAYS_PER_PROBE as usize);
+                scheduled += stats["scheduled_rays"].as_u64().unwrap();
+                remaining += cells - traced;
+                moved += scrolled;
+            }
+            assert_eq!(remaining, grid.pending);
+            assert_eq!(moved, reset.len());
+            assert_eq!(
+                scheduled + report["unassigned_rays"].as_u64().unwrap(),
+                MAX_ACTIVE_PROBES as u64 * MAX_RAYS_PER_PROBE as u64
+            );
+        }
+        assert_eq!(grid.pending, 0);
+        grid.invalidate();
+        assert_eq!(grid.schedule_report()["valid"], false);
+    }
+
     #[test]
     fn lumen_radiance_cache_priority_selects_untraced_then_older_and_finer() {
         assert_eq!(priority(8, 0, 2), 0);

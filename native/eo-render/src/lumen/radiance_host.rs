@@ -71,6 +71,7 @@ impl RadianceCache {
         };
         serde_json::json!({"active":true,"frames":native.frames,"resets":native.resets,
             "pending_cells":native.pending,"last_updates":native.levels,
+            "cascade_schedule":native.schedule_report(),
             "motion_refresh":state.motion.enabled,"refresh_cells":state.motion.cells,
             "pending_cells_scope":"Unscheduled cells since placement or reset. GPU visibility and motion rejection are counted separately.",
             "history":native.source.report(),
