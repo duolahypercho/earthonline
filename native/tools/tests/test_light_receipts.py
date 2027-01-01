@@ -584,5 +584,115 @@ class ClipReceipts(unittest.TestCase):
         self.assertIsNone(result["clips"]["road"]["totals"])
 
 
+
+def di_motion_fixture(folder, history):
+    clip_fixture(folder)
+    flags = ["--light-samples", "--scene-light-capture", "--restir-di", "--lamp-pick-fresh",
+             "--lamp-shadow-history" if history else "--no-lamp-shadow-history"]
+    replace(folder / "inputs.json", lambda r: r["args"].extend(flags))
+    clip = json.loads((folder / "road.json").read_text())
+    clip["command_line"].extend(flags)
+    # Adjacent draws with true on/off support transitions. Use all
+    # existing clip validators, including camera easing and actual PNGs.
+    plan = folder / "capture/clip.json"
+    spec = json.loads(plan.read_text())[0]
+    spec.update(fps=60, seconds=0.1)
+    spec.pop("hour_end")
+    save(plan, [spec])
+    replace(folder / "inputs.json", lambda r: r["camera"].update(sha256=check.digest(plan.read_bytes())))
+    clip["sequence"].update(seconds=0.1, written_frames=7, written_fps=60)
+    rows = []
+    for i in range(7):
+        name = "road/%04d.png" % i
+        if i > 2:
+            (folder / name).write_bytes((folder / "road/0000.png").read_bytes())
+        camera = check.clip_camera(spec["keys"], i/60)
+        lamp = [0., 4., float(i >= 5), 10., 1., 0., 0., 6., 0., -1., 0., 0.2, 0.8, 0., 0., 0.]
+        words = list(struct.unpack("<16I", struct.pack("<16f", *lamp)))
+        source = dict(raw=0, words=words, matches_previous=i not in (0, 5))
+        route = dict(path="split_direct", active=True, fallback_reason=None, fresh_pick=True, ordered=True,
+                     shadow_history=history, shadow_history_input=history and i > 0, top_shadows=False,
+                     active_size=[1,1], allocation_size=[1,1], source_list="sky_frame",
+                     dispatch=9+i, final_visibility=True)
+        supported = i != 2
+        free = [int(supported), 0, 0]
+        shaded = [int(supported and i != 3), 0, 0]
+        tap = dict(cell=[0,0], surface=[0,1,0,4], ranks=[0] if supported else [],
+                   free=free, raw=shaded+[1], resolved=shaded+[1])
+        if history:
+            carry = int(i in (1, 4, 6))
+            tap.update(raw=free+[shaded[0]], carried=[carry, carry, carry, int(supported)],
+                       kept=[shaded[0], shaded[0], carry+int(supported), int(supported)])
+        witness = dict(state="measured", frame=i+33, dispatch=i+9, size=[1]*4, parity=i%2, history=history,
+                       history_input=route["shadow_history_input"], merged=False, top=False,
+                       attempted=1, capacity=1024, sources={"0":source} if supported else {}, taps=[tap]*4)
+        patches = [dict(rgba=tap["resolved"], pixel=[0,0]) for _ in check.UV]
+        samples = dict(frame=i+33, uv=check.UV, di_clip=witness,
+                       layers=dict(restir_diffuse=dict(size=[1,1], patches=patches)))
+        rows.append(dict(frame=i, file=name, t_s=i/60, sim_frame=i, eye=camera[:3], yaw_rad=camera[3],
+                         pitch_rad=camera[4], restir_receivers=route, light_samples=samples))
+    clip["frames"] = rows
+    save(folder / "road.json", clip)
+
+
+class MotionLighting(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.on, self.off = (Path(tmp.name) / name for name in ("on","off"))
+        di_motion_fixture(self.on, True)
+        di_motion_fixture(self.off, False)
+
+    def verify(self):
+        return check.verify_motion(self.on, self.off)
+
+    def test_fresh_sequence_distinguishes_occlusion_loss_replacement_and_history(self):
+        out = self.verify()
+        self.assertEqual(out["gaps"], [])
+        clip = out["clips"]["road"]
+        self.assertEqual(clip["counts"], dict(measured=28, supported=24, carried=12, mover_hits=0,
+                         zero_share=4, arrivals=4, losses=4, lead_changes=4, changed_inputs=0, matched=24, positive=20))
+        self.assertEqual(clip["resolved_vs_raw"]["peak_absolute"], 0)
+        self.assertEqual(clip["adjacent_error_change"]["count"], 16)
+        self.assertIn("no_history_off_reference",check.verify_motion(self.on)["gaps"])
+
+    def test_rejects_history_leaks_changed_sources_wrong_owner_or_stale_bank(self):
+        path = self.on / "road.json"
+        original = path.read_bytes()
+        for frame, change in [
+            (0, lambda d: d.update(frame=57)),
+            (1, lambda d: d.update(parity=0)),
+            (1, lambda d: d["sources"]["0"].update(raw=1)),
+            (5, lambda d: d["sources"]["0"].update(matches_previous=True)),
+            (1, lambda d: d["taps"][0].update(cell=[0,1])),
+            (1, lambda d: d["taps"][0].update(kept=[1,1,2,1.5])),
+            (1, lambda d: d["taps"][0].update(resolved=[0,0,0,1])),
+            (2, lambda d: d["taps"][0].update(kept=[0,0,1,1])),
+            (5, lambda d: d["taps"][0].update(carried=[0,0,1,1])),
+        ]:
+            path.write_bytes(original)
+            replace(path, lambda v:change(v["frames"][frame]["light_samples"]["di_clip"]))
+            with self.subTest(frame=frame, edit=change), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_missing_and_overflow_are_partial_and_reference_must_be_history_off(self):
+        def edit(r):
+            r["frames"][0]["light_samples"]["di_clip"] = dict(state="unavailable",frame=33,reason="subrect")
+            r["frames"][1]["light_samples"]["di_clip"]["attempted"] = 1025
+            source = r["frames"][4]["light_samples"]["di_clip"]["sources"]["0"]
+            source["words"][0] = 0x3f000000
+            source["matches_previous"] = False
+        replace(self.off / "road.json", edit)
+        out = self.verify()
+        self.assertEqual(out["state"],"partial")
+        self.assertEqual(set(out["gaps"]),{"source_overflow","unavailable_subrect","unmatched_inputs"})
+        self.assertEqual(out["clips"]["road"]["counts"]["matched"],16)
+        with self.assertRaisesRegex(ValueError,"history contrast"):
+            check.verify_motion(self.on,self.on)
+        replace(self.off / "inputs.json",lambda t: t["args"].append("--no-virtual-shadow-maps"))
+        with self.assertRaisesRegex(ValueError,"unmatched DI clip"):
+            self.verify()
+
+
 if __name__ == "__main__":
     unittest.main()

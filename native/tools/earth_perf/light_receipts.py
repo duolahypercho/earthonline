@@ -6,6 +6,8 @@ Use --atlas-check to inspect native editor images and optionally compare a
 matching local-shadows-off editor capture via --against.
 Use --clip-check for native keyed --play-look --clip reports and --against
 for the same camera sequence with virtual shadow maps explicitly disabled.
+Use --di-clip-check to compare fresh-pick shadow history against the corresponding
+history-off clip at the same shadow-map setting.
 The command reads the original reports without modifying them and emits JSON.
 """
 import argparse
@@ -922,6 +924,234 @@ def verify_clip(folder, against=None):
                       "Matching camera and clock do not establish visual quality.")
 
 
+
+def motion_sources(d, gaps):
+    n = d["attempted"]
+    require(count(n) and d["capacity"] == 1024, "invalid DI list limits")
+    if n > 1024:
+        gaps.add("source_overflow")
+    n = min(n, 1024)
+    ranks, seen, prior = {}, set(), None
+    for key, source in sorted(d["sources"].items(), key=lambda item: int(item[0])):
+        rank, raw, words = int(key), source["raw"], source["words"]
+        require(str(rank) == key and 0 <= rank < n and count(raw) and raw < n and raw not in seen
+                and len(words) == 16 and all(count(w) and w < 2**32 for w in words)
+                and type(source["matches_previous"]) is bool, "invalid sampled rank or slot")
+        order = (*words[:15], raw)
+        require(prior is None or prior < order, "rank order disagrees with sampled light records")
+        prior = order
+        seen.add(raw)
+        floats = struct.unpack("<16f", struct.pack("<16I", *words))
+        require(all(map(finite, floats[:13]+floats[14:])) and floats[3] > 0 and floats[7] > 0,
+                "unsupported sampled lamp")
+        # Atlas slots may change, but a floor cutoff is part of lamp identity.
+        ranks[rank] = (*words[:15], words[15] if floats[15] < -500 else 1)
+    return ranks
+
+
+def motion_hold(tag, ranks):
+    bits, = struct.unpack("<H", struct.pack("<e", tag))
+    hold = ((bits >> 10) & 31) - 15
+    require((bits & 1023) == ranks[0] and bool(bits & 32768) == (len(ranks) > 1)
+            and 0 <= hold <= 9, "shadow owner or mover hold disagrees with selected rank")
+    return hold
+
+
+def motion_tap(d, tap, sources, gaps):
+    ranks, free, raw, result = (tap[k] for k in ("ranks", "free", "raw", "resolved"))
+    require(xyz(free) and min(free) >= 0 and bool(ranks) == (max(free) > 0)
+            and len(ranks) <= (4 if d["top"] else 2) and len(set(ranks)) == len(ranks)
+            and all(count(k) and k in sources for k in ranks), "invalid DI support")
+    fields = ["surface", "raw", "resolved"] + (["carried", "kept"] if d["history"] else [])
+    require(all(len(tap[k]) == 4 and all(map(finite, tap[k])) for k in fields)
+            and min(raw[:3]+result[:3]) >= 0 and (not ranks or tap["surface"][3] >= 0),
+            "invalid DI texel")
+    def luma(v):
+        return sum(a*b for a, b in zip(LW, v))
+    sample = dict(surface=tap["surface"], cell=tap["cell"], lamps=[sources[r] for r in ranks],
+                  free=free, output=luma(result), supported=bool(ranks))
+    if not d["history"]:
+        require("kept" not in tap and "carried" not in tap and (ranks or not any(raw[:3])),
+                "history or unsupported raw light on reference")
+        return dict(sample, current=luma(raw))
+    carried, kept = tap["carried"], tap["kept"]
+    if not ranks:
+        require(not any(carried + kept + raw + result[:3]), "history or light without support")
+        return dict(sample, current=0, age=0, carry=0, moved=False)
+    if not any(raw[:3]):
+        require(not any(kept + result[:3]), "stale history under incident precision floor")
+        gaps.add("incident_underflow")
+        return dict(sample, current=0, age=0, carry=0, moved=False)
+    moved = raw[3] >= 1.5
+    share = raw[3] - (2 if moved else 0)
+    old = motion_hold(carried[3], ranks)
+    hold = motion_hold(kept[3], ranks)
+    cap = 64 if d["top"] else 16
+    require(0 <= share <= 1 and all(0 <= x <= 1 for x in carried[:2]+kept[:2])
+            and 0 <= carried[2] <= cap and 1 <= kept[2] <= cap
+            and hold in (max(0, old-1), 9) and (not moved or hold == 9)
+            and (not hold or kept[2] == 1), "invalid shadow history or mover lifetime")
+    if not d["history_input"] or not all(d["sources"][str(r)]["matches_previous"] for r in ranks):
+        require(not any(carried[:3]) and old == 0, "history crossed a cut or changed source")
+    if carried[2] == 0:
+        require(kept[2] == 1, "new support inherited age")
+    return dict(sample, current=luma(raw)*share, age=kept[2], carry=carried[2], moved=moved,
+                filtered_share=kept[0], current_share=share)
+
+
+def motion_frame(row, size, history, previous, step, gaps):
+    samples, route = row["light_samples"], row["restir_receivers"]
+    d = samples["di_clip"]
+    serial = samples["frame"]
+    require(count(serial) and d["frame"] == serial and samples["uv"] == UV, "wrong DI clip serial or UV")
+    if previous:
+        require(serial == previous["serial"] + step, "stale sampled frame")
+    if d["state"] == "unavailable":
+        require(d["reason"] and "taps" not in d, "unavailable clip contains DI data")
+        gaps.add("unavailable_"+d["reason"])
+        return dict(serial=serial, taps=[])
+    half = [max(1, k//2) for k in size]
+    require(d["state"] == "measured" and route["active"] is True and route["fallback_reason"] is None
+            and route["path"] == "split_direct" and route["ordered"] is True and route["fresh_pick"] is True
+            and route["final_visibility"] is True and d["history"] is route["shadow_history"] is history
+            and type(d["history_input"]) is bool and d["history_input"] is route["shadow_history_input"]
+            and (history or not d["history_input"]) and type(d["top"]) is bool and d["top"] is route["top_shadows"]
+            and type(d["merged"]) is bool and d["merged"] == (route["source_list"] == "merged_dynamic")
+            and route["active_size"] == route["allocation_size"] == size and d["size"] == half + size
+            and count(d["dispatch"]) and d["dispatch"] == route["dispatch"] and d["parity"] in (0, 1),
+            "DI clip route, size or dispatch mismatch")
+    if previous and previous["taps"]:
+        require(d["dispatch"] == (previous["dispatch"] + step) % 2**32
+                and d["parity"] == (previous["parity"] + step) % 2, "stale DI dispatch or bank")
+    sources = motion_sources(d, gaps)
+    if previous and step == 1 and previous["taps"]:
+        prior = previous["sources"]
+        for rank in sources.keys() & prior.keys():
+            if d["sources"][str(rank)]["matches_previous"]:
+                require(sources[rank] == prior[rank], "changed lamp marked as a valid predecessor")
+    layer = samples["layers"]["restir_diffuse"]
+    require(layer["size"] == half and len(layer["patches"]) == len(d["taps"]) == len(UV), "missing DI probes")
+    taps, used = [], set()
+    for point, tap, patch in zip(UV, d["taps"], layer["patches"]):
+        # The original layer addresses its own UV independently. Match it
+        # only if that rounds to the same cell as the compositor's floor.
+        xy = [min(p//2, k-1) for p, k in zip(address(point, size), half)]
+        require(tap["cell"] == xy and patch["pixel"] == address(point, half)
+                and (patch["pixel"] != xy or patch["rgba"] == tap["resolved"]), "wrong DI cell or stale result")
+        taps.append(motion_tap(d, tap, sources, gaps))
+        used.update(tap["ranks"])
+    require(used == set(sources), "unused rank evidence")
+    return dict(serial=serial, dispatch=d["dispatch"], parity=d["parity"], taps=taps, sources=sources)
+
+
+def motion_run(folder, spec, commit, vsm, history, gaps):
+    clip = json.loads((folder / (spec["name"]+".json")).read_bytes())
+    step = clip_sequence(spec, clip, commit, vsm)
+    require(flag(clip["command_line"], "lamp-shadow-history") is history, "wrong clip history switch")
+    if step != 1:
+        gaps.add("unsampled_draws")
+    frames, previous = [], None
+    for n, row in enumerate(clip["frames"]):
+        try:
+            frame = clip_frame(folder, spec, clip, row, n, n*step)
+            current = motion_frame(row, [clip["width"], clip["height"]], history, previous, step, gaps)
+            frames.append((frame, current))
+            previous = current
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            raise ValueError(f"{spec['name']} DI image {n}: {exc}") from exc
+    context = [clip.get(k) for k in ("width", "height", "weather", "day_of_year", "sky_state_input",
+                                     "world_time_s", "rail_time_s", "time_of_day")]
+    return frames, context
+
+
+def motion_metrics(rows, reference, gaps):
+    totals = dict(measured=0, supported=0, carried=0, mover_hits=0, zero_share=0, arrivals=0, losses=0,
+                  lead_changes=0, changed_inputs=0, matched=0, positive=0)
+    current, bilateral, delta, steps = [], [], [], []
+    previous = {}
+    for n, (frame, data) in enumerate(rows):
+        if reference:
+            other, control = reference[n]
+            require(all(frame[k] == other[k] for k in ("sim_frame", "file", "time_of_day", "camera", "lens")),
+                    f"unmatched DI camera or clock at {frame['file']}")
+        for i, tap in enumerate(data["taps"]):
+            totals["measured"] += 1
+            totals["supported"] += int(tap["supported"])
+            totals["carried"] += int(tap["carry"] > 0)
+            totals["mover_hits"] += int(tap["moved"])
+            totals["zero_share"] += int(tap.get("current_share") == 0)
+            totals["positive"] += int(tap["current"] > 0)
+            if n and rows[n-1][1]["taps"] and rows[n-1][0]["sim_frame"] + 1 == frame["sim_frame"]:
+                prior = rows[n-1][1]["taps"][i]
+                totals["arrivals"] += int(tap["supported"] and not prior["supported"])
+                totals["losses"] += int(prior["supported"] and not tap["supported"])
+                totals["lead_changes"] += int(bool(tap["lamps"] and prior["lamps"])
+                                               and tap["lamps"][0] != prior["lamps"][0])
+            if not reference or not control["taps"]:
+                continue
+            other_tap = control["taps"][i]
+            if not tap["supported"]:
+                totals["changed_inputs"] += int(other_tap["supported"])
+                continue
+            # Seed and exact sampled light records matter even at matched
+            # cameras. Streaming or a different traffic feed can alter them.
+            if data["dispatch"] != control["dispatch"] or any(
+                    tap[k] != other_tap[k] for k in ("surface", "free", "lamps", "cell")):
+                totals["changed_inputs"] += 1
+                continue
+            totals["matched"] += 1
+            current.append(tap["current"] - other_tap["current"])
+            bilateral.append(tap["output"] - other_tap["output"])
+            error = tap["output"] - other_tap["current"]
+            delta.append(error)
+            if i in previous and previous[i][0]+1 == frame["sim_frame"]:
+                steps.append(error - previous[i][1])
+            previous[i] = frame["sim_frame"], error
+    if not any(frame["camera"] != rows[0][0]["camera"] for frame, _ in rows):
+        gaps.add("no_camera_motion")
+    for key in ("positive", "carried", "matched", "arrivals", "losses", "lead_changes"):
+        if not totals[key]:
+            gaps.add("no_"+key)
+    if totals["changed_inputs"]:
+        gaps.add("unmatched_inputs")
+    if not steps:
+        gaps.add("no_matched_adjacent_support")
+    def stats(values):
+        if not values:
+            return None
+        return dict(count=len(values), mean_signed=sum(values)/len(values),
+                    mean_absolute=sum(map(abs, values))/len(values), peak_absolute=max(map(abs, values)))
+    return dict(counts=totals, current_vs_raw=stats(current), resolved_vs_raw=stats(delta),
+                resolved_vs_bilateral=stats(bilateral), adjacent_error_change=stats(steps))
+
+
+def verify_motion(folder, against=None):
+    def plan_for(path, history):
+        specs, vsm, (commit, args, settings) = clip_plan(Path(path))
+        require(flag(args, "lamp-shadow-history") is history and all(flag(args, k) is True for k in
+                ("restir-di", "lamp-pick-fresh", "light-samples", "scene-light-capture")),
+                "expected explicit sampled DI history contrast")
+        return specs, vsm, commit, [a for a in args if a not in ("--lamp-shadow-history", "--no-lamp-shadow-history")], settings
+    plan = plan_for(folder, True)
+    if against:
+        require(plan == plan_for(against, False), "unmatched DI clip release or settings")
+    specs, vsm, commit, _, _ = plan
+    clips, gaps = {}, set()
+    if not against:
+        gaps.add("no_history_off_reference")
+    for spec in specs:
+        rows, context = motion_run(Path(folder), spec, commit, vsm, True, gaps)
+        reference = None
+        if against:
+            reference, other = motion_run(Path(against), spec, commit, vsm, False, gaps)
+            require(context == other and len(rows) == len(reference), "unmatched DI environment")
+        clips[spec["name"]] = motion_metrics(rows, reference, gaps)
+    return dict(state="partial" if gaps else "observed", gaps=sorted(gaps), commit=commit, clips=clips,
+                scope="Sparse screen-space samples before material response. Units are linear DI irradiance Y. "
+                      "The off route provides fresh raw and bilateral references. Fixed UVs do not track objects. "
+                      "A changed selected payload is not proof of motion by a persistent lamp. No visual verdict.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
@@ -929,9 +1159,11 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--atlas-check", action="store_true", help="check local shadow maps from editor captures")
     mode.add_argument("--clip-check", action="store_true", help="check VSM intervals in native play-look clips")
+    mode.add_argument("--di-clip-check", action="store_true", help="check ranked lamps and fresh shadow history")
     args = parser.parse_args(argv)
     try:
-        check = verify_clip if args.clip_check else verify_atlas if args.atlas_check else verify
+        check = (verify_motion if args.di_clip_check else verify_clip if args.clip_check
+                 else verify_atlas if args.atlas_check else verify)
         print(json.dumps(check(args.report, args.against), indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError) as exc:
         parser.error(str(exc))
