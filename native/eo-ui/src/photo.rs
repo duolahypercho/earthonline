@@ -5,6 +5,7 @@
 //!
 //! While a panel is set the HUD is hidden (photo mode replaces the HUD).
 
+mod engine;
 use crate::draw::{Painter, Rect};
 use crate::icons;
 use crate::text::{Stack, TextStyle};
@@ -119,6 +120,7 @@ pub fn hit_test(panel: &PhotoPanel, vp: Viewport, pos: [f32; 2]) -> Option<Panel
     if !panel.visible || panel.alpha <= 0.0 {
         return None;
     }
+    if panel.nav && !panel.tabs.is_empty() { return engine::hit(panel, vp, pos); }
     let edge = (vp.h * 0.042).clamp(16.0, 36.0);
     let w = PANEL_W.px(vp, theme::REM_PX);
     let px0 = if panel.dock_left { edge } else { vp.w - edge - w };
@@ -275,6 +277,10 @@ fn reticle(p: &mut Painter, vp: Viewport, r: &Reticle) {
 }
 
 pub(crate) fn draw(p: &mut Painter, vp: Viewport, panel: &PhotoPanel) {
+    if panel.nav && !panel.tabs.is_empty() {
+        if panel.visible && panel.alpha > 0.0 { engine::draw(p, vp, panel); }
+        return;
+    }
     let pic = picture(vp, panel.frame_aspect, panel.frame_offset);
     let edge = (vp.h * 0.042).clamp(16.0, 36.0);
     let w = PANEL_W.px(vp, theme::REM_PX);
