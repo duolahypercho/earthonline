@@ -728,6 +728,112 @@ mod gameplay {
     }
 
     #[test]
+    fn nanite_gameplay_physical_pages_keep_mirrored_tangents_and_face_materials() {
+        use crate::cluster_geometry::{PAGE_INDICES, uv_lanes};
+
+        // One coincident surface, two vertex ranges with opposite UV0
+        // handedness. Multiple leaves per range require real fine reads.
+        let (mut vertices, indices, mut left) = super::super::tests::grid(64);
+        left.material = 17;
+        let mut right = left;
+        right.base_vertex = vertices.len() as i32;
+        right.material = 29;
+        vertices.extend_from_within(1..);
+        for (i, v) in vertices.iter_mut().enumerate().skip(1) {
+            let [x, y, _] = v.pos;
+            let u = if i < right.base_vertex as usize {
+                x
+            } else {
+                64. - x
+            };
+            v.normal = 0x007f_0000;
+            v.color = crate::authored::pack_uv0_f16([u, y]);
+        }
+        let objects = [left, right];
+        let path = dir("mirrored");
+        let load = |objects: &[crate::scene::GpuObject]| {
+            cook_camera_pages(
+                &vertices,
+                &indices,
+                objects,
+                &[0, 1],
+                Some(&path),
+                &[0, 1],
+                true,
+            )
+            .unwrap()
+        };
+        for hit in [false, true] {
+            let mesh = load(&objects);
+            assert_eq!(mesh.cache_hit, hit);
+            assert!(mesh.page_report.applied && mesh.page_report.nanite_lod);
+            assert!(mesh.pages.len() > 1 && mesh.pages.iter().all(Vec::is_empty));
+            let cache = mesh.runtime.unwrap();
+            let mut reader = cache.reader.into_inner().unwrap();
+            let before = reader.configure(1, 1);
+            assert!(before.active && before.strip_pages > 0);
+            assert_eq!((before.queue_limit, before.frame_bytes_read), (1, 0));
+            let mut pages = mesh.pages;
+            for (id, page) in pages.iter_mut().enumerate().rev() {
+                reader.begin();
+                assert!(!reader.available(id as u32));
+                receive(&mut reader);
+                *page = reader.take(id as u32).unwrap();
+                assert!(!page.is_empty() && page.len() <= PAGE_INDICES);
+            }
+            assert_eq!(reader.stats.failures, 0);
+            assert_eq!(reader.stats.completed as usize, pages.len());
+            assert_eq!(reader.stats.frame_bytes_read, before.stored_page_bytes);
+            assert_eq!(reader.stats.verified_bytes, cache.encoded_page_bytes);
+
+            // Follow the actual GPU addresses, including exact children
+            // packed on the preceding physical page of a split group.
+            let mut streamed = [false; 2];
+            let mut faces = std::collections::BTreeSet::new();
+            for c in mesh.clusters.iter().filter(|c| c.children == 0) {
+                let object = objects[c.object_id as usize];
+                let (words, first, count) = if c.page != MISSING {
+                    streamed[c.object_id as usize] = true;
+                    (&pages[c.page as usize], c.fine_first, c.fine_count)
+                } else if c.parent != 0 {
+                    let parent = mesh.clusters[c.parent as usize - 1];
+                    let previous = (c.coarse_first >> 30) & 1;
+                    let page = parent.page.checked_sub(previous).unwrap();
+                    (
+                        &pages[page as usize],
+                        c.coarse_first & !(1 << 30),
+                        c.coarse_count,
+                    )
+                } else {
+                    (&mesh.coarse_indices, c.coarse_first, c.coarse_count)
+                };
+                assert_eq!(count % 3, 0);
+                for &offset in &words[first as usize..][..count as usize / 3] {
+                    assert!(faces.insert((object.material, offset)));
+                    let tri = [0, 1, 2].map(|k| {
+                        let local = indices[(object.first_index + offset + k) as usize];
+                        vertices[local.checked_add_signed(object.base_vertex).unwrap() as usize]
+                    });
+                    let [a, b, c] = tri.map(|v| glam::Vec3::from(v.pos));
+                    let [u, v, w] = tri.map(|v| glam::Vec2::from(uv_lanes(v.color)));
+                    let det = (v - u).perp_dot(w - u);
+                    let tangent = ((b - a) * (w - u).y - (c - a) * (v - u).y) / det;
+                    let sign = if object.material == 17 { 1. } else { -1. };
+                    assert_eq!((det.signum(), tangent.x, tangent.y), (sign, sign, 0.));
+                }
+            }
+            assert_eq!(streamed, [true, true]);
+            assert_eq!(faces.len(), 2 * left.index_count as usize / 3);
+            for offset in (0..left.index_count).step_by(3) {
+                assert!(faces.contains(&(17, offset)) && faces.contains(&(29, offset)));
+            }
+        }
+        right.material += 1;
+        assert!(!load(&[left, right]).cache_hit);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn nanite_gameplay_directory_preserves_the_cut_without_startup_payloads() {
         let (v, ix, o) = super::super::tests::grid(64);
         let path = dir("camera");
