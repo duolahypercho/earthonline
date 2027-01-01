@@ -810,6 +810,7 @@
      "lumen-hit-cache": false,
      "lumen-isolated-gather": false,
      "lumen-list-once": false,
+     "lumen-lite": false,
      "lumen-motion-refresh": false,
      "lumen-probe-cull": false,
      "lumen-probe-share": false,
@@ -818,6 +819,7 @@
      "lumen-radiosity": false,
      "lumen-reflection-hemisphere": false,
      "lumen-reflections": false,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": false,
      "lumen-screen-trace": false,
      "lumen-surface-cache": false,
@@ -2774,6 +2776,7 @@
      "lumen-hit-cache": false,
      "lumen-isolated-gather": true,
      "lumen-list-once": true,
+     "lumen-lite": false,
      "lumen-motion-refresh": true,
      "lumen-probe-cull": true,
      "lumen-probe-share": true,
@@ -2782,6 +2785,7 @@
      "lumen-radiosity": true,
      "lumen-reflection-hemisphere": true,
      "lumen-reflections": true,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": true,
      "lumen-screen-trace": true,
      "lumen-surface-cache": true,
@@ -4514,6 +4518,7 @@
      "lumen-hit-cache": false,
      "lumen-isolated-gather": false,
      "lumen-list-once": false,
+     "lumen-lite": false,
      "lumen-motion-refresh": false,
      "lumen-probe-cull": false,
      "lumen-probe-share": false,
@@ -4522,6 +4527,7 @@
      "lumen-radiosity": false,
      "lumen-reflection-hemisphere": false,
      "lumen-reflections": false,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": false,
      "lumen-screen-trace": false,
      "lumen-surface-cache": false,
@@ -6513,6 +6519,7 @@
      "lumen-hit-cache": false,
      "lumen-isolated-gather": true,
      "lumen-list-once": true,
+     "lumen-lite": false,
      "lumen-motion-refresh": true,
      "lumen-probe-cull": true,
      "lumen-probe-share": true,
@@ -6521,6 +6528,7 @@
      "lumen-radiosity": true,
      "lumen-reflection-hemisphere": true,
      "lumen-reflections": true,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": true,
      "lumen-screen-trace": true,
      "lumen-surface-cache": true,
@@ -8572,6 +8580,7 @@
      "lumen-hit-cache": false,
      "lumen-isolated-gather": true,
      "lumen-list-once": true,
+     "lumen-lite": false,
      "lumen-motion-refresh": true,
      "lumen-probe-cull": true,
      "lumen-probe-share": true,
@@ -8580,6 +8589,7 @@
      "lumen-radiosity": true,
      "lumen-reflection-hemisphere": true,
      "lumen-reflections": true,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": true,
      "lumen-screen-trace": true,
      "lumen-surface-cache": true,
@@ -10462,6 +10472,7 @@
      "lumen-hit-cache": false,
      "lumen-isolated-gather": false,
      "lumen-list-once": false,
+     "lumen-lite": false,
      "lumen-motion-refresh": false,
      "lumen-probe-cull": false,
      "lumen-probe-share": false,
@@ -10470,6 +10481,7 @@
      "lumen-radiosity": false,
      "lumen-reflection-hemisphere": false,
      "lumen-reflections": false,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": false,
      "lumen-screen-trace": false,
      "lumen-surface-cache": false,
@@ -12352,6 +12364,7 @@
      "lumen-hit-cache": false,
      "lumen-isolated-gather": false,
      "lumen-list-once": false,
+     "lumen-lite": false,
      "lumen-motion-refresh": false,
      "lumen-probe-cull": false,
      "lumen-probe-share": false,
@@ -12360,6 +12373,7 @@
      "lumen-radiosity": false,
      "lumen-reflection-hemisphere": false,
      "lumen-reflections": false,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": false,
      "lumen-screen-trace": false,
      "lumen-surface-cache": false,
@@ -14409,6 +14423,7 @@
      "lumen-hit-cache": false,
      "lumen-isolated-gather": true,
      "lumen-list-once": true,
+     "lumen-lite": false,
      "lumen-motion-refresh": true,
      "lumen-probe-cull": true,
      "lumen-probe-share": true,
@@ -14417,6 +14432,7 @@
      "lumen-radiosity": true,
      "lumen-reflection-hemisphere": true,
      "lumen-reflections": true,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": true,
      "lumen-screen-trace": true,
      "lumen-surface-cache": true,
@@ -16471,6 +16487,7 @@
      "lumen-hit-cache": false,
      "lumen-isolated-gather": true,
      "lumen-list-once": true,
+     "lumen-lite": false,
      "lumen-motion-refresh": true,
      "lumen-probe-cull": true,
      "lumen-probe-share": true,
@@ -16479,6 +16496,7 @@
      "lumen-radiosity": true,
      "lumen-reflection-hemisphere": true,
      "lumen-reflections": true,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": true,
      "lumen-screen-trace": true,
      "lumen-surface-cache": true,
@@ -18251,6 +18269,7 @@
      "lumen-hit-cache": false,
      "lumen-isolated-gather": false,
      "lumen-list-once": false,
+     "lumen-lite": false,
      "lumen-motion-refresh": false,
      "lumen-probe-cull": false,
      "lumen-probe-share": false,
@@ -18259,6 +18278,7 @@
      "lumen-radiosity": false,
      "lumen-reflection-hemisphere": false,
      "lumen-reflections": false,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": false,
      "lumen-screen-trace": false,
      "lumen-surface-cache": false,
@@ -20461,6 +20481,7 @@
      "lumen-hit-cache": true,
      "lumen-isolated-gather": true,
      "lumen-list-once": true,
+     "lumen-lite": false,
      "lumen-motion-refresh": true,
      "lumen-probe-cull": true,
      "lumen-probe-share": true,
@@ -20469,6 +20490,7 @@
      "lumen-radiosity": true,
      "lumen-reflection-hemisphere": true,
      "lumen-reflections": true,
+     "lumen-restir-gather": false,
      "lumen-screen-probes": true,
      "lumen-screen-trace": true,
      "lumen-surface-cache": true,
@@ -23459,11 +23481,11 @@
   }
  },
  "counts": {
-  "features": 1897,
-  "names": 3330,
+  "features": 1899,
+  "names": 3334,
   "kill_only": 306,
   "opt_in_only": 158,
-  "both_forms": 1433,
+  "both_forms": 1435,
   "play_look_on": 288,
   "refused": 0,
   "other_program": 25,
@@ -23480,7 +23502,7 @@
   "EN": 6,
   "GA": 517,
   "LF": 19,
-  "LI": 295,
+  "LI": 297,
   "ON": 9,
   "PF": 66,
   "PH": 5,
@@ -26041,6 +26063,7 @@
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/lumen_adapter.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/play.rs",
@@ -53786,6 +53809,7 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-app/src/flags/lumen.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
@@ -55368,6 +55392,42 @@
    "status": []
   },
   {
+   "feature": "lumen-lite",
+   "on": "--lumen-lite",
+   "off": "--no-lumen-lite",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/lumen/final_gather.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2027-01-01",
+   "added_commit": "38c93a7f",
+   "parser": {
+    "--lumen-lite": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-lumen-lite": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "lumen-motion-refresh",
    "on": "--lumen-motion-refresh",
    "off": "--no-lumen-motion-refresh",
@@ -55488,6 +55548,7 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-app/src/flags/lumen.rs",
     "native/eo-render/src/lumen/mod.rs"
    ],
    "read": true,
@@ -55526,6 +55587,7 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-app/src/flags/lumen.rs",
     "native/eo-render/src/lumen/radiance_host.rs"
    ],
    "read": true,
@@ -55662,6 +55724,42 @@
    "status": []
   },
   {
+   "feature": "lumen-restir-gather",
+   "on": "--lumen-restir-gather",
+   "off": "--no-lumen-restir-gather",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/lumen/restir_gather.rs"
+   ],
+   "read": true,
+   "read_by": "module",
+   "play_look_default": null,
+   "added": "2027-01-01",
+   "added_commit": "a8ff0c99",
+   "parser": {
+    "--lumen-restir-gather": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-lumen-restir-gather": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "lumen-screen-probes",
    "on": "--lumen-screen-probes",
    "off": "--no-lumen-screen-probes",
@@ -55674,6 +55772,7 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-app/src/flags/lumen.rs",
     "native/eo-render/src/lumen/mod.rs"
    ],
    "read": true,
@@ -69901,6 +70000,7 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-app/src/flags/lumen.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/quality.rs"
    ],
@@ -74229,6 +74329,8 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-app/src/flags/lumen.rs",
+    "native/eo-app/src/lumen_adapter.rs",
     "native/eo-app/src/quality.rs",
     "native/eo-app/src/ui.rs",
     "native/eo-ui/src/settings.rs"
