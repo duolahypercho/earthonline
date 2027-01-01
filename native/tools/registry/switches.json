@@ -33203,7 +33203,9 @@
     "native/eo-app/src/bench/shots.rs",
     "native/eo-app/src/main.rs",
     "native/eo-data/src/drive_next.rs",
-    "native/eo-render/src/agents.rs"
+    "native/eo-render/src/agents.rs",
+    "native/eo-render/src/restir_di/evidence/motion.rs",
+    "native/eo-render/src/rt_scene/lumen_evidence.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -33781,6 +33783,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/cluster_scene.rs",
     "native/eo-app/src/main.rs",
     "native/eo-app/src/models.rs",
     "native/eo-app/src/net.rs",
@@ -68152,6 +68155,7 @@
     "native/eo-render/src/cine_post.rs",
     "native/eo-render/src/look.rs",
     "native/eo-render/src/props_lib2.rs",
+    "native/eo-render/src/rt_scene/lumen_evidence.rs",
     "native/eo-render/src/structures.rs"
    ],
    "read": true,
@@ -75615,6 +75619,7 @@
    "files": [
     "native/eo-app/src/main.rs",
     "native/eo-app/src/play.rs",
+    "native/eo-render/src/rt_scene/lumen_evidence.rs",
     "native/eo-render/src/scene_light.rs"
    ],
    "read": true,
