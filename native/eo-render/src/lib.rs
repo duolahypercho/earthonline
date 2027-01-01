@@ -5504,7 +5504,7 @@ impl Renderer {
             self.far_shadow.encode(enc, self, lts); // the far sun shadow map (lighting)
         }
         if city_view {
-            self.ambient.encode(enc, &self.look, lts);
+            self.ambient.encode_frame(enc, &self.look, lts, origin.map(|frame| (&self.queue, frame)));
         } else {
             lighting::empty_span(enc, lts, lighting::Q_AMBIENT_UPLOAD, "city ambient (regional view)");
         }

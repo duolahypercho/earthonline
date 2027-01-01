@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use wgpu::util::DeviceExt;
 
+#[path = "ambient/vehicle_evidence.rs"]
+mod evidence;
 #[path = "ambient/vehicle_grid.rs"]
 mod grid;
 
@@ -150,6 +152,7 @@ impl Vehicles {
                 &self.bodies,
                 &r.plane,
                 agents.opening_bones(),
+                crate::rt_scene::lumen_evidence::enabled(),
             )
         });
         pass.position(q, start, [r.map.min[0] as f32, r.map.min[1] as f32]);
@@ -157,12 +160,37 @@ impl Vehicles {
         Some(tag)
     }
 
-    pub(super) fn encode(&self, enc: &mut wgpu::CommandEncoder, volume: &wgpu::Texture) -> bool {
+    pub(super) fn retire_survey(&self) {
+        if let Some(survey) = self.pass.get().and_then(|p| p.survey.as_ref()) {
+            survey.lock().unwrap().retire();
+        }
+    }
+
+    pub(super) fn coverage(&self) -> Option<serde_json::Value> {
+        self.pass.get()?.survey.as_ref()?.lock().unwrap().report()
+    }
+
+    pub(super) fn encode(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        volume: &wgpu::Texture,
+        draw: Option<(&wgpu::Queue, crate::cluster_draw::PresentedFrame)>,
+    ) -> bool {
         let count = self.pending.swap(0, Ordering::Relaxed);
         if count == 0 {
+            self.retire_survey();
             return false;
         }
-        self.pass.get().unwrap().encode(enc, volume, count);
+        let pass = self.pass.get().unwrap();
+        pass.encode(enc, volume, count);
+        if let Some(survey) = &pass.survey {
+            let mut survey = survey.lock().unwrap();
+            if let Some((queue, frame)) = draw {
+                survey.record(queue, enc, &pass.mask, frame, count);
+            } else {
+                survey.retire();
+            }
+        }
         true
     }
 }
@@ -174,6 +202,7 @@ struct Pass {
     mask: wgpu::Buffer,
     params: wgpu::Buffer,
     output: wgpu::BindGroup,
+    survey: Option<Box<std::sync::Mutex<evidence::Survey>>>,
 }
 
 impl Pass {
@@ -211,6 +240,7 @@ impl Pass {
         bodies: &wgpu::Buffer,
         plane: &wgpu::Texture,
         bones: &wgpu::Buffer,
+        observe: bool,
     ) -> Self {
         use wgpu::BufferUsages as B;
         let source = Self::source();
@@ -272,11 +302,15 @@ impl Pass {
             mask,
             params,
             output,
+            survey: observe.then(|| Box::new(std::sync::Mutex::new(evidence::Survey::new(d)))),
         }
     }
 
     fn position(&self, q: &wgpu::Queue, start: [f32; 2], plane_min: [f32; 2]) {
         q.write_buffer(&self.params, 0, bytemuck::cast_slice(&[start, plane_min]));
+        if let Some(survey) = &self.survey {
+            survey.lock().unwrap().position(start);
+        }
     }
 
     fn encode(&self, enc: &mut wgpu::CommandEncoder, volume: &wgpu::Texture, count: u32) {
@@ -650,9 +684,13 @@ mod tests {
         })
         .unwrap();
         let mut options = renderer.look.options;
-        options.lighting.rt_gi = true;
         options.lighting.ambient_volume = 1;
+        options.lighting.rt_gi = false;
         renderer.look.set_options(&ctx.device, options);
+        assert!(!requested(&ctx, &renderer.look));
+        options.lighting.rt_gi = true;
+        renderer.look.set_options(&ctx.device, options);
+        assert!(requested(&ctx, &renderer.look));
 
         let car = |height, radius| {
             let mut lib = crate::agents_swap_test::library(height);
@@ -751,7 +789,7 @@ mod tests {
         assert_eq!(vehicles.registered, 1);
         vehicles
             .pass
-            .get_or_init(|| Pass::new(d, &actors, &vehicles.bodies, &plane, &bones));
+            .get_or_init(|| Pass::new(d, &actors, &vehicles.bodies, &plane, &bones, true));
         assert_eq!(vehicles.mesh_models, 0);
         assert_eq!(vehicles.bytes(), MASK_BYTES + 16 + 64);
         let ambient = include_str!("ambient.wgsl");
@@ -822,6 +860,7 @@ fn sample_receivers() {
                 },
             ],
         });
+        let frame = std::cell::Cell::new(1u64 << 32);
         let sample_pose = |vehicles: &Vehicles,
                            x: f32,
                            yaw: f32,
@@ -833,7 +872,7 @@ fn sample_receivers() {
          -> [f32; 5] {
             let pass = vehicles
                 .pass
-                .get_or_init(|| Pass::new(d, &actors, &vehicles.bodies, &plane, &bones));
+                .get_or_init(|| Pass::new(d, &actors, &vehicles.bodies, &plane, &bones, true));
             let a = GpuAgent {
                 model,
                 pos: [x, 0., 0.5],
@@ -850,7 +889,16 @@ fn sample_receivers() {
             q.write_buffer(&saved, 0, bytemuck::bytes_of(&tag));
             let mut enc = d.create_command_encoder(&Default::default());
             vehicles.pending.store(n, Ordering::Relaxed);
-            assert_eq!(vehicles.encode(&mut enc, &volume), n > 0);
+            frame.set(frame.get() + 1);
+            let revision = frame.get() / 2;
+            let source = crate::cluster_draw::PresentedFrame {
+                frame: frame.get(),
+                revision: Some((0xabc, revision)),
+            };
+            assert_eq!(vehicles.encode(&mut enc, &volume, Some((q, source))), n > 0);
+            if frame.get() % 2 == 0 {
+                assert!(vehicles.coverage().is_none(), "old revision survived an edit");
+            }
             assert!(!vehicles.pending());
             {
                 let mut compute = enc.begin_compute_pass(&Default::default());
@@ -861,6 +909,18 @@ fn sample_receivers() {
             enc.copy_buffer_to_buffer(&saved, 0, &readback, 0, 20);
             q.submit([enc.finish()]);
             let out = bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
+            if n == 0 {
+                assert!(vehicles.coverage().is_none(), "stale mask after retirement");
+            } else {
+                let sample = vehicles.coverage().expect("resolved mask readback");
+                assert_eq!(sample["source_revision"], format!("abc-{revision}"));
+                assert_eq!(sample["source_frame"], frame.get());
+                assert_eq!(sample["age_frames"], 0);
+                assert_eq!(sample["agent_instances"], n);
+                assert_eq!(sample["window_xz_m"], serde_json::json!(origin));
+                let blocked = sample["blocked_sectors"].as_u64().unwrap();
+                assert_eq!(blocked > 0, model == 0 && x < 64., "{sample}");
+            }
             eprintln!("software vehicle x={x} yaw={yaw} n={n} model={model} sky={out:?}");
             out
         };
@@ -884,6 +944,7 @@ fn sample_receivers() {
         let open = Vehicles::new(d, &actors, &lib).unwrap();
         assert_eq!(open.mesh_models, 1);
         let through = sample(&open, 0.5, 0., 1, 0, Vec3::ZERO);
+        let single = open.coverage().unwrap();
         assert_eq!(through[0], 1., "the center sees through the glazed roof");
         assert!(
             through[3] > 0. && through[3] < 1.,
@@ -895,13 +956,18 @@ fn sample_receivers() {
             1.
         );
         assert_eq!(sample(&open, 0.5, 0., 2, 0, Vec3::ZERO), through);
+        let duplicate = open.coverage().unwrap();
+        assert_eq!(duplicate["resolved_sha256"], single["resolved_sha256"]);
+        assert_eq!(duplicate["blocked_sectors"], single["blocked_sectors"]);
         // A model ID must never index the appended surface rows.
         assert_eq!(sample(&open, 0.5, 0., 1, 2, Vec3::ZERO), [1.; 5]);
 
         let hinged = Vehicles::new(d, &actors, &moving_panels()).unwrap();
         let pose = |phase, clip| sample_pose(&hinged, 0.5, 0., 1, 0, Vec3::ZERO, phase, clip);
         assert_eq!(pose(0., 0), through);
+        let closed_mask = hinged.coverage().unwrap()["resolved_sha256"].clone();
         let swung = pose(1., 0);
+        assert_ne!(hinged.coverage().unwrap()["resolved_sha256"], closed_mask);
         assert_eq!(swung[3], 1., "the released opening still occludes");
         assert!(swung[1] < 1., "a ray passed through the moved thin panel");
         assert_eq!(
@@ -909,6 +975,7 @@ fn sample_receivers() {
             through,
             "closing must retire the swung occupancy"
         );
+        assert_eq!(hinged.coverage().unwrap()["resolved_sha256"], closed_mask);
         assert_eq!(pose(2., 0), through, "invalid phase uses the closed mesh");
         assert_eq!(hinged.bytes(), MASK_BYTES + 16 + 64 + 4 * 512 + 32);
 

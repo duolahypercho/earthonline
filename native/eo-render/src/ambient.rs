@@ -598,7 +598,10 @@ impl AmbientGpu {
     pub(crate) fn replace_vehicles(&mut self, feed: &VehicleFeed) {
         let old = self.vehicles.take();
         if old.is_none() && feed.0.is_none() { return; }
-        if let Some(v) = old { v.cancel(); }
+        if let Some(v) = old {
+            v.cancel();
+            v.retire_survey();
+        }
         self.register_vehicles(feed);
         if let Some(r) = self.res.get_mut() {
             let stats = &mut r.state.get_mut().unwrap().stats;
@@ -608,12 +611,12 @@ impl AmbientGpu {
     }
 
     /// The software path remains separate from the hardware GI pipeline.
-    /// This snapshot reports encoding, without a GPU readback or a claim
-    /// about the number of vehicle proxies that covered a receiver.
+    /// A diagnostic play session can additionally report the last completed
+    /// mask with its own source frame. Dispatch alone never implies coverage.
     pub fn software_status(&self, renderer: &crate::Renderer) -> serde_json::Value {
         let agents = renderer.agents.get().map(|set| set.sky_buffers());
         let feed = self.vehicles.get();
-        vehicles::Status {
+        let mut status = vehicles::Status {
             requested: renderer.look.options.lighting.rt_gi,
             hardware: renderer.gpu_device().features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
             regional: renderer.planet_scene().is_some(),
@@ -625,7 +628,11 @@ impl AmbientGpu {
             mesh_models: feed.map_or(0, |v| v.mesh_models),
             openings: feed.map(|v| v.openings).unwrap_or_default(),
             stats: self.stats(),
-        }.json()
+        }.json();
+        if status["active"] == true && let Some(mask) = feed.and_then(|v| v.coverage()) {
+            status["coverage"] = mask;
+        }
+        status
     }
 
     /// Whether `attach` made the volume (with `ambient_volume` on and a city).
@@ -1192,6 +1199,13 @@ impl AmbientGpu {
     /// two writes of `lighting::Q_AMBIENT_UPLOAD` (an empty span when nothing
     /// was written, or the feature is off).
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, ts: Ts<'_>) {
+        self.encode_frame(enc, look, ts, None);
+    }
+
+    pub(crate) fn encode_frame(
+        &self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, ts: Ts<'_>,
+        draw: Option<(&wgpu::Queue, crate::cluster_draw::PresentedFrame)>,
+    ) {
         let list = match self.res.get() {
             Some(r) if look.options.lighting.ambient_volume > 0 => {
                 let mut c = r.copies.lock().unwrap();
@@ -1213,7 +1227,7 @@ impl AmbientGpu {
             });
         }
         Self::record(r, enc, &list);
-        if let Some(v) = vehicles && v.encode(enc, &r.volume) {
+        if let Some(v) = vehicles && v.encode(enc, &r.volume, draw) {
             let mut state = r.state.lock().unwrap();
             state.stats.vehicle_frames += 1;
             state.stats.vehicle_active = true;
