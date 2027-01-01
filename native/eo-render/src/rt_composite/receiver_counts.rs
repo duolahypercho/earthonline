@@ -257,7 +257,11 @@ mod tests {
         let begin = src.find("fn rc_multi_bounce(").unwrap();
         let end = src[begin..].find("// sf:INTERIOR_PBR+").unwrap() + begin;
         let sample = &src[begin..end];
-        let di = &src[src.find("var sample_di =").unwrap()..];
+        // Take the entire fragment block, including the excluded glass count.
+        let section = src[..src.find("var sample_di =").unwrap()]
+            .rfind("// sf:RESTIR_DI+")
+            .unwrap();
+        let di = &src[section..];
         let di = &di[..di.find("// sf:end").unwrap()];
         let solar = |name: &str| src.lines().find(|l| l.contains(name)).unwrap();
         let pack = |props| {
@@ -270,7 +274,10 @@ mod tests {
 struct View {{ restir: vec4f, size: vec4f }}
 struct Out {{ n: vec4f, k: vec4f }}
 var<private> rc_view: View;
-var<private> key: vec4f;
+var<private> captured_k: vec2u;
+fn read_key() -> vec4f {{
+    return vec4f(unpack2x16float(captured_k.x), unpack2x16float(captured_k.y));
+}}
 var<private> test: u32;
 const RC_GLASS_ALPHA = 0.85;
 fn response(p: vec2i, level: i32) -> vec4f {{
@@ -295,8 +302,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         var out: Out;
         out.n = gn;
         if (i == 1u || i == 5u) {{ {props} }} else {{ {cars} }}
-        key = out.k;
-        let gk = key;
+        // Emulate the signed RGBA16F store and point load that both consumers share.
+        captured_k = vec2u(pack2x16float(out.k.xy), pack2x16float(out.k.zw));
+        let gk = read_key();
         {clamp}
         {unshaded}
         var add = sun_unshad * vis_csm;
@@ -321,7 +329,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
             kernel = instrument(kernel);
         }
         let kernel = kernel
-            .replace("textureLoad(rc_gb_k, p, 0)", "key")
+            .replace("textureLoad(rc_gb_k, p, 0)", "read_key()")
             .replace("textureLoad(rc_gb_b, ", "response(");
         let mut words = [0u32; BYTES as usize / 4];
         words[0] = 2;
@@ -336,6 +344,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
 
     #[test]
     fn receiver_counts_gpu_keeps_colour_and_recovers_actual_classes() {
+        use crate::rt_composite::{GSlot, gbuffer_layout_full};
+        let layout = gbuffer_layout_full(true, true, true, false, false);
+        assert!(layout.contains(&(GSlot::K, wgpu::TextureFormat::Rgba16Float)));
         let base = run(false);
         let marked = run(true);
         for (i, (a, b)) in base.iter().zip(&marked).enumerate() {
