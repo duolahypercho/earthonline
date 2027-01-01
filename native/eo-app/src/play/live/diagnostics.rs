@@ -135,6 +135,25 @@ fn features(v: &Value) -> Vec<PhotoRow> {
             )),
         );
     }
+    let terrain = &passes["terrain_visibility"];
+    if terrain.is_object() {
+        let mut row = state(
+            "Terrain sky visibility",
+            &terrain["active"],
+            &terrain["fallback_reason"],
+        );
+        if terrain["active"] == true {
+            let reason = row.note.take().unwrap_or_else(|| "resident".into());
+            row = row.note(&format!(
+                "{reason} · {} / {} tiles · {} cuts · {} from cache",
+                terrain["tiles"],
+                terrain["capacity"],
+                terrain["terrain_cuts"],
+                terrain["tiles_from_cache"]
+            ));
+        }
+        out.push(row);
+    }
     let software = &passes["software_vehicles"];
     if software.is_object() {
         let mut row = state(
