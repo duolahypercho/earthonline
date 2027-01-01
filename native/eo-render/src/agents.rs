@@ -3684,8 +3684,8 @@ impl AgentsGpu {
         let shadow_atlas_layout = (sf.virtual_shadow_maps && !lib.atlases.is_empty() && atlas_side).then(|| {
             d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("agent-shadow-atlas-layout"),
-                entries: &[entry(0, fs, sbuf(true)), tex(1),
-                    entry(2, fs, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering))],
+                entries: &[entry(0, wgpu::ShaderStages::FRAGMENT, sbuf(true)), tex(1),
+                    entry(2, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering))],
             })
         });
         let shadow_atlas = shadow_atlas_layout.as_ref().map(|layout| {
