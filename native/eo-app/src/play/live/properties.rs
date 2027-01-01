@@ -1,6 +1,7 @@
 //! Scoped controls are projections of the live registry. Selecting another
 //! target never writes a value. Mutations go through Scene::apply and undo.
 use super::*;
+use eo_assets::material_live::LiveRecords;
 use eo_ui::photo::PhotoRow;
 use std::collections::BTreeSet;
 
@@ -14,11 +15,10 @@ struct Interior {
 }
 
 impl Interior {
-    fn value(&self, name: &str) -> Result<Value> {
-        let s = crate::scoped_settings::store()?;
+    fn value(&self, s: &LiveRecords, name: &str) -> Result<Value> {
         let ids = self.ids.iter().map(String::as_str).collect::<Vec<_>>();
         let got =
-            crate::house_settings::resolved(&s, name, &self.building, &ids, self.asset.as_deref())
+            crate::house_settings::resolved(s, name, &self.building, &ids, self.asset.as_deref())
                 .context("Interior property unavailable")?;
         let mut current = json!(got.value);
         if current.is_null() {
@@ -261,7 +261,7 @@ impl Properties {
             .context("No matching property for this scope")
     }
 
-    fn read(&self) -> Result<Value> {
+    fn read(&self, scene: &Scene, s: &LiveRecords) -> Result<Value> {
         self.descriptor()?;
         ensure!(
             self.scopes
@@ -269,18 +269,23 @@ impl Properties {
                 .is_some_and(|v| v.contains(&self.record)),
             "Target removed. Select another record."
         );
-        if let Some(target) = self.interiors.get(&self.record) {
-            return target.value(&self.name);
-        }
-        settings::page(
-            &format!("{}{}@{}", settings::READ, self.name, self.record),
-            0,
-        )
+        let mut value = if let Some(target) = self.interiors.get(&self.record) {
+            target.value(s, &self.name)?
+        } else {
+            settings::read(s, &self.name, &self.record, Some(scene))?
+        };
+        value["overridden"] = json!(
+            s.layer()
+                .at
+                .get(&self.record)
+                .is_some_and(|edits| edits.values.contains_key(&self.name))
+        );
+        Ok(value)
     }
 
-    fn inspect(&mut self) {
+    fn inspect(&mut self, scene: &Scene, s: &LiveRecords) {
         self.current = Value::Null;
-        self.error = match self.read() {
+        self.error = match self.read(scene, s) {
             Ok(v) => {
                 self.current = v;
                 None
@@ -357,12 +362,29 @@ impl Properties {
             self.record = "object/car/player".into();
             self.name = self.names().into_iter().next().unwrap_or_default();
         }
-        self.inspect();
+        match crate::scoped_settings::store() {
+            Ok(s) => self.inspect(scene, &s),
+            Err(e) => {
+                self.current = Value::Null;
+                self.error = Some(e.to_string());
+            }
+        }
     }
 
     pub(super) fn edit(
         &mut self,
         scene: &Scene,
+        field: &str,
+        delta: i32,
+    ) -> Result<Option<(String, Value)>> {
+        let s = crate::scoped_settings::store()?;
+        self.edit_under(scene, &s, field, delta)
+    }
+
+    fn edit_under(
+        &mut self,
+        scene: &Scene,
+        s: &LiveRecords,
         field: &str,
         delta: i32,
     ) -> Result<Option<(String, Value)>> {
@@ -413,7 +435,7 @@ impl Properties {
                         "Plant changed. Select the new target first."
                     );
                 }
-                let current = self.read()?;
+                let current = self.read(scene, s)?;
                 ensure!(
                     self.current == current,
                     "Value changed. Inspect the new value first."
@@ -432,19 +454,24 @@ impl Properties {
                     );
                     Value::Null
                 } else {
+                    if let Some(reason) = current["locked"].as_str() {
+                        bail!("{reason}");
+                    }
                     step(d, &current["value"], delta, self.component)?
                 };
                 return Ok(Some((key, json!({(self.name.clone()):next}))));
             }
             _ => bail!("Unknown property action"),
         }
-        self.inspect();
+        self.inspect(scene, s);
         Ok(None)
     }
 
     pub(super) fn rows(&self) -> Vec<PhotoRow> {
         let d = self.descriptor().unwrap_or(&Value::Null);
-        let status = if d["apply"] == "restart" {
+        let status = if self.current["locked"].is_string() {
+            "Locked"
+        } else if d["apply"] == "restart" {
             "Restart required"
         } else if d["read_in_this_run"] != true {
             "Inactive"
@@ -467,7 +494,10 @@ impl Properties {
         let source = self.current["from"].as_str().unwrap_or("unknown");
         let info = format!(
             "{status} · from {source}{range} · {}",
-            self.current["note"].as_str().unwrap_or_default()
+            self.current["locked"]
+                .as_str()
+                .or_else(|| self.current["note"].as_str())
+                .unwrap_or_default()
         );
         let detail = self.error.as_deref().unwrap_or(&info);
         vec![
@@ -495,7 +525,16 @@ impl Properties {
                 None,
             )
             .note(detail),
-            PhotoRow::new("Inherit", format!("From {source}"), None).note(
+            PhotoRow::new(
+                "Inherit",
+                match self.current["overridden"].as_bool() {
+                    Some(true) => "Clear override".into(),
+                    Some(false) => "Already inherited".into(),
+                    None => "Unavailable".into(),
+                },
+                None,
+            )
+            .note(
                 "Clear only this property at the selected scope. Backspace undoes your last edit.",
             ),
         ]
@@ -590,4 +629,169 @@ fn engine_dock_channel_edits_preserve_the_other_components() {
         step(&d, &json!([0.0, 0.5, 1.0]), 1, 1).unwrap(),
         json!([0.0, 0.51, 1.0])
     );
+}
+
+#[test]
+fn engine_dock_inherited_plant_value_matches_placement_and_clear() -> Result<()> {
+    use eo_render::veg_family::catalog::{
+        PlantModel, SoilShape,
+        plant_settings::{PLACED_MOVES, PLACED_SCALE},
+    };
+    let mut scene = Scene::new("plants".into());
+    let tree = PlantModel {
+        asset: "plant/fern".into(),
+        label: "Fern".into(),
+        model: eo_render::props_lib2::TREE_BASE,
+        unit: [1.; 3],
+        height_m: 1.,
+        crown_m: [1.; 2],
+        far_picture: false,
+        draw_distance_m: 100.,
+        soil_m: None,
+        soil_shape: None,
+        tint: [1.; 3],
+        species: None,
+    };
+    let pot = PlantModel {
+        asset: "planter/pot".into(),
+        soil_m: Some(0.5),
+        soil_shape: Some(SoilShape::Round(1.)),
+        ..tree.clone()
+    };
+    scene.catalog.load_plants(&[tree, pot]);
+    for (id, value) in [
+        (
+            "a",
+            json!({"asset":"plant/fern", "on":"pot", "position":[0.5,0,0], "wind":false}),
+        ),
+        ("b", json!({"asset":"plant/fern"})),
+        (
+            "pot",
+            json!({"asset":"planter/pot", "position":[4,0,7], "yaw":90}),
+        ),
+    ] {
+        scene
+            .objects
+            .insert(format!("object.{id}"), serde_json::from_value(value)?);
+    }
+    let mut s = LiveRecords::default();
+    s.add_settings()?;
+    s.set_drawn("plant/placed");
+    let mut panel = Properties {
+        kind: "object".into(),
+        record: "object/a".into(),
+        name: PLACED_SCALE.into(),
+        plants: BTreeMap::from([("object/a".into(), "plant/fern".into())]),
+        scopes: BTreeMap::from([("object".into(), vec!["object/a".into()])]),
+        descriptors: settings::list(&s),
+        updated: Some(Instant::now()),
+        revision: Some(scene.settings_revision),
+        ..Default::default()
+    };
+    panel.inspect(&scene, &s);
+    assert_eq!(panel.current["value"], 1.0);
+    scene.values.insert(
+        "at.asset/plant/fern".into(),
+        json!({(PLACED_SCALE): 2., (PLACED_MOVES): true}),
+    );
+    s.set_layer(settings::layer(&scene.values, &Patch::new())?)?;
+    assert!(
+        panel.edit_under(&scene, &s, "Value", 1).is_err(),
+        "parent changed since display"
+    );
+    panel.inspect(&scene, &s);
+    assert_eq!(panel.current["from"], "asset/plant/fern");
+    assert_eq!(panel.current["value"], 2.0);
+    let before = scene.placements_under(Some(&s), |_| false);
+    assert_eq!(before[0].pos, [4., 0.5, 6.5]);
+    assert_eq!((before[0].scale, before[1].scale), (2., 2.));
+    let update =
+        |scene: &mut Scene, s: &mut LiveRecords, (key, edit): (String, Value)| -> Result<()> {
+            assert_eq!(key, "at.object/a");
+            let patch = Patch::from([(key.clone(), materials::merge(&scene.values, &key, &edit)?)]);
+            s.set_layer(settings::layer(&scene.values, &patch)?)?;
+            scene.values.extend(patch);
+            Ok(())
+        };
+    let change = panel.edit_under(&scene, &s, "Value", 1)?.unwrap();
+    update(&mut scene, &mut s, change)?;
+    panel.inspect(&scene, &s);
+    assert_eq!(panel.current["from"], "object/a");
+    assert_eq!(panel.current["overridden"], true);
+    let after = scene.placements_under(Some(&s), |_| false);
+    assert!((after[0].scale - 2.099).abs() < 1e-5);
+    assert_eq!(after[1].scale, before[1].scale);
+    let clear = panel.edit_under(&scene, &s, "Inherit", 1)?.unwrap();
+    update(&mut scene, &mut s, clear)?;
+    panel.inspect(&scene, &s);
+    assert_eq!(panel.current["from"], "asset/plant/fern");
+    assert_eq!(panel.current["value"], 2.0);
+    assert_eq!(panel.current["overridden"], false);
+    assert_eq!(
+        scene.placements_under(Some(&s), |_| false)[0].scale,
+        before[0].scale
+    );
+    panel.name = PLACED_MOVES.into();
+    panel.inspect(&scene, &s);
+    assert!(before[0].sheltered && !before[1].sheltered);
+    assert_eq!(panel.current["value"], false, "explicit wind wins");
+    assert!(panel.edit_under(&scene, &s, "Value", 1).is_err());
+    scene.objects.remove("object.pot");
+    assert!(
+        panel.read(&scene, &s).is_err(),
+        "no local offset as a world position"
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_dock_inherited_vehicle_city_preserves_explicit_place() -> Result<()> {
+    let city = format!("city/{}", crate::scoped_settings::CITY);
+    let finish = "car/body.finish";
+    let mut s = LiveRecords::default();
+    s.add_settings()?;
+    s.set_drawn("car/body");
+    s.set_layer(eo_data::scoped::Layer {
+        at: serde_json::from_value(json!({
+            "world": {(finish): "gloss"},
+            (city.clone()): {(finish): "pearl", "car/wear.dirt": 1.75},
+            "asset/vehicle/taxi": {(finish): "metallic"}
+        }))?,
+        ..Default::default()
+    })?;
+    let scene = Scene::new("cars".into());
+    let mut panel = Properties {
+        kind: "asset".into(),
+        record: "asset/vehicle/sedan".into(),
+        name: finish.into(),
+        scopes: BTreeMap::from([("asset".into(), vec!["asset/vehicle/sedan".into()])]),
+        descriptors: settings::list(&s),
+        updated: Some(Instant::now()),
+        revision: Some(scene.settings_revision),
+        ..Default::default()
+    };
+    panel.inspect(&scene, &s);
+    assert_eq!(panel.current["from"], city);
+    assert_eq!(panel.current["value"], "pearl");
+    let change = panel.edit_under(&scene, &s, "Value", 1)?.unwrap();
+    assert_eq!(
+        change,
+        (
+            "at.asset/vehicle/sedan".to_string(),
+            json!({(finish): "satin"})
+        )
+    );
+    assert_eq!(
+        settings::read(&s, finish, "asset/vehicle/taxi", None)?["value"],
+        "metallic"
+    );
+    assert_eq!(
+        settings::read(&s, finish, "asset/vehicle/sedan@city/other", None)?["value"],
+        "gloss"
+    );
+    assert_eq!(
+        settings::read(&s, "car/wear.dirt", "object/car/player", None)?["value"],
+        1.75
+    );
+    Ok(())
 }

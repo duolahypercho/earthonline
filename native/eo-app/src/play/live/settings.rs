@@ -3,7 +3,7 @@
 //! thing reads its settings through the same store; nothing here knows what they are for.
 use super::*;
 use crate::scoped_settings::{self, CITY, in_city, is_climate, store};
-use eo_assets::material_live::{self, Store};
+use eo_assets::material_live::{self, LiveRecords, Store};
 use eo_assets::material_record::{Apply, Param, Reach, Value as Held};
 use eo_data::scoped::{self, Edits, Here, Layer, Scope};
 use std::path::{Path, PathBuf};
@@ -118,7 +118,7 @@ fn waiting(s: &Store) -> Vec<String> {
     out
 }
 
-fn describe(s: &Store, name: &str, record: &str, p: &Param) -> Value {
+fn describe(s: &LiveRecords, name: &str, record: &str, p: &Param) -> Value {
     let mut v = json!({"name": name, "kind": p.kind(), "default": p.value, "scopes": p.scopes, "apply": p.apply, "read_in_this_run": s.is_drawn(record)});
     let mut put = |key: &str, value: Option<Value>| {
         if let Some(value) = value {
@@ -139,7 +139,7 @@ pub(super) fn page(prefix: &str, offset: usize) -> Result<Value> {
     let s = store()?;
     let what = prefix.strip_prefix(READ).unwrap_or(prefix);
     if let Some((name, scope)) = what.split_once('@') {
-        return read(&s, name, scope);
+        return read(&s, name, scope, None);
     }
     let all: Vec<Value> = s.settings().filter(|(n, ..)| n.starts_with(what)).map(|(n, r, p)| describe(&s, &n, &r.id, p)).collect();
     let start = offset.min(all.len());
@@ -147,7 +147,11 @@ pub(super) fn page(prefix: &str, offset: usize) -> Result<Value> {
     Ok(json!({"settings": &all[start..end], "total": all.len(), "next": (end < all.len()).then_some(end)}))
 }
 
-fn read(s: &Store, name: &str, text: &str) -> Result<Value> {
+/// The dock also knows the selected plant and its exact world position.
+/// A scope-only read has no object catalog and must keep the unknown-target note.
+pub(super) fn read(s: &LiveRecords, name: &str, text: &str, scene: Option<&Scene>) -> Result<Value> {
+    use eo_render::veg_family::catalog::plant_settings::{PLACED_MOVES, PLACED_SCALE};
+
     let scope = Scope::parse(text)?;
     if eo_data::optics::relevant(name) {
         eo_data::optics::check_scope(&scope, name)?;
@@ -169,16 +173,36 @@ fn read(s: &Store, name: &str, text: &str) -> Result<Value> {
             Reach::Place | Reach::World => {}
         }
     }
-    if matches!(scope.place, Some((Reach::Building | Reach::Block, _) | (Reach::City, CITY))) {
+    let car_wear = here.object.is_some_and(|id| id.starts_with("car/")) && name.starts_with("car/wear.");
+    let local_asset = here.asset.is_some_and(|id| id.starts_with("plant/") || id.starts_with("vehicle/"));
+    if (scope.place.is_none() && (car_wear || local_asset))
+        || matches!(scope.place, Some((Reach::Building | Reach::Block, _) | (Reach::City, CITY)))
+    {
         let city = in_city(s);
         (here.city, here.climate) = (city.city, city.climate);
     }
-    let got = s.resolve(name, &here, &Held::Own)?;
+    let mut wind = None;
+    if let (Some(scene), Some(id), PLACED_SCALE | PLACED_MOVES) = (scene, here.object, name) {
+        let obj = scene.objects.get(&format!("object.{id}"))
+            .filter(|o| o.asset.starts_with("plant/") && scene.catalog.plants.contains_key(&o.asset))
+            .context("Plant unavailable. Select another record.")?;
+        let pos = scene.plant_position(obj).context("Plant holder unavailable.")?;
+        here = obj.plant_here(s, Some(id), pos);
+        wind = obj.wind;
+    }
+    let own = if name == PLACED_SCALE && scene.is_some() { Held::Number(1.0) } else { Held::Own };
+    let got = s.resolve(name, &here, &own)?;
+    let fallback = if got.value == Held::Own || own != Held::Own { "each thing's own" } else { "table" };
     let mut v = json!({
         "setting": name, "at": text, "value": got.value, "blended": got.blended,
-        "from": got.from.as_deref().unwrap_or(if got.value == Held::Own { "each thing's own" } else { "table" }),
+        "from": got.from.as_deref().unwrap_or(fallback),
     });
-    if here.object.is_some() && got.from.as_deref() != Some(text) {
+    if name == PLACED_MOVES && let Some(on) = wind {
+        v["value"] = json!(on);
+        v["from"] = json!("object wind");
+        v["locked"] = json!("The object's wind field takes precedence. Clear it before changing this setting.");
+    }
+    if here.object.is_some() && here.asset.is_none() && !car_wear && got.from.as_deref() != Some(text) {
         v["note"] = json!("Nothing is set on this object itself. Its asset, material and place are not known here, so an edit to one of those may give it another value: read the setting there too.");
     }
     Ok(v)
@@ -189,7 +213,7 @@ pub(super) fn descriptors() -> Result<Vec<Value>> {
     Ok(list(&s))
 }
 
-fn list(s: &Store) -> Vec<Value> {
+pub(super) fn list(s: &LiveRecords) -> Vec<Value> {
     s.settings().map(|(n, r, p)| describe(s, &n, &r.id, p)).collect()
 }
 

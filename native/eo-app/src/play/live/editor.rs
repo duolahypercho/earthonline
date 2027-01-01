@@ -412,6 +412,14 @@ impl Object {
         Ok(())
     }
 
+    pub(super) fn plant_here<'a>(&'a self, s: &LiveRecords, object: Option<&'a str>, pos: [f32; 3]) -> Here<'a> {
+        Here {
+            object,
+            asset: Some(&self.asset),
+            ..plant_settings::ground(s, f64::from(pos[0]), f64::from(pos[2]))
+        }
+    }
+
     /// The model's scale: from `height_m` when it is given.
     fn size(&self, plant: &PlantModel) -> f32 {
         self.height_m.map_or(self.scale, |h| h / plant.height_m)
@@ -748,7 +756,8 @@ impl Scene {
         for (k, v) in patch {
             self.versions.insert(k.clone(), self.version);
             self.writers.insert(k.clone(), self.version);
-            if k.starts_with(settings::KEY) || k.starts_with(materials::KEY) {
+            // A moved planter can change the place inherited by all of its plants.
+            if k.starts_with(settings::KEY) || k.starts_with(materials::KEY) || k.starts_with("object.") {
                 self.settings_revision = self.version;
             }
             if k.starts_with("light.") {
@@ -971,35 +980,32 @@ impl Scene {
         plant_settings::with_settings(|s| self.placements_under(Some(s), roofed)).unwrap_or_default()
     }
 
+    /// World position used by both the placement and its scoped controls.
+    pub(super) fn plant_position(&self, obj: &Object) -> Option<[f32; 3]> {
+        let Some(id) = &obj.on else { return Some(obj.position) };
+        let holder = self.objects.get(&format!("object.{id}")).filter(|h| !h.hidden)?;
+        let planter = self.catalog.plants.get(&holder.asset)?;
+        let soil = planter.soil_m? * holder.size(planter);
+        let turn = glam::Quat::from_rotation_y(holder.yaw.to_radians());
+        let off = turn * glam::Vec3::new(obj.position[0], 0., obj.position[2]);
+        Some([holder.position[0] + off.x, holder.position[1] + soil, holder.position[2] + off.z])
+    }
+
     /// [`placements`](Self::placements) under `settings`. `roofed` answers whether something solid
     /// is over a point, for the objects whose `wind` nothing sets.
     pub(super) fn placements_under(&self, settings: Option<&LiveRecords>, mut roofed: impl FnMut([f32; 3]) -> bool) -> Vec<Placement> {
-        let turn = |yaw: f32, v: [f32; 3]| (glam::Quat::from_rotation_y(yaw.to_radians()) * glam::Vec3::from(v)).to_array();
         self.objects
             .iter()
             .filter(|(_, obj)| !obj.hidden && is_prop(&obj.asset))
             .filter_map(|(key, obj)| {
                 // (a saved asset this launch's library does not hold is left out, not drawn wrong)
                 let plant = self.catalog.plants.get(&obj.asset)?;
-                let pos = match &obj.on {
-                    None => obj.position,
-                    Some(id) => {
-                        let holder = self.objects.get(&format!("object.{id}")).filter(|h| !h.hidden)?;
-                        let planter = self.catalog.plants.get(&holder.asset)?;
-                        let soil = planter.soil_m? * holder.size(planter);
-                        let off = turn(holder.yaw, [obj.position[0], 0., obj.position[2]]);
-                        [holder.position[0] + off[0], holder.position[1] + soil, holder.position[2] + off[2]]
-                    }
-                };
+                let pos = self.plant_position(obj)?;
                 let mut size = obj.size(plant);
                 let mut moves = obj.wind;
                 // (`plant/placed.*`: plants only, a planter keeps its size)
                 if let Some(s) = settings.filter(|_| obj.asset.starts_with("plant/")) {
-                    let here = Here {
-                        object: key.strip_prefix("object."),
-                        asset: Some(&obj.asset),
-                        ..plant_settings::ground(s, f64::from(pos[0]), f64::from(pos[2]))
-                    };
+                    let here = obj.plant_here(s, key.strip_prefix("object."), pos);
                     let (scale, set) = plant_settings::placed(s, &here);
                     if scale != 1.0 {
                         size = (size * scale).clamp(*SCALE.start(), *SCALE.end());
