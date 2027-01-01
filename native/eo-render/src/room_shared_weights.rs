@@ -70,7 +70,11 @@ fn built() -> bool {
 
 /// Whether the rooms are weighed so this frame.
 pub fn on() -> bool {
-    enabled_for(crate::rt_gi::lumen::probe_filter::startup_code())
+    code() != 0.
+}
+
+fn code() -> f32 {
+    for_filter(crate::rt_gi::lumen::probe_filter::startup_code())
 }
 
 fn enabled_for(filter: f32) -> bool {
