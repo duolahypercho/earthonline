@@ -29,7 +29,7 @@
 //! frame's numbers are the same as without.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub(crate) mod beams; // the sun's beams in the near air
 
@@ -98,26 +98,50 @@ pub(crate) fn extinction() -> [f32; 3] {
     [eo_sky::lit_fog::STREET_HAZE_EXT_PER_KM, eo_sky::lit_fog::MIST_EXT_PER_KM, thick].map(|e| e as f32 * 1e-3 * k)
 }
 
-/// The grids were filled in the frame being recorded.
-static FILLED: AtomicBool = AtomicBool::new(false);
-static FRAMES: AtomicU64 = AtomicU64::new(0);
-static WITHOUT: AtomicU64 = AtomicU64::new(0);
+/// Completed fog passes only. Availability of grids alone says nothing
+/// about whether the sky resolve accepted a volume this frame.
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Activity {
+    pub frames: u64,
+    pub without: u64,
+    pub skipped: u64,
+    pub last: Option<&'static str>,
+}
 
-pub(crate) fn grids_filled() {
-    FILLED.store(true, Ordering::Relaxed);
+impl Activity {
+    pub fn record(&mut self, requested: bool, filled: bool, integrated: bool) {
+        self.last = Some(if !requested {
+            "disabled"
+        } else if !integrated {
+            self.skipped += 1;
+            "fog_pass_skipped"
+        } else if !filled {
+            self.without += 1;
+            "no_current_light_field_grids"
+        } else {
+            self.frames += 1;
+            "active"
+        });
+    }
 }
 
 /// Frames drawn with it and frames that had to go without; `null` without the switch.
-pub fn status() -> serde_json::Value {
+pub fn status(fog: &crate::lit_fog::LitFogGpu) -> serde_json::Value {
     if !launched() {
         return serde_json::Value::Null;
     }
+    let activity = fog.stats().haze;
+    let last = activity.last.unwrap_or("no_frame");
     serde_json::json!({
+        "active": last == "active",
+        "fallback_reason": (last != "active").then_some(last),
+        "owner": "lit_fog_sky_resolve",
         "on": wanted(),
         "street_haze_per_km": extinction().map(|e| e * 1e3), // a clear day's, mist's, thick mist's
         "mist_range_km": mist_km(), // this spell's in the marine layer (0: not mist weather)
-        "frames": FRAMES.load(Ordering::Relaxed),
-        "frames_without_grids": WITHOUT.load(Ordering::Relaxed),
+        "frames": activity.frames,
+        "frames_without_grids": activity.without,
+        "frames_skipped": activity.skipped,
         "needs": "--one-light-cache with --bounce-by-ray and --light-field",
     })
 }
@@ -352,13 +376,8 @@ impl Haze {
 
 /// The frame's source, if the haze is on and the grids were filled for it. Once a frame.
 pub(crate) fn source<'a>(scene: Option<&'a crate::rt_scene::RtScene>, grids: Option<&'a crate::sky_visibility::SkyVisibility>) -> Option<Source<'a>> {
-    let filled = FILLED.swap(false, Ordering::Relaxed);
-    if !wanted() {
-        return None;
-    }
-    let source = scene.zip(grids).filter(|_| filled).map(|(scene, grids)| Source { scene, grids });
-    if source.is_some() { &FRAMES } else { &WITHOUT }.fetch_add(1, Ordering::Relaxed);
-    source
+    // Only the current renderer's completed feed can return a grid reference.
+    scene.zip(grids).filter(|_| wanted()).map(|(scene, grids)| Source { scene, grids })
 }
 
 mod far;

@@ -334,10 +334,6 @@ impl LightField {
         }
     }
 
-    /// (`--one-light-cache`) the grids of light round the eye.
-    pub(crate) fn grids(&self) -> Option<&crate::sky_visibility::SkyVisibility> {
-        self.sky.as_ref().map(|(volume, _)| volume)
-    }
 
     pub(crate) fn skip_evidence(&self) {
         if self.history.is_some() {
@@ -367,10 +363,10 @@ impl LightField {
     /// scene is not there.
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, hdr: &wgpu::TextureView, lts: crate::lighting::Ts<'_>) {
         let active = look.drs_active().then(|| look.drs_active_size());
-        self.encode_active(enc, scene, rc_bg, look, depth, hdr, active, lts, None);
+        let _ = self.encode_active(enc, scene, rc_bg, look, depth, hdr, active, lts, None);
     }
 
-    pub(crate) fn encode_active(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, hdr: &wgpu::TextureView, active: Option<(u32, u32)>, lts: crate::lighting::Ts<'_>, cells: Option<(&wgpu::Buffer, &wgpu::Buffer)>) {
+    pub(crate) fn encode_active(&self, enc: &mut wgpu::CommandEncoder, scene: &RtScene, rc_bg: &wgpu::BindGroup, look: &crate::look::LookGpu, depth: &wgpu::TextureView, hdr: &wgpu::TextureView, active: Option<(u32, u32)>, lts: crate::lighting::Ts<'_>, cells: Option<(&wgpu::Buffer, &wgpu::Buffer)>) -> Option<&crate::sky_visibility::SkyVisibility> {
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
         let candidate = st.candidate_contact.take();
@@ -391,7 +387,7 @@ impl LightField {
             }
             st.links.forget();
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (idle)");
-            return;
+            return None;
         };
         let at = ao_view.texture();
         let size = (at.width(), at.height());
@@ -401,7 +397,7 @@ impl LightField {
             }
             st.links.forget();
             crate::lighting::empty_span(enc, lts, crate::lighting::Q_LIGHT_FIELD, "light-field-feed (no target)");
-            return;
+            return None;
         }
         // (`--ao-chain`) `src` can also be written, to hand the contact pass the feed's result
         let writable = crate::ao_chain::wanted();
@@ -484,7 +480,6 @@ impl LightField {
         if let Some(((volume, _), cells)) = filled {
             let forward = vp.row(3).truncate().normalize_or_zero();
             volume.encode(&self.device, &self.queue, enc, scene.bind_group(), cells, eye, forward);
-            crate::lumen_haze::grids_filled();
         }
         let sky = filled.map(|(s, _)| s).filter(|_| crate::sky_visibility::active());
         // The lab can time the two feeds in one process; neither appears without the switch.
@@ -525,6 +520,7 @@ impl LightField {
             }
         }
         st.frames += 1;
+        filled.map(|((grids, _), _)| grids)
     }
 }
 

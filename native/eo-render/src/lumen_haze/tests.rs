@@ -3,6 +3,25 @@ use crate::look::{ShaderFeatures, with_shader_features};
 use wgpu::naga;
 use crate::people_hero::f32_to_f16_bits as half;
 
+#[test]
+fn lumen_haze_current_volume_is_per_renderer_and_requires_integration() {
+    let mut street = Activity::default();
+    let mut water = Activity::default();
+    street.record(true, true, true);
+    water.record(true, false, true);
+    assert_eq!(street.last, Some("active"));
+    assert_eq!(water.last, Some("no_current_light_field_grids"));
+    assert_eq!(water.frames, 0);
+    street.record(true, true, false);
+    assert_eq!(street.last, Some("fog_pass_skipped"));
+    street.record(true, false, true);
+    assert_eq!(street.last, Some("no_current_light_field_grids"));
+    street.record(false, true, true);
+    assert_eq!(street.last, Some("disabled"));
+    assert_eq!((street.frames, street.without, street.skipped), (1, 1, 1));
+    assert_eq!(water.without, 1);
+}
+
 fn validate(label: &str, text: &str) -> naga::Module {
     let module = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{label}: {}", e.emit_to_string(text)));
     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())

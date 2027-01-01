@@ -162,6 +162,7 @@ pub struct LitFogStats {
     /// (no local light lit, or the sky chain off).
     pub frames: u64,
     pub skipped: u64,
+    pub(crate) haze: crate::lumen_haze::Activity,
 }
 
 struct Fog {
@@ -384,13 +385,20 @@ impl LitFogGpu {
                 sky.set_lit_fog_volume(None);
                 *self.stats.lock().unwrap() = LitFogStats::default();
             }
+            if haze.is_some() {
+                self.stats.lock().unwrap().haze.record(crate::lumen_haze::wanted(), false, false);
+            }
             lighting::empty_span(enc, ts, lighting::Q_LIT_FOG, "lit fog (off)");
             return;
         }
         // (measuring only; lab toggle `air_lamps` 0) no light added in the near air, lamps' or
         // haze's: what a picture loses is what the air gave it
         if crate::lab::toggle_u32("air_lamps", 1) == 0 {
-            self.stats.lock().unwrap().skipped += 1;
+            let mut stats = self.stats.lock().unwrap();
+            stats.skipped += 1;
+            if haze.is_some() {
+                stats.haze.record(crate::lumen_haze::wanted(), false, false);
+            }
             lighting::empty_span(enc, ts, lighting::Q_LIT_FOG, "lit fog (lab: left out)");
             return;
         }
@@ -400,7 +408,11 @@ impl LitFogGpu {
             // nothing to scatter (day with no local lights and `--god-rays` off) or nothing to
             // composite it into: the resolve's state check fails this frame, and the next frame
             // that runs starts without history.
-            self.stats.lock().unwrap().skipped += 1;
+            let mut stats = self.stats.lock().unwrap();
+            stats.skipped += 1;
+            if haze.is_some() {
+                stats.haze.record(crate::lumen_haze::wanted(), false, false);
+            }
             lighting::empty_span(enc, ts, lighting::Q_LIT_FOG, "lit fog (no lights)");
             return;
         }
@@ -454,7 +466,11 @@ impl LitFogGpu {
             crate::frame_order::after(enc, crate::frame_order::LIT_FOG);
         }
         f.parity ^= 1;
-        self.stats.lock().unwrap().frames += 1;
+        let mut stats = self.stats.lock().unwrap();
+        stats.frames += 1;
+        if haze.is_some() {
+            stats.haze.record(crate::lumen_haze::wanted(), f.haze.is_some() && traced.is_some(), true);
+        }
     }
 }
 

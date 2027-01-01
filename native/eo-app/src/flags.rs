@@ -296,7 +296,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["bounce_by_ray"] = eo_render::bounce_by_ray::status();
     status["probe_aim"] = eo_render::rt_gi::probe_aim_status();
     status["one_light_cache"] = eo_render::one_light_cache::status();
-    status["lumen_haze"] = eo_render::lumen_haze::status();
+    status["lumen_haze"] = eo_render::lumen_haze::status(&renderer.lit_fog);
     status["sky_visibility"] = eo_render::sky_visibility::status();
     status["thin_edges_keep_light"] = eo_render::thin_edges::status();
     status["plain_stucco"] = json!(eo_render::plain_stucco::on());

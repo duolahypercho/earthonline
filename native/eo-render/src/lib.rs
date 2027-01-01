@@ -6913,8 +6913,9 @@ impl Renderer {
         let ao_layers = samples.and_then(|m| m.begin_ao(enc, self, ao_source?));
         // (`--one-light-cache` bit 64) no feed: the occlusion target keeps the screen's own
         let no_feed = lab::leaves_out(lab::part::LIGHT_FIELD) || (one_light_cache::bits() & one_light_cache::FEED != 0 && !sky_visibility::active());
+        let mut filled_grids = None;
         if let (Some(f), Some(rc), Some((scene, _, _)), false) = (&self.light_field, &self.radiance_cache, &rt, no_feed) {
-            f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, &hdr, drs_active_size, lts, self.rt_gi.as_ref().and_then(|g| g.hit_cells()).map(|c| c.lookup())); // (`--light-field`) the cache into the occlusion target
+            filled_grids = f.encode_active(enc, scene, rc.sample_bind_group(), &self.look, active_depth, &hdr, drs_active_size, lts, self.rt_gi.as_ref().and_then(|g| g.hit_cells()).map(|c| c.lookup())); // (`--light-field`) the cache into the occlusion target
         } else {
             if let Some(f) = &self.light_field {
                 f.skip_evidence();
@@ -6942,7 +6943,7 @@ impl Renderer {
             ts,
             &mut |enc, chain| {
                 // (`--lumen-haze`) with the traced scene and the grids this frame filled
-                let haze = lumen_haze::launched().then(|| (&self.queue, lumen_haze::source(rt.as_ref().map(|(scene, ..)| *scene), self.light_field.as_ref().and_then(|f| f.grids()))));
+                let haze = lumen_haze::launched().then(|| (&self.queue, lumen_haze::source(rt.as_ref().map(|(scene, ..)| *scene), filled_grids)));
                 self.lit_fog.encode_with(enc, &self.look, active_depth, chain, lts, haze);
             },
             &mut |pass, all_motion| {
