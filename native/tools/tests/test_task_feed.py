@@ -27,12 +27,17 @@ class Feed(unittest.TestCase):
             ctx = dict(repo="one", root="checkout", branch="dev", head="e" * 40)
             tasks.change(db, dict(ctx, repo="two"), "add", "B", "other", 0, title="Other", goal="Private")
             row = tasks.change(db, ctx, "add", "A", "lead", 0, title="Doors", goal="Scope to one item")
+            unassigned = task_feed.snapshot(db, "one", time.time())["tasks"][0]
+            self.assertEqual(unassigned["actor"], "")
+            self.assertGreater(unassigned["stamp"], 0)
             nxt = tasks.change(db, ctx, "claim", "A", "agent", row["seq"],
                                proposal=dict(writes=[["file","one.rs"]], uses=[], route="engine"))
             s = task_feed.snapshot(db, "one", time.time())
             self.assertEqual(s["total"], 1)
             self.assertEqual(s["tasks"][0]["files"], ["one.rs"])
             self.assertEqual(s["activity"][0]["actor"], "agent")
+            self.assertEqual(s["tasks"][0]["actor"], "agent")
+            self.assertEqual(s["activity"][0]["stamp"], s["tasks"][0]["stamp"])
             task_feed.publish(temp, s)
             receipt = tasks.change(db, ctx, "submit", "A", "agent", nxt["seq"], note="Check")
             tasks.change(db, ctx, "reject", "A", "lead", receipt["seq"], note="No play frame")

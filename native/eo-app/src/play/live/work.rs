@@ -44,7 +44,27 @@ pub(super) fn label(actor: &str) -> String {
     }
 }
 
+fn timestamp(row: &Value) -> String {
+    let Some(stamp) = row["stamp"].as_f64().filter(|t| t.is_finite() && *t >= 0.) else {
+        return String::new();
+    };
+    let t = stamp as u64 % 86_400;
+    format!("{:02}:{:02}:{:02} UTC · ", t / 3600, t / 60 % 60, t % 60)
+}
+
 impl Work {
+    pub(super) fn warning(&self) -> Option<String> {
+        let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_secs_f64();
+        if let Some(e) = &self.error {
+            Some(format!("Task feed unavailable · {e}"))
+        } else if self.snapshot.is_null() {
+            Some("Waiting for task feed".into())
+        } else {
+            stale(&self.snapshot, now).then(|| "Task feed stale · showing saved activity".into())
+        }
+    }
+
     pub(super) fn assignments(&self, actor: &str) -> String {
         let now = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -141,7 +161,8 @@ impl Work {
                         None,
                     )
                     .note(&format!(
-                        "{} · {}",
+                        "{}{} · {}",
+                        timestamp(row),
                         label(field("actor")),
                         field("note")
                     )),
@@ -153,11 +174,14 @@ impl Work {
                 };
                 out.push(
                     PhotoRow::new(
-                        &format!("{}  {}", field("id"), label(field("actor"))),
+                        &format!("{}  {}", field("id"), match row["actor"].as_str() {
+                            Some(actor) if !actor.is_empty() => label(actor),
+                            _ => "Unassigned".into(),
+                        }),
                         field("state").into(),
                         None,
                     )
-                    .note(&format!("{} · {detail}", field("title"))),
+                    .note(&format!("{}{} · {detail}", timestamp(row), field("title"))),
                 );
             }
         }
@@ -200,6 +224,8 @@ fn engine_dock_does_not_report_stale_work_as_live() {
         "activity":[{"seq":10,"actor":"Ben","task":"E","action":"reject","note":"stale frame"}]}),
         ..Default::default()
     };
+    assert!(work.warning().unwrap().contains("stale"));
+    assert_eq!(timestamp(&json!({"stamp":90_061.5})), "01:01:01 UTC · ");
     assert_eq!(work.rows(false)[0].value, "Stale");
     assert!(
         work.rows(false)[2]

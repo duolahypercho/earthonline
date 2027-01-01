@@ -28,7 +28,7 @@ def snapshot(db, repo, now):
     for r in rows[:512]:
         files = [p for lease in r["leases"] for kind, p in lease["writes"] if kind == "file"]
         selected.append(dict(id=r["id"][:48], title=r["title"][:128], state=r["state"],
-                             actor=(r["assignee"] or r["by"])[:80], seq=r["seq"],
+                             actor=(r["assignee"] or "")[:80], seq=r["seq"], stamp=r["stamp"],
                              note=(r["note"] or r["goal"])[:250], files=[s[:120] for s in files[:3]],
                              count=len(files), waits=r["waiting"][:6]))
     return dict(version=1, time=now, total=len(rows), tasks=selected,

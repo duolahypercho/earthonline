@@ -933,7 +933,10 @@ impl Session {
             PAGES.iter().map(|(title, _)| *title),
             idx, rows, d.row,
             self.diagnostics.summary(&self.stats, self.scene.version),
-            d.message.clone(),
+            d.message.clone().or_else(|| match PAGES[idx].0 {
+                "Tasks" | "Activity" | "Sessions" => self.work.warning(),
+                _ => None,
+            }),
         )
     }
 }
