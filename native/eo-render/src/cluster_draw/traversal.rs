@@ -218,6 +218,8 @@ impl Forest {
 }
 
 pub(super) struct Traversal {
+    init: wgpu::ComputePipeline,
+    init_group: wgpu::BindGroup,
     seed: wgpu::ComputePipeline,
     reset: wgpu::ComputePipeline,
     walk: wgpu::ComputePipeline,
@@ -246,14 +248,22 @@ impl Traversal {
                 label: Some(label),
                 size,
                 mapped_at_creation: false,
-                usage: Usage::STORAGE | Usage::INDIRECT,
+                usage: Usage::STORAGE
+                    | Usage::INDIRECT
+                    | if cfg!(test) {
+                        Usage::COPY_SRC
+                    } else {
+                        Usage::empty()
+                    },
             })
         };
         // A node is reachable by one path, a cluster by one leaf. Size for
         // the entire forest so an all-visible camera cannot truncate a cut.
         let nodes: [Buffer; 2] =
             std::array::from_fn(|_| create("Nanite node queue", 32 + 8 * u64::from(f.nodes)));
-        let candidates = create("Nanite candidates", 16 + 4 * u64::from(static_count));
+        // Static and streamed IDs belong to disjoint ranges. Keep room for
+        // every slot even though only routed, occupied slots enter the queue.
+        let candidates = create("Nanite candidates", 16 + 4 * u64::from(static_count + kit));
         let info = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Nanite hierarchy config"),
             contents: bytemuck::cast_slice(&[f.roots, f.root_word, Forest::BUDGET, kit]),
@@ -269,6 +279,7 @@ impl Traversal {
                 cache: None,
             })
         };
+        let init = make("init_frontiers");
         let seed = make("seed_frontier");
         let reset = make("reset_frontier");
         let walk = make("walk_frontier");
@@ -286,10 +297,17 @@ impl Traversal {
                 entries: &entries,
             })
         };
+        let init_group = group(
+            &init,
+            &[(13, &nodes[0]), (14, &candidates), (18, &nodes[1])],
+        );
         let seed_group = group(
             &seed,
             &[
+                (1, buffers[1]),
+                (2, buffers[2]),
                 (4, buffers[4]),
+                (7, buffers[7]),
                 (9, packets),
                 (13, &nodes[0]),
                 (14, &candidates),
@@ -315,6 +333,8 @@ impl Traversal {
             )
         });
         Self {
+            init,
+            init_group,
             seed,
             reset,
             walk,
@@ -323,7 +343,7 @@ impl Traversal {
             walk_groups,
             nodes,
             candidates,
-            seed_groups: f.roots.div_ceil(64),
+            seed_groups: f.roots.max(kit).div_ceil(64),
             passes: f.passes(),
         }
     }
@@ -333,14 +353,19 @@ impl Traversal {
     }
 
     pub(super) fn encode(&self, pass: &mut wgpu::ComputePass<'_>) {
+        pass.set_pipeline(&self.init);
+        pass.set_bind_group(0, &self.init_group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
         pass.set_pipeline(&self.seed);
         pass.set_bind_group(0, &self.seed_group, &[]);
         pass.dispatch_workgroups(self.seed_groups, 1, 1);
         for level in 0..self.passes {
             let i = (level & 1) as usize;
-            pass.set_pipeline(&self.reset);
-            pass.set_bind_group(0, &self.reset_groups[i], &[]);
-            pass.dispatch_workgroups(1, 1, 1);
+            if level != 0 {
+                pass.set_pipeline(&self.reset);
+                pass.set_bind_group(0, &self.reset_groups[i], &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
             pass.set_pipeline(&self.walk);
             pass.set_bind_group(0, &self.walk_groups[i], &[]);
             pass.dispatch_workgroups_indirect(&self.nodes[i], 0);

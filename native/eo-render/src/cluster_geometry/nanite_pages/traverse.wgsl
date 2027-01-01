@@ -21,12 +21,12 @@ struct TraversalInfo {
 @group(0) @binding(14) var<storage, read_write> out_candidates: array<atomic<u32>>;
 @group(0) @binding(16) var<uniform> traversal: TraversalInfo;
 
-// The kit banks use the stock Earth path. Candidate arguments and indices
-// share a buffer, read-only in both the indirect dispatch and the shader.
+@group(0) @binding(18) var<storage, read_write> second_nodes: array<atomic<u32>>;
+
+// Both static leaves and occupied stream slots keep their physical cluster
+// IDs. The indirect argument counts work, never reserved bank capacity.
 fn cluster_for_group(group: u32) -> u32 {
-    let kit = draw_candidates[3];
-    if (group < kit) { return projection.sample_info.z + group; }
-    return draw_candidates[4u + group - kit];
+    return draw_candidates[4u + group];
 }
 
 fn node_group_count(count: u32) -> u32 {
@@ -52,21 +52,55 @@ fn init_next(groups: u32, count: u32) {
 @compute @workgroup_size(1)
 fn reset_frontier() { init_next(0u, 0u); }
 
+// Initialize both queues before seeding. This replaces the first level's
+// reset so that compacting the roots adds no dispatch or CPU readback.
+@compute @workgroup_size(1)
+fn init_frontiers() {
+    init_next(0u, 0u);
+    atomicStore(&second_nodes[0], 0u);
+    atomicStore(&second_nodes[1], 1u);
+    atomicStore(&second_nodes[2], 1u);
+    atomicStore(&second_nodes[3], 0u);
+    atomicStore(&out_candidates[0], 0u);
+    atomicStore(&out_candidates[1], 1u);
+    atomicStore(&out_candidates[2], 1u);
+}
+
+fn enqueue_node(root: u32, child: u32) {
+    let dest = atomicAdd(&next_nodes[3], 1u);
+    if (dest >= (arrayLength(&next_nodes) - 8u) / 2u) {
+        atomicAdd(&feedback[projection.sample_info.y - 1u], 1u);
+        return;
+    }
+    atomicStore(&next_nodes[8u + 2u*dest], root);
+    atomicStore(&next_nodes[9u + 2u*dest], child);
+    atomicMax(&next_nodes[0], node_group_count(dest + 1u));
+}
+
+fn enqueue_cluster(id: u32) {
+    let dest = atomicAdd(&out_candidates[0], 1u);
+    if (dest >= arrayLength(&out_candidates) - 4u) {
+        atomicAdd(&feedback[projection.sample_info.y - 1u], 1u);
+        return;
+    }
+    atomicStore(&out_candidates[4u + dest], id);
+}
+
 @compute @workgroup_size(64)
 fn seed_frontier(@builtin(global_invocation_id) thread: vec3u) {
     let i = thread.x;
-    if (i == 0u) {
-        init_next(node_group_count(traversal.roots), traversal.roots);
-        atomicStore(&out_candidates[0], traversal.kit_count);
-        atomicStore(&out_candidates[1], 1u);
-        atomicStore(&out_candidates[2], 1u);
-        atomicStore(&out_candidates[3], traversal.kit_count);
+    if (i < traversal.roots) {
+        let at = traversal.root_word + i * 2u;
+        if (routes[packets[at]] >= 2u) {
+            enqueue_node(packets[at+1u], 0u);
+        }
     }
-    if (i >= traversal.roots) { return; }
-    let at = traversal.root_word + i * 2u;
-    let visible = routes[packets[at]] >= 2u;
-    atomicStore(&next_nodes[8u + 2u*i], select(0xffffffffu, packets[at+1u], visible));
-    atomicStore(&next_nodes[9u + 2u*i], 0u);
+    if (i < traversal.kit_count) {
+        let id = projection.sample_info.z + i;
+        if (clusters[id].coarse_count != 0u && routes[clusters[id].object_id] >= 2u) {
+            enqueue_cluster(id);
+        }
+    }
 }
 
 fn box_visible(slice: HierarchySlice) -> bool {
@@ -120,7 +154,6 @@ fn walk_frontier(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_
     let index = start + (lane >> (2u * depth));
     if (index >= count) { return; }
     let root = current_nodes[8u + 2u*index];
-    if (root == 0xffffffffu) { return; }
     var parent = current_nodes[9u + 2u*index];
     var below = 2u * (depth - 1u);
     var data = unpack_hierarchy_slice(root, parent, (lane >> below) & 3u);
@@ -141,21 +174,9 @@ fn walk_frontier(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_
     if (!box_visible(data)) { return; }
     if (data.leaf) {
         if (!data.loaded || !visit_group(data)) { return; }
-        let dest = atomicAdd(&out_candidates[0], 1u) - traversal.kit_count;
-        if (dest >= arrayLength(&out_candidates) - 4u) {
-            atomicAdd(&feedback[counters+3u], 1u);
-            return;
-        }
-        atomicStore(&out_candidates[4u + dest], data.child_ref);
+        enqueue_cluster(data.child_ref);
         atomicAdd(&feedback[counters+1u], 1u);
     } else if (data.loaded) {
-        let dest = atomicAdd(&next_nodes[3], 1u);
-        if (dest >= (arrayLength(&next_nodes) - 8u) / 2u) {
-            atomicAdd(&feedback[counters+3u], 1u);
-            return;
-        }
-        atomicStore(&next_nodes[8u + 2u*dest], root);
-        atomicStore(&next_nodes[9u + 2u*dest], data.child_ref);
-        atomicMax(&next_nodes[0], node_group_count(dest + 1u));
+        enqueue_node(root, data.child_ref);
     }
 }

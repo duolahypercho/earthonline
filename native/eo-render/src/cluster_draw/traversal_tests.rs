@@ -257,3 +257,156 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
     assert_eq!(returned.nanite.candidates, total);
     assert_eq!(returned.visible, total);
 }
+
+#[test]
+fn nanite_mixed_queue_skips_hidden_and_vacant_banks() {
+    use crate::{cluster_geometry::Storage, scene::ObjectKind};
+
+    let opts = crate::GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP Nanite mixed queue GPU readback: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let d = &ctx.device;
+    let q = &ctx.queue;
+    let cluster = Cluster {
+        min: [-0.25, -0.25, -11.],
+        max: [0.25, 0.25, -10.],
+        coarse_count: 3,
+        page: MISSING,
+        ..Cluster::zeroed()
+    };
+    let triangle = || Cooked {
+        shared: true,
+        object_ids: vec![0],
+        clusters: vec![cluster],
+        coarse_indices: vec![0],
+        ..Default::default()
+    };
+    let mesh = Cooked {
+        page_report: PageReport {
+            requested: true,
+            applied: true,
+            nanite_lod: true,
+            ..Default::default()
+        },
+        stream_kit: Some(KitConfig {
+            camera: false,
+            cache_dir: None,
+            storage: Storage::Shared,
+        }),
+        ..triangle()
+    };
+    let source = [[1u32, 2, 3], [4, 5, 6], [7, 8, 9]];
+    let objects = [0, 1, 2].map(|id| GpuObject {
+        first_index: id * 3,
+        index_count: 3,
+        kind: if id == 0 { 4 } else { ObjectKind::Kit as u32 },
+        ..GpuObject::zeroed()
+    });
+    let init = |contents: &[u8], usage| {
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let ob = init(bytemuck::cast_slice(&objects), Usage::STORAGE);
+    let params = init(
+        bytemuck::bytes_of(&crate::CullParams::zeroed()),
+        Usage::UNIFORM,
+    );
+    let counts = init(
+        bytemuck::cast_slice(&[0u32; crate::COUNTER_WORDS]),
+        Usage::STORAGE,
+    );
+    let commands = init(
+        bytemuck::cast_slice(&[[0u32; 5]; 3]),
+        Usage::STORAGE | Usage::COPY_DST,
+    );
+    let plan = arena::Plan::reserve(&mesh, 20, size_of_val(&source) as u64, &d.limits())
+        .unwrap()
+        .unwrap();
+    let ib = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: plan.ib_bytes,
+        usage: Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST,
+        mapped_at_creation: false,
+    });
+    q.write_buffer(&ib, 0, bytemuck::cast_slice(&source));
+    let arena = plan.bind(&ob, &ib, &commands);
+    let outputs = [arena.output(), arena.kit_output(0), arena.kit_output(1)];
+    let draw = ClusterDraw::new(
+        &ctx,
+        mesh,
+        &ob,
+        &params,
+        &counts,
+        1,
+        1,
+        1.,
+        None,
+        Some(arena),
+        None,
+    )
+    .unwrap();
+    let candidates = &draw.traversal.as_ref().unwrap().candidates;
+    let read = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 64, // header, three candidate IDs and three triangles
+        usage: Usage::COPY_DST | Usage::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let camera = Camera::new(glam::Vec3::ZERO, 0., 0., 1.);
+    for id in [1, 2] {
+        let candidate = kit::Candidate {
+            object: 0,
+            kind: ObjectKind::Kit,
+            materials: vec![0],
+            vertex_start: 0,
+            vertex_count: 3,
+            min: cluster.min.into(),
+            max: cluster.max.into(),
+            mesh: Arc::new(triangle()),
+        };
+        draw.offer_kit(id, id, 1, vec![candidate]);
+        draw.update(q, &camera, 256);
+    }
+    let check = |routes: [u32; 3], expected: &[u32]| {
+        let cmds = [0u32, 1, 2].map(|i| [0, 1, outputs[i as usize], 0, i]);
+        q.write_buffer(&commands, 0, bytemuck::cast_slice(&cmds));
+        q.write_buffer(&draw.routes, 0, bytemuck::cast_slice(&routes));
+        let mut enc = d.create_command_encoder(&Default::default());
+        draw.clear(&mut enc);
+        enc.clear_buffer(&ib, u64::from(outputs[0]) * 4, None);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            draw.encode(&mut pass);
+        }
+        enc.copy_buffer_to_buffer(candidates, 0, &read, 0, 28);
+        for (i, first) in outputs.into_iter().enumerate() {
+            enc.copy_buffer_to_buffer(&ib, u64::from(first) * 4, &read, 28 + i as u64 * 12, 12);
+        }
+        q.submit([enc.finish()]);
+        let mut words: Vec<u32> =
+            bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+        assert_eq!(words[..3], [expected.len() as u32, 1, 1]);
+        let ids = &mut words[4..4 + expected.len()];
+        ids.sort_unstable();
+        assert_eq!(ids, expected);
+        for (i, indices) in words[7..].chunks_exact(3).enumerate() {
+            assert_eq!(indices, if routes[i] >= 2 { source[i] } else { [0; 3] });
+        }
+    };
+    let second = 1 + draw.bank_clusters as u32;
+    check([2, 3, 4], &[0, 1, second]);
+    check([1, 1, 4], &[second]);
+    check([1, 1, 1], &[]);
+    draw.remove_kit(q, 1);
+    // A vacant slot next to a live slot must not shift the latter's ID.
+    check([2, 0, 4], &[0, second]);
+}
