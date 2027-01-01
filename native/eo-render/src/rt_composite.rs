@@ -1612,8 +1612,9 @@ fn check_lake(@builtin(global_invocation_id) id: vec3u) {
         // Inject one lit texel into an otherwise black, valid DI buffer. The
         // last row/column of a larger allocation can still hold stale light.
         let shader = crate::wgsl!("rt_composite.wgsl");
-        let start = shader.find("fn rc_di_has_light(").unwrap();
-        let end = start + shader[start..].find("\n}").unwrap() + 2;
+        let start = shader.find("fn rc_di_taps(").unwrap();
+        let check = shader.find("fn rc_di_has_light(").unwrap();
+        let end = check + shader[check..].find("\n}").unwrap() + 2;
         let body = shader[start..end].replace("textureLoad(rc_restir_di, ", "read_di(");
         let mut src = String::from(r#"
 @group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
@@ -1626,8 +1627,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     lit = vec2i(i32(id.x % 3u), i32(id.x / 3u));
     let size = vec2i(2);
     results[2u * id.x] = select(vec4f(0.), vec4f(1.), vec4<bool>(
-        rc_di_has_light(vec2i(1, 1), size), rc_di_has_light(vec2i(2, 1), size),
-        rc_di_has_light(vec2i(1, 2), size), rc_di_has_light(vec2i(2, 2), size)));
+        rc_di_has_light(rc_di_taps(vec2i(1, 1), size)), rc_di_has_light(rc_di_taps(vec2i(2, 1), size)),
+        rc_di_has_light(rc_di_taps(vec2i(1, 2), size)), rc_di_has_light(rc_di_taps(vec2i(2, 2), size))));
     results[2u * id.x + 1u] = vec4f(0.);
 }
 "#);

@@ -579,12 +579,21 @@ fn rc_debug() -> bool {
 
 // All accepted taps, including the nearest fallback, are within this footprint.
 // Clamp to the active rectangle, which can be smaller than the allocated texture.
-fn rc_di_has_light(p: vec2i, size: vec2i) -> bool {
+fn rc_di_taps(p: vec2i, size: vec2i) -> array<vec4f, 4> {
     let hi = size - 1;
     let q = min(p / 2, hi);
     let q1 = min(q + 1, hi);
-    let top = max(textureLoad(rc_restir_di, q, 0).rgb, textureLoad(rc_restir_di, vec2i(q1.x, q.y), 0).rgb);
-    let bottom = max(textureLoad(rc_restir_di, q1, 0).rgb, textureLoad(rc_restir_di, vec2i(q.x, q1.y), 0).rgb);
+    return array<vec4f, 4>(
+        textureLoad(rc_restir_di, q, 0),
+        textureLoad(rc_restir_di, vec2i(q1.x, q.y), 0),
+        textureLoad(rc_restir_di, vec2i(q.x, q1.y), 0),
+        textureLoad(rc_restir_di, q1, 0),
+    );
+}
+
+fn rc_di_has_light(taps: array<vec4f, 4>) -> bool {
+    let top = max(taps[0].rgb, taps[1].rgb);
+    let bottom = max(taps[2].rgb, taps[3].rgb);
     return any(max(top, bottom) > vec3f(0.));
 }
 
@@ -600,18 +609,11 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
     let fr = f - floor(f);
     var s = vec4<f32>(0.0);
     var wsum = 0.0;
-    var best_q = clamp(base, vec2<i32>(0), hd - 1);
-    // The filter stores nonnegative irradiance. Four black taps also
-    // guarantee a black nearest fallback. Debug views still need coverage.
-    let corner = min(base, hd - 1);
-    let end = min(base + vec2<i32>(1), hd - 1);
-    let taps = array<vec4f, 4>(
-        textureLoad(rc_restir_di, corner, 0),
-        textureLoad(rc_restir_di, vec2i(end.x, corner.y), 0),
-        textureLoad(rc_restir_di, vec2i(corner.x, end.y), 0),
-        textureLoad(rc_restir_di, end, 0),
-    );
-    if (!rc_debug() && all((taps[0].rgb + taps[1].rgb + taps[2].rgb + taps[3].rgb) == vec3f(0.))) {
+    var best_index = 0;
+    // The nearest fallback shares this footprint. Fetch it once, even on
+    // lit pixels. A debug view still needs coverage for dark surfaces.
+    let taps = rc_di_taps(p, hd);
+    if (!rc_debug() && !rc_di_has_light(taps)) {
         return rc_value(vec4f(0.), 0.);
     }
     var best_score = 1e30;
@@ -621,7 +623,7 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
         let q = clamp(base + o, vec2<i32>(0), hd - 1);
         let fp = min(q * 2, fd - 1);
         let gnq = textureLoad(rc_gb_n, fp, 0);
-        if (gnq.a < 0.25) {
+        if (gnq.a < 0.25 || gnq.a >= RC_GLASS_ALPHA) {
             continue;
         }
         let dq = textureLoad(rc_depth, fp, 0);
@@ -641,7 +643,7 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
             let score = dz / max(z_tol, 1e-4) + (1.0 - nd) * 4.0;
             if (score < best_score) {
                 best_score = score;
-                best_q = q;
+                best_index = k;
                 any_fb = true;
             }
         }
@@ -656,7 +658,7 @@ fn rc_upsample_restir(p: vec2<i32>, vd: f32, n_full: vec3<f32>) -> RcSample {
     }
     if (wsum <= 1e-6) {
         if (any_fb) {
-            return rc_value(textureLoad(rc_restir_di, best_q, 0), 1.0);
+            return rc_value(taps[best_index], 1.0);
         }
         return rc_value(vec4<f32>(0.0), 0.0);
     }
@@ -1198,7 +1200,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
 // sf:RESTIR_DI+
     var sample_di = rc_view.restir.x > 0.5 && gn.a < RC_GLASS_ALPHA;
     if (sample_di && !debug_view) {
-        sample_di = rc_view.restir.y != 0. && rc_di_has_light(p, vec2i(rc_view.size.xy));
+        sample_di = rc_view.restir.y != 0.;
     }
     if (sample_di) {
         let rdi_s = rc_upsample_restir(p, vd, n_up);
