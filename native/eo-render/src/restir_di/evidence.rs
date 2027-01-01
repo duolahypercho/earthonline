@@ -189,7 +189,7 @@ impl<'a> Shot<'a> {
         let state = renderer.restir_di.as_ref().ok_or_else(|| anyhow!("standalone ReSTIR DI not attached"))?;
         let mut locked = state.lock().unwrap();
         ensure!(locked.pass.recorder.is_none(), "nested DI capture");
-        let order = locked.pass.proposal_order.as_ref().map(|p| p.indices.clone());
+        let order = locked.pass.ordered_indices().cloned();
         if let Some(b) = &order {
             // The ordered ABI is a prefix. Other projections may retain history after it.
             ensure!(b.size() >= ORDER as u64 && b.usage().contains(U::COPY_SRC), "DI rank buffer unavailable");
@@ -219,7 +219,7 @@ impl<'a> Shot<'a> {
             && locked.frame_idx == r.seed.wrapping_add(saved as u32), "DI capture not the saved shot");
         let merged = r.source.as_ref().ok_or_else(|| anyhow!("DI input owner missing"))?.3;
         let mut data = crate::read_mapped(ctx, &r.dst)?;
-        ensure!(r.order.as_ref() == locked.pass.proposal_order.as_ref().map(|p| &p.indices), "DI rank owner");
+        ensure!(r.order.as_ref() == locked.pass.ordered_indices(), "DI rank owner");
         let ordered = r.order.is_some();
         let summary = compact_views(&mut data, saved, r.seed, r.size, r.uv.len(), ordered, &r.views)?;
         let xy: Vec<_> = r.uv.iter().map(|u| half_pixel(*u, r.size)).collect();

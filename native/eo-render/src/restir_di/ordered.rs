@@ -106,8 +106,26 @@ fn ordered_proposals_compile_with_both_shadow_policies_and_leave_legacy_layout_i
     }
 }
 
+#[test]
+fn raw_slot_payloads_validate_with_both_shadow_policies() {
+    use wgpu::naga::{front::wgsl, valid::*};
+    for base in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+        for visible in [false, true] {
+            let src = with_shader_features(ShaderFeatures { restir_di: true, ..base }, ||
+                identity_source(visible, false, false, true, ""));
+            let module = wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+            Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module).unwrap();
+        }
+    }
+}
+
 fn scene() -> String {
-    let mut src = production(ShaderFeatures::NONE, true, true);
+    history_scene(true)
+}
+
+fn history_scene(ordered: bool) -> String {
+    let mut src = with_shader_features(ShaderFeatures { restir_di: true, ..ShaderFeatures::NONE }, ||
+        identity_source(true, ordered, false, true, ""));
     for (name, body) in [
         ("rdi_light_count", "return min(rdi.size.z, min(arrayLength(&rt_local_lights), 1024u));"),
         ("rdi_load_surface", r#"
@@ -366,13 +384,23 @@ fn ordered_proposals_recover_same_initial_reservoir_across_atomic_permutations_g
 #[test]
 #[ignore = "explicit local ray-query GPU fixture"]
 fn ordered_proposals_temporal_rejects_changed_or_retired_rank_gpu() {
+    check_temporal_identity(true);
+}
+
+#[test]
+#[ignore = "explicit local ray-query GPU fixture"]
+fn raw_slot_temporal_rejects_changed_or_retired_light_gpu() {
+    check_temporal_identity(false);
+}
+
+fn check_temporal_identity(ordered: bool) {
     let ctx = crate::rt_scene::test_context().expect("a ray-query GPU adapter is required");
     let d = &ctx.device;
     let init = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None, contents, usage,
     });
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("ordered history fixture"), source: wgpu::ShaderSource::Wgsl(scene().into()),
+        label: Some("light identity fixture"), source: wgpu::ShaderSource::Wgsl(history_scene(ordered).into()),
     });
     // This fixture runs the actual rank and temporal entry points. It
     // supplies an unambiguous prior reservoir and known same-surface
@@ -394,7 +422,7 @@ fn ordered_proposals_temporal_rejects_changed_or_retired_rank_gpu() {
         bytemuck::cast_slice(&[0f32, 1., 0., 4.]),
     ).create_view(&Default::default());
     const RES: u64 = std::mem::size_of::<DiReservoir>() as u64;
-    const STEP: u64 = RES + 8;
+    const STEP: u64 = RES + 12;
     let buf = |size, usage| d.create_buffer(&wgpu::BufferDescriptor {
         label: None, size, usage, mapped_at_creation: false,
     });
@@ -402,7 +430,6 @@ fn ordered_proposals_temporal_rejects_changed_or_retired_rank_gpu() {
     let rw = storage | wgpu::BufferUsages::COPY_SRC;
     let order = buf(ORDER_BUFFER_BYTES, rw);
     let merged = buf(RES, rw);
-    let current = init(bytemuck::bytes_of(&DiReservoir::default()), storage);
     let a = GpuLight {
         intensity: 32., pos: [0.,4.,0.], range: 20., color: [1.,0.5,0.25],
         dir: [0.,-1.,0.], cos_inner: 0.8, cos_outer: 0.2, ..Default::default()
@@ -410,7 +437,7 @@ fn ordered_proposals_temporal_rejects_changed_or_retired_rank_gpu() {
     let b = GpuLight { intensity: 64., ..a };
     let c = GpuLight { intensity: 48., ..a };
     let moving = GpuLight { pos: [0.,4.25,0.], ..c };
-    let cases = [
+    let canonical = vec![
         ("fresh history", vec![a,b], false, 0u32, a, false),
         ("identical payloads, reordered upload", vec![b,a], true, 0, a, true),
         ("only unused padding changed", vec![GpuLight { pad: 1., ..a }, b], true, 0, a, true),
@@ -427,6 +454,47 @@ fn ordered_proposals_temporal_rejects_changed_or_retired_rank_gpu() {
         ("history reset with identical payload", vec![moving], false, 0, moving, false),
         ("continuous after reset", vec![moving], true, 0, moving, true),
     ];
+    let cases = if ordered { canonical } else {
+        let blue = GpuLight { color: [0.1, 0.25, 1.], ..c };
+        let wider = GpuLight { size: 0.8, ..blue };
+        let shorter = GpuLight { range: 16., ..wider };
+        let turned = GpuLight { cos_outer: 0.45, ..shorter };
+        let close = GpuLight { pos: [0., 4.25, 0.], ..turned };
+        let fast = GpuLight { pos: [0., 10., 0.], ..close };
+        let dark = GpuLight { intensity: 0., ..fast };
+        vec![
+            ("cold raw history", vec![b,a], false, 0, b, false),
+            ("stable unsorted slot", vec![b,a], true, 0, b, true),
+            ("same lights swapped slots", vec![a,b], true, 0, b, false),
+            ("unrelated shadow pad changed", vec![GpuLight { pad: 1., ..a }, b], true, 0, a, true),
+            ("co-located replacement", vec![c,b], true, 0, a, false),
+            ("colour changed", vec![blue,b], true, 0, c, false),
+            ("radius changed", vec![wider,b], true, 0, blue, false),
+            ("range changed", vec![shorter,b], true, 0, wider, false),
+            ("cone changed", vec![turned,b], true, 0, shorter, false),
+            ("motion inside old tolerance", vec![close,b], true, 0, turned, false),
+            ("fast motion", vec![fast,b], true, 0, close, false),
+            ("moved light steady", vec![fast,b], true, 0, fast, true),
+            ("slot retired", vec![fast], true, 1, b, false),
+            ("same slot returns", vec![fast,b], true, 1, b, false),
+            ("same slot stable", vec![fast,b], true, 1, b, true),
+            ("power off", vec![dark,b], true, 0, fast, false),
+            ("power on", vec![fast,b], true, 0, dark, false),
+            ("all slots removed", vec![], true, 0, fast, false),
+            ("restored after empty frame", vec![fast], true, 0, fast, false),
+            ("continued after restore", vec![fast], true, 0, fast, true),
+            ("invalidated view", vec![fast], false, 0, fast, false),
+        ]
+    };
+    // Keep a nonempty current result through these stale-history cases.
+    // The temporal output must equal all eight input words.
+    let fresh = |label: &str| match label {
+        "co-located replacement" | "colour changed" | "radius changed" | "fast motion" => DiReservoir {
+            light_idx: 0, weight_sum: 0.75, m: 1, w: 1.5, p_hat: 0.5,
+            light_pos_x: 0., light_pos_y: if label == "fast motion" { 10. } else { 4. }, light_pos_z: 0.,
+        },
+        _ => DiReservoir::default(),
+    };
     let dst = buf(STEP * cases.len() as u64, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
     let bind = |pipe: &wgpu::ComputePipeline, index, entries: &[wgpu::BindGroupEntry<'_>]| {
         d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -437,7 +505,8 @@ fn ordered_proposals_temporal_rejects_changed_or_retired_rank_gpu() {
         wgpu::BindGroupEntry { binding, resource }
     }
     let mut enc = d.create_command_encoder(&Default::default());
-    for (i, (_, rows, available, prev_rank, prev_light, _)) in cases.iter().enumerate() {
+    for (i, (label, rows, available, prev_rank, prev_light, _)) in cases.iter().enumerate() {
+        let current = init(bytemuck::bytes_of(&fresh(label)), storage);
         let n = rows.len() as u32;
         // Preserve a valid binding when the active count is zero.
         let empty = [GpuLight::default()];
@@ -479,20 +548,29 @@ fn ordered_proposals_temporal_rejects_changed_or_retired_rank_gpu() {
         enc.copy_buffer_to_buffer(&merged, 0, &dst, offset, RES);
         let flags = ORDER_BYTES + u64::from(*prev_rank) * ORDER_RANK_RECORD_BYTES + 15 * 4;
         enc.copy_buffer_to_buffer(&order, flags, &dst, offset + RES, 8);
+        enc.copy_buffer_to_buffer(&order, u64::from(*prev_rank) * 4, &dst, offset + RES + 8, 4);
     }
     ctx.queue.submit([enc.finish()]);
     let bytes = crate::read_mapped(&ctx, &dst).unwrap();
     for (i, (label, rows, _, prev_rank, _, admitted)) in cases.iter().enumerate() {
         let start = i * STEP as usize;
-        let flags: [u32; 2] = bytemuck::pod_read_unaligned(&bytes[start+RES as usize..start+STEP as usize]);
+        let pos = start + RES as usize;
+        let flags: [u32; 2] = bytemuck::pod_read_unaligned(&bytes[pos..pos+8]);
+        if !ordered && (*prev_rank as usize) < rows.len() {
+            let slot: u32 = bytemuck::pod_read_unaligned(&bytes[pos+8..pos+12]);
+            assert_eq!(slot, *prev_rank, "{label}: the raw upload order changed");
+        }
         assert_eq!(flags, [u32::from((*prev_rank as usize) < rows.len()), u32::from(*admitted)], "{label}");
         let result: DiReservoir = bytemuck::pod_read_unaligned(&bytes[start..start+RES as usize]);
         if *admitted {
             assert_eq!(result.light_idx, *prev_rank, "{label}");
             assert_eq!(result.m, 4, "{label}");
             assert!(result.w > 0. && result.w.is_finite() && result.p_hat > 0., "{label}: {result:?}");
+        } else if fresh(label).m != 0 {
+            assert_eq!(result, fresh(label), "{label}: stale light altered fresh energy");
         } else {
             assert_eq!(result, DiReservoir::default(), "{label}");
         }
     }
+    eprintln!("ordered={ordered}, {} temporal identity cases, {} admitted", cases.len(), cases.iter().filter(|c| c.5).count());
 }

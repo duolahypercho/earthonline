@@ -185,11 +185,16 @@ fn restir_order(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let li = rt_local_lights[i];
-    let x = bitcast<u32>(li.pos.x);
-    var rank = 0u;
-    for (var j = 0u; j < n; j++) {
-        let y = bitcast<u32>(rt_local_lights[j].pos.x);
-        if (y < x || (y == x && rdi_after_x_less(j, i))) { rank += 1u; }
+    // The ordinary list keeps its upload slots. Canonical sorting and
+    // tile reordering remain exclusive to --restir-ordered-proposals.
+    var rank = i;
+    if (RDI_ORDERED) {
+        let x = bitcast<u32>(li.pos.x);
+        rank = 0u;
+        for (var j = 0u; j < n; j++) {
+            let y = bitcast<u32>(rt_local_lights[j].pos.x);
+            if (y < x || (y == x && rdi_after_x_less(j, i))) { rank += 1u; }
+        }
     }
     let p0 = bitcast<vec4u>(vec4f(li.pos, li.intensity));
     let p1 = bitcast<vec4u>(vec4f(li.color, li.range));
@@ -198,7 +203,7 @@ fn restir_order(@builtin(global_invocation_id) gid: vec3<u32>) {
         p0.x, p0.y, p0.z, p0.w, p1.x, p1.y, p1.z, p1.w,
         p2.x, p2.y, p2.z, p2.w, bitcast<u32>(li.cos_inner),
         li.kind, bitcast<u32>(li.size));
-    // Only the invocation owning this canonical rank reads and replaces
+    // Only the invocation owning this slot or rank reads and replaces
     // its previous payload. The frame history flag is reset with the
     // temporal reservoirs on first frame, resize, or missing RT scene.
     var same = false;
@@ -215,6 +220,7 @@ fn restir_order(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 fn rdi_light_at(rank: u32) -> RtLocalLight {
+    if (!RDI_ORDERED) { return rt_local_lights[rank]; }
     return rt_local_lights[rdi_indices.permutation[rank]];
 }
 
@@ -226,6 +232,7 @@ fn rdi_rank_history_matches(rank: u32) -> bool {
 // admitted canonical integers. Inactive edge lanes also reach the barrier.
 // Overflow uses the entire canonical list as before, never the partial tile.
 fn rdi_order_tile(tid: u32) {
+    if (!RDI_ORDERED) { return; }
     let n = atomicLoad(&rdi_tile_count);
     if (tid < n && n <= RDI_TILE_MAX_LIGHTS) {
         let mine = rdi_tile_lights[tid];
@@ -238,7 +245,10 @@ fn rdi_order_tile(tid: u32) {
     workgroupBarrier();
 }
 
-fn rdi_tile_at(k: u32) -> u32 { return rdi_ordered_tile[k]; }
+fn rdi_tile_at(k: u32) -> u32 {
+    if (!RDI_ORDERED) { return rdi_tile_lights[k]; }
+    return rdi_ordered_tile[k];
+}
 // rdi:ordered-end
 
 // Reconstruct camera-relative world position from full-res pixel and reverse-Z depth.

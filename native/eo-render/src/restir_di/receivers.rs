@@ -28,7 +28,10 @@ impl crate::Renderer {
     /// feature selection, source availability and secondary lighting.
     pub fn restir_receiver_report(&self) -> Value {
         let f = self.look.compiled_features();
-        let submission = self.restir_di.as_ref().and_then(|s| s.lock().unwrap().pass.receivers);
+        let (submission, validation) = self.restir_di.as_ref().map_or((None, "unavailable"), |s| {
+            let locked = s.lock().unwrap();
+            (locked.pass.receivers, locked.pass.history_validation())
+        });
         let reason = if f.pt_restir_di {
             Some("path_traced_direct")
         } else if !f.restir_di && !self.look.options.restir_di {
@@ -55,6 +58,7 @@ impl crate::Renderer {
             None
         };
         let mut report = routes(submission, reason);
+        report["history_validation"] = validation.into();
         report["sky_lights_enabled"] = self.look.sky.options().lights.into();
         report["sources_suppressed"] = crate::true_sources::lights_out().into();
         report

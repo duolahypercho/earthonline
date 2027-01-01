@@ -136,7 +136,7 @@ const ORDER_OFF: &str = "--no-restir-ordered-proposals";
 pub const ORDERED_PROPOSAL_SWITCHES: [&str; 2] = [ORDER_ON, ORDER_OFF];
 // The first 4 KiB remain the exact rank-to-slot witness.
 const ORDER_BYTES: u64 = 1024 * 4;
-// Fifteen payload words and two u32 validity lanes per canonical rank.
+// Fifteen payload words and two u32 validity lanes per raw slot or canonical rank.
 const ORDER_RANK_RECORD_BYTES: u64 = 17 * 4;
 const ORDER_BUFFER_BYTES: u64 = ORDER_BYTES + 1024 * ORDER_RANK_RECORD_BYTES;
 
@@ -217,23 +217,42 @@ fn ordered_history(
     valid && continued && !sky_cut
 }
 
-struct ProposalOrder {
-    view: OrderedView,
+// Raw slots and canonical ranks share one payload history. A view here
+// means the opt-in canonical order, never merely the presence of a buffer.
+struct LightIdentity {
+    ordered_view: Option<OrderedView>,
     indices: wgpu::Buffer,
     pipe: wgpu::ComputePipeline,
 }
 
+impl LightIdentity {
+    fn ordered_indices(&self) -> Option<&wgpu::Buffer> {
+        self.ordered_view.as_ref().map(|_| &self.indices)
+    }
+}
+
 impl RestirDi {
+    fn ordered_indices(&self) -> Option<&wgpu::Buffer> {
+        self.light_identity.as_ref().and_then(LightIdentity::ordered_indices)
+    }
+
+    fn history_validation(&self) -> &'static str {
+        if self.no_history { "fresh_only" }
+        else if self.ordered_indices().is_some() { "ordered_rank_payload" }
+        else if self.light_identity.is_some() { "raw_slot_payload" }
+        else { "fresh_only_device_limits" }
+    }
+
     // The existing uniform gates both the rank records and reprojection.
     // Do not rewind the seed, ping-pong parity or camera chain on a cut.
     pub(super) fn observe_ordered_view(&mut self, active: Option<(u32, u32)>, sky_cut: bool) {
         if let Some(r) = &mut self.recorder {
             r.observe_view(active, sky_cut, self.has_history, self.targets.full_size,
-                self.proposal_order.as_ref().and_then(|o| o.view.active), self.parity);
+                self.light_identity.as_ref().and_then(|o| o.ordered_view.as_ref()?.active), self.parity);
         }
         self.has_history = ordered_history(
             self.has_history,
-            self.proposal_order.as_mut().map(|order| &mut order.view),
+            self.light_identity.as_mut().and_then(|o| o.ordered_view.as_mut()),
             active,
             sky_cut,
         );
@@ -245,15 +264,18 @@ impl crate::Renderer {
         if let Some(state) = &self.restir_di {
             let pass = &mut state.lock().unwrap().pass;
             pass.receivers = None;
-            if pass.proposal_order.is_some() {
+            if pass.ordered_indices().is_some() {
                 pass.observe_ordered_view(None, false);
+            } else {
+                // A raw slot may be reused while this view is absent.
+                pass.has_history = false;
             }
         }
     }
 
     /// The attached standalone pass actually compiled the rank pipeline.
     pub fn restir_ordered_proposals(&self) -> bool {
-        self.restir_di.as_ref().is_some_and(|s| s.lock().unwrap().pass.proposal_order.is_some())
+        self.restir_di.as_ref().is_some_and(|s| s.lock().unwrap().pass.ordered_indices().is_some())
     }
 
     pub fn restir_split_direct(&self) -> bool {
@@ -270,7 +292,7 @@ impl crate::Renderer {
 pub fn shader_source() -> String {
     let visible = final_visibility();
     let ordered = ordered_proposals();
-    specialized_source(visible, ordered, split_enabled(visible, ordered))
+    identity_source(visible, ordered, split_enabled(visible, ordered), true, "")
 }
 
 #[cfg(test)]
@@ -278,25 +300,31 @@ fn visibility_source(check: bool) -> String {
     specialized_source(check, false, false)
 }
 
+#[cfg(test)]
 fn specialized_source(check: bool, ordered: bool, split: bool) -> String {
     specialized_source_with(check, ordered, split, "")
 }
 
-/// `specialized_source` with `extra` passes after it in the same module.
+/// Penumbra passes share the ordered payload layout.
 fn specialized_source_with(check: bool, ordered: bool, split: bool, extra: &str) -> String {
+    identity_source(check, ordered, split, ordered, extra)
+}
+
+fn identity_source(check: bool, ordered: bool, split: bool, validate: bool, extra: &str) -> String {
     assert!(!split || (ordered && check));
-    // Exclude the optional binding and workgroup memory from the legacy
-    // module entirely. The active pipeline requires the order entry point.
+    assert!(!ordered || validate);
+    // Small storage limits keep the original layout. Without a witness
+    // no prior slot is safe, so only current and spatial samples survive.
     let src: &str = &crate::wgsl!("restir_di.wgsl");
     let raw;
-    let body = if !ordered && let Some((before, tail)) = src.split_once("// rdi:ordered-begin")
+    let body = if !validate && let Some((before, tail)) = src.split_once("// rdi:ordered-begin")
         && let Some((_, after)) = tail.split_once("// rdi:ordered-end")
     {
         raw = format!("{before}
 fn rdi_light_at(i: u32) -> RtLocalLight {{ return rt_local_lights[i]; }}
 fn rdi_order_tile(tid: u32) {{}}
 fn rdi_tile_at(k: u32) -> u32 {{ return rdi_tile_lights[k]; }}
-fn rdi_rank_history_matches(i: u32) -> bool {{ return true; }}
+fn rdi_rank_history_matches(i: u32) -> bool {{ return false; }}
 {after}");
         raw.as_str()
     } else {
@@ -305,7 +333,7 @@ fn rdi_rank_history_matches(i: u32) -> bool {{ return true; }}
     // Only the split layout reads two banks during spatial reuse.
     let bank = if split { "rdi_res_in_b" } else { "rdi_res_in_a" };
     crate::rt_scene::module_source(&format!(
-        "const RDI_FINAL_VISIBILITY: bool = {check};\nconst RDI_SPLIT_DIRECT: bool = {split};\n{body}\n\
+        "const RDI_ORDERED: bool = {ordered};\nconst RDI_FINAL_VISIBILITY: bool = {check};\nconst RDI_SPLIT_DIRECT: bool = {split};\n{body}\n\
         fn rdi_spatial_donor(i: u32) -> DiReservoir {{ return {bank}[i]; }}\n{extra}"
     ))
 }
@@ -375,7 +403,7 @@ pub struct RestirDi {
     bgl_temporal: wgpu::BindGroupLayout,
     bgl_spatial: wgpu::BindGroupLayout,
     bgl_bilateral: wgpu::BindGroupLayout,
-    proposal_order: Option<ProposalOrder>,
+    light_identity: Option<LightIdentity>,
     /// (`--lamp-pick-fresh`, `--lamp-shadow-history`, `--lamp-tube-shadows`) built when asked for, or in a lab.
     penumbra: Option<Box<penumbra::Penumbra>>,
     pipe_initial: wgpu::ComputePipeline,
@@ -455,12 +483,13 @@ impl RestirDi {
         };
 
         let requested = ordered_proposals();
-        let ordered = requested && order_supported(&device.limits());
+        let validate = order_supported(&device.limits());
+        let ordered = requested && validate;
         if requested && !ordered {
             eprintln!("--restir-ordered-proposals unavailable at these device limits, retaining the raw light list");
         }
         let frame_entries = [e(0, ubuf), e(1, depth_tex), e(2, tex), e(3, tex), e(4, tex), e(5, sbuf_rw)];
-        let bgl_frame = bgl("restir-di-bgl-frame", &frame_entries[..5 + usize::from(ordered)]);
+        let bgl_frame = bgl("restir-di-bgl-frame", &frame_entries[..5 + usize::from(validate)]);
         let bgl_initial = bgl(
             "restir-di-bgl-initial",
             &[e(2, sbuf_rw), e(5, store(SURF_FORMAT))],
@@ -483,7 +512,7 @@ impl RestirDi {
             &[e(3, tex), e(6, tex), e(7, store(Self::FORMAT))],
         );
 
-        let src = specialized_source(final_visibility, ordered, split_direct);
+        let src = identity_source(final_visibility, ordered, split_direct, validate, "");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("restir_di.wgsl"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -505,10 +534,10 @@ impl RestirDi {
             })
         };
 
-        let proposal_order = ordered.then(|| ProposalOrder {
-            view: OrderedView::default(),
+        let light_identity = validate.then(|| LightIdentity {
+            ordered_view: ordered.then(OrderedView::default),
             indices: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("restir-di-proposal-order"),
+                label: Some("restir-di-light-identity"),
                 size: ORDER_BUFFER_BYTES,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
@@ -549,7 +578,7 @@ impl RestirDi {
             bgl_temporal,
             bgl_spatial,
             bgl_bilateral,
-            proposal_order,
+            light_identity,
             penumbra,
             pipe_initial,
             pipe_temporal,
@@ -687,7 +716,7 @@ impl RestirDi {
 
     /// Total GPU bytes allocated for half-resolution reservoirs and intermediate/output textures.
     pub fn target_bytes(&self) -> u64 {
-        self.targets.bytes + self.proposal_order.as_ref().map_or(0, |_| ORDER_BUFFER_BYTES)
+        self.targets.bytes + self.light_identity.as_ref().map_or(0, |_| ORDER_BUFFER_BYTES)
     }
 
     /// Encode the 4-stage ReSTIR DI compute pipeline (`restir_initial`, `restir_temporal`,
@@ -737,7 +766,7 @@ impl RestirDi {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(gb_n) },
             ];
             let with_order;
-            let entries = if let Some(order) = &self.proposal_order {
+            let entries = if let Some(order) = &self.light_identity {
                 let extra = wgpu::BindGroupEntry { binding: 5, resource: order.indices.as_entire_binding() };
                 with_order = [frame.as_slice(), std::slice::from_ref(&extra)].concat();
                 with_order.as_slice()
@@ -778,7 +807,7 @@ impl RestirDi {
 
             // Same timestamp scope and live RT bindings. Dispatch boundaries
             // order the rank writes before every consumer, including overflow.
-            if let Some(order) = &self.proposal_order {
+            if let Some(order) = &self.light_identity {
                 pass.set_pipeline(&order.pipe);
                 pass.set_bind_group(2, &self.targets.bg_initial[p], &[]);
                 pass.dispatch_workgroups(16, 1, 1);
@@ -806,7 +835,7 @@ impl RestirDi {
 
         if let Some(r) = &mut self.recorder {
             r.record(encoder, rt, &self.uniform_buf, &self.targets, p, uni,
-                     self.proposal_order.as_ref().map(|order| &order.indices));
+                     self.light_identity.as_ref().and_then(LightIdentity::ordered_indices));
         }
         self.parity = 1 - self.parity;
         self.has_history = true;
