@@ -70,7 +70,7 @@ pub fn set_smooth_doors(on: bool) {
 
 /// Whether `--smooth-doors` is on.
 pub fn smooth_doors() -> bool {
-    SMOOTH_DOORS.load(std::sync::atomic::Ordering::Relaxed)
+    SMOOTH_DOORS.load(std::sync::atomic::Ordering::Relaxed) && !crate::pcg::package::active()
 }
 
 /// A tag for the kit tile cache key (empty when off).

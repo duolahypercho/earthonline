@@ -1001,8 +1001,8 @@ pub fn drawn_materials(planned: &Planned, rung: u32) -> DrawnMaterials {
             finish = Some(id);
         }
     }
-    // the roof colour measured from aerial imagery, when a table is installed (none: as before).
-    if !fg_authored {
+    // The host city's roof survey and its fallback colours are not regional inputs.
+    if !fg_authored && !crate::pcg::package::active() {
         if let Some(m) = crate::roof_measured::measure_of(plan.id.strip_prefix("sf-building-").unwrap_or(&plan.id)) {
             crate::roof_measured::apply(&mut materials, &mut tints, &m, !skip && finish.is_some());
         }
@@ -1083,7 +1083,7 @@ pub(crate) fn emit_rung(
     // (a part that moves, `apart`, touches nothing for good)
     let others = (crate::mesh::edge_bevel_enabled() && crate::free_edges::enabled())
         .then(|| crate::free_edges::Neighbours::new(parts.iter().filter(|p| !apart(p))));
-    let side = crate::side_walls::finish(planned, &drawn);
+    let side = if crate::pcg::package::active() { None } else { crate::side_walls::finish(planned, &drawn) };
     for part in &parts {
         let name = crate::side_walls::name_for(planned, part, side.as_deref())
             .or_else(|| drawn.materials.get(&part.slot).cloned().filter(|s| !s.is_empty()))

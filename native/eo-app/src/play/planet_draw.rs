@@ -54,8 +54,19 @@ fn planet_package_play_startup() -> Result<()> {
         let (_, opts, _) = prepare_play(&raw)?;
         ensure!(opts.planet.enabled(crate::fly::enabled()));
         ensure!(opts.planet.lumen && opts.planet.clusters && opts.planet.footways);
-        eo_data::roof_colours::install(&eo_data::DataPaths::discover()?.repo_root);
-        return crate::planet::tests::check_startup_package(&opts.planet);
+        eo_data::roof_colours::install(&eo_data::DataPaths::discover()?.repo_root)
+            .context("city roof survey was not installed")?;
+        let city_profile = || [
+            eo_kit::side_walls::on(),
+            eo_kit::roof_measured::true_roofs(),
+            eo_kit::elevation::smooth_doors(),
+        ];
+        let expected = ["side-walls", "true-roofs", "smooth-doors"]
+            .map(|name| crate::last_switch_in(&raw, name).unwrap_or(false));
+        assert_eq!(city_profile(), expected);
+        crate::planet::tests::check_startup_package(&opts.planet)?;
+        assert_eq!(city_profile(), expected, "the regional cook changed city settings");
+        return Ok(());
     }
 
     crate::planet::tests::with_canberra_recipe("startup", true, |path| {
@@ -70,16 +81,22 @@ fn planet_package_play_startup() -> Result<()> {
         ]
         .map(String::from);
         let line = crate::measured::launch_line(&raw, || false).context("missing play defaults")?;
-        let output = std::process::Command::new(std::env::current_exe()?)
-            .args(["--exact", "play::planet_draw::planet_package_play_startup",
-                "--test-threads=1", "--nocapture", "--"])
-            .args(line)
-            .output()?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        ensure!(
-            output.status.success() && stdout.contains("1 passed; 0 failed"),
-            "regional startup: {stdout}\n{}", String::from_utf8_lossy(&output.stderr)
-        );
+        // These host switches are latched for the process lifetime. Keep the
+        // package unchanged across all three starts, including the return.
+        let finishes = ["--side-walls", "--true-roofs", "--smooth-doors"];
+        for (phase, extra) in [("before", &[][..]), ("city", &finishes[..]), ("after", &[][..])] {
+            let output = std::process::Command::new(std::env::current_exe()?)
+                .args(["--exact", "play::planet_draw::planet_package_play_startup",
+                    "--test-threads=1", "--nocapture", "--"])
+                .args(&line)
+                .args(extra)
+                .output()?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            ensure!(
+                output.status.success() && stdout.contains("1 passed; 0 failed"),
+                "regional startup ({phase}): {stdout}\n{}", String::from_utf8_lossy(&output.stderr)
+            );
+        }
         Ok(())
     })
 }
