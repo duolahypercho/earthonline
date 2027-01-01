@@ -331,7 +331,8 @@ fn restir_history_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
             moved = moved || (max(abs(dx), abs(dy)) <= RDI_MOVER_REACH && c >= 1.5);
             let s = c - select(0.0, 2.0, c >= 1.5);
             // the fast share: about the last four frames
-            let fast = h.y + (s - h.y) * max(1.0 / (h.z + 1.0), 0.25);
+            let fast = select(h.y + (s - h.y) * max(1.0 / (h.z + 1.0), 0.25), s,
+                c >= 1.5 || rdi_share_hold(h.w) > 1.0);
             sum += fast;
             squares += fast * fast;
             count += 1.0;
@@ -343,8 +344,11 @@ fn restir_history_blend(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mean = sum / max(count, 1.0);
     let spread = select(0.5, 1.0, rdi_top()) * sqrt(max(squares / max(count, 1.0) - mean * mean, 0.0)) + 0.01;
     let long = clamp(was.x, mean - spread, mean + spread);
-    let fast = was.y + (share - was.y) * max(1.0 / (was.z + 1.0), 0.25);
-    textureStore(rdi_history_out, hp, vec4<f32>(long + (share - long) / frames, fast, frames, rdi_share_tag(owner, left)));
+    // A mover or a missing predecessor starts both histories together.
+    // Otherwise the fast clamp can bring the old visibility back after a hit.
+    let slow = select(long + (share - long) / frames, share, frames == 1.0);
+    let fast = select(was.y + (share - was.y) * max(1.0 / frames, 0.25), share, frames == 1.0);
+    textureStore(rdi_history_out, hp, vec4<f32>(slow, fast, frames, rdi_share_tag(owner, left)));
 }
 
 // The share over the pixel's surface, 5 x 5 while its history is young and 3 x 3 after, times
