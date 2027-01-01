@@ -290,11 +290,17 @@ fn ownership_probe(f: ShaderFeatures) -> String {
     let (_, after_diffuse) = source.split_once("var diffuse = pigment;").unwrap();
     let (suppress, _) = after_diffuse.split_once("if (transport_enabled(1u))").unwrap();
     let trace = with_shader_features(f, || crate::look::sf_select(crate::wgsl!("../../restir_di.wgsl")));
+    let common = with_shader_features(f, || crate::look::sf_select(crate::wgsl!("../../look_common.wgsl")));
+    let (_, support) = common.split_once("fn lk_di_support(").unwrap();
+    let (support, _) = support.split_once("\n}").unwrap();
+    let car_gate = agents::receiver_lamp_gate(f);
     let (_, eligibility) = trace.split_once("fn rdi_light_eligible(").unwrap();
     let (eligibility, _) = eligibility.split_once("// Physical local-light diffuse irradiance").unwrap();
     format!(r#"
 struct RtLocalLight {{ kind: u32, range: f32, cos_outer: f32, intensity: f32 }}
 @group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+fn lk_di_support({support}
+}}
 fn rdi_light_eligible({eligibility}
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u) {{
@@ -322,7 +328,9 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     {suppress}
     let traced = rdi_light_eligible(li);
     let raster = diffuse.r > 0.;
-    results[2u*i] = vec4f(select(0., 1., raster), select(0., 1., traced), 0., 1.);
+    diffuse = pigment;
+    {car_gate}
+    results[2u*i] = vec4f(select(0., 1., raster), select(0., 1., traced), diffuse.r, 1.);
     results[2u*i+1u] = vec4f(0.);
 }}
 "#)
@@ -350,6 +358,7 @@ fn people_receiver_direct_emitter_ownership_matches_trace() {
         for (i, row) in rows.iter().enumerate() {
             let expected = if expected_trace[i] { [0., 1.] } else { [1., 0.] };
             assert_eq!(row[..2], expected, "tube={tube}, emitter {i}: raster, trace");
+            assert_eq!(row[2], expected[0], "vehicle diffuse for tube={tube}, emitter {i}");
         }
     }
 }

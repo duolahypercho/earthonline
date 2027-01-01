@@ -95,6 +95,63 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     }
 }
 
+// Probe the production target and final irradiance on either side of an
+// authored shop floor. The other light families have no role in this probe.
+#[test]
+#[ignore = "requires a native GPU"]
+fn direct_storey_cutoff_matches_clustered_and_rejects_stale_history_gpu() {
+    let flags = ShaderFeatures { restir_di: true, ..ShaderFeatures::NONE };
+    let trace = with_shader_features(flags, super::shader_source);
+    let city = crate::wgsl!("../sky_light.wgsl");
+    let functions = ["lk_di_support", "rdi_history_domain", "rdi_light_eligible",
+        "rdi_eval_irradiance", "rdi_eval_p_hat"]
+        .map(|name| function(&trace, name)).join("\n");
+    let (_, cut) = city.split_once("// (`--lamps-stay-on-their-storey`)\n        if (").unwrap();
+    let (cut, _) = cut.split_once(") {").unwrap();
+    let probe = format!(r#"
+struct RtLocalLight {{
+    pos: vec3f, intensity: f32, color: vec3f, range: f32, dir: vec3f, cos_outer: f32,
+    cos_inner: f32, kind: u32, size: f32, pad: f32,
+}}
+const RT_NEON_LIGHT_KIND = 9u;
+const NT_REAR_KIND = 7u;
+const NT_REAR_V = 1.;
+const NT_REAR_H = 1.;
+fn nt_lobe(a: vec3f, b: vec3f, v: f32, h: f32) -> f32 {{ return 0.; }}
+fn rt_headlight_shape(a: vec3f, b: vec3f, outer: f32, inner: f32, d: f32) -> f32 {{ return 0.; }}
+fn lk_luma(rgb: vec3f) -> f32 {{ return rgb.x; }}
+{functions}
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    let i = id.x;
+    let y = array(-2.125, -2., -1.875, -2.125, -2.125, -2.125);
+    let tag = array(-1002., -1002., -1002., -1003., 0., 3.);
+    let world = vec3f(0., y[i], 0.);
+    let up = vec3f(0., 1., 0.);
+    let li = RtLocalLight(world + 2. * up, 4., vec3f(1.), 4., -up, -0.3, 0.45,
+        select(4u, 11u, (i & 1u) != 0u), 0.5, tag[i]);
+    let clustered = select(1., 0., {cut});
+    let irr = rdi_eval_irradiance(world, up, li);
+    let target_y = rdi_eval_p_hat(world, up, 1., li);
+    let key = rdi_history_domain(li.pad);
+    results[2u*i] = vec4f(irr, target_y);
+    results[2u*i+1u] = vec4f(clustered, select(0., 1., key == rdi_history_domain(-1002.)),
+        select(0., 1., key == rdi_history_domain(0.)), 0.);
+}}
+"#);
+    let rows = crate::metal_energy_tests::read_grid(probe, 6, 1).expect("GPU readback required");
+    assert_eq!(rows.len(), 6);
+    for (i, row) in rows.iter().enumerate() {
+        // Four candela at two metres, range four, window (1 - 1/16)^2.
+        let expected = if i == 0 { 0. } else { 225. / 256. };
+        assert_eq!(&row[..4], &[expected; 4], "storey {i}");
+        assert_eq!(row[4], f32::from(u8::from(i != 0)));
+        assert_eq!(row[5], f32::from(u8::from(i < 3)), "same floor {i}");
+        assert_eq!(row[6], f32::from(u8::from(i >= 4)), "atlas ownership {i}");
+    }
+}
+
 // Supply the G-buffer and light textures deterministically. Keep the live
 // reconstruction, nearest fallback and composite arithmetic in the kernel.
 #[test]

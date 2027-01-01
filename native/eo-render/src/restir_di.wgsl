@@ -132,7 +132,8 @@ fn rdi_light_count() -> u32 {
 // Keep the rank witness prefix byte-compatible with the original allocation.
 struct RdiRankRecord {
     payload: array<u32, 15>,
-    valid: u32,
+    // 0 retired, 1 unrestricted, or the exact bits of a storey cutoff.
+    domain: u32,
     matches_previous: u32,
 }
 struct RdiOrderData {
@@ -142,8 +143,12 @@ struct RdiOrderData {
 @group(1) @binding(5) var<storage, read_write> rdi_indices: RdiOrderData;
 var<workgroup> rdi_ordered_tile: array<u32, 64>;
 
-// Lexicographic u32 order of the first 15 ABI words. Padding is not an
-// emitter property. Only identical payloads need the source index tie.
+// Preserve the first 15 ABI words as the canonical rank key. Atlas slots
+// can move freely, but a changed floor must invalidate the prior sample.
+fn rdi_history_domain(pad: f32) -> u32 {
+    return select(1u, bitcast<u32>(pad), pad < -500.);
+}
+
 fn rdi_after_x_less(i: u32, j: u32) -> bool {
     let a = rt_local_lights[i];
     let b = rt_local_lights[j];
@@ -180,7 +185,7 @@ fn restir_order(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= n) {
         // Every unused canonical rank is retired before the next temporal
         // consumer. No active invocation can own a rank >= n.
-        rdi_indices.history[i].valid = 0u;
+        rdi_indices.history[i].domain = 0u;
         rdi_indices.history[i].matches_previous = 0u;
         return;
     }
@@ -207,14 +212,15 @@ fn restir_order(@builtin(global_invocation_id) gid: vec3<u32>) {
     // its previous payload. The frame history flag is reset with the
     // temporal reservoirs on first frame, resize, or missing RT scene.
     var same = false;
-    if (rdi.cam_pos_valid.w >= 0.5 && rdi_indices.history[rank].valid != 0u) {
+    let domain = rdi_history_domain(li.pad);
+    if (rdi.cam_pos_valid.w >= 0.5 && rdi_indices.history[rank].domain == domain) {
         same = true;
         for (var k = 0u; k < 15u; k++) {
             same = same && payload[k] == rdi_indices.history[rank].payload[k];
         }
     }
     rdi_indices.history[rank].payload = payload;
-    rdi_indices.history[rank].valid = 1u;
+    rdi_indices.history[rank].domain = domain;
     rdi_indices.history[rank].matches_previous = select(0u, 1u, same);
     rdi_indices.permutation[rank] = i;
 }
@@ -313,7 +319,9 @@ fn rdi_light_eligible(li: RtLocalLight) -> bool {
 // Skips synthetic bounce/signal-streak records and back-facing / out-of-range lights.
 fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3<f32> {
     let rng = li.range;
-    if (!rdi_light_eligible(li)) {
+    // Match the clustered receiver cutoff from lt_interior_shop. The
+    // target, reused samples and final shading all evaluate this receiver.
+    if (!rdi_light_eligible(li) || (li.pad < -500. && world.y < li.pad + 1000.)) {
         return vec3<f32>(0.0);
     }
     let dv = li.pos - world;

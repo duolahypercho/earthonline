@@ -9,6 +9,9 @@ pub(super) struct Submission {
     car_slots: u32,
     people: bool,
     reflected: bool,
+    split: bool,
+    ordered: bool,
+    final_visibility: bool,
 }
 
 impl super::RestirDi {
@@ -19,6 +22,9 @@ impl super::RestirDi {
             car_slots,
             people,
             reflected,
+            split: self.split_direct,
+            ordered: self.ordered_indices().is_some(),
+            final_visibility: self.final_visibility,
         });
     }
 }
@@ -61,6 +67,16 @@ impl crate::Renderer {
         report["history_validation"] = validation.into();
         report["sky_lights_enabled"] = self.look.sky.options().lights.into();
         report["sources_suppressed"] = crate::true_sources::lights_out().into();
+        if report["active"] == true {
+            if let Some(scene) = self.view_rt_scene() {
+                let (_, lights, count, merged) = scene.di_inputs();
+                let inputs = if merged { "merged_dynamic" }
+                    else if lights == self.look.sky.lights_buffer() && count == self.look.sky.light_count_buffer() {
+                        "sky_frame"
+                    } else { "other" };
+                report["source_list"] = inputs.into();
+            }
+        }
         report
     }
 }
@@ -68,6 +84,15 @@ impl crate::Renderer {
 fn routes(submission: Option<Submission>, fallback: Option<&str>) -> Value {
     let current = submission.filter(|_| fallback.is_none());
     let s = current.unwrap_or_default();
+    // Four primary diffuse classes, restricted to lamps supported by DI.
+    // When a class did not submit a traced list, its forward route remains.
+    let traced = if current.is_some() {
+        1u32 | u32::from(s.props) << 1 | u32::from(s.car_slots > 0) << 2 | u32::from(s.people) << 3
+    } else { 0 };
+    let other = if fallback == Some("path_traced_direct") { 15u32 } else { 0 };
+    let raster = 15u32 & !(traced | other);
+    let path = if other != 0 { "path_trace" } else if current.is_none() { "clustered" }
+        else if s.split { "split_direct" } else { "stochastic" };
     let primary = |submitted: bool| {
         if current.is_some() && submitted {
             json!({"owner":"megalights","reason":"opaque_diffuse"})
@@ -79,6 +104,12 @@ fn routes(submission: Option<Submission>, fallback: Option<&str>) -> Value {
     json!({
         "active":current.is_some(), "fallback_reason":fallback,
         "dispatch":current.map(|s|s.frame),
+        "path":path, "ordered":s.ordered, "final_visibility":s.final_visibility,
+        "eligible_diffuse_routes":{
+            "bits":{"opaque":1,"props":2,"vehicles":4,"people":8},
+            "clustered":raster,"stochastic":traced,"path_trace":other,
+            "scope":"Class routing for supported lamps. Split direct is one stochastic owner. Individual pixels can still be excluded by material, floor or range."
+        },
         "scope":"Encoded diffuse receiver lists. Visibility, surviving pixels and lamp energy are not measured.",
         "opaque":primary(true), "props":primary(s.props),
         "moving":primary(s.car_slots != 0 || s.people),
@@ -97,6 +128,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn direct_receiver_routes_are_complementary_for_every_submission() {
+        for mask in 0u32..8 {
+            for split in [true, false] {
+                let view = Submission {
+                    props: mask & 1 != 0,
+                    car_slots: (mask >> 1) & 1,
+                    people: mask & 4 != 0,
+                    split, ordered: split, final_visibility: split,
+                    ..Default::default()
+                };
+                for reason in [None, Some("unsupported_view"), Some("path_traced_direct")] {
+                    let r = routes(Some(view), reason);
+                    let m = &r["eligible_diffuse_routes"];
+                    let v = |name: &str| m[name].as_u64().unwrap() as u32;
+                    let (a,b,c) = (v("clustered"), v("stochastic"), v("path_trace"));
+                    assert_eq!((a | b | c, (a & b) | (b & c) | (a & c)), (15, 0));
+                    assert_eq!(b, if reason.is_none() { 1 | mask << 1 } else { 0 });
+                    assert_eq!(c, if reason == Some("path_traced_direct") { 15 } else { 0 });
+                    assert_eq!(r["path"] == "split_direct", split && reason.is_none());
+                    assert_eq!(r["ordered"], split && reason.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn direct_receiver_report_does_not_reuse_last_views_lists() {
         let frame = Some(Submission {
             frame: 12,
@@ -104,6 +161,7 @@ mod tests {
             car_slots: 4,
             people: false,
             reflected: true,
+            ..Default::default()
         });
         let r = routes(frame, None);
         assert_eq!(r["opaque"]["owner"], "megalights");

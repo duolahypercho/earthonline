@@ -559,6 +559,17 @@ const CAR_DI_LAMP: &str = r#"if (ag_trace_diffuse && li.kind != 5u && li.kind !=
                 diffuse = vec3f(0.);
             }"#;
 
+// The lean agent shaders omit interior emission. Their opaque diffuse
+// handoff must still agree with the full view's trace proposal.
+fn receiver_lamp_gate(f: crate::look::ShaderFeatures) -> std::borrow::Cow<'static, str> {
+    if f.rt_interior_emitters_active() {
+        CAR_DI_LAMP.replacen("li.range > 0.1",
+            "(li.range > 0.1 || ((li.kind == 4u || li.kind == 11u) && li.cos_outer < 0. && li.range > 0.))", 1).into()
+    } else {
+        CAR_DI_LAMP.into()
+    }
+}
+
 /// The opaque vehicle receiver carries six extra outputs. Evaluate the
 /// cluster loop before accumulating sun and indirect lighting so these
 /// values need not survive the loop on Metal. Move the existing AO and
@@ -634,9 +645,10 @@ fn dress_receiver(mut src: String) -> String {
     let f = crate::look::shader_features();
     if f.restir_di && !f.pt_restir_di {
         let coverage = crate::look::sf_select(CAR_DI_COVERAGE);
+        let lamp = receiver_lamp_gate(f);
         for (marker, code) in [
             ("// CAR_DI_COVERAGE", coverage.trim_end()),
-            ("// CAR_DI_LAMP", CAR_DI_LAMP),
+            ("// CAR_DI_LAMP", lamp.as_ref()),
         ] {
             assert_eq!(src.matches(marker).count(), 1, "expected one vehicle hook {marker}");
             src = src.replacen(marker, code, 1);

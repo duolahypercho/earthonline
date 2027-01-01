@@ -96,13 +96,6 @@ fn source(people: &str) -> anyhow::Result<String> {
     // interior wrist, eye or accessory is never a polished floor tile.
     inject("out.n = rtg_n;",
         "out.n = vec4f(rtg_n.xyz, select(rtg_n.a, 1. / 3., rtg_n.a == 0.67));")?;
-    if f.restir_di && !f.pt_restir_di && f.rt_interior_emitters_active() {
-        // Use the full view's two-sided diffuser criterion even when the
-        // split forward module omits interior emitter features.
-        let lamp = super::CAR_DI_LAMP.replacen("li.range > 0.1",
-            "(li.range > 0.1 || ((li.kind == 4u || li.kind == 11u) && li.cos_outer < 0. && li.range > 0.))", 1);
-        inject(super::CAR_DI_LAMP, &lamp)?;
-    }
     if f.garage_lights {
         // Mirror look_light's enclosure test, including the lighter
         // eye-based variant used in large Metal person pipelines.
