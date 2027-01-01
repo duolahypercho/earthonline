@@ -1,7 +1,7 @@
 //! A world-projected scan is not a UV0 chart. Preserve its source coordinates,
 //! tile repetition, colour breaks and normals. Only displace graph surfaces
 //! whose shape remains single-valued in the shader's XZ projection.
-use super::{GpuMaterial, Vertex, chart_packets, subdivide};
+use super::{GpuMaterial, Vertex, boundary_edges, chart_packets, subdivide};
 use crate::{
     authored::{F_VERTEX_COLOUR, MaterialTable},
     landmarks::{Chunk, detail_surface_tag},
@@ -15,7 +15,7 @@ use eo_assets::{
     park_textures_4k::{self, HeightField},
 };
 use glam::Vec3;
-use std::{collections::HashMap, sync::OnceLock};
+use std::sync::OnceLock;
 
 fn supported(m: &GpuMaterial) -> bool {
     m.flags & F_VERTEX_COLOUR != 0
@@ -58,23 +58,10 @@ fn dice_cell(source: &Chunk, levels: u32, field: &HeightField) -> Option<(Chunk,
     // Hard edges use duplicated indices, including at a cell boundary.
     // Keep those edges on the authored envelope. Using a common subdivision
     // level also keeps their new vertices coincident on both sides.
-    let mut edges = HashMap::new();
-    for face in idx.chunks_exact(3) {
-        for k in 0..3 {
-            let (a, b) = (face[k], face[(k + 1) % 3]);
-            let n = edges.entry((a.min(b), a.max(b))).or_insert(0u8);
-            *n += 1;
-            if *n > 2 {
-                return None;
-            }
-        }
-    }
     let mut pinned = vec![false; verts.len()];
-    for ((a, b), count) in edges {
-        if count == 1 {
-            pinned[a as usize] = true;
-            pinned[b as usize] = true;
-        }
+    for [a, b] in boundary_edges(&idx)? {
+        pinned[a as usize] = true;
+        pinned[b as usize] = true;
     }
     let mut moved = false;
     let mut lo = Vec3::INFINITY;
@@ -171,6 +158,7 @@ mod tests {
         scene::Scene,
     };
     use eo_landmarks::park::{BRIDGE_WAYS, BridgeCollision, BridgeSite};
+    use std::collections::HashMap;
 
     fn draw(set: &eo_landmarks::LandmarkSet, budget: u32) -> (Scene, MaterialTable) {
         let mut materials = MaterialTable::new();
@@ -368,7 +356,17 @@ mod tests {
             let mut offset = 0;
             for span in secondary[begin as usize..][..2 * count as usize].chunks_exact(2) {
                 assert_eq!(span[0][3], offset);
-                offset = span[1][3];
+                let end = span[1][3];
+                // The C0 cull feeding virtual pages must see the displaced
+                // troughs too, even when camera patches use a coarser cut.
+                let lo = Vec3::from_array(std::array::from_fn(|k| f32::from_bits(span[0][k])));
+                let hi = Vec3::from_array(std::array::from_fn(|k| f32::from_bits(span[1][k])));
+                for &i in &scene.indices[(first + offset) as usize..(first + end) as usize] {
+                    let vertex = scene.vertices[o.base_vertex as usize + i as usize];
+                    let p = Vec3::from(vertex.pos);
+                    assert!(p.cmpge(lo).all() && p.cmple(hi).all());
+                }
+                offset = end;
             }
             assert_eq!(offset, len);
         }
@@ -389,6 +387,23 @@ mod tests {
         };
         install(&mut mesh);
         let (near, far, _) = check_cuts(&scene, &mesh);
+
+        // Follow the original export through the game's static ray cell
+        // registration after camera packets have replaced the leaf words.
+        let mut geoms: Vec<_> = crate::rt_scene::static_cells_ranges_export(
+            &scene.objects, &scene.indices, scene.vertices.len() as u32, &[], false, Some(&rays),
+        )
+        .into_iter()
+        .flat_map(|(_, geoms, _, _)| geoms)
+        .collect();
+        geoms.sort_unstable_by_key(|g| g.first_index);
+        assert_eq!(geoms.len(), scene.objects.len());
+        for (g, o) in geoms.iter().zip(&scene.objects) {
+            assert_eq!((g.first_index, g.index_count), (o.first_index, o.index_count));
+            assert_eq!((g.base_vertex, g.material), (o.base_vertex as u32, o.material));
+            let source = &scene.indices[g.first_index as usize..][..g.index_count as usize];
+            assert_eq!(g.vertex_count, 1 + source.iter().copied().max().unwrap());
+        }
 
         // Each authored quad owns four distinct vertices. With two dicing
         // steps four complete quads fill a 128-face draw. Also exercise a

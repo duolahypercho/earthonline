@@ -81,6 +81,60 @@ fn nanite_displacement_budget_and_seams_retain_original_chart() {
 }
 
 #[test]
+fn nanite_displacement_rejects_t_junctions_before_replacing_parallax() {
+    // Split only one side of the diagonal. The inserted corner has the
+    // same position, normal and UV as the unsplit side interpolates.
+    // A single subdivision still samples the height step at different
+    // points on the two sides, opening a seam in the full shadow/ray mesh.
+    let mut library = Uv0HeroLibrary::new("loaded/");
+    let mut materials = MaterialTable::new();
+    materials.enable_height_charts(16, 16);
+    for (name, t) in [("middle", 0.5), ("off_center", 0.31)] {
+        let mut mesh = chart();
+        mesh.positions.push([t, t, 0.]);
+        mesh.normals.push([0., 0., 1.]);
+        mesh.uvs.push([t, t]);
+        mesh.indices = vec![0, 1, 2, 0, 4, 3, 4, 2, 3];
+        mesh.parts[0].index_count = 9;
+        let row = library.insert_mesh(name, mesh, false, &mut materials).materials[0];
+        let count = materials.gpu.len();
+        library.prepare_static_chart(name, &mut materials);
+        assert_eq!(materials.gpu.len(), count, "no second row for {name}");
+        assert!(materials.gpu[row as usize].params[3] < 0.);
+        assert_eq!(library.get(name).unwrap().mesh.indices.len(), 9);
+        assert_eq!(library.cook_displacement(name, &mut materials, 16), None);
+    }
+    // Splitting both sides with the same corner is a conforming chart.
+    // Neither rejected chart can consume the shared triangle budget.
+    let mut mesh = chart();
+    mesh.positions.push([0.5, 0.5, 0.]);
+    mesh.normals.push([0., 0., 1.]);
+    mesh.uvs.push([0.5, 0.5]);
+    mesh.indices = vec![0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4];
+    mesh.parts[0].index_count = 12;
+    library.insert_mesh("paired", mesh, false, &mut materials);
+    library.prepare_static_chart("paired", &mut materials);
+    let report = materials.displacement_stats(&[], &[]);
+    assert_eq!((report.tagged_assets, report.diced_assets), (3, 1));
+}
+
+#[test]
+fn nanite_displacement_rejects_duplicate_and_misoriented_edges() {
+    let mut library = Uv0HeroLibrary::new("test/");
+    let mut materials = MaterialTable::new();
+    for (name, triangles) in [
+        ("reversed", vec![0, 1, 2, 0, 3, 2]),
+        ("nonmanifold", vec![0, 1, 2, 0, 2, 3, 0, 1, 2]),
+    ] {
+        let mut mesh = chart();
+        mesh.parts[0].index_count = triangles.len() as u32;
+        mesh.indices = triangles;
+        library.insert_mesh(name, mesh, false, &mut materials);
+        assert_eq!(library.cook_displacement(name, &mut materials, 16), None);
+    }
+}
+
+#[test]
 fn nanite_displacement_places_one_metric_surface_and_preserves_motion_and_scaled_instances() {
     let mut library = Uv0HeroLibrary::new("loaded/");
     let mut materials = MaterialTable::new();

@@ -69,6 +69,56 @@ fn subdivide(indices: &[u32], mut insert: impl FnMut(u32, u32) -> Option<u32>) -
     Some(next)
 }
 
+// A shared edge needs precisely two opposite incidents. The remaining
+// edges are the only ones that can be exposed to a neighbouring chart.
+fn boundary_edges(indices: &[u32]) -> Option<impl Iterator<Item = [u32; 2]>> {
+    let mut edges = HashMap::new();
+    for face in indices.chunks_exact(3) {
+        for k in 0..3 {
+            let (a, b) = (face[k], face[(k + 1) % 3]);
+            let mask = edges.entry((a.min(b), a.max(b))).or_insert(0u8);
+            let winding = if a < b { 1 } else { 2 };
+            if a == b || *mask & winding != 0 {
+                return None;
+            }
+            *mask |= winding;
+        }
+    }
+    Some(edges.into_iter().filter_map(|((a, b), mask)| (mask != 3).then_some([a, b])))
+}
+
+// A T-junction has two different sample grids along one apparent seam.
+// Matching UVs and normals do not guarantee that a piecewise linear
+// height trace agrees there. Keep the original mesh and parallax.
+// Search the open interval along each edge's longest axis before testing
+// collinearity in 3D. Only source corners participate, before subdivision.
+fn conforming_chart(points: &[Vec3], indices: &[u32]) -> Option<()> {
+    let mut by_axis: [Vec<usize>; 3] = Default::default();
+    for [a, b] in boundary_edges(indices)? {
+        let (a, b) = (points[a as usize].as_dvec3(), points[b as usize].as_dvec3());
+        let edge = b - a;
+        let axis = (0usize..3).max_by(|&i, &j| edge[i].abs().total_cmp(&edge[j].abs()))?;
+        let sorted = &mut by_axis[axis];
+        if sorted.is_empty() {
+            sorted.extend(0..points.len());
+            sorted.sort_unstable_by(|&i, &j| points[i][axis].total_cmp(&points[j][axis]));
+        }
+        let lo = a[axis].min(b[axis]) as f32;
+        let hi = a[axis].max(b[axis]) as f32;
+        let start = sorted.partition_point(|&i| points[i][axis] <= lo);
+        let end = sorted.partition_point(|&i| points[i][axis] < hi);
+        // Cross product magnitude is edge length times distance from the line.
+        let tolerance = edge.length_squared() * f64::from(4. * f32::EPSILON);
+        for &i in &sorted[start..end] {
+            let delta = points[i].as_dvec3() - a;
+            if delta.cross(edge).length_squared() <= tolerance * tolerance {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
 pub(crate) fn dice(
     mesh: &ParkAssetMesh,
     maps: &BakedMaps,
@@ -139,6 +189,7 @@ pub(crate) fn dice(
             return None;
         }
     }
+    conforming_chart(&points, &indices)?;
     while steps > 1 {
         indices = subdivide(&indices, |a, b| {
             let (l, r) = (a as usize, b as usize);
