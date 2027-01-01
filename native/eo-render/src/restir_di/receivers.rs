@@ -96,6 +96,16 @@ impl crate::Renderer {
             skipped.unwrap_or("no_current_submission")
         };
         reflection_status(&mut report["reflection"], fallback, glass, glass_ready);
+        let fog = if lighting.lit_fog == 0 {
+            Err("lit_fog_disabled")
+        } else if crate::true_sources::lights_out() {
+            Err("lights_out")
+        } else {
+            self.lit_fog.stats().local_lights.unwrap_or(Err("no_current_submission"))
+        };
+        report["fog"]["active"] = fog.is_ok().into();
+        report["fog"]["fallback_reason"] = json!(fog.err());
+        report["fog"]["scope"] = "Local light input to the last fog injection. This does not count lit samples.".into();
         report["history_validation"] = if reason.is_none() { validation } else { "unavailable" }.into();
         report["sky_lights_enabled"] = self.look.sky.options().lights.into();
         report["lamp_window_sky_bound"] = (reason.is_none() && sky).into();

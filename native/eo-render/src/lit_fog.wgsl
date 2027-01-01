@@ -39,6 +39,7 @@ struct LfLight {
 // car-beam-fns
 
 @group(0) @binding(0) var<uniform> look: Look;
+@group(0) @binding(27) var<storage, read> lx_interiors: array<InteriorVolume>;
 @group(0) @binding(1) var<uniform> skyu: Sky;
 @group(0) @binding(2) var<storage, read> lf_lights: array<LfLight>;
 @group(0) @binding(3) var<storage, read> lf_clusters: array<u32>;
@@ -439,11 +440,20 @@ fn lf_light_visibility(index: u32, li: LfLight, p: vec3<f32>) -> f32 {
     return 1.0;
 }
 
+// Clustered lamps and signal halos share one room lookup for each fog sample.
+fn lf_room(p: vec3f) -> IvLightReceiver {
+    return iv_light_receiver(p, TRUE_SOURCES);
+}
+fn lf_shares_air(space: IvLightReceiver, li: LfLight) -> bool {
+    let practical = (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.0;
+    return iv_receives_lamp(space, li.pos, practical);
+}
+
 /// One light's radiance toward the eye from a fog point `p` (a unit-albedo
 /// droplet), `to_eye` the unit direction to the eye, `t_eye` the distance to
 /// it, `sigma` the fog's extinction there, `rmin` the nearest a light is held
 /// to (the froxel's own size: it stands for its whole cell).
-fn lf_light(index: u32, li: LfLight, p: vec3<f32>, to_eye: vec3<f32>, t_eye: f32, sigma: f32, rmin: f32) -> vec3<f32> {
+fn lf_light(index: u32, li: LfLight, space: IvLightReceiver, p: vec3<f32>, to_eye: vec3<f32>, t_eye: f32, sigma: f32, rmin: f32) -> vec3<f32> {
     if (SF_LAMP_BOUNCE && li.kind == LF_BOUNCE_KIND) {
         return vec3<f32>(0.0); // (`--lamp-bounce`) a pool's bounce stands under the street: it lights no fog
     }
@@ -545,6 +555,7 @@ fn lf_light(index: u32, li: LfLight, p: vec3<f32>, to_eye: vec3<f32>, t_eye: f32
         }
         w_eff = clamp(1.0 - pow(dist / rear_range, 2.5), 0.0, 1.0);
     }
+    if (!lf_shares_air(space, li)) { return vec3f(0.); }
     let tau_l = sigma * dist;
     // Soften the near-field singularity while keeping crisp Mie aureoles around streetlamps,
     // headlights, neon, and signals in mist and rain; hold rear-lamp straight-back spike gentle.
@@ -558,7 +569,7 @@ fn lf_light(index: u32, li: LfLight, p: vec3<f32>, to_eye: vec3<f32>, t_eye: f32
 }
 
 /// The clustered lights at a fog point (`sky_local_lights`' lookup).
-fn lf_lights_at(p: vec3<f32>, vz: f32, ndc: vec2<f32>, to_eye: vec3<f32>, t_eye: f32, sigma: f32, rmin: f32) -> vec3<f32> {
+fn lf_lights_at(space: IvLightReceiver, p: vec3<f32>, vz: f32, ndc: vec2<f32>, to_eye: vec3<f32>, t_eye: f32, sigma: f32, rmin: f32) -> vec3<f32> {
     if (!sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || vz <= 0.0 || vz > skyu.cluster.y) {
         return vec3<f32>(0.0);
     }
@@ -572,7 +583,7 @@ fn lf_lights_at(p: vec3<f32>, vz: f32, ndc: vec2<f32>, to_eye: vec3<f32>, t_eye:
     var out = vec3<f32>(0.0);
     for (var k = 0u; k < count; k = k + 1u) {
         let i = lf_clusters[base + k];
-        out = out + lf_light(i, lf_lights[i], p, to_eye, t_eye, sigma, rmin);
+        out = out + lf_light(i, lf_lights[i], space, p, to_eye, t_eye, sigma, rmin);
     }
     return out;
 }
@@ -633,10 +644,11 @@ fn lf_inject(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoc
     let ndc = vec2<f32>(v.x / (skyu.cluster.z * skyu.cluster.w), v.y / skyu.cluster.z);
     var cur = vec4<f32>(0.0, 0.0, 0.0, sigma);
     if (sigma > 0.0) {
-        var lf_rgb = lf_lights_at(p, z, ndc, to_eye, t_eye, sigma, rmin);
+        let space = lf_room(p);
+        var lf_rgb = lf_lights_at(space, p, z, ndc, to_eye, t_eye, sigma, rmin);
         for (var s = 0u; s < sig_count; s = s + 1u) {
             let si = lf_sig_idx[s];
-            lf_rgb = lf_rgb + lf_light(si, lf_lights[si], p, to_eye, t_eye, sigma, rmin);
+            lf_rgb = lf_rgb + lf_light(si, lf_lights[si], space, p, to_eye, t_eye, sigma, rmin);
         }
         lf_rgb = lf_rgb * LF_ALBEDO;
         // Peak-channel-aware soft highlight shoulder so saturated red/green emitters

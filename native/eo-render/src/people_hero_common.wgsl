@@ -1044,7 +1044,7 @@ fn hero_indirect_irradiance(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 
 // The cluster and its lamp loop belong to one fragment. Skin, eyes,
 // cards and strands all use this lookup before evaluating any of its lamps.
-var<private> hero_lamp_receiver: IvPersonLights;
+var<private> hero_lamp_receiver: IvLightReceiver;
 
 // Clustered local light lookup (streetlamps, headlamps, shop windows, supermarket LEDs).
 fn hero_light_cluster(world: vec3<f32>) -> vec2<u32> {
@@ -1065,7 +1065,7 @@ fn hero_light_cluster(world: vec3<f32>) -> vec2<u32> {
     let tz = u32(clamp(log(vz / skyu.cluster.x) / log(skyu.cluster.y / skyu.cluster.x) * f32(gr.z), 0.0, f32(gr.z) - 1.0));
     let c = (tz * gr.y + ty) * gr.x + tx;
     let count = min(sky_clusters[c], HERO_CLUSTER_CAP);
-    hero_lamp_receiver = iv_person_lights(world, TRUE_SOURCES && SF_INTERIOR_VOLUMES && count > 0u);
+    hero_lamp_receiver = iv_light_receiver(world, TRUE_SOURCES && SF_INTERIOR_VOLUMES && count > 0u);
     return vec2<u32>(gr.x * gr.y * gr.z + c * HERO_CLUSTER_CAP, count);
 }
 
@@ -1175,7 +1175,7 @@ fn hero_local_light_e(li: HeroSkyLight, l: vec3<f32>, dist: f32) -> f32 {
         }
     }
     var raw_e = li.intensity * shape * w2 / d2;
-    if (raw_e > 0.0 && !iv_person_receives(hero_lamp_receiver, li.pos, is_int_tube)) {
+    if (raw_e > 0.0 && !iv_receives_lamp(hero_lamp_receiver, li.pos, is_int_tube)) {
         return 0.0;
     }
     if (LS_SHADER && li.pad >= 1.0 && raw_e > 0.0) {

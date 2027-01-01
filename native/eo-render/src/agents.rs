@@ -5998,25 +5998,25 @@ fn furnace() {{
     let local = vec3f(2., 2., 2.);
     let across = vec3f(6., 2., 2.);
     let street = vec3f(-2., 1., 2.);
-    let inside = iv_person_lights(p, true);
-    let outside = iv_person_lights(street, true);
-    let wall = iv_person_lights(vec3f(2., 1., .25), true);
+    let inside = iv_light_receiver(p, true);
+    let outside = iv_light_receiver(street, true);
+    let wall = iv_light_receiver(vec3f(2., 1., .25), true);
     results[0] = vec4f(vec4<bool>(
-        iv_person_receives(inside, local, true),
-        iv_person_receives(wall, vec3f(6., 2., .25), true),
-        iv_person_receives(inside, across, true),
-        iv_person_receives(outside, local, true)));
-    let legacy = iv_person_lights(p, false);
+        iv_receives_lamp(inside, local, true),
+        iv_receives_lamp(wall, vec3f(6., 2., .25), true),
+        iv_receives_lamp(inside, across, true),
+        iv_receives_lamp(outside, local, true)));
+    let legacy = iv_light_receiver(p, false);
     look.lx[21].w = 0.;
-    let disabled = iv_person_lights(p, true);
+    let disabled = iv_light_receiver(p, true);
     look.lx[21].w = 1.;
     look.lx[20].w = 0.;
-    let empty = iv_person_lights(p, true);
+    let empty = iv_light_receiver(p, true);
     results[1] = vec4f(vec4<bool>(
-        iv_person_receives(outside, street, false),
-        iv_person_receives(legacy, street, false),
-        iv_person_receives(disabled, street, false),
-        iv_person_receives(empty, street, false)));
+        iv_receives_lamp(outside, street, false),
+        iv_receives_lamp(legacy, street, false),
+        iv_receives_lamp(disabled, street, false),
+        iv_receives_lamp(empty, street, false)));
 }}"#, crate::look::look_common_source());
         let Some(rows) = crate::metal_energy_tests::read_grid_with_input(
             src, 1, 1, Some((1, bytemuck::cast_slice(&rooms))),

@@ -142,8 +142,9 @@ pub fn wgsl() -> String {
 /// light shadows' lookup with the names it reads on this group).
 pub fn shader_source() -> String {
     format!(
-        "{}\n{}\n{}\n// (lighting) the light shadow atlas, its table and the comparison sampler (light_shadow_use.wgsl)\n@group(0) @binding(14) var lx_light_shadow_atlas: texture_depth_2d_array;\n@group(0) @binding(15) var<storage, read> lx_light_shadow_table: array<vec4<f32>>;\n@group(0) @binding(16) var lk_shadow_cmp: sampler_comparison;\n{}",
+        "{}\n{}\n{}\n{}\n// (lighting) the light shadow atlas, its table and the comparison sampler (light_shadow_use.wgsl)\n@group(0) @binding(14) var lx_light_shadow_atlas: texture_depth_2d_array;\n@group(0) @binding(15) var<storage, read> lx_light_shadow_table: array<vec4<f32>>;\n@group(0) @binding(16) var lk_shadow_cmp: sampler_comparison;\n{}",
         crate::look::look_common_source(),
+        crate::interior_volumes::WGSL,
         wgsl(),
         // (`--true-lamp-air`, lamp_air.rs) only with the switch or in the lab
         crate::lumen_haze::fog(crate::lamp_beams::splice(crate::lamp_air::patch(crate::wgsl!("lit_fog.wgsl"), crate::lamp_air::compiled()).into_owned())),
@@ -162,6 +163,8 @@ pub struct LitFogStats {
     /// (no local light lit, or the sky chain off).
     pub frames: u64,
     pub skipped: u64,
+    /// Submission of the clustered local-light input, independent of sun or traced haze.
+    pub(crate) local_lights: Option<Result<(), &'static str>>,
     pub(crate) haze: crate::lumen_haze::Activity,
 }
 
@@ -248,6 +251,7 @@ impl Fog {
             entry(17, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
             entry(18, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }),
             entry(19, tex(d2, true)),
+            entry(27, sbuf(true)),
         ];
         let mut integrate_entries = vec![entry(1, ubuf), entry(11, sbuf(false)), entry(12, tex(d3, false)), entry(13, store)];
         if haze.is_some() {
@@ -318,6 +322,7 @@ fn inject_groups(
             res(17, wgpu::BindingResource::TextureView(&shadows.3)),
             res(18, wgpu::BindingResource::TextureView(&shadows.2)),
             res(19, wgpu::BindingResource::TextureView(&sky.clouds.shadow_view)),
+            res(27, look.interior_volumes_buffer().as_entire_binding()),
         ];
         if let Some(h) = haze {
             entries.extend([res(20, h.params.as_entire_binding()), res(21, wgpu::BindingResource::TextureView(&h.view))]);
@@ -396,6 +401,7 @@ impl LitFogGpu {
         if crate::lab::toggle_u32("air_lamps", 1) == 0 {
             let mut stats = self.stats.lock().unwrap();
             stats.skipped += 1;
+            stats.local_lights = Some(Err("air_lamps_omitted"));
             if haze.is_some() {
                 stats.haze.record(crate::lumen_haze::wanted(), false, false);
             }
@@ -404,12 +410,14 @@ impl LitFogGpu {
         }
         let god_rays = sky.god_rays_on();
         let traced = haze.and_then(|(_, source)| source.ok());
-        if !chain || (!sky.local_lights_on() && !god_rays && traced.is_none()) {
+        let local = chain && sky.local_lights_on();
+        if !chain || (!local && !god_rays && traced.is_none()) {
             // nothing to scatter (day with no local lights and `--god-rays` off) or nothing to
             // composite it into: the resolve's state check fails this frame, and the next frame
             // that runs starts without history.
             let mut stats = self.stats.lock().unwrap();
             stats.skipped += 1;
+            stats.local_lights = Some(Err(if chain { "no_local_lights" } else { "sky_chain_off" }));
             if haze.is_some() {
                 stats.haze.record(crate::lumen_haze::wanted(), false, false);
             }
@@ -468,6 +476,7 @@ impl LitFogGpu {
         f.parity ^= 1;
         let mut stats = self.stats.lock().unwrap();
         stats.frames += 1;
+        stats.local_lights = Some(if local { Ok(()) } else { Err("no_local_lights") });
         if let Some((_, source)) = haze {
             let feed = source.and_then(|_| f.haze.as_ref().map(|_| ()).ok_or("fog volume unavailable"));
             stats.haze.record_feed(crate::lumen_haze::wanted(), feed, true);
@@ -479,6 +488,52 @@ impl LitFogGpu {
 mod tests {
     use super::*;
     use wgpu::naga;
+
+    #[test]
+    fn fog_retains_lamps_in_the_same_air_and_rejects_them_across_seals_gpu() {
+        use crate::interior_volumes::{InteriorVolume, IV_SEAL_SKY};
+        // Front opening covers the middle half of the wall at all heights.
+        let mut room = InteriorVolume::from_basis(
+            [0., 0.], [1., 0.], [0., 1.], [8., 8.], 0., 4., IV_SEAL_SKY,
+        ).unwrap();
+        room.y_bounds_flags[2] += 64.;
+        room.portal_rect[2] = 1.;
+        room.haze_params[0] = ((1024 << 12) | 3071) as f32;
+        room.probe_box_max[3] = 4095.;
+        let volumes = [room, InteriorVolume::default()];
+        for sources in [true, false] {
+            let src = crate::true_sources::enforced(shader_source(), sources)
+                .replace("@group(0) @binding(0) var<uniform> look: Look;", "var<private> look: Look;");
+            let src = src + r#"
+@group(0) @binding(0) var<storage, read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    look.lx[20].w = select(0., 1., id.x != 2u);
+    look.lx[21].w = select(0., 1., id.x != 1u);
+    let inside = vec3f(4., 2., 3.);
+    let air = lf_room(inside);
+    var lamp: LfLight;
+    lamp.kind = 4u;
+    lamp.cos_outer = -1.;
+    lamp.pos = vec3f(1., 2., 1.);
+    let same = lf_shares_air(air, lamp);
+    lamp.pos = vec3f(4., 2., -2.);
+    let opening = lf_shares_air(air, lamp);
+    let outside = vec3f(10., 2., 4.);
+    lamp.pos = outside;
+    let wall = lf_shares_air(air, lamp);
+    lamp.pos = inside;
+    let escape = lf_shares_air(lf_room(outside), lamp);
+    results[id.x * 2u] = vec4f(vec4<bool>(same, opening, wall, escape));
+}"#;
+            let input = Some((27, bytemuck::cast_slice(&volumes)));
+            let Some(rows) = crate::metal_energy_tests::read_grid_with_input(src, 3, 1, input) else { return };
+            let wall = if sources { 0. } else { 1. };
+            assert_eq!(rows[0][..4], [1., 1., wall, wall]);
+            assert_eq!(rows[1][..4], [1.; 4], "disabled interior volumes");
+            assert_eq!(rows[2][..4], [1.; 4], "no registered rooms");
+        }
+    }
 
     #[test]
     fn the_levels_and_their_bytes() {

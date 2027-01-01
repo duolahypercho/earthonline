@@ -321,6 +321,10 @@ fn features(v: &Value) -> Vec<PhotoRow> {
         "hair",
         "reflection",
     ] {
+        if k == "fog" && local[k]["active"].is_boolean() {
+            out.push(state("Fog lamps", &local[k]["active"], &local[k]["fallback_reason"]));
+            continue;
+        }
         if let Some(owner) = local[k]["owner"].as_str() {
             out.push(
                 PhotoRow::new(&format!("DI {k}"), owner.into(), None)
@@ -569,9 +573,12 @@ fn engine_dock_distinguishes_lamp_atlas_fallback_from_active_direct_lighting() {
     let rows = features(&json!({"gpu_passes":{
         "lumen_hair":{"active":false,"fallback_reason":"no_screen_probe_gather"},
         "local_shadow_receivers":{"active":false, "fallback_reason":"atlas_disabled"},
-        "restir_receivers":{"active":true,"history_validation":"raw_slot_payload"},
+        "restir_receivers":{"active":true,"history_validation":"raw_slot_payload",
+            "fog":{"owner":"atmosphere","active":false,"fallback_reason":"no_local_lights"}},
         "software_vehicles":{"active":false,"fallback":"hardware_queries_enabled"}
     }}));
+    assert!(rows.iter().any(|r| r.label == "Fog lamps"
+        && r.value == "Off" && r.note.as_deref() == Some("no local lights")));
     assert!(rows.iter().any(|r| r.label == "Groom GI"
         && r.note.as_deref() == Some("no screen probe gather")));
     assert!(rows.iter().any(|r| r.label == "Lamp shadows"
