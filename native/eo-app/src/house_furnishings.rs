@@ -257,6 +257,39 @@ pub struct StuccoHouseDynamic {
     pub base_lights: Vec<GpuShopLight>,
 }
 
+impl StuccoHouseDynamic {
+    /// The same contiguous spans rewritten by HouseInteraction::upload.
+    /// Static furniture can share a mesh allocation with an animated part.
+    pub(crate) fn extend_motion_ranges(&self, out: &mut Vec<std::ops::Range<u32>>) {
+        let mut add = |spans: &[DynamicVertSpan]| {
+            for span in spans.iter().filter(|s| !s.rest.is_empty()) {
+                let len = u32::try_from(span.rest.len()).unwrap_or(u32::MAX);
+                out.push(span.vertex_at..span.vertex_at.saturating_add(len));
+            }
+        };
+        if let Some(d) = &self.front_door { add(&d.spans); }
+        if let Some(g) = &self.entry_gate { add(&g.spans); }
+        for d in &self.interior_doors { add(&d.spans); }
+        if let Some(g) = &self.garage_door {
+            for panel in &g.panels { add(panel); }
+            add(&g.trolley_spans);
+        }
+        if let Some(b) = &self.wall_button {
+            add(&b.pad_spans);
+            add(b.led_amber_span.as_slice());
+            add(b.led_green_span.as_slice());
+        }
+        for s in &self.light_switches {
+            add(&s.paddle_spans);
+            add(&s.bulb_spans);
+        }
+        if let Some(f) = &self.fireplace {
+            add(&f.flame_spans);
+            add(&f.ember_spans);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct FireplaceMeta {
     /// Hearth firebox floor center in basis `(s, y, w)`.

@@ -25,28 +25,40 @@ pub struct Door {
     opening: bool,
 }
 
+fn leaf_range(base: usize, indices: &[u32]) -> Option<std::ops::Range<u32>> {
+    let (&first, rest) = indices.split_first()?;
+    let (lo, hi) = rest.iter().fold((first, first), |(lo, hi), &i| (lo.min(i), hi.max(i)));
+    let base = u32::try_from(base).ok()?;
+    Some(base.checked_add(lo)?..base.checked_add(hi)?.checked_add(1)?)
+}
+
 impl Door {
+    /// Exact spans written by the leaf. Static culling needs their addresses
+    /// before upload, without a second copy of the closed vertices.
+    pub(crate) fn vertex_ranges(
+        house: &House, vertex_base: usize,
+    ) -> impl Iterator<Item = (&str, std::ops::Range<u32>)> {
+        house.model.parts.iter().filter_map(move |part| {
+            let name = &house.model.materials[part.material as usize].name;
+            if !house.door.materials.contains(name) {
+                return None;
+            }
+            let start = part.first_index as usize;
+            let indices = house.model.indices.get(start..start + part.index_count as usize)?;
+            Some((name.as_str(), leaf_range(vertex_base, indices)?))
+        })
+    }
+
     /// The leaf's vertices as built (the first vertex of each part and its own), for a door made
     /// after the scene's vertices have gone to the renderer (`World::release_scene_geometry`).
     pub fn rest(house: &House, scene: &Scene, vertex_base: usize) -> Result<Vec<(usize, Vec<Vertex>)>> {
         let spec = &house.door;
         let mut spans = Vec::new();
         let mut found = std::collections::HashSet::new();
-        for part in &house.model.parts {
-            let name = &house.model.materials[part.material as usize].name;
-            if !spec.materials.contains(name) {
-                continue;
-            }
+        for (name, range) in Self::vertex_ranges(house, vertex_base) {
             found.insert(name);
-            let i = part.first_index as usize;
-            let indices = &house.model.indices[i..i + part.index_count as usize];
-            let Some(&low) = indices.iter().min() else {
-                continue;
-            };
-            let high = *indices.iter().max().unwrap() as usize;
-            let first = vertex_base + low as usize;
-            let closed = scene.vertices[first..=vertex_base + high].to_vec();
-            spans.push((first, closed));
+            let first = range.start as usize;
+            spans.push((first, scene.vertices[first..range.end as usize].to_vec()));
         }
         ensure!(
             !spans.is_empty() && found.len() == spec.materials.len(),
@@ -201,4 +213,13 @@ impl Door {
             r.write_moved(q, span.first as u32, &span.live);
         }
     }
+}
+
+#[test]
+fn nanite_house_leaf_tracks_the_entire_upload_span() {
+    assert_eq!(leaf_range(12, &[9, 5, 2, 9, 8, 4]), Some(14..22));
+    assert_eq!(leaf_range(0, &[0, 0, 0]), Some(0..1));
+    assert_eq!(leaf_range(1, &[]), None);
+    assert_eq!(leaf_range(1, &[u32::MAX]), None);
+    assert_eq!(leaf_range(0, &[u32::MAX]), None);
 }

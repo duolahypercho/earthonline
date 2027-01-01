@@ -229,10 +229,20 @@ pub(crate) fn prepare(
     let city_limit = city.then(|| eo_render::cluster_draw::city_index_capacity(&limits, city_indices))
         .flatten().map(|n| n.min(MAX_INDICES as u64) as usize);
     let ids = if static_pages {
+        // Only the initial static cook needs the extra authored spans.
+        // Streamed kit doors keep their own registration and motion route.
+        let mut edits = std::borrow::Cow::Borrowed(moving);
+        if let Some(house) = &world.house {
+            let leaves = crate::house::Door::vertex_ranges(house, world.house_vertex_base);
+            edits.to_mut().extend(leaves.map(|(_, range)| range));
+        }
+        if let Some(interior) = &world.stucco_house_dynamic {
+            interior.extend_motion_ranges(edits.to_mut());
+        }
         static_candidates(
             s, eye, city_limit,
             nanite_lod.then_some(world.authored.materials.gpu.as_slice()),
-            world.landmarks.as_deref(), moving,
+            world.landmarks.as_deref(), &edits,
         )
     } else {
         candidates(&s.objects, eye)
@@ -742,11 +752,23 @@ mod tests {
         assert_eq!(choose(&s, None, &[]), [0, 1]);
         assert_eq!(choose(&s, Some(12), &[]), [0]);
         let moving = [5..8, 1..1, 2..3];
+        use crate::house_furnishings::{DynamicFrontDoorLiner, DynamicVertSpan, StuccoHouseDynamic};
+        let interior = StuccoHouseDynamic {
+            front_door: Some(DynamicFrontDoorLiner {
+                hinge: [0.; 3], handle_world: [0.; 3], pick_min: [0.; 3], pick_max: [0.; 3],
+                spans: vec![DynamicVertSpan { vertex_at: 2, rest: vec![s.vertices[2]] }],
+            }),
+            ..Default::default()
+        };
+        let mut house_ranges = vec![5..8];
+        interior.extend_motion_ranges(&mut house_ranges);
+        assert_eq!(house_ranges, [5..8, 2..3]);
         for x in [128., 928.] {
             s.vertices[2].pos[0] = x;
             for limit in [None, Some(12)] {
                 let ids = choose(&s, limit, &moving);
                 assert_eq!(ids, [1]);
+                assert_eq!(choose(&s, limit, &house_ranges), [1]);
                 let cooked = cluster_geometry::cook_nanite_cached(
                     &s.vertices, &s.indices, &s.objects, &ids, None, &[],
                 ).unwrap();
