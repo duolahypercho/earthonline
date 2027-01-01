@@ -62,6 +62,22 @@ class CardProbe(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Stale"):
             rr.attach(out, row, False)
 
+    def test_pairs_only_the_same_card_surface_and_requires_selected_control(self):
+        a = clip()[0]
+        a.update(state="recorded", card_settings=dict(multiview=True, fallback=None), tasks={
+            "P-L07":dict(counters=dict(multiview={}, pages=10, valid=17)), "P-L09":dict(counters={})})
+        rr.verify_controls(a, {"lighting/cards.multiview":True})
+        with self.assertRaisesRegex(ValueError, "Wrong card"):
+            rr.verify_controls(a, {"lighting/cards.multiview":False})
+        b = deepcopy(a)
+        b["card_probes"]["samples"][0]["direct"] = [2.]*3
+        row = rr.compare_capture([a], [b])["frames"][0]
+        self.assertEqual((row["state"], row["different"]), ("matched", 1))
+        b["card_probes"]["samples"][0]["position_m"][0] += .01
+        b["tasks"]["P-L07"]["counters"]["pages"] += 1
+        row = rr.compare_capture([a], [b])["frames"][0]
+        self.assertEqual((row["state"], row["paired"]), ("page_count_changed", 0))
+
     def test_frozen_layer_compares_only_strength(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)

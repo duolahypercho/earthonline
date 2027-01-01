@@ -5,6 +5,8 @@ import math
 import statistics
 
 KEY = "lighting/radiosity.filter"
+CONTROLS = {"lighting/cards.shared_lights":"shared_lights", "lighting/cards.multiview":"multiview"}
+SETTINGS = (KEY, *CONTROLS)
 
 
 def require(ok, message):
@@ -25,10 +27,11 @@ def layer(root, info, args, flags):
     doc = json.loads(blob)
     require(doc["schema"] == "eo-scoped-settings/1", "Unknown clip layer")
     world = doc["at"].get("world", {})
-    if KEY in world:
-        n = world.pop(KEY)
-        require(type(n) in (int, float) and n in (0, 1), "Compare explicit filter endpoints")
-        flags[KEY] = bool(n)
+    for key in SETTINGS:
+        if key in world:
+            n = world.pop(key)
+            require(type(n) in (int, float) and n in (0, 1), "Compare explicit control endpoints")
+            flags[key] = bool(n)
     args[args.index("--settings-layer") + 1] = json.dumps(doc, sort_keys=True)
 
 
@@ -77,6 +80,35 @@ def observed(row):
                t["primitive"], t["flags"], t["normal"], tuple(t["position_m"]), t["depth"])
         values[key] = t if key not in values else None
     return {k:v for k, v in values.items() if v is not None}
+
+
+def verify_controls(row, flags):
+    for key, name in CONTROLS.items():
+        if key in flags and row["state"] == "recorded":
+            settings = row["card_settings"]
+            require(settings[name] is flags[key] and settings["fallback"] is None, "Wrong card capture control")
+
+
+def compare_capture(series, reference):
+    """Separate a matched page budget from matched surfaces and point irradiance."""
+    require(len(series) == len(reference), "Unmatched card frames")
+    views = []
+    for a, b in zip(series, reference):
+        require(a["view"] == b["view"] and a["frame"] == b["frame"], "Different card cameras")
+        if a["state"] != "recorded" or b["state"] != "recorded":
+            views.append(dict(frame=a["frame"], state="unavailable"))
+            continue
+        x, y = (r["tasks"]["P-L07"]["counters"] for r in (a, b))
+        left, right = observed(a), observed(b)
+        diffs = [abs(luma(left[k]["direct"]) - luma(right[k]["direct"])) for k in left.keys() & right.keys()]
+        views.append(dict(frame=a["frame"], state="matched" if x["pages"] == y["pages"] else "page_count_changed",
+                          pages=[x["pages"], y["pages"]], valid_texels=[x["valid"], y["valid"]],
+                          dispatches=[x["multiview"], y["multiview"]],
+                          lights=[r["tasks"]["P-L09"]["counters"] for r in (a, b)],
+                          sampled_surfaces=[len(left),len(right)], paired=len(diffs),
+                          max_absolute_direct=max(diffs, default=None), different=sum(d != 0 for d in diffs)))
+    return dict(frames=views, scope="Equal page counts do not establish equal content. "
+                "Direct comparison requires the same captured surface and pose.")
 
 
 def compare(series, reference):

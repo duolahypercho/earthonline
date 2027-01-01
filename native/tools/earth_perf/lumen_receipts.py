@@ -213,8 +213,20 @@ def cards(out, sample, cache, draw, c, radio, directional, gather):
           and (not reuse or visibility["active"] is True), "Unbalanced visibility")
     tasks["P-L06"] = evidence(reuse, "Reused static intersections, lighting refreshed",
                               dict(visibility=v, lifecycle=visibility), traced)
-    tasks["P-L07"] = evidence(raster or confirmed, "Confirmed hits also used a ray",
-                              dict(multiview=m, source=cache["multiview"]), fallback)
+    retained = verified = 0
+    if "retained_raster_hits" in m or "retained_confirmed_hits" in m:
+        retained, verified = counts(m, "retained_raster_hits retained_confirmed_hits")
+        check(retained + verified <= reuse, "Raster history exceeds retained intersections")
+    selected = cache.get("capture_settings")
+    if selected is not None:
+        check(type(selected["multiview"]) is bool and type(selected["shared_lights"]) is bool
+              and (selected["multiview"] or not (cache["multiview"]["active"] or covered or retained or verified)),
+              "Disabled multiview path still owns a page")
+        out["card_settings"] = selected
+    tasks["P-L07"] = evidence(raster or confirmed or retained or verified,
+                              "New or retained card samples. Confirmed hits also used a ray",
+                              dict(multiview=m, source=cache["multiview"], pages=pages, valid=valid,
+                                   settings=selected), fallback)
     classes = c["coverage_by_class"]
     rows = []
     for name in ("static", "rigid", "skinned", "leaf", "posed_person", "other"):
@@ -234,6 +246,8 @@ def cards(out, sample, cache, draw, c, radio, directional, gather):
         tiles, "binned_tiles unbinned_tiles shared_word_reads point_word_reads prepared_words stale_words")
     check(not stale and binned + other == pages*4 and prepared <= binned*32
           and (not shared or prepared), "Stale or invalid tile words")
+    if selected is not None and not selected["shared_lights"]:
+        check(not (binned or prepared or shared), "Point lookup still used a shared light mask")
     tasks["P-L09"] = evidence(shared, "Consumed shared tile words", tiles, point)
     check((radio is not None) == (passes["radiosity"] == "submitted")
           and (directional is not None) == (passes["radiance_cache"] == "submitted"),
@@ -417,6 +431,40 @@ def radiance_scroll(series):
     return events
 
 
+def world_counters(out, cache):
+    """Recent hit answers have their own GI clock. Only reuse establishes a hit here."""
+    if cache is None or "observation_epoch" not in cache:
+        return
+    active, requested = cache["active"], cache["requested"]
+    check(all(type(cache[k]) is bool for k in ("active", "requested", "compiled")), "Bad cache flags")
+    epoch, now = cache["observation_epoch"], cache["observation_frame"]
+    answers = cache["cell_answers"]
+    if not active:
+        check(epoch is None and now is None and answers is None and cache["reason"],
+              "Inactive world cache with stale answers or no reason")
+        out["tasks"]["P-L14"] = evidence(False, cache["reason"], {}, requested)
+    else:
+        check(requested and cache["compiled"] and cache["reason"] is None and
+              count(epoch) and count(now) and now < 2**32, "Bad world-cache clock")
+        counts(cache, "cold_frames warm_frames")
+        reads = {}
+        reused = False
+        for name in ("probes", "listed"):
+            sample = answers[name]
+            if sample is None:
+                continue
+            frame, hits, _, writers, shared, retained = counts(sample, "frame hits misses writers shared retained")
+            age = (now - frame) % (2**32)
+            check(frame < 2**32 and age <= 4 and writers <= hits and writers + shared + retained > 0,
+                  "Stale or impossible world-cache read")
+            check(cache["reset"] is None or (age == 0 and retained == 0), "World-cache read crossed reset")
+            reads[name] = dict(sample, age=age, epoch=epoch)
+            reused |= shared + retained > 0
+        out["tasks"]["P-L14"] = evidence(reused, "Recent GI samples, separated by producer and epoch. "
+                                          "Success requires a shared or retained answer.", reads)
+    out["world_cache"] = cache
+
+
 def clip_observation(row):
     """Validate the same one-draw counters as stills without a second visibility capture."""
     s = row["lumen_evidence"]
@@ -433,6 +481,7 @@ def clip_observation(row):
     cards(out, s, cache, draw, cache["counters"], cache["radiosity"]["counts"],
           cache["radiance_cache"], cache["final_gather"])
     lumen = row["lumen"]
+    world_counters(out, lumen.get("world_cache"))
     out["radiance_schedule"] = radiance_schedule(lumen.get("radiance_coverage"), cache["radiance_cache"],
                                                    draw["passes"]["radiance_cache"]["after"])
     gather = lumen["final_gather"]
@@ -541,7 +590,7 @@ def clip_series(folder, spec, commit, vsm, flags):
     doc = read(folder / (spec["name"] + ".json"))
     step = clip_sequence(spec, doc, commit, vsm)
     for name, requested in flags.items():
-        if name != radiosity_receipts.KEY:
+        if name not in radiosity_receipts.SETTINGS:
             check(flag(doc["command_line"], name) is requested, "Clip switch differs from the recorded request")
     series = []
     previous = None
@@ -559,6 +608,9 @@ def clip_series(folder, spec, commit, vsm, flags):
         out.update(name=spec["name"] + "/" + str(n), view=view, uv=sample["uv"], taps=taps, scene_frame=serial)
         reflection_receipts.attach(out, row, flags.get("lumen-reflections"))
         radiosity_receipts.attach(out, row, flags.get(radiosity_receipts.KEY))
+        radiosity_receipts.verify_controls(out, flags)
+        if "world_cache" in out and "lumen-hit-cache" in flags:
+            check(out["world_cache"]["requested"] == flags["lumen-hit-cache"], "World-cache request mismatch")
         series.append(out)
     return series
 
@@ -599,6 +651,8 @@ def clip_report(folder, against):
             result = temporal_comparison(series, reference)
             result["reference_scrolls"] = radiance_scroll(reference)
             result["reflection_filter"] = reflection_receipts.compare(series, reference, changes[0])
+            if changes[0] in radiosity_receipts.CONTROLS:
+                result["card_capture"] = radiosity_receipts.compare_capture(series, reference)
             if changes[0] == radiosity_receipts.KEY:
                 result["radiosity"] = radiosity_receipts.compare(series, reference)
             comparisons.append(dict(name=spec["name"], switch=changes[0], enabled=flags[changes[0]], **result))

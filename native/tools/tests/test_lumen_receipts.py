@@ -83,6 +83,31 @@ def light(receipt, scene_frame=144):
 
 
 class LumenReceipts(unittest.TestCase):
+    def test_warm_multiview_has_a_real_owner_and_point_mode_avoids_tile_reads(self):
+        s = observation()
+        m = s["counters"]["multiview"]
+        m.update(covered_texels=0, raster_hits=0, confirmed_hits=0, ray_fallbacks=0,
+                 retained_raster_hits=1, retained_confirmed_hits=1)
+        s["counters"]["visibility"]["retraced_texels"] += 4
+        s["cards"]["multiview"]["active"] = False
+        control = dict(multiview=True, shared_lights=True, fallback=None)
+        s["cards"]["capture_settings"] = control
+        self.assertEqual(light(still(s))["tasks"]["P-L07"]["state"], "measured")
+        m["retained_raster_hits"] = 200
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            light(still(s))
+        m["retained_raster_hits"] = 0
+        control["multiview"] = False
+        with self.assertRaisesRegex(ValueError, "Disabled multiview"):
+            light(still(s))
+        m["retained_confirmed_hits"] = 0
+        control["shared_lights"] = False
+        with self.assertRaisesRegex(ValueError, "Point lookup"):
+            light(still(s))
+        s["counters"]["direct_lighting"].update(prepared_words=0, shared_word_reads=0,
+                                                binned_tiles=0, unbinned_tiles=8)
+        self.assertEqual(light(still(s))["tasks"]["P-L09"]["state"], "fallback")
+
     def test_radiance_schedule_keeps_world_overlap_separate_from_reuse(self):
         grid = dict(cells=8, scheduled_since_placement=4, coverage=.5, pending_cells=4, scrolled_cells=1,
                     scheduled_rays=64, rays_per_cell=8)
@@ -115,6 +140,34 @@ class LumenReceipts(unittest.TestCase):
             invalid["cascade_schedule"]["grids"][1][key] = bad
             with self.assertRaisesRegex(ValueError, "Invalid cascade"):
                 verify.radiance_schedule(invalid, counters, 32)
+
+    def test_world_reads_require_reuse_and_an_active_clock(self):
+        sample = dict(frame=19, hits=2, misses=0, writers=2, shared=0, retained=0)
+        world = dict(active=True, requested=True, compiled=True, reason=None, reset=None,
+                     cold_frames=1, warm_frames=20, observation_epoch=3, observation_frame=21,
+                     cell_answers=dict(probes=sample, listed=None))
+        out = dict(tasks={})
+        verify.world_counters(out, world)
+        self.assertEqual(out["tasks"]["P-L14"]["state"], "unmeasured")
+        sample["shared"] = 3
+        verify.world_counters(out, world)
+        self.assertEqual(out["tasks"]["P-L14"]["state"], "measured")
+        self.assertEqual(out["tasks"]["P-L14"]["counters"]["probes"]["age"], 2)
+        for bad in (dict(observation_frame=24), dict(observation_frame=18), dict(active=False),
+                    dict(reset="frame gap"), dict(requested=False), dict(observation_epoch=None)):
+            with self.assertRaises(ValueError):
+                verify.world_counters(out, dict(world, **bad))
+        sample.update(writers=0, hits=0, shared=0, retained=1, frame=2**32-1)
+        verify.world_counters(out, dict(world, observation_frame=1))
+        self.assertEqual(out["tasks"]["P-L14"]["counters"]["probes"]["age"], 2)
+        with self.assertRaises(ValueError):
+            verify.world_counters(out, dict(world, observation_frame=2**32-1, reset="static scene changed"))
+        verify.world_counters(out, dict(world, active=False, reason="no probes", observation_frame=None,
+                                       observation_epoch=None, cell_answers=None))
+        self.assertEqual(out["tasks"]["P-L14"]["state"], "fallback")
+        old = dict(tasks={})
+        verify.world_counters(old, dict(active=True, cell_answers=world["cell_answers"]))
+        self.assertNotIn("P-L14", old["tasks"])
 
     def test_clip_only_accepts_the_current_gather_and_draw(self):
         row = dict(sim_frame=72, lumen_evidence=still(observation()), lumen_denoiser={},
