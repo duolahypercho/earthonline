@@ -1379,6 +1379,7 @@
      "smooth-trim": false,
      "smooth-uv": false,
      "soft-shadows": false,
+     "software-rays-only": false,
      "solid-traffic": false,
      "source-lighting": false,
      "species-bark": false,
@@ -3364,6 +3365,7 @@
      "smooth-trim": true,
      "smooth-uv": true,
      "soft-shadows": true,
+     "software-rays-only": false,
      "solid-traffic": true,
      "source-lighting": true,
      "species-bark": true,
@@ -5094,6 +5096,7 @@
      "smooth-trim": false,
      "smooth-uv": false,
      "soft-shadows": false,
+     "software-rays-only": false,
      "solid-traffic": false,
      "source-lighting": false,
      "spawn-subway": false,
@@ -7141,6 +7144,7 @@
      "smooth-trim": true,
      "smooth-uv": true,
      "soft-shadows": true,
+     "software-rays-only": false,
      "solid-traffic": true,
      "source-lighting": true,
      "spawn-subway": false,
@@ -9203,6 +9207,7 @@
      "smooth-trim": true,
      "smooth-uv": true,
      "soft-shadows": true,
+     "software-rays-only": false,
      "solid-traffic": true,
      "source-lighting": true,
      "spawn-subway": false,
@@ -11096,6 +11101,7 @@
      "smooth-trim": false,
      "smooth-uv": true,
      "soft-shadows": true,
+     "software-rays-only": false,
      "solid-traffic": true,
      "source-lighting": false,
      "spawn-subway": false,
@@ -12989,6 +12995,7 @@
      "smooth-trim": false,
      "smooth-uv": true,
      "soft-shadows": true,
+     "software-rays-only": false,
      "solid-traffic": true,
      "source-lighting": false,
      "spawn-subway": false,
@@ -15049,6 +15056,7 @@
      "smooth-trim": true,
      "smooth-uv": true,
      "soft-shadows": true,
+     "software-rays-only": false,
      "solid-traffic": true,
      "source-lighting": true,
      "spawn-subway": false,
@@ -17114,6 +17122,7 @@
      "smooth-trim": true,
      "smooth-uv": true,
      "soft-shadows": true,
+     "software-rays-only": false,
      "solid-traffic": true,
      "source-lighting": true,
      "spawn-subway": false,
@@ -18848,6 +18857,7 @@
      "smooth-trim": false,
      "smooth-uv": false,
      "soft-shadows": false,
+     "software-rays-only": false,
      "solid-traffic": false,
      "source-lighting": false,
      "species-bark": false,
@@ -21110,6 +21120,7 @@
      "smooth-trim": true,
      "smooth-uv": true,
      "soft-shadows": true,
+     "software-rays-only": false,
      "solid-traffic": true,
      "source-lighting": true,
      "spawn-subway": false,
@@ -23492,15 +23503,15 @@
   }
  },
  "counts": {
-  "features": 1900,
-  "names": 3336,
+  "features": 1902,
+  "names": 3339,
   "kill_only": 306,
-  "opt_in_only": 158,
-  "both_forms": 1436,
+  "opt_in_only": 159,
+  "both_forms": 1437,
   "play_look_on": 288,
   "refused": 0,
-  "other_program": 25,
-  "accepted_unread": 0,
+  "other_program": 26,
+  "accepted_unread": 1,
   "read_by_index": 0,
   "documented_refused": 12
  },
@@ -23511,9 +23522,9 @@
   "CH": 74,
   "DA": 5,
   "EN": 6,
-  "GA": 517,
+  "GA": 520,
   "LF": 19,
-  "LI": 298,
+  "LI": 297,
   "ON": 9,
   "PF": 66,
   "PH": 5,
@@ -23528,7 +23539,9 @@
  },
  "census": {
   "refused": [],
-  "accepted_unread": [],
+  "accepted_unread": [
+   "software-rays-only"
+  ],
   "read_by_index": [],
   "documented_refused": [
    "--brake",
@@ -24367,6 +24380,7 @@
     "eo-app"
    ],
    "files": [
+    "native/eo-app/src/lumen_adapter.rs",
     "native/eo-app/src/quality.rs"
    ],
    "read": true,
@@ -38702,12 +38716,14 @@
    "on": "--exact",
    "off": null,
    "form": "opt-in",
-   "stream": "LI",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/lumen_adapter.rs",
     "native/eo-render/src/props.rs"
    ],
    "read": false,
@@ -49100,6 +49116,37 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "ignored",
+   "on": "--ignored",
+   "off": null,
+   "form": "opt-in",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/lumen_adapter.rs"
+   ],
+   "read": false,
+   "read_by": null,
+   "play_look_default": null,
+   "added": "2027-01-01",
+   "added_commit": "8135a531",
+   "parser": {
+    "--ignored": {
+     "main": "unknown",
+     "main_play_look": "unknown",
+     "play": "unknown",
+     "net": "unknown",
+     "ui": "unknown"
+    }
+   },
+   "status": [
+    "other_program"
+   ]
   },
   {
    "feature": "impact-sparks",
@@ -59683,12 +59730,14 @@
    "on": "--nocapture",
    "off": null,
    "form": "opt-in",
-   "stream": "LI",
+   "stream": "GA",
    "stream_by": "crate",
    "crates": [
+    "eo-app",
     "eo-render"
    ],
    "files": [
+    "native/eo-app/src/lumen_adapter.rs",
     "native/eo-render/src/props.rs"
    ],
    "read": false,
@@ -68006,6 +68055,7 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-app/src/lumen_adapter.rs",
     "native/eo-app/src/measured.rs",
     "native/eo-app/src/play.rs",
     "native/eo-app/src/props/fig_views.rs",
@@ -79238,6 +79288,44 @@
     }
    },
    "status": []
+  },
+  {
+   "feature": "software-rays-only",
+   "on": "--software-rays-only",
+   "off": "--no-software-rays-only",
+   "form": "both",
+   "stream": "LI",
+   "stream_by": "crate",
+   "crates": [
+    "eo-render"
+   ],
+   "files": [
+    "native/eo-render/src/rt_scene/query_device.rs"
+   ],
+   "read": false,
+   "read_by": null,
+   "play_look_default": null,
+   "added": "2027-01-01",
+   "added_commit": "8135a531",
+   "parser": {
+    "--software-rays-only": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-software-rays-only": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": [
+    "accepted_unread"
+   ]
   },
   {
    "feature": "solid-traffic",
