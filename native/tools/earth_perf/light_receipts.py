@@ -718,14 +718,20 @@ def clip_plan(folder):
     return clips, requested, (commits[0], common, digest(settings.read_bytes()) if settings.is_file() else None)
 
 
-def clip_sequence(spec, clip, commit, requested):
+def clip_sequence(spec, clip, commit, requested, *, walking=False):
     build, sequence = clip["build"], clip["sequence"]
     require(clip["mode"] == "clip" and clip["name"] == spec["name"] and clip["switches"]["play_look"] is True
             and build["profile"] == "release" and build["checkout_commit"] == commit
             and build["checkout_changed_tracked_files"] == 0
             and flag(clip["command_line"], "virtual-shadow-maps") is requested,
             "wrong clip release, route or switches")
-    require(not any(spec.get(k) for k in ("player", "ride", "anchor", "train_car", "player_car", "track_creature")),
+    if walking:
+        player = spec.get("player")
+        require(isinstance(player, dict) and any(step.get("do") == "walk" for step in player["steps"])
+                and clip["settle_at_start"]["settled"] is True, "expected a settled playable walk")
+    else:
+        require(not spec.get("player"), "clip check requires world-space camera keys")
+    require(not any(spec.get(k) for k in ("ride", "anchor", "train_car", "player_car", "track_creature")),
             "clip check requires world-space camera keys")
     keys = [{k: p[k] for k in ("t", "eye", "look_at")} for p in spec["keys"]]
     require(len(keys) >= 2 and keys == sequence["keys"] and all(
@@ -771,7 +777,7 @@ def clip_camera(keys, elapsed):
     return [*eye, yaw, pitch]
 
 
-def clip_frame(folder, spec, clip, row, n, tick):
+def clip_frame(folder, spec, clip, row, n, tick, *, walking=False):
     path = f"{spec['name']}/{n:04}.png"
     require(row["file"] == path and count(row["frame"]) and row["frame"] == n
             and count(row["sim_frame"]) and row["sim_frame"] == tick and row["t_s"] == tick / 60,
@@ -779,10 +785,18 @@ def clip_frame(folder, spec, clip, row, n, tick):
     require(xyz(row["eye"]) and finite(row["yaw_rad"]) and finite(row["pitch_rad"]),
             "invalid clip camera")
     camera = [*row["eye"], row["yaw_rad"], row["pitch_rad"]]
-    expected_camera = clip_camera(spec["keys"], row["t_s"])
-    # Camera stores f32. The two recordings are still compared exactly.
-    require(all(struct.pack("f", a) == struct.pack("f", b) or abs(a-b) < 1e-11
-                for a, b in zip(camera, expected_camera)), "camera diverged from keyed path")
+    if walking:
+        # These keys place the initial streaming request. The play controller
+        # supplies the actual lens. Its paired recording must match exactly.
+        player = row["player"]
+        require(player["mode"] == "foot" and player["body"] is True and xyz(player["feet"])
+                and count(player["step"]) and player["step"] <= len(spec["player"]["steps"]),
+                "missing visible on-foot player")
+    else:
+        expected_camera = clip_camera(spec["keys"], row["t_s"])
+        # Camera stores f32. The two recordings are still compared exactly.
+        require(all(struct.pack("f", a) == struct.pack("f", b) or abs(a-b) < 1e-11
+                    for a, b in zip(camera, expected_camera)), "camera diverged from keyed path")
     hour = clip["time_of_day"]
     if "hour_end" in spec:
         x = min(1, row["t_s"] / clip["sequence"]["seconds"])

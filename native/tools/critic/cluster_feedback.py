@@ -977,16 +977,20 @@ def main():
     p.add_argument("--cache", type=Path, help="geometry directory or one .bin or .pages cook")
     p.add_argument("--require-mixed", action="store_true", help="require mixed detail in each file")
     p.add_argument("--render-height", type=int, help="internal render height in pixels")
-    p.add_argument("--editor-check", action="store_true", help="compare editor-play proof directories")
+    pair = p.add_mutually_exclusive_group()
+    pair.add_argument("--editor-check", action="store_true", help="compare editor-play proof directories")
+    pair.add_argument("--walk-check", action="store_true", help="compare paired third-person player clips")
     args = p.parse_args()
-    if args.editor_check:
+    if args.editor_check or args.walk_check:
+        mode = "walk-check" if args.walk_check else "editor-check"
         if len(args.captures) != 2 or args.cache or args.require_mixed or args.render_height is not None:
-            p.error("use --editor-check ON_DIR OFF_DIR without capture replay options")
+            p.error(f"use --{mode} ON_DIR OFF_DIR without capture replay options")
         import nanite_play
         try:
-            report = nanite_play.compare(*args.captures)
+            compare = nanite_play.compare_walk if args.walk_check else nanite_play.compare
+            report = compare(*args.captures)
         except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError) as e:
-            print("FAIL editor-check", str(e), file=sys.stderr)
+            print("FAIL", mode, str(e), file=sys.stderr)
             return 1
         print(json.dumps(report, indent=2, allow_nan=False))
         return 2 if report["gaps"] else 0

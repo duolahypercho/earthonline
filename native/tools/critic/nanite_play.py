@@ -30,7 +30,7 @@ def numbers(row, keys):
     return result
 
 
-def check_log(path):
+def check_log(path, *, editor=True):
     ready = False
     slots = None
     with path.open(errors="replace") as lines:
@@ -46,7 +46,8 @@ def check_log(path):
             match = re.search(r"Nanite camera: (\d+) rigid UV0 cutout slots registered", line)
             if match:
                 slots = int(match[1])
-    require(ready, f"{path} lacks native play readiness")
+    if editor:
+        require(ready, f"{path} lacks native play readiness")
     return slots
 
 
@@ -274,6 +275,87 @@ def run(folder, enabled):
     poses = [(rows[name]["camera"], rows[name]["viewport"]) for name in VIEWS]
     return dict(directory=str(folder), commit=commits[0], registered_cutout_slots=slots,
                 views=samples), poses, args
+
+
+def compare_walk(on, off):
+    """Pair player input, feet, lens and release on every recorded draw."""
+    from earth_perf.light_receipts import clip_frame, clip_plan, clip_sequence, count, flag
+    switches = ("posed-page-cull", "nanite-lod", "nanite-city")
+
+    def plan(folder, enabled):
+        check_log(folder / "result.log", editor=False)
+        specs, vsm, (sha, args, settings) = clip_plan(folder)
+        require(vsm and all(flag(args, key) is enabled for key in switches),
+                "need explicit camera and shadow switches")
+        excluded = {"--" + prefix + key for prefix in ("", "no-") for key in switches}
+        return specs, sha, [a for a in args if a not in excluded], settings
+
+    inputs = plan(on, True)
+    require(plan(off, False) == inputs, "unmatched walk inputs")
+    specs, sha, _, _ = inputs
+    gaps, walks = set(), {}
+    for spec in specs:
+        name = spec["name"]
+        route = []
+        clocks = []
+        counts = dict(live_bounds=0, live_fallback=0, shadow_kept=0, shadow_culled=0,
+                      body_frames=0, velocity_available=0, palette_uploads=0)
+        for folder, enabled in ((on, True), (off, False)):
+            clip = json.loads((folder / (name + ".json")).read_bytes())
+            require(all(flag(clip["command_line"], k) is enabled for k in switches),
+                    "wrong walk switches")
+            step = clip_sequence(spec, clip, sha, True, walking=True)
+            for n, row in enumerate(clip["frames"]):
+                view = clip_frame(folder, spec, clip, row, n, n * step, walking=True)
+                image = view.pop("sha256")
+                view.update(feet=row["player"]["feet"], step=row["player"]["step"],
+                            day=clip["day_of_year"], time=clip["world_time_s"],
+                            size=[clip["width"], clip["height"]])
+                status = row["posed_page_cull"]
+                camera = skinned_camera(row)
+                pages = status["people_pages"] or []
+                require(status["asked"] is enabled and status["active"] is enabled,
+                        "missing requested shadow path")
+                if not enabled:
+                    require(route[n]["view"] == view, f"unmatched walk at {view['file']}")
+                    require(camera is None and not pages, "ordinary walk still uses posed lists")
+                    route[n]["ordinary_sha256"] = image
+                    continue
+                counts["body_frames"] += 1
+                counts["velocity_available"] += int(row["agent_velocity_available"] is True)
+                for p in pages:
+                    require(count(p["kept"]) and count(p["left_out"]), "invalid shadow count")
+                    counts["shadow_kept"] += p["kept"]
+                    counts["shadow_culled"] += p["left_out"]
+                route.append(dict(view=view, enabled_sha256=image, camera=camera, shadows=pages))
+                sample = camera and camera["sample"]
+                pose = sample and sample["palette_at_cull"]
+                if not pose:
+                    gaps.add(name + " missing pose")
+                    continue
+                require(count(sample["live_bounds_commands"]) and count(sample["live_fallback_commands"]),
+                        "missing live pose counts")
+                serial = camera["frames"] - sample["age"]
+                require(not clocks or (serial > clocks[-1][0] and pose["uploads"] >= clocks[-1][1]),
+                        "stale walk cull")
+                clocks.append((serial, pose["uploads"]))
+                counts["live_bounds"] += sample["live_bounds_commands"]
+                counts["live_fallback"] += sample["live_fallback_commands"]
+        if clocks:
+            counts["palette_uploads"] = clocks[-1][1] - clocks[0][1]
+        distance = max(math.dist(r["view"]["feet"], route[0]["view"]["feet"]) for r in route)
+        if distance <= 0.28:
+            gaps.add(name + " no movement beyond arrival radius")
+        for key in ("live_bounds", "shadow_kept", "velocity_available", "palette_uploads"):
+            if not counts[key]:
+                gaps.add(name + " no " + key)
+        if counts["live_fallback"]:
+            gaps.add(name + " used a fallback pose")
+        walks[name] = dict(frames=route, counts=counts, displacement_m=distance)
+    return dict(commit=sha, clips=walks, gaps=sorted(gaps),
+                scope="Same foot and camera transforms. Camera counts use the reported older palette. "
+                      "Shadow counts cover all people. Velocity availability does not establish "
+                      "motion vector accuracy, ray agreement or final pixel parity.")
 
 
 def compare(on, off):

@@ -489,6 +489,47 @@ class ClipReceipts(unittest.TestCase):
     def verify(self):
         return check.verify_clip(self.on, self.off)
 
+    def test_playable_walk_uses_recorded_lens_and_refuses_stale_clips(self):
+        from critic import nanite_play
+        for folder, enabled in ((self.on, True), (self.off, False)):
+            (folder / "result.log").write_text("clip complete")
+            plan = folder / "capture/clip.json"
+            replace(plan, lambda clips: clips[0].update(player=dict(steps=[dict(do="walk")])))
+            flags = ["--clip", "route", "--play-look", "--virtual-shadow-maps"]
+            flags += [("--" if enabled else "--no-") + k
+                      for k in ("nanite-lod", "nanite-city", "posed-page-cull")]
+            replace(folder / "inputs.json", lambda d: d.update(args=flags, camera=dict(
+                path="capture/clip.json", sha256=hashlib.sha256(plan.read_bytes()).hexdigest())))
+            doc = json.loads((folder / "road.json").read_bytes())
+            doc.update(command_line=flags, settle_at_start=dict(settled=True))
+            for i, row in enumerate(doc["frames"]):
+                cull = dict(asked=enabled, active=enabled, people_pages=None, skinned_camera=None)
+                if enabled:
+                    pose = dict(valid=True, model=10, uploads=i+1)
+                    sample = dict(age=1, live_source_commands=1, live_bounds_commands=1,
+                                  live_fallback_commands=0, palette_at_cull=pose)
+                    cull.update(people_pages=[dict(kept=1, left_out=0)],
+                                skinned_camera=dict(frames=i+2, sample=sample, live_palette=pose))
+                row.update(player=dict(mode="foot", body=True, feet=[i, 0, 0], step=0),
+                           eye=[i, 1, 2], agent_velocity_available=True, posed_page_cull=cull)
+            save(folder / "road.json", doc)
+        compare = lambda: nanite_play.compare_walk(self.on, self.off)
+        self.assertEqual(compare()["gaps"], [])
+        with self.assertRaisesRegex(ValueError, "world-space"):
+            check.verify_clip(self.on)
+        for key, value, reason in (("eye", [9, 0, 0], "unmatched walk"),
+                                   ("player", dict(mode="foot", body=False), "visible on-foot")):
+            path = self.off / "road.json"
+            original = path.read_bytes()
+            replace(path, lambda d: d["frames"][1].update({key: value}))
+            with self.assertRaisesRegex(ValueError, reason):
+                compare()
+            path.write_bytes(original)
+        replace(self.on / "road.json", lambda d: d["frames"][1]["posed_page_cull"]
+                ["skinned_camera"]["sample"].update(age=2))
+        with self.assertRaisesRegex(ValueError, "stale walk"):
+            compare()
+
     def test_clip_integrates_deltas_without_warmup_or_direct_light_record(self):
         result = self.verify()
         self.assertEqual(result["state"], "observed")
