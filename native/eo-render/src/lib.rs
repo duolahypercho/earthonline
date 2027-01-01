@@ -2727,6 +2727,7 @@ impl Renderer {
                 s.add_registered(k, g, mn, mx, plan, owners.as_ref().and_then(|a| a.for_key(k)));
             }
             s.sync_far_boxes(init.objects, init.indices, vertex_capacity);
+            s.register_static_card_ranges(init.indices);
         }
         let blend_rt_draw_bg = blend_rt_draw_bgl.as_ref().map(|bgl| {
             std::sync::Mutex::new([0, 1].map(|f| {
