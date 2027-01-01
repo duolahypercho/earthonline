@@ -286,6 +286,16 @@ def renderer_error(line):
                                       "gpu: device lost"))
 
 
+def inspect_editor(live, report):
+    from . import editor_proof
+    try:
+        editor_proof.inspect(live, report)
+    finally:
+        # Let the private host stop on failure as well. The Future carries
+        # the verdict, including the original exception, back to the caller.
+        (live / "editor.finished").touch()
+
+
 def play_report(cmd, cwd, env, out, report):
     # Keep draining the log while the game replies at frame boundaries.
     with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
@@ -302,11 +312,10 @@ def play_report(cmd, cwd, env, out, report):
                     failed = True
                 if receipt is None and line.strip() == "Earth live READY":
                     if env.get("EO_EDITOR_CHECK") == "1":
-                        from . import editor_proof
                         feed = Path(env["EO_EDITOR_TASK_FEED"])
                         # Follow atomic task publications, including reconnects.
                         (Path(env["EO_LIVE_DIR"]) / feed.name).symlink_to(feed.absolute())
-                        receipt = reader.submit(editor_proof.inspect, Path(env["EO_LIVE_DIR"]), report)
+                        receipt = reader.submit(inspect_editor, Path(env["EO_LIVE_DIR"]), report)
                     else:
                         receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
                                                 stopped, int(env.get("EO_LIVE_TEST_SECONDS", 0)),
@@ -478,7 +487,7 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                                EO_LIVE_TEST_SECONDS="16" if "--switch-report" in args else "8")
                     env.pop("EO_EDITOR_CHECK", None)
                     if editor_check:
-                        env.update(EO_EDITOR_CHECK="1", EO_LIVE="edit", EO_LIVE_TEST_SECONDS="90",
+                        env.update(EO_EDITOR_CHECK="1", EO_LIVE="edit", EO_LIVE_TEST_SECONDS="600",
                                    EO_LIVE_WAIT_FOR_AGENTS="1", EO_LIVE_FRAME_EDGE="1920")
                         from . import task_feed
                         env["EO_EDITOR_TASK_FEED"] = str(editor_home() / task_feed.FILE)

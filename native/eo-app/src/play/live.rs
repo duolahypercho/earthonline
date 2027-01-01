@@ -401,9 +401,22 @@ impl Session {
     }
 
     pub(super) fn test_finished(&self) -> bool {
-        self.started
-            .zip(self.test_seconds)
-            .is_some_and(|(t, seconds)| t.elapsed().as_secs() >= seconds)
+        let Some((start, seconds)) = self.started.zip(self.test_seconds) else {
+            return false;
+        };
+        if self.offscreen && self.enabled && std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1") {
+            // Only the private release worker can signal this session. Never
+            // infer completion from elapsed time or a partial set of frames.
+            if self.dir.join("editor.finished").is_file() {
+                return true;
+            }
+            if start.elapsed().as_secs() >= seconds {
+                eprintln!("Earth live proof failed: editor sequence timed out");
+                return true;
+            }
+            return false;
+        }
+        start.elapsed().as_secs() >= seconds
     }
 
     // A private release run needs a presented agent feed. A window, a disabled
@@ -1449,11 +1462,10 @@ impl Session {
                 }
             }
         }
-        let t = self.started.get_or_insert_with(|| {
+        self.started.get_or_insert_with(|| {
             eprintln!("Earth live READY");
             Instant::now()
         });
-        self.test_seconds
-            .is_some_and(|s| t.elapsed().as_secs() >= s)
+        self.test_finished()
     }
 }

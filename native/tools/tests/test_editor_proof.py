@@ -8,6 +8,30 @@ from earth_perf import editor_proof, proof
 
 
 class EditorProofTests(unittest.TestCase):
+    def test_editor_stops_only_its_own_host_on_completion_or_exception(self):
+        import tempfile
+        from unittest.mock import patch
+        for error in (None, ValueError("missing frame")):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as root:
+                live = Path(root) / "private"
+                live.mkdir()
+                signal = live / "editor.finished"
+
+                def inspect(host, report):
+                    self.assertEqual(live, host)
+                    self.assertFalse(signal.exists())
+                    if error:
+                        raise error
+
+                with patch.object(editor_proof, "inspect", side_effect=inspect):
+                    if error:
+                        with self.assertRaisesRegex(ValueError, "missing frame"):
+                            proof.inspect_editor(live, Path(root))
+                    else:
+                        proof.inspect_editor(live, Path(root))
+                self.assertTrue(signal.is_file())
+                self.assertFalse((Path(root) / signal.name).exists())
+
     def test_play_report_rejects_gpu_errors_even_after_ready_and_clean_exit(self):
         import io
         import tempfile
