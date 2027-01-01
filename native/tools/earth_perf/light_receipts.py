@@ -193,6 +193,86 @@ def census(row):
     return {k: row[k] for k in ("attempted", "kept", "overflow", "eligible", "eligible_by_kind")}
 
 
+def source_probes(di, data, base, frame, points):
+    """Join centre-ray probes to the last raw light prefix, before rank remapping."""
+    if "source_probes" not in di:
+        return dict(state="unavailable", reason="not_recorded")
+    probes = di["source_probes"]
+    n = di["final_list"]["kept"]
+    history = di["shadow_history"]
+    encoding = "unshadowed_rgb_and_encoded_share" if history else "shaded_rgb"
+    require(probes["state"] == "measured" and probes["scene_frame"] == frame
+            and probes["roster_slots"] == n and type(history) is bool
+            and probes["prefilter"] == encoding and len(probes["samples"]) == len(points),
+            "stale DI source probes")
+    samples = []
+    for xy, tap in zip(points, probes["samples"]):
+        slots, full = tap["evaluated_slots"], [2*x for x in xy]
+        raw, filtered = tap["prefilter_rgba"], tap["filtered_rgba"]
+        require(tap["half_xy"] == xy and tap["full_xy"] == full and count(slots) and slots <= n
+                and len(raw) == len(filtered) == 4 and all(map(finite, raw + filtered)),
+                "wrong source probe address or range")
+        if tap["state"] == "no_primary_receiver":
+            require(not set(tap).intersection(("sources", "unshadowed_rgb", "centre_visible_rgb", "current_share")),
+                    "DI sources without receiver")
+            samples.append(tap)
+            continue
+        require(tap["state"] == "measured" and xyz(tap["world"]) and xyz(tap["normal"]),
+                "missing DI source receiver")
+        if history:
+            share = tap["current_share"]
+            require(finite(share) and 0 <= share <= 1
+                    and math.isclose(share, raw[3] - (2 if raw[3] >= 2 else 0), abs_tol=1e-6),
+                    "invalid DI current share")
+        else:
+            require("current_share" not in tap, "DI share without history")
+        seen = set()
+        visible = 0
+        free, traced = [0.] * 3, [0.] * 3
+        for lamp in tap["sources"]:
+            slot = lamp["raw_slot"]
+            require(count(slot) and slot < slots and slot not in seen
+                    and di["final_list"]["eligible_words"][slot//32] & (1 << (slot%32)),
+                    "duplicate or unsupported DI slot")
+            seen.add(slot)
+            # GpuLight[64], independent of the optional rank table after the prefix.
+            offset = base + 64 * slot
+            rgb, pos, kind = lamp["unshadowed_rgb"], lamp["position"], lamp["kind"]
+            require(xyz(pos) and all(abs(v) <= 3.4028234663852886e38 for v in pos)
+                    and struct.pack("<3f", *pos) == data[offset:offset + 12]
+                    and count(kind) and kind == struct.unpack_from("<I", data, offset + 52)[0]
+                    and type(lamp["centre_visible"]) is bool and xyz(rgb) and min(rgb) >= 0 and max(rgb) > 0,
+                    "invalid raw DI source")
+            visible += lamp["centre_visible"]
+            for j in range(3):
+                free[j] += rgb[j]
+                if lamp["centre_visible"]:
+                    traced[j] += rgb[j]
+        for name, values in (("unshadowed_rgb", free), ("centre_visible_rgb", traced)):
+            require(xyz(tap[name]) and all(math.isclose(x, y, rel_tol=1e-6)
+                    for x, y in zip(tap[name], values)), "DI source sum mismatch")
+        samples.append(dict(tap, supported=len(seen), centre_visible=visible, occluded=len(seen)-visible))
+    return dict(probes, samples=samples)
+
+
+def composite_probes(record, points):
+    require(len(record["samples"]) == len(points), "incomplete composite probes")
+    for tap, xy in zip(record["samples"], points):
+        require(tap["full_xy"] == [2*x for x in xy], "wrong composite sample address")
+        if tap["state"] == "no_composite_sample":
+            require("contribution_rgb" not in tap, "missing composite sample carries light")
+            continue
+        gain, received, applied = (tap[k] for k in ("response_gain", "upsampled_rgb", "contribution_rgb"))
+        require(all(xyz(v) and min(v) >= 0 for v in (gain, received, applied))
+                and all(math.isclose(x*y, z, rel_tol=1e-5, abs_tol=1e-8) for x, y, z in zip(gain, received, applied)),
+                "DI composite contribution mismatch")
+        bucket = {"zero_response": "no_response", "rejected": "dark_footprint",
+                  "rejected_with_positive_tap": "rejected_taps", "accepted_dark": "accepted_dark",
+                  "accepted_lit": "positive"}.get(tap["state"])
+        require(bucket and record["classes"][tap["class"]].get(bucket, 0) > 0
+                and (max(applied) > 0) == (bucket == "positive"), "wrong composite sample class or state")
+
+
 def inputs(path, di, routes, size, uv, frame, check):
     """Read the compacted frame headers, not the padded GPU staging layout."""
     data = path.read_bytes()
@@ -227,12 +307,13 @@ def inputs(path, di, routes, size, uv, frame, check):
         dims = struct.unpack_from("<5I", data, at + 144)
         require(list(dims[:4]) == di["size"] and dims[4] == (seed+i) % 2**32
                 and struct.unpack_from("<I", data, at+208)[0] == raw, f"DI frame header at {i}")
+        base = at + 212
         at += 212 + min(raw, 1024) * (68 if ordered else 64)
     require(di["sample_from"] == FRAMES-7 and len(data) == at + 8*len(uv)*(32 if fresh else 64),
             "DI probe record length")
     final = census(di["final_list"])
     require(final["attempted"] == counts[-1], "DI final light census")
-    return final
+    return final, source_probes(di, data, base, frame, points)
 
 
 def receiver_contributions(di, routes, actual, frame, size):
@@ -289,6 +370,8 @@ def receiver_contributions(di, routes, actual, frame, size):
             state = next(k for k in reversed(bins) if row[k])
         require(row["state"] == state, f"wrong DI receiver state for {key}")
     require(total == size[0]*size[1], "incomplete DI composite coverage")
+    if "samples" in record:
+        composite_probes(record, di["half_xy"])
     return record
 
 
@@ -332,7 +415,7 @@ def lighting(folder, name, shot, frame, size, check, reference):
                 and routes["path"] in ("clustered", "path_trace"), "stochastic evidence on reference")
     else:
         require(routes["path"] in ("stochastic", "split_direct"), "unrecognized stochastic path")
-        actual = inputs(data, di, routes, size, UV, frame, check)
+        actual, sources = inputs(data, di, routes, size, UV, frame, check)
         if routes["source_list"] == "sky_frame" and gathered:
             require(actual == gathered and di["final_list"]["eligible_words"] == sky["eligible_words"],
                     "DI and shared sky support differ")
@@ -340,6 +423,7 @@ def lighting(folder, name, shot, frame, size, check, reference):
                 diffuse_classes={"clustered": a, "stochastic": b, "path_trace": c},
                 source_status=direct["source_status"], sky=gathered, submitted_di=actual,
                 local_atlas=direct["local_atlas"], receiver_masks=probes_seen,
+                source_probes=dict(state="unavailable", reason=reason) if reference else sources,
                 receiver_contributions=receiver_contributions(di, routes, actual, frame, size))
 
 
@@ -445,6 +529,7 @@ def verify(folder, against=None):
     return dict(commit=runs[0]["commit"], poses=results, scope=[
         "Fixed submitted views only. VSM depth feedback accepted during convergence can lag its draw.",
         "Light eligibility is before range and visibility. Probe masks describe four samples before filtering.",
+        "Centre rays at individual receivers exclude tube jitter and filtering. They do not identify spatial winners.",
         "Receiver contributions count the saved diffuse addition before blending when instrumented.",
         "Linear differences cover the whole image. Stills cannot prove isolated lamp energy, motion or temporal noise.",
     ])

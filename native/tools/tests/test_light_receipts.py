@@ -127,6 +127,46 @@ class LightingReceipts(unittest.TestCase):
         self.assertEqual(shop["shot"]["vsm"]["fallback"], "projected_c0_overlap")
         self.assertFalse(shop["against"]["lights"]["active"])
 
+    def test_per_receiver_support_keeps_raw_identity_and_centre_visibility(self):
+        lamp = dict(raw_slot=0, position=[0, 0, 0], kind=0, unshadowed_rgb=[1, 2, 3], centre_visible=False)
+        di = json.loads(self.path.read_text())["taa"]["restir_inputs"]
+        taps = [dict(half_xy=p, full_xy=[2*n for n in p], state="no_primary_receiver",
+                     evaluated_slots=1, prefilter_rgba=[0]*4, filtered_rgba=[0]*4) for p in di["half_xy"]]
+        first = dict(taps[0], state="measured", world=[1, 0, 2], normal=[0, 1, 0], sources=[lamp],
+                     unshadowed_rgb=[1, 2, 3], centre_visible_rgb=[0, 0, 0])
+        taps[0] = first
+        record = dict(state="measured", scene_frame=144, roster_slots=1, samples=taps, prefilter="shaded_rgb")
+
+        def read():
+            replace(self.path, lambda data: data["taa"]["restir_inputs"].update(
+                shadow_history=False, source_probes=record))
+            return check.verify(self.on)["poses"][1]["shot"]["lights"]["source_probes"]["samples"]
+
+        self.assertEqual(read()[0]["occluded"], 1)
+        self.assertEqual(read()[1]["state"], "no_primary_receiver")
+        for bad in (dict(half_xy=[1, 1]), dict(full_xy=[5, 5]), dict(centre_visible_rgb=[1, 2, 3]),
+                    dict(evaluated_slots=0), dict(sources=[lamp, lamp]), dict(sources=[dict(lamp, kind=1)]),
+                    dict(sources=[dict(lamp, position=[1, 2, 3])]), dict(sources=[dict(lamp, centre_visible=0)])):
+            taps[0] = dict(first, **bad)
+            with self.assertRaises(ValueError):
+                read()
+        taps[0] = dict(first, sources=[dict(lamp, centre_visible=True)], centre_visible_rgb=[1, 2, 3])
+        self.assertEqual(read()[0]["centre_visible"], 1)
+        record.update(scene_frame=143)
+        with self.assertRaises(ValueError):
+            read()
+
+    def test_composite_energy_requires_matching_even_pixel_and_material_gain(self):
+        tap = dict(full_xy=[4, 8], state="accepted_lit", response_gain=[.5, .25, .25],
+                   upsampled_rgb=[2, 1, 0], contribution_rgb=[1, .25, 0])
+        tap["class"] = "people"
+        record = dict(samples=[tap], classes=dict(people=dict(positive=1)))
+        check.composite_probes(record, [[2, 4]])
+        for bad in ([], [dict(tap, full_xy=[4, 9])], [dict(tap, contribution_rgb=[1, .5, 0])],
+                    [dict(tap, state="accepted_dark")], [dict(tap, state="no_composite_sample")]):
+            with self.assertRaises(ValueError):
+                check.composite_probes(dict(record, samples=bad), [[2, 4]])
+
     def test_checked_receiver_classes_distinguish_lit_dark_missing_and_legacy(self):
         empty = dict(state="no_pixels", pixels=0, no_response=0, dark_footprint=0,
                      rejected_taps=0, accepted_dark=0, positive=0, nearest_accepted=0, sample=None)
