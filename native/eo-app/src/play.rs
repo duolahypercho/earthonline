@@ -6861,7 +6861,7 @@ mod window {
                 // if their GPU pipelines failed to attach.
                 let available = g.renderer.agents.get().and(g.agents.lib.as_deref());
                 let temporary_view = fly_on || self.ride.active || self.car_access.boarding.is_some();
-                live.begin(&mut g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
+                live.begin(&g.ctx, &mut g.renderer, &mut cam, &self.cw, &self.player, &mut g.audio, available,
                     photo_on || self.paused || self.clipper_kiosk_open, self.first_person, temporary_view,
                     city_controls_idle(&self.raw) && !self.car_access.is_active()
                         && !self.clipper_kiosk_open && !g.visual.paint.active(),

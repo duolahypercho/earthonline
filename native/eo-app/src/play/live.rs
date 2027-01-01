@@ -868,6 +868,7 @@ impl Session {
 
     pub(super) fn begin(
         &mut self,
+        ctx: &eo_render::GpuContext,
         renderer: &mut eo_render::Renderer,
         cam: &mut Camera,
         cw: &eo_player::world::CollisionWorld,
@@ -888,6 +889,9 @@ impl Session {
         }
         if let Some(lib) = lib {
             self.scene.catalog.load(lib);
+        }
+        if self.diagnostics.query_device.is_null() {
+            self.diagnostics.query_device = crate::models::query_device(ctx);
         }
         let first = self.inbox.try_recv().ok();
         let city = *self
@@ -1232,8 +1236,10 @@ impl Session {
                 sample
             }));
         }
+        let query_device = &self.diagnostics.query_device;
         let rendering = |grove: Option<&GroveFrames>, coverage: &Value| {
             let mut status = crate::flags::rendering_status(renderer);
+            status["query_device"] = query_device.clone();
             if coverage.is_object() {
                 status["lumen_observation"] = coverage.clone();
             }
@@ -1331,6 +1337,7 @@ impl Session {
             };
             if let Some(key) = survey {
                 p.data[key] = crate::flags::rendering(renderer, &self.scene.catalog.models);
+                p.data[key]["query_device"] = query_device.clone();
                 // Use the setting the UI consumed on this submission. A later
                 // read from the editor may already describe the next frame.
                 p.data[key]["context_hud"] = json!({"configured": context_hud});

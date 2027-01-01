@@ -69,6 +69,7 @@ pub(super) struct Diagnostics {
     last: Option<u64>,
     last_features: Option<Instant>,
     feature_source: Option<(u64, u64)>,
+    pub(super) query_device: Value,
     fields: Vec<PhotoRow>,
     errors: VecDeque<PhotoRow>,
 }
@@ -445,6 +446,12 @@ impl Diagnostics {
         };
         let mut rows = vec![PhotoRow::new("Feature sample", format!("#{frame} · r{revision}"), None)
             .note(&format!("{} ms ago · post-presentation survey", when.elapsed().as_millis()))];
+        if let Some(backend) = self.query_device["backend"].as_str() {
+            let status = if self.query_device["enabled"] == true { "Enabled" } else { "Off" };
+            let note = self.query_device["fallback_reason"].as_str()
+                .or_else(|| self.query_device["name"].as_str()).unwrap_or_default();
+            rows.push(PhotoRow::new("Inline ray queries", format!("{backend} · {status}"), None).note(note));
+        }
         rows.extend(self.fields.iter().cloned());
         rows
     }
@@ -457,6 +464,10 @@ fn engine_dock_distinguishes_lamp_atlas_fallback_from_active_direct_lighting() {
     samples.feature_source = Some((21, 9));
     samples.last_features = Some(Instant::now());
     assert_eq!(samples.features()[0].value, "#21 · r9");
+    samples.query_device = json!({"backend":"Vulkan","enabled":false,
+        "advertised":true,"fallback_reason":"Unverified backend"});
+    assert_eq!(samples.features()[1].value, "Vulkan · Off");
+    assert_eq!(samples.features()[1].note.as_deref(), Some("Unverified backend"));
     let rows = features(&json!({"gpu_passes":{
         "lumen_hair":{"active":false,"fallback_reason":"no_screen_probe_gather"},
         "local_shadow_receivers":{"active":false, "fallback_reason":"atlas_disabled"},

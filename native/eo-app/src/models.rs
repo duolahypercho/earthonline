@@ -904,6 +904,18 @@ fn query_fallback(backend: wgpu::Backend, adapter: wgpu::Features, enabled: bool
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn query_device(ctx: &GpuContext) -> serde_json::Value {
+    serde_json::json!({
+        "backend": format!("{:?}", ctx.info.backend),
+        "name": ctx.info.name,
+        "advertised": ctx.adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
+        "enabled": ctx.ray_query,
+        "fallback_reason": query_fallback(ctx.info.backend, ctx.adapter_features, ctx.ray_query)
+            .map(QueryFallback::reason)
+    })
+}
+
 #[test]
 fn lumen_backend_fallback_distinguishes_capability_from_verification() {
     use wgpu::Backend::{Dx12, Metal, Vulkan};
