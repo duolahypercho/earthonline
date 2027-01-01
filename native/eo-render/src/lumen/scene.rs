@@ -986,10 +986,6 @@ fn capture_source_with_sharing(share: bool) -> String {
             "intersections: array<RtHitRecord,76800>,",
         );
         src = crate::rt_waves::split_query(src);
-        src.push_str(&format!(
-            "\nconst LC_MOVING: u32 = {}u;\n",
-            super::motion_guard::MOVING
-        ));
     }
     src
 }

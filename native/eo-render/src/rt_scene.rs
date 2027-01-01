@@ -2512,8 +2512,7 @@ impl RtScene {
             material_buf: init.material_buf.clone(),
             look_buf: init.look_buf.clone(),
             regional,
-            split_masks: crate::rt_gi::lumen::speed::Experiment::motion_guard().build()
-                || surface_cache.as_ref().is_some_and(|cache| cache.stores_visibility()),
+            split_masks: crate::rt_gi::lumen::speed::Experiment::motion_guard().build(),
             statics_dirty: std::sync::atomic::AtomicBool::new(true),
             history_bound: false,
             geo_buf,
@@ -4892,7 +4891,7 @@ impl RtScene {
                     }
                 });
                 // Only the sorted static prefix may own persistent intersections.
-                // Rigid, skinned, posed and grove instances all carry MOVING.
+                // Rigid, skinned, posed and grove instances all carry RT_DYN_BIT.
                 // Leaf twins and far boxes are outside the capture's scene mask.
                 let moving = placed.len() + skin_n + fig.groups + grove_n;
                 cache.sync(&self.queue, eye, total_inst, skin_n + fig.groups + grove_n, twins.len(),

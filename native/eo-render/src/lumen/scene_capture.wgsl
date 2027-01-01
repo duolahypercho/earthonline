@@ -48,9 +48,16 @@ fn lc_lighting(h: RtHit, origin: vec3f, ray: vec3f, sky: f32) -> vec3f {
 // the entire segment so a moving blocker can also invalidate a cached miss.
 fn lc_moving(o: vec3f, d: vec3f, limit: f32) -> bool {
     var query: ray_query;
-    let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE;
-    rayQueryInitialize(&query, rt_acc, RayDesc(flags, LC_MOVING, 0., limit, o, d));
-    while (rayQueryProceed(&query)) {}
+    // Traverse the ordinary scene. Force candidates even on opaque BLASes
+    // so a static face cannot hide a mover or terminate the guard.
+    let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_NO_OPAQUE;
+    rayQueryInitialize(&query, rt_acc, RayDesc(flags, RT_MASK_SCENE, 0., limit, o, d));
+    while (rayQueryProceed(&query)) {
+        let c = rayQueryGetCandidateIntersection(&query);
+        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE && (c.instance_custom_data & RT_DYN_BIT) != 0u) {
+            rayQueryConfirmIntersection(&query);
+        }
+    }
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 // sf:end
