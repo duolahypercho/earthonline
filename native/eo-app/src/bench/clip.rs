@@ -1180,6 +1180,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             None
         };
         let sample = samples.as_mut().zip(shots::CrowdSamples::slot(i));
+        if let Some(draw) = &io.renderer.cluster_draw {
+            draw.request_clip_visibility_reference(i % every == 0);
+        }
         let started = sample.as_ref().map(|_| Instant::now());
         io.renderer.update(&io.ctx.queue, &cam);
         let mut enc = io.ctx.device.create_command_encoder(&Default::default());
