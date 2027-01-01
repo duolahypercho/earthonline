@@ -27,6 +27,104 @@ fn regional_selection_keeps_the_cut_while_city_selection_follows_the_eye() {
     assert!(selected(Vec3::X * crate::planet::LIGHTING_REACH_M, local).contains(&ridge));
 }
 
+/// Reuse only within a single attached tangent frame. The second cut
+/// deliberately recycles the first cut's local key, bounds, slot and offsets.
+#[cfg(target_os = "macos")]
+#[test]
+fn regional_cards_gpu_rebase_rejects_recycled_local_owners() {
+    use crate::look::{self, ShaderFeatures};
+    use crate::rt_gi::{self, lumen::speed::gpu::waves::read_buffer};
+    use crate::scene::ObjectKind;
+    use wgpu::BufferUsages as B;
+
+    let Some(ctx) = test_context() else { return };
+    let features = ShaderFeatures { rt_gi: true, surface_lighting: true, ..ShaderFeatures::NONE };
+    let run = || {
+        let (d, q) = (&ctx.device, &ctx.queue);
+        let upload = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None, contents, usage,
+        });
+        let geometry = |half: f32| {
+            let vertices = [[-half, -2., -2.], [half, -2., -2.], [0., 2., -2.]]
+                .map(|pos| Vertex { pos, normal: 0x7f0000, color: 0xffffff });
+            upload(bytemuck::cast_slice(&vertices), B::STORAGE | B::BLAS_INPUT)
+        };
+        let ib = upload(bytemuck::cast_slice(&[0u32, 1, 2]), B::STORAGE | B::BLAS_INPUT);
+        let mat = upload(bytemuck::cast_slice(&[0.8f32; 64]), B::STORAGE);
+        let mut uniform = vec![0f32; look::LOOK_UNIFORM_BYTES / 4];
+        uniform[2] = 1.;
+        uniform[4..8].copy_from_slice(&[1., 1.5, 2., 1.]);
+        let light = upload(bytemuck::cast_slice(&uniform), B::UNIFORM);
+        let wide = geometry(2.);
+        let thin = geometry(0.5);
+        let init = || RtSceneInit {
+            vertex_buf: &wide, index_buf: &ib, material_buf: &mat, look_buf: &light,
+            kit_albedo_view: None, kit_orm_view: None, kit_normal_view: None, kit_layers: 1,
+        };
+        let city = RtScene::new(d, q, init());
+        let plans = RegionalPlans::default();
+        let counts = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: crate::rt_gi::lumen::scene::COUNTER_BYTES,
+            usage: B::COPY_SRC | B::COPY_DST, mapped_at_creation: false,
+        });
+        let capture = |scene: &RtScene, eye, warm| {
+            let mut enc = d.create_command_encoder(&Default::default());
+            scene.update(&mut enc, eye);
+            assert!(scene.live());
+            scene.observe_lumen_surface_cache(&mut enc);
+            assert!(scene.lumen_surface_cache_counters(&mut enc, &counts, 0));
+            q.submit([enc.finish()]);
+            let data = read_buffer(&ctx, &counts);
+            let report = scene.lumen_surface_cache_report(Some(&data));
+            let history = scene.card_residency().unwrap();
+            let visibility = &report["counters"]["visibility"];
+            let valid = report["counters"]["valid_texels"].as_u64().unwrap();
+            let pages = report["cards"].as_u64().unwrap();
+            let texels = pages * 16 * 16;
+            assert!(pages > 0 && valid > 0);
+            assert_eq!(history["first_capture"]["reused_pages"], 0);
+            assert_eq!(history["first_capture"]["recaptured_pages"], pages);
+            assert_eq!(history["last_capture"]["reused_pages"], if warm { pages } else { 0 });
+            assert_eq!(visibility["reused_texels"], if warm { texels } else { 0 });
+            assert_eq!(visibility["retraced_texels"], if warm { 0 } else { texels });
+            valid
+        };
+        let attach = |vertices: &wgpu::Buffer| {
+            let mut region = city.new_static_region(d, q, RtSceneInit {
+                vertex_buf: vertices, ..init()
+            }, &city.cloud_refl_view, &plans);
+            region.lumen_attached = true;
+            region.add_region_source(RtKey::Cell(0, 0), RtGeom {
+                base_vertex: 0, first_index: 0, vertex_count: 3, index_count: 3,
+                material: 0, kind: ObjectKind::Terrain as u32,
+            }, Vec3::new(-2., -2., -3.), Vec3::new(2., 2., -2.), &plans);
+            region
+        };
+        let a = attach(&wide);
+        let before = capture(&a, Vec3::ZERO, false);
+        let owner = a.card_ownership().unwrap();
+        assert_eq!(capture(&a, Vec3::X * 12., true), before);
+        assert!(lumen_evidence::live::sample_cache(&a, owner).is_ok());
+        a.invalidate_lumen_surface_cache();
+        assert!(lumen_evidence::live::sample_cache(&a, owner).is_err());
+        assert!(a.card_residency().unwrap()["first_capture"].is_null());
+        assert_eq!(capture(&a, Vec3::ZERO, false), before);
+        drop(a);
+
+        let b = attach(&thin);
+        assert_ne!(owner[0], b.card_ownership().unwrap()[0]);
+        assert!(lumen_evidence::live::sample_cache(&b, owner).is_err());
+        let after = capture(&b, Vec3::ZERO, false);
+        assert!(after < before, "new cut still sees the wider triangle");
+        assert_eq!(capture(&b, Vec3::Z, true), after);
+        assert_eq!(city.lumen_surface_cache_frames(), Some(0));
+        eprintln!("regional cards changed from {before} to {after} valid texels after rebase");
+    };
+    look::with_shader_features(features, || {
+        rt_gi::with_lumen_surface_cache(true, || rt_gi::with_lumen_radiosity(false, run))
+    });
+}
+
 /// Exercise the actual scene bind group and ray helpers, including a
 /// receiver 300 m from the origin and a wall 450 m out along its bearing.
 #[cfg(target_os = "macos")]

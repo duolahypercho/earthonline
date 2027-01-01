@@ -47,6 +47,16 @@ pub fn enabled() -> bool {
     })
 }
 
+impl RtScene {
+    pub(crate) fn card_ownership(&self) -> Option<[u64; 2]> {
+        Some(self.surface_cache.as_ref()?.ownership())
+    }
+
+    pub(crate) fn card_residency(&self) -> Option<Value> {
+        Some(self.surface_cache.as_ref()?.residency())
+    }
+}
+
 pub(crate) enum Stage {
     Update,
     Gather,

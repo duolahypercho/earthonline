@@ -13,7 +13,7 @@ pub(crate) use residency::CardMask;
 pub(crate) mod source;
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 pub const LUMEN_SURFACE_CACHE_SWITCHES: [&str; 2] =
     ["--lumen-surface-cache", "--no-lumen-surface-cache"];
@@ -272,6 +272,8 @@ struct Resident {
     posed_people: u32,
     generation: u32,
     invalidations: u64,
+    // The first actual dispatch since allocation or explicit retirement.
+    first_capture: Option<(u64, u32, u32)>,
     pending: bool,
     frames: u64,
     observed: bool,
@@ -351,6 +353,7 @@ impl Resident {
         }
         self.pending = true;
         self.invalidations += 1;
+        self.first_capture = None;
         crate::cache_log::note("surface_cache", "invalidated", self.pages as u64);
         self.visibility.invalidate();
         if let Some(p) = &mut self.multiview {
@@ -530,6 +533,9 @@ struct Pipelines {
 }
 
 pub(crate) struct SurfaceCache {
+    // Scene addresses, TLAS slots and local keys can all recur on a later
+    // cut. This identifier belongs to the allocation, not its pipelines.
+    atlas: u64,
     pipelines: Arc<Pipelines>,
     regional: bool,
     budget: Arc<source::Budget>,
@@ -618,7 +624,11 @@ impl SurfaceCache {
                 | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        static NEXT_ATLAS: AtomicU64 = AtomicU64::new(1);
         Self {
+            atlas: NEXT_ATLAS
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .expect("Lumen atlas identity exhausted"),
             pipelines,
             regional: plans.is_some(),
             budget: plans
@@ -852,6 +862,9 @@ impl SurfaceCache {
             radiosity.encode(enc, scene, s.pages, ts);
         }
         s.frames += 1;
+        if s.first_capture.is_none() {
+            s.first_capture = Some((s.frames, s.visibility.reused, s.visibility.captured));
+        }
     }
     pub(crate) fn copy_counts(
         &self,
@@ -1019,10 +1032,14 @@ impl SurfaceCache {
         value
     }
 
-    pub(crate) fn stats(&self) -> Value {
-        let s = self.state.lock().unwrap();
-        let candidates = s.candidates.len() as u32;
-        let fallback = if !self.pipelines.visibility {
+    // Camera selection changes the directory but leaves a captured sample
+    // meaningful. Retiring the atlas or clearing its owners does not.
+    pub(crate) fn ownership(&self) -> [u64; 2] {
+        [self.atlas, self.state.lock().unwrap().invalidations]
+    }
+
+    fn visibility_fallback(&self, s: &Resident) -> Option<&'static str> {
+        if !self.pipelines.visibility {
             Some("shader requires a fresh visibility query")
         } else if !s.ready {
             Some("awaiting capture")
@@ -1032,7 +1049,26 @@ impl SurfaceCache {
             s.visibility.fallback.or(Some("no static pages selected"))
         } else {
             None
+        }
+    }
+
+    /// Directory decisions for the attached regional draw. Measured texel
+    /// counts continue to come only from the observed GPU counter bank.
+    pub(crate) fn residency(&self) -> Value {
+        let s = self.state.lock().unwrap();
+        let capture = |(frame, reused, fresh): (u64, u32, u32)| {
+            json!({"frame":frame, "reused_pages":reused, "recaptured_pages":fresh})
         };
+        json!({"atlas":self.atlas,"invalidations":s.invalidations,"ready":s.ready,
+            "first_capture":s.first_capture.map(capture),
+            "last_capture":s.ready.then(|| capture((s.frames,s.visibility.reused,s.visibility.captured))),
+            "fallback":self.visibility_fallback(&s)})
+    }
+
+    pub(crate) fn stats(&self) -> Value {
+        let s = self.state.lock().unwrap();
+        let candidates = s.candidates.len() as u32;
+        let fallback = self.visibility_fallback(&s);
         json!({"bound":true,"frames":s.frames,"generation":s.generation,"ready":s.ready,
         "shared_pipelines":self.regional,
         "multiview":s.multiview.as_ref().map_or_else(
@@ -1055,7 +1091,7 @@ impl SurfaceCache {
             "shadow_leaf_twins":s.leaves,"geometric_blades":s.blade_candidates,"admitted_blades":s.blades,
             "skinned_admitted":s.skinned,"posed_figures_and_groves":s.skin-s.skinned_submitted-s.blade_candidates,
             "invalid_bounds_or_unsupported":s.submitted-candidates-s.leaves-(s.skin-s.skinned_candidates-s.blade_candidates)},
-        "lifecycle":{"identity":"RtKey or native rigid kind/model, TLAS slot and custom data per generation",
+        "lifecycle":{"atlas":self.atlas,"identity":"RtKey or native rigid kind/model, TLAS slot and custom data per generation",
             "reuse_across_builds":s.visibility.retained_after_sync > 0,"invalidations":s.invalidations,"awaiting_sync":s.pending,
             "visibility":{"supported":self.pipelines.visibility,"reused_after_sync":s.visibility.retained_after_sync,
                 "active":fallback.is_none(),"fallback":fallback,"static_pages":s.visibility.persistent,

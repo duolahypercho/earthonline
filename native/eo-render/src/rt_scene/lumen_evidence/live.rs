@@ -6,7 +6,7 @@ use std::sync::mpsc;
 pub struct Readback {
     buffer: wgpu::Buffer,
     done: mpsc::Receiver<bool>,
-    scene: usize,
+    owner: [u64; 2],
     pages: u32,
     before: Stamp,
     after: Stamp,
@@ -34,6 +34,7 @@ impl Candidate<'_> {
         ensure!(reason == "recorded", "{}", reason.replace('_', " "));
         let scene = self.renderer.view_rt_scene().unwrap();
         let cache = scene.surface_cache.as_ref().unwrap();
+        let owner = cache.ownership();
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Lumen inspector counters"),
             size: cache.sample_bytes(),
@@ -53,16 +54,29 @@ impl Candidate<'_> {
             "submissions":self.before_draw.report(self.after_draw, self.frame),
             "cards":cache.stats()
         });
+        let pages = cache.page_count();
+        sample_cache(scene, owner)?;
         Ok(Readback {
             buffer,
             done,
             sample,
-            scene: std::ptr::from_ref(scene) as usize,
-            pages: cache.page_count(),
+            owner,
+            pages,
             before: self.before.unwrap(),
             after: self.after.unwrap(),
         })
     }
+}
+
+// The allocator may recycle an RtScene address across successive flights.
+// Do not retain the previous region just to keep its address unique.
+pub(in crate::rt_scene) fn sample_cache(
+    scene: &RtScene,
+    owner: [u64; 2],
+) -> Result<&crate::rt_gi::lumen::scene::SurfaceCache> {
+    let cache = scene.surface_cache.as_ref().ok_or_else(|| anyhow::anyhow!("Card cache detached"))?;
+    ensure!(cache.ownership() == owner, "Card atlas replaced or invalidated before readback");
+    Ok(cache)
 }
 
 impl Readback {
@@ -74,12 +88,8 @@ impl Readback {
         }
         let scene = renderer
             .view_rt_scene()
-            .filter(|s| std::ptr::from_ref(*s) as usize == self.scene)
             .ok_or_else(|| anyhow::anyhow!("Trace scene changed before readback"))?;
-        let cache = scene
-            .surface_cache
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Card cache detached"))?;
+        let cache = sample_cache(scene, self.owner)?;
         let bytes = self.buffer.slice(..).get_mapped_range()?;
         let words = validate_copy(&bytes, self.pages, self.before, self.after)?;
         // Only the counters come from the delayed read. Keep the captured

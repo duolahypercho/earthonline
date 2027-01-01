@@ -516,6 +516,42 @@ impl Scene {
     }
 }
 
+/// Keep the boundary that chose the current atlas, even when the inspector
+/// opens after many warm draws. Do not retain an old scene or a GPU buffer.
+pub(super) struct CardCut {
+    reason: &'static str,
+    previous: Option<u64>,
+}
+
+impl CardCut {
+    pub(super) fn enter(old: Option<&super::Draw>, scene: &Scene) -> Self {
+        let Some(old) = old else {
+            return Self { reason: "entered region", previous: None };
+        };
+        // This comparison only labels a replacement. A matching local
+        // frame does not prove the terrain, buildings or occluders match.
+        let rebased = [[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+            .into_iter()
+            .any(|p| old._scene.frame.world(p).0 != scene.frame.world(p).0);
+        Self {
+            reason: if rebased { "tangent frame changed" } else { "resident cut replaced" },
+            previous: old.trace.as_deref().and_then(RtScene::card_ownership).map(|o| o[0]),
+        }
+    }
+
+    fn report(&self, trace: Option<&RtScene>, reason: Option<&str>) -> serde_json::Value {
+        let mut report = trace.and_then(RtScene::card_residency).unwrap_or_else(|| {
+            serde_json::json!({"ready":false,"fallback":"surface cache disabled"})
+        });
+        if let Some(reason) = reason {
+            report["fallback"] = reason.into();
+        }
+        report["cut"] = self.reason.into();
+        report["previous_atlas"] = self.previous.into();
+        report
+    }
+}
+
 impl Renderer {
     /// The city scene stays parked, so model streaming still updates it.
     /// All ray dispatches use just the scene that owns the current view.
@@ -608,6 +644,7 @@ impl Renderer {
             "input_reserved_bytes": input.map(Lighting::reserved_bytes),
             "input_limit_bytes": MAX_INPUT_BYTES,
             "worker_cards": input.map(|l| l.cards.describe()),
+            "card_history": draw.card_cut.report(draw.trace.as_deref(), reason),
             "trace_finishes": finishes,
             "memory_scope": "Trace input and owned scene buffers. Excludes acceleration structures, parked city, raster targets and retiring cuts.",
             "scene_bytes": draw.trace.as_ref().map(|s| s.bytes),
