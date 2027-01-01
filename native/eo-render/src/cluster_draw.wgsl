@@ -42,6 +42,20 @@ fn earth_lod(c: Cluster) -> LodDecision {
     return LodDecision(pixels, pixels > projection.tolerance_px);
 }
 
+// Split groups store preceding siblings on page-1. Resolve against the
+// published table at selection time so a reinstallation in another slot
+// cannot leave stale child addresses. Both sides must see the whole group.
+const PREVIOUS_PAGE = 0x40000000u;
+fn group_slot(group: Cluster, child_first: u32) -> u32 {
+    let slot = resident[group.page];
+    if (PACKED_PAGES && group.children != 0u && (group.fine_first & PREVIOUS_PAGE) != 0u) {
+        if (slot == 0xffffffffu || group.page == 0u) { return 0xffffffffu; }
+        let previous = resident[group.page - 1u];
+        if (previous == 0xffffffffu || (child_first & PREVIOUS_PAGE) != 0u) { return previous; }
+    }
+    return slot;
+}
+
 // The first 15 words hold per-list counts, then 5 selection, 5 kit and
 // 3 hierarchy counters. Demand starts at word 28, one priority per page.
 fn select_one(id: u32, share_source: bool) -> vec4u {
@@ -89,17 +103,17 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     var parent = c.parent;
     // A queued candidate already passed its complete cut in the node pass.
     if (QUEUED && id < projection.sample_info.z && parent != 0u) {
-        let slot = resident[clusters[parent - 1u].page];
+        let slot = group_slot(clusters[parent - 1u], first);
         if (slot == 0xffffffffu) { return vec4u(0u); }
-        first += projection.pool_first + slot * page_indices;
+        first = (first & ~PREVIOUS_PAGE) + projection.pool_first + slot * page_indices;
         parent = 0u;
     }
     // Kit and direct selection still test their own ancestors.
     for (var level = 0u; level < 2u && parent != 0u; level++) {
         let group = clusters[parent - 1u];
-        let slot = resident[group.page];
+        let slot = group_slot(group, first);
         if (slot == 0xffffffffu || !evaluate_lod(parent - 1u, group).refine) { return vec4u(0u); }
-        if (level == 0u) { first += projection.pool_first + slot * page_indices; }
+        if (level == 0u) { first = (first & ~PREVIOUS_PAGE) + projection.pool_first + slot * page_indices; }
         parent = group.parent;
     }
     var selection = 4u; // exact at this level
@@ -118,7 +132,7 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
             } else {
                 atomicMax(&feedback[28u + c.page], bitcast<u32>(error_px));
             }
-            let slot = resident[c.page];
+            let slot = group_slot(c, 0u);
             if (slot != 0xffffffffu && c.children != 0u) {
                 selection = 5u;
             } else if (slot != 0xffffffffu) {

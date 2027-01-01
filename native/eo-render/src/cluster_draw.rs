@@ -442,7 +442,6 @@ impl ClusterDraw {
         let d = &ctx.device;
         let object_count = objects.size() / size_of::<crate::scene::GpuObject>() as u64;
         let static_clusters = cooked.clusters.len();
-        let static_pages = cooked.pages.len();
         ensure!(
             crate::cluster_geometry::hierarchy::valid(
                 &cooked.clusters[..static_clusters],
@@ -464,10 +463,12 @@ impl ClusterDraw {
                 .is_some_and(|k| k.storage != crate::cluster_geometry::Storage::Indices),
         );
         let cluster_count = u32::try_from(static_clusters + banks * bank_clusters)?;
-        let page_count = static_pages + banks * bank_pages;
-        let slot_count = slot_budget.min(page_count);
+        let capacity = slot_budget.min(cooked.pages.len() + banks * bank_pages);
         let prepared = traversal::Prepared::new(&mut cooked, &d.limits(),
-            banks * kit::WORDS + slot_count * PAGE_INDICES);
+            banks * kit::WORDS + capacity * PAGE_INDICES, capacity);
+        let static_pages = cooked.pages.len();
+        let page_count = static_pages + banks * bank_pages;
+        let slot_count = capacity.min(page_count);
         let packed = prepared.streaming.is_some();
         let shade = arena.as_ref().and_then(arena::Arena::shading).is_some();
         // One bit per scene slot and the same suffix on each readback.
@@ -1356,6 +1357,112 @@ mod tests {
             coarse_indices: [2, 3, 4].repeat(5),
             pages: vec![vec![2, 3, 4, 4, 3, 5], vec![2, 2, 2, 2, 3, 5, 5, 3, 4]],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn nanite_split_groups_select_one_complete_cut_on_gpu() {
+        let opts = crate::GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP Nanite split-group GPU readback: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        // Inject both orders of partial installation and a slot swap.
+        let missing = u32::MAX;
+        let states = [[missing, missing], [2, missing], [missing, 3], [2, 3], [3, 2]];
+        let mut nodes = Vec::new();
+        let mut expected = Vec::new();
+        for (i, [a, b]) in states.into_iter().enumerate() {
+            let base = Cluster {
+                min: [0., 0., 10.],
+                max: [0., 0., 10.],
+                coarse_count: 3,
+                page: missing,
+                ..Cluster::zeroed()
+            };
+            for first in [0x4000_0ffe, 0x4000_0fff, 0] {
+                nodes.push(Cluster {
+                    parent: 4 * (i as u32 + 1),
+                    coarse_first: first,
+                    ..base
+                });
+            }
+            nodes.push(Cluster {
+                children: 3,
+                fine_first: 0x4000_0ffe,
+                fine_count: 9,
+                coarse_first: 7,
+                source_or_cone: 9,
+                page: 2 * i as u32 + 1,
+                error_m: 1.,
+                ..base
+            });
+            if a == missing || b == missing {
+                expected.extend([0, 0, 0, 0, 0, 0, 3, 7]);
+            } else {
+                expected.extend([3, 32 + a * 4096 + 4094, 3, 32 + a * 4096 + 4095, 3, 32 + b * 4096, 0, 0]);
+            }
+        }
+        let d = &ctx.device;
+        let init = |bytes: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None, contents: bytes, usage,
+        });
+        let proj = Projection {
+            forward: [0., 0., 1.], focal_px: 100., near_m: 1., tolerance_px: 1.,
+            pool_first: 32, page_and_cull: 4096, sample_info: [0, 64, nodes.len() as u32, 0],
+        };
+        let buffers = [
+            (0, init(&[0; 112], Usage::UNIFORM)),
+            (1, init(bytemuck::bytes_of(&proj), Usage::UNIFORM)),
+            (2, init(bytemuck::cast_slice(&nodes), Usage::STORAGE)),
+            (3, init(&[0; 64], Usage::STORAGE)),
+            (4, init(bytemuck::bytes_of(&2u32), Usage::STORAGE)),
+            (5, init(bytemuck::cast_slice(&states), Usage::STORAGE)),
+            (7, init(&[0; 512], Usage::STORAGE | Usage::COPY_SRC | Usage::COPY_DST)),
+            (8, init(&[0; 64], Usage::STORAGE)),
+        ];
+        for queued in [false, true] {
+            let read = d.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: expected.len() as u64 * 4,
+                usage: Usage::COPY_DST | Usage::MAP_READ, mapped_at_creation: false,
+            });
+            let source = selection_source(true, true, queued, false) + r#"
+                @compute @workgroup_size(1)
+                fn probe(@builtin(global_invocation_id) id: vec3u) {
+                    let draw = select_one(id.x, true);
+                    atomicStore(&feedback[64u + 2u*id.x], draw.x);
+                    atomicStore(&feedback[65u + 2u*id.x], draw.y);
+                }"#;
+            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None, source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None, layout: None, module: &module, entry_point: Some("probe"),
+                compilation_options: Default::default(), cache: None,
+            });
+            let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None, layout: &pipeline.get_bind_group_layout(0),
+                entries: &buffers.iter().map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: *binding, resource: buffer.as_entire_binding(),
+                }).collect::<Vec<_>>(),
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.clear_buffer(&buffers[6].1, 0, None);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(nodes.len() as u32, 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&buffers[6].1, 256, &read, 0, read.size());
+            ctx.queue.submit([enc.finish()]);
+            let bytes = crate::read_mapped(&ctx, &read).unwrap();
+            let actual: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+            assert_eq!(actual, expected, "queued={queued}");
         }
     }
 

@@ -61,7 +61,7 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
-    pub(super) fn new(mesh: &mut Cooked, limits: &wgpu::Limits, reserved_words: usize) -> Self {
+    pub(super) fn new(mesh: &mut Cooked, limits: &wgpu::Limits, reserved_words: usize, capacity: usize) -> Self {
         let mut out = Self {
             streaming: None,
             hierarchy: None,
@@ -83,7 +83,10 @@ impl Prepared {
         out.stats.streaming = true;
         out.stats.logical_bytes = 4 * mesh.coarse_indices.len() as u64
             + mesh.pages.iter().map(|p| 4 * p.len() as u64).sum::<u64>();
-        if let Some(packed) = packed_pages::Payload::compress(mesh) {
+        if let Some(mut packed) = packed_pages::Payload::compress(mesh) {
+            if let Some(streaming) = packed.compact(capacity) {
+                out.streaming = Some(streaming);
+            }
             out.stats.compressed_clusters = packed.encoded;
             mesh.clusters = packed.clusters;
             mesh.coarse_indices = packed.pinned;

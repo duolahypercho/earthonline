@@ -4,6 +4,8 @@
 //! source stream used by the other passes.
 use super::{Cluster, Cooked, MISSING, PAGE_INDICES, nanite_pages::triangles};
 
+mod placement;
+
 const COMPRESSED: u32 = 1 << 31;
 
 #[derive(Debug)]
