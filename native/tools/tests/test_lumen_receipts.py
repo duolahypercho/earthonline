@@ -83,6 +83,39 @@ def light(receipt, scene_frame=144):
 
 
 class LumenReceipts(unittest.TestCase):
+    def test_radiance_schedule_keeps_world_overlap_separate_from_reuse(self):
+        grid = dict(cells=8, scheduled_since_placement=4, coverage=.5, pending_cells=4, scrolled_cells=1,
+                    scheduled_rays=64, rays_per_cell=8)
+        coverage = dict(active=True, frames=31, history=dict(last_reset_frame=0), refinement={},
+                        first_cell=[[0, 0, 0] for _ in range(3)], grids=[[2]*3]*3, spacing_m=[2, 4, 8],
+                        last_updates=[1]*3, pending_cells=12, cascade_schedule=dict(
+                            valid=True, grids=[dict(grid) for _ in range(3)], unassigned_rays=64))
+        counters = dict(rays=256, refinement={"retained": 0})
+
+        def draw():
+            return dict(frame=coverage["frames"], tasks={"P-L13": dict(counters=counters)},
+                        radiance_schedule=verify.radiance_schedule(coverage, counters, coverage["frames"]))
+        first = draw()
+        coverage["first_cell"][0] = [-1, 0, 0]
+        coverage["first_cell"][2] = [0, 2, 0]
+        coverage.update(frames=32, history=dict(last_reset_frame=32))
+        moved = draw()
+        events = verify.radiance_scroll([first, moved])
+        self.assertEqual([(e["level"], e["common_world_cells"]) for e in events], [(0, 4), (2, 0)])
+        self.assertTrue(all(e["reset"] and not e["decisions"]["retained"] for e in events))
+        self.assertEqual(verify.radiance_scroll([first, {}, moved]), [])
+        with self.assertRaisesRegex(ValueError, "Repeated"):
+            verify.radiance_scroll([moved, moved])
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            verify.radiance_schedule(coverage, counters, 31)
+        with self.assertRaisesRegex(ValueError, "observed trace"):
+            verify.radiance_schedule(coverage, dict(rays=192), 32)
+        for key, bad in (("cells", 9), ("rays_per_cell", 9), ("coverage", 1.), ("scheduled_rays", 0)):
+            invalid = deepcopy(coverage)
+            invalid["cascade_schedule"]["grids"][1][key] = bad
+            with self.assertRaisesRegex(ValueError, "Invalid cascade"):
+                verify.radiance_schedule(invalid, counters, 32)
+
     def test_clip_only_accepts_the_current_gather_and_draw(self):
         row = dict(sim_frame=72, lumen_evidence=still(observation()), lumen_denoiser={},
                    lumen=dict(final_gather=dict(owner="lumen-restir-gather", restir=dict(active=True),

@@ -362,6 +362,61 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def radiance_schedule(coverage, counters, frame):
+    """Attribute the scheduled prefix to grids. Hole repair owns the unassigned tail."""
+    if coverage is None:
+        return None
+    schedule = coverage["cascade_schedule"]
+    check(counters is not None and coverage["active"] is True and count(coverage["frames"])
+          and coverage["frames"] == frame and schedule["valid"] is True, "Stale radiance schedule")
+    grids = schedule["grids"]
+    parts = (coverage["first_cell"], coverage["grids"], coverage["spacing_m"], coverage["last_updates"], grids)
+    check(all(len(rows) == 3 for rows in parts), "Missing radiance cascade")
+    total, = counts(schedule, "unassigned_rays")
+    pending = 0
+    levels = []
+    for cell, dims, spacing, updates, grid in zip(*parts):
+        cells, covered, waiting, rays, scrolled = counts(
+            grid, "cells scheduled_since_placement pending_cells scheduled_rays scrolled_cells")
+        check(len(cell) == len(dims) == 3 and all(type(c) is int for c in cell)
+              and all(count(d) and d for d in dims) and number(spacing) and spacing > 0
+              and cells == math.prod(dims) == covered + waiting and scrolled <= cells
+              and count(updates) and rays == updates * 64
+              and number(grid["coverage"]) and math.isclose(grid["coverage"], covered / cells)
+              and number(grid["rays_per_cell"]) and math.isclose(grid["rays_per_cell"], rays / cells),
+              "Invalid cascade placement, density or schedule")
+        pending += waiting
+        total += rays
+        levels.append(dict(origin=cell, dimensions=dims, spacing_m=spacing, **grid))
+    check(count(coverage["pending_cells"]) and coverage["pending_cells"] == pending
+          and total == counters["rays"], "Cache schedule and observed trace differ")
+    return dict(frame=frame, grids=levels, history=coverage["history"], refinement=coverage["refinement"],
+                unassigned_rays=schedule["unassigned_rays"], scope="Scheduled cells only. "
+                "GPU retention and gather acceptance are observed across all levels.")
+
+
+def radiance_scroll(series):
+    """An overlap describes world cells that could survive a scroll, independent of GPU rejection."""
+    previous = None
+    events = []
+    for row in series:
+        current = row.get("radiance_schedule")
+        if previous and current:
+            check(current["frame"] > previous["frame"], "Repeated radiance draw")
+            for level, (a, b) in enumerate(zip(previous["grids"], current["grids"])):
+                check(a["dimensions"] == b["dimensions"] and a["spacing_m"] == b["spacing_m"],
+                      "Incompatible radiance placement")
+                delta = [y - x for x, y in zip(a["origin"], b["origin"])]
+                if any(delta):
+                    common = math.prod(max(0, size - abs(d)) for size, d in zip(b["dimensions"], delta))
+                    events.append(dict(frame=row["frame"], level=level, delta_cells=delta,
+                                       common_world_cells=common, new_world_cells=b["cells"] - common,
+                                       reset=current["history"]["last_reset_frame"] > previous["frame"],
+                                       decisions=row["tasks"]["P-L13"]["counters"]["refinement"]))
+        previous = current
+    return events
+
+
 def clip_observation(row):
     """Validate the same one-draw counters as stills without a second visibility capture."""
     s = row["lumen_evidence"]
@@ -378,6 +433,8 @@ def clip_observation(row):
     cards(out, s, cache, draw, cache["counters"], cache["radiosity"]["counts"],
           cache["radiance_cache"], cache["final_gather"])
     lumen = row["lumen"]
+    out["radiance_schedule"] = radiance_schedule(lumen.get("radiance_coverage"), cache["radiance_cache"],
+                                                   draw["passes"]["radiance_cache"]["after"])
     gather = lumen["final_gather"]
     owner = gather["owner"]
     for k, name, task in (("lite", "lumen-lite", "P-L11"), ("restir", "lumen-restir-gather", "P-L12")):
@@ -511,7 +568,7 @@ def clip_report(folder, against):
               and all(flag(args, k) is True for k in ("light-samples", "scene-light-capture", "devlogs")),
               "Missing clip lighting instrumentation")
         options = ("lumen-lite", "lumen-restir-gather", "lumen-adaptive-probes", "probe-aim-rays",
-                   "probe-spatial-filter", "lumen-reflections", "lumen-radiosity", "lumen-hit-cache",
+                   "probe-spatial-filter", "lumen-reflections", "lumen-radiosity", "lumen-radiance-cache", "lumen-hit-cache",
                    "reflected-city", "lumen-surface-cache", "gi-contact")
         flags = {k: flag(args, k) for k in options if flag(args, k) is not None}
         toggles = {"--" + prefix + k for k in options for prefix in ("", "no-")}
@@ -526,14 +583,18 @@ def clip_report(folder, against):
         changes = [k for k in flags if flags[k] != control.get(k)]
         check(set(control) == set(flags) and len(changes) == 1, "Change one explicit lighting switch")
     observations = []
+    scrolling = {}
     for spec in specs:
         series = clip_series(folder, spec, commit, vsm, flags)
         observations.extend(series)
+        scrolling[spec["name"]] = radiance_scroll(series)
         if against is not None:
             reference = clip_series(against, spec, commit, vsm, control)
             result = temporal_comparison(series, reference)
+            result["reference_scrolls"] = radiance_scroll(reference)
             comparisons.append(dict(name=spec["name"], switch=changes[0], enabled=flags[changes[0]], **result))
-    return dict(mode="clip", commit=commit, observations=observations, comparison=comparisons)
+    return dict(mode="clip", commit=commit, observations=observations, comparison=comparisons,
+                radiance_scrolls=scrolling)
 
 
 def verify(path, against=None):
