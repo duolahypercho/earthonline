@@ -348,6 +348,31 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "single release check"):
                 proof.mode(args + extra)
 
+    def test_region_crossing_uses_presented_stops_and_rejects_old_surfaces(self):
+        def state(n, cell, x):
+            return dict(revision="game-1", presented_frame=n, offscreen=True, editable=True,
+                        planet=dict(view="flight", input_active=False, eye_llh=[0, x, 100], cell=cell))
+        def travel(stops, frames):
+            views = iter(stops)
+            calls = []
+            def request(live, actor, op, args, **kwargs):
+                if op == "earth_status":
+                    return next(views)
+                self.assertEqual(op, "earth_play")
+                calls.append(args["input"]["planet"])
+            with patch.object(proof.game, "request", request), patch.object(proof.time, "sleep"):
+                proof.regional_trip(self.root, self.root, "review", Mock(side_effect=frames))
+            return calls
+        a, b, c = state(2, "home", 0), state(3, "east", 1), state(4, "home", 0.1)
+        frames = [dict(cell=s["planet"]["cell"], planet=s["planet"]) for s in (b, c)]
+        self.assertEqual(travel([a, b, c], frames), ["right", "left"])
+        with self.assertRaisesRegex(ValueError, "missed the flight stop"):
+            travel([a, b], frames[::-1])
+        with self.assertRaisesRegex(ValueError, "did not move"):
+            travel([a, a], [])
+        with self.assertRaisesRegex(ValueError, "private editable host"):
+            travel([dict(a, offscreen=False)], [])
+
     def test_region_draw_checks_submitted_geometry_and_disabled_fallback(self):
         import struct
         header = [0] * 28
@@ -365,6 +390,19 @@ class Release(unittest.TestCase):
                      rendering=dict(planet=dict(clusters=cut), regional_clusters_gpu=r))
         r["readback_sha256"] = hashlib.sha256(struct.pack("<28I", *header) + leaves + runs).hexdigest()
         self.assertEqual(proof.regional_draw(reply)["selected_triangles"], 2)
+        extra = r.copy()
+        cut.update(evidence_owner="kit", kit=dict(active=True),
+                   terrain=dict(attached=True, active=True, leaves=2))
+        with self.assertRaisesRegex(ValueError, "terrain draw"):
+            proof.regional_draw(reply)
+        r["terrain_submission"] = extra
+        self.assertEqual(proof.regional_draw(reply)["terrain_submission"]["selected_triangles"], 2)
+        extra.update(selected_triangles=3)
+        with self.assertRaisesRegex(ValueError, "regional header"):
+            proof.regional_draw(reply)
+        del r["terrain_submission"]
+        for key in ("evidence_owner", "kit", "terrain"):
+            cut.pop(key)
         r["presented_frame"] = 9
         with self.assertRaisesRegex(ValueError, "different camera"):
             proof.regional_draw(reply)

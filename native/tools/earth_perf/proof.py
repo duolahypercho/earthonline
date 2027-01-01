@@ -297,7 +297,6 @@ def inspect_play(live, report, stopped, duration, allow_clock=False):
 
 def regional_draw(reply):
     """Check identity and both indirect arrays, including the disabled path."""
-    import struct
     rendering = reply["rendering"]
     gpu = rendering["regional_clusters_gpu"]
     if gpu.get("status") != "recorded":
@@ -310,6 +309,21 @@ def regional_draw(reply):
             or frame != gpu["presented_frame"] or not gpu["cell"] or not gpu["package_revision"]
             or gpu["planet"]["cell"] != gpu["cell"] or gpu["planet"]["package_revision"] != gpu["package_revision"]):
         raise ValueError("Regional draw belongs to a different camera or package")
+    owner = cut.get("evidence_owner")
+    terrain = cut.get("terrain", {})
+    primary = cut[owner]["active"] if owner in ("kit", "terrain") else cut["active"]
+    check_regional_commands(gpu, primary, cut["leaves"])
+    extra = gpu.get("terrain_submission")
+    second = owner == "kit" and terrain.get("attached") is True
+    if second != (extra is not None):
+        raise ValueError("Missing or duplicated regional terrain draw")
+    if extra is not None:
+        check_regional_commands(extra, terrain["active"], terrain["leaves"])
+    return gpu
+
+
+def check_regional_commands(gpu, active, leaves):
+    import struct
     count = gpu["command_slots"]
     n = gpu["buffer_bytes"]
     if type(count) is not int or not 0 <= count <= 32_768 or n != 112 + 40*count:
@@ -317,7 +331,7 @@ def regional_draw(reply):
     selected = bytes.fromhex(gpu["command_words_le_hex"])
     issued = bytes.fromhex(gpu["submitted_words_le_hex"])
     if gpu["copied"]:
-        if (not cut["active"] or count != cut["leaves"] or len(selected) != len(issued)
+        if (not active or count != leaves or len(selected) != len(issued)
                 or len(selected) != 20*count or len(gpu["header"]) != 28):
             raise ValueError("Incomplete regional submission")
         expected = [0] * 28
@@ -332,26 +346,80 @@ def regional_draw(reply):
                     or sum(r[0] for r in records) != 3*gpu["selected_triangles"]):
                 raise ValueError("Regional indirect triangles disagree")
     else:
-        if (cut["active"] or selected or issued or gpu["header"] or gpu["submitted_draws"]
+        if (active or selected or issued or gpu["header"] or gpu["submitted_draws"]
                 or gpu["selected_leaves"] or gpu["selected_triangles"]):
             raise ValueError("Disabled regional camera retained a draw")
         data = bytes(n)
     if gpu["readback_sha256"] != hashlib.sha256(data).hexdigest():
         raise ValueError("Regional draw data changed")
-    return gpu
 
 
-def inspect_region(live, report):
+def flight_stop(live, actor):
+    # Capture only after the key is released and the new surface is installed.
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        state = game.request(live, actor, "earth_status", {"include_features": False}, timeout=25)
+        flight = state["planet"]
+        if not state.get("offscreen") or not state.get("editable"):
+            raise ValueError("Travel requires a private editable host")
+        if flight.get("input_active") or flight["view"] == "streaming":
+            continue
+        if flight["view"] != "flight" or not flight.get("cell"):
+            raise ValueError("Travel left regional flight")
+        return state
+    raise ValueError("Flight did not settle")
+
+
+def regional_trip(live, report, actor, record):
+    first = flight_stop(live, actor)
+    home = first["planet"]["cell"]
+    state = first
+    stops = []
+    for direction in ("right", "left"):
+        for _ in range(16):
+            game.request(live, actor, "earth_play", dict(
+                revision=state["revision"], request=uuid.uuid4().hex,
+                input=dict(planet=direction, duration_ms=900)), timeout=25)
+            # The hold runs in real time. An extra status readback on every
+            # intermediate draw would exercise a different GPU workload.
+            time.sleep(0.9)
+            previous, state = state, flight_stop(live, actor)
+            if (state["presented_frame"] <= previous["presented_frame"]
+                    or state["planet"]["eye_llh"] == previous["planet"]["eye_llh"]):
+                raise ValueError("Flight command did not move the rendered camera")
+            stops.append(dict(direction=direction, frame=state["presented_frame"], planet=state["planet"]))
+            release.save_json(report / "flight.json", stops)
+            if (state["planet"]["cell"] == home) == (direction == "left"):
+                gpu = record("region-return" if direction == "left" else "region-across")
+                if gpu["cell"] != state["planet"]["cell"] or gpu["planet"]["eye_llh"] != state["planet"]["eye_llh"]:
+                    raise ValueError("Submitted surface missed the flight stop")
+                break
+        else:
+            raise ValueError("No regional boundary crossing and return")
+
+
+def inspect_region(live, report, travel=False):
     import base64
     actor = uuid.uuid4().hex
-    sample = paired_sample(live, actor)
-    for name, row in sample.items():
-        release.save_json(report / f"{name}.json", row)
-    frame = game.request(live, actor, "earth_frame", {"native_frame": True}, timeout=30)
-    png = base64.b64decode(frame.pop("image")["data"], validate=True)
-    release.save_json(report / "region.json", frame)
-    (report / "region.png").write_bytes(png)
-    regional_draw(frame)
+
+    def record(name):
+        frame = game.request(live, actor, "earth_frame", {"native_frame": True}, timeout=30)
+        png = base64.b64decode(frame.pop("image")["data"], validate=True)
+        release.save_json(report / f"{name}.json", frame)
+        (report / f"{name}.png").write_bytes(png)
+        return regional_draw(frame)
+
+    try:
+        if travel:
+            flight_stop(live, actor)
+        for name, row in paired_sample(live, actor).items():
+            release.save_json(report / f"{name}.json", row)
+        record("region")
+        if travel:
+            regional_trip(live, report, actor, record)
+    finally:
+        if travel:
+            (live / "editor.finished").touch()
 
 
 def renderer_error(line):
@@ -385,13 +453,14 @@ def play_report(cmd, cwd, env, out, report):
                 if renderer_error(line):
                     failed = True
                 if receipt is None and line.strip() == "Earth live READY":
-                    if env.get("EO_EDITOR_CHECK") == "1":
+                    if env.get("EO_PLANET_CLUSTER_EVIDENCE") == "1":
+                        receipt = reader.submit(inspect_region, Path(env["EO_LIVE_DIR"]), report,
+                                                env.get("EO_EDITOR_CHECK") == "1")
+                    elif env.get("EO_EDITOR_CHECK") == "1":
                         feed = Path(env["EO_EDITOR_TASK_FEED"])
                         # Follow atomic task publications, including reconnects.
                         (Path(env["EO_LIVE_DIR"]) / feed.name).symlink_to(feed.absolute())
                         receipt = reader.submit(inspect_editor, Path(env["EO_LIVE_DIR"]), report)
-                    elif env.get("EO_PLANET_CLUSTER_EVIDENCE") == "1":
-                        receipt = reader.submit(inspect_region, Path(env["EO_LIVE_DIR"]), report)
                     else:
                         receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
                                                 stopped, int(env.get("EO_LIVE_TEST_SECONDS", 0)),
@@ -512,15 +581,15 @@ def path_trace_plan(task, args, frames, fixed_lighting):
 
 
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
-            editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False):
+            editor_check=False, light_check=False, light_reference=False, pt_frames=None, atlas_check=False, region_crossing=False):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     with ExitStack() as lifetime:
         return _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
-                        wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check)
+                        wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing)
 
 
 def _execute(lifetime, home, wrapper, root, report, args, settings, against, base,
-             wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check):
+             wait_for_worker, editor_check, light_check, light_reference, pt_frames, atlas_check, region_crossing=False):
     task = mode(args)
     if atlas_check and not editor_check:
         raise ValueError("--atlas-check requires --editor-check")
@@ -549,6 +618,10 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
             and not {"--no-planet", "--no-devlogs"}.intersection(args)
             and {"--planet-clusters", "--no-planet-clusters"}.intersection(args)):
         inputs["regional_camera"] = True
+    if region_crossing:
+        if not inputs.get("regional_camera") or "--no-smooth-time" not in args or "--no-metalfx" not in args:
+            raise ValueError("--region-crossing needs a regional camera report without smooth time or MetalFX")
+        inputs["region_crossing"] = True
     if pt:
         inputs["path_trace"] = pt
     if task in ("--shots", "--clip"):
@@ -624,6 +697,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                     env.update(EO_LIVE="read", EO_LIVE_DIR=live, EO_LIVE_OFFSCREEN="1",
                                EO_LIVE_TEST_SECONDS="16" if "--switch-report" in args else "8")
                     env.pop("EO_EDITOR_CHECK", None)
+                    env.pop("EO_PLANET_CLUSTER_EVIDENCE", None)
+                    env.pop("EO_LIVE_WAIT_FOR_AGENTS", None)
                     if editor_check:
                         env.update(EO_EDITOR_CHECK="1", EO_LIVE="edit", EO_LIVE_TEST_SECONDS="600",
                                    EO_LIVE_WAIT_FOR_AGENTS="1", EO_LIVE_FRAME_EDGE="1920")
@@ -636,6 +711,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                             env["EO_LUMEN_EVIDENCE"] = "1"
                     elif inputs.get("regional_camera"):
                         env.update(EO_PLANET_CLUSTER_EVIDENCE="1", EO_LIVE_FRAME_EDGE="1920")
+                        if region_crossing:
+                            env.update(EO_LIVE="edit", EO_EDITOR_CHECK="1", EO_LIVE_TEST_SECONDS="180")
                     elif "--switch-report" in args:
                         env["EO_LIVE_WAIT_FOR_AGENTS"] = "1"
                 else:
@@ -678,6 +755,8 @@ def run(argv):
                         help="wait for the current release to finish, without polling or stopping a game")
     parser.add_argument("--editor-check", action="store_true",
                         help="capture and validate local edits in a private play session")
+    parser.add_argument("--region-crossing", action="store_true",
+                        help="fly right across the nearest cell boundary and return in private play")
     parser.add_argument("--atlas-check", action="store_true",
                         help="observe local shadow tiles with individually requested native editor frames")
     lighting = parser.add_mutually_exclusive_group()
@@ -703,6 +782,6 @@ def run(argv):
                        opts.base_root.resolve() if opts.base_root else None,
                        wait_for_worker=opts.wait_for_worker, editor_check=opts.editor_check,
                        light_check=opts.light_check, light_reference=opts.light_reference, pt_frames=opts.pt_frames,
-                       atlas_check=opts.atlas_check)
+                       atlas_check=opts.atlas_check, region_crossing=opts.region_crossing)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))
