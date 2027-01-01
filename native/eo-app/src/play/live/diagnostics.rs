@@ -61,6 +61,20 @@ fn features(v: &Value) -> Vec<PhotoRow> {
                 .note("Checks the current emitter before accepting a previous light sample"),
         );
     }
+    let far = &v["rt_scene"]["far_tiles"];
+    if let Some(available) = far["available"].as_bool() {
+        let status = if available { "Resident" } else { "Unavailable" };
+        let reason = far["fallback_reason"]
+            .as_str()
+            .unwrap_or("geometry only")
+            .replace('_', " ");
+        out.push(
+            PhotoRow::new("Far ray geometry", status.into(), None).note(&format!(
+                "{} installed · {} pending · {} over limit · {reason}",
+                far["installed"], far["pending"], far["over_capacity"]
+            )),
+        );
+    }
     let software = &passes["software_vehicles"];
     if software.is_object() {
         let mut row = state(
@@ -279,6 +293,16 @@ fn engine_dock_distinguishes_lamp_atlas_fallback_from_active_direct_lighting() {
 
 #[test]
 fn engine_dock_includes_stalls_avoids_duplicate_samples_and_reports_fallback() {
+    let rows = features(&json!({"rt_scene":{"far_tiles":{
+        "available":true, "installed":5, "pending":3, "over_capacity":1,
+        "fallback_reason":"instance_limit"
+    }}}));
+    assert!(rows.iter().any(|r| {
+        r.value == "Resident"
+            && r.note
+                .as_deref()
+                .is_some_and(|s| s.contains("5 installed") && s.contains("instance limit"))
+    }));
     let mut d = Diagnostics::default();
     for (frame, ms) in [(1, 10), (2, 90), (2, 90)] {
         d.observe(&json!({"frame":frame,"wall_ms":ms}));
