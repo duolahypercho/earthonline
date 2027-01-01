@@ -21,6 +21,11 @@ use glam::{Mat4, Vec3};
 use std::sync::Mutex;
 use wgpu::util::DeviceExt;
 
+mod reference;
+
+/// The stationary history limit of the native reference tracer.
+pub const REFERENCE_FRAMES: usize = 1024;
+
 const RESULT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const Z_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const G_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
@@ -93,7 +98,7 @@ impl RtPathTraceConfig {
         if sf.pt_reference {
             // (`--true-sources`) the reference keeps its bounces: nothing closes the sum for it
             cfg.max_bounces = if crate::true_sources::on() { 8 } else { 4 };
-            cfg.max_frames_stationary = 1024.0;
+            cfg.max_frames_stationary = REFERENCE_FRAMES as f32;
         }
         cfg
     }
@@ -238,6 +243,7 @@ pub fn reference_status(pt: Option<&RtPathTrace>, look: &crate::look::LookGpu) -
 }
 
 struct SpecTargets {
+    moments: [wgpu::TextureView; 2],
     out_view: wgpu::TextureView,
     z_view: wgpu::TextureView,
     trace: [wgpu::BindGroup; 2],
@@ -246,6 +252,7 @@ struct SpecTargets {
 }
 
 struct Targets {
+    moments: [wgpu::TextureView; 2],
     alloc_half: (u32, u32),
     out_view: wgpu::TextureView,
     z_view: wgpu::TextureView,
@@ -676,10 +683,10 @@ impl RtPathTrace {
             });
             let s_bytes = px * 108;
             total_bytes += s_bytes;
-            SpecTargets { out_view: s_ping[(sp - 1) & 1].clone(), z_view: s_z, trace: s_trace, temporal: s_temporal, atrous: s_atrous }
+            SpecTargets { moments: s_mom, out_view: s_ping[(sp - 1) & 1].clone(), z_view: s_z, trace: s_trace, temporal: s_temporal, atrous: s_atrous }
         });
 
-        Targets { alloc_half, out_view, z_view, trace, restir_temporal, restir_spatial, temporal, atrous, spec, bytes: total_bytes }
+        Targets { moments: mom, alloc_half, out_view, z_view, trace, restir_temporal, restir_spatial, temporal, atrous, spec, bytes: total_bytes }
     }
 
     /// Encode trace, optional ReSTIR GI, temporal accumulation, a-trous denoising,
@@ -954,6 +961,7 @@ mod tests {
             (true, true, true, false),
             (false, true, true, false),
             (true, false, true, true),
+            (false, false, true, true),
         ];
         for (sharc, restir_gi, pt_specular, pt_reference) in combos {
             let f = ShaderFeatures {

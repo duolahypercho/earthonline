@@ -311,17 +311,34 @@ fn realtime_pt_and_reference_run_on_gpu() {
             assert!(r.rt_restir_di().is_some(), "rt_restir_di active");
             assert_eq!(r.rt_sharc().is_some(), !pt_reference, "rt_sharc matches !pt_reference");
             assert!(r.rt_reflect().is_none(), "pt_specular replaces half-res rt_reflect");
-            let frame = render(&ctx, &r, 12);
             let pt = r.rt_path_trace().unwrap();
+            pt.begin_fixed_shot();
+            render(&ctx, &r, 11);
+            let before = pt.stats().traced_frames;
+            let frame = render(&ctx, &r, 1);
+            let history = pt.shot_history(&ctx, before).unwrap().expect("saved path draw");
+            assert_eq!(history["trace"], before + 1);
+            assert_eq!(history["reference"], pt_reference);
+            assert!(history["diffuse"]["reused"].as_u64().unwrap() > 0, "{history}");
+            assert!(pt.shot_history(&ctx, before + 1).unwrap().is_none(), "a skipped draw cannot reuse a receipt");
+            assert!(pt.shot_history(&ctx, before - 1).is_err(), "a missed frame cannot be relabelled");
             assert!(pt.stats().traced_frames >= 11, "pt stats: {:?}", pt.stats());
             assert!(pt.stats().spec_frames >= 11, "pt spec stats: {:?}", pt.stats());
             let report = || eo_render::rt_path_trace::reference_status(Some(pt), &r.look);
             assert_eq!(report()["active"], pt_reference);
             if pt_reference {
                 assert!(pt.stats().reference_frames > 1, "stable view: {:?}", pt.stats());
+                assert_eq!(history["reference_run"], report()["stationary_run"]);
+                assert!(history["specular"]["reused"].as_u64().unwrap() > 0, "{history}");
                 let mut translated = camera();
                 translated.eye.x += 0.5;
+                let before = pt.stats().traced_frames;
                 render_from(&ctx, &r, 1, translated);
+                let reset = pt.shot_history(&ctx, before).unwrap().expect("new view");
+                for lane in ["diffuse", "specular"] {
+                    assert_eq!(reset[lane]["max"].as_f64(), Some(1.), "{reset}");
+                    assert_eq!(reset[lane]["reused"], 0);
+                }
                 assert_eq!(report()["stationary_run"], 1);
                 assert_eq!(report()["reset"], "camera changed");
                 render_from(&ctx, &r, 1, translated);
@@ -330,6 +347,14 @@ fn realtime_pt_and_reference_run_on_gpu() {
                 render_from(&ctx, &r, 1, translated);
                 assert_eq!(report()["stationary_run"], 1);
                 assert_eq!(report()["reset"], "lighting changed");
+                let before = pt.stats().traced_frames;
+                pt.begin_fixed_shot();
+                assert_eq!(report()["active"], false);
+                render_from(&ctx, &r, 1, translated);
+                let next = pt.shot_history(&ctx, before).unwrap().expect("next still");
+                assert_eq!(next["reference_run"], 1);
+                assert_eq!(next["diffuse"]["reused"], 0);
+                assert_eq!(next["specular"]["reused"], 0);
             } else {
                 assert_eq!(pt.stats().reference_frames, 0);
             }

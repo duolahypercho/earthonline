@@ -1035,6 +1035,21 @@ fn pt_spec_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(pt_out_b, hp, vec4<f32>(n0, vd));
 }
 
+fn pt_spec_history_limit(rough: f32, full: f32, stationary: bool, react: f32) -> f32 {
+    let moving_cap = mix(4.0, 24.0, smoothstep(0.04, 0.45, rough));
+// sf:PT_SPECULAR&PT_REFERENCE+
+    // The stationary reference averages mirror samples as long as diffuse.
+    let stat_cap = full;
+// sf:PT_SPECULAR&!PT_REFERENCE+
+    let stat_cap = select(mix(8.0, full, smoothstep(0.03, 0.25, rough)), full, rough > 0.04);
+// sf:PT_SPECULAR+
+    var max_n = select(moving_cap, stat_cap, stationary);
+    if (react > 0.01) {
+        max_n = min(max_n, mix(8.0, 3.0, react));
+    }
+    return max_n;
+}
+
 // ReBLUR-style virtual-motion + surface-motion temporal accumulation for specular PT.
 @compute @workgroup_size(8, 8)
 fn pt_spec_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -1171,13 +1186,7 @@ fn pt_spec_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    let moving_cap = mix(4.0, 24.0, smoothstep(0.04, 0.45, rough));
-    let stat_cap = select(mix(8.0, pt.limits.w, smoothstep(0.03, 0.25, rough)), pt.limits.w, rough > 0.04);
-    var max_n = select(moving_cap, stat_cap, stationary);
-    if (react > 0.01) {
-        max_n = min(max_n, mix(8.0, 3.0, react));
-    }
-    let n = min(mom.x + 1.0, max_n);
+    let n = min(mom.x + 1.0, pt_spec_history_limit(rough, pt.limits.w, stationary, react));
     let alpha = 1.0 / n;
     var cur_rgb = cur.rgb;
 // sf:PT_SPECULAR&!PT_REFERENCE+
