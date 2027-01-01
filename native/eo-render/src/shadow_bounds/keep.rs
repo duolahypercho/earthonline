@@ -16,7 +16,7 @@
 //!   cascade 0's volume, as when drawn;
 //! * no LOD radius of its group (nor its own distance cut) lies between then and
 //!   now: the GPU's level for it cannot have changed, hysteresis included. This
-//!   is checked every frame; a frame's view without a check drops everything.
+//!   is checked for each slot on every view. A missed view retires that slot.
 //!
 //! Anything within the float slack of a plane or radius counts as changed.
 
@@ -87,7 +87,7 @@ pub struct Keep {
     /// bumped by everything that can change a table or that was not watched.
     pub(super) serial: u64,
     view: View,
-    checked: bool,
+    checked: u8,
     records: [Option<Record>; 8],
     pub kept: u32,
     pub redrawn: u32,
@@ -222,28 +222,34 @@ impl ShadowBounds {
         self.keep.serial += 1;
     }
 
-    /// The view of the coming frame's LOD pass. A view that no page check saw
-    /// may have moved a group's hysteresis: then nothing is kept.
+    /// A group can cross a hysteresis boundary and return to the same
+    /// distance with different geometry. Only slots checked or redrawn
+    /// for the previous view can establish an uninterrupted history.
     pub fn set_view(&mut self, view: View) {
-        if !self.keep.checked {
-            self.keep.serial += 1;
+        for (slot, record) in self.keep.records.iter_mut().enumerate() {
+            if self.keep.checked & (1 << slot) == 0 {
+                *record = None;
+            }
         }
-        self.keep.checked = false;
+        self.keep.checked = 0;
         self.keep.view = view;
     }
 
     /// Whether slot `slot`'s static depth, drawn earlier, is what a redraw would give.
     pub fn page_unchanged(&mut self, slot: usize, view: [u32; 17], sloped: bool, planes: &[[f32; 4]]) -> bool {
-        self.keep.checked = true;
         let k = &self.keep;
-        k.records[slot].as_ref().is_some_and(|r| {
+        let unchanged = k.records[slot].as_ref().is_some_and(|r| {
             r.view == view && r.sloped == sloped && r.serial == k.serial && r.casters.iter().all(|&(i, was)| k.stand(&self.objects[i as usize], planes) == Some(was))
-        })
+        });
+        if unchanged {
+            self.keep.checked |= 1 << slot;
+        }
+        unchanged
     }
 
     /// Slot `slot` is being drawn anew: note what it is drawn from.
     pub fn page_drawn(&mut self, slot: usize, view: [u32; 17], sloped: bool, planes: &[[f32; 4]]) {
-        self.keep.checked = true;
+        self.keep.checked |= 1 << slot;
         let m: Mat = std::array::from_fn(|c| std::array::from_fn(|r| f32::from_bits(view[4 * c + r])));
         let mut casters = Vec::new();
         let mut sure = self.keep.in_flight.is_empty();

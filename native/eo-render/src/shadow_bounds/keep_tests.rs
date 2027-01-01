@@ -172,6 +172,50 @@ fn a_kept_page_is_what_a_redraw_would_give() {
 }
 
 #[test]
+fn a_returning_sun_page_cannot_borrow_another_slots_lod_history() {
+    // Both kit rungs are resident. Place them along the light axis over
+    // the same page, plus a continuously requested neighbour to the east.
+    let objects = [
+        GpuObject { min: [-1., 68., -1.], max: [1., 70., 1.], index_count: 36, lod_role: 4, ..GpuObject::zeroed() },
+        GpuObject { min: [-1., 68., -1.], max: [1., 70., 1.], index_count: 12, lod_role: 5, ..GpuObject::zeroed() },
+        GpuObject { min: [5., 0., -1.], max: [7., 2., 1.], index_count: 18, ..GpuObject::zeroed() },
+    ];
+    let pages = [page([0., 0.], 3., 100.), page([6., 0.], 3., 100.)];
+    for (start, excursion) in [(0, -3.), (1, 4.)] {
+        let mut groups = [GpuLodGroup { center: [0., 69., 0.], radius: 1., ready: 3, detailed: start, kind: 1, level: start }];
+        let mut bounds = ShadowBounds::new(&objects);
+        bounds.set_groups(&groups);
+        let mut drawn: [Vec<(u32, u32)>; 2] = Default::default();
+        // 68 m is inside the 65..70.2 m band. The missed view at 71 or
+        // 64 m changes LOD in either direction, without a teleport.
+        for (frame, y) in [0., excursion, 0., 0.].into_iter().enumerate() {
+            let v = View { eye: [0., y, 0.], ..VIEW };
+            let planes = volume(v.eye, 100.);
+            bounds.begin_frame();
+            bounds.set_view(v);
+            lod(&mut groups, &v);
+            for (slot, &view) in pages.iter().enumerate() {
+                if frame == 1 && slot == 0 { continue; }
+                let now = emitted(&objects, &groups, &v, &planes, &view);
+                assert_eq!(now.len(), 1);
+                let kept = bounds.page_unchanged(slot, view, false, &planes);
+                if frame == 2 && slot == 0 {
+                    assert_ne!(now, drawn[slot], "the reference must change rung");
+                    assert!(!kept, "returning slot would display stale depth");
+                } else if frame != 0 {
+                    assert!(kept, "continuous slot {slot} at frame {frame}");
+                }
+                if !kept {
+                    bounds.page_drawn(slot, view, false, &planes);
+                    drawn[slot] = now.clone();
+                }
+                assert_eq!(drawn[slot], now);
+            }
+        }
+    }
+}
+
+#[test]
 fn writes_staged_copies_a_moved_sun_an_unwatched_view_and_borders_redraw() {
     let o = GpuObject { min: [1.0; 3], max: [2.0; 3], index_count: 36, lod_role: 4, ..GpuObject::zeroed() };
     let group = GpuLodGroup { center: [0.0, 0.0, 100.0], radius: 1.0, ready: 1, detailed: 1, kind: 1, level: 1 };
