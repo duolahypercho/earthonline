@@ -146,6 +146,38 @@ fn shot_city_receipt(start: &eo_render::counted::Stats, end: &eo_render::counted
     }))
 }
 
+// The same renderer survives successive poses. Difference its monotonically
+// increasing counters, keeping instantaneous residency separate. Feedback
+// can cross the pose boundary, so count receipts at their acceptance time.
+fn shot_shadow_changes(before: &Value, after: &Value) -> Option<Value> {
+    let delta = |from: &Value, to: &Value, keys: &[&str]| -> Option<Value> {
+        let mut result = json!({});
+        for &k in keys {
+            result[k] = to[k].as_u64()?.checked_sub(from[k].as_u64()?)?.into();
+        }
+        Some(result)
+    };
+    let mut changes = delta(before, after, &[
+        "plans", "requested", "mapped", "unmapped", "allocations", "invalidated", "evicted",
+        "static_redraws", "static_reuse", "posed_redraws", "receipts",
+    ])?;
+    let a = &before["depth_samples"];
+    let b = &after["depth_samples"];
+    let stride = a["stride"].as_u64()?;
+    if stride == 0 || b["stride"].as_u64()? != stride { return None; }
+    let mut samples = delta(a, b, &["candidates", "mapped", "misses", "overflow",
+        "clipmap_address_reads", "clipmap_repeated_reads"])?;
+    if samples["mapped"].as_u64()?.checked_add(samples["misses"].as_u64()?)? != samples["candidates"].as_u64()? {
+        return None;
+    }
+    samples["stride"] = stride.into();
+    changes["depth_samples"] = samples;
+    changes["held_before"] = before["held"].as_u64()?.into();
+    changes["held_after"] = after["held"].as_u64()?.into();
+    changes["scope"] = "Draws for this pose including convergence. Depth samples count GPU feedback accepted during this window and may lag the drawing frame.".into();
+    Some(changes)
+}
+
 // The submitted opaque prefix for the saved frame. These are cull results
 // before fragment discard, depth testing and any later draws.
 fn car_receiver_receipt(slots: u32, commands: &[[u32; 5]]) -> Result<Value> {
@@ -1530,6 +1562,7 @@ impl Io<'_> {
         // during CPU world load and streaming settle; multiple captures still run in parallel).
         eo_render::gpu_turn::take_shared()?;
         let pages = self.renderer.look.options.virtual_shadow_maps;
+        let page_start = pages.then(|| self.renderer.virtual_shadow_stats()["totals"].take());
         let clusters = self.renderer.cluster_draw.as_ref();
         let city = if pages || clusters.is_some() { shot_city_counts(self.renderer) } else { None };
         let missed = clusters.map(|c| c.stats().missed_copies);
@@ -1875,10 +1908,13 @@ impl Io<'_> {
                 "batch_limit": feedback.limit, "waits_before_draw": feedback.waits,
                 "grass_feedback": grass,
                 "cluster_missed_copies": clusters.zip(missed).map(|(c, start)| c.stats().missed_copies - start),
-                "virtual_shadow_maps": self.renderer.virtual_shadow_stats(),
                 "city_bound_sums": bounds,
             });
         }
+        let mut shadows = self.renderer.virtual_shadow_stats();
+        shadows["shot"] = page_start.as_ref().and_then(|start| shot_shadow_changes(start, &shadows["totals"]))
+            .unwrap_or(Value::Null);
+        receipt["feedback"]["virtual_shadow_maps"] = shadows;
         Ok((receipt, fig, sources))
     }
 }
@@ -4221,6 +4257,41 @@ mod tests {
                 assert_eq!(copies, [fixed]);
             }
         }
+    }
+
+    #[test]
+    fn shot_shadow_changes_exclude_previous_poses_and_allow_residency_to_fall() {
+        let prior = json!({
+            "plans":70, "requested":700, "mapped":560, "unmapped":140,
+            "allocations":220, "invalidated":210, "evicted":2, "held":8,
+            "static_redraws":240, "static_reuse":320, "posed_redraws":560, "receipts":68,
+            "depth_samples":{"stride":8, "candidates":3500, "mapped":3200, "misses":300,
+                "overflow":12, "clipmap_address_reads":5200, "clipmap_repeated_reads":0}
+        });
+        let mut end = json!({
+            "plans":72, "requested":711, "mapped":570, "unmapped":141,
+            "allocations":221, "invalidated":214, "evicted":2, "held":5,
+            "static_redraws":242, "static_reuse":328, "posed_redraws":570, "receipts":69,
+            "depth_samples":{"stride":8, "candidates":3507, "mapped":3204, "misses":303,
+                "overflow":12, "clipmap_address_reads":5213, "clipmap_repeated_reads":0}
+        });
+        let shot = shot_shadow_changes(&prior, &end).unwrap();
+        assert_eq!(shot["plans"], 2);
+        assert_eq!(shot["receipts"], 1);
+        assert_eq!(shot["allocations"], 1);
+        assert_eq!(shot["invalidated"], 4);
+        assert_eq!(shot["evicted"], 0);
+        assert_eq!(shot["held_before"], 8);
+        assert_eq!(shot["held_after"], 5);
+        assert_eq!(shot["depth_samples"]["misses"], 3);
+        assert_eq!(shot["depth_samples"]["clipmap_address_reads"], 13);
+        assert!(shot_shadow_changes(&end, &prior).is_none());
+        assert!(shot_shadow_changes(&Value::Null, &end).is_none());
+        end["depth_samples"]["stride"] = 16.into();
+        assert!(shot_shadow_changes(&prior, &end).is_none());
+        end["depth_samples"]["stride"] = 8.into();
+        end["depth_samples"]["mapped"] = 3205.into();
+        assert!(shot_shadow_changes(&prior, &end).is_none());
     }
 
     #[test]
