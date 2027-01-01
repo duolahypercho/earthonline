@@ -1257,6 +1257,7 @@ pub struct RtSceneStats {
     pub street_instances: usize,
     pub street_triangles: u64,
     pub street_far_instances: usize,
+    far_tiles: crate::reflected_city::Residency,
     /// (`--rt-shadows`, rt_leaf.rs) the leaf card twins: models uploaded and dropped (region
     /// full), the region's vertices, indices and mask words used, and twins in the last TLAS.
     pub leaf_models: usize,
@@ -1289,6 +1290,7 @@ impl RtSceneStats {
         let of = |used: u32, cap: usize| serde_json::json!([used, cap]);
         serde_json::json!({
             "dropped_models": self.dyn_dropped_models,
+            "far_tiles": self.far_tiles.report(),
             "models_asked": self.dyn_models_asked,
             "models_in": self.dyn_models_in,
             "dented_cars_and_with_copies": self.dented_cars,
@@ -1313,6 +1315,7 @@ impl RtSceneStats {
 
     pub fn json(&self) -> serde_json::Value {
         let mut v = self.json_base();
+        v["far_tiles"] = self.far_tiles.report();
         if let Some(wind) = self.wind.json() { v["wind_leaf_shadows"] = wind; }
         if self.skin_slots > 0 {
             v["skin"] = serde_json::json!({
@@ -3910,6 +3913,10 @@ impl RtScene {
     pub fn stats(&self) -> RtSceneStats {
         let st = self.state.lock().unwrap();
         let mut s = st.stats;
+        s.far_tiles.enabled = crate::reflected_city::on();
+        s.far_tiles.regional = self.regional;
+        s.far_tiles.live = st.tlas_live;
+        s.far_tiles.installed = st.far_city.shown.len();
         s.entries = st.entries.len();
         s.blas_built = st.built_set.len();
         s.blas_triangles = st.built_set.iter().filter_map(|k| st.entries.get(k)).map(|e| e.triangles).sum();
@@ -4604,7 +4611,9 @@ impl RtScene {
             }
         }
         let near_inst = inst.len() + placed.len() + skin_n + fig.groups + grove_n + twins.len();
+        st.stats.far_tiles.eligible = far_inst.len();
         far_inst.truncate((MAX_INSTANCES as usize).saturating_sub(near_inst));
+        st.stats.far_tiles.over_capacity = st.stats.far_tiles.eligible - far_inst.len();
         let total_inst = near_inst + far_inst.len();
         // The last blocker can leave the set. Clear the old slots before
         // forgetting their count, so a smaller future TLAS cannot revive them.
@@ -4942,6 +4951,8 @@ impl RtScene {
         let unbuilt_dyn = st.dyn_models.values().filter(|m| m.blas.is_none()).count();
         let unbuilt_leaf = st.leaf.as_ref().map_or(0, |l| l.models.values().filter(|m| m.blas.is_none()).count());
         let unbuilt_far = far_want.iter().filter(|(_, k)| !st.entries[k].ready()).count();
+        st.stats.far_tiles.requested = far_want.len();
+        st.stats.far_tiles.pending = unbuilt_far;
         unbuilt_static + unbuilt_far + unbuilt_dyn + unbuilt_leaf + st.posed.as_ref().map_or(0, posed::State::pending)
     }
 }

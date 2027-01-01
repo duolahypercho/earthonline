@@ -147,6 +147,40 @@ impl Tile {
     }
 }
 
+/// Instrument the last acceleration structure. A resident tile does not imply
+/// that a probe or reflection actually hit it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Residency {
+    pub enabled: bool,
+    pub regional: bool,
+    pub live: bool,
+    pub requested: usize,
+    pub pending: usize,
+    pub eligible: usize,
+    pub installed: usize,
+    pub over_capacity: usize,
+}
+
+impl Residency {
+    pub fn report(&self) -> serde_json::Value {
+        let fallback = if self.regional { Some("regional_view") }
+            else if !self.enabled { Some("reflected_city_disabled") }
+            else if !self.live { Some("acceleration_structure_unavailable") }
+            else if self.requested == 0 { Some("no_far_tiles_in_range") }
+            else if self.over_capacity > 0 { Some("instance_limit") }
+            else if self.pending > 0 { Some("building_far_geometry") }
+            else if self.eligible == 0 { Some("covered_by_near_geometry") }
+            else if self.installed == 0 { Some("waiting_for_scene_update") }
+            else { None };
+        serde_json::json!({
+            "available": self.enabled && !self.regional && self.live && self.installed > 0,
+            "requested": self.requested, "pending": self.pending, "eligible": self.eligible,
+            "installed": self.installed, "over_capacity": self.over_capacity,
+            "fallback_reason": fallback,
+        })
+    }
+}
+
 /// The far boxes the traced scene can hold, with their facades.
 #[derive(Default)]
 pub(crate) struct FarCity {
@@ -154,7 +188,7 @@ pub(crate) struct FarCity {
     rows: HashMap<RtKey, Vec<Row>>,
     /// Those round `at`, nearest first.
     near: Vec<(f32, RtKey)>,
-    at: Option<Vec3>,
+    at: Option<(Vec3, f32)>,
     /// The instances of the last structure built, after all others.
     pub shown: Vec<RtKey>,
 }
@@ -176,8 +210,8 @@ impl FarCity {
 
     /// The tiles from the detailed scene's edge to `FAR_M`, nearest first.
     pub fn wanted(&mut self, eye: Vec3, scene_radius_m: f32) -> Vec<(f32, RtKey)> {
-        if self.at.is_none_or(|at| at.distance(eye) > OVERLAP_M / 2.0) {
-            self.at = Some(eye);
+        if self.at.is_none_or(|(at, radius)| radius != scene_radius_m || at.distance(eye) > OVERLAP_M / 2.0) {
+            self.at = Some((eye, scene_radius_m));
             self.near = self.tiles.iter().map(|t| (t.distance(eye), t.key)).filter(|t| t.0 > scene_radius_m - OVERLAP_M && t.0 < FAR_M).collect();
             self.near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         }
@@ -235,6 +269,31 @@ mod tests {
         let far = (RtKey::FarBox(3, 0), vec![g], Vec3::new(500.0, 2.0, 0.0), Vec3::new(520.0, 42.0, 20.0));
         let gone = (RtKey::FarBox(20, 0), vec![g], Vec3::new(2560.0, 0.0, 0.0), Vec3::new(2600.0, 9.0, 20.0));
         FarCity::new(&[b], &[near, far, gone])
+    }
+
+    #[test]
+    fn far_tile_selection_responds_to_detail_radius_without_camera_motion() {
+        let mut scene = city();
+        let eye = Vec3::new(0., 1.7, 5.);
+        assert_eq!(scene.wanted(eye, 420.).len(), 1);
+        assert!(scene.wanted(eye, 600.).is_empty());
+        assert_eq!(scene.wanted(eye, 420.).len(), 1);
+    }
+
+    #[test]
+    fn far_tile_telemetry_distinguishes_partial_coverage_from_inactive() {
+        let mut r = Residency { enabled: true, requested: 6, pending: 1, eligible: 4,
+            installed: 3, over_capacity: 1, live: true, ..Default::default() };
+        assert_eq!(r.report()["available"], true);
+        assert_eq!(r.report()["fallback_reason"], "instance_limit");
+        r.over_capacity = 0;
+        assert_eq!(r.report()["fallback_reason"], "building_far_geometry");
+        r.live = false;
+        assert_eq!(r.report()["available"], false);
+        r.live = true;
+        r.regional = true;
+        assert_eq!(r.report()["available"], false);
+        assert_eq!(r.report()["fallback_reason"], "regional_view");
     }
 
     #[test]
