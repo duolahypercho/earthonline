@@ -198,3 +198,174 @@ impl Pipelines {
         }
     }
 }
+
+#[test]
+fn lumen_radiosity_filter_rejects_stale_light_and_motion_gpu() {
+    use crate::look::{self, ShaderFeatures};
+    use crate::rt_gi::lumen::speed::gpu::waves::read_buffer;
+    use wgpu::BufferUsages as B;
+
+    let Some(ctx) = crate::rt_scene::test_context() else {
+        return;
+    };
+    let (d, q) = (&ctx.device, &ctx.queue);
+    let shader = look::with_shader_features(
+        ShaderFeatures {
+            rt_gi: true,
+            surface_lighting: true,
+            ..ShaderFeatures::NONE
+        },
+        || super::with_lumen_surface_cache(true, || with_lumen_radiosity(true, source)),
+    );
+
+    // Inject a deterministic trace result into a single real card. The
+    // neighboring samples alternate by +/-80% around a unit radiance.
+    // Keep an intentionally bright prior even when the source turns off.
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("radiosity card filter"),
+        source: wgpu::ShaderSource::Wgsl(
+            (shader
+                + r#"
+@compute @workgroup_size(8,8)
+fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
+    let mode = u32(look.key.x);
+    let index = lc_texel(0u,id.xy);
+    if (index == 0u) {
+        lc.pages[0] = LcPage(vec3f(0.),5u << 16u,vec3f(1.),0u);
+        lc.bank = 0u;
+        lc.jitter = vec2u(0u,1u);
+        atomicStore(&lc.changed,u32(look.key.y));
+    }
+    let right = id.x >= 8u;
+    var t: LcTexel;
+    t.lit_depth.w = select(.5,-1.,mode == 4u && !right);
+    t.material = vec4u(pack2x16float(vec2f(1.)));
+    t.face.x = lc_encode_normal(vec3f(0.,0.,1.));
+    t.face.z = select(0u,1u,right && mode == 2u);
+    lc.texels[index] = t;
+    var energy = 1.;
+    if (mode == 1u) { energy = select(.2,1.8,((id.x/4u + id.y/4u) & 1u) != 0u); }
+    if (mode == 2u && right || mode == 3u) { energy = 0.; }
+    let prior = select(0.,1.,mode >= 3u);
+    lc.rays[index] = LrRay(vec4f(vec3f(energy),1.),vec4f(vec3f(prior),1.));
+}
+"#)
+            .into(),
+        ),
+    });
+    let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                ..super::SurfaceCache::layout_entry()
+            },
+            super::SurfaceCache::layout_entry(),
+        ],
+    });
+    let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let passes = ["lr_seed", "lr_convert", "lr_integrate"].map(|name| {
+        d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(name),
+            layout: Some(&pl),
+            module: &module,
+            entry_point: Some(name),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    });
+    let buffer = |size, usage| {
+        d.create_buffer(&wgpu::BufferDescriptor {
+            size,
+            usage,
+            label: None,
+            mapped_at_creation: false,
+        })
+    };
+    let look = buffer(look::LOOK_UNIFORM_BYTES as u64, B::UNIFORM | B::COPY_DST);
+    let atlas = buffer(super::BYTES + EXTRA_BYTES, B::STORAGE | B::COPY_SRC);
+    let output = buffer(16 * 48 + 256 * 16, B::COPY_DST | B::COPY_SRC);
+    let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: look.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: super::BINDING,
+                resource: atlas.as_entire_binding(),
+            },
+        ],
+    });
+    let solve = |mode: f32, invalidation: f32| {
+        q.write_buffer(
+            &look,
+            16,
+            bytemuck::cast_slice(&[mode, invalidation, 0., 1.]),
+        );
+        let mut enc = d.create_command_encoder(&Default::default());
+        for (pipeline, groups) in passes.iter().zip([2, 1, 2]) {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.dispatch_workgroups(groups, groups, 1);
+        }
+        let sh = super::BYTES + 16 + TEXELS * 32;
+        enc.copy_buffer_to_buffer(&atlas, sh, &output, 0, 16 * 48);
+        enc.copy_buffer_to_buffer(&atlas, sh + PROBES * 48, &output, 16 * 48, 256 * 16);
+        q.submit([enc.finish()]);
+        let values = bytemuck::pod_collect_to_vec::<u8, f32>(&read_buffer(&ctx, &output));
+        let probes: Vec<_> = values[..16 * 12].chunks_exact(12).map(|t| t[0]).collect();
+        let texels: Vec<_> = values[16 * 12..].chunks_exact(4).map(|t| t[0]).collect();
+        (probes, texels)
+    };
+    let (steady, lit) = solve(0., 1.);
+    assert!(steady[0] > 0. && lit.iter().all(|x| x.is_finite() && *x > 0.));
+    assert_eq!(solve(0., 0.).1, lit);
+    let (noisy, _) = solve(1., 0.);
+    let mean = noisy.iter().sum::<f32>() / (16. * steady[0]);
+    let mse = noisy
+        .iter()
+        .map(|x| (x / steady[0] - 1.).powi(2))
+        .sum::<f32>()
+        / 16.;
+    eprintln!(
+        "radiosity checker RMS 0.8 -> {:.4}, mean {:.4}",
+        mse.sqrt(),
+        mean
+    );
+    assert!((mean - 1.).abs() < 1e-4 && mse.sqrt() < 0.3);
+    let (edge, _) = solve(2., 2.);
+    assert!(
+        edge.chunks_exact(4)
+            .all(|row| row[..2].iter().all(|x| *x > 0.) && row[2..] == [0.; 2])
+    );
+    assert_eq!(
+        solve(3., 0.).1,
+        lit,
+        "valid prior contributes the next bounce"
+    );
+    for invalidation in [1., 2., 4.] {
+        assert!(
+            solve(3., invalidation).1.iter().all(|x| *x == 0.),
+            "stale light after change {invalidation}"
+        );
+    }
+    let (_, moved) = solve(4., 1.);
+    assert!(
+        moved
+            .chunks_exact(16)
+            .all(|row| row[..8] == [0.; 8] && row[8..].iter().all(|x| *x > 0.))
+    );
+}

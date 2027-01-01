@@ -6,9 +6,9 @@
 // 164–170,326–373,394–450,465–567. SHCommon.ush:222–230,276–289.
 // MonteCarlo.ush:28–46,66–71,235–250. LumenSurfaceCache.ush:51–64.
 // RandomPCG.ush:34–66. The non-blue-noise branch uses a fixed jitter
-// index and no spatial prefilter or temporal averaging. The last complete
-// outgoing bank supplies the next
-// diffuse bounce only when the full input comparison succeeds.
+// index. A workgroup filters one card in shared memory. The last complete
+// outgoing bank supplies the next diffuse bounce only when the full input
+// comparison succeeds. Never mix invalidated history into a new solve.
 const RT_PASS_GI: bool = true;
 const LR_STRIDE = 4u;
 const LR_TEXELS = 76800u;
@@ -136,6 +136,37 @@ fn lr_trace(@builtin(global_invocation_id) id: vec3u) {
     lc.rays[dst] = value;
 }
 
+// Each 4x4 workgroup owns one card. Reuse neighboring SH coefficients
+// only across the same primitive and tangent plane. There is no extra
+// trace, history bank or dispatch, and invalid probes remain invalid.
+var<workgroup> lr_page: array<LrSH,16>;
+fn lr_filter(face: u32, key: vec2u, t: LcTexel) -> LrSH {
+    let slot = key.y * LR_GRID + key.x;
+    var result = lr_page[slot];
+    if (t.lit_depth.w < 0.) { return result; }
+    let n = lr_normal(t);
+    let p = lr_position(face,lr_probe_texel(key),t.lit_depth.w);
+    var weight = 1.;
+    let offsets = array<vec2i,4>(vec2i(-1,0),vec2i(1,0),vec2i(0,-1),vec2i(0,1));
+    for (var i = 0u; i < 4u; i++) {
+        let other = vec2i(key) + offsets[i];
+        if (any(other < vec2i(0)) || any(other >= vec2i(i32(LR_GRID)))) {continue;}
+        let neighbor = vec2u(other);
+        let coord = lr_probe_texel(neighbor);
+        let q = lc.texels[lc_texel(face,coord)];
+        if (q.lit_depth.w < 0. || q.geometry != t.geometry || any(q.face.yzw != t.face.yzw)) {continue;}
+        let cosine = dot(n,lr_normal(q));
+        if (cosine <= 0. || !lr_plane_weight(p,n,lr_position(face,coord,q.lit_depth.w))) {continue;}
+        let w = .5 * cosine * cosine;
+        let tap = lr_page[neighbor.y * LR_GRID + neighbor.x];
+        result.red += tap.red * w;
+        result.green += tap.green * w;
+        result.blue += tap.blue * w;
+        weight += w;
+    }
+    return LrSH(result.red / weight,result.green / weight,result.blue / weight);
+}
+
 // All rays and the complete atlas comparison finish before a single value
 // from the previous bank is allowed to influence any surface.
 @compute @workgroup_size(4,4,1)
@@ -154,7 +185,9 @@ fn lr_convert(@builtin(global_invocation_id) id: vec3u) {
             sh = lr_project(sh,lr_direction(n,sample_at,center),lr_limit(radiance));
         }
     }
-    lc.sh[lr_probe_id(id.z,id.xy)] = sh;
+    lr_page[id.y * LR_GRID + id.x] = sh;
+    workgroupBarrier();
+    lc.sh[lr_probe_id(id.z,id.xy)] = lr_filter(id.z,id.xy,t);
     if (all(id == vec3u(0u)) && lc.settings.y != 0u) {
         atomicStore(&lc.counts[15u],atomicLoad(&lc.changed));
     }
