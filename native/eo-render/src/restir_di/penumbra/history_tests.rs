@@ -263,6 +263,19 @@ fn check_support(with_history: bool) {
     }
     ctx.queue.submit([enc.finish()]);
     let data = crate::read_mapped(&ctx, &output).unwrap();
+    if !with_history {
+        // Print both sides of every edge before the first assertion. A
+        // coverage failure must not hide a simultaneous RGB regression.
+        for (i, &(name, list, _, _, _)) in rows.iter().enumerate() {
+            let at = source_start as usize + i * step as usize;
+            let audit = observed::report(&data[at..at+step as usize], i as u64, &taps, list, false).unwrap();
+            for x in 0..2 {
+                let tap = &audit["samples"][x];
+                eprintln!("{name} x={x} sources={} visible={} raw={} filtered={}",
+                    tap["sources"], tap["centre_visible_rgb"], tap["prefilter_rgba"], tap["filtered_rgba"]);
+            }
+        }
+    }
     for (i, &(name, list, z, scene, expected)) in rows.iter().enumerate() {
         let solid_blocker = matches!(scene, 1 | 2);
         let at = source_start as usize + i * step as usize;
@@ -283,9 +296,6 @@ fn check_support(with_history: bool) {
                 }
                 let reference = source["centre_visible_rgb"][0].as_f64().unwrap();
                 assert!((f64::from(free[0]) - reference).abs() <= 0.0011 * reference, "{name} raw {free:?}");
-                if x < 2 {
-                    eprintln!("{name} x={x} supported={supported} raw={free:?} filtered={resolved:?}");
-                }
                 assert_eq!(resolved[3], 1., "{name} coverage");
                 assert_eq!(&resolved[1..3], &[0., 0.], "{name} colour");
                 if name == "shadow edge" {
