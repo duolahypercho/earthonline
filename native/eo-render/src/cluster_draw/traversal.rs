@@ -13,6 +13,166 @@ use eo_farshore::half::f16;
 use std::collections::BTreeMap;
 use wgpu::util::DeviceExt;
 
+const POOL_RECORD: &str = "geometry/nanite";
+const POOL_SETTING: &str = "geometry/nanite.resident_pages";
+
+fn read_pool_setting(store: &mut eo_data::material_live::LiveRecords) -> Result<f64, &'static str> {
+    store.add_settings().map_err(|_| "settings unavailable")?;
+    let requested = store.resolve_number(
+        POOL_SETTING, &eo_data::scoped::Here::default(), super::arena::SLOTS as f64,
+    ).map_err(|_| "page setting unavailable")?;
+    store.set_drawn(POOL_RECORD);
+    Ok(requested)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SplitSample {
+    parent: u32,
+    object: u32,
+    page: u32,
+    slots: [u32; 2],
+    installed: [u64; 2],
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PagePool {
+    requested: Option<f64>,
+    effective: u32,
+    fallback: Option<&'static str>,
+    // The first few split groups in stable cluster order. A frame exposes
+    // the whole count even if the diagnostic sample is truncated.
+    splits: [Option<SplitSample>; 4],
+    after_readback: u64,
+}
+
+impl PagePool {
+    fn limit(&mut self, request: Result<f64, &'static str>, capacity: usize, graph: &Streaming) -> usize {
+        self.requested = request.ok();
+        let selected = request.and_then(|n| {
+            if !(1.0..=super::arena::SLOTS as f64).contains(&n) || n.fract() != 0.0 {
+                return Err("requires whole pages in the supported range");
+            }
+            let slots = capacity.min(n as usize);
+            if slots < capacity && !graph.fits_slots(slots) {
+                return Err("page and all prerequisite pages must fit together");
+            }
+            Ok(slots)
+        });
+        self.fallback = selected.err();
+        let slots = selected.unwrap_or(capacity);
+        self.effective = slots as u32;
+        slots
+    }
+
+    // This is the table published *after* the consumed draw. Its generation
+    // is the serial that installed the page, never the draw that used it.
+    fn observe(&mut self, serial: u64, slots: &[u32], uploads: &[crate::cluster_geometry::Upload]) {
+        for split in self.splits.iter_mut().flatten() {
+            for (i, page) in [split.page - 1, split.page].into_iter().enumerate() {
+                let slot = slots[page as usize];
+                if self.after_readback == 0 || slot != split.slots[i] || slot == MISSING {
+                    split.installed[i] = 0;
+                }
+                if uploads.iter().any(|u| u.page == page && u.slot == slot) {
+                    split.installed[i] = serial;
+                }
+                split.slots[i] = slot;
+            }
+        }
+        self.after_readback = serial;
+    }
+
+    fn json(&self) -> serde_json::Value {
+        use serde_json::json;
+        if self.effective == 0 { return serde_json::Value::Null; }
+        let observed = self.after_readback != 0;
+        let splits = observed.then(|| {
+            self.splits.iter().flatten().map(|s| {
+                let pages = [0usize, 1].map(|i| json!({
+                    "page": s.page - 1 + i as u32,
+                    "slot": (s.slots[i] != MISSING).then_some(s.slots[i]),
+                    "installed_after_serial": (s.installed[i] != 0).then_some(s.installed[i]),
+                }));
+                json!({"parent":s.parent,"object":s.object,"pages":pages})
+            }).collect::<Vec<_>>()
+        });
+        json!({
+            "requested_pages": self.requested, "effective_pages": self.effective,
+            "fallback": self.fallback, "after_readback_serial": observed.then_some(self.after_readback),
+            "split_groups": splits,
+        })
+    }
+}
+
+#[test]
+fn nanite_pool_loads_the_shared_startup_layer() {
+    let mut records = eo_data::material_live::LiveRecords::default();
+    assert_eq!(read_pool_setting(&mut records), Ok(128.0));
+    assert!(records.is_drawn(POOL_RECORD));
+    let layer = eo_data::scoped::Layer::parse(
+        r#"{"schema":"eo-scoped-settings/1","at":{"world":{"geometry/nanite.resident_pages":4}}}"#,
+    ).unwrap();
+    records.set_layer(layer).unwrap();
+    let graph = Streaming::new(6, [(1, 0), (3, 1)]).unwrap();
+    let mut pool = PagePool::default();
+    assert_eq!(pool.limit(read_pool_setting(&mut records), 128, &graph), 4);
+    records.set_layer(Default::default()).unwrap();
+    assert_eq!(pool.effective, 4, "an edit must not resize an active pool");
+    assert_eq!(pool.limit(read_pool_setting(&mut records), 128, &graph), 128);
+}
+
+#[test]
+fn nanite_pool_budget_protects_complete_split_dependencies() {
+    let graph = Streaming::new(8, [(1, 0), (2, 0), (3, 1), (3, 2)]).unwrap();
+    let mut pool = PagePool::default();
+    for request in [Ok(0.0), Ok(3.0), Ok(4.5), Ok(129.0), Err("unavailable")] {
+        assert_eq!(pool.limit(request, super::arena::SLOTS, &graph), 128);
+        assert!(pool.fallback.is_some());
+    }
+    assert_eq!(pool.limit(Ok(4.0), 128, &graph), 4);
+    assert_eq!(pool.json()["effective_pages"], 4);
+    assert_eq!(pool.json()["requested_pages"], 4.0);
+    assert!(pool.json()["fallback"].is_null());
+    assert!(pool.json()["split_groups"].is_null());
+    assert_eq!(pool.limit(Ok(128.0), 8, &graph), 8);
+    assert_eq!(pool.limit(Ok(128.0), 128, &graph), 128);
+}
+
+#[test]
+fn nanite_pool_split_residency_distinguishes_reinstallation_in_the_same_slot() {
+    use crate::cluster_geometry::Residency;
+
+    let graph = Streaming::new(4, [(1, 0)]).unwrap();
+    let mut table = Residency::new(4, 2);
+    let mut stats = NaniteStats { cross_page_groups: 1, ..Default::default() };
+    stats.pool.splits[0] = Some(SplitSample { parent: 27, object: 9, page: 1, ..Default::default() });
+    assert_eq!(stats.pool.limit(Ok(2.0), 128, &graph), 2);
+    let mut step = |serial, demand: &[u32], enabled| {
+        let uploads = graph.update(&mut table, demand, &[5; 4], 2);
+        stats.sample_slots(enabled, serial, table.slots(), &uploads);
+        stats.json()["page_pool"].clone()
+    };
+    let first = step(5, &[1], true);
+    let split = &first["split_groups"][0];
+    assert_eq!((split["parent"].as_u64(), split["object"].as_u64()), (Some(27), Some(9)));
+    let pages = &split["pages"];
+    assert_eq!(pages[0]["page"], 0);
+    assert_eq!(pages[1]["page"], 1);
+    assert_ne!(pages[0]["slot"], pages[1]["slot"]);
+    for i in 0..2 { assert_eq!(pages[i]["installed_after_serial"], 5); }
+    let away = step(8, &[0, 2], true);
+    assert_eq!(away["after_readback_serial"], 8);
+    assert_eq!(away["split_groups"][0]["pages"][0], pages[0]);
+    assert!(away["split_groups"][0]["pages"][1]["slot"].is_null());
+    assert!(away["split_groups"][0]["pages"][1]["installed_after_serial"].is_null());
+    let back = step(11, &[1], true);
+    assert_eq!(back["split_groups"][0]["pages"][1]["slot"], pages[1]["slot"]);
+    assert_eq!(back["split_groups"][0]["pages"][1]["installed_after_serial"], 11);
+    assert!(step(12, &[1], false)["split_groups"].is_null());
+    let resumed = step(13, &[1], true);
+    assert!(resumed["split_groups"][0]["pages"][1]["installed_after_serial"].is_null());
+}
+
 // Two material counts, four hybrid raster counts, one slot decode count,
 // five optional kit paint diagnostics, two UV0 cutout and two tiny winner diagnostics,
 // five static assembly counts, two tessellation counts, two split-group
@@ -21,6 +181,7 @@ pub(super) const FEEDBACK: usize = 29;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
+    pool: PagePool,
     pub streaming: bool,
     pub reads: crate::cluster_geometry::fine_reads::ReadStats,
     pub compressed_clusters: u32,
@@ -65,6 +226,15 @@ pub struct NaniteStats {
 }
 
 impl NaniteStats {
+    pub(super) fn sample_slots(&mut self, enabled: bool, serial: u64, slots: &[u32],
+            uploads: &[crate::cluster_geometry::Upload]) {
+        if enabled && self.cross_page_groups != 0 {
+            self.pool.observe(serial, slots, uploads);
+        } else {
+            self.pool.after_readback = 0;
+        }
+    }
+
     pub(super) fn kit_paint_samples(&self) -> Option<serde_json::Value> {
         (self.kit_paint_measured != 0).then(|| serde_json::json!({
             "visible": self.kit_visible_samples,
@@ -77,6 +247,7 @@ impl NaniteStats {
 
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
+            "page_pool": self.pool.json(),
             "streaming":self.streaming, "compressed_clusters":self.compressed_clusters,
             "fine_reads": {
                 "active":self.reads.active, "fallback":self.reads.fallback,
@@ -140,6 +311,21 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    /// The allocation is fixed at renderer creation. Both interactive and
+    /// capture cameras use the same startup layer, never a per-frame override.
+    pub(super) fn page_slots(&mut self, capacity: usize, budget: usize) -> usize {
+        let Some(graph) = &self.streaming else { return capacity };
+        let request = read_pool_setting(&mut eo_data::material_live::store());
+        let slots = self.stats.pool.limit(request, capacity, graph);
+        if let Some(reason) = self.stats.pool.fallback {
+            eprintln!("startup: {POOL_SETTING} {:?} refused ({reason}), keeping {slots} slots", self.stats.pool.requested);
+        }
+        if slots != capacity && let Some(reader) = &mut self.reads {
+            self.stats.reads = reader.configure(slots, budget);
+        }
+        slots
+    }
+
     pub(super) fn new(mesh: &mut Cooked, limits: &wgpu::Limits, reserved_words: usize, capacity: usize, budget: usize) -> Self {
         let mut out = Self {
             streaming: None,
@@ -201,9 +387,18 @@ impl Prepared {
                 "in-memory fallback"
             });
         }
-        out.stats.cross_page_groups = mesh.clusters.iter()
-            .filter(|c| c.children != 0 && c.fine_first & (1 << 30) != 0)
-            .count() as u32;
+        for (id, c) in mesh.clusters.iter().enumerate() {
+            if c.children == 0 || c.fine_first & (1 << 30) == 0 { continue; }
+            if let Some(sample) = out.stats.pool.splits.get_mut(out.stats.cross_page_groups as usize) {
+                *sample = Some(SplitSample {
+                    parent: id as u32,
+                    object: c.object_id,
+                    page: c.page,
+                    ..Default::default()
+                });
+            }
+            out.stats.cross_page_groups += 1;
+        }
         out.stats.encoded_bytes =
             4 * mesh.coarse_indices.len() as u64 + out.stats.encoded_page_bytes;
         if mesh.page_report.nanite_lod {

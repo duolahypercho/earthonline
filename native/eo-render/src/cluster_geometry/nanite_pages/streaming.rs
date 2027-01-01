@@ -71,6 +71,33 @@ impl Streaming {
         Some(Self { parents })
     }
 
+    /// The camera can open a layout cooked with a larger residency budget.
+    /// Count distinct prerequisites, including both sides of a split. A
+    /// depth bound alone misses diamonds and unrelated ancestors.
+    pub(crate) fn fits_slots(&self, slots: usize) -> bool {
+        if slots >= self.parents.len() {
+            return true;
+        }
+        let mut seen = vec![MISSING; self.parents.len()];
+        let mut stack = Vec::new();
+        for root in 0..self.parents.len() as u32 {
+            let mut used = 0;
+            stack.push(root);
+            while let Some(page) = stack.pop() {
+                if seen[page as usize] == root {
+                    continue;
+                }
+                seen[page as usize] = root;
+                used += 1;
+                if used > slots {
+                    return false;
+                }
+                stack.extend_from_slice(self.dependencies(page));
+            }
+        }
+        true
+    }
+
     fn dependencies(&self, page: u32) -> &[u32] {
         self.parents.get(page as usize).map_or(&[], Vec::as_slice)
     }

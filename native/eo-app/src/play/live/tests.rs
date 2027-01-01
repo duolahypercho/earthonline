@@ -1397,6 +1397,38 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     let clear = Patch::from(["world", "building/b1", "area/yard", "city/sf"].map(|k| (format!("at.{k}"), Value::Null)));
     edit(&mut s, &clear).unwrap();
     assert_eq!((read("building/b1"), eo_assets::material_live::scoped_revision()), (own, 0));
+    // Keep edits to the process's shared settings store in one test.
+    check_nanite_page_capacity();
+}
+
+fn check_nanite_page_capacity() {
+    let key = "geometry/nanite.resident_pages";
+    let mut s = scene();
+    let features = settings::features();
+    let row = features["list"].as_array().unwrap().iter().find(|v| v["name"] == key).unwrap();
+    assert_eq!(row["apply"], "restart");
+    assert_eq!(row["scopes"], json!(["world"]));
+    assert_eq!(row["unit"], "pages");
+    assert_eq!(row["range"], json!([1.0, 128.0]));
+    assert_eq!(row["default"], 128.0);
+    let edit = |s: &mut Scene, scope: &str, value: Value| -> Result<()> {
+        let done = s.apply("a", &s.revision(), &set(scope, json!({(key): value})))?;
+        settings::send(&done);
+        Ok(())
+    };
+    assert!(edit(&mut s, "at.city/sf", json!(4)).is_err());
+    for invalid in [json!(0), json!(129), json!("4")] {
+        assert!(edit(&mut s, "at.world", invalid).is_err());
+    }
+    edit(&mut s, "at.world", json!(4)).unwrap();
+    let pending = || settings::features()["waiting_restart"].as_array().unwrap()
+        .contains(&json!(format!("{key} at world")));
+    assert!(pending());
+    let saved = crate::scoped_settings::store().unwrap().layer().text().unwrap();
+    let layer = eo_data::scoped::Layer::parse(&saved).unwrap();
+    assert_eq!(layer.at["world"].values[key], eo_assets::material_record::Value::Number(4.0));
+    edit(&mut s, "at.world", Value::Null).unwrap();
+    assert!(!pending());
 }
 
 fn plant_scene() -> Scene {

@@ -391,6 +391,15 @@
       "params": {
         "amount": {"value": null, "kind": "number", "bounds": [0, 1], "unit": "share", "scopes": ["place", "world"], "note": "The share of them kept. 1: all, as planted. 0: weeded clean. A smaller share keeps some of the same plants."}
       }
+    },
+    {
+      "id": "geometry/nanite",
+      "master": "setting",
+      "source": "derived: eo-render cluster_draw shared physical page pool",
+      "note": "Shared camera page residency. Pinned coarse geometry remains available when detail is absent.",
+      "params": {
+        "resident_pages": {"value": 128, "bounds": [1, 128], "unit": "pages", "scopes": ["world"], "apply": "restart", "note": "Maximum number of whole 16 KiB slots for --nanite-pages. Fractional counts or a limit too small for a page and its prerequisites keep the default pool. The renderer reports the effective capacity."}
+      }
     }
   ]
 }

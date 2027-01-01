@@ -478,7 +478,7 @@ impl ClusterDraw {
         );
         let cluster_count = u32::try_from(static_clusters + banks * bank_clusters)?;
         let capacity = slot_budget.min(cooked.pages.len() + banks * bank_pages);
-        let prepared = traversal::Prepared::new(&mut cooked, &d.limits(),
+        let mut prepared = traversal::Prepared::new(&mut cooked, &d.limits(),
             banks * kit::WORDS + capacity * PAGE_INDICES, capacity, max_uploads);
         if let Some(s) = scene {
             crate::cluster_geometry::submission::displacement::install_camera(
@@ -488,7 +488,12 @@ impl ClusterDraw {
         let adaptive_charts = cooked.displacement.adaptive_charts != 0;
         let static_pages = cooked.pages.len();
         let page_count = static_pages + banks * bank_pages;
-        let slot_count = capacity.min(page_count);
+        let available = capacity.min(page_count);
+        let slot_count = if scene.is_some() && cooked.shared && cooked.page_report.applied {
+            prepared.page_slots(available, max_uploads)
+        } else {
+            available
+        };
         let packed = prepared.streaming.is_some();
         let shade = arena.as_ref().and_then(arena::Arena::shading).is_some();
         // One bit per scene slot and the same suffix on each readback.
@@ -1125,6 +1130,9 @@ impl ClusterDraw {
             .iter()
             .filter(|&&s| s != u32::MAX)
             .count();
+        stream.stats.nanite.sample_slots(
+            self.diagnostics.load(Ordering::Relaxed), serial, stream.residency.slots(), &uploads,
+        );
         let stats = &mut stream.stats;
         stats.evicted_pages +=
             (stats.resident_pages + uploads.len() as u32).saturating_sub(resident as u32) as u64;
