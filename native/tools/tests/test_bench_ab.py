@@ -74,6 +74,30 @@ def fake_runs(write, polls=0):
 
 
 class BenchAb(unittest.TestCase):
+    def test_wall_rate_counts_every_frame_and_every_round(self):
+        def sample(n, elapsed, p99):
+            s = seg("street", {"city": 1}, 1.5, frame=0.5)
+            s["wall_interval_ms_two_frames_in_flight"] = {
+                "n": n, "elapsed_ms": elapsed, "median": 2.0, "p99": p99}
+            return run("capture", [s])
+        a, b = sample(3, 60., 50.), sample(1, 40., 40.)
+        result = bench_ab.compare([a, b], [a, a])
+        wall = result["segments"][0]["wall"]
+        self.assertEqual(wall["base"]["runs_fps"], [50., 25.])
+        self.assertEqual(wall["base"]["fps"], 40.)
+        self.assertEqual(wall["base"]["worst_run_p99_ms"], 50.)
+        self.assertEqual(wall["new"]["fps"], 50.)
+        for md in (True, False):
+            self.assertIn("40.0 [25.0–50.0] (4) -> 50.0 [50.0–50.0] (6)", bench_ab.report(result, md))
+
+    def test_no_invented_rates_for_incomplete_reports(self):
+        s = seg("street", {"city": 1}, 1.5)
+        sample = run("capture", [s])
+        for invalid in ({}, {"n": 2, "p99": 5.}, {"n": 2, "p99": 5., "elapsed_ms": 0.},
+                        {"n": 2, "p99": 5., "elapsed_ms": float("nan")}):
+            s["wall_interval_ms_two_frames_in_flight"] = invalid
+            self.assertIsNone(bench_ab.compare([sample], [sample])["segments"][0]["wall"])
+
     def test_gpu_is_the_serial_sum_with_water_and_glass(self):
         s = seg("waterfront", {"city": 1.2, "water_and_glass": 1.3, "post": 0.5}, 1.8, used_split={"gpu_draw": 1.2})
         self.assertAlmostEqual(bench_ab.gpu_ms(s), 3.0)

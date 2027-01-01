@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import math
 import os
 import shlex
 import statistics
@@ -96,6 +97,41 @@ def cpu_ms(seg: dict) -> float:
 
 def frame_ms(seg: dict) -> float:
     return seg["budget"]["frame_total_ms"]["median"]
+
+
+def throughput(runs: list[dict], name: str) -> dict | None:
+    """Use every measured interval, including hitches and disturbed runs."""
+    frames, elapsed, rates, tails = 0, 0.0, [], []
+    for run in runs:
+        segs = [s for s in run["segments"] if s["name"] == name]
+        if len(segs) != 1:
+            return None
+        wall = segs[0].get("wall_interval_ms_two_frames_in_flight") or {}
+        count, ms, p99 = (wall.get(k) for k in ("n", "elapsed_ms", "p99"))
+        if type(count) is not int or count <= 0 or any(
+                type(v) not in (float, int) or not math.isfinite(v) or v <= 0 for v in (ms, p99)):
+            return None
+        frames += count
+        elapsed += ms
+        rates.append(1000 * count / ms)
+        tails.append(p99)
+    if not frames:
+        return None
+    return {"fps": 1000 * frames / elapsed, "frames": frames, "elapsed_ms": elapsed,
+            "runs_fps": rates, "worst_run_p99_ms": max(tails)}
+
+
+def fmt_throughput(row: dict) -> list[str]:
+    wall = row.get("wall")
+    if not wall:
+        return ["-", "-"]
+    def rate(side):
+        rates = side["runs_fps"]
+        span = f" [{min(rates):.1f}–{max(rates):.1f}]" if len(rates) > 1 else ""
+        return f'{side["fps"]:.1f}{span} ({side["frames"]})'
+    a, b = wall["base"], wall["new"]
+    return [f"{rate(a)} -> {rate(b)}",
+            f'{a["worst_run_p99_ms"]:.2f} -> {b["worst_run_p99_ms"]:.2f}']
 
 
 def mismatches(runs: list[dict]) -> list[str]:
@@ -173,6 +209,8 @@ def compare(base: list[dict], new: list[dict], disturbed_ms: float = DISTURBED_M
             delta = statistics.median(b) - statistics.median(a)
             row[key] = {"base": statistics.median(a), "new": statistics.median(b), "delta": delta,
                         "noise": noise, "verdict": verdict(delta, noise)}
+        before, after = throughput(base, name), throughput(new, name)
+        row["wall"] = {"base": before, "new": after} if before and after else None
         row["top_pass"] = top_pass(base, new, name)
         budget = base[0]["segments"][names.index(name)]["budget"].get("budget_ms")
         if row["gpu"] and row["cpu"] and budget:
@@ -194,7 +232,8 @@ def report(res: dict, markdown: bool) -> str:
     lines = []
     for m in res["mismatches"]:
         lines.append(f"WARNING: {m}")
-    head = ["Path", "GPU ms (serial sum)", "", "CPU ms (min)", "", "Most moved pass", "Set aside (GPU interference)", "Frame median (load-sensitive)"]
+    head = ["Path", "GPU ms (serial sum)", "", "CPU ms (min)", "", "Most moved pass", "Set aside (GPU interference)", "Frame median (load-sensitive)",
+            "Wall FPS [run range] (frames)", "Worst run p99 wall ms"]
     body = []
     for r in res["segments"]:
         tp = r["top_pass"]
@@ -204,7 +243,7 @@ def report(res: dict, markdown: bool) -> str:
         body.append([r["segment"] + (" (over budget unloaded)" if over else ""),
                      fmt(r["gpu"]), r["gpu"]["verdict"] if r["gpu"] else "-",
                      fmt(r["cpu"]), r["cpu"]["verdict"] if r["cpu"] else "-",
-                     f"{tp[0]} {tp[1]:+.2f}" if tp else "-", aside, fmt(r["frame"])])
+                     f"{tp[0]} {tp[1]:+.2f}" if tp else "-", aside, fmt(r["frame"]), *fmt_throughput(r)])
     if markdown:
         lines.append("| " + " | ".join(head) + " |")
         lines.append("|" + "---|" * len(head))
