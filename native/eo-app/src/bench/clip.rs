@@ -1203,6 +1203,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
                 shots::CrowdSamples::copy_live(&mut enc, target, *index, mark);
             }
         }
+        if i % every == 0 && let Some(samples) = io.renderer.light_samples.get() {
+            samples.capture_clip_di(&mut enc, io.renderer);
+        }
         if let Some(p) = drs_perf.as_mut() {
             p.gpu_ts_resolve(&mut enc, io.renderer);
         }
@@ -1331,6 +1334,7 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             }
             if let Some(samples) = io.renderer.light_samples.get() {
                 record["light_samples"] = samples.read(io.ctx)?;
+                record["restir_receivers"] = io.renderer.restir_receiver_report();
                 record["lighting_state"] = io.renderer.look.sky.lighting_state();
                 record["light_sources"] = super::light_sources(&io.renderer.look);
                 record["drawn_exposure"] = json!(io.renderer.look.sky.drawn_exposure());
