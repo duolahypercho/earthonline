@@ -157,7 +157,7 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
             kit_layers: 1,
         },
     );
-    scene.add(
+    let cell = (
         RtKey::Cell(0, 0),
         vec![RtGeom {
             base_vertex: 0,
@@ -171,6 +171,7 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
         Vec3::splat(2.),
     );
 
+    scene.add(cell.0, cell.1.clone(), cell.2, cell.3);
     let mut enc = d.create_command_encoder(&Default::default());
     scene.update(&mut enc, Vec3::ZERO);
     scene.refresh_lumen_surface_cache(&mut enc, None);
@@ -190,6 +191,69 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
     let (ray, raster) = (values(&rays), values(&raster));
     assert_eq!(ray.len(), (RES * RES * SIDES) as usize);
     assert_eq!(ray.len(), raster.len());
+    // Exercise the runtime source handoff with identical BLAS, materials,
+    // page budget and observers. A hot frame must not redraw the six views.
+    let mut export = crate::rt_scene::nanite::Sources::default();
+    let mut scratch = Vec::new();
+    let _ = crate::cluster_geometry::shared::views::collect(
+        &mesh,
+        &[object],
+        false,
+        |id, obj, group| {
+            export
+                .add(id, obj, group, &indices, &[], &mut scratch)
+                .unwrap();
+        },
+    );
+    scene.register_nanite_cards(Some(&export), &[object], std::slice::from_ref(&cell));
+    scene.invalidate_lumen_surface_cache();
+    let counters = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: atlas::COUNTER_BYTES,
+        usage: B::COPY_SRC | B::COPY_DST,
+        mapped_at_creation: false,
+    });
+    for phase in ["cold", "warm", "replaced"] {
+        if phase == "replaced" {
+            scene.add(cell.0, cell.1.clone(), cell.2, cell.3);
+        }
+        let mut enc = d.create_command_encoder(&Default::default());
+        scene.update(&mut enc, Vec3::ZERO);
+        scene.observe_lumen_surface_cache(&mut enc);
+        assert!(scene.lumen_surface_cache_counters(&mut enc, &counters, 0));
+        let actual = read_pages(d, &mut enc, &scene);
+        q.submit([enc.finish()]);
+        let stats = scene.lumen_surface_cache_report(Some(&read_buffer(ctx, &counters)));
+        let pass = &stats["multiview"];
+        let covered = &stats["counters"]["multiview"];
+        assert_eq!(pass["active"], phase == "cold");
+        assert_eq!(pass["total_pages"], SIDES);
+        assert_eq!(pass["total_draws"], 1);
+        assert_eq!(pass["registered_sources"], u32::from(phase != "replaced"));
+        let direct = covered["raster_hits"].as_u64().unwrap();
+        assert_eq!(direct > 0, phase == "cold");
+        if phase == "cold" {
+            assert_eq!(covered["covered_texels"], 864);
+        }
+        let retraced = stats["counters"]["visibility"]["retraced_texels"]
+            .as_u64()
+            .unwrap();
+        let reused = stats["counters"]["visibility"]["reused_texels"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(direct + retraced + reused, u64::from(RES * RES * SIDES));
+        eprintln!("native multiview {phase} raster={direct} ray={retraced} reused={reused}");
+        for (i, (a, b)) in ray.iter().zip(values(&actual)).enumerate() {
+            assert_eq!(a[3] >= 0., b[3] >= 0., "{phase} coverage {i}");
+            assert!((a[3] - b[3]).abs() < 1e-5, "{phase} depth {i} {a:?} {b:?}");
+            for k in 0..3 {
+                assert!(
+                    (a[k] - b[k]).abs() < 0.001,
+                    "{phase} material {i} {a:?} {b:?}"
+                );
+            }
+        }
+    }
     let mut panes = 0;
     for page in 0..SIDES {
         let mut glass = 0;

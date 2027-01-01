@@ -96,9 +96,9 @@ fn lc_capture(@builtin(global_invocation_id) id: vec3u) {
             hit = rt_hit_stored(lc.intersections[dst], unused);
             lc_observe(72u);
         } else {
-            hit = rt_hit_trace(o, d, 0., limit);
+            hit = rt_hit_trace(o, d, 0., limit); // lc:primary
             lc.intersections[dst] = rt_hit_store(hit);
-            lc_observe(73u);
+            lc_observe(73u); // lc:primary
         }
         h = rt_hit_shade(hit, o, d, 0., limit, false, 0.);
     }

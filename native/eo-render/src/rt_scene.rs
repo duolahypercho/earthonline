@@ -3523,6 +3523,36 @@ impl RtScene {
         self.sync_people(eye, &snap);
     }
 
+    /// Keep only geometry spans validated against every Nanite leaf. These
+    /// index the same vertices, indices and materials as the hardware scene.
+    pub(crate) fn register_nanite_cards(&mut self, export: Option<&nanite::Sources>, objects: &[GpuObject],
+        cells: &[(RtKey, Vec<RtGeom>, Vec3, Vec3)],
+    ) {
+        use crate::rt_gi::lumen::scene::multiview;
+        let (Some(cache), Some(export)) = (&mut self.surface_cache, export) else { return };
+        if !cache.stores_visibility() || self.regional { return; }
+        let spans: HashSet<_> = objects.iter().enumerate().filter_map(|(i,o)| {
+            let (_, n) = export.range(i,o)?;
+            Some((o.base_vertex as u32, n, o.first_index, o.index_count, o.material, o.kind & 255))
+        }).collect();
+        if spans.is_empty() { return; }
+        let mut sources = BTreeMap::new();
+        for (key, geoms, ..) in cells {
+            if geoms.iter().any(|g| g.index_count < 3 || g.vertex_count == 0) { continue; }
+            let ranges: Vec<_> = geoms.iter().enumerate().filter_map(|(i,g)| {
+                spans.contains(&(g.base_vertex, g.vertex_count, g.first_index, g.index_count, g.material, g.kind))
+                    .then_some((i as u32, g.index_count))
+            }).collect();
+            if !ranges.is_empty() {
+                sources.insert(*key, multiview::Source { complete: ranges.len() == geoms.len(), ranges });
+            }
+        }
+        if !sources.is_empty() {
+            cache.register_multiview(&self.device, &self.bgl, [&self.vertex_buf,&self.index_buf,&self.geo_buf], sources);
+            self.bytes += multiview::BYTES;
+        }
+    }
+
     /// Build once from the initial table, before the host begins submitting
     /// poses. The lookup owns no copies of the city mesh or its index array.
     pub(crate) fn register_authored_geometry(
@@ -3570,6 +3600,7 @@ impl RtScene {
             }
             // Do not reuse a card built from an obsolete vertex span.
             if let Some(cache) = &self.surface_cache {
+                cache.retire_multiview(key);
                 cache.register(&self.queue, key, None);
             }
             let Some(e) = st.entries.get_mut(&key) else { continue };
@@ -3680,6 +3711,9 @@ impl RtScene {
         let mut st = self.state.lock().unwrap();
         if let Some(old) = st.entries.insert(key, Entry { geoms, min, max, triangles, built: None }) {
             Self::retire(&mut st, key, old);
+            if let Some(cache) = &self.surface_cache {
+                cache.retire_multiview(key);
+            }
         }
         if moved::indexed() {
             let st = &mut *st;
@@ -3711,6 +3745,7 @@ impl RtScene {
             Self::retire(&mut st, key, old);
             st.windows.forget(key);
             if let Some(cache) = &self.surface_cache {
+                cache.retire_multiview(key);
                 cache.register(&self.queue, key, None);
             }
         }

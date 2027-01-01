@@ -2,6 +2,8 @@
 //! This file owns the host interface. Source-derived sampling lives in WGSL.
 #[path = "mesh_cards.rs"]
 mod mesh_cards;
+#[path = "scene_multiview.rs"]
+pub(crate) mod multiview;
 #[path = "scene_radiosity.rs"]
 pub(crate) mod radiosity;
 #[path = "scene_pages.rs"]
@@ -52,7 +54,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 const BINDING: u32 = 21;
-pub(crate) const COUNTER_BYTES: u64 = 76 * 4;
+pub(crate) const COUNTER_BYTES: u64 = 80 * 4;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
@@ -212,6 +214,7 @@ struct Resident {
     /// moves without any TLAS rebuild.
     candidates: Vec<Instance>,
     visibility: residency::History,
+    multiview: Option<multiview::Pass>,
     plans: std::collections::BTreeMap<crate::rt_scene::RtKey, Arc<source::Plan>>,
     pages: u32,
     clustered: u32,
@@ -293,6 +296,9 @@ impl Resident {
         self.invalidations += 1;
         crate::cache_log::note("surface_cache", "invalidated", self.pages as u64);
         self.visibility.invalidate();
+        if let Some(p) = &mut self.multiview {
+            p.reset();
+        }
         self.candidates.clear();
         self.submitted = 0;
         self.moving = 0;
@@ -325,6 +331,13 @@ impl Resident {
         let mut words = directory(meshes, self.generation);
         (self.pages, self.clustered, self.omitted) = pages(meshes, &self.plans, &mut words);
         self.visibility.place(meshes, self.pages, &mut words);
+        if let Some(p) = &mut self.multiview {
+            if self.visibility.persistent != 0 {
+                p.prepare(&self.candidates, self.meshes, self.pages, &words);
+            } else {
+                p.reset();
+            }
+        }
         words[0] = 0;
         words
     }
@@ -573,6 +586,23 @@ impl SurfaceCache {
     pub(crate) fn bytes(&self) -> u64 {
         self.buffer.size()
     }
+    pub(crate) fn register_multiview(
+        &mut self,
+        d: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        buffers: [&wgpu::Buffer; 3],
+        sources: std::collections::BTreeMap<crate::rt_scene::RtKey, multiview::Source>,
+    ) {
+        self.state.get_mut().unwrap().multiview =
+            Some(multiview::Pass::new(d, layout, buffers, sources));
+    }
+
+    pub(crate) fn retire_multiview(&self, key: crate::rt_scene::RtKey) {
+        if let Some(p) = &mut self.state.lock().unwrap().multiview {
+            p.retire(key);
+        }
+    }
+
     pub(crate) fn stores_visibility(&self) -> bool {
         self.pipelines.visibility
     }
@@ -674,11 +704,18 @@ impl SurfaceCache {
         if s.observed {
             enc.clear_buffer(&self.buffer, 0, Some(COUNTER_BYTES));
         }
+        let multiview = s.multiview.as_mut().is_some_and(|v| v.render(enc, queue));
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Lumen orthographic surface capture and lighting"),
             timestamp_writes: crate::lighting::compute_writes(ts, crate::lighting::Q_LUMEN_CARDS),
         });
-        pass.set_pipeline(&self.pipelines.capture);
+        if multiview {
+            let view = s.multiview.as_ref().unwrap();
+            pass.set_pipeline(&view.capture);
+            pass.set_bind_group(1, &view.output, &[]);
+        } else {
+            pass.set_pipeline(&self.pipelines.capture);
+        }
         pass.set_bind_group(0, scene, &[]);
         pass.dispatch_workgroups(RES.div_ceil(8), RES.div_ceil(8), s.pages);
         drop(pass);
@@ -724,8 +761,10 @@ impl SurfaceCache {
         let mut value = self.stats();
         let counts = bytes.filter(|b| b.len() == COUNTER_BYTES as usize).map(|data| {
             let words: [u32; 32] = bytemuck::pod_read_unaligned(&data[..128]);
-            let visibility: [u32; 4] = bytemuck::pod_read_unaligned(&data[288..]);
+            let visibility: [u32; 4] = bytemuck::pod_read_unaligned(&data[288..304]);
+            let raster: [u32; 4] = bytemuck::pod_read_unaligned(&data[304..]);
             json!({
+                "multiview":{"covered_texels":raster[0],"raster_hits":raster[1],"confirmed_hits":raster[2],"ray_fallbacks":raster[3]},
                 "visibility":{"reused_texels":visibility[0],"retraced_texels":visibility[1],
                     "moving_queries":visibility[2],"moving_overlaps":visibility[3]},
                 "valid_texels": words[0], "invalid_texels": words[1], "outside_depth": words[2],
@@ -802,6 +841,8 @@ impl SurfaceCache {
         };
         json!({"bound":true,"frames":s.frames,"generation":s.generation,"ready":s.ready,
         "shared_pipelines":self.regional,
+        "multiview":s.multiview.as_ref().map_or_else(
+            || json!({"active":false,"fallback":"no eligible Nanite export or storage unavailable"}),multiview::Pass::stats),
         "registered_sources":s.plans.values().filter(|p| !p.cards.is_empty()).count(),
         "radiosity":{"active":self.radiosity_active(),"frames":self.radiosity_active().then_some(s.frames),
              "bytes":if self.radiosity_active(){radiosity::EXTRA_BYTES}else{0},"counts":null,
