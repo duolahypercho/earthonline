@@ -55147,6 +55147,7 @@
    "files": [
     "native/eo-app/src/flags.rs",
     "native/eo-app/src/flags/lumen.rs",
+    "native/eo-render/src/lib.rs",
     "native/eo-render/src/lumen/mod.rs"
    ],
    "read": true,
@@ -55698,6 +55699,7 @@
    ],
    "files": [
     "native/eo-app/src/flags.rs",
+    "native/eo-render/src/lib.rs",
     "native/eo-render/src/rt_reflect.rs"
    ],
    "read": true,
