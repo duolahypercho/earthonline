@@ -3,6 +3,8 @@
 #[cfg(test)]
 #[path = "card_views.rs"]
 mod card_views;
+#[path = "scene_focus.rs"]
+pub(super) mod focus;
 #[path = "scene_region.rs"]
 mod region;
 pub(crate) use region::RegionalPlans;
@@ -116,6 +118,8 @@ pub(crate) struct Plan {
     pub(super) cards: Vec<Card>,
     reservation: Reservation,
     pub(super) reason: &'static str,
+    // True only when a competing reservation reduced the projection budget.
+    limited_projection: bool,
     triangles: usize,
     dropped: usize,
     model: u32,
@@ -123,6 +127,12 @@ pub(crate) struct Plan {
     material_range: Option<(u32, u32)>,
 }
 impl Plan {
+    // A valid plan can be readmitted after another camera evicts it.
+    // Retry a failed projection only when other owners limited its work.
+    pub(crate) fn camera_eligible(&self) -> bool {
+        !self.cards.is_empty() || self.limited_projection
+    }
+
     pub(super) fn belongs_to(&self, budget: &Arc<Budget>) -> bool {
         Arc::ptr_eq(&self.reservation.budget, budget)
     }
@@ -133,6 +143,10 @@ impl Plan {
             "clusters":self.cards.len(),"interior_clusters":self.cards.iter().filter(|c|c.near!=0).count()})
     }
 }
+fn eligible(key: RtKey) -> bool {
+    matches!(key, RtKey::Model(_) | RtKey::StaticModel(_) | RtKey::AuthoredDetail(_) | RtKey::Kit(..))
+}
+
 impl Source<'_> {
     fn visit(
         self,
@@ -189,10 +203,7 @@ impl Source<'_> {
         hi: Vec3,
         cell_limit: u64,
     ) -> Option<Box<Plan>> {
-        if !matches!(
-            key,
-            RtKey::Model(_) | RtKey::StaticModel(_) | RtKey::AuthoredDetail(_) | RtKey::Kit(..)
-        ) {
+        if !eligible(key) {
             return None;
         }
         let triangles: usize = geoms.iter().map(|g| g.index_count as usize / 3).sum();
@@ -204,6 +215,7 @@ impl Source<'_> {
             reservation,
             cards: Vec::new(),
             reason: "triangle budget",
+            limited_projection: false,
             triangles,
             dropped: 0,
             material_range: None,
@@ -236,7 +248,10 @@ impl Source<'_> {
             |emit| self.visit(geoms, &mut |p, _| emit(p)),
             &mut work,
         ) {
-            None => plan.reason = "projection budget or invalid extent",
+            None => {
+                plan.reason = "projection budget or invalid extent";
+                plan.limited_projection = plan.reservation.cells < MAX_PROJECTED_CELLS;
+            }
             Some((cards, _)) if cards.is_empty() => plan.reason = NO_CLUSTERS,
             Some((cards, dropped)) => {
                 plan.cards = cards;

@@ -219,6 +219,7 @@ struct Resident {
     /// moves without any TLAS rebuild.
     candidates: Vec<Instance>,
     visibility: residency::History,
+    focus: source::focus::Focus,
     multiview: Option<multiview::Pass>,
     plans: std::collections::BTreeMap<crate::rt_scene::RtKey, Arc<source::Plan>>,
     pages: u32,
@@ -589,6 +590,7 @@ impl SurfaceCache {
         mask: CardMask,
     ) {
         let mut state = self.state.lock().unwrap();
+        state.focus.revoke(key);
         state.visibility.register_mask(key, mask);
         // Different cuts may reuse the same key, offsets and local bounds.
         // A foreign reservation can never supply pages to this generation.
@@ -682,6 +684,7 @@ impl SurfaceCache {
 
     pub(crate) fn invalidate(&self, queue: &wgpu::Queue) {
         let mut state = self.state.lock().unwrap();
+        state.focus.invalidate();
         if state.invalidate() {
             queue.write_buffer(
                 &self.buffer,
@@ -924,7 +927,7 @@ impl SurfaceCache {
              "support":"Spatial two-band filtering on valid card samples. Only retained static pages with unchanged capture and incoming light can average direct estimates. The previous bounce still requires an unchanged whole scene."},
         "mesh_cards":s.meshes,"rigid_dynamic":s.rigid,"supported_candidates":candidates,
         "cards":s.pages,"page_budget":{"capacity":PAGES,"clustered":s.clustered,"outer_fallback":s.pages-s.clustered,"dropped_extra":s.omitted,
-            "registrations":self.budget.describe()},"side_texels":RES,"bytes":self.bytes(),"observed":s.observed,
+            "registrations":self.budget.describe(),"selected_sources":s.focus.describe()},"side_texels":RES,"bytes":self.bytes(),"observed":s.observed,
         "registration_by_class":s.registration(),
         "population":{"submitted":s.submitted,"capacity":MESHES,"over_capacity":candidates-s.meshes,
             "unavailable":s.submitted-candidates,"leaf_instances":s.leaves,"skinned_instances":s.skinned_submitted,

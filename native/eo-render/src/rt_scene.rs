@@ -91,7 +91,7 @@ const STATIC_MODEL_CELL_M: f32 = 8.0;
 /// The near index range of LOD_AUTHORED_DETAIL in cull.wgsl, measured from the bounds.
 const AUTHORED_DETAIL_M: f32 = 120.0;
 /// (`--supermarket`) A traced model chunk's caps: geometries and triangles (quick builds).
-const STATIC_MODEL_MAX_GEOMS: usize = 256;
+pub(crate) const STATIC_MODEL_MAX_GEOMS: usize = 256;
 const STATIC_MODEL_MAX_TRIS: u64 = 180_000;
 /// (`--interior-pbr`) The market's practicals each traced hit reads at most (rt_scene.wgsl).
 pub const MAX_INTERIOR_LIGHTS: usize = 64;
@@ -1189,6 +1189,9 @@ struct Entry {
     min: Vec3,
     max: Vec3,
     triangles: u64,
+    // Revoked on a failed camera admission or vertex edit. A new registration
+    // gets its own attempt even when the key and GPU ranges are reused.
+    card_eligible: bool,
     built: Option<Built>,
 }
 
@@ -3607,6 +3610,7 @@ impl RtScene {
                 cache.register(&self.queue, key, None, CardMask::VertexEdit);
             }
             let Some(e) = st.entries.get_mut(&key) else { continue };
+            e.card_eligible = false;
             let Some(b) = e.built.as_mut() else { continue };
             if !b.moved && let Some(changes) = &mut st.static_changes {
                 changes.record(&st.instances, key, e.min, e.max);
@@ -3627,7 +3631,10 @@ impl RtScene {
         let entries = &st.entries;
         let marked = st.moves.write(first, vertices, |k| entries.get(&k).map(|e| &e.geoms[..]));
         for (key, min, max) in marked {
-            let built = st.entries.get(&key).and_then(|e| e.built.as_ref());
+            let built = st.entries.get_mut(&key).and_then(|e| {
+                e.card_eligible = false;
+                e.built.as_ref()
+            });
             if let Some(owners) = &mut st.history_owners {
                 if let Some(b) = built {
                     owners.release(key, b.table_at, b.table_len);
@@ -3716,7 +3723,10 @@ impl RtScene {
         }
         let triangles = geoms.iter().map(|g| g.index_count as u64 / 3).sum();
         let mut st = self.state.lock().unwrap();
-        if let Some(old) = st.entries.insert(key, Entry { geoms, min, max, triangles, built: None }) {
+        let plan: Option<std::sync::Arc<CardPlan>> = plan.map(Into::into);
+        let card_eligible = !self.regional && self.surface_cache.is_some()
+            && plan.as_ref().is_none_or(|p| p.camera_eligible());
+        if let Some(old) = st.entries.insert(key, Entry { geoms, min, max, triangles, card_eligible, built: None }) {
             Self::retire(&mut st, key, old);
             if let Some(cache) = &self.surface_cache {
                 cache.retire_multiview(key);
@@ -3739,7 +3749,7 @@ impl RtScene {
             let mask = if st.entries[&key].geoms.iter().any(|g| g.kind & UV0_CUTOUT != 0) {
                 CardMask::Masked
             } else { CardMask::Opaque };
-            cache.register(&self.queue, key, plan.map(Into::into), mask);
+            cache.register(&self.queue, key, plan, mask);
         }
     }
 
@@ -4004,6 +4014,16 @@ impl RtScene {
             .and_then(|frame| groves.origin(frame));
         self.update_scene(&mut guard, enc, eye, self.config.build_triangles, false,
             props.and_then(crate::props::PropsGpu::traced_wind), groves);
+        if let Some(cache) = &self.surface_cache {
+            let failed = cache.focus_cards(&self.device, &self.queue, enc, [&self.vertex_buf, &self.index_buf],
+                |key| {
+                    let entry = guard.entries.get(&key)?;
+                    (entry.card_eligible && entry.ready()).then_some(entry.geoms.as_slice())
+                });
+            if let Some(key) = failed && let Some(entry) = guard.entries.get_mut(&key) {
+                entry.card_eligible = false;
+            }
+        }
         guard.grove_origin = stamp;
         if let Some(tracker) = guard.wind_witness.sun.as_mut() {
             tracker.origin = origin;
