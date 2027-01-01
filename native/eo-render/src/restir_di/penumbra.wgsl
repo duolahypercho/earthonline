@@ -380,11 +380,13 @@ fn restir_history_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
             let wx = select(select(0.25, 0.5, dx == 0), select(select(0.0625, 0.25, abs(dx) == 1), 0.375, dx == 0), reach == 2);
             let wy = select(select(0.25, 0.5, dy == 0), select(select(0.0625, 0.25, abs(dy) == 1), 0.375, dy == 0), reach == 2);
             let w = wx * wy * pow(max(dot(g0.xyz, g.xyz), 0.0), 32.0);
-            sum += h.x * w;
+            // Accumulate deviations so a constant share stays exact even
+            // with a truncated footprint and approximate GPU reciprocal.
+            sum += (h.x - here.x) * w;
             weight += w;
         }
     }
-    let share = select(here.x, sum / weight, weight > 1e-6);
+    let share = here.x + select(0.0, sum / weight, weight > 1e-6);
     let free = textureLoad(rdi_rad_in, hp, 0).rgb;
     textureStore(rdi_rad_out, hp, vec4<f32>(free * clamp(share, 0.0, 1.0), 1.0));
 }
