@@ -523,6 +523,8 @@ struct Raster {
     h: usize,
     height: Vec<f32>,
     building: Vec<bool>,
+    /// Indices into the existing scene for walls between two entire raster rows or columns.
+    thin: Vec<u32>,
     /// (bottom, top) of up to two slabs a cell, lowest first; NaN for none. Empty when no deck reaches the raster.
     slabs: Vec<[f32; 4]>,
     /// Nothing but flat ground (no roof, no deck, under half a metre of relief).
@@ -561,7 +563,7 @@ impl Raster {
             (i1 >= i0).then_some((i0 as usize, i1 as usize))
         };
         let mut building = vec![false; w * h];
-        let ids = Scene::query(&scene.prism_cells, &scene.prism_box, b);
+        let mut ids = Scene::query(&scene.prism_cells, &scene.prism_box, b);
         let mut xs: Vec<f64> = vec![];
         for &id in &ids {
             let p = &scene.prisms[id as usize];
@@ -618,7 +620,15 @@ impl Raster {
             }
         }
         let trivial = ids.is_empty() && slabs.is_empty() && hi - lo < 0.5;
-        Self { g0, r, w, h, height, building, slabs, trivial }
+        // Keep the spatial query allocation only for prisms that cannot
+        // cover a lattice centre. Test the global lattice, independent of
+        // where an adjacent block happened to clip the same footprint.
+        ids.retain(|&id| {
+            let bb = scene.prism_box[id as usize];
+            (0..2).any(|axis| (bb[axis] / r).ceil() > (bb[axis + 2] / r).floor())
+        });
+        ids.shrink_to_fit();
+        Self { g0, r, w, h, height, building, thin: ids, slabs, trivial }
     }
 
     #[inline]
@@ -627,6 +637,67 @@ impl Raster {
         let j = lattice(z, self.r) - self.g0[1];
         (i >= 0 && j >= 0 && (i as usize) < self.w && (j as usize) < self.h).then(|| j as usize * self.w + i as usize)
     }
+}
+
+/// Keep the closest complete outlines within one ordinary sector march
+/// of extra edge tests. Reuse the same shortlist across layers and rays.
+fn thin_candidates(
+    scene: &Scene, ids: &[u32], p: [f64; 2], budget: usize, out: &mut Vec<(f64, u32)>,
+) {
+    out.clear();
+    let limit = budget / 3;
+    if limit == 0 {
+        return;
+    }
+    for &id in ids {
+        let n = scene.prisms[id as usize].ring.len();
+        if n < 3 || n > budget {
+            continue;
+        }
+        let [x, z, xx, zz] = scene.prism_box[id as usize];
+        let distance = (x - p[0]).max(p[0] - xx).max(0.).powi(2)
+            + (z - p[1]).max(p[1] - zz).max(0.).powi(2);
+        if distance > REACH_M * REACH_M {
+            continue;
+        }
+        let at = out.partition_point(|v| *v < (distance, id));
+        if at < limit {
+            if out.len() == limit {
+                out.pop();
+            }
+            out.insert(at, (distance, id));
+        }
+    }
+    let mut left = budget;
+    out.retain(|&(_, id)| {
+        let cost = scene.prisms[id as usize].ring.len();
+        if cost > left { return false; }
+        left -= cost;
+        true
+    });
+}
+
+/// Nearest positive crossing with a vertical prism along a unit horizontal ray.
+/// The same crossing gives the horizon and where open ground ends below it.
+fn wall_distance(ring: &[[f64; 2]], p: [f64; 2], d: [f64; 2]) -> Option<f64> {
+    let mut a = *ring.last()?;
+    let mut closest = f64::INFINITY;
+    for &b in ring {
+        let edge = [b[0] - a[0], b[1] - a[1]];
+        let delta = [a[0] - p[0], a[1] - p[1]];
+        let det = d[0] * edge[1] - d[1] * edge[0];
+        if det != 0. {
+            let u = (delta[0] * d[1] - delta[1] * d[0]) / det;
+            if (0.0..=1.0).contains(&u) {
+                let t = (delta[0] * edge[1] - delta[1] * edge[0]) / det;
+                if t > 0. {
+                    closest = closest.min(t);
+                }
+            }
+        }
+        a = b;
+    }
+    (closest <= REACH_M).then_some(closest)
 }
 
 /// Add a slab (bottom, top) to a cell's two: overlapping slabs merge; a
@@ -990,6 +1061,8 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
     // the sunlit share of the ground round every cell (with the ground; the disc's reach past the block).
     let sun = ground.then(|| SunShare::build(&raster, [rx0 - SUN_DISC_MAX_M, rz0 - SUN_DISC_MAX_M, rx0 + span + SUN_DISC_MAX_M, rz0 + span + SUN_DISC_MAX_M]));
     let dist = steps(spec.raster);
+    let mut thin = Vec::new();
+    let mut wall = [f64::INFINITY; MAX_LAYERS];
     let inv: Vec<f64> = dist.iter().map(|d| 1.0 / d).collect();
     let rots: Vec<Vec<Sector>> = (0..4).map(|k| sectors(spec.azimuths, k as f64 * 0.25)).collect();
     let mut vals = vec![OPEN; na * na * lay];
@@ -1042,6 +1115,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
             if !any {
                 continue;
             }
+            thin_candidates(scene, &raster.thin, [x, z], dist.len(), &mut thin);
             // the sectors' turn: a fixed pattern of the cell's global index.
             let gi = (x / cell).floor() as i64;
             let gj = (z / cell).floor() as i64;
@@ -1067,6 +1141,22 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
                         });
                     }
                 }
+                let mut next_wall = f64::INFINITY;
+                if !thin.is_empty() {
+                    wall[..lay].fill(f64::INFINITY);
+                    for &(_, id) in &thin {
+                        let prism = &scene.prisms[id as usize];
+                        let Some(t) = wall_distance(&prism.ring, [x, z], sec.dir) else { continue };
+                        let inv_t = 1. / t;
+                        for k in 0..lay {
+                            if prism.top > y[k] {
+                                slope[k] = slope[k].max((prism.top - y[k]) * inv_t);
+                                wall[k] = wall[k].min(t);
+                                next_wall = next_wall.min(t);
+                            }
+                        }
+                    }
+                }
                 // the lowest layer whose lower hemisphere is still being marched (lay: none).
                 let mut live = lay;
                 if ground {
@@ -1089,6 +1179,18 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
                         }
                     }
                     if live < lay {
+                        if d >= next_wall {
+                            next_wall = f64::INFINITY;
+                            for k in live..lay {
+                                if !down[k].done {
+                                    if wall[k] <= d {
+                                        down[k].step(Below::Wall, y[k], id, &mut gacc[k], sec);
+                                    } else {
+                                        next_wall = next_wall.min(wall[k]);
+                                    }
+                                }
+                            }
+                        }
                         let (bq, sq) = (raster.building[q], if has_slabs { raster.slabs[q] } else { [f32::NAN; 4] });
                         if sq[0].is_nan() {
                             // a column with no deck (the common case): its ground or roof is open.
@@ -1174,6 +1276,9 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
                 if ground {
                     for k in 0..lay {
                         if active[k] {
+                            if !thin.is_empty() && !down[k].done && wall[k].is_finite() {
+                                down[k].step(Below::Wall, y[k], 1. / wall[k], &mut gacc[k], sec);
+                            }
                             down[k].finish(&mut gacc[k], sec);
                         }
                     }
@@ -1531,6 +1636,55 @@ mod tests {
         assert_eq!(f16_bits(1.0), 0x3c00);
         assert_eq!(f16_bits(-2.0), 0xc000);
         assert_eq!(f16_bits(0.5), 0x3800);
+    }
+
+    #[test]
+    fn lumen_software_wall_blocks_sky_and_bounce_until_scene_replacement() {
+        let spec = Spec { cells: 8, heights: vec![1., 40.], ..Spec::volume(4.).with_ground(true) };
+        let make = |x| scene(vec![Prism { ring: rect(x, -138., x + 0.05, 172.), top: 32. }], vec![]);
+        let wall = make(15.25);
+        let grid = Raster::build(&wall, spec.raster, [-32., -32., 32., 32.]);
+        assert!(!grid.building.iter().any(|b| *b), "the sample lattice really misses this wall");
+        assert_eq!(grid.thin, [0]);
+        let blocked = bake(&wall, &spec, 0., 0.);
+        let east = [1., 0., 0.];
+        let west = [-1., 0., 0.];
+        for (x, toward, away) in [(1, east, west), (6, west, east)] {
+            let sky = blocked.at(x, 3, 0);
+            let floor = blocked.ground_at(x, 3, 0);
+            assert!(visibility(sky, toward) < 0.25 && visibility(sky, away) > 0.4, "{sky:?}");
+            assert!(ground_share(floor, toward) < ground_share(floor, away), "{floor:?}");
+            assert!(visibility(blocked.at(x, 3, 1), UP) > 0.99);
+        }
+        let shifted = make(300.25);
+        assert_ne!(wall.occluder_digest(), shifted.occluder_digest());
+        let open = bake(&shifted, &spec, 0., 0.);
+        assert_eq!(open, Block::open(spec.cells, 2, true));
+    }
+
+    #[test]
+    fn lumen_software_wall_rays_respect_gaps_reach_and_the_edge_budget() {
+        let ring = rect(4.25, -3., 4.30, 2.);
+        let east = [1., 0.];
+        assert_eq!(wall_distance(&ring, [0.,0.], east), Some(4.25));
+        assert_eq!(wall_distance(&ring, [0.,3.], east), None);
+        assert_eq!(wall_distance(&ring, [0.,0.], [0.,1.]), None);
+        assert_eq!(wall_distance(&ring, [-REACH_M,0.], east), None);
+        let prisms = (1..=64).rev().map(|i| {
+            let x = f64::from(i) + 0.25;
+            Prism { ring: rect(x, -3., x + 0.05, 2.), top: 3. }
+        }).collect();
+        let city = scene(prisms, vec![]);
+        let ids: Vec<_> = (0..64).collect();
+        let budget = steps(2.).len();
+        let mut hits = vec![];
+        thin_candidates(&city, &ids, [0., 0.], budget, &mut hits);
+        assert_eq!(hits.len(), budget / 4);
+        assert_eq!(hits[0].1, 63, "nearest first");
+        assert!(hits.iter().map(|&(_, id)| city.prisms[id as usize].ring.len()).sum::<usize>() <= budget);
+        let mut back = vec![];
+        thin_candidates(&city, &ids.into_iter().rev().collect::<Vec<_>>(), [0., 0.], budget, &mut back);
+        assert_eq!(hits, back);
     }
 
     #[test]
