@@ -78,6 +78,7 @@ pub(super) struct Vehicles {
     pending: AtomicU32,
     pub(super) registered: u32,
     pub(super) mesh_models: u32,
+    pub(super) openings: grid::Openings,
 }
 
 impl Vehicles {
@@ -101,6 +102,7 @@ impl Vehicles {
             pending: AtomicU32::new(0),
             registered: table.registered,
             mesh_models: table.mesh_models,
+            openings: table.openings,
         })
     }
 
@@ -131,7 +133,8 @@ impl Vehicles {
         r: &super::Res,
         eye: Vec3,
     ) -> Option<f32> {
-        let (actors, _, count) = renderer.agents.get()?.sky_buffers();
+        let agents = renderer.agents.get()?;
+        let (actors, _, count) = agents.sky_buffers();
         if !self.matches(actors)
             || count == 0
             || !renderer.look.options.lighting.rt_gi
@@ -140,9 +143,15 @@ impl Vehicles {
             return None;
         }
         let (start, tag) = window(eye)?;
-        let pass = self
-            .pass
-            .get_or_init(|| Pass::new(&renderer.look.device, actors, &self.bodies, &r.plane));
+        let pass = self.pass.get_or_init(|| {
+            Pass::new(
+                &renderer.look.device,
+                actors,
+                &self.bodies,
+                &r.plane,
+                agents.opening_bones(),
+            )
+        });
         pass.position(q, start, [r.map.min[0] as f32, r.map.min[1] as f32]);
         self.pending.store(count, Ordering::Relaxed);
         Some(tag)
@@ -172,10 +181,27 @@ impl Pass {
         let types = include_str!("agents_types.wgsl");
         let agent = &types[types.find("struct AgAgent {").unwrap()..];
         let agent = &agent[..agent.find("};").unwrap() + 2];
+        use eo_agents::occupants::openings;
+        let draw = include_str!("agents_common.wgsl");
+        let function = |name: &str| {
+            let src = &draw[draw.find(name).unwrap()..];
+            &src[..src.find("\n}").unwrap() + 2]
+        };
         format!(
-            "{agent}\nconst CELL:f32={:.1};\nconst GRID:u32={}u;\n{}",
+            "{agent}\nconst CELL:f32={:.1};\nconst GRID:u32={}u;\n\
+            const GRID_ROWS={}u; const SPLIT={}u; const OPEN_SLOTS={}u; const OPEN_CARS={}u;\n\
+            const OPEN_ROWS={}u; const CLIP_SHIFT={}u; const DRIVER_DOOR={}u;\n{}\n{}\n{}",
             super::bake::PLANE_CELL_M,
             grid::SIDE,
+            grid::ROWS,
+            grid::SPLIT,
+            openings::SLOTS,
+            openings::CARS,
+            openings::ROWS,
+            openings::CLIP_SHIFT,
+            eo_agents::PART_DRIVER_DOOR,
+            function("fn ag_rotate_axis("),
+            function("fn ag_opening_row("),
             include_str!("ambient_vehicles.wgsl")
         )
     }
@@ -184,6 +210,7 @@ impl Pass {
         actors: &wgpu::Buffer,
         bodies: &wgpu::Buffer,
         plane: &wgpu::Texture,
+        bones: &wgpu::Buffer,
     ) -> Self {
         use wgpu::BufferUsages as B;
         let source = Self::source();
@@ -230,6 +257,7 @@ impl Pass {
                 entry(3, mask.as_entire_binding()),
                 entry(4, wgpu::BindingResource::TextureView(&view)),
                 entry(5, wgpu::BindingResource::Sampler(&samp)),
+                entry(6, bones.as_entire_binding()),
             ],
         });
         let output = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -300,6 +328,7 @@ pub(super) struct Status {
     pub(super) compatible: bool,
     pub(super) pending: bool,
     pub(super) mesh_models: u32,
+    pub(super) openings: grid::Openings,
     pub(super) stats: super::AmbientStats,
 }
 
@@ -349,11 +378,13 @@ impl Status {
             "mesh_models":self.mesh_models,
             "box_fallback_models":s.vehicle_models.saturating_sub(self.mesh_models),
             "grid_side":grid::SIDE,"grid_bytes":self.mesh_models as usize * grid::SIDE.pow(3) / 8,
+            "opening_models":self.openings.models,"opening_grids":self.openings.leaves,
+            "opening_bytes":self.openings.bytes(),
             "frames":s.vehicle_frames,"overlay_bytes":s.vehicle_overlay_bytes,"buffer_bytes":s.vehicle_buffer_bytes,
             "volume":{"level":self.level,"attached":self.allocated>0,"allocated_levels":self.allocated,
                 "plane_ready":s.plane_ready,"resident_tiles":s.tiles_resident,
                 "volume_bytes":s.volume_bytes,"plane_bytes":s.plane_bytes},
-            "scope":"Road vehicle opaque mesh grids in the city ambient sky pass. Incomplete bodies use measured boxes. Active means encoded. Agent instances include all input classes. Volume bytes include the overlay."
+            "scope":"Opaque road vehicle grids in city sky visibility. Opening grids follow rigid palette leaves and driver hinges. Unsupported poses keep closed coverage. Incomplete bodies use measured boxes. Active means encoded. Counts describe registered grids, not moved leaves or receiver hits. Volume bytes include the overlay."
         })
     }
 }
@@ -410,6 +441,94 @@ mod tests {
         lib.meshes[0].glass_first = 13;
         lib.meshes[0].glass_count = 6;
         lib
+    }
+
+    fn moving_panels() -> Library {
+        let mut lib = open_body();
+        // Two independent, paper-thin leaves. Glazing still never enters
+        // the sky mask, including the space between the panels.
+        for v in &mut lib.vertices[1..5] {
+            v.tag = eo_agents::tag(0, eo_agents::occupants::openings::PART_FIRST);
+        }
+        for v in &mut lib.vertices[5..] {
+            v.tag = eo_agents::tag(0, eo_agents::PART_DRIVER_DOOR);
+        }
+        lib.models[0].driver_door = [2.5, 1., -1.25, std::f32::consts::FRAC_PI_2];
+        lib.meshes[0].pad = Vec3::Y.to_array().map(f32::to_bits);
+        lib
+    }
+
+    #[test]
+    fn lumen_software_vehicle_openings_preserve_closed_cells_and_only_spend_spare_bytes() {
+        let mut lib = moving_panels();
+        let capacity = 64 + 4 * 512 + 32;
+        let closed = grid::table(&open_body(), capacity).unwrap();
+        let split = grid::table(&lib, capacity).unwrap();
+        assert_eq!(split.openings.models, 1);
+        assert_eq!(split.openings.leaves, 2);
+        assert_eq!(split.openings.bytes(), capacity - 64 - 512);
+        assert_eq!(split.rows.len() * 32, capacity as usize);
+        let header = 2 + grid::ROWS;
+        assert_eq!(&split.rows[2..header], &closed.rows[2..]);
+        assert_eq!(split.rows[header][7], 3);
+        // A binding one byte too small keeps the entire original closed mesh.
+        assert_eq!(grid::table(&lib, capacity - 1).unwrap().rows, closed.rows);
+        // The body without its two leaves is empty. Each leaf has exactly
+        // one occupied layer even though the mesh itself is paper thin.
+        let occupancy = |i: usize| {
+            split.rows[header + 1 + i * grid::ROWS..][..grid::ROWS]
+                .iter()
+                .flatten()
+                .map(|x| x.count_ones())
+                .sum::<u32>()
+        };
+        assert_eq!([occupancy(0), occupancy(1), occupancy(2)], [0, 256, 256]);
+
+        // Malformed standalone motion cannot inject NaNs, arbitrary scale
+        // or unbounded translation into an otherwise valid mesh.
+        for axis in [Vec3::NAN, Vec3::ZERO, Vec3::Y * 2.] {
+            lib.meshes[0].pad = axis.to_array().map(f32::to_bits);
+            assert_eq!(
+                grid::table(&lib, capacity).unwrap().rows[header][..7],
+                [0; 7]
+            );
+        }
+        lib = moving_panels();
+        lib.models[0].driver_door[0] = f32::MAX;
+        assert_eq!(
+            grid::table(&lib, capacity).unwrap().rows[header][..7],
+            [0; 7]
+        );
+        lib.vertices[5].tag = 0;
+        assert_eq!(grid::table(&lib, capacity).unwrap().rows, closed.rows);
+
+        // Never subtract a static wall that shares cells with a moving
+        // leaf. Those cells must survive in both masks.
+        let mut lib = moving_panels();
+        lib.vertices.extend_from_within(5..9);
+        for vertex in &mut lib.vertices[9..] {
+            vertex.tag = 0;
+        }
+        lib.indices.truncate(13);
+        lib.indices.extend([8, 9, 10, 8, 10, 11]);
+        lib.meshes[0].index_count += 6;
+        lib.meshes[0].glass_count = 0;
+        let layered = grid::table(&lib, capacity).unwrap();
+        let first = header + 1;
+        assert_eq!(
+            layered.rows[first..first + grid::ROWS],
+            split.rows[first + grid::ROWS..first + 2 * grid::ROWS]
+        );
+
+        let mut lib = moving_panels();
+        lib.models[1] = lib.models[0];
+        let both = grid::table(&lib, capacity).unwrap();
+        assert_eq!(both.mesh_models, 2);
+        assert_eq!(
+            both.openings.models, 0,
+            "never displace the next vehicle's body"
+        );
+        assert_eq!(both.rows.len(), 2 + 2 * grid::ROWS);
     }
 
     #[test]
@@ -528,7 +647,8 @@ mod tests {
         assert!(!ctx.ray_query);
         let mut renderer = crate::pipeline_threads::defer(|| {
             crate::Renderer::from_parts(&ctx, &[], &[], &[], wgpu::TextureFormat::Rgba8UnormSrgb, 1)
-        }).unwrap();
+        })
+        .unwrap();
         let mut options = renderer.look.options;
         options.lighting.rt_gi = true;
         options.lighting.ambient_volume = 1;
@@ -549,7 +669,8 @@ mod tests {
         crate::pipeline_threads::defer(|| renderer.attach_agents(&ctx, &car(1., 0.3))).unwrap();
         let first = current(&renderer);
         assert_eq!(first.mesh_models, 1);
-        let mut imported = crate::pipeline_threads::defer(|| renderer.agents_set(&ctx, &car(2., 0.4), 0)).unwrap();
+        let mut imported =
+            crate::pipeline_threads::defer(|| renderer.agents_set(&ctx, &car(2., 0.4), 0)).unwrap();
         // Preparing a replacement must not affect the still-displayed model.
         assert_eq!(current(&renderer).bodies, first.bodies);
         first.pending.store(1, Ordering::Relaxed);
@@ -560,7 +681,8 @@ mod tests {
         assert!(renderer.swap_agents(&mut imported));
         assert_eq!(current(&renderer).bodies, first.bodies);
 
-        let mut decoration = crate::pipeline_threads::defer(|| renderer.agents_set(&ctx, &car(1., 0.), 0)).unwrap();
+        let mut decoration =
+            crate::pipeline_threads::defer(|| renderer.agents_set(&ctx, &car(1., 0.), 0)).unwrap();
         assert!(renderer.swap_agents(&mut decoration));
         assert!(renderer.ambient.vehicles.get().is_none());
         assert_eq!(renderer.ambient.stats().vehicle_models, 0);
@@ -618,11 +740,18 @@ mod tests {
             usage: B::STORAGE | B::COPY_DST,
             mapped_at_creation: false,
         });
+        use eo_agents::occupants::openings;
+        let mut poses = vec![[0f32; 4]; openings::ROWS + 2];
+        let bones = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&poses),
+            usage: B::STORAGE | B::COPY_DST,
+        });
         let vehicles = Vehicles::new(d, &actors, &fixture()).unwrap();
         assert_eq!(vehicles.registered, 1);
         vehicles
             .pass
-            .get_or_init(|| Pass::new(d, &actors, &vehicles.bodies, &plane));
+            .get_or_init(|| Pass::new(d, &actors, &vehicles.bodies, &plane, &bones));
         assert_eq!(vehicles.mesh_models, 0);
         assert_eq!(vehicles.bytes(), MASK_BYTES + 16 + 64);
         let ambient = include_str!("ambient.wgsl");
@@ -693,40 +822,50 @@ fn sample_receivers() {
                 },
             ],
         });
-        let sample =
-            |vehicles: &Vehicles, x: f32, yaw: f32, n: u32, model: u32, eye: Vec3| -> [f32; 5] {
-                let pass = vehicles
-                    .pass
-                    .get_or_init(|| Pass::new(d, &actors, &vehicles.bodies, &plane));
-                let a = GpuAgent {
-                    model,
-                    pos: [x, 0., 0.5],
-                    scale: 1.,
-                    rot: glam::Quat::from_rotation_y(yaw).to_array(),
-                    ..Default::default()
-                };
-                q.write_buffer(&actors, 0, bytemuck::cast_slice(&[a, a]));
-                let (origin, tag) = window(eye).unwrap();
-                pass.position(q, origin, [-64.; 2]);
-                let tag = if n == 0 { 8. } else { tag };
-                q.write_buffer(&saved, 0, bytemuck::bytes_of(&tag));
-                let mut enc = d.create_command_encoder(&Default::default());
-                vehicles.pending.store(n, Ordering::Relaxed);
-                assert_eq!(vehicles.encode(&mut enc, &volume), n > 0);
-                assert!(!vehicles.pending());
-                {
-                    let mut compute = enc.begin_compute_pass(&Default::default());
-                    compute.set_pipeline(&reader);
-                    compute.set_bind_group(0, &group, &[]);
-                    compute.dispatch_workgroups(1, 1, 1);
-                }
-                enc.copy_buffer_to_buffer(&saved, 0, &readback, 0, 20);
-                q.submit([enc.finish()]);
-                let out =
-                    bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
-                eprintln!("software vehicle x={x} yaw={yaw} n={n} model={model} sky={out:?}");
-                out
+        let sample_pose = |vehicles: &Vehicles,
+                           x: f32,
+                           yaw: f32,
+                           n: u32,
+                           model: u32,
+                           eye: Vec3,
+                           clip_phase: f32,
+                           clip: u32|
+         -> [f32; 5] {
+            let pass = vehicles
+                .pass
+                .get_or_init(|| Pass::new(d, &actors, &vehicles.bodies, &plane, &bones));
+            let a = GpuAgent {
+                model,
+                pos: [x, 0., 0.5],
+                scale: 1.,
+                rot: glam::Quat::from_rotation_y(yaw).to_array(),
+                clip_phase,
+                clip,
+                ..Default::default()
             };
+            q.write_buffer(&actors, 0, bytemuck::cast_slice(&[a, a]));
+            let (origin, tag) = window(eye).unwrap();
+            pass.position(q, origin, [-64.; 2]);
+            let tag = if n == 0 { 8. } else { tag };
+            q.write_buffer(&saved, 0, bytemuck::bytes_of(&tag));
+            let mut enc = d.create_command_encoder(&Default::default());
+            vehicles.pending.store(n, Ordering::Relaxed);
+            assert_eq!(vehicles.encode(&mut enc, &volume), n > 0);
+            assert!(!vehicles.pending());
+            {
+                let mut compute = enc.begin_compute_pass(&Default::default());
+                compute.set_pipeline(&reader);
+                compute.set_bind_group(0, &group, &[]);
+                compute.dispatch_workgroups(1, 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&saved, 0, &readback, 0, 20);
+            q.submit([enc.finish()]);
+            let out = bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
+            eprintln!("software vehicle x={x} yaw={yaw} n={n} model={model} sky={out:?}");
+            out
+        };
+        let sample =
+            |v: &Vehicles, x, yaw, n, model, eye| sample_pose(v, x, yaw, n, model, eye, 0., 0);
         let run = |x, yaw, n, model, eye| sample(&vehicles, x, yaw, n, model, eye);
         let first = run(0.5, 0., 1, 0, Vec3::ZERO);
         assert_eq!(first, [0., 1., 1., 1., 1.]);
@@ -758,6 +897,50 @@ fn sample_receivers() {
         assert_eq!(sample(&open, 0.5, 0., 2, 0, Vec3::ZERO), through);
         // A model ID must never index the appended surface rows.
         assert_eq!(sample(&open, 0.5, 0., 1, 2, Vec3::ZERO), [1.; 5]);
+
+        let hinged = Vehicles::new(d, &actors, &moving_panels()).unwrap();
+        let pose = |phase, clip| sample_pose(&hinged, 0.5, 0., 1, 0, Vec3::ZERO, phase, clip);
+        assert_eq!(pose(0., 0), through);
+        let swung = pose(1., 0);
+        assert_eq!(swung[3], 1., "the released opening still occludes");
+        assert!(swung[1] < 1., "a ray passed through the moved thin panel");
+        assert_eq!(
+            pose(0., 0),
+            through,
+            "closing must retire the swung occupancy"
+        );
+        assert_eq!(pose(2., 0), through, "invalid phase uses the closed mesh");
+        assert_eq!(hinged.bytes(), MASK_BYTES + 16 + 64 + 4 * 512 + 32);
+
+        // The palette overrides the standalone hinge. The driver panel
+        // stays closed while only the opposite panel translates.
+        let place = 1u32 << openings::CLIP_SHIFT;
+        assert_eq!(pose(1., place), through, "missing opening palette");
+        for m in poses[1..=openings::ROWS].chunks_exact_mut(3) {
+            m.copy_from_slice(&[[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+        }
+        poses[4][3] = 9.;
+        poses.last_mut().unwrap()[2..].copy_from_slice(&[27041., 1.]);
+        q.write_buffer(&bones, 0, bytemuck::cast_slice(&poses));
+        let moved_panel = pose(1., place);
+        assert!(moved_panel[1] < 1.);
+        assert_eq!(
+            moved_panel[3], through[3],
+            "palette has priority over clip_phase"
+        );
+        assert_eq!(
+            pose(1., place * (openings::CARS as u32 + 1)),
+            through,
+            "invalid place"
+        );
+        poses[4][0] = 0.;
+        q.write_buffer(&bones, 0, bytemuck::cast_slice(&poses));
+        assert_eq!(pose(1., place), through, "invalid rigid matrix");
+        poses[4][0] = 1.;
+        poses.last_mut().unwrap()[3] = 2.;
+        q.write_buffer(&bones, 0, bytemuck::cast_slice(&poses));
+        assert_eq!(pose(1., place), through, "palette overruns footer");
+        assert_eq!(pose(1., 0), swung, "releasing palette restores the hinge");
         lib.meshes[0].index_count += 6;
         lib.meshes[0].glass_count = 0;
         let roofed = Vehicles::new(d, &actors, &lib).unwrap();

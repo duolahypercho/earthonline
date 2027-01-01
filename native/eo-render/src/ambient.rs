@@ -623,6 +623,7 @@ impl AmbientGpu {
             compatible: agents.zip(feed).is_some_and(|((actors, _, _), v)| v.matches(actors)),
             pending: feed.is_some_and(|v| v.pending()),
             mesh_models: feed.map_or(0, |v| v.mesh_models),
+            openings: feed.map(|v| v.openings).unwrap_or_default(),
             stats: self.stats(),
         }.json()
     }

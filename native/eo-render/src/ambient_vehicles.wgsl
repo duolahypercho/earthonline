@@ -9,6 +9,8 @@ struct Window { start: vec2f, plane_min: vec2f }
 @group(0) @binding(3) var<storage,read_write> covered: array<atomic<u32>>;
 @group(0) @binding(4) var plane: texture_2d<f32>;
 @group(0) @binding(5) var samp: sampler;
+// Same live opening rows as the colour, shadow and velocity draws.
+@group(0) @binding(6) var<storage,read> ag_bones: array<vec4f>;
 
 fn rotate(q: vec4f, v: vec3f) -> vec3f {
     let t = 2. * cross(q.xyz,v);
@@ -50,11 +52,11 @@ fn mesh_hit(first: u32, origin: vec3f, v: vec3f, half_size: vec3f,
     return false;
 }
 
-fn sectors(origin: vec3f, q: vec4f, half_size: vec3f, first: u32) -> u32 {
+fn sectors(origin: vec3f, inverse_frame: mat3x3f, half_size: vec3f, first: u32) -> u32 {
     var mask = 0u;
     for (var i=0u; i<8u; i++) {
         let a = (f32(i)+.5) * .7853981634;
-        let v = rotate(q,vec3f(cos(a),1.,sin(a)) * .7071067812);
+        let v = inverse_frame * (vec3f(cos(a),1.,sin(a)) * .7071067812);
         let parallel = abs(v) < vec3f(1e-6);
         if (any(parallel & (abs(origin)>half_size))) { continue; }
         let inverse = 1. / select(v,vec3f(1.),parallel);
@@ -71,21 +73,14 @@ fn sectors(origin: vec3f, q: vec4f, half_size: vec3f, first: u32) -> u32 {
     return mask;
 }
 
-@compute @workgroup_size(64)
-fn trace(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
-    let a = actors[group.x];
-    if (a.model >= bodies[0].a.w || !(a.scale > 0.)) { return; }
-    let body = bodies[a.model];
-    let extent = bitcast<vec3f>(body.b.xyz) * a.scale;
-    if (any(extent <= vec3f(0.))) { return; }
-    let center = a.pos + rotate(a.rot,bitcast<vec3f>(body.a.xyz) * a.scale);
+fn trace_grid(a: AgAgent, lane: u32, first: u32, body_center: vec3f, extent: vec3f, inverse_frame: mat3x3f) {
+    let center = a.pos + rotate(a.rot,body_center * a.scale);
     let span = length(extent) + REACH;
     let local = center.xz - win.start;
     if (any(local < vec2f(-span)) || any(local > vec2f(64.+span))) { return; }
     let lo = vec2u(clamp(floor(local-vec2f(span)),vec2f(0.),vec2f(64.)));
     let hi = vec2u(clamp(ceil(local+vec2f(span)),vec2f(0.),vec2f(64.)));
     let size = hi-lo;
-    let inverse = vec4f(-a.rot.xyz,a.rot.w);
     let dim = vec2f(textureDimensions(plane));
     for (var j=lane; j<size.x*size.y; j+=64u) {
         let cell = lo+vec2u(j%size.x,j/size.x);
@@ -98,10 +93,90 @@ fn trace(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) l
         for (var y=0u; y<4u; y++) {
             let p = vec3f(xz.x,ground+f32(y)+.5,xz.y);
             if (distance(p,center)>span) { continue; }
-            let relative = rotate(inverse,p-center);
-            mask |= sectors(relative,inverse,extent,body.b.w) << (8u*y);
+            let relative = inverse_frame * (p-center);
+            mask |= sectors(relative,inverse_frame,extent,first) << (8u*y);
         }
         if (mask != 0u) { atomicOr(&covered[cell.y*64u+cell.x],mask); }
+    }
+}
+
+// Validate the header before the shared draw function can perform row
+// arithmetic. No opening may read a neighbouring palette or its footer.
+fn palette_start(clip: u32) -> u32 {
+    let place = clip >> CLIP_SHIFT;
+    let end = arrayLength(&ag_bones) - 1u;
+    if (place == 0u || place > OPEN_CARS || end <= OPEN_ROWS) { return 0u; }
+    let first = ag_bones[end].w;
+    if (!(first >= 1. && first <= f32(end - OPEN_ROWS) && floor(first) == first)) { return 0u; }
+    if (u32(first) > end - OPEN_ROWS) { return 0u; }
+    let row = ag_opening_row(DRIVER_DOOR, clip);
+    if (row > end - 3u*OPEN_SLOTS) { return 0u; }
+    return row;
+}
+
+const X = vec3f(1.,0.,0.);
+const Y = vec3f(0.,1.,0.);
+const Z = vec3f(0.,0.,1.);
+
+fn rigid(basis: mat3x3f) -> bool {
+    let lengths = vec3f(dot(basis[0],basis[0]),dot(basis[1],basis[1]),dot(basis[2],basis[2]));
+    let error = cross(basis[0],basis[1])-basis[2];
+    return all(abs(lengths - vec3f(1.)) < vec3f(.001)) && dot(error,error) < 1e-6
+        && abs(dot(basis[0],basis[1])) < .001;
+}
+
+@compute @workgroup_size(64)
+fn trace(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
+    let a = actors[group.x];
+    if (a.model >= bodies[0].a.w || !(a.scale > 0.)) { return; }
+    let body = bodies[a.model];
+    let extent = bitcast<vec3f>(body.b.xyz) * a.scale;
+    if (any(extent <= vec3f(0.))) { return; }
+    let center = bitcast<vec3f>(body.a.xyz);
+    let inverse = vec4f(-a.rot.xyz,a.rot.w);
+    let frame = mat3x3f(rotate(inverse,X),rotate(inverse,Y),rotate(inverse,Z));
+    let first = body.b.w & ~SPLIT;
+    if ((body.b.w & SPLIT) == 0u) {
+        trace_grid(a,lane,first,center,extent,frame);
+        return;
+    }
+    let start = palette_start(a.clip);
+    let opening = bodies[first + GRID_ROWS];
+    let hinge = (a.clip >> CLIP_SHIFT) == 0u && (opening.b.w & 1u) != 0u
+        && a.clip_phase > 0. && a.clip_phase <= 1. && bitcast<f32>(opening.a.w) != 0.;
+    if (start == 0u && !hinge) {
+        trace_grid(a,lane,first,center,extent,frame);
+        return;
+    }
+
+    // The closed mask is replaced, never added to an open pose. Each
+    // component unions its sectors in the same receiver bitset.
+    var at = first + GRID_ROWS + 1u;
+    trace_grid(a,lane,at,center,extent,frame);
+    for (var slot = 0u; slot < OPEN_SLOTS; slot++) {
+        if ((opening.b.w & (1u << slot)) == 0u) { continue; }
+        at += GRID_ROWS;
+        var local_center = center;
+        var inverse_part = mat3x3f(X,Y,Z);
+        if (start != 0u) {
+            let row = start + 3u * slot;
+            let pose = mat3x4f(ag_bones[row],ag_bones[row+1u],ag_bones[row+2u]);
+            let basis = mat3x3f(pose[0].xyz,pose[1].xyz,pose[2].xyz);
+            let moved = vec4f(center,1.) * pose;
+            if (rigid(basis) && all(abs(moved) < vec3f(3.4e38))) {
+                local_center = moved;
+                inverse_part = basis;
+            }
+        } else if (slot == 0u && hinge) {
+            let pivot = bitcast<vec3f>(opening.a.xyz);
+            let axis = bitcast<vec3f>(opening.b.xyz);
+            let angle = a.clip_phase * bitcast<f32>(opening.a.w);
+            let c = cos(angle);
+            let s = sin(angle);
+            local_center = pivot + ag_rotate_axis(center - pivot,axis,c,s);
+            inverse_part = mat3x3f(ag_rotate_axis(X,axis,c,-s),ag_rotate_axis(Y,axis,c,-s),ag_rotate_axis(Z,axis,c,-s));
+        }
+        trace_grid(a,lane,at,local_center,extent,inverse_part * frame);
     }
 }
 
