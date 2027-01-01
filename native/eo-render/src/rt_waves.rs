@@ -62,14 +62,21 @@ pub(crate) fn with_test_waves<R>(body: impl FnOnce() -> R) -> R {
 }
 
 /// The first `N` words of a list of rays, read back without waiting for the GPU.
-pub(crate) struct Counts<const N: usize> {
+pub(crate) struct Counts<const N: usize, Tag = ()> {
     buffer: wgpu::Buffer,
     pending: Arc<AtomicBool>,
-    seen: Arc<Mutex<Option<[u32; N]>>>,
+    seen: Arc<Mutex<Option<(Tag, [u32; N])>>>,
     reads: AtomicU64,
 }
 
 impl<const N: usize> Counts<N> {
+    /// The words of a recent frame. `log` gets them now and then.
+    pub(crate) fn read(&self, enc: &mut wgpu::CommandEncoder, list: &wgpu::Buffer, log: impl FnOnce([u32; N])) -> Option<[u32; N]> {
+        self.read_tagged(enc, list, (), log).map(|(_, words)| words)
+    }
+}
+
+impl<const N: usize, Tag: Copy + Send + 'static> Counts<N, Tag> {
     pub(crate) fn new(d: &wgpu::Device) -> Self {
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ray counts"), size: 4 * N as u64, mapped_at_creation: false,
@@ -78,8 +85,10 @@ impl<const N: usize> Counts<N> {
         Self { buffer, pending: Default::default(), seen: Default::default(), reads: Default::default() }
     }
 
-    /// The words of a recent frame. `log` gets them now and then.
-    pub(crate) fn read(&self, enc: &mut wgpu::CommandEncoder, list: &wgpu::Buffer, log: impl FnOnce([u32; N])) -> Option<[u32; N]> {
+    /// Store the producer's tag alongside the completed copy. Calls while a
+    /// copy is pending must never relabel the last result or the one in flight.
+    pub(crate) fn read_tagged(&self, enc: &mut wgpu::CommandEncoder, list: &wgpu::Buffer, tag: Tag,
+        log: impl FnOnce([u32; N])) -> Option<(Tag, [u32; N])> {
         let last = *self.seen.lock().unwrap();
         if self.pending.swap(true, Ordering::AcqRel) { return last; }
         enc.copy_buffer_to_buffer(list, 0, &self.buffer, 0, self.buffer.size());
@@ -88,13 +97,13 @@ impl<const N: usize> Counts<N> {
             if result.is_ok() {
                 if let Ok(bytes) = buffer.slice(..).get_mapped_range() {
                     let word = |i: usize| u32::from_le_bytes(std::array::from_fn(|b| bytes[4 * i + b]));
-                    *seen.lock().unwrap() = Some(std::array::from_fn(word));
+                    *seen.lock().unwrap() = Some((tag, std::array::from_fn(word)));
                 }
                 buffer.unmap();
             }
             pending.store(false, Ordering::Release);
         });
-        if let (1, Some(words)) = (self.reads.fetch_add(1, Ordering::Relaxed) % 128, last) { log(words); }
+        if let (1, Some((_, words))) = (self.reads.fetch_add(1, Ordering::Relaxed) % 128, last) { log(words); }
         last
     }
 }

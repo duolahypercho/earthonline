@@ -447,6 +447,51 @@ fn lumen_world_cache_cold_warm_and_cut_gpu() {
 }
 
 #[test]
+fn lumen_world_cache_rejects_completed_and_pending_copies_on_a_cut_gpu() {
+    play(false, 0., |p| {
+        let gi = p.gather(Some(TestMode::Cells));
+        let cells = gi.hit_cells().unwrap();
+        let view = p.view(&gi, &inputs(Surface::Axes, SIZE, 1, p.vp), 1);
+        // Hold both sets of targets across cuts, as normal play does.
+        let sets = Sets::new(&view, &gi);
+        let first = sets.run(&view, p.cache.sample_bind_group(), 1);
+        assert!(first.lit.iter().all(Option::is_some));
+        assert!(cells.reads().iter().flatten().any(|r| r[1] > 0));
+        let waves = Sets::waves(&gi);
+        let list = gi.fallback_list.as_ref().unwrap();
+        let expect_no_reads = |enc: &mut wgpu::CommandEncoder| {
+            assert_eq!(waves.observe(enc, &sets.probes), None);
+            assert_eq!(list.observe_hits(enc, &sets.listed), None);
+            assert_eq!(cells.reads(), [None, None]);
+        };
+        let cut = |enc: &mut wgpu::CommandEncoder| {
+            cells.begin(enc, 1);
+            waves.reset(enc, &sets.probes);
+            list.reset(enc, &sets.listed);
+            expect_no_reads(enc);
+        };
+        // Complete the last read. Then encode two cuts before submitting
+        // so the second one races a copy whose callback cannot yet run.
+        let _ = read_texture(&p.ctx, &view.probes.atlas);
+        let mut enc = p.ctx.device.create_command_encoder(&Default::default());
+        cut(&mut enc);
+        cut(&mut enc);
+        p.ctx.queue.submit([enc.finish()]);
+        let _ = read_texture(&p.ctx, &view.probes.atlas);
+        // The empty counts copied at the first cut are still from the
+        // wrong scene. Returning Some([0, 0]) would relabel that copy.
+        let mut enc = p.ctx.device.create_command_encoder(&Default::default());
+        expect_no_reads(&mut enc);
+        p.ctx.queue.submit([enc.finish()]);
+        let _ = read_texture(&p.ctx, &view.probes.atlas);
+        let again = sets.run(&view, p.cache.sample_bind_group(), 1);
+        assert_eq!(again.lit, first.lit);
+        assert_eq!(again.atlas, first.atlas);
+        assert!(cells.reads().iter().flatten().any(|r| r[1] > 0));
+    });
+}
+
+#[test]
 fn lumen_world_cache_rejects_an_edited_static_owner_gpu() {
     play(false, 0., |p| {
         use wgpu::BufferUsages as U;
