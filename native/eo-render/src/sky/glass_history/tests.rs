@@ -83,13 +83,21 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
     assert!(d.features().contains(wgpu::Features::TEXTURE_ATOMIC));
     let write = format!(
         "@group(0) @binding(0) var {WRITE_TYPE};
-        @compute @workgroup_size(8,2) fn fill(@builtin(global_invocation_id) id:vec3u) {{
-            let x = id.x / 2u;
-            if (x == 0u || id.x == 3u) {{ return; }}
-            let b_px = vec2i(i32(x),i32(id.y));
-            let b_vd = 2. + f32(id.y);
-            let b_img = select(1.125, 14.5, ((id.x & 1u) == 1u) != (x == 3u));
+        struct Pane {{
+            @builtin(position) pos: vec4f,
+            @location(0) @interpolate(flat) rear: u32,
+        }}
+        @vertex fn vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) pane: u32) -> Pane {{
+            let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+            return Pane(vec4f(uv * 2. - 1., 0., 1.), pane);
+        }}
+        @fragment fn fill(pane: Pane) -> @location(0) vec4f {{
+            let b_px = vec2i(floor(pane.pos.xy));
+            if (b_px.x == 0 || (b_px.x == 1 && pane.rear == 1u)) {{ discard; }}
+            let b_vd = 2. + f32(b_px.y);
+            let b_img = select(1.125, 14.5, (pane.rear == 1u) != (b_px.x == 3));
             {WRITE}
+            return vec4f(1.);
         }}"
     );
     let read = format!(
@@ -124,7 +132,50 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             cache: None,
         })
     };
-    let store = pipe(write);
+    // Match the real blend pass: two independently rasterized interfaces
+    // write the image, then the resolve reads it in the same submission.
+    let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("overlapping glass faces"),
+        source: wgpu::ShaderSource::Wgsl(write.into()),
+    });
+    let format = TextureFormat::Rgba8Unorm;
+    let colour = d
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 2,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let store = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fill"),
+            compilation_options: Default::default(),
+            targets: &[Some(format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
     let load = pipe(read);
     let tex = counted_target(d, (4, 2));
     assert_eq!(
@@ -141,10 +192,10 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
     };
     use wgpu::BufferUsages as B;
     let out = buffer(B::STORAGE | B::COPY_SRC);
-    let groups = |pipeline: &wgpu::ComputePipeline, reader: bool| {
+    let groups = |layout: &wgpu::BindGroupLayout, reader: bool| {
         d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &pipeline.get_bind_group_layout(0),
+            layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -157,8 +208,8 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             ][..1 + usize::from(reader)],
         })
     };
-    let writer = groups(&store, false);
-    let reader = groups(&load, true);
+    let writer = groups(&store.get_bind_group_layout(0), false);
+    let reader = groups(&load.get_bind_group_layout(0), true);
     let mut values = [0f32; 16];
     let mut counts = [0f32; 16];
     for frame in 0..2 {
@@ -178,13 +229,27 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             })],
             ..Default::default()
         }));
-        for (p, bg) in [(&store, &writer), (&load, &reader)]
-            .into_iter()
-            .skip(frame)
+        if frame == 0 {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &colour,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&store);
+            pass.set_bind_group(0, &writer, &[]);
+            pass.draw(0..3, 0..2);
+        }
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_pipeline(p);
-            pass.set_bind_group(0, bg, &[]);
+            pass.set_pipeline(&load);
+            pass.set_bind_group(0, &reader, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
         enc.copy_buffer_to_buffer(&out, 0, &cpu, 0, cpu.size());
