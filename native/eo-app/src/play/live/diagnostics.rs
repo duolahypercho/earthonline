@@ -55,13 +55,32 @@ fn features(v: &Value) -> Vec<PhotoRow> {
             &local["fallback_reason"],
         ),
     ];
+    let atlas = &passes["local_shadow_receivers"];
+    if atlas.is_object() {
+        let mut row = state("Lamp shadows", &atlas["active"], &atlas["fallback_reason"]);
+        if atlas["active"] == true {
+            row = row.note(&format!(
+                "{} · {} lamp slots · {} changed caster bounds",
+                atlas["owner"]
+                    .as_str()
+                    .unwrap_or("Unknown owner")
+                    .replace('_', " "),
+                atlas["lamp_capacity"],
+                atlas["parked_changed_bounds"]
+            ));
+        }
+        out.push(row);
+    }
     let reads = &n["runtime"]["fine_reads"];
     if reads.is_object() {
-        out.push(state(
-            "Fine-page streaming",
-            &reads["active"],
-            &reads["fallback"],
-        ));
+        let mut row = state("Fine-page streaming", &reads["active"], &reads["fallback"]);
+        if reads["active"] == true && reads["fallback"].is_null() {
+            row = row.note(&format!(
+                "{} queued · {} misses · {} retries · {} recovered",
+                reads["depth"], reads["misses"], reads["retries"], reads["recovered"]
+            ));
+        }
+        out.push(row);
     }
     if let Some(msg) = v["agents"]["fallback_reason"].as_str() {
         out.push(PhotoRow::new("Agents", "Fallback".into(), None).note(msg));
@@ -208,6 +227,21 @@ impl Diagnostics {
     pub(super) fn features(&self) -> Vec<PhotoRow> {
         self.fields.clone()
     }
+}
+
+#[test]
+fn engine_dock_distinguishes_lamp_atlas_fallback_from_active_direct_lighting() {
+    let rows = features(&json!({"gpu_passes":{
+        "local_shadow_receivers":{"active":false, "fallback_reason":"atlas_disabled"},
+        "restir_receivers":{"active":true}
+    }}));
+    assert!(rows.iter().any(|r| r.label == "Lamp shadows"
+        && r.value == "Off"
+        && r.note.as_deref() == Some("atlas disabled")));
+    assert!(
+        rows.iter()
+            .any(|r| r.label == "MegaLights DI" && r.value == "Active")
+    );
 }
 
 #[test]
