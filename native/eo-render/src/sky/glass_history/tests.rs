@@ -11,6 +11,19 @@ fn features() -> ShaderFeatures {
 }
 
 #[test]
+fn lumen_glass_history_packed_rows_fit_or_disable_transparent_history() {
+    let fit = counted_extent((4096, 2048), 4096);
+    assert_eq!(
+        (fit.width, fit.height, fit.depth_or_array_layers),
+        (4096, 4096, 1)
+    );
+    for size in [(4097, 1), (1, 2049), (1, u32::MAX), (0, 1), (1, 0)] {
+        let disabled = counted_extent(size, 4096);
+        assert_eq!((disabled.width, disabled.height / 2), (1, 0));
+    }
+}
+
+#[test]
 fn lumen_glass_history_uses_current_opaque_or_counted_route() {
     let f = features();
     rt_reflect::with_lumen_reflections(false, || {
@@ -73,8 +86,8 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
         @compute @workgroup_size(8) fn fill(@builtin(global_invocation_id) id:vec3u) {{
             let x = id.x / 2u;
             if (x == 0u || id.x == 3u) {{ return; }}
-            let b_px = vec2i(i32(x),0);
-            let b_vd = 2.;
+            let b_px = vec2i(i32(x),i32(id.y));
+            let b_vd = 2. + f32(id.y);
             let b_img = select(1.125, 14.5, ((id.x & 1u) == 1u) != (x == 3u));
             {WRITE}
         }}"
@@ -88,7 +101,7 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             return vec2f(dist);
         }}
         @compute @workgroup_size(4) fn read_back(@builtin(global_invocation_id) id:vec3u) {{
-            out[id.x] = sample_distance(vec2i(i32(id.x),0)).x;
+            out[id.y * 4u + id.x] = sample_distance(vec2i(id.xy)).x;
         }}"
     );
     let pipe = |source: String| {
@@ -107,11 +120,12 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
     };
     let store = pipe(write);
     let load = pipe(read);
-    let tex = counted_target(d, (4, 1));
+    let tex = counted_target(d, (4, 2));
+    assert_eq!(tex.texture().size(), counted_extent((4, 2), 4));
     let buffer = |usage| {
         d.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 32,
+            size: 64,
             usage,
             mapped_at_creation: false,
         })
@@ -137,21 +151,18 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
     };
     let writer = groups(&store, false);
     let reader = groups(&load, true);
-    let layers = [0, 1].map(|i| layer(&tex, i));
     let mut enc = d.create_command_encoder(&Default::default());
     for frame in 0..2 {
         drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &layers.each_ref().map(|view| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })
-            }),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &tex,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
             ..Default::default()
         }));
         for (p, bg) in [(&store, &writer), (&load, &reader)]
@@ -161,13 +172,15 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(p);
             pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
+            pass.dispatch_workgroups(1, 2, 1);
         }
-        enc.copy_buffer_to_buffer(&out, 0, &cpu, (frame as u64) * 16, 16);
+        enc.copy_buffer_to_buffer(&out, 0, &cpu, (frame as u64) * 32, 32);
     }
     ctx.queue.submit([enc.finish()]);
     let data = crate::read_mapped(&ctx, &cpu).unwrap();
-    let values = bytemuck::pod_read_unaligned::<[f32; 8]>(&data);
-    assert_eq!(values, [0., 3.125, -1., -1., 0., 0., 0., 0.]);
+    let values = bytemuck::pod_read_unaligned::<[f32; 16]>(&data);
+    assert_eq!(&values[..4], &[0., 3.125, -1., -1.]);
+    assert_eq!(&values[4..8], &[0., 4.125, -1., -1.]);
+    assert_eq!(&values[8..], &[0.; 8]);
     eprintln!("pane history no pane, exact single, both orders, cleared frame {values:?}");
 }

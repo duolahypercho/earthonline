@@ -1566,7 +1566,6 @@ struct GlassHit {
     size: (u32, u32),
     depth: wgpu::Texture,
     view: wgpu::TextureView,
-    layers: Option<[wgpu::TextureView; 2]>,
     front: Option<wgpu::TextureView>,
     bg: wgpu::BindGroup,
 }
@@ -4367,9 +4366,8 @@ impl Renderer {
                 })
                 .create_view(&Default::default())
             };
-            let layers = counted.then(|| [0, 1].map(|i| sky::glass_history::layer(&view, i)));
             let front = observe_front.then(|| rt_scene::lumen_evidence::front::target(&self.look.device,
-                wgpu::Extent3d { depth_or_array_layers: 1, ..view.texture().size() }));
+                wgpu::Extent3d { width: size.0.max(1), height: size.1.max(1), depth_or_array_layers: 1 }));
             let bg = self.look.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("glass-hit-bg"),
                 layout: bgl,
@@ -4379,22 +4377,29 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(front.as_ref().unwrap_or(&view)) },
                 ][..2 + usize::from(observe_front)],
             });
-            *slot = Some(GlassHit { size, depth: depth.texture().clone(), view, layers, front, bg });
+            *slot = Some(GlassHit { size, depth: depth.texture().clone(), view, front, bg });
         }
         let g = slot.as_ref().unwrap().clone();
         let clear = |view| wgpu::RenderPassColorAttachment {
             view, depth_slice: None, resolve_target: None,
             ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
         };
+        // Packed history covers two full images. The front receiver stays
+        // scene-sized, so it cannot share the packed target's render pass.
+        let separate = self.look.sky.glass_history.counted() && observe_front;
         enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("glass-hit clear"),
-            color_attachments: &[
-                Some(clear(g.layers.as_ref().map_or(&g.view, |a| &a[0]))),
-                g.front.as_ref().or_else(|| g.layers.as_ref().map(|a| &a[1])).map(clear),
-                g.layers.as_ref().map(|a| clear(&a[1])),
-            ][..1 + usize::from(observe_front) + usize::from(g.layers.is_some())],
+            color_attachments: &[Some(clear(&g.view)), g.front.as_ref().map(clear)]
+                [..1 + usize::from(observe_front && !separate)],
             ..Default::default()
         });
+        if separate && let Some(front) = &g.front {
+            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("glass front clear"),
+                color_attachments: &[Some(clear(front))],
+                ..Default::default()
+            });
+        }
         g
     }
 

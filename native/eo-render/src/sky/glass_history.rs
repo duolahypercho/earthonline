@@ -47,11 +47,7 @@ impl Mode {
             } else {
                 crate::GLASS_HIT_FORMAT
             },
-            view_dimension: if self.counted() {
-                TextureViewDimension::D2Array
-            } else {
-                TextureViewDimension::D2
-            },
+            view_dimension: TextureViewDimension::D2,
         }
     }
 
@@ -61,7 +57,7 @@ impl Mode {
         }
         wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Uint,
-            view_dimension: TextureViewDimension::D2Array,
+            view_dimension: TextureViewDimension::D2,
             multisampled: false,
         }
     }
@@ -101,23 +97,43 @@ impl Mode {
 // The image atomic API has no return value. Keep the number of writers
 // independent of the exact positive f32 distance. No writer resets either
 // word. Resolve runs after the entire glass draw, including material bins.
-const WRITE_TYPE: &str = "lk_glass_hit: texture_storage_2d_array<r32uint, atomic>";
-const WRITE: &str = "textureAtomicMax(lk_glass_hit, b_px, 0, bitcast<u32>(b_vd + b_img));
-            textureAtomicAdd(lk_glass_hit, b_px, 1, 1u);";
-const READ_TYPE: &str = "rs_glass_hit: texture_2d_array<u32>";
-const SAMPLE: &str = "let writers = textureLoad(rs_glass_hit, p, 1, 0).r;
-        if (writers > 1u) { return vec2f(-1.); }
-        if (writers == 1u) { dist = bitcast<f32>(textureLoad(rs_glass_hit, p, 0, 0).r); }";
+// Pack the writer counts below the distances. Metal image atomics on
+// arrays lose the slice argument in Naga. Both passes use the allocation
+// height for the offset, even when the active viewport is smaller.
+const WRITE_TYPE: &str = "lk_glass_hit: texture_storage_2d<r32uint, atomic>";
+const WRITE: &str = "let hit_rows = i32(textureDimensions(lk_glass_hit).y / 2u);
+            if (b_px.y < hit_rows) {
+                textureAtomicMax(lk_glass_hit, b_px, bitcast<u32>(b_vd + b_img));
+                textureAtomicAdd(lk_glass_hit, b_px + vec2i(0, hit_rows), 1u);
+            }";
+const READ_TYPE: &str = "rs_glass_hit: texture_2d<u32>";
+const SAMPLE: &str = "let hit_rows = i32(textureDimensions(rs_glass_hit).y / 2u);
+        if (p.y < hit_rows) {
+            let writers = textureLoad(rs_glass_hit, p + vec2i(0, hit_rows), 0).r;
+            if (writers > 1u) { return vec2f(-1.); }
+            if (writers == 1u) { dist = bitcast<f32>(textureLoad(rs_glass_hit, p, 0).r); }
+        }";
+
+fn counted_extent(size: (u32, u32), limit: u32) -> wgpu::Extent3d {
+    // A single row keeps the bind group valid on oversized frames.
+    // Both shaders see zero usable rows and keep the opaque fallback.
+    let (width, height) = if size.0 > 0 && size.1 > 0 && size.0 <= limit && size.1 <= limit / 2 {
+        (size.0, size.1 * 2)
+    } else {
+        (1, 1)
+    };
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    }
+}
 
 pub(crate) fn counted_target(device: &wgpu::Device, size: (u32, u32)) -> TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("transparent glass image and coverage"),
-            size: wgpu::Extent3d {
-                width: size.0.max(1),
-                height: size.1.max(1),
-                depth_or_array_layers: 2,
-            },
+            size: counted_extent(size, device.limits().max_texture_dimension_2d),
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -131,27 +147,22 @@ pub(crate) fn counted_target(device: &wgpu::Device, size: (u32, u32)) -> Texture
         .create_view(&Default::default())
 }
 
-pub(crate) fn layer(view: &TextureView, index: u32) -> TextureView {
-    view.texture().create_view(&wgpu::TextureViewDescriptor {
-        base_array_layer: index,
-        array_layer_count: Some(1),
-        dimension: Some(TextureViewDimension::D2),
-        ..Default::default()
-    })
-}
-
 impl crate::Renderer {
     pub fn glass_history_status(&self) -> serde_json::Value {
         let mode = self.look.sky.glass_history;
         let enabled = self.glass_hit_bgl.is_some();
         let hit = self.glass_hit.lock().unwrap();
-        let active = enabled && hit.is_some() && mode.counted();
+        let active = enabled
+            && mode.counted()
+            && hit.as_ref().is_some_and(|g| g.view.texture().height() > 1);
         let fallback = if active {
             None
         } else if !enabled || mode == Mode::Legacy {
             Some("lumen_glass_reprojection_unavailable")
         } else if mode == Mode::Unavailable {
             Some("texture_atomics_unavailable")
+        } else if hit.is_some() {
+            Some("glass_history_extent_unavailable")
         } else {
             Some("no_current_inline_glass_view")
         };
