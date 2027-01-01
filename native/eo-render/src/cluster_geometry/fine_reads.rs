@@ -29,7 +29,13 @@ struct Page {
 }
 
 impl Page {
-    fn read(&self, file: &mut File, index: &Index) -> Option<Vec<u32>> {
+    fn read(
+        &self,
+        file: &mut File,
+        index: &Index,
+        physical: bool,
+        read_bytes: &mut u64,
+    ) -> Option<Vec<u32>> {
         let mut result = Vec::new();
         let mut current = MISSING;
         let mut decoded = Vec::new();
@@ -42,9 +48,12 @@ impl Page {
                 file.seek(SeekFrom::Start(span.start as u64)).ok()?;
                 let mut bytes = vec![0; span.len()];
                 file.read_exact(&mut bytes).ok()?;
+                *read_bytes += bytes.len() as u64;
                 let mut frame = bytes.as_slice();
                 decoded = disk_pages::read(&mut frame, PAGE_INDICES)?;
-                if !frame.is_empty() {
+                // Stream directories describe one whole physical frame.
+                // Legacy recipes intentionally select a subrange instead.
+                if !frame.is_empty() || (physical && decoded.len() != usize::from(part.words)) {
                     return None;
                 }
                 current = part.page;
@@ -126,6 +135,13 @@ fn recipes(original: &[Cluster], packed: &[Cluster], pages: &[Vec<u32>]) -> Opti
 pub struct ReadStats {
     pub active: bool,
     pub directory_bytes: u64,
+    pub stored_root_bytes: u64,
+    pub strip_roots: bool,
+    pub stored_page_bytes: u64,
+    pub strip_pages: usize,
+    pub raw_pages: usize,
+    pub frame_bytes_read: u64,
+    pub verified_bytes: u64,
     pub queue_limit: usize,
     pub retries: u64,
     pub recovered: u64,
@@ -144,7 +160,7 @@ pub struct ReadStats {
 }
 
 type Job = (u64, u32);
-type Reply = (Job, Option<Vec<u32>>, u64);
+type Reply = (Job, Option<Vec<u32>>, u64, u64);
 
 #[derive(Debug)]
 pub(crate) struct Reader {
@@ -187,7 +203,19 @@ impl Reader {
         file: File,
         frames: &[(u16, [u8; 32])],
         directory_bytes: u64,
+        stored_root_bytes: u64,
+        strip_roots: bool,
     ) -> Option<Self> {
+        if index.ranges.len() != frames.len() {
+            return None;
+        }
+        let stored_page_bytes = index.ranges.iter().map(|span| span.len() as u64).sum();
+        let strip_pages = index
+            .ranges
+            .iter()
+            .zip(frames)
+            .filter(|(span, (words, _))| span.len() < 10 + usize::from(*words) * 4)
+            .count();
         let plan = frames
             .iter()
             .enumerate()
@@ -201,13 +229,19 @@ impl Reader {
                 digest,
             })
             .collect();
-        Self::spawn(
+        let mut reader = Self::spawn(
             index,
             file,
             plan,
             frames.len().min(crate::cluster_draw::arena::SLOTS),
             directory_bytes,
-        )
+        )?;
+        reader.stats.stored_root_bytes = stored_root_bytes;
+        reader.stats.strip_roots = strip_roots;
+        reader.stats.stored_page_bytes = stored_page_bytes;
+        reader.stats.strip_pages = strip_pages;
+        reader.stats.raw_pages = frames.len() - strip_pages;
+        Some(reader)
     }
 
     pub(crate) fn configure(&mut self, slots: usize, budget: usize) -> ReadStats {
@@ -239,12 +273,16 @@ impl Reader {
                 while let Ok(job) = input.recv() {
                     let start = Instant::now();
                     let page = &plan[job.1 as usize];
-                    let words = page.read(&mut file, &index).or_else(|| {
-                        // A repair can replace the file atomically. Keep this
-                        // draw's immutable ranges and digest across the reopen.
-                        file = File::open(index.path.as_ref()?).ok()?;
-                        page.read(&mut file, &index)
-                    });
+                    let mut read_bytes = 0;
+                    let physical = directory_bytes != 0;
+                    let words = page
+                        .read(&mut file, &index, physical, &mut read_bytes)
+                        .or_else(|| {
+                            // A repair can replace the file atomically. Keep this
+                            // draw's immutable ranges and digest across the reopen.
+                            file = File::open(index.path.as_ref()?).ok()?;
+                            page.read(&mut file, &index, physical, &mut read_bytes)
+                        });
                     if words.is_none()
                         && directory_bytes != 0
                         && let Some(path) = &index.path
@@ -254,7 +292,7 @@ impl Reader {
                         let _ = std::fs::write(path.with_extension("repair"), []);
                     }
                     if output
-                        .send((job, words, start.elapsed().as_micros() as u64))
+                        .send((job, words, start.elapsed().as_micros() as u64, read_bytes))
                         .is_err()
                     {
                         break;
@@ -291,7 +329,11 @@ impl Reader {
         self.stats
     }
 
-    fn receive(&mut self, (job, words, us): Reply) {
+    fn receive(&mut self, (job, words, us, read_bytes): Reply) {
+        self.stats.frame_bytes_read += read_bytes;
+        if let Some(data) = &words {
+            self.stats.verified_bytes += data.len() as u64 * 4;
+        }
         self.pending.remove(&job);
         self.stats.max_read_us = self.stats.max_read_us.max(us);
         if job.0 != self.generation {
@@ -587,12 +629,25 @@ mod tests {
         let pages = [code, vec![42, 45, 48]];
         let plan = recipes(&original, &packed, &pages).unwrap();
         for (i, p) in plan.iter().enumerate() {
-            assert_eq!(p.read(&mut file, &index).unwrap(), pages[i]);
+            assert_eq!(p.read(&mut file, &index, false, &mut 0).unwrap(), pages[i]);
         }
+        // A valid prefix of a larger frame is a legitimate legacy
+        // recipe, but cannot be authenticated as an entire physical page.
+        let prefix = Page {
+            parts: vec![Part {
+                page: 0,
+                first: 0,
+                words: 1,
+                code: false,
+            }],
+            digest: Sha256::digest(bytemuck::cast_slice(&raw[..1])).into(),
+        };
+        assert!(prefix.read(&mut file, &index, false, &mut 0).is_some());
+        assert!(prefix.read(&mut file, &index, true, &mut 0).is_none());
         original[1].coarse_first += 1;
         assert!(
             recipes(&original, &packed, &pages).unwrap()[1]
-                .read(&mut file, &index)
+                .read(&mut file, &index, false, &mut 0)
                 .is_none()
         );
         std::fs::remove_file(path).unwrap();
@@ -707,6 +762,19 @@ mod gameplay {
             let mut reader = cache.reader.into_inner().unwrap();
             let before = reader.configure(1, 1);
             assert!(before.active && before.directory_bytes > 0);
+            assert_eq!(before.frame_bytes_read, 0);
+            assert_eq!(before.verified_bytes, 0);
+            assert!(before.stored_root_bytes <= (8 + 4 * packed.pinned.len()) as u64);
+            assert_eq!(before.strip_pages + before.raw_pages, packed.pages.len());
+            let file = std::fs::read_dir(&path)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.extension().is_some_and(|x| x == "pages"))
+                .unwrap();
+            assert_eq!(
+                std::fs::metadata(file).unwrap().len(),
+                before.directory_bytes + before.stored_page_bytes
+            );
             assert_eq!(
                 (before.completed, before.depth, before.queue_limit),
                 (0, 0, 1)
@@ -719,6 +787,8 @@ mod gameplay {
                 assert_eq!(reader.take(i as u32).as_ref(), Some(expected));
             }
             assert_eq!(reader.stats.completed as usize, packed.pages.len());
+            assert_eq!(reader.stats.frame_bytes_read, before.stored_page_bytes);
+            assert_eq!(reader.stats.verified_bytes, cache.encoded_page_bytes);
         }
         std::fs::remove_dir_all(path).unwrap();
     }
@@ -751,6 +821,8 @@ mod gameplay {
         assert!(reader.take(id).is_none());
         assert_eq!(reader.stats.failures, 1);
         assert!(file.with_extension("repair").exists());
+        assert!(reader.stats.frame_bytes_read > 0);
+        assert_eq!(reader.stats.verified_bytes, 0);
         let tmp = file.with_extension("restored");
         std::fs::write(&tmp, &original).unwrap();
         std::fs::rename(tmp, &file).unwrap();
@@ -765,6 +837,7 @@ mod gameplay {
         assert!(reader.available(id));
         assert!(!reader.take(id).unwrap().is_empty());
         assert_eq!((reader.stats.retries, reader.stats.recovered), (1, 1));
+        assert!(reader.stats.verified_bytes > 0);
         reader.begin();
         assert!(!reader.available(0));
         reader.retire();

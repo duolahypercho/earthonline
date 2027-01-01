@@ -49,6 +49,11 @@ impl NaniteStats {
             "fine_reads": {
                 "active":self.reads.active, "fallback":self.reads.fallback,
                 "directory_bytes":self.reads.directory_bytes,
+                "stored_root_bytes":self.reads.stored_root_bytes, "strip_roots":self.reads.strip_roots,
+                "stored_page_bytes":self.reads.stored_page_bytes,
+                "strip_pages":self.reads.strip_pages, "raw_pages":self.reads.raw_pages,
+                "frame_bytes_read":self.reads.frame_bytes_read,
+                "verified_bytes":self.reads.verified_bytes,
                 "queue_limit":self.reads.queue_limit, "retries":self.reads.retries,
                 "recovered":self.reads.recovered, "degraded_pages":self.reads.degraded_pages,
                 "uploaded_pages":self.reads.uploaded_pages,

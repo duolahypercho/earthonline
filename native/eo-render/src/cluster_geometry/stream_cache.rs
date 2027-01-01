@@ -19,6 +19,7 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"EOpage01";
+const STRIP_ROOTS: &[u8; 8] = b"EOpage02";
 const HEADER: usize = 8 + 32 + 8 + 32;
 const PREVIOUS: u32 = 1 << 30;
 const COMPRESSED: u32 = 1 << 31;
@@ -54,12 +55,28 @@ fn get<T: Pod>(buf: &mut &[u8]) -> Option<Vec<T>> {
     ))
 }
 
-fn digest(key: &[u8; 32], directory: &[u8]) -> [u8; 32] {
-    Sha256::new()
-        .chain_update(key)
+fn digest(key: &[u8; 32], directory: &[u8], strip: bool) -> [u8; 32] {
+    // Preserve the original digest for raw roots. Bind the representation
+    // to the digest when the directory instead contains a strip stream.
+    let mut h = Sha256::new();
+    if strip {
+        h.update(STRIP_ROOTS);
+    }
+    h.chain_update(key)
         .chain_update(directory)
         .finalize()
         .into()
+}
+
+fn write_roots(directory: &mut Vec<u8>, words: &[u32]) -> bool {
+    let start = directory.len();
+    disk_pages::write(directory, words);
+    if directory.len() - start < 8 + std::mem::size_of_val(words) {
+        return true;
+    }
+    directory.truncate(start);
+    put(directory, words);
+    false
 }
 
 /// Generated only from the source-checked logical cook. Store the final slot
@@ -110,14 +127,14 @@ fn encode(mesh: &Cooked, parts: &[Part<'_>], key: &[u8; 32]) -> Option<(Vec<u8>,
     let mut directory = Vec::new();
     put(&mut directory, &fields);
     put(&mut directory, &packed.clusters);
-    put(&mut directory, &packed.pinned);
+    let strip = write_roots(&mut directory, &packed.pinned);
     put(&mut directory, &spans);
     put(&mut directory, &frames);
     let mut header = Vec::with_capacity(HEADER + directory.len());
-    header.extend_from_slice(MAGIC);
+    header.extend_from_slice(if strip { STRIP_ROOTS } else { MAGIC });
     header.extend_from_slice(key);
     header.extend_from_slice(&(directory.len() as u64).to_le_bytes());
-    header.extend_from_slice(&digest(key, &directory));
+    header.extend_from_slice(&digest(key, &directory, strip));
     header.extend(directory);
     Some((header, data))
 }
@@ -266,7 +283,8 @@ pub(super) fn open(path: &Path, key: &[u8; 32], parts: &[Part<'_>]) -> Option<Co
     let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
     let mut header = [0u8; HEADER];
     file.read_exact(&mut header).ok()?;
-    if &header[..8] != MAGIC || &header[8..40] != key {
+    let strip = &header[..8] == STRIP_ROOTS;
+    if (!strip && &header[..8] != MAGIC) || &header[8..40] != key {
         return None;
     }
     let n = usize::try_from(u64::from_le_bytes(header[40..48].try_into().ok()?)).ok()?;
@@ -278,13 +296,26 @@ pub(super) fn open(path: &Path, key: &[u8; 32], parts: &[Part<'_>]) -> Option<Co
     }
     let mut directory = vec![0; n];
     file.read_exact(&mut directory).ok()?;
-    if digest(key, &directory) != header[48..] {
+    if digest(key, &directory, strip) != header[48..] {
         return None;
     }
     let buf = &mut directory.as_slice();
     let [original, payload, peak, roots]: [u64; 4] = get::<u64>(buf)?.try_into().ok()?;
     let clusters: Vec<Cluster> = get(buf)?;
-    let coarse_indices = get(buf)?;
+    if roots > faces.checked_mul(12)? as u64 || roots % 4 != 0 {
+        return None;
+    }
+    let before = buf.len();
+    let limit = usize::try_from(roots / 4).ok()?;
+    let coarse_indices = if strip {
+        disk_pages::read(buf, limit)?
+    } else {
+        get(buf)?
+    };
+    if coarse_indices.len() > limit {
+        return None;
+    }
+    let stored_roots = (before - buf.len()) as u64;
     let spans = get(buf)?;
     let frames: Vec<Frame> = get(buf)?;
     if !buf.is_empty()
@@ -293,7 +324,6 @@ pub(super) fn open(path: &Path, key: &[u8; 32], parts: &[Part<'_>]) -> Option<Co
         || peak > PAGE_INDICES as u64 * 4
         || peak > payload
         || payload > original * PAGE_INDICES as u64 * 4
-        || roots > faces as u64 * 12
     {
         return None;
     }
@@ -323,7 +353,7 @@ pub(super) fn open(path: &Path, key: &[u8; 32], parts: &[Part<'_>]) -> Option<Co
         return None;
     }
     let streaming = layout(&clusters, &coarse_indices, &spans, &frames, parts)?;
-    let reader = Reader::physical(index, file, &plan, (HEADER + n) as u64)?;
+    let reader = Reader::physical(index, file, &plan, (HEADER + n) as u64, stored_roots, strip)?;
     let compressed = clusters
         .iter()
         .filter(|c| c.coarse_first & COMPRESSED != 0)
@@ -354,4 +384,78 @@ pub(super) fn open(path: &Path, key: &[u8; 32], parts: &[Part<'_>]) -> Option<Co
         }),
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nanite_gameplay_pinned_strip_uses_raw_fallback_and_opens_legacy_roots() {
+        let raw = [0xc1805102, 0xa37f8112, 0x67182342, 0x3eb71399];
+        let mut bytes = Vec::new();
+        assert!(!write_roots(&mut bytes, &raw));
+        assert_eq!(get::<u32>(&mut bytes.as_slice()).unwrap(), raw);
+        let roots: Vec<_> = (0..PAGE_INDICES as u32 + 7).map(|v| v * 3).collect();
+        bytes.clear();
+        assert!(write_roots(&mut bytes, &roots));
+        assert!(disk_pages::read(&mut bytes.as_slice(), roots.len() - 1).is_none());
+        assert_eq!(
+            disk_pages::read(&mut bytes.as_slice(), roots.len()).unwrap(),
+            roots
+        );
+
+        let (v, ix, obj) = super::super::tests::grid(64);
+        let objects = [obj];
+        let parts = super::super::select(&v, &ix, &objects, &[0]);
+        let mesh = super::super::cook_nanite_cached(&v, &ix, &objects, &[0], None, &[]).unwrap();
+        let key = [7; 32];
+        let (header, data) = encode(&mesh, &parts, &key).unwrap();
+        let mut cursor = &header[HEADER..];
+        let fields = get::<u64>(&mut cursor).unwrap();
+        let clusters = get::<Cluster>(&mut cursor).unwrap();
+        let pinned = if &header[..8] == STRIP_ROOTS {
+            disk_pages::read(&mut cursor, fields[3] as usize / 4).unwrap()
+        } else {
+            get::<u32>(&mut cursor).unwrap()
+        };
+        let path = std::env::temp_dir().join(format!(
+            "eo-camera-roots-{}-{}.pages",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        for strip in [true, false] {
+            let mut directory = Vec::new();
+            put(&mut directory, &fields);
+            put(&mut directory, &clusters);
+            if strip {
+                disk_pages::write(&mut directory, &pinned);
+            } else {
+                put(&mut directory, &pinned);
+            }
+            directory.extend_from_slice(cursor);
+            let mut file = Vec::new();
+            file.extend_from_slice(if strip { STRIP_ROOTS } else { MAGIC });
+            file.extend_from_slice(&key);
+            file.extend_from_slice(&(directory.len() as u64).to_le_bytes());
+            file.extend_from_slice(&digest(&key, &directory, strip));
+            file.extend_from_slice(&directory);
+            file.extend_from_slice(&data);
+            std::fs::write(&path, &file).unwrap();
+            let loaded = open(&path, &key, &parts).unwrap();
+            assert_eq!(loaded.coarse_indices, pinned);
+            assert_eq!(loaded.clusters, clusters);
+            assert!(loaded.pages.iter().all(Vec::is_empty));
+            let mut reader = loaded.runtime.unwrap().reader.into_inner().unwrap();
+            assert_eq!(reader.configure(1, 1).strip_roots, strip);
+            drop(reader);
+            file[..8].copy_from_slice(if strip { MAGIC } else { STRIP_ROOTS });
+            std::fs::write(&path, file).unwrap();
+            assert!(open(&path, &key, &parts).is_none());
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 }
