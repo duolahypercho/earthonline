@@ -33,6 +33,7 @@ pub(crate) fn moving_gold_requested() -> bool {
         && std::env::var("EO_MOVING_GOLD_TAPS").as_deref() == Ok("1")
 }
 mod gi;
+mod reflection;
 pub(crate) mod ao;
 const STATE: u64 = 256;
 
@@ -70,6 +71,7 @@ struct Frame {
     post: Option<Value>,
     composite: Option<(bool, bool)>,
     gi: Option<gi::Capture>,
+    reflection: Option<reflection::Capture>,
     di: Option<motion::Capture>,
     ao: Box<[Option<ao::Producer>; 2]>,
 }
@@ -77,6 +79,7 @@ impl Frame {
     fn start(&mut self, gold: bool) {
         self.layers.clear();
         self.gi = None;
+        self.reflection = None;
         self.di = None;
         self.camera = false;
         self.serial += 1;
@@ -493,6 +496,9 @@ impl Samples {
         }
         if let Some(gi) = &f.gi {
             result["gi_route"] = gi.read(&f.layers, &self.uv, &bytes)?;
+        }
+        if let Some(r) = &f.reflection {
+            result["reflection_filter"] = r.read(f.serial, &f.layers, &self.uv, &bytes)?;
         }
         if let (Some(base), Some(capture)) = (self.clip_base, &f.di) {
             result["di_clip"] = capture.read(f.serial, &self.uv, &bytes[base as usize..])?;

@@ -6752,6 +6752,9 @@ impl Renderer {
                 if let Some((color, depth)) = &refl {
                     m.capture(enc, "ray_radiance", color);
                     m.capture(enc, "ray_depth", depth);
+                    if let Some(pass) = self.rt_reflect.as_ref() {
+                        m.capture_reflection(enc, pass, color);
+                    }
                 }
                 if m.wall_diagnostics() && let Some((color, depth)) = &shad {
                     m.capture(enc, "sun_visibility", color);
