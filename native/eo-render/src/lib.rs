@@ -6809,6 +6809,11 @@ impl Renderer {
                     comp.encode_all_full(enc, active_depth, &hdr, gi_in, refl_in, glass_view.as_ref(), shad_in, di_in, rc_bg, rc_debug, restir_view.as_ref(), scene.interior_box_gpu(), lts)
                 }
             }
+            comp.record_direct_routes(
+                prop_receivers.get(), car_receivers.get(), people_drawn.get(),
+                di.is_some(), refl.is_some(),
+                pt.as_ref().and_then(Option::as_ref).is_some_and(|o| o.spec.is_some()),
+            );
             // (`--drop-replaced-light`) the old light the composite kept, where a near shader left it out
             if let Some((b, _, frame)) = &bins {
                 self.add_old_light(enc, (b, frame), comp, &hdr, active_depth, &draw_bg);
