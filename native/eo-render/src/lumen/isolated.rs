@@ -107,6 +107,7 @@ mod gnprobe;
 mod tests {
     use super::*;
     const HELPERS: &str = include_str!("isolated.wgsl");
+    include!("reservoir_tests.rs");
     use crate::rt_gi;
     use wgpu::naga;
 
