@@ -77,6 +77,7 @@ pub(crate) fn capture(src: &str) -> String {
         || previous.geometry != value.geometry || any(previous.material != value.material)
         || any(previous.face != value.face)) {
         atomicOr(&lc.changed,2u);
+        atomicOr(&lc.page_changes[id.z],2u);
     }"#,
     )
 }
@@ -97,7 +98,9 @@ struct LcAtlas {"#,
     bank: u32, jitter: vec2u,
     rays: array<LrRay,76800>,
     sh: array<LrSH,4800>,
-    indirect: array<vec4f,153600>,"#,
+    indirect: array<vec4f,153600>,
+    direct_history: array<LrSH,4800>,
+    page_changes: array<atomic<u32>,300>,"#,
         );
     if trace {
         source
@@ -129,7 +132,10 @@ struct LcAtlas {"#,
 
 const TEXELS: u64 = super::MESHES as u64 * super::SIDES as u64 * 16 * 16;
 const PROBES: u64 = TEXELS / 16;
-pub(crate) const EXTRA_BYTES: u64 = 16 + TEXELS * 32 + PROBES * 48 + 2 * TEXELS * 16;
+pub(crate) const HISTORY_BYTES: u64 = PROBES * 48;
+pub(crate) const CHANGE_BYTES: u64 = super::PAGES as u64 * 4;
+pub(crate) const CHANGES_AT: u64 = 16 + TEXELS * 32 + PROBES * 48 + 2 * TEXELS * 16 + HISTORY_BYTES;
+pub(crate) const EXTRA_BYTES: u64 = CHANGES_AT + CHANGE_BYTES;
 const _: () = assert!(TEXELS == 76_800 && super::RES == 16);
 
 pub(crate) struct Pipelines {
@@ -235,18 +241,21 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
         lc.bank = 0u;
         lc.jitter = vec2u(0u,1u);
         atomicStore(&lc.changed,u32(look.key.y));
+        atomicStore(&lc.page_changes[0],u32(look.key.y) & 6u);
+        lc.settings.z = select(0u,2u,mode>=5u);
+        lc.meshes[0].owner.z = u32(mode==7u);
     }
     let right = id.x >= 8u;
     var t: LcTexel;
-    t.lit_depth.w = select(.5,-1.,mode == 4u && !right);
+    t.lit_depth.w = select(.5,-1.,(mode == 4u || mode == 8u) && !right);
     t.material = vec4u(pack2x16float(vec2f(1.)));
     t.face.x = lc_encode_normal(vec3f(0.,0.,1.));
     t.face.z = select(0u,1u,right && mode == 2u);
     lc.texels[index] = t;
     var energy = 1.;
-    if (mode == 1u) { energy = select(.2,1.8,((id.x/4u + id.y/4u) & 1u) != 0u); }
-    if (mode == 2u && right || mode == 3u) { energy = 0.; }
-    let prior = select(0.,1.,mode >= 3u);
+    if (mode == 1u || mode==5u || mode==7u) { energy = select(.2,1.8,((id.x/4u + id.y/4u) & 1u) != 0u); }
+    if (mode == 2u && right || mode == 3u || mode==6u) { energy = 0.; }
+    let prior = select(0.,1.,mode == 3u || mode == 4u || mode == 10u);
     lc.rays[index] = LrRay(vec4f(vec3f(energy),1.),vec4f(vec3f(prior),1.));
 }
 "#)
@@ -368,4 +377,32 @@ fn lr_seed(@builtin(global_invocation_id) id:vec3u) {
             .chunks_exact(16)
             .all(|row| row[..8] == [0.; 8] && row[8..].iter().all(|x| *x > 0.))
     );
+
+    // Same fixed strata in a persistent slot. Convergence can only come
+    // from the original surface stencil operating on validated history.
+    let rms =
+        |p: &[f32]| (p.iter().map(|x| (x / steady[0] - 1.).powi(2)).sum::<f32>() / 16.).sqrt();
+    let cold = solve(5., 2.).0;
+    let warm = solve(5., 0.).0;
+    eprintln!(
+        "radiosity stable RMS {:.5} -> {:.5}",
+        rms(&cold),
+        rms(&warm)
+    );
+    assert_eq!(cold, noisy);
+    assert!(rms(&warm) < rms(&cold));
+    assert!((warm.iter().sum::<f32>() / (16. * steady[0]) - 1.).abs() < 1e-4);
+    // A moving owner may not reuse a spatially identical slot.
+    assert_eq!(solve(7., 0.).0, cold);
+    assert!(
+        solve(6., 4.).1.iter().all(|x| *x == 0.),
+        "one-frame stale source"
+    );
+    let _ = solve(5., 2.);
+    assert_eq!(solve(8., 2.).1, moved, "first frame after a disocclusion");
+    assert_eq!(solve(10., 2.).1, lit);
+    assert!(solve(10., 0.).1.iter().zip(&lit).all(|(a, b)| a > b));
+    // Another page changed, so our source is still eligible while the
+    // whole-scene bounce is invalid. No previous bounce may be retained.
+    assert_eq!(solve(10., 1.).1, lit);
 }

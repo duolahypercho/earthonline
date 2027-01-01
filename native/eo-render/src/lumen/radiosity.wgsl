@@ -132,15 +132,23 @@ fn lr_trace(@builtin(global_invocation_id) id: vec3u) {
     }
     if (any(value.source != lc.rays[dst].source)) {
         atomicOr(&lc.changed,4u);
+        atomicOr(&lc.page_changes[id.z],4u);
     }
     lc.rays[dst] = value;
 }
 
 // Each 4x4 workgroup owns one card. Reuse neighboring SH coefficients
-// only across the same primitive and tangent plane. There is no extra
-// trace, history bank or dispatch, and invalid probes remain invalid.
-var<workgroup> lr_page: array<LrSH,16>;
-fn lr_filter(face: u32, key: vec2u, t: LcTexel) -> LrSH {
+// only across the same primitive and tangent plane. Keep the previous
+// bounce out of the temporal estimate, including after a page remap.
+struct LrPair { direct: LrSH, total: LrSH }
+var<workgroup> lr_page: array<LrPair,16>;
+fn lr_add(a:LrSH, b:LrSH, weight:f32) -> LrSH {
+    return LrSH(a.red+b.red*weight,a.green+b.green*weight,a.blue+b.blue*weight);
+}
+fn lr_mean(a:LrSH, weight:f32) -> LrSH {
+    return LrSH(a.red/weight,a.green/weight,a.blue/weight);
+}
+fn lr_filter(face: u32, key: vec2u, t: LcTexel) -> LrPair {
     let slot = key.y * LR_GRID + key.x;
     var result = lr_page[slot];
     if (t.lit_depth.w < 0.) { return result; }
@@ -159,12 +167,11 @@ fn lr_filter(face: u32, key: vec2u, t: LcTexel) -> LrSH {
         if (cosine <= 0. || !lr_plane_weight(p,n,lr_position(face,coord,q.lit_depth.w))) {continue;}
         let w = .5 * cosine * cosine;
         let tap = lr_page[neighbor.y * LR_GRID + neighbor.x];
-        result.red += tap.red * w;
-        result.green += tap.green * w;
-        result.blue += tap.blue * w;
+        result.direct = lr_add(result.direct,tap.direct,w);
+        result.total = lr_add(result.total,tap.total,w);
         weight += w;
     }
-    return LrSH(result.red / weight,result.green / weight,result.blue / weight);
+    return LrPair(lr_mean(result.direct,weight),lr_mean(result.total,weight));
 }
 
 // All rays and the complete atlas comparison finish before a single value
@@ -174,7 +181,8 @@ fn lr_convert(@builtin(global_invocation_id) id: vec3u) {
     let coord = lr_probe_texel(id.xy);
     let t = lc.texels[lc_texel(id.z,coord)];
     let fresh = atomicLoad(&lc.changed) == 0u;
-    var sh: LrSH;
+    let probe = lr_probe_id(id.z,id.xy);
+    var estimate: LrPair;
     if (t.lit_depth.w >= 0.) {
         let n = lr_normal(t);
         let center = lr_texel_center(id.xy);
@@ -182,12 +190,36 @@ fn lr_convert(@builtin(global_invocation_id) id: vec3u) {
             let sample_at = vec2u(i % 4u, i / 4u);
             let ray = lc.rays[lc_texel(id.z,id.xy*4u + sample_at)];
             let radiance = ray.source.xyz + select(vec3f(0.),ray.prior.xyz,fresh);
-            sh = lr_project(sh,lr_direction(n,sample_at,center),lr_limit(radiance));
+            let d = lr_direction(n,sample_at,center);
+            estimate.direct = lr_project(estimate.direct,d,lr_limit(ray.source.xyz));
+            estimate.total = lr_project(estimate.total,d,lr_limit(radiance));
         }
+        let page = lc.pages[id.z];
+        let mode = lc.settings.z & 3u;
+        let retained = mode==2u || (mode==1u && (page.slot_face & 256u)!=0u);
+        let stable = retained && lc.meshes[page.slot_face & 255u].owner.z==0u;
+        let change = atomicLoad(&lc.page_changes[id.z]);
+        var decision = 105u;
+        if (stable) {
+            decision = select(107u,106u,(change & 2u)!=0u);
+            if (change==0u) {
+                // Feed one previous spatial estimate back into the same
+                // surface stencil. A distant change cannot resurrect its
+                // bounced light here: only first-bounce samples persist.
+                decision = 104u;
+                let old = lc.direct_history[probe];
+                let delta = lr_add(old,estimate.direct,-1.);
+                estimate.direct = lr_add(estimate.direct,delta,.5);
+                estimate.total = lr_add(estimate.total,delta,.5);
+            }
+        }
+        if (lc.settings.y != 0u) { atomicAdd(&lc.counts[decision],1u); }
     }
-    lr_page[id.y * LR_GRID + id.x] = sh;
+    lr_page[id.y * LR_GRID + id.x] = estimate;
     workgroupBarrier();
-    lc.sh[lr_probe_id(id.z,id.xy)] = lr_filter(id.z,id.xy,t);
+    let filtered = lr_filter(id.z,id.xy,t);
+    lc.direct_history[probe] = filtered.direct;
+    lc.sh[probe] = filtered.total;
     if (all(id == vec3u(0u)) && lc.settings.y != 0u) {
         atomicStore(&lc.counts[15u],atomicLoad(&lc.changed));
     }

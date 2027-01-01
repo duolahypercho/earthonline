@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 const BINDING: u32 = 21;
-pub(crate) const COUNTER_BYTES: u64 = 104 * 4;
+pub(crate) const COUNTER_BYTES: u64 = 108 * 4;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
@@ -717,6 +717,13 @@ impl SurfaceCache {
             bytemuck::cast_slice(&[s.meshes, u32::from(s.observed), visibility]),
         );
         if self.radiosity_active() {
+            // Per-card comparisons span capture and ray tracing. Reset
+            // them once, ordered before either producer in this encoder.
+            enc.clear_buffer(
+                &self.buffer,
+                BYTES + radiosity::CHANGES_AT,
+                Some(radiosity::CHANGE_BYTES),
+            );
             let bank = s.frames as u32 & 1;
             let [phase, centered] = radiosity::jitter();
             queue.write_buffer(
@@ -839,7 +846,10 @@ impl SurfaceCache {
             value["radiosity"]["counts"] = bytes.filter(|b| b.len()==COUNTER_BYTES as usize).map_or(
                 Value::Null, |raw| {
                     let w:[u32;32]=bytemuck::pod_read_unaligned(&raw[..128]);
+                    let t:[u32;4]=bytemuck::pod_read_unaligned(&raw[416..432]);
                     json!({"rays":w[11],"cache_hits":w[12],"sky_misses":w[13],
+                        "temporal":{"active":t[0]>0,"retained":t[0],"new_or_dynamic":t[1],
+                            "capture_changed":t[2],"ray_changed":t[3]},
                         "uncached_hits":w[11].saturating_sub(w[12]+w[13]),
                         "integrated":w[14],"no_coverage_reason":reason(&w[24..32]),"invalidation_bits":w[15],"prior_valid":w[15]==0,
                         "ownership_changed":w[15]&1!=0,"capture_changed":w[15]&2!=0,"ray_source_changed":w[15]&4!=0})
@@ -881,7 +891,11 @@ impl SurfaceCache {
         "registered_sources":s.plans.values().filter(|p| !p.cards.is_empty()).count(),
         "radiosity":{"active":self.radiosity_active(),"frames":self.radiosity_active().then_some(s.frames),
              "bytes":if self.radiosity_active(){radiosity::EXTRA_BYTES}else{0},"counts":null,
-             "support":"Rigid opaque card hits only. Fixed-index 4x4 ray strata, two-band diffuse, no temporal averaging."},
+             "temporal":{"available":self.radiosity_active() && self.pipelines.visibility,
+                "history_bytes":if self.radiosity_active(){radiosity::HISTORY_BYTES}else{0},
+                "eligible_pages":if self.radiosity_active() && s.ready {s.visibility.reused}else{0},
+                "fallback":if !self.radiosity_active(){Some("radiosity off")}else{fallback.or((s.visibility.reused==0).then_some("no retained page"))}},
+             "support":"Spatial two-band filtering on valid card samples. Only retained static pages with unchanged capture and incoming light can average direct estimates. The previous bounce still requires an unchanged whole scene."},
         "mesh_cards":s.meshes,"rigid_dynamic":s.rigid,"supported_candidates":candidates,
         "cards":s.pages,"page_budget":{"capacity":PAGES,"clustered":s.clustered,"outer_fallback":s.pages-s.clustered,"dropped_extra":s.omitted,
             "registrations":self.budget.describe()},"side_texels":RES,"bytes":self.bytes(),"observed":s.observed,
