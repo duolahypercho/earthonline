@@ -51,6 +51,10 @@ impl Sweep {
         self.spans[index / self.stride][j / 64] |= 1 << (j % 64);
     }
 
+    pub fn reset_pose(&mut self) {
+        self.joints.fill(Bounds::EMPTY);
+    }
+
     // One box per joint across the entire shared animation bank. All
     // interpolated matrices and normalized influences form convex blends.
     pub fn frame(&mut self, joint: usize, center: [f32; 3], extent: [f32; 3]) {
@@ -59,12 +63,36 @@ impl Sweep {
         self.joints[joint].include(c - e, c + e);
     }
 
+    pub fn records(&self) -> usize {
+        2 * self.spans.len()
+    }
+
+    pub fn header(&self, mesh: &GpuMesh, first: usize) -> [[u32; 2]; 3] {
+        [
+            [mesh.first_index, mesh.index_count],
+            [mesh.base_vertex as u32, first as u32],
+            [self.spans.len() as u32, self.stride as u32],
+        ]
+    }
+
     pub fn append(self, mesh: &GpuMesh, table: &mut Vec<[u32; 2]>, header: usize, limit: usize) {
         let first = table.len();
-        if first + 2 * self.spans.len() > limit {
+        if first + self.records() > limit {
             return;
         }
-        for mask in &self.spans {
+        table.resize(first + self.records(), [0; 2]);
+        if self.write(&mut table[first..]).is_none() {
+            table.truncate(first);
+            return;
+        }
+        table[header..header + 3].copy_from_slice(&self.header(mesh, first));
+    }
+
+    pub fn write(&self, out: &mut [[u32; 2]]) -> Option<()> {
+        if out.len() != self.records() {
+            return None;
+        }
+        for (mask, pair) in self.spans.iter().zip(out.chunks_exact_mut(2)) {
             let mut b = Bounds::EMPTY;
             for (word, &bits) in mask.iter().enumerate() {
                 let mut remaining = bits;
@@ -77,14 +105,11 @@ impl Sweep {
             let center = (b.lo + b.hi) * 0.5;
             let radius = (b.hi - b.lo).length() * 0.5;
             if !center.is_finite() || !radius.is_finite() {
-                table.truncate(first);
-                return;
+                return None;
             }
-            table.push([center.x.to_bits(), center.y.to_bits()]);
-            table.push([center.z.to_bits(), radius.to_bits()]);
+            pair[0] = [center.x.to_bits(), center.y.to_bits()];
+            pair[1] = [center.z.to_bits(), radius.to_bits()];
         }
-        table[header] = [mesh.first_index, mesh.index_count];
-        table[header + 1] = [mesh.base_vertex as u32, first as u32];
-        table[header + 2] = [self.spans.len() as u32, self.stride as u32];
+        Some(())
     }
 }

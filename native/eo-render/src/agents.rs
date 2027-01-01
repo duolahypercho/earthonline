@@ -4173,8 +4173,10 @@ impl AgentsGpu {
             }
             crate::car_wear::WearGpu::new(d, lib, targets)
         };
-        let hero_player_model = lib.hero_locomotion.as_ref().map(|hl| hl.model).or_else(|| lib.player_live_rig.as_ref().map(|r| r.model));
-        let hero_player_joints = lib.hero_locomotion.as_ref().map(|hl| hl.joints).or_else(|| lib.player_live_rig.as_ref().map(|r| r.joints)).unwrap_or(0);
+        let live_rig = lib.hero_locomotion.as_ref().map(|r| [r.model, r.palette, r.joints])
+            .or_else(|| lib.player_live_rig.as_ref().map(|r| [r.model, r.palette, r.joints]));
+        let hero_player_model = live_rig.map(|r| r[0]);
+        let hero_player_joints = live_rig.map_or(0, |r| r[2]);
 
         // the previous poses the velocity pipelines read (`--taa-polish`, `--motion-blur`).
         let (vel_prev_buf, vel_prev_live_bones_buf, vel_prev_bg) = match &prev_bgl {
@@ -4234,11 +4236,11 @@ impl AgentsGpu {
         // The clustered camera and optional virtual pages share one animation sweep.
         let (page_cull, camera_spans) = if per_page || (mesh_count != 0 && look.cluster_views) {
             let skins = page_cull::Skins { models: &lib.models, meshes: &lib.meshes, indices: &lib.indices, vertices: &lib.vertices, bones: &lib.bones, clip_base: lib.meta.clip_base, clip_frames: lib.meta.clip_frames };
-            let table = page_cull::SkinTable::new(d, &skins, look.cluster_views);
+            let table = page_cull::SkinTable::new(d, &skins, look.cluster_views, live_rig);
             let pages = per_page.then(|| page_cull::PeopleCull::new(
                 d, &table, &agents, &cmds, &visible, look.shadow_view_buffer(), mesh_count, (n * VIEWS) as u32,
             ));
-            let spans = page_cull::CameraCull::new(d, &table, &agents, &cmds, &visible, &params, &stats);
+            let spans = page_cull::CameraCull::new(d, table, &agents, &cmds, &visible, &params, &stats);
             (pages, spans)
         } else {
             (None, None)
@@ -4295,17 +4297,8 @@ impl AgentsGpu {
             ibuf,
             agents,
             bones,
-            hero_palette_offset: lib
-                .hero_locomotion
-                .as_ref()
-                .map(|hl| u64::from(hl.palette) * 48)
-                .or_else(|| lib.player_live_rig.as_ref().map(|r| u64::from(r.palette) * 48)),
-            hero_palette_bytes: lib
-                .hero_locomotion
-                .as_ref()
-                .map(|hl| u64::from(hl.joints) * 48)
-                .or_else(|| lib.player_live_rig.as_ref().map(|r| u64::from(r.joints) * 48))
-                .unwrap_or(0),
+            hero_palette_offset: live_rig.map(|r| u64::from(r[1]) * 48),
+            hero_palette_bytes: u64::from(hero_player_joints) * 48,
             hero_player_model,
             hero_player_joints,
             params,
@@ -4684,6 +4677,9 @@ impl AgentsGpu {
         if !bytes.is_empty() && bytes.len() as u64 == self.hero_palette_bytes {
             debug_assert!(offset + bytes.len() as u64 <= self.bones.size());
             queue.write_buffer(&self.bones, offset, bytes);
+            if let Some(spans) = &self.camera_spans {
+                spans.upload_pose(queue, rows);
+            }
             if let Some(probe) = &self.player_probe { probe.pose_changed(); }
             if let Some(prev_buf) = &self.vel_prev_live_bones_buf {
                 let n = rows.len().min(self.hero_player_joints as usize * 3);

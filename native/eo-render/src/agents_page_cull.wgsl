@@ -2,7 +2,10 @@
 // into cascade 0. A person is left out only when the ball that holds every
 // vertex of every frame of their clips (agents_page_cull.rs) misses the page.
 // Every other agent, and a person in a cabin, on a saddle or mounting one, or
-// with a live palette, is drawn into every page as before.
+// with an unregistered live palette, is drawn into every page as before.
+// Registered continuous poses replace the model and leaf balls together.
+// The top count bit marks meshes whose bounds follow live palette uploads.
+const PA_LIVE: u32 = 0x80000000u;
 
 struct PaParams {
     // page slots drawn (bits), meshes per list, words of the cull's lists, mesh headers
@@ -53,7 +56,7 @@ fn pa_meets(center: vec3<f32>, radius: f32, row_x: vec4<f32>, row_y: vec4<f32>) 
 // The ball of a person in the world: centre and radius. A radius of 0: not
 // bounded. A clip past the four plain ones poses by more than the baked frames.
 fn pa_ball(a: PaAgent, ball: vec2<f32>) -> vec4<f32> {
-    if (!(ball.y > 0.0) || a.clip >= 4u) {
+    if (!(ball.y > 0.0) || a.clip >= 4u || !(abs(dot(a.rot, a.rot) - 1.) < 0.001)) {
         return vec4<f32>(0.0);
     }
     let v = vec3<f32>(0.0, ball.x * a.scale, 0.0);
@@ -81,7 +84,8 @@ fn pa_span(a: PaAgent, mesh: u32, first: u32, count: u32, base: u32,
     if (pa.headers == 0u || !(ball.w > 0.) || a.clip >= 4u) { return full; }
     let h = pa.headers + mesh * 3u;
     let address = pa_balls[h + 1u];
-    let range = pa_balls[h + 2u];
+    let raw = pa_balls[h + 2u];
+    let range = vec2u(raw.x & ~PA_LIVE, raw.y);
     if (range.x == 0u || any(pa_balls[h] != vec2u(first, count)) || address.x != base) {
         return full;
     }
@@ -177,14 +181,15 @@ struct PaCamera {
 fn pa_camera_span(a: PaAgent, mesh: u32, first: u32, count: u32, base: u32) -> vec2u {
     let full = vec2u(0, count);
     let models = pa_camera.counts.w;
-    if (a.model >= models || a.clip >= 4u || !(abs(dot(a.rot, a.rot) - 1.) < 0.001)) {
+    if (a.model >= models) {
         return full;
     }
     let ball = pa_ball(a, bitcast<vec2f>(pa_balls[a.model]));
     if (!(ball.w > 0.)) { return full; }
     let h = models + mesh * 3u;
     let address = pa_balls[h + 1u];
-    let range = pa_balls[h + 2u];
+    let raw = pa_balls[h + 2u];
+    let range = vec2u(raw.x & ~PA_LIVE, raw.y);
     if (range.x == 0u || any(pa_balls[h] != vec2u(first, count)) || address.x != base) {
         return full;
     }
@@ -223,7 +228,9 @@ fn pa_camera_cull(@builtin(global_invocation_id) id: vec3u) {
     let mesh = id.x;
     if (mesh >= pa_camera.counts.y) { return; }
     let h = pa_camera.counts.w + mesh * 3u;
-    if (pa_balls[h + 2u].x == 0u) { return; }
+    let raw = pa_balls[h + 2u].x;
+    if ((raw & ~PA_LIVE) == 0u) { return; }
+    let live = (raw & PA_LIVE) != 0u;
     let row = mesh * 5u;
     let count = pa_out_cmds[row];
     let instances = pa_out_cmds[row + 1u];
@@ -243,6 +250,7 @@ fn pa_camera_cull(@builtin(global_invocation_id) id: vec3u) {
     }
     atomicAdd(&pa_counts[0], 1u);
     atomicAdd(&pa_counts[1], instances);
+    if (live) { atomicAdd(&pa_counts[4], 1u); }
     if (end == 0u) { begin = 0u; }
     let kept = end - begin;
     if (kept < count) {
@@ -252,5 +260,6 @@ fn pa_camera_cull(@builtin(global_invocation_id) id: vec3u) {
         atomicSub(&pa_stats[1], omitted);
         atomicAdd(&pa_counts[2], 1u);
         atomicAdd(&pa_counts[3], omitted);
+        if (live) { atomicAdd(&pa_counts[5], omitted); }
     }
 }

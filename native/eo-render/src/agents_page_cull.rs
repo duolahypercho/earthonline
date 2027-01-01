@@ -2,8 +2,8 @@
 //! reach it (agents_page_cull.wgsl). The picture is the same: the vertex stage
 //! skins a person's vertex by a weighted sum of its joints' rows, each a blend
 //! of baked frames with weights that sum to one, so no vertex can leave the ball
-//! made here over every joint and every frame. Vehicles, trains, creatures and
-//! any model with a live palette are not bounded.
+//! made here over every joint and every frame. A registered live rig refits
+//! those bounds at each palette upload. Other live poses stay unbounded.
 //!
 //! The pages' lists lie past the cull's own in `agent-visible`, so the draws
 //! keep their bind group and shader; only the commands differ. Without the
@@ -84,6 +84,15 @@ impl Skins<'_> {
         for i in 0..4 {
             frames = frames.max(self.clip_base[i].checked_add(self.clip_frames[i].max(1))?);
         }
+        let start = skeleton as usize * 3;
+        let len = frames as usize * joints as usize * 3;
+        let bind = self.bind(mesh, sweep)?;
+        bind.radius(self.bones.get(start..start.checked_add(len)?)?, sweep)
+    }
+
+    fn bind(&self, mesh: &GpuMesh, sweep: &mut Option<Sweep>) -> Option<Bind> {
+        let joints = mesh.pad[1];
+        if !(1..=256).contains(&joints) { return None; }
         // each joint's vertices: a box in the bind pose
         let mut boxes = vec![([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]); joints as usize];
         let (mut most, mut off) = (0.0f32, 0.0f32);
@@ -115,14 +124,27 @@ impl Skins<'_> {
                 off = off.max((1.0 - sum).abs());
             }
         }
+        Some(Bind { boxes, most, off })
+    }
+}
+
+struct Bind {
+    boxes: Vec<([f32; 3], [f32; 3])>,
+    most: f32,
+    off: f32,
+}
+
+impl Bind {
+    fn radius(&self, palette: &[[f32; 4]], sweep: &mut Option<Sweep>) -> Option<f32> {
+        let boxes = &self.boxes;
+        if palette.is_empty() || !palette.len().is_multiple_of(boxes.len() * 3) { return None; }
         let mut reach = 0.0f32;
         for (j, (lo, hi)) in boxes.iter().enumerate().filter(|(_, b)| b.0[0] <= b.1[0]) {
             let center: [f32; 3] = std::array::from_fn(|k| (lo[k] + hi[k]) * 0.5);
             let size: [f32; 3] = std::array::from_fn(|k| (hi[k] - lo[k]) * 0.5);
             let half = size.iter().map(|v| v * v).sum::<f32>().sqrt();
-            for frame in 0..frames {
-                let at = (skeleton as usize + frame as usize * joints as usize + j) * 3;
-                let rows = self.bones.get(at..at + 3)?;
+            for frame in palette.chunks_exact(boxes.len() * 3) {
+                let rows = &frame[j * 3..j * 3 + 3];
                 let point: [f32; 3] = std::array::from_fn(|k| {
                     let r = rows[k];
                     r[0] * center[0] + r[1] * center[1] + r[2] * center[2] + r[3]
@@ -147,41 +169,144 @@ impl Skins<'_> {
             }
         }
         // weights that do not sum to one scale the point, the centre with it
-        let radius = reach * most + off * MIDDLE;
+        let radius = reach * self.most + self.off * MIDDLE;
         radius.is_finite().then(|| radius.max(MIDDLE))
     }
 }
 
-/// One immutable upload for both the camera and the virtual sun pages.
+// A registered live mesh has its own command, but shares the baked
+// geometry. Its header is stable. Only the model ball and contiguous
+// leaf records change when the matching skin palette is replaced.
+const LIVE: u32 = 1 << 31;
+
+struct LivePages {
+    model: usize,
+    first: usize,
+    joints: usize,
+    lods: Vec<(Bind, Option<Sweep>)>,
+    leaves: Vec<[u32; 2]>,
+    valid: bool,
+    updates: u64,
+    fallbacks: u64,
+}
+
+impl LivePages {
+    fn install(
+        skins: &Skins<'_>, table: &mut Vec<[u32; 2]>, limit: usize, [id, palette, joints]: [u32; 3],
+    ) -> Option<Self> {
+        let model = skins.models.get(id as usize)?;
+        if model.class != PERSON || !(1..=256).contains(&joints) { return None; }
+        let start = palette as usize * 3;
+        let rows = skins.bones.get(start..start + joints as usize * 3)?;
+        let first = table.len().max(skins.models.len() + 3 * skins.meshes.len());
+        if first >= limit { return None; }
+        let mut headers = Vec::new();
+        let mut lods = Vec::new();
+        let mut size = 0;
+        for (level, &index) in model.meshes.iter().enumerate() {
+            if index == NO_MESH || model.meshes[..level].contains(&index) { continue; }
+            let mesh = skins.meshes.get(index as usize)?;
+            // Foreign palettes, partial rigs and mutable geometry without a
+            // matching upload must never inherit a previous model's bounds.
+            if mesh.pad != [palette, joints, 1] { return None; }
+            let mut sweep = Sweep::new(mesh);
+            let bind = skins.bind(mesh, &mut sweep)?;
+            if let Some(sweep) = &sweep {
+                let mut header = sweep.header(mesh, first + size);
+                header[2][0] |= LIVE;
+                headers.push((skins.models.len() + index as usize * 3, header));
+                size += sweep.records();
+            }
+            lods.push((bind, sweep));
+        }
+        if size == 0 || first + size > limit { return None; }
+        let mut live = Self {
+            model: id as usize, first, joints: joints as usize, lods, leaves: vec![[0; 2]; size],
+            valid: false, updates: 0, fallbacks: 0,
+        };
+        let radius = live.refit(rows)?;
+        live.valid = true;
+        table.resize(first, [0; 2]);
+        table[live.model] = [MIDDLE, radius].map(f32::to_bits);
+        for (at, header) in headers {
+            table[at..at + 3].copy_from_slice(&header);
+        }
+        table.extend_from_slice(&live.leaves);
+        Some(live)
+    }
+
+    fn refit(&mut self, rows: &[[f32; 4]]) -> Option<f32> {
+        if rows.len() != self.joints * 3 || !rows.iter().flatten().all(|x| x.is_finite()) {
+            return None;
+        }
+        let mut radius = 0.0f32;
+        let mut at = 0;
+        for (bind, sweep) in &mut self.lods {
+            if let Some(s) = sweep.as_mut() { s.reset_pose(); }
+            radius = radius.max(bind.radius(rows, sweep)?);
+            if let Some(s) = sweep {
+                s.write(&mut self.leaves[at..at + s.records()])?;
+                at += s.records();
+            }
+        }
+        Some(radius)
+    }
+
+    fn upload(&mut self, queue: &wgpu::Queue, balls: &wgpu::Buffer, rows: &[[f32; 4]]) {
+        let radius = self.refit(rows);
+        self.valid = radius.is_some();
+        self.updates += 1;
+        if self.valid {
+            queue.write_buffer(balls, self.first as u64 * 8, bytemuck::cast_slice(&self.leaves));
+        } else {
+            self.fallbacks += 1;
+        }
+        // A zero radius disables both page consumers even if a failed
+        // update left earlier leaf records in the buffer.
+        let ball = [MIDDLE, radius.unwrap_or(0.)];
+        queue.write_buffer(balls, self.model as u64 * 8, bytemuck::bytes_of(&ball));
+    }
+}
+
+/// One shared table for both the camera and the virtual sun pages.
 pub(crate) struct SkinTable {
     module: wgpu::ShaderModule,
     balls: wgpu::Buffer,
     headers: u32,
     meshes: u32,
     leaves: u32,
+    live: Option<LivePages>,
 }
 
 impl SkinTable {
-    pub(crate) fn new(device: &wgpu::Device, skins: &Skins<'_>, clusters: bool) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device, skins: &Skins<'_>, clusters: bool, rig: Option<[u32; 3]>,
+    ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("agents_page_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(source().into()),
         });
         let limit = if clusters { device.limits().max_storage_buffer_binding_size as usize / 8 } else { 0 };
-        let (table, headers) = skins.table(limit);
+        let (mut table, mut headers) = skins.table(limit);
+        let live = rig.filter(|_| clusters).and_then(|rig| LivePages::install(skins, &mut table, limit, rig));
+        if live.is_some() {
+            headers = skins.models.len() as u32;
+        }
         let mut meshes = 0;
         let mut leaves = 0;
         if headers > 0 {
             for k in 0..skins.meshes.len() {
-                let count = table[headers as usize + k * 3 + 2][0];
+                let count = table[headers as usize + k * 3 + 2][0] & !LIVE;
                 meshes += u32::from(count > 0);
                 leaves += count;
             }
         }
         let balls = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("people swept bounds"), contents: bytemuck::cast_slice(&table),
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::STORAGE | if live.is_some() {
+                wgpu::BufferUsages::COPY_DST
+            } else { wgpu::BufferUsages::empty() },
         });
-        Self { module, balls, headers, meshes, leaves }
+        Self { module, balls, headers, meshes, leaves, live }
     }
 }
 
@@ -191,13 +316,14 @@ pub(crate) struct CameraCull {
     counts: wgpu::Buffer,
     feedback: crate::city_counts::Ring,
     frames: std::sync::atomic::AtomicU64,
+    live: Option<(wgpu::Buffer, Mutex<LivePages>)>,
     meshes: u32,
     leaves: u32,
 }
 
 impl CameraCull {
     pub(crate) fn new(
-        device: &wgpu::Device, table: &SkinTable, agents: &wgpu::Buffer, commands: &wgpu::Buffer,
+        device: &wgpu::Device, table: SkinTable, agents: &wgpu::Buffer, commands: &wgpu::Buffer,
         visible: &wgpu::Buffer, camera: &wgpu::Buffer, stats: &wgpu::Buffer,
     ) -> Option<Self> {
         if table.headers == 0 || table.leaves == 0 { return None; }
@@ -215,14 +341,21 @@ impl CameraCull {
             label: Some("people camera spans"), layout: &pipeline.get_bind_group_layout(0),
             entries: &buffers.map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }),
         });
-        Some(Self { pipeline, group, counts, feedback: crate::city_counts::Ring::new(device, 4),
-            frames: Default::default(), meshes: table.meshes, leaves: table.leaves })
+        let live = table.live.map(|pages| (table.balls, Mutex::new(pages)));
+        Some(Self { pipeline, group, counts, feedback: crate::city_counts::Ring::new(device, 6),
+            frames: Default::default(), live, meshes: table.meshes, leaves: table.leaves })
+    }
+
+    pub(crate) fn upload_pose(&self, queue: &wgpu::Queue, rows: &[[f32; 4]]) {
+        if let Some((balls, pages)) = &self.live {
+            pages.lock().unwrap().upload(queue, balls, rows);
+        }
     }
 
     // Before the next early cull, both previous camera paths have submitted.
     pub(crate) fn begin(&self, enc: &mut wgpu::CommandEncoder) {
         if self.frames.load(std::sync::atomic::Ordering::Relaxed) != 0 {
-            self.feedback.record(enc, &[(&self.counts, 0, 16)]);
+            self.feedback.record(enc, &[(&self.counts, 0, 24)]);
         }
         enc.clear_buffer(&self.counts, 0, None);
     }
@@ -238,10 +371,17 @@ impl CameraCull {
         let sample = self.feedback.latest().map(|(age, words)| serde_json::json!({
             "age":age + 1, "commands":words[0], "instances":words[1],
             "trimmed_commands":words[2], "omitted_triangles":words[3],
+            "live_source_commands":words[4], "live_omitted_triangles":words[5],
         }));
+        let live = self.live.as_ref().map(|(_, pages)| {
+            let rig = pages.lock().unwrap();
+            serde_json::json!({
+                "model":rig.model, "valid":rig.valid, "uploads":rig.updates, "fallbacks":rig.fallbacks,
+            })
+        });
         serde_json::json!({
             "frames":self.frames.load(std::sync::atomic::Ordering::Relaxed),
-            "meshes":self.meshes, "leaves":self.leaves, "sample":sample,
+            "meshes":self.meshes, "leaves":self.leaves, "sample":sample, "live_palette":live,
         })
     }
 }

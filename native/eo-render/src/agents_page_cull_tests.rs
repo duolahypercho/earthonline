@@ -278,7 +278,7 @@ fn nanite_skinned_camera_unions_instances_without_rewriting_other_views_gpu() {
     let bones = [[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]].repeat(2);
     let skins = Skins { models:&[model;2], meshes:&[mesh], indices:&indices, vertices:&vertices,
         bones:&bones, clip_base:[0;4], clip_frames:[1;4] };
-    let table = SkinTable::new(d, &skins, true);
+    let table = SkinTable::new(d, &skins, true, None);
     assert_eq!((table.meshes,table.leaves), (1,2));
     let buffer = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label:None, contents, usage,
@@ -299,7 +299,7 @@ fn nanite_skinned_camera_unions_instances_without_rewriting_other_views_gpu() {
     let mut totals = [0u32;12];
     totals[1] = 2 * (2*LEAF / 3) + 8;
     let stats = buffer(bytemuck::cast_slice(&totals), from);
-    let filter = CameraCull::new(d, &table, &agents, &cmds, &visible, &params, &stats).unwrap();
+    let filter = CameraCull::new(d, table, &agents, &cmds, &visible, &params, &stats).unwrap();
     let check = |dx, clip, expected: [u32;5]| {
         let second = eo_agents::GpuAgent { model:1, pos:[dx,0.,0.], clip, ..inst };
         ctx.queue.write_buffer(&agents, 0, bytemuck::cast_slice(&[inst, second]));
@@ -326,4 +326,147 @@ fn nanite_skinned_camera_unions_instances_without_rewriting_other_views_gpu() {
     check(0., 0, [LEAF,2,3+LEAF,u32::MAX,0]);
     check(2., 0, command); // second copy needs the other half
     check(0., 4, command); // unknown motion cannot use the baked bound
+}
+
+#[test]
+fn nanite_skinned_live_rig_requires_matching_palette_and_all_lods() {
+    const LEAF: u32 = crate::cluster_geometry::CLUSTER_TRIANGLES as u32 * 3;
+    let mesh = GpuMesh { index_count: LEAF * 2, pad: [1, 2, 1], ..Default::default() };
+    let model = GpuModel { meshes: [0, 1, 0, NO_MESH], class: PERSON, ..Default::default() };
+    let vertices = [
+        AgentVertex { pos: [-1., 1., 0.], weights: [255, 0, 0, 0], ..Default::default() },
+        AgentVertex { pos: [1., 1., 0.], joints: [1, 0, 0, 0], weights: [255, 0, 0, 0], ..Default::default() },
+    ];
+    let indices: Vec<u32> = (0..2 * LEAF).map(|i| i / LEAF).collect();
+    let bones = [[1.,0.,0.,0.], [0.,1.,0.,0.], [0.,0.,1.,0.]].repeat(3);
+    let skins = Skins { models: &[model], meshes: &[mesh; 2], indices: &indices, vertices: &vertices,
+        bones: &bones, clip_base: [0; 4], clip_frames: [1; 4] };
+    let mut table = skins.table(4096).0;
+    let ordinary = table.clone();
+    assert_eq!(table[0][1], 0);
+    let rig = [0, 1, 2];
+    for invalid in [[0, 0, 2], [0, 1, 1], [1, 1, 2]] {
+        assert!(LivePages::install(&skins, &mut table, 4096, invalid).is_none());
+    }
+    let foreign = GpuMesh { pad: [0, 2, 1], ..mesh };
+    assert!(LivePages::install(&Skins { meshes: &[mesh, foreign], ..skins }, &mut table, 4096, rig).is_none());
+    assert!(LivePages::install(&skins, &mut table, 14, rig).is_none());
+    assert_eq!(table, ordinary, "no half-installed rig");
+    let mut pages = LivePages::install(&skins, &mut table, 15, rig).unwrap();
+    assert_eq!(table.len(), 15);
+    assert_eq!(table[3][0], LIVE | 2);
+    assert_eq!(table[6][0], LIVE | 2);
+    assert!(pages.refit(&bones[4..]).is_none());
+    let mut pose = bones[3..].to_vec();
+    pose[0][3] = 5.;
+    assert!(pages.refit(&pose).unwrap() >= 4.);
+    for lod in [0, 4] {
+        assert_eq!(f32::from_bits(pages.leaves[lod][0]), 4.);
+        assert_eq!(f32::from_bits(pages.leaves[lod + 2][0]), 1.);
+    }
+    pages.refit(&bones[3..]).unwrap();
+    assert_eq!(pages.leaves, table[pages.first..], "the last pose must not leak into the next");
+}
+
+#[test]
+fn nanite_skinned_live_pose_moves_camera_and_sun_page_commands_together_gpu() {
+    use crate::{GpuContext, GpuOptions};
+    use bytemuck::Zeroable;
+    use wgpu::BufferUsages as U;
+    let opts = GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP live skin page GPU readback: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let d = &ctx.device;
+    const LEAF: u32 = crate::cluster_geometry::CLUSTER_TRIANGLES as u32 * 3;
+    let model = GpuModel { meshes: [0; 4], class: PERSON, ..Default::default() };
+    let mesh = GpuMesh { first_index: 3, index_count: 2 * LEAF, base_vertex: -1, pad: [0,2,1], ..Default::default() };
+    let mut vertices = Vec::new();
+    let mut indices = vec![0u32; 3];
+    for (j, role) in [eo_agents::M_ROLE_BODY_SKIN, eo_agents::M_ROLE_CLOTH].into_iter().enumerate() {
+        for (x,y) in [(0.,0.),(0.08,0.),(0.,0.08)] {
+            vertices.push(AgentVertex {
+                pos: [2. * j as f32 - 1. + x, 0.8 + y, 0.],
+                joints: [j as u8, 0, 0, 0], weights: [255,0,0,0],
+                tag: eo_agents::tag_with_role(j as u32, 0, role), ..Default::default()
+            });
+        }
+        indices.extend((0..LEAF).map(|i| 1 + 3 * j as u32 + i % 3));
+    }
+    let rest = [[1.,0.,0.,0.], [0.,1.,0.,0.], [0.,0.,1.,0.]].repeat(2);
+    let skins = Skins { models: &[model], meshes: &[mesh], indices: &indices, vertices: &vertices,
+        bones: &rest, clip_base: [0; 4], clip_frames: [1; 4] };
+    let rig = Some([0,0,2]);
+    let off = SkinTable::new(d, &skins, false, rig);
+    assert!(off.live.is_none() && off.leaves == 0);
+    let table = SkinTable::new(d, &skins, true, rig);
+    assert_eq!((table.meshes,table.leaves), (1,2));
+    let buffer = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None, contents, usage,
+    });
+    let agent = eo_agents::GpuAgent { rot: [0.,0.,0.,1.], scale: 1., ..Default::default() };
+    let agents = buffer(bytemuck::bytes_of(&agent), U::STORAGE);
+    let visible = buffer(bytemuck::cast_slice(&[0u32;9]), U::STORAGE);
+    let mut p = super::super::AgParams::zeroed();
+    p.counts = [1,1,1,1];
+    p.planes[0] = [1.,0.,0.,-0.5];
+    p.planes[1] = [-1.,0.,0.,1.5];
+    let params = buffer(bytemuck::bytes_of(&p), U::UNIFORM);
+    let mut views = [[0f32; 64]; 11];
+    views[3][0] = 2.;
+    views[3][12] = -2.;
+    views[3][5] = 1.;
+    let pages = buffer(bytemuck::cast_slice(views.as_flattened()), U::UNIFORM);
+    let full = [2*LEAF,1,3,u32::MAX,0];
+    let original = [full,[0;5],full];
+    let cmds = buffer(bytemuck::cast_slice(&original), U::STORAGE | U::COPY_SRC | U::COPY_DST);
+    let mut totals = [0u32;12];
+    totals[1] = 2*LEAF/3;
+    let stats = buffer(bytemuck::cast_slice(&totals), U::STORAGE | U::COPY_DST);
+    let sun = PeopleCull::new(d, &table, &agents, &cmds, &visible, &pages, 1, 1);
+    let camera = CameraCull::new(d, table, &agents, &cmds, &visible, &params, &stats).unwrap();
+    let read = |rows: &[[f32;4]], expected: [u32;5]| {
+        camera.upload_pose(&ctx.queue, rows);
+        ctx.queue.write_buffer(&cmds, 0, bytemuck::cast_slice(&original));
+        ctx.queue.write_buffer(&stats, 0, bytemuck::cast_slice(&totals));
+        let stage = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 48, usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false,
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        camera.begin(&mut enc);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            camera.encode(&mut pass, 1);
+        }
+        sun.encode(&ctx.queue, &mut enc, 1);
+        enc.copy_buffer_to_buffer(&cmds, 0, &stage, 0, 20);
+        enc.copy_buffer_to_buffer(&sun.cmds, 0, &stage, 20, 20);
+        enc.copy_buffer_to_buffer(&camera.counts, 16, &stage, 40, 8);
+        ctx.queue.submit([enc.finish()]);
+        let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx,&stage).unwrap());
+        assert_eq!(&words[..5], &expected);
+        let mut shadow = expected;
+        shadow[4] = 1;
+        assert_eq!(&words[5..10], &shadow);
+        assert_eq!(&words[10..], &[1, (full[0] - expected[0]) / 3]);
+    };
+    let cloth = [LEAF, 1, 3+LEAF, u32::MAX, 0];
+    read(&rest, cloth);
+    let mut moved = rest.clone();
+    moved[0][3] = 2.;
+    moved[3][3] = -2.;
+    read(&moved, [LEAF,1,3,u32::MAX,0]);
+    moved[0][3] = f32::NAN;
+    read(&moved, full);
+    assert_eq!(camera.status()["live_palette"]["valid"], false);
+    read(&rest, cloth);
+    let report = &camera.status()["live_palette"];
+    assert_eq!(report["valid"], true);
+    assert_eq!(report["uploads"], 4);
+    assert_eq!(report["fallbacks"], 1);
 }
