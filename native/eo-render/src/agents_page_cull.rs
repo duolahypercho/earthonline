@@ -188,6 +188,9 @@ struct LivePages {
     valid: bool,
     updates: u64,
     fallbacks: u64,
+    // Current cull and the last four. Once a delayed GPU copy outlives
+    // this history, leave its pose unknown instead of using a newer one.
+    camera_poses: [Option<(u64, bool)>; 5],
 }
 
 impl LivePages {
@@ -222,7 +225,7 @@ impl LivePages {
         if size == 0 || first + size > limit { return None; }
         let mut live = Self {
             model: id as usize, first, joints: joints as usize, lods, leaves: vec![[0; 2]; size],
-            valid: false, updates: 0, fallbacks: 0,
+            valid: false, updates: 0, fallbacks: 0, camera_poses: [None; 5],
         };
         let radius = live.refit(rows)?;
         live.valid = true;
@@ -342,7 +345,7 @@ impl CameraCull {
             entries: &buffers.map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }),
         });
         let live = table.live.map(|pages| (table.balls, Mutex::new(pages)));
-        Some(Self { pipeline, group, counts, feedback: crate::city_counts::Ring::new(device, 6),
+        Some(Self { pipeline, group, counts, feedback: crate::city_counts::Ring::new(device, 7),
             frames: Default::default(), live, meshes: table.meshes, leaves: table.leaves })
     }
 
@@ -354,8 +357,15 @@ impl CameraCull {
 
     // Before the next early cull, both previous camera paths have submitted.
     pub(crate) fn begin(&self, enc: &mut wgpu::CommandEncoder) {
+        let mut palette = self.live.as_ref().map(|(_, p)| p.lock().unwrap());
         if self.frames.load(std::sync::atomic::Ordering::Relaxed) != 0 {
-            self.feedback.record(enc, &[(&self.counts, 0, 24)]);
+            self.feedback.record(enc, &[(&self.counts, 0, 28)]);
+        }
+        // Ring serials advance even when every map is busy. Keep the pose
+        // history on that same clock, independent of palette upload cadence.
+        if let Some(rig) = palette.as_mut() {
+            rig.camera_poses.rotate_right(1);
+            rig.camera_poses[0] = Some((rig.updates, rig.valid));
         }
         enc.clear_buffer(&self.counts, 0, None);
     }
@@ -368,13 +378,22 @@ impl CameraCull {
     }
 
     pub(crate) fn status(&self) -> serde_json::Value {
-        let sample = self.feedback.latest().map(|(age, words)| serde_json::json!({
-            "age":age + 1, "commands":words[0], "instances":words[1],
-            "trimmed_commands":words[2], "omitted_triangles":words[3],
-            "live_source_commands":words[4], "live_omitted_triangles":words[5],
-        }));
-        let live = self.live.as_ref().map(|(_, pages)| {
-            let rig = pages.lock().unwrap();
+        let palette = self.live.as_ref().map(|(_, p)| p.lock().unwrap());
+        let sample = self.feedback.latest().map(|(age, words)| {
+            let age = age + 1; // Counts are copied at the next camera begin.
+            let pose = palette.as_ref().and_then(|rig| {
+                let (uploads, valid) = rig.camera_poses.get(usize::try_from(age).ok()?)?.as_ref()?;
+                Some(serde_json::json!({"model":rig.model, "uploads":uploads, "valid":valid}))
+            });
+            serde_json::json!({
+                "age":age, "commands":words[0], "instances":words[1],
+                "trimmed_commands":words[2], "omitted_triangles":words[3],
+                "live_source_commands":words[4], "live_omitted_triangles":words[5],
+                "live_bounds_commands":words[4].checked_sub(words[6]),
+                "live_fallback_commands":words[6], "palette_at_cull":pose,
+            })
+        });
+        let live = palette.as_ref().map(|rig| {
             serde_json::json!({
                 "model":rig.model, "valid":rig.valid, "uploads":rig.updates, "fallbacks":rig.fallbacks,
             })

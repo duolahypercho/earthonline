@@ -178,8 +178,10 @@ struct PaCamera {
 @group(0) @binding(8) var<uniform> pa_camera: PaCamera;
 @group(0) @binding(9) var<storage, read_write> pa_stats: array<atomic<u32>, 12>;
 
-fn pa_camera_span(a: PaAgent, mesh: u32, first: u32, count: u32, base: u32) -> vec2u {
-    let full = vec2u(0, count);
+// xy is the retained source interval. z distinguishes a proven full
+// interval from an unsupported pose or a stale indirect command.
+fn pa_camera_span(a: PaAgent, mesh: u32, first: u32, count: u32, base: u32) -> vec3u {
+    let full = vec3u(0u, count, 0u);
     let models = pa_camera.counts.w;
     if (a.model >= models) {
         return full;
@@ -200,7 +202,7 @@ fn pa_camera_span(a: PaAgent, mesh: u32, first: u32, count: u32, base: u32) -> v
             inside = false;
         }
     }
-    if (inside) { return full; }
+    if (inside) { return vec3u(0u, count, 1u); }
     var begin = count;
     var end = 0u;
     for (var i = 0u; i < range.x; i++) {
@@ -218,7 +220,7 @@ fn pa_camera_span(a: PaAgent, mesh: u32, first: u32, count: u32, base: u32) -> v
             end = min(count, (i + 1u) * range.y);
         }
     }
-    return vec2u(begin, end);
+    return vec3u(begin, end, 1u);
 }
 
 // One thread owns the whole instanced command. Union the visible spans
@@ -240,17 +242,27 @@ fn pa_camera_cull(@builtin(global_invocation_id) id: vec3u) {
     if (count == 0u || instances == 0u) { return; }
     var begin = count;
     var end = 0u;
+    var fallback = false;
     for (var i = 0u; i < instances; i++) {
         let slot = pa_visible[at + i] & 0x0fffffffu;
-        if (slot >= pa_camera.counts.x) { begin = 0u; end = count; break; }
+        if (slot >= pa_camera.counts.x) {
+            fallback = true;
+            begin = 0u;
+            end = count;
+            break;
+        }
         let span = pa_camera_span(pa_agents[slot], mesh, first, count, base);
+        fallback = span.z == 0u; // A fallback spans the whole draw and ends the search.
         begin = min(begin, span.x);
         end = max(end, span.y);
         if (begin == 0u && end == count) { break; }
     }
     atomicAdd(&pa_counts[0], 1u);
     atomicAdd(&pa_counts[1], instances);
-    if (live) { atomicAdd(&pa_counts[4], 1u); }
+    if (live) {
+        atomicAdd(&pa_counts[4], 1u);
+        if (fallback) { atomicAdd(&pa_counts[6], 1u); }
+    }
     if (end == 0u) { begin = 0u; }
     let kept = end - begin;
     if (kept < count) {

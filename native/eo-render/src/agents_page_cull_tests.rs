@@ -218,8 +218,10 @@ fn nanite_skinned_spans_share_animation_with_velocity_shadows_and_rays() {
             let camera = |person, base| page.call("pa_camera_span", vec![
                 person, V::U(0), V::U(mesh.first_index), V::U(mesh.index_count), V::U(base),
             ]).unwrap();
-            assert_eq!(camera(a.clone(), mesh.base_vertex as u32), span);
-            let full = V::L(vec![V::U(0),V::U(2*LEAF)]);
+            let selected = camera(a.clone(), mesh.base_vertex as u32);
+            assert_eq!(&selected.list()[..2], span.list());
+            assert_eq!(selected.list()[2].u(), 1);
+            let full = V::L(vec![V::U(0),V::U(2*LEAF),V::U(0)]);
             assert_eq!(camera(a.clone(), 0), full);
             let unsupported = put(&page, "PaAgent", a.clone(), "clip", V::U(4));
             assert_eq!(camera(unsupported, mesh.base_vertex as u32), full);
@@ -410,7 +412,7 @@ fn nanite_skinned_live_pose_moves_camera_and_sun_page_commands_together_gpu() {
         label: None, contents, usage,
     });
     let agent = eo_agents::GpuAgent { rot: [0.,0.,0.,1.], scale: 1., ..Default::default() };
-    let agents = buffer(bytemuck::bytes_of(&agent), U::STORAGE);
+    let agents = buffer(bytemuck::bytes_of(&agent), U::STORAGE | U::COPY_DST);
     let visible = buffer(bytemuck::cast_slice(&[0u32;9]), U::STORAGE);
     let mut p = super::super::AgParams::zeroed();
     p.counts = [1,1,1,1];
@@ -430,12 +432,12 @@ fn nanite_skinned_live_pose_moves_camera_and_sun_page_commands_together_gpu() {
     let stats = buffer(bytemuck::cast_slice(&totals), U::STORAGE | U::COPY_DST);
     let sun = PeopleCull::new(d, &table, &agents, &cmds, &visible, &pages, 1, 1);
     let camera = CameraCull::new(d, table, &agents, &cmds, &visible, &params, &stats).unwrap();
-    let read = |rows: &[[f32;4]], expected: [u32;5]| {
+    let read = |rows: &[[f32;4]], expected: [u32;5], fallback: bool| {
         camera.upload_pose(&ctx.queue, rows);
         ctx.queue.write_buffer(&cmds, 0, bytemuck::cast_slice(&original));
         ctx.queue.write_buffer(&stats, 0, bytemuck::cast_slice(&totals));
         let stage = d.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: 48, usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false,
+            label: None, size: 52, usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false,
         });
         let mut enc = d.create_command_encoder(&Default::default());
         camera.begin(&mut enc);
@@ -446,27 +448,49 @@ fn nanite_skinned_live_pose_moves_camera_and_sun_page_commands_together_gpu() {
         sun.encode(&ctx.queue, &mut enc, 1);
         enc.copy_buffer_to_buffer(&cmds, 0, &stage, 0, 20);
         enc.copy_buffer_to_buffer(&sun.cmds, 0, &stage, 20, 20);
-        enc.copy_buffer_to_buffer(&camera.counts, 16, &stage, 40, 8);
+        enc.copy_buffer_to_buffer(&camera.counts, 16, &stage, 40, 12);
         ctx.queue.submit([enc.finish()]);
         let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx,&stage).unwrap());
         assert_eq!(&words[..5], &expected);
         let mut shadow = expected;
         shadow[4] = 1;
         assert_eq!(&words[5..10], &shadow);
-        assert_eq!(&words[10..], &[1, (full[0] - expected[0]) / 3]);
+        assert_eq!(&words[10..], &[1, (full[0] - expected[0]) / 3, u32::from(fallback)]);
     };
     let cloth = [LEAF, 1, 3+LEAF, u32::MAX, 0];
-    read(&rest, cloth);
+    read(&rest, cloth, false);
     let mut moved = rest.clone();
     moved[0][3] = 2.;
     moved[3][3] = -2.;
-    read(&moved, [LEAF,1,3,u32::MAX,0]);
+    read(&moved, [LEAF,1,3,u32::MAX,0], false);
     moved[0][3] = f32::NAN;
-    read(&moved, full);
+    read(&moved, full, true);
     assert_eq!(camera.status()["live_palette"]["valid"], false);
-    read(&rest, cloth);
+    read(&rest, cloth, false);
     let report = &camera.status()["live_palette"];
     assert_eq!(report["valid"], true);
     assert_eq!(report["uploads"], 4);
     assert_eq!(report["fallbacks"], 1);
+    // A supported draw after recovery must not overwrite the provenance
+    // of the invalid draw now arriving through the asynchronous ring.
+    read(&rest, cloth, false);
+    let recovered = camera.status();
+    assert_eq!(recovered["live_palette"]["uploads"], 5);
+    assert_eq!(recovered["live_palette"]["valid"], true);
+    let sample = &recovered["sample"];
+    assert_eq!(sample["age"], 2);
+    assert_eq!(sample["palette_at_cull"]["uploads"], 3);
+    assert_eq!(sample["palette_at_cull"]["valid"], false);
+    assert_eq!(sample["live_source_commands"], 1);
+    assert_eq!(sample["live_bounds_commands"], 0);
+    assert_eq!(sample["live_fallback_commands"], 1);
+    // A non-standard clip remains unbounded even with a valid upload.
+    let cabin = eo_agents::GpuAgent { clip: 4, ..agent };
+    ctx.queue.write_buffer(&agents, 0, bytemuck::bytes_of(&cabin));
+    read(&rest, full, true);
+    let next = &camera.status()["sample"];
+    assert_eq!(next["palette_at_cull"]["uploads"], 4);
+    assert_eq!(next["palette_at_cull"]["valid"], true);
+    assert_eq!(next["live_bounds_commands"], 1);
+    assert_eq!(next["live_fallback_commands"], 0);
 }
