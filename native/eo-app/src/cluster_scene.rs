@@ -366,6 +366,12 @@ pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
         result["assembled_index_bytes"] = json!(s.assembled_index_bytes);
     }
     result["roster"] = c.roster();
+    let rejected = c.rejected_candidates();
+    if !rejected.is_empty() {
+        result["rejected_samples"] = Value::Array(rejected.iter().map(|s| {
+            json!({"id":s.cluster_id, "object":s.object_id, "reason":s.reason})
+        }).collect());
+    }
     let samples = c.snapshot();
     if !samples.is_empty() {
         result["visible_samples"] = Value::Array(

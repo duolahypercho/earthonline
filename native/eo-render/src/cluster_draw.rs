@@ -242,6 +242,13 @@ pub struct ClusterSample {
     pub error_px: f32,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct RejectedCandidate {
+    pub cluster_id: u32,
+    pub object_id: u32,
+    pub reason: &'static str,
+}
+
 #[derive(Debug, Default, Copy, Clone)]
 pub struct ClusterStats {
     pub page_report: crate::cluster_geometry::PageReport,
@@ -348,6 +355,7 @@ struct Stream {
     stats: ClusterStats,
     reads: [Readback; FEEDBACK_SLOTS],
     snapshot: Vec<ClusterSample>,
+    rejected: Vec<RejectedCandidate>,
     samples: Vec<ClusterSample>,
     pages: Vec<Vec<u32>>,
     vertices: Vec<Vec<crate::scene::Vertex>>,
@@ -817,6 +825,7 @@ impl ClusterDraw {
             stats,
             reads,
             snapshot: Vec::new(),
+            rejected: Vec::new(),
             kit: kit::Roster::with_camera(&cooked.object_ids, if camera { bitmap_bytes as usize / 4 } else { 0 }),
             samples,
             pages: cooked.pages,
@@ -879,6 +888,7 @@ impl ClusterDraw {
         stream.stats.retire_feedback();
         stream.kit.retire_camera();
         stream.snapshot.clear();
+        stream.rejected.clear();
         let s = &mut stream.stats;
         s.nanite.read(&[0; traversal::FEEDBACK]);
         s.read_selection(&[0; HEADER_WORDS]);
@@ -977,6 +987,7 @@ impl ClusterDraw {
             stream.stats.nanite.read(counters);
         }
         stream.snapshot.clear();
+        stream.rejected.clear();
         for (index, entry) in samples.chunks_exact(2).enumerate() {
             let sample = stream.samples[index];
             if let Some(offset) = (sample.cluster_id as usize).checked_sub(self.static_clusters) {
@@ -990,7 +1001,23 @@ impl ClusterDraw {
                 3 => "fallback",
                 4 => "pinned",
                 5 => "split",
-                _ => continue,
+                code => {
+                    let reason = match code {
+                        6 => "inactive object",
+                        7 => "outside frustum",
+                        8 => "backface cone",
+                        9 => "below pixel threshold",
+                        10 => "missing ancestor page",
+                        11 => "ancestor level selected",
+                        _ => continue,
+                    };
+                    stream.rejected.push(RejectedCandidate {
+                        cluster_id: sample.cluster_id,
+                        object_id: sample.object_id,
+                        reason,
+                    });
+                    continue;
+                }
             };
             stream.snapshot.push(ClusterSample {
                 selected,
@@ -1131,6 +1158,11 @@ impl ClusterDraw {
     }
     pub fn snapshot(&self) -> Vec<ClusterSample> {
         self.stream.lock().unwrap().snapshot.clone()
+    }
+
+    /// Same sampling stride, serial and generation checks as visible samples.
+    pub fn rejected_candidates(&self) -> Vec<RejectedCandidate> {
+        self.stream.lock().unwrap().rejected.clone()
     }
 
     pub fn stats(&self) -> ClusterStats {
@@ -1623,7 +1655,7 @@ mod tests {
         );
         let read = d.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: DRAW_ARGS_BYTES * 4,
+            size: DRAW_ARGS_BYTES * 5,
             usage: Usage::COPY_DST | Usage::MAP_READ,
             mapped_at_creation: false,
         });
@@ -1679,6 +1711,34 @@ mod tests {
         let frame = |pass: &ClusterDraw, route, height| {
             draw(pass, route, height, if route == 1 { 0 } else { 4 })
         };
+        // First observe every instance with the clip planes disabled.
+        // The visible and rejected samples must partition that exact set.
+        let reference = make(1);
+        reference.set_diagnostics(true);
+        let mut all = crate::CullParams::zeroed();
+        all.planes = [[0., 0., 0., 1.]; 6];
+        ctx.queue.write_buffer(&params, 0, bytemuck::bytes_of(&all));
+        let (_, full) = draw(&reference, 2, 100, 5);
+        assert_eq!(full.len(), 5);
+        assert!(reference.rejected_candidates().is_empty());
+        let before: Vec<_> = reference.snapshot().iter().map(|s| s.cluster_id).collect();
+        assert_eq!(before, [0, 1, 2, 3, 4]);
+        ctx.queue.write_buffer(&params, 0, bytemuck::bytes_of(&cull));
+        frame(&reference, 2, 100);
+        let rejected = reference.rejected_candidates();
+        assert_eq!(rejected, [RejectedCandidate { cluster_id: 3, object_id: 1, reason: "outside frustum" }]);
+        let mut ids: Vec<_> = reference.snapshot().iter().map(|s| s.cluster_id).collect();
+        ids.extend(rejected.iter().map(|s| s.cluster_id));
+        ids.sort_unstable();
+        assert_eq!(ids, before);
+        frame(&reference, 1, 100);
+        assert!(reference.snapshot().is_empty());
+        let rejected = reference.rejected_candidates();
+        assert_eq!(rejected.len(), 5);
+        assert!(rejected.iter().all(|s| s.reason == "inactive object"));
+        reference.park();
+        assert!(reference.rejected_candidates().is_empty());
+
         // Two leaves under group 3 and one leaf beside it, all under
         // root 4. Each depth is on a different page. Distinct offsets
         // make a stale lookup or drawing both sides of a cut observable.
@@ -1990,6 +2050,7 @@ mod tests {
             assert_eq!(commands, [(3, 0), (3, 3), (3, 6), (3, 12)]);
         }
         assert!(starving.snapshot().is_empty());
+        assert!(starving.rejected_candidates().is_empty());
         let stream = make(2);
         stream.set_diagnostics(true);
         let (s, _) = frame(&stream, 2, 100);

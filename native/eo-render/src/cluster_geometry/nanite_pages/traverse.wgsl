@@ -125,6 +125,7 @@ fn visit_group(slice: HierarchySlice) -> bool {
     // widen this filter. Resolve near-equality on the same GPU as the parent.
     let padding = max(1.e-4, abs(threshold)*1.e-4);
     if (scales.x > threshold + padding || scales.y < lod_scale * slice.min_error) {
+        reject_candidate(slice.child_ref, REJECT_LOD);
         return false;
     }
     var parent = clusters[slice.child_ref].parent;
@@ -134,14 +135,18 @@ fn visit_group(slice: HierarchySlice) -> bool {
     for (var level = 0u; parent != 0u; level++) {
         let p = clusters[parent - 1u];
         let decision = evaluate_lod(parent - 1u, p);
-        if (!decision.refine) { return false; }
+        if (!decision.refine) { reject_candidate(slice.child_ref, REJECT_LOD); return false; }
         if (level == 0u) {
             priority = decision.pixels / projection.tolerance_px;
-        } else if (resident[p.page] == 0xffffffffu) { return false; }
+        } else if (resident[p.page] == 0xffffffffu) { reject_candidate(slice.child_ref, REJECT_PAGE); return false; }
         parent = p.parent;
     }
     request_range(slice.range_key, priority);
-    return resident[(slice.range_key >> 5u) & 0x1ffffffu] != 0xffffffffu;
+    if (resident[(slice.range_key >> 5u) & 0x1ffffffu] == 0xffffffffu) {
+        reject_candidate(slice.child_ref, REJECT_PAGE);
+        return false;
+    }
+    return true;
 }
 
 @compute @workgroup_size(64)
@@ -171,7 +176,10 @@ fn walk_frontier(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_
     if (!data.enabled) { return; }
     let counters = projection.sample_info.y - 4u;
     atomicAdd(&feedback[counters], 1u);
-    if (!box_visible(data)) { return; }
+    if (!box_visible(data)) {
+        if (data.leaf && data.loaded) { reject_candidate(data.child_ref, REJECT_FRUSTUM); }
+        return;
+    }
     if (data.leaf) {
         if (!data.loaded || !visit_group(data)) { return; }
         enqueue_cluster(data.child_ref);

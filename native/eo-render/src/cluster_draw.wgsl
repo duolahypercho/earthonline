@@ -56,6 +56,21 @@ fn group_slot(group: Cluster, child_first: u32) -> u32 {
     return slot;
 }
 
+// Diagnostics reuse the stable sample slot. Empty banks and internal
+// BVH nodes have no drawable identity and never produce rejection rows.
+const REJECT_ROUTE = 6u;
+const REJECT_FRUSTUM = 7u;
+const REJECT_CONE = 8u;
+const REJECT_SIZE = 9u;
+const REJECT_PAGE = 10u;
+const REJECT_LOD = 11u;
+fn reject_candidate(id: u32, reason: u32) {
+    let stride = projection.sample_info.x;
+    if (stride != 0u && id % stride == 0u) {
+        atomicStore(&feedback[projection.sample_info.y + 2u * (id / stride)], reason);
+    }
+}
+
 // The first 15 words hold per-list counts, then 5 selection, 5 kit and
 // 3 hierarchy counters. Demand starts at word 28, one priority per page.
 fn select_one(id: u32, share_source: bool) -> vec4u {
@@ -63,7 +78,7 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     let c = clusters[id];
     if (c.coarse_count == 0u) { return vec4u(0u); } // unused streaming bank
     let route = routes[c.object_id];
-    if (route < 2u) { return vec4u(0u); }
+    if (route < 2u) { reject_candidate(id, REJECT_ROUTE); return vec4u(0u); }
     let source_count = select(max(c.fine_count, c.coarse_count), c.source_or_cone, c.children != 0u);
     if (id >= projection.sample_info.z && c.parent == 0u && (objects[c.object_id].kind & 255u) == 5u) {
         // Full camera draw cost of this visible parent, before submesh culling.
@@ -72,7 +87,7 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     for (var i = 0u; i < 6u; i++) {
         let p = clip.planes[i];
         let v = select(c.lo, c.hi, p.xyz >= vec3f(0.0));
-        if (dot(p.xyz, v) + p.w < 0.0) { return vec4u(0u); }
+        if (dot(p.xyz, v) + p.w < 0.0) { reject_candidate(id, REJECT_FRUSTUM); return vec4u(0u); }
     }
     let obj = objects[c.object_id];
     let cull_flags = projection.page_and_cull >> 16u;
@@ -89,6 +104,7 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
                 let dist = length(to_c);
                 let axis_cutoff = unpack4x8snorm(cone);
                 if (dist > radius && dot(to_c, axis_cutoff.xyz) >= axis_cutoff.w * dist + radius) {
+                    reject_candidate(id, REJECT_CONE);
                     return vec4u(0u);
                 }
             }
@@ -96,7 +112,7 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
         if (screen_cull && radius > 0.0) {
             let nearest = select(c.hi, c.lo, projection.forward >= vec3f(0.0));
             let depth = max(dot(nearest - clip.eye.xyz, projection.forward), projection.near_m);
-            if (radius * 2.0 * projection.focal_px / depth < 1.25) { return vec4u(0u); }
+            if (radius * 2.0 * projection.focal_px / depth < 1.25) { reject_candidate(id, REJECT_SIZE); return vec4u(0u); }
         }
     }
     var first = c.coarse_first;
@@ -104,7 +120,7 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     // A queued candidate already passed its complete cut in the node pass.
     if (QUEUED && id < projection.sample_info.z && parent != 0u) {
         let slot = group_slot(clusters[parent - 1u], first);
-        if (slot == 0xffffffffu) { return vec4u(0u); }
+        if (slot == 0xffffffffu) { reject_candidate(id, REJECT_PAGE); return vec4u(0u); }
         first = (first & ~PREVIOUS_PAGE) + projection.pool_first + slot * page_indices;
         parent = 0u;
     }
@@ -112,7 +128,8 @@ fn select_one(id: u32, share_source: bool) -> vec4u {
     for (var level = 0u; level < 2u && parent != 0u; level++) {
         let group = clusters[parent - 1u];
         let slot = group_slot(group, first);
-        if (slot == 0xffffffffu || !evaluate_lod(parent - 1u, group).refine) { return vec4u(0u); }
+        if (slot == 0xffffffffu) { reject_candidate(id, REJECT_PAGE); return vec4u(0u); }
+        if (!evaluate_lod(parent - 1u, group).refine) { reject_candidate(id, REJECT_LOD); return vec4u(0u); }
         if (level == 0u) { first = (first & ~PREVIOUS_PAGE) + projection.pool_first + slot * page_indices; }
         parent = group.parent;
     }
