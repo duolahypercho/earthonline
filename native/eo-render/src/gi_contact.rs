@@ -31,6 +31,37 @@ impl crate::Renderer {
     }
 }
 
+/// Pass submissions, never a claim about the number of shaded pixels.
+pub fn status(gi: Option<&rt_gi::RtGi>, field: bool, current_view: bool) -> serde_json::Value {
+    let stats = gi.map(|g| g.stats());
+    let compiled = gi.is_some_and(|g| g.contact_compiled);
+    let reason = if !requested() {
+        Some("not requested")
+    } else if gi.is_none() {
+        Some("opaque RT GI unavailable")
+    } else if !field {
+        Some("requires --light-field")
+    } else if gi.is_some_and(|g| g.lumen_lite_active()) {
+        Some("Lumen Lite owns diffuse GI")
+    } else if !gi.is_some_and(|g| g.lumen_screen_probes_active()) {
+        Some("requires screen probes")
+    } else if !compiled {
+        Some("requires an active spatial filter at pipeline creation")
+    } else if !current_view {
+        Some("no screen probes submitted for this view")
+    } else if !stats.is_some_and(|s| s.gi_contact_last) {
+        Some("latest GI encode skipped the filtered gather")
+    } else {
+        None
+    };
+    serde_json::json!({
+        "requested": requested(), "compiled":compiled, "active":reason.is_none(),
+        "submitted_frames":stats.map(|s| s.gi_contact_frames),
+        "scope":"RT GI pass lifetime. Per-pixel correction requires uncovered near geometry.",
+        "reason":reason,
+    })
+}
+
 /// The filter's raw atlas contains first-hit distances until the last
 /// store. Keep the near fraction in the same texel as the light. No
 /// additional target, dispatch, visibility trace or history.
@@ -62,7 +93,7 @@ pub(crate) fn filter(mut s: String) -> String {
     swap(
         &mut s,
         store,
-        &format!("    if (total > 1e-3) {{ out.a = gc_pack(out.a, contact / total); }}\n{store}"),
+        &format!("    out.a = gc_filtered_alpha(out.a, own.a, contact, total);\n{store}"),
     );
     s.push_str(&math());
     s
@@ -157,6 +188,28 @@ mod tests {
                 });
             })
         });
+    }
+
+    #[test]
+    fn gi_contact_retains_single_hit_coverage_and_rejects_empty_bins_gpu() {
+        let src = math()
+            + r#"
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x != 0u) { return; }
+    let hit = gc_unpack(gc_filtered_alpha(0., -.05, 0., 0.));
+    let missing = gc_unpack(gc_filtered_alpha(-1., -60000., 0., 0.));
+    let sky = gc_unpack(gc_filtered_alpha(1., 1., 0., 0.));
+    let mixed = gc_unpack(gc_filtered_alpha(0., -.05, .25, 1.));
+    results[0] = vec4f(hit, gc_residual(.9, hit.y), missing.x);
+    results[1] = vec4f(sky, mixed);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src, 1, 1) else {
+            return;
+        };
+        assert_eq!(&rows[0][..], &[0., 1., 0., -1., 1., 0., 0., 0.25]);
     }
 
     #[test]

@@ -306,6 +306,8 @@ pub(super) fn state(r: &Renderer) -> Value {
     });
     json!({
         "history": r.lumen_history_report(),
+        "gi_contact":eo_render::gi_contact::status(gi, compiled.light_field,
+            count("screen_probes",gi.map(|g|g.stats().screen_probe_frames)).is_some_and(|n| n > 0)),
         "final_gather":rt_gi::lumen_final_gather_status(gi,cache.is_some_and(|c| c.lumen_radiance_cache_active()),
             compiled.light_field,gi.map(|g|g.stats().traced_frames)),
         "radiance_coverage": cache.filter(|c| c.lumen_radiance_cache_active()

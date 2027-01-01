@@ -17,6 +17,14 @@ fn gc_pack(sky: f32, close: f32) -> f32 {
     return select(2. + saturate(close), 4. + sky, sky > 0.);
 }
 
+// With no usable neighbours the filter keeps the original light, even
+// below the probe's tangent. A differently oriented receiver can still
+// use that bin, so preserve the hit fraction paired with that light.
+fn gc_filtered_alpha(sky: f32, own: f32, contact: f32, total: f32) -> f32 {
+    if (total > 1e-3) { return gc_pack(sky, contact / total); }
+    return gc_pack(sky, gc_near(own));
+}
+
 fn gc_unpack(a: f32) -> vec2f {
     if (a >= 4.) { return vec2f(a - 4., 5. - a); }
     if (a >= 2.) { return vec2f(0., a - 2.); }

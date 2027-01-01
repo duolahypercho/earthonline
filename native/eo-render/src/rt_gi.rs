@@ -279,6 +279,9 @@ pub struct RtGiStats {
     pub frames: u64,
     pub traced_frames: u64,
     pub screen_probe_frames: u64,
+    /// Encodes with the contact correction in the active filtered gather.
+    pub gi_contact_frames: u64,
+    pub gi_contact_last: bool,
     pub probe_visibility_frames: u64,
     pub screen_trace_frames: u64,
     /// (`--lumen-fallback-list`) the refused receivers of a recent frame.
@@ -299,6 +302,7 @@ impl RtGiStats {
         let mut report = serde_json::json!({
             "frames": self.frames, "traced_frames": self.traced_frames,
             "screen_probe_frames": self.screen_probe_frames,
+            "gi_contact_frames": self.gi_contact_frames,
             "probe_visibility_frames": self.probe_visibility_frames,
             "screen_trace_frames": self.screen_trace_frames,
             "encode_cpu_ms_mean": if self.frames > 0 { self.encode_ms_sum / self.frames as f64 } else { 0.0 },
@@ -434,6 +438,7 @@ impl State {
         self.made = None;
         self.temporal_resp = TemporalResponsiveness::default();
         self.last_history = None;
+        self.stats.gi_contact_last = false;
     }
 }
 
@@ -444,6 +449,7 @@ pub struct RtGi {
     native_cache: bool,
     lite: bool,
     restir_gather: bool,
+    pub(crate) contact_compiled: bool,
     pub screen_trace: bool,
     pub(crate) directional: bool,
     device: wgpu::Device,
@@ -527,7 +533,7 @@ impl RtGi {
     }
 
     pub(crate) fn gi_contact_active(&self) -> bool {
-        self.lumen_screen_probes_active() && self.probe_filter_built() && lumen::probe_filter::code() > 0.
+        self.stats().gi_contact_last
     }
 
     pub(crate) fn probe_filter_built(&self) -> bool {
@@ -745,6 +751,7 @@ impl RtGi {
             native_cache: has_radiance_cache && crate::radiance_cache::native::active(),
             lite: has_radiance_cache && final_gather::lite(),
             restir_gather,
+            contact_compiled: screen_probes && crate::gi_contact::active(),
             screen_trace,
             directional,
             device: device.clone(),
@@ -1066,6 +1073,7 @@ impl RtGi {
         let mut guard = self.state.lock().unwrap();
         let st: &mut State = &mut guard;
         st.stats.frames += 1;
+        st.stats.gi_contact_last = false;
         st.last_history = None;
         let dt = depth.texture();
         let alloc_full = (dt.width(), dt.height());
@@ -1210,6 +1218,8 @@ impl RtGi {
             }
         }
         if let (Some(pipeline), Some(lp)) = (&self.probes, &mut t.probes) {
+            let trace_probes = !leaves_out(part::PROBE_TRACE);
+            let integrate = !leaves_out(part::INTEGRATE);
             let waves = pipeline.waves.as_ref().filter(|_| crate::rt_waves::active()).and_then(|w| {
                 let grid = (lp.full.0.div_ceil(16), lp.full.1.div_ceil(16));
                 let targets = lp.waves.get_or_init(|| w.targets(&self.device, &lp.atlas, grid));
@@ -1238,7 +1248,7 @@ impl RtGi {
                     pass.set_bind_group(3, bg, &[]);
                 }
                 let grid = (size_full.0.div_ceil(16), size_full.1.div_ceil(16));
-                if leaves_out(part::PROBE_TRACE) {
+                if !trace_probes {
                 } else if let Some((a, targets)) = aimed {
                     a.dispatch(&mut pass, targets, pipeline.cull.active(), grid, st.frame as u64);
                 } else if let Some((w, targets)) = waves {
@@ -1290,7 +1300,7 @@ impl RtGi {
                 if let Some(bg) = cache {
                     pass.set_bind_group(3, bg, &[]);
                 }
-                if leaves_out(part::INTEGRATE) {
+                if !integrate {
                 } else if let Some((f, targets)) = split {
                     f.dispatch(&mut pass, targets, p, groups);
                 } else {
@@ -1302,6 +1312,9 @@ impl RtGi {
             st.stats.fallback_receivers = split.and_then(|(f, targets)| f.observe(enc, targets, size));
             st.stats.adaptive = split.and_then(|(f, targets)| f.observe_adaptive(enc, targets));
             st.stats.lit_rays[1] = split.and_then(|(f, targets)| f.observe_hits(enc, targets));
+            st.stats.gi_contact_last = self.contact_compiled && trace_probes && integrate
+                && tr.jitter[0] >= 1. && pipeline.filter.is_some() && lp.filtered.is_some();
+            st.stats.gi_contact_frames += u64::from(st.stats.gi_contact_last);
             st.stats.screen_probe_frames += 1;
             st.stats.probe_visibility_frames += u64::from(self.probe_visibility);
         }
@@ -1363,6 +1376,43 @@ mod bench;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gi_contact_follows_the_selected_diffuse_owner() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use wgpu::naga;
+        let f = ShaderFeatures {
+            rt_gi: true,
+            light_field: true,
+            radiance_cache: true,
+            rt_contact: true,
+            interior_volumes: true,
+            interior_pbr: true,
+            ..ShaderFeatures::NONE
+        };
+        with_shader_features(f, || with_lumen_screen_probes(true, || {
+            with_lumen_probe_visibility(true, || crate::radiance_cache::with_lumen_radiance_cache(true, || {
+                crate::room_contact_shade::with(true, || {
+                    let args = ["--gi-contact", "--probe-spatial-filter", "--lumen-lite"];
+                    with_process_args(&args, || {
+                        assert!(!crate::gi_contact::active());
+                        assert!(crate::room_contact_shade::built());
+                    });
+                    let mut both = args.to_vec();
+                    both.push("--lumen-restir-gather");
+                    with_process_args(&both, || {
+                        assert!(crate::gi_contact::active());
+                        assert!(!crate::room_contact_shade::built());
+                        let src = restir_gather::specialize(lumen_source(false, false));
+                        let module = naga::front::wgsl::parse_str(&src)
+                            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                            .validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+                    });
+                });
+            }));
+        }));
+    }
 
     /// (`--true-sources`) a 5x5 binomial pass with no brightness stop (the first a-trous pass) over
     /// a field with one spike keeps the mean; the old trace cap (18 at exposure key 1) lost it.
