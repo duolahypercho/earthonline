@@ -105,9 +105,9 @@ fn select_range(id: u32, share_source: bool, generated: u32) -> vec4u {
         // Full camera draw cost of this visible parent, before submesh culling.
         atomicAdd(&feedback[24], source_count / 3u);
     }
-    if (outside_clip(c)) { reject_candidate(id, REJECT_FRUSTUM); return vec4u(0u); }
+    if (!UNCULLED && outside_clip(c)) { reject_candidate(id, REJECT_FRUSTUM); return vec4u(0u); }
     let obj = objects[c.object_id];
-    let cull_flags = projection.page_and_cull >> 16u;
+    let cull_flags = select(projection.page_and_cull >> 16u, 0u, UNCULLED);
     let page_indices = projection.page_and_cull & 0xffffu;
     let cone = c.source_or_cone;
     let has_cone = (cull_flags & 1u) != 0u && c.children == 0u && cone != 0u;
@@ -304,8 +304,8 @@ fn surface_face(bits: u32, i: u32) -> vec3u {
 fn emit_surface(lane: u32, range: vec4u) {
     let src = range.w + packets[range.y + 4u * lane];
     let plan = patch_plan[lane];
-    let ids = array<u32,6>(output_indices[src], output_indices[src + 4u], output_indices[src + 8u],
-                           output_indices[src + 1u], output_indices[src + 5u], output_indices[src + 2u]);
+    let ids = array<u32,6>(source_index(src), source_index(src + 4u), source_index(src + 8u),
+                           source_index(src + 1u), source_index(src + 5u), source_index(src + 2u));
     for (var i = 0u; i <= countOneBits(plan.x); i++) {
         let face = surface_face(plan.x, i);
         let dst = range.z + plan.y + 3u * i;
@@ -333,8 +333,10 @@ fn assemble_shared(@builtin(workgroup_id) group: vec3u, @builtin(local_invocatio
                 commands[selected.z].base_vertex = objects[clusters[id].object_id].base_vertex;
             }
             let dest = commands[selected.z].first_index + offset;
-            record_visibility(id, dest, selected.x);
-            shared_range = vec4u(selected.xy, dest, selected.w);
+            if (admit_slot(id, dest, selected.x)) {
+                record_visibility(id, dest, selected.x);
+                shared_range = vec4u(selected.xy, dest, selected.w);
+            }
         }
     }
     workgroupBarrier();
@@ -357,9 +359,9 @@ fn assemble_shared(@builtin(workgroup_id) group: vec3u, @builtin(local_invocatio
         for (var tri = lane; tri < range.x / 3u; tri += 32u) {
             let src = range.w + packets[range.y + tri];
             let dst = range.z + 3u * tri;
-            output_indices[dst] = output_indices[src];
-            output_indices[dst + 1u] = output_indices[src + 1u];
-            output_indices[dst + 2u] = output_indices[src + 2u];
+            output_indices[dst] = source_index(src);
+            output_indices[dst + 1u] = source_index(src + 1u);
+            output_indices[dst + 2u] = source_index(src + 2u);
         }
     }
 }

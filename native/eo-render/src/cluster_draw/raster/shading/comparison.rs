@@ -5,8 +5,11 @@ use super::{Raster, Shading};
 use crate::cluster_draw::ClusterDraw;
 use wgpu::{Buffer, BufferUsages as Usage, CommandEncoder, Device};
 
-pub(in crate::cluster_draw) const WORDS: usize = 32;
-const BYTES: u64 = (WORDS * 4) as u64;
+mod unculled;
+
+pub(in crate::cluster_draw) const ORIGINAL: usize = 32;
+pub(in crate::cluster_draw) const WORDS: usize = ORIGINAL + unculled::WORDS;
+const BYTES: u64 = (ORIGINAL * 4) as u64;
 
 pub(super) struct Capture {
     pub(super) ready: bool,
@@ -14,6 +17,8 @@ pub(super) struct Capture {
     reference: Frame,
     compare: wgpu::ComputePipeline,
     counts: Buffer,
+    replay: Option<unculled::Replay>,
+    replay_ready: bool,
 }
 
 fn source(draw_start: u64) -> String {
@@ -81,10 +86,59 @@ fn compare(
     pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
 }
 
+struct CameraProof<'a> {
+    c: &'a ClusterDraw,
+    r: &'a Raster,
+    renderer: &'a crate::Renderer,
+    live: &'a Frame,
+    draw: &'a wgpu::BindGroup,
+    depth: &'a wgpu::TextureView,
+}
+
+impl CameraProof<'_> {
+    fn hardware(
+        &self,
+        enc: &mut CommandEncoder,
+        full: &Frame,
+        indices: &Buffer,
+        commands: &Buffer,
+    ) {
+        let (renderer, r, live, draw) = (self.renderer, self.r, self.live, self.draw);
+        let gpu = r.gpu.get().unwrap();
+        enc.clear_buffer(&full.view.pixels, 0, None);
+        // Same camera, projections, alpha rejection, depth tie reduction
+        // and source buffers as the live draw. The caller selects the index stream and commands.
+        for pipeline in &gpu.passes {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Nanite full hardware reference"),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &full.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, draw, &[]);
+            renderer.look.bind_main(&mut pass);
+            pass.set_bind_group(2, &full.raster, &[]);
+            pass.set_vertex_buffer(0, renderer.vertex_buf.slice(..));
+            pass.set_vertex_buffer(1, r.records.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.multi_draw_indexed_indirect(commands, r.first, live.view.slots.len() as u32);
+        }
+    }
+}
+
 impl Capture {
     fn new(device: &Device, r: &Raster, reference: Frame) -> Self {
         Self {
             ready: false,
+            replay: None,
+            replay_ready: false,
             device: device.clone(),
             reference,
             compare: pipeline(device, r.first / 4),
@@ -110,6 +164,9 @@ impl ClusterDraw {
         depth: &wgpu::TextureView,
         size: (u32, u32),
     ) {
+        let reference = self
+            .reference_requested
+            .swap(false, std::sync::atomic::Ordering::Relaxed);
         if !self.diagnostics.load(std::sync::atomic::Ordering::Relaxed)
             || !crate::scene_light::enabled()
             || !crate::devlog::enabled()
@@ -160,31 +217,15 @@ impl ClusterDraw {
             state.reference = frame;
         }
         let full = &state.reference;
-        enc.clear_buffer(&full.view.pixels, 0, None);
-        // Same camera, projections, alpha rejection, depth tie reduction
-        // and source buffers as the live draw. Only the prefix limit changes.
-        for pipeline in &gpu.passes {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Nanite full hardware reference"),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &full.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, draw, &[]);
-            renderer.look.bind_main(&mut pass);
-            pass.set_bind_group(2, &full.raster, &[]);
-            pass.set_vertex_buffer(0, renderer.vertex_buf.slice(..));
-            pass.set_vertex_buffer(1, r.records.slice(..));
-            pass.set_index_buffer(renderer.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.multi_draw_indexed_indirect(&r.commands, r.first, live.view.slots.len() as u32);
-        }
+        let proof = CameraProof {
+            c: self,
+            r,
+            renderer,
+            live,
+            draw,
+            depth,
+        };
+        proof.hardware(enc, full, &renderer.index_buf, &r.commands);
         compare(
             d,
             enc,
@@ -204,6 +245,18 @@ impl ClusterDraw {
             depth,
             size,
         );
+        // The first comparison has consumed the hardware target. Its
+        // counters remain independent when the scratch target is reused.
+        state.replay_ready = false;
+        if reference && depth.texture().width() == size.0 && depth.texture().height() == size.1 {
+            if state.replay.is_none() {
+                state.replay = unculled::Replay::new(self, renderer, r);
+            }
+            if let Some(replay) = &state.replay {
+                replay.encode(enc, &proof, &state.reference);
+                state.replay_ready = true;
+            }
+        }
         state.ready = true;
     }
 
@@ -212,8 +265,10 @@ impl ClusterDraw {
         words: &'a [u32],
     ) -> (&'a [u32], Option<[u32; WORDS]>) {
         let n = ((self.feedback.size() + self.camera_bytes()) / 4) as usize;
-        if words.len() == n + WORDS {
-            return (&words[..n], words[n..].try_into().ok());
+        if words.len() == n + ORIGINAL || words.len() == n + WORDS {
+            let mut captured = [0; WORDS];
+            captured[..words.len() - n].copy_from_slice(&words[n..]);
+            return (&words[..n], Some(captured));
         }
         (words, None)
     }
@@ -235,16 +290,26 @@ impl Shading {
         if !capture.ready {
             return 0;
         }
-        if dst.size() < offset + BYTES {
+        let bytes = BYTES
+            + if capture.replay_ready {
+                unculled::BYTES
+            } else {
+                0
+            };
+        if dst.size() < offset + bytes {
             *dst = capture.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Nanite proof readback"),
-                size: offset + BYTES,
+                size: offset + bytes,
                 usage: Usage::COPY_DST | Usage::MAP_READ,
                 mapped_at_creation: false,
             });
         }
         enc.copy_buffer_to_buffer(&capture.counts, 0, dst, offset, BYTES);
-        BYTES
+        if capture.replay_ready {
+            let reference = capture.replay.as_ref().unwrap();
+            enc.copy_buffer_to_buffer(&reference.result, 0, dst, offset + BYTES, unculled::BYTES);
+        }
+        bytes
     }
 }
 

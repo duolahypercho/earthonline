@@ -115,6 +115,41 @@ fn comparison(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -
     }))
 }
 
+fn unculled(words: Option<[u32; super::raster::shading::comparison::WORDS]>) -> Option<Value> {
+    use super::raster::shading::comparison::ORIGINAL;
+    let all = words?;
+    let w = &all[ORIGINAL..];
+    let size = w[0].checked_mul(w[1])?;
+    if size == 0 || w[..2] != all[..2] { return None; }
+    let witness = w[25].checked_sub(1).filter(|&i| i < size).map(|at| json!({
+        "xy":[at%w[0],at/w[0]],
+        "live_owner":(w[26] != u32::MAX).then_some(w[26]),
+        "reference_owner":(w[27] != u32::MAX).then_some(w[27]),
+        "depth_bits":[w[28],w[29]],"city_depth_bits":w[30],
+    }));
+    Some(json!({
+        "extent":[w[0],w[1]],"registered":w[2],"lod_selected":w[3],
+        "selected_ranges":w[4],"unsupported_ranges":w[5],"invalid":w[6],
+        "issued_overflow":all[2]!=0,
+        "raw":{
+            "live_pixels":w[7],"reference_pixels":w[8],"same_owner_depth":w[9],
+            "different_pixels":w[18],"live_owners":w[34],"reference_owners":w[35],
+            "live_only":w[36],"reference_only":w[37],
+        },
+        "camera":{
+            "same_at_depth":w[14],"live_behind":w[10],"reference_behind":w[11],
+            "live_in_front":w[12],"reference_in_front":w[13],
+            "different_behind":w[15],"different_at_or_in_front":w[38],
+            "different_depth_or_missing":w[16],"equal_depth_different_owner":w[17],
+            "missing_in_front":w[31],"missing_at_tied_depth":w[32],"unexpected":w[33],
+            "live_owners":w[19],"reference_owners":w[20],"live_only":w[21],"reference_only":w[22],
+            "live_only_example":w[23].checked_sub(1),"reference_only_example":w[24].checked_sub(1),
+        },
+        "witness":witness,
+        "scope":"Registered Nanite visibility slots at the same group LOD and page residency, without spatial culling. Camera owner sets include reversed-depth ties with ordinary geometry. Unregistered and unsupported draws are outside the comparison.",
+    }))
+}
+
 impl Feedback {
     pub(super) fn new(counters: bool) -> Self {
         Self { counters, ..Default::default() }
@@ -161,6 +196,7 @@ impl super::ClusterDraw {
             "retired_through": retired,
             "source_shading_active": source.shading_active,
             "winner_comparison": source.shading_active.then(|| comparison(winners)).flatten(),
+            "unculled_reference": source.shading_active.then(|| unculled(winners)).flatten(),
             "visibility_input": source.shading_active.then_some(n.visibility_input),
             "shading_triangles": source.shading_active.then_some(n.shading_triangles),
             "tiny_triangles": source.shading_active.then_some(n.tiny_triangles),
@@ -262,6 +298,9 @@ impl ClusterStats {
         runtime["winner_comparison"] = if measured.shading_active {
             comparison(f.winners).unwrap_or(Value::Null)
         } else { Value::Null };
+        runtime["unculled_reference"] = if measured.shading_active {
+            unculled(f.winners).unwrap_or(Value::Null)
+        } else { Value::Null };
         let adaptive = self.displacement.adaptive_charts != 0 && sample.is_some() && !skipped;
         if !adaptive || !measured.shading_active {
             runtime["tessellated_visible_samples"] = Value::Null;
@@ -357,10 +396,18 @@ mod tests {
         assert!(s.accept_feedback(1,0,frame(20)));
         s.feedback.winners=Some(w);
         assert_eq!(s.nanite_runtime()["winner_comparison"]["witness"]["xy"],json!([3,1]));
+        assert!(s.nanite_runtime()["unculled_reference"].is_null());
+        let offset = super::super::raster::shading::comparison::ORIGINAL;
+        w[offset..offset+5].copy_from_slice(&[16,8,7,5,4]);
+        w[offset+25] = 20;
+        s.feedback.winners=Some(w);
+        assert_eq!(s.nanite_runtime()["unculled_reference"]["witness"]["xy"],json!([3,1]));
         s.submit_feedback(frame(21),true);
         assert!(s.nanite_runtime()["winner_comparison"].is_null());
+        assert!(s.nanite_runtime()["unculled_reference"].is_null());
         s.retire_feedback();
         assert!(s.nanite_runtime()["winner_comparison"].is_null());
+        assert!(s.nanite_runtime()["unculled_reference"].is_null());
     }
 
     #[test]

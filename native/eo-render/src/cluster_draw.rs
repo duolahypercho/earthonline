@@ -396,6 +396,7 @@ pub struct ClusterDraw {
     pool_first: u32,
     indirect_count: bool,
     diagnostics: std::sync::atomic::AtomicBool,
+    reference_requested: std::sync::atomic::AtomicBool,
     sample_stride: u32,
     streaming: Option<Streaming>,
     traversal: Option<traversal::Traversal>,
@@ -406,12 +407,23 @@ pub struct ClusterDraw {
 }
 
 pub(crate) fn selection_source(nanite_lod: bool, packed: bool, queue: bool, raster: bool) -> String {
+    selection_variant(nanite_lod, packed, queue, raster, None)
+}
+
+// Keep the spatial reference on the camera's actual cut and packet decoder.
+// Its only extra bindings are the read-only source and ownership table.
+fn selection_variant(nanite_lod: bool, packed: bool, queue: bool, raster: bool, reference: Option<&str>) -> String {
     let selector = if nanite_lod {
         crate::wgsl!("cluster_geometry/nanite_pages/lod.wgsl")
     } else {
         "fn evaluate_lod(id: u32, c: Cluster) -> LodDecision { return earth_lod(c); }"
     };
     let mut src = format!("const PACKED_PAGES: bool = {packed};\nconst QUEUED: bool = {queue};\n{}\n{selector}\n", crate::wgsl!("cluster_draw.wgsl"));
+    src.push_str(reference.unwrap_or(r#"
+const UNCULLED: bool = false;
+fn source_index(at: u32) -> u32 { return output_indices[at]; }
+fn admit_slot(id: u32, dest: u32, count: u32) -> bool { return true; }
+"#));
     if raster {
         src.push_str(crate::wgsl!("cluster_draw/visibility_args.wgsl"));
     } else {
@@ -426,7 +438,7 @@ pub(crate) fn selection_source(nanite_lod: bool, packed: bool, queue: bool, rast
     if queue {
         src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/bvh.wgsl"));
         src.push_str(crate::wgsl!("cluster_geometry/nanite_pages/traverse.wgsl"));
-    } else {
+    } else if reference.is_none() {
         src.push_str("fn cluster_for_group(group:u32)->u32 {return group;}\n");
     }
     src
@@ -881,6 +893,7 @@ impl ClusterDraw {
             pool_first,
             indirect_count: ctx.indirect_count,
             diagnostics: std::sync::atomic::AtomicBool::new(false),
+            reference_requested: std::sync::atomic::AtomicBool::new(false),
             sample_stride: stride as u32,
             streaming: prepared.streaming,
             traversal,
@@ -1183,6 +1196,12 @@ impl ClusterDraw {
         queue.write_buffer(&self.projection, 0, bytemuck::bytes_of(&p));
     }
 
+    /// One sampled frame of an explicit clip only. The renderer also
+    /// requires all three diagnostic gates and an active camera export.
+    pub fn request_clip_visibility_reference(&self, sampled: bool) {
+        self.reference_requested.store(sampled, Ordering::Relaxed);
+    }
+
     /// Enable before update. Without diagnostics, no sample data crosses to the CPU.
     pub fn set_diagnostics(&self, enabled: bool) {
         self.diagnostics.store(enabled, Ordering::Relaxed);
@@ -1356,6 +1375,8 @@ impl ClusterDraw {
         frame: Option<PresentedFrame>,
         shading_active: bool,
     ) {
+        // A missing or bypassed audit cannot leave a request for a later view.
+        self.reference_requested.store(false, Ordering::Relaxed);
         let mut stream = self.stream.lock().unwrap();
         let origin = feedback::Source {
             frame,
