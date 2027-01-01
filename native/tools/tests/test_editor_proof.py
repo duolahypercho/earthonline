@@ -18,6 +18,28 @@ class EditorProofTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             editor_proof.presented(row, "play-2")
 
+    def test_session_and_field_must_match_the_presented_change(self):
+        trace = [dict(change=1, actor="one", presented_frame=10, applied={"at.asset/a": 2}),
+                 dict(change=2, actor="two", presented_frame=11, applied={"at.asset/b": 3})]
+        a = dict(id=1, actor="one", presented_frame=10, fields=["at.asset/a"])
+        b = dict(id=2, actor="two", presented_frame=11, fields=["at.asset/b"])
+        self.assertEqual(editor_proof.check_events(trace, dict(gap=False, events=[a, b])), [a, b])
+        for changed in [dict(actor="two"), dict(presented_frame=9), dict(fields=["at.asset/b"]),
+                        dict(superseded=["at.asset/a"])]:
+            with self.assertRaisesRegex(ValueError, "session"):
+                editor_proof.check_events(trace, dict(gap=False, events=[{**a, **changed}, b]))
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            editor_proof.check_events(trace, dict(gap=True, events=[a, b]))
+
+    def test_scope_readback_rejects_unrelated_edits_and_wrong_inheritance(self):
+        before = [("asset/a", "gloss"), ("table", None)]
+        a = {"from": "asset/a", "value": "gloss"}
+        b = {"from": "table", "value": None}
+        editor_proof.validate_scope(a, b, before)
+        for wrong in (a, {"from": "world", "value": None}, {"from": "table"}):
+            with self.assertRaisesRegex(ValueError, "Scoped edit"):
+                editor_proof.validate_scope(a, wrong, before)
+
     def test_does_not_replace_read_only_checks(self):
         for args in (["--play"], ["--play","--no-smooth-time","--switch-report"],
                      ["--play","--no-smooth-time","--no-live-editor"], ["--bench"]):

@@ -15,6 +15,29 @@ def presented(reply, expected=None):
     return rev
 
 
+def validate_scope(first, second, expected):
+    """Both values and their source scopes must agree with the presented edit."""
+    actual = [(v.get("from"), v.get("value")) for v in (first, second)]
+    if any("from" not in row or "value" not in row for row in (first, second)) or actual != expected:
+        raise ValueError(f"Scoped edit leaked across assets or inherited the wrong value: {actual}")
+
+
+def check_events(trace, history):
+    if history.get("gap") is not False:
+        raise ValueError("Incomplete editor history")
+    events = {row["id"]: row for row in history["events"]}
+    for edit in trace:
+        if "change" not in edit:
+            continue
+        event = events.get(edit["change"], {})
+        if (event.get("actor") != edit["actor"]
+                or event.get("presented_frame") != edit["presented_frame"]
+                or event.get("superseded")
+                or sorted(event.get("fields", [])) != sorted(edit["applied"])):
+            raise ValueError("History does not identify the session, fields and applied frame")
+    return [row for row in events.values() if row["actor"] in {e["actor"] for e in trace if "change" in e}]
+
+
 def inspect(live, report):
     from .proof import paired_sample
     actor = uuid.uuid4().hex
@@ -23,8 +46,8 @@ def inspect(live, report):
         release.save_json(report / f"{name}.json", row)
     trace = []
 
-    def request(op, **args):
-        return game.request(live, actor, "earth_" + op, args, timeout=25)
+    def request(op, who=actor, **args):
+        return game.request(live, who, "earth_" + op, args, timeout=25)
 
     def status():
         state = request("status")
@@ -40,15 +63,17 @@ def inspect(live, report):
         raise ValueError("Editor proof needs an unused staging area")
     native = initial["viewport"] == [1920, 1080]
 
-    def change(patch=None, undo=None):
+    def change(patch=None, undo=None, who=actor, expected=None):
         nonlocal rev
         args = dict(revision=rev, request=uuid.uuid4().hex)
         if undo is None:
-            reply = request("apply", changes=patch, **args)
+            reply = request("apply", who=who, changes=patch, **args)
         else:
-            reply = request("undo", id=undo, **args)
+            reply = request("undo", who=who, id=undo, **args)
         rev = presented(reply)
-        if patch is not None and reply.get("applied") != patch:
+        if reply.get("actor") != who:
+            raise ValueError("Wrong editor session")
+        if patch is not None and reply.get("applied") != (expected if expected is not None else patch):
             raise ValueError("Editor changed a different field")
         trace.append({k: reply[k] for k in ("actor", "change", "applied", "presented_frame", "revision")})
         return reply["change"]
@@ -88,6 +113,56 @@ def inspect(live, report):
     change({"panel": "Objects"})
     obj_id = change({"object.inspection": {"asset": assets[0], "position": [x, y, z]}})
     capture("05-object", "Objects")
+    # Exercise independent sessions on actual catalog entries. The scene is
+    # private. Do not rely on another project shipping a particular model.
+    vehicles = [a for a in assets if a.startswith("vehicle/") and "at.asset/" + a not in before]
+    if len(vehicles) >= 2:
+        other = uuid.uuid4().hex
+        scopes = ["asset/" + a for a in vehicles[:2]]
+        fields = ["at." + scope for scope in scopes]
+        setting = "car/body.finish"
+        def read_pair():
+            pair = [request("assets", prefix="setting." + setting + "@" + scope) for scope in scopes]
+            for scope, row in zip(scopes, pair):
+                presented(row, rev)
+                if row.get("at") != scope or row.get("setting") != setting:
+                    raise ValueError("Incorrect setting readback")
+            trace.append(dict(scopes=pair, revision=rev))
+            return pair
+
+        original = [(row["from"], row["value"]) for row in read_pair()]
+        finishes = ["satin" if val != "satin" else "gloss" for _, val in original]
+        owned = list(zip(scopes, finishes))
+        first_id = change({fields[0]: {setting: finishes[0]}})
+        validate_scope(*read_pair(), [owned[0], original[1]])
+        second_id = change({fields[1]: {setting: finishes[1]}}, who=other)
+        validate_scope(*read_pair(), owned)
+        try:
+            request("undo", who=other, revision=rev, request=uuid.uuid4().hex, id=first_id)
+        except ValueError as exc:
+            if "no matching change" not in str(exc):
+                raise
+        else:
+            raise ValueError("A different session undid the first edit")
+        validate_scope(*read_pair(), owned)
+        change(undo=first_id)
+        validate_scope(*read_pair(), [original[0], owned[1]])
+        change(undo=second_id, who=other)
+        validate_scope(*read_pair(), original)
+        # Clear a single property, and check the normalized reply for a scope
+        # with no other fields. Undo the clear and the original edit.
+        edit_id = change({fields[0]: {setting: finishes[0]}})
+        clear_id = change({fields[0]: {setting: None}}, expected={fields[0]: None})
+        validate_scope(*read_pair(), original)
+        change(undo=clear_id)
+        validate_scope(*read_pair(), [owned[0], original[1]])
+        change(undo=edit_id)
+        validate_scope(*read_pair(), original)
+        if any(field in status()["values"] for field in fields):
+            raise ValueError("Undo left a scoped override in play")
+        release.save_json(report / "editor-scopes.json", [e for e in trace if "scopes" in e])
+    else:
+        release.save_json(report / "editor-scopes.json", {"unavailable": "Two unedited vehicles required"})
     change({"panel": "History"})
     capture("06-history", "History")
     change(undo=obj_id)
@@ -115,8 +190,4 @@ def inspect(live, report):
     if not math.isclose(capture("11-restored", None), angle, abs_tol=0.1):
         raise ValueError("Camera did not return to play")
     history = request("events", after=0)
-    events = {row["id"]: row for row in history["events"] if row["actor"] == actor}
-    for edit in trace:
-        if "change" in edit and events.get(edit["change"], {}).get("presented_frame") != edit["presented_frame"]:
-            raise ValueError("History does not identify the applied frame")
-    release.save_json(report / "editor-events.json", list(events.values()))
+    release.save_json(report / "editor-events.json", check_events(trace, history))
