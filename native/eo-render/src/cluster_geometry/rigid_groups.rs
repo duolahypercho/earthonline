@@ -234,18 +234,27 @@ impl Level {
 // spatial order, which also preserves triangle order and source ownership.
 // Equal scores keep the wider packet. Store the optimum for each suffix
 // so a failed simplification can advance one child without replanning.
-fn packet_widths(links: &[[usize; 2]]) -> Vec<usize> {
+fn packet_widths(links: &[[usize; 2]], triangles: impl Fn(usize) -> usize) -> Vec<usize> {
     let n = links.len();
     let mut widths = vec![1; n];
     let mut best = vec![0; n + 1];
     for i in (0..n.saturating_sub(1)).rev() {
-        widths[i] = 2;
-        best[i] = links[i][0] + best[i + 2];
-        if i + 3 <= n {
-            let triple = links[i][0] + links[i][1] + links[i + 1][0] + best[i + 3];
-            if triple >= best[i] {
-                best[i] = triple;
-                widths[i] = 3;
+        // A pinned child can leave a stronger connected suffix intact.
+        // At the second level a child may itself contain two blocks.
+        // Plan::new budgets one parent per two input blocks, and this
+        // renderer admits at most two parents in a single packet.
+        best[i] = best[i + 1];
+        let mut size = triangles(i);
+        let mut internal = 0;
+        for j in i + 1..(i + 3).min(n) {
+            size += triangles(j);
+            if size > 4 * CLUSTER_TRIANGLES { break; }
+            internal += links[j - 1][0];
+            if j == i + 2 { internal += links[i][1]; }
+            let score = internal + best[j + 1];
+            if score >= best[i] {
+                best[i] = score;
+                widths[i] = j + 1 - i;
             }
         }
     }
@@ -253,16 +262,18 @@ fn packet_widths(links: &[[usize; 2]]) -> Vec<usize> {
 }
 
 pub(super) fn build(parts: &[Part<'_>], arena: &mut Vec<u32>, out: &mut Cooked) -> Result<()> {
-    group_with(parts, arena, out, |level, count| {
-        packet_widths(&level.adjacency(count))
-    })
+    group_with(parts, arena, out, graph_widths)
+}
+
+fn graph_widths(level: &Level, ids: &[usize], nodes: &[Cluster]) -> Vec<usize> {
+    packet_widths(&level.adjacency(ids.len()), |i| nodes[ids[i]].coarse_count as usize / 3)
 }
 
 fn group_with(
     parts: &[Part<'_>],
     arena: &mut Vec<u32>,
     out: &mut Cooked,
-    mut partition: impl FnMut(&Level, usize) -> Vec<usize>,
+    mut partition: impl FnMut(&Level, &[usize], &[Cluster]) -> Vec<usize>,
 ) -> Result<()> {
     let leaves = out.clusters.len();
     let mut begin = 0;
@@ -276,12 +287,18 @@ fn group_with(
             if ids.len() < 2 {
                 break;
             }
+            let start = std::time::Instant::now();
             level.rebuild_edges(part, &ids, &out.clusters, arena);
-            let widths = partition(&level, ids.len());
+            let widths = partition(&level, &ids, &out.clusters);
+            *out.graph.partition.get_or_insert_default() += start.elapsed();
             let mut next = Vec::new();
             let mut remaining = &ids[..];
             while remaining.len() >= 2 {
                 let width = widths[ids.len() - remaining.len()];
+                if width == 1 {
+                    remaining = &remaining[1..];
+                    continue;
+                }
                 if let Some(id) = super::merge(
                     part,
                     false,
@@ -356,13 +373,66 @@ mod tests {
         // A fixed triple and a pair cut the 20-edge join. A pair and
         // a triple cut just one edge. Ties retain the previous grouping.
         let links = [[8, 0], [1, 0], [20, 0], [4, 0], [0, 0]];
-        let width = packet_widths(&links);
+        let width = packet_widths(&links, |_| 128);
         assert_eq!([width[0], width[width[0]]], [2, 3]);
-        assert_eq!(packet_widths(&[[0, 0]; 5])[0], 3);
+        assert_eq!(packet_widths(&[[0, 0]; 5], |_| 128)[0], 3);
         // The edge skipping a child is internal only for the triple.
         let mut connected = links;
         connected[0][1] = 22;
-        assert_eq!(packet_widths(&connected)[0], 3);
+        assert_eq!(packet_widths(&connected, |_| 128)[0], 3);
+    }
+
+    #[test]
+    fn nanite_partition_leaves_an_island_pinned_and_never_budgets_three_large_parents() {
+        let links = [[0, 0], [7, 1], [8, 0], [0, 0]];
+        let widths = packet_widths(&links, |_| 128);
+        assert_eq!([widths[0], widths[1]], [1, 3]);
+        // A high-weight jump does not license an over-budget triple.
+        let links = [[4, 40], [8, 0], [0, 0]];
+        let sizes = [192, 192, 129];
+        let widths = packet_widths(&links, |i| sizes[i]);
+        assert_eq!([widths[0], widths[1]], [1, 2]);
+        assert_eq!(packet_widths(&links, |i| [192, 192, 128][i])[0], 3);
+    }
+
+    #[test]
+    fn nanite_partition_gameplay_reports_the_same_cut_on_warm_load_without_recooking() {
+        let (vertices, indices, object) = charts(false);
+        let objects = [object];
+        let dir = std::env::temp_dir().join(format!(
+            "eo-camera-graph-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let load = |enabled| cluster_geometry::cook_camera_pages(
+            &vertices, &indices, &objects, &[0], Some(&dir), &[], enabled,
+        ).unwrap();
+        let cold = load(true);
+        let warm = load(true);
+        let off = load(false);
+        assert!(!cold.cache_hit && warm.cache_hit && !off.cache_hit);
+        assert!(cold.runtime.is_some() && warm.runtime.is_some());
+        assert_eq!(cold.cache_id, warm.cache_id);
+        assert_ne!(off.cache_id, warm.cache_id);
+        let a = cold.graph.json(cold.page_report);
+        let b = warm.graph.json(warm.page_report);
+        let c = off.graph.json(off.page_report);
+        assert_eq!(a["state"], "active");
+        assert_eq!(c["state"], "disabled");
+        assert_eq!(a["source_triangles"], object.index_count / 3);
+        assert_eq!(a["source_triangles"], c["source_triangles"]);
+        assert!(a["parents"].as_u64().unwrap() > 0);
+        assert!(a["root_triangles"].as_u64().unwrap() < u64::from(object.index_count / 3));
+        assert!(a["max_root_error_bound_m"].as_f64().unwrap() > 0.);
+        assert!(a["build_ms"].as_f64().unwrap() >= a["partition_ms"].as_f64().unwrap());
+        assert!(b["build_ms"].is_null() && b["partition_ms"].is_null());
+        assert!(c["partition_ms"].is_null());
+        for name in ["state", "roots", "parents", "source_triangles", "root_triangles", "max_root_error_bound_m"] {
+            assert_eq!(a[name], b[name], "field {name}");
+        }
+        eprintln!("camera graph enabled={a} cached={b} disabled={c}");
+        drop((cold, warm, off));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -389,12 +459,12 @@ mod tests {
                     cluster_geometry::build(&parts, false, false, Some(&mut offsets)).unwrap();
                 let mut arena = std::mem::take(&mut mesh.coarse_indices);
                 let mut partition_time = Duration::ZERO;
-                group_with(&parts, &mut arena, &mut mesh, |level, count| {
+                group_with(&parts, &mut arena, &mut mesh, |level, ids, nodes| {
                     let start = Instant::now();
                     let widths = if graph {
-                        packet_widths(&level.adjacency(count))
+                        graph_widths(level, ids, nodes)
                     } else {
-                        (0..count).map(|i| (count - i).min(3)).collect()
+                        (0..ids.len()).map(|i| (ids.len() - i).min(3)).collect()
                     };
                     partition_time += start.elapsed();
                     widths

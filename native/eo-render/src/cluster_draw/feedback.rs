@@ -178,6 +178,7 @@ impl ClusterStats {
     /// whose producer ran. Dispatches describe the static forest.
     pub fn nanite_runtime(&self) -> Value {
         let mut runtime = self.nanite.json();
+        runtime["graph_partition"] = self.graph.json(self.page_report);
         let f = &self.feedback;
         let sample = f.sample;
         let source = sample.and_then(|s| s.origin.frame);

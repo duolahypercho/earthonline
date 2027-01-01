@@ -75,8 +75,55 @@ pub struct KitConfig {
     pub camera: bool,
 }
 
+/// Statistics for the hierarchy actually handed to the renderer. Build
+/// timings describe this launch only and are never serialized with pages.
+#[derive(Default, Debug, Clone, Copy)]
+pub(crate) struct GraphCook {
+    build: Option<std::time::Duration>,
+    partition: Option<std::time::Duration>,
+    parents: u32,
+    roots: u32,
+    original_triangles: u64,
+    root_triangles: u64,
+    max_error_m: f32,
+}
+
+impl GraphCook {
+    fn observe(&mut self, clusters: &[Cluster]) {
+        for c in clusters {
+            self.parents += u32::from(c.children != 0);
+            if c.parent == 0 {
+                self.roots += 1;
+                self.original_triangles += u64::from(c.original_count() / 3);
+                self.root_triangles += u64::from(c.coarse_count / 3);
+                self.max_error_m = self.max_error_m.max(c.error_m);
+            }
+        }
+    }
+
+    pub(crate) fn json(&self, pages: PageReport) -> serde_json::Value {
+        let state = if let Some(reason) = pages.fallback {
+            reason
+        } else if !pages.nanite_groups {
+            "disabled"
+        } else if self.parents == 0 {
+            "no_merged_groups"
+        } else {
+            "active"
+        };
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.;
+        serde_json::json!({
+            "state": state, "parents": self.parents, "roots": self.roots,
+            "source_triangles": self.original_triangles, "root_triangles": self.root_triangles,
+            "max_root_error_bound_m": self.max_error_m,
+            "build_ms": self.build.map(ms), "partition_ms": self.partition.map(ms),
+        })
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct Cooked {
+    pub(crate) graph: GraphCook,
     /// Layout metadata. The shader choice is set at launch, outside the cache.
     pub page_report: PageReport,
     /// Pinned roots followed by the detail packets. Empty for index-only draws.
@@ -1099,6 +1146,7 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         return None;
     }
     let mut cooked = Cooked {
+        graph: GraphCook::default(),
         page_report: PageReport::default(),
         shared,
         packets,
@@ -1287,6 +1335,9 @@ fn cook_rigid(
     }
     candidate.page_report.nanite_lod = nanite_groups && candidate.page_report.applied;
     candidate.page_report.nanite_groups = candidate.page_report.nanite_lod;
+    if candidate.page_report.applied {
+        candidate.graph.observe(&candidate.clusters);
+    }
     Ok(candidate)
 }
 
@@ -1345,6 +1396,7 @@ fn cook_cached_inner(
         (false, false)
     };
     let cook = || -> Result<Cooked> {
+        let start = nanite.then(std::time::Instant::now);
         let mut offsets = Vec::new();
         let mut out = build(
             &parts,
@@ -1362,6 +1414,7 @@ fn cook_cached_inner(
                 shared::pack(&mut out, &offsets)?;
                 if nanite {
                     page_assignment::apply(&mut out, &parts);
+                    out.graph.build = start.map(|t| t.elapsed());
                 }
             } else {
                 out.packets = vertices::pack(&parts, &out)?;
@@ -1424,7 +1477,9 @@ fn cook_cached_inner(
     let publish = |mesh: &Cooked| {
         let k = stream_key.as_ref()?;
         let tmp=camera.with_extension(format!("{}.{}.stage",std::process::id(),SERIAL.fetch_add(1,Ordering::Relaxed)));
-        stream_cache::publish(&camera,&tmp,k,mesh,&parts)
+        let mut prepared = stream_cache::publish(&camera,&tmp,k,mesh,&parts)?;
+        prepared.graph = mesh.graph;
+        Some(prepared)
     };
     let cached = if nanite {
         let faces = parts.iter().map(|p| p.indices.len() / 3).sum::<usize>();

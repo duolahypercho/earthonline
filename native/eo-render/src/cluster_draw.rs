@@ -251,6 +251,7 @@ pub struct RejectedCandidate {
 
 #[derive(Debug, Default, Copy, Clone)]
 pub struct ClusterStats {
+    graph: crate::cluster_geometry::GraphCook,
     pub page_report: crate::cluster_geometry::PageReport,
     pub nanite: NaniteStats,
     /// Last selection encoded and last selection actually read back.
@@ -785,6 +786,7 @@ impl ClusterDraw {
         let vertex_capacity_bytes = arena.as_ref().map_or(0, arena::Arena::vertex_bytes);
         let assembled_index_bytes = arena.as_ref().map_or(0, arena::Arena::output_bytes);
         let stats = ClusterStats {
+            graph: cooked.graph,
             page_report: cooked.page_report,
             nanite: prepared.stats,
             feedback: feedback::Feedback::new(counter_words != 0),
