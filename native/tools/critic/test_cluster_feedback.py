@@ -171,6 +171,8 @@ class EditorPlay(unittest.TestCase):
                                 consumed_serial=frame - 1, state="measured",
                                 source_frame=frame - 1, source_revision="city")
                 pages = dict(applied=True, requested=True, nanite_lod=True,
+                             displacement=dict(state="adaptive_patches", clustered=1,
+                                               adaptive_charts=1, adaptive_patches=12),
                              runtime=dict(feedback=feedback, compressed_clusters=15,
                                           graph_partition=dict(state="active", parents=3),
                                           fine_reads=dict(active=True, uploaded_pages=2, completed=2,
@@ -180,6 +182,7 @@ class EditorPlay(unittest.TestCase):
                              coverage=dict(active_banks=dict(kit=2), frame=dict(visible=1)))
                 n = dict(observed_frame=frame, observed_serial=frame, consumed_serial=frame - 1,
                          observed_revision="city", retired_through=0, source_shading_active=True,
+                         tessellated_patches=8, tessellated_triangles=17,
                          visited=20, candidates=4, decoded=3, overflow=0, cross_page_selected=1,
                          static_assembly=dict(supplier="physical_cache", verified_uploads_before_draw=1,
                                               pinned_triangles=2, resident_child_triangles=7,
@@ -191,7 +194,13 @@ class EditorPlay(unittest.TestCase):
                 row = dict(presented_frame=frame, presented_revision="city", revision="city", same_frame=True)
                 activation = dict(revision="city", features={
                     "nanite-pages": dict(launch_request=active, resolved=active)})
-                base = dict(nanite_pages=pages if active else None)
+                camera = dict(frames=frame, meshes=3, leaves=6, live_palette=dict(model=1, uploads=9, valid=True),
+                              sample=dict(age=3, commands=2, instances=3, trimmed_commands=1,
+                                          omitted_triangles=3, live_source_commands=2, live_omitted_triangles=3,
+                                          live_bounds_commands=1, live_fallback_commands=1,
+                                          palette_at_cull=dict(model=1, uploads=6, valid=True)))
+                base = dict(nanite_pages=pages if active else None,
+                            posed_page_cull=dict(skinned_camera=camera if active else None))
                 doc = dict(earth_status=dict(row, rendering=dict(base, nanite_observation=n if active else None)),
                            earth_features=dict(row, rendering=dict(base, activation=activation)))
                 (folder / (name + ".renderer.json")).write_text(json.dumps(doc))
@@ -214,6 +223,45 @@ class EditorPlay(unittest.TestCase):
         self.assertEqual(row["observation"]["paint"]["compute_reads"], 12)
         self.assertEqual(row["observation"]["cutout_visible_samples"], 8)
         self.assertEqual(report["disabled"]["views"]["01-play"]["pages"], "off")
+
+    def test_registered_charts_without_emitted_indices_are_partial(self):
+        key = "P-N10 adaptive camera indices"
+        self.assertEqual(self.compare()["views_with_activity"][key], len(play.VIEWS))
+        def change(**counts):
+            self.change(lambda d: d["earth_status"]["rendering"]["nanite_observation"].update(counts))
+        change(tessellated_patches=None, tessellated_triangles=None)
+        self.assertIn(key, self.compare()["gaps"])
+        change(tessellated_patches=0, tessellated_triangles=0)
+        self.assertIn(key, self.compare()["gaps"])
+        for impossible in (1, 9):
+            change(tessellated_patches=2, tessellated_triangles=impossible)
+            with self.assertRaisesRegex(ValueError, "adaptive topology"):
+                self.compare()
+
+    def test_live_cull_is_delayed_and_current_pose_cannot_fill_a_gap(self):
+        bounds, omissions = "P-N15 delayed live bounds", "P-N15 delayed live omissions"
+        report = self.compare()
+        camera = report["enabled"]["views"]["01-play"]["skinned_camera"]
+        self.assertEqual(camera["sample"]["palette_at_cull"]["uploads"], 6)
+        self.assertEqual(report["views_with_activity"][omissions], len(play.VIEWS))
+        def change(**counts):
+            self.change(lambda d: d["earth_status"]["rendering"]["posed_page_cull"]["skinned_camera"]
+                        ["sample"].update(counts))
+        change(live_omitted_triangles=0)
+        report = self.compare()
+        self.assertIn(omissions, report["gaps"])
+        self.assertNotIn(bounds, report["gaps"])
+        change(palette_at_cull=None)
+        self.assertIn(bounds, self.compare()["gaps"])
+        change(palette_at_cull=dict(model=1, uploads=5, valid=False),
+               live_bounds_commands=0, live_fallback_commands=2)
+        self.assertIn(bounds, self.compare()["gaps"])
+        change(live_bounds_commands=1)
+        with self.assertRaisesRegex(ValueError, "fallback counts"):
+            self.compare()
+        change(live_fallback_commands=1)
+        with self.assertRaisesRegex(ValueError, "invalid pose"):
+            self.compare()
 
     def test_tiny_emission_without_winners_is_partial(self):
         self.assertEqual(self.compare()["views_with_activity"]["P-N07 hybrid winners"], len(play.VIEWS))
@@ -312,11 +360,18 @@ class EditorPlay(unittest.TestCase):
         def lag(doc):
             doc["earth_status"]["rendering"]["nanite_observation"] = None
             for row in doc.values():
-                row["rendering"]["nanite_pages"]["runtime"]["cutout_visible_samples"] = 917
+                runtime = row["rendering"]["nanite_pages"]["runtime"]
+                runtime.update(cutout_visible_samples=917, tessellated_patches=16, tessellated_triangles=64)
+                feedback = runtime["feedback"]
+                feedback.update(age_frames=1, source_serial=feedback["consumed_serial"], source_shading_active=True)
         self.change(lag)
         report = self.compare()
-        self.assertIsNone(report["enabled"]["views"]["01-play"]["observation"])
+        view = report["enabled"]["views"]["01-play"]
+        self.assertIsNone(view["observation"])
+        self.assertEqual(view["consumed"]["delayed"]["cutout_visible_samples"], 917)
+        self.assertEqual(view["consumed"]["delayed"]["tessellated_triangles"], 64)
         self.assertIn("P-N08 UV0 mask winners", report["gaps"])
+        self.assertIn("P-N10 adaptive camera indices", report["gaps"])
 
     def test_corrupt_pending_copy_and_mismatched_feature_frame(self):
         self.change(lambda d: d["earth_status"]["rendering"]["nanite_observation"].update(observed_frame=5))

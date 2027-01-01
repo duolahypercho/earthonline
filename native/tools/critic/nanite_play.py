@@ -113,6 +113,42 @@ def static_assembly(sample, reads):
                 resident_triangles=resident)
 
 
+def skinned_camera(renderer):
+    """Agent counts run on their own delayed ring, separate from static visibility."""
+    camera = (renderer.get("posed_page_cull") or {}).get("skinned_camera")
+    if camera is None:
+        return None
+    out = numbers(camera, ("frames", "meshes", "leaves"))
+    sample = camera.get("sample")
+    if sample is None:
+        return dict(out, sample=None)
+    counts = numbers(sample, ("age", "commands", "instances", "trimmed_commands",
+                              "omitted_triangles", "live_source_commands", "live_omitted_triangles",
+                              "live_bounds_commands", "live_fallback_commands"))
+    for subset, total in (("trimmed_commands", "commands"), ("live_source_commands", "commands"),
+                          ("live_omitted_triangles", "omitted_triangles")):
+        if counts[subset] is not None and counts[total] is not None:
+            require(counts[subset] <= counts[total], f"{subset} exceeds {total}")
+    bounds, bypass = counts["live_bounds_commands"], counts["live_fallback_commands"]
+    if bounds is not None and bypass is not None:
+        require(bounds + bypass == counts["live_source_commands"]
+                and (bounds or not counts["live_omitted_triangles"]), "invalid live fallback counts")
+    # A valid current palette cannot stand in for an older fallback or lost pose.
+    pose = sample.get("palette_at_cull")
+    if pose is not None:
+        require(type(pose.get("valid")) is bool and counts["age"] and out["frames"]
+                and counts["age"] < out["frames"], "invalid delayed pose")
+        pose = dict(numbers(pose, ("model", "uploads")), valid=pose["valid"])
+        require(None not in pose.values() and (pose["valid"] or not bounds),
+                "invalid pose used for live bounds")
+        current = camera.get("live_palette")
+        if current is not None:
+            latest = numbers(current, ("model", "uploads"))
+            require(latest["model"] == pose["model"] and latest["uploads"] is not None
+                    and latest["uploads"] >= pose["uploads"], "inconsistent palette history")
+    return dict(out, sample=dict(counts, palette_at_cull=pose))
+
+
 def observation(renderer, runtime, revision, frame, reads):
     """A pending exact readback and a previously consumed copy are different samples."""
     f = runtime.get("feedback") or {}
@@ -133,6 +169,10 @@ def observation(renderer, runtime, revision, frame, reads):
         n, active, source = runtime, f["source_shading_active"], "consumed"
     else:
         return None
+    return camera_counts(n, active, reads, source, serial)
+
+
+def camera_counts(n, active, reads, source, serial):
     out = numbers(n, SAMPLES)
     require(not out["overflow"], "Nanite traversal overflow")
     if out["tiny_visible_samples"] is not None:
@@ -146,6 +186,12 @@ def observation(renderer, runtime, revision, frame, reads):
     require(type(active) is bool, "missing shading state")
     require(active or (not any(out[k] for k in SAMPLES[6:]) and paint is None),
             "shading measurements on a bypassed view")
+    # Adaptive surfaces use the shared camera index stream even without the
+    # material visibility pass. One parent emits one through four faces.
+    out.update(numbers(n, ("tessellated_patches", "tessellated_triangles")))
+    patches, triangles = out["tessellated_patches"], out["tessellated_triangles"]
+    if patches is not None and triangles is not None:
+        require(patches <= triangles <= 4 * patches, "invalid adaptive topology")
     return dict(out, source=source, serial=serial, shading=active, paint=paint,
                 static_assembly=static_assembly(n, reads))
 
@@ -176,20 +222,34 @@ def view(path, image, enabled):
     graph = runtime.get("graph_partition") or {}
     feedback = runtime.get("feedback") or {}
     previous = coverage.get("frame") or {}
+    displacement = pages.get("displacement") or {}
     sample = observation(r, runtime, revision, frame, reads)
+    # A real delayed GPU copy can explain a still, but never promote it to
+    # the survey's exact observation or use it to fill missing fields.
+    delayed = None
+    age = numbers(feedback, ("age_frames",))["age_frames"]
+    if (age and feedback.get("state") == "measured" and feedback.get("source_serial")
+            and feedback["source_serial"] == feedback.get("consumed_serial")
+            and type(feedback.get("source_shading_active")) is bool):
+        delayed = camera_counts(runtime, feedback["source_shading_active"], reads,
+                                "delayed", feedback["source_serial"])
     reasons = [why for why in (survey.get("inactive_reason"), pages.get("fallback"),
                runtime.get("fallback"), reads.get("fallback"), coverage.get("camera_fallback")) if why]
     active = bool(pages.get("applied") is True and pages.get("requested") is True
                   and survey.get("resolved") is True and not coverage.get("parked"))
     return dict(frame=frame, image_frame=image["frame"], revision=revision,
                 pages="applied" if active else "fallback" if enabled else "off",
-                reasons=reasons, observation=sample,
+                reasons=reasons, observation=sample, skinned_camera=skinned_camera(r),
+                displacement=dict(state=displacement.get("state"), **numbers(displacement, (
+                    "diced_assets", "placed", "clustered", "adaptive_charts", "adaptive_patches",
+                    "projected_charts", "projected_missing"))),
                 lod=pages.get("nanite_lod"), compressed=runtime.get("compressed_clusters"),
                 graph=dict(state=graph.get("state"), **numbers(graph, (
                     "roots", "parents", "source_triangles", "root_triangles"))),
                 reads=reads, layout_cache_hit=pages.get("layout_cache_hit"),
                 banks=numbers(coverage.get("active_banks") or {}, ("kit", "building", "model", "landmark")),
                 consumed=dict(state=feedback.get("state"), frame=feedback.get("source_frame"),
+                    age_frames=age, delayed=delayed,
                     revision=feedback.get("source_revision"), serial=feedback.get("source_serial"),
                     **numbers(previous, ("visible", "fine", "coarse", "groups_drawn", "groups_refined",
                                          "kit_visible", "kit_triangles", "rejected_count"))))
@@ -239,6 +299,10 @@ def compare(on, off):
     streamed = [x for x in current if (cut := x["observation"]["static_assembly"])
                 and cut["verified_uploads_before_draw"] and cut["resident_triangles"]
                 and x["reads"]["verified_bytes"] and x["reads"]["completed"]]
+    live = [s for x in views if x["pages"] == "applied"
+            and (s := (x["skinned_camera"] or {}).get("sample"))
+            and s["commands"] and s["live_bounds_commands"] and s["live_fallback_commands"] is not None
+            and (pose := s["palette_at_cull"]) and pose["valid"] and pose["uploads"]]
     # A valid frame can have no eligible geometry. Count positive observations
     # per view, never sum the same surface or a cumulative counter over edits.
     seen = {
@@ -262,6 +326,12 @@ def compare(on, off):
         "P-N08 UV0 mask winners": [x for x in samples if x["shading"] and x["cutout_visible_samples"]],
         "P-N09 paint consumers": [x for x in samples if x["shading"] and x["kit_paint_decodes"]
                                    and x["paint"] and x["paint"]["visible"] and x["paint"]["compute_reads"]],
+        "P-N10 adaptive camera indices": [x for x in current
+            if x["displacement"]["state"] == "adaptive_patches" and x["displacement"]["clustered"]
+            and x["displacement"]["adaptive_charts"] and x["displacement"]["adaptive_patches"]
+            and x["observation"]["tessellated_patches"] and x["observation"]["tessellated_triangles"]],
+        "P-N15 delayed live bounds": live,
+        "P-N15 delayed live omissions": [s for s in live if s["live_omitted_triangles"]],
     }
     gaps.extend(k for k, v in seen.items() if not v)
     if any(x["static_assembly"] is None for x in samples):
@@ -282,6 +352,8 @@ def compare(on, off):
                        "Disk codec counts describe the full cache. Upload counts are cumulative. "
                        "Consumed counts may predate a survey. Tiny samples precede arbitration. "
                        "Tiny winners and mask coverage are before ordinary "
-                       "city depth. Paint counts exclude textures and lighting. No inference about parity, "
+                       "city depth. Paint counts exclude textures and lighting. Adaptive counts are camera "
+                       "indices before shading. Live bounds and omissions describe earlier agent culls. "
+                       "No inference about pose matching, parity, "
                        "single evaluation, travel, cracks, material identity, motion or task acceptance."),
                 enabled=left, disabled=right)
