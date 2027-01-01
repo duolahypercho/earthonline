@@ -200,6 +200,16 @@ fn compare(masked: bool) {
         let mut positions = vertices(size);
         let dx = (phase as f32 - 1.) * 2.;
         if masked {
+            // Neither quad touches the viewport at rest. The first
+            // stays out. The second enters when the frame moves right.
+            for (start, offset) in [(3068, -12.), (3070, -4.25)] {
+                let quad = &mut positions[start * 3..(start + 2) * 3];
+                let (x, y) = (quad[0][0], quad[0][1]);
+                for v in quad {
+                    v[0] += offset - x;
+                    v[1] -= y;
+                }
+            }
             for p in &mut positions {
                 if p[2] > 0.5 {
                     p[2] = 0.75 + dx / 32.;
@@ -216,13 +226,24 @@ fn compare(masked: bool) {
             .collect::<Vec<_>>();
         let vb = upload(bytemuck::cast_slice(&vb), Usage::VERTEX);
         if masked {
-            for p in &mut positions {
-                if p[2] > 0.5 {
-                    let x = p[0];
-                    p[0] += dx;
-                    assert!((x - 2. ..=x + 2.).contains(&p[0]));
+            // Only compute culls, using the motion envelope. Hardware
+            // receives every original vertex and runs the deformation.
+            let mut culled = 0;
+            for tri in positions.chunks_exact_mut(3) {
+                let animated = tri[0][2] > 0.5;
+                let pad = if animated { 2. } else { 0. };
+                if tri.iter().all(|p| p[0] + pad < 0.)
+                    || tri.iter().all(|p| p[0] - pad >= SIZE as f32)
+                {
+                    tri.fill([0.; 4]);
+                    culled += 1;
+                } else if animated {
+                    for p in tri {
+                        p[0] += dx;
+                    }
                 }
             }
+            assert_eq!(culled, 2);
         }
         let src = upload(bytemuck::cast_slice(&positions), Usage::STORAGE);
         let groups = pipelines
@@ -321,6 +342,12 @@ fn compare(masked: bool) {
             }
             assert!(hits > 0, "empty raster at {size}px");
             if masked && round == 0 {
+                if dx > 0. {
+                    // Slot 23, one of the last two primitives. Removing
+                    // the motion expansion must lose this winner.
+                    assert_eq!((b[0] as u32) >> 8, 24);
+                    assert!((b[0] as u32 & 255) >= 126);
+                }
                 let mut front = 0;
                 let mut back = 0;
                 for (i, &v) in b.iter().enumerate() {
