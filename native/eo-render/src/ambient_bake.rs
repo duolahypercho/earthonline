@@ -134,6 +134,9 @@ pub fn layer_centre(k: usize) -> f64 {
 /// The ground under the scene (the true one: occluders and cell floors).
 pub trait Ground: Send + Sync {
     fn ground(&self, x: f64, z: f64) -> f64;
+
+    /// Return the original source when no excavation can affect this box.
+    fn uncut(&self, _bounds: [f64;4]) -> Option<&dyn Ground> { None }
 }
 
 /// A flat ground (tests).
@@ -166,6 +169,11 @@ struct ExcavatedGround {
 }
 
 impl Ground for ExcavatedGround {
+    fn uncut(&self, [x,z,xx,zz]: [f64;4]) -> Option<&dyn Ground> {
+        let r = self.reach;
+        self.cuts.terrain_cuts_in([x-r,z-r], [xx+r,zz+r]).is_empty().then_some(self.base.as_ref())
+    }
+
     fn ground(&self, x: f64, z: f64) -> f64 {
         let y = self.base.ground(x, z);
         let r = self.reach;
@@ -353,11 +361,15 @@ impl GroundRef {
             for (k, chunk) in h.chunks_mut(rows * map.w).enumerate() {
                 s.spawn(move || {
                     crate::hitch::worker_started();
-                    for (i, v) in chunk.iter_mut().enumerate() {
-                        let (cx, cz) = (i % map.w, k * rows + i / map.w);
-                        let x = map.min[0] + (cx as f64 + 0.5) * PLANE_CELL_M;
-                        let z = map.min[1] + (cz as f64 + 0.5) * PLANE_CELL_M;
-                        *v = f16_value(f16_bits(ground.ground(x, z) as f32));
+                    for (j,row) in chunk.chunks_mut(map.w).enumerate() {
+                        let z = map.min[1] + ((k * rows + j) as f64 + 0.5) * PLANE_CELL_M;
+                        for (tile,cells) in row.chunks_mut(PLANE_TILE_CELLS).enumerate() {
+                            let x = |i:usize| map.min[0] + ((tile*PLANE_TILE_CELLS+i) as f64 + 0.5)*PLANE_CELL_M;
+                            let local = ground.uncut([x(0),z,x(cells.len()-1),z]).unwrap_or(ground);
+                            for (i,v) in cells.iter_mut().enumerate() {
+                                *v = f16_value(f16_bits(local.ground(x(i), z) as f32));
+                            }
+                        }
                     }
                 });
             }
@@ -606,12 +618,15 @@ impl Raster {
         let h = (g1[1] - g0[1] + 1) as usize;
         let cx = |i: i64| (g0[0] + i) as f64 * r;
         let cz = |j: i64| (g0[1] + j) as f64 * r;
+        // Include the rounded edge cells even when they lie outside b.
+        let limits = [cx(0),cz(0),cx(w as i64-1),cz(h as i64-1)];
+        let local = scene.ground.uncut(limits).unwrap_or(scene.ground.as_ref());
         let mut height = vec![0f32; w * h];
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         for j in 0..h {
             let z = cz(j as i64);
             for i in 0..w {
-                let g = scene.ground.ground(cx(i as i64), z) as f32;
+                let g = local.ground(cx(i as i64), z) as f32;
                 height[j * w + i] = g;
                 lo = lo.min(g);
                 hi = hi.max(g);
@@ -752,6 +767,20 @@ fn thin_candidates(
         left -= cost;
         true
     });
+}
+
+/// A forward ray must overlap both axis intervals. Project the box
+/// onto the perpendicular to reject lines missing it, without division
+/// or special handling for horizontal rays. Keep tangencies.
+#[inline]
+fn wall_in_sector([x,z,xx,zz]: [f64;4], p: [f64;2], d: [f64;2]) -> bool {
+    if (d[0] < 0. && p[0] < x) || (d[0] > 0. && p[0] > xx)
+        || (d[1] < 0. && p[1] < z) || (d[1] > 0. && p[1] > zz) {
+        return false;
+    }
+    let (a,b) = ((x-p[0])*d[1], (xx-p[0])*d[1]);
+    let (c,e) = ((z-p[1])*d[0], (zz-p[1])*d[0]);
+    a.min(b) <= c.max(e) && c.min(e) <= a.max(b)
 }
 
 /// Nearest positive crossing with a vertical prism along a unit horizontal ray.
@@ -1135,6 +1164,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
         return Block::open(n, lay, spec.ground);
     }
     let ground = spec.ground;
+    let local = scene.ground.uncut([rx0,rz0,rx0+span,rz0+span]).unwrap_or(scene.ground.as_ref());
     // the sunlit share of the ground round every cell (with the ground; the disc's reach past the block).
     let sun = ground.then(|| SunShare::build(&raster, [rx0 - SUN_DISC_MAX_M, rz0 - SUN_DISC_MAX_M, rx0 + span + SUN_DISC_MAX_M, rz0 + span + SUN_DISC_MAX_M]));
     let dist = steps(spec.raster);
@@ -1165,7 +1195,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
         for i in 0..na {
             let x = rx0 + (i as f64 + 0.5) * cell;
             let g = scene.ground_ref.at(x, z);
-            let gt = scene.ground.ground(x, z);
+            let gt = local.ground(x, z);
             let Some(ci) = raster.index(x, z) else { continue };
             let (hc, bld) = (raster.height[ci] as f64, raster.building[ci]);
             let slab = if has_slabs { raster.slabs[ci] } else { [f32::NAN; 4] };
@@ -1222,6 +1252,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
                 if !thin.is_empty() {
                     wall[..lay].fill(f64::INFINITY);
                     for &(_, id) in &thin {
+                        if !wall_in_sector(scene.prism_box[id as usize], [x,z], sec.dir) { continue; }
                         let prism = &scene.prisms[id as usize];
                         let Some(t) = wall_distance(&prism.ring, [x, z], sec.dir) else { continue };
                         let inv_t = 1. / t;
@@ -1790,6 +1821,54 @@ mod tests {
         let map = PlaneMap { min:[-256.;2], w:64, h:64 };
         let reference = Arc::new(GroundRef::sample(map,g.as_ref(),1));
         Scene::new(vec![],vec![],g,reference)
+    }
+
+    #[test]
+    fn lumen_heightfield_tile_bypass_preserves_cut_reach_and_reference_heights() {
+        let mut cut = opening();
+        cut.canopy = false;
+        let (source,_) = with_terrain_cuts(Arc::new(FlatGround(18.)),[0;32],&[cut],2.);
+        assert!(source.uncut([-96.,-32.,7.,32.]).is_some());
+        assert!(source.uncut([-96.,-32.,9.,32.]).is_none());
+        assert!(source.uncut([12.,14.,22.,32.]).is_none());
+        let map = PlaneMap {min:[-612.,-28.], w:175, h:9};
+        let sampled = GroundRef::sample(map,source.as_ref(),3);
+        let mut lowered = 0;
+        for (i,value) in sampled.h.iter().enumerate() {
+            let x = map.min[0]+((i%map.w) as f64+0.5)*PLANE_CELL_M;
+            let z = map.min[1]+((i/map.w) as f64+0.5)*PLANE_CELL_M;
+            let direct = source.ground(x,z);
+            assert_eq!(*value as f64,direct);
+            lowered += usize::from(direct<18.);
+        }
+        assert!(lowered>0 && lowered<sampled.h.len());
+    }
+
+    #[test]
+    fn lumen_heightfield_outline_cull_preserves_all_ray_hits() {
+        let bb = [15.25,-3.,15.30,3.];
+        let ring = rect(bb[0],bb[1],bb[2],bb[3]);
+        let mut tried = 0;
+        let mut needed = 0;
+        let mut hits = 0;
+        for p in [[0.,0.],[31.,0.],[15.275,0.],[15.25,4.],[15.25,-4.],[35.,35.]] {
+            for rot in 0..4 {
+                for sec in sectors(AZIMUTHS,rot as f64*0.25) {
+                    tried += 1;
+                    let before = wall_distance(&ring,p,sec.dir);
+                    let after = if wall_in_sector(bb,p,sec.dir) {
+                        needed += 1;
+                        wall_distance(&ring,p,sec.dir)
+                    } else {None};
+                    assert_eq!(before,after,"origin {p:?}, direction {:?}",sec.dir);
+                    hits += usize::from(before.is_some());
+                }
+            }
+        }
+        assert!(wall_in_sector(bb,[0.,-3.],[1.,0.]));
+        assert!(wall_in_sector(bb,[15.25,-8.],[0.,1.]));
+        eprintln!("outline candidates {tried} -> {needed}, kept {hits} intersections");
+        assert!(hits > 0 && needed < tried/2);
     }
 
     #[test]
