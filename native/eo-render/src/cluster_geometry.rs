@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub mod brick;
+mod disk_pages;
 pub(crate) mod hierarchy;
 pub(crate) mod nanite_pages;
 pub(crate) mod packed_pages;
@@ -872,14 +873,20 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
         buf.extend_from_slice(&(data.len() as u64).to_le_bytes());
         buf.extend_from_slice(bytemuck::cast_slice(data));
     }
-    write(&mut bytes, &cooked.object_ids);
-    let packed = packed_pages::Payload::compress(cooked);
-    let (clusters, pinned, pages) = match &packed {
-        Some(p) => (&p.clusters, &p.pinned, &p.pages),
-        None => (&cooked.clusters, &cooked.coarse_indices, &cooked.pages),
+    let disk = cooked.shared && cooked.page_report.applied;
+    if disk {
+        bytes.extend_from_slice(disk_pages::TAG);
+    }
+    let write_indices = |out: &mut Vec<u8>, words: &[u32]| {
+        if disk {
+            disk_pages::write(out, words);
+        } else {
+            write(out, words);
+        }
     };
-    write(&mut bytes, clusters);
-    write(&mut bytes, pinned);
+    write(&mut bytes, &cooked.object_ids);
+    write(&mut bytes, &cooked.clusters);
+    write_indices(&mut bytes, &cooked.coarse_indices);
     if !cooked.extra_vertices.is_empty() {
         // Cannot be a page length. Static records stay byte compatible.
         bytes.extend_from_slice(&u64::MAX.to_le_bytes());
@@ -889,8 +896,7 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
         bytes.extend_from_slice(&(u64::MAX - 2).to_le_bytes());
     }
     if cooked.page_report.applied {
-        let marker = if packed.is_some() { u64::MAX - 4 } else { u64::MAX - 3 };
-        bytes.extend_from_slice(&marker.to_le_bytes());
+        bytes.extend_from_slice(&(u64::MAX - 3).to_le_bytes());
         bytes.extend_from_slice(&(cooked.page_report.original_pages as u64).to_le_bytes());
     }
     if !cooked.packets.is_empty() {
@@ -900,8 +906,8 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
             write(&mut bytes, &packet.vertices);
         }
     }
-    for page in pages {
-        write(&mut bytes, page);
+    for page in &cooked.pages {
+        write_indices(&mut bytes, page);
     }
     let digest = Sha256::digest(&bytes);
     bytes.extend_from_slice(&digest);
@@ -919,9 +925,25 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         let raw = buf.split_off(..n.checked_mul(size_of::<T>())?)?;
         Some(bytemuck::pod_collect_to_vec(raw))
     }
+    let disk = buf.starts_with(disk_pages::TAG);
+    if disk {
+        buf = &buf[disk_pages::TAG.len()..];
+    }
     let object_ids = read(&mut buf)?;
     let clusters: Vec<Cluster> = read(&mut buf)?;
-    let coarse_indices = read(&mut buf)?;
+    let coarse_indices = if disk {
+        let pinned = clusters.iter().filter(|c| c.parent == 0).try_fold(0usize, |n, c| {
+            let words = if c.page == MISSING { c.coarse_count / 3 } else { c.coarse_count };
+            n.checked_add(words as usize)
+        })?;
+        let words = disk_pages::read(&mut buf, pinned)?;
+        if words.len() != pinned {
+            return None;
+        }
+        words
+    } else {
+        read(&mut buf)?
+    };
     let extra_vertices = if let Some(rest) = buf.strip_prefix(&u64::MAX.to_le_bytes()) {
         buf = rest;
         read(&mut buf)?
@@ -959,9 +981,19 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
             });
         }
     }
+    if disk && (!shared || packed || original_pages.is_none() || !packets.is_empty() || !extra_vertices.is_empty()) {
+        return None;
+    }
     let mut pages = Vec::new();
     while !buf.is_empty() {
-        let page: Vec<u32> = read(&mut buf)?;
+        let page: Vec<u32> = if disk {
+            if pages.len() >= clusters.len() {
+                return None;
+            }
+            disk_pages::read(&mut buf, PAGE_INDICES)?
+        } else {
+            read(&mut buf)?
+        };
         if page.is_empty() || page.len() > PAGE_INDICES {
             return None;
         }
@@ -1266,8 +1298,7 @@ fn cook_cached_inner(
             if nanite {
                 hash.update(include_bytes!("cluster_geometry/page_assignment.rs"));
                 hash.update(include_bytes!("cluster_geometry/nanite_pages/mod.rs"));
-                hash.update(include_bytes!("cluster_geometry/nanite_pages/triangles.rs"));
-                hash.update(include_bytes!("cluster_geometry/packed_pages.rs"));
+                hash.update(include_bytes!("cluster_geometry/disk_pages.rs"));
                 if nanite_groups {
                     hash.update(include_bytes!("cluster_geometry/rigid_groups.rs"));
                     hash.update(include_bytes!("cluster_geometry/nanite_pages/reduction.rs"));
@@ -1291,7 +1322,13 @@ fn cook_cached_inner(
     }
     let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
     let path = dir.join(format!("clusters-{hex}.bin"));
-    if let Ok(bytes) = std::fs::read(&path)
+    let cached = if nanite {
+        let faces = parts.iter().map(|p| p.indices.len() / 3).sum::<usize>();
+        disk_pages::load(&path, faces)
+    } else {
+        std::fs::read(&path).ok()
+    };
+    if let Some(bytes) = cached
         && let Some(cooked) = decode(&bytes, &key)
         && cooked.page_report.applied == nanite
         && (storage == Storage::Shared) == cooked.shared
@@ -1796,6 +1833,96 @@ mod tests {
         assert!(data.pages.is_empty());
         assert_eq!(data.coarse_indices, open);
         assert_eq!(data.clusters[0].page, MISSING);
+    }
+
+    #[test]
+    fn nanite_disk_cache_keeps_uv_seams_tangents_and_face_materials() {
+        let (mut vertices, indices, mut left) = grid(8);
+        left.material = 17;
+        let mut right = left;
+        right.base_vertex = vertices.len() as i32;
+        right.material = 29;
+        // Every position is shared across islands. The second island has
+        // a distinct UV seam, opposite handedness and a different material.
+        for v in &mut vertices[1..] {
+            v.normal = 0x007f_0000;
+            v.color = crate::authored::pack_uv0_f16([v.pos[0], v.pos[1]]);
+        }
+        vertices.extend_from_within(1..);
+        for v in &mut vertices[right.base_vertex as usize..] {
+            v.color = crate::authored::pack_uv0_f16([16. - v.pos[0], v.pos[1]]);
+        }
+        let objects = [left, right];
+        let dir = std::env::temp_dir().join(format!(
+            "eo-disk-pages-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cook = |objects: &[GpuObject]| {
+            cook_mapped_static_cached(
+                &vertices,
+                &indices,
+                objects,
+                &[0, 1],
+                Some(&dir),
+                &[0, 1],
+                true,
+            )
+            .unwrap()
+        };
+        let cold = cook(&objects);
+        assert!(cold.page_report.applied && !cold.cache_hit);
+        let path = dir.join(format!("clusters-{}.bin", cold.cache_id.as_ref().unwrap()));
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes[32..].starts_with(disk_pages::TAG));
+        let start = std::time::Instant::now();
+        let warm = cook(&objects);
+        eprintln!(
+            "{} disk bytes, checked cold decode {:?}",
+            bytes.len(),
+            start.elapsed()
+        );
+        assert!(warm.cache_hit);
+        assert_eq!(cold.clusters, warm.clusters);
+        assert_eq!(cold.coarse_indices, warm.coarse_indices);
+        assert_eq!(cold.pages, warm.pages);
+        // Full detail references the shared city vertices. Derive the
+        // tangent from the actual geometry and UV gradient used for shading.
+        let mut faces = BTreeMap::new();
+        for c in warm.clusters.iter().filter(|c| c.children == 0) {
+            let object = objects[c.object_id as usize];
+            for &offset in shared::faces(&warm, c) {
+                let tri = [0, 1, 2].map(|k| {
+                    let local = indices[(object.first_index + offset + k) as usize];
+                    vertices[local.checked_add_signed(object.base_vertex).unwrap() as usize]
+                });
+                let [a, b, c] = tri.map(|v| glam::Vec3::from(v.pos));
+                let [u, v, w] = tri.map(|v| glam::Vec2::from(uv_lanes(v.color)));
+                let det = (v - u).perp_dot(w - u);
+                let tangent = ((b - a) * (w - u).y - (c - a) * (v - u).y) / det;
+                assert_eq!(tangent.x, if object.material == 17 { 1. } else { -1. });
+                assert!(
+                    faces
+                        .insert((object.material, offset), det.signum())
+                        .is_none()
+                );
+            }
+        }
+        for offset in (0..left.index_count).step_by(3) {
+            assert_eq!(faces[&(17, offset)], 1.);
+            assert_eq!(faces[&(29, offset)], -1.);
+        }
+        let mut changed = objects;
+        changed[1].material += 1;
+        assert!(!cook(&changed).cache_hit);
+        std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        let recovered = cook(&objects);
+        assert!(!recovered.cache_hit);
+        assert_eq!(recovered.pages, cold.pages);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
