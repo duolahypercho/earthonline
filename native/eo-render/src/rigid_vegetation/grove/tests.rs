@@ -506,3 +506,68 @@ fn grove_voxels_commit_complete_pages_and_keep_shadow_only_turns() {
         );
     }
 }
+
+#[test]
+fn grove_voxels_gpu_decodes_both_mask_halves_signed_origins_and_support() {
+    use crate::rigid_vegetation::assembly::voxel::Brick;
+    // Distinct addresses, including negative high bits in the split Y lane.
+    let origin = [-512, -1665, 512];
+    let mut pages = Vec::new();
+    for bit in 0..64 {
+        let words = Brick {
+            origin,
+            occupied: 1u64 << bit,
+            first: 0,
+            bone: 9,
+        }
+        .pack()
+        .unwrap();
+        pages.extend(words);
+    }
+    let mut src = format!(
+        "{}\nconst PR_GROVE_VOXELS: bool = true;\nconst PR_GROVE_TAG: u32 = {}u;\nconst PR_GROVE_PITCH: f32 = {};\n{}",
+        crate::rigid_vegetation::draw::shader(),
+        voxels::TAG,
+        assembly::PITCH_M,
+        crate::wgsl!("voxels.wgsl")
+    );
+    src += r#"
+@group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
+@group(0) @binding(1) var<storage, read> page: array<u32>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {
+    let bit = id.x;
+    let base = bit * 5u;
+    let marker = PR_GROVE_TAG + bit;
+    let block = vec4u(page[base], page[base + 1u], page[base + 2u], page[base + 3u]);
+    let payload = vec4u(0x7f007f00u, 0xff00ffffu, 0xffff0000u, bitcast<u32>(0.375));
+    let a = pr_grove_vertex(0u, 7u, bit, payload, block);
+    let b = pr_grove_vertex(2u, 7u, bit, payload, block);
+    let c = pr_grove_vertex(0u, 7u, bit ^ 1u, payload, block);
+    let d = pr_grove_vertex(2u, 7u, bit ^ 1u, payload, block);
+    let good = pr_grove_marker(marker) && !pr_grove_marker(bit)
+        && pr_grove_record(marker) == bit * 8u && all(a.uv == vec2f(0., 1.))
+        && all(a.color == vec4f(1., 1., 0., 1.));
+    result[bit * 2u] = vec4f((a.pos + b.pos) * 0.5, a.sway);
+    result[bit * 2u + 1u] = vec4f(distance(a.pos, b.pos), distance(c.pos, d.pos),
+        f32(a.material), select(0., 1., good));
+}
+"#;
+    let Some(rows) = crate::metal_energy_tests::read_grid_with_input(
+        src,
+        64,
+        1,
+        Some((1, bytemuck::cast_slice(&pages))),
+    ) else {
+        return;
+    };
+    for (bit, row) in rows.iter().enumerate() {
+        for k in 0..3 {
+            let position = origin[k] + ((bit >> (2 * k)) & 3) as i32;
+            assert_eq!(row[k], (position as f32 + 0.5) * assembly::PITCH_M);
+        }
+        assert_eq!(row[3], 0.375);
+        assert!((row[4] - std::f32::consts::SQRT_2 * assembly::PITCH_M).abs() < 1e-5);
+        assert_eq!(row[5..], [0., 7., 1.]);
+    }
+}
