@@ -229,8 +229,13 @@ impl RestirDi {
         self.light_identity.as_ref().and_then(LightIdentity::ordered_indices)
     }
 
+    fn sample_mode(&self) -> penumbra::Mode {
+        self.penumbra.as_ref().map_or_else(Default::default, |_| penumbra::wanted())
+    }
+
     fn history_validation(&self) -> &'static str {
-        if self.no_history { "fresh_only" }
+        if self.encoded_mode.history { "fresh_shadow_share" }
+        else if self.encoded_mode.fresh || self.no_history { "fresh_only" }
         else if self.ordered_indices().is_some() { "ordered_rank_payload" }
         else if self.light_identity.is_some() { "raw_slot_payload" }
         else { "fresh_only_device_limits" }
@@ -381,6 +386,8 @@ pub struct RestirDi {
     split_direct: bool,
     /// (`--lamp-pick-fresh`) no pass reads the reservoir histories: one record each.
     no_history: bool,
+    encoded_mode: penumbra::Mode,
+    shadow_history_input: bool,
     recorder: Option<Box<evidence::Recorder>>,
     uniform_buf: wgpu::Buffer,
     bgl_frame: wgpu::BindGroupLayout,
@@ -558,6 +565,8 @@ impl RestirDi {
             final_visibility,
             split_direct,
             no_history,
+            encoded_mode: penumbra::Mode::default(),
+            shadow_history_input: false,
             recorder: None,
             uniform_buf,
             bgl_frame,
@@ -774,7 +783,7 @@ impl RestirDi {
         let (full_w, full_h) = self.history_view.active
             .map_or((full_w, full_h), |(w, h)| (w.min(full_w), h.min(full_h)));
         let (half_w, half_h) = ((full_w / 2).max(1), (full_h / 2).max(1));
-        let mode = self.penumbra.as_ref().map_or_else(Default::default, |_| penumbra::wanted());
+        let mode = self.sample_mode();
         let history_valid = self.penumbra.as_mut().is_some_and(|p| p.begin(device, mode, &self.targets, self.has_history));
         let uni = RestirUniform {
             cur_vp,
@@ -825,8 +834,10 @@ impl RestirDi {
             }
         }
 
+        self.encoded_mode = mode;
+        self.shadow_history_input = history_valid;
         if let Some(r) = &mut self.recorder {
-            r.record(encoder, rt, &self.uniform_buf, &self.targets, p, uni,
+            r.record(encoder, rt, &self.uniform_buf, &self.targets, p, uni, mode,
                      self.light_identity.as_ref().and_then(LightIdentity::ordered_indices));
         }
         self.parity = 1 - self.parity;

@@ -1,6 +1,6 @@
-//! Fixed-shot ReSTIR DI inputs and sparse temporal reservoir witnesses.
+//! Fixed-shot ReSTIR DI inputs and sparse fresh picks or temporal reservoir pairs.
 //! CPU copies each active prefix after a single shot-end map. No shader changes.
-use super::{DiReservoir, RestirUniform, Targets};
+use super::{DiReservoir, RestirUniform, Targets, penumbra::Mode};
 use crate::{GpuContext, RestirState, Renderer, rt_scene::RtScene, sky::{FRAME_LIGHT_CAP, GpuLight}};
 use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
@@ -11,7 +11,12 @@ const MAX_FRAMES: usize = 96;
 const LAST: usize = 8;
 const UNIFORM: usize = size_of::<RestirUniform>();
 const ROW: usize = size_of::<GpuLight>();
-const TWIN: usize = size_of::<DiReservoir>() * 2;
+const PICK: usize = size_of::<DiReservoir>();
+const TWIN: usize = PICK * 2;
+
+fn tap_bytes(mode: Mode) -> usize {
+    if mode.fresh { PICK } else { TWIN }
+}
 const LIMIT: usize = FRAME_LIGHT_CAP as usize;
 const PREFIX: usize = UNIFORM + 16 + 4;
 const TABLE: usize = PREFIX + 4; // Eight-byte staging alignment. Padding never exported.
@@ -87,6 +92,7 @@ pub(super) struct Recorder {
     dst: Buffer,
     source: Option<Source>,
     order: Option<Buffer>,
+    mode: Mode,
     before: u64,
     seed: u32,
     frames: usize,
@@ -123,7 +129,7 @@ impl Recorder {
     // Called on the very encoder that dispatched the four DI pipelines.
     pub(super) fn record(&mut self, enc: &mut wgpu::CommandEncoder, rt: &RtScene,
                          uniform: &Buffer, targets: &Targets, parity: usize, u: RestirUniform,
-                         order: Option<&Buffer>) {
+                         mode: Mode, order: Option<&Buffer>) {
         if self.error.is_some() { return; }
         let i = self.next;
         if self.views.len() != i + 1 || self.views[i].parity != parity {
@@ -136,6 +142,10 @@ impl Recorder {
             || (i > 0 && self.size != u.size)
         {
             self.error = Some("DI dispatch order, size or scene frame changed");
+            return;
+        }
+        if mode != self.mode {
+            self.error = Some("DI sampling mode changed during capture");
             return;
         }
         if self.order.as_ref() != order {
@@ -173,12 +183,17 @@ impl Recorder {
             copy(enc, indices, 0, base + STRIDE, ORDER);
         }
         if i >= tap_first(self.frames) {
-            let start = self.frames * step + (i - tap_first(self.frames)) * TWIN * self.uv.len();
+            let bytes = tap_bytes(mode);
+            let start = self.frames * step + (i - tap_first(self.frames)) * bytes * self.uv.len();
             for (j, uv) in self.uv.iter().enumerate() {
                 let [x, y] = half_pixel(*uv, u.size);
-                let src = (y as usize * u.size[0] as usize + x as usize) * (TWIN / 2);
-                copy(enc, &targets._res_init, src, start + j * TWIN, TWIN / 2);
-                copy(enc, &targets._res_hist[parity], src, start + j * TWIN + TWIN / 2, TWIN / 2);
+                let src = (y as usize * u.size[0] as usize + x as usize) * PICK;
+                copy(enc, &targets._res_init, src, start + j * bytes, PICK);
+                // The fresh route writes its shadow share to textures.
+                // A retained history buffer is not a second reservoir.
+                if !mode.fresh {
+                    copy(enc, &targets._res_hist[parity], src, start + j * bytes + PICK, PICK);
+                }
             }
         }
         self.next += 1;
@@ -204,7 +219,9 @@ impl<'a> Shot<'a> {
             // The ordered ABI is a prefix. Other projections may retain history after it.
             ensure!(b.size() >= ORDER as u64 && b.usage().contains(U::COPY_SRC), "DI rank buffer unavailable");
         }
-        let bytes = frames * stride(order.is_some()) + (frames - tap_first(frames)) * TWIN * uv.len();
+        let mode = locked.pass.sample_mode();
+        ensure!(!mode.fresh || (order.is_some() && locked.pass.split_direct), "DI fresh route requires ranked split");
+        let bytes = frames * stride(order.is_some()) + (frames - tap_first(frames)) * tap_bytes(mode) * uv.len();
         let dst = locked.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shot-di-inputs"),
             size: bytes as u64,
@@ -213,7 +230,7 @@ impl<'a> Shot<'a> {
         });
         let seed = locked.frame_idx;
         locked.pass.recorder = Some(Box::new(Recorder {
-            dst, source: None, order, before, seed, frames, next: 0,
+            dst, source: None, order, mode, before, seed, frames, next: 0,
             views: Vec::with_capacity(frames), size: [0; 4], uv, error: None,
             interior: renderer.look.compiled_features().rt_interior_emitters_active(),
         }));
@@ -239,7 +256,7 @@ impl<'a> Shot<'a> {
         let used = (final_count as usize).min(LIMIT) * ROW;
         let rows = bytemuck::pod_collect_to_vec::<_, GpuLight>(&data[base + TABLE..base + TABLE + used]);
         let final_list = source_census(&rows, final_count, r.interior, None)?;
-        let summary = compact_views(&mut data, saved, r.seed, r.size, r.uv.len(), ordered, &r.views)?;
+        let summary = compact_views(&mut data, saved, r.seed, r.size, r.uv.len(), ordered, &r.views, r.mode)?;
         let xy: Vec<_> = r.uv.iter().map(|u| half_pixel(*u, r.size)).collect();
         let mut meta = json!({
             "schema":"restir-shot-v1", "frames":saved, "scene_frame":last,
@@ -263,6 +280,7 @@ impl<'a> Shot<'a> {
                 meta["records"] = json!("Same ranked frame prefix as v2. Split record (32 bytes LE) has residual rank u32 or MAX, residual sum Y f32, M u32, dominant rank f32, residual target Y f32, receiver world xyz f32. M=0 is empty.");
             }
         }
+        describe_mode(&mut meta, r.mode);
         drop(locked);
         Ok((meta, data))
     }
@@ -310,7 +328,7 @@ fn fixture_views(frames: usize, size: [u32; 4], ordered: bool) -> Vec<View> {
 
 #[cfg(test)]
 fn compact_order(data: &mut Vec<u8>, frames: usize, seed: u32, size: [u32; 4], n: usize, ordered: bool) -> Result<Vec<u32>> {
-    compact_views(data, frames, seed, size, n, ordered, &fixture_views(frames, size, ordered))
+    compact_views(data, frames, seed, size, n, ordered, &fixture_views(frames, size, ordered), Mode::default())
 }
 
 // Mirror lk_di_support for the exact bounded list copied by an existing
@@ -407,14 +425,49 @@ impl Renderer {
     }
 }
 
+fn describe_mode(meta: &mut Value, mode: Mode) {
+    meta["fresh_pick"] = mode.fresh.into();
+    meta["shadow_history"] = mode.history.into();
+    meta["tube_shadows"] = mode.tube.into();
+    meta["top_shadows"] = mode.top.into();
+    meta["bytes_per_tap"] = tap_bytes(mode).into();
+    if mode.fresh {
+        meta["schema"] = json!("restir-shot-v4");
+        meta["records"] = json!("LE RestirUniform[192], RtWaterParams.lights[16], raw_count u32, n=min(raw_count,1024) raw GpuLight[64], n rank-to-raw u32. Trailing sampled frames then UV order, one 32-byte record per tap. Residual rank u32 or MAX, residual sum Y f32, M u32, dominant rank f32, residual target Y f32, unshadowed RGB f32. M=0 is empty. With top_shadows, M is bit 22 plus 11-bit second and third ranks at bits 0 and 11, absent rank 2047.");
+        meta["scope"] = json!("Current fresh picks and unshadowed RGB. Shadow-share history, visibility and final pixel energy are not sampled.");
+    }
+}
+
+fn validate_pick(pick: DiReservoir, count: usize, top: bool) -> Result<()> {
+    if pick.m == 0 {
+        ensure!(pick == DiReservoir::default(), "DI malformed empty pick");
+        return Ok(());
+    }
+    let valid = |rank: u32| (rank as usize) < count;
+    ensure!(pick.w >= 0. && pick.w.fract() == 0. && valid(pick.w as u32), "DI dominant rank");
+    ensure!(pick.light_idx == super::INVALID_LIGHT || valid(pick.light_idx), "DI residual rank");
+    ensure!([pick.weight_sum, pick.p_hat, pick.light_pos_x, pick.light_pos_y, pick.light_pos_z]
+        .into_iter().all(f32::is_finite), "DI nonfinite fresh pick");
+    if top {
+        ensure!(pick.m >> 22 == 1, "DI top rank marker");
+        for rank in [pick.m & 2047, (pick.m >> 11) & 2047] {
+            ensure!(rank == 2047 || valid(rank), "DI extra rank");
+        }
+    } else {
+        ensure!(pick.m == super::M_INIT, "DI fresh candidate count");
+    }
+    Ok(())
+}
+
 // Strip padding and inactive GPU allocation tails in place before any bytes leave the renderer.
 fn compact_views(data: &mut Vec<u8>, frames: usize, seed: u32, size: [u32; 4], n: usize,
-                 ordered: bool, views: &[View]) -> Result<Vec<u32>> {
+                 ordered: bool, views: &[View], mode: Mode) -> Result<Vec<u32>> {
     ensure!((2..=MAX_FRAMES).contains(&frames) && n <= 32 && size.iter().all(|&v| v > 0), "DI dimensions");
     ensure!(views.len() == frames, "DI incomplete view observations");
     let step = stride(ordered);
     let end = frames * step;
-    ensure!(data.len() == end + (frames - tap_first(frames)) * n * TWIN, "DI length");
+    ensure!(!mode.fresh || ordered, "DI fresh picks require rank records");
+    ensure!(data.len() == end + (frames - tap_first(frames)) * n * tap_bytes(mode), "DI length");
     let mut counts = Vec::with_capacity(frames);
     let mut out = 0;
     let mut prev = None;
@@ -426,7 +479,12 @@ fn compact_views(data: &mut Vec<u8>, frames: usize, seed: u32, size: [u32; 4], n
         let expected = if valid { 1.0f32 } else { 0.0f32 };
         ensure!(u.cam_pos_valid[3].to_bits() == expected.to_bits(), "DI history mask");
         ensure!(i == 0 || prev == Some(u.prev_vp), "DI history break");
-        if !valid && i >= tap_first(frames) {
+        if mode.fresh {
+            ensure!((u.params[1] >> 16) == u32::from(mode.top), "DI top selection changed");
+            if mode.history {
+                ensure!(u.params[3] <= u32::from(valid), "DI shadow history crossed a reset");
+            }
+        } else if !valid && i >= tap_first(frames) {
             let start = end + (i - tap_first(frames)) * n * TWIN;
             for twin in data[start..start + n * TWIN].chunks_exact(TWIN) {
                 ensure!(twin[..TWIN / 2] == twin[TWIN / 2..], "DI reset reused a sampled reservoir");
@@ -439,6 +497,12 @@ fn compact_views(data: &mut Vec<u8>, frames: usize, seed: u32, size: [u32; 4], n
         counts.push(raw);
         let count = (raw as usize).min(LIMIT);
         let used = count * ROW;
+        if mode.fresh && i >= tap_first(frames) {
+            let start = end + (i - tap_first(frames)) * n * PICK;
+            for bytes in data[start..start + n * PICK].chunks_exact(PICK) {
+                validate_pick(bytemuck::pod_read_unaligned(bytes), count, mode.top)?;
+            }
+        }
         if ordered {
             validate_ranks(data, at, count)?;
         }
@@ -591,7 +655,133 @@ mod tests {
     }
 
     fn check_views(mut data: Vec<u8>, views: &[View], ordered: bool) -> bool {
-        compact_views(&mut data, 2, u32::MAX, SIZE, 1, ordered, views).is_ok()
+        compact_views(&mut data, 2, u32::MAX, SIZE, 1, ordered, views, Mode::default()).is_ok()
+    }
+
+    fn fresh_pair(pick: DiReservoir, top: bool) -> Vec<u8> {
+        let mut data = ordered_pair();
+        data.truncate(2 * stride(true) + PICK);
+        data[2 * stride(true)..].copy_from_slice(bytemuck::bytes_of(&pick));
+        for i in 0..2 {
+            let at = i * stride(true) + std::mem::offset_of!(RestirUniform, params);
+            data[at+4..at+8].copy_from_slice(&(super::super::M_INIT | (u32::from(top) << 16)).to_ne_bytes());
+            data[at+12..at+16].copy_from_slice(&(i as u32).to_ne_bytes());
+        }
+        data
+    }
+
+    fn fresh_bytes(data: &mut Vec<u8>, top: bool) -> Result<Vec<u32>> {
+        let mode = Mode { fresh: true, history: true, top, tube: true };
+        compact_views(data, 2, u32::MAX, SIZE, 1, true, &fixture_views(2, SIZE, true), mode)
+    }
+
+    #[test]
+    fn restir_witness_fresh_picks_omit_temporal_slots_and_reject_false_ranks() {
+        let empty = DiReservoir::default();
+        let mut data = fresh_pair(empty, false);
+        let mut meta = json!({"schema":"restir-shot-v3"});
+        describe_mode(&mut meta, Mode::default());
+        assert_eq!(meta["schema"], "restir-shot-v3");
+        assert_eq!(meta["bytes_per_tap"], 64);
+        describe_mode(&mut meta, Mode { fresh: true, history: true, top: false, tube: false });
+        assert_eq!(meta["schema"], "restir-shot-v4");
+        assert_eq!(meta["bytes_per_tap"], 32);
+        assert_eq!(meta["shadow_history"], true);
+        assert!(fresh_bytes(&mut ordered_pair(), false).is_err());
+        assert!(!check_views(data.clone(), &fixture_views(2, SIZE, true), true));
+        assert_eq!(fresh_bytes(&mut data, false).unwrap(), [3, 1]);
+        assert_eq!(data.len(), 2 * PREFIX + 4 * (ROW + 4) + PICK);
+        for pick in [
+            DiReservoir { m: 8, w: 1., ..empty },
+            DiReservoir { m: 8, light_idx: 1, ..empty },
+            DiReservoir { m: 8, light_pos_y: f32::NAN, ..empty },
+            DiReservoir { m: 0, light_idx: 0, ..empty },
+        ] {
+            assert!(fresh_bytes(&mut fresh_pair(pick, false), false).is_err());
+        }
+        let extra = DiReservoir { m: (1 << 22) | 1 | (2047 << 11), ..empty };
+        assert!(fresh_bytes(&mut fresh_pair(extra, true), true).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a GPU with hardware ray queries"]
+    fn restir_witness_fresh_gpu_unshadowed_rgb_and_extra_rank_words() {
+        use crate::look::{ShaderFeatures, with_shader_features};
+        use wgpu::util::DeviceExt;
+        let ctx = crate::rt_scene::test_context().expect("ray query device");
+        let d = &ctx.device;
+        // Supply one lamp and a receiver, retaining the native sampler,
+        // ranking lookup, radiometry, top selection and exact GPU layout.
+        let mut source = with_shader_features(ShaderFeatures { restir_di: true, ..ShaderFeatures::NONE },
+            || super::super::penumbra::source(Mode { fresh: true, history: true, tube: true, top: false }));
+        let at = source.find("fn rdi_light_count(").unwrap();
+        let start = at + source[at..].find('{').unwrap() + 1;
+        let end = start + source[start..].find("\n}").unwrap();
+        source.replace_range(start..end, "return arrayLength(&rt_local_lights);");
+        source.push_str(r#"
+            @compute @workgroup_size(1) fn probe_fresh_pick() {
+                rdi_begin_pixel(vec2u(0));
+                let surface = RdiSurface(vec3f(0.), vec3f(0., 1., 0.), 4., .5, true);
+                rdi_res_out[0] = rdi_fresh_draw(surface, RDI_TILE_MAX_LIGHTS + 1u);
+            }
+        "#);
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fresh split witness"), source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &module, entry_point: Some("probe_fresh_pick"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let lamp = GpuLight {
+            pos: [0., 4., 0.], intensity: 64., range: 8., color: [1., 0.5, 0.25],
+            dir: [0., -1., 0.], cos_inner: 0.8, cos_outer: 0.2, kind: 2, ..Default::default()
+        };
+        let init = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None, contents, usage,
+        });
+        let lights = init(bytemuck::bytes_of(&lamp), U::STORAGE);
+        let indices = init(&vec![0; super::super::ORDER_BUFFER_BYTES as usize], U::STORAGE);
+        let pick = init(&[0; PICK], U::STORAGE | U::COPY_SRC);
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: PICK as u64, usage: U::COPY_DST | U::MAP_READ, mapped_at_creation: false,
+        });
+        let group = |index, entries: &[wgpu::BindGroupEntry<'_>]| d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &pipe.get_bind_group_layout(index), entries,
+        });
+        let lights_bg = group(0, &[wgpu::BindGroupEntry { binding: 16, resource: lights.as_entire_binding() }]);
+        let output = group(2, &[wgpu::BindGroupEntry { binding: 2, resource: pick.as_entire_binding() }]);
+        for top in [false, true] {
+            let mut bytes = fresh_pair(DiReservoir::default(), top);
+            let start = stride(true);
+            bytes[start + TABLE..start + TABLE + ROW].copy_from_slice(bytemuck::bytes_of(&lamp));
+            let u = init(&bytes[start..start + UNIFORM], U::UNIFORM);
+            let frame = group(1, &[
+                wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: indices.as_entire_binding() },
+            ]);
+            let mut enc = d.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipe);
+                pass.set_bind_group(0, &lights_bg, &[]);
+                pass.set_bind_group(1, &frame, &[]);
+                pass.set_bind_group(2, &output, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&pick, 0, &read, 0, PICK as u64);
+            ctx.queue.submit([enc.finish()]);
+            bytes[start * 2..].copy_from_slice(&crate::read_mapped(&ctx, &read).unwrap());
+            assert_eq!(fresh_bytes(&mut bytes, top).unwrap(), [3, 1]);
+            let record = bytemuck::pod_read_unaligned::<DiReservoir>(&bytes[bytes.len() - PICK..]);
+            assert_eq!(record.light_idx, u32::MAX);
+            assert_eq!(record.w, 0.);
+            assert_eq!(record.m, if top { 0x7fffff } else { super::super::M_INIT });
+            let expected = 64. / 16. * (1. - 0.5f32.powi(4)).powi(2);
+            for (got, c) in [record.light_pos_x, record.light_pos_y, record.light_pos_z].into_iter().zip(lamp.color) {
+                assert!((got - c * expected).abs() < 1e-5, "{record:?}");
+            }
+            eprintln!("fresh GPU record top={top} {record:?}");
+        }
     }
 
     fn write_validity(data: &mut [u8], pos: usize, value: f32) {

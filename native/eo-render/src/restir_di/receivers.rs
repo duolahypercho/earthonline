@@ -12,6 +12,8 @@ pub(super) struct Submission {
     split: bool,
     ordered: bool,
     final_visibility: bool,
+    mode: super::penumbra::Mode,
+    shadow_history_input: bool,
 }
 
 impl super::RestirDi {
@@ -25,6 +27,8 @@ impl super::RestirDi {
             split: self.split_direct,
             ordered: self.ordered_indices().is_some(),
             final_visibility: self.final_visibility,
+            mode: self.encoded_mode,
+            shadow_history_input: self.shadow_history_input,
         });
     }
 }
@@ -65,7 +69,7 @@ impl crate::Renderer {
             None
         };
         let mut report = routes(submission, reason);
-        report["history_validation"] = validation.into();
+        report["history_validation"] = if reason.is_none() { validation } else { "unavailable" }.into();
         report["sky_lights_enabled"] = self.look.sky.options().lights.into();
         report["sources_suppressed"] = crate::true_sources::lights_out().into();
         if report["active"] == true {
@@ -110,6 +114,8 @@ fn routes(submission: Option<Submission>, fallback: Option<&str>) -> Value {
         "active":current.is_some(), "fallback_reason":fallback,
         "dispatch":current.map(|s|s.frame),
         "path":path, "ordered":s.ordered, "final_visibility":s.final_visibility,
+        "fresh_pick":s.mode.fresh, "shadow_history":s.mode.history,
+        "shadow_history_input":s.shadow_history_input, "tube_shadows":s.mode.tube, "top_shadows":s.mode.top,
         "eligible_diffuse_routes":{
             "bits":{"opaque":1,"props":2,"vehicles":4,"people":8},
             "clustered":raster,"stochastic":traced,"path_trace":other,
@@ -154,6 +160,25 @@ mod tests {
                     assert_eq!(r["path"] == "split_direct", split && reason.is_none());
                     assert_eq!(r["ordered"], split && reason.is_none());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn direct_receiver_fresh_pick_distinguishes_a_cold_share_from_reuse() {
+        for input in [false, true] {
+            let view = Submission {
+                mode: super::super::penumbra::Mode { fresh: true, history: true, tube: true, top: true },
+                split: true, ordered: true, final_visibility: true, shadow_history_input: input,
+                ..Default::default()
+            };
+            let report = routes(Some(view), None);
+            assert_eq!(report["fresh_pick"], true);
+            assert_eq!(report["shadow_history"], true);
+            assert_eq!(report["shadow_history_input"], input);
+            let skipped = routes(Some(view), Some("unsupported_view"));
+            for key in ["fresh_pick", "shadow_history", "shadow_history_input", "tube_shadows", "top_shadows"] {
+                assert_eq!(skipped[key], false);
             }
         }
     }
