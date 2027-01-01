@@ -6511,8 +6511,11 @@ impl Renderer {
             // `rt_gi`, `rt_reflect`, and `rt_composite` sample it this frame.
             if let (Some(rc), Some((_, eye, _, _))) = (&self.radiance_cache, self.look.current_camera()) {
                 let frame_idx = self.rc_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                // (`--one-light-cache` bit 16) nobody reads the probes or cards in this frame
-                let choice = one_light_cache::frame_choice(!ug.below_street && water.is_some_and(|w| w.wants_probes(eye)));
+                // Lite and ReSTIR can still sample the native field and surface atlas.
+                let choice = one_light_cache::frame_choice(
+                    self.rt_gi.as_ref().is_some_and(|g| g.lumen_lite_active() || g.lumen_restir_gather_active())
+                        || (!ug.below_street && water.is_some_and(|w| w.wants_probes(eye))),
+                );
                 let idle = choice.idle;
                 if idle || lab::leaves_out(lab::part::SURFACE_CACHE) {
                     lighting::empty_span(enc, probe_ts, lighting::Q_LUMEN_CARDS, "Lumen surface cache (left out)");
