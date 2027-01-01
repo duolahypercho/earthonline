@@ -242,6 +242,7 @@ impl Raster {
                 if c.children == 0 { c.fine_count / 3 } else { 0 },
             ]
         })?;
+        crate::cluster_geometry::submission::displacement::tag_patch_materials(&slots, clusters, &mut words)?;
         // Reserve all headers before the existing palette. Dynamic
         // stream slots append their own full-width material IDs.
         let palette = slots.len() * 4;
