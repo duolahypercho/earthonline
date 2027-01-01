@@ -58,7 +58,8 @@ use std::sync::Arc;
 /// catches slanted outlines with no lattice point inside them. Version 5
 /// uses the active terrain cuts for heightfield lighting. Version 6 traces
 /// long unsampled spans and clips the nearest ground to thin walls.
-pub const BAKE_VERSION: u32 = 6;
+/// Version 7 keeps the spatial filter on the same side of those walls.
+pub const BAKE_VERSION: u32 = 7;
 /// The bake's own source: its digest is part of the cache key, so a change
 /// to the bake code bakes into a new folder.
 pub const BAKE_SOURCE: &str = include_str!("ambient_bake.rs");
@@ -1208,6 +1209,12 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
     let mut vals = vec![OPEN; na * na * lay];
     let mut gvals = if ground { vec![OPEN_GROUND; na * na * lay] } else { vec![] };
     let mut inside = vec![false; na * na * lay];
+    // The sky and ground filters share the same nine-bit neighbourhood.
+    let mut barriers = if raster.thin.is_empty() && raster.wall_gaps.is_empty() {
+        Vec::new()
+    } else {
+        vec![0u16; inside.len()]
+    };
     let idx = |i: usize, j: usize, k: usize| (k * na + j) * na + i;
     let has_slabs = !raster.slabs.is_empty();
     // per-layer scratch
@@ -1257,6 +1264,29 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
                 continue;
             }
             thin_candidates(scene, &wall_ids, [x, z], dist.len(), &mut thin);
+            // Record each undirected filter link once. Candidates are
+            // already ordered by squared distance to the bounds.
+            for &(d2, id) in &thin {
+                if d2 > 2. * cell * cell { break; }
+                let prism = &scene.prisms[id as usize];
+                for (di, dj) in [(1, 0), (-1, 1), (0, 1), (1, 1)] {
+                    let (ii, jj) = ((i as i32 + di) as usize, (j as i32 + dj) as usize);
+                    if ii >= na || jj >= na { continue; }
+                    let (dx, dz) = (f64::from(di) * cell, f64::from(dj) * cell);
+                    let length = dx.hypot(dz);
+                    let Some(t) = wall_distance(&prism.ring, [x, z], [dx / length, dz / length]) else { continue };
+                    if t > length { continue; }
+                    let g2 = scene.ground_ref.at(x + dx, z + dz);
+                    let floor = local.ground(x + dx, z + dz) + MIN_ABOVE_GROUND_M;
+                    for k in 0..lay {
+                        let y2 = (g2 + spec.heights[k]).max(floor);
+                        if y[k] + (y2 - y[k]) * (t / length) < prism.top {
+                            barriers[idx(i, j, k)] |= link_bit(di, dj);
+                            barriers[idx(ii, jj, k)] |= link_bit(-di, -dj);
+                        }
+                    }
+                }
+            }
             // the sectors' turn: a fixed pattern of the cell's global index.
             let gi = (x / cell).floor() as i64;
             let gj = (z / cell).floor() as i64;
@@ -1442,7 +1472,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
         }
     }
     // the tent over the cells in the open (takes out the sectors' turn pattern).
-    let mut vals = tent(&vals, &inside, na, lay);
+    let mut vals = tent(&vals, &inside, &barriers, na, lay);
     // the inside filled from the open: rings of neighbours, then from above.
     let mut filled: Vec<bool> = inside.iter().map(|b| !b).collect();
     fill(&mut vals, &mut filled, na, lay, OPEN);
@@ -1459,7 +1489,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
     };
     let mut g = vec![];
     if ground {
-        let mut gv = tent(&gvals, &inside, na, lay);
+        let mut gv = tent(&gvals, &inside, &barriers, na, lay);
         let mut gfilled: Vec<bool> = inside.iter().map(|b| !b).collect();
         // a cell inside a deck's slab takes the open ground of the cell
         // under it first (the soffit's side: the slab's top faces up and
@@ -1481,9 +1511,14 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
     Block { cells: n, layers: lay, c: crop(&vals), g }
 }
 
+/// Relative positions in a 3 x 3 tent. The centre bit always stays clear.
+fn link_bit(di: i32, dj: i32) -> u16 {
+    1 << ((dj + 1) * 3 + di + 1)
+}
+
 /// The 3 x 3 tent over the cells in the open (`inside` false) of an
 /// `na` x `na` x `lay` block, cells inside left as they are.
-fn tent(vals: &[[f32; 4]], inside: &[bool], na: usize, lay: usize) -> Vec<[f32; 4]> {
+fn tent(vals: &[[f32; 4]], inside: &[bool], barriers: &[u16], na: usize, lay: usize) -> Vec<[f32; 4]> {
     let idx = |i: usize, j: usize, k: usize| (k * na + j) * na + i;
     let mut tent = vals.to_vec();
     for k in 0..lay {
@@ -1492,9 +1527,11 @@ fn tent(vals: &[[f32; 4]], inside: &[bool], na: usize, lay: usize) -> Vec<[f32; 
                 if inside[idx(i, j, k)] {
                     continue;
                 }
+                let blocked = barriers.get(idx(i, j, k)).copied().unwrap_or(0);
                 let (mut sum, mut wsum) = ([0f64; 4], 0f64);
                 for dj in -1i32..=1 {
                     for di in -1i32..=1 {
+                        if blocked & link_bit(di, dj) != 0 { continue; }
                         let (ii, jj) = (i as i32 + di, j as i32 + dj);
                         if ii < 0 || jj < 0 || ii >= na as i32 || jj >= na as i32 {
                             continue;
@@ -1866,13 +1903,28 @@ mod tests {
         let block = bake(&scene(close_walls(), vec![]), &spec, 0., 0.);
         let down = [0., -1., 0.];
         // At 1 m above the floor every ray stops within sqrt(2)*0.1 m.
-        // A disc of that radius contributes at most r²/(h²+r²). Even
-        // granting every neighbour full light, the centre owns 1/4 of
-        // the 3x3 tent. Marching to the old 1 m half-cell violates this.
-        let bound = 0.75 + 0.25 * 0.02 / 1.02;
+        // A disc of that radius contributes at most r²/(h²+r²). Neither
+        // marching to the half-cell nor blending through the enclosing
+        // walls can satisfy that bound.
+        let bound = 0.02 / 1.02;
         let floor = ground_share(block.ground_at(1,3,0), down);
         assert!(floor <= bound + 1e-5, "open floor {floor} exceeds {bound}");
+        assert!(visibility(block.at(1,3,0), UP) < 0.001);
         assert!(ground_share(block.ground_at(6,3,0), down) > 0.99);
+    }
+
+    #[test]
+    fn lumen_software_wall_filter_keeps_the_doorway_and_sky_above_the_roof() {
+        let spec = Spec { cells: 8, heights: vec![1., 40.], ..Spec::volume(4.).with_ground(true) };
+        let mut walls = close_walls();
+        walls.remove(1); // open the east side only
+        let open = bake(&scene(walls, vec![]), &spec, 0., 0.);
+        let sky = open.at(1,3,0);
+        let floor = open.ground_at(1,3,0);
+        assert!(visibility(sky, UP) > 0.1);
+        assert!(visibility(sky, [1.,0.,0.]) > visibility(sky, [-1.,0.,0.]));
+        assert!(ground_share(floor, [0.,-1.,0.]) > 0.1);
+        assert!(visibility(open.at(1,3,1), UP) > 0.99);
     }
 
     #[test]
@@ -2189,7 +2241,10 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
                     let floor = rows[0][2];
                     assert!(rows[1][3] > 0.98);
                     if opened { assert!(floor > 0.98); }
-                    else { assert!(floor < 0.77, "near-wall floor leaked {floor}"); }
+                    else {
+                        assert!(floor < 0.04, "near-wall floor leaked {floor}");
+                        assert!(rows[0][1] < 0.02, "sky blended through a wall");
+                    }
                 }
                 continue;
             }
