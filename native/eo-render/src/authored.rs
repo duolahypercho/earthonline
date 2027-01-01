@@ -1964,6 +1964,42 @@ impl Uv0HeroLibrary {
         std::mem::take(&mut self.texture_maps)
     }
 
+    /// Explicit offline cook of an isolated opaque height chart. Run after
+    /// registration and before layer rebasing or pixel extraction. Rejected
+    /// charts keep their ordinary geometry and parallax binding.
+    pub fn cook_displacement(
+        &mut self,
+        key: &str,
+        materials: &mut MaterialTable,
+        max_triangles: u32,
+    ) -> Option<usize> {
+        use crate::cluster_geometry::submission::{displacement, opaque_material};
+        let asset = self.assets.get_mut(key)?;
+        let [original] = asset.materials.as_slice() else { return None };
+        let original = *original;
+        let mut gpu = *materials.gpu.get(original as usize)?;
+        if asset.double_sided.as_slice() != [false]
+            || gpu.flags & F_UV0_MAPS == 0 || gpu.emissive[3] < 0.
+            || !opaque_material(&materials.gpu, original as usize).ok()? {
+            return None;
+        }
+        let &(_, layer) = self.uv0_materials.iter().find(|&&(id, _)| id == original)?;
+        if usize::try_from(gpu.layer).ok()? != layer { return None; }
+        let maps = self.texture_maps.get(layer)?;
+        let diced = displacement::dice(&asset.mesh, maps, -gpu.params[3], max_triangles)?;
+        // The source row may still shade an undiced instance. The generated
+        // row keeps its texture binding and name, with no second height trace.
+        gpu.params[3] = 0.;
+        let name = materials.names.get(original as usize)?.clone();
+        let id = u32::try_from(materials.gpu.len()).ok()?;
+        materials.gpu.push(gpu);
+        materials.names.push(name);
+        self.uv0_materials.push((id, layer));
+        asset.materials[0] = id;
+        diced.install(&mut asset.mesh);
+        Some(asset.mesh.indices.len() / 3)
+    }
+
     /// Append one world-space instance of `key` into `scene`. Returns `false` if not loaded.
     pub fn append_instance(
         &self,

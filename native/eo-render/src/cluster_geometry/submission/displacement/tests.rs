@@ -1,0 +1,381 @@
+use super::*;
+use crate::{
+    authored::{MaterialTable, Uv0HeroLibrary, Uv0HeroPlacement, Uv0HeroStats},
+    cluster_geometry::{
+        shared::views,
+        submission::{self, Key, Primitive},
+    },
+    rt_scene::nanite::Sources,
+    scene::Scene,
+};
+use eo_assets::{
+    glb::AlphaMode,
+    park_models::{DecodedImage, ParkAssetMaterial, ParkAssetPart},
+};
+
+fn chart() -> ParkAssetMesh {
+    let side = eo_assets::kit::HIGH_RES;
+    let rgba = (0..side * side)
+        .flat_map(|i| [255, 128, 0, if i % side < side / 2 { 0 } else { 255 }])
+        .collect();
+    let material = ParkAssetMaterial {
+        name: "relief:height-32mm:stone".into(),
+        base_color: [1.; 4],
+        metallic: 0.,
+        roughness: 0.5,
+        emissive: [0.; 3],
+        emissive_strength: 1.,
+        alpha_mode: AlphaMode::Opaque,
+        alpha_cutoff: 0.5,
+        double_sided: false,
+        albedo: None,
+        normal: None,
+        orm: Some(DecodedImage {
+            width: side as u32,
+            height: side as u32,
+            rgba,
+        }),
+    };
+    ParkAssetMesh {
+        positions: vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+        normals: vec![[0., 0., 1.]; 4],
+        uvs: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        parts: vec![ParkAssetPart {
+            material: 0,
+            first_index: 0,
+            index_count: 6,
+            min: [0.; 3],
+            max: [1., 1., 0.],
+        }],
+        materials: vec![material],
+        min: [0.; 3],
+        max: [1., 1., 0.],
+        missing_uv_primitives: 0,
+    }
+}
+
+#[test]
+fn nanite_displacement_budget_and_seams_retain_original_chart() {
+    let mut lib = Uv0HeroLibrary::new("test/");
+    let mut materials = MaterialTable::new();
+    let mut mesh = chart();
+    mesh.positions.push(mesh.positions[0]);
+    mesh.normals.push(mesh.normals[0]);
+    mesh.uvs.push([0.8, 0.]);
+    mesh.indices[3] = 4;
+    let id = lib
+        .insert_mesh("seam", mesh, false, &mut materials)
+        .materials[0];
+    let count = materials.gpu.len();
+    assert_eq!(lib.cook_displacement("seam", &mut materials, 2048), None);
+    assert_eq!(lib.get("seam").unwrap().materials, [id]);
+    assert_eq!(lib.get("seam").unwrap().mesh.indices, [0, 1, 2, 4, 2, 3]);
+    assert_eq!(materials.gpu.len(), count);
+    assert!(materials.gpu[id as usize].params[3] < 0.);
+    lib.insert_mesh("whole", chart(), false, &mut materials);
+    assert_eq!(lib.cook_displacement("whole", &mut materials, 7), None);
+    assert_eq!(lib.get("whole").unwrap().mesh.indices, [0, 1, 2, 0, 2, 3]);
+    assert_eq!(lib.cook_displacement("whole", &mut materials, 8), Some(8));
+    assert_eq!(lib.cook_displacement("whole", &mut materials, 8), None);
+}
+
+// A true opaque ray hit. Optional shadow bounds restrict candidate triangles
+// to spans that can touch this projected point.
+fn trace(scene: &Scene, indices: &[u32], origin: Vec3, dir: Vec3) -> Option<Vec3> {
+    let mut nearest = f32::INFINITY;
+    for tri in indices.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(scene.vertices[tri[k] as usize].pos));
+        let q = origin - a;
+        let h = dir.cross(c - a);
+        let det = (b - a).dot(h);
+        if det.abs() <= 1e-10 {
+            continue;
+        }
+        let u = q.dot(h) / det;
+        let v = dir.dot(q.cross(b - a)) / det;
+        if u < -1e-6 || v < -1e-6 || u + v > 1.000001 {
+            continue;
+        }
+        let t = (c - a).dot(q.cross(b - a)) / det;
+        if t > 1e-5 {
+            nearest = nearest.min(t);
+        }
+    }
+    nearest.is_finite().then(|| origin + dir * nearest)
+}
+
+fn check_edges(scene: &Scene) {
+    let mut edges = HashMap::new();
+    for tri in scene.indices.chunks_exact(3) {
+        for i in 0..3 {
+            let a = tri[i];
+            let b = tri[(i + 1) % 3];
+            let entry = edges.entry((a.min(b), a.max(b))).or_insert((0, 0));
+            entry.0 += 1;
+            entry.1 += if a < b { 1 } else { -1 };
+        }
+    }
+    let mut outline = 0;
+    for ((a, b), (count, orientation)) in edges {
+        if count == 1 {
+            let [x, y] = [a, b].map(|i| scene.vertices[i as usize].pos);
+            assert!(
+                (0..2).any(|k| x[k] == y[k] && (x[k] == 0. || x[k] == 1.)),
+                "interior crack"
+            );
+            outline += 1;
+        } else {
+            assert_eq!((count, orientation), (2, 0));
+        }
+    }
+    assert_eq!(outline, 4 * 32);
+}
+
+#[test]
+#[ignore = "requires native GPU for the material parallax trace"]
+fn nanite_displacement_matches_parallax_and_moves_the_true_silhouette_gpu() {
+    let mut library = Uv0HeroLibrary::new("test/");
+    let mut materials = MaterialTable::new();
+    let original = library
+        .insert_mesh("step", chart(), false, &mut materials)
+        .materials[0];
+    let empty = || Scene {
+        vertices: vec![],
+        indices: vec![],
+        objects: vec![],
+        stats: Default::default(),
+        world_min: [0.; 3],
+        world_max: [0.; 3],
+    };
+    let mut flat = empty();
+    assert!(library.append_instance(
+        &mut flat,
+        &materials,
+        "step",
+        Uv0HeroPlacement::new([0.; 3], 0.),
+        &mut Uv0HeroStats::default()
+    ));
+    let depth = -materials.gpu[original as usize].params[3];
+    assert!((depth - 0.032).abs() < 1e-6);
+    assert_eq!(
+        library.cook_displacement("step", &mut materials, 2048),
+        Some(2048)
+    );
+    let new_id = library.get("step").unwrap().materials[0];
+    assert_ne!(original, new_id);
+    assert_eq!(materials.gpu[original as usize].params[3], -depth);
+    assert_eq!(materials.gpu[new_id as usize].params[3], 0.);
+    library.bind_texture_layers(&mut materials, 4);
+    assert_eq!(materials.gpu[original as usize].layer, 4);
+    assert_eq!(materials.gpu[new_id as usize].layer, 4);
+    let mut scene = empty();
+    assert!(library.append_instance(
+        &mut scene,
+        &materials,
+        "step",
+        Uv0HeroPlacement::new([0.; 3], 0.),
+        &mut Uv0HeroStats::default()
+    ));
+    assert_eq!((scene.objects.len(), scene.vertices.len()), (1, 33 * 33));
+    check_edges(&scene);
+    let object = scene.objects[0];
+    assert_eq!((object.min[2], object.max[2]), (-depth, 0.));
+    let owner = Primitive {
+        key: Key {
+            source: "step".into(),
+            object: 1,
+            part: 0,
+        },
+        revision: [3; 32],
+        scene_id: 0,
+        original_material: original,
+        resolved_material: new_id,
+        rigid: true,
+    };
+    let (_, mesh) = submission::validate_and_cook(
+        &scene.vertices,
+        &scene.indices,
+        &scene.objects,
+        &materials,
+        &[owner],
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(mesh.page_report.nanite_lod && !mesh.pages.is_empty());
+    // The production LOD predicate must refine the cooked surface near
+    // the viewer and admit its pinned parent at distance.
+    let source = crate::wgsl!("../../nanite_pages/lod.wgsl")
+        .split_once("fn evaluate_lod(")
+        .unwrap()
+        .0;
+    let shader = crate::wgsl_cpu::Shader::new(wgpu::naga::front::wgsl::parse_str(source).unwrap());
+    use crate::wgsl_cpu::V;
+    let error = mesh
+        .clusters
+        .iter()
+        .filter(|c| c.parent == 0)
+        .map(|c| c.error_m)
+        .fold(0.0f32, f32::max);
+    let refine = |z: f32| {
+        shader
+            .call(
+                "nanite_cut",
+                vec![V::vec(&[z, z]), V::F(1000.), V::F(error), V::F(0.)],
+            )
+            .unwrap()
+    };
+    assert_eq!(refine(1.), V::B(true));
+    assert_eq!(refine(2000.), V::B(false));
+    let mut rays = Sources::default();
+    let mut ray_indices = Vec::new();
+    let mut shadow_indices = Vec::new();
+    let table = views::collect(&mesh, &scene.objects, true, |id, obj, leaves| {
+        rays.add(id, obj, leaves, &scene.indices, &[], &mut Vec::new())
+            .unwrap();
+        for &(c, offsets) in leaves {
+            for &i in offsets {
+                ray_indices.extend_from_slice(&scene.indices[i as usize..][..3]);
+            }
+            if c.min[1] <= 0.437 && c.max[1] >= 0.437 {
+                shadow_indices.extend_from_slice(
+                    &scene.indices[offsets[0] as usize..*offsets.last().unwrap() as usize + 3],
+                );
+            }
+        }
+    })
+    .unwrap();
+    assert!(table[1][1] > 1);
+    assert_eq!(ray_indices.len(), scene.indices.len());
+    // The same material has a flat silhouette with shading-only parallax.
+    // At the low side a grazing ray now passes above the surface.
+    let origin = Vec3::new(0.01, 0.437, 0.0);
+    let view = Vec3::new(-1., 0., -1.);
+    assert!(trace(&flat, &flat.indices, origin - view, view).is_some());
+    assert!(trace(&scene, &ray_indices, origin - view, view).is_none());
+    let near = Vec3::new(0.04, 0.437, 0.) - view;
+    assert!(trace(&scene, &ray_indices, near, view).is_some());
+    let map = library.take_texture_maps().remove(0);
+    let gpu = parallax(&map, depth);
+    for (i, x) in [0.497, 0.75].into_iter().enumerate() {
+        let eye = Vec3::new(x, 0.437, 0.) - view;
+        let p = trace(&scene, &ray_indices, eye, view).unwrap();
+        assert_eq!(trace(&scene, &scene.indices, eye, view), Some(p));
+        assert!(
+            (p.x - gpu[i * 2]).abs() < 1e-4,
+            "GPU parallax {gpu:?} vs hit {p:?}"
+        );
+        assert!((p.z - if i == 0 { -depth } else { 0. }).abs() < 1e-5);
+        let sun = Vec3::new(3., 0., 1.);
+        let blocked = trace(&scene, &shadow_indices, p, sun).is_some();
+        assert_eq!(blocked, i == 0);
+        assert_eq!(blocked, trace(&scene, &ray_indices, p, sun).is_some());
+        assert_eq!(blocked, gpu[i * 2 + 1] < 0.5);
+    }
+    eprintln!(
+        "32 mm step, 2048 triangles, {} shared leaves, parallax u and sun {:?}",
+        table[1][1], gpu
+    );
+}
+
+fn parallax(map: &BakedMaps, depth: f32) -> Vec<f32> {
+    use wgpu::util::{DeviceExt, TextureDataOrder};
+    let opts = crate::GpuOptions::default();
+    let ctx =
+        crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts).unwrap();
+    let d = &ctx.device;
+    let texture = d.create_texture_with_data(
+        &ctx.queue,
+        &wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: map.res as u32,
+                height: map.res as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        TextureDataOrder::LayerMajor,
+        &map.orm,
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let source = crate::wgsl!("../../../parallax.wgsl").to_owned()
+        + r#"
+@group(0) @binding(0) var<storage,read_write> out: array<f32>;
+@group(0) @binding(1) var tex: texture_2d_array<f32>;
+@group(0) @binding(2) var smp: sampler;
+@compute @workgroup_size(1)
+fn compare(@builtin(global_invocation_id) id: vec3u) {
+    let uv=vec2f(select(.497,.75,id.x==1u),.437);
+    let p=pom_surface(tex,smp,0,3u,uv,vec2f(.001,0.),vec2f(0.,.001),
+        vec3f(.001,0.,0.),vec3f(0.,.001,0.),vec3f(1.,0.,1.),normalize(vec3f(3.,0.,1.)),out[4],true);
+    out[2u*id.x] = p.x;
+    out[2u*id.x+1u] = pom_sun_visibility;
+}
+"#;
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("compare"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let out = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(&[0., 0., 0., 0., depth]),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    });
+    let read = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 16,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: out.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(2, 1, 1);
+    }
+    enc.copy_buffer_to_buffer(&out, 0, &read, 0, 16);
+    ctx.queue.submit([enc.finish()]);
+    bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap())
+}

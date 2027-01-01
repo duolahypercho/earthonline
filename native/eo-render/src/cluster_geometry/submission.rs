@@ -35,6 +35,7 @@ pub struct Primitive {
     pub rigid: bool,
 }
 
+pub(crate) mod displacement;
 mod placed;
 pub(crate) mod skinned;
 pub use placed::{BakedPose, Frame, Registration, State};
