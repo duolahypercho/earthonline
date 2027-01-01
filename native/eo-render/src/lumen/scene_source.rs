@@ -1,5 +1,8 @@
 //! Borrow the submitted render buffers only at registration. Retain no
 //! vertices or indices. Every admission failure leaves ordinary RT intact.
+#[cfg(test)]
+#[path = "card_views.rs"]
+mod card_views;
 #[path = "scene_region.rs"]
 mod region;
 pub(crate) use region::RegionalPlans;

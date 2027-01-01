@@ -1,0 +1,393 @@
+//! Compare a single six-instance raster draw against the active first-hit
+//! pipeline. Both paths cover the same six pages, including empty margins.
+//! This fixture exercises the opaque building material, without changing
+//! capture policy for cutouts, deformed geometry or the other material paths.
+use super::super::{self as atlas, RES, SIDES};
+use crate::cluster_geometry::{cook_nanite_cached, shared::faces};
+use crate::look::{self, ShaderFeatures};
+use crate::rt_gi::lumen::speed::gpu::waves::read_buffer;
+use crate::rt_scene::{RtGeom, RtKey, RtScene, RtSceneInit};
+use crate::scene::{GpuObject, ObjectKind, Vertex};
+use glam::Vec3;
+use wgpu::util::DeviceExt;
+use wgpu::{BufferUsages as B, TextureUsages as T};
+
+/// Six two-layer panels. The smaller, brighter foreground panels force
+/// the depth test to choose a different material in the center of each page.
+fn panels() -> (Vec<Vertex>, Vec<u32>) {
+    let mut vertices = vec![];
+    let mut indices = vec![];
+    const N: u32 = 10;
+    for view in 0..SIDES {
+        let axis = view as usize / 2;
+        let side = if view % 2 == 0 { -1. } else { 1. };
+        for (width, z, shade) in [(0.5, 2., 190u32), (1.5, 1.75, 52)] {
+            let base = vertices.len() as u32;
+            for y in 0..=N {
+                for x in 0..=N {
+                    let mut pos = [0.; 3];
+                    pos[axis] = side * z;
+                    pos[(axis + 1) % 3] = width * (2. * x as f32 / N as f32 - 1.);
+                    pos[(axis + 2) % 3] = width * (2. * y as f32 / N as f32 - 1.);
+                    let normal = (if side > 0. { 127 } else { 129 }) << (8 * axis);
+                    let color = shade | ((45 + view * 25) << 8) | ((192 - view * 12) << 16);
+                    vertices.push(Vertex { pos, normal, color });
+                    if x < N && y < N {
+                        let a = base + y * (N + 1) + x;
+                        let b = a + N + 1;
+                        let mut quad = [a, a + 1, b + 1, a, b + 1, b];
+                        if side < 0. {
+                            quad.reverse();
+                        }
+                        indices.extend(quad);
+                    }
+                }
+            }
+        }
+    }
+    (vertices, indices)
+}
+
+// One row of six 16 x 16 pages. Atlas Y increases in the same direction
+// as ray-origin Y, hence the reflection in clip space. The building opacity
+// and diffuse response here are deliberately independent of the ray shader.
+const RASTER: &str = r#"
+struct Output {
+    @builtin(position) clip: vec4f,
+    @location(0) @interpolate(flat) colour: u32,
+}
+@vertex fn project(@location(0) position: vec3f, @location(1) colour: u32,
+    @builtin(instance_index) page: u32) -> Output {
+    let p = position * .5;
+    let axis = page / 2u;
+    let local = vec3f(p[(axis+1u)%3u], p[(axis+2u)%3u], p[axis]);
+    let sign_z = select(-1.,1.,(page&1u)!=0u);
+    let x = (local.x + 1. + 2.*f32(page))/6. - 1.;
+    return Output(vec4f(x,-local.y,(1.-sign_z*local.z)*.5,1.),colour);
+}
+@fragment fn shade(pixel: Output) -> @location(0) vec4f {
+    let c = unpack4x8unorm(pixel.colour).rgb;
+    let linear = select(pow((c+.055)/1.055,vec3f(2.4)), c/12.92, c<=vec3f(.04045));
+    return vec4f(min(linear,vec3f(.95)),pixel.clip.z);
+}"#;
+
+#[test]
+fn lumen_nanite_multiview_cards_match_first_hits_gpu() {
+    let Some(ctx) = crate::rt_scene::test_context() else {
+        return;
+    };
+    let features = ShaderFeatures {
+        rt_gi: true,
+        surface_lighting: true,
+        ..ShaderFeatures::NONE
+    };
+    look::with_shader_features(features, || {
+        atlas::with_lumen_surface_cache(true, || {
+            atlas::radiosity::with_lumen_radiosity(false, || compare(&ctx))
+        })
+    });
+}
+
+fn compare(ctx: &crate::GpuContext) {
+    let (vertices, indices) = panels();
+    let object = GpuObject::new(
+        ObjectKind::Building,
+        [-2.; 3],
+        [2.; 3],
+        0,
+        indices.len() as u32,
+        0,
+    );
+    let mesh = cook_nanite_cached(&vertices, &indices, &[object], &[0], None, &[]).unwrap();
+    assert!(mesh.shared && mesh.page_report.applied && mesh.page_report.nanite_lod);
+    let leaves: Vec<_> = mesh.clusters.iter().filter(|c| c.children == 0).collect();
+    assert!(leaves.len() > 1);
+    let mut leaf_stream = Vec::with_capacity(indices.len());
+    let mut seen = vec![false; indices.len() / 3];
+    for leaf in &leaves {
+        for &offset in faces(&mesh, leaf) {
+            let i = offset as usize;
+            assert_eq!(i % 3, 0);
+            assert!(!std::mem::replace(&mut seen[i / 3], true));
+            leaf_stream.extend_from_slice(&indices[i..i + 3]);
+        }
+    }
+    assert!(seen.iter().all(|&v| v));
+
+    let (d, q) = (&ctx.device, &ctx.queue);
+    let upload = |contents: &[u8], usage| {
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let vb = upload(
+        bytemuck::cast_slice(&vertices),
+        B::STORAGE | B::BLAS_INPUT | B::VERTEX,
+    );
+    let ib = upload(bytemuck::cast_slice(&indices), B::STORAGE | B::BLAS_INPUT);
+    let leaf_indices = upload(bytemuck::cast_slice(&leaf_stream), B::INDEX);
+    let mut uniform = vec![0f32; look::LOOK_UNIFORM_BYTES / 4];
+    uniform[2] = 1.;
+    uniform[4..8].copy_from_slice(&[1., 1.5, 2., 1.]);
+    let look = upload(bytemuck::cast_slice(&uniform), B::UNIFORM);
+    let mut material = [0f32; 64];
+    material[..4].fill(0.8);
+    let mat = upload(bytemuck::cast_slice(&material), B::STORAGE);
+    let mut scene = RtScene::new(
+        d,
+        q,
+        RtSceneInit {
+            vertex_buf: &vb,
+            index_buf: &ib,
+            material_buf: &mat,
+            look_buf: &look,
+            kit_albedo_view: None,
+            kit_orm_view: None,
+            kit_normal_view: None,
+            kit_layers: 1,
+        },
+    );
+    scene.add(
+        RtKey::Cell(0, 0),
+        vec![RtGeom {
+            base_vertex: 0,
+            first_index: 0,
+            vertex_count: vertices.len() as u32,
+            index_count: indices.len() as u32,
+            material: 0,
+            kind: ObjectKind::Building as u32,
+        }],
+        Vec3::splat(-2.),
+        Vec3::splat(2.),
+    );
+
+    let mut enc = d.create_command_encoder(&Default::default());
+    scene.update(&mut enc, Vec3::ZERO);
+    scene.refresh_lumen_surface_cache(&mut enc, None);
+    let rays = read_pages(d, &mut enc, &scene);
+    let raster = raster_pages(d, &mut enc, &vb, &leaf_indices, leaf_stream.len() as u32);
+    q.submit([enc.finish()]);
+    let count = &scene.lumen_surface_cache_stats()["lifecycle"]["visibility"]["recaptured_pages"];
+    assert_eq!(count, SIDES);
+    let values = |buffer| bytemuck::pod_collect_to_vec::<u8, [f32; 4]>(&read_buffer(ctx, buffer));
+    let (ray, raster) = (values(&rays), values(&raster));
+    assert_eq!(ray.len(), (RES * RES * SIDES) as usize);
+    assert_eq!(ray.len(), raster.len());
+    for page in 0..SIDES {
+        let mut valid = 0;
+        let mut near = 0;
+        for y in 0..RES {
+            for x in 0..RES {
+                let a = ray[((page * RES + y) * RES + x) as usize];
+                let b = raster[((y * SIDES + page) * RES + x) as usize];
+                assert_eq!(a[3] >= 0., b[3] >= 0., "coverage {page}/{x}/{y}");
+                if a[3] < 0. {
+                    continue;
+                }
+                valid += 1;
+                near += u32::from(a[3] < 0.01);
+                assert!(
+                    (a[3] - b[3]).abs() < 1e-5,
+                    "depth {page}/{x}/{y} {a:?} {b:?}"
+                );
+                for k in 0..3 {
+                    assert!(
+                        (a[k] - b[k]).abs() < 0.001,
+                        "material {page}/{x}/{y} {a:?} {b:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!((valid, near), (144, 16), "page {page}");
+    }
+    eprintln!(
+        "Nanite card raster {} leaves, 1 draw, 6 pages, 864 covered, 672 empty, 96 foreground texels",
+        leaves.len()
+    );
+}
+
+fn read_pages(d: &wgpu::Device, enc: &mut wgpu::CommandEncoder, scene: &RtScene) -> wgpu::Buffer {
+    let module=d.create_shader_module(wgpu::ShaderModuleDescriptor{label:None,
+        source:wgpu::ShaderSource::Wgsl((atlas::capture_source()+r#"
+@group(1) @binding(0) var<storage,read_write> saved: array<vec4f>;
+@compute @workgroup_size(64)
+fn read_pages(@builtin(global_invocation_id) id: vec3u) {
+    let t = lc.texels[id.x];
+    saved[id.x] = vec4f(unpack2x16float(t.material.x), unpack2x16float(t.material.y).x, t.lit_depth.w);
+}"#).into())});
+    let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            ..atlas::SurfaceCache::layout_entry()
+        }],
+    });
+    let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: Some(&pl),
+        module: &module,
+        entry_point: Some("read_pages"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let buf = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(16 * SIDES * RES * RES),
+        usage: B::COPY_SRC | B::STORAGE,
+        mapped_at_creation: false,
+    });
+    let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buf.as_entire_binding(),
+        }],
+    });
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, scene.bind_group(), &[]);
+        pass.set_bind_group(1, &bg, &[]);
+        pass.dispatch_workgroups(SIDES * RES * RES / 64, 1, 1);
+    }
+    buf
+}
+
+fn raster_pages(
+    d: &wgpu::Device,
+    enc: &mut wgpu::CommandEncoder,
+    vb: &wgpu::Buffer,
+    ib: &wgpu::Buffer,
+    n: u32,
+) -> wgpu::Buffer {
+    let size = wgpu::Extent3d {
+        width: SIDES * RES,
+        height: RES,
+        depth_or_array_layers: 1,
+    };
+    let texture = |format, usage| {
+        d.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let colour = wgpu::TextureFormat::Rgba32Float;
+    let depth = wgpu::TextureFormat::Depth32Float;
+    let output = texture(colour, T::RENDER_ATTACHMENT | T::COPY_SRC);
+    let z = texture(depth, T::RENDER_ATTACHMENT);
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(RASTER.into()),
+    });
+    let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("project"),
+            compilation_options: Default::default(),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[
+                    wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x3,
+                        offset: 0,
+                        shader_location: 0,
+                    },
+                    wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Uint32,
+                        offset: 16,
+                        shader_location: 1,
+                    },
+                ],
+            }],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("shade"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: colour,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &output.create_view(&Default::default()),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        a: -1.,
+                        ..wgpu::Color::BLACK
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &z.create_view(&Default::default()),
+                stencil_ops: None,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.),
+                    store: wgpu::StoreOp::Discard,
+                }),
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_vertex_buffer(0, vb.slice(..));
+        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..n, 0, 0..SIDES);
+    }
+    let buf = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(16 * SIDES * RES * RES),
+        usage: B::COPY_SRC | B::COPY_DST,
+        mapped_at_creation: false,
+    });
+    enc.copy_texture_to_buffer(
+        output.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(16 * SIDES * RES),
+                rows_per_image: Some(RES),
+            },
+        },
+        size,
+    );
+    buf
+}
