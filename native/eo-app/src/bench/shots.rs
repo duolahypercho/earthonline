@@ -1639,6 +1639,8 @@ impl Io<'_> {
             if let Some(tracer) = pt.filter(|_| fixed.is_some()) {
                 tracer.begin_fixed_shot();
             }
+            let _reference_pose = pt.filter(|_| fixed.is_some())
+                .and_then(|tracer| tracer.fixed_reference_scene(self.renderer.view_rt_scene()));
             let di = eo_render::restir_di::evidence::Shot::begin(self.renderer, fixed)?;
             let mut atlas_sample = None;
             let img = loop {
