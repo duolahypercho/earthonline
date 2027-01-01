@@ -47,6 +47,7 @@ pub(crate) mod posed;
 mod dented; // (`--dented-car-rays`)
 pub(crate) mod wind;
 pub(crate) mod grove;
+pub(crate) mod nanite;
 pub mod local;
 pub mod refit;
 pub mod room; // (`--whole-traced-props`)
@@ -1906,25 +1907,34 @@ pub fn static_cells_split(objects: &[GpuObject], indices: &[u32], vertex_capacit
 /// `structures_apart` (else in the cells, as before).
 pub fn static_cells_with(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: std::ops::Range<usize>, structures_apart: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
     let slice = if models.is_empty() { &[][..] } else { std::slice::from_ref(&models) };
-    static_cells_ranges_opt(objects, indices, vertex_capacity, slice, false, structures_apart)
+    static_cells_ranges_opt(objects, indices, vertex_capacity, slice, false, structures_apart, None)
 }
 
 /// `static_cells_split` accepting multiple disjoint `ObjectKind::Model` ranges (e.g. supermarket,
 /// gas station, underground subway station, playable house) without spanning unrelated models.
 pub fn static_cells_ranges(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
-    static_cells_ranges_opt(objects, indices, vertex_capacity, models, split_street_far, crate::rt_match::structures())
+    static_cells_ranges_export(objects, indices, vertex_capacity, models, split_street_far, None)
 }
 
-fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+pub(crate) fn static_cells_ranges_export(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, sources: Option<&nanite::Sources>) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    static_cells_ranges_opt(objects, indices, vertex_capacity, models, split_street_far, crate::rt_match::structures(), sources)
+}
+
+fn static_cells_ranges_opt(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool, sources: Option<&nanite::Sources>) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
     // (launch switch, not the lab's toggle: the structures are made once)
     let moving = if moved::asked() { MOVING_VERTICES.lock().unwrap().clone() } else { Vec::new() };
-    static_cells_apart(objects, indices, vertex_capacity, models, split_street_far, structures_apart, &moving)
+    static_cells_from_ranges(objects, indices, vertex_capacity, models, split_street_far, structures_apart, &moving, sources)
+}
+
+#[cfg(test)]
+fn static_cells_apart(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool, moving: &[std::ops::Range<u32>]) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+    static_cells_from_ranges(objects, indices, vertex_capacity, models, split_street_far, structures_apart, moving, None)
 }
 
 /// The cells with the objects that read in `moving` (sorted, apart) in `RtKey::StaticModel`
 /// chunks of their own, one set per 8 m cell; none, as before.
 #[allow(clippy::too_many_arguments)]
-fn static_cells_apart(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool, moving: &[std::ops::Range<u32>]) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
+fn static_cells_from_ranges(objects: &[GpuObject], indices: &[u32], vertex_capacity: u32, models: &[std::ops::Range<usize>], split_street_far: bool, structures_apart: bool, moving: &[std::ops::Range<u32>], sources: Option<&nanite::Sources>) -> Vec<(RtKey, Vec<RtGeom>, Vec3, Vec3)> {
     let mut movers: BTreeMap<(bool, i32, i32), Vec<(RtGeom, Vec3, Vec3)>> = BTreeMap::new();
     let mut cells: HashMap<(i32, i32), (Vec<RtGeom>, Vec3, Vec3)> = HashMap::new();
     let mut groves = Vec::new();
@@ -1944,18 +1954,25 @@ fn static_cells_apart(objects: &[GpuObject], indices: &[u32], vertex_capacity: u
             continue;
         }
         let (first, count) = (o.first_index as usize, (o.index_count / 3 * 3) as usize);
-        let vertex_count = match indices.get(first..first + count) {
-            Some(ix) => ix.iter().copied().max().map(|m| m + 1).unwrap_or(0),
-            None => vertex_capacity - base,
+        let (low, vertex_count) = if let Some(range) = sources.and_then(|s| s.range(i, o)) {
+            range
+        } else if let Some(ix) = indices.get(first..first + count) {
+            if moving.is_empty() {
+                let Some(end) = ix.iter().copied().max().and_then(|m| m.checked_add(1)) else { continue };
+                (0, end)
+            } else {
+                let Some(bounds) = nanite::bounds(ix) else { continue };
+                bounds
+            }
+        } else {
+            (u32::MAX, vertex_capacity - base)
         };
-        if vertex_count == 0 || base + vertex_count > vertex_capacity {
+        if vertex_count == 0 || vertex_count > vertex_capacity - base {
             continue;
         }
         let g = RtGeom { base_vertex: base, vertex_count, first_index: o.first_index, index_count: count as u32, material: o.material, kind: o.kind & 255 };
-        // by the vertices it reads, not the range from its base
-        let moves = !moving.is_empty() && indices.get(first..first + count)
-            .and_then(|ix| ix.iter().copied().min())
-            .is_some_and(|low| meets(moving, base + low, base + vertex_count));
+        let moves = !moving.is_empty() && low < vertex_count
+            && meets(moving, base + low, base + vertex_count);
         if moves {
             let (mn, mx) = (Vec3::from(o.min), Vec3::from(o.max));
             let c = (mn + mx) * 0.5;
