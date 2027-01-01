@@ -3245,7 +3245,7 @@ mod tests {
         let history = &water[water.find("fn w_mirror_history(").unwrap()..water.find("fn w_clip_uv(").unwrap()];
         let projected = &water[water.find("fn w_ppr_colour(").unwrap()..water.find("fn w_ppr_reflect(").unwrap()];
         let src = String::from(r#"
-struct Inputs { flags: vec4u, taa: vec4f }
+struct Inputs { flags: vec4u, taa: vec4f, jitter: vec4f }
 var<private> skyu: Inputs;
 var<private> W_REPROJECT: bool;
 @group(0) @binding(0) var<storage, read_write> probes: array<vec2f, 10>;
