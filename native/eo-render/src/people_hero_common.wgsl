@@ -432,6 +432,11 @@ fn hero_strand_dom_vis(world: vec3<f32>) -> f32 {
     if (z_front >= 0.9999) {
         return 1.0;
     }
+    // At or in front of the coverage bias all four weights are zero.
+    let dz_m = max((ndc.z - z_front) * h_strand_dom_u.params.x - 0.004, 0.0);
+    if (dz_m <= 0.0) {
+        return 1.0;
+    }
     let st = vec2<f32>(h_strand_dom_u.params.w * 0.5);
     let s0 = textureSampleLevel(h_strand_dom_slab, h_samp_clamp, uv, 0.0);
     let s1 = textureSampleLevel(h_strand_dom_slab, h_samp_clamp, uv + vec2<f32>(st.x, 0.0), 0.0);
@@ -439,10 +444,6 @@ fn hero_strand_dom_vis(world: vec3<f32>) -> f32 {
     let s3 = textureSampleLevel(h_strand_dom_slab, h_samp_clamp, uv + vec2<f32>(0.0, st.y), 0.0);
     let s4 = textureSampleLevel(h_strand_dom_slab, h_samp_clamp, uv - vec2<f32>(0.0, st.y), 0.0);
     let slabs = (s0 * 2.0 + s1 + s2 + s3 + s4) / 6.0;
-    let dz_m = max((ndc.z - z_front) * h_strand_dom_u.params.x - 0.004, 0.0);
-    if (dz_m <= 0.0) {
-        return 1.0;
-    }
     let w0 = clamp(dz_m / 0.045, 0.0, 1.0);
     let w1 = clamp((dz_m - 0.045) / 0.065, 0.0, 1.0);
     let w2 = clamp((dz_m - 0.11) / 0.11, 0.0, 1.0);
