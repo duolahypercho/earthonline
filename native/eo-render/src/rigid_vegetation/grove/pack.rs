@@ -14,6 +14,16 @@ pub struct Materials {
 }
 
 impl Materials {
+    pub(super) fn rows(self, source: &LowSource) -> Option<[u32; 2]> {
+        use eo_landmarks::grove::{TEA_TREE, UNDERSTORY};
+        let species = source.tree.species.name;
+        if species == TEA_TREE.name {
+            self.tea
+        } else {
+            (species == UNDERSTORY.name).then_some(self.generic)
+        }
+    }
+
     /// No P_LEAF flag here. Independent card sway would detach the root.
     pub(crate) fn blade_rows(self) -> [u32; 2] {
         [self.generic[1], self.tea.map_or(u32::MAX, |pair| pair[1])]
@@ -36,6 +46,7 @@ pub(super) struct Packed {
     pub wood_vertices: u32,
     pub vertices: Vec<PropVertex>,
     pub indices: Vec<u32>,
+    pub assembly: Option<Result<assembly::Source, String>>,
 }
 impl Packed {
     pub(super) fn new(fit: GroveFit, mats: Materials) -> Option<Self> {
@@ -58,10 +69,7 @@ impl Packed {
         for (j, joint) in fit.joints.into_iter().enumerate() {
             let support = joint.support as usize;
             let root = joint.root as usize;
-            if root != wood + j * stride
-                || support >= wood
-                || b.v[support].pos != b.v[root].pos
-            {
+            if root != wood + j * stride || support >= wood || b.v[support].pos != b.v[root].pos {
                 return None;
             }
             let bits = b.v[support].pad;
@@ -87,10 +95,16 @@ impl Packed {
         // Ray hits use the vertex tag, since these are the actual open
         // blades, not a closed canopy proxy. Never let a triangle straddle
         // the two tags, or reference a vertex outside its slot.
-        if wood == 0 || wood >= b.v.len() || b.opaque.is_empty() || b.cut.is_empty()
-            || !b.opaque.len().is_multiple_of(3) || !b.cut.len().is_multiple_of(3)
+        if wood == 0
+            || wood >= b.v.len()
+            || b.opaque.is_empty()
+            || b.cut.is_empty()
+            || !b.opaque.len().is_multiple_of(3)
+            || !b.cut.len().is_multiple_of(3)
             || b.opaque.iter().any(|&i| i as usize >= wood)
-            || b.cut.iter().any(|&i| !(wood..b.v.len()).contains(&(i as usize)))
+            || b.cut
+                .iter()
+                .any(|&i| !(wood..b.v.len()).contains(&(i as usize)))
         {
             return None;
         }
@@ -102,6 +116,7 @@ impl Packed {
             wood_vertices: wood as u32,
             vertices: b.v,
             indices: b.opaque,
+            assembly: None,
         })
     }
 }

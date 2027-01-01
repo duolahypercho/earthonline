@@ -209,3 +209,75 @@ fn nanite_assembly_rejects_wrong_roles_joints_and_duplicate_faces() {
     triangles[1].source_triangle = 0;
     assert!(cook(&triangles).is_err());
 }
+
+#[test]
+fn assembly_instances_share_samples_and_keep_their_own_materials() -> Result<()> {
+    let mut first = producer("canopy", 1);
+    let triangles = foliage(47, 0.45);
+    let a = Assembly::cook(0, &[first.clone()], &triangles, CFG, 2)?;
+    first.scene_id += 10;
+    first.key.object += 100;
+    first.resolved_material += 12;
+    let b = Assembly::instance(100, &[first.clone()], a.geometry().clone())?;
+    assert!(Arc::ptr_eq(a.geometry(), b.geometry()));
+    let original = sampling::surfaces(&triangles, CFG)?;
+    let mut bound = vec![];
+    for run in b.bindings() {
+        assert_eq!(run.cluster.primitive, &first);
+        let mut matched = run.samples();
+        let mut attribute = run.first_attribute;
+        for &words in run.cluster.bricks {
+            let brick = Brick::unpack(words)?;
+            assert_eq!(usize::from(brick.first), attribute);
+            for _ in 0..brick.occupied.count_ones() {
+                let sample = matched.next().unwrap();
+                assert_eq!(sample.cell.bone, brick.bone);
+                assert_eq!(brick.vertex(sample.cell.position), Some(attribute));
+                bound.push(*sample);
+                attribute += 1;
+            }
+        }
+        assert!(matched.next().is_none());
+    }
+    bound.sort_by_key(|s| s.cell.position);
+    let mut ordered = original;
+    ordered.sort_by_key(|s| s.cell.position);
+    assert_eq!(bound, ordered);
+    let layout = Layout::pack(&a.clusters().chain(b.clusters()).collect::<Vec<_>>()).unwrap();
+    let mut resident = Resident::new(layout, 1);
+    let visible = resident
+        .submit(
+            &a.selection(19).chain(b.selection(20)).collect::<Vec<_>>(),
+            40,
+            1,
+            |_, w| w.len(),
+        )
+        .unwrap();
+    assert!(
+        visible
+            .iter()
+            .any(|e| e.scene_id == first.scene_id && e.deformation_key == 20)
+    );
+    assert!(
+        visible
+            .iter()
+            .any(|e| e.scene_id != first.scene_id && e.deformation_key == 19)
+    );
+    for bad in [
+        Primitive {
+            revision: [4; 32],
+            ..first.clone()
+        },
+        Primitive {
+            rigid: true,
+            ..first.clone()
+        },
+        Primitive {
+            original_material: 0,
+            ..first.clone()
+        },
+    ] {
+        assert!(Assembly::instance(0, &[bad], a.geometry().clone()).is_err());
+    }
+    Ok(())
+}

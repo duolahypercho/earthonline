@@ -8,12 +8,13 @@ use eo_landmarks::grove::LowSource;
 use eo_props::survey_models::GroveCook;
 pub use pack::Materials;
 use pack::Packed;
+mod assembly;
 mod owners;
 mod pack;
 mod runtime;
 pub(crate) use owners::{Site, Sources};
 pub use runtime::Worker;
-pub(crate) use runtime::{Arena, Consumer, Runtime, MAX_SLOTS};
+pub(crate) use runtime::{Arena, Consumer, MAX_SLOTS, Runtime};
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,17 @@ static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// Launch-only. Original object splits and prop buffer capacities must agree.
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+static VOXELS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Opt-in at launch. A grove must already have its ordinary paired arena.
+pub fn set_voxels(on: bool) {
+    VOXELS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn voxels_requested() -> bool {
+    VOXELS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 static TRANSMISSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -87,6 +99,7 @@ struct Slot {
     /// Last submission reading or writing this slot, including partial writes.
     last: u64,
     ready: Option<Pair>,
+    assembly: Option<Result<assembly::Source, String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +116,7 @@ pub struct Job {
     ticket: Ticket,
     source: LowSource,
     materials: Materials,
+    library: Option<std::sync::Arc<assembly::Library>>,
 }
 pub struct Completion {
     ticket: Ticket,
@@ -124,10 +138,18 @@ impl Job {
 
     /// Run on the existing cook worker. The render thread never loads assets.
     pub fn cook(self, worker: &mut GroveCook) -> Completion {
-        let mesh = worker
+        let mut mesh = worker
             .cook(&self.source.tree)
             .ok()
             .and_then(|fit| Packed::new(fit, self.materials));
+        if let (Some(library), Some(packed)) = (self.library, mesh.as_mut()) {
+            // Sampling failure affects only the coarse cut, never its parent.
+            packed.assembly = Some(
+                library
+                    .cook(self.ticket.source, &self.source, packed)
+                    .map_err(|e| format!("{e:#}")),
+            );
+        }
         Completion {
             ticket: self.ticket,
             source: self.source,
@@ -164,6 +186,7 @@ pub struct Stream {
     materials: Materials,
     table: Residency,
     plan: Streaming,
+    library: Option<std::sync::Arc<assembly::Library>>,
     slots: Vec<Slot>,
     failed: Vec<bool>,
     pending: Option<Pending>,
@@ -195,6 +218,7 @@ impl Stream {
             sources,
             materials,
             table: Residency::new(n, slots),
+            library: None,
             plan,
             slots: (0..slots.min(n + 2)).map(|_| Slot::default()).collect(),
             failed: vec![false; n],
@@ -203,6 +227,27 @@ impl Stream {
             serial: 0,
             epoch,
         })
+    }
+
+    fn prepare_assemblies(&mut self, first: u32, material_count: usize) -> Option<u32> {
+        let library = assembly::Library::new(&self.sources, self.materials, first, material_count)?;
+        let next = library.next;
+        self.library = Some(std::sync::Arc::new(library));
+        Some(next)
+    }
+
+    fn assembly(&self, index: usize, pair: Pair) -> Result<&assembly::Source, &str> {
+        let slot = self.slots.get(pair.slot).ok_or("invalid grove slot")?;
+        if self.table.slots().get(index).copied() != Some(pair.slot as u32)
+            || slot.ready != Some(pair)
+        {
+            return Err("retired grove assembly");
+        }
+        slot.assembly
+            .as_ref()
+            .ok_or("no grove voxel source")?
+            .as_ref()
+            .map_err(String::as_str)
     }
 
     /// Resolve both near index spans together, immediately before submission.
@@ -368,6 +413,7 @@ impl Stream {
                 epoch: self.epoch,
             };
             self.slots[slot].ready = None;
+            self.slots[slot].assembly = None;
             self.pending = Some(Pending {
                 ticket,
                 mesh: None,
@@ -378,6 +424,7 @@ impl Stream {
                 ticket,
                 source: self.sources[source].clone(),
                 materials: self.materials,
+                library: self.library.clone(),
             });
         }
         self.transfer(serial, bytes, writes, &mut copy);
@@ -402,7 +449,7 @@ impl Stream {
         copy: &mut impl FnMut(CopySpan<'_>) -> bool,
     ) {
         if let Some(p) = self.pending.as_mut()
-            && let Some(m) = &p.mesh
+            && let Some(m) = &mut p.mesh
         {
             let slot = p.ticket.slot;
             let v = bytemuck::cast_slice::<_, u8>(&m.vertices);
@@ -438,13 +485,16 @@ impl Stream {
                 *writes -= 1;
             }
             if p.written == v.len() + ix.len() {
+                self.slots[slot].assembly = m.assembly.take();
                 self.slots[slot].ready = Some(Pair {
                     slot,
                     generation: p.ticket.generation,
                     indices: m.indices.len() as u32,
                     vertices: m.vertices.len() as u32,
                     wood_vertices: m.wood_vertices,
-                    reach: crate::props_page_cull::asked().then(|| crate::props_page_cull::DrawBox::of(&m.vertices)).flatten(),
+                    reach: crate::props_page_cull::asked()
+                        .then(|| crate::props_page_cull::DrawBox::of(&m.vertices))
+                        .flatten(),
                 });
                 self.pending = None;
             }

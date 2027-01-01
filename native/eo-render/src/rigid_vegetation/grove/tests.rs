@@ -279,3 +279,135 @@ fn worker_backpressure_does_not_block_future_admission() {
     assert!(s.accept(job.decline()));
     assert!(step(&mut s, 4, [SUN, OFF, OFF]).job.is_some());
 }
+
+#[test]
+fn grove_voxels_bind_real_species_roles_and_reuse_only_identical_geometry() {
+    let mut cook = GroveCook::with_ovate_blades(true);
+    let mut rows = sources();
+    rows[2].tree = rows[0].tree;
+    rows[2].tree.at[0] += 11.;
+    let mut table = vec![];
+    let materials = Materials::register(&mut table, true);
+    let library = assembly::Library::new(&rows, materials, 61, table.len()).unwrap();
+    assert_eq!(library.next, 67);
+    assert!(assembly::Library::new(&rows, materials, u32::MAX - 1, table.len()).is_none());
+    let mut duplicates = rows.clone();
+    duplicates[1].ordinal = duplicates[0].ordinal;
+    assert!(assembly::Library::new(&duplicates, materials, 0, table.len()).is_none());
+
+    let mut tea = Packed::new(cook.cook(&rows[0].tree).unwrap(), materials).unwrap();
+    let bush = Packed::new(cook.cook(&rows[1].tree).unwrap(), materials).unwrap();
+    let a = library.cook(0, &rows[0], &tea).unwrap();
+    let b = library.cook(1, &rows[1], &bush).unwrap();
+    let c = library.cook(2, &rows[2], &tea).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        a.assembly.geometry(),
+        c.assembly.geometry()
+    ));
+    assert!(!std::sync::Arc::ptr_eq(
+        a.assembly.geometry(),
+        b.assembly.geometry()
+    ));
+    assert!(library.cook(0, &rows[1], &bush).is_err());
+    let mut all_owners = std::collections::BTreeSet::new();
+    for (i, mesh, data) in [(0, &tea, &a), (1, &bush, &b), (2, &tea, &c)] {
+        let mut seen = 0;
+        for run in data.assembly.bindings() {
+            let producer = run.cluster.primitive;
+            assert_eq!(producer.key.object, rows[i].ordinal as u64);
+            all_owners.insert(producer.scene_id);
+            for sample in run.samples() {
+                let at = sample.source_triangle as usize * 3;
+                let corners = &mesh.indices[at..at + 3];
+                assert!(corners.contains(&u32::from(sample.cell.bone)));
+                for &index in corners {
+                    assert_eq!(
+                        mesh.vertices[index as usize].material,
+                        producer.resolved_material
+                    );
+                    assert_eq!(u32::from(index >= mesh.wood_vertices), producer.key.part);
+                }
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, data.samples);
+    }
+    assert_eq!(all_owners, (61..67).collect());
+    let revision = |s: &assembly::Source| s.assembly.clusters().next().unwrap().primitive.revision;
+    assert_eq!(revision(&a), revision(&c));
+    let mut changed = rows.clone();
+    changed[0].tree.species = UNDERSTORY;
+    let other = assembly::Library::new(&changed, materials, 61, table.len()).unwrap();
+    let next = other.cook(0, &changed[0], &bush).unwrap();
+    assert_ne!(revision(&a), revision(&next));
+    assert!(other.cook(0, &changed[0], &tea).is_err());
+    tea.vertices[0].pad = 0.123f32.to_bits();
+    let modified = library.cook(0, &rows[0], &tea).unwrap();
+    assert_ne!(revision(&a), revision(&modified));
+}
+
+#[test]
+fn grove_voxels_retire_old_species_and_preserve_ordinary_fallback() {
+    let mut cook = GroveCook::default();
+    let mut rows = sources();
+    let mut extra = rows[1].clone();
+    extra.ordinal = 14;
+    extra.tree.at[2] += 20.;
+    rows.push(extra);
+    let mut table = vec![];
+    let materials = Materials::register(&mut table, true);
+    let mut s = Stream::new(rows, materials, 3, 17).unwrap();
+    assert_eq!(s.prepare_assemblies(100, table.len()), Some(108));
+
+    let mut serial = 0;
+    let mut previous = std::collections::HashMap::new();
+    let mut recycled = false;
+    for index in 0..4 {
+        let mut demand = [OFF; 4];
+        demand[index] = if index % 2 == 0 { EYE } else { SUN };
+        let mut ready = None;
+        for _ in 0..8 {
+            serial += 1;
+            let mut frame = s.advance(
+                serial,
+                serial - 1,
+                &demand,
+                &mut (2 * 1024 * 1024),
+                &mut 32,
+                |_| true,
+            );
+            if let Some(job) = frame.job.take() {
+                assert!(frame.pairs[index].is_none());
+                assert!(s.accept(job.cook(&mut cook)));
+            }
+            if let Some((_, pair)) = s.replacement(&frame, index, true, true) {
+                ready = Some(pair);
+                break;
+            }
+        }
+        let pair = ready.expect("complete paired upload");
+        assert!(s.assembly(index, pair).is_ok());
+        if let Some((old, stale)) = previous.insert(pair.slot, (index, pair)) {
+            recycled = true;
+            assert!(s.assembly(old, stale).is_err());
+            assert!(s.assembly(index, stale).is_err());
+            assert!(s.assembly(old, pair).is_err());
+        }
+    }
+    assert!(recycled);
+
+    // Reject only the assembly when its identities cannot be reserved.
+    let mut fallback = stream(21, true);
+    assert!(fallback.prepare_assemblies(u32::MAX, table.len()).is_none());
+    let mut parent = None;
+    for serial in 1..=6 {
+        let mut f = step(&mut fallback, serial, [OFF, EYE, OFF]);
+        if let Some(job) = f.job.take() {
+            assert!(fallback.accept(job.cook(&mut cook)));
+        }
+        parent = fallback
+            .replacement(&f, 1, true, true)
+            .map(|(_, pair)| pair);
+    }
+    assert!(fallback.assembly(1, parent.unwrap()).is_err());
+}

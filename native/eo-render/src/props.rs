@@ -3286,7 +3286,7 @@ impl PropsGpu {
             let v = grove::Arena::buffer(d, "prop-vertices", vbytes, vtail, vusage)?;
             Some((v, index_arena(itail)?, Some(arena)))
         });
-        let (vbuf, (ibuf, piece_pool), grove_arena) = grove_buffers.unwrap_or_else(|| {
+        let (vbuf, (ibuf, piece_pool), mut grove_arena) = grove_buffers.unwrap_or_else(|| {
             if pi.grove_sources.is_some() {
                 eprintln!("startup: grove arena admission failed, retaining original near draws");
             }
@@ -3322,6 +3322,7 @@ impl PropsGpu {
         let instances = init("prop-instances", bytemuck::cast_slice(&empty_slots), U::STORAGE | U::COPY_DST);
         let fig_poses = lib.fig.as_ref().map(|data| data.poses(LAMP_CAPACITY as u64 * 4));
         let fig_words = lib.fig.as_ref().map_or(&[][..], |data| data.words.as_slice());
+        let next_prop_id = grove_arena.as_mut().map_or(pi.first_prop_id, |g| g.reserve_assemblies(pi.first_prop_id));
         let brick_output = crate::cluster_draw::brick::Output::allocate(pi, lib);
         let lamps = match &brick_output {
             Some(output) => output.buffer.clone(),
@@ -3340,7 +3341,11 @@ impl PropsGpu {
         let cmds = empty("prop-draws", indexed_bytes + if points { crate::cluster_draw::brick::COMMAND_BYTES } else { 0 }, U::STORAGE | U::INDIRECT | U::COPY_SRC | U::COPY_DST);
         let list_counts = empty("prop-list-counts", (VIEWS * 2 + 3) * 4, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         let stats = empty("prop-stats", 16 * 4, U::STORAGE | U::COPY_DST | U::COPY_SRC);
-        let brick_raster = brick_output.map(|out| crate::cluster_draw::brick::Raster::new(pi, lib, out, &instances, &stats));
+        let brick_raster = brick_output.map(|out| {
+            let mut next = pi.clone();
+            next.first_prop_id = next_prop_id;
+            crate::cluster_draw::brick::Raster::new(&next, lib, out, &instances, &stats)
+        });
         // wires and lamp lights.
         let wires = init("prop-wires", bytemuck::cast_slice(&vec![GpuWireSeg::default(); WIRE_CAPACITY as usize]), U::STORAGE | U::COPY_DST);
         let wire_vis = empty("prop-wire-visible", WIRE_CAPACITY as u64 * 4, U::STORAGE);

@@ -14,6 +14,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
+    sync::Arc,
 };
 
 // One voxel per block is the worst case for sparse or independently moving parts.
@@ -113,20 +114,40 @@ pub(crate) fn pack(
 pub struct Assembly {
     first: u32,
     roles: HashMap<u32, Primitive>,
+    geometry: Arc<Geometry>,
+}
+
+/// The content-addressed portion of an assembly. Instance keys and material
+/// table addresses are deliberately outside it.
+pub(crate) struct Geometry {
+    revision: [u8; 32],
+    materials: HashMap<u32, (u32, bool)>,
     chunks: Vec<Chunk>,
     spans: Vec<Span>,
     pitch: f32,
     joints: usize,
 }
 
+/// Attributes follow the compact, motion-grouped ordering stored in a run.
+/// Each sample keeps its barycentrics and the original source triangle.
+pub(crate) struct Binding<'a> {
+    pub cluster: Cluster<'a>,
+    pub first_attribute: usize,
+    chunk: &'a Chunk,
+    range: Range<usize>,
+}
+
+impl<'a> Binding<'a> {
+    pub fn samples(&self) -> impl ExactSizeIterator<Item = &'a SurfaceVoxel> + 'a {
+        let chunk = self.chunk;
+        chunk.packed.sources[self.range.clone()]
+            .iter()
+            .map(move |&i| &chunk.samples[usize::from(i)])
+    }
+}
+
 impl Assembly {
-    pub fn cook(
-        first: u32,
-        producers: &[Primitive],
-        triangles: &[Triangle],
-        cfg: Sampling,
-        joints: usize,
-    ) -> Result<Self> {
+    fn checked_roles(producers: &[Primitive]) -> Result<HashMap<u32, Primitive>> {
         let source = producers.first().context("empty assembly")?;
         let mut roles = HashMap::with_capacity(producers.len());
         let mut scenes = BTreeSet::new();
@@ -144,6 +165,17 @@ impl Assembly {
                 "invalid assembly owner"
             );
         }
+        Ok(roles)
+    }
+
+    pub fn cook(
+        first: u32,
+        producers: &[Primitive],
+        triangles: &[Triangle],
+        cfg: Sampling,
+        joints: usize,
+    ) -> Result<Self> {
+        let roles = Self::checked_roles(producers)?;
         let mut faces = BTreeSet::new();
         for t in triangles {
             let p = roles.get(&t.material).context("unregistered role")?;
@@ -169,24 +201,75 @@ impl Assembly {
         first
             .checked_add(u32::try_from(spans.len())?)
             .context("assembly cluster IDs exhausted")?;
-        Ok(Self {
-            first,
-            roles,
+        let geometry = Arc::new(Geometry {
+            revision: producers[0].revision,
+            materials: roles
+                .iter()
+                .map(|(&id, p)| (id, (p.original_material, p.rigid)))
+                .collect(),
             chunks,
             spans,
             pitch: cfg.pitch_m,
             joints,
+        });
+        Ok(Self {
+            first,
+            roles,
+            geometry,
         })
+    }
+
+    pub(crate) fn geometry(&self) -> &Arc<Geometry> {
+        &self.geometry
+    }
+
+    /// A placement may resolve different material rows while sharing an
+    /// identical cook. A changed role, motion contract or revision may not.
+    pub(crate) fn instance(
+        first: u32,
+        producers: &[Primitive],
+        geometry: Arc<Geometry>,
+    ) -> Result<Self> {
+        let roles = Self::checked_roles(producers)?;
+        ensure!(
+            roles.len() == geometry.materials.len()
+                && roles.iter().all(|(id, p)| p.revision == geometry.revision
+                    && geometry.materials.get(id) == Some(&(p.original_material, p.rigid))),
+            "assembly content changed"
+        );
+        first
+            .checked_add(u32::try_from(geometry.spans.len())?)
+            .context("assembly cluster IDs exhausted")?;
+        Ok(Self {
+            first,
+            roles,
+            geometry,
+        })
+    }
+
+    pub(crate) fn bindings(&self) -> impl Iterator<Item = Binding<'_>> {
+        self.clusters()
+            .zip(&self.geometry.spans)
+            .map(|(cluster, span)| Binding {
+                cluster,
+                first_attribute: span.attributes.start,
+                chunk: &self.geometry.chunks[span.chunk],
+                range: span.attributes.clone(),
+            })
     }
 
     /// Combine multiple assets in one Layout::pack call, then use the same
     /// Resident slot budget as other brick producers.
     pub fn clusters(&self) -> impl Iterator<Item = Cluster<'_>> {
-        self.spans.iter().enumerate().map(|(i, r)| Cluster {
-            cluster_id: self.first + i as u32,
-            primitive: &self.roles[&r.role],
-            bricks: &self.chunks[r.chunk].packed.blocks[r.range.clone()],
-        })
+        self.geometry
+            .spans
+            .iter()
+            .enumerate()
+            .map(|(i, r)| Cluster {
+                cluster_id: self.first + i as u32,
+                primitive: &self.roles[&r.role],
+                bricks: &self.geometry.chunks[r.chunk].packed.blocks[r.range.clone()],
+            })
     }
 
     pub fn selection(&self, deformation_key: u64) -> impl Iterator<Item = Selection<'_>> {
@@ -210,6 +293,7 @@ impl Assembly {
     ) -> Option<SurfaceHit<'_>> {
         let entry = hit.entry;
         let r = self
+            .geometry
             .spans
             .get(entry.cluster_id.checked_sub(self.first)? as usize)?;
         let producer = self.roles.get(&r.role)?;
@@ -220,19 +304,19 @@ impl Assembly {
             return None;
         }
         if let Pose::Bones { current, previous } = pose
-            && (current.len() != self.joints || previous.len() != self.joints)
+            && (current.len() != self.geometry.joints || previous.len() != self.geometry.joints)
         {
             return None;
         }
         let i = r.range.clone().nth(usize::from(hit.local_brick))?;
-        let chunk = &self.chunks[r.chunk];
+        let chunk = &self.geometry.chunks[r.chunk];
         let words = lookup(hit, producer, visible, &[], resident)?;
         if words != chunk.packed.blocks.get(i)? {
             return None;
         }
         let h = chunk
             .packed
-            .reconstruct(i, &chunk.samples, self.pitch, hit.position_m, pose)
+            .reconstruct(i, &chunk.samples, self.geometry.pitch, hit.position_m, pose)
             .ok()??;
         (h.surface.cell.material == r.role && r.attributes.contains(&h.attribute)).then_some(h)
     }

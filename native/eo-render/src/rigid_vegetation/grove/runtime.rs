@@ -109,6 +109,15 @@ impl Arena {
         })
     }
 
+    /// Reserve the grove's producer IDs before subsequent prop assemblies
+    /// bind. Reservation failure leaves the original paired arena available.
+    pub(crate) fn reserve_assemblies(&mut self, first: u32) -> u32 {
+        if !super::voxels_requested() {
+            return first;
+        }
+        self.stream.prepare_assemblies(first, self.materials.len()).unwrap_or(first)
+    }
+
     pub(crate) fn blade_rows(&self) -> [u32; 2] {
         self.stream.materials.blade_rows()
     }
@@ -743,8 +752,39 @@ impl Runtime {
             .filter(|_| state.sources.ovate_blades)
             .unwrap_or(&empty);
         let reports: BTreeMap<_, _> = species.iter().map(|(&name, c)| (name, c.report())).collect();
+        let mut prepared = 0usize;
+        let mut samples = 0usize;
+        let mut rejection = None;
+        if !state.parked && stream.library.is_some() {
+            for d in &state.draws {
+                match stream.assembly(d.source as usize, d.pair) {
+                    Ok(source) => {
+                        prepared += 1;
+                        samples += source.samples;
+                    }
+                    Err(reason) => rejection = Some(reason),
+                }
+            }
+        }
+        let fallback = if !super::voxels_requested() {
+            Some("grove voxels disabled")
+        } else if state.parked {
+            Some("city parked")
+        } else if stream.library.is_none() {
+            Some("grove identity range unavailable")
+        } else {
+            state.blocker.or(rejection).or(Some(if prepared == 0 {
+                "no complete grove assembly in this view"
+            } else {
+                "voxel draw unavailable, paired geometry retained"
+            }))
+        };
         serde_json::json!({
             "species": reports,
+            "voxels": {
+                "requested": super::voxels_requested(), "prepared": prepared, "samples": samples,
+                "camera_draws": 0, "c0_draws": 0, "velocity_draws": 0, "fallback": fallback,
+            },
             "handoff_blocker": if state.parked { Some("city parked") } else { state.blocker },
             "ovate_blades": state.sources.ovate_blades,
             "ovate_camera_sources": blades.camera,
