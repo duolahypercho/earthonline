@@ -1388,6 +1388,7 @@ fn parse_full(raw: &[String]) -> Result<(Args, PlayOpts, PlayGlobals)> {
             "--one-lawn" | "--no-one-lawn" => {} // read by eo-render (one_lawn.rs)
             "--lawn-detail" | "--no-lawn-detail" => {} // read by eo-render (one_lawn.rs)
             "--lawn-relief" | "--no-lawn-relief" => {} // read by eo-render (one_lawn.rs)
+            "--lawn-fine" | "--no-lawn-fine" => {} // read by eo-render (one_lawn.rs)
             s if eo_render::props_leaf_vein::SWITCHES.contains(&s) => {} // read by its crate (the leaves' venation programs)
             s if s == eo_landmarks::park_verge_life::NO_SWARD_PARK_MAP_SWITCH => {} // read by its crate (with --turf-sward, the park's open lawn in the sward's lawn map)
             // a timing switch of the free camera's bench (main.rs); never in play
