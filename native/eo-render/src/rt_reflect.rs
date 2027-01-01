@@ -177,6 +177,10 @@ struct Targets {
     full_size: (u32, u32),
     out_view: wgpu::TextureView,
     z_view: wgpu::TextureView,
+    // Existing temporal bind-group views for opt-in scene-light captures.
+    filter_input: wgpu::TextureView,
+    history: [wgpu::TextureView; 2],
+    moments: [wgpu::TextureView; 2],
     glass_view: Option<wgpu::TextureView>,
     glass_bg: Option<wgpu::BindGroup>,
     trace: [wgpu::BindGroup; 2],
@@ -671,6 +675,19 @@ impl RtReflect {
     }
 
     pub fn lumen_reflections_active(&self) -> bool { self.lumen.is_some() }
+
+    pub(crate) fn filter_samples(&self, color: &wgpu::TextureView) -> Option<[wgpu::TextureView; 3]> {
+        let st = self.state.lock().unwrap();
+        let targets = st.targets.as_ref()?;
+        // The full-allocation light patches cannot identify a smaller DRS viewport.
+        if st.made.is_none() || &targets.out_view != color
+            || st.active_size.is_some_and(|s| s != targets.full_size)
+        {
+            return None;
+        }
+        let p = (st.frame % 2) as usize;
+        Some([targets.filter_input.clone(), targets.history[p].clone(), targets.moments[p].clone()])
+    }
     pub fn lumen_hemisphere_active(&self) -> bool { self.hemisphere && self.lumen.is_some() }
     pub fn lumen_screen_trace_active(&self) -> bool { self.screen_fallback.is_some() }
 
@@ -753,10 +770,12 @@ impl RtReflect {
             + waves.as_ref().map_or(0, |w| w.bytes);
         #[cfg(test)]
         let sampled = lumen.as_ref().map(|(rays, ..)| [0, 1].map(|p: usize| [cur.clone(), g[p].clone(), rays.clone()]));
+        let filter_input = input.clone();
         let resolve = lumen.map(|(_, _, groups)| groups);
         Targets {
             #[cfg(test)]
             sampled,
+            filter_input, history: hist, moments: cnt,
             size, full_size, out_view: out, z_view: z, glass_view, glass_bg, trace, waves, resolve, temporal, atrous, bytes }
     }
 
