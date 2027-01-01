@@ -97,8 +97,15 @@ fn seed_frontier(@builtin(global_invocation_id) thread: vec3u,
         let count = 1u + (projection.sample_info.z - 1u) / stride;
         for (var row = i; row < count; row += groups.x * 64u) {
             let id = row * stride;
-            if (clusters[id].coarse_count != 0u && routes[clusters[id].object_id] < 2u) {
+            let c = clusters[id];
+            if (c.coarse_count == 0u) { continue; }
+            if (routes[c.object_id] < 2u) {
                 reject_candidate(id, REJECT_ROUTE);
+            } else if (outside_clip(c)) {
+                // An internal node can prune the whole branch before any
+                // leaf is visited. Never leave the other list's inactive
+                // reason in place for these sampled, active descendants.
+                reject_candidate(id, REJECT_FRUSTUM);
             }
         }
     }

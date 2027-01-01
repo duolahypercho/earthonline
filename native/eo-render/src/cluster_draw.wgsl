@@ -79,6 +79,15 @@ fn reject_candidate(id: u32, reason: u32) {
     }
 }
 
+fn outside_clip(c: Cluster) -> bool {
+    for (var i = 0u; i < 6u; i++) {
+        let p = clip.planes[i];
+        let v = select(c.lo, c.hi, p.xyz >= vec3f(0.0));
+        if (dot(p.xyz, v) + p.w < 0.0) { return true; }
+    }
+    return false;
+}
+
 // The first 15 words hold per-list counts, then 5 selection, 5 kit and
 // 3 hierarchy counters. Demand starts at word 28, one priority per page.
 fn select_one(id: u32, share_source: bool) -> vec4u {
@@ -96,11 +105,7 @@ fn select_range(id: u32, share_source: bool, generated: u32) -> vec4u {
         // Full camera draw cost of this visible parent, before submesh culling.
         atomicAdd(&feedback[24], source_count / 3u);
     }
-    for (var i = 0u; i < 6u; i++) {
-        let p = clip.planes[i];
-        let v = select(c.lo, c.hi, p.xyz >= vec3f(0.0));
-        if (dot(p.xyz, v) + p.w < 0.0) { reject_candidate(id, REJECT_FRUSTUM); return vec4u(0u); }
-    }
+    if (outside_clip(c)) { reject_candidate(id, REJECT_FRUSTUM); return vec4u(0u); }
     let obj = objects[c.object_id];
     let cull_flags = projection.page_and_cull >> 16u;
     let page_indices = projection.page_and_cull & 0xffffu;

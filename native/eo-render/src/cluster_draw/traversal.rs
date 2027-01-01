@@ -659,6 +659,7 @@ impl Traversal {
         let seed_group = group(
             &seed,
             &[
+                (0, buffers[0]),
                 (1, buffers[1]),
                 (2, buffers[2]),
                 (4, buffers[4]),

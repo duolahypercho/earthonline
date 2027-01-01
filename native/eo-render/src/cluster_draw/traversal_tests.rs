@@ -86,7 +86,7 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
         })
     };
     let ob = init(bytemuck::cast_slice(&objects), Usage::STORAGE);
-    let params = init(bytemuck::bytes_of(&cull), Usage::UNIFORM);
+    let params = init(bytemuck::bytes_of(&cull), Usage::UNIFORM | Usage::COPY_DST);
     let counts = init(
         bytemuck::cast_slice(&[0u32; crate::COUNTER_WORDS]),
         Usage::STORAGE,
@@ -280,6 +280,18 @@ fn nanite_native_sparse_frontiers_and_compressed_draws() {
     let (returned, _) = run(true, RETURN_FRAME);
     assert_eq!(returned.nanite.candidates, total);
     assert_eq!(returned.visible, total);
+
+    // The deep object's internal nodes prune thousands of leaves. The
+    // sampled descendants still have an active owner, even if all of
+    // them miss a clip plane and never reach the draw selector.
+    cull.planes[0] = [1., 0., 0., -10.];
+    ctx.queue.write_buffer(&params, 0, bytemuck::bytes_of(&cull));
+    let (outside, _) = run(true, RETURN_FRAME + 1);
+    assert_eq!(outside.visible, 0);
+    assert_eq!(outside.nanite.candidates, 0);
+    let clipped = draw.rejected_candidates();
+    assert_eq!(clipped.len(), rejected.len());
+    assert!(clipped.iter().all(|r| r.reason == "outside frustum"));
 }
 
 #[test]
