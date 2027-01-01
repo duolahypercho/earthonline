@@ -14,9 +14,10 @@ use std::collections::BTreeMap;
 use wgpu::util::DeviceExt;
 
 // Two material counts, four hybrid raster counts, one slot decode count,
-// five optional kit paint diagnostics, two tessellation counts, two split-group
-// counts and four traversal counts. The final eight use end-relative offsets.
-pub(super) const FEEDBACK: usize = 20;
+// five optional kit paint diagnostics, two UV0 cutout diagnostics,
+// two tessellation counts, two split-group counts and four traversal counts.
+// The final eight use end-relative offsets.
+pub(super) const FEEDBACK: usize = 22;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
@@ -46,6 +47,8 @@ pub struct NaniteStats {
     pub kit_compute_reads: u32,
     pub kit_fragment_decodes: u32,
     pub kit_ordinary_decodes: u32,
+    pub cutout_measured: u32,
+    pub cutout_samples: u32,
     pub tessellated_patches: u32,
     pub tessellated_triangles: u32,
     pub cross_page_groups: u32,
@@ -95,6 +98,7 @@ impl NaniteStats {
             "tiny_samples":self.tiny_samples, "hybrid_passes": self.hybrid_passes,
             "kit_paint_decodes":self.kit_paint_decodes,
             "kit_paint_samples":self.kit_paint_samples(),
+            "cutout_visible_samples":(self.cutout_measured != 0).then_some(self.cutout_samples),
             "tessellated_patches":self.tessellated_patches,
             "tessellated_triangles":self.tessellated_triangles,
             "cross_page_groups":self.cross_page_groups,
@@ -108,6 +112,7 @@ impl NaniteStats {
             self.tiny_triangles, self.hardware_triangles, self.tiny_samples, self.hybrid_passes,
             self.kit_paint_decodes, self.kit_paint_measured, self.kit_visible_samples,
             self.kit_compute_reads, self.kit_fragment_decodes, self.kit_ordinary_decodes,
+            self.cutout_measured, self.cutout_samples,
             self.tessellated_patches, self.tessellated_triangles,
             self.cross_page_selected, self.cross_page_fallback,
             self.visited, self.candidates, self.decoded, self.overflow] =

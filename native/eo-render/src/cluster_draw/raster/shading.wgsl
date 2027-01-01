@@ -22,6 +22,7 @@ struct Info {
 @group(0) @binding(10) var<storage, read_write> counters: array<atomic<u32>>;
 @group(0) @binding(11) var<storage, read_write> ownership: array<u32>;
 @group(0) @binding(12) var<storage, read> vertices: array<u32>;
+@group(0) @binding(13) var<storage, read> records: array<vec4u>;
 
 // A kit slot normally shares one paint. Decode the first winning face's
 // paint once and preserve its exact source bytes. The opaque shader still
@@ -83,8 +84,17 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
     // publishing a camera route in this pass, before material execution.
     if (info.scene.z != 0u && atomicLoad(&masks[overflow_word()]) == 0u) {
         let owner = eligible[hit.x];
-        if ((owner.y & 255u) == 7u && routes[owner.x] >= 2u) {
-            atomicAdd(&feedback[info.scene.z + 1u], 1u);
+        if (routes[owner.x] >= 2u) {
+            if ((owner.y & 255u) == 7u) {
+                atomicAdd(&feedback[info.scene.z + 1u], 1u);
+            }
+            // Only accepted rigid UV0 masks have this bit in raster records.
+            // The visibility pass already rejected alpha holes. Count winners
+            // before ordinary city depth, never registered slots or replays.
+            let record = records[hit.x];
+            if (record.x == owner.x && (record.w & 0x80000000u) != 0u) {
+                atomicAdd(&feedback[info.scene.z + 6u], 1u);
+            }
         }
     }
     atomicOr(&masks[4u * hit.x + hit.y / 32u], 1u << (hit.y % 32u));
@@ -96,6 +106,9 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
 fn start_ranges(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= arrayLength(&eligible) || atomicLoad(&masks[overflow_word()]) != 0u) { return; }
     if (id.x == 0u) {
+        if (info.scene.z != 0u) {
+            atomicStore(&feedback[info.scene.z + 5u], 1u);
+        }
         ownership[0] = info.scene.x;
         ownership[1] = info.width;
         ownership[arrayLength(&ownership) - 1u] = info.scene.z;

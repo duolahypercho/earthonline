@@ -23,7 +23,7 @@ const SLOTS: [[u32; 4]; 6] = [
 struct Output {
     camera: [[u32; 5]; 15 * 4],
     indices: [u32; 864],
-    feedback: [u32; WORD + 6],
+    feedback: [u32; WORD + 14],
     counters: [u32; COUNTER_WORDS],
 }
 
@@ -32,7 +32,7 @@ impl Output {
         let mut frame = Self {
             camera: [[0; 5]; 15 * 4],
             indices: [0xdead_beef; 864],
-            feedback: [0xbaad_f00d; WORD + 6],
+            feedback: [0xbaad_f00d; WORD + 14],
             counters: [0; COUNTER_WORDS],
         };
         frame.camera[0] = [387, 1, MODEL, (-3i32) as u32, 3];
@@ -41,6 +41,7 @@ impl Output {
             frame.indices[i as usize] = i + 1000;
         }
         frame.feedback[WORD..WORD + 2].fill(0);
+        frame.feedback[WORD + 7..].fill(0);
         frame.counters[0] = 2;
         frame.counters[2] = 131;
         frame.counters[4] = 129;
@@ -115,10 +116,16 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
         _ => [1, 0],
     })
     .unwrap();
+    let mut records = SLOTS;
+    // Mark the two model chunks, the inactive route, disabled draw and
+    // bad first instance as UV0 cutouts. The CPU offsets remain intact.
+    for slot in [0, 1, 2, 4, 5] {
+        records[slot][3] |= cutout::HARDWARE_ONLY;
+    }
     let raster = Raster {
         commands: buffer(&commands),
         first,
-        records: buffer(SLOTS.as_flattened()),
+        records: buffer(records.as_flattened()),
         material_words: buffer(&words),
         streamed: None,
         slots: Arc::from(SLOTS),
@@ -185,12 +192,12 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
     });
     let write =
         |buf: &Buffer, data: &[u32]| ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(data));
-    let check = |phase: &str, hits: &[[u32; 2]], bounds, expected: &Output| {
+    let check = |phase: &str, hits: &[[u32; 2]], bounds, expected: &Output, diagnostics| {
         let mut pixels = [visibility::CLEAR; 7 * 3];
         pixels[..hits.len()].copy_from_slice(hits);
         write(&view.pixels, pixels.as_flattened());
         let mut enc = d.create_command_encoder(&Default::default());
-        shading.encode(d, &mut enc, &view, bounds);
+        shading.encode_materials(d, &mut enc, &view, bounds, None, diagnostics);
         let mut offset = 0;
         for src in &outputs {
             enc.copy_buffer_to_buffer(src, 0, &staging, offset, src.size());
@@ -232,11 +239,14 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
     ];
     let mut bound = UNLIMITED;
     bound[0] = 0;
-    check("opaque overflow", &early, bound, &initial);
+    check("opaque overflow", &early, bound, &initial, true);
     let mut expected = initial.clone();
     expected.expect_early(&[0, 31, 32, 63, 64, 95, 96, 127]);
     bound[0] = 2; // Equality is safe. The previous overflow must clear.
-    check("early", &early, bound, &expected);
+    // Eight faces win nine pixels. The invalid, stale and inactive
+    // records all have the mask bit but must not increase the count.
+    expected.feedback[WORD + 12..].copy_from_slice(&[1, 9]);
+    check("early", &early, bound, &expected, true);
 
     // Simulate only the late cull's new writes. No reseeding of the
     // previous commands, feedback or index ranges between the two passes.
@@ -260,7 +270,7 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
     ] {
         let mut limits = UNLIMITED;
         limits[list] = 0;
-        check(name, &late, limits, &expected);
+        check(name, &late, limits, &expected, true);
     }
     expected.camera[LATE] = [3, 1, KIT + DELTA, 0, 1];
     let src = (KIT + 6) as usize;
@@ -270,7 +280,11 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
     expected.feedback[WORD..WORD + 2].copy_from_slice(&[134, 9]);
     expected.counters[2] = 9;
     expected.counters[7] = 1;
-    check("late", &late, UNLIMITED, &expected);
+    // Late replay sees an early hit, but only the two newly routed
+    // pixels count. The real kit counter is independent of the mask.
+    expected.feedback[WORD + 8] = 2;
+    expected.feedback[WORD + 13] += 2;
+    check("late", &late, UNLIMITED, &expected, true);
 
     // A new frame can show just the second slot or no triangles at all.
     write(&routes, &[0, 1, 3, 2]);
@@ -281,10 +295,11 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
         let mut expected = initial.clone();
         if visible {
             expected.expect_early(&[128]);
-            check("continuation", &[hit(1, 0)], UNLIMITED, &expected);
+            check("continuation", &[hit(1, 0)], UNLIMITED, &expected, false);
         } else {
             expected.expect_early(&[]);
-            check("clear", &[], UNLIMITED, &expected);
+            expected.feedback[WORD + 12] = 1;
+            check("clear", &[], UNLIMITED, &expected, true);
         }
     }
 }
@@ -347,7 +362,7 @@ fn paint_probe() -> String {
     if (nanite_paint_slot != 0u) {
         let pixel = u32(in.clip.y) * nanite_owners[1] + u32(in.clip.x);
         let start = nanite_owners[arrayLength(&nanite_owners) - 1u];
-        atomicAdd(&nanite_feedback[start + 5u + pixel], 1u);
+        atomicAdd(&nanite_feedback[start + 7u + pixel], 1u);
     }
     let reference = pow(in.color, vec3f(2.2));
     if (any(vcol != reference) || any(result.rgb != reference)) { return vec2u(0u); }
@@ -570,7 +585,7 @@ fn compare_ownership(evaluate: bool, paint: bool) {
             ObjectKind::Model
         };
         let objects = [GpuObject::new(kind, [0.; 3], [1.; 3], 0, 0, 0); 4];
-        let feedback = storage(&[0; WORD + 12 + (W * H) as usize], Usage::COPY_SRC);
+        let feedback = storage(&[0; WORD + 14 + (W * H) as usize], Usage::COPY_SRC);
         let shading = Shading::new(
             d,
             &raster,
@@ -667,7 +682,7 @@ fn compare_ownership(evaluate: bool, paint: bool) {
                     (WORD as u64 + 6) * 4,
                     &staging,
                     2 * plane,
-                    4 * u64::from(6 + W * H),
+                    4 * u64::from(8 + W * H),
                 );
             }
             enc.copy_buffer_to_buffer(&view.pixels, 0, &staging, 0, u64::from(W * H * 8));
@@ -700,9 +715,10 @@ fn compare_ownership(evaluate: bool, paint: bool) {
                     [0; 5]
                 };
                 assert_eq!(actual[base + 1..base + 6], expected, "{mode} split={split}");
+                assert_eq!(&actual[base + 6..base + 8], &[u32::from(mode == "active"), 0]);
                 for i in 0..(W * H) as usize {
                     assert_eq!(
-                        actual[base + 6 + i],
+                        actual[base + 8 + i],
                         u32::from(mode == "active"),
                         "paint visits at pixel {i} in {mode} split={split}"
                     );

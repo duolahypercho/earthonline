@@ -105,6 +105,7 @@ impl super::ClusterDraw {
             "hybrid_passes": source.shading_active.then_some(n.hybrid_passes),
             "kit_paint_decodes": source.shading_active.then_some(n.kit_paint_decodes),
             "kit_paint_samples": source.shading_active.then(|| n.kit_paint_samples()).flatten(),
+            "cutout_visible_samples": (source.shading_active && n.cutout_measured != 0).then_some(n.cutout_samples),
             "tessellated_patches": self.adaptive_charts.then_some(n.tessellated_patches),
             "tessellated_triangles": self.adaptive_charts.then_some(n.tessellated_triangles),
             "visited": source.traversal.then_some(n.visited),
@@ -204,6 +205,7 @@ impl ClusterStats {
             runtime["hybrid_passes"] = Value::Null;
             runtime["kit_paint_decodes"] = Value::Null;
             runtime["kit_paint_samples"] = Value::Null;
+            runtime["cutout_visible_samples"] = Value::Null;
         } else {
             runtime["raster_path"] = json!(if self.nanite.hybrid_passes == 0 {
                 "hardware_only"
@@ -309,6 +311,28 @@ mod tests {
         s.submit_feedback(frame(10), true);
         assert!(s.nanite_runtime()["tessellated_patches"].is_null());
         assert!(s.nanite_runtime()["tessellated_triangles"].is_null());
+    }
+
+    #[test]
+    fn nanite_feedback_cutout_winners_require_current_diagnostics() {
+        let mut s = stats();
+        let mut counts = [0; super::super::traversal::FEEDBACK];
+        for (i, (marker, hits, shading, value)) in [
+            (0, 42, true, Value::Null),
+            (1, 0, true, json!(0)),
+            (1, 42, true, json!(42)),
+            (1, 42, false, Value::Null),
+        ].into_iter().enumerate() {
+            let n = i as u64 + 1;
+            let source = Source { shading_active: shading, ..frame(n) };
+            s.submit_feedback(source, false);
+            assert!(s.accept_feedback(n, i % 3, source));
+            counts[12..14].copy_from_slice(&[marker, hits]);
+            s.nanite.read(&counts);
+            assert_eq!(s.nanite_runtime()["cutout_visible_samples"], value);
+        }
+        s.submit_feedback(frame(5), true);
+        assert!(s.nanite_runtime()["cutout_visible_samples"].is_null());
     }
 
     #[test]

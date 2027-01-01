@@ -26,6 +26,7 @@ pub(in crate::cluster_draw) struct Shading {
     emit: wgpu::ComputePipeline,
     masks: Buffer,
     material_words: Buffer,
+    records: Buffer,
     info: [u32; 3],
     refs: [Buffer; 7],
 }
@@ -133,6 +134,7 @@ impl Shading {
             emit: make("emit_faces"),
             masks,
             material_words: raster.material_words.clone(),
+            records: raster.records.clone(),
             info: [(raster.first / 4) as u32, delta, count_word],
             refs: [
                 raster.commands.clone(),
@@ -189,6 +191,7 @@ impl Shading {
                         3 => &self.material_words,
                         11 => &self.ownership.data,
                         12 => vertices.unwrap_or(&self.material_words),
+                        13 => &self.records,
                         i => &self.refs[(i - 4) as usize],
                     };
                     wgpu::BindGroupEntry {
@@ -204,7 +207,7 @@ impl Shading {
             })
         };
         let check = group(&self.check, &[0, 2, 10]);
-        let mark = group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9]);
+        let mark = group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9, 13]);
         let start = group(&self.start, &[0, 2, 5, 6, 7, 9, 10, 11]);
         let emit = group(&self.emit, &[0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         Bindings {
