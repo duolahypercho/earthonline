@@ -363,6 +363,9 @@ fn lh_light_rays(@builtin(global_invocation_id) lh_item: vec3<u32>) {{
             ),
         );
         for name in ["", "finish"] { s.push_str(part(name)); }
+        if (cfg!(test) || crate::rt_scene::lumen_evidence::enabled()) && (self.name == PROBES.name || self.name == RECEIVERS.name) {
+            swap(&mut s, "        // lh:observe", part("observe"));
+        }
         // (`--probe-spatial-filter`) the hit's distance is in the ray's record
         if s.contains("var<private> lp_hit_t: f32;") && s.contains("let lp_r = ") {
             crate::rt_waves::swap(&mut s, "    lf_hit = lh.hit;\n", "    lf_hit = lh.hit;\n    lp_hit_t = select(select(0., bitcast<f32>(lp_r.rec.hit.y), lh.hit), lp_r.dir.w, lp_r.rec.hit.x == RT_REC_SCREEN);\n");
@@ -400,6 +403,26 @@ struct World {
     written: bool,
     cold: u64,
     warm: u64,
+    // Each ray set owns one readback. Their completion times may differ.
+    reads: [Option<CellReads>; 2],
+    since_reset: u32,
+}
+
+#[derive(Clone, Copy)]
+struct CellReads {
+    frame: u32,
+    hits: u32,
+    misses: u32,
+    writers: u32,
+    shared: u32,
+    retained: u32,
+}
+
+impl CellReads {
+    fn json(self) -> serde_json::Value {
+        serde_json::json!({"frame":self.frame,"hits":self.hits,"misses":self.misses,
+            "writers":self.writers,"shared":self.shared,"retained":self.retained})
+    }
 }
 
 impl World {
@@ -409,8 +432,22 @@ impl World {
             else if owner != self.owner { Some("static scene changed") }
             else { None };
         self.owner = owner;
+        self.since_reset = if self.reset.is_some() { 0 } else { self.since_reset.saturating_add(1) };
+        self.reads = [None; 2];
         self.written = false;
         self.reset
+    }
+
+    fn observe(&mut self, index: usize, frame: u32, words: [u32; 6]) {
+        let [hits, misses, stamp, writers, shared, retained] = words;
+        let Some(tag) = stamp.checked_sub(1) else { return };
+        // The shader keeps the low 24 bits. A late copy may cross a cut.
+        let age = frame.wrapping_sub(tag) & 0x00ff_ffff;
+        if age <= self.since_reset && age <= 4 && writers <= hits {
+            self.reads[index] = Some(CellReads {
+                frame: frame.wrapping_sub(age), hits, misses, writers, shared, retained,
+            });
+        }
     }
 
     fn submitted(&mut self) {
@@ -449,6 +486,10 @@ pub fn lumen_world_cache_status(gi: Option<&super::super::RtGi>, current_view: b
         "cold_frames":state.as_ref().map(|w| w.cold),
         "warm_frames":state.as_ref().map(|w| w.warm),
         "full_lighting":record.filter(|_| written).map(|(_,_,lit)|lit),
+        "cell_answers":state.as_ref().filter(|_| written).map(|w| serde_json::json!({
+            "probes":w.reads[0].map(CellReads::json), "listed":w.reads[1].map(CellReads::json),
+            "scope":"Recent GI frame for each set, with Lumen GPU evidence enabled. Writers consumed their own update. Shared reads took another ray's update in that frame. Retained reads used older light. Null means no recent sample."
+        })),
         "scope":"Uniform hit-cell dispatches over the pass lifetime. Warm means retained table. Recent full lighting counts are [hits, misses] for probes then listed receivers."
     })
 }
@@ -637,7 +678,7 @@ pub(crate) struct Targets {
     reset: wgpu::Buffer,
     /// Per parity of the outputs, of both layouts.
     bind: Vec<[wgpu::BindGroup; 2]>,
-    lit: Counts<2>,
+    lit: Counts<6>,
 }
 
 impl Targets {
@@ -647,7 +688,7 @@ impl Targets {
     /// Encode before the pass of `Kernels::dispatch`.
     pub(crate) fn reset(&self, enc: &mut wgpu::CommandEncoder) {
         enc.copy_buffer_to_buffer(&self.reset, 0, &self.groups, 0, 24);
-        enc.clear_buffer(&self.list, 0, Some(8));
+        enc.clear_buffer(&self.list, 0, Some(24));
     }
 }
 
@@ -709,7 +750,7 @@ impl Kernels {
     pub(crate) fn targets(&self, d: &wgpu::Device, rays: u64, own: &[Vec<wgpu::BindGroupEntry<'_>>]) -> Targets {
         use wgpu::BufferUsages as U;
         let slots = buffer(d, "Lumen hit slots", 4 * rays, U::STORAGE | U::COPY_SRC);
-        let list = buffer(d, "Lumen lit rays", 8 + 4 * rays, U::STORAGE | U::COPY_DST | U::COPY_SRC);
+        let list = buffer(d, "Lumen lit rays", 24 + 4 * rays, U::STORAGE | U::COPY_DST | U::COPY_SRC);
         let groups = buffer(d, "Lumen lit groups", 24, U::STORAGE | U::INDIRECT | U::COPY_DST);
         let reset = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Lumen lit groups reset"),
@@ -778,9 +819,14 @@ impl Kernels {
     /// The hits and misses of a recent frame that were lit in full, read back
     /// without waiting and logged now and then.
     pub(crate) fn observe(&self, enc: &mut wgpu::CommandEncoder, t: &Targets) -> Option<[u32; 2]> {
-        t.lit.read(enc, &t.list, |[hits, misses]| {
+        let words = t.lit.read(enc, &t.list, |[hits, misses, ..]| {
             eprintln!("{} hit cache: {hits} hits and {misses} misses lit in full, room for {} rays", self.name, t.rays);
-        })
+        })?;
+        if words[2] != 0 && (self.name == PROBES.name || self.name == RECEIVERS.name) {
+            let frame = self.cells.last.load(Ordering::Relaxed);
+            self.cells.world.lock().unwrap().observe(usize::from(self.name == RECEIVERS.name), frame, words);
+        }
+        Some([words[0], words[1]])
     }
 }
 
@@ -792,6 +838,10 @@ impl Targets {
 
 #[cfg(test)]
 impl Cells {
+    pub(crate) fn reads(&self) -> [Option<[u32; 4]>; 2] {
+        self.world.lock().unwrap().reads.map(|set| set.map(|s| [s.frame, s.writers, s.shared, s.retained]))
+    }
+
     /// The tags and the cells.
     pub(crate) fn table(&self) -> [&wgpu::Buffer; 2] { [&self.tags, &self.cells] }
 }
@@ -827,6 +877,22 @@ pub(crate) fn with_test_mode<R>(mode: TestMode, body: impl FnOnce() -> R) -> R {
     }
     let _restore = Restore(MODE.with(|s| s.replace(Some(mode))));
     body()
+}
+
+#[test]
+fn lumen_world_cache_reads_do_not_cross_cuts_or_scene_edits() {
+    let mut world = World::default();
+    world.begin(0, 1, Some(7));
+    let packet = [3, 4, 2, 1, 2, 0];
+    world.begin(1, 2, Some(7));
+    world.observe(0, 2, packet);
+    assert_eq!(world.reads[0].unwrap().frame, 1);
+    world.begin(2, 3, Some(8));
+    world.observe(0, 3, packet);
+    assert!(world.reads[0].is_none());
+    world.begin(3, 1, Some(8));
+    world.observe(1, 1, [3, 4, 4, 1, 2, 0]);
+    assert!(world.reads[1].is_none());
 }
 
 #[test]

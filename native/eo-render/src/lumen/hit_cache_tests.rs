@@ -415,18 +415,30 @@ fn lumen_world_cache_cold_warm_and_cut_gpu() {
         let total = |hits: [u32; 2]| hits[0] + hits[1];
         let run = |gi: &RtGi, frame| p.frame(gi, Surface::Axes, frame);
         let first = run(&cells, 1);
+        let reads = |gi: &RtGi| gi.hit_cells().unwrap().reads().into_iter().flatten().collect::<Vec<_>>();
         let cold = counts(&first);
+        let first_reads = reads(&cells);
+        assert!(first_reads.iter().any(|r| r[1] > 0));
+        assert!(first_reads.iter().all(|r| r[0] == 1 && r[3] == 0));
+        let mut prior = 0;
         let mut warm = 0;
         let mut full = 0;
         for frame in 2..=24 {
             let now = run(&cells, frame);
             if frame >= 17 {
+                for [tag, _, _, retained] in reads(&cells) {
+                    assert_eq!(tag, frame);
+                    prior += retained;
+                }
                 warm += total(counts(&now));
                 full += total(counts(&run(&reference, frame)));
             }
         }
         assert!(total(cold) > 0 && full > 0 && warm * 2 < full);
         let reset = run(&cells, 1);
+        assert!(prior > 0, "no ray consumed earlier light");
+        assert!(reads(&reference).is_empty(), "all-in-full has no cell reads");
+        assert!(reads(&cells).iter().all(|r| r[3] == 0));
         assert_eq!(cold, counts(&reset));
         assert!(first.atlas == reset.atlas);
         first.out.assert_same(&reset.out, (SIZE.0 / 2, SIZE.1 / 2), "cold after a cut");

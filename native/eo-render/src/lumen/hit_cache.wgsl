@@ -16,7 +16,11 @@ struct LhCell {
     asked: u32,
 }
 // The rays to light in full: hits from the front, misses from the back.
-struct LhList { hits: atomic<u32>, misses: atomic<u32>, items: array<u32> }
+struct LhList {
+    hits: atomic<u32>, misses: atomic<u32>,
+    stamp: atomic<u32>, writers: atomic<u32>, shared_reads: atomic<u32>, retained_reads: atomic<u32>,
+    items: array<u32>,
+}
 
 const LH_CELLS: u32 = 2097152u;
 const LH_BUCKET: u32 = 8u;
@@ -343,11 +347,29 @@ struct LhAnswer { light: vec3f, open: f32, hit: bool }
 fn lh_answer(at: u32) -> LhAnswer {
     let r = lp_rays[at].rec;
     let state = r.hit.x & 255u;
-    if (state == RT_REC_TRACED) { return LhAnswer(lh_cells[lh_slots[at] & LH_SLOT].light, 0., true); }
+    if (state == RT_REC_TRACED) {
+        let word = lh_slots[at];
+        let slot = word & LH_SLOT;
+        // lh:observe
+        return LhAnswer(lh_cells[slot].light, 0., true);
+    }
     if (state == LH_LIT) { return LhAnswer(bitcast<vec3f>(r.ids.xyz), bitcast<f32>(r.ids.w), (r.hit.x & 256u) != 0u); }
     if (state == RT_REC_SCREEN) { return LhAnswer(bitcast<vec3f>(r.ids.xyz), 0., true); }
     return LhAnswer(vec3f(0.), 0., false);
 }
+// hit:observe
+        // Count the answer at its consumer. The selected ray also reads the
+        // mean it just taught. Only a non-writer can reuse an earlier result.
+        let now = u32(rt.cam.w) & LH_FRAMES;
+        var earlier = 0u;
+        if ((word & LH_WRITES) != 0u) {
+            earlier = atomicAdd(&lh_list.writers, 1u);
+        } else if ((lh_cells[slot].state >> 8u) == now) {
+            earlier = atomicAdd(&lh_list.shared_reads, 1u);
+        } else {
+            earlier = atomicAdd(&lh_list.retained_reads, 1u);
+        }
+        if (earlier == 0u) { atomicStore(&lh_list.stamp, now + 1u); }
 // hit:regions
 // (`--hit-cache-regions`) The world in cubes of LR_SIZE metres, hashed. A rested
 // cell that is lit again adds how far its new sample is from its mean to its
