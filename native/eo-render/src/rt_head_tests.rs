@@ -6,7 +6,7 @@ use crate::look::{ShaderFeatures, with_shader_features};
 use crate::{GpuContext, GpuOptions, read_mapped, rt_scene};
 use wgpu::util::DeviceExt;
 
-const LANES: usize = 18;
+const LANES: usize = 22;
 const PROBE: &str = r#"
 var<private> fixture_lamps: array<RtLocalLight, 2>;
 @group(1) @binding(0) var<storage, read_write> result: array<vec4f>;
@@ -25,7 +25,14 @@ fn head_probe(@builtin(global_invocation_id) id: vec3u) {
     fixture_lamps[0] = RtLocalLight(pos, cd, vec3f(1.,0.,0.), reach, vec3f(0.,-1.,0.), 0., 0.5, kind, size, 0.);
     fixture_lamps[1] = RtLocalLight(pos, cd * 0.5, vec3f(0.,0.,1.), reach, vec3f(0.,-1.,0.), 0., 0.5, kind, size, 0.);
     let n = vec3f(0.,1.,0.);
-    if (i >= 12u) {
+    if (i >= 18u) {
+        // A spot at each of the primary DI near-field probe distances.
+        // No aperture lift or occluder changes the point source response.
+        let height = array(.1, .2, .25, .5)[i - 18u];
+        let origin = vec3f(0., height, z);
+        fixture_lamps[0] = RtLocalLight(origin, 2., vec3f(1.,0.,0.), 20., -n, 0., .25, 3u, 0., 0.);
+        fixture_lamps[1] = RtLocalLight(origin, 1., vec3f(0.,0.,1.), 20., -n, 0., .25, 3u, 0., 0.);
+    } else if (i >= 12u) {
         // Two colours through one measured 6.6 m² bay, then the same
         // intensity on a storey-limited tube at and below the cutoff.
         let origin = vec3f(select(0., 1.5, i == 14u), 2., z);
@@ -184,7 +191,8 @@ fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
         let narrow = if source || dynamic { 0. } else { 1. };
         let near_spot = if source { 0. } else { 1. };
         let visibility = [1., above, blocked, 1., narrow, above, blocked, blocked, 0., near_spot, above, 0.];
-        assert_eq!(got.len(), visibility.len() + 6);
+        let near_heights = [0.1_f64, 0.2, 0.25, 0.5];
+        assert_eq!(got.len(), visibility.len() + 6 + near_heights.len());
         for (i, sample) in got[..visibility.len()].iter().enumerate() {
             let x: f32 = if (3..=5).contains(&i) { 2. } else { 0. };
             let d2 = 6.28f32.powi(2) + x*x;
@@ -193,7 +201,7 @@ fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
                 assert!((actual - target).abs() < 0.0005, "source={source} dynamic={dynamic} gi={gi} lane={i}: {sample:?} expected {target}");
             }
         }
-        for (i, sample) in got.iter().enumerate().skip(visibility.len()) {
+        for (i, sample) in got[..18].iter().enumerate().skip(visibility.len()) {
             let d = if i == 14 { 2.5f64 } else { 2. };
             let ca = if i == 14 { 0.6f64 } else { 1. };
             let supported = i != 13 && i != 17 && (source || i < 16);
@@ -210,6 +218,17 @@ fn lifted_lamp_gpu_rejects_a_shutter_but_keeps_light_under_its_vault() {
             for (actual, expected) in sample.iter().zip([red, 0., red * 0.5, if supported { 2. } else { 0. }]) {
                 assert!((f64::from(*actual) - expected).abs() < 0.0005,
                     "bay source={source} dynamic={dynamic} gi={gi} lane={i}: {sample:?} expected {expected}");
+            }
+        }
+        for (sample, d) in got[18..].iter().zip(near_heights) {
+            // The legacy route clamps the distance before normalizing.
+            let d2 = d * d;
+            let area = d2.max(if source { 0.04 } else { 0.08 });
+            let distance = if source { d } else { area.sqrt() };
+            let red = 2. * (d / distance) * eo_sky::cine_lamps::pool_window(distance, 20.) / area;
+            for (actual, expected) in sample.iter().zip([red, 0., red * 0.5, 2.]) {
+                assert!((f64::from(*actual) - expected).abs() < 0.0005,
+                    "near source={source} dynamic={dynamic} gi={gi} d={d}: {sample:?} expected {expected}");
             }
         }
         eprintln!("source={source} dynamic={dynamic} gi={gi} red={:?}", got.map(|v| v[0]));

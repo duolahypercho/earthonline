@@ -2451,10 +2451,13 @@ fn rt_eval_local_lights(p: vec3f, n: vec3f, hit: RtHit, v: vec3f, spec: ptr<func
 // sf:end
             continue;
         }
-        let d2c = max(d2, 0.08);
 // sf:SOURCE_LIGHTING+
+        // The same 20 cm finite source as the primary receiver. Keep
+        // the real distance for direction, visibility and range taper.
+        let d2c = max(d2, 0.04);
         let dist = sqrt(max(d2, 1e-8));
 // sf:SOURCE_LIGHTING-
+        let d2c = max(d2, 0.08);
         let dist = sqrt(d2c);
 // sf:end
         let l = dv / dist;
