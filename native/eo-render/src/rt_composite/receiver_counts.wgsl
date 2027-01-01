@@ -9,6 +9,10 @@ struct RcCounters {
     invalid_sum: atomic<u32>,
     // Low/high words of the four class luminance sums, in units of 2^-24.
     light: array<atomic<u32>, 8>,
+    // Count and up to 32 normalized pairs. One full-resolution invocation
+    // owns each slot. The DI ray origin uses the even pixel in that cell.
+    probes: array<u32, 65>,
+    samples: array<atomic<u32>, 352>,
 }
 @group(0) @binding(21) var<storage, read_write> rc_counts: RcCounters;
 var<private> rc_positive_tap: bool;
@@ -42,7 +46,8 @@ fn rc_add_light(index: u32, rgb: vec3f) {
     }
 }
 
-fn rc_count_di(p: vec2i, alpha: f32, response: vec3f, accepted: bool, contribution: vec3f) {
+fn rc_count_di(p: vec2i, alpha: f32, response: vec3f, accepted: bool, contribution: vec3f,
+               irradiance: vec3f, gain: vec3f) {
     var key = vec4f(0.);
     if (rc_counts.mode == 2u) { key = textureLoad(rc_gb_k, p, 0); }
     let index = rc_primary_class(alpha, key);
@@ -54,6 +59,21 @@ fn rc_count_di(p: vec2i, alpha: f32, response: vec3f, accepted: bool, contributi
         } else {
             bucket = select(3u, 4u, any(contribution > vec3f(0.)));
             if (rc_nearest_di) { atomicAdd(&rc_counts.rows[base + 9u], 1u); }
+        }
+    }
+    if ((p.x & 1) == 0 && (p.y & 1) == 0) {
+        for (var i = 0u; i < rc_counts.probes[0]; i++) {
+            let uv = bitcast<vec2f>(vec2u(rc_counts.probes[2u*i+1u], rc_counts.probes[2u*i+2u]));
+            let hp = min(vec2i(floor(uv * rc_view.size.zw + vec2f(0.5))) / 2, max(vec2i(rc_view.size.zw) / 2 - vec2i(1), vec2i(0)));
+            if (any(2 * hp != p)) { continue; }
+            let off = 11u * i;
+            atomicStore(&rc_counts.samples[off], 1u + index * 10u + bucket);
+            atomicStore(&rc_counts.samples[off+1u], u32(p.y) * u32(rc_view.size.z) + u32(p.x));
+            for (var j = 0u; j < 3u; j++) {
+                atomicStore(&rc_counts.samples[off+2u+j], bitcast<u32>(contribution[j]));
+                atomicStore(&rc_counts.samples[off+5u+j], bitcast<u32>(irradiance[j]));
+                atomicStore(&rc_counts.samples[off+8u+j], bitcast<u32>(gain[j]));
+            }
         }
     }
     if (bucket == 4u) { rc_add_light(index, contribution); }

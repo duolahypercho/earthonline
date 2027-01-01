@@ -9,6 +9,7 @@ use std::{mem::size_of, sync::{Mutex, OnceLock}};
 use wgpu::{Buffer, BufferUsages as U};
 
 pub(crate) mod motion;
+pub(super) mod source;
 
 const MAX_FRAMES: usize = 96;
 const LAST: usize = 8;
@@ -130,7 +131,8 @@ impl Recorder {
     }
 
     // Called on the very encoder that dispatched the four DI pipelines.
-    pub(super) fn record(&mut self, enc: &mut wgpu::CommandEncoder, rt: &RtScene,
+    pub(super) fn record(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder, rt: &RtScene,
+                         frame_bg: &wgpu::BindGroup, pipe: Option<&wgpu::ComputePipeline>,
                          uniform: &Buffer, targets: &Targets, parity: usize, u: RestirUniform,
                          mode: Mode, order: Option<&Buffer>) {
         if self.error.is_some() { return; }
@@ -199,6 +201,16 @@ impl Recorder {
                 }
             }
         }
+        if i + 1 == self.frames {
+            let Some(pipe) = pipe else {
+                self.error = Some("DI source probe missing from fixed capture");
+                return;
+            };
+            let offset = self.frames * step +
+                (self.frames - tap_first(self.frames)) * tap_bytes(mode) * self.uv.len();
+            source::encode(device, enc, pipe, rt.di_bind_group(), frame_bg, &targets._rad_raw,
+                &targets.rad_out, &source::pixels(&self.uv, u.size), dst, offset as u64);
+        }
         self.next += 1;
     }
 }
@@ -228,12 +240,12 @@ impl<'a> Shot<'a> {
         let counts = renderer.rt_composite.as_ref().and_then(|c| c.receiver_counts.as_ref());
         let dst = locked.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shot-di-inputs"),
-            size: bytes as u64 + counts.map_or(0, |_| receiver_counts::BYTES),
+            size: (bytes + source::bytes(uv.len())) as u64 + counts.map_or(0, |_| receiver_counts::BYTES),
             usage: U::COPY_DST | U::MAP_READ,
             mapped_at_creation: false,
         });
         if let Some(c) = counts {
-            c.arm(before + frames as u64, &dst);
+            c.arm(before + frames as u64, &dst, &uv);
         }
         let seed = locked.frame_idx;
         locked.pass.recorder = Some(Box::new(Recorder {
@@ -265,8 +277,10 @@ impl<'a> Shot<'a> {
         let used = (final_count as usize).min(LIMIT) * ROW;
         let rows = bytemuck::pod_collect_to_vec::<_, GpuLight>(&data[base + TABLE..base + TABLE + used]);
         let final_list = source_census(&rows, final_count, r.interior, None)?;
+        let xy = source::pixels(&r.uv, r.size);
+        let source_data = data.split_off(data.len() - source::bytes(xy.len()));
+        let source_report = source::report(&source_data, last, &xy, &rows, r.mode.history)?;
         let summary = compact_views(&mut data, saved, r.seed, r.size, r.uv.len(), ordered, &r.views, r.mode)?;
-        let xy: Vec<_> = r.uv.iter().map(|u| half_pixel(*u, r.size)).collect();
         let mut meta = json!({
             "schema":"restir-shot-v1", "frames":saved, "scene_frame":last,
             "first_seed":r.seed, "size":r.size, "merged":merged,
@@ -277,6 +291,7 @@ impl<'a> Shot<'a> {
             "records":"LE RestirUniform[192 bytes], RtWaterParams.lights[16 bytes], raw_count u32, min(raw_count,1024) GpuLight[64 bytes]. Trailing sampled frames then UV order: initial + temporal DiReservoir[32 bytes each].",
             "scope":"Encoded inputs and temporal outputs. No stable emitter ID, spatial winner or visibility result."
         });
+        meta["source_probes"] = source_report;
         meta["final_list"] = final_list;
         meta["ordered_proposals"] = json!(ordered);
         meta["split_direct"] = json!(locked.pass.split_direct);

@@ -3,6 +3,7 @@
 use super::{Mode, source};
 use crate::look::{ShaderFeatures, with_shader_features};
 use crate::restir_di::*;
+use crate::restir_di::evidence::source as observed;
 use crate::rt_scene::exact_tests::{Mesh, tlas};
 use crate::sky::GpuLight;
 use wgpu::{BindingResource::TextureView as T, BufferUsages as B, util::DeviceExt};
@@ -61,7 +62,7 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
     let dynamic = init(bytemuck::cast_slice(&record), B::STORAGE);
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("lamp history support"),
-        source: wgpu::ShaderSource::Wgsl(fixture().into()),
+        source: wgpu::ShaderSource::Wgsl((fixture() + observed::shader()).into()),
     });
     let passes = [
         "restir_order",
@@ -70,6 +71,7 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
         "restir_history_carry",
         "restir_history_blend",
         "restir_history_resolve",
+        "di_source_probe",
     ]
     .map(|name| {
         d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -124,7 +126,10 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
         ("secondary replaced", &changed[..], [0.; 2], 1, [1.; 2]),
         ("secondary removed", &overlaps[..1], [0.; 2], 0, [1.; 2]),
     ]);
-    let output = buf(rows.len() as u64 * ROW * 3, B::COPY_DST | B::MAP_READ);
+    let taps = [[0, 0], [1, 0]];
+    let source_start = rows.len() as u64 * ROW * 3;
+    let step = observed::bytes(taps.len()) as u64;
+    let output = buf(source_start + rows.len() as u64 * step, B::COPY_DST | B::MAP_READ);
     let order = buf(ORDER_BUFFER_BYTES, B::STORAGE);
     let picks = buf(WH.0 as u64 * std::mem::size_of::<DiReservoir>() as u64, B::STORAGE);
     let surf = ["current", "previous"].map(|name| make_tex(d, name, WH, SURF_FORMAT));
@@ -159,7 +164,7 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
                 })
             };
             let mut trace = vec![];
-            if stage <= 2 {
+            if stage <= 2 || stage == 6 {
                 trace.push(be(16, lights.as_entire_binding()));
                 if stage != 0 {
                     trace.push(be(1, scenes[scene].as_binding()));
@@ -169,6 +174,11 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
             let mut frame = vec![be(0, u.as_entire_binding())];
             if stage <= 3 {
                 frame.push(be(5, order.as_entire_binding()));
+            }
+            if stage == 6 {
+                observed::encode(d, &mut enc, pipe, &bind(0, &trace), &bind(1, &frame), &raw, &filtered,
+                    &taps, &output, source_start + i as u64 * step);
+                return;
             }
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipe);
@@ -196,6 +206,7 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
         );
         run(4, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(8, T(&carried)), be(9, T(&kept[cur]))]);
         run(5, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered)), be(8, T(&kept[cur]))]);
+        run(6, &[]);
         for (k, image) in [&raw, &kept[cur], &filtered].into_iter().enumerate() {
             enc.copy_texture_to_buffer(
                 image.texture().as_image_copy(),
@@ -213,13 +224,37 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
     }
     ctx.queue.submit([enc.finish()]);
     let data = crate::read_mapped(&ctx, &output).unwrap();
-    for (i, &(name, _, z, scene, expected)) in rows.iter().enumerate() {
+    for (i, &(name, list, z, scene, expected)) in rows.iter().enumerate() {
+        let at = source_start as usize + i * step as usize;
+        let audit = observed::report(&data[at..at+step as usize], i as u64, &taps, list, true).unwrap();
         for x in 0..WH.0 as usize {
             let [free, history, resolved] = [0, 1, 2].map(|stage| {
                 let start = (3 * i + stage) * ROW as usize + x * 8;
                 bytemuck::pod_read_unaligned::<[u16; 4]>(&data[start..start + 8]).map(crate::scene_light::f16_to_f32)
             });
             let age = expected[x % 2];
+            if x < taps.len() {
+                let tap = &audit["samples"][x];
+                assert_eq!(tap["prefilter_rgba"], serde_json::json!(free), "{name} raw");
+                assert_eq!(tap["filtered_rgba"], serde_json::json!(resolved), "{name} applied");
+                let sources = tap["sources"].as_array().unwrap();
+                assert_eq!(sources.is_empty(), age == 0., "{name} support");
+                let blocked = scene != 0 && z[x] == 0.;
+                for lamp in sources {
+                    assert_eq!(lamp["centre_visible"], !blocked, "{name} centre ray");
+                }
+                if sources.len() == 1 {
+                    let slot = sources[0]["raw_slot"].as_u64().unwrap() as usize;
+                    let reference = f64::from(list[slot].intensity) * (1. - (4f64 / 6.).powi(4)).powi(2) / 16.;
+                    for c in 0..3 {
+                        let before = f64::from(list[slot].color[c]) * reference;
+                        let after = if blocked { 0. } else { before };
+                        assert!((tap["unshadowed_rgb"][c].as_f64().unwrap() - before).abs() < 1e-4, "{name} incident");
+                        assert!((tap["centre_visible_rgb"][c].as_f64().unwrap() - after).abs() < 1e-4, "{name} visible");
+                        assert!((f64::from(resolved[c]) - after).abs() <= 0.0011 * after, "{name} split output");
+                    }
+                }
+            }
             assert_eq!(history[2], age, "{name} x={x} history={history:?}");
             if age == 0. {
                 assert_eq!(free, [0.; 4], "{name} x={x}");

@@ -419,6 +419,7 @@ pub struct RestirDi {
     encoded_mode: penumbra::Mode,
     shadow_history_input: bool,
     recorder: Option<Box<evidence::Recorder>>,
+    source_probe: Option<wgpu::ComputePipeline>,
     uniform_buf: wgpu::Buffer,
     sky: Option<wgpu::Buffer>,
     bgl_frame: wgpu::BindGroupLayout,
@@ -551,7 +552,10 @@ impl RestirDi {
             &[e(3, tex), e(6, tex), e(7, store(Self::FORMAT))],
         );
 
-        let src = sky_window(identity_source(final_visibility, ordered, split_direct, validate, ""), sky.is_some());
+        let mut src = sky_window(identity_source(final_visibility, ordered, split_direct, validate, ""), sky.is_some());
+        if evidence::enabled() {
+            src.push_str(evidence::source::shader());
+        }
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("restir_di.wgsl"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -583,6 +587,10 @@ impl RestirDi {
             }),
             pipe: make_pipe("restir_order", &bgl_initial),
         });
+        let source_probe = evidence::enabled().then(|| {
+            let layout = bgl("shot-di-source-probe", &[e(3, tex), e(6, tex), e(10, sbuf_rw)]);
+            make_pipe("di_source_probe", &layout)
+        });
         let pipe_initial = make_pipe("restir_initial", &bgl_initial);
         let pipe_temporal = make_pipe("restir_temporal", &bgl_temporal);
         let pipe_spatial = make_pipe("restir_spatial", &bgl_spatial);
@@ -613,6 +621,7 @@ impl RestirDi {
             encoded_mode: penumbra::Mode::default(),
             shadow_history_input: false,
             recorder: None,
+            source_probe,
             uniform_buf,
             sky: sky.cloned(),
             bgl_frame,
@@ -881,7 +890,7 @@ impl RestirDi {
         self.encoded_mode = mode;
         self.shadow_history_input = history_valid;
         if let Some(r) = &mut self.recorder {
-            r.record(encoder, rt, &self.uniform_buf, &self.targets, p, uni, mode,
+            r.record(device, encoder, rt, frame_bg, self.source_probe.as_ref(), &self.uniform_buf, &self.targets, p, uni, mode,
                      self.light_identity.as_ref().and_then(LightIdentity::ordered_indices));
         }
         self.parity = 1 - self.parity;

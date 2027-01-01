@@ -8,7 +8,9 @@ use wgpu::{Buffer, BufferUsages as U};
 pub(super) const BINDING: u32 = 21;
 const SUMS: usize = 4 + 4 * 10 + 2;
 const SCALE: f64 = (1u32 << 24) as f64;
-pub(crate) const BYTES: u64 = (SUMS + 4 * 2) as u64 * 4;
+const INPUT: usize = SUMS + 4 * 2;
+const SAMPLES: usize = INPUT + 65;
+pub(crate) const BYTES: u64 = (SAMPLES + 32 * 11) as u64 * 4;
 
 // K carries traced direct sun. These secondary receivers shade the sun
 // forward, leaving K zero. The only shading read clamps K.a to [0,1] and
@@ -37,7 +39,7 @@ pub(super) fn instrument(source: String) -> String {
 
 pub(crate) struct Counts {
     pub(super) buffer: Buffer,
-    target: Mutex<Option<(u64, Buffer)>>,
+    target: Mutex<Option<(u64, Buffer, Vec<u32>)>>,
 }
 
 impl Counts {
@@ -61,8 +63,11 @@ impl Counts {
         })
     }
 
-    pub(crate) fn arm(&self, frame: u64, dst: &Buffer) {
-        *self.target.lock().unwrap() = Some((frame, dst.clone()));
+    pub(crate) fn arm(&self, frame: u64, dst: &Buffer, uv: &[[f32; 2]]) {
+        assert!(uv.len() <= 32);
+        let mut coords = vec![uv.len() as u32];
+        coords.extend(uv.iter().flatten().map(|v| v.to_bits()));
+        *self.target.lock().unwrap() = Some((frame, dst.clone(), coords));
     }
 
     pub(crate) fn cancel(&self) {
@@ -80,13 +85,44 @@ impl Counts {
         let mode = if tagged { 2u32 } else { 1 };
         let header = [mode, frame as u32, (frame >> 32) as u32];
         queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&header));
-        target.take().map(|(_, dst)| dst)
+        let (_, dst, coords) = target.take()?;
+        queue.write_buffer(&self.buffer, INPUT as u64 * 4, bytemuck::cast_slice(&coords));
+        Some(dst)
     }
 
     pub(super) fn finish(&self, enc: &mut wgpu::CommandEncoder, dst: &Buffer) {
         enc.copy_buffer_to_buffer(&self.buffer, 0, dst, dst.size() - BYTES, BYTES);
         enc.clear_buffer(&self.buffer, 0, None);
     }
+}
+
+fn probe_values(words: &[u32], size: [u32; 2]) -> Result<Vec<Value>> {
+    let count = words[INPUT] as usize;
+    ensure!(count <= 32, "DI composite probe count");
+    let mut probes = Vec::with_capacity(count);
+    for i in 0..count {
+        let xy = [0, 1].map(|j| {
+            let uv = f32::from_bits(words[INPUT + 1 + 2*i + j]);
+            2 * (((uv * size[j] as f32).round() as u32 / 2).min((size[j] / 2).saturating_sub(1)))
+        });
+        let row = &words[SAMPLES + 11*i..][..11];
+        if row[0] == 0 {
+            probes.push(json!({"full_xy":xy, "state":"no_composite_sample"}));
+            continue;
+        }
+        let class = (row[0] - 1) as usize / 10;
+        let bucket = (row[0] - 1) as usize % 10;
+        ensure!(class < 4 && bucket <= 4 && row[1] == xy[1] * size[0] + xy[0], "DI composite tap mismatch");
+        let signal = |at: usize| [0,1,2].map(|j| f32::from_bits(row[at + j]));
+        let (rgb, incoming, gain) = (signal(2), signal(5), signal(8));
+        ensure!(rgb.iter().chain(&incoming).chain(&gain).all(|v| v.is_finite()), "nonfinite DI composite sample");
+        let state = ["zero_response", "rejected", "rejected_with_positive_tap", "accepted_dark", "accepted_lit"][bucket];
+        let owner = ["opaque","props","vehicles","people"][class];
+        probes.push(json!({"full_xy":xy, "state":state,
+            "class":owner,
+            "contribution_rgb":rgb, "upsampled_rgb":incoming, "response_gain":gain}));
+    }
+    Ok(probes)
 }
 
 pub(crate) fn report(
@@ -196,6 +232,7 @@ pub(crate) fn report(
         "state":"measured", "scene_frame":frame, "size":size, "eligible_lights":eligible,
         "vehicle_slots":routes["vehicle_slots"], "tagged":tagged, "classes":classes,
         "glass_excluded":words[3], "no_primary":words[44],
+        "samples":probe_values(&words, size)?,
         "frame_mean_y_cd_m2":total * cd_per_unit / pixels as f64,
         "cd_per_unit":cd_per_unit, "linear_y_step":1. / SCALE,
         "scope":"Final DI diffuse addend before blending and display. Frame mean uses all pixels at the scene PFM scale, including the night lamp multiplier. Nearest is a subset of accepted pixels. Glass is excluded. Does not establish per-light visibility, motion, hair, fog or reflection energy."
@@ -205,6 +242,28 @@ pub(crate) fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receiver_counts_match_the_source_cell_and_reject_a_stale_addend() {
+        let mut words = [0u32; BYTES as usize / 4];
+        words[INPUT..INPUT + 5].copy_from_slice(&[2, 0.25f32.to_bits(), 0.75f32.to_bits(), 0, 0]);
+        words[SAMPLES..SAMPLES + 2].copy_from_slice(&[25, 810 * 1920 + 480]);
+        for (i, value) in [1f32, 1., 3., 4., 2., 3., 0.25, 0.5, 1.].iter().enumerate() {
+            words[SAMPLES + i + 2] = value.to_bits();
+        }
+        let read = |data: &[u32]| probe_values(data, [1920,1080]);
+        let samples = read(&words).unwrap();
+        assert_eq!(samples[0]["full_xy"], json!([480,810]));
+        assert_eq!(samples[0]["class"], "vehicles");
+        assert_eq!(samples[0]["state"], "accepted_lit");
+        assert_eq!(samples[0]["contribution_rgb"], json!([1.,1.,3.]));
+        assert_eq!(samples[1]["state"], "no_composite_sample");
+        for (i, bad) in [(INPUT,33), (SAMPLES,9), (SAMPLES+1,0), (SAMPLES+3,f32::NAN.to_bits())] {
+            let mut stale = words;
+            stale[i] = bad;
+            assert!(read(&stale).is_err());
+        }
+    }
 
     #[test]
     fn receiver_counts_keep_unknowns_and_empty_support_distinct() {
@@ -359,6 +418,8 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     // di:proof atomicStore(&rc_counts.light[1], 0xffffffffu);
     // di:proof rc_add_light(0u, vec3f(512.));
     // di:proof results[9].w = f32(atomicLoad(&rc_counts.invalid_sum));
+    // di:proof results[11] = vec4f(f32(atomicLoad(&rc_counts.samples[0])), f32(atomicLoad(&rc_counts.samples[1])), bitcast<f32>(atomicLoad(&rc_counts.samples[4])), bitcast<f32>(atomicLoad(&rc_counts.samples[7])));
+    // di:proof results[13] = vec4f(bitcast<f32>(atomicLoad(&rc_counts.samples[10])), f32(atomicLoad(&rc_counts.samples[11])), f32(atomicLoad(&rc_counts.samples[12])), f32(atomicLoad(&rc_counts.samples[22])));
 }}
 "#,
             props = pack(true),
@@ -374,6 +435,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
             .replace("textureLoad(rc_gb_b, ", "response(");
         let mut words = [0u32; BYTES as usize / 4];
         words[0] = 2;
+        words[INPUT..INPUT + 7].copy_from_slice(&[3, 0.2f32.to_bits(), 0, 0.6f32.to_bits(), 0, 0.4f32.to_bits(), 0]);
         crate::metal_energy_tests::read_grid_with_input(
             kernel,
             10,
@@ -414,5 +476,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         }
         assert!((marked[4][4] - (2.*y - 1.)).abs() < 0.0001);
         assert_eq!(&marked[4][5..], &[3., 0., 1.], "carry and overflow flag");
+        assert_eq!(&marked[5][4..], &[25., 2., 1.5, 3.], "vehicle addend and upsampled blue");
+        assert_eq!(&marked[6][4..], &[0.5, 23., 6., 0.], "vehicle response, rejected tap and excluded glass");
     }
 }

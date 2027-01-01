@@ -1208,7 +1208,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
     }
     if (sample_di) {
         let rdi_s = rc_upsample_restir(p, vd, n_up);
-        // di:proof if (rc_counts.mode != 0u && rdi_s.w <= 0.) { rc_count_di(p, gn.a, textureLoad(rc_gb_b, p, 0).rgb, false, vec3f(0.)); }
+        // di:proof if (rc_counts.mode != 0u && rdi_s.w <= 0.) { rc_count_di(p, gn.a, textureLoad(rc_gb_b, p, 0).rgb, false, vec3f(0.), vec3f(0.), vec3f(0.)); }
         if (rdi_s.w > 0.0) {
             let gb_rdi = textureLoad(rc_gb_b, p, 0);
             // `gb_rdi.rgb` carries `albedo / PI * diffuse_share * s.ao * rg_keep`
@@ -1217,7 +1217,7 @@ fn rc_fs(@builtin(position) frag: vec4<f32>) -> RcOut {
             let ao_rdi = rc_multi_bounce(mix(gb_rdi.a, 1.0, 0.35));
             let direct_rgb = max(rdi_s.v.rgb, vec3<f32>(0.0)) * gb_rdi_rgb * ao_rdi * rc_view.restir.y;
             add = add + direct_rgb;
-            // di:proof if (rc_counts.mode != 0u) { rc_count_di(p, gn.a, gb_rdi_rgb, true, direct_rgb); }
+            // di:proof if (rc_counts.mode != 0u) { rc_count_di(p, gn.a, gb_rdi_rgb, true, direct_rgb, max(rdi_s.v.rgb, vec3f(0.)), gb_rdi_rgb * ao_rdi * rc_view.restir.y); }
             any_term = true;
         }
     }
