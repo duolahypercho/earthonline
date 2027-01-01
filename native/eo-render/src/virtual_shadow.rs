@@ -88,8 +88,33 @@ fn source() -> String {
 struct Ticket {
     frame: u64,
     origin: residency::Origin,
+    eye: [f32; 3],
+    axes: [[f32; 3]; 2],
     // Only a completed submission can confirm a cached depth write.
     written: [u64; SLOTS],
+}
+
+impl Ticket {
+    /// A delayed count is a hint about a receiver, never a cached depth.
+    /// A basis change can move the entire grid many cells far from the
+    /// world origin. Translate votes by the nearest whole-cell shift at
+    /// the old eye. Using the current eye would erase real camera travel.
+    /// Unknown offsets from that anchor can only affect page priority.
+    /// The cache still rebuilds depth for the current sun and casters.
+    fn vote_origin(self, frame: Frame) -> residency::Origin {
+        let mut origin = self.origin;
+        if self.axes != frame.axes {
+            for axis in 0..2 {
+                let delta = (0..3).map(|i| {
+                    (f64::from(frame.axes[axis][i]) - f64::from(self.axes[axis][i])) * f64::from(self.eye[i])
+                }).sum::<f64>();
+                for (cell, &span) in origin.iter_mut().zip(frame.spans()) {
+                    cell[axis] += (delta / f64::from(span)).round() as i32;
+                }
+            }
+        }
+        origin
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -649,7 +674,7 @@ impl Renderer {
         // Votes expire when readback stalls.
         let hints = st.hints();
         let (origin, mut counts) = hints
-            .map(|r| (r.ticket.origin, r.votes))
+            .map(|r| (r.ticket.vote_origin(frame), r.votes))
             .unwrap_or((frame.origin(), [0; ALL_CELLS]));
         // Filter only this submission. Keep voting through a fully blocked
         // frame so leaving the swept crop does not require another warmup.
@@ -683,6 +708,8 @@ impl Renderer {
         let mut ticket = Ticket {
             frame: serial,
             origin: frame.origin(),
+            eye: frame.eye,
+            axes: frame.axes,
             written: [0; SLOTS],
         };
         let mut views = [[0f32; 64]; SLOTS];
@@ -1065,6 +1092,8 @@ mod tests {
         Ticket {
             frame,
             origin: view.origin(),
+            eye: view.eye,
+            axes: view.axes,
             written: [0; SLOTS],
         }
     }
@@ -1159,7 +1188,7 @@ mod tests {
         assert!(state.table_status(21, 7).is_none());
         state.receive(old, &votes(10, 1 << slot));
         let receipt = state.hints().unwrap();
-        let plan = state.cache.plan(next, 8, 512, receipt.ticket.origin, &receipt.votes);
+        let plan = state.cache.plan(next, 8, 512, receipt.ticket.vote_origin(next), &receipt.votes);
         assert_eq!(plan.pages[0].slot, slot);
         state.generation[slot] = b;
         let mut table = EncodedTable::new(b, 8, &plan);
@@ -1182,7 +1211,7 @@ mod tests {
         // its generation, then an actual clean receipt confirms it.
         let c = state.begin_frame(Some(next));
         let receipt = state.hints().unwrap();
-        let redraw = state.cache.plan(next, 8, 512, receipt.ticket.origin, &receipt.votes);
+        let redraw = state.cache.plan(next, 8, 512, receipt.ticket.vote_origin(next), &receipt.votes);
         assert_eq!(redraw.pages[0].slot, slot);
         let mut sent = ticket(c, next);
         sent.written[slot] = state.generation[slot];
@@ -1196,7 +1225,7 @@ mod tests {
         state.receive(sent, &words);
         assert_eq!(state.confirmed[slot], b);
         let receipt = state.hints().unwrap();
-        let warm = state.cache.plan(next, 8, 512, receipt.ticket.origin, &receipt.votes);
+        let warm = state.cache.plan(next, 8, 512, receipt.ticket.vote_origin(next), &receipt.votes);
         assert_eq!(warm.pages[0].slot, slot);
         assert!(!warm.pages[0].redraw);
         let mut encoded = EncodedTable::new(d, 8, &warm);
@@ -1257,7 +1286,7 @@ mod tests {
                     pending = ticket(state.frame, frame);
                 }
                 let receipt = state.hints().unwrap();
-                let plan = state.cache.plan(frame, 1, 768, receipt.ticket.origin, &receipt.votes);
+                let plan = state.cache.plan(frame, 1, 768, receipt.ticket.vote_origin(frame), &receipt.votes);
                 assert_eq!((plan.requests, plan.pages.len(), plan.covered), (9, SLOTS, 80));
                 let mut slots = 0u32;
                 for cell in 0..ALL_CELLS {
@@ -1294,7 +1323,7 @@ mod tests {
             state.receive(fresh, &words);
             state.cache.keep = keep;
             let receipt = state.hints().unwrap();
-            let plan = state.cache.plan(cut, 1, 768, receipt.ticket.origin, &receipt.votes);
+            let plan = state.cache.plan(cut, 1, 768, receipt.ticket.vote_origin(cut), &receipt.votes);
             redraws.push(plan.pages.iter().filter(|p| p.redraw).count());
             // The kept path can still redraw after the separate caster check.
             assert_eq!(redraws, [8, 0, if keep { 0 } else { 8 }, 8, 8]);
@@ -1428,6 +1457,31 @@ mod tests {
     }
 
     #[test]
+    fn vsm_feedback_keeps_distant_receivers_in_the_new_sun_grid_without_reusing_depth() {
+        for clip in [false, true] {
+            let old = Frame { eye: [2400., 24., -1860.], clip, ..view() };
+            let (s, c) = 0.05f32.sin_cos();
+            let turned = Frame { axes: [[c, 0., s], [0., 1., 0.]], ..old };
+            let mut cache = Cache::default();
+            cache.keep = true;
+            let mut words = votes(11, 0);
+            for i in 1..old.spans().len() { words[64 * i + 36] = 11; }
+            let ticket = ticket(1, old);
+            let full = cache.plan(old, 1, 768, ticket.vote_origin(old), &words);
+            assert_eq!(full.pages.len(), old.spans().len());
+            let cold = Cache::default().plan(turned, 1, 768, ticket.origin, &words);
+            assert!(cold.covered < full.covered, "untranslated votes fell outside the light grid");
+            let now = cache.plan(turned, 1, 768, ticket.vote_origin(turned), &words);
+            assert_eq!(now.covered, full.covered);
+            assert_eq!(now.invalidated as usize, full.pages.len());
+            assert!(now.pages.iter().all(|p| p.redraw && p.cell % 64 == 36));
+            let moved = Frame { eye: [old.eye[0], old.eye[1] + old.spans()[0], old.eye[2]], ..turned };
+            let moving = cache.plan(moved, 1, 768, ticket.vote_origin(moved), &words);
+            assert!(moving.pages.iter().any(|p| p.cell == 28), "camera motion must move the vote");
+        }
+    }
+
+    #[test]
     fn vsm_feedback_camera_cut_accepts_the_first_new_vote() {
         let mut state = State::default();
         let old_view = view();
@@ -1462,7 +1516,7 @@ mod tests {
         let receipt = state.hints().unwrap();
         assert_eq!(receipt.ticket.frame, fresh.frame);
         assert_eq!(receipt.votes[36], 7);
-        let plan = state.cache.plan(new_view, 0, 512, receipt.ticket.origin, &receipt.votes);
+        let plan = state.cache.plan(new_view, 0, 512, receipt.ticket.vote_origin(new_view), &receipt.votes);
         assert_eq!((plan.receivers, plan.covered, plan.pages.len()), (7, 7, 1));
         assert!(plan.pages[0].redraw);
         state.receive(old, &votes(99, 1));
@@ -1505,7 +1559,7 @@ mod tests {
             assert_eq!(state.confirmed, [0; SLOTS]);
             state.receive(fresh, &votes(9, 0));
             let receipt = state.hints().unwrap();
-            let plan = state.cache.plan(pose, 0, 512, receipt.ticket.origin, &receipt.votes);
+            let plan = state.cache.plan(pose, 0, 512, receipt.ticket.vote_origin(pose), &receipt.votes);
             assert!(plan.pages[0].redraw);
             assert_eq!(state.frame - receipt.ticket.frame, 1);
 
@@ -1789,6 +1843,8 @@ mod tests {
             ticket: Ticket {
                 frame: 3,
                 origin: [[0; 2]; residency::LEVELS],
+                eye: view().eye,
+                axes: view().axes,
                 written: [0; SLOTS],
             },
             votes: [0; ALL_CELLS],
