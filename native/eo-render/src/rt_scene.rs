@@ -1857,8 +1857,13 @@ fn blend_trace_wgsl_ex(group: u32, share_city_materials: bool) -> String {
 /// the terrain, the street's far strips and plazas, the structures' static
 /// level, the landmarks' near and always-drawn meshes, the plain extrusions.
 pub fn static_object_traced(o: &GpuObject) -> bool {
-    let role = o.lod_role;
-    match o.kind & 255 {
+    static_cell_kind(o.kind & 255, o.lod_role)
+}
+
+/// Static cell source kinds shared by the TLAS and selected mesh cards.
+/// The TLAS has already validated the LOD role at registration.
+pub(crate) fn static_cell_kind(kind: u32, role: u32) -> bool {
+    match kind {
         1 => true,
         6 | 7 | 11 | 12 => role == LOD_STREET_FAR || role == LOD_ALWAYS,
         9 | 10 => role == LOD_LANDMARK_NEAR || role == LOD_ALWAYS || role == crate::scene::LOD_LANDMARK_FINE,

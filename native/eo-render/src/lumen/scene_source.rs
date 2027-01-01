@@ -144,7 +144,10 @@ impl Plan {
     }
 }
 fn eligible(key: RtKey) -> bool {
-    matches!(key, RtKey::Model(_) | RtKey::StaticModel(_) | RtKey::AuthoredDetail(_) | RtKey::Kit(..))
+    matches!(
+        key,
+        RtKey::Model(_) | RtKey::StaticModel(_) | RtKey::AuthoredDetail(_) | RtKey::Kit(..)
+    )
 }
 
 impl Source<'_> {
@@ -183,6 +186,25 @@ impl Source<'_> {
         }
         Some(())
     }
+    // Validate the exact stream before releasing an offscreen reservation.
+    // A selected cell's triangles must belong to the registered world bounds.
+    fn inspect(self, geoms: &[RtGeom], bounds: Option<(Vec3, Vec3)>) -> Option<(u32, u32)> {
+        let mut materials = (u32::MAX, 0);
+        self.visit(geoms, &mut |points, id| {
+            if let Some((lo, hi)) = bounds
+                && points
+                    .iter()
+                    .any(|p| !p.cmpge(lo).all() || !p.cmple(hi).all())
+            {
+                return None;
+            }
+            materials.0 = materials.0.min(id);
+            materials.1 = materials.1.max(id);
+            Some(())
+        })?;
+        (materials.0 <= materials.1).then_some(materials)
+    }
+
     pub(super) fn plan(
         self,
         budget: Option<&Arc<Budget>>,
@@ -211,6 +233,23 @@ impl Source<'_> {
         if reservation.cells > cell_limit {
             reservation.release_cells(reservation.cells - cell_limit);
         }
+        let materials = if triangles <= MAX_TRIANGLES {
+            self.inspect(geoms, None)
+        } else {
+            None
+        };
+        self.project(reservation, geoms, lo, hi, triangles, materials)
+    }
+
+    fn project(
+        self,
+        reservation: Reservation,
+        geoms: &[RtGeom],
+        lo: Vec3,
+        hi: Vec3,
+        triangles: usize,
+        materials: Option<(u32, u32)>,
+    ) -> Option<Box<Plan>> {
         let mut plan = Box::new(Plan {
             reservation,
             cards: Vec::new(),
@@ -218,7 +257,7 @@ impl Source<'_> {
             limited_projection: false,
             triangles,
             dropped: 0,
-            material_range: None,
+            material_range: materials,
             model: geoms.iter().filter(|g| g.kind & 255 == 4).count() as u32,
             kit: geoms.iter().filter(|g| g.kind & 255 == 5).count() as u32,
         });
@@ -228,15 +267,7 @@ impl Source<'_> {
             plan.reservation.retain_diagnostic()?;
             return Some(plan);
         }
-        if self
-            .visit(geoms, &mut |_, id| {
-                let (lo, hi) = plan.material_range.get_or_insert((id, id));
-                *lo = (*lo).min(id);
-                *hi = (*hi).max(id);
-                Some(())
-            })
-            .is_none()
-        {
+        if plan.material_range.is_none() {
             plan.reason = INCOMPLETE;
             plan.reservation.release_cells(work);
             plan.reservation.retain_diagnostic()?;

@@ -15,32 +15,64 @@ fn protected(selected: &[Instance], key: RtKey) -> bool {
     selected.iter().any(|i| i.owner == Owner::Static(key))
 }
 
-fn room(state: &mut Resident, budget: &Budget, triangles: usize) -> bool {
+// Planning is read-only. If pending uploads hold too much of the budget,
+// keep every current plan and issue no GPU read for this request. A later
+// selection or upload retirement may make exactly this source admissible.
+fn evictions(state: &Resident, budget: &Budget, triangles: usize) -> Option<Vec<RtKey>> {
     let selected = &state.candidates[..state.meshes as usize];
-    loop {
-        // Never drop reservations under the budget lock. Pending uploads
-        // and region-owned plans are charged even if not in this directory.
-        let fits = {
-            let used = budget.0.lock().unwrap();
-            used.count < MAX_SOURCES
-                && used.triangles + triangles <= RESIDENT_TRIANGLES
-                && used.cells + MAX_PROJECTED_CELLS <= RESIDENT_CELLS
-        };
-        if fits {
-            return true;
+    let used = budget.0.lock().unwrap();
+    let (mut count, mut tris, mut cells) = (used.count, used.triangles, used.cells);
+    let fits = |n: usize, t: usize, c: u64| {
+        n < MAX_SOURCES
+            && t + triangles <= RESIDENT_TRIANGLES
+            && c + MAX_PROJECTED_CELLS <= RESIDENT_CELLS
+    };
+    let mut retire = Vec::new();
+    if fits(count, tris, cells) {
+        return Some(retire);
+    }
+    let mut candidates: Vec<_> = state
+        .plans
+        .iter()
+        .filter(|(key, p)| {
+            !p.cards.is_empty() && Arc::strong_count(p) == 1 && !protected(selected, **key)
+        })
+        .collect();
+    candidates.sort_by_key(|(_, p)| std::cmp::Reverse(p.reservation.cells));
+    for (&key, plan) in candidates {
+        count -= 1;
+        tris -= plan.reservation.triangles;
+        cells -= plan.reservation.cells;
+        retire.push(key);
+        if fits(count, tris, cells) {
+            return Some(retire);
         }
-        let drop_key = state
-            .plans
-            .iter()
-            .filter(|(key, p)| {
-                !p.cards.is_empty() && Arc::strong_count(p) == 1 && !protected(selected, **key)
-            })
-            .max_by_key(|(_, p)| p.reservation.cells)
-            .map(|(&k, _)| k);
-        let Some(key) = drop_key else { return false };
+    }
+    None
+}
+
+fn room(state: &mut Resident, budget: &Budget, triangles: usize) -> bool {
+    let Some(retire) = evictions(state, budget, triangles) else {
+        return false;
+    };
+    // Never drop a reservation while holding the budget lock.
+    for key in retire {
         state.plans.remove(&key);
         state.focus.evicted += 1;
     }
+    true
+}
+
+fn selected_source(key: RtKey, geoms: &[RtGeom]) -> bool {
+    // Cells are selected-only. Ready, nonregional static ownership and
+    // the registered LOD are checked by RtScene. Reject the whole cell
+    // if any geometry is foreign, cut out or otherwise unsupported.
+    eligible(key)
+        || (matches!(key, RtKey::Cell(..))
+            && !geoms.is_empty()
+            && geoms
+                .iter()
+                .all(|g| crate::rt_scene::static_cell_kind(g.kind, crate::scene::LOD_ALWAYS)))
 }
 
 #[derive(Default)]
@@ -51,6 +83,8 @@ pub(in super::super) struct Focus {
     last_rejection: Option<&'static str>,
     evicted: u64,
     restored: u64,
+    cells_restored: u64,
+    deferred_capacity: u64,
     rejected: u64,
     stale: u64,
 }
@@ -64,6 +98,7 @@ const FAILED: u8 = 2;
 // Pack disjoint arena spans without reading the gaps. Shared bases in the
 // same kit or model refer to one copy. Geometry order, indices, materials
 // and object-local vertex addressing remain unchanged.
+#[derive(PartialEq, Eq)]
 struct Batch {
     copies: Vec<(usize, u64, u64)>,
     geoms: Vec<RtGeom>,
@@ -73,6 +108,12 @@ struct Batch {
 }
 
 impl Batch {
+    fn matches(&self, key: RtKey, geoms: &[RtGeom], sizes: [u64; 2]) -> bool {
+        // Revalidate both original addresses and the remapped draw order,
+        // vertex/index spans, kind and material against this registration.
+        selected_source(key, geoms) && Self::new(geoms, sizes).as_ref() == Some(self)
+    }
+
     fn new(geoms: &[RtGeom], sizes: [u64; 2]) -> Option<Self> {
         if geoms.is_empty() || geoms.len() > crate::rt_scene::STATIC_MODEL_MAX_GEOMS {
             return None;
@@ -214,8 +255,15 @@ impl Focus {
             "max_bytes":MAX_BYTES,"requested":self.requested,"evicted":self.evicted,
             "restored":self.restored,"rejected":self.rejected,"last_rejection":self.last_rejection,
             "stale":self.stale,"replaced_in_flight":self.replaced,
+            "cells_restored":self.cells_restored,"deferred_capacity":self.deferred_capacity,
         })
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Admission {
+    Installed,
+    Deferred,
 }
 
 fn promote(
@@ -225,7 +273,14 @@ fn promote(
     owner: Instance,
     batch: &Batch,
     bytes: &[u8],
-) -> Result<(), &'static str> {
+) -> Result<Admission, &'static str> {
+    if owner.owner != Owner::Static(key)
+        || !owner.supported()
+        || !selected_source(key, &batch.geoms)
+        || !state.candidates[..state.meshes as usize].contains(&owner)
+    {
+        return Err("unverified selected geometry");
+    }
     if bytes.len() as u64 != batch.bytes {
         return Err("incomplete read");
     }
@@ -236,18 +291,37 @@ fn promote(
         vertex_at: 0,
         index_at: 0,
     };
+    let cell = matches!(key, RtKey::Cell(..));
+    let materials = source
+        .inspect(&batch.geoms, cell.then_some((owner.min, owner.max)))
+        .ok_or("incomplete or out-of-bounds source")?;
     if !room(state, budget, batch.triangles) {
-        return Err("no evictable card plan");
+        return Ok(Admission::Deferred);
     }
+    // A background upload may have taken the released space in between.
+    // A capacity race is not a malformed registration or failed geometry.
+    let Some(lease) = super::Reservation::take(budget, batch.triangles)
+        .filter(|r| r.cells == MAX_PROJECTED_CELLS)
+    else {
+        return Ok(Admission::Deferred);
+    };
     let plan = source
-        .plan(Some(budget), key, &batch.geoms, owner.min, owner.max)
+        .project(
+            lease,
+            &batch.geoms,
+            owner.min,
+            owner.max,
+            batch.triangles,
+            Some(materials),
+        )
         .ok_or("registration refused")?;
     if plan.cards.is_empty() {
         return Err(plan.reason);
     }
     state.plans.insert(key, plan.into());
     state.focus.restored += 1;
-    Ok(())
+    state.focus.cells_restored += u64::from(cell);
+    Ok(Admission::Installed)
 }
 
 impl SurfaceCache {
@@ -276,7 +350,7 @@ impl SurfaceCache {
             if job.revoked
                 || state.pending
                 || !state.candidates[..n].contains(&job.identity)
-                || source(key).is_none()
+                || source(key).is_none_or(|g| !job.batch.matches(key, g, buffers.map(|b| b.size())))
             {
                 state.focus.stale += 1;
                 if status == READY {
@@ -302,8 +376,13 @@ impl SurfaceCache {
                 }
             };
             job.storage.unmap();
-            if let Err(reason) = result {
-                return state.focus.reject(key, reason);
+            match result {
+                Err(reason) => return state.focus.reject(key, reason),
+                Ok(Admission::Deferred) => {
+                    state.focus.deferred_capacity += 1;
+                    return None;
+                }
+                Ok(Admission::Installed) => {}
             }
             // Rebuild links before any capture uses the newly registered
             // projection. Unchanged projections retain their physical IDs.
@@ -319,32 +398,46 @@ impl SurfaceCache {
             return None;
         }
         let eye = state.eye;
-        let (identity, key, geoms) = state.candidates[..n]
+        let mut requests: Vec<_> = state.candidates[..n]
             .iter()
             .filter_map(|owner| {
                 let Owner::Static(key) = owner.owner else {
                     return None;
                 };
-                if !eligible(key) || state.plans.get(&key).is_some_and(|p| !p.cards.is_empty()) {
+                if !(eligible(key) || matches!(key, RtKey::Cell(..)))
+                    || state.plans.get(&key).is_some_and(|p| !p.cards.is_empty())
+                {
                     return None;
                 }
                 Some((*owner, key, source(key)?))
             })
-            .min_by(|a, b| {
-                let distance = |i: Instance| eye.distance_squared(eye.clamp(i.min, i.max));
-                distance(a.0).total_cmp(&distance(b.0))
-            })?;
-        if buffers
-            .iter()
-            .any(|b| !b.usage().contains(wgpu::BufferUsages::COPY_SRC))
-        {
-            return state.focus.reject(key, "arena is not readable");
+            .collect();
+        requests.sort_by(|a, b| {
+            let distance = |i: Instance| eye.distance_squared(eye.clamp(i.min, i.max));
+            distance(a.0).total_cmp(&distance(b.0))
+        });
+        for (identity, key, geoms) in requests {
+            if !selected_source(key, geoms) {
+                return state.focus.reject(key, "unsupported static cell geometry");
+            }
+            if buffers
+                .iter()
+                .any(|b| !b.usage().contains(wgpu::BufferUsages::COPY_SRC))
+            {
+                return state.focus.reject(key, "arena is not readable");
+            }
+            let Some(batch) = Batch::new(geoms, buffers.map(|b| b.size())) else {
+                return state.focus.reject(key, "invalid or oversized source range");
+            };
+            if evictions(&state, &self.budget, batch.triangles).is_none() {
+                state.focus.deferred_capacity += 1;
+                continue;
+            }
+            state.focus.pending =
+                Some(Pending::request(device, enc, buffers, key, identity, batch));
+            state.focus.requested += 1;
+            break;
         }
-        let Some(batch) = Batch::new(geoms, buffers.map(|b| b.size())) else {
-            return state.focus.reject(key, "invalid or oversized source range");
-        };
-        state.focus.pending = Some(Pending::request(device, enc, buffers, key, identity, batch));
-        state.focus.requested += 1;
         None
     }
 }
@@ -423,6 +516,122 @@ mod tests {
         ] {
             assert!(Batch::new(&[geometry], [u64::MAX; 2]).is_none());
         }
+    }
+
+    #[test]
+    fn lumen_surface_cache_focus_cell_requires_exact_opaque_registered_spans_and_bounds() {
+        use crate::scene::ObjectKind;
+        let key = RtKey::Cell(-4, 3);
+        let g = RtGeom {
+            kind: ObjectKind::Building as u32,
+            ..geometry()
+        };
+        let (vertices, indices) = plane(0.);
+        let src = Source {
+            vertices: &vertices,
+            indices: &indices,
+            vertex_at: 0,
+            index_at: 0,
+        };
+        let budget = Arc::new(Budget::default());
+        let max = Vec3::new(2., 2., 0.);
+        assert!(
+            src.plan(Some(&budget), key, &[g], Vec3::ZERO, max)
+                .is_none(),
+            "unselected cells cannot reserve startup space"
+        );
+        assert_eq!(budget.describe()["sources_including_pending"], 0);
+        let batch = Batch::new(&[g], [160, 48]).unwrap();
+        assert!(batch.matches(key, &[g], [160, 48]));
+        for foreign in [
+            RtGeom { material: 9, ..g },
+            RtGeom {
+                kind: ObjectKind::Terrain as u32,
+                ..g
+            },
+            RtGeom {
+                base_vertex: 4,
+                ..g
+            },
+            RtGeom {
+                first_index: 6,
+                ..g
+            },
+            RtGeom {
+                vertex_count: 3,
+                ..g
+            },
+            RtGeom {
+                index_count: 3,
+                ..g
+            },
+        ] {
+            assert!(!batch.matches(key, &[foreign], [160, 48]));
+        }
+        for kind in [
+            ObjectKind::Terrain,
+            ObjectKind::Street,
+            ObjectKind::StreetPaint,
+            ObjectKind::Landmark,
+            ObjectKind::LandmarkNoShadow,
+            ObjectKind::Structure,
+            ObjectKind::StructureDeck,
+        ] {
+            assert!(selected_source(
+                key,
+                &[
+                    g,
+                    RtGeom {
+                        kind: kind as u32,
+                        ..g
+                    }
+                ]
+            ));
+        }
+        for kind in [ObjectKind::Model as u32, ObjectKind::Sea as u32, 1 << 31] {
+            assert!(
+                !selected_source(key, &[g, RtGeom { kind, ..g }]),
+                "unsupported ranges cannot produce a partial cell"
+            );
+        }
+        assert!(!selected_source(RtKey::StreetFar(4), &[g]));
+
+        let owner = Instance {
+            slot: 0,
+            custom: 7,
+            min: Vec3::ZERO,
+            max,
+            owner: Owner::Static(key),
+        };
+        let mut state = Resident::default();
+        state.candidates.push(owner);
+        state.directory(Vec3::Z);
+        let mut bytes = bytemuck::cast_slice(&vertices).to_vec();
+        bytes.extend_from_slice(bytemuck::cast_slice(&indices));
+        for stale in [
+            Instance { slot: 1, ..owner },
+            Instance { custom: 8, ..owner },
+            Instance {
+                owner: Owner::Static(RtKey::Cell(-4, 4)),
+                ..owner
+            },
+        ] {
+            assert!(promote(&mut state, &budget, key, stale, &batch, &bytes).is_err());
+        }
+        let mut bad = bytes.clone();
+        bad[..4].copy_from_slice(&(-1f32).to_ne_bytes());
+        assert!(promote(&mut state, &budget, key, owner, &batch, &bad).is_err());
+        bad.clone_from(&bytes);
+        bad[batch.vertex_bytes as usize..][..4].copy_from_slice(&4u32.to_ne_bytes());
+        assert!(promote(&mut state, &budget, key, owner, &batch, &bad).is_err());
+        assert!(state.plans.is_empty());
+        assert_eq!(
+            promote(&mut state, &budget, key, owner, &batch, &bytes).unwrap(),
+            Admission::Installed
+        );
+        state.directory(Vec3::Z);
+        assert_eq!(state.clustered, 1);
+        assert_eq!(state.focus.cells_restored, 1);
     }
 
     #[test]
@@ -590,6 +799,60 @@ mod tests {
                         assert_eq!(warm["selected_sources"]["requested"], 2);
                     }
                     drop(scene);
+
+                    // A pending upload can pin the whole card budget, or
+                    // claim the last slot after a GPU copy was scheduled.
+                    // Neither case permanently rejects this registration.
+                    let city = create(&vb);
+                    let cell = RtKey::Cell(0, 0);
+                    let wall = RtGeom {
+                        kind: crate::scene::ObjectKind::Building as u32,
+                        ..geometry()
+                    };
+                    let max = Vec3::new(2., 2., 0.);
+                    let src = Source {
+                        vertices: &vertices,
+                        indices: &indices,
+                        vertex_at: 0,
+                        index_at: 0,
+                    };
+                    assert!(
+                        city.prepare_cards(cell, &[wall], Vec3::ZERO, max, src)
+                            .is_none()
+                    );
+                    let plan = city
+                        .prepare_cards(RtKey::Model(9), &[geometry()], Vec3::ZERO, max, src)
+                        .unwrap();
+                    let budget = plan.reservation.budget.clone();
+                    drop(plan);
+                    let mut pinned = Vec::new();
+                    while let Some(r) = Reservation::take(&budget, 2) {
+                        pinned.push(r);
+                    }
+                    city.add(cell, vec![wall], Vec3::ZERO, max);
+                    for _ in 0..2 {
+                        let waiting = draw(&city);
+                        assert_eq!(waiting["outer_fallback"], 6);
+                        assert_eq!(waiting["selected_sources"]["requested"], 0);
+                        assert_eq!(waiting["selected_sources"]["rejected"], 0);
+                    }
+                    drop(pinned.remove(0));
+                    assert_eq!(draw(&city)["selected_sources"]["requested"], 1);
+                    let racing = Reservation::take(&budget, 2).unwrap();
+                    let held = draw(&city);
+                    assert_eq!(held["outer_fallback"], 6);
+                    assert_eq!(held["selected_sources"]["pending_bytes"], 0);
+                    assert_eq!(held["selected_sources"]["deferred_capacity"], 3);
+                    assert_eq!(draw(&city)["selected_sources"]["requested"], 1);
+                    drop(racing);
+                    assert_eq!(draw(&city)["selected_sources"]["requested"], 2);
+                    let ready = draw(&city);
+                    assert_eq!(ready["clustered"], 1);
+                    assert_eq!(ready["selected_sources"]["cells_restored"], 1);
+                    assert_eq!(ready["selected_sources"]["rejected"], 0);
+                    assert_eq!(draw(&city)["selected_sources"]["requested"], 2);
+                    drop(city);
+                    drop(pinned);
 
                     // A legacy arena remains usable. One refusal per registration
                     // leaves the existing outer projection in place indefinitely.
