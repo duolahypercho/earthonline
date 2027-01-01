@@ -452,7 +452,7 @@ impl ClusterDraw {
         let object_count = objects.size() / size_of::<crate::scene::GpuObject>() as u64;
         let static_clusters = cooked.clusters.len();
         ensure!(
-            crate::cluster_geometry::hierarchy::valid(
+            cooked.runtime.is_some() || crate::cluster_geometry::hierarchy::valid(
                 &cooked.clusters[..static_clusters],
                 cooked.coarse_indices.len(),
                 &cooked.pages,
@@ -883,7 +883,7 @@ impl ClusterDraw {
 
     fn retire_camera_feedback(stream: &mut Stream) {
         if let Some(reader) = &mut stream.fine_reads {
-            reader.retire();
+            stream.stats.nanite.reads = reader.retire();
         }
         stream.stats.retire_feedback();
         stream.kit.retire_camera();

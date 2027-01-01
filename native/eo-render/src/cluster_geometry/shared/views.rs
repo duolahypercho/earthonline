@@ -5,7 +5,13 @@ use super::{Cooked, faces, hierarchy};
 use crate::scene::GpuObject;
 use wgpu::util::DeviceExt;
 
-pub(crate) type Leaf<'a> = (&'a super::Cluster, &'a [u32]);
+#[derive(Clone, Copy)]
+pub(crate) enum Faces<'a> {
+    Offsets(&'a [u32]),
+    /// Verified first/end source index and min/max raw vertex index.
+    Span([u32; 4]),
+}
+pub(crate) type Leaf<'a> = (&'a super::Cluster, Faces<'a>);
 
 /// One validation and one object-ordered leaf walk for all secondary
 /// views. A device limit or table failure still permits ray export.
@@ -18,15 +24,25 @@ pub(crate) fn collect(
     if !mesh.shared
         || !mesh.page_report.applied
         || !mesh.page_report.nanite_lod
-        || !hierarchy::valid(&mesh.clusters, mesh.coarse_indices.len(), &mesh.pages, true)
+        || (mesh.runtime.is_none()
+            && !hierarchy::valid(&mesh.clusters, mesh.coarse_indices.len(), &mesh.pages, true))
     {
         return None;
     }
     let mut leaves: Vec<_> = mesh
         .clusters
         .iter()
-        .filter(|c| c.children == 0)
-        .map(|c| (c, faces(mesh, c)))
+        .enumerate()
+        .filter(|(_, c)| c.children == 0)
+        .map(|(id, c)| {
+            (
+                c,
+                match &mesh.runtime {
+                    Some(cache) => Faces::Span(cache.spans[id]),
+                    None => Faces::Offsets(faces(mesh, c)),
+                },
+            )
+        })
         .collect();
     leaves.sort_unstable_by_key(|(c, _)| c.object_id);
     let size = leaves.last()?.0.object_id.checked_add(1)?;
@@ -61,12 +77,14 @@ fn append(
     let begin = u32::try_from(rows.len()).ok()?;
     let mut total = 0;
     for &(c, offsets) in group {
-        let first = *offsets.first()?;
-        let end = offsets.last()?.checked_add(3)?;
+        let (first, end, n) = match offsets {
+            Faces::Offsets(src) => (*src.first()?, src.last()?.checked_add(3)?, src.len()),
+            Faces::Span([a, b, ..]) => (a, b, c.original_count() as usize / 3),
+        };
         if end > object.index_count || first >= end {
             return None;
         }
-        total += offsets.len();
+        total += n;
         let [x, y, z] = c.min.map(f32::to_bits);
         rows.push([x, y, z, first]);
         let [x, y, z] = c.max.map(f32::to_bits);

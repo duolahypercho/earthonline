@@ -41,6 +41,11 @@ impl NaniteStats {
         serde_json::json!({
             "streaming":self.streaming, "compressed_clusters":self.compressed_clusters,
             "fine_reads": {
+                "active":self.reads.active, "fallback":self.reads.fallback,
+                "directory_bytes":self.reads.directory_bytes,
+                "queue_limit":self.reads.queue_limit, "retries":self.reads.retries,
+                "recovered":self.reads.recovered, "degraded_pages":self.reads.degraded_pages,
+                "uploaded_pages":self.reads.uploaded_pages,
                 "depth":self.reads.depth, "peak_depth":self.reads.peak_depth,
                 "misses":self.reads.misses, "waiting_frames":self.reads.waiting_frames,
                 "stale":self.reads.stale, "failures":self.reads.failures,
@@ -78,37 +83,59 @@ impl Prepared {
             stats: NaniteStats::default(),
         };
         if !mesh.page_report.applied || !mesh.shared {
+            out.stats.reads.fallback = Some(mesh.page_report.fallback.unwrap_or("static pages inactive"));
             return out;
         }
-        let deps = mesh
-            .clusters
-            .iter()
-            .filter(|c| c.parent != 0 && c.page != MISSING)
-            .map(|c| (c.page, mesh.clusters[c.parent as usize - 1].page));
-        out.streaming = Streaming::new(mesh.pages.len(), deps);
-        if out.streaming.is_none() {
-            out.stats.fallback = Some("invalid page dependencies");
-            return out;
-        }
-        out.stats.streaming = true;
-        out.stats.logical_bytes = 4 * mesh.coarse_indices.len() as u64
-            + mesh.pages.iter().map(|p| 4 * p.len() as u64).sum::<u64>();
-        if let Some(mut packed) = packed_pages::Payload::compress(mesh) {
-            if let Some(streaming) = packed.compact(capacity) {
-                out.streaming = Some(streaming);
-            }
-            out.reads = crate::cluster_geometry::fine_reads::Reader::start(
-                std::mem::take(&mut mesh.fine_index), &mesh.clusters, &packed.clusters,
-                &packed.pages, capacity, budget,
-            );
-            out.stats.compressed_clusters = packed.encoded;
-            mesh.clusters = packed.clusters;
-            mesh.coarse_indices = packed.pinned;
-            mesh.pages = packed.pages;
+        if let Some(cache) = mesh.runtime.take() {
+            out.streaming = Some(cache.streaming);
+            out.reads = Some(cache.reader.into_inner().expect("fresh camera cache"));
+            out.stats.streaming = true;
+            out.stats.compressed_clusters = cache.compressed;
+            out.stats.logical_bytes = cache.logical_bytes;
+            out.stats.encoded_page_bytes = cache.encoded_page_bytes;
         } else {
-            out.stats.fallback = Some("uncompressed page layout");
+            let deps = mesh
+                .clusters
+                .iter()
+                .filter(|c| c.parent != 0 && c.page != MISSING)
+                .map(|c| (c.page, mesh.clusters[c.parent as usize - 1].page));
+            out.streaming = Streaming::new(mesh.pages.len(), deps);
+            if out.streaming.is_none() {
+                out.stats.fallback = Some("invalid page dependencies");
+                out.stats.reads.fallback = out.stats.fallback;
+                return out;
+            }
+            out.stats.streaming = true;
+            out.stats.logical_bytes = 4 * mesh.coarse_indices.len() as u64
+                + mesh.pages.iter().map(|p| 4 * p.len() as u64).sum::<u64>();
+            if let Some(mut packed) = packed_pages::Payload::compress(mesh) {
+                if let Some(streaming) = packed.compact(capacity) {
+                    out.streaming = Some(streaming);
+                }
+                out.reads = crate::cluster_geometry::fine_reads::Reader::start(
+                    std::mem::take(&mut mesh.fine_index), &mesh.clusters, &packed.clusters,
+                    &packed.pages, capacity, budget,
+                );
+                out.stats.compressed_clusters = packed.encoded;
+                mesh.clusters = packed.clusters;
+                mesh.coarse_indices = packed.pinned;
+                mesh.pages = packed.pages;
+            } else {
+                out.stats.fallback = Some("uncompressed page layout");
+            }
+            out.stats.encoded_page_bytes = mesh.pages.iter().map(|p| 4 * p.len() as u64).sum();
         }
-        out.stats.encoded_page_bytes = mesh.pages.iter().map(|p| 4 * p.len() as u64).sum();
+        if let Some(reader) = &mut out.reads {
+            out.stats.reads = reader.configure(capacity,budget);
+        } else {
+            out.stats.reads.fallback = Some(if mesh.pages.is_empty() {
+                "pinned geometry only"
+            } else if mesh.cache_id.is_none() {
+                "cache disabled or unavailable"
+            } else {
+                "in-memory fallback"
+            });
+        }
         out.stats.encoded_bytes =
             4 * mesh.coarse_indices.len() as u64 + out.stats.encoded_page_bytes;
         if mesh.page_report.nanite_lod {

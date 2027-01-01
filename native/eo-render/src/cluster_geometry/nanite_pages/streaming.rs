@@ -33,6 +33,7 @@ pub(crate) fn range_key(page: u32) -> Option<u32> {
 
 /// Immediate page dependencies, shared by all clusters that occupy a page.
 /// Kit pages after the static prefix keep their independent fallback.
+#[derive(Debug)]
 pub(crate) struct Streaming {
     parents: Vec<Vec<u32>>,
 }

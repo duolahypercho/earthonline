@@ -270,15 +270,9 @@ pub(crate) fn prepare(
                 opaque_uv0(materials, material)
             })
             .collect();
-        if nanite_lod {
-            cluster_geometry::cook_nanite_cached(
-                &s.vertices, &s.indices, &s.objects, &ids, dir.as_deref(), &mapped,
-            )?
-        } else {
-            cluster_geometry::cook_mapped_static_cached(
-                &s.vertices, &s.indices, &s.objects, &ids, dir.as_deref(), &mapped, true,
-            )?
-        }
+        cluster_geometry::cook_camera_pages(
+            &s.vertices, &s.indices, &s.objects, &ids, dir.as_deref(), &mapped, nanite_lod,
+        )?
     } else {
         let cook = if shared {
             cluster_geometry::cook_shared_cached

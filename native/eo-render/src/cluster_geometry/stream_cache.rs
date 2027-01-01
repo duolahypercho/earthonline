@@ -1,0 +1,357 @@
+//! Camera cache with independently checked physical pages. A warm open
+//! consumes only the directory and pinned fallback. Other views retain exact
+//! source addresses and bounds even before the first page has arrived.
+use super::{
+    Cluster, Cooked, MISSING, PAGE_INDICES, PageReport, Part, disk_pages,
+    fine_reads::{Index, Reader},
+    nanite_pages::{streaming::Streaming, triangles},
+    packed_pages::Payload,
+    shared,
+};
+use bytemuck::{Pod, Zeroable};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+    sync::Mutex,
+};
+
+const MAGIC: &[u8; 8] = b"EOpage01";
+const HEADER: usize = 8 + 32 + 8 + 32;
+const PREVIOUS: u32 = 1 << 30;
+const COMPRESSED: u32 = 1 << 31;
+const OFFSET: u32 = PREVIOUS - 1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Frame {
+    stored_bytes: u32,
+    words: u32,
+    digest: [u8; 32],
+}
+
+#[derive(Debug)]
+pub(crate) struct Runtime {
+    pub spans: Vec<[u32; 4]>,
+    pub streaming: Streaming,
+    pub reader: Mutex<Reader>,
+    pub logical_bytes: u64,
+    pub encoded_page_bytes: u64,
+    pub compressed: u32,
+}
+
+fn put<T: Pod>(out: &mut Vec<u8>, data: &[T]) {
+    out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    out.extend_from_slice(bytemuck::cast_slice(data));
+}
+
+fn get<T: Pod>(buf: &mut &[u8]) -> Option<Vec<T>> {
+    let n = usize::try_from(u64::from_le_bytes(buf.split_off(..8)?.try_into().ok()?)).ok()?;
+    Some(bytemuck::pod_collect_to_vec(
+        buf.split_off(..n.checked_mul(size_of::<T>())?)?,
+    ))
+}
+
+fn digest(key: &[u8; 32], directory: &[u8]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(key)
+        .chain_update(directory)
+        .finalize()
+        .into()
+}
+
+/// Generated only from the source-checked logical cook. Store the final slot
+/// payload once, so one demand is one independently decodable frame.
+fn encode(mesh: &Cooked, parts: &[Part<'_>], key: &[u8; 32]) -> Option<(Vec<u8>, Vec<u8>)> {
+    if mesh.pages.is_empty() || !shared::valid_sources(mesh, parts) {
+        return None;
+    }
+    let mut packed = Payload::compress(mesh)?;
+    let _ = packed.compact(crate::cluster_draw::arena::SLOTS);
+    let objects: HashMap<_, _> = parts.iter().map(|p| (p.id, p)).collect();
+    let mut spans = vec![[0u32; 4]; mesh.clusters.len()];
+    for (i, c) in mesh
+        .clusters
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.children == 0)
+    {
+        let source = objects.get(&c.object_id)?.indices;
+        let offsets = shared::faces(mesh, c);
+        let (mut lo, mut hi) = (u32::MAX, 0);
+        for &first in offsets {
+            for &v in source.get(first as usize..)?.get(..3)? {
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+        spans[i] = [*offsets.first()?, offsets.last()?.checked_add(3)?, lo, hi];
+    }
+    let mut data = Vec::new();
+    let mut frames = Vec::with_capacity(packed.pages.len());
+    for page in &packed.pages {
+        let before = data.len();
+        disk_pages::write(&mut data, page);
+        frames.push(Frame {
+            stored_bytes: (data.len() - before).try_into().ok()?,
+            words: page.len().try_into().ok()?,
+            digest: Sha256::digest(bytemuck::cast_slice(page)).into(),
+        });
+    }
+    let report = &mesh.page_report;
+    let fields = [
+        report.original_pages as u64,
+        report.payload_bytes as u64,
+        report.peak_payload_bytes as u64,
+        (mesh.coarse_indices.len() * 4) as u64,
+    ];
+    let mut directory = Vec::new();
+    put(&mut directory, &fields);
+    put(&mut directory, &packed.clusters);
+    put(&mut directory, &packed.pinned);
+    put(&mut directory, &spans);
+    put(&mut directory, &frames);
+    let mut header = Vec::with_capacity(HEADER + directory.len());
+    header.extend_from_slice(MAGIC);
+    header.extend_from_slice(key);
+    header.extend_from_slice(&(directory.len() as u64).to_le_bytes());
+    header.extend_from_slice(&digest(key, &directory));
+    header.extend(directory);
+    Some((header, data))
+}
+
+pub(super) fn publish(
+    path: &Path,
+    tmp: &Path,
+    key: &[u8; 32],
+    mesh: &Cooked,
+    parts: &[Part<'_>],
+) -> Option<Cooked> {
+    let (directory, data) = encode(mesh, parts, key)?;
+    let write = || -> std::io::Result<()> {
+        let mut file = File::create(tmp)?;
+        file.write_all(&directory)?;
+        file.write_all(&data)?;
+        drop(file);
+        std::fs::rename(tmp, path)
+    };
+    if write().is_err() {
+        let _ = std::fs::remove_file(tmp);
+        return None;
+    }
+    let _ = std::fs::remove_file(path.with_extension("repair"));
+    let mut prepared = open(path, key, parts)?;
+    prepared.cache_hit = false;
+    Some(prepared)
+}
+
+// Validate packed addresses without eagerly expanding any detail packet.
+// Sibling pieces on the preceding page require both pages to be resident.
+fn layout(
+    nodes: &[Cluster],
+    pinned: &[u32],
+    spans: &[[u32; 4]],
+    frames: &[Frame],
+    parts: &[Part<'_>],
+) -> Option<Streaming> {
+    if nodes.is_empty() || spans.len() != nodes.len() || frames.is_empty() {
+        return None;
+    }
+    let mut owners: HashMap<_, _> = parts.iter().map(|p| (p.id, (p, 0u32))).collect();
+    let mut groups = vec![(0u32, 0u32, 0u32); nodes.len()];
+    let mut deps = Vec::new();
+    for (i, c) in nodes.iter().enumerate() {
+        let (part, total) = owners.get_mut(&c.object_id)?;
+        if c.coarse_count == 0
+            || c.coarse_count % 3 != 0
+            || !c.error_m.is_finite()
+            || (0..3).any(|k| !c.min[k].is_finite() || !c.max[k].is_finite() || c.min[k] > c.max[k])
+        {
+            return None;
+        }
+        let compressed = c.coarse_first & COMPRESSED != 0;
+        let previous = c.coarse_first & PREVIOUS != 0;
+        let start = (c.coarse_first & OFFSET) as usize;
+        let words = if c.page == MISSING {
+            if c.error_m != 0. || c.fine_count != 0 || c.children != 0 || compressed {
+                return None;
+            }
+            c.coarse_count / 3
+        } else {
+            let n = frames.get(c.page as usize)?.words;
+            if c.error_m <= 0. || c.fine_count == 0 || c.fine_count % 3 != 0 {
+                return None;
+            }
+            if c.children == 0 {
+                if c.fine_first.checked_add(c.fine_count / 3)? > n {
+                    return None;
+                }
+            } else {
+                if groups[i] != (c.children, c.fine_count, c.source_or_cone)
+                    || !(2..=4).contains(&c.children)
+                {
+                    return None;
+                }
+                if c.fine_first & PREVIOUS != 0 {
+                    deps.push((c.page, c.page.checked_sub(1)?));
+                }
+            }
+            if compressed { 1 } else { c.coarse_count }
+        };
+        if c.parent == 0 {
+            if previous {
+                return None;
+            }
+            let root = pinned.get(start..)?;
+            if compressed {
+                let len = triangles::word_count(*root.first()?);
+                triangles::decode(root.get(..len)?, c.coarse_count)?;
+            } else {
+                root.get(..words as usize)?;
+            }
+        } else {
+            let j = c.parent as usize - 1;
+            let p = nodes.get(j)?;
+            if j <= i
+                || p.children == 0
+                || p.object_id != c.object_id
+                || p.error_m <= c.error_m
+                || (c.children != 0 && p.parent != 0)
+                || (previous && p.fine_first & PREVIOUS == 0)
+                || (0..3).any(|k| p.min[k] > c.min[k] || p.max[k] < c.max[k])
+            {
+                return None;
+            }
+            let page = p.page.checked_sub(u32::from(previous))?;
+            if start.checked_add(words as usize)? > frames.get(page as usize)?.words as usize {
+                return None;
+            }
+            if c.page != MISSING {
+                deps.push((c.page, p.page));
+            }
+            let g = &mut groups[j];
+            g.0 += 1;
+            g.1 = g.1.checked_add(c.coarse_count)?;
+            g.2 = g.2.checked_add(c.original_count())?;
+        }
+        if c.children == 0 {
+            let [a, b, lo, hi] = spans[i];
+            if a >= b
+                || a % 3 != 0
+                || b % 3 != 0
+                || b > part.object.index_count
+                || lo > hi
+                || b - a < c.original_count()
+                || lo.checked_add_signed(part.object.base_vertex).is_none()
+                || hi.checked_add_signed(part.object.base_vertex)? as usize >= part.vertices.len()
+            {
+                return None;
+            }
+            *total = total.checked_add(c.original_count())?;
+        }
+    }
+    if !owners.values().all(|(p, n)| *n == p.object.index_count) {
+        return None;
+    }
+    Streaming::new(frames.len(), deps)
+}
+
+pub(super) fn open(path: &Path, key: &[u8; 32], parts: &[Part<'_>]) -> Option<Cooked> {
+    if path.with_extension("repair").exists() {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    let mut header = [0u8; HEADER];
+    file.read_exact(&mut header).ok()?;
+    if &header[..8] != MAGIC || &header[8..40] != key {
+        return None;
+    }
+    let n = usize::try_from(u64::from_le_bytes(header[40..48].try_into().ok()?)).ok()?;
+    let faces = parts
+        .iter()
+        .try_fold(0usize, |n, p| n.checked_add(p.indices.len() / 3))?;
+    if n > faces.checked_mul(512)?.checked_add(256)? || n > size.checked_sub(HEADER)? {
+        return None;
+    }
+    let mut directory = vec![0; n];
+    file.read_exact(&mut directory).ok()?;
+    if digest(key, &directory) != header[48..] {
+        return None;
+    }
+    let buf = &mut directory.as_slice();
+    let [original, payload, peak, roots]: [u64; 4] = get::<u64>(buf)?.try_into().ok()?;
+    let clusters: Vec<Cluster> = get(buf)?;
+    let coarse_indices = get(buf)?;
+    let spans = get(buf)?;
+    let frames: Vec<Frame> = get(buf)?;
+    if !buf.is_empty()
+        || original < frames.len() as u64
+        || original > faces as u64 * 3
+        || peak > PAGE_INDICES as u64 * 4
+        || peak > payload
+        || payload > original * PAGE_INDICES as u64 * 4
+        || roots > faces as u64 * 12
+    {
+        return None;
+    }
+    let mut index = Index {
+        path: Some(path.to_owned()),
+        ..Default::default()
+    };
+    let mut plan = Vec::with_capacity(frames.len());
+    let mut offset = HEADER + n;
+    let mut encoded_page_bytes = 0;
+    for f in &frames {
+        if !(1..=PAGE_INDICES as u32).contains(&f.words)
+            || !(1..=f.words * 4 + 10).contains(&f.stored_bytes)
+        {
+            return None;
+        }
+        let end = offset.checked_add(f.stored_bytes as usize)?;
+        if end > size {
+            return None;
+        }
+        index.ranges.push(offset..end);
+        plan.push((f.words as u16, f.digest));
+        encoded_page_bytes += u64::from(f.words) * 4;
+        offset = end;
+    }
+    if offset != size {
+        return None;
+    }
+    let streaming = layout(&clusters, &coarse_indices, &spans, &frames, parts)?;
+    let reader = Reader::physical(index, file, &plan, (HEADER + n) as u64)?;
+    let compressed = clusters
+        .iter()
+        .filter(|c| c.coarse_first & COMPRESSED != 0)
+        .count() as u32;
+    Some(Cooked {
+        page_report: PageReport {
+            requested: true,
+            applied: true,
+            original_pages: original as usize,
+            payload_bytes: payload as usize,
+            peak_payload_bytes: peak as usize,
+            ..Default::default()
+        },
+        shared: true,
+        clusters,
+        coarse_indices,
+        pages: vec![Vec::new(); frames.len()],
+        object_ids: parts.iter().map(|p| p.id).collect(),
+        cache_hit: true,
+        cache_id: Some(key.iter().map(|b| format!("{b:02x}")).collect()),
+        runtime: Some(Runtime {
+            spans,
+            streaming,
+            reader: Mutex::new(reader),
+            logical_bytes: payload + roots,
+            encoded_page_bytes,
+            compressed,
+        }),
+        ..Default::default()
+    })
+}

@@ -2,7 +2,7 @@
 //! faces in nonresident leaves. Keep its vertex bounds and object identity,
 //! never GPU pool addresses. The ray scene remains the sole BLAS owner.
 use super::{GpuObject, RtGeom};
-use crate::cluster_geometry::shared::views::Leaf;
+use crate::cluster_geometry::shared::views::{Faces, Leaf};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -45,11 +45,25 @@ impl Sources {
         }
         let first = object.first_index as usize;
         let source = indices.get(first..first.checked_add(object.index_count as usize)?)?;
+        let cached = matches!(leaves.first()?.1, Faces::Span(_));
         seen.clear();
-        seen.resize(source.len() / 3, false);
+        if !cached {
+            seen.resize(source.len() / 3, false);
+        }
         let mut low = u32::MAX;
         let mut count = 0;
-        for &(_, offsets) in leaves {
+        for &(_, faces) in leaves {
+            // A stream directory carries immutable bounds derived from the
+            // verified exact cut. Do not fetch nonresident camera payloads.
+            let offsets = match faces {
+                Faces::Span([_, _, a, b]) if cached => {
+                    low = low.min(a);
+                    count = count.max(b.checked_add(1)?);
+                    continue;
+                }
+                Faces::Offsets(src) if !cached => src,
+                _ => return None,
+            };
             for &offset in offsets {
                 let start = offset as usize;
                 if !offset.is_multiple_of(3) || std::mem::replace(seen.get_mut(start / 3)?, true) {

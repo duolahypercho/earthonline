@@ -124,6 +124,14 @@ fn recipes(original: &[Cluster], packed: &[Cluster], pages: &[Vec<u32>]) -> Opti
 
 #[derive(Clone, Copy, Default, Debug)]
 pub struct ReadStats {
+    pub active: bool,
+    pub directory_bytes: u64,
+    pub queue_limit: usize,
+    pub retries: u64,
+    pub recovered: u64,
+    pub degraded_pages: usize,
+    pub uploaded_pages: u64,
+    pub fallback: Option<&'static str>,
     pub depth: usize,
     pub peak_depth: usize,
     pub misses: u64,
@@ -138,6 +146,7 @@ pub struct ReadStats {
 type Job = (u64, u32);
 type Reply = (Job, Option<Vec<u32>>, u64);
 
+#[derive(Debug)]
 pub(crate) struct Reader {
     jobs: SyncSender<Job>,
     results: Receiver<Reply>,
@@ -147,7 +156,8 @@ pub(crate) struct Reader {
     pending: HashSet<Job>,
     ready: HashMap<u32, Vec<u32>>,
     wanted: HashSet<u32>,
-    failed: HashSet<u32>,
+    failed: HashMap<u32, u64>,
+    tick: u64,
     missed: bool,
     stats: ReadStats,
 }
@@ -165,9 +175,62 @@ impl Reader {
         if pages.len() <= slots || slots == 0 || budget == 0 {
             return None;
         }
-        let mut file = File::open(index.path.as_ref()?).ok()?;
+        let file = File::open(index.path.as_ref()?).ok()?;
         let plan = recipes(original, packed, pages)?;
-        let capacity = slots.min(budget.saturating_mul(2));
+        Self::spawn(index, file, plan, slots.min(budget.saturating_mul(2)), 0)
+    }
+
+    /// The physical cache already contains final GPU words. A seek and one
+    /// checked disk frame produce the entire page without a source replay.
+    pub(super) fn physical(
+        index: Index,
+        file: File,
+        frames: &[(u16, [u8; 32])],
+        directory_bytes: u64,
+    ) -> Option<Self> {
+        let plan = frames
+            .iter()
+            .enumerate()
+            .map(|(id, &(words, digest))| Page {
+                parts: vec![Part {
+                    page: id as u32,
+                    first: 0,
+                    words,
+                    code: false,
+                }],
+                digest,
+            })
+            .collect();
+        Self::spawn(
+            index,
+            file,
+            plan,
+            frames.len().min(crate::cluster_draw::arena::SLOTS),
+            directory_bytes,
+        )
+    }
+
+    pub(crate) fn configure(&mut self, slots: usize, budget: usize) -> ReadStats {
+        self.capacity = self.capacity.min(slots).min(budget.saturating_mul(2));
+        self.stats.queue_limit = self.capacity;
+        if self.capacity == 0 {
+            self.stats.active = false;
+            self.stats.fallback = Some("no upload slots or budget");
+        }
+        self.stats
+    }
+
+    fn spawn(
+        index: Index,
+        mut file: File,
+        plan: Vec<Page>,
+        capacity: usize,
+        directory_bytes: u64,
+    ) -> Option<Self> {
+        let pages = plan.len();
+        if pages == 0 || capacity == 0 {
+            return None;
+        }
         let (jobs, input) = mpsc::sync_channel::<Job>(capacity);
         let (output, results) = mpsc::sync_channel(capacity);
         std::thread::Builder::new()
@@ -175,7 +238,21 @@ impl Reader {
             .spawn(move || {
                 while let Ok(job) = input.recv() {
                     let start = Instant::now();
-                    let words = plan[job.1 as usize].read(&mut file, &index);
+                    let page = &plan[job.1 as usize];
+                    let words = page.read(&mut file, &index).or_else(|| {
+                        // A repair can replace the file atomically. Keep this
+                        // draw's immutable ranges and digest across the reopen.
+                        file = File::open(index.path.as_ref()?).ok()?;
+                        page.read(&mut file, &index)
+                    });
+                    if words.is_none()
+                        && directory_bytes != 0
+                        && let Some(path) = &index.path
+                    {
+                        // Do not delete a concurrent writer's cache. A failed
+                        // page forces the next open to rebuild the stream.
+                        let _ = std::fs::write(path.with_extension("repair"), []);
+                    }
                     if output
                         .send((job, words, start.elapsed().as_micros() as u64))
                         .is_err()
@@ -189,21 +266,29 @@ impl Reader {
             jobs,
             results,
             capacity,
-            pages: pages.len(),
+            pages,
             generation: 0,
             pending: HashSet::new(),
             ready: HashMap::new(),
             wanted: HashSet::new(),
-            failed: HashSet::new(),
+            failed: HashMap::new(),
+            tick: 0,
             missed: false,
-            stats: ReadStats::default(),
+            stats: ReadStats {
+                active: true,
+                queue_limit: capacity,
+                directory_bytes,
+                ..Default::default()
+            },
         })
     }
 
-    pub(crate) fn retire(&mut self) {
+    pub(crate) fn retire(&mut self) -> ReadStats {
         self.generation += 1;
         self.stats.stale += self.ready.len() as u64;
         self.ready.clear();
+        self.stats.depth = self.pending.len();
+        self.stats
     }
 
     fn receive(&mut self, (job, words, us): Reply) {
@@ -212,17 +297,21 @@ impl Reader {
         if job.0 != self.generation {
             self.stats.stale += 1;
         } else if let Some(words) = words {
+            if self.failed.remove(&job.1).is_some() {
+                self.stats.recovered += 1;
+            }
             self.ready.insert(job.1, words);
             self.stats.completed += 1;
         } else {
-            // Never retry a corrupt cache page every frame. Leave the parent
-            // visible for this immutable draw and recook on the next load.
-            self.failed.insert(job.1);
+            // Retry only when demanded, after a bounded feedback interval.
+            // Until a complete verified reply arrives the parent owns the cut.
+            self.failed.insert(job.1, self.tick.saturating_add(8));
             self.stats.failures += 1;
         }
     }
 
     pub(crate) fn begin(&mut self) {
+        self.tick = self.tick.saturating_add(1);
         self.missed = false;
         self.wanted.clear();
         while let Ok(reply) = self.results.try_recv() {
@@ -243,7 +332,12 @@ impl Reader {
         self.missed = true;
         self.stats.misses += 1;
         let job = (self.generation, page);
-        if self.failed.contains(&page) || self.pending.contains(&job) {
+        if self
+            .failed
+            .get(&page)
+            .is_some_and(|&after| self.tick < after)
+            || self.pending.contains(&job)
+        {
             return false;
         }
         if self.pending.len() + self.ready.len() == self.capacity {
@@ -263,6 +357,7 @@ impl Reader {
             self.stats.stale += 1;
         }
         if self.jobs.try_send(job).is_ok() {
+            self.stats.retries += u64::from(self.failed.contains_key(&page));
             self.pending.insert(job);
         }
         false
@@ -273,6 +368,8 @@ impl Reader {
     }
 
     pub(crate) fn finish(&mut self, start: Instant, uploaded: usize, full: bool) -> ReadStats {
+        self.stats.uploaded_pages += uploaded as u64;
+        self.stats.degraded_pages = self.failed.len();
         let count = self.ready.len();
         if !full {
             self.ready.retain(|id, _| self.wanted.contains(id));
@@ -542,5 +639,173 @@ mod tests {
             assert_eq!(reader.stats.failures, 0);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod gameplay {
+    use super::{MISSING, Reader};
+    use crate::cluster_geometry::{
+        Cooked, cook_camera_pages, cook_nanite_cached, packed_pages::Payload, shared::views,
+    };
+    use std::{path::PathBuf, time::Duration};
+
+    fn dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "eo-nanite-{}-{name}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+    fn receive(reader: &mut Reader) {
+        let reply = reader.results.recv_timeout(Duration::from_secs(3)).unwrap();
+        reader.receive(reply);
+    }
+
+    #[test]
+    fn nanite_gameplay_directory_preserves_the_cut_without_startup_payloads() {
+        let (v, ix, o) = super::super::tests::grid(64);
+        let path = dir("camera");
+        let load = |cache| cook_camera_pages(&v, &ix, &[o], &[0], cache, &[], true).unwrap();
+        let baseline = load(None);
+        assert!(baseline.runtime.is_none());
+        let mut packed = Payload::compress(&baseline).unwrap();
+        let _ = packed.compact(crate::cluster_draw::arena::SLOTS);
+        assert!(packed.pages.len() > 1);
+        let secondary = |mesh: &Cooked| {
+            let mut sources = crate::rt_scene::nanite::Sources::default();
+            let mut scratch = Vec::new();
+            let rows = views::collect(mesh, &[o], true, |id, object, leaves| {
+                sources
+                    .add(id, object, leaves, &ix, &[0..1], &mut scratch)
+                    .unwrap();
+            })
+            .unwrap();
+            let cells = crate::rt_scene::static_cells_ranges_export(
+                &[o],
+                &ix,
+                v.len() as u32,
+                &[0..1],
+                false,
+                Some(&sources),
+            );
+            assert!(!cells.is_empty());
+            (rows, cells)
+        };
+        let expected = secondary(&baseline);
+        for hit in [false, true] {
+            let mesh = load(Some(&path));
+            assert_eq!(mesh.cache_hit, hit);
+            assert_eq!(mesh.clusters, packed.clusters);
+            assert_eq!(mesh.coarse_indices, packed.pinned);
+            assert!(mesh.pages.iter().all(Vec::is_empty));
+            assert_eq!(secondary(&mesh), expected);
+            let cache = mesh.runtime.unwrap();
+            let mut reader = cache.reader.into_inner().unwrap();
+            let before = reader.configure(1, 1);
+            assert!(before.active && before.directory_bytes > 0);
+            assert_eq!(
+                (before.completed, before.depth, before.queue_limit),
+                (0, 0, 1)
+            );
+            for (i, expected) in packed.pages.iter().enumerate().rev() {
+                reader.begin();
+                assert!(!reader.available(i as u32));
+                receive(&mut reader);
+                assert!(reader.available(i as u32));
+                assert_eq!(reader.take(i as u32).as_ref(), Some(expected));
+            }
+            assert_eq!(reader.stats.completed as usize, packed.pages.len());
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn nanite_gameplay_corruption_keeps_parent_then_accepts_verified_repair() {
+        let (v, ix, o) = super::super::tests::grid(64);
+        let path = dir("repair");
+        let load = || cook_camera_pages(&v, &ix, &[o], &[0], Some(&path), &[], false).unwrap();
+        let n = load().pages.len();
+        assert!(n > 1);
+        let file = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "pages"))
+            .unwrap();
+        let original = std::fs::read(&file).unwrap();
+        let mut damaged = original.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        std::fs::write(&file, damaged).unwrap();
+        // A damaged tail does not cause any fine payload decode at open.
+        let mesh = load();
+        assert!(mesh.cache_hit && !mesh.coarse_indices.is_empty());
+        let mut reader = mesh.runtime.unwrap().reader.into_inner().unwrap();
+        reader.configure(1, 1);
+        let id = n as u32 - 1;
+        reader.begin();
+        assert!(!reader.available(id));
+        receive(&mut reader);
+        assert!(reader.take(id).is_none());
+        assert_eq!(reader.stats.failures, 1);
+        assert!(file.with_extension("repair").exists());
+        let tmp = file.with_extension("restored");
+        std::fs::write(&tmp, &original).unwrap();
+        std::fs::rename(tmp, &file).unwrap();
+        for _ in 0..7 {
+            reader.begin();
+            assert!(!reader.available(id));
+            assert!(reader.pending.is_empty());
+        }
+        reader.begin();
+        assert!(!reader.available(id));
+        receive(&mut reader);
+        assert!(reader.available(id));
+        assert!(!reader.take(id).unwrap().is_empty());
+        assert_eq!((reader.stats.retries, reader.stats.recovered), (1, 1));
+        reader.begin();
+        assert!(!reader.available(0));
+        reader.retire();
+        receive(&mut reader);
+        assert!(reader.take(0).is_none());
+        assert_eq!(reader.stats.stale, 1);
+        drop(reader);
+        assert!(!load().cache_hit);
+        assert!(load().cache_hit);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn nanite_gameplay_rejects_bad_metadata_and_preserves_eager_cache() {
+        let (v, ix, o) = super::super::tests::grid(64);
+        let path = dir("legacy");
+        let raw = || cook_nanite_cached(&v, &ix, &[o], &[0], Some(&path), &[]).unwrap();
+        let baseline = raw();
+        let load = || cook_camera_pages(&v, &ix, &[o], &[0], Some(&path), &[], true).unwrap();
+        let first = load();
+        assert!(first.runtime.is_some());
+        assert!(first.clusters.iter().any(|c| c.page != MISSING));
+        let file = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|x| x == "pages"))
+            .unwrap();
+        for at in [0, 12, 40, 81] {
+            let mut bytes = std::fs::read(&file).unwrap();
+            bytes[at] ^= 0xff;
+            std::fs::write(&file, bytes).unwrap();
+            let restored = load();
+            assert!(!restored.cache_hit);
+            assert_eq!(restored.clusters, first.clusters);
+            assert_eq!(restored.coarse_indices, first.coarse_indices);
+            assert!(load().cache_hit);
+        }
+        let eager = raw();
+        assert!(eager.cache_hit && eager.runtime.is_none());
+        assert_eq!(eager.pages, baseline.pages);
+        drop(first);
+        std::fs::remove_dir_all(path).unwrap();
     }
 }

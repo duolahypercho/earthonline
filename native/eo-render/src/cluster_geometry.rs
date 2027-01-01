@@ -18,6 +18,7 @@ use std::path::Path;
 pub mod brick;
 mod disk_pages;
 pub(crate) mod fine_reads;
+pub(crate) mod stream_cache;
 pub(crate) mod hierarchy;
 pub(crate) mod nanite_pages;
 pub(crate) mod packed_pages;
@@ -92,6 +93,9 @@ pub struct Cooked {
     pub cache_hit: bool,
     pub cache_id: Option<String>,
     pub(crate) fine_index: fine_reads::Index,
+    /// The camera cache has already validated and packed its addresses.
+    /// The page vector then holds ownership slots, not decoded payloads.
+    pub(crate) runtime: Option<stream_cache::Runtime>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1104,6 +1108,7 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         object_ids,
         cache_hit: true,
         fine_index,
+        runtime: None,
         cache_id: Some(key.iter().map(|b| format!("{b:02x}")).collect()),
         stream_kit: None,
         extra_vertices,
@@ -1126,6 +1131,7 @@ enum CookTarget<'a> {
         uv0_objects: &'a [u32],
         nanite_pages: bool,
         nanite_groups: bool,
+        stream: bool,
     },
     Kit,
     KitPalette,
@@ -1213,7 +1219,7 @@ pub fn cook_mapped_static_cached(
     uv0_objects: &[u32],
     nanite_pages: bool,
 ) -> Result<Cooked> {
-    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_pages, false)
+    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, nanite_pages, false, false)
 }
 
 /// Rigid Nanite cook. The layout-only entry above remains available for
@@ -1231,7 +1237,16 @@ pub fn cook_nanite_cached(
         .filter(rigid_parent)
         .map(|part| part.id)
         .collect();
-    cook_rigid(vertices, indices, objects, &rigid, cache_dir, uv0_objects, true, true)
+    cook_rigid(vertices, indices, objects, &rigid, cache_dir, uv0_objects, true, true, false)
+}
+
+/// Gameplay static pages. The legacy cook remains available to callers
+/// needing all source offsets, and when cache storage is unavailable.
+pub fn cook_camera_pages(
+    vertices: &[Vertex], indices: &[u32], objects: &[GpuObject], object_ids: &[u32],
+    cache_dir: Option<&Path>, uv0_objects: &[u32], nanite_lod: bool,
+) -> Result<Cooked> {
+    cook_rigid(vertices, indices, objects, object_ids, cache_dir, uv0_objects, true, nanite_lod, true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1244,6 +1259,7 @@ fn cook_rigid(
     uv0_objects: &[u32],
     nanite_pages: bool,
     nanite_groups: bool,
+    stream: bool,
 ) -> Result<Cooked> {
     let mut candidate = cook_cached_inner(
         vertices,
@@ -1255,6 +1271,7 @@ fn cook_rigid(
             uv0_objects,
             nanite_pages,
             nanite_groups,
+            stream,
         },
         Storage::Shared,
     )?;
@@ -1263,7 +1280,8 @@ fn cook_rigid(
         && (nanite_groups || !uv0_objects.is_empty())
         && let Some(reason) = candidate.page_report.fallback
     {
-        let mut base = cook_shared_cached(vertices, indices, objects, object_ids, cache_dir)?;
+        let ids = if stream { &candidate.object_ids[..] } else { object_ids };
+        let mut base = cook_shared_cached(vertices, indices, objects, ids, cache_dir)?;
         base.page_report = PageReport::skipped(&base, reason);
         return Ok(base);
     }
@@ -1309,10 +1327,13 @@ fn cook_cached_inner(
     let palette = target == CookTarget::KitPalette;
     let kit = palette || target == CookTarget::Kit;
     let mut parts = select(vertices, indices, objects, object_ids);
+    let stream = matches!(target, CookTarget::Shared { stream:true, .. });
+    if stream { parts.retain(rigid_parent); }
     let (nanite, nanite_groups) = if let CookTarget::Shared {
         uv0_objects,
         nanite_pages,
         nanite_groups,
+        ..
     } = target
     {
         let mapped: HashSet<_> = uv0_objects.iter().copied().collect();
@@ -1387,6 +1408,24 @@ fn cook_cached_inner(
     }
     let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
     let path = dir.join(format!("clusters-{hex}.bin"));
+    // The stream version includes every packing rule. An old or malformed
+    // directory can still use the checked eager cook, or rebuild from source.
+    let stream_key: Option<[u8;32]> = stream.then(|| Sha256::new()
+        .chain_update(key)
+        .chain_update(include_bytes!("cluster_geometry/stream_cache.rs"))
+        .chain_update(include_bytes!("cluster_geometry/packed_pages.rs"))
+        .chain_update(include_bytes!("cluster_geometry/packed_pages/placement.rs"))
+        .chain_update(include_bytes!("cluster_geometry/nanite_pages/triangles.rs"))
+        .finalize().into());
+    let camera = path.with_extension("pages");
+    if let Some(k) = &stream_key && let Some(mesh) = stream_cache::open(&camera,k,&parts) {
+        return Ok(mesh);
+    }
+    let publish = |mesh: &Cooked| {
+        let k = stream_key.as_ref()?;
+        let tmp=camera.with_extension(format!("{}.{}.stage",std::process::id(),SERIAL.fetch_add(1,Ordering::Relaxed)));
+        stream_cache::publish(&camera,&tmp,k,mesh,&parts)
+    };
     let cached = if nanite {
         let faces = parts.iter().map(|p| p.indices.len() / 3).sum::<usize>();
         disk_pages::load(&path, faces)
@@ -1406,6 +1445,7 @@ fn cook_cached_inner(
             .copied()
             .eq(parts.iter().map(|part| part.id))
     {
+        if let Some(mesh) = publish(&cooked) { return Ok(mesh); }
         if nanite && !cooked.fine_index.ranges.is_empty() {
             cooked.fine_index.path = Some(path);
         }
@@ -1417,6 +1457,7 @@ fn cook_cached_inner(
     }
     cooked.cache_id = Some(hex);
     if std::fs::create_dir_all(dir).is_ok() {
+        if let Some(mesh) = publish(&cooked) { return Ok(mesh); }
         let tmp = path.with_extension(format!(
             "{}.{}.tmp",
             std::process::id(),
