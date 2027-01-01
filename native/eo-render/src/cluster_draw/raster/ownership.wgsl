@@ -18,7 +18,7 @@ fn nanite_owns_fragment(object: u32, triangle: u32, point: vec2f) -> bool {
 
 // Only the guarded city fragment entry points set this. Ordinary draws
 // including previews keep the original material evaluation.
-var<private> nanite_paint_slot: u32;
+var<private> nanite_paint_key: u32;
 
 // Only --cluster-view binds the real feedback buffer. Keep ordinary
 // unowned city paint separate from a miss within a routed kit slot.
@@ -38,7 +38,7 @@ fn nanite_record_paint(offset: u32) {
 var<private> nanite_stamp: u32;
 var<private> nanite_paint_seen: bool;
 fn nanite_begin_kit(point: vec2f) {
-    if (nanite_paint_slot == 0u || arrayLength(&nanite_feedback) <= 16u ||
+    if (nanite_paint_key == 0u || arrayLength(&nanite_feedback) <= 16u ||
         nanite_owners[arrayLength(&nanite_owners)-1u] != 0x80000001u) { return; }
     let at = u32(point.y) * nanite_owners[1] + u32(point.x);
     let index = 16u + at;
@@ -82,15 +82,24 @@ fn nanite_finish_kit() {
 
 // Alpha marks an exact compute hit, separately from the RGB result.
 fn nanite_kit_paint(color: vec3f) -> vec4f {
-    if (nanite_paint_slot != 0u) {
-        let base = arrayLength(&nanite_owners) - 1u - nanite_paint_slot * 4u;
-        let key = nanite_owners[base];
-        if (key != 0u && all(unpack4x8unorm(key).rgb == color)) {
-            nanite_record_paint(2u);
-            return vec4f(bitcast<vec3f>(vec3u(nanite_owners[base+1u],
-                nanite_owners[base+2u], nanite_owners[base+3u])), 1.);
+    if (nanite_paint_key != 0u) {
+        let table = arrayLength(&nanite_owners) - 257u;
+        let slot_plus_one = nanite_paint_key >> 8u;
+        let tri = nanite_paint_key & 255u;
+        let mask = nanite_owners[table - 4u * slot_plus_one + tri / 32u];
+        let raw = pack4x8unorm(vec4f(color, 0.));
+        // Never quantize an interpolated color. Only accept the exact input
+        // to the ordinary expression on a known constant winning triangle.
+        if ((mask & (1u << (tri % 32u))) != 0u && all(unpack4x8unorm(raw).rgb == color)) {
+            let values = vec3u(nanite_owners[table + (raw & 255u)],
+                nanite_owners[table + ((raw >> 8u) & 255u)],
+                nanite_owners[table + ((raw >> 16u) & 255u)]);
+            if (all(values != vec3u(0u))) {
+                nanite_record_paint(2u);
+                return vec4f(bitcast<vec3f>(values & vec3u(0x7fffffffu)), 1.);
+            }
         }
     }
-    nanite_record_paint(select(3u, 4u, nanite_paint_slot == 0u));
+    nanite_record_paint(select(3u, 4u, nanite_paint_key == 0u));
     return vec4f(pow(color, vec3f(2.2)), 0.);
 }

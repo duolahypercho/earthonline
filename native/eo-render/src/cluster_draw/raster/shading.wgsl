@@ -20,7 +20,7 @@ struct Info {
 @group(0) @binding(8) var<storage, read_write> indices: array<u32>;
 @group(0) @binding(9) var<storage, read_write> feedback: array<atomic<u32>>;
 @group(0) @binding(10) var<storage, read_write> counters: array<atomic<u32>>;
-@group(0) @binding(11) var<storage, read_write> ownership: array<u32>;
+@group(0) @binding(11) var<storage, read_write> ownership: array<atomic<u32>>;
 @group(0) @binding(12) var<storage, read> vertices: array<u32>;
 @group(0) @binding(13) var<storage, read> records: array<vec4u>;
 @group(0) @binding(14) var<storage, read> hardware: array<u32>;
@@ -39,12 +39,31 @@ fn tiny_winner(slot: u32, face: u32, cmd: u32) -> bool {
         hardware[base + 3u] == slots[cmd + 3u] && hardware[base + 4u] == slot;
 }
 
-// A kit slot normally shares one paint. Decode the first winning face's
-// paint once and preserve its exact source bytes. The opaque shader still
-// receives all interpolated varyings and checks for mismatches before use.
-fn decode_paint(slot: u32, base: u32, src: u32) {
-    let dst = arrayLength(&ownership) - 1u - (slot + 1u) * 4u;
-    ownership[dst] = 0u;
+// RGB bytes are independent. Every constant winning face can contribute
+// a paint, even after a gradient or a different paint in the same slot.
+// The last word is the feedback pointer. Immediately before it are 256
+// shared channel values, preceded by 128 eligibility bits per slot.
+fn channel_base() -> u32 {
+    return arrayLength(&ownership) - 257u;
+}
+
+fn paint_mask(slot: u32) -> u32 {
+    return channel_base() - (slot + 1u) * 4u;
+}
+
+// A linear value is nonnegative. Reserve its sign bit to mark an entry
+// claimed, including black. The camera reads only after this dispatch.
+fn decode_channel(byte: u32) {
+    let dst = channel_base() + byte;
+    if (atomicLoad(&ownership[dst]) != 0u) { return; }
+    if (atomicOr(&ownership[dst], 0x80000000u) == 0u) {
+        let value = pow(unpack4x8unorm(byte).r, 2.2);
+        atomicStore(&ownership[dst], 0x80000000u | bitcast<u32>(value));
+    }
+}
+
+var<workgroup> paint_counted: atomic<u32>;
+fn decode_paint(slot: u32, tri: u32, base: u32, src: u32) {
     if (info.scene.y == 0u) { return; }
     // An interpolated paint has no constant material value. Do not
     // evaluate one corner in compute and then redo it in the fragment.
@@ -59,12 +78,14 @@ fn decode_paint(slot: u32, base: u32, src: u32) {
         if (i != 0u && color != raw) { return; }
         raw = color;
     }
-    let paint = pow(unpack4x8unorm(raw).rgb, vec3f(2.2));
-    ownership[dst] = 0x01000000u | (raw & 0x00ffffffu);
-    ownership[dst + 1u] = bitcast<u32>(paint.r);
-    ownership[dst + 2u] = bitcast<u32>(paint.g);
-    ownership[dst + 3u] = bitcast<u32>(paint.b);
-    atomicAdd(&feedback[info.count_word + 6u], 1u);
+    decode_channel(raw & 255u);
+    decode_channel((raw >> 8u) & 255u);
+    decode_channel((raw >> 16u) & 255u);
+    atomicOr(&ownership[paint_mask(slot) + tri / 32u], 1u << (tri % 32u));
+    // Preserve the public count of contributing slots, one workgroup each.
+    if (atomicOr(&paint_counted, 1u) == 0u) {
+        atomicAdd(&feedback[info.count_word + 6u], 1u);
+    }
 }
 
 // The overflow word follows the masks. A compacted list can overflow its
@@ -147,6 +168,12 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
 // geometry must not be rewritten on the late occlusion pass.
 @compute @workgroup_size(64)
 fn start_ranges(@builtin(global_invocation_id) id: vec3u) {
+    // Clear the shared table once even for a single active slot.
+    if (id.x < 64u) {
+        for (var i = id.x; i < 256u; i += 64u) {
+            atomicStore(&ownership[channel_base() + i], 0u);
+        }
+    }
     if (id.x >= arrayLength(&eligible) || atomicLoad(&masks[overflow_word()]) != 0u) { return; }
     if (id.x == 0u) {
         if (info.scene.z != 0u) {
@@ -155,20 +182,26 @@ fn start_ranges(@builtin(global_invocation_id) id: vec3u) {
                 atomicStore(&feedback[info.scene.z + 7u], 1u);
             }
         }
-        ownership[0] = info.scene.x;
-        ownership[1] = info.width;
+        atomicStore(&ownership[0], info.scene.x);
+        atomicStore(&ownership[1], info.width);
         // The sentinel selects the separate diagnostic camera binding.
-        ownership[arrayLength(&ownership) - 1u] =
-            select(info.scene.z, 0x80000001u, (info.scene.w & 2u) != 0u);
+        atomicStore(&ownership[arrayLength(&ownership) - 1u],
+            select(info.scene.z, 0x80000001u, (info.scene.w & 2u) != 0u));
     }
     let item = eligible[id.x];
+    // Clear every kit slot, including subsequent slots of the same object.
+    if ((item.y & 255u) == 7u) {
+        for (var i = 0u; i < 4u; i++) {
+            atomicStore(&ownership[paint_mask(id.x) + i], 0u);
+        }
+    }
     if ((item.y & 0x100u) == 0u) { return; }
     let route = routes[item.x];
     if (route < 2u) { return; }
     let draw = route - 2u;
     let count = atomicExchange(&camera[draw].index_count, 0u) / 3u;
     camera[draw].first += info.output_delta;
-    ownership[2u + item.x] = item.z;
+    atomicStore(&ownership[2u + item.x], item.z);
     atomicAdd(&feedback[info.count_word], count);
     atomicSub(&counters[2u], count);
     let category = item.y & 255u;
@@ -216,8 +249,8 @@ fn emit_faces(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_ind
             let src = slots[base + 2u] + 3u * tri;
             let rank = prefix[i] + countOneBits(mask & (bit - 1u));
             let dst = start + 3u * rank;
-            if (rank == 0u && (owner.y & 255u) == 7u) { decode_paint(slot, base, src); }
-            ownership[face_base + rank] = nanite_visibility_pixel(slot, tri, 0.0).x;
+            if ((owner.y & 255u) == 7u) { decode_paint(slot, tri, base, src); }
+            atomicStore(&ownership[face_base + rank], nanite_visibility_pixel(slot, tri, 0.0).x);
             indices[dst] = indices[src];
             indices[dst + 1u] = indices[src + 1u];
             indices[dst + 2u] = indices[src + 2u];

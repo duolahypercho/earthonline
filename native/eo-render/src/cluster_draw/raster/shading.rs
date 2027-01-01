@@ -97,13 +97,13 @@ impl Shading {
             *size = first;
         }
         words = words.checked_add((n - raster.slots.len() as u32).checked_mul(128)?)?;
-        // One exact paint value per contributing slot, addressed from the
-        // end. Published per-object offsets and face keys stay unchanged.
-        // The final word optionally points into this frame's paint counters.
+        // Four eligibility words per slot, one bit per source triangle.
+        // A shared table holds the 256 possible linear channel values.
+        // Keep published face keys and the final feedback pointer in place.
         let ownership = Ownership::new(
             d,
             count,
-            words.checked_add(n.checked_mul(4)?)?.checked_add(1)?,
+            words.checked_add(n.checked_mul(4)?)?.checked_add(256 + 1)?,
         )?;
         let mut seen = HashSet::new();
         let mut groups = raster

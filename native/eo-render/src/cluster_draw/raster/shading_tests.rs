@@ -398,9 +398,9 @@ fn fs_ids(in: VOut) -> @location(0) vec2u {
 mod camera_paint;
 mod one_shade;
 
-// Two paint runs. When these faces share a visibility slot the second
-// cannot reuse the first face's paint. Check exact float bits before
-// returning the original object/material IDs, plus a cache-hit marker.
+// Two paint runs permute the same bytes. Both must reach compute when
+// flat, even in one slot. A gradient must miss even when all its channels
+// have been decoded for the other winner. Check exact bits and IDs.
 fn paint_probe() -> String {
     OWNERSHIP_SHADER
         .replace("color", "face")
@@ -411,7 +411,7 @@ fn paint_probe() -> String {
         .replace(
             "out.material = o;",
             r#"
-    out.color = unpack4x8unorm(select(0x00844072u, 0x00a1d82cu, vidx >= 3u)).rgb;
+    out.color = unpack4x8unorm(select(0x00844072u, 0x00407284u, vidx >= 3u)).rgb;
     out.material = o;"#,
         )
         .replace(
@@ -422,7 +422,7 @@ fn paint_probe() -> String {
     // Reuse the return value from the actual city substitution. Count
     // routed visits even on the row later covered by an ordinary draw.
     let result = resolved_kit_paint;
-    if (nanite_paint_slot != 0u) {
+    if (nanite_paint_key != 0u) {
         let pixel = u32(in.clip.y) * nanite_owners[1] + u32(in.clip.x);
         let start = nanite_owners[arrayLength(&nanite_owners) - 1u];
         atomicAdd(&nanite_feedback[start + 7u + pixel], 1u);
@@ -573,12 +573,12 @@ fn compare_ownership(evaluate: bool, paint: bool) {
     let mut vertices = vertices;
     if paint {
         for (i, vertex) in vertices.iter_mut().enumerate() {
-            vertex.color = if i < 3 { 0x00844072 } else { 0x00a1d82c };
+            vertex.color = if i < 3 { 0x00844072 } else { 0x00407284 };
         }
     }
     let vb = buffer(
         bytemuck::cast_slice(&vertices),
-        Usage::VERTEX | Usage::STORAGE,
+        Usage::VERTEX | Usage::STORAGE | Usage::COPY_DST,
     );
     let storage = |words: &[u32], extra: Usage| {
         buffer(
@@ -586,10 +586,15 @@ fn compare_ownership(evaluate: bool, paint: bool) {
             Usage::STORAGE | Usage::COPY_DST | extra,
         )
     };
-    // Each visible face follows one invisible degenerate primitive.
-    // Source IDs 1 and 3 become draw IDs 0 and 1 in the single-object case.
-    let mut source = [0; 24];
-    source[..12].copy_from_slice(&[0, 0, 0, 0, 1, 2, 3, 3, 3, 3, 4, 5]);
+    // Degenerates separate the two coplanar winners. In the paint probe,
+    // use primitive 127 to exercise the last eligibility bit. The shader
+    // must use each source primitive, independent of compacted draw rank.
+    let faces = if paint { 128u32 } else { 4 };
+    let full = 3 * faces;
+    let half = full / 2;
+    let mut source = vec![0; 2 * full as usize];
+    source[3..6].copy_from_slice(&[0, 1, 2]);
+    source[full as usize - 6..full as usize].copy_from_slice(&[3, 3, 3, 3, 4, 5]);
     let indices = storage(&source, Usage::INDEX);
     let pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let plane = u64::from(pitch * H);
@@ -604,20 +609,20 @@ fn compare_ownership(evaluate: bool, paint: bool) {
         let (slots, commands, draws, routes) = if split {
             (
                 vec![[1, 65539, 0, 0], [2, 999983, 1, 0]],
-                vec![0, 1, 6, 1, 0, 0, 0, 6, 1, 6, 0, 1],
-                vec![6, 1, 0, 0, 1, 6, 1, 6, 0, 2],
+                vec![0, 1, half, 1, 0, 0, 0, half, 1, half, 0, 1],
+                vec![half, 1, 0, 0, 1, half, 1, half, 0, 2],
                 [0, 2, 3, 0],
             )
         } else {
             (
                 vec![[1, 65539, 0, 0]],
-                vec![0, 12, 1, 0, 0, 0],
-                vec![12, 1, 0, 0, 1],
+                vec![0, full, 1, 0, 0, 0],
+                vec![full, 1, 0, 0, 1],
                 [0, 2, 0, 0],
             )
         };
         let count = slots.len() as u32;
-        let materials = material_table(&slots, |_| [4 / count, 0]).unwrap();
+        let materials = material_table(&slots, |_| [faces / count, 0]).unwrap();
         let raster = Raster {
             commands: storage(&commands, Usage::INDIRECT),
             first: u64::from(count) * 4,
@@ -639,8 +644,8 @@ fn compare_ownership(evaluate: bool, paint: bool) {
         let camera = storage(&draws, Usage::INDIRECT);
         let mut totals = [0; COUNTER_WORDS];
         totals[0] = count;
-        totals[2] = 4;
-        totals[if paint { 7 } else { 4 }] = 4;
+        totals[2] = faces;
+        totals[if paint { 7 } else { 4 }] = faces;
         let counters = storage(&totals, Usage::empty());
         let kind = if paint {
             ObjectKind::Kit
@@ -658,15 +663,45 @@ fn compare_ownership(evaluate: bool, paint: bool) {
             &indices,
             &feedback,
             &counters,
-            12,
+            full,
             WORD as u32,
         )
         .unwrap();
         let pipe = ownership_pipeline(d, &layout, &shading, evaluate, paint);
 
-        for mode in ["active", "bypass", "active", "overflow"] {
+        let modes: &[&str] = if paint {
+            &[
+                "active",
+                "first gradient",
+                "second gradient",
+                "stale",
+                "no vertices",
+                "bypass",
+                "active",
+                "overflow",
+            ]
+        } else {
+            &["active", "bypass", "active", "overflow"]
+        };
+        for &mode in modes {
             if evaluate && mode != "active" {
                 continue;
+            }
+            let routed = !matches!(mode, "bypass" | "overflow");
+            let first_hit = matches!(mode, "active" | "second gradient");
+            let second_hit = matches!(mode, "active" | "first gradient");
+            if paint {
+                // The probe emits the same exact two paint values regardless
+                // of the bytes compute sees. A stale channel table would
+                // falsely report hits for the all-black replacement.
+                let mut input = vertices;
+                match mode {
+                    "first gradient" => input[1].color = 0,
+                    "second gradient" => input[4].color = 0,
+                    "stale" => input.iter_mut().for_each(|v| v.color = 0),
+                    _ => {}
+                }
+                ctx.queue.write_buffer(&vb, 0, bytemuck::cast_slice(&input));
             }
             ctx.queue
                 .write_buffer(&camera, 0, bytemuck::cast_slice(&draws));
@@ -691,7 +726,8 @@ fn compare_ownership(evaluate: bool, paint: bool) {
                 if mode == "overflow" {
                     bounds[0] = 0;
                 }
-                shading.encode_materials(d, &mut enc, &view, bounds, paint.then_some(&vb), paint, None);
+                let input = (paint && mode != "no vertices").then_some(&vb);
+                shading.encode_materials(d, &mut enc, &view, bounds, input, paint, None);
             }
             let ids = view.ids.create_view(&Default::default());
             let depth = view.depth.create_view(&Default::default());
@@ -771,24 +807,28 @@ fn compare_ownership(evaluate: bool, paint: bool) {
             if paint {
                 let base = (2 * plane / 4) as usize;
                 let decoded = actual[base];
-                let expected = if mode == "active" {
-                    let cached = if split { W } else { 5 } * H;
+                let expected = if routed {
+                    let cached = (5 * u32::from(first_hit) + (W - 5) * u32::from(second_hit)) * H;
                     [1, W * H, cached, W * H - cached, W]
                 } else {
                     [0; 5]
                 };
                 assert_eq!(actual[base + 1..base + 6], expected, "{mode} split={split}");
-                assert_eq!(&actual[base + 6..base + 8], &[u32::from(mode == "active"), 0]);
+                assert_eq!(&actual[base + 6..base + 8], &[u32::from(routed), 0]);
                 for i in 0..(W * H) as usize {
                     assert_eq!(
                         actual[base + 8 + i],
-                        u32::from(mode == "active"),
+                        u32::from(routed),
                         "paint visits at pixel {i} in {mode} split={split}"
                     );
                 }
                 assert_eq!(
                     decoded,
-                    if mode == "active" { count } else { 0 },
+                    match mode {
+                        "active" | "stale" => count,
+                        "first gradient" | "second gradient" => 1,
+                        _ => 0,
+                    },
                     "{mode} split={split}"
                 );
             }
@@ -799,18 +839,19 @@ fn compare_ownership(evaluate: bool, paint: bool) {
                     // UE takes the larger face key at equal depth. The
                     // unguarded city draw instead keeps the first fragment.
                     let slot = u32::from(split && x >= 5);
-                    let tri = if !split && x >= 5 { 3 } else { 1 };
+                    let tri = if x >= 5 { faces / count - 1 } else { 1 };
                     let pixel = visibility::pack(slot, tri, 0.5).unwrap();
                     let mut ids: [u32; 2] = if y == H - 1 {
                         if x < 8 { [3, 1009] } else { [771, 39989] }
-                    } else if x < (if mode == "active" { 5 } else { 12 }) {
+                    } else if x < (if routed { 5 } else { 12 }) {
                         [257, 65539]
                     } else if split {
                         [514, 999983]
                     } else {
                         [258, 65539]
                     };
-                    if paint && mode == "active" && y != H - 1 && (split || x < 5) {
+                    let hit = if x < 5 { first_hit } else { second_hit };
+                    if paint && y != H - 1 && hit {
                         ids[1] |= 1 << 31;
                     }
                     assert_eq!(

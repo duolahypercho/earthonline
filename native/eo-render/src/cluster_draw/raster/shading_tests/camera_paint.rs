@@ -253,7 +253,10 @@ fn nanite_shading_mixed_camera_paint_matches_ordinary_color_and_depth_gpu() {
                 assert_eq!(n.kit_paint_decodes, 2);
                 assert_eq!(n.kit_paint_measured, 1);
                 assert_eq!(n.kit_visible_samples, pixels[0] + pixels[1] + pixels[2]);
-                assert!(n.kit_compute_reads > pixels[1] && n.kit_fragment_decodes > pixels[2]);
+                // Both paints in the first slot and the textured panel
+                // have constant RGB. Only the gradient needs local decode.
+                assert_eq!(n.kit_compute_reads, pixels[0] + pixels[1]);
+                assert_eq!(n.kit_fragment_decodes, pixels[2]);
                 assert_eq!(
                     n.kit_compute_reads + n.kit_fragment_decodes,
                     n.kit_visible_samples

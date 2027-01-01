@@ -221,6 +221,6 @@ fn shade(in: VOut) -> vec4<f32> {
         src
     };
     format!(
-        "enable primitive_index;\n{src}\n{head}nanite_paint_slot = hit.x >> 8u;{tail}{begin}{account}{end}"
+        "enable primitive_index;\n{src}\n{head}nanite_paint_key = hit.x;{tail}{begin}{account}{end}"
     )
 }
