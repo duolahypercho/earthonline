@@ -145,13 +145,14 @@ def probe_filter(c, probes):
                     "Guidance and child placement require separate observations.", c, cells)
 
 
-def groom(c, probes):
+def groom(c, probes, screen_trace):
     if c is None:
         return evidence(False, MISSING["P-L05"], None)
     queries = changed = attenuated = 0
     for name in ("screen", "traced"):
         lane = c[name]
         q, a, delta = counts(lane, "queries attenuated radiance_changed")
+        check(not q or name != "screen" or screen_trace, "Screen hair without a screen trace")
         loss = lane["max_loss"]
         check(q >= a >= delta and (probes or not q), f"Unpaired groom rays in {name}")
         # A positive, sub-quantum loss can round to zero. No rays means no maximum.
@@ -253,7 +254,7 @@ def cards(out, sample, cache, draw, c, radio, directional, gather):
     tasks["P-L12"] = evidence(restir, "Supported ReSTIR stencils", dict(receivers=restir, fallback=rf), rf)
     tasks["P-L13"], updates = refinement(directional)
     tasks["P-L03"] = far_field(c.get("far_field"), directional, passes, sample["regional"])
-    tasks["P-L05"] = groom(c.get("groom"), probes)
+    tasks["P-L05"] = groom(c.get("groom"), probes, passes["screen_trace_gi"] == "submitted")
     tasks["P-L16"] = probe_filter(c.get("probe_filter"), probes)
     tasks["P-L15"] = contact(c.get("gi_contact"), gather)
     gi, = counts(sample, "gi_card_matches")

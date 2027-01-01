@@ -198,17 +198,24 @@ class LumenReceipts(unittest.TestCase):
         self.assertEqual(state(), "fallback")
         lanes["traced"].update(attenuated=4, max_loss=55050 / 65535)
         self.assertEqual(state(), "partial")
+        lanes["traced"]["radiance_changed"] = 1
+        self.assertEqual(state(), "measured")
+        lanes["traced"]["radiance_changed"] = 0
         lanes["screen"].update(queries=2, attenuated=1, radiance_changed=1, max_loss=.1)
+        with self.assertRaisesRegex(ValueError, "without a screen trace"):
+            state()
+        passes = s["submissions"]["passes"]
+        passes["screen_trace_gi"] = dict(passes["screen_probes"])
         self.assertEqual(state(), "measured")
         with self.assertRaises(ValueError):
-            verify.groom(lanes, False)
+            verify.groom(lanes, False, True)
         for path, wrong in (("traced.queries", 3), ("screen.radiance_changed", 2),
                             ("traced.max_loss", float("nan")), ("screen.max_loss", None),
                             ("screen.max_loss", .99), ("traced.queries", True)):
             bad = deepcopy(lanes)
             mutate(bad, path, wrong)
             with self.subTest(path=path), self.assertRaises(ValueError):
-                verify.groom(bad, True)
+                verify.groom(bad, True, True)
 
     def test_far_field_requires_both_lanes_and_actual_rgb_changes(self):
         s = observation()
