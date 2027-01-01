@@ -7,6 +7,7 @@ use super::{
     submission::{Key, Primitive},
 };
 
+pub mod assembly;
 pub mod pages;
 pub mod registry;
 mod ray;

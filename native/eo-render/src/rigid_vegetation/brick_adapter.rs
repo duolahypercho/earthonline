@@ -4,7 +4,6 @@
 
 use super::{
     assembly::voxel::{
-        self, Brick, ClusterBricks,
         deformation::{Pose, SurfaceHit},
         sampling::SurfaceVoxel,
     },
@@ -12,23 +11,15 @@ use super::{
     skeleton::{Palette, Skeleton, Transform},
     source::{MANIFEST, Placement, TREE_ID, VerifiedFig},
 };
-use crate::cluster_geometry::{MISSING, brick, submission};
+use crate::cluster_geometry::{MISSING, brick, brick::assembly::{self, Chunk, Span}, submission};
+#[cfg(test)]
+use super::assembly::voxel::{self, Brick};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-};
+use std::{collections::BTreeMap, ops::Range};
 
 const SOURCE: &str = "DataSF:Street_Tree_List";
-const CHUNK: usize = 128;
 const SPATIAL_PAD_M: f32 = 0.001;
-
-struct Chunk {
-    packed: ClusterBricks,
-    samples: Vec<SurfaceVoxel>,
-    parents: Vec<u32>,
-}
 
 /// One contiguous material run inside a motion chunk. The block headers
 /// retain their original attribute offsets, even if the run starts mid-chunk.
@@ -279,7 +270,7 @@ impl FigBricks {
             pitch_m.is_normal()
                 && pitch_m > 0.
                 && !samples.is_empty()
-                && samples.len() <= u16::MAX as usize * CHUNK,
+                && samples.len() <= u16::MAX as usize * assembly::CHUNK,
             "invalid sample extent"
         );
         ensure!(
@@ -300,76 +291,23 @@ impl FigBricks {
         for j in &mut rig {
             j.geometry = None;
         }
-        let mut chunks = Vec::with_capacity(samples.len().div_ceil(CHUNK));
         let mut runs = Vec::new();
-        let mut occupied = BTreeSet::new();
-        for (chunk, group) in samples.chunks(CHUNK).enumerate() {
-            for s in group {
-                verify_sample(fig, s)?;
-                ensure!(occupied.insert(s.cell.position), "repeated fig voxel");
+        let chunks = assembly::pack(samples, |s| verify_sample(fig, s), |span, group, sources| {
+            let Span { chunk, range, role, attributes } = span;
+            let mut boxes: BTreeMap<u16, Bounds> = BTreeMap::new();
+            for &id in sources {
+                let cell = group[usize::from(id)].cell;
+                let bounds = cell_box(cell.position, pitch_m);
+                boxes
+                    .entry(cell.bone)
+                    .and_modify(|prior| merge(prior, bounds))
+                    .or_insert(bounds);
             }
-            let packed = voxel::motion_groups(&group.iter().map(|s| s.cell).collect::<Vec<_>>())?;
-            ensure!(
-                packed.sources.len() == group.len()
-                    && packed.materials.len() == packed.blocks.len(),
-                "lost voxel records"
-            );
-            let parents = packed
-                .sources
-                .iter()
-                .map(|&i| u32::try_from(chunk * CHUNK + usize::from(i)))
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut start = 0;
-            let mut attribute = 0;
-            while start < packed.blocks.len() {
-                let role = packed.materials[start];
-                let count = packed.materials[start..]
-                    .iter()
-                    .take(CHUNK)
-                    .take_while(|&&id| id == role)
-                    .count();
-                let range = start..start + count;
-                let first = attribute;
-                let mut boxes: BTreeMap<u16, Bounds> = BTreeMap::new();
-                for &block in &packed.blocks[range.clone()] {
-                    let b = Brick::unpack(block)?;
-                    ensure!(usize::from(b.first) == attribute, "attribute gap");
-                    for _ in 0..b.occupied.count_ones() {
-                        let id = *packed.sources.get(attribute).context("missing attribute")?;
-                        let cell = group.get(usize::from(id)).context("missing sample")?.cell;
-                        ensure!(
-                            cell.material == role
-                                && cell.bone == b.bone
-                                && b.vertex(cell.position) == Some(attribute),
-                            "motion identity mismatch"
-                        );
-                        let bounds = cell_box(cell.position, pitch_m);
-                        boxes
-                            .entry(cell.bone)
-                            .and_modify(|prior| merge(prior, bounds))
-                            .or_insert(bounds);
-                        attribute += 1;
-                    }
-                }
-                let owners: Vec<_> = boxes.into_iter().collect();
-                let swept = run_bounds(&mut rig, &owners)?;
-                runs.push(Run {
-                    chunk,
-                    range,
-                    role,
-                    attributes: first..attribute,
-                    owners,
-                    swept,
-                });
-                start += count;
-            }
-            ensure!(attribute == group.len(), "incomplete motion packet");
-            chunks.push(Chunk {
-                packed,
-                parents,
-                samples: group.to_vec(),
-            });
-        }
+            let owners: Vec<_> = boxes.into_iter().collect();
+            let swept = run_bounds(&mut rig, &owners)?;
+            runs.push(Run { chunk, range, role, attributes, owners, swept });
+            Ok(())
+        })?;
         let swept = union(runs.iter().map(Run::swept)).context("missing occupied bounds")?;
         Ok(Self {
             chunks,
