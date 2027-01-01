@@ -1186,10 +1186,10 @@ impl Session {
                 sample
             }));
         }
-        let rendering = |grove: Option<&GroveFrames>| {
+        let rendering = |grove: Option<&GroveFrames>, coverage: &Value| {
             let mut status = crate::flags::rendering_status(renderer);
-            if self.coverage.sample.is_object() {
-                status["lumen_observation"] = self.coverage.sample.clone();
+            if coverage.is_object() {
+                status["lumen_observation"] = coverage.clone();
             }
             if offscreen && renderer.planet_scene().is_none() {
                 if status["wind_leaf_shadows"].get("witness").is_some() {
@@ -1219,7 +1219,7 @@ impl Session {
                     "revision": self.scene.revision(), "viewport": viewport, "camera": camera(),
                     "planet": {"view": planet.map(|(p, fly)| p.live_view(fly))},
                 });
-                receipt["rendering"] = rendering(self.grove_frames.as_ref());
+                receipt["rendering"] = rendering(self.grove_frames.as_ref(), &self.coverage.sample);
                 receipt
             });
         }
@@ -1242,7 +1242,7 @@ impl Session {
             // encode so the camera, pass counters and readback agree.
             match &p.request.command {
                 Command::Status { .. } | Command::Frame { .. } => {
-                    p.data["rendering"] = rendering(self.grove_frames.as_ref());
+                    p.data["rendering"] = rendering(self.grove_frames.as_ref(), &self.coverage.sample);
                     if let Some(receipt) = &ground {
                         p.data["rendering"]["vehicle_ground"] = receipt.clone();
                     }
