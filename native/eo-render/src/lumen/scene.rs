@@ -252,7 +252,7 @@ struct Resident {
     /// moves without any TLAS rebuild.
     candidates: Vec<Instance>,
     visibility: residency::History,
-    filter: radio_sample::Filter,
+    controls: radio_sample::Controls,
     focus: source::focus::Focus,
     multiview: Option<multiview::Pass>,
     plans: std::collections::BTreeMap<crate::rt_scene::RtKey, Arc<source::Plan>>,
@@ -411,7 +411,7 @@ impl Resident {
             if crate::rt_scene::lumen_evidence::enabled() {
                 p.tag_models(&self.candidates, &mut words);
             }
-            if self.visibility.persistent != 0 {
+            if self.visibility.persistent != 0 && !self.controls.trace_only {
                 p.prepare(&self.candidates, self.meshes, self.pages, &words);
             } else {
                 p.reset();
@@ -804,18 +804,25 @@ impl SurfaceCache {
         ts: crate::lighting::Ts<'_>,
     ) {
         let mut s = self.state.lock().unwrap();
-        let new_generation = !s.ready;
-        s.observed = observe && s.meshes != 0;
-        s.ready = s.meshes != 0;
-        if !s.ready {
+        if s.meshes == 0 {
+            s.observed = false;
+            s.ready = false;
             return;
         }
+        let (flags, filter_changed, reproject) = s.controls.update(self.radiosity_active());
+        if reproject && s.multiview.is_some() {
+            // A raster hit is never a valid observation of the first-hit control.
+            // Keep all blockers and geometry registrations. Only projections change.
+            let eye = s.eye;
+            s.visibility.forget_projections();
+            let directory = s.directory(eye);
+            queue.write_buffer(&self.buffer, COUNTER_BYTES, bytemuck::cast_slice(&directory));
+        }
+        let new_generation = !s.ready;
+        s.observed = observe;
+        s.ready = true;
         let pages = s.pages;
-        let mut visibility = s.visibility.capture(pages);
-        let (filter, filter_changed) = if self.radiosity_active() {
-            s.filter.update()
-        } else { (0, false) };
-        visibility |= filter;
+        let mut visibility = s.visibility.capture(pages) | flags;
         if visibility & 3 != 0 && s.moving != 0 {
             visibility |= 4;
         }
@@ -850,7 +857,12 @@ impl SurfaceCache {
                 );
             }
         }
-        let multiview = s.multiview.as_mut().is_some_and(|v| v.render(enc, queue));
+        let multiview = if s.controls.trace_only {
+            if let Some(view) = &mut s.multiview { view.reset(); }
+            false
+        } else {
+            s.multiview.as_mut().is_some_and(|v| v.render(enc, queue))
+        };
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Lumen orthographic surface capture and lighting"),
             timestamp_writes: crate::lighting::compute_writes(ts, crate::lighting::Q_LUMEN_CARDS),
@@ -1078,18 +1090,16 @@ impl SurfaceCache {
         let s = self.state.lock().unwrap();
         let candidates = s.candidates.len() as u32;
         let fallback = self.visibility_fallback(&s);
-        json!({"bound":true,"frames":s.frames,"generation":s.generation,"ready":s.ready,
+        let mut report = json!({"bound":true,"frames":s.frames,"generation":s.generation,"ready":s.ready,
         "shared_pipelines":self.regional,
-        "multiview":s.multiview.as_ref().map_or_else(
-            || json!({"active":false,"fallback":"no eligible Nanite export or storage unavailable"}),multiview::Pass::stats),
         "registered_sources":s.plans.values().filter(|p| !p.cards.is_empty()).count(),
         "radiosity":{"active":self.radiosity_active(),"frames":self.radiosity_active().then_some(s.frames),
              "bytes":if self.radiosity_active(){radiosity::EXTRA_BYTES}else{0},"counts":null,
-             "filter":self.radiosity_active().then(|| s.filter.report()),
-             "temporal":{"available":self.radiosity_active() && self.pipelines.visibility && s.filter.strength()>0.,
+             "filter":self.radiosity_active().then(|| s.controls.report()),
+             "temporal":{"available":self.radiosity_active() && self.pipelines.visibility && s.controls.strength()>0.,
                 "history_bytes":if self.radiosity_active(){radiosity::HISTORY_BYTES}else{0},
                 "eligible_pages":if self.radiosity_active() && s.ready {s.visibility.direct_history}else{0},
-                "fallback":if !self.radiosity_active(){Some("radiosity off")}else if s.filter.strength()==0.{Some("filter disabled")}else{fallback.or((s.visibility.reused==0).then_some("no retained page"))
+                "fallback":if !self.radiosity_active(){Some("radiosity off")}else if s.controls.strength()==0.{Some("filter disabled")}else{fallback.or((s.visibility.reused==0).then_some("no retained page"))
                     .or((s.visibility.direct_history==0).then_some("mask within bounce reach"))}},
              "support":"Spatial two-band filtering on valid card samples. Only retained static pages with unchanged capture and incoming light can average direct estimates. The previous bounce still requires an unchanged whole scene."},
         "mesh_cards":s.meshes,"rigid_dynamic":s.rigid,"supported_candidates":candidates,
@@ -1114,7 +1124,17 @@ impl SurfaceCache {
                 "bytes":if self.pipelines.visibility {residency::BYTES} else {0}},
             "planetary_changeset":false,"tile_seams":false,
             "rebase_transform":false,"nanite_page_events":false},
-        "scope":"Submitted opaque static, rigid and live skinned TLAS instances. Page reuse retains static intersections only. Moving overlaps retrace in full. Material and lighting update every GI frame. Live skin and registered geometric grove blades recapture each pose. Pose proxies, unregistered blades and canopy hits use hit lighting. Shadow-only leaf twins have no GI lookups."})
+        "scope":"Submitted opaque static, rigid and live skinned TLAS instances. Page reuse retains static intersections only. Moving overlaps retrace in full. Material and lighting update every GI frame. Live skin and registered geometric grove blades recapture each pose. Pose proxies, unregistered blades and canopy hits use hit lighting. Shadow-only leaf twins have no GI lookups."});
+        report["capture_settings"] = s.controls.capture_settings();
+        let mut views = s.multiview.as_ref().map_or_else(
+            || json!({"active":false,"fallback":"no eligible Nanite export or storage unavailable"}),
+            multiview::Pass::stats,
+        );
+        if s.controls.trace_only {
+            views["fallback"] = "multiview disabled, using traced first hits".into();
+        }
+        report["multiview"] = views;
+        report
     }
 }
 

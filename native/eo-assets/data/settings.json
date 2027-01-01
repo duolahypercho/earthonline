@@ -393,6 +393,16 @@
       }
     },
     {
+      "id": "lighting/cards",
+      "master": "setting",
+      "source": "derived: eo-render Lumen surface cache",
+      "note": "Controls for the entire shared atlas. Eligibility and fallback remain per page and light bin.",
+      "params": {
+        "shared_lights": {"value": 1, "bounds": [0, 1], "unit": "switch", "scopes": ["world"], "note": "At 0.5 and above, reuse the active light mask for card texels in the same bin. Below 0.5, look up the same mask per point."},
+        "multiview": {"value": 1, "bounds": [0, 1], "unit": "switch", "scopes": ["world"], "note": "At 0.5 and above, eligible Nanite sources supply cold card visibility. Below 0.5, trace every cold first hit. A switch clears stored visibility before the next capture."}
+      }
+    },
+    {
       "id": "lighting/radiosity",
       "master": "setting",
       "source": "derived: eo-render Lumen card radiosity",

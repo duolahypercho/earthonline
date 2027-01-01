@@ -70,7 +70,10 @@ var<workgroup> lc_tile_bins: vec2u;
 var<workgroup> lc_tile_lights: array<u32,32>;
 fn lc_tile_prepare(id: vec2u, center: vec3f, extent: vec2f, axis: u32) {
     let lane = (id.y & 7u)*8u + (id.x & 7u);
-    if (lane == 0u) {
+    if (lane == 0u && (lc.settings.z & 16u) != 0u) {
+        lc_tile_bins = vec2u(0u);
+        lc_observe(99u);
+    } else if (lane == 0u) {
         let uv = vec2f((id / 8u) * 8u + 4u) * (2. / f32(LC_WIDTH)) - 1.;
         let p = center + lc_world(vec3f(uv * extent,0.),axis);
         let cap = min(u32(rt_water.lights.z + .5),1024u);
@@ -89,7 +92,7 @@ fn lc_tile_prepare(id: vec2u, center: vec3f, extent: vec2f, axis: u32) {
     workgroupBarrier();
 }
 fn lc_tile_word(x: u32, z: u32, word: u32) -> u32 {
-    if (any(lc_tile_bins != vec2u(x,z))) {
+    if ((lc.settings.z & 16u) != 0u || any(lc_tile_bins != vec2u(x,z))) {
         lc_observe(101u);
         return rt_local_count[x+1u+word] & rt_local_count[z+1u+word];
     }

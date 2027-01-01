@@ -6,37 +6,62 @@ use eo_data::material_live;
 use serde_json::{Value, json};
 
 #[derive(Default)]
-pub(super) struct Filter {
+pub(super) struct Controls {
     revision: Option<u64>,
     bypass: u16,
     fallback: bool,
+    pub(super) point_lights: bool,
+    pub(super) trace_only: bool,
 }
 
-impl Filter {
-    pub(super) fn update(&mut self) -> (u32, bool) {
-        let mut changed = false;
-        if self.revision != Some(material_live::scoped_revision()) {
-            let mut store = material_live::store();
-            let request = store.add_settings().and_then(|()| {
-                store.resolve_number(
-                    "lighting/radiosity.filter",
-                    &eo_data::scoped::Here::default(),
-                    1.,
-                )
-            });
-            self.fallback = request.is_err();
-            if !self.fallback {
+impl Controls {
+    pub(super) fn update(&mut self, radio: bool) -> (u32, bool, bool) {
+        if self.revision == Some(material_live::scoped_revision()) {
+            return (self.mask(false), false, false);
+        }
+        self.read(&mut material_live::store(), radio)
+    }
+
+    fn read(&mut self, store: &mut material_live::LiveRecords, radio: bool) -> (u32, bool, bool) {
+        let request = store.add_settings().and_then(|()| {
+            let get = |key| store.resolve_number(key, &eo_data::scoped::Here::default(), 1.);
+            let strength = if radio {
+                get("lighting/radiosity.filter")?
+            } else {
+                1.
+            };
+            Ok((
+                strength,
+                get("lighting/cards.shared_lights")?,
+                get("lighting/cards.multiview")?,
+            ))
+        });
+        self.fallback = request.is_err();
+        if !self.fallback {
+            store.set_drawn("lighting/cards");
+            if radio {
                 store.set_drawn("lighting/radiosity");
             }
-            let bypass = ((1. - request.unwrap_or(1.)) * 65535.).round() as u16;
-            changed = self.revision.is_some() && bypass != self.bypass;
-            self.bypass = bypass;
-            self.revision = Some(store.scoped_revision());
         }
-        (
-            u32::from(self.bypass) << 16 | u32::from(changed) << 3,
-            changed,
-        )
+        let (strength, shared, multi) = request.unwrap_or((1., 1., 1.));
+        let bypass = ((1. - strength) * 65535.).round() as u16;
+        let changed = self.revision.is_some() && bypass != self.bypass;
+        let trace_only = multi < 0.5;
+        let reproject = self.revision.is_some() && trace_only != self.trace_only;
+        self.point_lights = shared < 0.5;
+        self.trace_only = trace_only;
+        self.bypass = bypass;
+        self.revision = Some(store.scoped_revision());
+        (self.mask(changed), changed, reproject)
+    }
+
+    fn mask(&self, changed: bool) -> u32 {
+        u32::from(self.bypass) << 16 | u32::from(changed) << 3 | u32::from(self.point_lights) << 4
+    }
+
+    pub(super) fn capture_settings(&self) -> Value {
+        json!({"shared_lights":!self.point_lights,"multiview":!self.trace_only,
+               "fallback":self.fallback.then_some("settings unavailable, using shared lights and eligible card views")})
     }
 
     pub(super) fn strength(&self) -> f64 {
@@ -47,6 +72,33 @@ impl Filter {
         json!({"effective": self.strength(), "setting":"lighting/radiosity.filter",
             "fallback": self.fallback.then_some("settings unavailable, using full filtering")})
     }
+}
+
+#[test]
+fn lumen_card_controls_independently_reset_only_their_own_history() {
+    let mut settings = material_live::LiveRecords::default();
+    let mut controls = Controls::default();
+    assert_eq!(controls.read(&mut settings, true), (0, false, false));
+    for record in ["lighting/cards", "lighting/radiosity"] {
+        assert!(settings.is_drawn(record));
+    }
+    for (key, expected) in [
+        ("lighting/cards.shared_lights", (16, false, false)),
+        ("lighting/cards.multiview", (0, false, true)),
+        ("lighting/radiosity.filter", (0xffff0008, true, true)),
+    ] {
+        let doc = json!({"schema":"eo-scoped-settings/1","at":{"world":{(key):0}}});
+        settings
+            .set_layer(eo_data::scoped::Layer::parse(&doc.to_string()).unwrap())
+            .unwrap();
+        assert_eq!(controls.read(&mut settings, true), expected);
+        assert_eq!(
+            controls.read(&mut settings, true),
+            (expected.0 & !8, false, false)
+        );
+    }
+    settings.set_layer(Default::default()).unwrap();
+    assert_eq!(controls.read(&mut settings, true), (8, true, false));
 }
 
 impl SurfaceCache {
@@ -102,7 +154,7 @@ impl SurfaceCache {
                 "Card sample outside its page"
             );
             ensure!(
-                decision != 104 || (changes == 0 && state.filter.strength() > 0.),
+                decision != 104 || (changes == 0 && state.controls.strength() > 0.),
                 "Invalid retained probe"
             );
             let item = &state.candidates[mesh];

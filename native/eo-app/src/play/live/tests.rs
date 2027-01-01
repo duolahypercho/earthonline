@@ -1400,6 +1400,16 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     // Keep edits to the process's shared settings store in one test.
     check_nanite_page_capacity();
 
+    crate::scoped_settings::store().unwrap().set_drawn("lighting/cards");
+    for key in ["lighting/cards.shared_lights", "lighting/cards.multiview"] {
+        let mut scoped = scene();
+        assert!(edit(&mut scoped, &set("at.city/sf", json!({(key): 0}))).is_err());
+        edit(&mut scoped, &set("at.world", json!({(key): 0}))).unwrap();
+        assert_eq!(settings::page(&format!("setting.{key}@world"), 0, None).unwrap()["value"], 0.0);
+        edit(&mut scoped, &set("at.world", json!({(key): null}))).unwrap();
+        assert_eq!(settings::page(&format!("setting.{key}@world"), 0, None).unwrap()["value"], 1.0);
+    }
+
     let key = "lighting/radiosity.filter";
     let features = settings::features();
     let row = features["list"].as_array().unwrap().iter().find(|v| v["name"] == key).unwrap();

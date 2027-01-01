@@ -75,17 +75,23 @@ impl History {
         if !self.blockers.is_empty() || self.scene.is_empty() { 8 } else { 0 }
     }
 
-    pub(super) fn invalidate(&mut self) {
-        self.blockers.clear();
-        self.masked_pages = 0;
-        self.direct_history = 0;
-        self.direct_retained = 0;
-        self.direct_eligible = 0;
+    /// Changing the first-hit provider retires its visibility and direct
+    /// history without forgetting unselected blockers or the source list.
+    pub(super) fn forget_projections(&mut self) {
         self.evicted += self.slots.len() as u64;
-        self.scene.clear();
         self.slots.clear();
         self.filled = false;
         self.retained = 0;
+        self.direct_history = 0;
+        self.direct_retained = 0;
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.blockers.clear();
+        self.masked_pages = 0;
+        self.forget_projections();
+        self.direct_eligible = 0;
+        self.scene.clear();
         self.persistent = 0;
         self.fallback = Some("awaiting a new static set");
         self.synced = false;
@@ -278,6 +284,30 @@ mod tests {
         assert_eq!(packed & 255, owner);
         assert_eq!(packed >> 16, side);
         (physical, packed & REUSED != 0)
+    }
+
+    #[test]
+    fn lumen_surface_cache_first_hit_switch_retraces_without_forgetting_blockers() {
+        let mut state = Resident::default();
+        let mut meshes = [tile(0), tile(1)];
+        meshes[1].min.x = 400.;
+        meshes[1].max.x = 401.;
+        state.visibility.register_mask(RtKey::Model(1), CardMask::Masked);
+        sync(&mut state, &meshes, Vec3::ZERO);
+        for _ in 0..2 {
+            state.visibility.capture(state.pages);
+            state.visibility.capture(state.pages);
+            assert_eq!(state.visibility.reused, SIDES);
+            let retired = state.visibility.evicted;
+            state.visibility.forget_projections();
+            let words = state.directory(Vec3::ZERO);
+            assert_eq!(state.visibility.evicted, retired + u64::from(SIDES));
+            assert!(!face(&words, 0, 0).1);
+            assert_eq!(state.visibility.masked_pages, SIDES);
+            state.visibility.capture(state.pages);
+            assert_eq!(state.visibility.reused, 0);
+            assert_eq!(state.visibility.direct_history, 0);
+        }
     }
 
     #[test]
