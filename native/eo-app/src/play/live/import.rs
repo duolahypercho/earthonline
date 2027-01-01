@@ -21,6 +21,7 @@ pub(super) enum Step {
 /// One import asked for.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Ask {
+    pub actor: String,
     pub files: Vec<PathBuf>,
     pub name: String,
     pub length_m: Option<f64>,
@@ -46,7 +47,7 @@ type Cooked = Result<(Library, imports::Report, imports::Import)>;
 #[derive(Default)]
 pub(super) struct Imports {
     queued: Option<Ask>,
-    running: Option<(String, mpsc::Receiver<Cooked>)>,
+    running: Option<(String, String, mpsc::Receiver<Cooked>)>,
     /// By name: where it is, and what it came to.
     last: BTreeMap<String, Value>,
 }
@@ -92,8 +93,9 @@ pub(super) fn name_of(file: &std::path::Path) -> String {
 impl Session {
     /// Between two frames: start the asked import, or take the cooked one into the game.
     pub(in crate::play) fn import_cars(&mut self, ctx: &eo_render::GpuContext, renderer: &mut eo_render::Renderer, agents: &mut AgentRuntime) {
-        if let Some((name, done)) = &self.imports.running {
+        if let Some((name, actor, done)) = &self.imports.running {
             let name = name.clone();
+            let actor = actor.clone();
             let cooked = match done.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(mpsc::TryRecvError::Disconnected) => Err(anyhow::anyhow!("the cook stopped (see the log)")),
@@ -117,9 +119,14 @@ impl Session {
                     self.drawer.message = Some(format!("Imported {}", report.name));
                     let value = json!({"name": name, "state": "ready", "report": report, "roles": parts["parts"],
                         "place": format!("earth_apply object.<id> {{\"asset\":\"{}\",\"position\":[x,y,z]}}", report.asset)});
+                    self.scene.operation(&actor, "Imported", format!("{name} · {}", report.asset));
                     self.imports.last.insert(name, value);
                 }
-                Err(e) => self.drawer.message = Some(self.imports.failed(&name, &e)),
+                Err(e) => {
+                    let reason = self.imports.failed(&name, &e);
+                    self.diagnostics.rejection(&actor, self.frame, &reason);
+                    self.drawer.message = Some(reason);
+                }
             }
             return;
         }
@@ -128,8 +135,12 @@ impl Session {
         }
         let ask = self.imports.queued.take().expect("queued");
         match agents.cook_import(ask.clone()) {
-            Ok(done) => self.imports.running = Some((ask.name, done)),
-            Err(e) => self.drawer.message = Some(self.imports.failed(&ask.name, &e)),
+            Ok(done) => self.imports.running = Some((ask.name, ask.actor, done)),
+            Err(e) => {
+                let reason = self.imports.failed(&ask.name, &e);
+                self.diagnostics.rejection(&ask.actor, self.frame, &reason);
+                self.drawer.message = Some(reason);
+            }
         }
     }
 }

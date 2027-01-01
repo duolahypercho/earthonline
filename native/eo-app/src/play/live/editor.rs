@@ -701,27 +701,44 @@ impl Scene {
         }
     }
 
+    /// A file operation or a physics request does not commit a scene patch.
+    /// Keep its receipt separate from the undo journal and presented frames.
+    pub(super) fn operation(&mut self, actor: &str, status: &str, change: String) {
+        self.recent.push_front(json!({
+            "id": self.version, "actor": actor, "kind": "command",
+            "operation": status, "changes": [change]
+        }));
+        self.recent.truncate(64);
+    }
+
     fn record(&mut self, actor: &str, patch: &Patch, kind: &str) {
-        let mut changes = Vec::new();
-        for (key, next) in patch.iter().take(4) {
+        let mut changes = Vec::with_capacity(patch.len());
+        let mut change_keys = Vec::with_capacity(patch.len());
+        for (key, next) in patch {
             let previous = self.values.get(key).unwrap_or(&Value::Null);
-            let compact = |v: &Value| match v {
-                Value::Object(_) | Value::Array(_) => "record".into(),
-                Value::Null => "inherit".into(),
-                _ => v.to_string().chars().take(48).collect::<String>(),
+            let compact = |v: &Value| {
+                if v.is_null() { return "inherit".to_owned(); }
+                let value = v.to_string();
+                if value.chars().count() <= 60 { return value; }
+                format!("{}…", value.chars().take(59).collect::<String>())
             };
-            if let Some(fields) = next.as_object() {
-                for (name, value) in fields.iter().filter(|(k, v)| previous.get(*k) != Some(*v)).take(3) {
-                    changes.push(format!("{key} / {name}  {} → {}", compact(&previous[name]), compact(value)));
+            let start = changes.len();
+            if next.is_object() || previous.is_object() {
+                let names = next.as_object().into_iter().flat_map(|v| v.keys())
+                    .chain(previous.as_object().into_iter().flat_map(|v| v.keys()))
+                    .filter(|name| previous.get(*name) != next.get(*name))
+                    .collect::<std::collections::BTreeSet<_>>();
+                for name in names.iter().take(16) {
+                    changes.push(format!("{key} / {name}  {} → {}", compact(&previous[*name]), compact(&next[*name])));
                 }
-                if let Some(before) = previous.as_object() {
-                    for name in before.keys().filter(|k| !fields.contains_key(*k)).take(3) {
-                        changes.push(format!("{key} / {name}  → inherit"));
-                    }
+                if names.len() > 16 {
+                    changes.push(format!("{key} / {} more properties changed", names.len() - 16));
                 }
-            } else {
+            }
+            if start == changes.len() {
                 changes.push(format!("{key}  {} → {}", compact(previous), compact(next)));
             }
+            change_keys.resize(changes.len(), key);
         }
         self.version += 1;
         // Advancing the world clock alone does not change the player's selection.
@@ -762,7 +779,7 @@ impl Scene {
             }
             self.values.insert(k.clone(), v.clone());
         }
-        self.events.push_back(json!({"id":self.version,"actor":actor,"kind":kind,"changes":changes,"fields":patch.keys().collect::<Vec<_>>() }));
+        self.events.push_back(json!({"id":self.version,"actor":actor,"kind":kind,"changes":changes,"change_keys":change_keys,"fields":patch.keys().collect::<Vec<_>>() }));
         if self.events.len() > HISTORY {
             self.floor = self.events.pop_front().unwrap()["id"].as_u64().unwrap();
             self.versions.retain(|_, v| *v > self.floor);

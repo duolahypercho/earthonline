@@ -830,6 +830,30 @@ fn engine_dock_history_distinguishes_replaced_and_presented_edits() {
 }
 
 #[test]
+fn engine_dock_history_keeps_large_edits_vectors_and_non_scene_actions_distinct() {
+    let mut s = scene();
+    let mut patch = Patch::new();
+    for id in 0..6 {
+        patch.insert(format!("object.o{id}"), json!({"asset":"vehicle/test","position":[id,0,1]}));
+    }
+    s.apply("one", &s.revision(), &patch).unwrap();
+    s.apply("two", &s.revision(), &set("object.o0", json!({"asset":"vehicle/test","position":[2,0,3]}))).unwrap();
+    s.presented(4);
+    assert_eq!(s.recent[1]["superseded"], json!(["object.o0"]));
+    for key in patch.keys() {
+        assert!(s.recent[1]["change_keys"].as_array().unwrap().contains(&json!(key)));
+    }
+    let text = s.recent[0]["changes"].to_string();
+    assert!(text.contains("position") && text.contains('2') && text.contains('3') && !text.contains("record"));
+    let revision = s.revision();
+    s.operation("one", "Queued", "repair".into());
+    s.presented(5);
+    assert_eq!(s.revision(), revision);
+    assert_eq!(s.recent[0]["operation"], "Queued");
+    assert!(s.recent[0].get("presented_frame").is_none());
+}
+
+#[test]
 fn same_value_from_a_second_writer_is_not_ours_to_undo_or_redo() {
     let mut s = scene();
     for (who, fov) in [("a", 50), ("a", 60), ("b", 70), ("b", 60)] {

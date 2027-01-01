@@ -636,7 +636,7 @@ impl Session {
                 match action {
                     import::Step::Start => {
                         ensure!(self.enabled && !frozen, "an import needs live edit mode, out of pause and photo mode");
-                        self.imports.start(import::Ask { files: files.clone(), name: name.clone(), length_m: *length_m, parts: parts.clone() })?
+                        self.imports.start(import::Ask { actor: actor.clone(), files: files.clone(), name: name.clone(), length_m: *length_m, parts: parts.clone() })?
                     }
                     import::Step::Status => self.imports.status(name)?,
                 }
@@ -816,6 +816,7 @@ impl Session {
                             let mut data = save(&host, &self.dir.join("sync/engine"), raw, preview)?;
                             if !preview {
                                 data["revision"] = json!(self.scene.revision());
+                                self.scene.operation(actor, "Saved", raw.keys().cloned().collect::<Vec<_>>().join(", "));
                                 self.remember(actor, request, fingerprint, &data);
                             }
                             return Ok(data);
@@ -830,6 +831,7 @@ impl Session {
                             };
                             if !preview {
                                 data["revision"] = json!(self.scene.revision());
+                                self.scene.operation(actor, "Queued", format!("{key} · {which}"));
                                 self.remember(actor, request, fingerprint, &data);
                             }
                             return Ok(data);
@@ -950,6 +952,9 @@ impl Session {
                     break;
                 };
                 if Instant::now() >= request.deadline {
+                    if let Command::Edit { actor, .. } | Command::VehicleImport { actor, action: import::Step::Start, .. } = &request.command {
+                        self.diagnostics.rejection(actor, self.frame, "Request timed out before it could be applied");
+                    }
                     continue;
                 }
                 let view = planet.and_then(|(p, fly)| {
@@ -963,7 +968,7 @@ impl Session {
                 });
                 match self.execute(&request.command, renderer, frozen, position, cam, view) {
                     Err(e) => {
-                        if let Command::Edit { actor, .. } = &request.command {
+                        if let Command::Edit { actor, .. } | Command::VehicleImport { actor, action: import::Step::Start, .. } = &request.command {
                             self.diagnostics.rejection(actor, self.frame, &e.to_string());
                         }
                         let _ = request.reply.send(Err(e));

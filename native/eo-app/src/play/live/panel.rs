@@ -463,7 +463,9 @@ impl Session {
                     if self.drawer.page(&self.scene) != Some(page)
                         || self.drawer.intent(&self.scene, &self.properties, page) != intent
                     {
-                        self.drawer.message = Some("Selection changed. Choose again.".into());
+                        let reason = "Selection changed. Choose again.";
+                        self.diagnostics.rejection("player", self.frame, reason);
+                        self.drawer.message = Some(reason.into());
                         continue;
                     }
                     if index >= self.page_len(page) {
@@ -576,7 +578,7 @@ impl Session {
                 "Import car" => {
                     ensure!(key == Enter, "Enter imports the car file");
                     let file = d.car_file.clone().context("Choose a car file first")?;
-                    let ask = import::Ask { name: import::name_of(&file), files: vec![file], ..Default::default() };
+                    let ask = import::Ask { actor: "player".into(), name: import::name_of(&file), files: vec![file], ..Default::default() };
                     self.imports.start(ask)?;
                     self.drawer.message = None;
                     return Ok(());
@@ -910,20 +912,18 @@ impl Session {
             "GPU passes" => return diagnostics::gpu_rows(stat),
             "History" => {
                 for e in &s.recent {
-                    let mut state = match e.get("presented_frame") {
-                        Some(Value::Null) => "Superseded".into(),
-                        Some(n) => format!("Frame {n}"),
-                        None => "Pending".into(),
-                    };
-                    if e["presented_frame"].is_number() && e["superseded"].is_array() {
-                        state.push_str(" · partial");
+                    let label = format!("r{}  {}  {}", e["id"], work::label(e["actor"].as_str().unwrap_or("")), e["kind"].as_str().unwrap_or(""));
+                    for (i, change) in e["changes"].as_array().into_iter().flatten().enumerate() {
+                        let key = &e["change_keys"][i];
+                        let replaced = e["superseded"].as_array().is_some_and(|fields| fields.contains(key));
+                        let state = match e.get("presented_frame") {
+                            _ if replaced => "Superseded".into(),
+                            Some(Value::Null) => "Superseded".into(),
+                            Some(frame) => format!("Frame {frame}"),
+                            None => e["operation"].as_str().unwrap_or("Pending").into(),
+                        };
+                        rows.push(PhotoRow::new(&label, state, None).note(change.as_str().unwrap_or("")));
                     }
-                    let changes = e["changes"].as_array().into_iter().flatten()
-                        .filter_map(Value::as_str).collect::<Vec<_>>().join(" · ");
-                    rows.push(PhotoRow::new(
-                        &format!("r{}  {}  {}", e["id"], work::label(e["actor"].as_str().unwrap_or("")), e["kind"].as_str().unwrap_or("")),
-                        state, None,
-                    ).note(&changes));
                 }
             }
             "Sessions" => {
