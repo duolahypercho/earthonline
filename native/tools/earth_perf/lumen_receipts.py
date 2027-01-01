@@ -470,8 +470,8 @@ def clip_taps(samples):
         if all(k in layers for k in ("ray_depth", "ray_radiance")):
             rp, z = tap("ray_depth")
             rr, rgb = tap("ray_radiance")
-            check(rp == rr == hp, "Misaligned reflection tap")
-            if z[0] > 0 and p == [2*x for x in hp]:
+            check(rp == rr and (rp == hp or "reflection_filter" in samples), "Misaligned reflection tap")
+            if z[0] > 0 and rp == hp and p == [2*x for x in hp]:
                 spec = (z[0], sum(a*b for a, b in zip(rgb, (.2126, .7152, .0722))))
         value = sum(a*b for a, b in zip(gi, (.2126, .7152, .0722))) if d[0] > 0 else None
         taps.append(dict(pixel=p, normal=normal, roughness=abs(env[3]), depth=d[0], gi=value, reflection=spec))
@@ -537,10 +537,12 @@ def temporal_comparison(series, reference):
 
 def clip_series(folder, spec, commit, vsm, flags):
     from .light_receipts import clip_frame, clip_sequence, flag
+    from . import reflection_receipts, radiosity_receipts
     doc = read(folder / (spec["name"] + ".json"))
     step = clip_sequence(spec, doc, commit, vsm)
     for name, requested in flags.items():
-        check(flag(doc["command_line"], name) is requested, "Clip switch differs from the recorded request")
+        if name != radiosity_receipts.KEY:
+            check(flag(doc["command_line"], name) is requested, "Clip switch differs from the recorded request")
     series = []
     previous = None
     for n, row in enumerate(doc["frames"]):
@@ -555,12 +557,15 @@ def clip_series(folder, spec, commit, vsm, flags):
         out = clip_observation(row)
         taps = clip_taps(sample) if out["state"] == "recorded" else []
         out.update(name=spec["name"] + "/" + str(n), view=view, uv=sample["uv"], taps=taps, scene_frame=serial)
+        reflection_receipts.attach(out, row, flags.get("lumen-reflections"))
+        radiosity_receipts.attach(out, row, flags.get(radiosity_receipts.KEY))
         series.append(out)
     return series
 
 
 def clip_report(folder, against):
     from .light_receipts import clip_plan, flag
+    from . import reflection_receipts, radiosity_receipts
 
     def plan(root):
         specs, vsm, (commit, args, settings) = clip_plan(root)
@@ -573,6 +578,7 @@ def clip_report(folder, against):
         flags = {k: flag(args, k) for k in options if flag(args, k) is not None}
         toggles = {"--" + prefix + k for k in options for prefix in ("", "no-")}
         common = [a for a in args if a not in toggles]
+        radiosity_receipts.layer(root, read(root / "inputs.json"), common, flags)
         return specs, commit, vsm, flags, (common, settings)
 
     specs, commit, vsm, flags, common = plan(folder)
@@ -592,6 +598,9 @@ def clip_report(folder, against):
             reference = clip_series(against, spec, commit, vsm, control)
             result = temporal_comparison(series, reference)
             result["reference_scrolls"] = radiance_scroll(reference)
+            result["reflection_filter"] = reflection_receipts.compare(series, reference, changes[0])
+            if changes[0] == radiosity_receipts.KEY:
+                result["radiosity"] = radiosity_receipts.compare(series, reference)
             comparisons.append(dict(name=spec["name"], switch=changes[0], enabled=flags[changes[0]], **result))
     return dict(mode="clip", commit=commit, observations=observations, comparison=comparisons,
                 radiance_scrolls=scrolling)
