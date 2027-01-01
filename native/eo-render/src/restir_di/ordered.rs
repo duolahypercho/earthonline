@@ -38,11 +38,74 @@ fn ordered_proposals_history_rejects_both_sky_recut_frames_and_active_extent_cha
         assert!(!ordered_history(true, Some(&mut view), active, false));
         assert!(ordered_history(true, Some(&mut view), active, false));
     }
-    // Disabled, unsupported and lab rollback passes use raw history.
+    // No view tracker leaves caller-managed history untouched. The renderer tracks both source orders.
     for raw in [false, true] {
         assert_eq!(ordered_history(raw, None, None, true), raw);
         assert_eq!(ordered_history(raw, None, full, false), raw);
     }
+}
+
+#[test]
+#[ignore = "requires a GPU with hardware ray queries"]
+fn restir_drs_play_view_reconstructs_active_pixels_and_restarts_history_gpu() {
+    use crate::{Renderer, camera::Camera, drs::DrsConfig, look::{LightingOptions, LookOptions},
+        scene::{GpuObject, ObjectKind, Vertex}, sky::SkyOptions};
+    use wgpu::{BufferUsages as B, TextureUsages as T};
+    let ctx = crate::rt_scene::test_context().expect("ray query device");
+    let (d, q) = (&ctx.device, &ctx.queue);
+    let opts = LookOptions {
+        physical_materials: true, lighting: LightingOptions::OFF, restir_di: true, ao: false,
+        sky: SkyOptions { taa: true, drs_target_fps: 60., ..SkyOptions::off() },
+        ..Default::default()
+    };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || crate::rt_scene::with_test_ray_queries(|| {
+        let verts = [[-12., 0., -12.], [-12., 0., 12.], [12., 0., 12.], [12., 0., -12.]]
+            .map(|pos| Vertex { pos, normal: 0x00007f00, color: 0xff808080 });
+        let ground = GpuObject::new(ObjectKind::Terrain, [-12., -0.01, -12.], [12., 0., 12.], 0, 6, 0);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut r = Renderer::from_parts(&ctx, &verts, &[0, 1, 2, 2, 3, 0], &[ground], format, 1).unwrap();
+        r.look.set_options(d, opts);
+        assert!(r.look.drs_active());
+        let size = wgpu::Extent3d { width: 160, height: 128, depth_or_array_layers: 1 };
+        let target = |format, usage| d.create_texture(&wgpu::TextureDescriptor {
+            label: None, size, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
+        }).create_view(&Default::default());
+        let color = target(format, T::RENDER_ATTACHMENT | T::COPY_SRC);
+        let depth = target(crate::DEPTH_FORMAT, T::RENDER_ATTACHMENT | T::TEXTURE_BINDING | T::COPY_SRC);
+        let bytes = std::mem::size_of::<RestirUniform>() as u64;
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: bytes, usage: B::COPY_DST | B::MAP_READ, mapped_at_creation: false,
+        });
+        let draw = |scale, active: [u32; 2]| {
+            r.set_drs_config(DrsConfig { target_fps: 60., min_scale: scale, max_scale: scale, ..Default::default() });
+            r.update(q, &Camera::new(Vec3::new(0., 1., 2.), 0., 0., 1.25));
+            let mut enc = d.create_command_encoder(&Default::default());
+            r.encode(&mut enc, &color, None, &depth, None);
+            let pass = r.restir_di.as_ref().unwrap().lock().unwrap();
+            enc.copy_buffer_to_buffer(&pass.pass.uniform_buf, 0, &read, 0, bytes);
+            let frame = pass.frame_idx - 1;
+            drop(pass);
+            q.submit([enc.finish()]);
+            let uniform = bytemuck::pod_read_unaligned::<RestirUniform>(&crate::read_mapped(&ctx, &read).unwrap());
+            let report = r.restir_receiver_report();
+            assert_eq!(report["dispatch"], frame, "{report}");
+            assert_eq!(report["allocation_size"], serde_json::json!([160, 128]));
+            assert_eq!(report["active_size"], serde_json::json!(active));
+            assert_eq!(uniform.params[0], frame);
+            assert_eq!(uniform.size, [active[0] / 2, active[1] / 2, active[0], active[1]]);
+            uniform.cam_pos_valid[3]
+        };
+        for (scale, extent) in [(1., [160, 128]), (0.75, [120, 96]), (0.5, [80, 64]), (1., [160, 128])] {
+            assert_eq!(draw(scale, extent), 0., "change to {scale} must reset history");
+            draw(scale, extent);
+            draw(scale, extent);
+            assert_eq!(draw(scale, extent), 1., "history should resume at {scale}");
+        }
+        r.look.sky.invalidate_region();
+        assert_eq!(draw(1., [160, 128]), 0., "same-size cut must reset history");
+        eprintln!("DI fixed 160x128 allocation, active 160x128 to 120x96 to 80x64 to 160x128, 17 GPU uniform reads and sky reset");
+    }));
 }
 
 #[test]

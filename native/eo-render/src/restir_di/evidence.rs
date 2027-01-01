@@ -69,14 +69,16 @@ impl View {
         ensure!(self.active == full && self.allocation.0 != 0 && self.allocation.1 != 0,
             "DI active view or allocation");
         ensure!(first <= 1 && self.parity == (first ^ (i & 1)), "DI parity chain");
-        ensure!(ordered || self.previous.is_none(), "DI raw view has rank history");
+        // Earlier raw captures had no viewport predecessor. Live capture
+        // requires it for every warm frame, independent of rank ordering.
+        let tracked = ordered || self.previous.is_some();
         ensure!(self.previous.is_none_or(|(w, h)| w > 0 && h > 0), "DI invalid prior extent");
-        let prior_ok = !ordered || self.previous == Some(full);
+        let prior_ok = !tracked || self.previous == Some(full);
         let allocated = self.allocation == full;
         // Only the first frame may be cold, resized, or follow a different viewport.
         // A sky cut cannot excuse a broken chain or a skipped dispatch.
         ensure!(i == 0 || (self.had_history && allocated && prior_ok), "DI missing view predecessor");
-        Ok(self.had_history && allocated && prior_ok && !(ordered && self.sky_cut))
+        Ok(self.had_history && allocated && prior_ok && !(tracked && self.sky_cut))
     }
 }
 
@@ -109,6 +111,12 @@ impl Recorder {
             self.error = Some("DI duplicate view observation");
             return;
         }
+        if (had_history && previous.is_none())
+            || self.views.last().is_some_and(|v| previous != Some(v.active))
+        {
+            self.error = Some("DI missing viewport predecessor");
+            return;
+        }
         self.views.push(View { active, previous, allocation, had_history, sky_cut, parity });
     }
 
@@ -124,6 +132,7 @@ impl Recorder {
         }
         if i >= self.frames || self.seed.wrapping_add(i as u32) != u.params[0]
             || crate::scene_light::recorded_frame() != Some(self.before + i as u64)
+            || targets.full_size != (u.size[2], u.size[3])
             || (i > 0 && self.size != u.size)
         {
             self.error = Some("DI dispatch order, size or scene frame changed");
@@ -615,6 +624,20 @@ mod tests {
         let mut broken = two_frames();
         write_validity(&mut broken, STRIDE, 0.);
         assert!(!check_views(broken, &raw, false));
+    }
+
+    #[test]
+    fn restir_witness_tracked_raw_view_rejects_cut_history_and_mismatched_extent() {
+        let mut views = fixture_views(2, SIZE, false);
+        views[1].previous = Some(views[0].active);
+        assert!(check_views(two_frames(), &views, false));
+        views[1].sky_cut = true;
+        assert!(!check_views(two_frames(), &views, false));
+        let mut reset = two_frames();
+        write_validity(&mut reset, STRIDE, 0.);
+        assert!(check_views(reset.clone(), &views, false));
+        views[1].previous = Some((1919, 1080));
+        assert!(!check_views(reset, &views, false));
     }
 
     #[test]

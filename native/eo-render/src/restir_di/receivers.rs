@@ -34,9 +34,10 @@ impl crate::Renderer {
     /// feature selection, source availability and secondary lighting.
     pub fn restir_receiver_report(&self) -> Value {
         let f = self.look.compiled_features();
-        let (submission, validation) = self.restir_di.as_ref().map_or((None, "unavailable"), |s| {
+        let (submission, validation, extent) = self.restir_di.as_ref().map_or((None, "unavailable", None), |s| {
             let locked = s.lock().unwrap();
-            (locked.pass.receivers, locked.pass.history_validation())
+            let pass = &locked.pass;
+            (pass.receivers, pass.history_validation(), pass.history_view.active.map(|active| (active, pass.targets.full_size)))
         });
         let reason = if f.pt_restir_di {
             Some("path_traced_direct")
@@ -68,6 +69,10 @@ impl crate::Renderer {
         report["sky_lights_enabled"] = self.look.sky.options().lights.into();
         report["sources_suppressed"] = crate::true_sources::lights_out().into();
         if report["active"] == true {
+            if let Some((active, allocation)) = extent {
+                report["active_size"] = json!(active);
+                report["allocation_size"] = json!(allocation);
+            }
             if let Some(scene) = self.view_rt_scene() {
                 let (_, lights, count, merged) = scene.di_inputs();
                 let inputs = if merged { "merged_dynamic" }

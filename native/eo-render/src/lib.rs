@@ -6715,10 +6715,9 @@ impl Renderer {
                 let (gb_a, gb_b, gb_n) = (gb(rt_composite::GSlot::A)?, gb(rt_composite::GSlot::B)?, gb(rt_composite::GSlot::N)?);
                 // Read the sky producer before locking DI. Without post,
                 // the sky history flag is permanently unavailable.
-                let sky_cut = restir_di::observe_sky_cuts()
-                    && self.look.sky.is_reset_frame() && self.look.sky.options().any_post();
+                let sky_cut = self.look.sky.options().any_post() && self.look.sky.is_reset_frame();
                 let mut st = rdi_m.lock().unwrap();
-                st.pass.observe_ordered_view(Some(active_size), sky_cut);
+                st.pass.observe_view(Some(active_size), sky_cut);
                 let cur_vp = vp.to_cols_array_2d();
                 let prev_vp = st.prev_vp;
                 let frame_idx = st.frame_idx;

@@ -155,13 +155,6 @@ pub(super) fn order_launch_requested() -> bool {
     *REQUESTED.get_or_init(|| order_requested(crate::rt_gi::process_args()))
 }
 
-// The optional witness also observes the sky signal on the raw arm,
-// which never consumes that signal. Keep the same single cached gate.
-pub(super) fn observe_sky_cuts() -> bool {
-    static OBSERVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OBSERVE.get_or_init(|| order_launch_requested() || evidence::enabled())
-}
-
 fn ordered_proposals() -> bool {
     order_launch_requested()
         && (!crate::lab::enabled() || crate::lab::toggle_bool("di_ordered_proposals", true))
@@ -217,17 +210,17 @@ fn ordered_history(
     valid && continued && !sky_cut
 }
 
-// Raw slots and canonical ranks share one payload history. A view here
-// means the opt-in canonical order, never merely the presence of a buffer.
+// Raw slots and canonical ranks share one payload history. The order of
+// light records is independent of the viewport used for reprojection.
 struct LightIdentity {
-    ordered_view: Option<OrderedView>,
+    ordered: bool,
     indices: wgpu::Buffer,
     pipe: wgpu::ComputePipeline,
 }
 
 impl LightIdentity {
     fn ordered_indices(&self) -> Option<&wgpu::Buffer> {
-        self.ordered_view.as_ref().map(|_| &self.indices)
+        self.ordered.then_some(&self.indices)
     }
 }
 
@@ -243,18 +236,15 @@ impl RestirDi {
         else { "fresh_only_device_limits" }
     }
 
-    // The existing uniform gates both the rank records and reprojection.
+    // The existing uniform gates both the payload records and reprojection.
     // Do not rewind the seed, ping-pong parity or camera chain on a cut.
-    pub(super) fn observe_ordered_view(&mut self, active: Option<(u32, u32)>, sky_cut: bool) {
+    pub(super) fn observe_view(&mut self, active: Option<(u32, u32)>, sky_cut: bool) {
         if let Some(r) = &mut self.recorder {
             r.observe_view(active, sky_cut, self.has_history, self.targets.full_size,
-                self.light_identity.as_ref().and_then(|o| o.ordered_view.as_ref()?.active), self.parity);
+                self.history_view.active, self.parity);
         }
         self.has_history = ordered_history(
-            self.has_history,
-            self.light_identity.as_mut().and_then(|o| o.ordered_view.as_mut()),
-            active,
-            sky_cut,
+            self.has_history, Some(&mut self.history_view), active, sky_cut,
         );
     }
 }
@@ -264,12 +254,7 @@ impl crate::Renderer {
         if let Some(state) = &self.restir_di {
             let pass = &mut state.lock().unwrap().pass;
             pass.receivers = None;
-            if pass.ordered_indices().is_some() {
-                pass.observe_ordered_view(None, false);
-            } else {
-                // A raw slot may be reused while this view is absent.
-                pass.has_history = false;
-            }
+            pass.observe_view(None, false);
         }
     }
 
@@ -413,6 +398,7 @@ pub struct RestirDi {
     targets: Targets,
     frame_bg: Option<(FrameBgKey, wgpu::BindGroup)>,
     has_history: bool,
+    history_view: OrderedView,
     receivers: Option<receivers::Submission>,
     parity: usize,
 }
@@ -435,7 +421,8 @@ impl RestirDi {
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("restir-di-uniform"),
             size: std::mem::size_of::<RestirUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST | evidence::copy_src(),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST
+                | if cfg!(test) { wgpu::BufferUsages::COPY_SRC } else { evidence::copy_src() },
             mapped_at_creation: false,
         });
 
@@ -535,7 +522,7 @@ impl RestirDi {
         };
 
         let light_identity = validate.then(|| LightIdentity {
-            ordered_view: ordered.then(OrderedView::default),
+            ordered,
             indices: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("restir-di-light-identity"),
                 size: ORDER_BUFFER_BYTES,
@@ -587,6 +574,7 @@ impl RestirDi {
             targets,
             frame_bg: None,
             has_history: false,
+            history_view: OrderedView::default(),
             receivers: None,
             parity: 0,
         }
@@ -781,7 +769,11 @@ impl RestirDi {
             self.frame_bg = Some((key, bg));
         }
 
-        let (half_w, half_h) = self.targets.half_size;
+        // A DRS subrect shares the allocation but has its own camera and
+        // reservoir stride. Match the composite's half-size rounding.
+        let (full_w, full_h) = self.history_view.active
+            .map_or((full_w, full_h), |(w, h)| (w.min(full_w), h.min(full_h)));
+        let (half_w, half_h) = ((full_w / 2).max(1), (full_h / 2).max(1));
         let mode = self.penumbra.as_ref().map_or_else(Default::default, |_| penumbra::wanted());
         let history_valid = self.penumbra.as_mut().is_some_and(|p| p.begin(device, mode, &self.targets, self.has_history));
         let uni = RestirUniform {
