@@ -57,6 +57,21 @@ class EditorProofTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check()
 
+    def test_coverage_reads_a_delayed_draw_in_the_same_revision(self):
+        def state(sample):
+            return dict(presented_frame=9, revision="play-3", presented_revision="play-3",
+                        rendering=dict(lumen_observation=sample))
+
+        sample = dict(state="recorded", frame=7, revision=3, submissions=dict(shot_frame=7))
+        replies = iter([state(None), state(sample)])
+        self.assertEqual(editor_proof.coverage_sample(lambda: next(replies), "play-3"), sample)
+        for change in (dict(frame=10), dict(revision=2), dict(submissions={}), dict(state="unavailable")):
+            with self.assertRaises(ValueError):
+                editor_proof.coverage_sample(lambda: state({**sample, **change}), "play-3")
+        self.assertEqual(editor_proof.coverage_sample(lambda: state(None), "play-3")["state"], "waiting")
+        fallback = dict(state="unavailable", revision=3, reason="Surface cache detached")
+        self.assertEqual(editor_proof.coverage_sample(lambda: state(fallback), "play-3"), fallback)
+
     def test_feed_comes_from_the_scene_store_not_the_release_coordinator(self):
         from unittest.mock import patch
         with patch.dict("os.environ", {"EO_PERF_HOME": "shared-scene", "BENCH_BOT_HOME": "proof"}):

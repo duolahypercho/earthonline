@@ -106,6 +106,29 @@ def check_feed(live, report, status):
     release.save_json(report / "editor-feed.json", [initial, disconnected, recovered])
 
 
+def coverage_sample(status, revision):
+    """Give a delayed copy a bounded number of game submissions to reach the panel."""
+    version = int(revision.rsplit("-", 1)[1])
+    for _ in range(8):
+        reply = status()
+        presented(reply, revision)
+        sample = reply["rendering"].get("lumen_observation") or {}
+        if sample.get("state") in (None, "waiting"):
+            continue
+        if sample.get("revision") != version:
+            raise ValueError("Lumen observation belongs to another revision")
+        if sample.get("state") != "recorded":
+            if sample.get("state") not in ("residency", "unavailable") or not sample.get("reason"):
+                raise ValueError("Lumen fallback has no explanation")
+            return sample
+        frame = sample.get("frame")
+        if (type(frame) is not int or not 0 < frame <= reply["presented_frame"]
+                or sample.get("submissions", {}).get("shot_frame") != frame):
+            raise ValueError("Lumen observation mixed frames")
+        return sample
+    return {"state": "waiting", "revision": version, "reason": "Counter readback did not complete"}
+
+
 def inspect(live, report):
     from .proof import paired_sample, paired_reply
     actor = uuid.uuid4().hex
@@ -292,16 +315,8 @@ def inspect(live, report):
             check_feed(live, report, status)
         capture(f"{n:02}-{page.lower()}", page)
     change({"panel": "Lumen coverage"})
+    release.save_json(report / "editor-lumen.json", coverage_sample(status, rev))
     capture("10a-coverage", "Lumen coverage")
-    observed = status()
-    presented(observed, rev)
-    sample = observed["rendering"].get("lumen_observation", {})
-    if sample.get("state") == "recorded":
-        if (sample.get("revision") != int(rev.rsplit("-", 1)[1])
-                or sample["frame"] > observed["presented_frame"]
-                or sample["submissions"]["shot_frame"] != sample["frame"]):
-            raise ValueError("Lumen observation mixed frames or revisions")
-    release.save_json(report / "editor-lumen.json", sample or {"state": "waiting"})
     change({"panel": "GPU passes"})
     capture("10b-passes", "GPU passes")
     for name, page in (("10c-renderer", "Renderer"), ("10d-activity", "Activity"),
