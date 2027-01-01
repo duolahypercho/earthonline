@@ -7283,6 +7283,11 @@ mod window {
             let mut clipper_events: [Option<eo_ui::Event>; 2] = [None, None];
             let mut kiosk_still_open = self.clipper_kiosk_open;
             let mut ui_cues = if faregate_tapped { eo_ui::cue::CONFIRM } else { 0u32 };
+            // Hit testing and play receipts must never see a panel from a prior
+            // frame, including frames where fly mode or a hidden HUD draws no UI.
+            if let Some(ui) = g.ui.as_mut() {
+                ui.photo = None;
+            }
             if self.paused {
                 if let Some(ui) = g.ui.as_mut() {
                     let ui_view = if use_plain {
@@ -7290,7 +7295,6 @@ mod window {
                     } else {
                         frame_texture.create_view(&Default::default())
                     };
-                    ui.photo = None;
                     ui.hud_chrome = true;
                     ui.hud.player = [pos.x as f32, pos.z as f32];
                     ui.hud.heading = self.player.yaw as f32;
@@ -7339,7 +7343,6 @@ mod window {
                     } else {
                         frame_texture.create_view(&Default::default())
                     };
-                    ui.photo = None;
                     ui.hud.clipper_badge = clipper_badge.clone();
                     ui.set_time(self.process_start.elapsed().as_secs_f64());
                     let mut input = std::mem::take(&mut self.ui_input);
@@ -7385,7 +7388,6 @@ mod window {
                 self.counters.hud_branch_frames += u64::from(g.ui.is_some()); // with or without the switch
                 if let Some(ui) = g.ui.as_mut() {
                     ui.set_screen(eo_ui::Screen::Hud);
-                    ui.photo = None;
                     // A dot alone must not summon the legacy compass, clock or radar.
                     ui.hud_chrome = self.play_hud || self.context_hud || drive_hud || !interaction_hud;
                     ui.hud.player = [pos.x as f32, pos.z as f32];
@@ -7429,7 +7431,6 @@ mod window {
                 // Live DevLogs HUD drawer over gameplay (no other HUD chrome).
                 if let Some(ui) = g.ui.as_mut() {
                     ui.set_screen(eo_ui::Screen::Hud);
-                    ui.photo = None;
                     ui.hud_chrome = false;
                     crate::interaction::Selection::default().apply(&mut ui.hud);
                     ui.hud.clipper_badge = None;

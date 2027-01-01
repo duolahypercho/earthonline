@@ -256,6 +256,7 @@ def inspect(live, report):
         release.save_json(report / "editor-scopes.json", [e for e in trace if "scopes" in e])
     else:
         release.save_json(report / "editor-scopes.json", {"unavailable": "Two unedited vehicles required"})
+        raise ValueError("The scoped editor check needs two independent vehicle assets")
     change({"panel": "History"})
     capture("06-history", "History")
     change(undo=obj_id)
