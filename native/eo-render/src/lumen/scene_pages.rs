@@ -7,20 +7,41 @@ pub(super) const BYTES: u64 =
     PAGES as u64 * RES as u64 * RES as u64 * crate::rt_waves::RECORD_BYTES;
 
 pub(super) fn supported() -> bool {
-    let f = crate::look::shader_features();
-    // An alpha cutout can change visibility without a geometry publication.
-    crate::rt_waves::storable() && !(f.trace_authored && f.park_aaa)
+    crate::rt_waves::storable()
 }
 
 // Slot, signed direction, center and extent. The complete input snapshot
 // below also covers every occluder, including unselected instances.
 type Projection = [u32; 8];
 const REUSED: u32 = 1 << 8;
+const MASKED: u32 = 1 << 9;
+const MASKED_BOUNCE: u32 = 1 << 10;
+
+pub(super) fn raster_eligible(slot_face: u32, slot: u32) -> bool {
+    slot_face & (255 | REUSED | MASKED) == slot
+}
+
+pub(crate) enum CardMask {
+    Opaque,
+    Masked,
+    VertexEdit,
+}
+
+use crate::rt_scene::RtKey;
+use glam::Vec3;
 const _: () = assert!(MESHES < REUSED);
 
 #[derive(Default)]
 pub(super) struct History {
     scene: Vec<Instance>,
+    // The mask registry follows scene registrations across directory rebuilds.
+    // False means a pose edit revoked the published bounds.
+    masks: BTreeMap<RtKey, bool>,
+    blockers: Vec<Instance>,
+    pub(super) masked_pages: u32,
+    pub(super) direct_history: u32,
+    direct_retained: u32,
+    direct_eligible: u32,
     slots: BTreeMap<Projection, u32>,
     filled: bool,
     retained: u32,
@@ -36,7 +57,30 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn register_mask(&mut self, key: RtKey, change: CardMask) {
+        match change {
+            CardMask::Opaque => { self.masks.remove(&key); }
+            CardMask::Masked => { self.masks.insert(key, true); }
+            CardMask::VertexEdit => {
+                if let Some(known) = self.masks.get_mut(&key) { *known = false; }
+            }
+        }
+    }
+
+    pub(super) fn masked_sources(&self) -> usize { self.blockers.len() }
+
+    // Multiple bounces can travel beyond a single page or trace radius.
+    // Discard the previous indirect bank unless the entire scene is known.
+    pub(super) fn indirect_veto(&self) -> u32 {
+        if !self.blockers.is_empty() || self.scene.is_empty() { 8 } else { 0 }
+    }
+
     pub(super) fn invalidate(&mut self) {
+        self.blockers.clear();
+        self.masked_pages = 0;
+        self.direct_history = 0;
+        self.direct_retained = 0;
+        self.direct_eligible = 0;
         self.evicted += self.slots.len() as u64;
         self.scene.clear();
         self.slots.clear();
@@ -61,6 +105,10 @@ impl History {
                 .any(|(i, m)| m.slot as usize != i || !matches!(m.owner, Owner::Static(_)))
         {
             Some("incomplete static ownership")
+        } else if objects.iter().any(|m| matches!(m.owner,
+            Owner::Static(key) if self.masks.get(&key) == Some(&false)))
+        {
+            Some("masked blocker moved without replacement bounds")
         } else if objects.is_empty() {
             Some("no submitted static geometry")
         } else {
@@ -70,6 +118,8 @@ impl History {
             self.invalidate();
             if fallback.is_none() {
                 self.scene.extend_from_slice(objects);
+                self.blockers.extend(objects.iter().copied().filter(|m|
+                    matches!(m.owner, Owner::Static(key) if self.masks.contains_key(&key))));
             }
         }
         self.fallback = fallback;
@@ -94,13 +144,41 @@ impl History {
         let mut keys = Vec::with_capacity(count);
         self.retained = 0;
         self.persistent = 0;
+        self.masked_pages = 0;
+        self.direct_retained = 0;
+        self.direct_eligible = 0;
+        let reach = f32::from_bits(words[3]);
         for (i, page) in records.iter_mut().enumerate() {
             let owner = &meshes[(page[3] & 0xffff) as usize];
             if !matches!(owner.owner, Owner::Static(_)) {
                 keys.push(None);
                 continue;
             }
+            if !self.blockers.is_empty() {
+                // Include unselected sources. A transparent texel can reveal
+                // another owner, so checking only the previous hit is unsafe.
+                let xyz = |i: usize| Vec3::from_array(std::array::from_fn(|j| f32::from_bits(page[i + j])));
+                let center = xyz(0);
+                // Capture starts 1 cm outside the face. Pad both ends for
+                // floating point rounding and the secondary ray origin.
+                let extent = xyz(4) + Vec3::splat(0.02) + center.abs() * (8. * f32::EPSILON);
+                let overlaps = |margin: f32| {
+                    let e = extent + Vec3::splat(margin);
+                    !center.is_finite() || !e.is_finite() || self.blockers.iter().any(|b|
+                        b.slot == owner.slot ||
+                        (b.min.cmple(center + e).all() && b.max.cmpge(center - e).all()))
+                };
+                if overlaps(0.) {
+                    self.masked_pages += 1;
+                    page[3] |= MASKED;
+                    keys.push(None);
+                    continue;
+                }
+                if !(reach > 0.) || overlaps(reach) { page[3] |= MASKED_BOUNCE; }
+            }
             self.persistent += 1;
+            let direct = u32::from(page[3] & MASKED_BOUNCE == 0);
+            self.direct_eligible += direct;
             let mut key = *page;
             key[7] = owner.slot;
             key[3] >>= 16;
@@ -114,6 +192,7 @@ impl History {
                 occupied[slot as usize] = true;
                 page[3] |= REUSED;
                 self.retained += 1;
+                self.direct_retained += direct;
             }
         }
         self.evicted += self.slots.len() as u64 - u64::from(self.retained);
@@ -147,6 +226,7 @@ impl History {
         } else {
             self.retained
         };
+        self.direct_history = if self.filled { self.direct_eligible } else { self.direct_retained };
         self.captured = pages - self.reused;
         if self.synced {
             self.retained_after_sync += u64::from(self.reused);
@@ -170,8 +250,6 @@ impl History {
 mod tests {
     use super::super::{Resident, SIDES};
     use super::*;
-    use crate::rt_scene::RtKey;
-    use glam::Vec3;
 
     fn tile(slot: u32) -> Instance {
         Instance {
@@ -200,6 +278,74 @@ mod tests {
         assert_eq!(packed & 255, owner);
         assert_eq!(packed >> 16, side);
         (physical, packed & REUSED != 0)
+    }
+
+    #[test]
+    fn lumen_surface_cache_masks_veto_overlapping_and_unbounded_history() {
+        let mut s = Resident::default();
+        let mut objects = [tile(0), tile(1), tile(2), tile(3)];
+        // 0 touches mask 1, 2 is inside bounce reach only, 3 is isolated.
+        for (i, x) in [(2, 8.), (3, 2000.)] {
+            objects[i].min.x = x;
+            objects[i].max.x = x + 1.;
+        }
+        let key = RtKey::Model(1);
+        s.visibility.register_mask(key, CardMask::Masked);
+        let words = sync(&mut s, &objects, Vec3::ZERO);
+        let tag = |slot| {
+            let at = (4 + SLOTS + MESHES * 12 + PAGES + 8 * face(&words, slot, 0).0) as usize;
+            words[at + 3]
+        };
+        for slot in [0, 1] {
+            assert_ne!(tag(slot) & MASKED, 0);
+            assert!(!raster_eligible(tag(slot), slot));
+        }
+        assert_ne!(tag(2) & MASKED_BOUNCE, 0);
+        assert!(raster_eligible(tag(2), 2));
+        assert!(raster_eligible(tag(3), 3));
+        assert_eq!(s.visibility.capture(s.pages), 1);
+        assert_eq!(s.visibility.capture(s.pages), 2);
+        assert_eq!(s.visibility.reused, 2 * SIDES);
+        assert_eq!(s.visibility.masked_pages, 2 * SIDES);
+        assert_eq!(s.visibility.direct_history, SIDES);
+        assert_ne!(s.visibility.indirect_veto(), 0);
+        let warm = sync(&mut s, &objects, Vec3::ZERO);
+        for slot in 0..4 {
+            assert_eq!(face(&warm, slot, 0).1, slot >= 2);
+        }
+        // A moved cutout can cross a previously distant card. No old
+        // primary or indirect visibility is valid without new bounds.
+        s.visibility.register_mask(key, CardMask::VertexEdit);
+        sync(&mut s, &objects, Vec3::ZERO);
+        assert_eq!(s.visibility.capture(s.pages), 0);
+        assert_eq!(s.visibility.reused, 0);
+        assert_eq!(s.visibility.direct_history, 0);
+        assert_ne!(s.visibility.indirect_veto(), 0);
+        s.visibility.register_mask(key, CardMask::Opaque);
+        sync(&mut s, &objects, Vec3::ZERO);
+        assert_eq!(s.visibility.capture(s.pages), 1);
+        assert_eq!(s.visibility.reused, 0);
+        assert_eq!(s.visibility.indirect_veto(), 0);
+    }
+
+    #[test]
+    fn lumen_surface_cache_accounts_for_an_off_atlas_cutout() {
+        let mut s = Resident::default();
+        let mut objects: Vec<_> = (0..=MESHES).map(tile).collect();
+        // The last two cells touch. Only the nearer one fits on the atlas.
+        s.visibility.register_mask(RtKey::Model(MESHES), CardMask::Masked);
+        let words = sync(&mut s, &objects, Vec3::ZERO);
+        assert_eq!(words[(4 + MESHES) as usize], 0);
+        assert_eq!(s.visibility.masked_pages, SIDES);
+        s.visibility.capture(s.pages);
+        s.visibility.capture(s.pages);
+        assert_eq!(s.visibility.reused, PAGES - SIDES);
+        objects.pop();
+        sync(&mut s, &objects, Vec3::ZERO);
+        assert_eq!(s.visibility.capture(s.pages), 1);
+        assert_eq!(s.visibility.reused, 0);
+        assert_eq!(s.visibility.capture(s.pages), 2);
+        assert_eq!(s.visibility.reused, PAGES);
     }
 
     #[test]
@@ -281,23 +427,23 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
-    exercise_capture(false, false, false);
+    exercise_capture(false, false, false, false);
 }
 
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_tracks_moving_offscreen_lamps() {
-    exercise_capture(true, false, false);
+    exercise_capture(true, false, false, false);
 }
 
 #[test]
 fn lumen_surface_cache_gpu_shares_card_tile_lists_and_falls_back_across_grid_edges() {
-    exercise_capture(true, false, true);
+    exercise_capture(true, false, true, false);
 }
 
 #[test]
 fn lumen_surface_cache_gpu_reuses_static_pages_around_moving_vehicles() {
-    exercise_capture(false, true, false);
+    exercise_capture(false, true, false, false);
 }
 
 #[test]
@@ -344,7 +490,13 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 }
 
 #[cfg(test)]
-fn exercise_capture(lamps: bool, traffic: bool, binned: bool) {
+#[test]
+fn lumen_surface_cache_gpu_keeps_opaque_pages_and_retraces_edited_cutouts() {
+    exercise_capture(false, false, false, true);
+}
+
+#[cfg(test)]
+fn exercise_capture(lamps: bool, traffic: bool, binned: bool, masked: bool) {
     use crate::look::{self, ShaderFeatures};
     use crate::rt_gi::lumen::speed::gpu::waves::read_buffer;
     use crate::rt_scene::{RtGeom, RtKey, RtScene, RtSceneInit};
@@ -359,6 +511,8 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool) {
         rt_gi: true,
         surface_lighting: true,
         dynamic_lighting: lamps,
+        trace_authored: masked,
+        park_aaa: masked,
         ..ShaderFeatures::NONE
     };
     look::with_shader_features(features, || {
@@ -381,7 +535,7 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool) {
                 }
                 uniform[4..8].copy_from_slice(&[1., 1.5, 2., 1.]);
                 let lighting = upload(bytemuck::cast_slice(&uniform), B::UNIFORM | B::COPY_DST);
-                let vertices = [
+                let mut vertices = [
                     [-2., -2., -2.],
                     [2., -2., -2.],
                     [0., 2., -2.],
@@ -394,6 +548,12 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool) {
                     normal: 0x7f0000,
                     color: 0xffffff,
                 });
+                if masked {
+                    for v in &mut vertices[3..] {
+                        v.pos[0] += 12.;
+                        v.color = 0; // packed UV0 (0, 0)
+                    }
+                }
                 let vb = upload(bytemuck::cast_slice(&vertices), B::STORAGE | B::BLAS_INPUT);
                 let ib = upload(
                     bytemuck::cast_slice(&[0u32, 1, 2]),
@@ -401,6 +561,27 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool) {
                 );
                 let mut material = [0f32; 64];
                 material[..4].fill(0.8);
+                let cutout = crate::authored::GpuMaterial {
+                    layer: 0,
+                    flags: crate::authored::F_ALPHA_MASK | crate::authored::F_UV0_MAPS,
+                    base: [0.8, 0.8, 0.8, 0.5],
+                    ..crate::authored::GpuMaterial::vertex_colour()
+                };
+                let mask = masked.then(|| {
+                    material[16..32].copy_from_slice(bytemuck::cast_slice(std::slice::from_ref(&cutout)));
+                    let texture = d.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("mutable card cutout"),
+                        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                        mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    });
+                    texture.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D2Array),
+                        ..Default::default()
+                    })
+                });
                 let mat = upload(bytemuck::cast_slice(&material), B::STORAGE);
                 let mut scene = RtScene::new(
                     d,
@@ -410,7 +591,7 @@ fn exercise_capture(lamps: bool, traffic: bool, binned: bool) {
                         index_buf: &ib,
                         material_buf: &mat,
                         look_buf: &lighting,
-                        kit_albedo_view: None,
+                        kit_albedo_view: mask.as_ref(),
                         kit_orm_view: None,
                         kit_normal_view: None,
                         kit_layers: 1,
@@ -536,6 +717,45 @@ fn read_cards(@builtin(global_invocation_id) id: vec3u) {
                         resource: buffer.as_entire_binding(),
                     }],
                 });
+                if let Some(view) = mask.as_ref() {
+                    register(0);
+                    let mut cells = [(RtKey::Model(1), vec![RtGeom {
+                        base_vertex: 3, first_index: 0, vertex_count: 3, index_count: 3,
+                        material: 1, kind: ObjectKind::Model as u32,
+                    }], Vec3::new(10., -2., -3.), Vec3::new(14., 2., -3.))];
+                    scene.register_authored_geometry(&mut cells, &[0, 1, 2], &[crate::authored::GpuMaterial::vertex_colour(), cutout]);
+                    for (key, geoms, min, max) in cells { scene.add(key, geoms, min, max); }
+                    let counts = d.create_buffer(&wgpu::BufferDescriptor {
+                        label: None, size: super::COUNTER_BYTES,
+                        usage: B::COPY_SRC | B::COPY_DST, mapped_at_creation: false,
+                    });
+                    let frame = |alpha: u8, warm: bool| {
+                        let t = view.texture();
+                        q.write_texture(t.as_image_copy(), &[255, 255, 255, alpha], Default::default(), t.size());
+                        let mut enc = d.create_command_encoder(&Default::default());
+                        scene.update(&mut enc, Vec3::ZERO);
+                        scene.observe_lumen_surface_cache(&mut enc);
+                        assert!(scene.lumen_surface_cache_counters(&mut enc, &counts, 0));
+                        q.submit([enc.finish()]);
+                        let report = scene.lumen_surface_cache_report(Some(&read_buffer(&ctx, &counts)));
+                        let pages = &report["lifecycle"]["visibility"];
+                        assert_eq!(pages["masked_sources"], 1);
+                        assert_eq!(pages["masked_pages"], super::SIDES);
+                        assert_eq!(pages["reused_pages"], u32::from(warm) * super::SIDES);
+                        let counters = &report["counters"];
+                        assert_eq!(counters["visibility"]["reused_texels"], u32::from(warm) * texels);
+                        assert_eq!(counters["visibility"]["retraced_texels"], (2 - u32::from(warm)) * texels);
+                        counters["valid_texels"].as_u64().unwrap()
+                    };
+                    let clear = frame(0, false);
+                    let covered = frame(255, true);
+                    assert!(clear > 0 && covered > clear);
+                    assert_eq!(frame(0, true), clear);
+                    scene.invalidate_lumen_surface_cache();
+                    assert_eq!(frame(255, false), covered);
+                    eprintln!("opaque texels={clear}, opaque plus masked texels={covered}, reused={texels}");
+                    return;
+                }
                 if traffic {
                     use crate::rt_scene::{
                         RT_DYN_PART_OPAQUE, RtAgentInstance, RtDynLibrary, RtDynModel,

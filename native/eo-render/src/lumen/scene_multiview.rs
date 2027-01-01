@@ -234,9 +234,9 @@ impl Pass {
                 .chunks_exact(8)
                 .enumerate()
             {
-                // The low byte indexes the sorted owner list. Bit 8
-                // denotes a retained physical page.
-                if record[3] & 0xffff != slot as u32 {
+                // Never replace a masked visibility test with raster depth.
+                // A remote mask affecting only secondary rays is harmless here.
+                if !super::residency::raster_eligible(record[3], slot as u32) {
                     continue;
                 }
                 let xyz = |i: usize| {

@@ -61,7 +61,7 @@ mod regional_tests;
 pub use posed::PosedFigStats;
 
 use crate::kit::RangeAlloc;
-use crate::rt_gi::lumen::scene::{SurfaceCache, source::{Plan as CardPlan, RegionalPlans}};
+use crate::rt_gi::lumen::scene::{CardMask, SurfaceCache, source::{Plan as CardPlan, RegionalPlans}};
 use crate::scene::{BLEND_BIT, GpuObject, LOD_ALWAYS, LOD_AUTHORED_DETAIL, LOD_FAR, LOD_KIT_BOX, LOD_LANDMARK_NEAR, LOD_STREET_FAR, Vertex};
 use glam::{Mat3, Quat, Vec3};
 use std::cell::Cell;
@@ -3604,7 +3604,7 @@ impl RtScene {
             // Do not reuse a card built from an obsolete vertex span.
             if let Some(cache) = &self.surface_cache {
                 cache.retire_multiview(key);
-                cache.register(&self.queue, key, None);
+                cache.register(&self.queue, key, None, CardMask::VertexEdit);
             }
             let Some(e) = st.entries.get_mut(&key) else { continue };
             let Some(b) = e.built.as_mut() else { continue };
@@ -3732,7 +3732,10 @@ impl RtScene {
             st.spatial.insert(key, min, max);
         }
         if let Some(cache) = &self.surface_cache {
-            cache.register(&self.queue, key, plan.map(Into::into));
+            let mask = if st.entries[&key].geoms.iter().any(|g| g.kind & UV0_CUTOUT != 0) {
+                CardMask::Masked
+            } else { CardMask::Opaque };
+            cache.register(&self.queue, key, plan.map(Into::into), mask);
         }
     }
 
@@ -3749,7 +3752,7 @@ impl RtScene {
             st.windows.forget(key);
             if let Some(cache) = &self.surface_cache {
                 cache.retire_multiview(key);
-                cache.register(&self.queue, key, None);
+                cache.register(&self.queue, key, None, CardMask::Opaque);
             }
         }
     }

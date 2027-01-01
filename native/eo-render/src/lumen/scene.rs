@@ -8,6 +8,7 @@ pub(crate) mod multiview;
 pub(crate) mod radiosity;
 #[path = "scene_pages.rs"]
 mod residency;
+pub(crate) use residency::CardMask;
 #[path = "scene_source.rs"]
 pub(crate) mod source;
 
@@ -583,8 +584,10 @@ impl SurfaceCache {
         queue: &wgpu::Queue,
         key: crate::rt_scene::RtKey,
         prepared: Option<Arc<source::Plan>>,
+        mask: CardMask,
     ) {
         let mut state = self.state.lock().unwrap();
+        state.visibility.register_mask(key, mask);
         // Different cuts may reuse the same key, offsets and local bounds.
         // A foreign reservation can never supply pages to this generation.
         if let Some(plan) = prepared.filter(|p| p.belongs_to(&self.budget)) {
@@ -729,7 +732,7 @@ impl SurfaceCache {
             queue.write_buffer(
                 &self.buffer,
                 BYTES,
-                bytemuck::cast_slice(&[u32::from(new_generation), bank, phase, centered]),
+                bytemuck::cast_slice(&[u32::from(new_generation) | s.visibility.indirect_veto(), bank, phase, centered]),
             );
         }
         if s.observed {
@@ -852,7 +855,7 @@ impl SurfaceCache {
                             "capture_changed":t[2],"ray_changed":t[3]},
                         "uncached_hits":w[11].saturating_sub(w[12]+w[13]),
                         "integrated":w[14],"no_coverage_reason":reason(&w[24..32]),"invalidation_bits":w[15],"prior_valid":w[15]==0,
-                        "ownership_changed":w[15]&1!=0,"capture_changed":w[15]&2!=0,"ray_source_changed":w[15]&4!=0})
+                        "unbounded_indirect":w[15]&8!=0,"ownership_changed":w[15]&1!=0,"capture_changed":w[15]&2!=0,"ray_source_changed":w[15]&4!=0})
                 });
         }
         value["radiance_cache"] = bytes.filter(|b| self.pipelines.native_cache && b.len() == COUNTER_BYTES as usize).map_or(Value::Null, |raw| {
@@ -887,6 +890,8 @@ impl SurfaceCache {
             Some("shader requires a fresh visibility query")
         } else if !s.ready {
             Some("awaiting capture")
+        } else if s.visibility.persistent == 0 && s.visibility.masked_pages != 0 {
+            Some("all selected static pages may see a live alpha mask")
         } else if s.visibility.persistent == 0 {
             s.visibility.fallback.or(Some("no static pages selected"))
         } else {
@@ -901,8 +906,9 @@ impl SurfaceCache {
              "bytes":if self.radiosity_active(){radiosity::EXTRA_BYTES}else{0},"counts":null,
              "temporal":{"available":self.radiosity_active() && self.pipelines.visibility,
                 "history_bytes":if self.radiosity_active(){radiosity::HISTORY_BYTES}else{0},
-                "eligible_pages":if self.radiosity_active() && s.ready {s.visibility.reused}else{0},
-                "fallback":if !self.radiosity_active(){Some("radiosity off")}else{fallback.or((s.visibility.reused==0).then_some("no retained page"))}},
+                "eligible_pages":if self.radiosity_active() && s.ready {s.visibility.direct_history}else{0},
+                "fallback":if !self.radiosity_active(){Some("radiosity off")}else{fallback.or((s.visibility.reused==0).then_some("no retained page"))
+                    .or((s.visibility.direct_history==0).then_some("mask within bounce reach"))}},
              "support":"Spatial two-band filtering on valid card samples. Only retained static pages with unchanged capture and incoming light can average direct estimates. The previous bounce still requires an unchanged whole scene."},
         "mesh_cards":s.meshes,"rigid_dynamic":s.rigid,"supported_candidates":candidates,
         "cards":s.pages,"page_budget":{"capacity":PAGES,"clustered":s.clustered,"outer_fallback":s.pages-s.clustered,"dropped_extra":s.omitted,
@@ -916,6 +922,8 @@ impl SurfaceCache {
             "reuse_across_builds":s.visibility.retained_after_sync > 0,"invalidations":s.invalidations,"awaiting_sync":s.pending,
             "visibility":{"supported":self.pipelines.visibility,"reused_after_sync":s.visibility.retained_after_sync,
                 "active":fallback.is_none(),"fallback":fallback,"static_pages":s.visibility.persistent,
+                "masked_sources":s.visibility.masked_sources(),"masked_pages":s.visibility.masked_pages,
+                "unbounded_indirect":s.visibility.indirect_veto()!=0,
                 "moving_instances":s.moving,"moving_checks":fallback.is_none() && s.moving != 0,
                 "reused_pages":s.visibility.reused,"recaptured_pages":s.visibility.captured,
                 "total_reused_pages":s.visibility.total_reused,"total_recaptured_pages":s.visibility.total_captured,

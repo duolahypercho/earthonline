@@ -197,7 +197,9 @@ fn lr_convert(@builtin(global_invocation_id) id: vec3u) {
         let page = lc.pages[id.z];
         let mode = lc.settings.z & 3u;
         let retained = mode==2u || (mode==1u && (page.slot_face & 256u)!=0u);
-        let stable = retained && lc.meshes[page.slot_face & 255u].owner.z==0u;
+        // A mask in the primary (bit 9) or bounce (bit 10) volume
+        // can change without a new geometry publication.
+        let stable = retained && (page.slot_face & 1536u)==0u && lc.meshes[page.slot_face & 255u].owner.z==0u;
         let change = atomicLoad(&lc.page_changes[id.z]);
         var decision = 105u;
         if (stable) {
