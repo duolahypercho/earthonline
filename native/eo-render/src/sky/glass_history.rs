@@ -183,7 +183,12 @@ pub(crate) fn counted_target(device: &wgpu::Device, size: (u32, u32)) -> Texture
             usage: TextureUsages::STORAGE_BINDING
                 | TextureUsages::STORAGE_ATOMIC
                 | TextureUsages::TEXTURE_BINDING
-                | TextureUsages::RENDER_ATTACHMENT,
+                | TextureUsages::RENDER_ATTACHMENT
+                | if cfg!(test) {
+                    TextureUsages::COPY_SRC
+                } else {
+                    TextureUsages::empty()
+                },
             view_formats: &[],
         })
         .create_view(&Default::default())

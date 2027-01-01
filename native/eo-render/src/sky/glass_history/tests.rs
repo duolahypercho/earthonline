@@ -458,3 +458,229 @@ fn lumen_glass_history_layered_refraction_depth_energy_and_rejection_gpu() {
         &rows[4][4..7]
     );
 }
+
+// Read the twelve words written by draw-blend-rt for a single pixel.
+// No compute reconstruction of the capture or alternate shading path.
+fn camera_words(ctx: &crate::GpuContext, renderer: &crate::Renderer, p: [u32; 2]) -> [[u32; 3]; 4] {
+    let hit = renderer.glass_hit.lock().unwrap();
+    let g = hit.as_ref().expect("missing inline glass target");
+    let cpu = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("camera pane words"),
+        size: 48,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = ctx.device.create_command_encoder(&Default::default());
+    for row in 0..4 {
+        for col in 0..3 {
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: p[0] + col * g.size.0,
+                        y: p[1] + row * g.size.1,
+                        z: 0,
+                    },
+                    ..g.view.texture().as_image_copy()
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &cpu,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: u64::from(row * 3 + col) * 4,
+                        bytes_per_row: None,
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+    ctx.queue.submit([enc.finish()]);
+    bytemuck::pod_read_unaligned(&crate::read_mapped(ctx, &cpu).unwrap())
+}
+
+#[test]
+#[ignore = "requires hardware ray queries and R32Uint image atomics"]
+fn lumen_glass_history_native_overlapping_slabs_gpu() {
+    use crate::authored::{GpuMaterial, MaterialTable};
+    use crate::brdf::PbrFeatures;
+    use crate::camera::Camera;
+    use crate::city_bins::gpu_tests::{City, SIZE, frame_colour, read};
+    use crate::look::{LightingOptions, LookOptions};
+    use crate::scene::{BLEND_BIT, ObjectKind};
+    use crate::scene_light::f16_to_f32;
+    use crate::{Renderer, RendererInit};
+    use glam::Vec3;
+
+    // Look obliquely through two parallel slabs. The optical axis meets
+    // the red/green seam on the backing wall at (30, 1.6, 17).
+    let mut city = City::default();
+    let mut materials = MaterialTable::new();
+    materials.gltf_materials = true;
+    materials.gltf_transmission = true;
+    materials.gltf_factors_only = true;
+    for (x, colour) in [(20., [4., 0., 0., 0.]), (30., [0., 4., 0., 0.])] {
+        let wall = materials.named(
+            &format!("wall-{x}"),
+            GpuMaterial {
+                emissive: colour,
+                ..GpuMaterial::vertex_colour()
+            },
+        );
+        city.add(
+            ObjectKind::Building,
+            wall,
+            &[([x, -2., 16.], [x + 10., 6., 17.], 0xff20_2020)],
+        );
+    }
+    let blend_first_object = city.objects.len() as u32;
+    let [front, rear, thin] = [0.65, 1.25, 0.].map(|thickness| {
+        let m = eo_assets::CookedMaterial {
+            name: format!("slab-{thickness}"),
+            base_color: [1., 1., 1., 0.1],
+            metallic: 0.,
+            roughness: 0.06,
+            emissive: [0.; 3],
+            emissive_strength: 1.,
+            alpha_mode: eo_assets::glb::AlphaMode::Blend,
+            alpha_cutoff: 0.5,
+            double_sided: false,
+            extension_maps: vec![],
+            extensions: eo_assets::material_extensions::MaterialExtensions {
+                optics: [1.5, 0.9, thickness, 0.],
+                ..Default::default()
+            },
+        };
+        materials.gltf(
+            &m.name,
+            GpuMaterial {
+                flags: 0,
+                base: m.base_color,
+                params: [m.roughness, 0., 0., 0.],
+                ..GpuMaterial::vertex_colour()
+            },
+            &m,
+        )
+    });
+    for (z, material) in [(22., rear), (26., front)] {
+        let pane = city.add(
+            ObjectKind::Model,
+            material,
+            &[([21., 0., z - 0.01], [34., 4., z], 0xffff_ffff)],
+        );
+        // Only the +Z face. The authored volume supplies the exit interface.
+        pane.first_index += 30;
+        pane.index_count = 6;
+        pane.kind |= BLEND_BIT;
+    }
+    let (w, h) = SIZE;
+    let cam = Camera::new(
+        Vec3::new(25., 1.6, 32.),
+        (1.0_f32 / 3.).atan(),
+        0.,
+        w as f32 / h as f32,
+    );
+    let p = [w / 2 + 1, h / 2];
+    let options = LookOptions {
+        lighting: LightingOptions {
+            rt_reflect: true,
+            ..LightingOptions::OFF
+        },
+        glass_rt: true,
+        ao: false,
+        pbr: PbrFeatures(PbrFeatures::TRANSMISSION | PbrFeatures::SKIP_MAPS),
+        // Run the normal resolve with no temporal mixing or fog.
+        sky: crate::sky::SkyOptions {
+            bloom: true,
+            ..crate::sky::SkyOptions::off()
+        },
+        ..LookOptions::default()
+    };
+    let features = ShaderFeatures {
+        glass_reproject: true,
+        ..ShaderFeatures::of(&options, false, false, false)
+    };
+    rt_reflect::with_lumen_reflections(true, || {
+        look::with_shader_features(features, || {
+            let ctx = crate::rt_scene::test_context().expect("ray-query adapter");
+            assert!(
+                ctx.device
+                    .features()
+                    .contains(wgpu::Features::TEXTURE_ATOMIC)
+            );
+            let mut r = Renderer::from_init(
+                &ctx,
+                &RendererInit {
+                    vertices: &city.vertices,
+                    indices: &city.indices,
+                    objects: &city.objects,
+                    extra_vertices: 0,
+                    extra_indices: 0,
+                    materials: &materials.gpu,
+                    groups: &[],
+                    hlod_enter_m: 0.,
+                    hlod_exit_m: 0.,
+                    kit_layers: 1,
+                    kit_res: 1,
+                    color_format: TextureFormat::Rgba8UnormSrgb,
+                    sample_count: 1,
+                    multiplier: 1,
+                    debug_ids: false,
+                    blend_first_object,
+                },
+            )
+            .unwrap();
+            r.look.set_options(&ctx.device, options);
+            r.look.set_time_of_day(15.);
+            let rgb = |view: TextureView| {
+                let (image, stride) = read(&ctx, view.texture(), wgpu::TextureAspect::All);
+                assert_eq!(stride, 8);
+                let first = (p[1] * w + p[0]) as usize * stride;
+                let words = bytemuck::pod_read_unaligned::<[u16; 4]>(&image[first..first + stride]);
+                [words[0], words[1], words[2]].map(f16_to_f32)
+            };
+            let capture = || {
+                frame_colour(&ctx, &r, &cam, 4);
+                assert_eq!(r.glass_history_status()["layered_target"], true);
+                let words = camera_words(&ctx, &r, p);
+                let raw = rgb(r.look.hdr_target(w, h));
+                let resolved = rgb(r.look.resolved_view().expect("native glass resolve"));
+                eprintln!(
+                    "glass camera {p:?} words {words:x?}, before {raw:?}, resolved {resolved:?}"
+                );
+                assert_eq!(words[2][0], 2, "two traced visible surfaces");
+                assert_ne!(words[3][0], u32::MAX, "invalid opaque backing");
+                let depth = [words[0][1] ^ 0xffff0000, words[0][2], words[3][0]]
+                    .map(|v| f16_to_f32((v >> 16) as u16));
+                for (distance, dz) in depth.into_iter().zip([6., 10., 15.]) {
+                    let expected = dz / -cam.forward().z;
+                    assert!((distance - expected).abs() < 0.01 * expected, "{depth:?}");
+                }
+                let low = |v| f16_to_f32(v as u16);
+                let transmission = low(words[1][1]) * low(words[1][2]);
+                assert!(transmission > 0. && transmission < 1.);
+                (raw, resolved, [low(words[2][1]), low(words[2][2])])
+            };
+            let (raw, resolved, shifts) = capture();
+            assert!(shifts[1] < shifts[0] && shifts[0] < 0., "{shifts:?}");
+            assert!(raw[1] > raw[0], "original ray should see green");
+            assert!(
+                resolved[0] > raw[0] && resolved[1] < raw[1],
+                "displaced ray should see red"
+            );
+            // Keep both visible surfaces but remove the physical travel distance.
+            for id in blend_first_object..blend_first_object + 2 {
+                r.debug_set_object_material(&ctx.queue, id, thin);
+            }
+            let (raw, resolved, shifts) = capture();
+            assert_eq!(shifts, [0.; 2]);
+            assert_eq!(
+                raw, resolved,
+                "a zero-thickness pair must transmit straight through"
+            );
+        })
+    });
+}
