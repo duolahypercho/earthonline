@@ -2115,9 +2115,71 @@ struct CarRtMaps {
     probes: car_rt_maps::CarProbes,
 }
 
-/// (`--car-rt`) The cars' traced pipelines (opaque, glass) and (`--car-rt-maps`) the maps' compute pipeline.
+/// Forward cars use their traced opaque pipeline when the receiver cannot own
+/// the mapped paint. The glass pass always needs its own pipeline.
+struct CarRtDraws<T> {
+    receiver: bool,
+    opaque: Option<T>,
+    glass: Option<T>,
+}
+
+impl<T> CarRtDraws<T> {
+    fn build(mapped: bool, receiver: bool, opaque: impl FnOnce() -> Option<T>, glass: impl FnOnce() -> Option<T>) -> Option<Self> {
+        let receiver = mapped && receiver;
+        let opaque = if receiver { None } else { opaque() };
+        let glass = glass();
+        (opaque.is_some() || glass.is_some()).then_some(Self { receiver, opaque, glass })
+    }
+
+    fn ready(&self) -> bool {
+        (self.receiver || self.opaque.is_some()) && self.glass.is_some()
+    }
+}
+
+#[test]
+fn car_rt_receiver_owns_mapped_paint_only() {
+    let mapped = CarRtDraws::build(true, true, || panic!("the receiver already draws paint"), || Some("glass")).unwrap();
+    assert!(mapped.ready());
+    assert_eq!(mapped.opaque, None);
+    assert_eq!(mapped.glass, Some("glass"));
+    assert!(CarRtDraws::<()>::build(true, true, || panic!("redundant forward pipeline"), || None).is_none());
+
+    // Forward-only mapped cars, per-pixel workshop cars and the per-pixel
+    // control all retain both pipelines, even with a receiver installed.
+    for (maps, receiver) in [(true, false), (false, false), (false, true)] {
+        let direct = CarRtDraws::build(maps, receiver, || Some("paint"), || Some("glass")).unwrap();
+        assert!(direct.ready());
+        assert_eq!(direct.opaque, Some("paint"));
+        assert_eq!(direct.glass, Some("glass"));
+    }
+}
+
+#[test]
+fn car_rt_forward_and_glass_refusals_are_independent() {
+    for mapped in [false, true] {
+        let only_glass = CarRtDraws::build(mapped, false, || None, || Some("glass")).unwrap();
+        assert!(!only_glass.ready());
+        assert_eq!(only_glass.opaque, None);
+        assert_eq!(only_glass.glass, Some("glass"));
+        let only_paint = CarRtDraws::build(mapped, false, || Some("paint"), || None).unwrap();
+        assert!(!only_paint.ready());
+        assert_eq!(only_paint.opaque, Some("paint"));
+        assert_eq!(only_paint.glass, None);
+        assert!(CarRtDraws::<()>::build(mapped, false, || None, || None).is_none());
+    }
+}
+
+// A failed specialization must leave other draws and their bindings usable.
+// Live rebuilds already own an outer error scope for the whole replacement.
+fn car_rt_part<T>(device: &wgpu::Device, scoped: bool, name: &str, make: impl FnOnce() -> T) -> Option<T> {
+    if !scoped { return Some(make()); }
+    crate::pipeline_threads::checked(device, || Ok(make()))
+        .map_err(|e| eprintln!("car-rt: {name} unavailable: {e:#}")).ok()
+}
+
+/// (`--car-rt`) The cars' traced draws and (`--car-rt-maps`) the maps' compute pipeline.
 struct CarRtPipes {
-    draw: [wgpu::RenderPipeline; 2],
+    draw: CarRtDraws<wgpu::RenderPipeline>,
     maps: Option<wgpu::ComputePipeline>,
     /// (`--car-sharp-reflections`) the glass with a ray a pixel on the windows; it needs group 3.
     glass_rays: Option<wgpu::RenderPipeline>,
@@ -5065,90 +5127,95 @@ impl AgentsGpu {
 
     /// (`--car-rt`) Make the cars' traced pipelines (their module with agents_rt.wgsl and
     /// the traced scene at group 3, `rt_bgl` its layout: rt_scene.rs `bind_group_layout`).
-    /// Once; nothing without the switch. If the module or a pipeline cannot be made (a
-    /// splice point gone, the device refusing it), one line says so and the cars keep their
-    /// pipelines: the frame as without the switch.
+    /// A refused specialization keeps its ordinary draw. Refused maps
+    /// leave both draws on the original pipelines.
     pub fn enable_car_rt(&self, rt_bgl: &wgpu::BindGroupLayout) {
         let Some(init) = &self.car_rt_init else { return };
         if crate::lab::enabled() {
             let _ = self.lab_rt_bgl.set(rt_bgl.clone());
         }
-        self.car_rt.get_or_init(|| self.car_rt_make(init, &init.cars, init.glass.as_deref(), rt_bgl, true));
+        self.car_rt.get_or_init(|| {
+            let made = self.car_rt_make(init, &init.cars, init.glass.as_deref(), rt_bgl, self.receiver.is_some(), true);
+            if made.is_none() { eprintln!("car-rt: off: no traced car draw available"); }
+            made
+        });
     }
 
-    /// (`--car-rt`) The cars' traced pipelines from the cars' source `cars` (and, with
-    /// `--car-split`, the glass list's own source `glass`). `scoped`: the device's errors caught
-    /// here (one line, None: the cars keep their pipelines), else left to the caller's scope
-    /// (the resident lab).
-    fn car_rt_make(&self, init: &CarRtInit, cars: &str, glass: Option<&str>, rt_bgl: &wgpu::BindGroupLayout, scoped: bool) -> Option<CarRtPipes> {
+    /// Build from the candidate sources and receiver. Initial setup can
+    /// keep a working subset. The lab accepts a complete replacement only.
+    fn car_rt_make(&self, init: &CarRtInit, cars: &str, glass: Option<&str>, rt_bgl: &wgpu::BindGroupLayout, receiver: bool, scoped: bool) -> Option<CarRtPipes> {
         let t0 = std::time::Instant::now();
         let [draw_bgl, look_bgl, data_bgl] = &init.layouts;
-        let traced = |cars: &str| if init.maps.is_some() { car_rt_maps_source(cars) } else { car_rt_source(cars) };
-        // (`--car-split`) the glass list's own module, its splice points as the opaque list's
-        let glass_src = match glass.map(traced) {
-            Some(None) => {
-                eprintln!("car-rt: off: a splice point for the traced reflections is missing from the glass list's shader");
-                return None;
-            }
-            g => g.flatten(),
-        };
-        let Some(src) = traced(cars) else {
-            eprintln!("car-rt: off: a splice point for the traced reflections is missing from the agents' shader");
-            return None;
-        };
         let d = &self.pipes.device;
-        let scopes = scoped.then(|| (d.push_error_scope(wgpu::ErrorFilter::Validation), d.push_error_scope(wgpu::ErrorFilter::Internal)));
-        let module = crate::pipeline_threads::module(&d, Some(draw_module_label()), &src);
-        let glass_module = glass_src.as_ref().map(|g| crate::pipeline_threads::module(&d, Some(draw_module_label()), g));
-        let bind_group_layouts: Vec<Option<&wgpu::BindGroupLayout>> = if init.maps.is_some() {
-            vec![Some(draw_bgl), Some(look_bgl), Some(data_bgl)]
-        } else {
-            vec![Some(draw_bgl), Some(look_bgl), Some(data_bgl), Some(rt_bgl)]
-        };
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("agent-car-rt-layout"),
-            bind_group_layouts: &bind_group_layouts,
-            immediate_size: 0,
-        });
-        let fs = if self.pipes.debug_ids { "agent_fs_ids" } else { "agent_fs" };
-        let glass_wgsl = glass_src.as_deref().unwrap_or(&src);
-        let draw = [self.pipes.make_with_layout(&layout, &module, "agent-opaque-car-rt", fs, false), self.pipes.make_glass(&layout, glass_module.as_ref().unwrap_or(&module), glass_wgsl, "agent-glass-car-rt", fs)];
-        // (`--car-rt-maps`) the maps' compute pipeline: the traced scene at group 0, the maps at 1.
-        let maps = init.maps.as_ref().map(|m| {
-            let maps_src = car_rt_maps::probe_module_source();
-            let maps_module = crate::pipeline_threads::module(&d, Some("agents_rt_probe.wgsl"), &maps_src);
-            let maps_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("agent-car-rt-maps-layout"), bind_group_layouts: &[Some(rt_bgl), Some(&m.probes.bgl)], immediate_size: 0 });
-            d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("agent-car-rt-maps"),
-                layout: Some(&maps_layout),
-                module: &maps_module,
-                entry_point: Some("ag_rt_probe"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        });
-        if let Some((validation, internal)) = scopes {
-            let errors = [pollster::block_on(internal.pop()), pollster::block_on(validation.pop())];
-            if let Some(e) = errors.iter().flatten().next() {
-                eprintln!("car-rt: off: the cars' traced pipelines could not be made: {e}");
+        let mapped = init.maps.is_some();
+        // Never bind a map without the matching probe pipeline. Layout errors
+        // affect both consumers, unlike a Metal failure in one draw pipeline.
+        let (layout, maps) = car_rt_part(d, scoped, "shared layout or maps", || {
+            let mut groups = vec![Some(draw_bgl), Some(look_bgl), Some(data_bgl)];
+            if !mapped { groups.push(Some(rt_bgl)); }
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("agent-car-rt-layout"),
+                bind_group_layouts: &groups,
+                immediate_size: 0,
+            });
+            let maps = init.maps.as_ref().map(|m| {
+                let src = car_rt_maps::probe_module_source();
+                let module = crate::pipeline_threads::module(d, Some("agents_rt_probe.wgsl"), &src);
+                let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("agent-car-rt-maps-layout"),
+                    bind_group_layouts: &[Some(rt_bgl), Some(&m.probes.bgl)],
+                    immediate_size: 0,
+                });
+                d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("agent-car-rt-maps"),
+                    layout: Some(&layout),
+                    module: &module,
+                    entry_point: Some("ag_rt_probe"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            });
+            (layout, maps)
+        })?;
+        let compile = |base: &str, label: &str| {
+            let Some(src) = (if mapped { car_rt_maps_source(base) } else { car_rt_source(base) }) else {
+                eprintln!("car-rt: {label} unavailable: missing reflection shader splice");
                 return None;
-            }
-        }
-        crate::perf_log::log_shader("agent-car-rt", &src, t0.elapsed().as_secs_f64() * 1e3);
-        if let Some(g) = &glass_src {
-            crate::perf_log::log_shader("agent-glass-car-rt", g, t0.elapsed().as_secs_f64() * 1e3);
-        }
-        if maps.is_some() {
-            eprintln!(
-                "car-rt: on (the near cars' {} from their traced maps, {} at most (`--car-rt-maps`), zero fragment rays; pipelines made in {:.0} ms)",
-                if self.receiver.is_some() { "glass and lenses" } else { "paint, glass and bare metal" },
-                car_rt_maps::SLOTS,
-                t0.elapsed().as_secs_f64() * 1e3
-            );
-        } else {
-            eprintln!("car-rt: on (the near cars' lacquer, glass and bare metal traced; pipelines made in {:.0} ms)", t0.elapsed().as_secs_f64() * 1e3);
-        }
-        let glass_rays = if maps.is_some() && crate::rt_reflect::mirror::enabled() { self.car_rt_glass_make(init, glass.unwrap_or(cars), rt_bgl) } else { None };
+            };
+            let module = car_rt_part(d, scoped, label, || crate::pipeline_threads::module(d, Some(draw_module_label()), &src))?;
+            crate::perf_log::log_shader(label, &src, t0.elapsed().as_secs_f64() * 1e3);
+            Some((src, module))
+        };
+        // A single source serves both draws without --car-split. Keep this
+        // cell local to initialization. No pipeline is compiled during a draw.
+        let common = std::cell::OnceCell::new();
+        let shared = || common.get_or_init(|| compile(cars, "agent-car-rt")).as_ref();
+        let fs = if self.pipes.debug_ids { "agent_fs_ids" } else { "agent_fs" };
+        let draw = CarRtDraws::build(mapped, receiver, || {
+            let (_, module) = shared()?;
+            car_rt_part(d, scoped, "forward paint", || {
+                self.pipes.make_with_layout(&layout, module, "agent-opaque-car-rt", fs, false)
+            })
+        }, || {
+            let own;
+            let (src, module) = if let Some(base) = glass {
+                own = compile(base, "agent-glass-car-rt")?;
+                &own
+            } else {
+                shared()?
+            };
+            car_rt_part(d, scoped, "glass", || {
+                self.pipes.make_glass(&layout, module, src, "agent-glass-car-rt", fs)
+            })
+        })?;
+        if !scoped && !draw.ready() { return None; }
+        let paint = if draw.receiver { "G-buffer" } else if draw.opaque.is_some() { "traced" } else { "ordinary" };
+        let windows = if draw.glass.is_some() { "traced" } else { "ordinary" };
+        let mode = if draw.ready() { "on" } else { "partial" };
+        eprintln!("car-rt: {mode} (prepared paint={paint}, glass={windows}, maps={mapped})");
+        let glass_rays = if mapped && draw.glass.is_some() && crate::rt_reflect::mirror::enabled() {
+            self.car_rt_glass_make(init, glass.unwrap_or(cars), rt_bgl)
+        } else { None };
         Some(CarRtPipes { draw, maps, glass_rays })
     }
 
@@ -5199,7 +5266,7 @@ impl AgentsGpu {
                 p.bore = Some([self.pipes.make_with_module(&p.module, "agent-bore-opaque", fs, false), self.pipes.make_with_module(&p.module, "agent-bore-glass", fs, true)]);
             }
             if let (Some(Some(_)), Some(init), Some(rt_bgl), Some(cars)) = (self.car_rt.get(), &self.car_rt_init, self.lab_rt_bgl.get(), &p.cars_src) {
-                let made = self.car_rt_make(init, cars, p.cars_glass_src.as_deref(), rt_bgl, false);
+                let made = self.car_rt_make(init, cars, p.cars_glass_src.as_deref(), rt_bgl, p.receiver.is_some(), false);
                 p.car_rt = Some(made.expect("the cars' traced pipelines: a splice point is missing from the agents' shader"));
             }
         });
@@ -5253,20 +5320,31 @@ impl AgentsGpu {
             },
         }
     }
-    /// (`--car-rt`) Whether the cars' traced pipelines were made (tests, the log).
+    /// Whether all the traced draws this configuration needs are available.
+    /// A partial fallback still uses whichever specialization succeeded.
     pub fn car_rt_ready(&self) -> bool {
-        self.car_rt.get().is_some_and(Option::is_some)
+        self.car_rt.get().and_then(Option::as_ref).is_some_and(|p| p.draw.ready())
+    }
+
+    /// Prepared traced forward paint and glass pipelines, respectively.
+    /// A G-buffer receiver owns mapped paint independently of these draws.
+    pub fn car_rt_draws_ready(&self) -> [bool; 2] {
+        self.car_rt.get().and_then(Option::as_ref).map_or([false; 2], |p| {
+            [p.draw.opaque.is_some(), p.draw.glass.is_some()]
+        })
     }
 
     /// (`--car-rt`) The cars' traced pipelines, their group 2 (the agents' own, or with
     /// `--car-rt-maps` the one with the maps) and the traced scene's group, when the pipelines
     /// exist and the traced scene is bound this frame.
-    fn car_rt_pipes<'a>(&'a self, rt_bg: Option<&'a wgpu::BindGroup>) -> Option<(&'a [wgpu::RenderPipeline; 2], &'a wgpu::BindGroup, Option<&'a wgpu::BindGroup>)> {
+    fn car_rt_pipes<'a>(&'a self, rt_bg: Option<&'a wgpu::BindGroup>, glass: bool) -> Option<(&'a wgpu::RenderPipeline, &'a wgpu::BindGroup, Option<&'a wgpu::BindGroup>)> {
         let init = self.car_rt_init.as_ref()?;
         let bg = rt_bg?;
+        let draw = &self.car_rt.get()?.as_ref()?.draw;
+        let pipe = (if glass { &draw.glass } else { &draw.opaque }).as_ref()?;
         let data = init.maps.as_ref().map_or(&self.data_bg, |m| &m.data_bg);
         let group3 = init.maps.is_none().then_some(bg);
-        Some((&self.car_rt.get()?.as_ref()?.draw, data, group3))
+        Some((pipe, data, group3))
     }
 
     /// (`--car-rt-maps`) This frame's cars' traced maps, before the city pass (`rt_bg`: the
@@ -5570,8 +5648,9 @@ impl AgentsGpu {
         pass.multi_draw_indexed_indirect(&self.cmds, offset, self.mesh_count);
     }
 
-    /// `draw_opaque`, and (`--car-rt`) with the traced scene's group `rt_bg` (rt_scene.rs
-    /// `bind_group`; None when it was not built for this view) the cars in their traced pipeline.
+    /// Forward opaque cars use their traced pipeline with a live scene
+    /// binding. Views without a scene or forward specialization keep the
+    /// ordinary draw. Mapped receiver views use draw_receivers and draw_rest.
     pub fn draw_opaque_rt(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>) {
         self.draw_color(pass, look, rt_bg, true, false);
     }
@@ -5681,8 +5760,8 @@ impl AgentsGpu {
     fn draw_color(&self, pass: &mut wgpu::RenderPass<'_>, look: &LookGpu, rt_bg: Option<&wgpu::BindGroup>, vehicles: bool, people_drawn: bool) {
         if self.active.load(Ordering::Relaxed) {
             let (set_opaque, _, set_people) = self.draw_set();
-            let rt = if vehicles { self.car_rt_pipes(rt_bg) } else { None };
-            pass.set_pipeline(rt.map_or(set_opaque, |(p, _, _)| &p[0]));
+            let rt = if vehicles { self.car_rt_pipes(rt_bg, false) } else { None };
+            pass.set_pipeline(rt.map_or(set_opaque, |(p, _, _)| p));
             pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
             look.bind_main(pass);
             // (`--car-rt-maps`) the cars' group 2 differs from the agents' own: bound back after their draw
@@ -5868,12 +5947,12 @@ impl AgentsGpu {
             return;
         }
         let (_, set_glass, set_people) = self.draw_set();
-        let rt = self.car_rt_pipes(rt_bg);
+        let rt = self.car_rt_pipes(rt_bg, true);
         // (`--car-sharp-reflections`) the windows' own rays; the lab's `car_glass_rays` 0: their maps
         let rays = rt.and(self.car_rt.get()).and_then(|p| p.as_ref()?.glass_rays.as_ref())
             .filter(|_| crate::rt_reflect::mirror::active() && crate::lab::toggle_bool("car_glass_rays", true));
         // (`--glass-early-tests`; the lab toggle picks the other form)
-        pass.set_pipeline(&self.pipes.glass_pairs.pick(rays.unwrap_or(rt.map_or(set_glass, |(p, _, _)| &p[1]))));
+        pass.set_pipeline(&self.pipes.glass_pairs.pick(rays.unwrap_or(rt.map_or(set_glass, |(p, _, _)| p))));
         pass.set_bind_group(0, self.draw_bg_cc0.get().unwrap_or(&self.draw_bg), &[]);
         look.bind_main(pass);
         pass.set_bind_group(2, rt.map_or(&self.data_bg, |(_, data, _)| data), &[]);

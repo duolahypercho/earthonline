@@ -73,6 +73,9 @@ fn the_cars_traced_pipelines_are_made_only_with_the_switch_and_draw_cleanly() {
                 r.attach_agents(&ctx, lib).unwrap_or_else(|e| panic!("attach_agents (car-rt {on}, maps {maps}): {e:#}"));
                 let a = r.agents.get().unwrap();
                 assert_eq!(a.car_rt_ready(), on && ctx.ray_query, "the cars' traced pipelines with the switch (and ray queries) alone");
+                let traced = on && ctx.ray_query;
+                let forward = traced && !(maps && a.car_receiver_ready());
+                assert_eq!(a.car_rt_draws_ready(), [forward, traced], "paint and glass owners with maps={maps}");
             }
             r
         });
