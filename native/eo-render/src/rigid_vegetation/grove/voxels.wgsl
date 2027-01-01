@@ -10,8 +10,38 @@ fn pr_grove_marker(ii: u32, vi: u32, other_marker: bool) -> bool {
         && vi < 6u && !other_marker;
 }
 
+// Chunks contain two four-word role headers then 128 four-word records.
+// The final chunk may be short. A tag byte carries role and local brick.
+fn pr_grove_chunk(ii: u32) -> u32 {
+    return ((ii - PR_GROVE_TAG) >> 7u) * 520u;
+}
+
 fn pr_grove_record(ii: u32) -> u32 {
-    return (ii - PR_GROVE_TAG) * 8u;
+    return pr_grove_chunk(ii) + 8u + (ii & 127u) * 4u;
+}
+
+fn pr_grove_header(ii: u32, color: u32) -> u32 {
+    return pr_grove_chunk(ii) + (color >> 31u) * 4u;
+}
+
+fn pr_grove_block(header: u32, relative: u32, color: u32) -> u32 {
+    return header + relative + ((color >> 24u) & 127u) * 5u;
+}
+
+// Native brick masks are bit-reversed. The fifth word stores the first
+// attribute in chunk order, then the support joint. Select the ranked
+// occupied bit, skipping an entire 32-bit lane when possible.
+fn pr_grove_bit(ii: u32, mask: vec2u, first_joint: u32) -> u32 {
+    var rank = (ii & 127u) - (first_joint & 65535u);
+    let low = reverseBits(mask.y);
+    let preceding = countOneBits(low);
+    let upper = rank >= preceding;
+    var bits = select(low, reverseBits(mask.x), upper);
+    if (upper) { rank -= preceding; }
+    for (var k = 0u; k < rank && bits != 0u; k++) {
+        bits = bits & (bits - 1u);
+    }
+    return select(0u, 32u, upper) + countTrailingZeros(bits);
 }
 
 fn pr_grove_coord(bits: u32) -> i32 {
@@ -39,5 +69,5 @@ fn pr_grove_vertex(vi: u32, material: u32, bit: u32, payload: vec4u, brick: vec4
     let radius = select(0., 0.5 * PR_GROVE_PITCH * sqrt(sample_n.w), occupied);
     let p = center + radius * (xy.x * tangent + xy.y * side);
     return PrPageVertex(p, vec4f(n, 0.), unpack2x16unorm(payload.z),
-        unpack4x8unorm(payload.y), material, bitcast<f32>(payload.w));
+        unpack4x8unorm(payload.y | 0xff000000u), material, bitcast<f32>(payload.w));
 }

@@ -8,25 +8,41 @@ use super::{
     assembly::{PITCH_M, Source},
 };
 use crate::{
-    cluster_geometry::{PAGE_INDICES, brick::pages::Layout},
+    cluster_geometry::{
+        PAGE_INDICES,
+        brick::{assembly::CHUNK, pages::Layout},
+    },
     props_lib::PropVertex,
     props_page_cull::DrawBox,
     rigid_vegetation::assembly::voxel::{Brick, sampling::SurfaceVoxel},
 };
 
-const RECORD: usize = 8;
+// Two four-word headers (one per opaque role) followed by the same
+// four attribute words per sample. Align the prefix and physical slot
+// stride to whole chunks so instance_index recovers an absolute address.
+const RECORD: usize = 4;
+const HEADERS: usize = 2 * RECORD;
+const CHUNK_WORDS: usize = HEADERS + CHUNK * RECORD;
 // Reserve at most one normal grove transfer per slot. Keep both the
 // addressable records and complete 16 KiB brick pages inside that bound.
 const SLOT_WORDS: usize = MAX_COPY / size_of::<u32>();
-const _: () = assert!(SLOT_WORDS.is_multiple_of(PAGE_INDICES) && SLOT_WORDS.is_multiple_of(RECORD));
+const STRIDE: usize = SLOT_WORDS / CHUNK_WORDS * CHUNK_WORDS;
+const _: () =
+    assert!(CHUNK == 128 && SLOT_WORDS.is_multiple_of(PAGE_INDICES) && STRIDE <= SLOT_WORDS);
+
+fn prefix_words(samples: usize) -> Option<usize> {
+    samples
+        .checked_mul(RECORD)?
+        .checked_add(samples.div_ceil(CHUNK).checked_mul(HEADERS)?)
+}
 // Positive even on a signed base-instance implementation. All prop vertex
 // streams are per-vertex. This range is never an index into the instance table.
 pub(crate) const TAG: u32 = 1 << 30;
 pub(super) const STALE: &str = "stale grove voxel packet";
 
 pub(super) fn tail_words(n: usize, slots: usize, limit: usize) -> Option<usize> {
-    let prefix = n.checked_next_multiple_of(RECORD)?;
-    let end = prefix.checked_add(slots.checked_mul(SLOT_WORDS)?)?;
+    let prefix = n.checked_next_multiple_of(CHUNK_WORDS)?;
+    let end = prefix.checked_add(slots.checked_mul(STRIDE)?)?;
     (end.checked_mul(4)? <= limit && end / RECORD < TAG as usize).then_some(end - n)
 }
 
@@ -54,7 +70,7 @@ fn attributes(sample: &SurfaceVoxel, mesh: &Packed, material: u32) -> Option<[u3
         || !indices.iter().all(|&v| {
             mesh.vertices
                 .get(v as usize)
-                .is_some_and(|v| v.material == material)
+                .is_some_and(|v| v.material == material && v.color[3] == 255)
         })
     {
         return None;
@@ -83,8 +99,8 @@ impl Packet {
     pub fn pack(ticket: Ticket, source: &Source, mesh: &Packed) -> Result<Self, &'static str> {
         const INVALID: &str = "incomplete grove voxel packet";
         const LIMIT: &str = "grove voxel packet exceeds slot";
-        let prefix = source.samples.checked_mul(RECORD).ok_or(LIMIT)?;
-        let budget = SLOT_WORDS.checked_sub(prefix).ok_or(LIMIT)? / PAGE_INDICES;
+        let prefix = prefix_words(source.samples).ok_or(LIMIT)?;
+        let budget = STRIDE.checked_sub(prefix).ok_or(LIMIT)? / PAGE_INDICES;
         if budget == 0 || prefix == 0 {
             return Err(LIMIT);
         }
@@ -111,15 +127,38 @@ impl Packet {
         for (run, entry) in assembly.bindings().zip(&plan.entries) {
             let mut samples = run.samples();
             let mut expected = run.first_attribute;
+            // motion_groups sorts the complete 128-sample chunk by role.
+            // Each nonempty role therefore has one contiguous native run.
+            if expected == 0 {
+                if !words.len().is_multiple_of(CHUNK_WORDS) {
+                    return Err(INVALID);
+                }
+                words.extend([u32::MAX; HEADERS]);
+            }
+            let role = run.cluster.primitive.key.part as usize;
+            if role >= 2 || run.cluster.bricks.len() > CHUNK {
+                return Err(INVALID);
+            }
+            let header = words
+                .len()
+                .checked_sub(HEADERS + expected * RECORD)
+                .ok_or(INVALID)?
+                + role * RECORD;
+            if words[header] != u32::MAX {
+                return Err(INVALID);
+            }
+            let offset = prefix + entry.slot as usize * PAGE_INDICES + entry.first_word as usize;
+            let relative = offset.checked_sub(header).ok_or(INVALID)?;
+            words[header..header + RECORD].copy_from_slice(&[
+                ticket.source as u32,
+                entry.material_id,
+                relative as u32,
+                u32::from(entry.brick_count),
+            ]);
             for (j, &block) in run.cluster.bricks.iter().enumerate() {
                 let brick = Brick::unpack(block).map_err(|_| INVALID)?;
-                let offset = prefix
-                    + entry.slot as usize * PAGE_INDICES
-                    + entry.first_word as usize
-                    + j * block.len();
                 let mut occupied = brick.occupied;
                 while occupied != 0 {
-                    let bit = occupied.trailing_zeros();
                     occupied &= occupied - 1;
                     let sample = samples.next().ok_or(INVALID)?;
                     if brick.vertex(sample.cell.position) != Some(expected)
@@ -128,15 +167,10 @@ impl Packet {
                     {
                         return Err(INVALID);
                     }
-                    let payload = attributes(sample, mesh, entry.material_id).ok_or(INVALID)?;
-                    // Record-relative offsets survive movement to another physical slot.
-                    let relative = offset.checked_sub(words.len()).ok_or(INVALID)?;
-                    words.extend([
-                        ticket.source as u32,
-                        entry.material_id,
-                        relative as u32,
-                        bit,
-                    ]);
+                    // Alpha is guaranteed opaque by attributes(). Recover
+                    // it in the vertex shader after consuming the tag byte.
+                    let mut payload = attributes(sample, mesh, entry.material_id).ok_or(INVALID)?;
+                    payload[1] = (payload[1] & 0x00ff_ffff) | (((role << 7) | j) as u32) << 24;
                     words.extend(payload);
                     expected += 1;
                     // A coverage-scaled tangent square fits within a pitch of
@@ -220,8 +254,9 @@ impl Stream {
         if packet.ticket != ticket {
             return Err(STALE);
         }
-        let base = self.sources.len().next_multiple_of(RECORD) + pair.slot * SLOT_WORDS;
-        let total = source.samples * RECORD + packet.pages as usize * PAGE_INDICES;
+        let base = self.sources.len().next_multiple_of(CHUNK_WORDS) + pair.slot * STRIDE;
+        let total =
+            prefix_words(source.samples).ok_or(STALE)? + packet.pages as usize * PAGE_INDICES;
         if packet.written < total {
             let n = (total - packet.written).min(MAX_COPY.min(*bytes) / 4);
             if *writes > 0 && n > 0 {
@@ -242,7 +277,7 @@ impl Stream {
             packet.words = Vec::new();
         }
         Ok(Span {
-            first: TAG + (base / RECORD) as u32,
+            first: TAG + ((base / CHUNK_WORDS) * CHUNK) as u32,
             samples: source.samples as u32,
             pages: packet.pages,
             reach: packet.reach,

@@ -367,7 +367,8 @@ fn prop_vel_vs(
 
     var visible = ii;
     if (grove) {
-        visible = pr_visible[pr_grove_record(ii)];
+        let rec = pr_grove_record(ii);
+        visible = pr_visible[pr_grove_header(ii, pr_visible[rec + 1u])];
     } else if (resolved) {
         visible = arrayLength(&pr_visible) - 2u;
     } else {
@@ -383,11 +384,13 @@ fn prop_vel_vs(
     var blade = source;
     var at = 0u;
     if (grove) {
-        let record = pr_grove_record(ii);
-        let start = record + pr_visible[record + 2u];
-        let shade = vec4u(pr_visible[record + 4u], pr_visible[record + 5u], pr_visible[record + 6u], pr_visible[record + 7u]);
+        let rec = pr_grove_record(ii);
+        let shade = vec4u(pr_visible[rec], pr_visible[rec + 1u], pr_visible[rec + 2u], pr_visible[rec + 3u]);
+        let header = pr_grove_header(ii, shade.y);
+        let start = pr_grove_block(header, pr_visible[header + 2u], shade.y);
         let brick = vec4u(pr_visible[start], pr_visible[start + 1u], pr_visible[start + 2u], pr_visible[start + 3u]);
-        blade = pr_grove_vertex(vi, pr_visible[record + 1u], pr_visible[record + 3u], shade, brick);
+        let bit = pr_grove_bit(ii, brick.xy, pr_visible[start + 4u]);
+        blade = pr_grove_vertex(vi, pr_visible[header + 1u], bit, shade, brick);
     } else if (resolved) {
         at = pr_brick_point_at(ii, false);
         blade = pr_brick_point_vertex(at).surface;

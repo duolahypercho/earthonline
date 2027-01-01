@@ -58,12 +58,14 @@ fn prop_shadow_vs(
     var visible = ii;
     var blade = PrPageVertex(src_pos, vec4f(0.), src_uv, vec4f(0.), src_material, src_sway);
     if (pr_grove_marker(ii, vi, pr_fig_tag(src_sway) || pr_brick_point_tag(src_sway))) {
-        let at = pr_grove_record(ii);
-        let start = at + pr_visible[at + 2u];
-        let shade = vec4u(pr_visible[at + 4u], pr_visible[at + 5u], pr_visible[at + 6u], pr_visible[at + 7u]);
+        let rec = pr_grove_record(ii);
+        let shade = vec4u(pr_visible[rec], pr_visible[rec + 1u], pr_visible[rec + 2u], pr_visible[rec + 3u]);
+        let header = pr_grove_header(ii, shade.y);
+        let start = pr_grove_block(header, pr_visible[header + 2u], shade.y);
         let brick = vec4u(pr_visible[start], pr_visible[start + 1u], pr_visible[start + 2u], pr_visible[start + 3u]);
-        blade = pr_grove_vertex(vi, pr_visible[at + 1u], pr_visible[at + 3u], shade, brick);
-        visible = pr_visible[at];
+        let bit = pr_grove_bit(ii, brick.xy, pr_visible[start + 4u]);
+        blade = pr_grove_vertex(vi, pr_visible[header + 1u], bit, shade, brick);
+        visible = pr_visible[header];
     } else if (pr_brick_point_tag(src_sway)) {
         // C0 resolved the occluder in its own projection and depth range.
         let at = pr_brick_point_at(ii, true);

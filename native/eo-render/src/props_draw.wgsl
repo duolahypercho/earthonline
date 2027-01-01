@@ -121,12 +121,14 @@ fn prop_vs(
     @builtin(vertex_index) vi: u32,
 ) -> PrOut {
     if (pr_grove_marker(ii, vi, pr_fig_tag(sway) || pr_brick_point_tag(sway))) {
-        let at = pr_grove_record(ii);
-        let start = at + pr_visible[at + 2u];
-        let shade = vec4u(pr_visible[at + 4u], pr_visible[at + 5u], pr_visible[at + 6u], pr_visible[at + 7u]);
+        let rec = pr_grove_record(ii);
+        let shade = vec4u(pr_visible[rec], pr_visible[rec + 1u], pr_visible[rec + 2u], pr_visible[rec + 3u]);
+        let header = pr_grove_header(ii, shade.y);
+        let start = pr_grove_block(header, pr_visible[header + 2u], shade.y);
         let brick = vec4u(pr_visible[start], pr_visible[start + 1u], pr_visible[start + 2u], pr_visible[start + 3u]);
-        let v = pr_grove_vertex(vi, pr_visible[at + 1u], pr_visible[at + 3u], shade, brick);
-        return pr_vs_core(v.pos, v.normal, v.uv, v.color, v.material, v.sway, pr_visible[at]);
+        let bit = pr_grove_bit(ii, brick.xy, pr_visible[start + 4u]);
+        let v = pr_grove_vertex(vi, pr_visible[header + 1u], bit, shade, brick);
+        return pr_vs_core(v.pos, v.normal, v.uv, v.color, v.material, v.sway, pr_visible[header]);
     }
 // fig:on+
     if (pr_brick_point_tag(sway)) {

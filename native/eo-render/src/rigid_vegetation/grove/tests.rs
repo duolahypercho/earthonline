@@ -470,31 +470,55 @@ fn grove_voxels_commit_complete_pages_and_keep_shadow_only_turns() {
             .unwrap();
         assert!(span.pages > 0 && span.reach.is_some());
         assert!(buffer[..prefix].iter().all(|&w| w == u32::MAX));
-        let mut offset = (span.first - voxels::TAG) as usize * 8;
+        let first = (span.first - voxels::TAG) as usize;
+        assert_eq!(first % 128, 0);
+        let mut offset = first / 128 * 520;
         let source = stream.assembly(index, pair).unwrap();
         assert_eq!(span.samples as usize, source.samples);
-        let end = offset + source.samples * 8;
+        let end = offset + source.samples * 4 + source.samples.div_ceil(128) * 8;
+        let mut n = 0usize;
         for binding in source.assembly.bindings() {
             for sample in binding.samples() {
-                assert_eq!(buffer[offset], index as u32);
+                if n % 128 == 0 {
+                    offset += 8;
+                }
+                let chunk = (first + n) / 128 * 520;
+                assert_eq!(offset, chunk + 8 + n % 128 * 4);
+                let tag = buffer[offset + 1] >> 24;
+                let role = tag >> 7;
+                assert_eq!(role, binding.cluster.primitive.key.part);
+                let header = chunk + role as usize * 4;
+                assert_eq!(buffer[header], index as u32);
                 assert_eq!(
-                    buffer[offset + 1],
+                    buffer[header + 1],
                     binding.cluster.primitive.resolved_material
                 );
-                let address = offset + buffer[offset + 2] as usize;
+                let block = (tag & 127) as usize;
+                assert!(block < buffer[header + 3] as usize);
+                let address = header + buffer[header + 2] as usize + block * 5;
                 assert!(address >= end);
+                assert_eq!(
+                    &buffer[address..address + 5],
+                    &binding.cluster.bricks[block]
+                );
                 let brick =
                     Brick::unpack(buffer[address..address + 5].try_into().unwrap()).unwrap();
-                let bit = buffer[offset + 3];
+                let relative = (n % 128) - brick.first as usize;
+                let bit = (0u32..64)
+                    .filter(|&bit| brick.occupied & (1u64 << bit) != 0)
+                    .nth(relative)
+                    .unwrap();
                 assert_ne!(brick.occupied & (1u64 << bit), 0);
                 let cell = std::array::from_fn(|k| brick.origin[k] + ((bit >> (2 * k)) & 3) as i32);
                 assert_eq!(cell, sample.cell.position);
                 assert_eq!(brick.bone, sample.cell.bone);
-                assert!(buffer[offset + 4] >> 24 > 0);
-                assert!((0.0..=1.0).contains(&f32::from_bits(buffer[offset + 7])));
-                offset += 8;
+                assert!(buffer[offset] >> 24 > 0);
+                assert!((0.0..=1.0).contains(&f32::from_bits(buffer[offset + 3])));
+                offset += 4;
+                n += 1;
             }
         }
+        assert_eq!(n, source.samples);
         assert_eq!(offset, end);
         serial += 1;
         demand[index] = EYE;
@@ -540,14 +564,20 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
     let base = bit * 5u;
     let marker = PR_GROVE_TAG + bit;
     let block = vec4u(page[base], page[base + 1u], page[base + 2u], page[base + 3u]);
-    let payload = vec4u(0x7f007f00u, 0xff00ffffu, 0xffff0000u, bitcast<u32>(0.375));
+    let payload = vec4u(0x7f007f00u, (bit << 24u) | 0x0000ffffu, 0xffff0000u, bitcast<u32>(0.375));
     let a = pr_grove_vertex(0u, 7u, bit, payload, block);
     let b = pr_grove_vertex(2u, 7u, bit, payload, block);
     let c = pr_grove_vertex(0u, 7u, bit ^ 1u, payload, block);
     let d = pr_grove_vertex(2u, 7u, bit ^ 1u, payload, block);
     let good = pr_grove_marker(marker, 5u, false) && !pr_grove_marker(bit, 0u, false)
         && !pr_grove_marker(marker, 0u, true) && !pr_grove_marker(marker, 6u, false)
-        && pr_grove_record(marker) == bit * 8u && all(a.uv == vec2f(0., 1.))
+        && pr_grove_record(marker) == 8u + bit * 4u
+        && pr_grove_record(marker + 128u) == 528u + bit * 4u
+        && pr_grove_header(marker + 128u, payload.y | 0x80000000u) == 524u
+        && pr_grove_block(524u, 12u, payload.y | 0x80000000u) == 536u + bit * 5u
+        && pr_grove_bit(PR_GROVE_TAG, block.xy, page[base + 4u]) == bit
+        && pr_grove_bit(marker + 64u, vec2u(0xffffffffu), 64u | (9u << 16u)) == bit
+        && all(a.uv == vec2f(0., 1.))
         && all(a.color == vec4f(1., 1., 0., 1.));
     result[bit * 2u] = vec4f((a.pos + b.pos) * 0.5, a.sway);
     result[bit * 2u + 1u] = vec4f(distance(a.pos, b.pos), distance(c.pos, d.pos),
@@ -587,7 +617,8 @@ fn grove_voxels_whole_wood_and_blade_packets_fit_one_grove_transfer() {
         let source = library.cook(i, row, &mesh).unwrap();
         let clusters = source.assembly.clusters().collect::<Vec<_>>();
         let pages = Layout::pack(&clusters).unwrap().page_count();
-        let bytes = (pages * PAGE_INDICES + source.samples * 8) * size_of::<u32>();
+        let bytes = (pages * PAGE_INDICES + source.samples * 4 + source.samples.div_ceil(128) * 8)
+            * size_of::<u32>();
         sizes.push((
             row.tree.species.name,
             row.tree.seed,
