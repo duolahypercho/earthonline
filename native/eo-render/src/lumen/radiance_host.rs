@@ -69,9 +69,24 @@ impl RadianceCache {
         let Some(native) = &state.native else {
             return serde_json::json!({"active":false,"frames":0,"reason":"requires the native cache option, RT GI and the existing cache; disabled during path tracing"});
         };
-        serde_json::json!({"active":true,"frames":native.frames,"resets":native.resets,
+        let schedule = native.schedule_report();
+        let active = schedule["valid"] == true && state.stats.traced_frames > 0;
+        let fallback = if !active {
+            Some(native.source.reset_reason.unwrap_or("awaiting first cache trace"))
+        } else if !crate::lab::toggle_bool("lrc_ease", true) {
+            Some("temporal easing disabled")
+        } else if native.source.stable_frames == 0 {
+            Some("first trace after placement or reset")
+        } else {
+            None
+        };
+        serde_json::json!({"active":active,"frames":native.frames,"resets":native.resets,
             "pending_cells":native.pending,"last_updates":native.levels,
-            "cascade_schedule":native.schedule_report(),
+            "cascade_schedule":schedule,
+            "refinement":{"eligible":fallback.is_none(),"fallback":fallback,
+                "traced_frames":state.stats.traced_frames,
+                "directions_dispatched":state.stats.probes_updated * u64::from(super::MAX_RAYS_PER_PROBE),
+                "scope":"Only unchanged nonmoving depths can retain light. Both incident radiance and irradiance use those directions. Per-frame decisions require observed surface cache counters."},
             "motion_refresh":state.motion.enabled,"refresh_cells":state.motion.cells,
             "pending_cells_scope":"Unscheduled cells since placement or reset. GPU visibility and motion rejection are counted separately.",
             "history":native.source.report(),

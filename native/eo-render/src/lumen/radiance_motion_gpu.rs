@@ -130,6 +130,9 @@ fn lumen_radiance_cache_world_radiance_survives_scroll_gpu() {
                 Vec3::new(16.5, 300., 300.),
             );
             let cache = RadianceCache::new(d, &scene);
+            let cold = cache.lumen_radiance_cache_report();
+            assert_eq!(cold["active"], false);
+            assert_eq!(cold["refinement"]["directions_dispatched"], 0);
             let mut frame = 0;
             let mut run = |x: f32, count: usize| {
                 let eye = Vec3::X * x;
@@ -149,12 +152,20 @@ fn lumen_radiance_cache_world_radiance_survives_scroll_gpu() {
             let center = sample(&ctx, &cache, 0);
             let east = sample(&ctx, &cache, 11);
             let scrolled = run(-0.1, 1);
+            assert_eq!(scrolled["active"], true);
+            assert_eq!(
+                scrolled["refinement"]["directions_dispatched"],
+                cache.stats().probes_updated * 64
+            );
             for grid in scrolled["cascade_schedule"]["grids"].as_array().unwrap() {
                 assert!(grid["scrolled_cells"].as_u64().unwrap() > 0);
             }
             let west = sample(&ctx, &cache, 11);
             let moved = sample(&ctx, &cache, 0);
             cache.reset();
+            let reset = cache.lumen_radiance_cache_report();
+            assert_eq!(reset["active"], false);
+            assert_eq!(reset["refinement"]["fallback"], "world reset");
             run(-0.1, sweep);
             let fresh = sample(&ctx, &cache, 11);
             let peak = |a: &[f32], b: &[f32]| {
@@ -179,4 +190,66 @@ fn lumen_radiance_cache_world_radiance_survives_scroll_gpu() {
             }
         })
     });
+}
+
+/// Aim 32 directions at each hemisphere. A single changed ray faces up,
+/// so its light must be absent from all the other upward irradiance taps
+/// on the first retrace. The other 31 may keep their steady history.
+#[test]
+fn lumen_radiance_cache_refines_static_directions_without_stale_irradiance_gpu() {
+    let update = crate::wgsl!("radiance_update.wgsl");
+    let start = update.find("fn lrc_refine(").unwrap();
+    let end = update[start..].find("@compute").unwrap() + start;
+    let src = format!(
+        r#"
+const LK_PI = 3.141592653589793;
+@group(0) @binding(0) var<storage,read_write> output:array<vec4f>;
+var<private> decision:u32;
+fn lrc_observe(code:u32) {{ decision=code; }}
+fn rc_sanitize_rgb(v:vec3f)->vec3f {{ return v; }}
+fn lrc_ray(i:u32)->vec3f {{ return vec3f(0.,select(1.,-1.,i>=32u),0.); }}
+{}
+@compute @workgroup_size(8,8)
+fn furnace(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) i:u32){{
+    let test=select(0u,group.x,i==0u);
+    var before=2.;
+    var after=2.;
+    var tag=1.;
+    var alpha=.25;
+    switch test {{
+        case 1u: {{ before=3.; }}
+        case 2u: {{ before=65504.; }}
+        case 3u: {{ after=65504.; }}
+        case 4u: {{ tag=2.; }}
+        case 6u: {{ after=-2.; }}
+        case 7u: {{ tag=0.; }}
+        case 8u: {{ alpha=1.; }}
+        case 9u: {{ before=65504.; after=65504.; }}
+        default: {{}}
+    }}
+    let old=vec4f(4.,0.,0.,before);
+    let sample=lrc_refine(vec4f(0.,0.,0.,after),old,tag,test==5u,alpha);
+    let irradiance=lrc_convolve(i,sample.rgb);
+    if(i==0u){{ output[group.x*2u]=vec4f(sample.r,sample.w,f32(decision),0.); }}
+    if(i==1u){{ output[group.x*2u+1u]=vec4f(irradiance/LK_PI,sample.r); }}
+}}
+"#,
+        &update[start..end]
+    );
+    let Some(rows) = crate::metal_energy_tests::read_grid(src, 10, 1) else {
+        return;
+    };
+    for (i, row) in rows.iter().enumerate() {
+        let reason = [109., 111., 111., 111., 110., 110., 111., 108., 108., 109.][i];
+        let expected = if reason == 109. { 3. } else { 0. };
+        let depth = match i {
+            3 | 9 => 65504.,
+            6 => -2.,
+            _ => 2.,
+        };
+        assert_eq!(row[..4], [expected, depth, reason, 0.], "trace {i}");
+        let mean = (31. * 3. + expected) / 32.;
+        assert!((row[4] - mean).abs() < 1e-5, "irradiance {i}: {row:?}");
+        assert_eq!(row[5..], [0., 0., 3.], "stable neighbor {i}");
+    }
 }

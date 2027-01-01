@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 const BINDING: u32 = 21;
-pub(crate) const COUNTER_BYTES: u64 = 108 * 4;
+pub(crate) const COUNTER_BYTES: u64 = 112 * 4;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
@@ -860,8 +860,12 @@ impl SurfaceCache {
             let change: [u32; 8] = bytemuck::pod_read_unaligned(&raw[192..224]);
             let support: [u32; 16] = bytemuck::pod_read_unaligned(&raw[224..288]);
             let weights = directional_weights(w[7], support);
+            let refinement: [u32; 4] = bytemuck::pod_read_unaligned(&raw[432..448]);
             json!({"rays":w[0],"misses":w[1],"matched_cards":w[2],"relocated":w[3],"backfaces":w[4],"valid_probes":w[5],
                 "attempted":w[6],"accepted":w[7],"accepted_geometry":w[15],"weights":weights,
+                "refinement":{"retained":refinement[1],"moving":refinement[2],"depth_or_backface":refinement[3],
+                    "new_or_disabled":refinement[0],"active":refinement[1]>0,
+                    "scope":"Directions at blend time. A probe covered by a mover can keep its old tile at commit."},
                 "revalidation":{"probes":change[0],"rays":u64::from(change[0])*64,"expired_probes":change[1],
                     "preserved_probes":change[0]-change[1],"moving_before":change[2],"moving_after":change[3],"distance_changed":change[4],
                     "became_empty":change[5],"became_occupied":change[6],"static_depth_change":change[7]},

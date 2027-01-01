@@ -158,6 +158,8 @@ fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result
     ensure!(at(31) == 0, "Stale card light mask");
     ensure!((at(32)+at(33)+at(34)+at(35))*16 == u64::from(words[11]),
         "Radiosity temporal decisions do not cover all traced probes");
+    ensure!(at(36)+at(37)+at(38)+at(39) == u64::from(words[32]),
+        "Radiance refinement decisions do not cover all traced directions");
     let mut totals = [0u64; 3];
     for class in 0..6 {
         let start = 8 + 3*class;
@@ -314,9 +316,11 @@ mod tests {
         words[4] = 4;
         words[8] = 3;
         words[11] = 48;
-        let mut extra = [0u32;36];
+        words[32] = 64;
+        let mut extra = [0u32;40];
         extra[26..32].copy_from_slice(&[3,1,12,4,2,0]);
-        extra[32..].copy_from_slice(&[1,1,1,0]);
+        extra[32..36].copy_from_slice(&[1,1,1,0]);
+        extra[36..].copy_from_slice(&[16,32,12,4]);
         extra[0] = 90;
         extra[1] = 160;
         extra[4..8].copy_from_slice(&[9,6,1,2]);
@@ -324,6 +328,9 @@ mod tests {
         extra[18] = 1;
         let valid = |e: &[u32]| validate_card_coverage(&words, bytemuck::cast_slice(e), 1).is_ok();
         assert!(valid(&extra));
+        extra[37] -= 1;
+        assert!(!valid(&extra));
+        extra[37] += 1;
         extra[35] = 1;
         assert!(!valid(&extra));
         extra[35] = 0;

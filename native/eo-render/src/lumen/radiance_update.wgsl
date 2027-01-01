@@ -140,17 +140,37 @@ fn rc_trace(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:
     rc_ray_scratch[out]=vec4f(lighting,select(65504.,h.t,h.hit));
 }
 
-@compute @workgroup_size(8,8)
-fn rc_blend_irr(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:u32){
+// Revalidation rejects a whole tile for directional reads. On retrace,
+// each ray can independently regain history. A mover may have replaced
+// another owner at the same depth, so check both generations' motion.
+fn lrc_refine(now:vec4f,old:vec4f,tag:f32,moving:bool,alpha:f32)->vec4f{
+    if(moving||tag>1.5){lrc_observe(110u);return now;}
+    if(tag!=1.||alpha>=1.){lrc_observe(108u);return now;}
+    if(!(now.w>0.)||old.w!=now.w){lrc_observe(111u);return now;}
+    lrc_observe(109u);
+    return vec4f(mix(old.rgb,now.rgb,alpha),now.w);
+}
+
+// Derive both outputs from the same refined rays. Blending a previous
+// irradiance texel here would reintroduce light from rejected directions.
+var<workgroup> lrc_temporal:array<vec3f,64>;
+fn lrc_convolve(i:u32,light:vec3f)->vec3f{
+    lrc_temporal[i]=light;
+    workgroupBarrier();
     let n=lrc_ray(i);
     var sum=vec3f(0.);
     var weight=0.;
     for(var j=0u;j<64u;j++){
         let w=max(dot(n,lrc_ray(j)),0.);
-        sum+=rc_ray_in[wid.x*64u+j].rgb*w;
+        sum+=lrc_temporal[j]*w;
         weight+=w;
     }
-    // Earth consumers expect irradiance in W/m² before the BRDF's 1/pi.
+    // Earth consumers expect irradiance before the BRDF's 1/pi.
+    return rc_sanitize_rgb(sum*(LK_PI/max(weight,1e-8)));
+}
+
+@compute @workgroup_size(8,8)
+fn rc_blend_irr(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index) i:u32){
     let offset=rc.update_counts.x*64u+wid.x*2u+i/32u;
     let bits=vec2u(rc_ray_in[offset].xy);
     let dynamic_hit=(bits[(i/16u)%2u]&(1u<<(i%16u)))!=0u;
@@ -158,20 +178,22 @@ fn rc_blend_irr(@builtin(workgroup_id) wid:vec3u,@builtin(local_invocation_index
     // Normalize the stored depth before the RGBA16F write, using the exact
     // same conversion as revalidation even on a truncating texture store.
     value.w=unpack2x16float(pack2x16float(vec2f(value.w,0.))).x;
-    var irr=rc_sanitize_rgb(sum*(LK_PI/max(weight,1e-8)));
-    // A held probe eases to its new light: a step in a probe was a flash on every surface by it.
-    // A new cell, and every cell after a lamp switch or a jump, holds nothing and takes it whole.
     let entry=rc_update_list[wid.x];
     let was=rc_probe_state[rc_probe_flat_idx(entry.x,entry.yzw)].published.w;
-    if(lrc_held(was)){
+    var tag=0.;
+    var previous=vec4f(0.);
+    var alpha=1.;
+    if(lrc_held(was)&&!dynamic_hit){
         let dims=rc.dims_pad[entry.x].xyz;
         let at=vec2i(vec2u(entry.z*dims.x+entry.y,entry.w)*10u+vec2u(i%8u,i/8u)+1u);
-        let a=lrc_ease(was);
-        irr=mix(textureLoad(rc_irr_tex,at,i32(entry.x),0).rgb,irr,a);
-        value=vec4f(mix(textureLoad(rc_irr_tex,at,i32(entry.x+RC_CASCADES),0).rgb,value.rgb,a),value.w);
+        tag=textureLoad(rc_irr_tex,at,i32(entry.x),0).w;
+        previous=textureLoad(rc_irr_tex,at,i32(entry.x+RC_CASCADES),0);
+        alpha=lrc_ease(was);
     }
+    let refined=lrc_refine(value,previous,tag,dynamic_hit,alpha);
+    let irr=lrc_convolve(i,refined.rgb);
     rc_irr_scratch[wid.x*128u+i]=vec4f(irr,select(1.,2.,dynamic_hit));
-    rc_irr_scratch[wid.x*128u+64u+i]=value;
+    rc_irr_scratch[wid.x*128u+64u+i]=refined;
 }
 
 @compute @workgroup_size(12,12)
