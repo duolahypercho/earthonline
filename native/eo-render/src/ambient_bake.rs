@@ -52,9 +52,10 @@ use std::collections::HashMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
-/// Bumped when a baked block would change for the same inputs (2: the open
-/// ground's share beside the sky's, `Spec::ground`).
-pub const BAKE_VERSION: u32 = 2;
+/// Bump when a baked block changes for the same inputs. Version 2 added
+/// open ground to `Spec::ground`. In version 3, narrow walls between raster
+/// samples can block both the open sky and bounced light.
+pub const BAKE_VERSION: u32 = 3;
 /// The bake's own source: its digest is part of the cache key, so a change
 /// to the bake code bakes into a new folder.
 pub const BAKE_SOURCE: &str = include_str!("ambient_bake.rs");
