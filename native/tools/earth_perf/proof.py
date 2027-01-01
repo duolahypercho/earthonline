@@ -317,6 +317,20 @@ def play_report(cmd, cwd, env, out, report):
         return rc
 
 
+def editor_launch(wrapper, binary, root, report, args):
+    """Reject capture-only options with the built play parser before taking the game."""
+    plan = report / "editor-arguments.json"
+    resolved = report / "editor-launch.json"
+    release.save_json(plan, {"launch": args})
+    result = subprocess.run([wrapper, binary, "--switch-census", plan.resolve(), resolved.resolve()],
+                            cwd=root / "native", env=release.run_env(dict(os.environ), root),
+                            capture_output=True, text=True, errors="replace")
+    if result.returncode:
+        raise ValueError(f"Editor play arguments rejected: {(result.stderr or result.stdout)[-600:]}")
+    if release.load_json(resolved, {}).get("parser") != "play":
+        raise ValueError("Editor arguments did not resolve through the play parser")
+
+
 LIGHT_FRAMES = 72  # First complete exposure sequence in shots::converge_and_write.
 
 
@@ -405,6 +419,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
     if settings:
         shutil.copyfile(settings, report / "settings.json")
     binaries = {r: build(r) for r in roots}
+    if editor_check:
+        editor_launch(wrapper, binaries[root], root, report, args)
 
     def verify():
         if any(revision(r) != commits[str(r)] for r in roots):

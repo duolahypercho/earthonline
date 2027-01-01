@@ -8,6 +8,27 @@ from earth_perf import editor_proof, proof
 
 
 class EditorProofTests(unittest.TestCase):
+    def test_editor_preflight_uses_the_built_play_parser_before_taking_the_worker(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            wrapper = folder / "run-eo.sh"
+            wrapper.touch()
+            report = folder / "editor"
+            args = ["--play", "--no-smooth-time", "--shadow-map", "2048"]
+            with patch.object(proof, "revision", return_value="b" * 40), \
+                 patch.object(proof, "build", return_value=folder / "eo-app"), \
+                 patch.object(proof.subprocess, "run") as run, \
+                 patch.object(proof.release, "take_lock") as admit:
+                run.return_value.returncode = 1
+                run.return_value.stderr = "unknown argument --shadow-map"
+                with self.assertRaisesRegex(ValueError, "unknown argument --shadow-map"):
+                    proof.execute(folder, wrapper, folder, report, args, editor_check=True)
+                self.assertEqual(run.call_args.args[0][:3], [wrapper, folder / "eo-app", "--switch-census"])
+                self.assertEqual(proof.release.load_json(report / "editor-arguments.json", {})["launch"], args)
+                admit.assert_not_called()
+
     def test_light_check_requires_the_selected_pass_and_fixed_shots(self):
         import tempfile
         with tempfile.TemporaryDirectory() as root:
