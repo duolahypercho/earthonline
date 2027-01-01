@@ -26,6 +26,13 @@ class EditorProofTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(dict(panel, title="Tasks", task_seq=7, warning="stale"), "Tasks")
 
+    def test_selected_light_cannot_be_replaced_by_its_page_name(self):
+        panel = dict(title="Point lights", rows=[dict(label="Light", value="inspection")])
+        editor_proof.check_panel(panel, "Point lights", {"Light": "inspection"})
+        panel["rows"][0]["value"] = "—"
+        with self.assertRaises(ValueError):
+            editor_proof.check_panel(panel, "Point lights", {"Light": "inspection"})
+
     def test_private_reconnect_preserves_the_live_producer_and_observes_new_work(self):
         from tempfile import TemporaryDirectory
         from earth_perf import task_feed

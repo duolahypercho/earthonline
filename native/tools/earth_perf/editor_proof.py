@@ -48,7 +48,7 @@ def check_events(trace, history):
     return [row for row in events.values() if row["actor"] in {e["actor"] for e in trace if "change" in e}]
 
 
-def check_panel(panel, page):
+def check_panel(panel, page, expected=None):
     if page is None:
         if panel is not None:
             raise ValueError("An editor overlay still covers play")
@@ -56,6 +56,11 @@ def check_panel(panel, page):
     if not panel or panel.get("title") != page or not panel.get("rows"):
         raise ValueError(f"Presented editor rows missing on {page}")
     rows = panel["rows"]
+    if expected:
+        actual = {row["label"]: row["value"] for row in rows}
+        for key, value in expected.items():
+            if actual.get(key) != value:
+                raise ValueError(f"{page} did not present {key}={value}, got {actual.get(key)}")
     if page == "Errors" and not any("fov" in str(row).lower() for row in rows):
         raise ValueError("No visible record of the rejected lens change")
     if page == "History" and not any("Frame " in row["value"] and "→" in str(row.get("note")) for row in rows):
@@ -147,7 +152,7 @@ def inspect(live, report):
         trace.append({k: reply[k] for k in ("actor", "change", "applied", "presented_frame", "revision")})
         return reply["change"]
 
-    def capture(name, page):
+    def capture(name, page, expected=None):
         # The survey and image represent the same edit, on separate presentations.
         # Retain both frame numbers. Never label a later image as the measured frame.
         survey = name in {"01-play", "04-light", "05-object", "10a-coverage", "11-restored"}
@@ -161,7 +166,7 @@ def inspect(live, report):
         presented(frame, rev)
         if frame["presented_frame"] <= state["presented_frame"]:
             raise ValueError("Editor frame predates status")
-        check_panel(frame.get("editor_panel"), page)
+        check_panel(frame.get("editor_panel"), page, expected)
         if page is not None:
             release.save_json(report / (name + ".panel.json"), frame["editor_panel"])
         png = base64.b64decode(frame["image"]["data"], validate=True)
@@ -197,15 +202,18 @@ def inspect(live, report):
     change(undo=shifted, who=partner)
     x, y, z = initial["placement_m"]
     change({"panel": "Point lights"})
+    capture("04a-before-light", "Point lights", {"Light": "—"})
     light_id = change({"light.inspection": {"position": [x, y + 2, z], "kelvin": 3200,
                                              "candela": 800, "range": 12}})
-    capture("04-light", "Point lights")
+    lit = {"Light": "inspection", "Candela": "800 cd", "Kelvin": "3200 K", "Range": "12.0 m"}
+    capture("04-light", "Point lights", lit)
     assets = request("assets", prefix="vehicle/")["assets"] or request("assets", prefix="person/")["assets"]
     if not assets:
         raise ValueError("No resident playable asset for the editor check")
     change({"panel": "Objects"})
+    capture("05a-before-object", "Objects", {"Select": "—"})
     obj_id = change({"object.inspection": {"asset": assets[0], "position": [x, y, z]}})
-    capture("05-object", "Objects")
+    capture("05-object", "Objects", {"Select": "inspection", "Hidden": "No"})
     # Exercise independent sessions on actual catalog entries. The scene is
     # private. Do not rely on another project shipping a particular model.
     vehicles = [a for a in assets if a.startswith("vehicle/") and "at.asset/" + a not in before]
@@ -259,10 +267,15 @@ def inspect(live, report):
         raise ValueError("The scoped editor check needs two independent vehicle assets")
     change({"panel": "History"})
     capture("06-history", "History")
+    change({"panel": "Objects"})
     change(undo=obj_id)
+    capture("05b-removed", "Objects", {"Select": "—"})
     if status()["values"].get("light.inspection") is None:
         raise ValueError("Undo removed another field")
+    change({"panel": "Point lights"})
+    capture("04b-still-lit", "Point lights", lit)
     change(undo=light_id)
+    capture("04c-light-off", "Point lights", {"Light": "—"})
     change(undo=lens_id)
     # Exercise a rejection while the private scene remains unchanged.
     try:
