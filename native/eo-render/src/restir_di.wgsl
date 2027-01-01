@@ -495,7 +495,10 @@ fn rdi_visibility_ray(world: vec3<f32>, n: vec3<f32>, view_dist: f32, li: RtLoca
     rayQueryInitialize(
         &rq,
         rt_acc,
-        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, 0xFFu, 0.015, max_t, origin, dir),
+        // The opaque fallback must use the same scene as rt_covered_hit.
+        // Leaf alpha cards belong to the primary sun and detailed glass,
+        // and the far reflection proxy must not block a nearby lamp.
+        RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE, RT_MASK_SCENE, 0.015, max_t, origin, dir),
     );
     while (rayQueryProceed(&rq)) {}
     let h = rayQueryGetCommittedIntersection(&rq);

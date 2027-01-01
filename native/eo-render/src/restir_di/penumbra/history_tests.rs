@@ -46,14 +46,22 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
     };
     let buf =
         |size, usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
-    let scenes = [(10., 0), (0., 0), (0., 1 << 23)].map(|(x, custom)| {
+    use crate::rt_scene::{RT_DYN_BIT, RT_LEAF_BIT, RT_MASK_LEAF_CARDS};
+    // The fourth scene puts the same triangle across the beam, but it
+    // is a leaf-card twin for alpha-tested sun and glass rays only.
+    let scenes = [
+        (10., 0, 0xff),
+        (0., 0, 0xff),
+        (0., RT_DYN_BIT, 0xff),
+        (0., RT_DYN_BIT | RT_LEAF_BIT, RT_MASK_LEAF_CARDS as u8),
+    ].map(|(x, custom, mask)| {
         tlas(
             &ctx,
             &[Mesh {
                 verts: vec![[x - 0.5, 2., -1.], [x + 0.5, 2., -1.], [x, 2., 1.]],
-                opaque: true,
+                opaque: mask != RT_MASK_LEAF_CARDS as u8,
                 custom,
-                mask: 0xff,
+                mask,
             }],
         )
     });
@@ -102,6 +110,7 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
     // absent source has no history. A fully blocked one still accumulates.
     let mut rows: Vec<(&str, &[GpuLight], [f32; 2], usize, [f32; 2])> =
         vec![("clear", &both, [0.; 2], 0, [1.; 2]), ("stable", &both, [0.; 2], 0, [2.; 2])];
+    rows.push(("sun card only", &both, [0.; 2], 3, [3.; 2]));
     rows.extend(std::iter::repeat_n(("outside", &both[..], [5.; 2], 0, [0.; 2]), 16));
     let replacement = [blue, far];
     // The stronger red light keeps rank 0 even with the weaker blue
@@ -225,6 +234,7 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
     ctx.queue.submit([enc.finish()]);
     let data = crate::read_mapped(&ctx, &output).unwrap();
     for (i, &(name, list, z, scene, expected)) in rows.iter().enumerate() {
+        let solid_blocker = matches!(scene, 1 | 2);
         let at = source_start as usize + i * step as usize;
         let audit = observed::report(&data[at..at+step as usize], i as u64, &taps, list, true).unwrap();
         for x in 0..WH.0 as usize {
@@ -239,7 +249,7 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
                 assert_eq!(tap["filtered_rgba"], serde_json::json!(resolved), "{name} applied");
                 let sources = tap["sources"].as_array().unwrap();
                 assert_eq!(sources.is_empty(), age == 0., "{name} support");
-                let blocked = scene != 0 && z[x] == 0.;
+                let blocked = solid_blocker && z[x] == 0.;
                 for lamp in sources {
                     assert_eq!(lamp["centre_visible"], !blocked, "{name} centre ray");
                 }
@@ -262,7 +272,7 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
                 assert_eq!(resolved, [0., 0., 0., 1.], "{name} x={x}");
             } else {
                 assert!(free[..3].iter().sum::<f32>() > 0., "{name} x={x}");
-                let blocked = scene != 0 && z[x % 2] == 0.;
+                let blocked = solid_blocker && z[x % 2] == 0.;
                 let share = if blocked { 0. } else { 1. };
                 assert_eq!(free[3], share + if scene == 2 { 2. } else { 0. }, "{name} x={x}");
                 assert_eq!(&history[..2], &[share, share], "{name} x={x}");
