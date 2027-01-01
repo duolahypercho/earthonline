@@ -13,15 +13,20 @@ use wgpu::util::DeviceExt;
 
 #[test]
 fn nanite_camera_gpu_cull_turns_and_rejects_stale_feedback() {
-    camera_gpu_cull(false);
+    camera_gpu_cull(false, false);
 }
 
 #[test]
 fn nanite_camera_gpu_paged_kit_returns_after_shortlist_eviction() {
-    camera_gpu_cull(true);
+    camera_gpu_cull(true, false);
 }
 
-fn camera_gpu_cull(pressure: bool) {
+#[test]
+fn nanite_camera_gpu_model_pages_follow_hlod_and_return_to_footprint() {
+    camera_gpu_cull(false, true);
+}
+
+fn camera_gpu_cull(pressure: bool, authored: bool) {
     let opts = crate::GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,
@@ -107,6 +112,48 @@ fn camera_gpu_cull(pressure: bool) {
     // ID reuse must change both the material and the source indices.
     let replacement_first = indices.len() as u32;
     indices.extend([0, 1, 2].repeat(4));
+
+    let model_upload = if authored {
+        let n = 16u32;
+        let mut o = GpuObject::new(
+            ObjectKind::Model, [-2., -2., -10.], [2., 2., -10.],
+            indices.len() as u32, n * n * 6, vertices.len() as i32,
+        );
+        o.lod_group = 0;
+        o.lod_role = LOD_NEAR;
+        for y in 0..=n {
+            for x in 0..=n {
+                vertices.push(Vertex {
+                    pos: [x as f32 / 4. - 2., y as f32 / 4. - 2., -10.],
+                    normal: 0,
+                    color: u32::MAX,
+                });
+                if x < n && y < n {
+                    let i = y * (n + 1) + x;
+                    let j = i + n + 1;
+                    indices.extend([i, i + 1, j + 1, i, j + 1, j]);
+                }
+            }
+        }
+        let mut footprint = objects[BOX];
+        footprint.lod_role = crate::scene::LOD_FAR;
+        objects.fill(GpuObject::zeroed());
+        objects[MODEL] = o;
+        objects[BOX] = footprint;
+        let mut up = crate::authored::ModelUpload {
+            building: 0, objects: vec![o], camera_pages: None,
+            vertices: vertices[o.base_vertex as usize..].to_vec(),
+            indices: indices[o.first_index as usize..].to_vec(),
+            source: eo_assets::LoadSource::Cache, load_ms: 0., triangles: u64::from(o.index_count / 3),
+        };
+        up.camera_pages = kit::ModelPages::cook(
+            &up, o.first_index, &Default::default(), &Default::default(),
+        );
+        assert!(up.camera_pages.is_some(), "the real worker cook must produce a paged parent");
+        Some(up)
+    } else {
+        None
+    };
 
     let mut group = GpuLodGroup {
         ready: 1,
@@ -267,6 +314,89 @@ fn camera_gpu_cull(pressure: bool) {
         usage: Usage::COPY_DST | Usage::MAP_READ,
         mapped_at_creation: false,
     });
+
+    if let Some(mut up) = model_upload {
+        let model = objects[MODEL];
+        let footprint = objects[BOX];
+        assert!(draw.model_pages_enabled());
+        draw.queue_model_upload(MODEL as u32, &mut up, model.first_index);
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 2 * DRAW_ARGS_BYTES + draw.routes.size(),
+            usage: Usage::COPY_DST | Usage::MAP_READ, mapped_at_creation: false,
+        });
+        let frame = |ready: u32, detailed: u32, far: u32| {
+            let cam = Camera::new(Vec3::ZERO, 0., 0., 1.);
+            let p = CullParams {
+                planes: crate::frustum_planes(cam.view_proj()).map(|v| v.to_array()),
+                view_proj: cam.view_proj().to_cols_array_2d(),
+                object_count: N as u32, compact: 1, group_count: 1, blend_base: N as u32,
+                ..CullParams::zeroed()
+            };
+            q.write_buffer(&params, 0, bytemuck::bytes_of(&p));
+            q.write_buffer(&groups, 0, bytemuck::bytes_of(&GpuLodGroup { ready, detailed, ..group }));
+            q.write_buffer(&hlod_state, 0, bytemuck::bytes_of(&far));
+            draw.update(q, &cam, 1024);
+            let mut enc = d.create_command_encoder(&Default::default());
+            draw.clear(&mut enc);
+            enc.clear_buffer(&commands, 0, None);
+            enc.clear_buffer(&counts, 0, None);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&cull);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups((N as u32).div_ceil(64), 1, 1);
+                draw.encode(&mut pass);
+            }
+            draw.feedback(&mut enc);
+            enc.copy_buffer_to_buffer(&commands, 0, &read, 0, 2 * DRAW_ARGS_BYTES);
+            enc.copy_buffer_to_buffer(&draw.routes, 0, &read, 2 * DRAW_ARGS_BYTES, draw.routes.size());
+            q.submit([enc.finish()]);
+            let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+            draw.take_feedback(q);
+            assert_eq!(words[5..10], [0; 5], "near and footprint both drew");
+            let command: [u32; 5] = words[..5].try_into().unwrap();
+            (command, words[10 + MODEL])
+        };
+        let ordinary = |o: GpuObject, id: usize| {
+            [o.index_count, 1, o.first_index, o.base_vertex as u32, id as u32]
+        };
+        let original = ordinary(model, MODEL);
+        assert_eq!(frame(0, 1, 0), (ordinary(footprint, BOX), 0));
+        draw.model_resident(MODEL as u32);
+        assert_eq!(frame(1, 1, 0), (original, 0), "first near vote");
+        let (cold, route) = frame(1, 1, 0);
+        assert_eq!((route, cold[1], cold[3], cold[4]), (2, 1, original[3], MODEL as u32));
+        assert_ne!(cold[2], original[2]);
+        assert!(cold[0] > 0 && cold[0] < original[0], "pinned reduced model {cold:?}");
+        assert!(draw.stats().uploaded_pages > 0);
+        assert!(draw.roster()["active"].as_array().unwrap().iter().any(|row| {
+            row["object"] == MODEL && row["source"] == "Model" && row["model_cook"]["path"] == "paged"
+        }));
+        assert_eq!(frame(1, 0, 0), (ordinary(footprint, BOX), 1));
+        if crate::hlod::HlodOptions::from_env().on {
+            assert_eq!(frame(1, 0, 1), ([0; 5], 1), "resident far cell suppresses both city roles");
+            let (fade, route) = frame(1, 0, 1 | 4);
+            assert_eq!((fade[4], route), (MODEL as u32, 2), "near side of the cell fade");
+        }
+        let (hot, route) = frame(1, 1, 0);
+        assert_eq!((hot[0], hot[4], route), (original[0], MODEL as u32, 2));
+        let bytes = u64::from(hot[0]) * 4;
+        let exact = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: bytes, usage: Usage::COPY_DST | Usage::MAP_READ, mapped_at_creation: false,
+        });
+        let mut copy = d.create_command_encoder(&Default::default());
+        copy.copy_buffer_to_buffer(&ib, u64::from(hot[2]) * 4, &exact, 0, bytes);
+        q.submit([copy.finish()]);
+        let mut got: Vec<[u32; 3]> =
+            bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &exact).unwrap());
+        let mut wanted: Vec<[u32; 3]> = bytemuck::pod_collect_to_vec(&up.indices);
+        got.sort_unstable();
+        wanted.sort_unstable();
+        assert_eq!(got, wanted);
+        draw.remove_model(q, MODEL as u32);
+        assert_eq!(frame(1, 1, 0), (original, 0));
+        return;
+    }
 
     // At 90 degrees and 100 px tall, the nearest AABB depth gives
     // 0.8 px, while the projected sphere exceeds 1 px. Only the latter
