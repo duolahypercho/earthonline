@@ -95,6 +95,21 @@ class PathReferenceTests(unittest.TestCase):
         self.assertEqual(self.cli()[0], 1)
         self.assertEqual(check.verify(self.ref / "court.json", self.off)["mode"], "path_trace")
 
+    def test_preparation_is_outside_the_fixed_window_and_matches(self):
+        def prepare(root, ref):
+            shot = fixture(root, ref)
+            taa = shot["taa"]
+            taa["path_trace"]["preparation_frames"] = 8
+            taa["path_trace"]["scene_frame"] += 8
+            taa["scene_light"]["frames_noted"] += 8
+            save(root / "court.scene.json", taa["scene_light"])
+            save(root / "court.json", shot)
+        prepare(self.ref, True)
+        with self.assertRaisesRegex(ValueError, "Different path"):
+            check.verify(self.ref, self.off)
+        prepare(self.off, False)
+        self.assertEqual(self.cli("--against", str(self.off))[0], 0)
+
     def test_unsupported_and_reset_windows_are_not_approved(self):
         fixture(self.ref, True, unsupported=True)
         code, row = self.cli("--against", str(self.off))

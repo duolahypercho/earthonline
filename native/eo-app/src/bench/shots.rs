@@ -1536,6 +1536,7 @@ impl Io<'_> {
     /// Draw until the temporal resolve has converged under the static camera, then write the PNG.
     fn converge_and_write(
         &self, cam: &Camera, png: &Path, capture_fig: bool, crowd: bool, face_depth: bool, deadline: Option<Instant>,
+        rt_before: &mut [[u64; 3]; 4],
     ) -> Result<(Value, Option<Value>, Option<Value>)> {
         // the frames start at one fixed frame phase (the TAA jitter, the frame-seeded
         // noise), as bench.rs's captures do: the settle before them draws as many
@@ -1575,10 +1576,10 @@ impl Io<'_> {
         // during CPU world load and streaming settle; multiple captures still run in parallel).
         eo_render::gpu_turn::take_shared()?;
         let pages = self.renderer.look.options.virtual_shadow_maps;
-        let page_start = pages.then(|| self.renderer.virtual_shadow_stats()["totals"].take());
+        let mut page_start = pages.then(|| self.renderer.virtual_shadow_stats()["totals"].take());
         let clusters = self.renderer.cluster_draw.as_ref();
         let city = if pages || clusters.is_some() { shot_city_counts(self.renderer) } else { None };
-        let missed = clusters.map(|c| c.stats().missed_copies);
+        let mut missed = clusters.map(|c| c.stats().missed_copies);
         let grass = self.renderer.planet_scene().is_none()
             && eo_render::rigid_vegetation::foliage_enabled()
             && self.renderer.groundcover.has_grass_feedback();
@@ -1604,6 +1605,40 @@ impl Io<'_> {
             self.renderer.set_keep_depth(true);
         }
         let res = (|| -> Result<(crate::display::Frame, usize, Option<&'static str>, (f64, f64), Vec<(usize, f64, f64)>, Option<f64>, Value)> {
+            let prepare_draw = |feedback: &mut ShotFeedback, index: usize| -> Result<()> {
+                if feedback.before_draw() {
+                    self.ctx.device.poll(wgpu::PollType::wait_indefinitely())
+                        .map_err(|e| anyhow!("retire shot feedback before frame {}: {e}", index))?;
+                }
+                self.renderer.cc0.pump_virtual(&self.ctx.queue, self.args.upload_budget);
+                // Settling pumps the streamer before this camera has
+                // drawn. Keep consuming its completed culls in play
+                // order while the packs remain fixed for convergence.
+                if let Some(cluster) = clusters.filter(|_| self.renderer.planet_scene().is_none()) {
+                    cluster.discover_city(&self.world.scene.objects, self.world.landmarks.as_deref(), &cam);
+                }
+                Ok(())
+            };
+            // A settled pack can still publish ray geometry on its first draws.
+            // Prepare one complete jitter cycle on both fixed path modes before
+            // resetting temporal history. Every subsequent reset stays visible.
+            let mut prepared = 0;
+            let mut preparation_resets = Vec::new();
+            let _reference_pose = pt.filter(|_| fixed.is_some())
+                .and_then(|tracer| tracer.fixed_reference_scene(self.renderer.view_rt_scene()));
+            if let Some(tracer) = pt.filter(|_| fixed.is_some() && observe_path && !cold_requested) {
+                for step in 1..=TAA_STEP {
+                    prepare_draw(&mut feedback, step)?;
+                    draw(self.ctx, self.renderer, self.attach, self.resolve, &self.targets.depth, cam);
+                    if let Some(reason) = tracer.stats().reference_reset {
+                        preparation_resets.push((step, reason));
+                    }
+                    prepared += 1;
+                }
+                *rt_before = rt_frame_counts(self.renderer);
+                page_start = pages.then(|| self.renderer.virtual_shadow_stats()["totals"].take());
+                missed = clusters.map(|c| c.stats().missed_copies);
+            }
             let mut cold_previous = None;
             if cold_requested {
                 anyhow::ensure!(deadline.is_none_or(|end| Instant::now() < end),
@@ -1639,23 +1674,11 @@ impl Io<'_> {
             if let Some(tracer) = pt.filter(|_| fixed.is_some()) {
                 tracer.begin_fixed_shot();
             }
-            let _reference_pose = pt.filter(|_| fixed.is_some())
-                .and_then(|tracer| tracer.fixed_reference_scene(self.renderer.view_rt_scene()));
             let di = eo_render::restir_di::evidence::Shot::begin(self.renderer, fixed)?;
             let mut atlas_sample = None;
             let img = loop {
                 for _ in 0..TAA_STEP {
-                    if feedback.before_draw() {
-                        self.ctx.device.poll(wgpu::PollType::wait_indefinitely())
-                            .map_err(|e| anyhow!("retire shot feedback before frame {}: {e}", frames + 1))?;
-                    }
-                    self.renderer.cc0.pump_virtual(&self.ctx.queue, self.args.upload_budget);
-                    // Settling pumps the streamer before this camera has
-                    // drawn. Keep consuming its completed culls in play
-                    // order while the packs remain fixed for convergence.
-                    if let Some(cluster) = clusters.filter(|_| self.renderer.planet_scene().is_none()) {
-                        cluster.discover_city(&self.world.scene.objects, self.world.landmarks.as_deref(), &cam);
-                    }
+                    prepare_draw(&mut feedback, frames + 1)?;
                     let candidate = shot_candidate(frames + 1, fixed);
                     let ppr_candidate = if candidate {
                         self.renderer.water.get().map(|w| w.begin_ppr_candidate(frames + 1))
@@ -1842,6 +1865,7 @@ impl Io<'_> {
                     "shot_frame":frames, "scene_frame":scene_light["frames_noted"],
                     "requested_frames":requested_frames, "reference_requested":reference_requested,
                     "sequence_reset":fixed.is_some() && pt.is_some(),
+                    "preparation_frames":prepared, "preparation_resets":preparation_resets,
                     "state":if reason.is_none() { "recorded" } else { "unavailable" },
                     "reason":reason, "reference":status, "history":history
                 }));
@@ -3670,10 +3694,10 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     let png = dir.join(format!("{}.png", shot.name));
     io.renderer.photo_mode.set(shot.photo); // photo mode's pipeline (None: as before)
-    let rt_before = rt_frame_counts(io.renderer); // the traced passes' counters before the shot's own frames
+    let mut rt_before = rt_frame_counts(io.renderer); // the traced passes' counters before the shot's own frames
     let capture_fig = io.args.props2.fig_assembly && shot.info.contains_key("shots_file");
     let face_depth = framed.as_ref().is_some_and(|f| f["npc"] == "face" && f["walker_id"].is_u64());
-    let result = io.converge_and_write(&cam, &png, capture_fig, cap.is_some(), face_depth, deadline);
+    let result = io.converge_and_write(&cam, &png, capture_fig, cap.is_some(), face_depth, deadline, &mut rt_before);
     io.renderer.photo_mode.set(None);
     let (mut taa, fig, kit_sources) = result?;
     let winning_frame = taa["frames"].as_u64();

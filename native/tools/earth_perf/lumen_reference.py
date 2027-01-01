@@ -93,6 +93,9 @@ def history(shot, run, size, frame):
             == (frames if live else min(frames, 320))
             and receipt["scene_frame"] == frame and count(frame) and frame >= taa["frames"]
             and receipt["sequence_reset"] is live, "Wrong saved path frame or owner")
+    prepared = receipt.get("preparation_frames", 0)
+    require(count(prepared) and prepared in (0, 8) and frame >= taa["frames"] + prepared
+            and (live or not prepared), "Invalid path preparation")
     if receipt["state"] == "unavailable":
         require(isinstance(receipt["reason"], str) and receipt["reason"]
                 and (live or (drawn == 0 and h is None and status["active"] is False)),
@@ -161,6 +164,7 @@ def pose(run, spec):
             and list(struct.unpack(">II", header[16:])) == size, "Mismatched path PNG")
     h, reason = history(shot, run, size, frame)
     return dict(name=name, scene_frame=frame, shot_frames=taa["frames"], reference=run["reference"],
+                preparation_frames=taa["path_trace"].get("preparation_frames", 0),
                 size=size, camera=camera, weather=shot["weather"], time_of_day=shot["time_of_day"],
                 water_clock=shot["water_clock_s"], cloud_clock=shot["cloud_clock_s"],
                 source=scene["source"], cd_per_unit=scene["cd_per_unit"], linear=stats,
@@ -175,7 +179,7 @@ def comparison(row, control, images):
     if not control:
         return dict(state="unmeasured", reason="One capture only. Supply a matched control.")
     require(all(row[k] == control[k] for k in (
-        "camera", "time_of_day", "weather", "water_clock", "cloud_clock", "size", "source", "cd_per_unit"
+        "camera", "time_of_day", "weather", "water_clock", "cloud_clock", "size", "source", "cd_per_unit", "preparation_frames"
     )), "Different path cameras, conditions or linear image targets")
     def common(cfg):
         return {k: v for k, v in cfg.items() if k not in ("pt_reference", "max_frames_stationary", "max_bounces")}
