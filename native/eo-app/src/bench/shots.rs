@@ -196,6 +196,12 @@ fn car_receiver_receipt(slots: u32, commands: &[[u32; 5]]) -> Result<Value> {
     }))
 }
 
+// A diagnostic scene capture can prove depth-tested skin visibility without
+// enabling GPU timings or requesting vehicle and crowd command readback.
+fn sample_skin_on_candidate(timing_probe: bool, scene_light: bool, devlogs: bool) -> bool {
+    timing_probe || (scene_light && devlogs)
+}
+
 // Command proof only. Empty and culled slots do not establish a visible person.
 // Preserve the source mesh IDs and full indirect words for pose/slot joins.
 fn people_receiver_receipt(
@@ -1597,6 +1603,9 @@ impl Io<'_> {
         let car_probe = self.renderer.agents.get().filter(|_| {
             std::env::var_os("EO_METAL_FRAME_TIMES").as_deref() == Some(std::ffi::OsStr::new("1"))
         });
+        let sample_skin = sample_skin_on_candidate(
+            car_probe.is_some(), eo_render::scene_light::enabled(), eo_render::devlog::enabled(),
+        );
         let mut car_receipt = None;
         let mut people_receipt = None;
         let mut skin_receipt = None;
@@ -1711,16 +1720,23 @@ impl Io<'_> {
                                 submit();
                             }
                         };
-                        if let Some(a) = car_probe.filter(|_| candidate) {
-                            people_paths = a.sampled_people_paths(|| {
-                                let mut cars = || a.sample_car_receiver(scene);
-                                (car_slots, skin_sample) = match a.hero().zip(a.portrait()) {
-                                    Some((hero, p)) => hero.sample_portrait_skin(p.model, p.base_vertex, cars),
-                                    None => (cars(), None),
-                                };
-                            });
+                        let mut receivers = || {
+                            if let Some(a) = car_probe.filter(|_| candidate) {
+                                people_paths = a.sampled_people_paths(|| {
+                                    car_slots = a.sample_car_receiver(scene);
+                                });
+                            } else {
+                                scene();
+                            }
+                        };
+                        if candidate && sample_skin {
+                            let portrait = self.renderer.agents.get().and_then(|a| a.hero().zip(a.portrait()));
+                            skin_sample = match portrait {
+                                Some((hero, p)) => hero.sample_portrait_skin(p.model, p.base_vertex, receivers).1,
+                                None => { receivers(); None }
+                            };
                         } else {
-                            scene();
+                            receivers();
                         }
                     };
                     if probe && candidate {
@@ -1828,8 +1844,8 @@ impl Io<'_> {
                 people_receipt = Some(people_receiver_receipt(
                     car_slots, a.mesh_count, people_paths, a.people_receiver_ranges(), &commands,
                 )?);
-                skin_receipt = skin_sample.map(|sample| sample.read(self.ctx)).transpose()?;
             }
+            skin_receipt = skin_sample.map(|sample| sample.read(self.ctx)).transpose()?;
             // (`--scene-light-capture`, CA0; nothing when off) the frame's scene light beside it.
             // Read the current field for the winning candidate while we still
             // hold the device. Its valid tiles are not visible pixel counts.
@@ -4147,6 +4163,16 @@ mod tests {
     use eo_data::groundscale;
     use eo_data::roof_colours::PlanFrame;
     use eo_landmarks::data::LandmarksJs;
+
+    #[test]
+    fn shot_portrait_skin_probe_preserves_normal_capture_without_timings() {
+        for scene in [false, true] {
+            for logs in [false, true] {
+                assert!(sample_skin_on_candidate(true, scene, logs));
+                assert_eq!(sample_skin_on_candidate(false, scene, logs), scene && logs);
+            }
+        }
+    }
 
     #[test]
     fn shot_portrait_selects_only_the_installed_walkers_slot() {
