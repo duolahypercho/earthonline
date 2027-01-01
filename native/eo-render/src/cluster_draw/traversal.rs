@@ -18,6 +18,7 @@ pub(super) const FEEDBACK: usize = 6;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
     pub streaming: bool,
+    pub reads: crate::cluster_geometry::fine_reads::ReadStats,
     pub compressed_clusters: u32,
     pub logical_bytes: u64,
     pub encoded_bytes: u64,
@@ -39,6 +40,13 @@ impl NaniteStats {
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({
             "streaming":self.streaming, "compressed_clusters":self.compressed_clusters,
+            "fine_reads": {
+                "depth":self.reads.depth, "peak_depth":self.reads.peak_depth,
+                "misses":self.reads.misses, "waiting_frames":self.reads.waiting_frames,
+                "stale":self.reads.stale, "failures":self.reads.failures,
+                "completed":self.reads.completed, "max_read_us":self.reads.max_read_us,
+                "max_schedule_us":self.reads.max_schedule_us,
+            },
             "logical_bytes":self.logical_bytes, "encoded_bytes":self.encoded_bytes,
             "encoded_page_bytes":self.encoded_page_bytes, "hierarchy_bytes":self.hierarchy_bytes,
             "nodes":self.nodes, "depth":self.depth, "dispatches":self.dispatches,
@@ -56,14 +64,16 @@ impl NaniteStats {
 
 pub(super) struct Prepared {
     pub streaming: Option<Streaming>,
+    pub reads: Option<crate::cluster_geometry::fine_reads::Reader>,
     pub hierarchy: Option<Forest>,
     pub stats: NaniteStats,
 }
 
 impl Prepared {
-    pub(super) fn new(mesh: &mut Cooked, limits: &wgpu::Limits, reserved_words: usize, capacity: usize) -> Self {
+    pub(super) fn new(mesh: &mut Cooked, limits: &wgpu::Limits, reserved_words: usize, capacity: usize, budget: usize) -> Self {
         let mut out = Self {
             streaming: None,
+            reads: None,
             hierarchy: None,
             stats: NaniteStats::default(),
         };
@@ -87,6 +97,10 @@ impl Prepared {
             if let Some(streaming) = packed.compact(capacity) {
                 out.streaming = Some(streaming);
             }
+            out.reads = crate::cluster_geometry::fine_reads::Reader::start(
+                std::mem::take(&mut mesh.fine_index), &mesh.clusters, &packed.clusters,
+                &packed.pages, capacity, budget,
+            );
             out.stats.compressed_clusters = packed.encoded;
             mesh.clusters = packed.clusters;
             mesh.coarse_indices = packed.pinned;

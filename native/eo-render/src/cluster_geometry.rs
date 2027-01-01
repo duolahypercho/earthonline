@@ -17,6 +17,7 @@ use std::path::Path;
 
 pub mod brick;
 mod disk_pages;
+pub(crate) mod fine_reads;
 pub(crate) mod hierarchy;
 pub(crate) mod nanite_pages;
 pub(crate) mod packed_pages;
@@ -90,6 +91,7 @@ pub struct Cooked {
     pub object_ids: Vec<u32>,
     pub cache_hit: bool,
     pub cache_id: Option<String>,
+    pub(crate) fine_index: fine_reads::Index,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -867,7 +869,12 @@ fn key(parts: &[Part<'_>]) -> [u8; 32] {
     h.finalize().into()
 }
 
+#[cfg(test)]
 fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
+    encode_indexed(cooked, key, &mut fine_reads::Index::default())
+}
+
+fn encode_indexed(cooked: &Cooked, key: &[u8; 32], index: &mut fine_reads::Index) -> Vec<u8> {
     let mut bytes = key.to_vec();
     fn write<T: Pod>(buf: &mut Vec<u8>, data: &[T]) {
         buf.extend_from_slice(&(data.len() as u64).to_le_bytes());
@@ -907,7 +914,11 @@ fn encode(cooked: &Cooked, key: &[u8; 32]) -> Vec<u8> {
         }
     }
     for page in &cooked.pages {
+        let first = bytes.len();
         write_indices(&mut bytes, page);
+        if disk {
+            index.ranges.push(first..bytes.len());
+        }
     }
     let digest = Sha256::digest(&bytes);
     bytes.extend_from_slice(&digest);
@@ -985,12 +996,16 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         return None;
     }
     let mut pages = Vec::new();
+    let mut fine_index = fine_reads::Index::default();
     while !buf.is_empty() {
         let page: Vec<u32> = if disk {
             if pages.len() >= clusters.len() {
                 return None;
             }
-            disk_pages::read(&mut buf, PAGE_INDICES)?
+            let start = body.len() - buf.len();
+            let words = disk_pages::read(&mut buf, PAGE_INDICES)?;
+            fine_index.ranges.push(start..body.len() - buf.len());
+            words
         } else {
             read(&mut buf)?
         };
@@ -1039,6 +1054,7 @@ fn decode(bytes: &[u8], key: &[u8; 32]) -> Option<Cooked> {
         pages,
         object_ids,
         cache_hit: true,
+        fine_index,
         cache_id: Some(key.iter().map(|b| format!("{b:02x}")).collect()),
         stream_kit: None,
         extra_vertices,
@@ -1329,7 +1345,7 @@ fn cook_cached_inner(
         std::fs::read(&path).ok()
     };
     if let Some(bytes) = cached
-        && let Some(cooked) = decode(&bytes, &key)
+        && let Some(mut cooked) = decode(&bytes, &key)
         && cooked.page_report.applied == nanite
         && (storage == Storage::Shared) == cooked.shared
         && (kit || cooked.extra_vertices.is_empty())
@@ -1341,6 +1357,9 @@ fn cook_cached_inner(
             .copied()
             .eq(parts.iter().map(|part| part.id))
     {
+        if nanite && !cooked.fine_index.ranges.is_empty() {
+            cooked.fine_index.path = Some(path);
+        }
         return Ok(cooked);
     }
     let mut cooked = cook()?;
@@ -1354,11 +1373,15 @@ fn cook_cached_inner(
             std::process::id(),
             SERIAL.fetch_add(1, Ordering::Relaxed)
         ));
-        if std::fs::write(&tmp, encode(&cooked, &key))
+        let mut index = fine_reads::Index::default();
+        if std::fs::write(&tmp, encode_indexed(&cooked, &key, &mut index))
             .and_then(|_| std::fs::rename(&tmp, &path))
             .is_err()
         {
             let _ = std::fs::remove_file(&tmp);
+        } else if nanite {
+            index.path = Some(path);
+            cooked.fine_index = index;
         }
     }
     Ok(cooked)
@@ -1370,7 +1393,7 @@ mod tests {
     use crate::scene::ObjectKind;
     use std::collections::BTreeMap;
 
-    fn grid(n: u32) -> (Vec<Vertex>, Vec<u32>, GpuObject) {
+    pub(super) fn grid(n: u32) -> (Vec<Vertex>, Vec<u32>, GpuObject) {
         // A slight ridge along the centre; indices local to a non-zero base.
         let mut vs = vec![Vertex::zeroed()];
         let mut ix = vec![u32::MAX; 3];

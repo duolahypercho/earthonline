@@ -344,6 +344,7 @@ struct Readback {
 struct Stream {
     parked: bool,
     residency: Residency,
+    fine_reads: Option<crate::cluster_geometry::fine_reads::Reader>,
     stats: ClusterStats,
     reads: [Readback; FEEDBACK_SLOTS],
     snapshot: Vec<ClusterSample>,
@@ -465,7 +466,7 @@ impl ClusterDraw {
         let cluster_count = u32::try_from(static_clusters + banks * bank_clusters)?;
         let capacity = slot_budget.min(cooked.pages.len() + banks * bank_pages);
         let prepared = traversal::Prepared::new(&mut cooked, &d.limits(),
-            banks * kit::WORDS + capacity * PAGE_INDICES, capacity);
+            banks * kit::WORDS + capacity * PAGE_INDICES, capacity, max_uploads);
         let static_pages = cooked.pages.len();
         let page_count = static_pages + banks * bank_pages;
         let slot_count = capacity.min(page_count);
@@ -803,10 +804,16 @@ impl ClusterDraw {
             cache_hit: cooked.cache_hit,
             ..Default::default()
         };
+        if prepared.reads.is_some() {
+            // All original static words can now be dropped. The pinned cut,
+            // immutable recipes and bounded read queue remain.
+            cooked.pages.clear();
+        }
         cooked.pages.resize_with(page_count, Vec::new);
         let stream = Mutex::new(Stream {
             parked: false,
             residency: Residency::new(page_count, slot_count),
+            fine_reads: prepared.reads,
             stats,
             reads,
             snapshot: Vec::new(),
@@ -866,6 +873,9 @@ impl ClusterDraw {
     }
 
     fn retire_camera_feedback(stream: &mut Stream) {
+        if let Some(reader) = &mut stream.fine_reads {
+            reader.retire();
+        }
         stream.stats.retire_feedback();
         stream.kit.retire_camera();
         stream.snapshot.clear();
@@ -1007,7 +1017,26 @@ impl ClusterDraw {
             .filter(|&&id| stream.residency.slots()[id as usize] == u32::MAX)
             .count();
         let uploads = if let Some(manager) = &self.streaming {
-            manager.update(&mut stream.residency, &requests, priority, self.max_uploads)
+            if let Some(reader) = &mut stream.fine_reads {
+                let start = std::time::Instant::now();
+                reader.begin();
+                let uploads = manager.update_available(
+                    &mut stream.residency, &requests, priority, self.max_uploads,
+                    |page| reader.available(page),
+                );
+                let mut count = 0;
+                for upload in &uploads {
+                    if (upload.page as usize) < self.static_pages {
+                        stream.pages[upload.page as usize] = reader.take(upload.page)
+                            .expect("resident static page must have a completed read");
+                        count += 1;
+                    }
+                }
+                stream.stats.nanite.reads = reader.finish(start, count, uploads.len() == self.max_uploads);
+                uploads
+            } else {
+                manager.update(&mut stream.residency, &requests, priority, self.max_uploads)
+            }
         } else {
             stream.residency.update(&requests, self.max_uploads)
         };
@@ -1035,6 +1064,9 @@ impl ClusterDraw {
                 );
             }
             stream.stats.uploaded_bytes += (stream.pages[id].len() * 4) as u64;
+            if stream.fine_reads.is_some() && id < self.static_pages {
+                stream.pages[id] = Vec::new();
+            }
         }
         if !uploads.is_empty() {
             queue.write_buffer(

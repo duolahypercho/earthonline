@@ -1,0 +1,471 @@
+//! Cold static fine pages share the validated cook file. The worker reconstructs
+//! the GPU copy (including any post-coding split) by replaying source slices.
+//! The render thread never waits on a seek, decode, channel or worker join.
+use super::{Cluster, MISSING, PAGE_INDICES, disk_pages, nanite_pages::triangles};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::Instant;
+
+#[derive(Default, Debug)]
+pub(crate) struct Index {
+    pub path: Option<PathBuf>,
+    pub ranges: Vec<std::ops::Range<usize>>,
+}
+
+struct Part {
+    page: u32,
+    first: u16,
+    words: u16,
+    code: bool,
+}
+
+struct Page {
+    parts: Vec<Part>,
+    digest: [u8; 32],
+}
+
+impl Page {
+    fn read(&self, file: &mut File, index: &Index) -> Option<Vec<u32>> {
+        let mut result = Vec::new();
+        let mut current = MISSING;
+        let mut decoded = Vec::new();
+        for part in &self.parts {
+            if current != part.page {
+                let span = index.ranges.get(part.page as usize)?;
+                if span.len() > PAGE_INDICES * 4 + 10 {
+                    return None;
+                }
+                file.seek(SeekFrom::Start(span.start as u64)).ok()?;
+                let mut bytes = vec![0; span.len()];
+                file.read_exact(&mut bytes).ok()?;
+                let mut frame = bytes.as_slice();
+                decoded = disk_pages::read(&mut frame, PAGE_INDICES)?;
+                if !frame.is_empty() {
+                    return None;
+                }
+                current = part.page;
+            }
+            let first = usize::from(part.first);
+            let words = decoded.get(first..first + usize::from(part.words))?;
+            if part.code {
+                result.extend(triangles::encode_for_page(words)?);
+            } else {
+                result.extend_from_slice(words);
+            }
+            if result.len() > PAGE_INDICES {
+                return None;
+            }
+        }
+        let digest: [u8; 32] = Sha256::digest(bytemuck::cast_slice(&result)).into();
+        (digest == self.digest).then_some(result)
+    }
+}
+
+// Exact pieces compress to face offsets during the cook. Only coarse
+// simplifications may need triangle coding on the worker.
+fn recipes(original: &[Cluster], packed: &[Cluster], pages: &[Vec<u32>]) -> Option<Vec<Page>> {
+    if original.len() != packed.len() {
+        return None;
+    }
+    let mut pieces = Vec::with_capacity(original.len());
+    for (old, new) in original.iter().zip(packed) {
+        if old.parent != 0 {
+            let p = old.parent as usize - 1;
+            let previous = (new.coarse_first >> 30) & 1;
+            let page = packed.get(p)?.page.checked_sub(previous)?;
+            let first = new.coarse_first & 0x3fff_ffff;
+            pieces.push((
+                page,
+                first,
+                Part {
+                    page: original.get(p)?.page,
+                    first: old.coarse_first.try_into().ok()?,
+                    words: (if old.page == MISSING {
+                        old.coarse_count / 3
+                    } else {
+                        old.coarse_count
+                    })
+                    .try_into()
+                    .ok()?,
+                    code: new.coarse_first >> 31 != 0,
+                },
+            ));
+        }
+        if old.children == 0 && old.page != MISSING {
+            pieces.push((
+                new.page,
+                new.fine_first,
+                Part {
+                    page: old.page,
+                    first: old.fine_first.try_into().ok()?,
+                    words: (old.fine_count / 3).try_into().ok()?,
+                    code: false,
+                },
+            ));
+        }
+    }
+    let mut out: Vec<_> = pages
+        .iter()
+        .map(|page| Page {
+            parts: Vec::new(),
+            digest: Sha256::digest(bytemuck::cast_slice(page)).into(),
+        })
+        .collect();
+    pieces.sort_unstable_by_key(|p| (p.0, p.1));
+    for (id, _, part) in pieces {
+        out.get_mut(id as usize)?.parts.push(part);
+    }
+    out.iter().all(|p| !p.parts.is_empty()).then_some(out)
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ReadStats {
+    pub depth: usize,
+    pub peak_depth: usize,
+    pub misses: u64,
+    pub waiting_frames: u64,
+    pub stale: u64,
+    pub failures: u64,
+    pub completed: u64,
+    pub max_read_us: u64,
+    pub max_schedule_us: u64,
+}
+
+type Job = (u64, u32);
+type Reply = (Job, Option<Vec<u32>>, u64);
+
+pub(crate) struct Reader {
+    jobs: SyncSender<Job>,
+    results: Receiver<Reply>,
+    capacity: usize,
+    pages: usize,
+    generation: u64,
+    pending: HashSet<Job>,
+    ready: HashMap<u32, Vec<u32>>,
+    wanted: HashSet<u32>,
+    failed: HashSet<u32>,
+    missed: bool,
+    stats: ReadStats,
+}
+
+impl Reader {
+    pub(crate) fn start(
+        index: Index,
+        original: &[Cluster],
+        packed: &[Cluster],
+        pages: &[Vec<u32>],
+        slots: usize,
+        budget: usize,
+    ) -> Option<Self> {
+        // Small working sets and uncacheable meshes keep the in-memory path.
+        if pages.len() <= slots || slots == 0 || budget == 0 {
+            return None;
+        }
+        let mut file = File::open(index.path.as_ref()?).ok()?;
+        let plan = recipes(original, packed, pages)?;
+        let capacity = slots.min(budget.saturating_mul(2));
+        let (jobs, input) = mpsc::sync_channel::<Job>(capacity);
+        let (output, results) = mpsc::sync_channel(capacity);
+        std::thread::Builder::new()
+            .name("nanite-fine-read".into())
+            .spawn(move || {
+                while let Ok(job) = input.recv() {
+                    let start = Instant::now();
+                    let words = plan[job.1 as usize].read(&mut file, &index);
+                    if output
+                        .send((job, words, start.elapsed().as_micros() as u64))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            jobs,
+            results,
+            capacity,
+            pages: pages.len(),
+            generation: 0,
+            pending: HashSet::new(),
+            ready: HashMap::new(),
+            wanted: HashSet::new(),
+            failed: HashSet::new(),
+            missed: false,
+            stats: ReadStats::default(),
+        })
+    }
+
+    pub(crate) fn retire(&mut self) {
+        self.generation += 1;
+        self.stats.stale += self.ready.len() as u64;
+        self.ready.clear();
+    }
+
+    fn receive(&mut self, (job, words, us): Reply) {
+        self.pending.remove(&job);
+        self.stats.max_read_us = self.stats.max_read_us.max(us);
+        if job.0 != self.generation {
+            self.stats.stale += 1;
+        } else if let Some(words) = words {
+            self.ready.insert(job.1, words);
+            self.stats.completed += 1;
+        } else {
+            // Never retry a corrupt cache page every frame. Leave the parent
+            // visible for this immutable draw and recook on the next load.
+            self.failed.insert(job.1);
+            self.stats.failures += 1;
+        }
+    }
+
+    pub(crate) fn begin(&mut self) {
+        self.missed = false;
+        self.wanted.clear();
+        while let Ok(reply) = self.results.try_recv() {
+            self.receive(reply);
+        }
+    }
+
+    /// Called by the normal parent-first priority walk, before assigning a
+    /// slot. Kit banks are already in memory and keep their generation checks.
+    pub(crate) fn available(&mut self, page: u32) -> bool {
+        if page as usize >= self.pages {
+            return true;
+        }
+        if self.ready.contains_key(&page) {
+            self.wanted.insert(page);
+            return true;
+        }
+        self.missed = true;
+        self.stats.misses += 1;
+        let job = (self.generation, page);
+        if self.pending.len() + self.ready.len() < self.capacity
+            && !self.failed.contains(&page)
+            && !self.pending.contains(&job)
+            && self.jobs.try_send(job).is_ok()
+        {
+            self.pending.insert(job);
+        }
+        false
+    }
+
+    pub(crate) fn take(&mut self, page: u32) -> Option<Vec<u32>> {
+        self.ready.remove(&page)
+    }
+
+    pub(crate) fn finish(&mut self, start: Instant, uploaded: usize, full: bool) -> ReadStats {
+        let count = self.ready.len();
+        if !full {
+            self.ready.retain(|id, _| self.wanted.contains(id));
+        }
+        self.stats.stale += (count - self.ready.len()) as u64;
+        self.stats.depth = self.pending.len() + self.ready.len();
+        self.stats.peak_depth = self.stats.peak_depth.max(self.stats.depth);
+        self.stats.max_schedule_us = self
+            .stats
+            .max_schedule_us
+            .max(start.elapsed().as_micros() as u64);
+        if self.missed && uploaded == 0 {
+            self.stats.waiting_frames += 1;
+        }
+        self.stats
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cluster_geometry::{Residency, nanite_pages::streaming::Streaming};
+    use bytemuck::Zeroable;
+    use std::time::Duration;
+
+    fn drain(reader: &mut Reader) {
+        // Only the test waits. Production consumes completed messages with try_recv.
+        while !reader.pending.is_empty() {
+            let reply = reader.results.recv_timeout(Duration::from_secs(3)).unwrap();
+            reader.receive(reply);
+        }
+    }
+
+    #[test]
+    fn nanite_async_flight_bounds_queue_rejects_stale_and_reinstalls_parents() {
+        let path =
+            std::env::temp_dir().join(format!("eo-nanite-flight-{}.tmp", std::process::id()));
+        let mut index = Index {
+            path: Some(path.clone()),
+            ..Index::default()
+        };
+        let mut bytes = Vec::new();
+        let mut pages = Vec::new();
+        let mut nodes = Vec::new();
+        for page in 0..5 {
+            let data: Vec<_> = (0..128).map(|j| 3 * (page * 128 + j)).collect();
+            let start = bytes.len();
+            disk_pages::write(&mut bytes, &data);
+            index.ranges.push(start..bytes.len());
+            pages.push(data);
+            nodes.push(Cluster {
+                page,
+                fine_count: 384,
+                ..Cluster::zeroed()
+            });
+        }
+        // A valid but incorrect frame must also fail the physical-page digest.
+        index.ranges[4] = index.ranges[0].clone();
+        std::fs::write(&path, bytes).unwrap();
+        let mut reader = Reader::start(index, &nodes, &nodes, &pages, 2, 1).unwrap();
+        let manager = Streaming::new(5, [(1, 0)]).unwrap();
+        let mut table = Residency::new(5, 2);
+        let mut frame = |reader: &mut Reader, requests: &[u32], expected: Option<u32>| {
+            let start = Instant::now();
+            reader.begin();
+            let uploads =
+                manager.update_available(&mut table, requests, &[1; 5], 1, |p| reader.available(p));
+            assert_eq!(
+                uploads.iter().map(|u| u.page).collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>()
+            );
+            for upload in &uploads {
+                assert_eq!(
+                    reader.take(upload.page).unwrap(),
+                    pages[upload.page as usize]
+                );
+            }
+            let stats = reader.finish(start, uploads.len(), uploads.len() == 1);
+            assert!(stats.depth <= 2);
+            assert!(table.slots()[1] == MISSING || table.slots()[0] != MISSING);
+        };
+        frame(&mut reader, &[1, 2, 3], None);
+        assert_eq!(reader.stats.peak_depth, 2);
+        drain(&mut reader);
+        frame(&mut reader, &[1, 2], Some(0));
+        frame(&mut reader, &[1], None);
+        drain(&mut reader);
+        frame(&mut reader, &[1], Some(1));
+        frame(&mut reader, &[3], None);
+        reader.retire();
+        drain(&mut reader);
+        assert_eq!(reader.stats.stale, 2); // superseded page 2 and retired generation
+        frame(&mut reader, &[4], None);
+        drain(&mut reader);
+        assert_eq!(reader.stats.failures, 1);
+        frame(&mut reader, &[4], None);
+        assert!(reader.pending.is_empty());
+        for (request, page) in [(3, 3), (2, 2), (1, 0), (1, 1)] {
+            frame(&mut reader, &[request], None);
+            drain(&mut reader);
+            frame(&mut reader, &[request], Some(page));
+        }
+        assert_eq!(reader.stats.waiting_frames, 9);
+        assert_eq!(reader.stats.completed, 7);
+        assert_eq!(reader.stats.depth, 0);
+        eprintln!("two slots, one upload/frame, {:?}", reader.stats);
+        drop(reader);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn nanite_async_recipes_replay_split_and_compressed_blocks() {
+        let mut raw = Vec::new();
+        for i in 0..64 {
+            raw.extend([i, i + 1, i + 2]);
+        }
+        let code = triangles::encode_for_page(&raw).unwrap();
+        let coarse = raw.len() as u32;
+        raw.extend([42, 45, 48]);
+        let mut bytes = Vec::new();
+        disk_pages::write(&mut bytes, &raw);
+        let path =
+            std::env::temp_dir().join(format!("eo-nanite-recipe-{}.tmp", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let index = Index {
+            path: Some(path.clone()),
+            ranges: vec![0..bytes.len()],
+        };
+        let mut original = [
+            Cluster {
+                parent: 3,
+                coarse_count: coarse,
+                page: 0,
+                children: 1,
+                ..Cluster::zeroed()
+            },
+            Cluster {
+                parent: 3,
+                coarse_count: 9,
+                coarse_first: coarse,
+                page: MISSING,
+                ..Cluster::zeroed()
+            },
+            Cluster {
+                page: 0,
+                children: 2,
+                ..Cluster::zeroed()
+            },
+        ];
+        let mut packed = original;
+        packed[0].coarse_first = 0xc000_0000;
+        packed[1].coarse_first = 0;
+        packed[2].page = 1;
+        let pages = [code, vec![42, 45, 48]];
+        let plan = recipes(&original, &packed, &pages).unwrap();
+        for (i, p) in plan.iter().enumerate() {
+            assert_eq!(p.read(&mut file, &index).unwrap(), pages[i]);
+        }
+        original[1].coarse_first += 1;
+        assert!(
+            recipes(&original, &packed, &pages).unwrap()[1]
+                .read(&mut file, &index)
+                .is_none()
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn nanite_async_cold_and_warm_cache_reproduce_every_gpu_page() {
+        use crate::cluster_geometry::{cook_nanite_cached, packed_pages::Payload};
+        let (vertices, indices, object) = super::super::tests::grid(64);
+        let dir = std::env::temp_dir().join(format!(
+            "eo-nanite-read-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        for hit in [false, true] {
+            let mesh =
+                cook_nanite_cached(&vertices, &indices, &[object], &[0], Some(&dir), &[]).unwrap();
+            assert_eq!(mesh.cache_hit, hit);
+            assert!(mesh.page_report.applied);
+            assert_eq!(mesh.fine_index.ranges.len(), mesh.pages.len());
+            let mut packed = Payload::compress(&mesh).unwrap();
+            let _ = packed.compact(2);
+            assert!(packed.pages.len() > 1);
+            let mut reader = Reader::start(
+                mesh.fine_index,
+                &mesh.clusters,
+                &packed.clusters,
+                &packed.pages,
+                1,
+                1,
+            )
+            .unwrap();
+            for (id, words) in packed.pages.iter().enumerate().rev() {
+                reader.begin();
+                assert!(!reader.available(id as u32));
+                drain(&mut reader);
+                assert!(reader.available(id as u32));
+                assert_eq!(reader.take(id as u32).as_ref(), Some(words));
+            }
+            assert_eq!(reader.stats.completed as usize, packed.pages.len());
+            assert_eq!(reader.stats.failures, 0);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

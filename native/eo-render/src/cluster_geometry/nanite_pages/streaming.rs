@@ -16,8 +16,8 @@
 //
 // One static batch. The shader has already reduced duplicate GPU requests
 // to a maximum per page. Earth keeps pinned roots outside the page table,
-// uploads synchronously from memory and handles kit generation checks and
-// readback serials before this call. There are no pending I/O or RT pages.
+// accepts only completed static reads and handles kit generation checks
+// and readback serials before installing pages.
 
 use super::super::{MISSING, Residency, Upload};
 use std::cmp::Reverse;
@@ -82,6 +82,17 @@ impl Streaming {
         requests: &[u32],
         priority: &[u32],
         max_uploads: usize,
+    ) -> Vec<Upload> {
+        self.update_available(table, requests, priority, max_uploads, |_| true)
+    }
+
+    pub(crate) fn update_available(
+        &self,
+        table: &mut Residency,
+        requests: &[u32],
+        priority: &[u32],
+        max_uploads: usize,
+        mut available: impl FnMut(u32) -> bool,
     ) -> Vec<Upload> {
         if requests.is_empty() || table.owners.is_empty() || table.slots.len() < self.parents.len()
         {
@@ -150,8 +161,9 @@ impl Streaming {
                 .dependencies(page)
                 .iter()
                 .any(|&p| table.slots[p as usize] == MISSING)
+                || !available(page)
             {
-                break;
+                continue;
             }
             let Some(slot) =
                 victims.find(|&s| refs.get(table.owners[s] as usize).copied().unwrap_or(0) == 0)
