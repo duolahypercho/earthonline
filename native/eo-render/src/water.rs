@@ -686,7 +686,7 @@ pub struct WaterGpu {
     repeat: wgpu::Sampler,
     clamp: wgpu::Sampler,
     probe_sampler: wgpu::Sampler,
-    scene: Mutex<Option<(u32, u32, wgpu::Texture, wgpu::TextureView)>>,
+    scene: Mutex<SceneCopy>,
     /// (ppr) the projected reflection's target buffer (one u32 per pixel of the
     /// frame; 16 bytes while `FEAT_PPR` is off) and its pass.
     ppr: Mutex<Option<(u32, u32, wgpu::Buffer)>>,
@@ -952,6 +952,63 @@ fn water_pipes(d: &wgpu::Device, l: &WaterLayouts, s: &WaterShape) -> LabWaterPi
         })
     });
     LabWaterPipes { fft, spec, cull, cull_near, ppr, submerged, projected, draw: [draw_copy, draw_blend], spray, vel: vel_pipe }
+}
+
+/// The most recent water image can also be the glass backdrop. Keep
+/// at most one spare for the first frame when only glass needs an update.
+#[derive(Default)]
+struct SceneCopy {
+    view: Option<wgpu::TextureView>,
+    spare: Option<wgpu::TextureView>,
+}
+
+impl SceneCopy {
+    fn allocate(d: &wgpu::Device, size: wgpu::Extent3d) -> wgpu::TextureView {
+        d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("water-frame-copy"), size, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format: crate::look::HDR_FORMAT,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }).create_view(&Default::default())
+    }
+
+    fn compatible(hdr: &wgpu::Texture, target: &wgpu::Texture) -> bool {
+        hdr != target && target.size() == hdr.size() && target.format() == hdr.format()
+            && target.format() == crate::look::HDR_FORMAT && target.sample_count() == 1
+            && hdr.sample_count() == 1 && target.mip_level_count() == 1
+            && target.dimension() == wgpu::TextureDimension::D2
+            && target.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST)
+    }
+
+    fn preserve(
+        scene: &Mutex<Self>, d: &wgpu::Device, hdr: &wgpu::Texture, target: &wgpu::Texture, refresh: bool,
+    ) -> Option<wgpu::TextureView> {
+        if refresh && Self::compatible(hdr, target) { return None; }
+        let mut scene = scene.lock().unwrap();
+        if scene.view.as_ref()?.texture() != target { return None; }
+        Some(scene.spare.take().unwrap_or_else(|| Self::allocate(d, target.size())))
+    }
+
+    fn capture(
+        &mut self, d: &wgpu::Device, hdr: &wgpu::Texture, backdrop: Option<&wgpu::TextureView>,
+        copy: bool, active: Option<(u32, u32)>, write: impl FnOnce(&wgpu::Texture),
+    ) -> wgpu::TextureView {
+        if self.view.as_ref().is_some_and(|v| v.texture().size() != hdr.size()) {
+            *self = Self::default();
+        }
+        if copy && active.is_none() && let Some(v) = backdrop
+            && Self::compatible(hdr, v.texture())
+        {
+            if self.view.as_ref().is_none_or(|old| old.texture() != v.texture()) {
+                self.spare = self.view.replace(v.clone());
+            }
+            return v.clone();
+        }
+        self.spare = None;
+        let view = self.view.get_or_insert_with(|| Self::allocate(d, hdr.size()));
+        if copy { write(view.texture()); }
+        view.clone()
+    }
 }
 
 impl WaterGpu {
@@ -1613,7 +1670,7 @@ impl WaterGpu {
             repeat: sampler("water-repeat", wgpu::AddressMode::Repeat),
             clamp: sampler("water-clamp", wgpu::AddressMode::ClampToEdge),
             probe_sampler: sampler("water-probe", wgpu::AddressMode::ClampToEdge),
-            scene: Mutex::new(None),
+            scene: Mutex::new(SceneCopy::default()),
             ppr: Mutex::new(None),
             ppr_evidence: ppr_evidence::Evidence::default(),
             ppr_bgl,
@@ -2014,9 +2071,21 @@ impl WaterGpu {
         pass.draw_indexed_indirect(&self.count_buf, DRAW_ARGS_OFFSET);
     }
 
-    /// Bytes of the frame copy, once it exists.
+    /// Before glass overwrites its prior image, detach if water needs
+    /// to retain that image. No extra locks on frames without frost.
+    pub(crate) fn retain_scene(
+        &self, hdr: &wgpu::Texture, target: &wgpu::Texture, full_water: bool,
+    ) -> Option<wgpu::TextureView> {
+        let refresh = full_water && self.state.lock().unwrap().copy;
+        SceneCopy::preserve(&self.scene, &self.device, hdr, target, refresh)
+    }
+
+    /// Bytes retained for scene copies, including a spare between switches.
     pub fn copy_bytes(&self) -> u64 {
-        self.scene.lock().unwrap().as_ref().map(|(w, h, _, _)| *w as u64 * *h as u64 * 8).unwrap_or(0)
+        let scene = self.scene.lock().unwrap();
+        scene.view.iter().chain(&scene.spare).map(|v| {
+            u64::from(v.texture().width()) * u64::from(v.texture().height()) * 8
+        }).sum()
     }
 
     /// Collect finished readbacks and start mapping last frame's.
@@ -2378,6 +2447,24 @@ impl WaterGpu {
         ts_ppr: Option<(&wgpu::QuerySet, u32)>,
         then: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
+        self.encode_draw_with_backdrop(enc, look, hdr, depth, probe_views, probe_front, ts, ts_ppr, None, then);
+    }
+
+    /// Only the renderer can supply a backdrop captured immediately before this draw.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_draw_with_backdrop(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        look: &crate::look::LookGpu,
+        hdr: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        probe_views: [&wgpu::TextureView; 2], // both cubes (bind groups made once, a capture flips the index)
+        probe_front: usize,
+        ts: Option<(&wgpu::QuerySet, u32)>,
+        ts_ppr: Option<(&wgpu::QuerySet, u32)>,
+        backdrop: Option<&wgpu::TextureView>,
+        then: impl FnOnce(&mut wgpu::RenderPass<'_>),
+    ) {
         let ppr_tw = ts_ppr.map(|(q, b)| wgpu::ComputePassTimestampWrites { query_set: q, beginning_of_pass_write_index: Some(b), end_of_pass_write_index: Some(b + 1) });
         let (copy, slot, fogged, spray, sea_copy, active_size, water_frame) = {
             let st = self.state.lock().unwrap();
@@ -2388,28 +2475,10 @@ impl WaterGpu {
         let ht = hdr.texture();
         let (w, h) = (ht.width(), ht.height());
         let (aw, ah) = active_size.map_or((w, h), |(x, y)| (x.clamp(1, w.max(1)), y.clamp(1, h.max(1))));
-        let scene_view = {
-            let mut sc = self.scene.lock().unwrap();
-            if sc.as_ref().is_none_or(|s| s.0 != w || s.1 != h) {
-                let t = self.device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("water-frame-copy"),
-                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: crate::look::HDR_FORMAT,
-                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
-                let v = t.create_view(&Default::default());
-                *sc = Some((w, h, t, v));
-            }
-            let s = sc.as_ref().unwrap();
-            if copy {
-                enc.copy_texture_to_texture(ht.as_image_copy(), s.2.as_image_copy(), wgpu::Extent3d { width: aw, height: ah, depth_or_array_layers: 1 });
-            }
-            (s.2.clone(), s.3.clone())
-        };
+        let scene_view = self.scene.lock().unwrap().capture(&self.device, ht, backdrop, copy, active_size, |dest| {
+            enc.copy_texture_to_texture(ht.as_image_copy(), dest.as_image_copy(),
+                wgpu::Extent3d { width: aw, height: ah, depth_or_array_layers: 1 });
+        });
         // (ppr) the target buffer at the depth's size (16 bytes while the feature is off)
         let ppr_on = self.features & FEAT_PPR != 0;
         let (dw, dh) = (depth.texture().width(), depth.texture().height());
@@ -2456,7 +2525,7 @@ impl WaterGpu {
             let mut cache = self.draw_bg.lock().unwrap();
             let dt = depth.texture();
             let received = self.water_gi_active();
-            let stale = cache.as_ref().is_none_or(|(d, s, _, lit)| d != dt || *s != scene_view.0 || *lit != received);
+            let stale = cache.as_ref().is_none_or(|(d, s, _, lit)| d != dt || s != scene_view.texture() || *lit != received);
             if stale {
                 crate::hitch::mark(crate::hitch::Mark::BindGroupCreated, 2);
                 let g = probe_views.map(|probe_view| {
@@ -2468,7 +2537,7 @@ impl WaterGpu {
                         wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.repeat) },
                         wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.clamp) },
                         wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(depth) },
-                        wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&scene_view.1) },
+                        wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&scene_view) },
                         wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(probe_view) },
                         wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::Sampler(&self.probe_sampler) },
                         wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&self.detail_view) },
@@ -2497,7 +2566,7 @@ impl WaterGpu {
                     }
                     self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("water-draw-bg"), layout: &self.draw_bgl, entries: &entries })
                 });
-                *cache = Some((dt.clone(), scene_view.0.clone(), g, received)); // one per probe cube
+                *cache = Some((dt.clone(), scene_view.texture().clone(), g, received)); // one per probe cube
             }
             cache.as_ref().unwrap().2[probe_front].clone()
         };
@@ -3021,6 +3090,72 @@ fn foam_mips(side: usize, base: Vec<[u8; 4]>) -> Vec<(u32, Vec<[u8; 4]>)> {
 mod tests {
     use super::*;
     use crate::look::{self, ShaderFeatures};
+
+    #[test]
+    #[ignore = "requires a GPU for HDR texture copies and readback"]
+    fn water_glass_shared_copy_keeps_previous_frame_gpu() {
+        let opts = crate::GpuOptions::default();
+        let ctx = crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts)
+            .expect("water and glass copy test requires a GPU adapter");
+        let d = &ctx.device;
+        let size = wgpu::Extent3d { width: 32, height: 1, depth_or_array_layers: 1 };
+        let texture = |width, format| d.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width, ..size }, mip_level_count: 1,
+            sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let [hdr, a, b] = std::array::from_fn(|_| texture(32, look::HDR_FORMAT));
+        assert!(!SceneCopy::compatible(&hdr, &hdr));
+        assert!(!SceneCopy::compatible(&hdr, &texture(16, look::HDR_FORMAT)));
+        assert!(!SceneCopy::compatible(&hdr, &texture(32, wgpu::TextureFormat::Rgba8Unorm)));
+        let mut glass = a.create_view(&Default::default());
+        let scene = Mutex::new(SceneCopy { view: Some(b.create_view(&Default::default())), spare: None });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: 256, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: None };
+        // Fresh glass every frame. A skipped water refresh must retain
+        // the previous image. A partial draw must also retain the old border.
+        let mut previous = [0u16; 128];
+        let mut draws = 0;
+        for (frame, (copy, active)) in [
+            (true, None), (true, None), (false, None), (false, None),
+            (true, None), (false, None), (true, None), (true, Some((16, 1))),
+            (true, None), (true, Some((32, 1))), (false, None), (true, None),
+        ].into_iter().enumerate() {
+            let pixels = [0x3c00u16 + frame as u16; 128];
+            ctx.queue.write_texture(hdr.as_image_copy(), bytemuck::cast_slice(&pixels), layout, size);
+            let share = copy && active.is_none();
+            if let Some(next) = SceneCopy::preserve(&scene, d, &hdr, glass.texture(), share) {
+                glass = next;
+            }
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.copy_texture_to_texture(hdr.as_image_copy(), glass.texture().as_image_copy(), size);
+            let mut copies = 1;
+            let width = active.map_or(32, |(w, _)| w);
+            let view = scene.lock().unwrap().capture(d, &hdr, Some(&glass), copy, active, |dest| {
+                copies += 1;
+                enc.copy_texture_to_texture(hdr.as_image_copy(), dest.as_image_copy(), wgpu::Extent3d { width, ..size });
+            });
+            assert_eq!(copies, if copy && !share { 2 } else { 1 });
+            assert_eq!(view.texture() == glass.texture(), share);
+            assert!([&a, &b].contains(&view.texture()) && [&a, &b].contains(&glass.texture()));
+            enc.copy_texture_to_buffer(view.texture().as_image_copy(), wgpu::TexelCopyBufferInfo {
+                buffer: &read, layout,
+            }, size);
+            ctx.queue.submit([enc.finish()]);
+            if copy {
+                let n = width as usize * 4;
+                previous[..n].copy_from_slice(&pixels[..n]);
+            }
+            let got: Vec<u16> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
+            assert_eq!(got, previous, "frame {frame}");
+            draws += copies;
+        }
+        eprintln!("twelve glass frames including skipped and scaled water, {draws} HDR copies, two targets");
+    }
 
     #[test]
     fn inland_dive_radiance_conserves_downwelling_irradiance() {

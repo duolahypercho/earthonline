@@ -7795,17 +7795,24 @@ impl LookGpu {
 
     /// A current-frame source for frosted transmission. Never sample the
     /// render attachment in place. Only allocate when a layer requests frost.
-    pub(crate) fn glass_backdrop(&self, size: (u32,u32), format: wgpu::TextureFormat) -> Option<wgpu::TextureView> {
+    pub(crate) fn glass_backdrop(
+        &self, size: (u32,u32), format: wgpu::TextureFormat,
+        retain: impl FnOnce(&wgpu::Texture) -> Option<wgpu::TextureView>,
+    ) -> Option<wgpu::TextureView> {
         let need = self.optics_table.lock().unwrap().needs_backdrop();
         let current = self.lighting_bound.lock().unwrap().glass_backdrop.clone();
         if !need {
             if current.is_some() { self.edit_lighting(|b,_| b.glass_backdrop = None); }
             return None;
         }
-        if current.as_ref().is_some_and(|v| {
+        if let Some(v) = current.filter(|v| {
             let t = v.texture();
             (t.width(), t.height()) == size && t.format() == format
-        }) { return current; }
+        }) {
+            let Some(next) = retain(v.texture()) else { return Some(v) };
+            self.edit_lighting(|b,_| b.glass_backdrop = Some(next.clone()));
+            return Some(next);
+        }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("frosted glass background"),
             size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },

@@ -5733,7 +5733,9 @@ impl Renderer {
             let rooms = if sealed_rooms::wanted() && self.planet.is_none() { self.look.sealing_rooms() } else { Default::default() };
             Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye, tube_lamps, rooms)?))
         });
-        let backdrop = self.look.glass_backdrop(active_size, hdr.texture().format());
+        let backdrop = self.look.glass_backdrop(active_size, hdr.texture().format(), |target| {
+            self.water.get()?.retain_scene(hdr.texture(), target, water_on && drs_active_size.is_none())
+        });
         let capture_backdrop = |enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView| {
             let dest = target.texture();
             enc.copy_texture_to_texture(hdr.texture().as_image_copy(), dest.as_image_copy(), dest.size());
@@ -6803,7 +6805,7 @@ impl Renderer {
             let (front, _) = self.probe.front();
             if let Some(target) = backdrop.as_ref() { capture_backdrop(enc, target); }
             // The glass in the same pass, after the water (it tests the read-only depth, never writes it).
-            w.encode_draw(enc, &self.look, &hdr, active_depth, [&self.probe.cube_views[0], &self.probe.cube_views[1]], front, /* hitch2: both cubes */ ts.map(|(q, b)| (q, b + Q_WATER)), ts.map(|(q, b)| (q, b + Q_WATER_PPR)), |pass| {
+            w.encode_draw_with_backdrop(enc, &self.look, &hdr, active_depth, [&self.probe.cube_views[0], &self.probe.cube_views[1]], front, /* hitch2: both cubes */ ts.map(|(q, b)| (q, b + Q_WATER)), ts.map(|(q, b)| (q, b + Q_WATER_PPR)), backdrop.as_ref().filter(|_| drs_active_size.is_none()), |pass| {
                 let glass_bg = if use_blend_rt { blend_rt_draw_bg.as_ref().unwrap_or(&draw_bg) } else { &draw_bg };
                 pass.set_bind_group(0, glass_bg, &[]);
                 self.look.bind_main(pass);
