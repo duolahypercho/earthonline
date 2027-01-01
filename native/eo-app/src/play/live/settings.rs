@@ -167,7 +167,8 @@ pub(super) fn page_under(s: &LiveRecords, prefix: &str, offset: usize, scene: Op
         // providers still support a scope-only lookup with an explicit note.
         let known = scope.strip_prefix("object/").and_then(|id| {
             scene.filter(|view| view.objects.get(&format!("object.{id}"))
-                .is_some_and(|o| o.asset.starts_with("plant/") && view.catalog.plants.contains_key(&o.asset)))
+                .is_some_and(|o| o.asset.starts_with("plant/") && view.catalog.plants.contains_key(&o.asset))
+                || view.catalog.imported.iter().any(|p| p.object == id))
         });
         return read(s, name, scope, known);
     }

@@ -10,6 +10,7 @@ use eo_render::{
     cluster_geometry::submission::{animated::Hinge, camera_cutout, exact_cutout_source},
     scene::{ObjectKind, Scene, Vertex},
     veg_family::catalog::plant_settings,
+    wgpu,
 };
 use glam::{Quat, Vec3};
 use std::{

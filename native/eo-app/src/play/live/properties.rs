@@ -858,12 +858,21 @@ fn nanite_cutout_plant_exposes_only_wind_and_resolves_the_displayed_scope() -> R
     s.set_layer(settings::layer(&scene.values, &Patch::new())?)?;
     assert_eq!(p.moves(&s), Some((false, object.clone())));
     panel.inspect(&scene, &s);
+    let query = format!("setting.{PLACED_MOVES}@{object}");
+    let published = settings::page_under(&s, &query, 0, Some(&scene))?;
+    assert_eq!(published["value"], false);
+    assert_eq!(published["from"], object);
+    assert_eq!(published["value"], panel.current["value"]);
     let (key, patch) = panel.edit_under(&scene, &s, "Inherit", 1)?.unwrap();
     assert_eq!(patch[PLACED_MOVES], Value::Null);
     scene.values.remove(&key);
     s.set_layer(settings::layer(&scene.values, &Patch::new())?)?;
-    assert_eq!(p.moves(&s), Some((true, asset)));
+    assert_eq!(p.moves(&s), Some((true, asset.clone())));
+    let inherited = settings::page_under(&s, &query, 0, Some(&scene))?;
+    assert_eq!(inherited["value"], true);
+    assert_eq!(inherited["from"], asset);
     scene.catalog.imported = Default::default();
+    assert!(settings::page_under(&s, &query, 0, Some(&scene)).is_err());
     assert!(panel.read(&scene, &s).is_err());
     Ok(())
 }
