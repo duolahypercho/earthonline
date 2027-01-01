@@ -341,7 +341,10 @@ def editor_launch(wrapper, binary, root, report, args):
                             cwd=root / "native", env=release.run_env(dict(os.environ), root),
                             capture_output=True, text=True, errors="replace")
     if result.returncode:
-        raise ValueError(f"Editor play arguments rejected: {(result.stderr or result.stdout)[-600:]}")
+        reason = (result.stderr or result.stdout or "").strip()[-600:]
+        if result.returncode < 0 or not reason:
+            raise ValueError(f"Editor parser did not complete (exit {result.returncode}): {reason or 'no diagnostic'}")
+        raise ValueError(f"Editor play arguments rejected: {reason}")
     if release.load_json(resolved, {}).get("parser") != "play":
         raise ValueError("Editor arguments did not resolve through the play parser")
 

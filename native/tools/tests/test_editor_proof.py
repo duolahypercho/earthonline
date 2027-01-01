@@ -65,6 +65,11 @@ class EditorProofTests(unittest.TestCase):
                 self.assertEqual(run.call_args.args[0][:3], [wrapper, folder / "eo-app", "--switch-census"])
                 self.assertEqual(proof.release.load_json(report / "editor-arguments.json", {})["launch"], args)
                 admit.assert_not_called()
+                run.return_value.returncode = -15
+                run.return_value.stderr = run.return_value.stdout = ""
+                with self.assertRaisesRegex(ValueError, "parser did not complete .*exit -15"):
+                    proof.editor_launch(wrapper, folder / "eo-app", folder, report, args)
+                admit.assert_not_called()
 
     def test_light_check_requires_the_selected_pass_and_fixed_shots(self):
         import tempfile
