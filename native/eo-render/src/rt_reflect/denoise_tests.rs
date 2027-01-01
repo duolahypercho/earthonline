@@ -12,7 +12,7 @@ const ROUGH: [f32; 4] = [0.03125, 0.125, 0.25, 0.5];
 fn kernels() -> String {
     use crate::look::{ShaderFeatures, with_shader_features};
     let features = ShaderFeatures {
-        surface_lighting: true, stable_reflections: true, rt_refine: true,
+        physical_materials: true, surface_lighting: true, stable_reflections: true, rt_refine: true,
         ..ShaderFeatures::NONE
     };
     let src = with_shader_features(features, || crate::look::sf_select(include_str!("../rt_reflect.wgsl")));
