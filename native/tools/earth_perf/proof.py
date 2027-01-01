@@ -280,6 +280,12 @@ def inspect_play(live, report, stopped, duration, allow_clock=False):
         release.save_json(report / f"{name}.json", row)
 
 
+def renderer_error(line):
+    return line.lstrip().startswith(("agents: renderer failed:", "props: renderer failed:",
+                                      "Earth live proof failed:", "gpu: uncaptured error:",
+                                      "gpu: device lost"))
+
+
 def play_report(cmd, cwd, env, out, report):
     # Keep draining the log while the game replies at frame boundaries.
     with ThreadPoolExecutor(max_workers=1) as reader, subprocess.Popen(
@@ -292,7 +298,7 @@ def play_report(cmd, cwd, env, out, report):
         try:
             for line in process.stdout:
                 out.write(line)
-                if line.startswith(("agents: renderer failed:", "props: renderer failed:", "Earth live proof failed:")):
+                if renderer_error(line):
                     failed = True
                 if receipt is None and line.strip() == "Earth live READY":
                     if env.get("EO_EDITOR_CHECK") == "1":
@@ -494,6 +500,10 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                 else:
                     rc = subprocess.call(cmd, env=env, cwd=root / "native", stdout=out, stderr=subprocess.STDOUT)
             verify()
+            if task == "--shots" and not rc:
+                with log.open(errors="replace") as lines:
+                    if any(map(renderer_error, lines)):
+                        raise ValueError("Capture renderer failed. See result.log")
             if (light_check or light_reference) and not rc:
                 verify_light_shots(report, names, reference=light_reference)
             if task == PLAYER_BENCH and not rc:

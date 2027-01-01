@@ -8,6 +8,19 @@ from earth_perf import editor_proof, proof
 
 
 class EditorProofTests(unittest.TestCase):
+    def test_play_report_rejects_gpu_errors_even_after_ready_and_clean_exit(self):
+        import io
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root, patch.object(proof, "inspect_play"):
+            for message in ("gpu: uncaptured error: Validation Error", "gpu: device lost (Unknown)"):
+                with self.subTest(message=message):
+                    out = io.StringIO()
+                    cmd = [sys.executable, "-c", "print('Earth live READY'); print(" + repr(message) + ")"]
+                    with self.assertRaisesRegex(ValueError, "renderer"):
+                        proof.play_report(cmd, root, {"EO_LIVE_DIR": root}, out, Path(root))
+                    self.assertIn(message, out.getvalue())
+
     def test_editor_preflight_uses_the_built_play_parser_before_taking_the_worker(self):
         import tempfile
         from unittest.mock import patch
