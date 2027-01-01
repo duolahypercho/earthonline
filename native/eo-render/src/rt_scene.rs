@@ -2957,6 +2957,25 @@ impl RtScene {
         }
     }
 
+    /// Finish the initial static reverse index while the original draws
+    /// still own their CPU indices. Streamed or replaced geometry must
+    /// supply its own ranges and never inherits the initial proof.
+    pub(crate) fn register_static_card_ranges(&mut self, indices: &[u32]) {
+        if !moved::indexed() || self.regional || !self.surface_cache.as_ref().is_some_and(|c| c.stores_visibility()) {
+            return;
+        }
+        let capacity = self.vertex_buf.size() / std::mem::size_of::<Vertex>() as u64;
+        let st = self.state.get_mut().unwrap();
+        if st.tlas_live || st.frame_seq != 0 { return; }
+        for (&key, entry) in &st.entries {
+            if matches!(key, RtKey::Cell(..) | RtKey::StaticModel(_) | RtKey::AuthoredDetail(_)
+                | RtKey::FarBox(..) | RtKey::FarAuthored(_) | RtKey::StreetFar(_) | RtKey::StructureFar(_) | RtKey::Grove(_))
+            {
+                st.moves.prove_shared(key, &entry.geoms, indices, capacity);
+            }
+        }
+    }
+
     /// Register or replace a streamed near street tile (`LOD_STREET_NEAR`) by its LOD group.
     pub fn sync_near_streets(&self, group: u32, geoms: Vec<RtGeom>, min: Vec3, max: Vec3) {
         self.add(RtKey::Street(group), geoms, min, max);

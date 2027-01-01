@@ -187,6 +187,9 @@ pub(super) struct Moves {
     held: BTreeMap<RtKey, Held>,
     // A missing or arena-wide vertex range is not proof of static ownership.
     indexed_sources: std::collections::HashSet<RtKey>,
+    // The initial CPU index stream can also prove large shared-buffer
+    // draws. Keep only the occupied vertex-page intervals for that owner.
+    shared: HashMap<RtKey, Vec<(u32, u32)>>,
     frame: Counts,
     total: Counts,
 }
@@ -204,14 +207,59 @@ impl Moves {
             self.indexed_sources.insert(key);
         }
         for (first, end) in ranges(geoms) {
-            for page in first / PAGE..=(end - 1) / PAGE {
-                let keys = self.pages.entry(page).or_default();
-                if keys.last() != Some(&key) {
-                    keys.push(key);
-                }
-            }
-            self.forget(first, end);
+            self.track(key, first, end);
         }
+    }
+
+    fn track(&mut self, key: RtKey, first: u32, end: u32) {
+        for page in first / PAGE..=(end - 1) / PAGE {
+            let keys = self.pages.entry(page).or_default();
+            if keys.last() != Some(&key) {
+                keys.push(key);
+            }
+        }
+        self.forget(first, end);
+    }
+
+    /// A large vertex_count may include a shared arena's unused prefix.
+    /// Prove every wide draw from the same immutable indices used to make
+    /// its BLAS, before any pose edits. Never promote just part of a key.
+    pub(super) fn prove_shared(&mut self, key: RtKey, geoms: &[RtGeom], indices: &[u32], capacity: u64) {
+        if self.indexed_sources.contains(&key) || self.held.contains_key(&key) {
+            return;
+        }
+        let mut spans = BTreeMap::new();
+        for g in geoms {
+            let Some(end) = g.base_vertex.checked_add(g.vertex_count) else { return };
+            if g.vertex_count == 0 || u64::from(end) > capacity || g.index_count < 3 || g.index_count % 3 != 0 {
+                return;
+            }
+            let Some(stop) = g.first_index.checked_add(g.index_count) else { return };
+            let Some(draw) = indices.get(g.first_index as usize..stop as usize) else { return };
+            if g.vertex_count <= LONGEST {
+                if draw.iter().any(|&i| i >= g.vertex_count) { return; }
+                continue;
+            }
+            let mut highest = 0;
+            for &i in draw {
+                if i >= g.vertex_count { return; }
+                let v = g.base_vertex + i;
+                highest = highest.max(v + 1);
+                let span = spans.entry(v / PAGE).or_insert((v, v + 1));
+                span.0 = span.0.min(v);
+                span.1 = span.1.max(v + 1);
+            }
+            // A source with no exact end may be the ordinary open-ended
+            // "rest of arena" fallback. Its unrelated bytes prove nothing.
+            if highest != end { return; }
+        }
+        if spans.is_empty() { return; }
+        let ranges: Vec<_> = spans.into_values().collect();
+        for &(first, end) in &ranges {
+            self.track(key, first, end);
+        }
+        self.shared.insert(key, ranges);
+        self.indexed_sources.insert(key);
     }
 
     /// A card may trust this registration only after all position writes
@@ -234,7 +282,8 @@ impl Moves {
     pub fn removed(&mut self, key: RtKey, geoms: &[RtGeom]) {
         self.indexed_sources.remove(&key);
         self.held.remove(&key);
-        for (first, end) in ranges(geoms) {
+        let shared = self.shared.remove(&key);
+        for (first, end) in ranges(geoms).chain(shared.into_iter().flatten()) {
             for page in first / PAGE..=(end - 1) / PAGE {
                 if let Some(keys) = self.pages.get_mut(&page) {
                     keys.retain(|k| *k != key);
@@ -273,7 +322,10 @@ impl Moves {
         let mut near: Vec<RtKey> = (first / PAGE..=(end - 1) / PAGE).filter_map(|p| self.pages.get(&p)).flatten().copied().collect();
         near.sort_unstable();
         near.dedup();
-        let reads = |key: RtKey, a: u32, b: u32| geoms(key).is_some_and(|g| ranges(g).any(|(x, y)| x < b && a < y));
+        let shared = &self.shared;
+        let reads = |key: RtKey, a: u32, b: u32| geoms(key).is_some_and(|g| {
+            ranges(g).chain(shared.get(&key).into_iter().flatten().copied()).any(|(x, y)| x < b && a < y)
+        });
         near.retain(|&k| reads(k, first, end));
         if near.is_empty() {
             return Vec::new();
@@ -393,10 +445,56 @@ impl Moves {
             "on": on(),
             "marked_now": self.held.values().filter(|h| h.pending).count(),
             "ever_moved": self.held.len(),
+            "verified_shared_sources": self.shared.len(),
             "last_update": of(self.frame),
             "since_start": of(self.total),
         })
     }
+}
+
+#[test]
+fn lumen_surface_cache_wide_draws_track_only_proven_pages_and_revoke_on_replacement() {
+    let key = RtKey::Cell(1, 2);
+    let wide = RtGeom {
+        base_vertex: 20, vertex_count: LONGEST + 3, first_index: 2,
+        index_count: 3, material: 0, kind: 0,
+    };
+    let geoms = [wide, RtGeom { first_index: 5, ..wide }];
+    let indices = [u32::MAX, u32::MAX, LONGEST, LONGEST + 1, LONGEST + 2, 1, 2, LONGEST + 2];
+    let end = u64::from(wide.base_vertex + wide.vertex_count);
+    let mut m = Moves::default();
+    let bounds = |m: &Moves| m.card_bounds(key, Vec3::ZERO, Vec3::ONE);
+    m.added(key, &geoms);
+    for (ix, cap) in [(&indices[..7], end), (&indices[..], end - 1)] {
+        m.prove_shared(key, &geoms, ix, cap);
+        assert!(bounds(&m).is_err() && m.pages.is_empty());
+    }
+    for invalid in [0, wide.vertex_count, u32::MAX] {
+        let mut ix = indices;
+        ix[7] = invalid;
+        m.prove_shared(key, &geoms, &ix, end);
+        assert!(bounds(&m).is_err() && m.pages.is_empty(), "no partial proof");
+    }
+    m.prove_shared(key, &geoms, &indices, end);
+    assert_eq!(bounds(&m), Ok((Vec3::ZERO, Vec3::ONE)));
+    assert_eq!(m.pages.len(), 2);
+    let write = |m: &mut Moves, first, x| {
+        m.write(first, &[Vertex { pos: [x, 0., 0.], normal: 0, color: 0 }], |_| Some(&geoms))
+    };
+    assert!(write(&mut m, PAGE * 2, -4.).is_empty());
+    assert!(write(&mut m, 23, -4.).is_empty());
+    assert_eq!(write(&mut m, 21, -4.).len(), 1);
+    assert_eq!(bounds(&m), Err("pending static refit"));
+    m.built(key);
+    assert_eq!(bounds(&m).unwrap().0.x, -4.);
+    assert_eq!(write(&mut m, LONGEST + 22, 5.).len(), 1);
+    assert!(bounds(&m).is_err());
+    m.built(key);
+    assert_eq!(bounds(&m).unwrap().1.x, 5.);
+    m.removed(key, &geoms);
+    assert!(m.pages.is_empty() && m.shared.is_empty());
+    m.added(key, &geoms);
+    assert!(bounds(&m).is_err(), "identical addresses are a new registration");
 }
 
 #[test]
