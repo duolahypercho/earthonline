@@ -101,7 +101,7 @@ struct Block {
 
 pub(super) struct Source {
     pub(super) check: CookCheck,
-    registration: Option<Box<Primitive>>,
+    registration: Option<Box<imports::Binding>>,
     model_first: Option<u32>,
     vertex_count: u32,
     kind: ObjectKind,
@@ -577,14 +577,17 @@ impl Drop for Permit {
     }
 }
 
+#[path = "replay/imports.rs"]
+mod imports;
+
 pub(crate) struct ModelPages {
     parents: Vec<PartPages>,
+    exact: Vec<imports::Binding>,
 }
 
 struct PartPages {
-    registration: Primitive,
+    binding: imports::Binding,
     part: usize,
-    signature: [u8; 32],
     mesh: Arc<Cooked>,
     _permit: Permit,
 }
@@ -648,7 +651,7 @@ impl ModelPages {
                 parents.push(p);
             }
         }
-        (!parents.is_empty()).then_some(Self { parents })
+        (!parents.is_empty()).then_some(Self { parents, exact: Vec::new() })
     }
 }
 
@@ -677,9 +680,8 @@ impl PartPages {
             return None;
         }
         Some(Self {
-            registration,
+            binding: imports::Binding::new(registration, object, base, &upload.vertices, indices)?,
             part,
-            signature: model_signature(local.material, &upload.vertices, indices)?,
             mesh: Arc::new(mesh),
             _permit: permit,
         })
@@ -705,18 +707,20 @@ impl PendingModel {
             source.check = CookCheck::new("no_reduced_parent");
             source.model_first = Some(o.first_index);
             let id = base.checked_add(offset.try_into().ok()?)?;
-            if let Some(p) = pages.as_ref().and_then(|pages| pages.parents.iter().find(|p| p.part == offset)) {
-                if model_signature(o.material, vertices, i) == Some(p.signature) {
-                    parents.push(Candidate {
-                        object: id, kind: ObjectKind::Model,
-                        min: source.min, max: source.max, vertex_start: 0, vertex_count: 0,
-                        materials: vec![o.material; p.mesh.clusters.len()],
-                        mesh: p.mesh.clone(),
-                    });
-                    let mut registration = p.registration.clone();
-                    registration.scene_id = id;
-                    source.registration = Some(Box::new(registration));
-                    source.check = CookCheck::new("cooked_paged");
+            if let Some((binding, mesh)) = pages.as_ref().and_then(|p| p.binding(offset)) {
+                if binding.matches(o, base_i, vertices, i) {
+                    let mut current = binding.clone();
+                    current.primitive.scene_id = id;
+                    source.registration = Some(Box::new(current));
+                    if let Some(mesh) = mesh {
+                        parents.push(Candidate {
+                            object: id, kind: ObjectKind::Model,
+                            min: source.min, max: source.max, vertex_start: 0, vertex_count: 0,
+                            materials: vec![o.material; mesh.clusters.len()],
+                            mesh: mesh.clone(),
+                        });
+                        source.check = CookCheck::new("cooked_paged");
+                    }
                 } else {
                     source.check = CookCheck::new("changed_upload");
                 }
@@ -929,12 +933,17 @@ impl Catalog {
             }
             reason => reason,
         });
-        let asset = source.registration.as_ref().map(|p| {
+        let asset = source.registration.as_ref().map(|binding| {
+            let p = &binding.primitive;
             serde_json::json!({
                 "source": p.key.source.as_ref(), "object": format!("{:016x}", p.key.object),
                 "part": p.key.part, "scene_id": p.scene_id,
                 "revision": p.revision.iter().map(|b| format!("{b:02x}")).collect::<String>(),
                 "original_material": p.original_material, "resolved_material": p.resolved_material,
+                "upload_sha256": binding.signature.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                "first_index": source.model_first, "index_count": source.draw_count(),
+                "material_matches": c.materials.len() == c.mesh.clusters.len() && !c.materials.is_empty()
+                    && c.materials.iter().all(|&m| m == p.resolved_material),
             })
         });
         Some(serde_json::json!({
@@ -954,7 +963,7 @@ impl Catalog {
     pub(super) fn registered_asset(&self, object: u32, owner: u32) -> Option<&Primitive> {
         self.resident.get(&object).filter(|r| r.owner == owner)
             .and_then(|r| r.source.as_ref()).and_then(|s| s.registration.as_deref())
-            .filter(|p| p.scene_id == object)
+            .map(|b| &b.primitive).filter(|p| p.scene_id == object)
     }
 
     fn queue_model(&mut self, base: u32, pending: PendingModel) {

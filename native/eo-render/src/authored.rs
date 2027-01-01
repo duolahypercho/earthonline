@@ -1304,15 +1304,9 @@ impl Streamer {
                             let mut up = model_upload(&set, i, &model, base, &materials)?;
                             up.source = src;
                             if let Some(budget) = &page_budget {
-                                up.camera_pages = crate::cluster_draw::kit::ModelPages::cook(
-                                    &up, base.index + building.slot.index_offset, &set.materials, budget,
-                                    |part| {
-                                        let original = model.parts.get(part)?.material;
-                                        model_primitive(
-                                            &building.asset.url, &building.record_key, &building.asset.sha256,
-                                            part, original, *building.material_map.get(original as usize)?,
-                                        )
-                                    },
+                                up.camera_pages = crate::cluster_draw::kit::ModelPages::from_model(
+                                    &up, base.index + building.slot.index_offset, &set.materials,
+                                    budget, building, &model,
                                 );
                             }
                             Ok(up)
