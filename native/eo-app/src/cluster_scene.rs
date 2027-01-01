@@ -114,7 +114,7 @@ pub(crate) fn static_candidates(
 
 // Reject unknown motion before charging a parent slot. Only exact cutouts
 // owned by a registered hinge have a conservative replacement for rest bounds.
-fn camera_candidates(
+pub(crate) fn camera_candidates(
     s: &scene::Scene,
     eye: [f32; 2],
     city_limit: Option<usize>,
@@ -310,6 +310,9 @@ pub(crate) fn prepare(
                 hinged = animated::hinges(interior);
             }
         }
+        if city_limit.is_some() {
+            hinged.hinges.extend(world.imported_plants.iter().map(|p| p.hinge()));
+        }
         camera_candidates(
             s, eye, city_limit,
             nanite_lod.then_some(world.authored.materials.gpu.as_slice()),
@@ -354,6 +357,9 @@ pub(crate) fn prepare(
             // A changed layout must not advertise an approximate or stale pose.
             ids.retain(|id| !hinged.owns(*id));
             mesh = cook(&ids)?;
+        }
+        for p in world.imported_plants.iter() {
+            p.record_selection(|id| hinged.owns(id) && mesh.object_ids.contains(&id));
         }
         if !hinged.hinges.is_empty() && crate::last_switch("cluster-view") == Some(true) {
             let owners = mesh.object_ids.iter().filter(|&&id| hinged.owns(id)).count();

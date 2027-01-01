@@ -2336,6 +2336,7 @@ impl ShopLightRegistration {
 }
 
 pub struct ModelRuntime {
+    pub(crate) plant_motion: crate::park_aaa_assets::motion::Motion,
     /// every Blender building's model state (both modes), and
     /// whether the view gates them (else all load at start, as before).
     pub model_state: Vec<ModelState>,
@@ -2659,6 +2660,7 @@ impl ModelRuntime {
         let model_gated = gated && streamer.is_some();
         let items = world.house_items.clone().filter(|_| kit.is_some()).zip(bases.items).map(|(i, base)| crate::house_items::ItemStream::new(i, base));
         Self {
+            plant_motion: crate::park_aaa_assets::motion::Motion::new(world.imported_plants.clone()),
             items,
             fit_light_generation: 0,
             open_lamps_for: (vec![], 0),
@@ -2739,6 +2741,9 @@ impl ModelRuntime {
         view: Option<&eo_render::camera::Camera>,
     ) -> Result<PumpFrame> {
         let t = Instant::now();
+        if view.is_some() {
+            self.plant_motion.update(cam, renderer, &ctx.queue);
+        }
         if let (Some(draw), Some(view)) = (&renderer.cluster_draw, view) {
             draw.discover_city(&world.scene.objects, world.landmarks.as_deref(), view);
         }
@@ -3632,7 +3637,7 @@ fn merge_non_empty_ranges(mut raw: Vec<std::ops::Range<usize>>) -> Vec<std::ops:
 /// The scene's vertices that are rewritten while the game runs: the lifts' cars and doors,
 /// the Ferry Building's hands, the station's gate leaves and beacons and the market's doors.
 fn moving_vertex_ranges(world: &crate::World) -> Vec<std::ops::Range<u32>> {
-    let mut out = Vec::new();
+    let mut out: Vec<_> = world.imported_plants.iter().map(|p| p.range()).collect();
     if let Some(lm) = &world.landmarks {
         let spans = lm.lift_parts.iter().map(|(_, first, count)| (*first, *count)).chain(lm.ferry_clock_hands);
         out.extend(spans.map(|(first, count)| first..first + count));

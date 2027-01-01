@@ -370,7 +370,12 @@ pub(crate) fn rotate_span_y(span: &DynamicVertSpan, pivot: Vec3, angle_rad: f32)
     if angle_rad.abs() < 1e-5 {
         return span.rest.clone();
     }
-    let rot = Quat::from_rotation_y(angle_rad);
+    rotate_span(span, pivot, Quat::from_rotation_y(angle_rad))
+}
+
+/// Rigid upload from the immutable bind pose. UV0 and surface tags survive
+/// rotation of either a hinged part or a rooted cutout.
+pub(crate) fn rotate_span(span: &DynamicVertSpan, pivot: Vec3, rot: Quat) -> Vec<Vertex> {
     span.rest
         .iter()
         .map(|rest| {

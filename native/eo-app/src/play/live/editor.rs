@@ -124,6 +124,8 @@ pub(super) struct Catalog {
     pub duration: [f64; 4],
     /// The plants and planters the props library holds, by asset; empty until it is loaded.
     pub plants: BTreeMap<String, PlantModel>,
+    /// Registered scene placements, distinct from spawnable prop models.
+    pub imported: std::sync::Arc<[crate::park_aaa_assets::motion::Plant]>,
     /// Whether this run draws planted areas (`--planted-areas`).
     pub planted_areas: bool,
     /// By vehicle asset: what each of its roles is finished in as detected; empty for a
@@ -166,12 +168,15 @@ impl Catalog {
 
     /// A page of up to 128 asset names with `prefix`, and each plant's and planter's sizes.
     pub fn page(&self, prefix: &str, offset: usize) -> Value {
-        let mut keys: Vec<&String> = self.models.keys().chain(self.plants.keys()).filter(|k| k.starts_with(prefix)).collect();
+        let mut keys: Vec<&String> = self.models.keys().chain(self.plants.keys())
+            .chain(self.imported.iter().map(|p| &p.asset))
+            .filter(|k| k.starts_with(prefix)).collect();
         keys.sort_unstable();
+        keys.dedup();
         let start = offset.min(keys.len());
         let end = (start + 128).min(keys.len());
         let mm = |v: f32| (f64::from(v) * 1000.).round() / 1000.;
-        let details: serde_json::Map<String, Value> = keys[start..end]
+        let mut details: serde_json::Map<String, Value> = keys[start..end]
             .iter()
             .filter_map(|k| self.plants.get(*k))
             .map(|p| {
@@ -200,6 +205,20 @@ impl Catalog {
                 (p.asset.clone(), d)
             })
             .collect();
+        for key in &keys[start..end] {
+            let plants = self.imported.iter().filter(|p| &p.asset == *key).map(|p| json!({
+                "scope": format!("object/{}", p.object),
+                "position_m": p.root.to_array(), "scene_rows": [p.rows.start, p.rows.end],
+                "motion": p.status(), "vertex_uploads": p.writes(),
+                "startup_exact_cutout_rows": p.selected(),
+            })).collect::<Vec<_>>();
+            if !plants.is_empty() {
+                details.insert((*key).clone(), json!({
+                    "placements": plants, "spawnable": false, "scope": format!("asset/{key}"),
+                    "setting": plant_settings::PLACED_MOVES, "default": false,
+                }));
+            }
+        }
         let mut page = json!({"assets":&keys[start..end],"total":keys.len(),"next":(end<keys.len()).then_some(end)});
         if !details.is_empty() {
             page["details"] = Value::Object(details);

@@ -25,6 +25,8 @@
 //! their procedural stand-ins intact while committed `public/assets/park-heroes/`
 //! heroes continue to load and render cleanly.
 
+pub(crate) mod motion;
+
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -53,14 +55,22 @@ struct LoadedAsset {
     mesh: ParkAssetMesh,
     materials: Vec<u32>,
     double_sided: Vec<bool>,
+    plant: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct AppendStats {
+    plants: Vec<motion::Candidate>,
     pub instances: usize,
     pub triangles: usize,
     pub hero_slots: usize,
     pub cc0_slots: usize,
+}
+
+impl AppendStats {
+    pub(crate) fn plants(self, scene: &mut Scene, materials: &MaterialTable) -> std::sync::Arc<[motion::Plant]> {
+        motion::register(scene, materials, self.plants)
+    }
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -155,6 +165,7 @@ impl<'a> MaterialCooker<'a> {
             mesh,
             materials,
             double_sided,
+            plant: None,
         }
     }
 
@@ -400,7 +411,15 @@ fn load_cc0_nodes(
     for (&node, variant) in nodes.iter().zip(variants) {
         match variant {
             Ok(mesh) if !mesh.positions.is_empty() => {
-                out.push(cooker.cook_mesh(&format!("cc0/{slot}/{node}"), mesh, thin_sheet));
+                // These separately rooted botanical nodes have no planter
+                // geometry. Never give a mixed or incomplete import a writer.
+                let leaves = mesh.missing_uv_primitives == 0 && mesh.parts.iter().all(|p| {
+                    mesh.materials.get(p.material as usize)
+                        .is_some_and(|m| m.alpha_mode == AlphaMode::Mask && m.albedo.is_some())
+                });
+                let mut cooked = cooker.cook_mesh(&format!("cc0/{slot}/{node}"), mesh, thin_sheet);
+                cooked.plant = leaves.then(|| format!("{}{slot}/{node}", motion::PREFIX));
+                out.push(cooked);
             }
             Ok(_) => {}
             Err(e) => {
@@ -727,6 +746,7 @@ impl ParkAaaAssets {
             triangles: 0,
             hero_slots: self.hero_slots,
             cc0_slots: self.cc0_slots,
+            plants: Vec::new(),
         };
 
         // 1. Conservatory of Flowers interior hero & CC0 botanical placements
@@ -792,6 +812,7 @@ impl ParkAaaAssets {
             triangles: 0,
             hero_slots: self.hero_slots,
             cc0_slots: self.cc0_slots,
+            plants: Vec::new(),
         };
         if anchors.is_empty() {
             return stats;
@@ -1145,6 +1166,7 @@ fn append_instance(
     let ty = pos[1] as f32;
     let tz = pos[2] as f32;
 
+    let first_object = scene.objects.len();
     let base_vertex = scene.vertices.len();
     let n_verts = mesh.positions.len();
 
@@ -1244,6 +1266,12 @@ fn append_instance(
         }
         scene.objects.push(obj);
         stats.triangles += index_count as usize / 3;
+    }
+    if let Some(asset) = &asset.plant {
+        stats.plants.push(motion::Candidate {
+            asset: asset.clone(), root: Vec3::new(tx, ty, tz),
+            rows: first_object..scene.objects.len(), vertices: base_vertex..scene.vertices.len(),
+        });
     }
     stats.instances += 1;
 }
@@ -1430,7 +1458,7 @@ mod tests {
                 pos: [x, 2., 128.], yaw: 0., scale: [1.; 3], variant: 0,
             });
         }
-        assets.append(&mut scene, &table, Some(&anchors), &[], None);
+        let placements = assets.append(&mut scene, &table, Some(&anchors), &[], None);
         let mut registered = LandmarkStatic::default();
         registered.register_rigid_prefix(0..scene.objects.len());
         let select = |s: &Scene, enabled, limit, placements, moving: &[std::ops::Range<u32>]| {
@@ -1499,6 +1527,30 @@ mod tests {
             }
             eprintln!("registered fern object {id} material {} layer {} triangles {}",
                 o.material, material.layer, source.len() / 3);
+        }
+        // The installed importer must retain the same masked geometry
+        // when the editor may enable motion after the initial cook.
+        let plants = placements.plants(&mut scene, &table);
+        assert!(!plants.is_empty(), "no editable masked leaf spans");
+        let writes = plants.iter().map(|p| p.range()).collect::<Vec<_>>();
+        let mut live = geometry::submission::animated::Cutouts::default();
+        live.hinges.extend(plants.iter().map(|p| p.hinge()));
+        let selected = eo_render::look::with_shader_features(features, || {
+            crate::cluster_scene::camera_candidates(&scene, [128.; 2], limit,
+                Some(&table.gpu), Some(&registered), &writes, &mut live)
+        });
+        assert_eq!(selected.len(), ids.len());
+        assert!(ids.iter().all(|id| selected.contains(id) && live.owns(*id)));
+        let mut posed = cook(&scene, &ids);
+        assert!(live.install(&mut posed));
+        for p in plants.iter() {
+            let hinge = p.hinge();
+            for row in p.rows.clone() {
+                let leaves = posed.clusters.iter().filter(|leaf| leaf.object_id == row as u32);
+                let (min, max) = hinge.root_bounds().unwrap();
+                assert!(leaves.clone().count() > 1);
+                assert!(leaves.into_iter().all(|leaf| leaf.min == min && leaf.max == max));
+            }
         }
         let first = scene.objects[ids[0] as usize];
         let v = scene.indices[first.first_index as usize].checked_add_signed(first.base_vertex).unwrap();

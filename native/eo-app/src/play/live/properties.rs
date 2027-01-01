@@ -205,7 +205,12 @@ fn move_to(current: &mut String, entries: &[String], delta: i32) -> Result<()> {
 
 impl Properties {
     pub(super) fn selection(&self) -> (String, String, String, usize) {
-        (self.kind.clone(), self.record.clone(), self.name.clone(), self.component)
+        (
+            self.kind.clone(),
+            self.record.clone(),
+            self.name.clone(),
+            self.component,
+        )
     }
 
     fn allowed(&self, d: &Value) -> bool {
@@ -221,6 +226,12 @@ impl Properties {
                 .is_ok_and(|scope| eo_data::optics::check_scope(&scope, name).is_ok());
         }
         let base = self.record.split('@').next().unwrap_or_default();
+        if base
+            .split_once('/')
+            .is_some_and(|(_, id)| id.starts_with(crate::park_aaa_assets::motion::PREFIX))
+        {
+            return name == eo_render::veg_family::catalog::plant_settings::PLACED_MOVES;
+        }
         if let Some(id) = base.strip_prefix("material/") {
             return name.starts_with("surface/shared.") && self.surfaces.contains(id);
         }
@@ -344,6 +355,10 @@ impl Properties {
             })
             .collect();
         records.extend(self.plants.keys().cloned());
+        for p in scene.catalog.imported.iter() {
+            records.insert(format!("asset/{}", p.asset));
+            records.insert(format!("object/{}", p.object));
+        }
         records.extend([
             format!("city/{}", crate::scoped_settings::CITY),
             "object/car/player".into(),
@@ -793,5 +808,62 @@ fn engine_dock_inherited_vehicle_city_preserves_explicit_place() -> Result<()> {
         settings::read(&s, "car/wear.dirt", "object/car/player", None)?["value"],
         1.75
     );
+    Ok(())
+}
+
+#[test]
+fn nanite_cutout_plant_exposes_only_wind_and_resolves_the_displayed_scope() -> Result<()> {
+    use eo_render::veg_family::catalog::plant_settings::PLACED_MOVES;
+    let (_, _, plants) = crate::park_aaa_assets::motion::test_plant();
+    let mut scene = Scene::new("imported".into());
+    scene.catalog.imported = plants.clone();
+    let p = &plants[0];
+    let page = scene.catalog.page("plant/imported/", 0);
+    let object = format!("object/{}", p.object);
+    let asset = format!("asset/{}", p.asset);
+    let details = &page["details"][p.asset.as_str()];
+    assert_eq!(details["spawnable"], false);
+    assert_eq!(details["placements"][0]["scope"], object);
+    let mut s = LiveRecords::default();
+    s.add_settings()?;
+    s.set_drawn("plant/placed");
+    let mut panel = Properties {
+        kind: "object".into(),
+        record: object.clone(),
+        name: PLACED_MOVES.into(),
+        scopes: BTreeMap::from([("object".into(), vec![object.clone()])]),
+        descriptors: settings::list(&s),
+        updated: Some(Instant::now()),
+        revision: Some(scene.settings_revision),
+        ..Default::default()
+    };
+    assert_eq!(panel.names(), [PLACED_MOVES]);
+    scene
+        .values
+        .insert("at.world".into(), json!({(PLACED_MOVES):true}));
+    s.set_layer(settings::layer(&scene.values, &Patch::new())?)?;
+    panel.inspect(&scene, &s);
+    assert_eq!(panel.current["value"], false);
+    assert_eq!(panel.current["from"], "sheltered");
+    scene
+        .values
+        .insert(format!("at.{asset}"), json!({(PLACED_MOVES):true}));
+    s.set_layer(settings::layer(&scene.values, &Patch::new())?)?;
+    panel.inspect(&scene, &s);
+    assert_eq!(panel.current["value"], true);
+    assert_eq!(panel.current["from"], asset);
+    let (key, patch) = panel.edit_under(&scene, &s, "Value", 1)?.unwrap();
+    assert_eq!(key, format!("at.{object}"));
+    scene.values.insert(key, patch);
+    s.set_layer(settings::layer(&scene.values, &Patch::new())?)?;
+    assert_eq!(p.moves(&s), Some((false, object.clone())));
+    panel.inspect(&scene, &s);
+    let (key, patch) = panel.edit_under(&scene, &s, "Inherit", 1)?.unwrap();
+    assert_eq!(patch[PLACED_MOVES], Value::Null);
+    scene.values.remove(&key);
+    s.set_layer(settings::layer(&scene.values, &Patch::new())?)?;
+    assert_eq!(p.moves(&s), Some((true, asset)));
+    scene.catalog.imported = Default::default();
+    assert!(panel.read(&scene, &s).is_err());
     Ok(())
 }

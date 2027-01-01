@@ -667,7 +667,8 @@ impl Session {
                     "recording":recording,"restart_blocked":restart_blocked,
                     "assets":self.scene.catalog.models.len() + self.scene.catalog.plants.len(),
                     // (plants and planters listed; 0 while the props load, and with --no-props)
-                    "plants":self.scene.catalog.plants.len(),"devlogs":eo_render::devlog::enabled()})
+                    "plants":self.scene.catalog.plants.len(),"imported_plant_placements":self.scene.catalog.imported.len(),
+                    "devlogs":eo_render::devlog::enabled()})
             }
             Command::Assets {
                 actor,
@@ -1290,6 +1291,10 @@ impl Session {
         self.frame = frame;
         if !self.pending.is_empty() || self.drawer.page(&self.scene).is_some() {
             self.stats = perf.live_sample();
+        }
+        let imported = &city_sources.0.plant_motion.plants;
+        if !std::sync::Arc::ptr_eq(&self.scene.catalog.imported, imported) {
+            self.scene.catalog.imported = imported.clone();
         }
         self.scene.presented(frame);
         if let Some(i) = self.drawer.page(&self.scene) {

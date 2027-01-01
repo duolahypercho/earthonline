@@ -2,6 +2,8 @@
 //! values set there: one thing, an asset or a material, a place, or the world. Whoever draws a
 //! thing reads its settings through the same store; nothing here knows what they are for.
 use super::*;
+use crate::park_aaa_assets::motion;
+use eo_render::veg_family::catalog::plant_settings::PLACED_MOVES;
 use crate::scoped_settings::{self, CITY, in_city, is_climate, store};
 use eo_assets::material_live::{self, LiveRecords, Store};
 use eo_assets::material_record::{Apply, Param, Reach, Value as Held};
@@ -39,6 +41,17 @@ fn has(patch: &Patch) -> bool {
 /// An asset the catalogue has the like of (`vehicle/...`) must be in it. Other kinds, such as a
 /// plant's species, are their owner's.
 fn known(catalog: &editor::Catalog, scope: &str) -> Result<()> {
+    if let Some((kind, id)) = Scope::parse(scope)?.of
+        && id.starts_with(motion::PREFIX)
+    {
+        let used = catalog.imported.iter().any(|p| match kind {
+            Reach::Asset => p.asset == id,
+            Reach::Object => p.object == id,
+            _ => false,
+        });
+        ensure!(used, "{scope}: unavailable placement, list plant/imported/ in earth_assets");
+        return Ok(());
+    }
     if let Some((Reach::Asset, id)) = Scope::parse(scope)?.of
         && let Some((kind, _)) = id.split_once('/')
         && catalog.models.keys().any(|k| k.strip_prefix(kind).is_some_and(|k| k.starts_with('/')))
@@ -70,6 +83,13 @@ pub(super) fn check(values: &Patch, patch: &Patch, catalog: &editor::Catalog) ->
     let s = store()?;
     for (scope, edits) in next.at.iter().filter(|(scope, _)| patch.contains_key(&format!("{KEY}{scope}"))) {
         known(catalog, scope)?;
+        let target = Scope::parse(scope)?;
+        if target.of.is_some_and(|(_, id)| id.starts_with(motion::PREFIX)) {
+            ensure!(edits.values.keys().all(|k| k == PLACED_MOVES),
+                "{scope}: imported plants support only {PLACED_MOVES}");
+            ensure!(!matches!(target.place, Some((Reach::Building, _))),
+                "{scope}: no building record on an imported plant");
+        }
         if let Some((Reach::Climate, class)) = Scope::parse(scope)?.place {
             ensure!(is_climate(class), "{scope}: no such climate: give a Koeppen-Geiger class, such as climate/Csb");
         }
@@ -160,7 +180,7 @@ pub(super) fn page_under(s: &LiveRecords, prefix: &str, offset: usize, scene: Op
 /// The dock and live API share the selected plant's resolved world position.
 /// Retain the unknown-target note when there is no registered scene object.
 pub(super) fn read(s: &LiveRecords, name: &str, text: &str, scene: Option<&Scene>) -> Result<Value> {
-    use eo_render::veg_family::catalog::plant_settings::{PLACED_MOVES, PLACED_SCALE};
+    use eo_render::veg_family::catalog::plant_settings::PLACED_SCALE;
 
     let scope = Scope::parse(text)?;
     if eo_data::optics::relevant(name) {
@@ -190,6 +210,18 @@ pub(super) fn read(s: &LiveRecords, name: &str, text: &str, scene: Option<&Scene
     {
         let city = in_city(s);
         (here.city, here.climate) = (city.city, city.climate);
+    }
+    if let Some((kind, id)) = scope.of && id.starts_with(motion::PREFIX) {
+        ensure!(name == PLACED_MOVES, "{text}: imported plants support only {PLACED_MOVES}");
+        let value = if kind == Reach::Object {
+            let p = scene.and_then(|scene| scene.catalog.imported.iter().find(|p| p.object == id))
+                .context("Imported plant unavailable. Select another record.")?;
+            p.moves(s)
+        } else {
+            motion::opt_in(s, here)
+        };
+        let (on, from) = value.unwrap_or_else(|| (false, "sheltered".to_owned()));
+        return Ok(json!({"setting": name, "at": text, "value": on, "from": from, "blended": false}));
     }
     let mut wind = None;
     if let (Some(scene), Some(id), PLACED_SCALE | PLACED_MOVES) = (scene, here.object, name) {
@@ -240,6 +272,13 @@ pub(super) fn features() -> Value {
         "scopes": ["object/<id>", "asset/<id>", "material/<id>", "building/<id>", "block/<lat>,<lon>, any point in it", "area/<name>", "city/<id>", "climate/<id>", "world", "asset/<id>@<place> or material/<id>@<place>: its use in that place only"],
         "order": "first match wins: object; asset or material in a place, the smallest place first; asset; material; places, the smallest first; world; the table",
         "assets": "an asset's id is its earth_assets key, e.g. at.asset/vehicle/sedan {\"car/body.color\":\"#205087\",\"car/body.finish\":\"metallic\"}",
+        "imported_plants": {
+            "list": "earth_assets with prefix plant/imported/ lists installed placement and asset scopes, draw rows and motion status",
+            "setting": PLACED_MOVES,
+            "requires": "An installed masked plant and enabled prop wind",
+            "default": false,
+            "scope": "Only explicit object or asset edits override shelter, including asset edits within a place"
+        },
         "surface_optics": {
             "enabled": eo_render::surface_optics::enabled(),
             "disable_at_launch": "--no-surface-optics",
