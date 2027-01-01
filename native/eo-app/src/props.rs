@@ -3107,6 +3107,7 @@ impl PropsRuntime {
         // Publish current rigid poses before taking either the camera/shadow
         // bounds or the ray roster. Each part keeps its original instance slot.
         self.follow_breakaway(ctx, renderer, uploads, loose);
+        gpu.set_loose_parts(self.loose.0.iter().flat_map(|d| d.parts.iter().map(move |p| (d.id, d.at + p.slot))));
         // No resident tile (e.g. high over the city): no props pass runs at all.
         // the high-water marks are the end of the highest resident range
         // (the allocator's `peak` is a count, which a fragmented arena can exceed).

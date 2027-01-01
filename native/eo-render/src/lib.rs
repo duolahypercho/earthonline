@@ -4265,6 +4265,7 @@ impl Renderer {
     /// what building the props renderer off this thread needs.
     pub fn props_init(&self, ctx: &GpuContext) -> props::PropsInit {
         props::PropsInit {
+            cluster_views: self.look.cluster_views,
             first_prop_id: self.object_count,
             grove_sources: self.grove_sources.clone(),
             rt_receivers: self.rt_receivers,

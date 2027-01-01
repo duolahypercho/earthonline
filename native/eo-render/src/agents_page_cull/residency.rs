@@ -1,4 +1,4 @@
-//! Exact opaque skin indices. The ordinary source prefix stays available to
+//! Exact opaque skin and rigid indices. The ordinary source prefix stays available to
 //! unsupported poses, missing pages, hero morphs and traced geometry. Paged
 //! draws address the same weighted vertices with the same signed base. The
 //! pose changes independently of this immutable per-library page catalogue.
@@ -11,21 +11,21 @@ use serde_json::{Value, json};
 // Existing camera counters, then the eight pairs of virtual sun counters.
 // Each mesh appends a (reverse begin, end, hits, misses) row for each view
 // class. The rest is the published section and page table. See pa_geometry.
-pub(super) const COUNTERS: usize = 32;
+pub(crate) const COUNTERS: usize = 32;
 const ROW: usize = 8;
 const VIEW: usize = 4;
 
 struct Section {
     // A section belongs to one mesh of one immutable library. A live rig
     // and its baked source may alias indices, never pages or pose ownership.
-    rig: [u32; 3],
+    rig: Option<[u32; 3]>,
     first: u32,
     count: u32,
     base: i32,
     page: usize,
 }
 
-pub(super) struct Pool {
+pub(crate) struct Pool {
     sections: Vec<Option<Section>>,
     pages: Vec<Box<[u32]>>,
     stream: Streaming,
@@ -49,15 +49,9 @@ impl Pool {
         limit: u64,
         slots: impl FnOnce(usize, &Streaming) -> usize,
     ) -> Option<Self> {
-        let prefix = u32::try_from(skins.indices.len()).ok()?;
-        let capacity = (limit / 4)
-            .min(u64::from(u32::MAX))
-            .checked_sub(u64::from(prefix))? as usize
-            / PAGE_INDICES;
-        if capacity == 0 || headers.len() != skins.meshes.len() * 3 {
+        if headers.len() != skins.meshes.len().checked_mul(3)? {
             return None;
         }
-        let mut pages = Vec::new();
         let sections: Vec<_> = skins
             .meshes
             .iter()
@@ -76,16 +70,62 @@ impl Pool {
                 {
                     return None;
                 }
-                let words = skins
-                    .indices
-                    .get(first as usize..first.checked_add(count)? as usize)?;
+                Some((first, count, mesh.base_vertex, Some(mesh.pad)))
+            })
+            .collect();
+        Self::build(skins.indices, skins.indices.len(), sections, limit, slots)
+    }
+
+    /// An immutable prop library can already have a streamed grove tail.
+    /// Reserve the entire preceding arena without copying that tail.
+    pub(crate) fn rigid(
+        indices: &[u32],
+        prefix: usize,
+        ranges: &[Option<(u32, u32, i32)>],
+        limit: u64,
+        slots: impl FnOnce(usize, &Streaming) -> usize,
+    ) -> Option<Self> {
+        let sections = ranges
+            .iter()
+            .map(|r| r.map(|(a, n, b)| (a, n, b, None)))
+            .collect();
+        Self::build(indices, prefix, sections, limit, slots)
+    }
+
+    fn build(
+        indices: &[u32],
+        prefix: usize,
+        ranges: Vec<Option<(u32, u32, i32, Option<[u32; 3]>)>>,
+        limit: u64,
+        slots: impl FnOnce(usize, &Streaming) -> usize,
+    ) -> Option<Self> {
+        if prefix < indices.len() {
+            return None;
+        }
+        let prefix = u32::try_from(prefix).ok()?;
+        let capacity = (limit / 4)
+            .min(u64::from(u32::MAX))
+            .checked_sub(u64::from(prefix))? as usize
+            / PAGE_INDICES;
+        if capacity == 0 {
+            return None;
+        }
+        let mut pages = Vec::new();
+        let sections: Vec<_> = ranges
+            .into_iter()
+            .map(|range| {
+                let (first, count, base, rig) = range?;
+                if count == 0 || count % 3 != 0 {
+                    return None;
+                }
+                let words = indices.get(first as usize..first.checked_add(count)? as usize)?;
                 let page = pages.len();
                 pages.extend(words.chunks(PAGE_INDICES).map(Box::<[u32]>::from));
                 Some(Section {
-                    rig: mesh.pad,
+                    rig,
                     first,
                     count,
-                    base: mesh.base_vertex,
+                    base,
                     page,
                 })
             })
@@ -117,11 +157,11 @@ impl Pool {
         })
     }
 
-    pub(super) fn index_bytes(&self) -> u64 {
+    pub(crate) fn index_bytes(&self) -> u64 {
         (self.prefix as u64 + (self.published.len() * PAGE_INDICES) as u64) * 4
     }
 
-    pub(super) fn request_words(&self) -> usize {
+    pub(crate) fn request_words(&self) -> usize {
         self.sections.len() * ROW
     }
 
@@ -150,7 +190,7 @@ impl Pool {
         addresses
     }
 
-    pub(super) fn initial_words(&self) -> Vec<u32> {
+    pub(crate) fn initial_words(&self) -> Vec<u32> {
         let mut words = vec![0; self.table_offset()];
         words.extend(self.mapping());
         words
@@ -169,7 +209,7 @@ impl Pool {
                 let Some(section) = s else {
                     continue;
                 };
-                if section.rig[2] != live {
+                if section.rig.map_or(0, |r| r[2]) != live {
                     continue;
                 }
                 let Some(begin) = section.count.checked_sub(row[channel]) else {
@@ -240,7 +280,7 @@ impl Pool {
         true
     }
 
-    pub(super) fn update(
+    pub(crate) fn update(
         &mut self,
         queue: &wgpu::Queue,
         indices: &wgpu::Buffer,
@@ -264,7 +304,7 @@ impl Pool {
         }
     }
 
-    pub(super) fn status(&self) -> Value {
+    pub(crate) fn status(&self) -> Value {
         json!({
             "pages":self.pages.len(), "capacity":self.published.len(),
             "resident":self.published.iter().filter(|&&p|p != MISSING).count(),
@@ -274,7 +314,7 @@ impl Pool {
         })
     }
 
-    pub(super) fn sample(&self, words: &[u32]) -> Value {
+    pub(crate) fn sample(&self, words: &[u32]) -> Value {
         let views = |channel: usize| {
             let mut resident = 0;
             let mut misses = 0;
@@ -293,11 +333,11 @@ impl Pool {
                 let hits = row[channel + 2];
                 resident += hits;
                 misses += row[channel + 3];
-                if s.rig[2] == 1 {
+                if s.rig.is_some_and(|r| r[2] == 1) {
                     live_resident += hits;
                     live_misses += row[channel + 3];
                 }
-                if hits != 0 && (witness.is_none() || s.rig[2] == 1) {
+                if hits != 0 && (witness.is_none() || s.rig.is_some_and(|r| r[2] == 1)) {
                     witness = Some(json!({"mesh":mesh, "rig":s.rig,
                         "first_index":s.first, "index_count":s.count, "base_vertex":s.base}));
                 }

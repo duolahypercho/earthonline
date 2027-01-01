@@ -21,6 +21,7 @@ pub(super) fn snapshot(
         "evicting": p.pump_bound(),
         "errors": p.errors.len(),
         "breakaway": p.breakaway_coverage(),
+        "breakaway_pages": renderer.props.get().map(|gpu| gpu.loose_page_status()),
         "tiles_planned_total": p.stats.tiles_planned,
         "bytes_queued_total": p.stats.bytes_queued,
     });

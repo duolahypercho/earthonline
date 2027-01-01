@@ -11,7 +11,7 @@
 //! same swept bounds without requiring the page list or allocating it.
 
 #[path = "agents_page_cull/residency.rs"]
-mod residency;
+pub(crate) mod residency;
 
 use std::sync::Mutex;
 use crate::cluster_geometry::nanite_pages::streaming::Streaming;
@@ -488,6 +488,13 @@ impl super::AgentsGpu {
 /// the pages' after them.
 pub(crate) fn visible_words(words: u64, per_page: bool) -> u64 {
     if per_page { words * (1 + PAGES) } else { words }
+}
+
+/// Exact page resolution is independent of pose or vertex format. Both
+/// consumers supply the same header pairs and per-view request layout.
+pub(crate) fn index_page_source() -> &'static str {
+    let (_, shared) = source().split_once("// BEGIN INDEX PAGES").expect("index page lookup");
+    shared.split_once("// END INDEX PAGES").expect("index page lookup").0
 }
 
 pub(crate) fn source() -> &'static str {

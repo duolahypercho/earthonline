@@ -39,6 +39,8 @@
 use crate::camera::{Camera, frustum_planes};
 use crate::look::LookGpu;
 use crate::props_lib::PropLibrary;
+
+mod loose_pages;
 use crate::rigid_vegetation::grove;
 use crate::{DEPTH_FORMAT, DRAW_ARGS_BYTES, GpuContext, IDS_FORMAT};
 use anyhow::{Result, anyhow};
@@ -2372,6 +2374,7 @@ pub fn signal_light_wgsl() -> String {
 /// What building a `PropsGpu` needs from the renderer (clones: wgpu handles are shared).
 #[derive(Clone)]
 pub struct PropsInit {
+    pub(crate) cluster_views: bool,
     /// First unused identity after all city object slots, including streamed arenas.
     pub first_prop_id: u32,
     pub(crate) grove_sources: Option<grove::Sources>,
@@ -2606,6 +2609,8 @@ fn prop_phase_restores_the_last_fraction_of_an_hour_without_selecting_weather_ti
 }
 
 pub struct PropsGpu {
+    piece_pages: Option<loose_pages::Pages>,
+    piece_fallback: &'static str,
     enabled: AtomicBool,
     active: AtomicBool,
     cam_in_range: AtomicBool,
@@ -3253,19 +3258,43 @@ impl PropsGpu {
         let ibytes = bytemuck::cast_slice(index_words);
         let vusage = U::VERTEX | U::STORAGE | blas_input;
         let iusage = U::INDEX | U::STORAGE | blas_input | dynamic;
+        // The two immutable libraries can share an index arena. Preserve the
+        // source and streamed plant addresses, including the entire grove tail.
+        let mut piece_fallback = if regional { "regional prop library" }
+            else if !pi.cluster_views { "cluster views inactive" }
+            else if !loose_props() { "breakaway props disabled" }
+            else if d.limits().max_storage_buffers_per_shader_stage < 8 { "insufficient storage bindings" }
+            else { "" };
+        let catalogue = piece_fallback.is_empty().then(|| loose_pages::Catalogue::new(
+            packed.as_ref().map_or(&lib.models, |p| &p.models),
+            packed.as_ref().map_or(&lib.meshes, |p| &p.meshes),
+            &lib.vertices, index_words, d.limits().max_storage_buffer_binding_size as usize / 8,
+        )).flatten();
+        let index_arena = |tail: usize| {
+            let pool = catalogue.as_ref().and_then(|c| c.pool(d, index_words, tail));
+            let bytes = pool.as_ref().map_or(tail, |p| p.index_bytes() as usize - ibytes.len());
+            if pool.is_some()
+                && let Some(buffer) = grove::Arena::buffer(d, "prop-indices", ibytes, bytes, iusage) {
+                return Some((buffer, pool));
+            }
+            if tail == 0 { return Some((init("prop-indices", ibytes, iusage), None)); }
+            grove::Arena::buffer(d, "prop-indices", ibytes, tail, iusage).map(|b| (b, None))
+        };
         let grove_buffers = pi.grove_sources.as_ref().filter(|_| packed.is_some()).and_then(|sources| {
             let arena = grove::Arena::prepare(sources, lib, index_words.len(), big_ok, &d.limits())?;
             let (vtail, itail) = arena.tails();
             let v = grove::Arena::buffer(d, "prop-vertices", vbytes, vtail, vusage)?;
-            let i = grove::Arena::buffer(d, "prop-indices", ibytes, itail, iusage)?;
-            Some((v, i, Some(arena)))
+            Some((v, index_arena(itail)?, Some(arena)))
         });
-        let (vbuf, ibuf, grove_arena) = grove_buffers.unwrap_or_else(|| {
+        let (vbuf, (ibuf, piece_pool), grove_arena) = grove_buffers.unwrap_or_else(|| {
             if pi.grove_sources.is_some() {
                 eprintln!("startup: grove arena admission failed, retaining original near draws");
             }
-            (init("prop-vertices", vbytes, vusage), init("prop-indices", ibytes, iusage), None)
+            (init("prop-vertices", vbytes, vusage), index_arena(0).expect("ordinary prop indices"), None)
         });
+        if piece_pool.is_none() && piece_fallback.is_empty() {
+            piece_fallback = if catalogue.is_none() { "no eligible opaque rigid ranges" } else { "index page budget unavailable" };
+        }
         let rt_lib = rt_on.then(|| lib.build_rt_library());
         let mut wind = (rt_on && crate::look::shader_features().rt_wind_leaf_shadows)
             .then(crate::rt_scene::wind::Catalog::default);
@@ -3421,6 +3450,12 @@ impl PropsGpu {
             pr_facts.opaque_flags |= m.flags;
         }
         let prop_types = pr_types_src_from(pr_facts);
+        let piece_pages = catalogue.zip(piece_pool).map(|(catalogue, pool)| {
+            loose_pages::Pages::new(d, catalogue, pool, &prop_types, loose_pages::Inputs {
+                instances: &instances, models: &models, records: &records, visible: &visible,
+                commands: &cmds, stats: &stats, cascades: &pi.shadow_views, params: [&params_s, &params_c],
+            })
+        });
 
         let (hero_views, hero_layers, b_hero) = hero_bc7_arrays(d, q, lib);
         let posed_trace = if rt_on && brick_raster.is_some() && crate::rt_match::posed_fig()
@@ -3987,6 +4022,8 @@ impl PropsGpu {
             indirect_count,
             vbuf,
             ibuf,
+            piece_pages,
+            piece_fallback,
             foliage,
             foliage_failure,
             grove,
@@ -4353,6 +4390,18 @@ impl PropsGpu {
         *self.timing.lock().unwrap() = ts;
     }
 
+    /// Body identity and original prop slot, including each carried part.
+    pub fn set_loose_parts(&self, parts: impl Iterator<Item = (u32, u32)>) {
+        if let Some(pages) = &self.piece_pages { pages.set_parts(parts); }
+    }
+
+    pub fn loose_page_status(&self) -> serde_json::Value {
+        match &self.piece_pages {
+            Some(pages) => pages.status(),
+            None => serde_json::json!({"fallback": self.piece_fallback, "sample": null}),
+        }
+    }
+
     pub fn stats_buffer(&self) -> &wgpu::Buffer {
         &self.stats
     }
@@ -4559,6 +4608,7 @@ impl PropsGpu {
         let cascade_bits = if shadow_in { (look.encoded_shadow_mask() & 0b111) << 1 } else { 0 };
         let cam_bits = if occlusion || !cam_in { 0 } else { 0b110001 };
         let run_s = cascade_bits | cam_bits;
+        if let Some(pages) = &self.piece_pages { pages.upload(queue, &self.ibuf); }
         self.kinds.update(queue, &self.models);
         let s = PrParams { mode: [run_s, run_s, feat, plant_h0], ..base };
         let c = PrParams { mode: [0b110001, 0b110001, feat, plant_h0], ..base };
@@ -4659,6 +4709,7 @@ impl PropsGpu {
         if let Some(c) = self.counted.get() {
             c.set_active(any_on);
         }
+        if let Some(pages) = &self.piece_pages { pages.begin(enc, any_on); }
         let ts = self.timing.lock().unwrap().clone();
         if !any_on {
             self.discard_brick_selection(enc);
@@ -4702,6 +4753,7 @@ impl PropsGpu {
                 pass.set_pipeline(p);
                 pass.dispatch_workgroups(if k == 1 { self.offsets_groups } else { groups }, 1, 1);
             }
+            if let Some(pages) = &self.piece_pages { pages.encode(&mut pass, false); }
             // the wires, when the camera is culled here (occlusion off).
             if wires_on && !cam_late {
                 pass.set_pipeline(&self.wire_cull_s);
@@ -4918,6 +4970,7 @@ impl PropsGpu {
                 pass.set_pipeline(p);
                 pass.dispatch_workgroups(if k == 1 { self.offsets_groups } else { groups }, 1, 1);
             }
+            if let Some(pages) = &self.piece_pages { pages.encode(pass, true); }
         }
         // the wire segments against the same pyramid.
         if self.wires_active.load(Ordering::Relaxed) {

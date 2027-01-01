@@ -45,6 +45,7 @@ struct PaView {
 // and immutable-for-this-frame page table. Both views share the binding.
 @group(0) @binding(7) var<storage, read_write> pa_counts: array<atomic<u32>>;
 
+// BEGIN INDEX PAGES
 // Each indirect command still issues exactly once. A missing word anywhere
 // in its section run keeps the entire original span. A base vertex or pose
 // mismatch cannot generate a request for unrelated geometry.
@@ -85,6 +86,7 @@ fn pa_geometry(mesh: u32, meshes: u32, headers: u32, first: u32, count: u32, bas
     return address + begin % stride;
 }
 
+// END INDEX PAGES
 // Whether a ball meets the page. `row_x` and `row_y` are the page matrix's first
 // two rows.
 fn pa_meets(center: vec3<f32>, radius: f32, row_x: vec4<f32>, row_y: vec4<f32>) -> bool {
