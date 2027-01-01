@@ -122,6 +122,19 @@ fn features(v: &Value) -> Vec<PhotoRow> {
                 .note("Checks the current emitter before accepting a previous light sample"),
         );
     }
+    for (label, info, note) in [
+        ("Fog volume", &v["lumen_haze"], "Shared integration for thin surfaces"),
+        ("Glass history", &passes["glass_history"], "Target installed · overlapping layers reject history"),
+        ("Reflection filter", &passes["lumen_denoiser"], "Reflection filter submitted"),
+    ] {
+        if info.is_object() {
+            let mut row = state(label, &info["active"], &info["fallback_reason"]);
+            if info["active"] == true {
+                row = row.note(note);
+            }
+            out.push(row);
+        }
+    }
     let hair = &passes["lumen_hair"];
     if hair.is_object() {
         let mut row = state("Groom GI", &hair["active"], &hair["fallback_reason"]);
