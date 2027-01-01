@@ -55,6 +55,27 @@ fn features(v: &Value) -> Vec<PhotoRow> {
             &local["fallback_reason"],
         ),
     ];
+    if let Some(mode) = local["history_validation"].as_str() {
+        out.push(
+            PhotoRow::new("DI history", mode.replace('_', " "), None)
+                .note("Checks the current emitter before accepting a previous light sample"),
+        );
+    }
+    let software = &passes["software_vehicles"];
+    if software.is_object() {
+        let mut row = state(
+            "Vehicle sky blockers",
+            &software["active"],
+            &software["fallback"],
+        );
+        if software["active"] == true {
+            row = row.note(&format!(
+                "{} vehicle models · {} frames · opaque bounds only",
+                software["registered_models"], software["frames"]
+            ));
+        }
+        out.push(row);
+    }
     let atlas = &passes["local_shadow_receivers"];
     if atlas.is_object() {
         let mut row = state("Lamp shadows", &atlas["active"], &atlas["fallback_reason"]);
@@ -106,7 +127,10 @@ fn features(v: &Value) -> Vec<PhotoRow> {
     }
     for k in [
         "opaque",
+        "props",
         "moving",
+        "vehicles",
+        "people",
         "translucent",
         "fog",
         "hair",
@@ -233,7 +257,8 @@ impl Diagnostics {
 fn engine_dock_distinguishes_lamp_atlas_fallback_from_active_direct_lighting() {
     let rows = features(&json!({"gpu_passes":{
         "local_shadow_receivers":{"active":false, "fallback_reason":"atlas_disabled"},
-        "restir_receivers":{"active":true}
+        "restir_receivers":{"active":true,"history_validation":"raw_slot_payload"},
+        "software_vehicles":{"active":false,"fallback":"hardware_queries_enabled"}
     }}));
     assert!(rows.iter().any(|r| r.label == "Lamp shadows"
         && r.value == "Off"
@@ -241,6 +266,14 @@ fn engine_dock_distinguishes_lamp_atlas_fallback_from_active_direct_lighting() {
     assert!(
         rows.iter()
             .any(|r| r.label == "MegaLights DI" && r.value == "Active")
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.label == "DI history" && r.value == "raw slot payload")
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.note.as_deref() == Some("hardware queries enabled"))
     );
 }
 
