@@ -227,6 +227,7 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
         let cold = &stats["depth_samples"];
         assert!(cold["candidates"].as_u64().unwrap() > 0, "{stats}");
         assert_eq!(cold["mapped"], 0, "{stats}");
+        assert_eq!(cold["misses"], cold["candidates"]);
         let first = &stats["totals"];
         assert_eq!(first["allocations"], stats["mapped"]);
         assert_eq!(first["depth_samples"]["misses"], cold["candidates"]);
@@ -250,7 +251,12 @@ fn virtual_shadow_maps_light_receivers_reuse_expire_and_roll_back() {
         assert_eq!(stats["totals"]["depth_samples"]["misses"].as_u64().unwrap(),
             cold["candidates"].as_u64().unwrap() + samples["candidates"].as_u64().unwrap() - hits);
         let before_edit = stats["totals"]["held"].as_u64().unwrap();
+        assert_eq!(samples["misses"].as_u64().unwrap() + hits, samples["candidates"].as_u64().unwrap());
         r.note_vis_write();
+        let stale = r.virtual_shadow_stats();
+        assert_eq!(stale["active"], false, "{stale}");
+        assert_eq!(stale["fallback_reason"], "source_changed");
+        assert!(stale["c0_table"].is_null() && stale["caster_feedback"].is_null() && stale["depth_samples"].is_null());
         assert!(draw(&r) == warm);
         let stats = r.virtual_shadow_stats();
         assert_eq!(stats["static_redraws"], stats["mapped"]);

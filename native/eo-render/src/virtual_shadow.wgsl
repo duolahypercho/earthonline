@@ -49,11 +49,13 @@ fn request_pages(@builtin(global_invocation_id) tid: vec3u) {
     let guard = 8. / f32(textureDimensions(page_depth).x);
     let candidate = receiver.key_dir.w > 0. && vd >= 0. && vd <= receiver.cascade_split.x
         && (clip_on || dist < 18.) && all(abs(clip.xy) <= vec2f(1. - guard)) && clip.z > 0. && clip.z < 1.;
+    // Never displace a reachable page with a receiver that the sun pass
+    // must hand to a cascade (or that has no directional light).
+    if (!candidate) { return; }
     let tile_px = receiver.lx[59].x;
     let interior = tile_px - 8.;
     var sample_mask = 0u;
     if (clip_on) {
-        if (!candidate) { return; }
         // the level one pixel asks for, and the next in the blend band (look_light.wgsl `lk_clip_shadow`)
         let t = max(log2(max(dist * receiver.ao_params.y * interior / 1.5, 1e-6)), 0.);
         if (t >= 5.999) { return; }
@@ -67,13 +69,15 @@ fn request_pages(@builtin(global_invocation_id) tid: vec3u) {
         let far = level == 1u;
         if ((far && dist < 7.) || (!far && dist >= 9.)) { continue; }
         let span = select(receiver.lx[59].z, receiver.lx[59].w, far);
+        // lk_virtual_page rejects a texel no finer than C0 before the
+        // address lookup. Requesting it would steal one of eight slots.
+        if (span / interior >= receiver.cascade_bias[0].z) { continue; }
         let origin = select(receiver.lx[62].xy, receiver.lx[62].zw, far);
         let grid = xy / span;
         let cell = floor(grid) - origin;
         if (any(cell < vec2f(0.)) || any(cell >= vec2f(8.))) { continue; }
         let i = level * 64u + u32(cell.x) + 8u * u32(cell.y);
         atomicAdd(&requests.votes[i], 1u);
-        if (!candidate || span / interior >= receiver.cascade_bias[0].z) { continue; }
         let word = u32(receiver.lx[63u + i / 16u][i / 4u % 4u]);
         let address = (word >> ((i % 4u) * 4u)) & 15u;
         if (address == 0u) { continue; }
@@ -92,7 +96,7 @@ fn request_pages(@builtin(global_invocation_id) tid: vec3u) {
         }
     }
     // Count a screen sample once, including the two-level blend band.
-    if (candidate) { atomicAdd(&requests.samples[sample_mask], 1u); }
+    atomicAdd(&requests.samples[sample_mask], 1u);
 }
 
 // A scissored far-plane draw clears only one tile, leaving other pages intact.

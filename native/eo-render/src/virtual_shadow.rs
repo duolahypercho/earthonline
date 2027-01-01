@@ -115,6 +115,7 @@ impl Receipt {
             "stride": 8,
             "candidates": self.samples.iter().sum::<u32>(),
             "mapped": count(3),
+            "misses": self.samples.iter().sum::<u32>() - count(3),
             "fine": count(1),
             "coarse": count(2),
             "static_depth": count(4),
@@ -253,6 +254,7 @@ impl State {
             crate::cache_log::note("sun_pages", cause, held);
         }
         self.invalidate();
+        self.stats["fallback_reason"] = cause.into();
     }
 
     fn begin_frame(&mut self, current: Option<Frame>) -> u64 {
@@ -509,6 +511,8 @@ impl Maps {
         let mut state = self.state.lock().unwrap();
         // A Look upload clears LX_VSM even if the camera is unchanged.
         state.pages.encoded = None;
+        state.pages.pending = None;
+        state.pages.stats = serde_json::Value::Null;
         state.pages.current = Some(Frame {
             vp,
             axes: [x, y].map(|a| a.map(|v| v as f32)),
@@ -533,18 +537,27 @@ impl Renderer {
         };
         let state = maps.state.lock().unwrap();
         let pages = &state.pages;
-        let mut stats = pages.stats.clone();
+        let epoch = maps.epoch.load(Ordering::Relaxed);
+        let stale = pages.encoded.as_ref().is_some_and(|t| t.source_epoch != epoch);
+        let mut stats = if stale {
+            serde_json::json!({"active":false,"fallback_reason":"source_changed"})
+        } else if pages.stats.is_null() {
+            serde_json::json!({"active":false,"fallback_reason":"awaiting_receiver_pass"})
+        } else {
+            pages.stats.clone()
+        };
+        let reported = !stale && !pages.stats.is_null();
         stats["totals"] = pages.totals.report(pages.cache.held());
-        stats["c0_table"] = pages.table_status(maps.owner, maps.epoch.load(Ordering::Relaxed))
+        stats["c0_table"] = pages.table_status(maps.owner, epoch)
             .unwrap_or(serde_json::Value::Null);
         // These are the bins for one completed submission, never the
         // current page table. Kept static pages do not submit new commands.
-        stats["caster_feedback"] = pages.last.map(|r| serde_json::json!({
+        stats["caster_feedback"] = pages.hints().filter(|_| reported).map(|r| serde_json::json!({
             "owner":maps.owner, "serial":r.ticket.frame, "redraw_commands":r.commands,
             "terrain_candidates":r.terrain, "terrain_accepted":r.terrain & !pages.overflow,
             "cascade_fallback":pages.overflow,
         })).unwrap_or(serde_json::Value::Null);
-        stats["overflow_receipt"] = pages.overflow_receipt(maps.owner)
+        stats["overflow_receipt"] = pages.overflow_receipt(maps.owner).filter(|_| reported)
             .unwrap_or(serde_json::Value::Null);
         drop(state);
         stats["agent_atlas_mask"] = (stats["active"] == true
@@ -744,7 +757,8 @@ impl Renderer {
             "cull_workgroups":cull_groups,"draw_limit_per_page":commands,
             "receivers":plan.receivers + excluded.votes,"covered":plan.covered,"feedback_age":hints.map(|r|serial-r.ticket.frame),
             "depth_samples":hints.as_ref().map(Receipt::depth_samples),
-            "last_overflow_pages":st.overflow.count_ones(),"prepare_us":start.elapsed().as_micros() as u64});
+            "last_overflow_pages":hints.map_or(0, |_| st.overflow.count_ones()),
+            "prepare_us":start.elapsed().as_micros() as u64});
         drop(state);
         enc.clear_buffer(&maps.bins, 0, None);
         if plan.pages.is_empty() {
@@ -891,7 +905,9 @@ impl Renderer {
             return idle(enc);
         };
         let tex = depth.texture();
-        if tex.sample_count() != 1 || !tex.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) {
+        if tex.sample_count() != 1 || !tex.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
+            || size.0 == 0 || size.1 == 0 || size.0 > tex.width() || size.1 > tex.height()
+        {
             st.drop_for("no depth");
             return idle(enc);
         }
@@ -1477,6 +1493,128 @@ mod tests {
         state.begin_frame(Some(moved));
         state.receive(fresh, &votes(9, 0));
         assert_eq!(state.hints().unwrap().ticket.frame, fresh.frame);
+    }
+
+    #[derive(Clone, Copy)]
+    struct DepthProbe {
+        strength: f32,
+        split: f32,
+        clip_x: f32,
+        texel: f32,
+    }
+
+    // Dispatch the production feedback shader with one opaque depth sample.
+    // Its unprojected position is eight metres in front of the camera,
+    // in the fine/coarse blend band and in cell 36 of each level.
+    fn receiver_feedback(probes: &[DepthProbe]) -> Vec<Vec<u32>> {
+        use wgpu::util::DeviceExt;
+        let options = crate::GpuOptions::default();
+        let ctx = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options)
+            .expect("a GPU adapter is required");
+        let d = &ctx.device;
+        let src = source();
+        let module = naga::front::wgsl::parse_str(&src).unwrap();
+        let (fields, bytes) = module.types.iter().find_map(|(_, ty)| {
+            if ty.name.as_deref() == Some("Look")
+                && let naga::TypeInner::Struct { members, span } = &ty.inner
+            { Some((members, *span)) } else { None }
+        }).unwrap();
+        let at = |name: &str| fields.iter().find(|m| m.name.as_deref() == Some(name)).unwrap().offset as usize / 16;
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("receiver vote check"), source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None, layout: None, module: &shader, entry_point: Some("request_pages"),
+            compilation_options: Default::default(), cache: None,
+        });
+        let mut enc = d.create_command_encoder(&Default::default());
+        let mut depth = |side| {
+            let tex = d.create_texture(&wgpu::TextureDescriptor {
+                label: None, size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&Default::default());
+            drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &view, depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.5), store: wgpu::StoreOp::Store,
+                    }), stencil_ops: None,
+                }),
+                ..Default::default()
+            }));
+            view
+        };
+        let camera = depth(8);
+        let atlas = depth(128);
+        let out = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: REQUEST_BYTES, mapped_at_creation: false,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        });
+        let read = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: REQUEST_BYTES * probes.len() as u64, mapped_at_creation: false,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        });
+        for (i, p) in probes.iter().enumerate() {
+            let mut rows = vec![[0f32; 4]; bytes as usize / 16];
+            rows[at("key_dir")][3] = p.strength;
+            rows[at("cam_fwd")][0] = 1.;
+            rows[at("inv_view_proj") + 3] = [8., 0., 0., 1.];
+            rows[at("cascade_vp") + 3] = [p.clip_x, 0., 0.5, 1.];
+            rows[at("cascade_split")][0] = p.split;
+            rows[at("cascade_bias")][2] = p.texel;
+            let lx = &mut rows[at("lx")..];
+            lx[59] = [32., 0., 6., 12.];
+            lx[60] = [0., 1., 0., 8.];
+            lx[61] = [0., 0., 1., 8.];
+            lx[62] = [-4.; 4];
+            lx[65][1] = 1.;
+            lx[69][1] = 2.;
+            let uniform = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None, contents: bytemuck::cast_slice(&rows), usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None, layout: &pipeline.get_bind_group_layout(0), entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&camera) },
+                    wgpu::BindGroupEntry { binding: 2, resource: out.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&atlas) },
+                ],
+            });
+            enc.clear_buffer(&out, 0, None);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &bg, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&out, 0, &read, i as u64 * REQUEST_BYTES, REQUEST_BYTES);
+        }
+        ctx.queue.submit([enc.finish()]);
+        crate::read_mapped(&ctx, &read).unwrap().chunks_exact(REQUEST_BYTES as usize)
+            .map(bytemuck::pod_collect_to_vec).collect()
+    }
+
+    #[test]
+    #[ignore = "requires a local GPU and real directional feedback shader"]
+    fn vsm_receiver_votes_exclude_unsampleable_pages_gpu() {
+        let base = DepthProbe { strength: 1., split: 9., clip_x: 0., texel: 0.51 };
+        let results = receiver_feedback(&[
+            base, DepthProbe { texel: 0.5, ..base }, DepthProbe { texel: 0.25, ..base },
+            DepthProbe { strength: 0., ..base }, DepthProbe { split: 7., ..base },
+            DepthProbe { clip_x: 0.96, ..base },
+        ]);
+        for (i, words) in results.iter().enumerate() {
+            assert_eq!(words[36], u32::from(i < 2));
+            assert_eq!(words[100], u32::from(i == 0));
+            assert_eq!(words[..ALL_CELLS].iter().sum::<u32>(), [2, 1, 0, 0, 0, 0][i]);
+            let samples = &words[ALL_CELLS..ALL_CELLS + SAMPLE_BINS];
+            assert_eq!(samples.iter().sum::<u32>(), u32::from(i < 3));
+            if i < 3 { assert_eq!(samples[[15, 13, 0][i]], 1); }
+        }
+        eprintln!("receiver votes 2,1,0,0,0,0 across texel limits, no sun, C0 split and edge guard");
     }
 
     #[test]
