@@ -1,6 +1,8 @@
 """Exercise the actual game's editable scene, UI overlay and frame readback."""
 import base64
+import json
 import math
+import time
 import uuid
 
 from . import game, release
@@ -44,6 +46,59 @@ def check_events(trace, history):
                 or sorted(event.get("fields", [])) != sorted(edit["applied"])):
             raise ValueError("History does not identify the session, fields and applied frame")
     return [row for row in events.values() if row["actor"] in {e["actor"] for e in trace if "change" in e}]
+
+
+def check_panel(panel, page):
+    if page is None:
+        if panel is not None:
+            raise ValueError("An editor overlay still covers play")
+        return
+    if not panel or panel.get("title") != page or not panel.get("rows"):
+        raise ValueError(f"Presented editor rows missing on {page}")
+    rows = panel["rows"]
+    if page == "Errors" and not any("fov" in str(row).lower() for row in rows):
+        raise ValueError("No visible record of the rejected lens change")
+    if page == "History" and not any("Frame " in row["value"] and "→" in str(row.get("note")) for row in rows):
+        raise ValueError("History has no field change tied to a presentation")
+    if page in ("Tasks", "Activity") and (panel.get("warning") or not panel.get("task_seq")):
+        raise ValueError("Task service is unavailable or stale")
+
+
+def check_feed(live, report, status):
+    """Disconnect only this private viewport and preserve the real producer."""
+    from . import task_feed
+    dest = live / task_feed.FILE
+    source = dest.readlink()
+    if not source.is_absolute() or not source.is_file():
+        raise ValueError("No active task journal for this session")
+
+    def wait_for(stale=False, minimum=0):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            reply = status()
+            panel = reply.get("editor_panel") or {}
+            warning = panel.get("warning") or ""
+            if (panel.get("title") == "Tasks" and panel.get("task_seq", 0) >= max(1, minimum)
+                    and ("stale" in warning.lower() if stale else not warning)
+                    and any(row["label"] == "In progress" for row in panel["rows"])):
+                return dict(frame=reply["presented_frame"], seq=panel["task_seq"], warning=warning)
+            time.sleep(0.12)
+        raise ValueError(f"Task feed did not reach expected state (stale={stale})")
+
+    initial = wait_for()
+    # publish() replaces the link atomically, never touching the source.
+    old = json.loads(source.read_text())
+    old["time"] = time.time() - 30
+    task_feed.publish(live, old)
+    try:
+        disconnected = wait_for(True, initial["seq"])
+    finally:
+        link = live / ".editor-resume"
+        link.symlink_to(source)
+        link.replace(dest)
+    minimum = max((v["seq"] for v in json.loads(source.read_text())["tasks"]), default=0)
+    recovered = wait_for(False, max(minimum, disconnected["seq"]))
+    release.save_json(report / "editor-feed.json", [initial, disconnected, recovered])
 
 
 def inspect(live, report):
@@ -106,6 +161,9 @@ def inspect(live, report):
         presented(frame, rev)
         if frame["presented_frame"] <= state["presented_frame"]:
             raise ValueError("Editor frame predates status")
+        check_panel(frame.get("editor_panel"), page)
+        if page is not None:
+            release.save_json(report / (name + ".panel.json"), frame["editor_panel"])
         png = base64.b64decode(frame["image"]["data"], validate=True)
         (report / (name + ".png")).write_bytes(png)
         trace.append(dict(image=name, panel=page, revision=rev, frame=frame["presented_frame"],
@@ -216,6 +274,8 @@ def inspect(live, report):
     presented(status(), rev)
     for n, page in enumerate(("Properties", "Tasks", "Performance", "Errors"), 7):
         change({"panel": page})
+        if page == "Tasks":
+            check_feed(live, report, status)
         capture(f"{n:02}-{page.lower()}", page)
     change({"panel": "Lumen coverage"})
     capture("10a-coverage", "Lumen coverage")

@@ -1385,6 +1385,20 @@ impl Session {
             ) {
                 p.data["viewport"] = json!(viewport);
                 p.data["camera"] = camera();
+                // Private play checks must inspect the rows sent to the UI for
+                // this frame, not a reconstruction from the requested page.
+                if offscreen && self.enabled && self.test_seconds.is_some()
+                    && std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1")
+                {
+                    p.data["editor_panel"] = displayed_panel.filter(|panel| panel.title.is_some())
+                        .map_or(Value::Null, |panel| {
+                            let rows = panel.rows.iter().take(96).map(|r| {
+                                json!({"label": r.label, "value": r.value, "note": r.note})
+                            }).collect::<Vec<_>>();
+                            json!({"title": panel.title, "selected": panel.selected, "rows": rows,
+                                "warning": self.work.warning(), "task_seq": self.work.latest_seq()})
+                        });
+                }
                 p.data["performance"] = self.stats.clone();
             }
             if let Command::Status { actor, .. } = &p.request.command

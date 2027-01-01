@@ -8,6 +8,53 @@ from earth_perf import editor_proof, proof
 
 
 class EditorProofTests(unittest.TestCase):
+    def test_rows_must_match_the_presented_page_and_report_refusals(self):
+        check = editor_proof.check_panel
+        panel = dict(title="Errors", rows=[dict(value="refused", note="invalid fov")])
+        check(panel, "Errors")
+        for invalid in [None, dict(panel, title="Tasks"), dict(panel, rows=[]),
+                        dict(panel, rows=[dict(value="No errors")])]:
+            with self.assertRaises(ValueError):
+                check(invalid, "Errors")
+        with self.assertRaises(ValueError):
+            check(panel, None)
+        with self.assertRaises(ValueError):
+            check(dict(panel, title="Tasks", task_seq=7, warning="stale"), "Tasks")
+
+    def test_private_reconnect_preserves_the_live_producer_and_observes_new_work(self):
+        from tempfile import TemporaryDirectory
+        from earth_perf import task_feed
+        import json
+        import time
+
+        with TemporaryDirectory() as temp:
+            base = Path(temp)
+            live = base / "private"
+            live.mkdir()
+            source = base / task_feed.FILE
+            target = live / task_feed.FILE
+            target.symlink_to(source)
+            task_feed.publish(base, dict(time=time.time(), tasks=[dict(seq=1)]))
+            frame = 0
+
+            def status():
+                nonlocal frame
+                frame += 1
+                snap = json.loads(target.read_text())
+                stale = time.time() - snap["time"] > 15
+                if stale:
+                    self.assertFalse(target.is_symlink())
+                    self.assertLess(time.time() - json.loads(source.read_text())["time"], 15)
+                    task_feed.publish(base, dict(time=time.time(), tasks=[dict(seq=2)]))
+                return dict(presented_frame=frame, editor_panel=dict(
+                    title="Tasks", rows=[dict(label="In progress")], task_seq=snap["tasks"][0]["seq"],
+                    warning="Task feed stale" if stale else None))
+
+            editor_proof.check_feed(live, base, status)
+            self.assertTrue(target.is_symlink())
+            events = json.loads((base / "editor-feed.json").read_text())
+            self.assertEqual([e["seq"] for e in events], [1, 1, 2])
+
     def test_reject_stale_missing_or_invalid_presentation(self):
         row = dict(revision="play-4", presented_revision="play-4", presented_frame=42)
         self.assertEqual(editor_proof.presented(row, "play-4"), "play-4")

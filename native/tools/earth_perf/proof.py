@@ -293,8 +293,8 @@ def play_report(cmd, cwd, env, out, report):
                     if env.get("EO_EDITOR_CHECK") == "1":
                         from . import editor_proof
                         feed = Path(env["EO_EDITOR_TASK_FEED"])
-                        if feed.is_file():
-                            shutil.copyfile(feed, Path(env["EO_LIVE_DIR"]) / feed.name)
+                        # Follow atomic task publications, including reconnects.
+                        (Path(env["EO_LIVE_DIR"]) / feed.name).symlink_to(feed.absolute())
                         receipt = reader.submit(editor_proof.inspect, Path(env["EO_LIVE_DIR"]), report)
                     else:
                         receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
@@ -389,7 +389,12 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
             log = report / "result.log"
             with log.open("w") as out:
                 if task == "--play" and (editor_check or "--switch-report" in args):
-                    rc = play_report(cmd, root / "native", env, out, report)
+                    if editor_check:
+                        from . import task_feed, work
+                        with task_feed.active(home, work.repository(root)):
+                            rc = play_report(cmd, root / "native", env, out, report)
+                    else:
+                        rc = play_report(cmd, root / "native", env, out, report)
                 else:
                     rc = subprocess.call(cmd, env=env, cwd=root / "native", stdout=out, stderr=subprocess.STDOUT)
             verify()

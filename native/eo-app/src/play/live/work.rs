@@ -65,6 +65,11 @@ impl Work {
         }
     }
 
+    pub(super) fn latest_seq(&self) -> u64 {
+        self.snapshot["tasks"].as_array().into_iter().flatten()
+            .filter_map(|row| row["seq"].as_u64()).max().unwrap_or(0)
+    }
+
     pub(super) fn assignments(&self, actor: &str) -> String {
         let now = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
