@@ -67,17 +67,74 @@ fn trial(@builtin(global_invocation_id) id:vec3u) {
     head.to_owned() + &shader(false)
 }
 
-#[test]
-fn lumen_screen_trace_fixture_validates() {
-    let s = test_shader();
-    let code = wgpu::naga::front::wgsl::parse_str(&s)
-        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
+fn validate_shader(s: &str) {
+    let code =
+        wgpu::naga::front::wgsl::parse_str(s).unwrap_or_else(|e| panic!("{}", e.emit_to_string(s)));
     wgpu::naga::valid::Validator::new(
         wgpu::naga::valid::ValidationFlags::all(),
         wgpu::naga::valid::Capabilities::all(),
     )
     .validate(&code)
-    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&s)));
+    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(s)));
+}
+
+#[test]
+fn lumen_screen_trace_fixture_validates() {
+    validate_shader(&test_shader());
+}
+
+#[test]
+fn lumen_hzb_shader_validates() {
+    validate_shader(crate::wgsl!("closest.wgsl"));
+}
+
+#[test]
+fn lumen_hzb_gpu_keeps_full_depth_and_nearest_samples() {
+    use crate::rt_gi::lumen::speed::gpu::{draw_depth, read_texture};
+    let Some(ctx) = crate::rt_scene::test_context() else {
+        return;
+    };
+    let depths = Depths::new(&ctx.device);
+    let read =
+        |view: &TextureView| bytemuck::pod_collect_to_vec::<u8, f32>(&read_texture(&ctx, view));
+    for (w, h, active) in [
+        (1, 1, (1, 1)),
+        (7, 5, (7, 5)),
+        (7, 5, (5, 3)),
+        (1, 17, (1, 13)),
+    ] {
+        let plane =
+            crate::Targets::new(&ctx.device, w, h, wgpu::TextureFormat::Rgba8Unorm, 1).depth;
+        let capture = |data: &[f32]| {
+            draw_depth(&ctx, &plane, data);
+            let mut enc = ctx.device.create_command_encoder(&Default::default());
+            let frame = depths.encode(&mut enc, &plane, active, None, None, None);
+            ctx.queue.submit([enc.finish()]);
+            frame
+        };
+
+        // Scatter each source pixel into a CPU reference. Inactive pixels
+        // are closer than any surface so leakage into either output fails.
+        let ((a, b), _) = pyramid((w, h));
+        let mut expected = vec![0.0_f32; (a * b) as usize];
+        let mut history = vec![0.0; (w * h) as usize];
+        let mut input = vec![1.0; history.len()];
+        for y in 0..active.1 {
+            for x in 0..active.0 {
+                let i = (y * w + x) as usize;
+                let z = ((i * 17) % 31 + 1) as f32 / 32.0;
+                input[i] = z;
+                history[i] = z;
+                let tile = ((y / 2) * a + x / 2) as usize;
+                expected[tile] = expected[tile].max(z);
+            }
+        }
+        let current = capture(&input);
+        assert_eq!(read(&current.0[0]), expected, "nearest for {active:?}");
+        let next = capture(&vec![0.0; input.len()]);
+        assert_eq!(read(&next.0[1]), history, "history for {active:?}");
+        assert_eq!(read(&next.0[0]), vec![0.0; expected.len()]);
+    }
 }
 
 struct Trial<'a> {
@@ -257,6 +314,35 @@ impl<'a> Trial<'a> {
 }
 
 #[test]
+fn lumen_hzb_gpu_skips_unused_frames_and_invalidates_history() {
+    let Some(ctx) = crate::rt_scene::test_context() else {
+        return;
+    };
+    let t = Trial::new(&ctx);
+    let submit = |gi, reflections| {
+        t.depths
+            .for_receivers(gi, reflections)
+            .map(|_| t.run(0.25, (65, 33), false, false, false)[0][0])
+    };
+    let frames = || t.depths.frames.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(submit(false, false), None);
+    assert_eq!(frames(), 0);
+    assert_eq!(submit(true, false), Some(0.0));
+    assert_eq!(submit(true, true), Some(1.0));
+    assert_eq!(submit(false, true), Some(1.0));
+    assert_eq!(frames(), 3, "the two receivers share one hierarchy");
+    assert_eq!(submit(false, false), None);
+    assert_eq!(frames(), 3);
+    assert_eq!(
+        submit(false, true),
+        Some(0.0),
+        "gap must reject stale depth"
+    );
+    assert_eq!(submit(false, true), Some(1.0));
+    assert_eq!(frames(), 5);
+}
+
+#[test]
 fn lumen_hzb_gpu_depth_disocclusion_edge_and_history() {
     let Some(ctx) = crate::rt_scene::test_context() else {
         return;
@@ -361,7 +447,9 @@ fn lumen_hzb_gpu_prior_opaque_validity() {
         if let Some(source) = capture {
             t.depths.capture_opaque(&mut enc, source);
         }
-        let frame = t.depths.encode(&mut enc, &t.plane, active, None, None, None);
+        let frame = t
+            .depths
+            .encode(&mut enc, &t.plane, active, None, None, None);
         let prior = frame.prior_opaque();
         assert_eq!(prior.is_some(), valid);
         let sample = t.dispatch(enc, frame, prior.as_ref().unwrap_or(&dummy));

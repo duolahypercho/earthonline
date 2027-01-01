@@ -218,7 +218,7 @@ struct Targets {
     closest: TextureView,
     copies: [wgpu::BindGroup; 2],
     source: TextureView,
-    first: [wgpu::BindGroup; 2],
+    closest_base: TextureView,
     rest: Vec<wgpu::BindGroup>,
     parity: usize,
     ready: bool,
@@ -356,6 +356,17 @@ impl Depths {
         *ready = true;
     }
 
+    /// A gap breaks the pairing between depth, the previous camera and
+    /// opaque color. The first returning reader must start without history.
+    pub(crate) fn for_receivers(&self, gi: bool, reflections: bool) -> Option<&Self> {
+        if gi || reflections {
+            Some(self)
+        } else {
+            self.invalidate();
+            None
+        }
+    }
+
     pub(crate) fn invalidate(&self) {
         if let Some(t) = self.state.lock().unwrap().as_mut() {
             t.ready = false;
@@ -369,6 +380,7 @@ impl Depths {
         &self,
         source: &TextureView,
         saved: &[TextureView; 2],
+        closest_base: &TextureView,
         active: (u32, u32),
     ) -> [wgpu::BindGroup; 2] {
         let extent = self
@@ -381,7 +393,7 @@ impl Depths {
         let layout = self.save.get_bind_group_layout(0);
         std::array::from_fn(|i| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Lumen save depth"),
+                label: Some("Lumen save and reduce depth"),
                 layout: &layout,
                 entries: &[
                     BindGroupEntry {
@@ -390,11 +402,15 @@ impl Depths {
                     },
                     BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&saved[i]),
+                        resource: wgpu::BindingResource::TextureView(closest_base),
                     },
                     BindGroupEntry {
                         binding: 2,
                         resource: extent.as_entire_binding(),
+                    },
+                    BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&saved[i]),
                     },
                 ],
             })
@@ -432,9 +448,9 @@ impl Depths {
                 ],
             })
         };
-        let first = std::array::from_fn(|i| group(&saved[i], &view(0)));
+        let closest_base = view(0);
         let rest = (1..levels).map(|i| group(&view(i - 1), &view(i))).collect();
-        let copies = self.copies(source, &saved, active);
+        let copies = self.copies(source, &saved, &closest_base, active);
         let pixels = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
         let bytes =
             8 + 8 * pixels(size) + 4 * (0..levels).map(|i| pixels(mip(half, i))).sum::<u64>();
@@ -445,7 +461,7 @@ impl Depths {
             closest: tex.create_view(&Default::default()),
             copies,
             source: source.clone(),
-            first,
+            closest_base,
             rest,
             parity: 0,
             ready: false,
@@ -488,50 +504,38 @@ impl Depths {
             if t.active != active {
                 t.ready = false;
             }
-            t.copies = self.copies(source, &t.saved, active);
+            t.copies = self.copies(source, &t.saved, &t.closest_base, active);
             t.source = source.clone();
             t.active = active;
         }
         let p = t.parity;
-        let dispatch = |enc: &mut wgpu::CommandEncoder,
-                        pipe: &wgpu::ComputePipeline,
-                        group: &wgpu::BindGroup,
-                        dims,
-                        first,
-                        last| {
+        {
+            // Each dispatch has its own resource scope. Later levels read the
+            // preceding mip, so the whole chain can share one timed pass.
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Lumen closest depth"),
-                timestamp_writes: lighting::compute_range_writes(
-                    ts,
-                    lighting::Q_LUMEN_HZB,
-                    first,
-                    last,
-                ),
+                timestamp_writes: lighting::compute_writes(ts, lighting::Q_LUMEN_HZB),
             });
-            let (gx, gy) = groups(dims);
-            pass.set_pipeline(pipe);
-            pass.set_bind_group(0, group, &[]);
+            let (half, _) = pyramid(size);
+            let (gx, gy) = groups(half);
+            pass.set_pipeline(&self.save);
+            pass.set_bind_group(0, &t.copies[p], &[]);
             pass.dispatch_workgroups(gx, gy, 1);
-        };
-        dispatch(enc, &self.save, &t.copies[p], size, true, false);
-        let (half, levels) = pyramid(size);
-        for (i, group) in std::iter::once(&t.first[p])
-            .chain(t.rest.iter())
-            .enumerate()
-        {
-            dispatch(
-                enc,
-                &self.reduce,
-                group,
-                mip(half, i as u32),
-                false,
-                i as u32 + 1 == levels,
-            );
+            if !t.rest.is_empty() {
+                pass.set_pipeline(&self.reduce);
+                for (i, group) in t.rest.iter().enumerate() {
+                    let (gx, gy) = groups(mip(half, i as u32 + 1));
+                    pass.set_bind_group(0, group, &[]);
+                    pass.dispatch_workgroups(gx, gy, 1);
+                }
+            }
         }
         // Copy the current full-rate opaque depth, before the forward pass.
         // The closest pyramid is a half-resolution reduction and the screen
         // history belongs to the previous camera.
-        if active == size && let Some(m) = samples.filter(|m| m.moving_gold_diagnostics()) {
+        if active == size
+            && let Some(m) = samples.filter(|m| m.moving_gold_diagnostics())
+        {
             m.capture(enc, "receiver_depth", &t.saved[p]);
         }
         let history = if t.ready {

@@ -6552,35 +6552,54 @@ impl Renderer {
                 }
             });
             let pt_spec_ran = self.rt_path_trace.as_ref().is_some_and(|p| p.has_pt_specular());
-            // Both receiver passes sample the same post-opaque closest depth.
-            // An unknown previous frame or resized viewport cannot lend light.
+            // Select the receivers once. The path tracer may replace one or both
+            // passes, and a reflection needs two more G-buffer views than GI.
+            let normal = gb(rt_composite::GSlot::N);
+            let environment = gb(rt_composite::GSlot::C);
+            let gi_inputs = self.rt_gi.as_ref().filter(|_| pt.is_none()).zip(normal.as_ref());
+            let reflection_inputs = self.rt_reflect.as_ref()
+                .filter(|_| !pt_spec_ran && !lab::leaves_out(lab::part::REFLECTIONS))
+                .and_then(|r| Some((r, normal.as_ref()?, environment.as_ref()?, gb(rt_composite::GSlot::D)?)));
             let lumen_screen = self.lumen_depths.as_ref().and_then(|depths| {
-                if !scene.live() || gb(rt_composite::GSlot::N).is_none() || self.look.current_camera().is_none() {
+                // A skipped reader's last camera no longer matches the shared
+                // depth, even when the other reader keeps that depth current.
+                if gi_inputs.is_none() && let Some(g) = self.rt_gi.as_ref().filter(|g| g.lumen_screen_trace_active()) {
+                    g.invalidate_lumen_history();
+                }
+                if reflection_inputs.is_none() && let Some(r) = self.rt_reflect.as_ref().filter(|r| r.lumen_screen_trace_active()) {
+                    r.invalidate_lumen_history();
+                }
+                let depths = depths.for_receivers(
+                    gi_inputs.is_some_and(|(g, _)| g.lumen_screen_trace_active()),
+                    reflection_inputs.as_ref().is_some_and(|(r, ..)| r.lumen_screen_trace_active()),
+                )?;
+                if !scene.live() || self.look.current_camera().is_none()
+                    || normal.as_ref().is_none_or(|n| n.texture().size() != active_depth.texture().size()) {
                     depths.invalidate();
                     return None;
                 }
                 Some(depths.encode(enc, active_depth, active_size, pre_vel.as_ref(), probe_ts, samples))
             });
-            let gi = match (&self.rt_gi, gb(rt_composite::GSlot::N)) {
-                _ if pt.is_some() => None,
-                (Some(g), Some(n)) => {
-                    let finish = g.directional.then(|| gb(rt_composite::GSlot::C)).flatten();
-                    g.encode_with_finish(enc, scene, &self.look, active_depth, &n, finish.as_ref(), rc_bg, lts, probe_ts,
+            let gi = match gi_inputs {
+                Some((g, n)) => {
+                    let finish = environment.as_ref().filter(|_| g.directional);
+                    g.encode_with_finish(enc, scene, &self.look, active_depth, n, finish, rc_bg, lts, probe_ts,
                         lumen_screen.as_ref(), samples,
                         (self.planet.is_none() && g.history_active()).then(|| [self.vis_writes(), self.vis_added()]))
                 }
-                _ => {
+                None if pt.is_some() => None,
+                None => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GI, "rt-gi (off)");
                     None
                 }
             };
-            let refl = match (&self.rt_reflect, gb(rt_composite::GSlot::N), gb(rt_composite::GSlot::C), gb(rt_composite::GSlot::D)) {
-                _ if pt_spec_ran => {
+            let refl = match reflection_inputs {
+                Some((r, n, c, d)) => r.encode_with_screen(enc, scene, &self.look, active_depth, n, c, &d, lts, probe_ts, lumen_screen.as_ref()),
+                None if pt_spec_ran => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (pt-spec)");
                     None
                 }
-                (Some(r), Some(n), Some(c), Some(d)) if !lab::leaves_out(lab::part::REFLECTIONS) => r.encode_with_screen(enc, scene, &self.look, active_depth, &n, &c, &d, lts, probe_ts, lumen_screen.as_ref()),
-                _ => {
+                None => {
                     lighting::empty_span(enc, lts, lighting::Q_RT_REFLECT, "rt-reflect (off)");
                     lighting::empty_span(enc, lts, lighting::Q_RT_GLASS, "rt-glass (off)");
                     None
