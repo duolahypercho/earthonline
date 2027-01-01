@@ -75,31 +75,34 @@ fn append(
     group: &[Leaf<'_>],
 ) -> Option<()> {
     let begin = u32::try_from(rows.len()).ok()?;
+    let n = pack(rows, object.index_count, group.iter().copied())?;
+    rows[id + 1] = [begin, n, object.first_index, object.index_count];
+    Some(())
+}
+
+fn pack<'a>(
+    rows: &mut Vec<[u32; 4]>,
+    count: u32,
+    leaves: impl Iterator<Item = Leaf<'a>>,
+) -> Option<u32> {
     let mut total = 0;
-    for &(c, offsets) in group {
+    let mut size = 0;
+    for (c, offsets) in leaves {
         let (first, end, n) = match offsets {
             Faces::Offsets(src) => (*src.first()?, src.last()?.checked_add(3)?, src.len()),
             Faces::Span([a, b, ..]) => (a, b, c.original_count() as usize / 3),
         };
-        if end > object.index_count || first >= end {
+        if end > count || first >= end {
             return None;
         }
         total += n;
+        size += 1;
         let [x, y, z] = c.min.map(f32::to_bits);
         rows.push([x, y, z, first]);
         let [x, y, z] = c.max.map(f32::to_bits);
         rows.push([x, y, z, end]);
     }
-    if total * 3 != object.index_count as usize {
-        return None;
-    }
-    rows[id + 1] = [
-        begin,
-        group.len().try_into().ok()?,
-        object.first_index,
-        object.index_count,
-    ];
-    Some(())
+    (total * 3 == count as usize).then_some(size)
 }
 
 pub(crate) fn table(
@@ -109,12 +112,49 @@ pub(crate) fn table(
     export: impl FnMut(usize, &GpuObject, &[Leaf<'_>]),
 ) -> Option<wgpu::Buffer> {
     let limits = d.limits();
-    let rows = collect(
+    let mut rows = collect(
         mesh,
         objects,
         limits.max_storage_buffers_per_shader_stage >= 5,
         export,
-    )?;
+    )
+    .unwrap_or_default();
+    let mut usage = wgpu::BufferUsages::STORAGE;
+    // Static rows can be absent in a stream-only area. Reserve bounded
+    // slots for later uploads even when no initial object spans two leaves.
+    let (banks, per_bank) = crate::cluster_draw::ClusterDraw::secondary_shape();
+    let bank_rows = banks * 2 * per_bank;
+    let prefix = rows.first().map_or(0, |r| r[0] as usize + 1);
+    let target = objects.len() + 1;
+    let expanded = rows.len() - prefix + target + bank_rows;
+    if mesh.shared
+        && mesh.stream_kit.as_ref().is_some_and(|k| k.camera)
+        && limits.max_storage_buffers_per_shader_stage >= 5
+        && expanded <= u32::MAX as usize
+        && expanded as u64 * 16
+            <= limits
+                .max_buffer_size
+                .min(limits.max_storage_buffer_binding_size)
+    {
+        let end = rows.len();
+        rows.resize(expanded, [0; 4]);
+        rows.copy_within(prefix..end, target);
+        rows[prefix..target].fill([0; 4]);
+        for header in rows.iter_mut().take(prefix).skip(1) {
+            if header[1] != 0 {
+                header[0] += (target - prefix) as u32;
+            }
+        }
+        rows[0][0] = objects.len() as u32;
+        usage |= wgpu::BufferUsages::COPY_DST;
+        #[cfg(test)]
+        {
+            usage |= wgpu::BufferUsages::COPY_SRC;
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
     let bytes = bytemuck::cast_slice(&rows);
     if bytes.len() as u64
         > limits
@@ -126,8 +166,40 @@ pub(crate) fn table(
     Some(d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Nanite shared shadow and probe leaves"),
         contents: bytes,
-        usage: wgpu::BufferUsages::STORAGE,
+        usage,
     }))
+}
+
+/// Publish the stable source offsets after the payload and before the camera
+/// route. Original indices remain valid whether or not a page is resident.
+pub(crate) fn publish(
+    queue: &wgpu::Queue,
+    table: &wgpu::Buffer,
+    bank: usize,
+    id: u32,
+    range: (u32, u32),
+    mesh: &Cooked,
+) -> Option<u32> {
+    let (banks, max) = crate::cluster_draw::ClusterDraw::secondary_shape();
+    if !mesh.shared || bank >= banks || mesh.clusters.len() > max || mesh.runtime.is_some() {
+        return None;
+    }
+    let base = (table.size() / 16).checked_sub((2 * max * (banks - bank)) as u64)?;
+    let (first, count) = range;
+    let mut rows = Vec::with_capacity(2 * mesh.clusters.len());
+    let leaves = mesh
+        .clusters
+        .iter()
+        .filter(|c| c.children == 0)
+        .map(|c| (c, Faces::Offsets(faces(mesh, c))));
+    let n = pack(&mut rows, count, leaves)?;
+    if n < 2 {
+        return None;
+    }
+    let header = [u32::try_from(base).ok()?, n, first, count];
+    queue.write_buffer(table, base * 16, bytemuck::cast_slice(&rows));
+    queue.write_buffer(table, (u64::from(id) + 1) * 16, bytemuck::bytes_of(&header));
+    Some(n)
 }
 
 // Keep baseline shaders, layouts and live reload identical without the table.

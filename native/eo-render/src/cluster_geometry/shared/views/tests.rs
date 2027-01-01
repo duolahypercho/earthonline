@@ -53,6 +53,15 @@ fn nanite_aux_views_keep_legacy_interface_for_unusable_tables() {
 
 #[test]
 fn nanite_aux_views_gpu_culls_match_all_source_triangles() {
+    compare_views(false);
+}
+
+#[test]
+fn nanite_aux_views_streamed_bank_matches_source_and_ignores_rebased_draws() {
+    compare_views(true);
+}
+
+fn compare_views(streamed: bool) {
     let opts = GpuOptions::default();
     let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
         Ok(ctx) => ctx,
@@ -64,7 +73,33 @@ fn nanite_aux_views_gpu_culls_match_all_source_triangles() {
     };
     let d = &ctx.device;
     let (mesh, object) = fixture();
-    let leaves = table(d, &mesh, &[object], |_, _, _| {}).unwrap();
+    let leaves = if streamed {
+        let empty = Cooked {
+            stream_kit: Some(crate::cluster_geometry::KitConfig {
+                camera: true,
+                cache_dir: None,
+                storage: crate::cluster_geometry::Storage::Shared,
+            }),
+            shared: true,
+            ..Default::default()
+        };
+        let buffer = table(d, &empty, &[object], |_, _, _| {}).unwrap();
+        let last = crate::cluster_draw::ClusterDraw::secondary_shape().0 - 1;
+        assert_eq!(
+            publish(
+                &ctx.queue,
+                &buffer,
+                last,
+                0,
+                (object.first_index, object.index_count),
+                &mesh
+            ),
+            Some(3)
+        );
+        buffer
+    } else {
+        table(d, &mesh, &[object], |_, _, _| {}).unwrap()
+    };
     let init = |bytes: &[u8], usage| {
         d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -190,5 +225,23 @@ fn nanite_aux_views_gpu_culls_match_all_source_triangles() {
             let counts = run("probe_count", params);
             assert_eq!(&counts[20..26], &[1, 1, 1, 1, 0, 1]);
         }
+    }
+    if streamed {
+        // A newly relocated draw cannot be trimmed with another owner's bounds.
+        publish(
+            &ctx.queue,
+            &leaves,
+            0,
+            0,
+            (object.first_index + 3, object.index_count),
+            &mesh,
+        )
+        .unwrap();
+        let mut params = vec![0; 32];
+        params[..24].copy_from_slice(&planes[..24]);
+        params[27] = 100f32.to_bits();
+        params[28] = 1;
+        let out = run("probe_cull", params);
+        assert_eq!(&out[..3], &[object.index_count, 1, object.first_index]);
     }
 }

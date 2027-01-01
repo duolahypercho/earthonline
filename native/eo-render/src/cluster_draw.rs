@@ -375,6 +375,7 @@ pub struct ClusterDraw {
     lists: Option<counted::CountedLists>,
     pub(crate) kit_config: Option<KitConfig>,
     camera_fallback: Option<&'static str>,
+    secondary_views: std::sync::OnceLock<Buffer>,
     metadata: Buffer,
     bank_clusters: usize,
     bank_pages: usize,
@@ -844,6 +845,7 @@ impl ClusterDraw {
             lists,
             kit_config: cooked.stream_kit,
             camera_fallback,
+            secondary_views: std::sync::OnceLock::new(),
             metadata: clusters,
             bank_clusters,
             bank_pages,
@@ -1171,6 +1173,18 @@ impl ClusterDraw {
 
     pub(crate) fn material_layout(&self) -> Option<&wgpu::BindGroupLayout> {
         self.shading.as_ref().map(|s| &s.ownership.layout)
+    }
+
+    pub(crate) fn secondary_shape() -> (usize, usize) {
+        (kit::BANKS, kit::capacity(true).0)
+    }
+
+    /// The optional table is owned by the shadow/probe bind groups. Only
+    /// tables with a reserved bank suffix advertise COPY_DST.
+    pub(crate) fn attach_secondary_views(&self, table: &Buffer) {
+        if self.model_pages_enabled() && table.usage().contains(Usage::COPY_DST) {
+            let _ = self.secondary_views.set(table.clone());
+        }
     }
 
     /// Whether the clusters are drawn through the city's own commands (`draw` adds none).

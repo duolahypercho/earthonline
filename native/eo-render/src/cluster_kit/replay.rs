@@ -101,6 +101,7 @@ struct Block {
 pub(super) struct Source {
     pub(super) check: CookCheck,
     registration: Option<Box<Primitive>>,
+    model_first: Option<u32>,
     kind: ObjectKind,
     min: Vec3,
     max: Vec3,
@@ -221,6 +222,7 @@ impl Source {
         Some(Self {
             check: CookCheck::new("not_near"),
             registration: None,
+            model_first: None,
             kind,
             min,
             max,
@@ -662,6 +664,7 @@ impl PendingModel {
             if !opaque(o.material) { return None; }
             let mut source = Source::read(ObjectKind::Model, o.material, vertices, i)?;
             source.check = CookCheck::new("no_reduced_parent");
+            source.model_first = Some(o.first_index);
             let id = base.checked_add(offset.try_into().ok()?)?;
             if let Some(p) = pages.as_ref().filter(|p| p.part == offset) {
                 if model_signature(o.material, vertices, i) == Some(p.signature) {
@@ -780,6 +783,13 @@ impl Catalog {
 
     // This describes the worker result separately from the current cut.
     // A paged candidate can leave the shortlist before its first draw.
+    pub(super) fn model_range(&self, id: u32, owner: u32) -> Option<(u32,u32)> {
+        let resident = self.resident.get(&id)?;
+        let source = resident.source.as_ref()?;
+        if resident.owner != owner || source.kind != ObjectKind::Model { return None; }
+        Some((source.model_first?, source.draw_count()))
+    }
+
     pub(super) fn kit_cook(&self, id: u32, owner: u32, c: &Candidate) -> Option<serde_json::Value> {
         self.cook_status(id, owner, c, ObjectKind::Kit)
     }

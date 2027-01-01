@@ -224,6 +224,9 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         bytemuck::cast_slice(&[[0u32; 5]; N * 15]),
         rw | Usage::INDIRECT,
     );
+    let secondary = crate::cluster_geometry::shared::views::table(
+        d, &cooked, &objects, |_, _, _| {},
+    ).unwrap();
     let draw = ClusterDraw::new(
         &ctx,
         cooked,
@@ -239,6 +242,7 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
     )
     .unwrap();
     assert!(draw.material_layout().is_some());
+    draw.attach_secondary_views(&secondary);
     let groups = buffer(bytemuck::bytes_of(&group), rw);
     let history = buffer(bytemuck::cast_slice(&[0u32; N]), rw);
     let hlod = buffer(&[0; 16], Usage::STORAGE);
@@ -320,6 +324,18 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         let model = objects[MODEL];
         let footprint = objects[BOX];
         assert!(draw.model_pages_enabled());
+        assert_eq!(draw.roster()["secondary_view_banks"], true);
+        let view_header = || {
+            let read = d.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: 16, usage: Usage::COPY_DST | Usage::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(&secondary, 16 * (MODEL as u64 + 1), &read, 0, 16);
+            q.submit([enc.finish()]);
+            bytemuck::pod_read_unaligned::<[u32;4]>(&crate::read_mapped(&ctx,&read).unwrap())
+        };
+        assert_eq!(view_header(), [0;4]);
         draw.queue_model_upload(MODEL as u32, &mut up, model.first_index);
         let read = d.create_buffer(&wgpu::BufferDescriptor {
             label: None, size: 2 * DRAW_ARGS_BYTES + draw.routes.size(),
@@ -370,6 +386,9 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         assert_ne!(cold[2], original[2]);
         assert!(cold[0] > 0 && cold[0] < original[0], "pinned reduced model {cold:?}");
         assert!(draw.stats().uploaded_pages > 0);
+        let cold_header = view_header();
+        assert!(cold_header[1] > 1);
+        assert_eq!(&cold_header[2..], &[original[2], original[0]]);
         assert!(draw.roster()["active"].as_array().unwrap().iter().any(|row| {
             row["object"] == MODEL && row["source"] == "Model" && row["model_cook"]["path"] == "paged"
                 && row["model_cook"]["asset"]["scene_id"] == MODEL
@@ -397,7 +416,9 @@ fn camera_gpu_cull(pressure: bool, authored: bool) {
         got.sort_unstable();
         wanted.sort_unstable();
         assert_eq!(got, wanted);
+        assert_eq!(view_header(), cold_header);
         draw.remove_model(q, MODEL as u32);
+        assert_eq!(view_header(), [0;4]);
         assert_eq!(frame(1, 1, 0), (original, 0));
         return;
     }

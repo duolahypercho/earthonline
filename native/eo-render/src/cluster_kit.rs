@@ -343,6 +343,7 @@ pub(super) struct Roster {
     // Feedback from a previous owner cannot fault in pages or identify
     // samples for its successor, even if both have the same object ID.
     born: [u64; BANKS],
+    secondary_leaves: [u32; BANKS],
     eye: Vec3,
     planes: [glam::Vec4; 6],
     pub(super) pinned: BTreeSet<u32>,
@@ -697,6 +698,7 @@ impl ClusterDraw {
                 "clusters": mesh.clusters.len(), "pages": mesh.pages.len(), "cache": mesh.cache_id,
                 "kit_cook": r.catalog.kit_cook(id, *tile, parent),
                 "model_cook": r.catalog.cook_status(id, *tile, parent, ObjectKind::Model),
+                "secondary_view_leaves": r.secondary_leaves[bank],
                 "resident_pages": stream.residency.slots()[self.static_pages + bank * self.bank_pages..]
                     .iter().take(mesh.pages.len()).filter(|&&s| s != MISSING).count(),
             }))
@@ -705,6 +707,7 @@ impl ClusterDraw {
             "camera": r.catalog.enabled(), "resident_sources": r.catalog.len(),
             "camera_feedback_bytes": self.camera_bytes(),
             "model_pages_enabled": self.model_pages_enabled(),
+            "secondary_view_banks": self.secondary_views.get().is_some(),
             "kit_returns": r.catalog.return_stats(),
             "camera_fallback": self.camera_fallback,
             "static_objects": self.static_objects, "static_clusters": self.static_clusters,
@@ -813,6 +816,12 @@ impl ClusterDraw {
             return;
         };
         s.kit.dirty = true;
+        if std::mem::take(&mut s.kit.secondary_leaves[bank]) != 0
+            && let Some(views) = self.secondary_views.get()
+        {
+            // Invalidate the old scene ID before reusing the bank's leaf span.
+            queue.write_buffer(views, (u64::from(id) + 1) * 16, &[0; 16]);
+        }
         let candidate = &s.kit.candidates[&id].1;
         let kit = candidate.kind == ObjectKind::Kit;
         let mesh = &candidate.mesh;
@@ -1053,6 +1062,13 @@ impl ClusterDraw {
             (cluster * size_of::<Cluster>()) as u64,
             bytemuck::cast_slice(&data[..self.bank_clusters]),
         );
+        if let Some(views) = self.secondary_views.get()
+            && let Some(range) = s.kit.catalog.model_range(id, s.kit.candidates[&id].0)
+        {
+            s.kit.secondary_leaves[bank] = crate::cluster_geometry::shared::views::publish(
+                queue, views, bank, id, range, &mesh,
+            ).unwrap_or(0);
+        }
         queue.write_buffer(&self.routes, u64::from(id) * 4, bytemuck::bytes_of(&1u32));
         let serial = s.stats.submitted_serial + 1;
         s.kit.activate(bank, id, serial);
