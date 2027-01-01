@@ -756,7 +756,11 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                             # Capture-only counters must stay out of timing and regular play.
                             env["EO_LUMEN_EVIDENCE"] = "1"
                     elif inputs.get("regional_camera"):
-                        env.update(EO_PLANET_CLUSTER_EVIDENCE="1", EO_LIVE_FRAME_EDGE="1920")
+                        # The regional survey validates the same full character
+                        # pipeline as the city survey. Publish READY only after
+                        # the renderer is attached, even during a flight.
+                        env.update(EO_PLANET_CLUSTER_EVIDENCE="1", EO_LIVE_FRAME_EDGE="1920",
+                                   EO_LIVE_WAIT_FOR_AGENTS="1")
                         if region_crossing:
                             env.update(EO_LIVE="edit", EO_EDITOR_CHECK="1", EO_LIVE_TEST_SECONDS="180")
                     elif "--switch-report" in args:

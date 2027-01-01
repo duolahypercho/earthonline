@@ -348,6 +348,26 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "single release check"):
                 proof.mode(args + extra)
 
+    def test_regional_play_waits_for_the_requested_renderer_before_first_sample(self):
+        self.make_repo()
+        self.git("restore", "native/input")
+        wrapper = self.root / "run-eo.sh"
+        wrapper.touch()
+        for crossing in (False, True):
+            args = ["--play", "--planet", "--switch-report", "--devlogs", "--no-smooth-time",
+                    "--no-metalfx", "--planet-clusters" if crossing else "--no-planet-clusters"]
+            def capture(cmd, cwd, env, out, report):
+                self.assertEqual(env["EO_LIVE_WAIT_FOR_AGENTS"], "1")
+                self.assertEqual(env["EO_PLANET_CLUSTER_EVIDENCE"], "1")
+                self.assertEqual(env["EO_LIVE"], "edit" if crossing else "read")
+                out.write("Earth live READY\n")
+                return 0
+            with patch.object(Path, "home", return_value=self.root), patch.object(proof, "build"), \
+                    patch.object(proof, "play_report", side_effect=capture) as launch:
+                self.assertEqual(proof.execute(self.home, wrapper, self.repo, self.root / f"region-{crossing}",
+                                               args, region_crossing=crossing), 0)
+                launch.assert_called_once()
+
     def test_region_crossing_uses_presented_stops_and_rejects_old_surfaces(self):
         def state(n, cell, x):
             return dict(revision="game-1", presented_frame=n, offscreen=True, editable=True,
