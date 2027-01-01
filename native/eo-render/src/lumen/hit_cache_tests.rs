@@ -360,3 +360,76 @@ fn lumen_hit_cache_gives_up_idle_cells_gpu() {
 /// (`--probe-aim-rays`; aim_tests.rs holds the plan's rules)
 #[path = "aim_card_tests.rs"]
 mod aim_card;
+
+#[test]
+fn lumen_world_cache_single_writer_and_full_bucket_gpu() {
+    let source = lumen::hit_cache::part("place");
+    let body = |name: &str| {
+        let start = source.find(name).unwrap();
+        let end = start + source[start..].find("
+}").unwrap() + 2;
+        &source[start..end]
+    };
+    // Exercise the zero and one outputs of the permutation together,
+    // without depending on the frame on which a particular ray has them.
+    let shader = String::from(r#"
+const LH_BUCKET = 8u;
+const LH_NONE = 0xffffffffu;
+@group(0) @binding(0) var<storage,read_write> lh_tags: array<atomic<u32>>;
+fn lh_frame() -> u32 { return 0u; }
+fn lh_ray(at:u32) -> u32 { return at; }
+fn rt_pcg(v:u32) -> u32 { return v; }
+"#) + body("fn lh_rank(") + "
+" + body("fn lh_place(") + r#"
+@compute @workgroup_size(16)
+fn furnace(@builtin(workgroup_id) group:vec3u, @builtin(local_invocation_index) lane:u32) {
+    if (group.x != 0u) { return; }
+    // A hole after the sweep precedes a live key. Reuse that key first.
+    if (lane == 0u) {atomicStore(&lh_tags[7],8u);}
+    storageBarrier();
+    let key = lane / 2u + 1u;
+    let slot = lh_place(vec2u(0u,key));
+    let rank = lh_rank(lane);
+    atomicMax(&lh_tags[8u+slot],rank);
+    storageBarrier();
+    if (rank == atomicLoad(&lh_tags[8u+slot])) {atomicAdd(&lh_tags[16u+slot],1u);}
+    if (lane == 0u && lh_place(vec2u(0u,9u)) == LH_NONE) {atomicStore(&lh_tags[24],1u);}
+}
+"#;
+    let Some(rows) = crate::metal_energy_tests::read_grid(shader, 4, 1) else { return; };
+    let mut keys = rows[0].map(f32::to_bits);
+    assert_eq!(keys[7], 8);
+    keys.sort_unstable();
+    assert_eq!(keys, [1,2,3,4,5,6,7,8]);
+    assert_eq!(rows[2].map(f32::to_bits), [1;8]);
+    assert_eq!(rows[3][0].to_bits(), 1);
+}
+
+#[test]
+#[ignore = "requires a hardware ray-query adapter"]
+fn lumen_world_cache_cold_warm_and_cut_gpu() {
+    play(false, 0., |p| {
+        let cells = p.gather(Some(TestMode::Cells));
+        let reference = p.gather(Some(TestMode::AllInFull));
+        let counts = |frame: &Frame| frame.lit.map(|n| n.unwrap()[0]);
+        let total = |hits: [u32; 2]| hits[0] + hits[1];
+        let run = |gi: &RtGi, frame| p.frame(gi, Surface::Axes, frame);
+        let first = run(&cells, 1);
+        let cold = counts(&first);
+        let mut warm = 0;
+        let mut full = 0;
+        for frame in 2..=24 {
+            let now = run(&cells, frame);
+            if frame >= 17 {
+                warm += total(counts(&now));
+                full += total(counts(&run(&reference, frame)));
+            }
+        }
+        assert!(total(cold) > 0 && full > 0 && warm * 2 < full);
+        let reset = run(&cells, 1);
+        assert_eq!(cold, counts(&reset));
+        assert!(first.atlas == reset.atlas);
+        first.out.assert_same(&reset.out, (SIZE.0 / 2, SIZE.1 / 2), "cold after a cut");
+        eprintln!("world cache cold {cold:?}, warm {warm}/{full} hits lit over 8 frames, reset {:?}", counts(&reset));
+    });
+}

@@ -68,7 +68,12 @@ fn lh_frame() -> u32 { return u32(rt.cam.w) & LH_FRAMES; }
 // of `lh_ray`, which names a ray the same in every run, makes the choice the
 // same too.
 fn lh_rank(at: u32) -> u32 {
-    return max(rt_pcg(lh_ray(at) ^ (lh_frame() * 0x9e3779b9u)), 1u);
+    let salt = lh_frame() * 0x9e3779b9u;
+    let rank = rt_pcg(lh_ray(at) ^ salt);
+    if (rank != 0u) { return rank; }
+    // Zero means unclaimed. Swap its rank with the unused all-ones
+    // ray ID so two rays can never tie at rank one and both write.
+    return rt_pcg(0xffffffffu ^ salt);
 }
 
 fn lh_mix(seed: vec4u) -> vec4u {
@@ -114,10 +119,15 @@ fn lh_toward(key: vec2u, d: vec3f, side: f32) -> vec2u {
 // full. Nothing leaves a bucket in this pass, and every ray tries the free
 // places in the same order, so a cell has one place.
 fn lh_place(key: vec2u) -> u32 {
+    var first_free = LH_BUCKET;
     for (var i = 0u; i < LH_BUCKET; i++) {
-        if (atomicLoad(&lh_tags[key.x + i]) == key.y) { return key.x + i; }
+        let tag = atomicLoad(&lh_tags[key.x + i]);
+        if (tag == key.y) { return key.x + i; }
+        if (tag == 0u) { first_free = min(first_free,i); }
     }
-    for (var i = 0u; i < LH_BUCKET; i++) {
+    // Occupied slots cannot open until the sweep. Skip that prefix
+    // on insertion, including the entire second scan of a full bucket.
+    for (var i = first_free; i < LH_BUCKET; i++) {
         let slot = key.x + i;
         loop {
             let was = atomicLoad(&lh_tags[slot]);
