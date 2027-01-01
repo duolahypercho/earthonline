@@ -1027,6 +1027,64 @@ mod tests {
         assert!(table.pairs().is_none());
     }
 
+    /// Eight physical slots across all six levels. The previous view's
+    /// votes name world cells even as every window crosses the origin.
+    #[test]
+    fn vsm_clipmap_full_residency_crossing_sun_and_cut() {
+        let start = Frame { clip: true, eye: [0.25, 0., 0.], ..view() };
+        let across = Frame { eye: [-0.25, 0., 0.], ..start };
+        let turned = Frame { axes: [[0.8, 0.6, 0.], [-0.6, 0.8, 0.]], ..across };
+        let cut = Frame { forward: [1., 0., 0.], ..turned };
+        let keys = [35, 36, 37, 100, 164, 228, 292, 356];
+        let mut words = votes(0, 0);
+        for cell in keys { words[cell] = 10; }
+        words[357] = 1; // ninth, not admitted
+        for keep in [false, true] {
+            let mut state = State::default();
+            let mut redraws = Vec::new();
+            let mut pending = ticket(state.begin_frame(Some(start)), start);
+            for (frame, shift) in [(start, 0), (start, 0), (across, 1), (turned, 1)] {
+                state.begin_frame(Some(frame));
+                state.cache.keep = keep;
+                // Only delayed receipts from before the crossing have arrived.
+                if frame == start || frame == across {
+                    state.receive(pending, &words);
+                    pending = ticket(state.frame, frame);
+                }
+                let receipt = state.hints().unwrap();
+                let plan = state.cache.plan(frame, 1, 768, receipt.ticket.origin, &receipt.votes);
+                assert_eq!((plan.requests, plan.pages.len(), plan.covered), (9, SLOTS, 80));
+                let mut slots = 0u32;
+                for cell in 0..ALL_CELLS {
+                    let word = plan.clip[3 + cell / 16][cell / 4 % 4] as u32;
+                    let address = (word >> (cell % 4 * 4)) & 15;
+                    if !keys.iter().any(|&key| cell == key + shift) {
+                        assert_eq!(address, 0, "stale cell {cell}");
+                        continue;
+                    }
+                    assert!((1..=SLOTS as u32).contains(&address));
+                    slots |= 1 << (address - 1);
+                    assert!(plan.pages.iter().any(|p| p.cell == cell && p.slot + 1 == address as usize));
+                }
+                assert_eq!(slots, (1 << SLOTS) - 1);
+                redraws.push(plan.pages.iter().filter(|p| p.redraw).count());
+            }
+            let delayed = ticket(state.begin_frame(Some(turned)), turned);
+            let fresh = ticket(state.begin_frame(Some(cut)), cut);
+            state.receive(delayed, &words);
+            assert!(state.hints().is_none());
+            assert_eq!(state.cache.held(), 0);
+            state.receive(fresh, &words);
+            state.cache.keep = keep;
+            let receipt = state.hints().unwrap();
+            let plan = state.cache.plan(cut, 1, 768, receipt.ticket.origin, &receipt.votes);
+            redraws.push(plan.pages.iter().filter(|p| p.redraw).count());
+            // The kept path can still redraw after the separate caster check.
+            assert_eq!(redraws, [8, 0, if keep { 0 } else { 8 }, 8, 8]);
+            eprintln!("clipmap keep={keep} static pages needing redraw before caster checks {redraws:?}");
+        }
+    }
+
     /// Exercise the actual level search and blend for every resident mask.
     /// A mock page returns a distinct visibility and counts successful filters.
     #[test]
@@ -1048,9 +1106,13 @@ mod tests {
             var<private> look: Look;
             var<private> resident: u32;
             var<private> filters: u32;
-            @group(0) @binding(0) var<storage, read_write> output: array<vec2f>;
+            var<private> attempts: u32;
+            var<private> visited: u32;
+            @group(0) @binding(0) var<storage, read_write> output: array<vec4f>;
             fn lk_smooth(a: f32, b: f32, x: f32) -> f32 { return smoothstep(a, b, x); }
             fn lk_virtual_page(p: vec3f, n: vec3f, soft: bool, l: u32) -> f32 {
+                attempts++;
+                visited |= 1u << l;
                 if ((resident & (1u << l)) == 0u) { return -1.; }
                 filters++;
                 return f32(l + 1u) / 8.;
@@ -1064,7 +1126,7 @@ mod tests {
                 let t = max(f32(id.x / 64u) - 0.125, 0.);
                 let p = vec3f(1.5 * exp2(t), 0., 0.);
                 let v = lk_clip_shadow(p, vec3f(0., 1., 0.), true, 1.);
-                output[id.x] = vec2f(v, f32(filters));
+                output[id.x] = vec4f(v, f32(filters), f32(attempts), f32(countOneBits(visited)));
             }
         "#].concat();
         let d = &ctx.device;
@@ -1077,7 +1139,7 @@ mod tests {
             compilation_options: Default::default(), cache: None,
         });
         let make = |usage| d.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: 6 * 64 * 8, usage, mapped_at_creation: false,
+            label: None, size: 6 * 64 * 16, usage, mapped_at_creation: false,
         });
         let results = make(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
         let read = make(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
@@ -1095,8 +1157,10 @@ mod tests {
         enc.copy_buffer_to_buffer(&results, 0, &read, 0, read.size());
         ctx.queue.submit([enc.finish()]);
         let bytes = crate::read_mapped(&ctx, &read).unwrap();
-        for (i, row) in bytes.chunks_exact(8).enumerate() {
-            let [v, hits] = bytemuck::pod_read_unaligned::<[f32; 2]>(row);
+        let mut lookups = 0;
+        let mut filters = 0;
+        for (i, row) in bytes.chunks_exact(16).enumerate() {
+            let [v, hits, attempts, distinct] = bytemuck::pod_read_unaligned::<[f32; 4]>(row);
             let (level, mask) = (i / 64, i % 64);
             let first = |l: usize| (l..6).find(|&k| mask & (1 << k) != 0);
             let value = |l: Option<usize>| l.map_or(1., |k| (k + 1) as f32 / 8.);
@@ -1105,7 +1169,14 @@ mod tests {
             let expected = value(a) * (1. - blend) + value(b) * blend;
             assert!((v - expected).abs() < 1e-4, "level={level} mask={mask}: {v} vs {expected}");
             assert_eq!(hits, (usize::from(a.is_some()) + usize::from(a != b && b.is_some())) as f32);
+            // In the blend band the first hit at or after the next
+            // level ends both searches. A total miss visits the tail once.
+            assert_eq!(attempts, distinct, "repeated page probe, level={level} mask={mask}");
+            assert_eq!(attempts as usize, b.map_or(6, |k| k + 1) - level);
+            lookups += attempts as usize;
+            filters += hits as usize;
         }
+        eprintln!("clipmap 384 handoffs, {lookups} probes, {filters} filters, zero repeated levels");
     }
 
     #[test]
