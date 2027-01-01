@@ -336,6 +336,25 @@ class LumenReceipts(unittest.TestCase):
         with self.assertRaises(ValueError):
             light(still(observation()), 72)
 
+    def test_contact_corner_requires_two_faces_and_the_same_irradiance_pair(self):
+        record = observation()
+        c = record["counters"]["gi_contact"]
+        s = dict(c["bent_sample"], blocker_normals=[[1, 0, 0], [0, 0, 1]], before_luma=5., after_luma=4.)
+        corners = dict(schema="eo-gi-contact-corners/1", corrected=1, bent=1, already_covered=1,
+                       bent_and_darkened=1, sample=s)
+        c["corners"] = corners
+        self.assertIn("two blocker normals", light(still(record))["tasks"]["P-L15"]["scope"])
+        for path, value in (("bent", 0), ("already_covered", 2), ("bent_and_darkened", 0),
+                            ("sample.blocker_normals", [[1, 0, 0], [-1, 0, 0]]),
+                            ("sample.bent_normal", [0, 1, 0]), ("sample.after_luma", 3.5),
+                            ("sample.residual", 0), ("sample.before_luma", float("inf"))):
+            changed = deepcopy(record)
+            mutate(changed["counters"]["gi_contact"]["corners"], path, value)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                light(still(changed))
+        corners.update(bent_and_darkened=0, sample=None)
+        self.assertIn("no matched corner", light(still(record))["tasks"]["P-L15"]["scope"])
+
     def test_no_support_or_double_counting(self):
         for path, wrong in (("submissions.trace_camera_supported", False),
                             ("submissions.passes.surface_cache.delta", 0),

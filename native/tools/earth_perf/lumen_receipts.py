@@ -82,6 +82,44 @@ def submissions(s, frame, regional):
     return {k: passes[k]["status"] for k in PASSES}
 
 
+def corner_contact(c):
+    """A bent normal alone can come from one edge. Require two distinct blockers."""
+    corners = c["corners"]
+    check(isinstance(corners, dict) and corners.get("schema") == "eo-gi-contact-corners/1",
+          "Unknown GI corner schema")
+    corrected, bent, covered, dark = counts(corners, "corrected bent already_covered bent_and_darkened")
+    check(dark <= bent <= corrected <= c["corrected"] and dark <= c["darkened"]
+          and bent <= c["bent"] and covered <= c["already_covered"], "Unbalanced GI corner decisions")
+    sample = corners["sample"]
+    if not dark:
+        check(sample is None, "Stale GI corner pair")
+        return False
+    check(isinstance(sample, dict) and len(sample["pixel"]) == 2
+          and all(count(x) and x < 65536 for x in sample["pixel"]), "Missing GI corner pixel")
+    n, direction = sample["normal"], sample["bent_normal"]
+    faces = sample["blocker_normals"]
+    check(len(faces) == 2 and all(len(v) == 3 and all(map(number, v)) and abs(math.hypot(*v) - 1) <= .01
+                                for v in (n, direction, *faces)), "Invalid GI corner normals")
+
+    def dot(a, b):
+        return sum(x*y for x, y in zip(a, b))
+
+    a, b = faces
+    # Match the packed normal tolerance used by the renderer. The scalar
+    # triple product rejects a pair of apparent walls in the same plane.
+    volume = sum(n[i]*(a[i-2]*b[i-1] - a[i-1]*b[i-2]) for i in range(3))
+    check(n != direction and dot(n, direction) >= -.02 and abs(volume) >= .47
+          and max(abs(dot(n, a)), abs(dot(n, b)), abs(dot(a, b))) <= .52,
+          "Invalid GI corner geometry")
+    before, after = sample["before_luma"], sample["after_luma"]
+    loss, residual = sample["relative_luma_loss"], sample["residual"]
+    check(all(map(number, (before, after, loss, residual))) and before > after >= 0
+          and 0 < residual <= 1 and 0 < loss <= 1
+          and abs((before-after) / max(before, 1e-8) - loss) < 2/65535,
+          "Invalid GI corner irradiance pair")
+    return True
+
+
 def contact(c, gather):
     if c is None:
         return evidence(False, "No measured GI contact receivers", None)
@@ -108,9 +146,11 @@ def contact(c, gather):
               "Invalid contact sample")
     else:
         check(pair is None, "Stale contact pair")
+    corner = "corners" in c and corner_contact(c)
+    scope = ("One corner with two blocker normals and paired irradiance before filtering"
+             if corner else "Correction before filtering. One bent normal pair, no matched corner comparison")
     return evidence(bent and dark and c["mean_residual"] and c["mean_bend_deg"] and c["mean_relative_luma_loss"],
-                    "Correction before filtering. One bent normal pair, no matched corner comparison",
-                    c, refused or bounce)
+                    scope, c, refused or bounce)
 
 
 def refinement(r):
