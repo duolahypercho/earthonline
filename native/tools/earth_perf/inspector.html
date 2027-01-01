@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>Engine inspector · Earth Online</title>
+<style>
+:root{color-scheme:dark;--bg:#10141a;--panel:#161c24;--line:#2b343f;--ink:#e7edf5;--mute:#a2afbf;--green:#6bdbba;--accent:#8abfff;--amber:#efbf79}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+header,nav button,.bar,.metric,.pair,.actions,.choice{display:flex;align-items:center;gap:10px}
+header{height:60px;background:#191f28;border-bottom:1px solid var(--line);padding:0 20px}
+header svg{color:var(--green)}header strong{font-size:17px}header .spacer{flex:1}header small{color:var(--mute)}
+small,code,.num,.badge{font:12px/1.5 ui-monospace,monospace}
+.shell{display:grid;grid-template-columns:202px minmax(425px,1fr) minmax(340px,29%);height:calc(100vh - 60px)}
+nav,aside{background:var(--panel);overflow:auto;padding:14px}nav{border-right:1px solid var(--line)}aside{border-left:1px solid var(--line);padding:22px}
+button,input,select{font:inherit;color:var(--ink);background:#202935;padding:7px 10px;border:1px solid #344152;border-radius:5px;min-width:0}
+button{cursor:pointer}button:hover,tr:hover{background:#263443}button:focus-visible,input:focus,select:focus{outline:2px solid var(--accent)}
+button:disabled{opacity:.44;cursor:default}button.primary{background:#96c9ff;color:#081725;border-color:transparent;font-weight:600}
+nav button{width:100%;background:none;border:1px solid transparent;text-align:left;margin-bottom:3px}
+nav button.active,tr.active{background:#203954;color:#dceeff}nav button.active{border-color:#315478}
+nav .num{color:var(--mute);margin-left:auto}
+h1,h2,h3,p{margin:0}h1{font-size:23px;letter-spacing:-.6px}h2{font-size:19px;line-height:1.35;overflow-wrap:anywhere}
+h3,nav label{display:block;color:var(--mute);font-size:11px;font-weight:650;letter-spacing:1.3px;text-transform:uppercase;margin:22px 0 9px}
+nav label{margin:14px 10px 7px}small,p,.sub{color:var(--mute)}p{margin:8px 0 12px;font-size:13px}
+main{display:flex;flex-direction:column;min-height:0;min-width:0}.tools{padding:20px 20px 12px}
+.bar{flex-wrap:wrap}.bar input{flex:1;min-width:154px}.bar select{max-width:200px}
+.metric{flex:1;align-items:stretch;gap:6px;margin:16px 0 14px}.metric button{flex:1;text-align:left;background:#18202a;padding:9px 12px}
+.metric button.active{border-color:var(--accent);background:#192d43}.metric b{display:block;font-size:19px}
+.meter{height:3px;background:#324256;display:block;margin-top:7px}.meter i{background:var(--green);display:block;height:100%}
+.scroll{overflow:auto;flex:1;border-top:1px solid var(--line)}
+table{width:100%;border-collapse:separate;border-spacing:0;text-align:left;table-layout:fixed}
+th{position:sticky;top:0;background:#1d2530;z-index:1;font-size:11px;letter-spacing:.5px;color:#b9c7d8;text-transform:uppercase}
+th,td{padding:10px 8px;border-bottom:1px solid #26303b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+td:first-child,th:first-child{padding-left:20px}td{font-size:13px;cursor:pointer}tr.active td:first-child{box-shadow:inset 3px 0 var(--accent)}
+td:not(:first-child){font-size:12px;color:var(--mute)}.tier{width:62px;text-align:center}.role{width:23%}th.role{width:26%}
+.yes,.yes b{color:var(--green)}.no{color:#acb6c4}.maybe{color:var(--amber)}.dim{color:#8294ab}
+.badge{background:#233042;color:var(--accent);padding:3px 7px;border-radius:4px;display:inline-block;margin:2px 4px 2px 0;overflow-wrap:anywhere}
+.pair{justify-content:space-between;font-size:13px;align-items:baseline;border-bottom:1px solid var(--line);padding:6px 0}
+.pair span:first-child{color:var(--mute)}.pair code{max-width:64%;text-align:right;overflow-wrap:anywhere}
+aside p,aside code,aside li{overflow-wrap:anywhere}aside code.link{display:block;margin:7px 0;color:#c2d1e3}
+aside input,aside select{width:100%;margin:4px 0 9px}aside .actions{flex-wrap:wrap;margin-top:12px}
+footer{padding:9px 20px;border-top:1px solid var(--line);font-size:12px;color:var(--mute)}
+nav p{margin:24px 10px;font-size:12px}aside label{display:block;color:var(--mute);font-size:12px}a{color:var(--accent)}
+details{margin-top:16px}summary{color:var(--accent);cursor:pointer}.summary{margin:10px 0 2px}.mini{font-size:12px;padding:4px 7px;margin:2px;max-width:calc(100% - 4px);overflow-wrap:anywhere;text-align:left}
+@media(max-width:1100px){.shell{grid-template-columns:156px minmax(380px,1fr) 318px}nav{padding:7px}.tier{width:49px}.role{display:none}aside{padding:14px}}
+@media(max-width:870px){header{padding:8px;height:auto;flex-wrap:wrap}header small{display:none}.shell{display:block;height:auto}nav{display:flex;overflow-x:auto;border:0}nav button{width:auto;white-space:nowrap}nav label,nav p{display:none}main{height:58vh}aside{border:0}.tools{padding:12px}.metric button{padding:6px}.metric{margin:9px 0}.bar{gap:4px}.bar select{max-width:140px}.tier{width:43px;padding:6px 1px}.metric small{font-size:10px}}
+</style></head>
+<body>
+<header><svg width="28" height="28" viewBox="0 0 30 30" stroke="currentColor" stroke-width="1.6" fill="none"><circle cx="15" cy="15" r="13"/><ellipse cx="15" cy="15" rx="6" ry="13" transform="rotate(25 15 15)"/><path d="M3 10Q13 22 27 20M8 4Q14 11 28 13M2 17Q8 24 22 26"/></svg>
+<strong>Engine inspector</strong><span class="sub">/ Project · Earth Online</span><span class="spacer"></span><small id="build"></small><button id="export" disabled>Export layer · 0</button></header>
+<div class="shell"><nav id="nav" aria-label="Sections"></nav>
+<main><div class="tools"><h1 id="title"></h1><div id="metrics"></div>
+<div class="bar"><input type="search" id="q" aria-label="Search" placeholder="Search names, sources, owners…">
+<select id="profile" aria-label="Profile"></select><select id="filter" aria-label="Filter"></select></div></div>
+<div class="scroll" id="scroll"><table><thead id="columns"></thead><tbody id="list"></tbody></table></div><footer id="count"></footer></main>
+<aside id="details" aria-label="Inspector"></aside></div>
+<script id="data" type="application/json">__REPORT__</script>
+<script>
+"use strict";
+const data=JSON.parse(document.getElementById("data").textContent)
+const $=id=>document.getElementById(id), esc=x=>String(x??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";")
+const asText=x=>x==null?"Unknown":typeof x==="object"?JSON.stringify(x):String(x)
+const pair=(a,b)=>'<div class="pair"><span>'+esc(a)+'</span><code>'+esc(asText(b))+'</code></div>'
+const note=t=>t?'<p>'+esc(t)+'</p>':"", heading=t=>'<h3>'+esc(t)+'</h3>'
+const badges=a=>a.map(x=>'<span class="badge">'+esc(x)+'</span>').join("")
+const files=a=>a.map(x=>'<code class="link">'+esc(x)+'</code>').join("")
+const jump=(tab,name)=>'<button class="mini" data-go="'+tab+'" data-name="'+esc(name)+'">'+esc(name)+'</button>'
+const links=(a,t="controls")=>a.map(x=>jump(t,x)).join(" ")
+const sections={board:"Engine plan",controls:"Controls",products:"Shared work",passes:"GPU passes",modules:"Source files",settings:"Parameters",materials:"Materials",assets:"Assets",migrations:"Migrations",documented:"Guide only",draft:"Layer edits"}
+const tiers=["low","medium","high","hyper"], draft=new Map()
+let tab="controls", profile="high", selected=null, matches=[], page=0
+const size=120, pretty=s=>s[0].toUpperCase()+s.slice(1)
+const status=(r,k)=>r.resolved[k]===true?"On":r.resolved[k]===false?"Off":r.inserted[k]!=null?"Asked":"?"
+const pill=(r,k)=>'<span class="'+({On:"yes",Off:"no",Asked:"maybe","?":"dim"})[status(r,k)]+'">'+status(r,k)+'</span>'
+function options(a){return a.map(x=>'<option>'+esc(x)+'</option>').join("")}
+$("profile").innerHTML=Object.keys(data.profiles).map(k=>'<option value="'+k+'">'+pretty(k)+'</option>').join("")
+$("profile").value=profile
+$("build").textContent=data.revision.slice(0,9)+(data.live?" · Frame "+data.live.frame+" · "+data.live.tier:" · Static inspection")
+function nav(){
+ $("nav").innerHTML=Object.entries(sections).map(([k,v])=>({board:"Engine",settings:"Content",migrations:"Review"}[k]?"<label>"+({board:"Engine",settings:"Content",migrations:"Review"})[k]+"</label>":"")+
+ '<button class="'+(tab===k?"active":"")+'" data-tab="'+k+'">'+v+'<span class="num">'+(k==="draft"?draft.size:data[k].length)+'</span></button>').join("")+
+ note("Launch values describe the parser. Only a presented frame can establish runtime state. Visual quality still needs matched review.")
+ $("export").disabled=!draft.size
+ $("export").textContent="Export layer · "+draft.size
+}
+const key=r=>r.owner||r.crate||r.kind||r.state||r.timer||r.master
+function rows(){return tab==="draft"?Array.from(draft.values()):data[tab]}
+function openTab(k,focus){
+ tab=k;nav();$("q").value=focus||"";$("title").textContent=sections[tab]
+ const c=tab==="controls", t=data.timers
+ $("profile").hidden=!c
+ $("metrics").innerHTML=c?'<div class="metric">'+tiers.map(k=>{
+  let p=data.profiles[k];return '<button data-profile="'+k+'" class="'+(profile===k?"active":"")+'">'+pretty(k)+' <small>'+(data.recipes[k]?.budget??"—")+' ms</small><b>'+p.enabled+' <small>/ '+p.total+'</small></b><span class="meter"><i style="width:'+100*p.enabled/p.total+'%"></i></span></button>'
+ }).join("")+"</div>":note(({board:"Implementation order and prerequisites. Select a task to trace dependencies. The blueprint is the editable record.",passes:t.timed+" timed · "+t.conditional+" conditional · "+t.untimed+" untimed · "+t.unknown+" unknown. Counts are static call sites.",
+ products:"Review which outputs may be shared before adding a producer or removing a fallback.",
+ settings:"Stage scoped edits for a new --settings-layer file. The game validates them when loaded.",
+ assets:"Shipped files, optional pack entries and source records. File presence does not establish residency.",
+ migrations:"Each item has a stable ID, prerequisites, evidence and a verification target.",
+ modules:"Tracked Rust and WGSL under crate src directories. Includes tests. Literal mentions do not prove usage.",
+ draft:"Edits are temporary until exported. Load the file with --settings-layer in the native app.",
+ documented:"Names the switch census found only in guides. Check parser support before use."})[k])
+ const choices=tab==="board"?["All","Ready","Waiting","Available",...new Set(rows().map(r=>r.owner))]:c?["All controls","On","Off","Asked","Unknown","Unresolved","Blocked","Differs by tier","Profile only","Decision only","No decision","Parser issues","Observed"]:tab==="passes"?["All","Repeated label",...new Set(rows().map(r=>r.timer))]:tab==="migrations"?["All","Nanite","Lumen",...new Set(rows().map(r=>r.baseline)),...new Set(rows().map(r=>r.state))]:["All",...new Set(rows().map(key).filter(Boolean).sort())]
+ $("filter").innerHTML=options(choices);$("filter").hidden=choices.length<3
+ render(focus)
+}
+function accepts(r,f){
+ if($("filter").selectedIndex<1)return true
+ if(tab==="board")return f==="Waiting"?r.waiting.length>0:f==="Ready"?r.state==="open"&&!r.waiting.length:f==="Available"?r.state==="available":r.owner===f
+ if(tab==="controls"){
+  const s=status(r,profile)
+  return {"On":s==="On","Off":s==="Off","Unknown":s==="?","Asked":s==="Asked","Unresolved":r.resolved[profile]==null,
+   "Blocked":!!r.blocked[profile],"Differs by tier":new Set(tiers.map(k=>r.resolved[k]).filter(x=>x!=null)).size>1,
+   "No decision":!r.decision,"Parser issues":!!r.status?.length,"Observed":!!r.live}[f]??r.kind===f
+ }
+ if(tab==="migrations")return f===r.baseline||f===r.state||r.id.startsWith(f==="Nanite"?"N":f==="Lumen"?"L":"-")
+ if(tab==="passes")return f==="Repeated label"?r.repeated:r.timer===f
+ return key(r)===f
+}
+function render(focus){
+ const q=$("q").value.toLowerCase().trim().split(/\s+/)
+ matches=rows().filter(r=>accepts(r,$("filter").value)&&q.every(w=>!w||JSON.stringify(r).toLowerCase().includes(w)))
+ selected=matches.find(r=>r.name===focus)||matches[0];page=Math.max(0,Math.floor(matches.indexOf(selected)/size))
+ paint();detail()
+}
+function paint(){
+ const c=tab==="controls",keys=tiers.includes(profile)?tiers:[profile]
+ const caption={board:"Area · State",passes:"Timing",assets:"Collection",modules:"Crate",migrations:"State",products:"Controls",settings:"Apply",materials:"Master",draft:"Value",documented:"Found in"}
+ $("columns").innerHTML="<tr><th>Name</th>"+(c?keys.map(k=>'<th class="tier">'+esc(k)+'</th>').join("")+'<th class="role">Decision</th>':'<th style="width:31%">'+caption[tab]+'</th>')+"</tr>"
+ $("list").innerHTML=matches.slice(page*size,(page+1)*size).map((r,i)=>{
+  const name=(r.id&&tab==="migrations"?r.id+" · ":"")+r.name
+  const label=tab==="board"?[r.owner,r.state==="open"?(r.waiting.length?"Waiting":"Ready"):r.state].join(" · "):r.timer||r.state||r.crate||r.apply||r.master||r.kind||r.docs?.join(" ")||r.controls?.length||asText(r.value)
+  return '<tr tabindex="0" data-row="'+(page*size+i)+'" class="'+(r===selected?"active":"")+'"><td title="'+esc(name)+'">'+esc(name)+'</td>'+
+   (c?keys.map(k=>'<td class="tier">'+pill(r,k)+'</td>').join("")+"<td class='role'>"+esc(r.decision?.decision||"—")+"</td>":"<td>"+esc(label)+"</td>")+"</tr>"
+ }).join("")
+ $("scroll").scrollTop=0
+ $("count").innerHTML=matches.length?'<button class="mini" data-step="-1" '+(!page?"disabled":"")+'>‹</button> '+(page*size+1)+"–"+Math.min(matches.length,(page+1)*size)+" of "+matches.length+' <button class="mini" data-step="1" '+((page+1)*size>=matches.length?"disabled":"")+'>›</button> '+(c?" · Asked = inserted only · ? = no readback":""):"No matches"
+}
+function detail(){
+ const r=selected
+ if(!r){$("details").innerHTML=note("No matching entries. Clear the filter or try another term.");return}
+ let v='<h2>'+esc(r.name)+'</h2>'
+ if(tab==="controls"){
+  const d=r.decision||{}, p=data.profiles[profile]
+  v+=note(r.kind+" · "+(r.alias?"Alias of "+r.alias:d.owner||"No recorded owner"))+badges(r.status||[])
+  v+=heading(pretty(profile)+" launch")+pair("Tier",p.quality)+pair("Inserted",r.inserted[profile]??"No")+pair("Resolved",r.resolved[profile])+note(r.blocked[profile]?"Prerequisite off: "+r.blocked[profile].join(", "):"")
+  if(r.live)v+=heading("Presented frame · "+data.live.frame)+Object.entries(r.live).map(([k,x])=>pair(k.replaceAll("_"," "),x)).join("")
+  else v+=note("No paired observation for this control.")
+  v+=heading("Quality evidence")+pair("Decision",d.decision)+note(d.reason)+note(d.condition)+files(d.test?[d.test]:[])+links(r.outputs,"products")
+  if(r.migrations.length)v+=heading("Migration decisions")+links(data.migrations.filter(m=>r.migrations.includes(m.id)).map(m=>m.name),"migrations")
+  if(r.needs.length)v+=heading("Requires")+links(r.needs)
+  const callers=data.controls.filter(x=>x.needs.includes(r.name)).map(x=>x.name)
+  if(callers.length)v+=heading("Required by")+links(callers)
+  const recipe=tiers.filter(k=>data.recipes[k]?.values[r.name]!=null)
+  if(recipe.length)v+=heading("Explicit tier recipe · before overrides")+recipe.map(k=>pair(k,data.recipes[k].values[r.name])).join("")
+  v+=heading("All profiles")+Object.keys(data.profiles).map(k=>pair(k,status(r,k))).join("")
+  v+=heading("Registration")+pair("Read by",r.read_by)+badges(r.crates||[])+(r.files||[]).map(f=>data.modules.some(x=>x.name===f)?jump("modules",f):files([f])).join(" ")
+  for(const [word,modes] of Object.entries(r.parser||{}))v+=heading(word)+Object.entries(modes||{}).map(([k,x])=>pair(k,x)).join("")
+  if(r.mentions)v+="<details><summary>Other literal mentions · "+r.mentions.length+"</summary>"+files(r.mentions)+"</details>"
+ }else if(tab==="board"){
+  const taskLinks=ids=>ids.map(id=>'<button class="mini" data-task="'+id+'">'+id+'</button>').join(" ")
+  v+=heading("Acceptance test")+note(r.outcome)+heading("Task")+pair("Area",r.owner)+pair("State",r.state)+pair("Waiting on",r.waiting.join(", ")||"None")
+  v+=heading("Prerequisites")+(taskLinks(r.needs)||note("None"))+heading("Dependents")+taskLinks(data.board.filter(x=>x.needs.includes(r.id)).map(x=>x.id))
+  v+=heading("Evidence")+note(r.evidence)
+ }else if(tab==="products"){
+  v+=heading("Ownership")+files([r.owner])+note(r.contract)+heading("Quality check")+note(r.quality)+heading("Related controls")+links(r.controls)
+ }else if(tab==="passes"){
+  v+=pair("Timing",r.timer)+pair("Kind",r.kind)+pair("Site in file",r.n)+files([r.file])
+  if(r.repeated)v+=note("Label occurs at several call sites. Confirm dispatches and matching inputs before claiming duplicate work.")
+  if(data.modules.some(x=>x.name===r.file))v+=jump("modules",r.file)
+  v+=links(data.controls.filter(x=>x.files?.includes(r.file)).map(x=>x.name))
+ }else if(tab==="modules"){
+  v+=note(r.summary)+pair("Pass sites",r.sites)+heading("Registered control links")+links(r.switches)+heading("Literal mentions")+links(r.mentions)
+ }else if(tab==="migrations"){
+  v+=badges([r.id,r.state,r.baseline])+note(r.current)+pair("Owner",r.owner)+heading("Verify")+note(r.verify)
+  v+=heading("Existing entry point")+jump("controls",r.control)+files(r.source)
+  if(r.needs.length)v+=heading("Depends on")+links(r.needs.map(id=>data.migrations.find(x=>x.id===id).name),"migrations")
+  v+=heading("Recorded evidence")+files(r.evidence)+heading("UE sources")+files(r.upstream)
+ }else if(tab==="settings"){
+  v+=note(r.about)+note(r.note)+pair("Apply",r.apply)+pair("Default",r.value??"Inherit")+pair("Unit",r.unit||"—")+pair("Bounds",r.bounds||"—")
+  v+=heading("Stage a value")+note("Use a real scene ID for a local override. Preview validation checks type and range. The engine validates targets and coupled settings.")
+  const scopes=[...new Set(r.scopes.flatMap(s=>s==="place"?["building","city","climate"]:[s]))]
+  const choices=r.choices|| (r.kind==="flag"?["true","false"]:null)
+  v+='<form id="edit"><label>Scope<select id="scope">'+options(scopes)+'</select></label><label id="targetLabel">Target ID<input id="target" maxlength="200"></label><label>Value ('+esc(r.kind)+')'+(choices?'<select id="value">'+options(choices)+'</select>':'<input id="value" required autocomplete="off">')+'</label><button class="primary">Stage edit</button> <span class="maybe" id="error" role="status"></span></form>'
+ }else if(tab==="draft"){
+  v+=pair("Scope",r.scope)+pair("Value",r.value)+jump("settings",r.param)+'<div class="actions"><button id="remove">Remove edit</button></div>'
+ }else if(tab==="materials"){
+  v+=pair("Master",r.master)+note(r.source)+note(r.note)+Object.entries(r.params).map(([k,x])=>pair(k,x)).join("")
+ }else if(tab==="assets"){
+  v+=note(r.kind)+pair("Bytes",r.bytes)+pair("Digest",r.sha256)+files(r.manifest?[r.manifest]:[])
+ }else v+=files(r.docs)+Object.entries(r.parser||{}).map(([k,x])=>pair(k,x)).join("")
+ $("details").innerHTML=v;$("details").scrollTop=0
+ if(tab==="settings"){
+  $("value").value=r.value==null?($("value").value||""):asText(r.value)
+  $("scope").onchange=()=>{$("targetLabel").hidden=$("scope").value==="world"}
+  $("scope").onchange()
+  $("edit").onsubmit=stage
+ }
+ if(tab==="draft")$("remove").onclick=()=>{draft.delete(r.name);openTab("draft")}
+}
+function stage(event){
+ event.preventDefault()
+ const r=selected, str=$("value").value.trim(), id=$("target").value.trim(), scope=$("scope").value
+ try{
+  if(scope!=="world"&&(!id||id.includes("@")||new TextEncoder().encode(id).length>200))throw Error("Invalid target")
+  const field=scope==="world"?"world":scope+"/"+id
+  const v=["number","numbers","flag"].includes(r.kind)?JSON.parse(str):str
+  const len=r.count||[r.value?.length,r.value?.length]
+  const valid=x=>Number.isFinite(x)&&(!r.bounds||(x>=r.bounds[0]&&x<=r.bounds[1]))
+  if(!(r.kind==="number"?valid(v):r.kind==="numbers"?Array.isArray(v)&&v.length>=len[0]&&v.length<=len[1]&&v.every(valid):
+     r.kind==="flag"?typeof v==="boolean":r.kind==="color"?/^#[a-f0-9]{6}$/i.test(v):r.choices?.includes(v)))throw Error("Check the value, length and bounds.")
+  const name=field+" · "+r.name
+  draft.set(name,{name,scope:field,param:r.name,value:v});nav();$("error").textContent="Staged"
+ }catch(e){$("error").textContent=e.message}
+}
+function layer(){
+ const at=Object.create(null)
+ for(const x of draft.values())(at[x.scope]??=Object.create(null))[x.param]=x.value
+ return {schema:"eo-scoped-settings/1",at}
+}
+$("export").onclick=()=>{
+ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(layer(),null,2)],{type:"application/json"}))
+ a.download="engine-settings-layer.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+}
+function choose(i){
+ selected=matches[i]
+ document.querySelectorAll("[data-row]").forEach(n=>n.classList.toggle("active",+n.dataset.row===i))
+ detail()
+}
+document.addEventListener("click",e=>{
+ const el=e.target.closest("button,tr[data-row]")
+ if(!el)return
+ const d=el.dataset
+ if(d.tab)openTab(d.tab)
+ if(d.go)openTab(d.go,d.name)
+ if(d.task){$("filter").selectedIndex=0;$("q").value="";render(data.board.find(x=>x.id===d.task).name)}
+ if(d.profile){$("profile").value=d.profile;$("profile").onchange()}
+ if(d.row!==undefined)choose(+d.row)
+ if(d.step){page+=+d.step;selected=matches[page*size];paint();detail()}
+})
+$("list").onkeydown=e=>{if(e.key==="Enter")choose(+e.target.dataset.row)}
+$("q").oninput=()=>render()
+$("filter").onchange=()=>render()
+$("profile").onchange=()=>{
+ const term=$("q").value, f=$("filter").value, focus=selected?.name
+ profile=$("profile").value;openTab("controls");$("q").value=term;$("filter").value=f;render(focus)
+}
+openTab("board")
+</script></body></html>

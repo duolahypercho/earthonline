@@ -1,0 +1,824 @@
+{
+  "base": "4e010167aa4bc86ddf1f3503f7c55248ba44a94e",
+  "upstream": "3eff67728f3af055923319b71972e86b39cc77bd",
+  "items": [
+    {
+      "id": "N01",
+      "name": "Disk compression and transcode",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "nanite-pages",
+      "needs": [],
+      "current": "The disk triangle strip encoder, strip decoding and vertex reuse batch builder are absent. Earth implements the runtime triangle stream inside its own memory format.",
+      "source": [
+        "native/eo-render/src/cluster_geometry/nanite_pages/triangles.rs"
+      ],
+      "upstream": [
+        "NaniteEncodeTriStrip.cpp",
+        "NaniteEncodeVertReuseBatch.cpp"
+      ],
+      "verify": "Round-trip seams, tangents and triangle material IDs with a bounded cold decode.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N02",
+      "name": "Cross-page groups and fixups",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "nanite-pages",
+      "needs": [
+        "N01"
+      ],
+      "current": "One group cannot span several static pages. The builder resolves child references up front, without a GPU install pass that patches the hierarchy when a page arrives.",
+      "source": [
+        "native/eo-render/src/cluster_geometry/nanite_pages/mod.rs",
+        "native/eo-render/src/cluster_geometry/nanite_pages/bvh.rs"
+      ],
+      "upstream": [
+        "NaniteEncodeFixup.cpp",
+        "NaniteOrderedScatterUpdater.cpp"
+      ],
+      "verify": "Evict and reinstall shared pages in arbitrary order without missing parents or cracks.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N03",
+      "name": "Asynchronous fine-page reads",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "nanite-pages",
+      "needs": [
+        "N02"
+      ],
+      "current": "No outstanding disk reads, decompression queue or dependency-ordered upload pipeline for Nanite pages. Priorities, GPU feedback, eviction and in-memory uploads exist.",
+      "source": [
+        "native/eo-render/src/cluster_geometry/nanite_pages/streaming.rs"
+      ],
+      "upstream": [
+        "NaniteStreamingPageUploader.cpp",
+        "NaniteStreamingManager.cpp"
+      ],
+      "verify": "Fly beyond resident geometry with a capped upload budget. Measure stalls, queue depth, misses and stale page rejection.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N04",
+      "name": "Coarse mesh streaming",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "cluster-geometry",
+      "needs": [],
+      "current": "Earth uses pinned parents, regional streaming and its own distant representations. The separate UE coarse mesh streaming manager is absent.",
+      "source": [
+        "native/eo-render/src/cluster_draw.rs",
+        "native/eo-render/src/hlod.rs"
+      ],
+      "upstream": [
+        "NaniteCoarseMeshStreamingManager.cpp"
+      ],
+      "verify": "Compare cold travel and distant silhouettes with pinned parents and existing HLOD before changing ownership.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N05",
+      "name": "Graph partitioning and hierarchy cook",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "cluster-fit",
+      "needs": [],
+      "current": "Earth builds clusters, reduces groups and builds a hierarchy. I found no direct port of the UE graph partitioner and BVH cluster builder.",
+      "source": [
+        "native/eo-render/src/cluster_geometry/hierarchy.rs",
+        "native/eo-render/src/cluster_geometry/rigid_groups.rs"
+      ],
+      "upstream": [
+        "GraphPartitioner.cpp",
+        "BVHCluster.cpp"
+      ],
+      "verify": "Compare triangle error, build time, partition cost and boundary cracks on identical meshes.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N06",
+      "name": "General asset encoding",
+      "baseline": "Partial",
+      "owner": "eo-render",
+      "control": "cluster-models",
+      "needs": [
+        "N02"
+      ],
+      "current": "Rigid packets and special vegetation encoders exist. The static page planner does not encode arbitrary skeletal, voxel, instanced or assembly packets together.",
+      "source": [
+        "native/eo-render/src/cluster_geometry/nanite_pages/mod.rs",
+        "native/eo-render/src/rigid_vegetation/assembly/UPSTREAM.json"
+      ],
+      "upstream": [
+        "NaniteEncodeSkinning.cpp",
+        "NaniteAssemblyBuild.cpp"
+      ],
+      "verify": "Round-trip rigid, instanced, posed and multi-part imports. Preserve fallback and material identity.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N07",
+      "name": "Hybrid triangle rasterization",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "nanite-lod",
+      "needs": [],
+      "current": "The GPU compute rasterizer for tiny triangles and its workload split with hardware rasterization are absent. Earth uses hardware triangle visibility. Voxel brick intersection is a separate path.",
+      "source": [
+        "native/eo-render/src/cluster_draw/raster.rs",
+        "native/eo-render/src/cluster_geometry/nanite_pages/visibility.rs"
+      ],
+      "upstream": [
+        "NaniteRasterizer.usf",
+        "NaniteCullRaster.cpp"
+      ],
+      "verify": "Match hardware depth, visibility and material winners at subpixel edges. Compare GPU cost across triangle sizes.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N08",
+      "name": "Programmable material rasterization",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "nanite-city",
+      "needs": [
+        "N07"
+      ],
+      "current": "No generic Nanite path for masked materials, material-driven vertex motion or programmable coverage. The city path rejects unsupported materials and shader animation before admission.",
+      "source": [
+        "native/eo-render/src/cluster_geometry/submission.rs",
+        "native/eo-app/src/cluster_scene.rs"
+      ],
+      "upstream": [
+        "NaniteRasterBinning.usf",
+        "NaniteVertexDeformation.ush"
+      ],
+      "verify": "Check masked windows, animated vertices and conservative bounds against ordinary draws.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N09",
+      "name": "Compute material shading",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "nanite-city",
+      "needs": [
+        "N08"
+      ],
+      "current": "The UE shade-bin classifier, per-material compute dispatch, software variable-rate shading and fast tile clears are absent. Earth uses visibility results in its opaque material draws.",
+      "source": [
+        "native/eo-render/src/cluster_draw/raster/shading.rs"
+      ],
+      "upstream": [
+        "NaniteShadeBinning.usf",
+        "NaniteShading.cpp"
+      ],
+      "verify": "Demonstrate identical opaque shading and one material evaluation per winning sample before replacing the existing path.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N10",
+      "name": "Offline displacement and real-time tessellation",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "material-parallax",
+      "needs": [
+        "N08"
+      ],
+      "current": "No Nanite offline displacement cook or view-adaptive patch splitting and dicing. Material parallax can change shading without creating these triangles.",
+      "source": [
+        "native/eo-render/src/cluster_geometry.rs"
+      ],
+      "upstream": [
+        "NaniteDisplace.cpp",
+        "NaniteSplit.usf",
+        "NaniteDice.ush"
+      ],
+      "verify": "Check silhouettes, cracks, shadow and ray agreement. Compare against current parallax with the same source.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N11",
+      "name": "Tiled curve rasterizer",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "nanite-pages",
+      "needs": [
+        "N07"
+      ],
+      "current": "No Nanite curve tile list and curve-specific raster pass. This is separate from deforming an ordinary mesh along a spline.",
+      "source": [
+        "native/eo-render/src/cluster_draw/raster.rs"
+      ],
+      "upstream": [
+        "NaniteCurveRaster.inl",
+        "NaniteCurve.usf"
+      ],
+      "verify": "Demonstrate a curve workload, coverage under motion and a bounded tile list before adding a renderer path.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N12",
+      "name": "Specialized translucent passes",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "nanite-city",
+      "needs": [
+        "N08"
+      ],
+      "current": "No UE Nanite mesh-shader translucency or software extinction pass. Earth routes glass and blended materials separately. These are specialized source paths, not general Nanite support for blended materials.",
+      "source": [
+        "native/eo-render/src/cluster_geometry/submission.rs",
+        "native/eo-render/src/glass_runs.rs"
+      ],
+      "upstream": [
+        "NaniteTranslucency.cpp",
+        "NaniteTranslucency.usf"
+      ],
+      "verify": "Check coverage and ordering of overlapping panes and extinction against the glass renderer.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N13",
+      "name": "Shadow and probe views",
+      "baseline": "Partial",
+      "owner": "eo-render",
+      "control": "virtual-shadow-maps",
+      "needs": [
+        "N02"
+      ],
+      "current": "The general city camera page selection is not reused for shadow and probe passes. Those retain original meshes. There are special vegetation shadow paths and a separate virtual shadow system.",
+      "source": [
+        "native/eo-render/src/cluster_draw.rs",
+        "native/eo-render/src/cluster_draw/brick.rs",
+        "native/eo-render/src/virtual_shadow.rs"
+      ],
+      "upstream": [
+        "NaniteEmitShadow.usf",
+        "NanitePackedNaniteView.ush"
+      ],
+      "verify": "Show consistent camera, shadow and probe silhouettes with independent view selection and shared geometry.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N14",
+      "name": "Geometry export for ray tracing",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "trace-authored",
+      "needs": [
+        "N02"
+      ],
+      "current": "No general stream-out of selected Nanite triangles into ray-tracing resources, nor the UE cluster-specific ray-tracing encoding and acceleration structure cache. Earth builds a separate ray scene and handles some posed foliage.",
+      "source": [
+        "native/eo-render/src/rt_scene.rs",
+        "native/eo-render/src/cluster_draw/brick/trace_source.rs"
+      ],
+      "upstream": [
+        "NaniteStreamOut.cpp",
+        "NaniteEncodeRayTracing.cpp",
+        "NaniteRayTracingASCache.cpp"
+      ],
+      "verify": "Track ray hits through a page change without duplicate scene entries or rebuilding unchanged geometry.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N15",
+      "name": "General skeletal Nanite meshes",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "metahuman-trace-pose",
+      "needs": [
+        "N06"
+      ],
+      "current": "No general Nanite skinning path for animated people, clothing or skinned assets with animation banks. Native actor skinning and the specialized vegetation bone and wind code remain available.",
+      "source": [
+        "native/eo-render/src/agents.rs",
+        "native/eo-render/src/rigid_vegetation/assembly/UPSTREAM.json"
+      ],
+      "upstream": [
+        "SkeletalRenderNanite.cpp",
+        "NaniteSkinningUpdateViewData.usf"
+      ],
+      "verify": "Match deforming skin and clothing in camera, shadow, velocity and ray views with animation instancing.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N16",
+      "name": "Landscape, spline and fractured mesh integration",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "planet-clusters",
+      "needs": [
+        "N02"
+      ],
+      "current": "No equivalents of the Nanite landscape mesh cook and skirts, spline mesh deformation within Nanite, or general geometry collection registration. Earth has its own terrain and road generation.",
+      "source": [
+        "native/eo-render/src/planet.rs",
+        "native/eo-render/src/cluster_geometry/submission.rs"
+      ],
+      "upstream": [
+        "LandscapeNaniteComponent.cpp",
+        "NaniteVertexDeformation.ush"
+      ],
+      "verify": "Check terrain seams, spline bends and moving pieces at regional boundaries and during camera travel.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N17",
+      "name": "Voxel and assembly coverage",
+      "baseline": "Partial",
+      "owner": "eo-render",
+      "control": "nanite-foliage",
+      "needs": [
+        "N06"
+      ],
+      "current": "The vegetation code already supports assemblies, deformation, voxel bricks and wind. I found no general automatic GPU voxelization, brick scattering and tiling pipeline for arbitrary imported meshes.",
+      "source": [
+        "native/eo-render/src/rigid_vegetation/assembly/UPSTREAM.json",
+        "native/eo-render/src/cluster_draw/brick.rs"
+      ],
+      "upstream": [
+        "AutoVoxel.usf",
+        "ScatterBricks.usf",
+        "TileBricks.usf"
+      ],
+      "verify": "Compare multiple species during wind and page swaps. Verify coverage, motion and fallback.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "N18",
+      "name": "Instance hierarchy, visibility and debugging",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "cluster-hzb",
+      "needs": [],
+      "current": "Native camera culling, depth tests, feedback and counters exist. The UE instance hierarchy, editor selection and visualization suite are not directly ported.",
+      "source": [
+        "native/eo-render/src/cluster_draw.rs",
+        "native/eo-render/src/cluster_draw/traversal.rs"
+      ],
+      "upstream": [
+        "NaniteInstanceHierarchyCulling.usf",
+        "NaniteEditor.cpp",
+        "NaniteVisualize.cpp"
+      ],
+      "verify": "Compare instance visibility against unculled reference views and expose rejected candidates with reasons.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L01",
+      "name": "Software ray tracing",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "rt-gi",
+      "needs": [],
+      "current": "Missing the mesh signed distance field cook and atlas, object culling, global distance field clipmaps, and Lumen detail and global tracing modes. Local distance functions elsewhere in Earth do not supply this scene representation.",
+      "source": [
+        "native/eo-render/src/lumen/radiance_update.wgsl",
+        "native/eo-render/src/lib.rs"
+      ],
+      "upstream": [
+        "LumenSoftwareRayTracing.ush",
+        "LumenMeshSDFCulling.cpp",
+        "GlobalDistanceField.cpp"
+      ],
+      "verify": "Test scene tracing on a device without hardware queries. Check thin walls, dynamic changes, memory and leakage.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L02",
+      "name": "Heightfield tracing for lighting",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "planet-lumen",
+      "needs": [
+        "L01"
+      ],
+      "current": "No dedicated Lumen heightfield scene, tracing or global field injection. The skyline heightfield used for distant reflections is a different technique.",
+      "source": [
+        "native/eo-render/src/rt_reflect.wgsl"
+      ],
+      "upstream": [
+        "LumenHeightfields.cpp",
+        "GlobalDistanceFieldHeightfields.usf"
+      ],
+      "verify": "Check terrain shadows and GI at steep slopes, holes and tile edges.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L03",
+      "name": "Hardware Far Field",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "rt-reflect",
+      "needs": [],
+      "current": "No second, distant ray scene built from hierarchical levels of detail for continuing GI and reflection rays. Earth has distant meshes, skyline reflections and regional ray scenes.",
+      "source": [
+        "native/eo-render/src/rt_scene.rs",
+        "native/eo-render/src/lumen/radiance_host.rs",
+        "native/eo-render/src/hlod.rs"
+      ],
+      "upstream": [
+        "LumenReflectionHardwareRayTracing.cpp",
+        "LumenHardwareRayTracingCommon.cpp"
+      ],
+      "verify": "Check near-to-far handoff for both reflection and diffuse rays with distant occluders and no double hits.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L04",
+      "name": "Other graphics backends",
+      "baseline": "Partial",
+      "owner": "eo-render",
+      "control": "rt-gi",
+      "needs": [],
+      "current": "The renderer enables hardware ray queries only on Metal in production. I found no active equivalent on Vulkan or Direct3D in this checkout. This is a platform coverage gap.",
+      "source": [
+        "native/eo-render/src/lib.rs"
+      ],
+      "upstream": [
+        "LumenHardwareRayTracingPlatformCommon.ush"
+      ],
+      "verify": "On each backend record supported and unsupported adapters, pass submission, full pipelines and fallback.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L05",
+      "name": "Hair tracing in Lumen",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "lumen-screen-probes",
+      "needs": [],
+      "current": "No dedicated strand screen tracing and hair voxel tracing in the Lumen gather. Earth renders strands separately.",
+      "source": [
+        "native/eo-render/src/people_hero_strands.wgsl",
+        "native/eo-render/src/lumen/integrate.wgsl"
+      ],
+      "upstream": [
+        "LumenHairTracing.ush"
+      ],
+      "verify": "Compare strand occlusion and transmitted lighting across motion, backlight and camera distance.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L06",
+      "name": "Persistent virtual card pages",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "lumen-surface-cache",
+      "needs": [],
+      "current": "No page-hit feedback driving high-resolution card allocation, eviction and lighting resampling across builds. The current cache refreshes each GI frame with 300 pages for up to 50 mesh slots. It reports no reuse across builds or Nanite page events.",
+      "source": [
+        "native/eo-render/src/lumen/scene.rs",
+        "native/eo-render/src/lumen/scene.rs"
+      ],
+      "upstream": [
+        "LumenSurfaceCacheFeedback.cpp",
+        "LumenSceneRendering.cpp"
+      ],
+      "verify": "Measure page reuse and recapture counts under motion, edits and rebases. Reject stale lighting through reused slots.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L07",
+      "name": "Nanite multiview card capture",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "lumen-surface-cache",
+      "needs": [
+        "L06",
+        "N13"
+      ],
+      "current": "Earth records first hits from the ray scene. No batched multiview Nanite raster capture into the card atlas or corresponding raster material pass.",
+      "source": [
+        "native/eo-render/src/lumen/scene_capture.wgsl"
+      ],
+      "upstream": [
+        "LumenSceneCardCapture.cpp",
+        "LumenCardPixelShader.usf"
+      ],
+      "verify": "Compare multiview card output against current first-hit capture with equal coverage and update budget.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L08",
+      "name": "Mesh card generation and registration",
+      "baseline": "Partial",
+      "owner": "eo-render",
+      "control": "lumen-surface-cache",
+      "needs": [
+        "L06"
+      ],
+      "current": "The native card builder omits secondary visibility weighting. Only opaque static and rigid ray instances enter this cache. Skinned, leaf and unsupported hits retain other shading. Regional cuts have their own registration.",
+      "source": [
+        "native/eo-render/src/lumen/mesh_cards.rs",
+        "native/eo-render/src/lumen/scene.rs",
+        "native/eo-render/src/lumen/scene_region.rs"
+      ],
+      "upstream": [
+        "MeshCardRepresentationUtilities.cpp",
+        "LumenMeshCards.cpp"
+      ],
+      "verify": "Show registration, fallback and coverage by surface class on rigid, skinned and leaf receivers.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L09",
+      "name": "Card-tile direct lighting",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "lumen-surface-cache",
+      "needs": [
+        "L06"
+      ],
+      "current": "No port of UE light lists per card tile, offscreen shadow masks, or separate hardware and software shadow updates for these tiles. Earth calculates lighting at the captured hit.",
+      "source": [
+        "native/eo-render/src/lumen/scene_capture.wgsl"
+      ],
+      "upstream": [
+        "LumenSceneDirectLightingCulling.usf",
+        "LumenSceneDirectLightingShadowMask.usf",
+        "LumenSceneDirectLighting.cpp"
+      ],
+      "verify": "Compare moving and offscreen light visibility, update cost and stale tile counts against current hit lighting.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L10",
+      "name": "Radiosity filtering",
+      "baseline": "Partial",
+      "owner": "eo-render",
+      "control": "lumen-radiosity",
+      "needs": [
+        "L06"
+      ],
+      "current": "The current card solver traces diffuse bounces with fixed 4×4 ray strata. The separate probe spatial prefilter and temporal averaging of radiosity are absent. Screen probe filtering is a separate stage.",
+      "source": [
+        "native/eo-render/src/lumen/radiosity.wgsl",
+        "native/eo-render/src/lumen/scene.rs"
+      ],
+      "upstream": [
+        "LumenRadiosity.cpp",
+        "LumenRadiosityCulling.usf"
+      ],
+      "verify": "Measure steady noise and light-change lag separately on moving, disoccluded and static cards.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L11",
+      "name": "Lumen Lite final gather",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "lumen-radiance-cache",
+      "needs": [],
+      "current": "The independent Irradiance Field Gather mode is absent. Some irradiance interpolation math is already adapted. The native light field also supplies indirect light.",
+      "source": [
+        "native/eo-render/src/lumen/radiance_interpolation.wgsl",
+        "native/eo-render/src/light_field.wgsl"
+      ],
+      "upstream": [
+        "LumenIrradianceFieldGather.cpp",
+        "LumenIrradianceFieldGather.usf"
+      ],
+      "verify": "Check leakage, detail and time on a lower tier against the existing light field with matched receivers.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L12",
+      "name": "Lumen ReSTIR Gather",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "lumen-screen-probes",
+      "needs": [],
+      "current": "No reservoir-based alternate final gather inside Lumen. Earth has ReSTIR GI inside its separate path tracer and a direct-light sampler.",
+      "source": [
+        "native/eo-render/src/rt_path_trace.rs",
+        "native/eo-render/src/restir_di.rs"
+      ],
+      "upstream": [
+        "LumenReSTIRGather.cpp",
+        "LumenReSTIRGather.usf"
+      ],
+      "verify": "Compare variance and temporal bias with the existing sampler. Verify that exactly one diffuse estimator owns the result.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L13",
+      "name": "Radiance Cache refinement",
+      "baseline": "Partial",
+      "owner": "eo-render",
+      "control": "lumen-radiance-cache",
+      "needs": [],
+      "current": "World probes use fixed 8×8 ray tiles and three resident grids. Missing adaptive child probes, variable trace-tile subdivision and a far-field probe representation. Adaptive screen probes already exist.",
+      "source": [
+        "native/eo-render/src/lumen/radiance_host.rs",
+        "native/eo-render/src/lumen/adaptive.rs"
+      ],
+      "upstream": [
+        "LumenRadianceCache.cpp",
+        "LumenRadianceCacheUpdate.usf"
+      ],
+      "verify": "Measure coverage, trace density and temporal stability as the camera crosses cascades.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L14",
+      "name": "Lumen World Cache",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "lumen-hit-cache",
+      "needs": [],
+      "current": "No source port of the UE World Cache path tracing and update passes. Earth has its own hit caches, radiance grids and a separate spatial hash radiance cache in the path tracer.",
+      "source": [
+        "native/eo-render/src/lumen/hit_cache.rs",
+        "native/eo-render/src/rt_sharc.rs"
+      ],
+      "upstream": [
+        "LumenWorldCache.cpp",
+        "LumenWorldCacheTracePaths.usf"
+      ],
+      "verify": "Benchmark warm and cold world lighting reuse against native hit caches. Retain a single writer per representation.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L15",
+      "name": "Short-range occlusion and GI",
+      "baseline": "Partial",
+      "owner": "eo-render",
+      "control": "lumen-screen-probes",
+      "needs": [],
+      "current": "The dedicated Lumen bent-normal occlusion, short-range GI and hardware short-range AO passes are missing. Earth applies material response and ambient occlusion elsewhere.",
+      "source": [
+        "native/eo-render/src/lumen/integrate.wgsl",
+        "native/eo-render/src/ao_chain.rs"
+      ],
+      "upstream": [
+        "LumenScreenSpaceBentNormal.cpp",
+        "LumenShortRangeAOHardwareRayTracing.usf"
+      ],
+      "verify": "Measure contact contrast and bent normals in corners while checking that ambient occlusion is applied once.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L16",
+      "name": "Probe sampling and filtering",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "lumen-screen-probes",
+      "needs": [],
+      "current": "No direct port of the complete UE multilevel importance sampler or its temporal filtering pipeline. Native adaptive placement, ray aiming, spatial filtering and history logic cover parts of this work.",
+      "source": [
+        "native/eo-render/src/lumen/aim.rs",
+        "native/eo-render/src/lumen/probe_filter.rs",
+        "native/eo-render/src/lumen/adaptive.rs"
+      ],
+      "upstream": [
+        "LumenScreenProbeImportanceSampling.cpp",
+        "LumenScreenProbeFiltering.cpp"
+      ],
+      "verify": "Compare existing adaptive, guided and filtered probes with a fixed ray count across movement and resets.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L17",
+      "name": "Translucency lighting volume",
+      "baseline": "No port found",
+      "owner": "eo-render",
+      "control": "lumen-radiance-cache",
+      "needs": [],
+      "current": "No dedicated view-space voxel lighting volume for translucent receivers, its traced update, or the separate translucency reflection cache marking pass. Earth has haze, water and glass lighting paths.",
+      "source": [
+        "native/eo-render/src/lumen_haze.rs",
+        "native/eo-render/src/glass_runs.rs"
+      ],
+      "upstream": [
+        "LumenTranslucencyVolumeLighting.cpp",
+        "LumenTranslucencyRadianceCache.cpp"
+      ],
+      "verify": "Check lighting through fog, translucent objects and water. Verify that receivers do not integrate the same volume twice.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L18",
+      "name": "Layered reflection and refraction",
+      "baseline": "Partial",
+      "owner": "eo-render",
+      "control": "lumen-reflections",
+      "needs": [],
+      "current": "No general first-layer translucency G-buffer and recursive Lumen reflection and refraction chain. Earth supports opaque reflection resolve and a limited thin dielectric sheet. The path tracer has its own specular bounces.",
+      "source": [
+        "native/eo-render/src/lumen/reflection_thin.wgsl",
+        "native/eo-app/src/flags/lumen.rs",
+        "native/eo-render/src/rt_path_trace.rs"
+      ],
+      "upstream": [
+        "FrontLayerTranslucency.cpp",
+        "RayTracedTranslucency.usf",
+        "LumenReflectionHardwareRayTracing.cpp"
+      ],
+      "verify": "Verify reflection and refraction depth, energy and fallback for overlapping glass and mirrors.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L19",
+      "name": "Reflection denoising",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "lumen-reflections",
+      "needs": [],
+      "current": "Some reflection weights and resolve math are adapted. The UE temporal, spatial and clear kernels are not directly ported. The native reflection pass has its own history and roughness filtering.",
+      "source": [
+        "native/eo-render/src/rt_reflect.rs",
+        "native/eo-render/src/lumen/reflection_math.wgsl"
+      ],
+      "upstream": [
+        "LumenReflectionDenoiserTemporal.usf",
+        "LumenReflectionDenoiserSpatial.usf"
+      ],
+      "verify": "Measure specular noise, disocclusion and history lag by roughness against the current denoiser.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L20",
+      "name": "Visual debugging",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "lumen",
+      "needs": [],
+      "current": "No complete UE suite for inspecting cards, traces, radiosity probes, radiance probes and world-cache state. Native diagnostics already distinguish requests, support, submissions and cache occupancy.",
+      "source": [
+        "native/eo-app/src/flags/lumen.rs",
+        "native/eo-render/src/lumen/scene.rs"
+      ],
+      "upstream": [
+        "LumenVisualize.cpp",
+        "LumenVisualizeTraces.ush",
+        "LumenVisualizeRadiosityProbes.usf"
+      ],
+      "verify": "Identify coverage, stale pages, trace type and unsupported receivers in a presented frame without changing normal output.",
+      "state": "open",
+      "evidence": []
+    },
+    {
+      "id": "L21",
+      "name": "LumenPT experimental reference mode",
+      "baseline": "Native alternative",
+      "owner": "eo-render",
+      "control": "path-trace",
+      "needs": [],
+      "current": "UE 5.9 includes an adjacent experimental path tracer with its own direct light sampling, world cache and path resolve. Earth has its own multi-bounce path tracer. This is separate from standard Lumen.",
+      "source": [
+        "native/eo-render/src/rt_path_trace.rs"
+      ],
+      "upstream": [
+        "LumenPT.cpp",
+        "LumenPTWorldCache.cpp",
+        "LumenPTPathResolve.usf"
+      ],
+      "verify": "Compare converged output and time to the existing reference tracer before approving another estimator.",
+      "state": "open",
+      "evidence": []
+    }
+  ]
+}

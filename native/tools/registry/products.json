@@ -1,0 +1,177 @@
+[
+  {
+    "output": "Camera geometry",
+    "owner": "native/eo-render/src/cluster_draw.rs",
+    "controls": [
+      "virtual-geometry",
+      "cluster-geometry",
+      "nanite-pages",
+      "nanite-lod",
+      "nanite-city",
+      "cluster-hzb"
+    ],
+    "contract": "Choose one geometry route per object and view. Ordinary fallback keeps ownership until replacement pages are ready.",
+    "quality": "Missing façades, overdraw, cracks and LOD pops during travel."
+  },
+  {
+    "output": "Foliage geometry",
+    "owner": "native/eo-render/src/cluster_draw/brick.rs",
+    "controls": [
+      "nanite-foliage",
+      "nanite-groves",
+      "fig-assembly",
+      "foliage-velocity"
+    ],
+    "contract": "Share the posed visibility result where supported. Keep shadow cascades and animation history distinct.",
+    "quality": "Moving silhouettes, wind stability and crown to impostor handoff."
+  },
+  {
+    "output": "Ray scene",
+    "owner": "native/eo-render/src/rt_scene.rs",
+    "controls": [
+      "trace-authored",
+      "rt-gi",
+      "rt-reflect",
+      "rt-shadows",
+      "path-trace"
+    ],
+    "contract": "One acceleration structure per compatible scene cut. Camera index packets, skinned geometry and distant proxies have different update lifetimes.",
+    "quality": "Missing blockers, incorrect reflections or ghost poses after scene updates."
+  },
+  {
+    "output": "Opaque indirect diffuse",
+    "owner": "native/eo-render/src/rt_composite.rs",
+    "controls": [
+      "rt-gi",
+      "path-trace",
+      "lumen",
+      "lumen-screen-probes",
+      "light-field",
+      "ambient-volume"
+    ],
+    "contract": "Check the final receiver blend before counting estimators. Path tracing replaces the Lumen gather. A cache lookup or fallback can coexist with it.",
+    "quality": "Indirect energy, color bleed and leaks at thin walls."
+  },
+  {
+    "output": "Rigid surface lighting",
+    "owner": "native/eo-render/src/lumen/scene.rs",
+    "controls": [
+      "lumen-surface-cache",
+      "lumen-radiosity"
+    ],
+    "contract": "Share valid card lighting by source identity and generation. A miss shades the original hit. Radiosity feeds a subsequent bounce.",
+    "quality": "Stale lighting, dark surfaces and lag after edits."
+  },
+  {
+    "output": "World irradiance",
+    "owner": "native/eo-render/src/radiance_cache.rs",
+    "controls": [
+      "radiance-cache",
+      "lumen-radiance-cache",
+      "light-field",
+      "water-gi"
+    ],
+    "contract": "Share grid updates across eligible receivers. Screen probes and surface cards store different representations.",
+    "quality": "Coverage after motion and excessive brightness from counting a bounce twice."
+  },
+  {
+    "output": "Opaque reflected light",
+    "owner": "native/eo-render/src/rt_reflect.rs",
+    "controls": [
+      "rt-reflect",
+      "lumen-reflections",
+      "ssr",
+      "screen-reflect",
+      "pt-specular",
+      "car-sharp-reflections"
+    ],
+    "contract": "Separate screen hits, residual hardware rays, fallback probes and specialized mirror receivers. Trace unresolved work once.",
+    "quality": "Roughness thresholds, offscreen continuity, reflection energy."
+  },
+  {
+    "output": "Water lighting",
+    "owner": "native/eo-render/src/water.rs",
+    "controls": [
+      "water",
+      "water-ppr",
+      "water-gi"
+    ],
+    "contract": "Projected reflection, ray fallback and diffuse irradiance answer different questions. Inspect the chosen receiver and blend weight.",
+    "quality": "Shoreline stability, reflected objects and diffuse foam."
+  },
+  {
+    "output": "Sun visibility",
+    "owner": "native/eo-render/src/virtual_shadow.rs",
+    "controls": [
+      "shadows",
+      "cascade-blend",
+      "virtual-shadow-maps",
+      "rt-shadows"
+    ],
+    "contract": "Partition by receiver, light and cascade. Test virtual, traced and conventional coverage before removing any fallback.",
+    "quality": "Contact shadows and seams between near and distant blockers."
+  },
+  {
+    "output": "Atmosphere",
+    "owner": "native/eo-render/src/sky.rs",
+    "controls": [
+      "sky",
+      "atmosphere",
+      "volumetric-clouds",
+      "lit-fog",
+      "lumen-haze"
+    ],
+    "contract": "Keep sky, volumetric lighting and final transmission distinct. Each segment should attenuate light once.",
+    "quality": "Horizon contrast, fog boundaries, haze over interiors."
+  },
+  {
+    "output": "Temporal resolve",
+    "owner": "native/eo-render/src/sky.rs",
+    "controls": [
+      "taa",
+      "tsr",
+      "metalfx",
+      "motion-vectors"
+    ],
+    "contract": "Choose the actual resolve branch per camera and history generation. MetalFX and the native history route branch in sky.rs.",
+    "quality": "Ghosts, jitter, fine detail and motion stability."
+  },
+  {
+    "output": "Exposure and finish",
+    "owner": "native/eo-render/src/cine_post.rs",
+    "controls": [
+      "cine-camera",
+      "indoor-meter",
+      "indoor-white",
+      "auto-exposure-v2",
+      "bloom",
+      "bloom-karis"
+    ],
+    "contract": "Meter the same view once. Treat camera settings as consumers and separate bloom extraction from composition.",
+    "quality": "Indoor adaptation, night clipping, abrupt white balance changes."
+  },
+  {
+    "output": "Material residency",
+    "owner": "native/eo-render/src/virtual_texture.rs",
+    "controls": [
+      "virtual-texturing",
+      "virtual-texturing-city",
+      "advanced-pbr",
+      "street-pbr"
+    ],
+    "contract": "Deduplicate by source identity, color space, mip and sampler requirements. A missing optional map keeps its fallback.",
+    "quality": "Texture sharpness, color-space errors and streaming stalls."
+  },
+  {
+    "output": "Actor pose",
+    "owner": "native/eo-render/src/agents.rs",
+    "controls": [
+      "agents",
+      "car-rt",
+      "metahuman-trace-pose",
+      "vehicle-materials"
+    ],
+    "contract": "Preserve one simulation pose per entity and tick. Previous poses for velocity and ray proxies have their own identities.",
+    "quality": "Wheel, limb, shadow and reflected-pose agreement."
+  }
+]
