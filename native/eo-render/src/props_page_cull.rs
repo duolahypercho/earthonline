@@ -415,6 +415,7 @@ impl crate::Renderer {
             "grass_pages": self.groundcover.grass_page_counts(),
             "grove_pages": cull.map(PageCull::grove_pages),
             "people_pages": self.agents.get().and_then(|a| a.page_cull_counts()),
+            "skinned_camera": self.agents.get().filter(|_| self.planet.is_none()).and_then(|a| a.skin_camera_status()),
         })
     }
 }

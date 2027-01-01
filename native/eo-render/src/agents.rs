@@ -2200,6 +2200,7 @@ pub struct AgentsGpu {
     pub(crate) test_visible: wgpu::Buffer,
     cull_bg: wgpu::BindGroup,
     page_cull: Option<page_cull::PeopleCull>,
+    camera_spans: Option<page_cull::CameraCull>,
     cull: [wgpu::ComputePipeline; 5],
     /// the camera view's cull after the pyramid (assign, offsets, scatter)
     /// with its own parameters (`params_c`: the camera view only).
@@ -4229,11 +4230,18 @@ impl AgentsGpu {
             + dents.as_ref().map_or(0, |g| g.bytes().0 + g.bytes().1);
         // (lighting) what the lamp and headlight shadow maps draw the agents with.
         let casters = crate::light_shadow::Casters { vertices: vbuf.clone(), indices: ibuf.clone(), instances: agents.clone(), models: models.clone(), meshes: meshes.clone(), data_bgl: data_bgl.clone(), data_bg: data_bg.clone() };
-        // (`--posed-page-cull`) the pages' own lists of the people
-        let page_cull = per_page.then(|| {
+        // The clustered camera and optional virtual pages share one animation sweep.
+        let (page_cull, camera_spans) = if per_page || (mesh_count != 0 && look.cluster_views) {
             let skins = page_cull::Skins { models: &lib.models, meshes: &lib.meshes, indices: &lib.indices, vertices: &lib.vertices, bones: &lib.bones, clip_base: lib.meta.clip_base, clip_frames: lib.meta.clip_frames };
-            page_cull::PeopleCull::new(d, &skins, &agents, &cmds, &visible, look.shadow_view_buffer(), mesh_count, (n * VIEWS) as u32, look.cluster_views)
-        });
+            let table = page_cull::SkinTable::new(d, &skins, look.cluster_views);
+            let pages = per_page.then(|| page_cull::PeopleCull::new(
+                d, &table, &agents, &cmds, &visible, look.shadow_view_buffer(), mesh_count, (n * VIEWS) as u32,
+            ));
+            let spans = page_cull::CameraCull::new(d, &table, &agents, &cmds, &visible, &params, &stats);
+            (pages, spans)
+        } else {
+            (None, None)
+        };
         let register = |cast: &eo_agents::library::metahuman::Installed| -> Box<[PortraitRegistration]> {
             cast.models.iter().zip(&cast.names).filter_map(|(&model, name)| {
                 let mesh = lib.meta.hero_models.iter().find(|h| h.model == model)?;
@@ -4255,6 +4263,7 @@ impl AgentsGpu {
         };
         Ok(Self {
             page_cull,
+            camera_spans,
             enabled: AtomicBool::new(true),
             active: AtomicBool::new(false),
             player_probe,
@@ -5357,6 +5366,7 @@ impl AgentsGpu {
         enc.clear_buffer(&self.counts, 0, None);
         enc.clear_buffer(&self.hist, 0, None);
         enc.clear_buffer(&self.stats, 0, None);
+        if let Some(spans) = &self.camera_spans { spans.begin(enc); }
         // The histograms and their tier cutoffs (`classify`, `cutoffs`) run on
         // every frame: the camera's `assign` reads the cutoffs, here or, with
         // the camera late, in `cull_camera`, which has no stages of its own for
@@ -5376,6 +5386,9 @@ impl AgentsGpu {
             for (k, p) in stages.iter().enumerate() {
                 pass.set_pipeline(p);
                 pass.dispatch_workgroups(if k == 1 || k == 3 { 1 } else { groups }, 1, 1);
+            }
+            if !cam_late && let Some(spans) = &self.camera_spans {
+                spans.encode(&mut pass, self.mesh_count);
             }
         }
         let layers = look.shadow_layer_views();
@@ -5437,6 +5450,11 @@ impl AgentsGpu {
         self.page_cull.as_ref().map(page_cull::PeopleCull::pages)
     }
 
+    pub(crate) fn skin_camera_status(&self) -> Option<serde_json::Value> {
+        self.camera_spans.as_ref().filter(|_| self.active.load(Ordering::Relaxed))
+            .map(page_cull::CameraCull::status)
+    }
+
     fn draw_shadow_list(&self, pass: &mut wgpu::RenderPass<'_>, c: usize, view: usize, look: &LookGpu, page: Option<usize>) {
         if !self.active.load(Ordering::Relaxed) { return; }
         let m = self.mesh_count as u64;
@@ -5480,6 +5498,7 @@ impl AgentsGpu {
             pass.set_pipeline(p);
             pass.dispatch_workgroups(if k == 1 { 1 } else { groups }, 1, 1);
         }
+        if let Some(spans) = &self.camera_spans { spans.encode(pass, self.mesh_count); }
     }
 
     /// Inside the city pass, after the opaque city list. Leaves the agent

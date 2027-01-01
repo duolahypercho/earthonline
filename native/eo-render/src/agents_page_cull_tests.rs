@@ -209,6 +209,20 @@ fn nanite_skinned_spans_share_animation_with_velocity_shadows_and_rays() {
             assert_eq!(select(0), V::L(vec![V::U(0),V::U(2*LEAF)]), "mismatched command must fall back");
             let span = select(mesh.first_index);
             assert_eq!(span, V::L(vec![V::U(part*LEAF),V::U((part+1)*LEAF)]));
+            let mut planes = vec![V::vec(&[0.,0.,0.,1.]);6];
+            planes[0] = V::vec(&[1.,0.,0.,0.25-x]);
+            planes[1] = V::vec(&[-1.,0.,0.,0.25+x]);
+            page.store(&page.global("pa_camera"), input(&page,"PaCamera",&[
+                ("planes", V::L(planes)), ("counts", V::L(vec![V::U(2),V::U(1),V::U(2),V::U(headers)])),
+            ]));
+            let camera = |person, base| page.call("pa_camera_span", vec![
+                person, V::U(0), V::U(mesh.first_index), V::U(mesh.index_count), V::U(base),
+            ]).unwrap();
+            assert_eq!(camera(a.clone(), mesh.base_vertex as u32), span);
+            let full = V::L(vec![V::U(0),V::U(2*LEAF)]);
+            assert_eq!(camera(a.clone(), 0), full);
+            let unsupported = put(&page, "PaAgent", a.clone(), "clip", V::U(4));
+            assert_eq!(camera(unsupported, mesh.base_vertex as u32), full);
             for &raw in &indices[(mesh.first_index + span.list()[0].u()) as usize..][..3] {
                 let k=raw.checked_add_signed(mesh.base_vertex).unwrap();
                 let v=&vertices[k as usize];
@@ -230,4 +244,86 @@ fn nanite_skinned_spans_share_animation_with_velocity_shadows_and_rays() {
             }
         }
     }
+}
+
+#[test]
+fn nanite_skinned_camera_unions_instances_without_rewriting_other_views_gpu() {
+    use crate::{GpuContext, GpuOptions};
+    use bytemuck::Zeroable;
+    use wgpu::BufferUsages as U;
+    let opts = GpuOptions::default();
+    let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+        Ok(ctx) => ctx,
+        Err(e) if e.to_string().contains("no GPU adapter") => {
+            eprintln!("SKIP Nanite skinned camera: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let d = &ctx.device;
+    const LEAF: u32 = crate::cluster_geometry::CLUSTER_TRIANGLES as u32 * 3;
+    let mesh = GpuMesh { first_index: 3, index_count: 2 * LEAF, base_vertex: -1, pad: [0,2,0], ..Default::default() };
+    let model = GpuModel { meshes: [0;4], class: PERSON, ..Default::default() };
+    let mut vertices = Vec::new();
+    let mut indices = vec![0u32; 3];
+    for part in 0..2u32 {
+        for (dx,dy) in [(0.,0.),(0.1,0.),(0.,0.1)] {
+            vertices.push(AgentVertex {
+                pos:[2. * part as f32 - 1. + dx, 0.9 + dy, 0.],
+                joints:[part as u8,0,0,0], weights:[255,0,0,0], ..Default::default()
+            });
+        }
+        indices.extend((0..LEAF).map(|k| 1 + 3 * part + k % 3));
+    }
+    let bones = [[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]].repeat(2);
+    let skins = Skins { models:&[model;2], meshes:&[mesh], indices:&indices, vertices:&vertices,
+        bones:&bones, clip_base:[0;4], clip_frames:[1;4] };
+    let table = SkinTable::new(d, &skins, true);
+    assert_eq!((table.meshes,table.leaves), (1,2));
+    let buffer = |contents: &[u8], usage| d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label:None, contents, usage,
+    });
+    let from = U::STORAGE | U::COPY_SRC | U::COPY_DST;
+    let inst = eo_agents::GpuAgent { rot:[0.,0.,0.,1.], scale:1., ..Default::default() };
+    let agents = buffer(bytemuck::cast_slice(&[inst;2]), U::STORAGE | U::COPY_DST);
+    let visible = buffer(bytemuck::cast_slice(&[0u32,1 | (1<<28)]), U::STORAGE);
+    let mut p = super::super::AgParams::zeroed();
+    p.counts = [2,1,2,2];
+    p.planes[0] = [1.,0.,0.,-0.5];
+    p.planes[1] = [-1.,0.,0.,1.5];
+    let params = buffer(bytemuck::bytes_of(&p), U::UNIFORM);
+    let command = [2*LEAF, 2, 3, u32::MAX, 0];
+    let other = [24,1,30,7,8];
+    let original = [command, other, command, other, command];
+    let cmds = buffer(bytemuck::cast_slice(&original), from);
+    let mut totals = [0u32;12];
+    totals[1] = 2 * (2*LEAF / 3) + 8;
+    let stats = buffer(bytemuck::cast_slice(&totals), from);
+    let filter = CameraCull::new(d, &table, &agents, &cmds, &visible, &params, &stats).unwrap();
+    let check = |dx, clip, expected: [u32;5]| {
+        let second = eo_agents::GpuAgent { model:1, pos:[dx,0.,0.], clip, ..inst };
+        ctx.queue.write_buffer(&agents, 0, bytemuck::cast_slice(&[inst, second]));
+        ctx.queue.write_buffer(&cmds, 0, bytemuck::cast_slice(&original));
+        ctx.queue.write_buffer(&stats, 0, bytemuck::cast_slice(&totals));
+        let stage = d.create_buffer(&wgpu::BufferDescriptor { label:None,
+            size:cmds.size() + 20, usage:U::MAP_READ | U::COPY_DST, mapped_at_creation:false });
+        let mut enc = d.create_command_encoder(&Default::default());
+        filter.begin(&mut enc);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            filter.encode(&mut pass, 1);
+        }
+        enc.copy_buffer_to_buffer(&cmds,0,&stage,0,cmds.size());
+        enc.copy_buffer_to_buffer(&stats,4,&stage,cmds.size(),4);
+        enc.copy_buffer_to_buffer(&filter.counts,0,&stage,cmds.size()+4,16);
+        ctx.queue.submit([enc.finish()]);
+        let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx,&stage).unwrap());
+        assert_eq!(&words[..5], &expected);
+        assert_eq!(&words[5..25], original[1..].as_flattened());
+        let omitted = 2 * (command[0]-expected[0])/3;
+        assert_eq!(&words[25..], &[totals[1]-omitted,1,2,u32::from(omitted != 0),omitted]);
+    };
+    check(0., 0, [LEAF,2,3+LEAF,u32::MAX,0]);
+    check(2., 0, command); // second copy needs the other half
+    check(0., 4, command); // unknown motion cannot use the baked bound
 }

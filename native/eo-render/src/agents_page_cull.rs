@@ -7,7 +7,8 @@
 //!
 //! The pages' lists lie past the cull's own in `agent-visible`, so the draws
 //! keep their bind group and shader; only the commands differ. Without the
-//! switch the buffer has its old size and nothing here is made.
+//! switch the buffer has its old size. A clustered camera also consumes the
+//! same swept bounds without requiring the page list or allocating it.
 
 use std::sync::Mutex;
 use crate::cluster_geometry::submission::skinned::Sweep;
@@ -151,6 +152,100 @@ impl Skins<'_> {
     }
 }
 
+/// One immutable upload for both the camera and the virtual sun pages.
+pub(crate) struct SkinTable {
+    module: wgpu::ShaderModule,
+    balls: wgpu::Buffer,
+    headers: u32,
+    meshes: u32,
+    leaves: u32,
+}
+
+impl SkinTable {
+    pub(crate) fn new(device: &wgpu::Device, skins: &Skins<'_>, clusters: bool) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("agents_page_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(source().into()),
+        });
+        let limit = if clusters { device.limits().max_storage_buffer_binding_size as usize / 8 } else { 0 };
+        let (table, headers) = skins.table(limit);
+        let mut meshes = 0;
+        let mut leaves = 0;
+        if headers > 0 {
+            for k in 0..skins.meshes.len() {
+                let count = table[headers as usize + k * 3 + 2][0];
+                meshes += u32::from(count > 0);
+                leaves += count;
+            }
+        }
+        let balls = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("people swept bounds"), contents: bytemuck::cast_slice(&table),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        Self { module, balls, headers, meshes, leaves }
+    }
+}
+
+pub(crate) struct CameraCull {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    counts: wgpu::Buffer,
+    feedback: crate::city_counts::Ring,
+    frames: std::sync::atomic::AtomicU64,
+    meshes: u32,
+    leaves: u32,
+}
+
+impl CameraCull {
+    pub(crate) fn new(
+        device: &wgpu::Device, table: &SkinTable, agents: &wgpu::Buffer, commands: &wgpu::Buffer,
+        visible: &wgpu::Buffer, camera: &wgpu::Buffer, stats: &wgpu::Buffer,
+    ) -> Option<Self> {
+        if table.headers == 0 || table.leaves == 0 { return None; }
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("people camera spans"), layout: None, module: &table.module,
+            entry_point: Some("pa_camera_cull"), compilation_options: Default::default(), cache: None,
+        });
+        use wgpu::BufferUsages as U;
+        let counts = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("people camera counts"), size: COUNT_BYTES, mapped_at_creation: false,
+            usage: U::STORAGE | U::COPY_SRC | U::COPY_DST,
+        });
+        let buffers = [(1, agents), (2, &table.balls), (4, visible), (6, commands), (7, &counts), (8, camera), (9, stats)];
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("people camera spans"), layout: &pipeline.get_bind_group_layout(0),
+            entries: &buffers.map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }),
+        });
+        Some(Self { pipeline, group, counts, feedback: crate::city_counts::Ring::new(device, 4),
+            frames: Default::default(), meshes: table.meshes, leaves: table.leaves })
+    }
+
+    // Before the next early cull, both previous camera paths have submitted.
+    pub(crate) fn begin(&self, enc: &mut wgpu::CommandEncoder) {
+        if self.frames.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            self.feedback.record(enc, &[(&self.counts, 0, 16)]);
+        }
+        enc.clear_buffer(&self.counts, 0, None);
+    }
+
+    pub(crate) fn encode(&self, pass: &mut wgpu::ComputePass<'_>, mesh_count: u32) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.dispatch_workgroups(mesh_count.div_ceil(64), 1, 1);
+        self.frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn status(&self) -> serde_json::Value {
+        let sample = self.feedback.latest().map(|(age, words)| serde_json::json!({
+            "age":age + 1, "commands":words[0], "instances":words[1],
+            "trimmed_commands":words[2], "omitted_triangles":words[3],
+        }));
+        serde_json::json!({
+            "frames":self.frames.load(std::sync::atomic::Ordering::Relaxed),
+            "meshes":self.meshes, "leaves":self.leaves, "sample":sample,
+        })
+    }
+}
+
 pub(crate) struct PeopleCull {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
@@ -184,18 +279,15 @@ pub(crate) fn source() -> &'static str {
 
 impl PeopleCull {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(device: &wgpu::Device, skins: &Skins<'_>, agents: &wgpu::Buffer, cull_cmds: &wgpu::Buffer, visible: &wgpu::Buffer, views: &wgpu::Buffer, meshes: u32, words: u32, clusters: bool) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("agents_page_cull.wgsl"), source: wgpu::ShaderSource::Wgsl(source().into()) });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("people page cull"), layout: None, module: &module, entry_point: Some("pa_cull"), compilation_options: Default::default(), cache: None });
+    pub fn new(device: &wgpu::Device, table: &SkinTable, agents: &wgpu::Buffer, cull_cmds: &wgpu::Buffer, visible: &wgpu::Buffer, views: &wgpu::Buffer, meshes: u32, words: u32) -> Self {
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("people page cull"), layout: None, module: &table.module, entry_point: Some("pa_cull"), compilation_options: Default::default(), cache: None });
         let buffer = |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
         use wgpu::BufferUsages as U;
         let params = buffer("people page cull params", 16, U::UNIFORM | U::COPY_DST);
-        let limit = if clusters { device.limits().max_storage_buffer_binding_size as usize / 8 } else { 0 };
-        let (table, headers) = skins.table(limit);
-        let balls = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("people page cull balls"), contents: bytemuck::cast_slice(&table), usage: U::STORAGE });
+        let headers = table.headers;
         let cmds = buffer("people page commands", PAGES * u64::from(meshes) * crate::DRAW_ARGS_BYTES, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC);
         let counts = buffer("people page cull counts", COUNT_BYTES, U::STORAGE | U::COPY_SRC | U::COPY_DST);
-        let resources = [&params, agents, &balls, cull_cmds, visible, views, &cmds, &counts];
+        let resources = [&params, agents, &table.balls, cull_cmds, visible, views, &cmds, &counts];
         let entries: Vec<_> = resources.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("people page cull"), layout: &pipeline.get_bind_group_layout(0), entries: &entries });
         let status = Mutex::new(Status { feedback: crate::bounds::Feedback::new(device, COUNT_BYTES), frame: 0, last: [0; 16] });

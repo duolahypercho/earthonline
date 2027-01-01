@@ -63,6 +63,15 @@ fn pa_ball(a: PaAgent, ball: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(center, ball.y * abs(a.scale) * 1.02 + 0.05);
 }
 
+// A sphere enclosing this leaf throughout every supported animation.
+fn pa_leaf(a: PaAgent, leaf: u32) -> vec4f {
+    let b = bitcast<vec4f>(vec4u(pa_balls[leaf], pa_balls[leaf+1u]));
+    let v = b.xyz * a.scale;
+    let t = 2. * cross(a.rot.xyz, v);
+    let p = a.pos + v + a.rot.w * t + cross(a.rot.xyz, t);
+    return vec4f(p, b.w * abs(a.scale) * 1.02 + 0.05);
+}
+
 // Restrict only the contiguous prefix and suffix outside this page.
 // Interior gaps stay in the single shared indexed draw. Invalid headers,
 // unusual poses and a ball wholly inside the page retain the original span.
@@ -82,14 +91,9 @@ fn pa_span(a: PaAgent, mesh: u32, first: u32, count: u32, base: u32,
     var begin = count;
     var end = 0u;
     for (var i = 0u; i < range.x; i++) {
-        let leaf = address.y + i * 2u;
-        let b = bitcast<vec4f>(vec4u(pa_balls[leaf], pa_balls[leaf+1u]));
-        let v = b.xyz * a.scale;
-        let t = 2. * cross(a.rot.xyz, v);
-        let p = a.pos + v + a.rot.w * t + cross(a.rot.xyz, t);
-        let r = b.w * abs(a.scale) * 1.02 + 0.05;
-        let q = vec2f(dot(row_x, vec4f(p, 1.)), dot(row_y, vec4f(p, 1.)));
-        if (!any(abs(q) > vec2f(1.001) + scale * r)) {
+        let b = pa_leaf(a, address.y + i * 2u);
+        let q = vec2f(dot(row_x, vec4f(b.xyz, 1.)), dot(row_y, vec4f(b.xyz, 1.)));
+        if (!any(abs(q) > vec2f(1.001) + scale * b.w)) {
             begin = min(begin, i * range.y);
             end = min(count, (i + 1u) * range.y);
         }
@@ -157,4 +161,96 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     pa_out_cmds[to + 2u] = first_index + begin;
     pa_out_cmds[to + 3u] = vertex_base;
     pa_out_cmds[to + 4u] = base;
+}
+
+// The camera and velocity draws share the first mesh list. The camera
+// uniforms are the prefix of AgParams, uploaded from the jittered view.
+// Shadow lists and ray geometry keep their own source ranges.
+struct PaCamera {
+    planes: array<vec4f, 6>,
+    eye: vec4f,
+    counts: vec4u,
+}
+@group(0) @binding(8) var<uniform> pa_camera: PaCamera;
+@group(0) @binding(9) var<storage, read_write> pa_stats: array<atomic<u32>, 12>;
+
+fn pa_camera_span(a: PaAgent, mesh: u32, first: u32, count: u32, base: u32) -> vec2u {
+    let full = vec2u(0, count);
+    let models = pa_camera.counts.w;
+    if (a.model >= models || a.clip >= 4u || !(abs(dot(a.rot, a.rot) - 1.) < 0.001)) {
+        return full;
+    }
+    let ball = pa_ball(a, bitcast<vec2f>(pa_balls[a.model]));
+    if (!(ball.w > 0.)) { return full; }
+    let h = models + mesh * 3u;
+    let address = pa_balls[h + 1u];
+    let range = pa_balls[h + 2u];
+    if (range.x == 0u || any(pa_balls[h] != vec2u(first, count)) || address.x != base) {
+        return full;
+    }
+    var inside = true;
+    for (var k = 0u; k < 6u; k++) {
+        let plane = pa_camera.planes[k];
+        if (dot(plane, vec4f(ball.xyz, 1.)) < ball.w * length(plane.xyz)) {
+            inside = false;
+        }
+    }
+    if (inside) { return full; }
+    var begin = count;
+    var end = 0u;
+    for (var i = 0u; i < range.x; i++) {
+        let b = pa_leaf(a, address.y + 2u * i);
+        var keep = true;
+        for (var k = 0u; k < 6u; k++) {
+            let plane = pa_camera.planes[k];
+            if (dot(plane, vec4f(b.xyz, 1.)) < -b.w * length(plane.xyz)) {
+                keep = false;
+                break;
+            }
+        }
+        if (keep) {
+            begin = min(begin, i * range.y);
+            end = min(count, (i + 1u) * range.y);
+        }
+    }
+    return vec2u(begin, end);
+}
+
+// One thread owns the whole instanced command. Union the visible spans
+// across all poses. A single unsupported pose forces the full source.
+@compute @workgroup_size(64)
+fn pa_camera_cull(@builtin(global_invocation_id) id: vec3u) {
+    let mesh = id.x;
+    if (mesh >= pa_camera.counts.y) { return; }
+    let h = pa_camera.counts.w + mesh * 3u;
+    if (pa_balls[h + 2u].x == 0u) { return; }
+    let row = mesh * 5u;
+    let count = pa_out_cmds[row];
+    let instances = pa_out_cmds[row + 1u];
+    let first = pa_out_cmds[row + 2u];
+    let base = pa_out_cmds[row + 3u];
+    let at = pa_out_cmds[row + 4u];
+    if (count == 0u || instances == 0u) { return; }
+    var begin = count;
+    var end = 0u;
+    for (var i = 0u; i < instances; i++) {
+        let slot = pa_visible[at + i] & 0x0fffffffu;
+        if (slot >= pa_camera.counts.x) { begin = 0u; end = count; break; }
+        let span = pa_camera_span(pa_agents[slot], mesh, first, count, base);
+        begin = min(begin, span.x);
+        end = max(end, span.y);
+        if (begin == 0u && end == count) { break; }
+    }
+    atomicAdd(&pa_counts[0], 1u);
+    atomicAdd(&pa_counts[1], instances);
+    if (end == 0u) { begin = 0u; }
+    let kept = end - begin;
+    if (kept < count) {
+        pa_out_cmds[row] = kept;
+        pa_out_cmds[row + 2u] = first + begin;
+        let omitted = (count - kept) / 3u * instances;
+        atomicSub(&pa_stats[1], omitted);
+        atomicAdd(&pa_counts[2], 1u);
+        atomicAdd(&pa_counts[3], omitted);
+    }
 }
