@@ -359,6 +359,17 @@ class PhysicalStream(unittest.TestCase):
         self.assertFalse(replay.load_roster(self.folder, self.c, history).bank_replay)
         self.assertFalse(history)
 
+    def test_internal_rejection_cannot_mark_one_sibling_inactive(self):
+        self.c["clip_planes"] = [[1., 0., 0., 2.]] * 6
+        row = replay.load_roster(self.folder, self.c)[0][0]
+        mesh = ([row, row],)
+        self.c["rejected_samples"] = [dict(id=1, object=row[3], reason="inactive object")]
+        with self.assertRaisesRegex(ValueError, "inconsistent object route"):
+            replay.camera_partition(self.c, mesh, set())
+        self.c["visible_samples"] = []
+        self.c["rejected_samples"].append(dict(id=0, object=row[3], reason="inactive object"))
+        self.assertEqual(replay.camera_partition(self.c, mesh, set()), {"inactive object": 2})
+
     def test_complete_pre_cull_set_survives_camera_turn(self):
         self.bank()
         mesh = replay.load_roster(self.folder, self.c)

@@ -669,6 +669,7 @@ def camera_partition(c, mesh, unsupported):
     visible = c.get("visible_samples", [])
     rejected = c.get("rejected_samples", [])
     reasons = Counter()
+    active = {}
     for sample, reason in ([(s, None) for s in visible] + [(s, s["reason"]) for s in rejected]):
         i = sample["id"]
         check(type(i) is int and i in candidates, "duplicate or unknown camera candidate")
@@ -679,7 +680,9 @@ def camera_partition(c, mesh, unsupported):
             check(reason in ("inactive object", "outside frustum", "backface cone", "below pixel threshold",
                              "missing ancestor page", "ancestor level selected"), "unknown rejection")
             reasons[reason] += 1
-        if reason == "inactive object":
+        routed = reason != "inactive object"
+        check(active.setdefault(row[3], routed) == routed, f"inconsistent object route for {row[3]}")
+        if not routed:
             continue
         if reason in ("missing ancestor page", "ancestor level selected"):
             check(row[13], "root rejected by ancestor")
