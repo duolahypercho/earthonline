@@ -448,6 +448,39 @@ fn resolve_receivers() {
         }
     }
 }
+
+// After the live receivers, isolate the last two centres of a +Z page.
+// Only the diagonal texels have hits, on two different primitives.
+@compute @workgroup_size(1)
+fn resolve_card_edges() {
+    lc.settings = vec4u(1u,0u,0u,bitcast<u32>(1.));
+    lc.mesh_for_instance[0] = 1u;
+    lc.meshes[0] = LcMesh(vec4f(0.), vec4f(1.), vec4u(1u,0u,0u,0u));
+    lc.heads[5] = 1u;
+    lc.pages[0] = LcPage(vec3f(0.), 5u << 16u, vec3f(1.), 0u);
+    var h: RtHit;
+    h.hit = true;
+    h.n = vec3f(0.,0.,1.);
+    h.card = vec4u(1u,0u,0u,9u);
+    var t: LcTexel;
+    t.lit_depth.w = -1.;
+    for (var i=0u; i<LC_WIDTH*LC_WIDTH; i++) { lc.texels[i] = t; }
+    t.face = vec4u(lc_encode_normal(h.n),0u,9u,0u);
+    t.lit_depth = vec4f(8.,0.,0.,.5);
+    lc.texels[lc_texel(0u, vec2u(15u))] = t;
+    t.face.z = 7u;
+    t.lit_depth.x = 4.;
+    lc.texels[lc_texel(0u, vec2u(14u))] = t;
+    let last = vec3f(.9375,.9375,0.);
+    let prior = vec3f(.8125,.8125,0.);
+    let rim = vec3f(1.,1.,0.);
+    projected[0] = vec4f(lc_surface(h,rim,0.,1.).x, lc_surface(h,last,0.,1.).w,
+        lc_surface(h,prior,0.,1.).w, lc_surface(h,.5*(last+prior),0.,1.).w);
+    h.card.w = 7u;
+    projected[1] = vec4f(lc_surface(h,prior,0.,1.).x,
+        lc_surface(h,prior-vec3f(1./8192.,0.,0.),0.,1.).w,
+        lc_surface(h,last,0.,1.).w, lc_surface(h,rim,0.,1.).w);
+}
 "#)
             .into(),
         ),
@@ -472,14 +505,15 @@ fn resolve_receivers() {
         bind_group_layouts: &[Some(scene.bind_group_layout()), Some(&observation)],
         immediate_size: 0,
     });
-    let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let probe_pipeline = |name| d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
         layout: Some(&layout),
         module: &probe,
-        entry_point: Some("resolve_receivers"),
+        entry_point: Some(name),
         compilation_options: Default::default(),
         cache: None,
     });
+    let pipeline = probe_pipeline("resolve_receivers");
     let counts = d.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: cards::COUNTER_BYTES + 32,
@@ -569,4 +603,22 @@ fn resolve_receivers() {
             );
         }
     }
+
+    // Reuse the scratch output after the last live observation. The test
+    // page cannot affect the pose checks or appear in receiver counters.
+    let edges = probe_pipeline("resolve_card_edges");
+    let mut enc = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&edges);
+        pass.set_bind_group(0, scene.bind_group(), &[]);
+        pass.set_bind_group(1, &output, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    enc.copy_buffer_to_buffer(&observed, 0, &counts, 0, 32);
+    q.submit([enc.finish()]);
+    let actual: [f32; 8] = bytemuck::pod_read_unaligned(&read_mapped(ctx, &counts).unwrap()[..32]);
+    // Exact dyadic centres and offsets. The right primitive contributes
+    // at the rim and the midpoint but never at its neighbour's centre.
+    assert_eq!(actual, [8., 1., 0., 0.25, 4., 1. - 1. / 1024., 0., 0.]);
 }

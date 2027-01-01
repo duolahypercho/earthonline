@@ -198,11 +198,12 @@ fn lc_surface(h: RtHit, pos: vec3f, sky: f32, reach: f32) -> vec4f {
             let p = lc_axis(pos - tile.center, axis);
             if (any(abs(p) > extent + vec3f(.5 * LC_BIAS))) {continue;}
             reason=max(reason,17u);
-            let card_uv = clamp(.5 + .5 * p.xy / extent.xy, vec2f(0.), vec2f(.999999));
-            let eps = 1. / 512.;
-            let page = clamp(card_uv * f32(LC_WIDTH), vec2f(.5), vec2f(f32(LC_WIDTH) - .5 - eps));
-            let corner = vec2u(floor(page - .5));
-            let r = fract(page + .5 + eps);
+            // Clamp to texel centres. At the last centre keep the final pair
+            // in bounds and give its upper tap full weight instead of wrapping.
+            let card_uv = .5 + .5 * p.xy / extent.xy;
+            let page = clamp(card_uv * f32(LC_WIDTH) - .5, vec2f(0.), vec2f(f32(LC_WIDTH - 1u)));
+            let corner = min(vec2u(floor(page)), vec2u(LC_WIDTH - 2u));
+            let r = page - vec2f(corner);
             let depth = .5 - .5 * select(-p.z, p.z, positive) / extent.z;
             let bias = LC_BIAS / extent.z;
             for (var tap = 0u; tap < 4u; tap++) {
