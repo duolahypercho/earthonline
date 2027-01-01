@@ -542,6 +542,8 @@ pub struct Flight {
     // The worker may have a different fitted cut from the visible one.
     worker_has_cut: bool,
     active: Option<Cut>,
+    // A selected package can have no models in this particular cut.
+    package_requested: bool,
     arrivals: Vec<(GeoPos, Revision)>,
     pending: Option<GeoPos>,
     jumping: bool,
@@ -722,6 +724,7 @@ impl Flight {
             reply: None,
             worker_has_cut: active.is_some(),
             active,
+            package_requested: options.package_selected(),
             arrivals,
             pending: None,
             jumping: false,

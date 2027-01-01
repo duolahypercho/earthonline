@@ -98,7 +98,49 @@ fn camera_json(cam: &Camera) -> Value {
     json!({"eye_m":cam.eye.to_array(),"forward":cam.forward().to_array(),"fov_y_deg":cam.fov_y_deg})
 }
 
-fn cut(renderer: &Renderer, planet: (&Flight, &FlyMode), cam: &Camera)
+// The worker assigns a package revision only when the cut includes its
+// models. A missing revision cannot tell an empty package from a terrain
+// flight. Authenticate the launch choice and the entire stitched draw.
+fn settled_region(record: &Value, status: Option<&Value>, triangles: usize) -> Result<()> {
+    let hex = |v: &Value, len| v.as_str().is_some_and(|s|
+        s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    ensure!(matches!(record["view"].as_str(), Some("flight" | "walking"))
+        && hex(&record["cell"], 16), "regional cut has not settled");
+    if record["package_requested"] == true {
+        ensure!(hex(&record["package_revision"], 64) && record["objects"].as_u64().is_some_and(|n| n > 0),
+            "regional package has no resident revision");
+        return Ok(());
+    }
+    ensure!(record["package_requested"] == false && record.get("package_revision") == Some(&Value::Null)
+        && record["view"] == "flight" && record["objects"] == 0 && record["kit_groups"] == 0,
+        "unverified regional package selection");
+    let cut = status.context("missing terrain draw status")?;
+    let terrain = &cut["terrain"];
+    let indices = triangles.checked_mul(3).context("regional triangle count overflow")?;
+    let indirect = cut["requested"].as_bool().context("missing terrain selection request")?;
+    ensure!(indices > 0 && terrain["stitched_indices"] == indices
+        && terrain["preview_pieces"] == 0 && cut["routed_objects"] == 0
+        && cut["kit"]["active"] == false && cut["kit"]["attached"] == false
+        && cut["active"] == indirect && cut["attached"] == indirect
+        && terrain["active"] == indirect && terrain["attached"] == indirect,
+        "regional draw does not own the complete terrain cut");
+    if indirect {
+        ensure!(cut["evidence_owner"] == "terrain" && terrain["indices"] == indices
+            && terrain["direct_indices"] == 0 && terrain["leaves"].as_u64().is_some_and(|n| n > 0)
+            && terrain["submissions"].as_u64().is_some_and(|n| n > 0),
+            "missing or duplicated regional terrain selection");
+    } else {
+        ensure!(cut.get("evidence_owner") == Some(&Value::Null)
+            && terrain["indices"] == 0 && terrain["direct_indices"] == indices
+            && terrain["leaves"] == 0 && terrain["submissions"] == 0,
+            "incomplete direct terrain control");
+    }
+    ensure!(cut["leaves"] == terrain["leaves"] && cut["submissions"] == terrain["submissions"],
+        "regional selection belongs to a different draw");
+    Ok(())
+}
+
+fn cut(renderer: &Renderer, planet: (&Flight, &FlyMode), cam: &Camera, status: Option<&Value>)
     -> Result<(Value, Option<Weak<eo_render::planet::Scene>>)> {
 
     let (flight, fly) = planet;
@@ -110,9 +152,7 @@ fn cut(renderer: &Renderer, planet: (&Flight, &FlyMode), cam: &Camera)
                 && actual.eye == cam.eye && actual.forward() == cam.forward()
                 && actual.fov_y_deg == cam.fov_y_deg,
                 "regional flight cut or camera was not the encoded cut");
-            ensure!(matches!(record["view"].as_str(), Some("flight" | "walking"))
-                && record["cell"].is_string() && record["package_revision"].is_string(),
-                "regional cut has not settled");
+            settled_region(&record, status, scene.triangles())?;
             Some(Arc::downgrade(scene))
         }
         (None, None) => {
@@ -123,6 +163,7 @@ fn cut(renderer: &Renderer, planet: (&Flight, &FlyMode), cam: &Camera)
         _ => anyhow::bail!("no matching surface-level regional or SF camera"),
     };
     Ok((json!({"view":record["view"],"cell":record["cell"],"package_revision":record["package_revision"],
+        "package_requested":record["package_requested"],"objects":record["objects"],"kit_groups":record["kit_groups"],
         "eye_llh":record["eye_llh"],"feet_llh":record["feet_llh"]}), scene))
 }
 
@@ -283,13 +324,13 @@ impl Readback {
         // worker splitting is off. Do not certify that as one submission.
         ensure!(requests.any() && !renderer.look.sky.options().metalfx,
             "regional command readback requires a single encoder without MetalFX");
-        let (planet, scene) = cut(renderer, planet, cam)?;
+        let status = renderer.planet_cluster_status();
+        let (planet, scene) = cut(renderer, planet, cam, status.as_ref())?;
         let jitter = renderer.look.sky.jitter();
         let sampled = Camera { jitter:[cam.jitter[0]+jitter[0],cam.jitter[1]+jitter[1]], ..*cam };
         let sampled_matrix = sampled.view_proj();
         ensure!(renderer.look.current_camera() == Some((sampled_matrix, cam.eye,
             cam.forward(), cam.fov_y_deg.to_radians())), "regional sampled camera changed");
-        let status = renderer.planet_cluster_status();
         let (leaves, cluster_bytes) = if requests.clusters {
             let leaves = status.as_ref().filter(|s| s["attached"] == true)
                 .map_or(Ok(0), |s| {
@@ -370,11 +411,12 @@ impl Readback {
         self, renderer: &Renderer, frame: u64, revision: &str, cam: &Camera,
         viewport: [u32; 2], planet: Option<(&Flight, &FlyMode)>,
     ) -> Result<Reports> {
-        let (end_cut, end_scene) = cut(renderer, planet.context("regional controller disappeared")?, cam)?;
+        let status = renderer.planet_cluster_status();
+        let (end_cut, end_scene) = cut(renderer, planet.context("regional controller disappeared")?, cam, status.as_ref())?;
         ensure!(self.frame == frame && self.revision == revision && self.camera == camera_json(cam)
             && self.viewport == viewport && self.planet == end_cut
             && same_scene(self.scene.as_ref(),end_scene.as_ref())
-            && self.status == renderer.planet_cluster_status()
+            && self.status == status
             && renderer.look.current_camera() == Some((self.sampled_matrix,cam.eye,cam.forward(),cam.fov_y_deg.to_radians())),
             "regional readback belongs to a different presented frame");
         if let Some(blade) = &self.blade {
@@ -439,6 +481,7 @@ impl Readback {
 // complete flight snapshot. Blade and geometry copies share the same stamp.
 fn stamp_cut(report: &mut Value, planet: &Value) {
     report["cell"] = planet["cell"].clone();
+    report["package_requested"] = planet["package_requested"].clone();
     report["package_revision"] = planet["package_revision"].clone();
     report["planet"] = planet.clone();
 }
@@ -452,8 +495,13 @@ fn matches_cut_reply(report: &Value, reply: &Value, input_active: bool) -> bool 
         && report["presented_revision"].is_string()
         && report["presented_revision"] == reply["revision"]
         && report["cell"] == planet["cell"]
+        && report["package_requested"] == planet["package_requested"]
         && report["package_revision"] == planet["package_revision"]
-        && ["view","cell","package_revision","eye_llh","feet_llh"].iter()
+        && (matches!(planet["view"].as_str(), Some("city" | "player"))
+            || (matches!(planet["view"].as_str(), Some("flight" | "walking"))
+                && planet["package_requested"].is_boolean() && planet.get("package_revision").is_some()
+                && report.get("package_revision").is_some() && report["planet"].get("package_revision").is_some()))
+        && ["view","cell","package_requested","package_revision","objects","kit_groups","eye_llh","feet_llh"].iter()
         .all(|&k| report["planet"][k] == planet[k])
 }
 
@@ -473,6 +521,78 @@ pub(super) fn matches_blade_reply(report: &Value, reply: &Value, input_active: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_live_readback_requires_complete_bare_terrain_and_matching_cut() -> Result<()> {
+        use crate::planet::{Options, parse_pos, tests as planet_tests};
+        use eo_data::{Frame, geo::GeoFrame};
+        let grid = planet_tests::grid();
+        for (indirect, start) in [(true, "0,179.99,100"), (false, "0,-179.99,100")] {
+            let mut fly = FlyMode::default();
+            let options = Options {
+                on: true, no_cache: true, clusters: indirect, start: Some(parse_pos(start)?),
+                ..Default::default()
+            };
+            let flight = Flight::start(&options, None, GeoFrame::new(Frame::sf(), 1., 1.), &mut fly, &grid)?;
+            let mut planet = flight.live_status(&fly);
+            planet["input_active"] = json!(false);
+            let (_, scene, space) = flight.view(&fly, 1.).context("surface flight")?;
+            assert!(!space);
+            let triangles = scene.triangles();
+            let indices = triangles * 3;
+            let leaves = if indirect { 32 } else { 0 };
+            let submissions = u32::from(indirect);
+            let status = json!({
+                "active":indirect, "attached":indirect, "requested":indirect,
+                "kit":{"active":false,"attached":false}, "routed_objects":0,
+                "evidence_owner":indirect.then_some("terrain"), "leaves":leaves,
+                "submissions":submissions, "terrain":{
+                    "active":indirect, "attached":indirect, "stitched_indices":indices,
+                    "indices":if indirect { indices } else { 0 },
+                    "direct_indices":if indirect { 0 } else { indices },
+                    "preview_pieces":0, "leaves":leaves, "submissions":submissions
+                }
+            });
+            settled_region(&planet, Some(&status), triangles)?;
+            assert!(settled_region(&planet, None, triangles).is_err());
+            assert!(settled_region(&planet, Some(&status), triangles + 1).is_err());
+            for (key, wrong) in [
+                ("/requested", json!(!indirect)), ("/evidence_owner", json!("kit")),
+                ("/kit/attached", json!(true)), ("/leaves", json!(leaves + 1)),
+                ("/terrain/active", json!(!indirect)), ("/terrain/direct_indices", json!(1)),
+                ("/terrain/submissions", json!(2)), ("/terrain/preview_pieces", json!(1)),
+            ] {
+                let mut stale = status.clone();
+                *stale.pointer_mut(key).unwrap() = wrong;
+                assert!(settled_region(&planet, Some(&stale), triangles).is_err(), "{key}");
+            }
+            let mut report = json!({"presented_revision":"r1", "cluster_status":status});
+            stamp_cut(&mut report, &planet);
+            let mut reply = json!({"planet":planet, "revision":"r1", "rendering":{"planet":{"clusters":status}}});
+            assert!(matches_reply(&report, &reply, false));
+            for (key, wrong) in [
+                ("view", json!("streaming")), ("package_requested", json!(true)),
+                ("package_revision", json!("b".repeat(64))), ("objects", json!(1)),
+                ("kit_groups", json!(1)), ("cell", json!("")),
+            ] {
+                let mut stale = reply.clone();
+                stale["planet"][key] = wrong;
+                assert!(!matches_reply(&report, &stale, false), "{key}");
+                assert!(settled_region(&stale["planet"], Some(&status), triangles).is_err(), "{key}");
+            }
+            reply["planet"].as_object_mut().unwrap().remove("package_revision");
+            assert!(!matches_reply(&report, &reply, false));
+            assert!(settled_region(&reply["planet"], Some(&status), triangles).is_err());
+            planet["package_requested"] = json!(true);
+            planet["package_revision"] = json!("malformed");
+            assert!(settled_region(&planet, Some(&status), triangles).is_err());
+            planet["package_revision"] = json!("b".repeat(64));
+            assert!(settled_region(&planet, Some(&status), triangles).is_err());
+            planet["objects"] = json!(1);
+            settled_region(&planet, Some(&status), triangles)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn regional_live_readback_rejects_an_intervening_edit() {
@@ -530,7 +650,7 @@ mod tests {
         let source = json!({"source_sha256":"a","areas":[17]});
         let blade = json!({"indirect_commands":3,"last_draw_encoded":true});
         let turf = json!({"last_bound":true,"blades":blade});
-        let planet = json!({"view":"walking","cell":"123","package_revision":"r",
+        let planet = json!({"view":"walking","cell":"123","package_requested":true,"package_revision":"r",
             "eye_llh":[1,2,3],"feet_llh":[1,2,1],"input_active":false});
         let mut report = json!({"presented_revision":"a-5",
             "source":source,"turf":turf,"blade_status":blade,"cut_identity_checked":true});
@@ -544,7 +664,7 @@ mod tests {
         stamp_cut(&mut cluster, &planet);
         reply["rendering"]["planet"]["clusters"] = json!({"runs":7});
         assert!(matches_reply(&cluster,&reply,false));
-        for key in ["cell", "package_revision"] {
+        for key in ["cell", "package_requested", "package_revision"] {
             let mut other = report.clone();
             other[key] = json!("previous");
             let mut previous = cluster.clone();

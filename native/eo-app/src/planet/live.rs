@@ -162,6 +162,7 @@ impl Flight {
             if let Some(seats) = cut.seat_status(eye) {
                 result["surveyed_benches"] = seats;
             }
+            result["package_requested"] = json!(self.package_requested);
             result["package_revision"] = json!(cut.package_revision.map(|hash| {
                 hash.iter()
                     .map(|byte| format!("{byte:02x}"))
@@ -194,6 +195,8 @@ fn planet_live_geometry_and_contact_follow_the_committed_island() -> anyhow::Res
             &opts, None, GeoFrame::new(Frame::sf(), 1., 1.), &mut fly, &grid,
         )?;
         let initial = flight.live_status(&fly);
+        assert_eq!(initial["package_requested"], true);
+        assert!(initial["package_revision"].is_string());
         let rows = initial["resident_geometry"].as_array().unwrap();
         assert_eq!(rows.len(), 4);
         for (row, key) in rows.iter().zip([37526819, 37526820, 215140864, 673018080]) {
