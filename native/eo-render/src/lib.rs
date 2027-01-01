@@ -2076,6 +2076,9 @@ impl Renderer {
                 cluster_draw::ClusterDraw::new(ctx, c, &object_buf, &cull_params_buf, &counter_buf, slots, 4, 1.0, counts.as_ref(), arena, Some(init))
             })
             .transpose()?;
+        if let (Some(draw), Some(views)) = (&cluster_draw, &cluster_views) {
+            draw.attach_secondary_views(views);
+        }
         let frame_buf = buffer("frame", std::mem::size_of::<FrameUniform>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
 
         // Kit maps: three 2D arrays, one layer per map source, filled by upload_kit.
