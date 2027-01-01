@@ -101,7 +101,9 @@ fn lumen_nanite_multiview_cards_match_first_hits_gpu() {
                 // refits. Idle instances still need cold multiview capture,
                 // warm page reuse and immediate retirement on replacement.
                 crate::rt_scene::local::with(true, || {
-                    crate::rt_scene::moved::with(true, || compare(&ctx, ObjectKind::Building))
+                    crate::rt_scene::moved::with(true, || {
+                        crate::rt_scene::lumen_evidence::far::observing(|| compare(&ctx, ObjectKind::Building))
+                    })
                 });
             })
         })
@@ -221,6 +223,7 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
         usage: B::COPY_SRC | B::COPY_DST,
         mapped_at_creation: false,
     });
+    let mut cold_raster = [0; 2];
     for phase in ["cold", "warm", "replaced"] {
         if phase == "replaced" {
             scene.add(cell.0, cell.1.clone(), cell.2, cell.3);
@@ -242,7 +245,14 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
         assert_eq!(direct > 0, phase == "cold");
         if phase == "cold" {
             assert_eq!(covered["covered_texels"], 864);
+            cold_raster = [direct, covered["confirmed_hits"].as_u64().unwrap()];
         }
+        let retained = ["retained_raster_hits", "retained_confirmed_hits"]
+            .map(|key| covered[key].as_u64().unwrap());
+        let expected = if phase == "warm" && crate::rt_scene::lumen_evidence::enabled() {
+            cold_raster
+        } else { [0, 0] };
+        assert_eq!(retained, expected, "{phase} raster provenance");
         let retraced = stats["counters"]["visibility"]["retraced_texels"]
             .as_u64()
             .unwrap();
@@ -259,6 +269,42 @@ fn compare(ctx: &crate::GpuContext, kind: ObjectKind) {
                     (a[k] - b[k]).abs() < 0.001,
                     "{phase} material {i} {a:?} {b:?}"
                 );
+            }
+        }
+    }
+    if crate::rt_scene::lumen_evidence::enabled() {
+        // Trace the same triangle before and after retiring a streamed cut.
+        // The replacement occupies the same key and geometry slot.
+        scene.remove(cell.0);
+        let mut panel = GpuObject::new(ObjectKind::Model, [-2.; 3], [2.; 3], 0, indices.len() as u32, 0);
+        panel.lod_group = 7;
+        panel.lod_role = crate::scene::LOD_NEAR;
+        for publication in [1u32, 0, 2] {
+            let mut model = crate::rt_scene::nanite::Model::checked(&[panel], 0, 0,
+                |_, _| Some(vertices.len() as u32)).unwrap();
+            if publication != 0 {
+                model.views = atlas::multiview::Source::streamed(&model.geoms, vec![Some((42, true))]);
+            }
+            model.publish(&scene, 42);
+            let mut enc = d.create_command_encoder(&Default::default());
+            scene.update(&mut enc, Vec3::ZERO);
+            scene.observe_lumen_surface_cache(&mut enc);
+            let _ = read_pages(d, &mut enc, &scene);
+            assert!(scene.lumen_surface_cache_counters(&mut enc, &counters, 0));
+            q.submit([enc.finish()]);
+            let bytes = read_buffer(ctx, &counters);
+            let mut stats = scene.lumen_surface_cache_report(Some(&bytes));
+            crate::rt_scene::lumen_evidence::attach_model(&scene, &bytes, &mut stats["counters"]).unwrap();
+            let model = &stats["counters"]["nanite_models"];
+            assert_eq!(model["hits"], u32::from(publication != 0), "{stats}");
+            assert_eq!(stats["counters"]["coverage_by_class"]["static"]["lookups"], 1);
+            if publication != 0 {
+                assert_eq!(model["witness"]["base"], 42);
+                assert_eq!(model["witness"]["object"], 42);
+                assert_eq!(model["witness"]["publication"], publication);
+                assert_eq!(model["witness"]["camera_parent_offered"], true);
+            } else {
+                assert!(model["witness"].is_null());
             }
         }
     }
@@ -317,6 +363,12 @@ fn read_pages(d: &wgpu::Device, enc: &mut wgpu::CommandEncoder, scene: &RtScene)
 @group(1) @binding(0) var<storage,read_write> saved: array<vec4f>;
 @compute @workgroup_size(64)
 fn read_pages(@builtin(global_invocation_id) id: vec3u) {
+    if (id.x == 0u && lc.settings.y != 0u) {
+        let o = vec3f(5., .12, .19);
+        let d = vec3f(-1., 0., 0.);
+        let hit = rt_hit(o, d, 0., 12.);
+        _ = lc_surface(hit, o + hit.t*d, 1., bitcast<f32>(lc.settings.w));
+    }
     let t = lc.texels[id.x];
     saved[id.x] = vec4f(unpack2x16float(t.material.x), unpack2x16float(t.material.y).x, t.lit_depth.w);
 }"#).into())});

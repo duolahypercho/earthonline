@@ -264,7 +264,7 @@ fn inspect_grid(@builtin(global_invocation_id) id: vec3u) {
         ctx.queue.submit([enc.finish()]);
         let rows = bytemuck::pod_collect_to_vec::<u8, [f32; 4]>(&read_buffer(&ctx, &out));
         let data = read_buffer(&ctx, &observed);
-        let words: [u32; far::WORDS] = bytemuck::pod_read_unaligned(&data[far::START * 4..end * 4]);
+        let words: [u32; far::WORDS] = bytemuck::pod_read_unaligned(&data[far::START * 4..(far::START + far::WORDS) * 4]);
         if grid {
             let mut horizon = 0;
             let mut blockers = 0;

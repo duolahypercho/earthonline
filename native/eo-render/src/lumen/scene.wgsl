@@ -22,7 +22,7 @@ struct LcTexel {
     face: vec4u, // oct normal, material ID, primitive and material flags
 };
 struct LcAtlas {
-    counts: array<atomic<u32>, 156>,
+    counts: array<atomic<u32>, 160>,
     settings: vec4u, // mesh count, observing, visibility reuse mode, reach
     mesh_for_instance: array<u32, 8192>,
     meshes: array<LcMesh, 50>,
@@ -113,6 +113,7 @@ fn lc_receiver(h: RtHit) -> u32 {
 fn lc_coverage(h: RtHit, column: u32) {
     if (lc.settings.y != 0u && !LC_RADIOSITY_TRACE) {
         atomicAdd(&lc.counts[80u + 3u*lc_receiver(h) + column],1u);
+        // lc:model-proof
     }
 }
 // Faces share coordinates with their orthographic capture. +X projects

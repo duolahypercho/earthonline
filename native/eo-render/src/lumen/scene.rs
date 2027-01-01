@@ -56,8 +56,10 @@ use std::sync::{Arc, Mutex};
 
 use crate::rt_scene::lumen_evidence::{far, groom, probe};
 pub(crate) const BINDING: u32 = 21;
-// Append observations after all 136 existing counters, before the aligned header.
-pub(crate) const COUNTER_BYTES: u64 = ((far::START + far::WORDS) * 4) as u64;
+// Preserve all 156 established counter offsets and the aligned header.
+pub(crate) const MODEL_START: usize = far::START + far::WORDS;
+const _: () = assert!(MODEL_START == 156 && SLOTS == 8192 && crate::rt_scene::STATIC_MODEL_MAX_GEOMS <= 256);
+pub(crate) const COUNTER_BYTES: u64 = ((MODEL_START + 4) * 4) as u64;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
@@ -376,6 +378,9 @@ impl Resident {
         (self.pages, self.clustered, self.omitted) = pages(meshes, &self.plans, &mut words);
         self.visibility.place(meshes, self.pages, &mut words);
         if let Some(p) = &mut self.multiview {
+            if crate::rt_scene::lumen_evidence::enabled() {
+                p.tag_models(&self.candidates, &mut words);
+            }
             if self.visibility.persistent != 0 {
                 p.prepare(&self.candidates, self.meshes, self.pages, &words);
             } else {
@@ -654,6 +659,13 @@ impl SurfaceCache {
         }
     }
 
+    // Resolve only during synchronous capture. An asynchronous inspector
+    // may run after the same TLAS slot or object key has been replaced.
+    pub(crate) fn model_witness(&self, packed: u32) -> Option<Value> {
+        let state = self.state.lock().unwrap();
+        state.multiview.as_ref()?.witness(&state.candidates, packed)
+    }
+
     pub(crate) fn retire_multiview(&self, key: crate::rt_scene::RtKey) {
         if let Some(p) = &mut self.state.lock().unwrap().multiview {
             p.retire(key);
@@ -837,6 +849,8 @@ impl SurfaceCache {
             let visibility: [u32; 4] = bytemuck::pod_read_unaligned(&data[288..304]);
             let raster: [u32; 4] = bytemuck::pod_read_unaligned(&data[304..320]);
             let tiles: [u32; 6] = bytemuck::pod_read_unaligned(&data[392..416]);
+            let [hits, packed, retained, confirmed]: [u32; 4] =
+                bytemuck::pod_read_unaligned(&data[MODEL_START * 4..]);
             let mut coverage = json!({});
             for (name, row) in ["static","rigid","skinned","leaf","posed_person","other"].into_iter().zip(data[320..392].chunks_exact(12)) {
                 let [valid, lookups, matched]: [u32; 3] = bytemuck::pod_read_unaligned(row);
@@ -847,11 +861,14 @@ impl SurfaceCache {
                 "gi_contact":crate::gi_contact::evidence::report(&data[464..groom::START * 4]),
                 "groom":groom::report(&data[groom::START * 4..probe::START * 4]),
                 "probe_filter":probe::report(&data[probe::START * 4..far::START * 4]),
-                "far_field":far::report(&data[far::START * 4..]),
+                "far_field":far::report(&data[far::START * 4..MODEL_START * 4]),
+                "nanite_models":{"hits":hits,"slot_plus_one":packed >> 8,"geometry":packed & 255,
+                    "scope":"Static streamed model triangle lookups before card matching. Includes cache updates."},
                 "direct_lighting":{"binned_tiles":tiles[0],"unbinned_tiles":tiles[1],
                     "shared_word_reads":tiles[2],"point_word_reads":tiles[3],
                     "prepared_words":tiles[4],"stale_words":tiles[5]},
-                "multiview":{"covered_texels":raster[0],"raster_hits":raster[1],"confirmed_hits":raster[2],"ray_fallbacks":raster[3]},
+                "multiview":{"covered_texels":raster[0],"raster_hits":raster[1],"confirmed_hits":raster[2],"ray_fallbacks":raster[3],
+                    "retained_raster_hits":retained,"retained_confirmed_hits":confirmed},
                 "visibility":{"reused_texels":visibility[0],"retraced_texels":visibility[1],
                     "moving_queries":visibility[2],"moving_overlaps":visibility[3]},
                 "valid_texels": words[0], "invalid_texels": words[1], "outside_depth": words[2],
@@ -1051,7 +1068,10 @@ pub(crate) fn shader(earth: String, pass: &str) -> String {
         .replace("// lc:owner","r.card = vec4u(h.instance_index + 1u, h.instance_custom_data, h.geometry_index, h.primitive_index);")
         .replace("// lc:lookup",lookup);
     s.push('\n');
-    let cards = crate::look::sf_select(crate::wgsl!("scene.wgsl"));
+    let mut cards = crate::look::sf_select(crate::wgsl!("scene.wgsl"));
+    if crate::rt_scene::lumen_evidence::enabled() {
+        multiview::instrument(&mut cards);
+    }
     let cards = if radio {
         radiosity::layout(cards, trace)
     } else {
@@ -1120,6 +1140,13 @@ fn capture_source_with_sharing(share: bool) -> String {
             "// lc:records",
             "intersections: array<RtHitRecord,76800>,",
         );
+        if crate::rt_scene::lumen_evidence::enabled() {
+            crate::rt_waves::swap(&mut src, "lc_observe(72u);", r#"
+            lc_observe(72u);
+            let provenance = (lc.intersections[dst].hit.x >> 17u) & 3u;
+            if (provenance == 1u) { lc_observe(158u); }
+            if (provenance == 2u) { lc_observe(159u); }"#);
+        }
         src = crate::rt_waves::split_query(src);
     }
     src

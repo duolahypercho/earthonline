@@ -89,7 +89,7 @@ fn lc_observe(i: u32) {{
     if (lc.settings.y != 0u) {{ atomicAdd(&lc.counts[i], 1u); }}
 }}
 "#,
-            count = START + WORDS
+            count = COUNTER_BYTES / 4
         ));
     }
     let mut replace = |from: &str, to: &str| {

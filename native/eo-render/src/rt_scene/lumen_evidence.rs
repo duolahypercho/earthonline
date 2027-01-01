@@ -20,6 +20,9 @@ fn capture_mode(args: &[String]) -> bool {
     if has("--bench") {
         return false;
     }
+    if has("--clip") {
+        return has("--play-look") && has("--scene-light-capture");
+    }
     if has("--play") {
         return args.iter().rev().find(|a| matches!(a.as_str(), "--devlogs" | "--no-devlogs"))
             .is_some_and(|a| a == "--devlogs");
@@ -159,6 +162,12 @@ fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result
     ensure!(at(0) + at(1) + at(5) == u64::from(pages)*16*16 && at(3) <= at(2),
         "Unbalanced page visibility");
     ensure!(at(4) == at(5)+at(6)+at(7), "Unbalanced multiview coverage");
+    let models = crate::rt_gi::lumen::scene::MODEL_START - 72;
+    let hits = at(models);
+    let witness = at(models + 1);
+    ensure!(hits <= at(9) && if hits == 0 { witness == 0 } else { (1..=8192).contains(&(witness >> 8)) },
+        "Invalid streamed model hit or TLAS witness");
+    ensure!(at(models+2) + at(models+3) <= at(0), "Raster history exceeds retained intersections");
     ensure!(at(26)+at(27) == u64::from(pages)*4 && at(30) <= at(26)*32,
         "Unbalanced card light tiles");
     ensure!(at(31) == 0, "Stale card light mask");
@@ -189,8 +198,21 @@ fn validate_copy(bytes: &[u8], pages: u32, before: Stamp, after: Stamp) -> Resul
     validate_counts(&words, pages)?;
     validate_card_coverage(&words, &bytes[288..], pages)?;
     validate_updates(before, after, &words)?;
-    far::validate(&bytes[far::START * 4..], words[33], before.far, after.far)?;
+    far::validate(&bytes[far::START * 4..(far::START + far::WORDS) * 4], words[33], before.far, after.far)?;
     Ok(words)
+}
+
+/// Join a synchronous draw to its still-current model publication.
+/// A delayed observer can report the raw slot but never use this join.
+pub(crate) fn attach_model(scene: &RtScene, bytes: &[u8], counters: &mut Value) -> Result<()> {
+    let at = (crate::rt_gi::lumen::scene::MODEL_START + 1) * 4;
+    let packed = u32::from_le_bytes(bytes[at..at+4].try_into().unwrap());
+    if packed != 0 {
+        let witness = scene.surface_cache.as_ref().and_then(|cache| cache.model_witness(packed))
+            .ok_or_else(|| anyhow::anyhow!("Missing streamed model for sampled frame"))?;
+        counters["nanite_models"]["witness"] = witness;
+    }
+    Ok(())
 }
 
 fn status(before: Option<Stamp>, after: Option<Stamp>) -> &'static str {
@@ -225,6 +247,16 @@ impl<'a> Candidate<'a> {
     /// Called only after the winning draw has submitted the full frame,
     /// while the shot still owns the device and before any other view.
     pub fn read(self, ctx: &GpuContext, saved: usize) -> Result<Value> {
+        self.read_inner(ctx, saved, true)
+    }
+
+    /// Clip observations keep the same frame and view checks without a
+    /// second readback of front receiver images.
+    pub fn read_cards(self, ctx: &GpuContext, saved: usize) -> Result<Value> {
+        self.read_inner(ctx, saved, false)
+    }
+
+    fn read_inner(self, ctx: &GpuContext, saved: usize, receivers: bool) -> Result<Value> {
         ensure!(self.frame == saved && self.after == stamp(self.renderer)
             && self.after_draw == submissions::Snapshot::capture(self.renderer),
             "Lumen evidence does not belong to saved frame {saved}");
@@ -260,7 +292,10 @@ impl<'a> Candidate<'a> {
         out["gi_card_matches"] = (words[8] - words[34]).into();
         out["gi_trace"] = self.after.unwrap().gi.into();
         out["surface_cache"] = cache.shot_report(&bytes);
-        out["receivers"] = coverage::report(ctx, self.renderer, &out)?;
+        attach_model(scene, &bytes, &mut out["surface_cache"]["counters"])?;
+        if receivers {
+            out["receivers"] = coverage::report(ctx, self.renderer, &out)?;
+        }
         Ok(out)
     }
 }
@@ -278,6 +313,10 @@ mod tests {
         assert!(!allowed("--play --quality high"));
         assert!(!allowed("--bench --play-look --devlogs"));
         assert!(!allowed("--bench --shots views.json"));
+        assert!(allowed("--clip route.json --play-look --scene-light-capture"));
+        assert!(!allowed("--clip route.json --play-look"));
+        assert!(!allowed("--clip route.json --scene-light-capture"));
+        assert!(!allowed("--bench --clip route.json --play-look --scene-light-capture"));
     }
 
     #[test]
@@ -345,6 +384,17 @@ mod tests {
         extra[18] = 1;
         let valid = |e: &[u32]| validate_card_coverage(&words, bytemuck::cast_slice(e), 1).is_ok();
         assert!(valid(&extra));
+        let models = crate::rt_gi::lumen::scene::MODEL_START - 72;
+        let mut observed = extra;
+        observed[9] = 1;
+        observed[18] = 0;
+        observed[models..].copy_from_slice(&[1, (8192 << 8) | 255, 89, 1]);
+        assert!(valid(&observed));
+        for bad in [[0, 256, 0, 0], [1, 0, 0, 0], [1, 8193 << 8, 0, 0],
+                    [2, 256, 0, 0], [1, 256, 90, 1]] {
+            observed[models..].copy_from_slice(&bad);
+            assert!(!valid(&observed));
+        }
         extra[40] = 20;
         assert!(valid(&extra));
         extra[43] = 1;

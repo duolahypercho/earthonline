@@ -44,6 +44,20 @@ impl Source {
     }
 }
 
+// Tag the TLAS directory in observed pipelines only. Preserve zero for
+// uncached slots and the existing one-based addressing for every lookup.
+pub(super) fn instrument(cards: &mut String) {
+    *cards = cards.replace("lc.mesh_for_instance[hit.card.x - 1u]", "(lc.mesh_for_instance[hit.card.x - 1u] & 0x7fffffffu)")
+        .replace("lc.mesh_for_instance[h.card.x - 1u]", "(lc.mesh_for_instance[h.card.x - 1u] & 0x7fffffffu)");
+    crate::rt_waves::swap(cards, "// lc:model-proof", r#"
+        if (column == 1u && h.hit && h.card.x > 0u && h.card.x <= 8192u &&
+            (h.card.y & RT_DYN_BIT) == 0u && h.card.z < 256u &&
+            (lc.mesh_for_instance[h.card.x - 1u] & 0x80000000u) != 0u) {
+            atomicAdd(&lc.counts[156u], 1u);
+            atomicMax(&lc.counts[157u], (h.card.x << 8u) | h.card.z);
+        }"#);
+}
+
 pub(super) struct Pass {
     sources: BTreeMap<RtKey, Source>,
     publications: u64,
@@ -191,9 +205,19 @@ impl Pass {
             "hit = lc_multiview(id, m, o, d, limit);",
         );
         crate::rt_waves::swap(&mut shader, "lc_observe(73u); // lc:primary", "");
+        let mut resolve = resolve.to_owned();
+        if crate::rt_scene::lumen_evidence::enabled() {
+            // RtHitRecord uses bits 0..16. Keep the first-hit provenance with
+            // the physical page even if its cold draw wasn't itself sampled.
+            shader.push_str("\nvar<private> lc_raster_origin: u32;\n");
+            crate::rt_waves::swap(&mut resolve, "lc_observe(77u);", "lc_observe(77u); lc_raster_origin = 1u;");
+            crate::rt_waves::swap(&mut resolve, "lc_observe(78u);", "lc_observe(78u); lc_raster_origin = 2u;");
+            crate::rt_waves::swap(&mut shader, "lc.intersections[dst] = rt_hit_store(hit);",
+                "lc.intersections[dst] = rt_hit_store(hit); lc.intersections[dst].hit.x |= lc_raster_origin << 17u;");
+        }
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Nanite card resolve"),
-            source: wgpu::ShaderSource::Wgsl((shader + &constants + resolve).into()),
+            source: wgpu::ShaderSource::Wgsl((shader + &constants + &resolve).into()),
         });
         let capture = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Nanite card resolve"),
@@ -227,6 +251,29 @@ impl Pass {
         self.publications += 1;
         source.publication = self.publications;
         self.sources.insert(key, source);
+    }
+
+    pub(super) fn tag_models(&self, candidates: &[Instance], words: &mut [u32]) {
+        for item in candidates {
+            if let Owner::Static(key @ RtKey::Model(_)) = item.owner {
+                if self.sources.get(&key).is_some_and(|s| s.publication != 0) {
+                    words[4 + item.slot as usize] |= 1 << 31;
+                }
+            }
+        }
+    }
+
+    pub(super) fn witness(&self, candidates: &[Instance], packed: u32) -> Option<Value> {
+        let item = candidates.iter().find(|i| i.slot + 1 == packed >> 8)?;
+        let Owner::Static(key @ RtKey::Model(base)) = item.owner else { return None; };
+        let source = self.sources.get(&key)?;
+        let geometry = (packed & 255) as usize;
+        let part = *source.parts.get(geometry)?;
+        Some(json!({
+            "base":base, "publication":source.publication, "custom":item.custom,
+            "object":part.map(|p| p.0), "camera_parent_offered":part.is_some_and(|p| p.1),
+            "geometry":geometry, "tlas_slot":item.slot
+        }))
     }
 
     pub(super) fn retire(&mut self, key: RtKey) {
