@@ -3312,6 +3312,7 @@ impl PropsGpu {
         });
         let page_bounds = crate::props_page_cull::for_shadow_views(&pi.shadow_views).then(|| crate::props_page_cull::model_bounds(lib)).flatten();
         let foliage = packed.map(|p| Population::new(d, p.stream));
+        let next_prop_id = grove_arena.as_mut().map_or(pi.first_prop_id, |g| g.reserve_assemblies(pi.first_prop_id));
         let material_rows = grove_arena.as_ref().map_or(&lib.materials, |g| &g.materials);
         let materials = init("prop-materials", bytemuck::cast_slice(material_rows), U::STORAGE);
         let faces = init("prop-faces", bytemuck::cast_slice(&lib.faces), U::STORAGE);
@@ -3322,7 +3323,6 @@ impl PropsGpu {
         let instances = init("prop-instances", bytemuck::cast_slice(&empty_slots), U::STORAGE | U::COPY_DST);
         let fig_poses = lib.fig.as_ref().map(|data| data.poses(LAMP_CAPACITY as u64 * 4));
         let fig_words = lib.fig.as_ref().map_or(&[][..], |data| data.words.as_slice());
-        let next_prop_id = grove_arena.as_mut().map_or(pi.first_prop_id, |g| g.reserve_assemblies(pi.first_prop_id));
         let brick_output = crate::cluster_draw::brick::Output::allocate(pi, lib);
         let lamps = match &brick_output {
             Some(output) => output.buffer.clone(),
