@@ -583,6 +583,7 @@
      "grove-ovate": false,
      "grove-transmission": false,
      "grove-trees": false,
+     "grove-voxels": false,
      "grown-palms": false,
      "grown-trees": false,
      "gutter-pan": false,
@@ -2548,6 +2549,7 @@
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
+     "grove-voxels": false,
      "grown-palms": true,
      "grown-trees": false,
      "gutter-pan": false,
@@ -4294,6 +4296,7 @@
      "grove-ovate": false,
      "grove-transmission": false,
      "grove-trees": false,
+     "grove-voxels": false,
      "grown-palms": false,
      "grown-trees": false,
      "gutter-pan": false,
@@ -6287,6 +6290,7 @@
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
+     "grove-voxels": false,
      "grown-palms": true,
      "grown-trees": false,
      "gutter-pan": false,
@@ -8350,6 +8354,7 @@
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
+     "grove-voxels": false,
      "grown-palms": true,
      "grown-trees": false,
      "gutter-pan": false,
@@ -10244,6 +10249,7 @@
      "grove-ovate": false,
      "grove-transmission": false,
      "grove-trees": true,
+     "grove-voxels": false,
      "grown-palms": true,
      "grown-trees": false,
      "gutter-pan": false,
@@ -12138,6 +12144,7 @@
      "grove-ovate": false,
      "grove-transmission": false,
      "grove-trees": true,
+     "grove-voxels": false,
      "grown-palms": true,
      "grown-trees": false,
      "gutter-pan": false,
@@ -14199,6 +14206,7 @@
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
+     "grove-voxels": false,
      "grown-palms": true,
      "grown-trees": false,
      "gutter-pan": false,
@@ -16265,6 +16273,7 @@
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
+     "grove-voxels": false,
      "grown-palms": true,
      "grown-trees": false,
      "gutter-pan": false,
@@ -18060,6 +18069,7 @@
      "grove-ovate": false,
      "grove-transmission": false,
      "grove-trees": false,
+     "grove-voxels": false,
      "grown-palms": false,
      "grown-trees": false,
      "gutter-pan": false,
@@ -20263,6 +20273,7 @@
      "grove-ovate": true,
      "grove-transmission": true,
      "grove-trees": true,
+     "grove-voxels": false,
      "grown-palms": true,
      "grown-trees": true,
      "gutter-pan": true,
@@ -21857,6 +21868,9 @@
    "grove-transmission": [
     "nanite-groves",
     "foliage-light"
+   ],
+   "grove-voxels": [
+    "nanite-groves"
    ],
    "hair-break": [
     "people-variety"
@@ -23503,11 +23517,11 @@
   }
  },
  "counts": {
-  "features": 1902,
-  "names": 3339,
+  "features": 1903,
+  "names": 3341,
   "kill_only": 306,
   "opt_in_only": 159,
-  "both_forms": 1437,
+  "both_forms": 1438,
   "play_look_on": 288,
   "refused": 0,
   "other_program": 26,
@@ -23522,7 +23536,7 @@
   "CH": 74,
   "DA": 5,
   "EN": 6,
-  "GA": 520,
+  "GA": 521,
   "LF": 19,
   "LI": 297,
   "ON": 9,
@@ -45843,6 +45857,47 @@
    "status": []
   },
   {
+   "feature": "grove-voxels",
+   "on": "--grove-voxels",
+   "off": "--no-grove-voxels",
+   "form": "both",
+   "stream": "GA",
+   "stream_by": "crate",
+   "crates": [
+    "eo-app"
+   ],
+   "files": [
+    "native/eo-app/src/flags.rs",
+    "native/eo-app/src/main.rs",
+    "native/eo-app/src/net.rs",
+    "native/eo-app/src/play.rs",
+    "native/eo-app/src/switches.rs",
+    "native/eo-app/src/ui.rs"
+   ],
+   "read": true,
+   "read_by": "direct",
+   "play_look_default": null,
+   "added": "2027-01-01",
+   "added_commit": "d664c23e",
+   "parser": {
+    "--grove-voxels": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    },
+    "--no-grove-voxels": {
+     "main": "accepted",
+     "main_play_look": "accepted",
+     "play": "accepted",
+     "net": "accepted",
+     "ui": "accepted"
+    }
+   },
+   "status": []
+  },
+  {
    "feature": "grown-palms",
    "on": "--grown-palms",
    "off": "--no-grown-palms",
@@ -54065,7 +54120,8 @@
     "native/eo-app/src/models.rs",
     "native/eo-app/src/net.rs",
     "native/eo-app/src/play.rs",
-    "native/eo-render/src/agents/people_receiver.rs"
+    "native/eo-render/src/agents/people_receiver.rs",
+    "native/eo-render/src/rt_reflect.rs"
    ],
    "read": true,
    "read_by": "direct",
@@ -68071,6 +68127,7 @@
     "native/eo-render/src/cc0.rs",
     "native/eo-render/src/look.rs",
     "native/eo-render/src/props_lib2.rs",
+    "native/eo-render/src/restir_di/evidence/motion.rs",
     "native/eo-render/src/rt_scene/lumen_evidence.rs",
     "native/eo-render/src/structures.rs",
     "native/eo-server/src/traffic_options.rs"
