@@ -115,6 +115,68 @@ def body(loose, plate):
     return stem
 
 
+def page_draws(rows, plate, enabled):
+    """Correlate delayed opaque draws with the registered body, never with image pixels."""
+    hits = {"camera": [], "sun": []}
+    reasons = set()
+    previous = {}
+    for row in rows:
+        pages = row.get("pages")
+        if not pages:
+            reasons.add("missing page report")
+            continue
+        record = pages.get("sample")
+        if not record:
+            reasons.add(pages.get("fallback") or "awaiting feedback")
+            continue
+        loose = row["loose"]
+        require(enabled and pages["bound_parts"] > 0, "Stale page sample without active pieces")
+        owner = body(loose, plate)
+        pool = pages["pool"]
+        serial = record["serial"]
+        require(all(type(x) is int and x > 0 for x in (serial, record["age"])),
+                "Invalid detached command serial")
+        if not owner:
+            reasons.add("another body detached first")
+            continue
+        for view, values in hits.items():
+            part = record[view]
+            draws = part["resident_commands"]
+            witness = part["witness"]
+            require(type(draws) is int and 0 <= part["trimmed_commands"] <= draws
+                    and (witness is not None) == (draws > 0), "Invalid resident piece counts")
+            if not draws:
+                continue
+            if (witness["instance"], witness["model"]) != (owner["slot"], owner["model"]):
+                reasons.add(view + " recorded another part")
+                continue
+            if record["generation"] != pool["generation"]:
+                reasons.add("publication changed after draw")
+                continue
+            require(pool["generation"] > 0 and 0 < pool["resident"] <= pool["capacity"]
+                    and pool["installed_after"] < serial, "Unpublished detached index pages")
+            require(all(type(witness[k]) is int and 0 <= witness[k] <= 0xffffffff for k in
+                        ("source_first", "source_count", "page_first", "draw_count", "instances",
+                         "loose", "mesh", "packed_pose"))
+                    and 0 < witness["loose"] <= witness["instances"]
+                    and 0 < witness["draw_count"] <= witness["source_count"]
+                    and witness["draw_count"] % 3 == witness["source_count"] % 3 == 0
+                    and witness["page_first"] >= witness["source_first"] + witness["source_count"],
+                    "Invalid detached index range")
+            last = previous.get(view)
+            if last is not None:
+                require(serial >= last[0] and (serial > last[0] or witness == last[1]),
+                        "Conflicting detached page feedback")
+                if serial == last[0]:
+                    continue
+            previous[view] = (serial, witness)
+            values.append(dict(serial=serial, age=record["age"], reported_at=row["frame"],
+                               body=owner["body"], generation=record["generation"], **witness))
+    state = "matched" if all(hits.values()) else "partial" if enabled else "disabled"
+    return dict(state=state, draws=hits, gaps=sorted(reasons),
+                scope="Delayed commands for the opaque post. No exact frame, ray hit or visible pixel inferred.")
+
+
 def check(rows, enabled):
     """Recheck the source and drive from the saved presentations, not a verdict bit."""
     require(len(rows) >= 4 and rows[0]["phase"] == "start" and rows[-1]["phase"] == "brake",
@@ -161,7 +223,8 @@ def check(rows, enabled):
         require(hit and math.dist(owner["body_position"], plate["post"]["home"]) > 0.05,
                 "No registered post displacement on the driven route")
     return {"plate": plate, "start": rows[0]["car"], "closest_m": closest,
-            "body": hit, "final": rows[-1]["loose"]["sample"]}
+            "body": hit, "final": rows[-1]["loose"]["sample"],
+            "index_pages": page_draws(rows, plate, enabled)}
 
 
 def inspect(live, report):
@@ -253,6 +316,7 @@ def inspect(live, report):
         rows.append(dict(phase=phase, frame=state["presented_frame"], revision=state["revision"],
                          car=player["feet"], vehicle=player["driving"]["car"],
                          throttle=player["driving"]["throttle"],
+                         pages=state["rendering"]["city_stream"]["props"].get("breakaway_pages"),
                          loose={**loose, "signs": [sign]}))
         return sign, math.dist(xz(player["feet"]), xz(plate["at"]))
 

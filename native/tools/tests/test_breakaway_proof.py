@@ -89,6 +89,34 @@ class TestBreakawayProof(unittest.TestCase):
         self.assertTrue(taps[-1]["handbrake"])
         return root
 
+    def test_piece_commands_bind_to_the_driven_post_and_published_pool(self):
+        witness = dict(instance=112, model=4, mesh=34, packed_pose=239, source_first=18, source_count=12,
+                       page_first=4096, draw_count=9, instances=3, loose=1)
+        view = dict(resident_commands=1, trimmed_commands=1, witness=witness)
+        report = dict(bound_parts=2, pool=dict(generation=1, resident=1, capacity=2, installed_after=2),
+                      sample=dict(serial=4, age=1, generation=1, camera=view, sun=copy.deepcopy(view)))
+        row = dict(frame=30, loose=ownership(True, True), pages=report)
+        pair = drive.page_draws([row, dict(row, frame=31)], plate(), True)
+        self.assertEqual(pair["state"], "matched")
+        self.assertEqual([v["body"] for v in pair["draws"]["sun"]], [94])
+        for field, bad in (("instance", 315), ("model", 5)):
+            changed = copy.deepcopy(row)
+            changed["pages"]["sample"]["camera"]["witness"][field] = bad
+            self.assertEqual(drive.page_draws([changed], plate(), True)["state"], "partial")
+        report["pool"]["generation"] = 2
+        self.assertEqual(drive.page_draws([row], plate(), True)["state"], "partial")
+        report["pool"]["generation"] = 1
+        with self.assertRaisesRegex(ValueError, "Stale page"):
+            drive.page_draws([row], plate(False), False)
+        for field, bad in (("page_first", 21), ("draw_count", 2), ("loose", 0)):
+            changed = copy.deepcopy(row)
+            changed["pages"]["sample"]["sun"]["witness"][field] = bad
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Invalid detached index"):
+                drive.page_draws([changed], plate(), True)
+        report["pool"]["installed_after"] = 4
+        with self.assertRaisesRegex(ValueError, "Unpublished"):
+            drive.page_draws([row], plate(), True)
+
     def test_private_request_needs_explicit_physics_and_both_sides_use_the_same_plate(self):
         self.assertTrue(drive.plan(BASE+[drive.ON], True, False))
         self.assertFalse(drive.plan(BASE+[drive.OFF], True, False))
