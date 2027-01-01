@@ -50,6 +50,26 @@ fn lumen_haze_observation_requires_current_grid_light_and_transmission() {
 }
 
 #[test]
+fn lumen_haze_names_missing_hit_cells_then_clears_the_reason_on_recovery() {
+    let mut activity = Activity::default();
+    let reason = missing_grid_reason(true, true, false, true);
+    assert_eq!(reason, "requires --lumen-hit-cache");
+    activity.record_feed(true, Err(reason), true);
+    let report = observe_volume(activity, [1; 3], || panic!("no previous fog read")).unwrap();
+    assert_eq!(report["reason"], reason);
+    with_launched(true, || {
+        assert_eq!(status_from(|| activity)["fallback_reason"], reason);
+        activity.record_feed(true, Ok(()), true);
+        assert_eq!(status_from(|| activity)["active"], true);
+        assert!(status_from(|| activity)["fallback_reason"].is_null());
+    });
+    activity.record_feed(false, Err(reason), true);
+    assert_eq!(activity.last, Some("disabled"));
+    assert_eq!((activity.frames, activity.without), (1, 1));
+    assert_eq!(missing_grid_reason(true, true, true, true), "no_current_light_field_grids");
+}
+
+#[test]
 fn lumen_haze_current_volume_is_per_renderer_and_requires_integration() {
     let mut street = Activity::default();
     let mut water = Activity::default();

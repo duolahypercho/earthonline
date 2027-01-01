@@ -20,7 +20,8 @@
 //!    stand in a closed room.
 //! 4. Lamps, signals and headlights light it as they light the fog, in the wider lobe of haze.
 //!
-//! The grids need `--one-light-cache` with `--bounce-by-ray` and `--light-field`; without them, and in
+//! The grids read the shared Lumen hit cells and need storable ray waves,
+//! screen probes, the radiance cache and the light field. Without them, and in
 //! a frame that did not fill them, the lit fog is drawn as without the switch. While the feed itself
 //! does not read the grids (`one_light_cache` without bits 64 and 128) they are filled for the haze
 //! alone, which is most of its cost then.
@@ -110,14 +111,18 @@ pub(crate) struct Activity {
 
 impl Activity {
     pub fn record(&mut self, requested: bool, filled: bool, integrated: bool) {
+        self.record_feed(requested, filled.then_some(()).ok_or("no_current_light_field_grids"), integrated);
+    }
+
+    pub(crate) fn record_feed(&mut self, requested: bool, source: Result<(), &'static str>, integrated: bool) {
         self.last = Some(if !requested {
             "disabled"
         } else if !integrated {
             self.skipped += 1;
             "fog_pass_skipped"
-        } else if !filled {
+        } else if let Err(reason) = source {
             self.without += 1;
-            "no_current_light_field_grids"
+            reason
         } else {
             self.frames += 1;
             "active"
@@ -146,7 +151,7 @@ fn status_from(read_activity: impl FnOnce() -> Activity) -> serde_json::Value {
         "frames": activity.frames,
         "frames_without_grids": activity.without,
         "frames_skipped": activity.skipped,
-        "needs": "--one-light-cache with --bounce-by-ray and --light-field",
+        "needs": "--one-light-cache --bounce-by-ray --light-field --radiance-cache --rt-gi --lumen --lumen-screen-probes --lumen-hit-cache --ray-waves --surface-lighting --no-photoreal",
     })
 }
 
@@ -450,9 +455,37 @@ impl Haze {
 }
 
 /// The frame's source, if the haze is on and the grids were filled for it. Once a frame.
-pub(crate) fn source<'a>(scene: Option<&'a crate::rt_scene::RtScene>, grids: Option<&'a crate::sky_visibility::SkyVisibility>) -> Option<Source<'a>> {
-    // Only the current renderer's completed feed can return a grid reference.
-    scene.zip(grids).filter(|_| wanted()).map(|(scene, grids)| Source { scene, grids })
+pub(crate) fn source<'a>(
+    scene: Option<&'a crate::rt_scene::RtScene>,
+    grids: Option<&'a crate::sky_visibility::SkyVisibility>,
+) -> Result<Source<'a>, &'static str> {
+    if !wanted() {
+        return Err("disabled");
+    }
+    let scene = scene.ok_or("no traced scene for this view")?;
+    let grids = grids.ok_or_else(|| missing_grid_reason(
+        crate::bounce_by_ray::launched(),
+        crate::one_light_cache::launched(),
+        crate::rt_gi::lumen::speed::Experiment::hit_cache().active(),
+        crate::rt_waves::build(),
+    ))?;
+    Ok(Source { scene, grids })
+}
+
+// A built pipeline cannot substitute for a grid the current draw filled.
+// Preserve a distinct reason for an otherwise eligible but skipped feed.
+fn missing_grid_reason(bounce: bool, shared: bool, cells: bool, waves: bool) -> &'static str {
+    if !bounce {
+        "requires --bounce-by-ray"
+    } else if !shared {
+        "requires --one-light-cache"
+    } else if !cells {
+        "requires --lumen-hit-cache"
+    } else if !waves {
+        "requires --ray-waves --surface-lighting --no-photoreal"
+    } else {
+        "no_current_light_field_grids"
+    }
 }
 
 mod far;

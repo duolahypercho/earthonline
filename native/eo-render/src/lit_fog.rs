@@ -376,7 +376,7 @@ impl LitFogGpu {
     }
 
     /// `encode` with (`--lumen-haze`) the traced light the haze takes this frame.
-    pub(crate) fn encode_with(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, depth: &wgpu::TextureView, chain: bool, ts: Ts<'_>, haze: Option<(&wgpu::Queue, Option<crate::lumen_haze::Source<'_>>)>) {
+    pub(crate) fn encode_with(&self, enc: &mut wgpu::CommandEncoder, look: &LookGpu, depth: &wgpu::TextureView, chain: bool, ts: Ts<'_>, haze: Option<(&wgpu::Queue, Result<crate::lumen_haze::Source<'_>, &'static str>)>) {
         let level = look.options.lighting.lit_fog;
         let sky = &look.sky;
         if level == 0 {
@@ -403,7 +403,7 @@ impl LitFogGpu {
             return;
         }
         let god_rays = sky.god_rays_on();
-        let traced = haze.and_then(|(_, source)| source);
+        let traced = haze.and_then(|(_, source)| source.ok());
         if !chain || (!sky.local_lights_on() && !god_rays && traced.is_none()) {
             // nothing to scatter (day with no local lights and `--god-rays` off) or nothing to
             // composite it into: the resolve's state check fails this frame, and the next frame
@@ -438,7 +438,7 @@ impl LitFogGpu {
         }
         let march = traced.is_some() && crate::lumen_haze::beams::wanted();
         if let (Some(h), Some((queue, source))) = (&mut f.haze, haze) {
-            h.prepare(&self.device, queue, source, march);
+            h.prepare(&self.device, queue, source.ok(), march);
         }
         if let (true, Some(b), Some(h)) = (march, &mut f.beams, &f.haze) {
             b.bind(&self.device, crate::lumen_haze::beams::Inputs { look, state: &f.state, params: &h.params, depth, far_shadow: &f.shadows.2 });
@@ -468,8 +468,9 @@ impl LitFogGpu {
         f.parity ^= 1;
         let mut stats = self.stats.lock().unwrap();
         stats.frames += 1;
-        if haze.is_some() {
-            stats.haze.record(crate::lumen_haze::wanted(), f.haze.is_some() && traced.is_some(), true);
+        if let Some((_, source)) = haze {
+            let feed = source.and_then(|_| f.haze.as_ref().map(|_| ()).ok_or("fog volume unavailable"));
+            stats.haze.record_feed(crate::lumen_haze::wanted(), feed, true);
         }
     }
 }
