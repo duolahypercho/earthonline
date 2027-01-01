@@ -1,4 +1,4 @@
-"""Read native --light-check, --editor-check and --pt-frames Lumen receipts.
+"""Read native --light-check, --editor-check, --region-crossing and --pt-frames Lumen receipts.
 
 From native: python3 -m tools.earth_perf.lumen_receipts REPORT [--require P-L15]
 REPORT is a directory or one of its NAME.json / NAME.lumen.json receipts.
@@ -757,10 +757,57 @@ def clip_report(folder, against):
                 radiance_scrolls=scrolling)
 
 
+def regional_cards(folder, info):
+    """Only link atlas generations through presented regional draws on the same flight."""
+    from .proof import regional_draw
+    commit, = info["commits"].values()
+    check(len(commit) == 40 and all(c in "0123456789abcdef" for c in commit), "Missing flight commit")
+    poses, cells, atlases = [], [], []
+    for name in ("region", "region-across", "region-return"):
+        reply = read(folder / (name + ".json"))
+        gpu = regional_draw(reply)
+        frame = reply["presented_frame"]
+        check(count(frame) and frame > (poses[-1]["frame"] if poses else 0), "Reused regional draw")
+        cells.append(gpu["cell"])
+        light = reply["rendering"]["planet"]["lighting"]
+        card = light["card_history"]
+        tasks = empty("No per-ray evidence in regional card history")
+        if not card["ready"]:
+            check(card["ready"] is False and card.get("fallback"), "Missing regional card fallback")
+            result = evidence(False, card["fallback"], card, True)
+            atlases.append(None)
+        else:
+            atlas = card["atlas"]
+            first, last = card["first_capture"], card["last_capture"]
+            check(card["ready"] is True and light["live"] is True and light["attached"] is True
+                  and card["fallback"] is None and count(atlas) and atlas not in atlases
+                  and count(card["invalidations"]), "Stale or inactive regional atlas")
+            for row in (first, last):
+                tick, reused, captured = counts(row, "frame reused_pages recaptured_pages")
+                check(tick > 0 and reused + captured > 0, "Missing regional page work")
+            check(first["reused_pages"] == 0 and first["frame"] <= last["frame"]
+                  and (first["frame"] != last["frame"] or first == last),
+                  "Reused stale cards on regional entry")
+            linked = (not atlases or (atlases[-1] is not None and card["previous_atlas"] == atlases[-1]
+                                      and card["cut"] == "tangent frame changed"))
+            why = ("Regional atlas replacement was not observed continuously" if not linked else
+                   "No warm reuse in the saved draw" if not last["reused_pages"] else
+                   "Fresh atlas followed by warm page reuse in this region")
+            result = evidence(linked and last["reused_pages"], why, card)
+            atlases.append(atlas)
+        tasks["P-L06"] = result
+        poses.append(dict(name=name, frame=frame, cell=gpu["cell"], revision=reply["revision"], tasks=tasks))
+    check(cells[0] != cells[1] and cells[2] == cells[0], "Expected regional crossing and return")
+    return dict(mode="regional", commit=commit, observations=poses)
+
+
 def verify(path, against=None):
     path = Path(path)
     folder = path if path.is_dir() else path.parent
     info = read(folder / "inputs.json")
+    if info.get("region_crossing") is True:
+        check(folder == path and against is None, "Use one complete regional report")
+        return regional_cards(folder, info)
     if "--clip" in info.get("args", []):
         check(folder == path, "Use the full clip report folder")
         return clip_report(folder, Path(against) if against is not None else None)

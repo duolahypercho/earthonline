@@ -83,6 +83,49 @@ def light(receipt, scene_frame=144):
 
 
 class LumenReceipts(unittest.TestCase):
+    def test_rebase_requires_cold_capture_then_warm_reuse_across_presented_cells(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            info = dict(commits={"game": "d"*40}, region_crossing=True)
+            (root / "inputs.json").write_text(json.dumps(info))
+            for i, name in enumerate(("region", "region-across", "region-return")):
+                frame = i + 3
+                cut = dict(active=False, leaves=0)
+                planet = dict(cell="aba"[i], package_revision="p")
+                gpu = dict(status="recorded", same_encoder=True, copy_attempted=True, submitted=True,
+                           cluster_status=cut, schema="regional-selector-readback-v2", presented_frame=frame,
+                           presented_revision="flight", copied=False, header=[], selected_leaves=0,
+                           selected_triangles=0, submitted_draws=0, command_slots=0, buffer_bytes=112,
+                           command_words_le_hex="", submitted_words_le_hex="", planet=planet, **planet,
+                           readback_sha256=hashlib.sha256(bytes(112)).hexdigest())
+                history = dict(ready=True, fallback=None, atlas=i+2, previous_atlas=i+1 if i else None,
+                               invalidations=0, cut="tangent frame changed" if i else "entered region",
+                               first_capture=dict(frame=1, reused_pages=0, recaptured_pages=4),
+                               last_capture=dict(frame=3, reused_pages=3, recaptured_pages=1))
+                lighting = dict(attached=True, live=True, card_history=history)
+                reply = dict(presented_frame=frame, presented_revision="flight", revision="flight",
+                             rendering=dict(regional_clusters_gpu=gpu, planet=dict(clusters=cut, lighting=lighting)))
+                path = root / (name+".json")
+                path.write_text(json.dumps(reply))
+
+            def read_states(**changes):
+                lighting["card_history"] = dict(history, **changes)
+                path.write_text(json.dumps(reply))
+                return [o["tasks"]["P-L06"]["state"] for o in verify.verify(root)["observations"]]
+
+            self.assertEqual(read_states(), ["measured"] * 3)
+            self.assertEqual(read_states(previous_atlas=2)[2], "unmeasured")
+            self.assertEqual(read_states(last_capture=history["first_capture"])[2], "unmeasured")
+            self.assertEqual(read_states(ready=False, fallback="disabled")[2], "fallback")
+            with self.assertRaisesRegex(ValueError, "stale cards"):
+                read_states(first_capture=dict(frame=1, reused_pages=1, recaptured_pages=3))
+            with self.assertRaisesRegex(ValueError, "inactive regional atlas"):
+                read_states(atlas=2)
+            gpu.update(presented_frame=4)
+            with self.assertRaisesRegex(ValueError, "different camera"):
+                read_states()
+
     def test_warm_multiview_has_a_real_owner_and_point_mode_avoids_tile_reads(self):
         s = observation()
         m = s["counters"]["multiview"]
