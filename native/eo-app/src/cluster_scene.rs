@@ -457,6 +457,9 @@ pub fn stats(r: &eo_render::Renderer) -> Option<Value> {
         "kit_cache_hits":s.kit_cache_hits, "evicted_pages":s.evicted_pages,
     });
     result["nanite_pages"] = pages;
+    // These agent counters come from a separate, delayed ring. Keep their
+    // sample age and pose together, outside the current static camera cut.
+    result["posed_page_cull"] = r.posed_page_cull_status();
     if s.assembled_index_bytes > 0 {
         result["shared_geometry"] = json!(s.shared_geometry);
         result["city_vertex_bytes"] = json!(r.bytes.vertex);
