@@ -367,8 +367,12 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
     // a car's rear lamp by its lobe (eo-sky `REAR_LOBE`), as sky_light.wgsl shapes it
     if (li.kind == NT_REAR_KIND) { shape = nt_lobe(-l, li.dir, NT_REAR_V, NT_REAR_H); }
 // sf:end
+    // rdi:road if (li.kind == 0u || (li.kind == 3u && li.size > 0. && li.dir.y < -0.99)) {
+    // rdi:road     let cine = SF_CINEMATIC && sky_on(skyu.flags.x, SKY_CINEMATIC);
+    // rdi:road     shape = sky_road_angle(l, li.dir, shape, ca, li.cos_outer, li.kind == 0u, cine, 1.);
+    // rdi:road } else
     if (li.kind == 0u) {
-        // Streetlamp IES batwing distribution.
+        // Standalone callers without the frame sky use the bare batwing.
         shape = (1.0 + 1.5 * max(1.0 - ca * ca, 0.0)) * shape;
     } else if (li.kind == 1u) {
         // UN ECE R112 / FMVSS 108 low-beam headlight angular shaping.

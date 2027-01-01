@@ -127,10 +127,6 @@ fn sky_contact_shadow(world: vec3<f32>, ng: vec3<f32>) -> f32 {
 // `lt_cine_lamp`), short across, a soft roll-off; the low beam's cut-off
 // stepped up on the kerb side and its hot spot; the local lights' specular
 // widened by the source's size and capped. Compiled out without the look.
-const SKY_CINE_COBRA_GAIN: f32 = 2.2;
-const SKY_CINE_COBRA_ALONG_COS: vec2<f32> = vec2<f32>(0.4694716, 0.1391731);
-const SKY_CINE_COBRA_ACROSS_COS: vec2<f32> = vec2<f32>(0.7431448, 0.3420201);
-const SKY_CINE_COBRA_ROUND: f32 = 0.5;
 const SKY_CINE_BEAM_CUT: vec2<f32> = vec2<f32>(0.4, 0.0);
 const SKY_CINE_BEAM_STEP: f32 = 2.0;
 const SKY_CINE_BEAM_EDGE: f32 = 0.35;
@@ -140,6 +136,37 @@ const SKY_CINE_BEAM_SPREAD: f32 = 0.18;
 const SKY_CINE_SRC_STREET: f32 = 0.3;
 const SKY_CINE_SRC_HEADLAMP: f32 = 0.09;
 const SKY_CINE_SPEC_CAP: f32 = 16.0;
+
+// shared road angle begin
+const SKY_CINE_COBRA_GAIN: f32 = 2.2;
+const SKY_CINE_COBRA_ALONG_COS: vec2<f32> = vec2<f32>(0.4694716, 0.1391731);
+const SKY_CINE_COBRA_ACROSS_COS: vec2<f32> = vec2<f32>(0.7431448, 0.3420201);
+const SKY_CINE_COBRA_ROUND: f32 = 0.5;
+// sf:NIGHT_LIGHT+
+/// A props street light's spot (the JS practical's cone): its penumbra over this share of the cone.
+const SKY_NL_SPOT_PENUMBRA: f32 = 0.6;
+
+// The cobra head's pool as RP-8 draws it (eo-sky `cine_lamps::nl_cobra_shape`): the
+// batwing's gain 2.2 -> 1.0 and its roll-offs opened, the nadir kept at the RP-8 peak, so
+// each pool shows its inverse square and the pools overlap (avg 9-17 lux, 3-4.5:1 to min).
+const SKY_NL_COBRA_GAIN: f32 = 1.0;
+const SKY_NL_COBRA_ALONG_COS: vec2<f32> = vec2<f32>(0.6427876, 0.1736482);
+const SKY_NL_COBRA_ACROSS_COS: vec2<f32> = vec2<f32>(0.7660444, 0.3090170);
+/// (`--night-light`) `sky_cine_cobra` with the NL gain and roll-offs.
+fn sky_nl_cobra(l: vec3<f32>, dir: vec3<f32>) -> f32 {
+    let c = l.y;
+    let ax = dir.xz;
+    var along2 = SKY_CINE_COBRA_ROUND;
+    if (dot(ax, ax) > 1e-6) {
+        let hd = -l.xz;
+        let k = dot(hd, ax);
+        along2 = k * k / max(dot(hd, hd) * dot(ax, ax), 1e-12);
+    }
+    let lo = mix(SKY_NL_COBRA_ACROSS_COS.x, SKY_NL_COBRA_ALONG_COS.x, along2);
+    let hi = mix(SKY_NL_COBRA_ACROSS_COS.y, SKY_NL_COBRA_ALONG_COS.y, along2);
+    return (1.0 + SKY_NL_COBRA_GAIN * max(1.0 - c * c, 0.0) * along2) * smoothstep(hi, lo, c);
+}
+// sf:end
 
 /// (`--lamp-optics`) A street luminaire's candela over its nadir's, `c` the cosine
 /// from the nadir: the road batwing (IES type III, as eo-sky `street_lamp_lux`
@@ -169,6 +196,35 @@ fn sky_cine_cobra(l: vec3<f32>, dir: vec3<f32>) -> f32 {
     let hi = mix(SKY_CINE_COBRA_ACROSS_COS.y, SKY_CINE_COBRA_ALONG_COS.y, along2);
     return (1.0 + SKY_CINE_COBRA_GAIN * max(1.0 - c * c, 0.0) * along2) * smoothstep(hi, lo, c);
 }
+
+// The bare road distribution is common to a clustered receiver and a
+// sampled one. For a virtual spot the pool map owns the same share of
+// both lobes, including the optics blend. Ordinary spots stay separate.
+fn sky_road_angle(l: vec3f, axis: vec3f, cone: f32, ca: f32, outer: f32,
+                  cobra: bool, cine: bool, share: f32) -> f32 {
+    var shape = cone;
+    if (cobra) {
+        shape = (1.0 + 1.5 * (1.0 - ca * ca)) * cone;
+        if (cine) {
+            shape = sky_cine_cobra(l, axis);
+        }
+    } else {
+// sf:NIGHT_LIGHT+
+        if (SF_NIGHT_LIGHT) {
+            shape = smoothstep(outer, mix(outer, 1.0, SKY_NL_SPOT_PENUMBRA), ca);
+        }
+// sf:end
+        shape *= share;
+    }
+    if (skyu.extra.y > 0.0) {
+        shape *= pow(max(l.y, 1e-4), 1.5 * skyu.extra.y);
+    }
+    if (skyu.lamps.x > 0.0) {
+        shape = mix(shape, sky_lamp_batwing(l.y) * share, skyu.lamps.x);
+    }
+    return shape * sky_dusk_lamp_share(skyu.atmo.y, skyu.lamps.x);
+}
+// shared road angle end
 
 // ---- A low beam's stray light high over its cut-off (`--no-headlamp-stray`:
 // the glare zone's value at every height, as before; sky_reflect.rs
@@ -224,9 +280,6 @@ fn sky_cine_low_beam(dep: f32, h: f32) -> f32 {
 const SKY_NL_BEAM_EDGE: f32 = 1.2;
 const SKY_NL_BEAM_EDGE_ABOVE: f32 = 0.25;
 const SKY_NL_ROAD_Q_MAX: f32 = 1.5;
-/// A props street light's spot (the JS practical's cone): its penumbra over this share of the cone.
-const SKY_NL_SPOT_PENUMBRA: f32 = 0.6;
-
 /// (`--night-light`) `sky_cine_low_beam` with the cut-off's edge on the road and a smooth foreground.
 fn sky_nl_low_beam(dep: f32, h: f32) -> f32 {
     let cut = mix(SKY_CINE_BEAM_CUT.x, SKY_CINE_BEAM_CUT.y, smoothstep(0.0, SKY_CINE_BEAM_STEP, h));
@@ -239,29 +292,9 @@ fn sky_nl_low_beam(dep: f32, h: f32) -> f32 {
     return mix(sky_head_glare(SKY_CINE_BEAM_GLARE, dep), hot * fall, under);
 }
 
-// The cobra head's pool as RP-8 draws it (eo-sky `cine_lamps::nl_cobra_shape`): the
-// batwing's gain 2.2 -> 1.0 and its roll-offs opened, the nadir kept at the RP-8 peak, so
-// each pool shows its inverse square and the pools overlap (avg 9-17 lux, 3-4.5:1 to min).
-const SKY_NL_COBRA_GAIN: f32 = 1.0;
-const SKY_NL_COBRA_ALONG_COS: vec2<f32> = vec2<f32>(0.6427876, 0.1736482);
-const SKY_NL_COBRA_ACROSS_COS: vec2<f32> = vec2<f32>(0.7660444, 0.3090170);
 /// A low beam's horizontal cone on the road: its outer edge at this many times the record's.
 const SKY_NL_BEAM_SIDE_WIDEN: f32 = 1.5;
 
-/// (`--night-light`) `sky_cine_cobra` with the NL gain and roll-offs.
-fn sky_nl_cobra(l: vec3<f32>, dir: vec3<f32>) -> f32 {
-    let c = l.y;
-    let ax = dir.xz;
-    var along2 = SKY_CINE_COBRA_ROUND;
-    if (dot(ax, ax) > 1e-6) {
-        let hd = -l.xz;
-        let k = dot(hd, ax);
-        along2 = k * k / max(dot(hd, hd) * dot(ax, ax), 1e-12);
-    }
-    let lo = mix(SKY_NL_COBRA_ACROSS_COS.x, SKY_NL_COBRA_ALONG_COS.x, along2);
-    let hi = mix(SKY_NL_COBRA_ACROSS_COS.y, SKY_NL_COBRA_ALONG_COS.y, along2);
-    return (1.0 + SKY_NL_COBRA_GAIN * max(1.0 - c * c, 0.0) * along2) * smoothstep(hi, lo, c);
-}
 // sf:end
 
 // ---- (`--weather damp` and `--look cinematic`, stage L3; eo-sky `cine_wet`,
@@ -974,21 +1007,8 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
         var gl_soffit_wash = false;
 // sf:end
         if (li.kind == 0u) {
-            // A full-cutoff road luminaire: batwing toward its 60 deg peak, nothing past 75 deg.
-            shape = (1.0 + 1.5 * (1.0 - ca * ca)) * smoothstep(li.cos_outer, li.cos_inner, ca);
-            if (cine) {
-                shape = sky_cine_cobra(l, li.dir); // (`--look cinematic`) the cobra head's pool
-            }
-            // (`--lamp-pool-gaps`, natural_sky.rs) cut off faster away from the nadir (l.y the
-            // cosine from it), so each head keeps its own pool
-            if (skyu.extra.y > 0.0) {
-                shape *= pow(max(l.y, 1e-4), 1.5 * skyu.extra.y);
-            }
-            // (`--lamp-optics`) the luminaire's own distribution, in place of both
-            if (skyu.lamps.x > 0.0) {
-                shape = mix(shape, sky_lamp_batwing(l.y), skyu.lamps.x);
-            }
-            shape *= sky_dusk_lamp_share(skyu.atmo.y, skyu.lamps.x);
+            shape = sky_road_angle(l, li.dir, smoothstep(li.cos_outer, li.cos_inner, ca),
+                                   ca, li.cos_outer, true, cine, 1.0);
 // sf:SOURCE_LIGHTING+
             if (fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }
 // sf:end
@@ -1045,34 +1065,17 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             // SpotLight: smoothstep(cos angle, cos (angle (1 - penumbra))));
             // a shop window's light (kind 4, `--shop-light`) its window's lobe the same way.
             shape = smoothstep(li.cos_outer, li.cos_inner, ca);
-// sf:NIGHT_LIGHT+
-            if (SF_NIGHT_LIGHT && li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
-                // (`--night-light`) a props street light hanging straight down: its cone's edge
-                // softened over most of the cone, so its pool falls off instead of ending in a ring
-                shape = smoothstep(li.cos_outer, mix(li.cos_outer, 1.0, SKY_NL_SPOT_PENUMBRA), ca);
-            }
-// sf:end
+            if (li.kind == 3u) {
+                var share = 1.0;
 // sf:SOURCE_LIGHTING+
-            // A virtual district spot can share the map too. Tunnels
-            // and independent spots have no such handoff.
-            if (li.kind == 3u && fract(li.pad) == 0.25) { shape *= 1. - sky_street_pool.w; }
+                if (fract(li.pad) == 0.25) { share = 1. - sky_street_pool.w; }
 // sf:end
-            // (`--lamp-pool-gaps`) the props slice's street lamps that stay spots, as the cobra heads
-            if (skyu.extra.y > 0.0 && li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
-                shape *= pow(max(l.y, 1e-4), 1.5 * skyu.extra.y);
-            }
-            if (li.kind == 3u && li.size > 0.0 && li.dir.y < -0.99) {
-                if (skyu.lamps.x > 0.0) {
-                    var share = 1.0; // the map's handover, as above
-// sf:SOURCE_LIGHTING+
-                    share = select(1.0, 1. - sky_street_pool.w, fract(li.pad) == 0.25);
-// sf:end
-                    shape = mix(shape, sky_lamp_batwing(l.y) * share, skyu.lamps.x);
+                if (li.size > 0.0 && li.dir.y < -0.99) {
+                    shape = sky_road_angle(l, li.dir, shape, ca, li.cos_outer, false, cine, share);
+                } else {
+                    shape *= share;
                 }
-                shape *= sky_dusk_lamp_share(skyu.atmo.y, skyu.lamps.x);
             }
-// sf:SOURCE_LIGHTING+
-// sf:end
             if (SF_CAR_LAMPS && li.kind == SF_REAR_LAMP_KIND) {
                 shape = sf_rear_lamp_shape(-l, li.dir); // (`--car-lamps`) a car's rear lamp's field (agents.rs)
             }

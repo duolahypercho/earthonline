@@ -348,12 +348,18 @@ fn rdi_rank_history_matches(i: u32) -> bool {{ return false; }}
 // the same bind group and the clustered light-to-surface extinction.
 fn sky_window(mut src: String, bound: bool) -> String {
     if bound {
-        let shared = crate::wgsl!("sky_light.wgsl")
+        let sky = crate::wgsl!("sky_light.wgsl");
+        let shared = sky
             .split_once("// shared lamp window begin").unwrap().1
             .split_once("// shared lamp window end").unwrap().0;
         assert_eq!(src.matches("// rdi:sky-window ").count(), 1);
         src = src.replacen("// rdi:sky-window ", "", 1);
-        src.push_str(&format!("\n@group(1) @binding({SKY_BINDING}) var<uniform> skyu: Sky;\n{shared}"));
+        assert_eq!(src.matches("// rdi:road ").count(), 4);
+        src = src.replace("// rdi:road ", "");
+        let angles = crate::look::sf_select(sky
+            .split_once("// shared road angle begin").unwrap().1
+            .split_once("// shared road angle end").unwrap().0);
+        src.push_str(&format!("\n@group(1) @binding({SKY_BINDING}) var<uniform> skyu: Sky;\n{shared}\n{angles}"));
     }
     src
 }

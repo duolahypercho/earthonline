@@ -247,24 +247,34 @@ fn direct_sky_window_binding_matches_all_reservoir_layouts() {
 #[test]
 #[ignore = "requires a native GPU"]
 fn direct_window_irradiance_matches_the_source_disc_gpu() {
-    direct_window_grid(false);
+    direct_window_grid(false, false);
 }
 
 #[test]
 #[ignore = "requires a native GPU"]
 fn direct_window_irradiance_follows_rated_sky_extinction_gpu() {
-    direct_window_grid(true);
+    direct_window_grid(true, false);
 }
 
-fn direct_window_grid(sky: bool) {
+#[test]
+#[ignore = "requires a native GPU"]
+fn direct_road_angles_follow_frame_cinematic_optics_and_dusk_gpu() {
+    direct_window_grid(true, true);
+}
+
+fn direct_window_grid(sky: bool, night: bool) {
     let flags = ShaderFeatures {
         source_lighting: true,
         restir_di: true,
         ..ShaderFeatures::NONE
     };
-    let trace = super::sky_window(with_shader_features(flags, super::shader_source), sky);
+    let flags = ShaderFeatures { cinematic: true, night_light: night, ..flags };
+    let trace = with_shader_features(flags, || super::sky_window(super::shader_source(), sky));
     let sky_functions = if sky {
-        ["sky_lamp_transmission", "sky_lamp_window"].map(|name| function(&trace, name)).join("\n")
+        let mut source = ["sky_lamp_transmission", "sky_lamp_window", "sky_dusk_lamp_share"]
+            .map(|name| function(&trace, name)).join("\n");
+        source += &trace[trace.find("const SKY_CINE_COBRA_GAIN:").unwrap()..];
+        source
     } else {
         String::new()
     };
@@ -284,8 +294,11 @@ const NT_REAR_V = 1.;
 const NT_REAR_H = 1.;
 const LK_PI = 3.141592653589793;
 const TRUE_SOURCES = false;
-struct Sky {{ cloud3: vec4f, flags: vec4u }}
+struct Sky {{ cloud3: vec4f, flags: vec4u, lamps: vec4f, extra: vec4f, atmo: vec4f }}
 var<private> skyu: Sky;
+const SKY_CINEMATIC = 131072u;
+const SF_CINEMATIC = true;
+const SF_NIGHT_LIGHT = {night};
 const SKY_FOG = 4u;
 fn sky_on(bits: u32, flag: u32) -> bool {{ return (bits & flag) != 0u; }}
 fn transport_fast() -> bool {{ return false; }}
@@ -302,6 +315,27 @@ fn lk_luma(rgb: vec3f) -> f32 {{ return rgb.x; }}
 fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     let i = id.x;
     let slot = 8u * id.y + i;
+    if (id.y >= 2u) {{
+        // Same lifted spot and cobra head across the pool, its short axis
+        // and the outer rolloff. The optics row also crosses dusk and night.
+        let optics = id.y == 3u;
+        skyu.flags.x = select(SKY_CINEMATIC, 0u, i == 6u);
+        skyu.extra.y = select(0., 1., optics && i >= 4u);
+        skyu.lamps.x = select(0., 1., optics && i < 4u);
+        skyu.atmo.y = select(-.3, 0., i == 2u);
+        let c = array(.16, .23, .35, .48268, .66, .82, .97, 1.)[i];
+        let ray = vec3f(sqrt(1.-c*c), c, 0.);
+        let lean = select(vec3f(.05, -1., 0.), vec3f(0., -1., .05), i % 2u == 0u);
+        let axis = select(normalize(lean), vec3f(0., -1., 0.), optics || i >= 6u);
+        let up = vec3f(0., 1., 0.);
+        let cobra = RtLocalLight(4.*ray, 16., vec3f(1., .5, .25), 8., axis, .258819, .5, 0u, 4., .25);
+        let road = RtLocalLight(4.*ray, 16., vec3f(1., .5, .25), 8., -up, .258819, .5, 3u, 1., 0.);
+        results[2u*slot] = vec4f(rdi_eval_irradiance(vec3f(0.), up, cobra),
+                                  rdi_eval_p_hat(vec3f(0.), up, .5, cobra));
+        results[2u*slot+1u] = vec4f(rdi_eval_irradiance(vec3f(0.), up, road),
+                                     rdi_eval_p_hat(vec3f(0.), up, .5, road));
+        return;
+    }}
     skyu.cloud3 = vec4f(.02, 1., 1., 0.);
     skyu.flags.x = select(0u, SKY_FOG, id.y != 0u);
     let depth = array(0.1, 2., 2., -1., 20., 1., 2., 200.);
@@ -326,9 +360,12 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         rdi_eval_p_hat(vec3f(0.), front, .5, spot));
 }}
 "#);
-    let rows = crate::metal_energy_tests::read_grid(probe, 8, 2).expect("GPU readback required");
-    assert_eq!(rows.len(), 16);
-    for (slot, row) in rows.iter().enumerate() {
+    let rows = crate::metal_energy_tests::read_grid(probe, 8, 4).expect("GPU readback required");
+    assert_eq!(rows.len(), 32);
+    for (slot, row) in rows[16..].iter().enumerate() {
+        check_road_probe(slot, row, sky, night);
+    }
+    for (slot, row) in rows[..16].iter().enumerate() {
         let i = slot % 8;
         let z: f64 = [0.1, 0.2, 0.25, 0.5, 1., 2., 3., 20.][i];
         let c: f64 = [1., 1., 1., 0.01, 0.5, 0., 0., 1.][i];
@@ -360,6 +397,49 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
             let actual = f64::from(row[channel]);
             assert!((actual - expected).abs() <= expected * 0.0001,
                 "bay {i} sky {sky} fog {} channel {channel}: {actual} vs {expected}", slot >= 8);
+        }
+    }
+}
+
+fn check_road_probe(slot: usize, row: &[f32; 8], sky: bool, night: bool) {
+    use eo_sky::cine_lamps::{cobra_shape, nl_cobra_shape, pool_window};
+    let i = slot % 8;
+    let c: f64 = [0.16, 0.23, 0.35, 0.48268, 0.66, 0.82, 0.97, 1.][i];
+    let smooth = |lo: f64, hi: f64, x: f64| {
+        let t = ((x - lo) / (hi - lo)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    let outer = 0.258819;
+    let upright = slot >= 8 || i >= 6;
+    let along = if upright { 0.5 } else { (i % 2) as f64 };
+    let ca = if upright { c } else {
+        (c - 0.05 * along * (1. - c*c).sqrt()) / 1.0025_f64.sqrt()
+    };
+    let mut cobra = if !sky || i == 6 {
+        (1. + 1.5 * (1. - ca*ca)) * smooth(outer, 0.5, ca)
+    } else if night {
+        nl_cobra_shape(c, along)
+    } else {
+        cobra_shape(c, along)
+    };
+    let mut spot = smooth(outer, if sky && night { outer + 0.6 * (1.-outer) } else { 0.5 }, c);
+    if sky && slot >= 8 {
+        if i < 4 {
+            let optics = (1. + 1.5 * (1. - c*c).min(0.75)) * smooth(0.1736, 0.5, c);
+            cobra = optics * if i == 2 { 0.25 } else { 1. };
+            spot = cobra;
+        } else {
+            cobra *= c.powf(1.5);
+            spot *= c.powf(1.5);
+        }
+    }
+    for (kind, shape) in [cobra, spot].into_iter().enumerate() {
+        let y = shape * c * pool_window(4., 8.);
+        for (k, ratio) in [1., 0.5, 0.25, 0.5].into_iter().enumerate() {
+            let expected = y * ratio;
+            let got = f64::from(row[4*kind + k]);
+            assert!((got-expected).abs() <= expected * 0.0001,
+                "road {slot} kind {kind} sky {sky} night {night} channel {k}: {got} vs {expected}");
         }
     }
 }
