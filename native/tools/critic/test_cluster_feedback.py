@@ -185,7 +185,7 @@ class EditorPlay(unittest.TestCase):
                                               pinned_triangles=2, resident_child_triangles=7,
                                               resident_leaf_detail_triangles=0, miss_fallback_triangles=0,
                                               packed_resident_triangles=3),
-                         visibility_input=9, shading_triangles=8, tiny_samples=6, tiny_triangles=1,
+                         visibility_input=9, shading_triangles=8, tiny_samples=6, tiny_visible_samples=4, tiny_triangles=1,
                          hardware_triangles=8, hybrid_passes=1, cutout_visible_samples=8, kit_paint_decodes=2,
                          kit_paint_samples=dict(visible=20, compute_reads=12, fragment_decodes=8, ordinary_decodes=5))
                 row = dict(presented_frame=frame, presented_revision="city", revision="city", same_frame=True)
@@ -214,6 +214,19 @@ class EditorPlay(unittest.TestCase):
         self.assertEqual(row["observation"]["paint"]["compute_reads"], 12)
         self.assertEqual(row["observation"]["cutout_visible_samples"], 8)
         self.assertEqual(report["disabled"]["views"]["01-play"]["pages"], "off")
+
+    def test_tiny_emission_without_winners_is_partial(self):
+        self.assertEqual(self.compare()["views_with_activity"]["P-N07 hybrid winners"], len(play.VIEWS))
+        self.change(lambda d: d["earth_status"]["rendering"]["nanite_observation"].pop("tiny_visible_samples"))
+        report = self.compare()
+        self.assertEqual(report["status"], "PARTIAL")
+        self.assertIn("P-N07 hybrid winners", report["gaps"])
+        self.assertNotIn("P-N07 hybrid samples", report["gaps"])
+        self.change(lambda d: d["earth_status"]["rendering"]["nanite_observation"].update(tiny_visible_samples=0))
+        self.assertIn("P-N07 hybrid winners", self.compare()["gaps"])
+        self.change(lambda d: d["earth_status"]["rendering"]["nanite_observation"].update(tiny_visible_samples=7))
+        with self.assertRaisesRegex(ValueError, "tiny winners"):
+            self.compare()
 
     def test_resident_child_is_credited_without_a_fine_leaf(self):
         report = self.compare()

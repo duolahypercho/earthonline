@@ -1247,9 +1247,12 @@ impl ClusterDraw {
             &self.feedback, (HEADER_WORDS + self.page_count + 2) as u32,
         ));
         raster.encode(d, enc, draw, renderer, counters, size);
-        if let (Some(shading), Some(bounds), Some(view)) = (&self.shading, issued, raster.view()) {
+        let diagnostics = self.diagnostics.load(Ordering::Relaxed);
+        if let (Some(shading), Some(bounds)) = (&self.shading, issued)
+            && let Some((view, hardware)) = raster.material_inputs(diagnostics)
+        {
             shading.encode_materials(d, enc, &view, bounds, Some(&renderer.vertex_buf),
-                self.diagnostics.load(Ordering::Relaxed));
+                diagnostics, hardware.as_ref());
             return true;
         }
         if let Some(shading) = &self.shading { shading.bypass(); }

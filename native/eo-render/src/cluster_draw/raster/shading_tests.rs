@@ -23,7 +23,7 @@ const SLOTS: [[u32; 4]; 6] = [
 struct Output {
     camera: [[u32; 5]; 15 * 4],
     indices: [u32; 864],
-    feedback: [u32; WORD + 14],
+    feedback: [u32; WORD + 16],
     counters: [u32; COUNTER_WORDS],
 }
 
@@ -32,7 +32,7 @@ impl Output {
         let mut frame = Self {
             camera: [[0; 5]; 15 * 4],
             indices: [0xdead_beef; 864],
-            feedback: [0xbaad_f00d; WORD + 14],
+            feedback: [0xbaad_f00d; WORD + 16],
             counters: [0; COUNTER_WORDS],
         };
         frame.camera[0] = [387, 1, MODEL, (-3i32) as u32, 3];
@@ -192,12 +192,17 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
     });
     let write =
         |buf: &Buffer, data: &[u32]| ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(data));
-    let check = |phase: &str, hits: &[[u32; 2]], bounds, expected: &Output, diagnostics| {
+    let check_gpu = |phase: &str,
+                     hits: &[[u32; 2]],
+                     bounds,
+                     expected: &Output,
+                     diagnostics,
+                     hardware: Option<&Buffer>| {
         let mut pixels = [visibility::CLEAR; 7 * 3];
         pixels[..hits.len()].copy_from_slice(hits);
         write(&view.pixels, pixels.as_flattened());
         let mut enc = d.create_command_encoder(&Default::default());
-        shading.encode_materials(d, &mut enc, &view, bounds, None, diagnostics);
+        shading.encode_materials(d, &mut enc, &view, bounds, None, diagnostics, hardware);
         let mut offset = 0;
         for src in &outputs {
             enc.copy_buffer_to_buffer(src, 0, &staging, offset, src.size());
@@ -218,6 +223,9 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
         assert!(words.next().is_none());
     };
 
+    let check = |phase: &str, hits: &[[u32; 2]], bounds, expected: &Output, diagnostics| {
+        check_gpu(phase, hits, bounds, expected, diagnostics, None);
+    };
     let hit = |slot, tri| visibility::pack(slot, tri, 0.5).unwrap();
     let early = [
         visibility::pack(0, 0, 0.).unwrap(), // Far depth is a hit.
@@ -245,7 +253,7 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
     bound[0] = 2; // Equality is safe. The previous overflow must clear.
     // Eight faces win nine pixels. The invalid, stale and inactive
     // records all have the mask bit but must not increase the count.
-    expected.feedback[WORD + 12..].copy_from_slice(&[1, 9]);
+    expected.feedback[WORD + 12..WORD + 14].copy_from_slice(&[1, 9]);
     check("early", &early, bound, &expected, true);
 
     // Simulate only the late cull's new writes. No reseeding of the
@@ -301,6 +309,29 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
             expected.feedback[WORD + 12] = 1;
             check("clear", &[], UNLIMITED, &expected, true);
         }
+    }
+
+    // Reuse the earlier winning IDs as opaque hits. Primitive 95 is
+    // hardware. Primitive 96 wins twice and 127 wins once through compute.
+    // A stale range or missing diagnostics must never receive credit.
+    write(&raster.records, SLOTS.as_flattened());
+    for (first, diagnostics, marker, hits) in [
+        (MODEL, true, 1, 3),
+        (MODEL + 3, true, 1, 0),
+        (MODEL, false, 0, 0),
+    ] {
+        for (dst, words) in outputs.iter().zip(initial.words()) {
+            write(dst, words);
+        }
+        let mut retained = commands[5..].to_vec();
+        retained[0] = 96 * 3;
+        retained[2] = first;
+        let hardware = buffer(&retained);
+        let mut expected = initial.clone();
+        expected.expect_early(&[0, 31, 32, 63, 64, 95, 96, 127]);
+        expected.feedback[WORD + 12] = marker;
+        expected.feedback[WORD + 14..].copy_from_slice(&[marker, hits]);
+        check_gpu("tiny winners", &early, UNLIMITED, &expected, diagnostics, Some(&hardware));
     }
 }
 
@@ -628,7 +659,7 @@ fn compare_ownership(evaluate: bool, paint: bool) {
                 if mode == "overflow" {
                     bounds[0] = 0;
                 }
-                shading.encode_materials(d, &mut enc, &view, bounds, paint.then_some(&vb), paint);
+                shading.encode_materials(d, &mut enc, &view, bounds, paint.then_some(&vb), paint, None);
             }
             let ids = view.ids.create_view(&Default::default());
             let depth = view.depth.create_view(&Default::default());

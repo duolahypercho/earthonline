@@ -11,6 +11,7 @@ struct Bindings {
     limits: [u32; 16],
     pixels: Buffer,
     diagnostics: bool,
+    hardware: Option<Buffer>,
     vertices: Option<Buffer>,
     compute: [wgpu::BindGroup; 4],
     camera: wgpu::BindGroup,
@@ -29,6 +30,24 @@ pub(in crate::cluster_draw) struct Shading {
     records: Buffer,
     info: [u32; 3],
     refs: [Buffer; 7],
+}
+
+impl Raster {
+    /// Read the shortened hardware ranges from the same camera frame as
+    /// the winners. No separate copy or readback of the draw list.
+    pub(in crate::cluster_draw) fn material_inputs(
+        &self,
+        diagnostics: bool,
+    ) -> Option<(VisibilityView, Option<Buffer>)> {
+        let guard = self.frame.lock().unwrap();
+        let f = guard.as_ref()?;
+        let hardware = if diagnostics {
+            f.hybrid.get().and_then(Option::as_ref).map(|h| h.indirect.clone())
+        } else {
+            None
+        };
+        Some((f.view.clone(), hardware))
+    }
 }
 
 impl Shading {
@@ -165,6 +184,7 @@ impl Shading {
         bounds: [u32; 16],
         vertices: Option<&Buffer>,
         diagnostics: bool,
+        hardware: Option<&Buffer>,
     ) -> Bindings {
         let [offset, delta, word] = self.info;
         let mut words = [0u32; 24];
@@ -174,6 +194,7 @@ impl Shading {
         words[21] = u32::from(vertices.is_some());
         if diagnostics {
             words[22] = word + 7;
+            words[23] = u32::from(hardware.is_some());
         }
         let info = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Nanite material input ranges"),
@@ -192,6 +213,7 @@ impl Shading {
                         11 => &self.ownership.data,
                         12 => vertices.unwrap_or(&self.material_words),
                         13 => &self.records,
+                        14 => hardware.unwrap_or(&self.records),
                         i => &self.refs[(i - 4) as usize],
                     };
                     wgpu::BindGroupEntry {
@@ -207,12 +229,13 @@ impl Shading {
             })
         };
         let check = group(&self.check, &[0, 2, 10]);
-        let mark = group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9, 13]);
+        let mark = group(&self.mark, &[0, 1, 2, 3, 4, 5, 6, 9, 13, 14]);
         let start = group(&self.start, &[0, 2, 5, 6, 7, 9, 10, 11]);
         let emit = group(&self.emit, &[0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         Bindings {
             pixels: view.pixels.clone(),
             diagnostics,
+            hardware: hardware.cloned(),
             vertices: vertices.cloned(),
             limits: bounds,
             compute: [check, mark, start, emit],
@@ -243,7 +266,7 @@ impl Shading {
         view: &VisibilityView,
         bounds: [u32; 16],
     ) {
-        self.encode_materials(d, enc, view, bounds, None, false);
+        self.encode_materials(d, enc, view, bounds, None, false, None);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -255,6 +278,7 @@ impl Shading {
         bounds: [u32; 16],
         vertices: Option<&Buffer>,
         diagnostics: bool,
+        hardware: Option<&Buffer>,
     ) {
         let vertices = vertices.filter(|v| {
             v.usage().contains(Usage::STORAGE)
@@ -266,9 +290,10 @@ impl Shading {
             b.limits != bounds
                 || b.pixels != view.pixels
                 || b.vertices.as_ref() != vertices
+                || b.hardware.as_ref() != hardware
                 || b.diagnostics != diagnostics
         }) {
-            *cached = Some(self.bindings(d, view, bounds, vertices, diagnostics));
+            *cached = Some(self.bindings(d, view, bounds, vertices, diagnostics, hardware));
         }
         let [check, mark, start, emit] = &cached.as_ref().unwrap().compute;
         self.ownership.clear(enc);

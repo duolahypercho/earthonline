@@ -14,10 +14,10 @@ use std::collections::BTreeMap;
 use wgpu::util::DeviceExt;
 
 // Two material counts, four hybrid raster counts, one slot decode count,
-// five optional kit paint diagnostics, two UV0 cutout diagnostics,
+// five optional kit paint diagnostics, two UV0 cutout and two tiny winner diagnostics,
 // five static assembly counts, two tessellation counts, two split-group
 // counts and four traversal counts. The last thirteen are end-relative.
-pub(super) const FEEDBACK: usize = 27;
+pub(super) const FEEDBACK: usize = 29;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
@@ -49,6 +49,8 @@ pub struct NaniteStats {
     pub kit_ordinary_decodes: u32,
     pub cutout_measured: u32,
     pub cutout_samples: u32,
+    pub tiny_measured: u32,
+    pub tiny_visible_samples: u32,
     pub static_pinned_triangles: u32,
     pub static_child_triangles: u32,
     pub static_fine_triangles: u32,
@@ -106,6 +108,7 @@ impl NaniteStats {
             "kit_paint_decodes":self.kit_paint_decodes,
             "kit_paint_samples":self.kit_paint_samples(),
             "cutout_visible_samples":(self.cutout_measured != 0).then_some(self.cutout_samples),
+            "tiny_visible_samples":(self.tiny_measured != 0).then_some(self.tiny_visible_samples),
             "tessellated_patches":self.tessellated_patches,
             "tessellated_triangles":self.tessellated_triangles,
             "cross_page_groups":self.cross_page_groups,
@@ -119,7 +122,7 @@ impl NaniteStats {
             self.tiny_triangles, self.hardware_triangles, self.tiny_samples, self.hybrid_passes,
             self.kit_paint_decodes, self.kit_paint_measured, self.kit_visible_samples,
             self.kit_compute_reads, self.kit_fragment_decodes, self.kit_ordinary_decodes,
-            self.cutout_measured, self.cutout_samples,
+            self.cutout_measured, self.cutout_samples, self.tiny_measured, self.tiny_visible_samples,
             self.static_pinned_triangles, self.static_child_triangles, self.static_fine_triangles,
             self.static_fallback_triangles, self.static_packed_resident_triangles,
             self.tessellated_patches, self.tessellated_triangles,

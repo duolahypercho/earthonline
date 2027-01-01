@@ -13,7 +13,7 @@ sys.path.pop(0)
 VIEWS = ("01-play", "04-light", "05-object", "10a-coverage", "11-restored")
 SAMPLES = ("visited", "candidates", "decoded", "overflow", "cross_page_selected",
            "cross_page_fallback", "visibility_input", "shading_triangles",
-           "hardware_triangles", "tiny_triangles", "tiny_samples", "hybrid_passes",
+           "hardware_triangles", "tiny_triangles", "tiny_samples", "tiny_visible_samples", "hybrid_passes",
            "cutout_visible_samples", "kit_paint_decodes")
 PAINT = ("visible", "compute_reads", "fragment_decodes", "ordinary_decodes")
 
@@ -135,6 +135,10 @@ def observation(renderer, runtime, revision, frame, reads):
         return None
     out = numbers(n, SAMPLES)
     require(not out["overflow"], "Nanite traversal overflow")
+    if out["tiny_visible_samples"] is not None:
+        require(out["hybrid_passes"] and out["tiny_samples"] is not None
+                and out["tiny_visible_samples"] <= out["tiny_samples"],
+                "tiny winners lack matching hybrid samples")
     paint = n.get("kit_paint_samples")
     if paint is not None:
         paint = numbers(paint, PAINT)
@@ -253,6 +257,8 @@ def compare(on, off):
         "P-N06 active banks": [x for x in current if any(x["banks"].values())],
         "P-N07 hybrid samples": [x for x in samples if x["shading"] and x["tiny_samples"]
                                    and x["tiny_triangles"] and x["hardware_triangles"]],
+        "P-N07 hybrid winners": [x for x in samples if x["shading"] and x["tiny_visible_samples"]
+                                   and x["tiny_triangles"] and x["hardware_triangles"]],
         "P-N08 UV0 mask winners": [x for x in samples if x["shading"] and x["cutout_visible_samples"]],
         "P-N09 paint consumers": [x for x in samples if x["shading"] and x["kit_paint_decodes"]
                                    and x["paint"] and x["paint"]["visible"] and x["paint"]["compute_reads"]],
@@ -274,7 +280,8 @@ def compare(on, off):
                 views_with_activity={k: len(v) for k, v in seen.items()},
                 scope=("Activation only. Static assembly identifies emitted indices before visibility. "
                        "Disk codec counts describe the full cache. Upload counts are cumulative. "
-                       "Consumed counts may predate a survey. Coverage is before ordinary "
+                       "Consumed counts may predate a survey. Tiny samples precede arbitration. "
+                       "Tiny winners and mask coverage are before ordinary "
                        "city depth. Paint counts exclude textures and lighting. No inference about parity, "
                        "single evaluation, travel, cracks, material identity, motion or task acceptance."),
                 enabled=left, disabled=right)

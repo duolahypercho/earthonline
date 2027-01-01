@@ -23,6 +23,20 @@ struct Info {
 @group(0) @binding(11) var<storage, read_write> ownership: array<u32>;
 @group(0) @binding(12) var<storage, read> vertices: array<u32>;
 @group(0) @binding(13) var<storage, read> records: array<vec4u>;
+@group(0) @binding(14) var<storage, read> hardware: array<u32>;
+
+// Hybrid slots keep every hardware primitive through the last unsafe
+// triangle. A winning ID in the removed suffix can only come from compute.
+// Check the command identity before giving a diagnostic credit.
+fn tiny_winner(slot: u32, face: u32, cmd: u32) -> bool {
+    if (slot >= arrayLength(&hardware) / 5u) { return false; }
+    let base = 5u * slot;
+    let retained = hardware[base];
+    return slots[cmd] <= 384u && slots[cmd] % 3u == 0u && 3u * face < slots[cmd] &&
+        retained % 3u == 0u && retained <= 3u * face &&
+        hardware[base + 1u] == 1u && hardware[base + 2u] == slots[cmd + 2u] &&
+        hardware[base + 3u] == slots[cmd + 3u] && hardware[base + 4u] == slot;
+}
 
 // A kit slot normally shares one paint. Decode the first winning face's
 // paint once and preserve its exact source bytes. The opaque shader still
@@ -92,8 +106,12 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
             // The visibility pass already rejected alpha holes. Count winners
             // before ordinary city depth, never registered slots or replays.
             let record = records[hit.x];
-            if (record.x == owner.x && (record.w & 0x80000000u) != 0u) {
-                atomicAdd(&feedback[info.scene.z + 6u], 1u);
+            if (record.x == owner.x) {
+                if ((record.w & 0x80000000u) != 0u) {
+                    atomicAdd(&feedback[info.scene.z + 6u], 1u);
+                } else if (info.scene.w != 0u && tiny_winner(hit.x, hit.y, cmd)) {
+                    atomicAdd(&feedback[info.scene.z + 8u], 1u);
+                }
             }
         }
     }
@@ -108,6 +126,9 @@ fn start_ranges(@builtin(global_invocation_id) id: vec3u) {
     if (id.x == 0u) {
         if (info.scene.z != 0u) {
             atomicStore(&feedback[info.scene.z + 5u], 1u);
+            if (info.scene.w != 0u) {
+                atomicStore(&feedback[info.scene.z + 7u], 1u);
+            }
         }
         ownership[0] = info.scene.x;
         ownership[1] = info.width;

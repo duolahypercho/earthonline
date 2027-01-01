@@ -139,6 +139,7 @@ impl super::ClusterDraw {
             "tiny_triangles": source.shading_active.then_some(n.tiny_triangles),
             "hardware_triangles": source.shading_active.then_some(n.hardware_triangles),
             "tiny_samples": source.shading_active.then_some(n.tiny_samples),
+            "tiny_visible_samples": (source.shading_active && n.tiny_measured != 0).then_some(n.tiny_visible_samples),
             "hybrid_passes": source.shading_active.then_some(n.hybrid_passes),
             "kit_paint_decodes": source.shading_active.then_some(n.kit_paint_decodes),
             "kit_paint_samples": source.shading_active.then(|| n.kit_paint_samples()).flatten(),
@@ -240,6 +241,7 @@ impl ClusterStats {
             runtime["tiny_triangles"] = Value::Null;
             runtime["hardware_triangles"] = Value::Null;
             runtime["tiny_samples"] = Value::Null;
+            runtime["tiny_visible_samples"] = Value::Null;
             runtime["hybrid_passes"] = Value::Null;
             runtime["kit_paint_decodes"] = Value::Null;
             runtime["kit_paint_samples"] = Value::Null;
@@ -385,6 +387,29 @@ mod tests {
         s.submit_feedback(frame(10), true);
         assert!(s.nanite_runtime()["tessellated_patches"].is_null());
         assert!(s.nanite_runtime()["tessellated_triangles"].is_null());
+    }
+
+    #[test]
+    fn nanite_feedback_tiny_winners_require_a_current_hybrid_draw() {
+        let mut s = stats();
+        let mut counts = [0; super::super::traversal::FEEDBACK];
+        counts[4] = 20; // Samples emitted before arbitration.
+        for (i, (marker, hits, shading, value)) in [
+            (0, 11, true, Value::Null),
+            (1, 0, true, json!(0)),
+            (1, 11, true, json!(11)),
+            (1, 11, false, Value::Null),
+        ].into_iter().enumerate() {
+            let n = i as u64 + 1;
+            let source = Source { shading_active: shading, ..frame(n) };
+            s.submit_feedback(source, false);
+            assert!(s.accept_feedback(n, i % 3, source));
+            counts[14..16].copy_from_slice(&[marker, hits]);
+            s.nanite.read(&counts);
+            assert_eq!(s.nanite_runtime()["tiny_visible_samples"], value);
+        }
+        s.submit_feedback(frame(5), true);
+        assert!(s.nanite_runtime()["tiny_visible_samples"].is_null());
     }
 
     #[test]
