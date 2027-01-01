@@ -585,6 +585,36 @@ class ClipReceipts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "0001.png"):
             self.verify()
 
+    def test_fixed_and_simulated_sun_must_match_the_rendered_hour(self):
+        for root in (self.on, self.off):
+            path = root / "capture/clip.json"
+            spec = json.loads(path.read_bytes())[0]
+            spec.pop("hour_end")
+            save(path, [spec])
+            replace(root / "inputs.json", lambda r: r["camera"].update(sha256=check.digest(path.read_bytes())))
+            data = json.loads((root / "road.json").read_bytes())
+            data["sun_clock"] = "fixed"
+            for row in data["frames"]:
+                row.update(time_of_day=14, sun_sim_time_s=12 + row["t_s"])
+            save(root / "road.json", data)
+        self.assertFalse(self.verify()["clips"]["road"]["sun_change"])
+        for root in (self.on, self.off):
+            data = json.loads((root / "road.json").read_bytes())
+            data.update(sun_clock="simulation")
+            for row in data["frames"]:
+                row["time_of_day"] = (23.99999 + row["t_s"] / 3600) % 24
+            save(root / "road.json", data)
+        self.assertTrue(self.verify()["clips"]["road"]["sun_change"])
+        for row in data["frames"]:
+            row["time_of_day"] += 1e-6
+        save(self.off / "road.json", data)
+        with self.assertRaisesRegex(ValueError, "unmatched camera or clock"):
+            self.verify()
+        data["sun_clock"] = "fixed"
+        save(self.off / "road.json", data)
+        with self.assertRaisesRegex(ValueError, "wrong rendered sun"):
+            self.verify()
+
     def test_clip_checks_true_keyed_motion_and_exact_pair(self):
         # Equality of two captures is insufficient if both camera tracks froze.
         for root in (self.on, self.off):

@@ -798,12 +798,31 @@ def clip_frame(folder, spec, clip, row, n, tick, *, walking=False):
         require(all(struct.pack("f", a) == struct.pack("f", b) or abs(a-b) < 1e-11
                     for a, b in zip(camera, expected_camera)), "camera diverged from keyed path")
     hour = clip["time_of_day"]
+    mode = clip.get("sun_clock")
+    if mode is not None:
+        require(mode in ("keyed", "simulation", "fixed") and (mode == "keyed") == ("hour_end" in spec)
+                and finite(row["sun_sim_time_s"]), "invalid sun clock source")
+        if mode != "keyed":
+            smooth = flag(clip["command_line"], "smooth-time")
+            require(smooth is None or (mode == "simulation") == smooth, "sun clock switch mismatch")
     if "hour_end" in spec:
         x = min(1, row["t_s"] / clip["sequence"]["seconds"])
         expected = hour + (spec["hour_end"] - hour) * x**3 * (x * (6*x - 15) + 10)
         hour = row["time_of_day"]
         require(finite(hour) and any(math.isclose(hour, h, rel_tol=0, abs_tol=1e-10)
                                      for h in (expected, expected % 24)), "wrong sun clock")
+    elif mode is not None:
+        actual = row["time_of_day"]
+        expected = hour
+        if mode == "simulation":
+            # The simulation may have advanced during the initial scene preparation.
+            first = clip["frames"][0]
+            elapsed = row["sun_sim_time_s"] - first["sun_sim_time_s"]
+            require(finite(first["time_of_day"]) and elapsed >= 0, "invalid simulation time")
+            expected = first["time_of_day"] + elapsed / 3600
+        require(finite(actual) and 0 <= actual <= 24 and
+                abs(math.remainder(actual - expected, 24)) <= 1e-9, "wrong rendered sun clock")
+        hour = actual
     else:
         require("time_of_day" not in row, "unexpected sun clock")
     data = (folder / path).read_bytes()
@@ -904,7 +923,7 @@ def clip_run(folder, spec, commit, requested):
     if requested and not (moving or sun_change):
         gaps.add("no_camera_or_sun_motion")
     context = {k: clip.get(k) for k in ("width", "height", "weather", "day_of_year", "sky_state_input",
-                                         "world_time_s", "rail_time_s", "time_of_day")}
+                                         "world_time_s", "rail_time_s", "time_of_day", "sun_clock")}
     return dict(context=context, moving=moving, sun_change=sun_change, totals=totals,
                 frames=frames, gaps=sorted(gaps))
 

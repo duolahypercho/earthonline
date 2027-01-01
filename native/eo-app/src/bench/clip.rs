@@ -1289,9 +1289,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
             if let Some((focus_m, f_number)) = lens {
                 record["lens"] = json!({ "focus_m": focus_m, "f_number": f_number });
             }
-            if c.hour_end.is_some() {
-                record["time_of_day"] = json!(io.renderer.look.time_of_day());
-            }
+            // The simulation can advance the sun even without a keyed time.
+            record["time_of_day"] = json!(io.renderer.look.time_of_day());
+            record["sun_sim_time_s"] = json!(io.agents.sim_time);
             if let Some((at, heading, kmh)) = drive.as_ref().map(|d| d.state()) {
                 record["player_car"] = json!({ "at": at, "heading_deg": heading.to_degrees().rem_euclid(360.0), "kmh": kmh });
             }
@@ -1438,6 +1438,9 @@ fn one(io: &mut Io, c: &Clip, dir: &Path, timeout: f64, far: f32) -> Result<()> 
         }),
     );
     m.insert("time_of_day".into(), json!(c.hour));
+    m.insert("sun_clock".into(), json!(if c.hour_end.is_some() { "keyed" }
+        else if io.renderer.look.options.lighting.smooth_time { "simulation" }
+        else { "fixed" }));
     m.insert("day_of_year".into(), json!(eo_look::sun::day_of_year()));
     m.insert("sky_state_input".into(), json!(c.sky.map(|k| k.name())));
     m.insert(
