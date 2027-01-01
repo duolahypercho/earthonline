@@ -2656,6 +2656,7 @@ impl Renderer {
             let near_streets = street_render::rt_near_streets();
             let mut cells = rt_scene::static_cells_ranges_export(&rt_objs, init.indices, vertex_capacity, ray_models.as_deref().unwrap_or_default(), near_streets, ray_sources.as_ref());
             s.register_authored_geometry(&mut cells, init.indices, init.materials);
+            s.register_nanite_cards(ray_sources.as_ref(), &rt_objs, &cells);
             eprintln!("rt: scene on ({} static cells, {} triangles; near streets {}; {:?})", cells.len(), cells.iter().flat_map(|c| &c.1).map(|g| g.index_count as u64 / 3).sum::<u64>(), if near_streets { "traced" } else { "not traced (--no-rt-near-streets)" }, s.config);
             let owners = if rt_features.rt_gi && !rt_features.path_trace
                 && rt_gi::lumen_screen_probes_enabled() && rt_gi::lumen_probe_visibility_enabled() {
