@@ -36,6 +36,10 @@ class EditorProofTests(unittest.TestCase):
             camera.write_text('[{"name":"room"}]')
             flags = ["--play-look", "--restir-di", "--scene-light-capture", "--light-samples"]
             self.assertEqual(proof.light_plan("--shots", flags, camera), ["room"])
+            off = flags + ["--no-restir-di"]
+            self.assertEqual(proof.light_plan("--shots", off, camera, reference=True), ["room"])
+            with self.assertRaises(ValueError):
+                proof.light_plan("--shots", flags, camera, reference=True)
             for mode in ("--play", "--bench", "--clip"):
                 with self.assertRaises(ValueError):
                     proof.light_plan(mode, flags, camera)
@@ -54,6 +58,7 @@ class EditorProofTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root)
             (folder / "room.png").write_bytes(b"image")
+            (folder / "room.scene.pfm").write_bytes(b"linear")
             data = folder / "room.restir.bin"
             data.write_bytes(b"probe")
             frames = proof.LIGHT_FRAMES
@@ -77,6 +82,17 @@ class EditorProofTests(unittest.TestCase):
             data.write_bytes(b"stale")
             with self.assertRaises(ValueError):
                 check()
+            with self.assertRaises(ValueError):
+                proof.verify_light_shots(folder, ["room"], reference=True)
+            path = folder / "room.json"
+            receipt = json.loads(path.read_text())
+            del receipt["taa"]["restir_inputs"]
+            path.write_text(json.dumps(receipt))
+            data.unlink()
+            proof.verify_light_shots(folder, ["room"], reference=True)
+            (folder / "room.scene.pfm").unlink()
+            with self.assertRaises(ValueError):
+                proof.verify_light_shots(folder, ["room"], reference=True)
 
     def test_coverage_reads_a_delayed_draw_in_the_same_revision(self):
         def state(sample):
