@@ -133,6 +133,25 @@ fn lf_feed_sky(@builtin(global_invocation_id) gid: vec3<u32>) {{
     crate::rt_scene::module_source_for(&pass, false)
 }
 
+// In the sealed native field an empty moment sample or exactly zero
+// interpolation weight already rules out that corner. Reject it before
+// a visibility ray. Keep the ray veto for every contributing corner and
+// avoid fetching any irradiance through a blocked link.
+fn field_gather(mut source: String) -> String {
+    const GUARD: &str = "if(!lrc_connected(world+normal*lf_receiver_start(),pos)){continue;}";
+    const PLAIN: &str = "if(!lrc_connected(world,pos)){continue;}";
+    const SAMPLE: &str = "let sample=lrc_light(c,slot,normal,false);
+        if(!(sample.w>0.)){continue;}";
+    const WEIGHT: &str = "let weight=tri*lrc_weighted_visibility(pos-world,normal,dist/os.w,moments);";
+    const GATE: &str = "if(!(weight>0.)){continue;}";
+    let link = if source.contains(GUARD) { GUARD } else { PLAIN };
+    if [link, SAMPLE, WEIGHT, GATE].iter().any(|part| source.matches(*part).count() != 1) {
+        return source;
+    }
+    source = source.replacen(link, "", 1).replacen(SAMPLE, "", 1).replacen(GATE, "", 1);
+    source.replacen(WEIGHT, &format!("{WEIGHT}\n        {GATE}\n        {link}\n        {SAMPLE}"), 1)
+}
+
 fn compose(guard: bool) -> String {
     let mut cache = crate::radiance_cache::sample_wgsl_at(2);
     if guard {
@@ -258,6 +277,12 @@ impl LightField {
                 }
             }
         } else { None };
+        // Evidence, posed coverage and link history use visibility side
+        // effects, even for corners that supply no final irradiance.
+        let source = if history.is_none() && support.is_none() && !record
+            && !posed::active(receiver_active(), crate::rt_gi::process_args())
+            && crate::radiance_cache::native::active() && crate::true_sources::on()
+        { field_gather(source) } else { source };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("light_field.wgsl"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -758,6 +783,85 @@ mod tests {
         }
         assert!(close(rows[4][0], rows[4][2]) && close(rows[4][1], rows[4][3]));
         assert!(rows.iter().all(|row| close(row[4..].iter().sum(), 1.)));
+    }
+
+    #[test]
+    fn lumen_light_field_skips_empty_corners_before_tracing_gpu() {
+        let reference = crate::radiance_cache::with_lumen_radiance_cache(true, || {
+            with_shader_features(on(true, true), || crate::probe_seal::seal(compose(false)))
+        });
+        let gather = field_gather(reference.clone());
+        validate(&gather, "sealed field gather");
+        let guarded = crate::radiance_cache::with_lumen_radiance_cache(true, || {
+            with_shader_features(on(true, true), || field_gather(crate::probe_seal::seal(compose(true))))
+        });
+        validate(&guarded, "sealed guarded field gather");
+        let mut src = String::new();
+        for (text, name, new) in [
+            (&reference,"lrc_edge","lrc_edge"), (&reference,"lrc_corner","lrc_corner"),
+            (&reference,"lrc_weight","lrc_weight"), (&reference,"lrc_weighted_visibility","lrc_weighted_visibility"),
+            (&reference,"rc_eval_cascade","original"), (&gather,"rc_eval_cascade","gather"),
+        ] {
+            let body = &text[text.find(&format!("fn {name}(")).unwrap()..];
+            src.push_str(&body[..body.find("\n}").unwrap()+2].replacen(name,new,1));
+            src.push('\n');
+        }
+        src += r#"
+struct Grid {
+    origin_spacing: array<vec4f,1>, dims_pad: array<vec4u,1>,
+    scroll_offset: array<vec4i,1>, frame_rot: vec4f,
+}
+struct Probe { published: vec4f }
+var<private> rc: Grid;
+var<private> rc_probe_state: array<Probe,1>;
+var<private> rays: u32;
+var<private> mode: u32;
+fn rc_toroidal_coord(q:vec3i,dims:vec3u)->vec3u {return vec3u(q);}
+fn rc_probe_flat_idx(c:u32,slot:vec3u)->u32 {return 0u;}
+fn lrc_moments(c:u32,slot:vec3u,d:vec3f)->vec4f {
+    if (mode == 1u && slot.y == 3u) {return vec4f(0.);}
+    if (mode == 2u && slot.x == 3u) {return vec4f(.01,.0001,0.,1.);}
+    return vec4f(10.,100.,0.,1.);
+}
+fn lrc_light(c:u32,slot:vec3u,d:vec3f,directional:bool)->vec4f {
+    let intensity = select(1.,10.,slot.z == 3u);
+    return vec4f(intensity,f32(slot.y),f32(slot.x),1.);
+}
+fn lrc_connected(origin:vec3f,probe:vec3f)->bool {
+    rays++;
+    return probe.z > 3.5 && mode != 3u;
+}
+@group(0) @binding(0) var<storage,read_write> results:array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id:vec3u) {
+    mode = id.x;
+    rc.dims_pad[0] = vec4u(8u);
+    rc.origin_spacing[0].w = 1.;
+    rc_probe_state[0].published.w = 1.;
+    let world = vec3f(3.5);
+    rc.frame_rot = vec4f(world,0.);
+    let n = vec3f(0.,1.,0.);
+    let before = original(0u,world,n,n);
+    let cost = rays;
+    rays = 0u;
+    let after = gather(0u,world,n,n);
+    results[2u*mode] = after;
+    results[2u*mode+1u] = vec4f(f32(cost),f32(rays),length(before-after),0.);
+}
+"#;
+        let Some(rows) = crate::metal_energy_tests::read_grid(src,4,1) else {return;};
+        for (i,row) in rows.iter().enumerate() {
+            let [light,_,_,confidence,old,new,error,_] = *row;
+            eprintln!("field receiver {i}, visibility links {old} -> {new}, difference {error}");
+            assert!(error < 1e-5);
+            assert_eq!(old,8.);
+            assert_eq!(new,if i == 1 || i == 2 {4.} else {8.});
+            if i == 3 {
+                assert_eq!((light,confidence),(0.,0.));
+            } else {
+                assert!((light-1.).abs() < 1e-5 && confidence > 0.);
+            }
+        }
     }
 
     // Run the production forward cache interpolation against analytical
