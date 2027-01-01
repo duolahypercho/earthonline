@@ -230,3 +230,6 @@ fn the_shader_takes_a_cells_light_as_the_model_does_gpu() {
         }
     }
 }
+
+#[path = "receiver_tests.rs"]
+mod receivers;

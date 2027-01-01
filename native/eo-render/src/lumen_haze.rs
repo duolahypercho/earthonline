@@ -226,9 +226,12 @@ pub(crate) fn resolve(text: String) -> String {
         "let fullres_add = select(c - c_before_fullres, lit, ",
         "let fullres_add = select(lhz_bare * lhz_keep + lit - c_before_fullres * lhz_keep, lit, ",
     );
+    // The upscaler rebuilds the pre-chroma scene. Its clear-air colour
+    // correction must travel through the same haze as the native pixel.
+    text = text.replace("let chroma_delta = c - c_before_chroma;", "let lhz_chroma = c - c_before_chroma;");
     let mut text = text.replace(
         "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) + chroma_delta + fullres_add;",
-        "c_cur = max(u_acc / u_w, vec3<f32>(0.0)) * lhz_keep + chroma_delta + fullres_add;",
+        "let chroma_delta = lhz_chroma * lhz_keep;\n            c_cur = max(u_acc / u_w, vec3<f32>(0.0)) * lhz_keep + chroma_delta + fullres_add;",
     );
     far::resolve(&mut text);
     text
