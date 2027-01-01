@@ -1305,17 +1305,18 @@ fn sign_text(face: &str) -> Option<&'static str> {
 }
 
 struct ReadableSign {
+    part: u32,
     id: crate::interaction::Sign,
     yaw: f32,
 }
 
 impl ReadableSign {
-    fn from_instance(p: &GpuPropInstance, faces: &[String]) -> Option<Self> {
+    fn from_instance(part: u32, p: &GpuPropInstance, faces: &[String]) -> Option<Self> {
         if p.model != Model::SignPlate as u32
             && !(lib2::SIGN_MODEL_BASE..lib2::SIGNAL_POLE_BASE).contains(&p.model)
         { return None; }
         let text = sign_text(faces.get(p.variant as usize)?)?;
-        Some(Self { id: crate::interaction::Sign { at: p.pos.map(f32::to_bits), text }, yaw: p.yaw })
+        Some(Self { part, id: crate::interaction::Sign { at: p.pos.map(f32::to_bits), text }, yaw: p.yaw })
     }
 
     fn reachable(&self, feet: glam::DVec3) -> Option<glam::DVec3> {
@@ -1329,6 +1330,7 @@ impl ReadableSign {
 #[test]
 fn interaction_read_sign_requires_a_known_face_in_reach() {
     let sign = ReadableSign {
+        part: 0,
         id: crate::interaction::Sign {
             at: [0., 2.5, 0.].map(f32::to_bits),
             text: sign_text("towAway").unwrap(),
@@ -1350,7 +1352,7 @@ impl PropsRuntime {
             for j in z - 1..=z + 1 {
                 let Some(Slot::Resident { signs, .. }) = self.slots.get(&(i, j)) else { continue };
                 for sign in signs {
-                    if let Some(at) = sign.reachable(feet) {
+                    if let Some(at) = sign.reachable(feet) && !self.loose.detached((i, j), sign.part) {
                         focus.offer(Target::Sign(sign.id), at, Hint::Discover, || "Read sign".into());
                     }
                 }
@@ -2578,7 +2580,7 @@ impl PropsRuntime {
     #[allow(clippy::too_many_arguments)]
     fn pump_sources(&mut self, ctx: &GpuContext, renderer: &Renderer, uploads: &mut UploadQueue, eye: Vec3,
         sim_time: Option<f64>, dt: f64, loose: &[LoosePose]) {
-        self.moving.begin(loose.len());
+        self.moving.begin(eye, loose.len());
         let t0 = Instant::now();
         if let Some(p) = renderer.props.get() {
             p.set_enabled(self.on);
@@ -3060,7 +3062,7 @@ impl PropsRuntime {
                     self.rt_props_dirty = true;
                 }
                 let signs = if pack.ring == 0 && pack.counts.contains_key(&Model::SignPlate) {
-                    pack.instances.iter().filter_map(|p| ReadableSign::from_instance(p, &world.js.signs.faces)).collect()
+                    pack.instances.iter().enumerate().filter_map(|(i, p)| ReadableSign::from_instance(i as u32, p, &world.js.signs.faces)).collect()
                 } else { Vec::new() };
                 if pack.ring > 0 { &mut self.rings[pack.ring as usize - 1].slots } else { &mut self.slots }.insert(
                     pack.key,

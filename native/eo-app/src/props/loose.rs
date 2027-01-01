@@ -58,6 +58,12 @@ impl LooseDrawn {
 }
 
 impl LooseProps {
+    pub(super) fn detached(&self, key: Key, part: u32) -> bool {
+        self.0
+            .iter()
+            .any(|d| d.key == key && d.parts.iter().any(|p| p.slot == part))
+    }
+
     // An arena address can be recycled for a later upload of the same key.
     // Invalidate the binding at eviction, even if no frame saw a gap.
     pub(super) fn forget(&mut self, key: Key) {
@@ -83,12 +89,14 @@ pub(super) fn trace_source(
 #[derive(Default)]
 pub(super) struct MovingSources {
     pub(super) enabled: bool,
+    eye: Vec3,
     bodies: usize,
     retained: usize,
 }
 
 impl MovingSources {
-    pub(super) fn begin(&mut self, bodies: usize) {
+    pub(super) fn begin(&mut self, eye: Vec3, bodies: usize) {
+        self.eye = eye;
         self.bodies = bodies;
         self.retained = 0;
     }
@@ -129,7 +137,17 @@ impl MovingSources {
 
 impl PropsRuntime {
     pub(crate) fn breakaway_coverage(&self) -> serde_json::Value {
-        self.moving.coverage(self.on, &self.loose, &self.slots)
+        let mut value = self.moving.coverage(self.on, &self.loose, &self.slots);
+        if self.on {
+            let solids = crate::solids::prop_solids().get();
+            value["signs"] = serde_json::Value::Array(self.loose.sign_anchors(
+                self.moving.eye,
+                &self.slots,
+                self.moving.enabled,
+                |key, index| solids?.drawn(key, index),
+            ));
+        }
+        value
     }
 }
 
@@ -186,5 +204,77 @@ impl MovingSources {
             "additional_source_tiles":self.retained,"trace_candidates":traced,
             "tilted_excluded":tipped,"sample":sample,
             "scope":"CPU bindings to original rigid prop slots. Unbound includes out of range, pending uploads and invalid source identity. Trace candidates are subject to ray scene reach."})
+    }
+}
+
+impl LooseProps {
+    /// Sample the same nearby readable plates in both modes. The optional post
+    /// comes from the physics registration, never from a proximity guess.
+    fn sign_anchors(
+        &self,
+        eye: Vec3,
+        slots: &HashMap<Key, Slot>,
+        enabled: bool,
+        drawn: impl Fn(Key, u32) -> Option<Vec<(u32, GpuPropInstance)>>,
+    ) -> Vec<serde_json::Value> {
+        use serde_json::json;
+        let mut plates = Vec::new();
+        for (&key, slot) in slots {
+            let Slot::Resident { at, n, signs, .. } = slot else {
+                continue;
+            };
+            for sign in signs {
+                let pos = sign.id.at.map(f32::from_bits);
+                let dist = eye.distance_squared(pos.into());
+                if sign.part < *n && dist.is_finite() {
+                    plates.push((dist, key, sign.part, pos, *at, *n));
+                }
+            }
+        }
+        plates.sort_unstable_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| (a.1, a.2).cmp(&(b.1, b.2)))
+        });
+        plates.truncate(24);
+        let mut result = Vec::with_capacity(plates.len());
+        let mut seen = HashSet::new();
+        let mut posts = HashMap::new();
+        for (i, &(_, key, part, pos, at, n)) in plates.iter().enumerate() {
+            if enabled && seen.insert(key) {
+                // PropSolids::drawn is dense per tile. Each registered post
+                // and its carried plates must address this resident upload.
+                for source in 0..n {
+                    let Some(parts) = drawn(key, source) else {
+                        break;
+                    };
+                    let Some(&(post, g)) = parts.first() else {
+                        continue;
+                    };
+                    if g.model != eo_props::Model::SignPost as u32
+                        || parts.iter().any(|(idx, _)| *idx >= n)
+                    {
+                        continue;
+                    }
+                    for &(index, plate) in parts.iter().skip(1) {
+                        let Some(row) = plates.iter().position(|&(_, k, p, xyz, _, _)| {
+                            k == key && p == index && xyz == plate.pos
+                        }) else {
+                            continue;
+                        };
+                        let id = json!({"source":source,"part":post,"slot":at+post,"home":g.pos,"model":g.model,
+                            "plate_model":plate.model, "plate_variant":plate.variant});
+                        posts
+                            .entry(row)
+                            .and_modify(|x| *x = serde_json::Value::Null)
+                            .or_insert(id);
+                    }
+                }
+            }
+            result.push(
+                json!({"tile":[key.0,key.1],"part":part,"slot":at+part,"at":pos,
+                "detached":self.detached(key, part),"post":posts.remove(&i)}),
+            );
+        }
+        result
     }
 }

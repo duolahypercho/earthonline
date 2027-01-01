@@ -93,7 +93,7 @@ fn breakaway_moving_piece_retains_its_exact_source_across_tile_edges() {
     // The home tile's far edge is past the drop radius. Physics still
     // owns this post because the body is beside the player.
     assert!(eye.x - eo_street::STREET_TILE_M as f32 > DROP_M);
-    moving.begin(1);
+    moving.begin(eye, 1);
     moving.retain_sources(eye, &bodies, &slots, &mut wanted, parts);
     assert_eq!(wanted, HashSet::from([HOME]));
     assert_eq!(moving.retained, 1);
@@ -122,7 +122,7 @@ fn breakaway_moving_piece_retains_its_exact_source_across_tile_edges() {
     assert_eq!(moving.coverage(false, &owner, &slots)["resident_parts"], 0);
 
     // Re-entering the static window must not create a second source.
-    moving.begin(1);
+    moving.begin(eye, 1);
     moving.retain_sources(eye, &bodies, &slots, &mut wanted, parts);
     assert_eq!(moving.retained, 0);
     assert_eq!(wanted.len(), 1);
@@ -197,4 +197,54 @@ fn breakaway_moving_piece_rejects_another_registration_and_duplicate_slots() {
     assert!(owner.follow(&mut slots, &[other], parts, |_| false, &mut writes));
     assert_eq!(writes, [(6, group()[1]), (7, group()[2])]);
     assert!(owner.0.is_empty());
+}
+
+#[test]
+fn breakaway_sign_anchors_match_between_modes_and_follow_carried_plate() {
+    let mut tile = resident(100);
+    let Slot::Resident { signs, .. } = &mut tile else {
+        unreachable!()
+    };
+    signs.push(
+        crate::props::ReadableSign::from_instance(2, &group()[2], &["towAway".into()]).unwrap(),
+    );
+    let mut slots = HashMap::from([(HOME, tile)]);
+    let mut owner = LooseProps::default();
+    let registered = |k, i| {
+        if k == HOME && i == 0 {
+            parts(k, 9)
+        } else {
+            None
+        }
+    };
+    let near = Vec3::new(0., 0., 0.);
+    let active = owner.sign_anchors(near, &slots, true, registered);
+    let off = owner.sign_anchors(near, &slots, false, |_, _| panic!("inactive physics"));
+    assert_eq!(active.len(), 1);
+    assert_eq!(off.len(), 1);
+    assert_eq!(active[0]["at"], off[0]["at"]);
+    assert_eq!(active[0]["part"], off[0]["part"]);
+    assert_eq!(active[0]["post"]["source"], 0);
+    assert_eq!(active[0]["post"]["slot"], 101);
+    assert_eq!(active[0]["slot"], 102);
+    assert_eq!(active[0]["detached"], false);
+    assert_eq!(active[0]["post"]["plate_model"], Model::SignPlate as u32);
+    assert!(off[0]["post"].is_null());
+    let stale = owner.sign_anchors(near, &slots, true, |_, i| {
+        let mut stale = registered(HOME, i)?;
+        stale[1].1.pos[0] += 0.1;
+        Some(stale)
+    });
+    assert!(stale[0]["post"].is_null());
+    let mut hit = body();
+    hit.index = 0;
+    let mut writes = Vec::new();
+    assert!(owner.follow(&mut slots, &[hit], registered, |_| false, &mut writes));
+    assert_eq!(
+        owner.sign_anchors(near, &slots, true, registered)[0]["detached"],
+        true
+    );
+    assert!(!owner.detached(HOME, 0));
+    assert!(owner.follow(&mut slots, &[], registered, |_| false, &mut writes));
+    assert_eq!(owner.sign_anchors(near, &slots, true, registered), active);
 }
