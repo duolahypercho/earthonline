@@ -1528,6 +1528,17 @@ struct LtParams {
     interior: [f32; 4],
 }
 
+/// Configure the real non-interior gather prefix for the shadow-candidate probe.
+#[cfg(test)]
+pub(crate) fn vehicle_gather_fixture(agent_count: u32) -> Vec<u8> {
+    let p = LtParams {
+        counts: [0, agent_count, FRAME_LIGHT_CAP, 1],
+        scale: [0., 1., 0., 45.],
+        ..LtParams::zeroed()
+    };
+    bytemuck::bytes_of(&p)[..std::mem::offset_of!(LtParams, interior)].to_vec()
+}
+
 /// The mask words: the props tiles resident (STREET_TILE_M keys -128..127 on
 /// each axis), then the waterside cells (up to `WATER_CELLS_MAX` squared).
 const TILE_WORDS: usize = 2048;

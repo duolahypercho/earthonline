@@ -2862,12 +2862,7 @@ mod tests {
         let mut uniform = crate::sky::SkyUniform::zeroed();
         bytemuck::cast_slice_mut::<_, f32>(std::slice::from_mut(&mut uniform))[right.offset as usize / 4] = 1.;
         let sky = make(U::UNIFORM, bytemuck::bytes_of(&uniform));
-        let mut gather = [0u32; 32];
-        gather[1] = n;
-        gather[3] = 1;
-        gather[5] = 1f32.to_bits();
-        gather[7] = 45f32.to_bits();
-        let gather = make(U::UNIFORM, bytemuck::cast_slice(&gather));
+        let gather = make(U::UNIFORM, &crate::sky::vehicle_gather_fixture(n));
         let mut params = vec![0u8; size_of::<LsParams>()];
         params[..size_of::<LsHeader>()].copy_from_slice(bytemuck::bytes_of(&LsHeader {
             counts: [0, 0, n, 2], tiles: [0, 0, 1, 1], ..Default::default()
@@ -3245,6 +3240,7 @@ fn fixture(@builtin(global_invocation_id) id: vec3u) {{
         let sky = naga::front::wgsl::parse_str(&format!("{}\n{}\nconst LT_TILE_M: f32 = 1.0;\n{}{}", crate::wgsl!("sky_common.wgsl"), crate::sky::sea_wgsl(), crate::shop_lights::wgsl() + &crate::sky::cine_lamps_wgsl(true) + &crate::sky::night_photometry_wgsl() + &crate::sky::lamp_bounce_wgsl() + &crate::sky::lamp_units_wgsl(), crate::look::sf_select(crate::wgsl!("sky_lights.wgsl")))).unwrap();
         let lt = sky.types.iter().find(|(_, t)| t.name.as_deref() == Some("LtParams")).map(|(_, t)| t.inner.size(sky.to_ctx())).unwrap();
         assert_eq!(size("LsLt"), lt);
+        assert_eq!(size("LsLt") as usize, crate::sky::vehicle_gather_fixture(0).len());
     }
 }
 
