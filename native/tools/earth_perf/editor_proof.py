@@ -417,3 +417,191 @@ def inspect(live, report):
         raise ValueError("Camera did not return to play")
     history = request("events", after=0)
     release.save_json(report / "editor-events.json", check_events(trace, history))
+    inspect_mask(report, request, status, change, trace)
+
+
+MASK_SETTING = "plant/placed.moves"
+MASK_PREFIX = "plant/imported/"
+
+
+def mask_placements(request, revision):
+    """Read actual placement IDs. Catalog rows are snapshots, separate from pixels."""
+    rows = {}
+    offset = 0
+    while True:
+        page = request("assets", prefix=MASK_PREFIX, offset=offset)
+        presented(page, revision)
+        for asset in page["assets"]:
+            entry = page.get("details", {}).get(asset, {})
+            if entry.get("setting") != MASK_SETTING:
+                continue
+            for row in entry["placements"]:
+                key = row["scope"]
+                if (not asset.startswith(MASK_PREFIX) or not key.startswith("object/")
+                        or key in rows or entry["scope"] != "asset/" + asset):
+                    raise ValueError("Ambiguous imported plant identity")
+                lo, hi = row["scene_rows"]
+                selected = row["startup_exact_cutout_rows"]
+                writes = row["vertex_uploads"]
+                if (not all(type(x) is int for x in (lo, hi, selected, writes))
+                        or not 0 <= lo < hi or not 0 <= selected <= hi - lo or writes < 0
+                        or len(row["position_m"]) != 3 or not all(map(math.isfinite, row["position_m"]))):
+                    raise ValueError("Invalid masked placement rows or upload counter")
+                rows[key] = dict(row, asset_scope=entry["scope"], frame=page["presented_frame"])
+        if page.get("next") is None:
+            return rows
+        if type(page["next"]) is not int or not offset < page["next"] < page["total"]:
+            raise ValueError("Imported plant catalog did not advance")
+        offset = page["next"]
+
+
+def mask_targets(rows, state):
+    """Prefer a nearby projected root, then the closest registered placement."""
+    camera = state["camera"]
+    eye = camera["eye_m"]
+    fx, fy, fz = camera["forward"]
+    width, height = state["viewport"]
+    reach = math.tan(math.radians(camera["fov_y_deg"]) / 2)
+
+    def priority(row):
+        x, y, z = [p - e for p, e in zip(row["position_m"], eye)]
+        depth = x * fx + y * fy + z * fz
+        horizontal = math.hypot(fx, fz)
+        side = abs(fz * x - fx * z)
+        up = abs(y * horizontal ** 2 - fy * (x * fx + z * fz))
+        half = depth * reach * horizontal
+        projected = half > 0 and side < half * width / height and up < half
+        return not projected, math.hypot(x, y, z), row["scope"]
+
+    idle = [p for p in rows.values()
+            if p["motion"] == "sheltered" and "at." + p["scope"] not in state["values"]]
+    exact = [p for p in idle if p["startup_exact_cutout_rows"] == p["scene_rows"][1] - p["scene_rows"][0]]
+    if not exact:
+        return []
+    target = min(exact, key=priority)
+    other = [p for p in idle if p["scope"] != target["scope"]]
+    if not other:
+        return [target]
+    sibling = min(other, key=lambda p: (p["asset_scope"] != target["asset_scope"], priority(p)))
+    if max(target["scene_rows"][0], sibling["scene_rows"][0]) < min(target["scene_rows"][1], sibling["scene_rows"][1]):
+        raise ValueError("Masked placements share scene rows")
+    return [target, sibling]
+
+
+def inspect_mask(report, request, status, change, trace):
+    """An extra exercise after ordinary editor restoration and history checks."""
+    inputs = release.load_json(report / "inputs.json", {})
+    args = inputs.get("args", [])
+
+    def active(key):
+        choices = [a for a in args if a in ("--" + key, "--no-" + key)]
+        return choices and choices[-1] == "--" + key
+
+    if inputs.get("editor_check") is not True or not all(active(k) for k in ("park-aaa-assets", "park-conservatory")):
+        return
+    initial = status()
+    revision = presented(initial)
+    if not initial.get("offscreen") or not initial.get("editable"):
+        raise ValueError("Plant check requires a private editable session")
+    targets = mask_targets(mask_placements(request, revision), initial)
+    if not targets:
+        return
+    target = targets[0]["scope"]
+    field = "at." + target
+    scopes = [p["scope"] for p in targets] + [targets[0]["asset_scope"]]
+    receipt = dict(state="incomplete", target=target, setting=MASK_SETTING,
+                   scope="Exact rows at startup and subsequent vertex uploads. Viewport samples do not identify individual plants.")
+    folder = report / "mask-motion"
+    folder.mkdir()
+    start = len(trace)
+
+    def sample(rev):
+        now = mask_placements(request, rev)
+        result = []
+        for old in targets:
+            p = now.get(old["scope"])
+            if not p or any(p[k] != old[k] for k in
+                            ("asset_scope", "scene_rows", "position_m", "startup_exact_cutout_rows")):
+                raise ValueError("Masked placement identity or exact rows changed")
+            if old["scope"] != target and (p["motion"], p["vertex_uploads"]) != (old["motion"], old["vertex_uploads"]):
+                raise ValueError("Wind edit changed a sibling placement")
+            result.append(p)
+        return result
+
+    def capture(name, rev):
+        readings = []
+        for scope in scopes:
+            r = request("assets", prefix=f"setting.{MASK_SETTING}@{scope}")
+            presented(r, rev)
+            if (r.get("at") != scope or r.get("setting") != MASK_SETTING
+                    or type(r.get("value")) is not bool or not r.get("from")):
+                raise ValueError("Incorrect imported plant setting readback")
+            readings.append(r)
+        before = sample(rev)
+        image = request("frame", revision=rev, native_frame=initial["viewport"] == [1920, 1080])
+        presented(image, rev)
+        check_panel(image.get("editor_panel"), None)
+        after = sample(rev)
+        frame = image["presented_frame"]
+        if not max(p["frame"] for p in before) < frame < min(p["frame"] for p in after):
+            raise ValueError("Plant observations do not bracket the captured frame")
+        path = folder / (name + ".png")
+        png = base64.b64decode(image["image"]["data"], validate=True)
+        if not png.startswith(bytes.fromhex("89504e470d0a1a0a")):
+            raise ValueError("Missing plant viewport PNG")
+        path.write_bytes(png)
+        rendering = image.get("rendering", {})
+        observation = rendering.get("nanite_observation")
+        if observation and (observation.get("observed_frame"), observation.get("observed_revision")) != (frame, rev):
+            raise ValueError("Cutout observation belongs to another presentation")
+        receipt[name] = dict(revision=rev, frame=frame, image=str(path.relative_to(report)),
+                             camera=image["camera"], viewport=image["viewport"], readings=readings,
+                             before_image=before, after_image=after, observation=observation,
+                             pages_applied=(rendering.get("nanite_pages") or {}).get("applied"))
+        if name == "on":
+            if receipt[name]["pages_applied"] is not True:
+                raise ValueError("Exact cutout rows were selected but Nanite pages are inactive")
+            if observation and (observation.get("source_shading_active") is not True or observation.get("overflow") != 0):
+                raise ValueError("Masked camera shading disabled or overflowed")
+            receipt["viewport_cutout_samples"] = observation.get("cutout_visible_samples") if observation else None
+            if any(p["motion"] != "wind pose uploaded" for p in (before[0], after[0])) or not (
+                    receipt["before"]["after_image"][0]["vertex_uploads"] < before[0]["vertex_uploads"]
+                    < after[0]["vertex_uploads"]):
+                raise ValueError("No successive wind vertex uploads on the selected rows")
+        elif (any(p["motion"] != "sheltered" for p in (before[0], after[0]))
+              or before[0]["vertex_uploads"] != after[0]["vertex_uploads"]):
+            raise ValueError("Sheltered plant still moving")
+        return [(r["from"], r["value"]) for r in readings]
+
+    try:
+        original = capture("before", revision)
+        if original[0][1] or len(targets) > 1 and original[1][1]:
+            raise ValueError("Imported placement is already enabled")
+        changed = change({field: {MASK_SETTING: True}})
+        try:
+            if capture("on", trace[-1]["revision"]) != [(target, True), *original[1:]]:
+                raise ValueError("Masked edit leaked outside its placement")
+        finally:
+            change(undo=changed)
+            restored = trace[-1]["revision"]
+            state = status()
+            presented(state, restored)
+            if field in state["values"] or capture("after", restored) != original:
+                raise ValueError("Undo left a masked placement override")
+        if receipt["after"]["before_image"][0]["vertex_uploads"] <= receipt["on"]["after_image"][0]["vertex_uploads"]:
+            raise ValueError("Undo did not upload the bind pose")
+        edits = trace[start:]
+        if (len(edits) != 2 or edits[0]["change"] != changed or edits[1]["applied"] != {field: None}
+                or len({receipt[k]["revision"] for k in ("before", "on", "after")}) != 3
+                or not receipt["before"]["frame"] < edits[0]["presented_frame"] < receipt["on"]["frame"]
+                < edits[1]["presented_frame"] < receipt["after"]["frame"]):
+            raise ValueError("Plant proof needs distinct ordered presentations and a clean undo")
+        events = check_events(edits, request("events", after=0))
+        receipt["events"] = [e for e in events if e["id"] in (changed, edits[1]["change"])]
+        receipt["state"] = "verified"
+    except Exception as error:
+        receipt["reason"] = str(error)
+        raise
+    finally:
+        receipt["edits"] = trace[start:]
+        release.save_json(report / "editor-mask.json", receipt)

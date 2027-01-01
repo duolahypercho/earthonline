@@ -1,0 +1,176 @@
+"""Exercise public editor requests and failures without starting the game."""
+import base64
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from earth_perf import editor_proof as proof
+
+
+class EditorMaskProofTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.report = Path(root.name)
+        self.flags = ["--play", "--park-aaa-assets", "--park-conservatory"]
+        self.asset = "plant/imported/cluster/specimen"
+        self.owner = "asset/" + self.asset
+        self.target = "object/" + self.asset + "/near"
+        self.sibling = "object/" + self.asset + "/far"
+        self.trace = []
+        self.requests = []
+        self.version = 0
+        self.frame = 0
+        self.writes = 0
+        self.modes = set()
+
+    def check(self):
+        proof.release.save_json(self.report / "inputs.json", dict(args=self.flags, editor_check=True))
+        proof.inspect_mask(self.report, self.request, self.status, self.change, self.trace)
+
+    def result(self):
+        return json.loads((self.report / "editor-mask.json").read_text())
+
+    def stamp(self, **reply):
+        self.frame += 1
+        rev = f"game-{self.version}"
+        return dict(reply, presented_frame=self.frame, presented_revision=rev, revision=rev)
+
+    def status(self):
+        return self.stamp(offscreen=True, editable=True, values={}, viewport=[1920, 1080],
+                          camera=dict(eye_m=[0, 1, 0], forward=[0, 0, 1], fov_y_deg=55))
+
+    def request(self, op, **options):
+        self.requests.append((op, options))
+        active = self.version == 1
+        if op == "events":
+            return dict(gap=False, events=[
+                dict(id=e["change"], actor=e["actor"], presented_frame=e["presented_frame"],
+                     fields=list(e["applied"])) for e in self.trace])
+        if op == "frame":
+            self.assertEqual(options, dict(revision=f"game-{self.version}", native_frame=True))
+            if active and "failure" in self.modes:
+                raise ValueError("Camera failed")
+            image = self.status()
+            image["image"] = dict(data=base64.b64encode(bytes.fromhex("89504e470d0a1a0a")).decode())
+            image["rendering"] = dict(nanite_pages=dict(applied="bypass" not in self.modes), nanite_observation=dict(
+                observed_revision=image["revision"], cutout_visible_samples=18,
+                source_shading_active=True, overflow=int("overflow" in self.modes),
+                observed_frame=image["presented_frame"] - int(active and "stale" in self.modes)))
+            return image
+        self.assertEqual(op, "assets")
+        prefix = options["prefix"]
+        if prefix == proof.MASK_PREFIX:
+            if "empty" in self.modes:
+                return self.stamp(assets=[], total=0, next=None)
+            if active and ("frozen" not in self.modes or not self.writes):
+                self.writes += 1
+            first = 81 if active and "shift" in self.modes else 37
+            motion = "wind pose uploaded" if active else "sheltered"
+            rows = [
+                dict(scope=self.sibling, scene_rows=[41, 42], position_m=[0, 0.5, 7],
+                     motion="sheltered", vertex_uploads=int(active and "spill" in self.modes),
+                     startup_exact_cutout_rows=0 if "ordinary" in self.modes else 1),
+                dict(scope=self.target, scene_rows=[first, first + 1], position_m=[0, 0.5, 3],
+                     motion=motion, vertex_uploads=self.writes,
+                     startup_exact_cutout_rows=0 if "ordinary" in self.modes else 1),
+            ]
+            if "single" in self.modes:
+                rows = rows[-1:]
+            entry = dict(scope=self.owner, setting=proof.MASK_SETTING, placements=rows)
+            return self.stamp(assets=[self.asset], total=1, next=None, details={self.asset: entry})
+        self.assertTrue(prefix.startswith("setting.plant/placed.moves@"))
+        scope = prefix.split("@", 1)[1]
+        self.assertIn(scope, (self.target, self.sibling, self.owner))
+        enabled = active and (scope == self.target or "leak" in self.modes)
+        return self.stamp(setting=proof.MASK_SETTING, at=scope, value=enabled,
+                          **{"from": scope if enabled else "sheltered"})
+
+    def change(self, patch=None, undo=None):
+        key = "at." + self.target
+        if patch is not None:
+            self.assertEqual(patch, {key: {"plant/placed.moves": True}})
+        else:
+            self.assertEqual(undo, 1)
+            patch = {key: None}
+            if "no_restore" not in self.modes:
+                self.writes += 1
+        self.version += 1
+        self.trace.append(self.stamp(actor="operator", applied=patch, change=self.version))
+        return self.version
+
+    def test_live_object_wind_and_restoration_have_separate_framed_receipts(self):
+        self.check()
+        result = self.result()
+        self.assertEqual(result["state"], "verified")
+        self.assertEqual(result["viewport_cutout_samples"], 18)
+        self.assertEqual(result["target"], self.target)
+        self.assertEqual([e["id"] for e in result["events"]], [1, 2])
+        for index, phase in enumerate(("before", "on", "after")):
+            row = result[phase]
+            self.assertEqual(row["revision"], f"game-{index}")
+            self.assertTrue((self.report / row["image"]).is_file())
+            self.assertLess(row["before_image"][0]["frame"], row["frame"])
+            self.assertLess(row["frame"], row["after_image"][0]["frame"])
+            self.assertEqual(row["after_image"][0]["scene_rows"], [37, 38])
+            self.assertEqual(row["after_image"][1]["vertex_uploads"], 0)
+            self.assertEqual(row["readings"][0]["value"], phase == "on")
+        self.assertEqual(result["after"]["after_image"][0]["vertex_uploads"], 3)
+
+    def test_prefers_an_in_view_exact_root_over_a_closer_plant_behind_camera(self):
+        rows = proof.mask_placements(self.request, "game-0")
+        rows[self.target]["position_m"] = [0, 1, -1]
+        selected = proof.mask_targets(rows, self.status())
+        self.assertEqual(selected[0]["scope"], self.sibling)
+        rows[self.sibling]["scene_rows"] = rows[self.target]["scene_rows"]
+        with self.assertRaisesRegex(ValueError, "share scene rows"):
+            proof.mask_targets(rows, self.status())
+
+    def test_non_private_host_is_never_edited(self):
+        original = self.status
+        self.status = lambda: dict(original(), offscreen=False)
+        with self.assertRaisesRegex(ValueError, "private"):
+            self.check()
+        self.assertFalse(self.trace)
+        self.assertFalse(self.requests)
+
+    def test_single_plant_requires_independent_asset_scope(self):
+        self.modes.add("single")
+        self.check()
+        self.assertEqual(self.result()["on"]["readings"][1]["at"], self.owner)
+
+    def test_missing_disabled_and_ordinary_presets_never_edit(self):
+        for self.flags in (["--play"], ["--play", "--park-conservatory"], self.flags + ["--no-park-aaa-assets"]):
+            self.check()
+        self.assertFalse(self.requests)
+        self.flags += ["--park-aaa-assets"]
+        for mode in ("empty", "ordinary"):
+            self.modes = {mode}
+            self.check()
+        self.assertTrue(self.requests)
+        self.assertFalse(self.trace)
+        self.assertFalse((self.report / "editor-mask.json").exists())
+
+    def test_missing_or_contaminated_evidence_fails_and_always_undoes(self):
+        root = self.report
+        for mode, reason in (("failure", "Camera failed"), ("shift", "identity"),
+                             ("spill", "sibling"), ("leak", "leaked"), ("stale", "presentation"),
+                             ("bypass", "inactive"), ("overflow", "overflowed"),
+                             ("frozen", "successive"), ("no_restore", "bind pose")):
+            with self.subTest(mode=mode):
+                self.report = root / mode
+                self.report.mkdir()
+                self.version = self.writes = 0
+                self.trace = []
+                self.modes = {mode}
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.check()
+                self.assertEqual(self.version, 2)
+                self.assertEqual(self.result()["state"], "incomplete")
+
+
+if __name__ == "__main__":
+    unittest.main()
