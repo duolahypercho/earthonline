@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 from urllib.parse import urlsplit
 
-from . import store, tasks
+from . import store, tasks, task_feed
 
 
 def server(home, port, context, execute):
@@ -76,4 +76,9 @@ def server(home, port, context, execute):
 def serve(home, port, context, execute):
     with server(home, port, context, execute) as http:
         print(f"Engine tasks at http://127.0.0.1:{http.server_port}/", flush=True)
-        http.serve_forever()
+        stop, thread = task_feed.start(home, context()["repo"])
+        try:
+            http.serve_forever()
+        finally:
+            stop.set()
+            thread.join(timeout=2)
