@@ -94,6 +94,32 @@ fn state(label: &str, active: &Value, reason: &Value) -> PhotoRow {
     row
 }
 
+fn ray_coverage(scene: &Value, out: &mut Vec<PhotoRow>) {
+    // The library counters span registrations. A rejected registration does
+    // not imply a missing visible object in this particular camera.
+    for (key, label, note) in [
+        ("dropped_models", "Ray models", "Dynamic model registrations refused by the ray pool"),
+        ("dropped_leaf_models", "Ray leaf cards", "Leaf registrations refused by the leaf pool"),
+    ] {
+        if let Some(count) = scene[key].as_u64() {
+            out.push(PhotoRow::new(label, format!("{count} dropped"), None).note(note));
+        }
+    }
+    for (key, label, detail) in [
+        ("props_in_reach", "Ray props", "Nearest props in range"),
+        ("instances_asked", "Ray instances", "Dynamic instances requested"),
+    ] {
+        let values = &scene[key];
+        let Some((requested, limit)) = values[0].as_u64().zip(values[1].as_u64()) else {
+            continue;
+        };
+        let excess = requested.saturating_sub(limit);
+        let note = format!("{detail} · {requested} requested · {limit} slots");
+        let status = if excess > 0 { format!("{excess} over limit") } else { "Within limit".into() };
+        out.push(PhotoRow::new(label, status, None).note(&note));
+    }
+}
+
 fn features(v: &Value) -> Vec<PhotoRow> {
     let n = &v["nanite_pages"];
     let shadows = &v["virtual_shadow_maps"];
@@ -144,6 +170,7 @@ fn features(v: &Value) -> Vec<PhotoRow> {
         }
         out.push(row);
     }
+    ray_coverage(&v["rt_scene"], &mut out);
     let far = &v["rt_scene"]["far_tiles"];
     if let Some(available) = far["available"].as_bool() {
         let status = if available { "Resident" } else { "Unavailable" };
@@ -486,6 +513,28 @@ impl Diagnostics {
         rows.extend(self.fields.iter().cloned());
         rows
     }
+}
+
+#[test]
+fn engine_dock_reports_library_rejections_separately_from_view_limits() {
+    let mut scene = json!({"rt_scene":{
+        "dropped_models":44, "dropped_leaf_models":333,
+        "props_in_reach":[1029,1024], "instances_asked":[1138,2048]
+    }});
+    let read = |s: &Value, label: &str| features(s).into_iter()
+        .find(|row| row.label == label).map(|row| row.value);
+    assert_eq!(read(&scene, "Ray models").as_deref(), Some("44 dropped"));
+    assert_eq!(read(&scene, "Ray leaf cards").as_deref(), Some("333 dropped"));
+    assert_eq!(read(&scene, "Ray props").as_deref(), Some("5 over limit"));
+    assert_eq!(read(&scene, "Ray instances").as_deref(), Some("Within limit"));
+    scene["rt_scene"]["props_in_reach"] = json!([1024,1024]);
+    scene["rt_scene"]["instances_asked"] = json!([2050,2048]);
+    assert_eq!(read(&scene, "Ray props").as_deref(), Some("Within limit"));
+    assert_eq!(read(&scene, "Ray instances").as_deref(), Some("2 over limit"));
+    assert_eq!(read(&scene, "Ray models").as_deref(), Some("44 dropped"));
+    scene["rt_scene"] = Value::Null;
+    assert_eq!(read(&scene, "Ray models"), None);
+    assert_eq!(read(&scene, "Ray props"), None);
 }
 
 #[test]
