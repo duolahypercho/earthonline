@@ -1,7 +1,7 @@
 //! Opt-in readback of matching image patches across the actual frame graph.
 //! The capture driver maps a single buffer after the frame has finished.
 //! Normal gameplay has no sample allocation, copies, mapping, or waits.
-use crate::{GpuContext, ambient_bake::f16_value};
+use crate::{GpuContext, ambient_bake::f16_value, restir_di::evidence::motion};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -70,12 +70,14 @@ struct Frame {
     post: Option<Value>,
     composite: Option<(bool, bool)>,
     gi: Option<gi::Capture>,
+    di: Option<motion::Capture>,
     ao: Box<[Option<ao::Producer>; 2]>,
 }
 impl Frame {
     fn start(&mut self, gold: bool) {
         self.layers.clear();
         self.gi = None;
+        self.di = None;
         self.camera = false;
         self.serial += 1;
         self.ao[(self.serial & 1) as usize] = None;
@@ -92,6 +94,7 @@ pub struct Samples {
     moving_gold_taps: bool,
     moving_gold_capture: std::sync::atomic::AtomicBool,
     buffer: wgpu::Buffer,
+    clip_base: Option<u64>,
     frame: Mutex<Frame>,
 }
 
@@ -260,9 +263,11 @@ impl Samples {
             "light samples need 1..32 normalized UV pairs"
         );
         let moving_gold_taps = moving_gold_requested();
+        let base = sample_bytes(uv.len(), moving_gold_taps);
+        let clip_base = motion::enabled().then_some(base.next_multiple_of(16));
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("linear lighting samples"),
-            size: sample_bytes(uv.len(), moving_gold_taps),
+            size: clip_base.map_or(base, |offset| offset + motion::bytes(uv.len())),
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -272,9 +277,19 @@ impl Samples {
             moving_gold_taps,
             moving_gold_capture: std::sync::atomic::AtomicBool::new(true),
             buffer,
+            clip_base,
             frame: Mutex::new(Frame::default()),
         })
     }
+    /// Called on a saved clip draw after the renderer, before submission.
+    /// These copies share the ordinary samples map and leave all other taps in place.
+    pub fn capture_clip_di(&self, enc: &mut wgpu::CommandEncoder, renderer: &crate::Renderer) {
+        if let Some(base) = self.clip_base {
+            let capture = motion::capture(renderer, enc, &self.buffer, base, &self.uv);
+            self.frame.lock().unwrap().di = Some(capture);
+        }
+    }
+
     pub(crate) fn begin(&self) {
         self.frame.lock().unwrap().start(self.moving_gold_diagnostics());
     }
@@ -478,6 +493,9 @@ impl Samples {
         }
         if let Some(gi) = &f.gi {
             result["gi_route"] = gi.read(&f.layers, &self.uv, &bytes)?;
+        }
+        if let (Some(base), Some(capture)) = (self.clip_base, &f.di) {
+            result["di_clip"] = capture.read(f.serial, &self.uv, &bytes[base as usize..])?;
         }
         result["ao_producers"] = ao::report(&f, &self.uv, &bytes);
         Ok(result)

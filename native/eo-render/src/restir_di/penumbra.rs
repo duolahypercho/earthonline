@@ -137,6 +137,9 @@ struct History {
     carry: [wgpu::BindGroup; 2],
     blend: [wgpu::BindGroup; 2],
     resolve: [wgpu::BindGroup; 2],
+    // Views of the existing banks for opt-in, post-encode motion taps.
+    carried: wgpu::TextureView,
+    kept: [wgpu::TextureView; 2],
 }
 
 pub(super) struct Penumbra {
@@ -154,6 +157,11 @@ pub(super) struct Penumbra {
 }
 
 impl Penumbra {
+    pub(super) fn history_views(&self, parity: usize) -> Option<(&wgpu::TextureView, &wgpu::TextureView)> {
+        let h = self.targets.as_ref().filter(|_| self.kept)?;
+        Some((&h.carried, &h.kept[parity]))
+    }
+
     pub(super) fn new(
         device: &wgpu::Device, rt: &RtScene, bgl_frame: &wgpu::BindGroupLayout, bgl_initial: &wgpu::BindGroupLayout,
         bgl_temporal: &wgpu::BindGroupLayout, bgl_spatial: &wgpu::BindGroupLayout,
@@ -259,6 +267,8 @@ impl Penumbra {
             carry: [0, 1].map(|p: usize| group(&self.bgl_carry, &[(3, &targets._surf[p]), (4, &targets._surf[1 - p]), (8, &kept[1 - p]), (9, &carried)], Some(&targets._res_init))),
             blend: [0, 1].map(|p: usize| group(&self.bgl_blend, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (8, &carried), (9, &kept[p])], None)),
             resolve: [0, 1].map(|p: usize| group(&self.bgl_resolve, &[(3, &targets._surf[p]), (6, &targets._rad_raw), (7, &targets.rad_out), (8, &kept[p])], None)),
+            carried,
+            kept,
         }
     }
 

@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use std::{mem::size_of, sync::{Mutex, OnceLock}};
 use wgpu::{Buffer, BufferUsages as U};
 
+pub(crate) mod motion;
+
 const MAX_FRAMES: usize = 96;
 const LAST: usize = 8;
 const UNIFORM: usize = size_of::<RestirUniform>();
@@ -36,7 +38,7 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn copy_src() -> U {
-    if enabled() { U::COPY_SRC } else { U::empty() }
+    if enabled() || motion::enabled() { U::COPY_SRC } else { U::empty() }
 }
 
 fn tap_first(frames: usize) -> usize {
