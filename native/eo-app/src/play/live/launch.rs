@@ -21,11 +21,28 @@ const GROUPS: &[(&str, &[&str])] = &[
             "nanite-groves",
             "cluster-models",
             "cluster-cache",
+            "cluster-geometry",
+            "posed-page-cull",
         ],
     ),
     (
+        "Virtual textures",
+        &["vt-visible-feedback", "vt-split-feedback"],
+    ),
+    (
         "Shadows",
-        &["virtual-shadow-maps", "vsm-compact-receivers", "rt-shadows"],
+        &[
+            "virtual-shadow-maps",
+            "vsm-compact-receivers",
+            "sun-clipmap",
+            "keep-sun-pages",
+            "rt-shadows",
+            "rt-contact",
+            "light-shadows",
+            "light-shadow-moving",
+            "headlight-shadows",
+            "stable-car-shadows",
+        ],
     ),
     (
         "Direct light",
@@ -53,6 +70,15 @@ const GROUPS: &[(&str, &[&str])] = &[
             "lumen-lite",
             "light-field",
             "lumen-haze",
+            "restir-gi",
+            "sharc",
+            "ground-bounce",
+            "ambient-volume",
+            "probe-grid",
+            "probe-aim-rays",
+            "probe-spatial-filter",
+            "gi-contact",
+            "gi-stability",
         ],
     ),
     (
@@ -62,7 +88,18 @@ const GROUPS: &[(&str, &[&str])] = &[
             "lumen-reflections",
             "glass-rt",
             "glass-reproject",
+            "glass-by-material",
+            "reflected-city",
+            "ray-waves",
         ],
+    ),
+    (
+        "Path tracing",
+        &["path-trace", "pt-reference", "pt-restir-di", "pt-specular"],
+    ),
+    (
+        "Camera output",
+        &["hyper-tonemap", "exposure-rolloff", "agx", "hdr"],
     ),
 ];
 
@@ -114,11 +151,24 @@ impl Launch {
             for &name in names {
                 let on = format!("--{name}");
                 let off = format!("--no-{name}");
-                let Some((key, v)) = [options, switches]
+                // Match the supervisor's precedence. A fallback alias cannot
+                // stage a different option or a live flag with the same key.
+                let Some((key, v)) = options
+                    .as_object()
                     .into_iter()
-                    .filter_map(Value::as_object)
                     .flat_map(|m| m.iter())
-                    .find(|(_, v)| v["switches"][0] == on && v["switches"][1] == off)
+                    .chain(
+                        switches
+                            .as_object()
+                            .into_iter()
+                            .flat_map(|m| m.iter())
+                            .filter(|(k, _)| options.get(k.as_str()).is_none()),
+                    )
+                    .find(|(_, v)| {
+                        v["switches"]
+                            .as_array()
+                            .is_some_and(|pair| pair.len() == 2 && pair[0] == on && pair[1] == off)
+                    })
                 else {
                     continue;
                 };
@@ -126,7 +176,9 @@ impl Launch {
                     continue;
                 }
                 let toggle = |b| if b { "On" } else { "Off" };
-                let state = if let Some(b) = v["configured"].as_bool() {
+                let state = if let Some(level) = v["level"].as_u64().filter(|&n| n > 0) {
+                    format!("Level {level}")
+                } else if let Some(b) = v["configured"].as_bool() {
                     format!("Set {}", toggle(b))
                 } else if let Some(b) = v["requested"].as_bool() {
                     format!("Asked {}", toggle(b))
@@ -303,9 +355,63 @@ mod tests {
         assert!(menu.entries[0].note.contains("hardware ray queries"));
         let path = Path::new(".");
         menu.edit(path, 2, 1, false).unwrap();
-        assert_eq!(menu.staged, BTreeMap::from([("software-rays-only".into(), true)]));
+        assert_eq!(
+            menu.staged,
+            BTreeMap::from([("software-rays-only".into(), true)])
+        );
         menu.edit(path, 2, -1, false).unwrap();
-        assert_eq!(menu.staged, BTreeMap::from([("software-rays-only".into(), false)]));
+        assert_eq!(
+            menu.staged,
+            BTreeMap::from([("software-rays-only".into(), false)])
+        );
+    }
+
+    #[test]
+    fn renderer_launch_stages_independent_paths_with_their_published_keys() {
+        let mut menu = Launch::default();
+        let option = |name: &str| json!({"switches":[format!("--{name}"),format!("--no-{name}")], "control":"launch"});
+        let mut atlas = option("light-shadows");
+        atlas["level"] = json!(32);
+        menu.discover(&json!({
+            "options": {
+                "lighting.light_shadows":atlas,
+                "lighting.pt_reference":option("pt-reference"),
+                "ambiguous":{"control":"live"}
+            },
+            "launch_switches": {
+                "hdr":option("hdr"), "agx":option("agx"),
+                "posed-page-cull":option("posed-page-cull"),
+                "gi-contact":option("gi-contact"),
+                "vt-split-feedback":option("vt-split-feedback"),
+                "ambiguous":option("reflected-city"),
+                "invalid":{"switches":["--ray-waves","--no-ray-waves","--play"],"control":"launch"},
+                "unrelated":option("devlogs")
+            }
+        }));
+        let mut expected = BTreeMap::new();
+        let dir = Path::new(".");
+        for (key, enabled) in [
+            ("lighting.light_shadows", false),
+            ("hdr", true),
+            ("agx", false),
+            ("lighting.pt_reference", true),
+            ("posed-page-cull", false),
+            ("gi-contact", true),
+            ("vt-split-feedback", true),
+        ] {
+            let i = menu.entries.iter().position(|e| e.key == key).unwrap();
+            if key == "lighting.light_shadows" {
+                assert_eq!(menu.rows()[i + 2].value, "Level 32");
+            }
+            menu.edit(dir, i + 2, if enabled { 1 } else { -1 }, false)
+                .unwrap();
+            expected.insert(key.to_owned(), enabled);
+        }
+        assert_eq!(menu.len(), expected.len());
+        assert_eq!(menu.staged, expected);
+        menu.edit(dir, 1, 0, true).unwrap();
+        assert!(menu.staged.is_empty());
+        assert!(menu.sent.is_none());
     }
 
     #[test]
