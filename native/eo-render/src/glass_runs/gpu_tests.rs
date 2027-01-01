@@ -89,6 +89,41 @@ impl Renderer {
         assert!(matches!(*state, Shader::Built(_)));
     }
 
+    pub(crate) fn check_clustered_glass_warmup(
+        &self, ctx: &GpuContext, order: &[u32], draw: impl Fn(),
+    ) {
+        let g = self.glass_runs.as_ref().unwrap();
+        let (_tx, rx) = mpsc::channel();
+        let built = std::mem::replace(&mut *g.plain.lock().unwrap(), Shader::Building(rx));
+        // Hold the specialized pipeline pending. The first command read waits
+        // for submission, so the next draw can retire its bounded sample.
+        for _ in 0..2 {
+            draw();
+            assert_eq!(self.submitted_glass_order(ctx), order);
+        }
+        let state = &self.glass_runs_status()["clustered"];
+        assert_eq!(state["owner"], "ordered_general");
+        let sample = &state["commands"];
+        assert_eq!(sample["listed"], order.len());
+        assert_eq!(sample["placed"], order.len());
+        assert_eq!(sample["duplicate_places"], 0);
+        assert_eq!(sample["unplaced"], 0);
+        let (list, _, _) = commands(ctx, self);
+        let triangles: u32 = list.iter().map(|c| c[0] / 3 * c[1]).sum();
+        assert!(triangles > 0);
+        assert_eq!(sample["triangles"], triangles);
+        *g.plain.lock().unwrap() = built;
+        set(false);
+        draw();
+        let fallback = &self.glass_runs_status()["clustered"];
+        assert_eq!(fallback["owner"], "cull_list");
+        assert!(fallback["commands"].is_null());
+        set(true);
+        draw();
+        assert_eq!(self.submitted_glass_order(ctx), order);
+        assert_eq!(self.glass_runs_status()["clustered"]["owner"], "ordered_material");
+    }
+
     pub(crate) fn submitted_glass_order(&self, ctx: &GpuContext) -> Vec<u32> {
         assert!(number(self, "frames") > 0);
         let (list, ordered, lost) = commands(ctx, self);

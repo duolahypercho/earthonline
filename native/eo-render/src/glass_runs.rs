@@ -20,8 +20,8 @@
 //!
 //! What the CPU cannot be sure of keeps the general shader: a record written in the last frames
 //! or by a staged copy, and a kit's panes, whose material hangs on the vertex. The list is
-//! drawn as before until the plain shader is built, and wherever its pipeline is not the one
-//! the game started with.
+//! drawn as before wherever its pipeline differs from the initial one. While the plain shader
+//! builds, clustered scenes keep the sorted places and shade them with the general shader.
 //!
 //! (`--sealed-rooms`, `sealed_rooms.rs`) A plain pane of a `Model` object whose box lies wholly
 //! in a room that seals sun and sky takes a third shader.
@@ -104,6 +104,7 @@ struct Panes {
     places: BTreeMap<u32, u32>,
     /// `places` has other objects than the GPU knows.
     moved: bool,
+    coverage: bool,
     frame: u32,
     /// `places`' frames by object from `first` on: the runs look one up for every place.
     until: Vec<u32>,
@@ -170,6 +171,7 @@ impl Panes {
             plain: materials.iter().map(plain).collect(),
             places,
             moved: true,
+            coverage: false,
             frame: 1,
             until,
             shapes,
@@ -346,7 +348,7 @@ struct Params {
     places: u32,
     /// The list's first command in the draw buffer.
     list: u32,
-    pad: u32,
+    coverage: u32,
 }
 
 /// What the renderer hands over.
@@ -376,6 +378,7 @@ enum Shader {
 /// One frame's see-through city.
 pub(crate) struct Frame {
     plain: RenderPipeline,
+    general_only: bool,
     sealed: Option<RenderPipeline>,
     places: u32,
     runs: Vec<Run>,
@@ -414,6 +417,34 @@ impl Second {
     }
 }
 
+#[derive(Default)]
+struct Coverage {
+    clustered: bool,
+    // Recreate the ring when ownership changes so a fallback can never
+    // inherit a sample from a previous activation.
+    ordered: Option<(bool, crate::city_counts::Ring)>,
+}
+
+impl Coverage {
+    fn status(&self) -> serde_json::Value {
+        use serde_json::json;
+        if !self.clustered {
+            return json!({"owner":"ordinary"});
+        }
+        let Some((general_only, ring)) = &self.ordered else {
+            return json!({"owner":"cull_list"});
+        };
+        let sample = ring.latest().map(|(age, words)| json!({
+            "age":age, "listed":words[1], "placed":words[2], "triangles":words[3],
+            "unplaced":words[0], "duplicate_places":words[4],
+        }));
+        json!({
+            "owner":if *general_only { "ordered_general" } else { "ordered_material" },
+            "commands":sample,
+        })
+    }
+}
+
 pub(crate) struct GlassRuns {
     panes: Mutex<Panes>,
     general: RenderPipeline,
@@ -433,6 +464,7 @@ pub(crate) struct GlassRuns {
     commands: wgpu::Buffer,
     kernels: [wgpu::ComputePipeline; 2],
     group: wgpu::BindGroup,
+    coverage: Mutex<Coverage>,
     frames: AtomicU64,
     /// The last frame's panes in view, those of them with the plain shader, draw calls, panes
     /// proven sealed and places drawn with the sealed shader.
@@ -496,6 +528,7 @@ impl GlassRuns {
             commands,
             kernels,
             group,
+            coverage: Default::default(),
             frames: AtomicU64::new(0),
             last: Default::default(),
         })
@@ -557,31 +590,44 @@ impl GlassRuns {
     /// the list has to be drawn. `general`: the pipeline the list would be drawn with.
     /// `tubes`: (`--lamp-kinds`) the light list holds interior tubes alone.
     /// `rooms`: (`--sealed-rooms`) this frame's interior volumes; none without the switch.
-    pub(crate) fn begin(&self, queue: &wgpu::Queue, general: Option<&RenderPipeline>, planes: &[[f32; 4]], eye: [f32; 3], tubes: bool, rooms: Rooms) -> Option<Frame> {
+    pub(crate) fn begin(&self, queue: &wgpu::Queue, general: Option<&RenderPipeline>, planes: &[[f32; 4]], eye: [f32; 3], tubes: bool, rooms: Rooms, clustered: bool) -> Option<Frame> {
         if general != Some(&self.general) {
             return None;
         }
-        let mut plain = self.plain()?;
+        let (mut plain, general_only) = match self.plain() {
+            Some(p) => (p, false),
+            None if clustered => (self.general.clone(), true),
+            None => return None,
+        };
         let mut lamps = false;
-        if tubes && let Some(own) = self.lamp_plain() {
+        if !general_only && tubes && let Some(own) = self.lamp_plain() {
             (plain, lamps) = (own, true);
         }
         // (the sealed shader of the same lamp loop, or none: every pane stays with the plain one)
-        let sealed = (!rooms.volumes.is_empty()).then(|| self.sealed_plain(lamps)).flatten();
+        let sealed = (!general_only && !rooms.volumes.is_empty()).then(|| self.sealed_plain(lamps)).flatten();
         let mut panes = self.panes.lock().unwrap();
         panes.rooms = if sealed.is_some() { rooms } else { Rooms::default() };
-        let (runs, reordered) = panes.runs(planes, eye);
+        let (mut runs, reordered) = panes.runs(planes, eye);
+        if general_only {
+            for (class, _) in &mut runs {
+                *class = Class::General;
+            }
+        }
         if reordered {
             queue.write_buffer(&self.order, 0, bytemuck::cast_slice(&panes.order));
         }
         let places = panes.places.len() as u32;
-        if std::mem::take(&mut panes.moved) {
+        let moved = std::mem::take(&mut panes.moved);
+        if moved {
             queue.write_buffer(&self.table, 0, bytemuck::cast_slice(&panes.table()));
-            queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { first: panes.first as u32, places, list: self.list, pad: 0 }));
+        }
+        if moved || panes.coverage != clustered {
+            panes.coverage = clustered;
+            queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&Params { first: panes.first as u32, places, list: self.list, coverage: u32::from(clustered) }));
         }
         let proven = panes.sealed;
         drop(panes);
-        let frame = Frame { plain, sealed, places, runs };
+        let frame = Frame { plain, general_only, sealed, places, runs };
         let of = |class| frame.runs.iter().filter(|(c, _)| *c == class).map(|(_, run)| run.len() as u32).sum();
         let (own, shut): (u32, u32) = (of(Class::Plain), of(Class::Sealed));
         for (last, now) in self.last.iter().zip([frame.issued(), own, frame.runs.len() as u32, proven, shut]) {
@@ -589,6 +635,22 @@ impl GlassRuns {
         }
         self.frames.fetch_add(1, Ordering::Relaxed);
         Some(frame)
+    }
+
+    /// Command zero is reserved for the scatter's counts and never drawn.
+    /// Copy only its five words, without waiting on the GPU.
+    pub(crate) fn record_coverage(&self, enc: &mut wgpu::CommandEncoder, frame: Option<&Frame>, clustered: bool) {
+        let mut c = self.coverage.lock().unwrap();
+        c.clustered = clustered;
+        let Some(frame) = frame.filter(|_| clustered) else {
+            c.ordered = None;
+            return;
+        };
+        if c.ordered.as_ref().is_none_or(|(general, _)| *general != frame.general_only) {
+            c.ordered = Some((frame.general_only, crate::city_counts::Ring::new(&self.second.device, 5)));
+        }
+        let (_, ring) = c.ordered.as_ref().unwrap();
+        ring.record(enc, &[(&self.commands, 0, DRAW_ARGS_BYTES)]);
     }
 
     /// Moves the list's commands to their places, after the last cull that adds to it.
@@ -625,6 +687,7 @@ impl GlassRuns {
         let [drawn, plain, runs, sealed, shut] = self.last.each_ref().map(|n| n.load(Ordering::Relaxed));
         serde_json::json!({
             "frames": self.frames.load(Ordering::Relaxed),
+            "clustered": self.coverage.lock().unwrap().status(),
             "shader": shader,
             "lamp_shader": matches!(*self.lamps.lock().unwrap(), Some(Shader::Built(_))),
             "panes": self.panes.lock().unwrap().places.len(),

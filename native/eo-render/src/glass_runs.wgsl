@@ -7,7 +7,7 @@ struct Params {
     places: u32,
     // the list's first command
     list: u32,
-    pad: u32,
+    coverage: u32,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -35,6 +35,9 @@ fn clear(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn place(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x == 0u && params.coverage != 0u) {
+        atomicStore(&commands[1], counters[1]);
+    }
     // (every object in the list has a place, so it is no longer than there are places)
     if (gid.x >= counters[1]) {
         return;
@@ -56,7 +59,18 @@ fn place(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         return;
     }
-    for (var w = 0u; w < WORDS; w = w + 1u) {
-        atomicStore(&commands[(to + 1u) * WORDS + w], draws[command + w]);
+    let dest = (to + 1u) * WORDS;
+    let count = draws[command];
+    if (params.coverage != 0u && count != 0u && draws[command + 1u] != 0u) {
+        if (atomicExchange(&commands[dest], count) != 0u) {
+            atomicAdd(&commands[4], 1u);
+        }
+        atomicAdd(&commands[2], 1u);
+        atomicAdd(&commands[3], count / 3u * draws[command + 1u]);
+    } else {
+        atomicStore(&commands[dest], count);
+    }
+    for (var w = 1u; w < WORDS; w = w + 1u) {
+        atomicStore(&commands[dest + w], draws[command + w]);
     }
 }

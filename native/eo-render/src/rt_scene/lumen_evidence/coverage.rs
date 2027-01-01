@@ -375,6 +375,11 @@ mod tests {
                     assert!(dark < 0.9 * clear.min(restored), "rear absorption missing: {rgb:?}");
                     assert!((clear-restored).abs() < 0.1 * (clear-dark), "rear absorption persisted: {rgb:?}");
                 }
+                if clustered {
+                    r.check_clustered_glass_warmup(&ctx, &order, draw);
+                } else {
+                    assert_eq!(r.glass_runs_status()["clustered"]["owner"], "ordinary");
+                }
                 GlassReadback { front: map["thin_sheet_front"].clone(), rgb }
             });
             let stale = Candidate::sample(&r, 5, draw);
