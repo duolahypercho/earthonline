@@ -1098,6 +1098,14 @@ impl Session {
         if surfaces > 0 {
             eprintln!("live surfaces: {surfaces} materials written, {} pipelines built", eo_render::pipeline_threads::built() - pipelines);
         }
+        if self.lamp_series_requested() {
+            let lamp = self.scene.lights.values().next()
+                .filter(|l| self.scene.lights.len() == 1 && l.candela > 0.)
+                .map(|l| [l.position[0] as f32, l.position[1] as f32, l.position[2] as f32, l.range as f32]);
+            let feet = self.scene.objects.get("object.receiver")
+                .filter(|p| p.asset.starts_with("person/")).map(|p| p.position);
+            look.stage_lamp_receivers(queue, self.scene.version, lamp, feet);
+        }
         if std::mem::take(&mut self.scene.lights_dirty) {
             let lamps = self
                 .scene
@@ -1397,6 +1405,7 @@ impl Session {
             let samples = match result {
                 Ok(v) => json!({
                     "frame":v["frame"], "uv":v["uv"], "di_clip":v["di_clip"],
+                    "lamp_receivers":v["lamp_receivers"],
                     "layers":{"restir_diffuse":v["layers"]["restir_diffuse"]},
                 }),
                 Err(err) => json!({"state":"unavailable","reason":err.to_string()}),

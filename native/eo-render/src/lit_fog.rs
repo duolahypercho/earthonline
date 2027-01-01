@@ -258,9 +258,13 @@ impl Fog {
             inject_entries.extend([entry(20, ubuf), entry(21, tex(d3, true))]);
             integrate_entries.push(entry(20, ubuf));
         }
+        if look.lamp_receivers.is_some() {
+            inject_entries.push(entry(crate::light_samples::lamp_receivers::FOG_BINDING, sbuf(false)));
+        }
         let inject_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lit-fog-inject-bgl"), entries: &inject_entries });
         let integrate_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("lit-fog-integrate-bgl"), entries: &integrate_entries });
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lit_fog.wgsl"), source: wgpu::ShaderSource::Wgsl(shader_source().into()) });
+        let source = crate::light_samples::lamp_receivers::fog(shader_source(), look.lamp_receivers.is_some());
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("lit_fog.wgsl"), source: wgpu::ShaderSource::Wgsl(source.into()) });
         let pipe = |label: &str, bgl: &wgpu::BindGroupLayout, entry_point: &str| {
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[Some(bgl)], immediate_size: 0 });
             d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(label), layout: Some(&layout), module: &module, entry_point: Some(entry_point), compilation_options: Default::default(), cache: None })
@@ -324,6 +328,9 @@ fn inject_groups(
             res(19, wgpu::BindingResource::TextureView(&sky.clouds.shadow_view)),
             res(27, look.interior_volumes_buffer().as_entire_binding()),
         ];
+        if let Some(buffer) = &look.lamp_receivers {
+            entries.push(res(crate::light_samples::lamp_receivers::FOG_BINDING, buffer.as_entire_binding()));
+        }
         if let Some(h) = haze {
             entries.extend([res(20, h.params.as_entire_binding()), res(21, wgpu::BindingResource::TextureView(&h.view))]);
         }

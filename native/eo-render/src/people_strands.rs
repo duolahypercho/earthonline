@@ -574,6 +574,26 @@ impl PeopleStrandsGpu {
         measured_scalp: bool,
         portrait_only: bool,
     ) -> Self {
+        Self::new_with_taps(false, d, q, features, hero_bgl, look_bgl, hero_out_buf, ag_indices_buf,
+            hero_instances_buf, sample_count, debug_ids, measured_scalp, portrait_only)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_taps(
+        lamp_taps: bool,
+        d: &wgpu::Device,
+        q: &wgpu::Queue,
+        features: HeroPeopleFeatures,
+        hero_bgl: &wgpu::BindGroupLayout,
+        look_bgl: &wgpu::BindGroupLayout,
+        hero_out_buf: &wgpu::Buffer,
+        ag_indices_buf: &wgpu::Buffer,
+        hero_instances_buf: &wgpu::Buffer,
+        sample_count: u32,
+        debug_ids: bool,
+        measured_scalp: bool,
+        portrait_only: bool,
+    ) -> Self {
         // Mixed catalogs reserve all of the shared pool for the cast.
         // A cast of measured scalps submits the nearest prefix once.
         let capacity = if features.people_portrait && portrait_only {
@@ -780,7 +800,8 @@ impl PeopleStrandsGpu {
         // 3. Camera-facing tapered micro-ribbon Marschner draw pipelines (`core` + `fringe`)
         let draw_mod = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("people_hero_strands_draw.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(draw_shader_source(features, debug_ids).into()),
+            source: wgpu::ShaderSource::Wgsl(crate::light_samples::lamp_receivers::hero(
+                draw_shader_source(features, debug_ids), lamp_taps, true).into()),
         });
         let draw_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("hero-strands-draw-bgl"),
@@ -839,7 +860,8 @@ impl PeopleStrandsGpu {
             (order::Order::new(d, &live_verts_buf), pipe)
         });
         let stacks = (ordered.is_some() && stacks::switch()).then(|| {
-            let sources = (stacks_draw_source(features, stacks::LIST), stacks_order_source(stacks::LIST));
+            let sources = (crate::light_samples::lamp_receivers::hero(
+                stacks_draw_source(features, stacks::LIST), lamp_taps, true), stacks_order_source(stacks::LIST));
             stacks::Stacks::new(d, q, sources, hero_bgl, look_bgl, stacks::LIST)
         });
         let scalp_study = ordered.as_ref().and_then(|_| {

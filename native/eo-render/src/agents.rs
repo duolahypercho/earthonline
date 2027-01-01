@@ -3766,6 +3766,7 @@ impl AgentsGpu {
         let dents_on = dents.is_some(); // (`--car-damage`) every agent vertex stage follows the dents
         let glass_pairs = crate::early_tests::GlassPairs::default(); // (`--glass-early-tests`)
         let build_draws = {
+            let lamp_taps = look.lamp_receivers.is_some();
             let glass_pairs = glass_pairs.clone();
             let (d, draw_bgl, main_bgl, data_bgl, draw_layout, prev_bgl, view_bgl, cull_layout, hzb_layout) =
                 (d.clone(), draw_bgl.clone(), look.main_bind_group_layout().clone(), data_bgl.clone(), draw_layout.clone(), prev_bgl.clone(), view_bgl.clone(), cull_layout.clone(), hzb_layout.clone());
@@ -3780,7 +3781,7 @@ impl AgentsGpu {
                             src
                         }
                     };
-                    let draw_src = draw_source_for_pass();
+                    let draw_src = crate::light_samples::lamp_receivers::people(draw_source_for_pass(), lamp_taps);
                     let film_module = film_depth_source(draw_source_for_pass)
                         .map(|src| crate::pipeline_threads::module(d, Some(draw_module_label()), &src));
                     let draw_module = crate::pipeline_threads::module(&d, Some(draw_module_label()), &draw_src);
@@ -3860,6 +3861,7 @@ impl AgentsGpu {
                     // `InteriorVolume` + `people_shading` + `people_bounce` + `people_lamps` active.
                     let make_people_module = |people_features: crate::look::ShaderFeatures| {
                         let src = people_source(people_features, people_shading_wgsl(), sf.interior_volumes, people, has_rail);
+                        let src = crate::light_samples::lamp_receivers::people(src, lamp_taps);
                         (crate::pipeline_threads::module(&d, Some(draw_module_label()), &src), src)
                     };
                     // An interrupted Metal compiler can return a pipeline handle that

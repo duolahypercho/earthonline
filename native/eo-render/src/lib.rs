@@ -2406,6 +2406,7 @@ impl Renderer {
                 vertex_stride: std::mem::size_of::<Vertex>() as u64,
             },
             cluster_views.as_ref().filter(|_| model_lods.is_none()),
+            light_samples::lamp_receivers::allocate(ctx),
         );
         if let Some(m) = &model_lods {
             look_gpu.attach_model_lods(d, &object_buf, &group_buf, m.clone());

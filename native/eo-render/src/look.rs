@@ -2116,6 +2116,8 @@ pub struct LookGpu {
     pub interior_enclosure: Option<InteriorEnclosure>,
     /// (`--interior-volumes`) GPU storage buffer holding up to 32 `InteriorVolume` records (binding 25).
     interior_volumes_buf: wgpu::Buffer,
+    pub(crate) lamp_receivers: Option<wgpu::Buffer>,
+    pub(crate) lamp_receivers_unavailable: Option<&'static str>,
     /// Last explicit interior volumes uploaded via `set_interior_volumes`.
     interior_volumes: Mutex<Vec<crate::interior_volumes::InteriorVolume>>,
     /// (`--room-exposure`) the last frame's eye and forward, for `eye_jumped`.
@@ -7174,10 +7176,14 @@ impl LookGpu {
     }
 
     pub fn new(device: &wgpu::Device, init: LookInit) -> Self {
-        Self::new_with_views(device, init, None)
+        Self::new_with_views(device, init, None, Ok(None))
     }
 
-    pub(crate) fn new_with_views(device: &wgpu::Device, init: LookInit, views: Option<&wgpu::Buffer>) -> Self {
+    pub(crate) fn new_with_views(device: &wgpu::Device, init: LookInit, views: Option<&wgpu::Buffer>,
+        receivers: std::result::Result<Option<wgpu::Buffer>, &'static str>) -> Self {
+        let (lamp_receivers, lamp_receivers_unavailable) = match receivers {
+            Ok(buffer) => (buffer, None), Err(reason) => (None, Some(reason)),
+        };
         // a bare renderer (tests) starts with the sky slice's stages off;
         // the app turns them on through `set_options` (LookOptions::default()).
         let options = LookOptions { sky: crate::sky::SkyOptions::off(), ..LookOptions::default() };
@@ -7272,6 +7278,9 @@ impl LookGpu {
                 // nested Cascade 1 micro-ripple state & precomputed gradient (look_light.wgsl `lx_liquid_micro`)
                 entry(B_LIQUID_MICRO, fs, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
         ];
+        if lamp_receivers.is_some() {
+            main_entries.push(entry(crate::light_samples::lamp_receivers::DRAW_BINDING, fs, sbuf(false)));
+        }
         let (mut lighting_stand_ins, stand_in_bytes) = LightingBindings::stand_ins(device);
         if shader_features().physical_materials {
             main_entries.push(entry(B_FINISH_SHORE, fs, wgpu::BindingType::Texture {
@@ -7300,7 +7309,7 @@ impl LookGpu {
         );
         let window_optics = buffer("empty-window-optics", 16, wgpu::BufferUsages::STORAGE);
         let interior_volumes_buf = crate::interior_volumes::create_buffer(device);
-        let main_bg = [0, 1].map(|_| Self::make_main_bg(device, &main_bgl, &look_buf, &shadow_array, &cmp_sampler, &ao_dummy.0, &ao_dummy.1, &ao_sampler, &sky, &sky.dummy_hist, &lighting_stand_ins, &window_optics, &interior_volumes_buf));
+        let main_bg = [0, 1].map(|_| Self::make_main_bg(device, &main_bgl, &look_buf, &shadow_array, &cmp_sampler, &ao_dummy.0, &ao_dummy.1, &ao_sampler, &sky, &sky.dummy_hist, &lighting_stand_ins, &window_optics, &interior_volumes_buf, lamp_receivers.as_ref()));
         // the occlusion + bounce compute.
         let ao_src = ao_shader_source();
         let ao_sun = shader_features().sun_bounce;
@@ -7485,7 +7494,7 @@ impl LookGpu {
         let meter = scene_meter::SceneMeter::new(device);
         let compiled = shader_features();
         let taau_depth_buf = (compiled.taau || compiled.drs || compiled.ssaa).then(|| buffer("taau-depth-upsample-u", 16, uni));
-        let bytes = meter.bytes + shadow_bytes + draws_bytes + (SHADOW_COUNTER_WORDS * 4) as u64 + look_buf.size() + cull_buf.size() + view_buf.size() + sky.bytes + stand_in_bytes + cam_lut.bytes + window_optics.size() + interior_volumes_buf.size() + canopy.as_ref().map_or(0, |_| crate::canopy::BYTES + 16) + taau_depth_buf.as_ref().map_or(0, |b| b.size()); // sky; + the lighting stand-ins; + the camera look's table; + interior volumes; + (`--canopy-light`) the crowns' map
+        let bytes = meter.bytes + shadow_bytes + draws_bytes + (SHADOW_COUNTER_WORDS * 4) as u64 + look_buf.size() + cull_buf.size() + view_buf.size() + sky.bytes + stand_in_bytes + cam_lut.bytes + window_optics.size() + interior_volumes_buf.size() + lamp_receivers.as_ref().map_or(0, |b| b.size()) + canopy.as_ref().map_or(0, |_| crate::canopy::BYTES + 16) + taau_depth_buf.as_ref().map_or(0, |b| b.size()); // sky; + the lighting stand-ins; + the camera look's table; + interior volumes; + (`--canopy-light`) the crowns' map
         Self {
             guard_move: std::sync::atomic::AtomicU32::new(SHADOW_GUARD_MOVE_M.to_bits()),
             sky, // sky
@@ -7509,6 +7518,8 @@ impl LookGpu {
             enclosure_frame: glam::Mat4::ZERO,
             interior_enclosure: None,
             interior_volumes_buf,
+            lamp_receivers,
+            lamp_receivers_unavailable,
             interior_volumes: Mutex::new(Vec::new()),
             last_eye: Mutex::new(None),
             interior_volumes_active_mask: Mutex::new(None),
@@ -7628,6 +7639,7 @@ impl LookGpu {
         lighting: &LightingBindings,  // bindings 12-18
         optics: &wgpu::Buffer,       // the house's window optics (B_WINDOW_OPTICS)
         interior_volumes: &wgpu::Buffer, // multi-volume interior descriptors (B_INTERIOR_VOLUMES)
+        lamp_receivers: Option<&wgpu::Buffer>,
     ) -> wgpu::BindGroup {
         let [l12, l13, l14, l15, l16, l17, l18, l19] = lighting.entries();
         let mut entries = vec![
@@ -7666,6 +7678,10 @@ impl LookGpu {
                 wgpu::BindGroupEntry { binding: B_GROUND_LIGHT, resource: wgpu::BindingResource::TextureView(sky.cloud_ground_light_view()) },
                 wgpu::BindGroupEntry { binding: B_LIQUID_MICRO, resource: wgpu::BindingResource::TextureView(&lighting.liquid_micro) },
         ];
+        if let Some(buffer) = lamp_receivers {
+            entries.push(wgpu::BindGroupEntry { binding: crate::light_samples::lamp_receivers::DRAW_BINDING,
+                resource: buffer.as_entire_binding() });
+        }
         if let Some(view) = &lighting.finish_shore {
             entries.push(wgpu::BindGroupEntry { binding: B_FINISH_SHORE, resource: wgpu::BindingResource::TextureView(view) });
         }
@@ -7779,7 +7795,7 @@ impl LookGpu {
         // main_bg[p] is bound while the resolve writes history p: it reads history 1 - p.
         let bg = |p: usize| {
             let prev = self.sky.reflect_view(1 - p).unwrap_or_else(|| self.sky.dummy_hist.clone()); // (`--screen-reflect`: with its mip chain)
-            Self::make_main_bg(&self.device, &self.main_bgl, &self.look_buf, &self.shadow_array, &self.cmp_sampler, a, z, &self.ao_sampler, &self.sky, &prev, &lighting, &self.window_optics, &self.interior_volumes_buf)
+            Self::make_main_bg(&self.device, &self.main_bgl, &self.look_buf, &self.shadow_array, &self.cmp_sampler, a, z, &self.ao_sampler, &self.sky, &prev, &lighting, &self.window_optics, &self.interior_volumes_buf, self.lamp_receivers.as_ref())
         };
         *self.main_bg.lock().unwrap() = [bg(0), bg(1)];
     }

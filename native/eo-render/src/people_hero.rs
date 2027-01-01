@@ -2322,8 +2322,10 @@ impl PeopleHeroGpu {
         });
 
         // Dedicated Metal GPU 3D Strand Hair renderer (`None` when `--strand-hair` is off -> 0 bytes).
+        let lamp_taps = look.lamp_receivers.is_some();
         let strands = features.strand_hair.then(|| {
-            let s = crate::people_strands::PeopleStrandsGpu::new(
+            let s = crate::people_strands::PeopleStrandsGpu::new_with_taps(
+                lamp_taps,
                 d,
                 q,
                 features,
@@ -2458,7 +2460,8 @@ impl PeopleHeroGpu {
             let vel_bgl = velocity.as_ref().map(|v| v.bgl.clone());
             move || -> HeroPipes {
             let d = &device;
-            let sources = hero_shader_sources(features, debug_ids);
+            let mut sources = hero_shader_sources(features, debug_ids);
+            sources.skin = crate::light_samples::lamp_receivers::hero(sources.skin, lamp_taps, false);
             let morph_mod = crate::pipeline_threads::module(d, Some("people_skin_morph.wgsl"), &sources.morph);
             let morph_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("hero-morph-layout"),

@@ -33,6 +33,7 @@ pub(crate) fn moving_gold_requested() -> bool {
         && std::env::var("EO_MOVING_GOLD_TAPS").as_deref() == Ok("1")
 }
 mod gi;
+pub(crate) mod lamp_receivers;
 mod reflection;
 pub(crate) mod ao;
 const STATE: u64 = 256;
@@ -73,6 +74,7 @@ struct Frame {
     gi: Option<gi::Capture>,
     reflection: Option<reflection::Capture>,
     di: Option<motion::Capture>,
+    lamp_issue: Option<&'static str>,
     ao: Box<[Option<ao::Producer>; 2]>,
 }
 impl Frame {
@@ -81,6 +83,7 @@ impl Frame {
         self.gi = None;
         self.reflection = None;
         self.di = None;
+        self.lamp_issue = None;
         self.camera = false;
         self.serial += 1;
         self.ao[(self.serial & 1) as usize] = None;
@@ -98,6 +101,7 @@ pub struct Samples {
     moving_gold_capture: std::sync::atomic::AtomicBool,
     buffer: wgpu::Buffer,
     clip_base: Option<u64>,
+    lamp_base: Option<u64>,
     frame: Mutex<Frame>,
 }
 
@@ -268,9 +272,11 @@ impl Samples {
         let moving_gold_taps = moving_gold_requested();
         let base = sample_bytes(uv.len(), moving_gold_taps);
         let clip_base = motion::enabled().then_some(base.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64));
+        let end = clip_base.map_or(base, |offset| offset + motion::bytes(uv.len()));
+        let lamp_base = (clip_base.is_some() && lamp_receivers::requested()).then_some(end);
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("linear lighting samples"),
-            size: clip_base.map_or(base, |offset| offset + motion::bytes(uv.len())),
+            size: lamp_base.map_or(end, |offset| offset + lamp_receivers::BYTES),
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -281,6 +287,7 @@ impl Samples {
             moving_gold_capture: std::sync::atomic::AtomicBool::new(true),
             buffer,
             clip_base,
+            lamp_base,
             frame: Mutex::new(Frame::default()),
         })
     }
@@ -289,7 +296,15 @@ impl Samples {
     pub fn capture_clip_di(&self, enc: &mut wgpu::CommandEncoder, renderer: &crate::Renderer) {
         if let Some(base) = self.clip_base {
             let capture = motion::capture(renderer, enc, &self.buffer, base, &self.uv);
-            self.frame.lock().unwrap().di = Some(capture);
+            let mut frame = self.frame.lock().unwrap();
+            frame.di = Some(capture);
+            if let Some(offset) = self.lamp_base {
+                if let Some(source) = &renderer.look.lamp_receivers {
+                    enc.copy_buffer_to_buffer(source, 0, &self.buffer, offset, lamp_receivers::BYTES);
+                } else {
+                    frame.lamp_issue = renderer.look.lamp_receivers_unavailable.or(Some("no_lamp_binding"));
+                }
+            }
         }
     }
 
@@ -501,7 +516,14 @@ impl Samples {
             result["reflection_filter"] = r.read(f.serial, &f.layers, &self.uv, &bytes)?;
         }
         if let (Some(base), Some(capture)) = (self.clip_base, &f.di) {
-            result["di_clip"] = capture.read(f.serial, &self.uv, &bytes[base as usize..])?;
+            let end = self.lamp_base.map_or(bytes.len(), |at| at as usize);
+            result["di_clip"] = capture.read(f.serial, &self.uv, &bytes[base as usize..end])?;
+            if self.lamp_base.is_some() {
+                result["lamp_receivers"] = match f.lamp_issue {
+                    Some(reason) => json!({"state":"unavailable","reason":reason,"frame":f.serial}),
+                    None => lamp_receivers::decode(&bytes[end..], f.serial)?,
+                };
+            }
         }
         result["ao_producers"] = ao::report(&f, &self.uv, &bytes);
         Ok(result)
