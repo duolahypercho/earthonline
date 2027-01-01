@@ -136,6 +136,19 @@ or use Enter for an action. The center of the game stays playable.
   Inspect the resulting PNGs alongside `editor.json`, `editor-scopes.json`
   and `editor-lumen.json`. A waiting or unavailable result leaves GPU
   verification open.
+- To inspect local light shadows, add `--atlas-check` before the separator
+  in the editor check. Each `<image>.atlas.json` belongs to the same
+  revision and presented frame as the native image. Missing, disabled and
+  stale samples cannot verify a shadow. Track moving lights across frames
+  by owner kind and key. Slots can change. A submitted vehicle and depth
+  in the same tile do not identify the caster at an individual pixel.
+- For a fixed path tracer comparison, pass `--pt-frames 1024` before
+  the separator and use `--shots` with the same camera file,
+  `--scene-light-capture` and either `--pt-reference` or `--path-trace`.
+  Use separate report directories. The request must be a multiple of
+  eight from 72 through 1024. Confirm the accumulation in the saved
+  views before comparing them. The requested count alone cannot establish
+  convergence. The fixed lighting checks use their own 72-frame sequence.
 
 ## Shared task manager
 
