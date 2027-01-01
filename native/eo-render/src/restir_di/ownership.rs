@@ -126,16 +126,17 @@ var<private> loads: u32;
 fn rc_debug() -> bool {{ return false; }}
 fn read_direct(p: vec2i, level: i32) -> vec4f {{
     loads += 1u;
+    if ((test == 9u && p.x == 0) || test == 12u) {{ return vec4f(65., 8., 1., 1.); }}
     return select(vec4f(1., 2., 3., 1.), vec4f(0.), test == 5u);
 }}
 fn read_normal(p: vec2i, level: i32) -> vec4f {{
-    let glass = test == 9u && p.x == 0;
+    let glass = (test == 9u && p.x == 0) || test == 12u;
     let none = test == 3u;
     return vec4f(.5, .5, 1., select(select(.67, 1., glass), 0., none));
 }}
 fn read_depth(p: vec2i, level: i32) -> f32 {{
     if (test == 4u) {{ return 0.; }}
-    if (test == 10u) {{ return .64; }} // only the nearest-depth fallback qualifies
+    if (test == 10u || test == 12u) {{ return .64; }} // only the nearest-depth fallback qualifies
     return .5;
 }}
 fn read_response(p: vec2i, level: i32) -> vec4f {{
@@ -169,10 +170,10 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     .replace("textureLoad(rc_gb_n, ", "read_normal(")
     .replace("textureLoad(rc_depth, ", "read_depth(")
     .replace("textureLoad(rc_gb_b, ", "read_response(");
-    let rows = crate::metal_energy_tests::read_grid(kernel, 12, 1).expect("GPU readback required");
+    let rows = crate::metal_energy_tests::read_grid(kernel, 13, 1).expect("GPU readback required");
     for (i, row) in rows.iter().enumerate() {
         let keep = match i {
-            2..=5 | 11 => 0.,
+            2..=5 | 11 | 12 => 0.,
             6 => 0.25,
             7 => 0.75,
             _ => 1.,
