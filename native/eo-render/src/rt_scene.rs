@@ -4890,12 +4890,26 @@ impl RtScene {
                         owner: Owner::Rigid { kind: p.model_key.0, model: p.model_key.1 },
                     }
                 });
+                // Live skin is published after the rigid prefix on every pose
+                // build. The ray root is at the feet. Cover the body radius
+                // around the root and the upright body above it. Outlying
+                // limbs always retain the ordinary hit-lighting fallback.
+                let skinned = st.skin_active[..skin_n].iter().enumerate().map(|(i,p)| {
+                    let di = placed.len() + i;
+                    let half = Vec3::splat(p.radius);
+                    let root = Vec3::from_array(p.pos);
+                    Instance {
+                        slot: (inst.len() + di) as u32, custom: encode_dyn_custom_data(di as u32),
+                        min: root - half, max: root + half + Vec3::Y * p.radius,
+                        owner: Owner::Skinned { model: p.model, actor: p.agent },
+                    }
+                });
                 // Only the sorted static prefix may own persistent intersections.
                 // Rigid, skinned, posed and grove instances all carry RT_DYN_BIT.
                 // Leaf twins and far boxes are outside the capture's scene mask.
                 let moving = placed.len() + skin_n + fig.groups + grove_n;
                 cache.sync(&self.queue, eye, total_inst, skin_n + fig.groups + grove_n, twins.len(),
-                    inst.len(), moving, static_meshes.chain(rigid));
+                    inst.len(), moving, static_meshes.chain(rigid).chain(skinned));
             }
             st.far_city.shown = far_inst;
             st.instances = inst;

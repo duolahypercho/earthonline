@@ -96,7 +96,7 @@ impl History {
         self.persistent = 0;
         for (i, page) in records.iter_mut().enumerate() {
             let owner = &meshes[(page[3] & 0xffff) as usize];
-            if matches!(owner.owner, Owner::Rigid { .. }) {
+            if !matches!(owner.owner, Owner::Static(_)) {
                 keys.push(None);
                 continue;
             }

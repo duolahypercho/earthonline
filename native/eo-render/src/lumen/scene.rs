@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 const BINDING: u32 = 21;
-pub(crate) const COUNTER_BYTES: u64 = 80 * 4;
+pub(crate) const COUNTER_BYTES: u64 = 100 * 4;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
@@ -169,6 +169,7 @@ pub(crate) fn requested(features: crate::look::ShaderFeatures) -> bool {
 pub(crate) enum Owner {
     Static(crate::rt_scene::RtKey),
     Rigid { kind: u32, model: u32 },
+    Skinned { model: u32, actor: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -201,6 +202,7 @@ impl Instance {
         let source = match self.owner {
             Owner::Static(key) => json!({"rt_key":format!("{key:?}")}),
             Owner::Rigid { kind, model } => json!({"rigid_kind":kind,"model":model}),
+            Owner::Skinned { model, actor } => json!({"skinned_actor":actor,"model":model}),
         };
         json!({"slot":self.slot,"custom":self.custom,"source":source,
             "bounds_m":[self.min.to_array(),self.max.to_array()]})
@@ -227,6 +229,9 @@ struct Resident {
     meshes: u32,
     rigid: u32,
     rigid_candidates: u32,
+    skinned: u32,
+    skinned_candidates: u32,
+    skinned_submitted: u32,
     posed_people: u32,
     generation: u32,
     invalidations: u64,
@@ -255,9 +260,15 @@ impl Resident {
     fn register_candidates(&mut self, objects: impl Iterator<Item = Instance>) {
         self.candidates.clear();
         self.rigid_candidates = 0;
+        self.skinned_candidates = 0;
+        self.skinned_submitted = 0;
+        self.skinned = 0;
         self.posed_people = 0;
         for instance in objects {
+            let skin = u32::from(matches!(instance.owner, Owner::Skinned { .. }));
+            self.skinned_submitted += skin;
             if instance.supported() {
+                self.skinned_candidates += skin;
                 self.rigid_candidates += u32::from(matches!(instance.owner, Owner::Rigid { .. }));
                 self.candidates.push(instance);
             } else if matches!(
@@ -277,12 +288,17 @@ impl Resident {
     fn registration(&self) -> Value {
         let class = |submitted: u32, admitted: u32| json!({"submitted":submitted, "admitted":admitted, "fallback":submitted-admitted});
         let eligible = self.candidates.len() as u32;
-        let other = self.submitted - eligible - self.skin - self.leaves - self.posed_people;
+        let other = self.submitted
+            - eligible
+            - (self.skin - self.skinned_candidates)
+            - self.leaves
+            - self.posed_people;
         json!({
-            "static":class(eligible - self.rigid_candidates, self.meshes - self.rigid),
+            "static":class(eligible - self.rigid_candidates - self.skinned_candidates, self.meshes - self.rigid - self.skinned),
+            "skinned":class(self.skinned_submitted, self.skinned),
             "rigid":class(self.rigid_candidates, self.rigid),
             "posed_people":class(self.posed_people, 0),
-            "skinned_figures_and_groves":class(self.skin, 0),
+            "skinned_figures_and_groves":class(self.skin - self.skinned_submitted, 0),
             "leaf":class(self.leaves, 0),
             "other_or_invalid":class(other, 0),
         })
@@ -308,6 +324,9 @@ impl Resident {
         self.omitted = 0;
         self.rigid = 0;
         self.rigid_candidates = 0;
+        self.skinned_candidates = 0;
+        self.skinned_submitted = 0;
+        self.skinned = 0;
         self.posed_people = 0;
         self.skin = 0;
         self.leaves = 0;
@@ -320,6 +339,10 @@ impl Resident {
         self.generation = self.generation.wrapping_add(1);
         let meshes = select(eye, &mut self.candidates);
         self.meshes = meshes.len() as u32;
+        self.skinned = meshes
+            .iter()
+            .filter(|o| matches!(o.owner, Owner::Skinned { .. }))
+            .count() as u32;
         self.rigid = meshes
             .iter()
             .filter(|o| matches!(o.owner, Owner::Rigid { .. }))
@@ -374,6 +397,7 @@ fn directory(meshes: &[Instance], generation: u32) -> Vec<u32> {
         let (kind, model) = match m.owner {
             Owner::Static(_) => (0, 0),
             Owner::Rigid { kind, model } => (kind, model),
+            Owner::Skinned { model, .. } => (crate::rt_scene::RT_DYN_KIND_PERSON, model),
         };
         data[at + 8..at + 12].copy_from_slice(&[m.slot + 1, m.custom, kind, model]);
     }
@@ -762,8 +786,14 @@ impl SurfaceCache {
         let counts = bytes.filter(|b| b.len() == COUNTER_BYTES as usize).map(|data| {
             let words: [u32; 32] = bytemuck::pod_read_unaligned(&data[..128]);
             let visibility: [u32; 4] = bytemuck::pod_read_unaligned(&data[288..304]);
-            let raster: [u32; 4] = bytemuck::pod_read_unaligned(&data[304..]);
+            let raster: [u32; 4] = bytemuck::pod_read_unaligned(&data[304..320]);
+            let mut coverage = json!({});
+            for (name, row) in ["static","rigid","skinned","leaf","posed_person","other"].into_iter().zip(data[320..392].chunks_exact(12)) {
+                let [valid, lookups, matched]: [u32; 3] = bytemuck::pod_read_unaligned(row);
+                coverage[name] = json!({"captured_texels":valid,"lookups":lookups,"matched":matched,"fallback":lookups.checked_sub(matched)});
+            }
             json!({
+                "coverage_by_class":coverage,
                 "multiview":{"covered_texels":raster[0],"raster_hits":raster[1],"confirmed_hits":raster[2],"ray_fallbacks":raster[3]},
                 "visibility":{"reused_texels":visibility[0],"retraced_texels":visibility[1],
                     "moving_queries":visibility[2],"moving_overlaps":visibility[3]},
@@ -795,6 +825,7 @@ impl SurfaceCache {
                 .map(|x| match x.owner {
                     Owner::Static(key) => json!([x.slot, format!("{key:?}")]),
                     Owner::Rigid { kind, model } => json!([x.slot, kind, model]),
+                    Owner::Skinned { model, actor } => json!([x.slot, "skinned", model, actor]),
                 })
                 .collect();
             value["selected"] = json!(admitted);
@@ -852,8 +883,9 @@ impl SurfaceCache {
             "registrations":self.budget.describe()},"side_texels":RES,"bytes":self.bytes(),"observed":s.observed,
         "registration_by_class":s.registration(),
         "population":{"submitted":s.submitted,"capacity":MESHES,"over_capacity":candidates-s.meshes,
-            "unavailable":s.submitted-candidates,"leaf_instances":s.leaves,"skinned_instances":s.skin,
-            "invalid_bounds_or_unsupported":s.submitted-candidates-s.leaves-s.skin},
+            "unavailable":s.submitted-candidates,"leaf_instances":s.leaves,"skinned_instances":s.skinned_submitted,
+            "skinned_admitted":s.skinned,"posed_figures_and_groves":s.skin-s.skinned_submitted,
+            "invalid_bounds_or_unsupported":s.submitted-candidates-s.leaves-(s.skin-s.skinned_candidates)},
         "lifecycle":{"identity":"RtKey or native rigid kind/model, TLAS slot and custom data per generation",
             "reuse_across_builds":s.visibility.retained_after_sync > 0,"invalidations":s.invalidations,"awaiting_sync":s.pending,
             "visibility":{"supported":self.pipelines.visibility,"reused_after_sync":s.visibility.retained_after_sync,
@@ -865,7 +897,7 @@ impl SurfaceCache {
                 "bytes":if self.pipelines.visibility {residency::BYTES} else {0}},
             "planetary_changeset":false,"tile_seams":false,
             "rebase_transform":false,"nanite_page_events":false},
-        "scope":"Submitted opaque static and rigid TLAS instances. Page reuse retains static intersections only. Moving overlaps retrace in full. Material and lighting update every GI frame. Skeletal, leaf, unsupported and unrepresented hits use the original shading path."})
+        "scope":"Submitted opaque static, rigid and live skinned TLAS instances. Page reuse retains static intersections only. Moving overlaps retrace in full. Material and lighting update every GI frame. Skin recaptures each pose. Pose proxies, unregistered blades and canopy hits use hit lighting. Shadow-only leaf twins have no GI lookups."})
     }
 }
 
@@ -940,6 +972,10 @@ pub(crate) fn shader(earth: String, pass: &str) -> String {
     } else {
         cards
     };
+    s.push_str(&format!(
+        "const LC_SKIN_FIRST: u32 = {}u; const LC_RADIOSITY_TRACE = {trace};\n",
+        crate::rt_match::SKIN_GEO_FIRST
+    ));
     s.push_str(&cards);
     s
 }

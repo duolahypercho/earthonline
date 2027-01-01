@@ -45,7 +45,7 @@ pub(crate) enum Stage {
     Gather,
 }
 
-// The atlas owns all 72 counters. Only the native updater and the GI trace
+// The first 72 atlas counters cover lighting and directional transport. Only the native updater and the GI trace
 // with the atlas bound can report directional transport. Accumulate Q16
 // totals as two atomic words so even a bright HD shot cannot wrap at 65536.
 pub(crate) fn instrument(source: &mut String, stage: Stage) {
@@ -147,6 +147,22 @@ fn validate_counts(words: &[u32; 72], pages: u32) -> Result<()> {
     Ok(())
 }
 
+fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result<()> {
+    ensure!(extra.len() == COUNTER_BYTES as usize - 288, "Incomplete card receiver counters");
+    let at = |i: usize| u64::from(u32::from_le_bytes(extra[4*i..4*i+4].try_into().unwrap()));
+    ensure!(at(0) + at(1) + at(5) == u64::from(pages)*16*16 && at(3) <= at(2),
+        "Unbalanced page visibility");
+    ensure!(at(4) == at(5)+at(6)+at(7), "Unbalanced multiview coverage");
+    let mut totals = [0u64; 3];
+    for class in 0..6 {
+        let start = 8 + 3*class;
+        ensure!(at(start + 2) <= at(start + 1), "More matches than lookups for class {class}");
+        for (i, sum) in totals.iter_mut().enumerate() { *sum += at(start+i); }
+    }
+    ensure!(totals == [words[0],words[4],words[8]].map(u64::from), "Card receiver classes do not balance");
+    Ok(())
+}
+
 fn status(before: Option<Stamp>, after: Option<Stamp>) -> &'static str {
     match (before, after) {
         (Some(a), Some(b)) if a.gi == b.gi => "gi_not_traced",
@@ -213,6 +229,7 @@ impl<'a> Candidate<'a> {
             u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
         });
         validate_counts(&words, cache.page_count())?;
+        validate_card_coverage(&words, &bytes[288..], cache.page_count())?;
         validate_updates(self.before.unwrap(), self.after.unwrap(), &words)?;
         // The radiance updater reads cards first. The radiosity trace has its
         // own counters, so only the remaining matches belong to the GI gather.
@@ -283,6 +300,32 @@ mod tests {
         counts[61] = 0;
         counts[34] = 1;
         assert!(validate_counts(&counts, 1).is_err());
+    }
+
+    #[test]
+    fn lumen_evidence_rejects_cross_class_and_stale_visibility_counts() {
+        let mut words = [0u32;72];
+        words[0] = 7;
+        words[4] = 4;
+        words[8] = 3;
+        let mut extra = [0u32;28];
+        extra[0] = 90;
+        extra[1] = 160;
+        extra[4..8].copy_from_slice(&[9,6,1,2]);
+        extra[14..17].copy_from_slice(&[7,3,3]);
+        extra[18] = 1;
+        let valid = |e: &[u32]| validate_card_coverage(&words, bytemuck::cast_slice(e), 1).is_ok();
+        assert!(valid(&extra));
+        extra[16] = 1;
+        extra[19] = 2;
+        assert!(!valid(&extra));
+        extra[16] = 3;
+        extra[19] = 0;
+        extra[1] -= 1;
+        assert!(!valid(&extra));
+        extra[1] += 1;
+        extra[7] += 1;
+        assert!(!valid(&extra));
     }
 
     #[test]

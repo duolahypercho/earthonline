@@ -22,7 +22,7 @@ struct LcTexel {
     face: vec4u, // oct normal, material ID, primitive and material flags
 };
 struct LcAtlas {
-    counts: array<atomic<u32>, 80>,
+    counts: array<atomic<u32>, 100>,
     settings: vec4u, // mesh count, observing, visibility reuse mode, reach
     mesh_for_instance: array<u32, 8192>,
     meshes: array<LcMesh, 50>,
@@ -62,8 +62,39 @@ fn lc_finish(hit: RtHit) -> vec2f {
 // sf:end
 }
 fn lc_selectable(hit: RtHit) -> bool {
-    return hit.hit && hit.card.x > 0u && hit.card.x <= 8192u && lc_finish(hit).y == 0.
-        && (hit.flags & (RT_F_GLASS | RT_HF_WATER | RT_HF_FOLIAGE | RT_HF_BACKFACE | RT_HF_CAR_PAINT | RT_HF_PERSON)) == 0u;
+    if (!hit.hit || hit.card.x == 0u || hit.card.x > 8192u) { return false; }
+    if ((hit.flags & RT_HF_PERSON) != 0u) {
+        let slot = lc.mesh_for_instance[hit.card.x - 1u];
+        if (slot == 0u || slot > lc.settings.x) { return false; }
+        let owner = lc.meshes[slot - 1u].owner;
+        if (owner.z != RT_DYN_KIND_PERSON || any(owner.xy != hit.card.xy)) { return false; }
+    }
+    return lc_finish(hit).y == 0.
+        && (hit.flags & (RT_F_GLASS | RT_HF_WATER | RT_HF_FOLIAGE | RT_HF_BACKFACE | RT_HF_CAR_PAINT)) == 0u;
+}
+// Separate shadow-only leaf twins (never in these rays) from actual
+// canopy hits and geometric blade hits, including current grove poses.
+fn lc_receiver(h: RtHit) -> u32 {
+    if (!h.hit || h.card.x == 0u) { return 5u; }
+    if ((h.card.y & RT_DYN_BIT) == 0u) { return 0u; }
+    if ((h.flags & RT_HF_FOLIAGE) != 0u) { return 3u; }
+    let ib = (h.card.y & 0x7fffffu) * RT_DYN_INST_WORDS;
+    let base = rt_dyn[ib + 4u];
+    let kind = rt_dyn[ib + 5u];
+    if (kind == RT_DYN_KIND_PERSON) { return select(4u,2u,base >= LC_SKIN_FIRST); }
+    let gb = RT_DYN_GEO_BASE_W + (base + h.card.z) * RT_DYN_GEO_WORDS;
+    if (rt_is_fig_blade(kind, rt_dyn[gb+2u])) { return 3u; }
+    if (kind == RT_DYN_KIND_PROP) {
+        let at = RT_DYN_IDX_BASE_W + rt_dyn[gb+1u] + h.card.w*3u;
+        let v = rt_dyn[gb] + rt_dyn[at];
+        if ((rt_dyn[RT_DYN_VERT_BASE_W + v*5u + 4u] >> 24u) == RT_DYN_VTAG_BLADE) { return 3u; }
+    }
+    return 1u;
+}
+fn lc_coverage(h: RtHit, column: u32) {
+    if (lc.settings.y != 0u && !LC_RADIOSITY_TRACE) {
+        atomicAdd(&lc.counts[80u + 3u*lc_receiver(h) + column],1u);
+    }
 }
 // Faces share coordinates with their orthographic capture. +X projects
 // onto YZ, +Y onto ZX, +Z onto XY. Each opposite face reverses depth.
@@ -74,6 +105,7 @@ fn lc_axis(p: vec3f, i: u32) -> vec3f {
 }
 fn lc_surface(h: RtHit, pos: vec3f, sky: f32, reach: f32) -> vec4f {
     lc_observe(4u);
+    lc_coverage(h, 1u);
     if (!lc_selectable(h) || reach != bitcast<f32>(lc.settings.w)) {
         lc_observe(5u);
         return vec4f(0.);
@@ -141,7 +173,8 @@ fn lc_surface(h: RtHit, pos: vec3f, sky: f32, reach: f32) -> vec4f {
     if (sum.w > 0.) {
         // lr:accepted
         lc_observe(8u);
-        if (m.owner.z != 0u) { lc_observe(9u); }
+        lc_coverage(h, 2u);
+        if (m.owner.z != 0u && m.owner.z != RT_DYN_KIND_PERSON) { lc_observe(9u); }
         return vec4f(sum.xyz / sum.w, sum.w);
     }
     lc_observe(10u);

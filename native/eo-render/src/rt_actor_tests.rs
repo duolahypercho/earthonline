@@ -307,3 +307,208 @@ fn exercise(ctx: &GpuContext, lib: &Library, opts: LookOptions) {
         initial.len()
     );
 }
+
+#[test]
+fn lumen_surface_cache_gpu_receivers_follow_live_skin_rigid_and_leaf_hits() {
+    let Some(ctx) = crate::rt_scene::test_context() else {
+        return;
+    };
+    let opts = LookOptions {
+        lighting: crate::look::LightingOptions {
+            rt_gi: true,
+            ..crate::look::LightingOptions::OFF
+        },
+        surface_lighting: Some(true),
+        rt_shadows: true,
+        ao: false,
+        ..Default::default()
+    };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        with_hero_features(HeroPeopleFeatures::NONE, || {
+            rt_match::with_enabled(true, || {
+                crate::rt_scene::with_test_ray_queries(|| {
+                    rt_match::player::with_player("--no-rt-player-lod", || {
+                        crate::rt_gi::with_lumen_surface_cache(true, || {
+                            crate::rt_gi::with_lumen_radiosity(false, || {
+                                observe_card_receivers(&ctx, opts)
+                            });
+                        })
+                    })
+                })
+            })
+        })
+    });
+}
+
+fn observe_card_receivers(ctx: &GpuContext, opts: LookOptions) {
+    use crate::rt_gi::lumen::scene as cards;
+    use crate::rt_scene::{
+        RT_DYN_PART_FOLIAGE, RT_DYN_PART_OPAQUE, RtDynLibrary, RtDynModel, RtPropInstance,
+    };
+    let lib = player::people_receiver_library();
+    let d = &ctx.device;
+    let q = &ctx.queue;
+    let ground = GpuObject::new(
+        ObjectKind::Terrain,
+        [-12., -0.01, -12.],
+        [12., 0., 12.],
+        0,
+        6,
+        0,
+    );
+    let verts = [
+        [-12., 0., -12.],
+        [-12., 0., 12.],
+        [12., 0., 12.],
+        [12., 0., -12.],
+    ]
+    .map(|pos| Vertex {
+        pos,
+        normal: 0x00007f00,
+        color: 0xff808080,
+    });
+    let mut r = Renderer::from_parts(
+        ctx,
+        &verts,
+        &[0, 1, 2, 2, 3, 0],
+        &[ground],
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        1,
+    )
+    .unwrap();
+    r.attach_agents(ctx, &lib).unwrap();
+    r.look.set_options(
+        d,
+        LookOptions {
+            sky: r.look.options.sky,
+            ..opts
+        },
+    );
+    r.look.set_time_of_day(10.);
+    let gpu = r.agents.get().unwrap();
+    let scene = r.rt_scene().unwrap();
+    let cam = Camera::new(Vec3::new(0., 1., 2.), 0., 0., 1.);
+    let models = [RT_DYN_PART_OPAQUE, RT_DYN_PART_FOLIAGE].map(|part| RtDynModel {
+        model_id: part,
+        vertices: [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]]
+            .map(|pos| Vertex {
+                pos,
+                normal: 0x007f0000,
+                color: 0x00aaaaaa,
+            })
+            .to_vec(),
+        parts: vec![(vec![0, 1, 2], part)],
+        radius: 1.5,
+    });
+    scene.set_prop_library(RtDynLibrary {
+        models: models.into(),
+    });
+    scene.sync_props(
+        cam.eye,
+        &[(3., RT_DYN_PART_OPAQUE), (-3., RT_DYN_PART_FOLIAGE)].map(|(x, model)| RtPropInstance {
+            pos: [x, 1., 0.],
+            yaw: 0.,
+            scale: [1.; 3],
+            model,
+            variant: 0,
+            color: [1.; 3],
+        }),
+    );
+    let probe = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Lumen receiver classes"),
+        source: wgpu::ShaderSource::Wgsl(
+            (cards::capture_source()
+                + r#"
+@compute @workgroup_size(1)
+fn resolve_receivers() {
+    // Four authored surfaces and an empty location. Only one of the two
+    // possible player locations can be occupied in any frame.
+    for(var i=0u;i<5u;i++) {
+        var o = vec3f(array<f32,5>(0.,1.25,3.,-3.,6.)[i],.75,1.);
+        var d = vec3f(0.,0.,-1.);
+        if (i==4u) { d = vec3f(0.,-1.,0.); }
+        let h = rt_hit(o,d,0.,2.);
+        if (h.hit) {
+            let resolved = lc_surface(h,o+d*h.t,1.,bitcast<f32>(lc.settings.w));
+        }
+    }
+}
+"#)
+            .into(),
+        ),
+    });
+    let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(scene.bind_group_layout())],
+        immediate_size: 0,
+    });
+    let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        module: &probe,
+        entry_point: Some("resolve_receivers"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let counts = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: cards::COUNTER_BYTES,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    for pose in [Some(0.), Some(1.25), None] {
+        if let Some(x) = pose {
+            let person = GpuAgent {
+                model: 1,
+                flags: eo_agents::AGENT_PLAYER,
+                scale: 1.,
+                rot: [0., 0., 0., 1.],
+                pos: [x, 0., 0.],
+                color: u32::MAX,
+                ..Default::default()
+            };
+            assert_eq!(gpu.upload(q, &[person]), 1);
+            assert_eq!(gpu.upload_hero_player(q, &lib.bones[3..]), 96);
+        } else {
+            gpu.retire_simulation(q);
+        }
+        gpu.update(q, &cam, &r.look, 0.);
+        let mut enc = d.create_command_encoder(&Default::default());
+        scene.skin_people(&mut enc, gpu, cam.eye, None);
+        scene.update(&mut enc, cam.eye);
+        scene.observe_lumen_surface_cache(&mut enc);
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, scene.bind_group(), &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        assert!(scene.lumen_surface_cache_counters(&mut enc, &counts, 0));
+        q.submit([enc.finish()]);
+        let report = scene.lumen_surface_cache_report(Some(&read_mapped(ctx, &counts).unwrap()));
+        let registration = &report["registration_by_class"];
+        let classes = &report["counters"]["coverage_by_class"];
+        eprintln!("Lumen pose={pose:?} registration={registration} coverage={classes}");
+        let live = u32::from(pose.is_some());
+        assert_eq!(registration["skinned"]["admitted"], live);
+        assert_eq!(registration["rigid"]["admitted"], 2);
+        for (class, lookups, matched) in [
+            ("static", 1, 1),
+            ("rigid", 1, 1),
+            ("skinned", live, live),
+            ("leaf", 1, 0),
+        ] {
+            assert_eq!(classes[class]["lookups"], lookups, "{class} {pose:?}");
+            assert_eq!(classes[class]["matched"], matched, "{class} {pose:?}");
+            assert_eq!(
+                classes[class]["fallback"],
+                lookups - matched,
+                "{class} {pose:?}"
+            );
+            assert_eq!(
+                classes[class]["captured_texels"].as_u64().unwrap() > 0,
+                matched != 0
+            );
+        }
+    }
+}

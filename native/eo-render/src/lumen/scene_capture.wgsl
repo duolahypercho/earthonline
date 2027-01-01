@@ -132,6 +132,7 @@ fn lc_capture(@builtin(global_invocation_id) id: vec3u) {
                 pack2x16float(h.emissive.xy), pack2x16float(vec2f(h.emissive.z,lc_finish(h).y)));
             value.face = vec4u(lc_encode_normal(h.n),h.card_material,h.card.w,h.flags);
             lc_observe(0u);
+            lc_coverage(h, 0u);
             if (any(h.emissive > vec3f(0.))) { lc_observe(3u); }
         }
     }
