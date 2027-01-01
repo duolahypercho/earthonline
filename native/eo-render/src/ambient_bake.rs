@@ -56,8 +56,9 @@ use std::sync::Arc;
 /// open ground to `Spec::ground`. In version 3, narrow walls between raster
 /// samples can block both the open sky and bounced light. Version 4 also
 /// catches slanted outlines with no lattice point inside them. Version 5
-/// uses the active terrain cuts for heightfield lighting.
-pub const BAKE_VERSION: u32 = 5;
+/// uses the active terrain cuts for heightfield lighting. Version 6 traces
+/// long unsampled spans and clips the nearest ground to thin walls.
+pub const BAKE_VERSION: u32 = 6;
 /// The bake's own source: its digest is part of the cache key, so a change
 /// to the bake code bakes into a new folder.
 pub const BAKE_SOURCE: &str = include_str!("ambient_bake.rs");
@@ -599,6 +600,10 @@ struct Raster {
     building: Vec<bool>,
     /// Scene indices for wall outlines missed by the global sampling lattice.
     thin: Vec<u32>,
+    /// For a long outline with only partial raster coverage, the intervals
+    /// of empty global rows that can contain an entire receiver's reach.
+    /// (prism, first row, past last row).
+    wall_gaps: Vec<(u32, i64, i64)>,
     /// (bottom, top) of up to two slabs a cell, lowest first; NaN for none. Empty when no deck reaches the raster.
     slabs: Vec<[f32; 4]>,
     /// Nothing but flat ground (no roof, no deck, under half a metre of relief).
@@ -643,6 +648,8 @@ impl Raster {
         let mut ids = Scene::query(&scene.prism_cells, &scene.prism_box, b);
         let mut xs: Vec<f64> = vec![];
         let has_prisms = !ids.is_empty();
+        let mut wall_gaps = Vec::new();
+        let min_span = (2. * REACH_M / r).floor() as i64;
         ids.retain(|&id| {
             let p = &scene.prisms[id as usize];
             let pb = scene.prism_box[id as usize];
@@ -656,9 +663,12 @@ impl Raster {
                 return true;
             }
             // Never scan an unbounded outline beyond the current tile.
-            // Very long outlines retain the axis-aligned test above.
-            let mut sampled = pb[3] - pb[1] > 2. * REACH_M;
-            if sampled {
+            // A long outline may miss every lattice point. If only part of
+            // it lands, remember the empty runs over this tile's full halo.
+            let clipped = pb[3] - pb[1] > 2. * REACH_M;
+            let mut sampled = false;
+            let mut gap = g0[1];
+            if clipped {
                 first = first.max(g0[1]);
                 last = last.min(g1[1]);
             }
@@ -676,7 +686,11 @@ impl Raster {
                 }
                 xs.sort_by(|a, b| a.total_cmp(b));
                 for pair in xs.chunks_exact(2) {
-                    if !sampled && (pair[0] / r).ceil() <= (pair[1] / r).floor() {
+                    if (!sampled || clipped) && (pair[0] / r).ceil() <= (pair[1] / r).floor() {
+                        if clipped {
+                            if row - gap > min_span { wall_gaps.push((id, gap, row)); }
+                            gap = row + 1;
+                        }
                         sampled = true;
                     }
                     if !local { continue; }
@@ -690,6 +704,9 @@ impl Raster {
                         building[c] = true;
                     }
                 }
+            }
+            if clipped && sampled && g1[1] + 1 - gap > min_span {
+                wall_gaps.push((id, gap, g1[1] + 1));
             }
             !sampled
         });
@@ -721,7 +738,21 @@ impl Raster {
         }
         let trivial = !has_prisms && slabs.is_empty() && hi - lo < 0.5;
         ids.shrink_to_fit();
-        Self { g0, r, w, h, height, building, thin: ids, slabs, trivial }
+        Self { g0, r, w, h, height, building, thin: ids, wall_gaps, slabs, trivial }
+    }
+
+    /// The entire march for this receiver must fall between sampled rows.
+    /// The bake includes a reach-wide halo, so adjacent tiles see the same
+    /// interval even when only one of them contains a distant raster hit.
+    fn unsampled_walls(&self, z: f64, ids: &mut Vec<u32>) {
+        ids.clear();
+        ids.extend_from_slice(&self.thin);
+        if self.wall_gaps.is_empty() { return; }
+        let first = lattice(z - REACH_M, self.r);
+        let last = lattice(z + REACH_M, self.r);
+        for &(id, start, end) in &self.wall_gaps {
+            if start <= first && last < end { ids.push(id); }
+        }
     }
 
     #[inline]
@@ -903,10 +934,10 @@ struct Down {
 }
 
 impl Down {
-    /// Start from the cell's own column (`own`: what it shows, its floor half a raster cell out).
-    fn start(own: Below, y: f64, half_r: f64, acc: &mut [f64; 5], sec: &Sector) -> Self {
+    /// Start from the cell's own column, no further than its first wall.
+    fn start(own: Below, y: f64, extent: f64, acc: &mut [f64; 5], sec: &Sector) -> Self {
         match own {
-            Below::Open(f) | Below::Covered(f) => Self { seen: ((f - y) / half_r).min(0.0), run: f64::NEG_INFINITY, open: matches!(own, Below::Open(_)), done: false },
+            Below::Open(f) | Below::Covered(f) => Self { seen: ((f - y) / extent).min(0.0), run: f64::NEG_INFINITY, open: matches!(own, Below::Open(_)), done: false },
             Below::Hill => {
                 open_band(acc, f64::NEG_INFINITY, 0.0, sec);
                 Self { seen: 0.0, run: 0.0, open: false, done: true }
@@ -1170,6 +1201,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
     let sun = ground.then(|| SunShare::build(&raster, [rx0 - SUN_DISC_MAX_M, rz0 - SUN_DISC_MAX_M, rx0 + span + SUN_DISC_MAX_M, rz0 + span + SUN_DISC_MAX_M]));
     let dist = steps(spec.raster);
     let mut thin = Vec::new();
+    let mut wall_ids = Vec::new();
     let mut wall = [f64::INFINITY; MAX_LAYERS];
     let inv: Vec<f64> = dist.iter().map(|d| 1.0 / d).collect();
     let rots: Vec<Vec<Sector>> = (0..4).map(|k| sectors(spec.azimuths, k as f64 * 0.25)).collect();
@@ -1193,6 +1225,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
     let mut spans: Vec<Vec<(f64, f64)>> = vec![vec![]; MAX_LAYERS];
     for j in 0..na {
         let z = rz0 + (j as f64 + 0.5) * cell;
+        raster.unsampled_walls(z, &mut wall_ids);
         for i in 0..na {
             let x = rx0 + (i as f64 + 0.5) * cell;
             let g = scene.ground_ref.at(x, z);
@@ -1223,7 +1256,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
             if !any {
                 continue;
             }
-            thin_candidates(scene, &raster.thin, [x, z], dist.len(), &mut thin);
+            thin_candidates(scene, &wall_ids, [x, z], dist.len(), &mut thin);
             // the sectors' turn: a fixed pattern of the cell's global index.
             let gi = (x / cell).floor() as i64;
             let gj = (z / cell).floor() as i64;
@@ -1269,9 +1302,12 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
                 // the lowest layer whose lower hemisphere is still being marched (lay: none).
                 let mut live = lay;
                 if ground {
-                    // the lower hemisphere starts on the cell's own column, half a raster cell out.
+                    // The first open-ground interval ends at the near wall
+                    // if it cuts the receiver's own half-cell. Once committed,
+                    // that interval cannot be undone by a later wall step.
                     for k in 0..lay {
-                        down[k] = if active[k] { Down::start(below(hc, bld, &slab, has_slabs, y[k]), y[k], half_r, &mut gacc[k], sec) } else { Down { seen: 0.0, run: 0.0, open: false, done: true } };
+                        let extent = if next_wall < half_r { half_r.min(wall[k]) } else { half_r };
+                        down[k] = if active[k] { Down::start(below(hc, bld, &slab, has_slabs, y[k]), y[k], extent, &mut gacc[k], sec) } else { Down { seen: 0.0, run: 0.0, open: false, done: true } };
                         if !down[k].done {
                             live = live.min(k);
                         }
@@ -1778,6 +1814,67 @@ mod tests {
         }
     }
 
+    fn long_diagonal() -> Prism {
+        Prism { ring: vec![[-498.75,-500.], [501.25,500.], [501.30,500.], [-498.70,-500.]], top: 32. }
+    }
+
+    #[test]
+    fn lumen_software_wall_long_diagonal_keeps_local_coverage_across_tiles() {
+        let diagonal = long_diagonal();
+        let mut widened = diagonal.clone();
+        // Only a distant end covers a raster sample. It must not prevent
+        // tracing the local gap or receive a second trace where it lands.
+        widened.ring.splice(2..3, [[505.,500.], [305.,300.], [301.3,300.]]);
+        let city = scene(vec![diagonal, widened], vec![]);
+        let mut walls = Vec::new();
+        for r in [Spec::volume(2.).raster, Spec::volume(4.).raster, Spec::plane().raster] {
+            let left = Raster::build(&city, r, [-200., -200., 208., 208.]);
+            let right = Raster::build(&city, r, [-200., -200., 480., 480.]);
+            assert!(!left.building.iter().any(|b| *b));
+            assert!(right.building.iter().any(|b| *b));
+            for raster in [&left, &right] {
+                raster.unsampled_walls(14., &mut walls);
+                assert_eq!(walls, [0, 1]);
+            }
+            right.unsampled_walls(200., &mut walls);
+            assert_eq!(walls, [0]);
+        }
+        let spec = Spec { cells: 8, heights: vec![1.], ..Spec::volume(4.).with_ground(true) };
+        let baked = bake(&scene(vec![long_diagonal()], vec![]), &spec, 0., 0.);
+        let d = 0.5f64.sqrt();
+        for (x, sign) in [(1, 1.), (6, -1.)] {
+            let n = [sign*d, 0., -sign*d];
+            let back = n.map(|v| -v);
+            let sky = baked.at(x,3,0);
+            let ground = baked.ground_at(x,3,0);
+            assert!(visibility(sky,n) + 0.2 < visibility(sky,back), "{sky:?}");
+            assert!(ground_share(ground,n) < ground_share(ground,back), "{ground:?}");
+        }
+    }
+
+    fn close_walls() -> Vec<Prism> {
+        // Four separate 5 cm walls around a receiver at (6, 14). No
+        // raster sample lands in any of them.
+        [rect(5.85,13.90,5.90,14.10), rect(6.10,13.90,6.15,14.10),
+         rect(5.85,13.85,6.15,13.90), rect(5.85,14.10,6.15,14.15)]
+            .into_iter().map(|ring| Prism { ring, top: 32. }).collect()
+    }
+
+    #[test]
+    fn lumen_software_wall_first_crossing_clips_the_receivers_own_floor() {
+        let spec = Spec { cells: 8, heights: vec![1.], ..Spec::volume(4.).with_ground(true) };
+        let block = bake(&scene(close_walls(), vec![]), &spec, 0., 0.);
+        let down = [0., -1., 0.];
+        // At 1 m above the floor every ray stops within sqrt(2)*0.1 m.
+        // A disc of that radius contributes at most r²/(h²+r²). Even
+        // granting every neighbour full light, the centre owns 1/4 of
+        // the 3x3 tent. Marching to the old 1 m half-cell violates this.
+        let bound = 0.75 + 0.25 * 0.02 / 1.02;
+        let floor = ground_share(block.ground_at(1,3,0), down);
+        assert!(floor <= bound + 1e-5, "open floor {floor} exceeds {bound}");
+        assert!(ground_share(block.ground_at(6,3,0), down) > 0.99);
+    }
+
     #[test]
     fn lumen_software_wall_blocks_sky_and_bounce_until_scene_replacement() {
         let spec = Spec { cells: 8, heights: vec![1., 40.], ..Spec::volume(4.).with_ground(true) };
@@ -1938,16 +2035,27 @@ mod tests {
     #[test]
     #[ignore = "requires a real GPU device without ray queries enabled"]
     fn lumen_software_wall_gpu_reads_real_bake_on_a_non_query_device() {
-        read_baked_lighting(false);
+        read_baked_lighting(BakeCase::Wall);
     }
 
     #[test]
     #[ignore = "requires a real GPU device without ray queries enabled"]
     fn lumen_heightfield_gpu_samples_cliff_and_portal_in_runtime_snorm_volume() {
-        read_baked_lighting(true);
+        read_baked_lighting(BakeCase::Terrain);
     }
 
-    fn read_baked_lighting(heightfield: bool) {
+    #[test]
+    #[ignore = "requires a real GPU device without ray queries enabled"]
+    fn lumen_software_wall_gpu_samples_long_and_close_walls_in_runtime_snorm() {
+        read_baked_lighting(BakeCase::Long);
+        read_baked_lighting(BakeCase::Close);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum BakeCase { Wall, Terrain, Long, Close }
+
+    fn read_baked_lighting(case: BakeCase) {
+        let snorm = case != BakeCase::Wall;
         use wgpu::BufferUsages as B;
         let opts = crate::GpuOptions::default();
         let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
@@ -1968,7 +2076,7 @@ mod tests {
         };
         let volume = d.create_texture(&wgpu::TextureDescriptor {
             label: None, size: dimensions, mip_level_count: 1, sample_count: 1,
-            dimension: wgpu::TextureDimension::D3, format: if heightfield {
+            dimension: wgpu::TextureDimension::D3, format: if snorm {
                 wgpu::TextureFormat::Rgba8Snorm
             } else { wgpu::TextureFormat::Rgba16Float },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
@@ -1994,6 +2102,11 @@ mod tests {
             src.push_str(&start[..start.find("\n}").unwrap()+2]);
             src.push('\n');
         }
+        src += match case {
+            BakeCase::Long => "const WALL_N = vec3f(0.70710678, 0., -0.70710678);\n",
+            BakeCase::Close => "const WALL_N = vec3f(0., -1., 0.);\n",
+            _ => "const WALL_N = vec3f(1., 0., 0.);\n",
+        };
         src += r#"
 const AMB_VOLUME_TEXELS = 8u;
 struct Params { lx: array<vec4f,12> }
@@ -2005,7 +2118,7 @@ var<private> look: Params;
 fn read_wall(@builtin(local_invocation_index) side:u32) {
     look.lx[11].w = .5 / f32(AMB_LAYERS);
     let pos = vec2f(select(6.,26.,side==1u),14.);
-    let n = vec3f(select(1.,-1.,side==1u),0.,0.);
+    let n = WALL_N * select(1., -1., side == 1u);
     let sky = amb_level(pos,1.,0u,4.,40.);
     let ground = amb_ground_level(pos,1.,0u,4.,40.);
     samples[side] = vec4f(amb_vis(sky,n),amb_vis(sky,-n),amb_vis(ground,n),amb_vis(ground,-n));
@@ -2033,15 +2146,17 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
         let mut cliff = Vec::new();
         for opened in [false,true] {
             let x = if opened {300.25} else {15.25};
-            let city = if heightfield {
-                if opened {terrain(&[opening()])} else {terrain(&[])}
-            } else {
-                scene(vec![Prism { ring: rect(x,-138.,x+0.05,172.), top: 32. }], vec![])
+            let city = match case {
+                BakeCase::Terrain => if opened {terrain(&[opening()])} else {terrain(&[])},
+                BakeCase::Wall => scene(vec![Prism { ring: rect(x,-138.,x+0.05,172.), top: 32. }], vec![]),
+                BakeCase::Long | BakeCase::Close if opened => scene(vec![], vec![]),
+                BakeCase::Long => scene(vec![long_diagonal()], vec![]),
+                BakeCase::Close => scene(close_walls(), vec![]),
             };
             let block = bake(&city,&spec,0.,0.);
             let bytes = volume_payload(&block);
             assert_eq!(bytes.len(), spec.cells * spec.cells * LAYERS * 16);
-            let (bytes,pitch) = if heightfield {
+            let (bytes,pitch) = if snorm {
                 (crate::ambient::f16_rgba_to_snorm8(&bytes),4)
             } else {(bytes,8)};
             q.write_texture(volume.as_image_copy(), &bytes, wgpu::TexelCopyBufferLayout {
@@ -2057,7 +2172,28 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
             q.submit([enc.finish()]);
             let got = crate::rt_gi::lumen::speed::gpu::waves::read_buffer(&ctx,&output);
             let rows = bytemuck::pod_collect_to_vec::<u8,[f32;4]>(&got);
-            if heightfield {
+            if matches!(case, BakeCase::Long | BakeCase::Close) {
+                eprintln!("software wall {case:?}, query device={}, snorm {} B, opening={opened} {rows:?}",
+                    ctx.ray_query, bytes.len());
+                assert_eq!(rows.len(), 2);
+                if case == BakeCase::Long {
+                    for [front, back, ground, away] in rows {
+                        if opened {
+                            for v in [front, back, ground, away] { assert!((v - 0.5).abs() <= 1. / 127.); }
+                        } else {
+                            assert!(front + 0.2 < back && ground < away);
+                        }
+                    }
+                } else {
+                    // Facing down at the enclosed receiver, up outside it.
+                    let floor = rows[0][2];
+                    assert!(rows[1][3] > 0.98);
+                    if opened { assert!(floor > 0.98); }
+                    else { assert!(floor < 0.77, "near-wall floor leaked {floor}"); }
+                }
+                continue;
+            }
+            if case == BakeCase::Terrain {
                 eprintln!("terrain snorm {} B, opening={opened} {rows:?}",bytes.len());
                 assert_eq!(rows.len(),2);
                 if !opened {
