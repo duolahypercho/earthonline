@@ -249,7 +249,7 @@ fn probe() {{
 // A one-person library with an unambiguous vehicle-prefix/person-suffix
 // split. All LODs use the same four authored vertices. There are no other
 // opaque dynamic objects at the test pixel and no hero overlay.
-fn people_receiver_library() -> Library {
+pub(super) fn people_receiver_library() -> Library {
     let mut lib = Library::default();
     lib.meta.clip_frames = [1; 4];
     lib.meta.atlas_res = 4;
