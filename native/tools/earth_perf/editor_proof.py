@@ -201,6 +201,18 @@ def inspect(live, report):
         release.save_json(report / "editor.json", trace)
         return frame["camera"]["fov_y_deg"]
 
+    def observe(name):
+        # Retain each edit while the real coverage panel reads back a frame.
+        # Opening the panel is itself a revision, so keep the observation's
+        # own pose, frame and revision separate from the preceding screenshot.
+        change({"panel": "Lumen coverage"})
+        sample = coverage_sample(status, rev)
+        snapshot = status(True)
+        presented(snapshot, rev)
+        release.save_json(report / (name + ".lumen.json"), dict(
+            sample=sample, revision=rev, presented_frame=snapshot["presented_frame"],
+            camera=snapshot["camera"], renderer=paired_reply(snapshot)))
+
     angle = capture("01-play", None)
     change({"panel": "Technology"})
     capture("02-technology", "Technology")
@@ -225,6 +237,7 @@ def inspect(live, report):
     presented(status(), rev)
     change(undo=returned, who=partner)
     change(undo=shifted, who=partner)
+    observe("03-baseline")
     x, y, z = initial["placement_m"]
     change({"panel": "Point lights"})
     capture("04a-before-light", "Point lights", {"Light": "—"})
@@ -232,6 +245,7 @@ def inspect(live, report):
                                              "candela": 800, "range": 12}})
     lit = {"Light": "inspection", "Candela": "800 cd", "Kelvin": "3200 K", "Range": "12.0 m"}
     capture("04-light", "Point lights", lit)
+    observe("04-light")
     assets = request("assets", prefix="vehicle/")["assets"] or request("assets", prefix="person/")["assets"]
     if not assets:
         raise ValueError("No resident playable asset for the editor check")
@@ -239,6 +253,7 @@ def inspect(live, report):
     capture("05a-before-object", "Objects", {"Select": "—"})
     obj_id = change({"object.inspection": {"asset": assets[0], "position": [x, y, z]}})
     capture("05-object", "Objects", {"Select": "inspection", "Hidden": "No"})
+    observe("05-object")
     # Exercise independent sessions on actual catalog entries. The scene is
     # private. Do not rely on another project shipping a particular model.
     vehicles = [a for a in assets if a.startswith("vehicle/") and "at.asset/" + a not in before]
@@ -295,12 +310,14 @@ def inspect(live, report):
     change({"panel": "Objects"})
     change(undo=obj_id)
     capture("05b-removed", "Objects", {"Select": "—"})
+    observe("05b-removed")
     if status()["values"].get("light.inspection") is None:
         raise ValueError("Undo removed another field")
     change({"panel": "Point lights"})
     capture("04b-still-lit", "Point lights", lit)
     change(undo=light_id)
     capture("04c-light-off", "Point lights", {"Light": "—"})
+    observe("04c-light-off")
     change(undo=lens_id)
     # Exercise a rejection while the private scene remains unchanged.
     try:

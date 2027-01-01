@@ -461,6 +461,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
             if light_check or light_reference:
                 env.pop("EO_LIGHT_SAMPLES", None)
                 env.update(EO_RESTIR_EVIDENCE="1" if light_check else "0", EO_SHOT_FRAMES=str(LIGHT_FRAMES))
+                if "--devlogs" in args and "--no-devlogs" not in args:
+                    env["EO_LUMEN_EVIDENCE"] = "1"
             if against is not None:
                 def side(tree, switches):
                     return shlex.join(["env", f"EO_REPO_ROOT={tree}", str(wrapper),
