@@ -167,6 +167,12 @@ impl AmbientInputs {
             AmbientBuildings::City(c) => c.buildings.iter().flat_map(|bd| &bd.ring).for_each(|p| add(p[0] as f64, p[1] as f64)),
             AmbientBuildings::Rings(r) => r.iter().flat_map(|(ring, _)| ring).for_each(|p| add(p[0], p[1])),
         }
+        if let Some(structures) = &self.structures {
+            for cut in structures.terrain_cuts() {
+                add(cut.min[0],cut.min[1]);
+                add(cut.max[0],cut.max[1]);
+            }
+        }
         for d in &self.decks {
             add(d.a[0], d.a[1]);
             add(d.b[0], d.b[1]);
@@ -309,7 +315,7 @@ struct BakeCtx {
 /// and `(g0, gx, gy, gz)` is mathematically bounded in `[-1, 1]` (ambient_bake.rs
 /// `coefficients` / `ground_coefficients`), so `Rgba8Snorm` halves 3D texture
 /// footprint and trilinear bandwidth with zero WGSL unpack cost and <0.004 max error.
-fn f16_rgba_to_snorm8(src: &[u8]) -> Vec<u8> {
+pub(crate) fn f16_rgba_to_snorm8(src: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.len() / 2);
     for ch in src.chunks_exact(2) {
         let v = bake::f16_value(u16::from_le_bytes([ch[0], ch[1]]));
@@ -642,6 +648,14 @@ impl AmbientGpu {
                     let prisms: Vec<bake::Prism> = inputs.rings().into_iter().filter_map(|(ring, h)| bake::Prism::standing(ring, h, inputs.lift, ground.as_ref())).collect();
                     let mut decks = inputs.structures.as_deref().map(bake::deck_pieces).unwrap_or_default();
                     decks.extend_from_slice(&inputs.decks);
+                    // Keep structural roof placement on the survey. The
+                    // lighting reference and its ray grid share the cut floor.
+                    let (ground,ground_digest) = match (&inputs.ground, &inputs.structures) {
+                        (AmbientGround::Elevation(grid), Some(world)) => bake::with_terrain_cuts(
+                            ground,ground_digest,world.terrain_cuts(),grid.meta.cell_size,
+                        ),
+                        _ => (ground,ground_digest),
+                    };
                     let ground_ref = Arc::new(GroundRef::sample(map, ground.as_ref(), threads));
                     let scene = bake::Scene::new(prisms, decks, ground, ground_ref.clone());
                     // the scene key: the occluders, the ground, the ground plan's scales, the structures (when they add decks).

@@ -55,8 +55,9 @@ use std::sync::Arc;
 /// Bump when a baked block changes for the same inputs. Version 2 added
 /// open ground to `Spec::ground`. In version 3, narrow walls between raster
 /// samples can block both the open sky and bounced light. Version 4 also
-/// catches slanted outlines with no lattice point inside them.
-pub const BAKE_VERSION: u32 = 4;
+/// catches slanted outlines with no lattice point inside them. Version 5
+/// uses the active terrain cuts for heightfield lighting.
+pub const BAKE_VERSION: u32 = 5;
 /// The bake's own source: its digest is part of the cache key, so a change
 /// to the bake code bakes into a new folder.
 pub const BAKE_SOURCE: &str = include_str!("ambient_bake.rs");
@@ -152,6 +153,64 @@ impl Ground for ElevationGround {
     fn ground(&self, x: f64, z: f64) -> f64 {
         self.0.ground(x, z).max(eo_data::SEA_LEVEL_Y)
     }
+}
+
+/// Use the same plan grid, open-cut reach and portal mask as terrain and
+/// collision. Only the active cuts are retained by asynchronous bakes.
+/// The ambient heightfield can represent a hole down to its floor, or
+/// the surface over a buried roof. A second surface needs explicit geometry.
+struct ExcavatedGround {
+    base: Arc<dyn Ground>,
+    cuts: eo_structures::cut_ground::CutIndex,
+    reach: f64,
+}
+
+impl Ground for ExcavatedGround {
+    fn ground(&self, x: f64, z: f64) -> f64 {
+        let y = self.base.ground(x, z);
+        let r = self.reach;
+        let near = self.cuts.terrain_cuts_in([x-r,z-r], [x+r,z+r]);
+        if near.is_empty() { return y; }
+        let mask = eo_structures::cut_ground::terrain_cut_mask_sample(&near, x, z, r);
+        if mask.buried_roof.is_some_and(|roof| y >= roof) {
+            return y;
+        }
+        let mut floor = mask.floor.unwrap_or(y).min(y);
+        if mask.inside_canopy {
+            for cut in near {
+                if cut.canopy && cut.contains(x,z) {
+                    floor = floor.min(cut.floor);
+                }
+            }
+        }
+        floor
+    }
+}
+
+pub(crate) fn with_terrain_cuts(
+    base: Arc<dyn Ground>, key: [u8;32], cuts: &[eo_structures::TerrainCut], cell: f64,
+) -> (Arc<dyn Ground>, [u8;32]) {
+    if cuts.is_empty() { return (base,key); }
+    let reach = eo_structures::cut_ground::CUT_REACH_CELLS * cell;
+    let mut h = Sha256::new();
+    h.update(key);
+    h.update(b"terrain-cuts");
+    h.update(reach.to_le_bytes());
+    for cut in cuts {
+        h.update(cut.chain.to_le_bytes());
+        h.update([u8::from(cut.canopy), u8::from(cut.buried_roof.is_some())]);
+        for v in [cut.s0,cut.s1,cut.floor,cut.buried_roof.unwrap_or_default(),
+                  cut.min[0],cut.min[1],cut.max[0],cut.max[1]] {
+            h.update(v.to_le_bytes());
+        }
+        h.update((cut.ring.len() as u64).to_le_bytes());
+        for p in &cut.ring {
+            h.update(p[0].to_le_bytes());
+            h.update(p[1].to_le_bytes());
+        }
+    }
+    let cuts = eo_structures::cut_ground::CutIndex::new(cuts.to_vec());
+    (Arc::new(ExcavatedGround {base,cuts,reach}),h.finalize().into())
 }
 
 /// A building as an occluder: its footprint and the height of its roof.
@@ -1711,9 +1770,104 @@ mod tests {
         assert_eq!(open, Block::open(spec.cells, 2, true));
     }
 
+    struct Ridge;
+    impl Ground for Ridge {
+        fn ground(&self, x: f64, _: f64) -> f64 {
+            (32. - (x - 16.).abs()*8.).max(0.)
+        }
+    }
+
+    fn opening() -> eo_structures::TerrainCut {
+        eo_structures::TerrainCut {
+            chain:1, s0:0., s1:124., floor:0.,
+            min:[10.,-48.], max:[22.,76.], ring:rect(10.,-48.,22.,76.),
+            canopy:true, buried_roof:None,
+        }
+    }
+
+    fn terrain(cuts: &[eo_structures::TerrainCut]) -> Scene {
+        let (g,_) = with_terrain_cuts(Arc::new(Ridge),[0;32],cuts,2.);
+        let map = PlaneMap { min:[-256.;2], w:64, h:64 };
+        let reference = Arc::new(GroundRef::sample(map,g.as_ref(),1));
+        Scene::new(vec![],vec![],g,reference)
+    }
+
+    #[test]
+    fn lumen_heightfield_open_cut_and_buried_roof_match_terrain_masks() {
+        let key = [9;32];
+        let mut cut = opening();
+        cut.canopy = false;
+        cut.floor = 2.;
+        let base: Arc<dyn Ground> = Arc::new(FlatGround(18.));
+        let (original,k0) = with_terrain_cuts(base.clone(),key,&[],2.);
+        assert!(Arc::ptr_eq(&base,&original));
+        assert_eq!(key,k0);
+        let (g,k1) = with_terrain_cuts(base.clone(),key,&[cut.clone()],2.);
+        for x in [6.,9.,16.,23.,26.] {
+            let expected = crate::scene::terrain_cut_floor(&[&cut],x,0.,2.).unwrap_or(18.);
+            assert_eq!(g.ground(x,0.),expected);
+        }
+        cut.canopy = true;
+        let (hole,k2) = with_terrain_cuts(base.clone(),key,&[cut.clone()],2.);
+        assert_eq!(hole.ground(16.,0.),2.);
+        assert_eq!(hole.ground(9.,0.),18.);
+        cut.buried_roof = Some(10.);
+        let (buried,k3) = with_terrain_cuts(base,key,&[cut],2.);
+        assert_eq!(buried.ground(16.,0.),18.);
+        assert!(k0 != k1 && k1 != k2 && k2 != k3);
+    }
+
+    #[test]
+    fn lumen_heightfield_steep_sun_shadow_and_bounce_match_across_tile_edges() {
+        let ridge = terrain(&[]);
+        let gap = terrain(&[opening()]);
+        let sun = |scene:&Scene| {
+            let r = Raster::build(scene,2.,[-192.,-192.,192.,192.]);
+            SunShare::build(&r,[0.,0.,32.,32.]).at(6.,14.,2.)
+        };
+        let shaded = sun(&ridge);
+        let through = sun(&gap);
+        assert!(through > shaded+0.2, "sun exposure {shaded} -> {through}");
+        let spec = Spec { cells:8, heights:vec![1.,40.], ..Spec::volume(4.).with_ground(true) };
+        let blocked = bake(&ridge,&spec,0.,0.);
+        let open = bake(&gap,&spec,0.,0.);
+        for (x,n) in [(1,[1.,0.,0.]),(6,[-1.,0.,0.])] {
+            let sky = |b:&Block| visibility(b.at(x,3,0),n);
+            let bounce = |b:&Block| ground_share(b.ground_at(x,3,0),n);
+            eprintln!("heightfield x={x} sun {shaded}->{through} sky {}->{} bounce {}->{}",
+                sky(&blocked),sky(&open),bounce(&blocked),bounce(&open));
+            assert!(sky(&open) > sky(&blocked)+0.2);
+            assert!(bounce(&open) > bounce(&blocked));
+            assert!(visibility(blocked.at(x,3,1), UP)>0.99);
+        }
+        // Split a single bake down the middle of the gapped ridge.
+        let full = bake(&gap,&Spec{cells:16,..spec.clone()},-16.,0.);
+        for (offset,origin) in [(0,-16.),(8,16.)] {
+            let half = bake(&gap,&spec,origin,0.);
+            for k in 0..spec.heights.len() {
+                for y in 0..8 {
+                    for x in 0..8 {
+                        assert_eq!(full.at(x+offset,y,k),half.at(x,y,k));
+                        assert_eq!(full.ground_at(x+offset,y,k),half.ground_at(x,y,k));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires a real GPU device without ray queries enabled"]
     fn lumen_software_wall_gpu_reads_real_bake_on_a_non_query_device() {
+        read_baked_lighting(false);
+    }
+
+    #[test]
+    #[ignore = "requires a real GPU device without ray queries enabled"]
+    fn lumen_heightfield_gpu_samples_cliff_and_portal_in_runtime_snorm_volume() {
+        read_baked_lighting(true);
+    }
+
+    fn read_baked_lighting(heightfield: bool) {
         use wgpu::BufferUsages as B;
         let opts = crate::GpuOptions::default();
         let ctx = match crate::GpuContext::new(crate::GpuContext::create_instance(&opts), None, opts) {
@@ -1734,7 +1888,9 @@ mod tests {
         };
         let volume = d.create_texture(&wgpu::TextureDescriptor {
             label: None, size: dimensions, mip_level_count: 1, sample_count: 1,
-            dimension: wgpu::TextureDimension::D3, format: wgpu::TextureFormat::Rgba16Float,
+            dimension: wgpu::TextureDimension::D3, format: if heightfield {
+                wgpu::TextureFormat::Rgba8Snorm
+            } else { wgpu::TextureFormat::Rgba16Float },
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -1794,13 +1950,22 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
                 wgpu::BindGroupEntry {binding:2, resource:output.as_entire_binding()},
             ],
         });
-        for x in [15.25, 300.25] {
-            let city = scene(vec![Prism { ring: rect(x,-138.,x+0.05,172.), top: 32. }], vec![]);
+        let mut cliff = Vec::new();
+        for opened in [false,true] {
+            let x = if opened {300.25} else {15.25};
+            let city = if heightfield {
+                if opened {terrain(&[opening()])} else {terrain(&[])}
+            } else {
+                scene(vec![Prism { ring: rect(x,-138.,x+0.05,172.), top: 32. }], vec![])
+            };
             let block = bake(&city,&spec,0.,0.);
             let bytes = volume_payload(&block);
             assert_eq!(bytes.len(), spec.cells * spec.cells * LAYERS * 16);
+            let (bytes,pitch) = if heightfield {
+                (crate::ambient::f16_rgba_to_snorm8(&bytes),4)
+            } else {(bytes,8)};
             q.write_texture(volume.as_image_copy(), &bytes, wgpu::TexelCopyBufferLayout {
-                offset:0,bytes_per_row:Some(8*dimensions.width),rows_per_image:Some(dimensions.height),
+                offset:0,bytes_per_row:Some(pitch*dimensions.width),rows_per_image:Some(dimensions.height),
             }, dimensions);
             let mut enc = d.create_command_encoder(&Default::default());
             {
@@ -1812,6 +1977,20 @@ fn read_wall(@builtin(local_invocation_index) side:u32) {
             q.submit([enc.finish()]);
             let got = crate::rt_gi::lumen::speed::gpu::waves::read_buffer(&ctx,&output);
             let rows = bytemuck::pod_collect_to_vec::<u8,[f32;4]>(&got);
+            if heightfield {
+                eprintln!("terrain snorm {} B, opening={opened} {rows:?}",bytes.len());
+                assert_eq!(rows.len(),2);
+                if !opened {
+                    for [front,back,_,_] in &rows {assert!(*front < 0.25 && *back > 0.4);}
+                    cliff = rows;
+                } else {
+                    assert_eq!(cliff.len(),rows.len());
+                    for (before,after) in cliff.iter().zip(&rows) {
+                        assert!(after[0] > before[0]+0.2 && after[2] > before[2]);
+                    }
+                }
+                continue;
+            }
             eprintln!("{} {:?} query adapter={} device={}, volume {} B x={x} {rows:?}",
                 ctx.info.name, ctx.info.backend, ctx.adapter_features.contains(queries), ctx.ray_query, bytes.len());
             for [front,back,ground,away] in rows {
