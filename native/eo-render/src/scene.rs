@@ -555,12 +555,22 @@ pub use eo_structures::cut_ground::{CUT_REACH_CELLS, terrain_cut_floor};
 
 use eo_structures::cut_ground::GroundSection;
 
-/// Apply the excavation footprints to the high-resolution relief patches.
+/// Terrain removed by the street or by sites that supply their own floor.
+/// Snapshot the same startup rings for the mesh and the ambient bake.
+pub(super) fn terrain_openings() -> Vec<eo_structures::TerrainCut> {
+    eo_street::ground_openings()
+        .into_iter()
+        .chain(eo_street::site_openings())
+        .enumerate()
+        .filter_map(|(k, ring)| opening_cut(u32::MAX - k as u32, ring))
+        .collect()
+}
+
 /// A street-surface opening's ring (one side from its entrance end to its far
 /// end, then the other side back, as a cut's footprint is; a rounded far end
 /// adds corners) as a canopy cut: the terrain cells meeting it are left out,
 /// not lowered.
-fn opening_cut(chain: u32, ring: Vec<[f64; 2]>) -> Option<eo_structures::TerrainCut> {
+pub(super) fn opening_cut(chain: u32, ring: Vec<[f64; 2]>) -> Option<eo_structures::TerrainCut> {
     if ring.len() < 4 {
         return None;
     }
@@ -745,12 +755,7 @@ pub fn build_scene_with_park_patches(inp: &SceneInputs, sources: CutSources, pat
     // `eo_street::ground_openings`, `--subway`, plus any hand-built site lot,
     // `eo_street::site_openings`, `--gas-station`): the terrain under each is
     // left out as a tunnel portal's canopy is (`TerrainCut::canopy`).
-    let opening_cuts: Vec<eo_structures::TerrainCut> = eo_street::ground_openings()
-        .into_iter()
-        .chain(eo_street::site_openings())
-        .enumerate()
-        .filter_map(|(k, ring)| opening_cut(u32::MAX - k as u32, ring))
-        .collect();
+    let opening_cuts = terrain_openings();
     let t0 = Instant::now();
     let g = inp.elevation;
     let cell = g.meta.cell_size as f32;

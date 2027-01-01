@@ -59,7 +59,8 @@ use std::sync::Arc;
 /// uses the active terrain cuts for heightfield lighting. Version 6 traces
 /// long unsampled spans and clips the nearest ground to thin walls.
 /// Version 7 keeps the spatial filter on the same side of those walls.
-pub const BAKE_VERSION: u32 = 7;
+/// Version 8 respects terrain rims and the absence of a surface in openings.
+pub const BAKE_VERSION: u32 = 8;
 /// The bake's own source: its digest is part of the cache key, so a change
 /// to the bake code bakes into a new folder.
 pub const BAKE_SOURCE: &str = include_str!("ambient_bake.rs");
@@ -135,7 +136,12 @@ pub fn layer_centre(k: usize) -> f64 {
 
 /// The ground under the scene (the true one: occluders and cell floors).
 pub trait Ground: Send + Sync {
+    /// Finite coordinate reference for the terrain-following grid.
     fn ground(&self, x: f64, z: f64) -> f64;
+
+    /// Actual terrain hit. An opening keeps the grid aligned to the survey,
+    /// but neither casts a shadow nor returns light from an invented floor.
+    fn surface(&self, x: f64, z: f64) -> Option<f64> { Some(self.ground(x, z)) }
 
     /// Return the original source when no excavation can affect this box.
     fn uncut(&self, _bounds: [f64;4]) -> Option<&dyn Ground> { None }
@@ -167,13 +173,19 @@ impl Ground for ElevationGround {
 struct ExcavatedGround {
     base: Arc<dyn Ground>,
     cuts: eo_structures::cut_ground::CutIndex,
+    openings: eo_structures::cut_ground::CutIndex,
     reach: f64,
 }
 
 impl Ground for ExcavatedGround {
     fn uncut(&self, [x,z,xx,zz]: [f64;4]) -> Option<&dyn Ground> {
         let r = self.reach;
-        self.cuts.terrain_cuts_in([x-r,z-r], [xx+r,zz+r]).is_empty().then_some(self.base.as_ref())
+        (self.cuts.terrain_cuts_in([x-r,z-r], [xx+r,zz+r]).is_empty()
+            && self.openings.terrain_cuts_in([x,z], [xx,zz]).is_empty()).then_some(self.base.as_ref())
+    }
+
+    fn surface(&self, x: f64, z: f64) -> Option<f64> {
+        self.openings.terrain_cut_at(x, z).is_none().then(|| self.ground(x, z))
     }
 
     fn ground(&self, x: f64, z: f64) -> f64 {
@@ -220,8 +232,12 @@ pub(crate) fn with_terrain_cuts<'a>(
             h.update(p[1].to_le_bytes());
         }
     }
-    let cuts = eo_structures::cut_ground::CutIndex::new(cuts);
-    (Arc::new(ExcavatedGround {base,cuts,reach}),h.finalize().into())
+    // Only finite floors may lower the grid. The mesh's floorless canopy
+    // marker belongs in the visibility mask, never in the half-float plane.
+    let (solid, voids) = cuts.into_iter().partition(|cut| cut.floor.is_finite());
+    let cuts = eo_structures::cut_ground::CutIndex::new(solid);
+    let openings = eo_structures::cut_ground::CutIndex::new(voids);
+    (Arc::new(ExcavatedGround {base,cuts,openings,reach}),h.finalize().into())
 }
 
 /// A building as an occluder: its footprint and the height of its roof.
@@ -597,7 +613,10 @@ struct Raster {
     r: f64,
     w: usize,
     h: usize,
+    /// Highest terrain or building. Negative infinity is an empty column
+    /// in the CPU ray march only. Decks are traced separately.
     height: Vec<f32>,
+    terrain_relief: bool,
     building: Vec<bool>,
     /// Scene indices for wall outlines missed by the global sampling lattice.
     thin: Vec<u32>,
@@ -633,7 +652,7 @@ impl Raster {
         for j in 0..h {
             let z = cz(j as i64);
             for i in 0..w {
-                let g = local.ground(cx(i as i64), z) as f32;
+                let g = local.surface(cx(i as i64), z).unwrap_or(f64::NEG_INFINITY) as f32;
                 height[j * w + i] = g;
                 lo = lo.min(g);
                 hi = hi.max(g);
@@ -737,9 +756,10 @@ impl Raster {
                 }
             }
         }
-        let trivial = !has_prisms && slabs.is_empty() && hi - lo < 0.5;
+        let terrain_relief = hi != lo;
+        let trivial = !has_prisms && slabs.is_empty() && lo.is_finite() && hi - lo < 0.5;
         ids.shrink_to_fit();
-        Self { g0, r, w, h, height, building, thin: ids, wall_gaps, slabs, trivial }
+        Self { g0, r, w, h, height, terrain_relief, building, thin: ids, wall_gaps, slabs, trivial }
     }
 
     /// The entire march for this receiver must fall between sampled rows.
@@ -883,6 +903,8 @@ fn sort_slabs(s: &mut [f32; 4]) {
 /// hemisphere's march, `Spec::ground`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Below {
+    /// No solid receiver at this point of the march.
+    Void,
     /// A floor at this height under the cell that is the column's top
     /// surface (ground, roof or a deck's top with nothing over it): sunlit.
     Open(f64),
@@ -919,7 +941,14 @@ fn below(hq: f64, building: bool, slab: &[f32; 4], has_slabs: bool, y: f64) -> B
             }
         }
     }
-    if covered { Below::Covered(f) } else { Below::Open(f) }
+    if !f.is_finite() { Below::Void } else if covered { Below::Covered(f) } else { Below::Open(f) }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum FloorRun {
+    Open,
+    Covered,
+    Void,
 }
 
 /// One sector's march over the lower hemisphere for one layer: the highest
@@ -930,20 +959,28 @@ fn below(hq: f64, building: bool, slab: &[f32; 4], has_slabs: bool, y: f64) -> B
 struct Down {
     seen: f64,
     run: f64,
-    open: bool,
+    floor: FloorRun,
     done: bool,
 }
 
 impl Down {
+    const CLOSED: Self = Self { seen: 0.0, run: 0.0, floor: FloorRun::Covered, done: true };
+
     /// Start from the cell's own column, no further than its first wall.
     fn start(own: Below, y: f64, extent: f64, acc: &mut [f64; 5], sec: &Sector) -> Self {
         match own {
-            Below::Open(f) | Below::Covered(f) => Self { seen: ((f - y) / extent).min(0.0), run: f64::NEG_INFINITY, open: matches!(own, Below::Open(_)), done: false },
+            Below::Void => Self { seen: f64::NEG_INFINITY, run: f64::NEG_INFINITY, floor: FloorRun::Void, done: false },
+            Below::Open(f) | Below::Covered(f) => Self {
+                seen: ((f - y) / extent).min(0.0),
+                run: f64::NEG_INFINITY,
+                floor: if matches!(own, Below::Open(_)) { FloorRun::Open } else { FloorRun::Covered },
+                done: false,
+            },
             Below::Hill => {
                 open_band(acc, f64::NEG_INFINITY, 0.0, sec);
-                Self { seen: 0.0, run: 0.0, open: false, done: true }
+                Self::CLOSED
             }
-            Below::Wall => Self { seen: 0.0, run: 0.0, open: false, done: true },
+            Below::Wall => Self::CLOSED,
         }
     }
 
@@ -951,28 +988,36 @@ impl Down {
     #[inline]
     fn step(&mut self, what: Below, y: f64, id: f64, acc: &mut [f64; 5], sec: &Sector) {
         match what {
+            Below::Void => {
+                if self.floor == FloorRun::Open {
+                    open_band(acc, self.run, self.seen, sec);
+                }
+                self.floor = FloorRun::Void;
+            }
             Below::Open(f) | Below::Covered(f) => {
                 let s = (f - y) * id;
                 if s > self.seen {
-                    let open = matches!(what, Below::Open(_));
-                    if open != self.open {
-                        if self.open {
+                    let floor = if matches!(what, Below::Open(_)) { FloorRun::Open } else { FloorRun::Covered };
+                    if floor != self.floor {
+                        if self.floor == FloorRun::Open {
                             open_band(acc, self.run, self.seen, sec);
                         }
-                        self.run = self.seen;
-                        self.open = open;
+                        // After a gap only the angular interval beyond the
+                        // far lip is a receiver. Never fill down to the nadir.
+                        self.run = if self.floor == FloorRun::Void { s } else { self.seen };
+                        self.floor = floor;
                     }
                     self.seen = s;
                 }
             }
             Below::Wall => {
-                if self.open {
+                if self.floor == FloorRun::Open {
                     open_band(acc, self.run, self.seen, sec);
                 }
                 self.done = true;
             }
             Below::Hill => {
-                open_band(acc, if self.open { self.run } else { self.seen }, 0.0, sec);
+                self.finish(acc, sec);
                 self.done = true;
             }
         }
@@ -980,8 +1025,8 @@ impl Down {
 
     /// The sector's end: past the reach the ground counts as open.
     fn finish(&self, acc: &mut [f64; 5], sec: &Sector) {
-        if !self.done {
-            open_band(acc, if self.open { self.run } else { self.seen }, 0.0, sec);
+        if !self.done && self.floor != FloorRun::Void {
+            open_band(acc, if self.floor == FloorRun::Open { self.run } else { self.seen }, 0.0, sec);
         }
     }
 }
@@ -1061,6 +1106,14 @@ impl SunShare {
                 let (x, z) = ((g0[0] + i as i64) as f64 * r, (g0[1] + j as i64) as f64 * r);
                 let Some(c) = raster.index(x, z) else { continue };
                 let top = raster.height[c] as f64;
+                if !top.is_finite() {
+                    // The probability applies to surfaces. Leave an explicit
+                    // deck eligible even where the terrain itself is absent.
+                    if raster.slabs.is_empty() || raster.slabs[c][0].is_nan() {
+                        v[j * w + i] = 0.0;
+                    }
+                    continue;
+                }
                 let mut sum = 0.0;
                 for dir in &dirs {
                     let mut slope = 0f64;
@@ -1210,12 +1263,15 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
     let mut gvals = if ground { vec![OPEN_GROUND; na * na * lay] } else { vec![] };
     let mut inside = vec![false; na * na * lay];
     // The sky and ground filters share the same nine-bit neighbourhood.
-    let mut barriers = if raster.thin.is_empty() && raster.wall_gaps.is_empty() {
+    let mut barriers = if !raster.terrain_relief && raster.thin.is_empty() && raster.wall_gaps.is_empty() {
         Vec::new()
     } else {
         vec![0u16; inside.len()]
     };
     let idx = |i: usize, j: usize, k: usize| (k * na + j) * na + i;
+    if raster.terrain_relief {
+        terrain_links(&mut barriers, local, &scene.ground_ref, spec, [rx0, rz0], na);
+    }
     let has_slabs = !raster.slabs.is_empty();
     // per-layer scratch
     let mut y = [0f64; MAX_LAYERS];
@@ -1224,7 +1280,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
     let mut acc = [[0f64; 5]; MAX_LAYERS];
     // the lower hemisphere's open ground (with `ground`): its irradiance and each layer's march.
     let mut gacc = [[0f64; 5]; MAX_LAYERS];
-    let mut down = [Down { seen: 0.0, run: 0.0, open: false, done: true }; MAX_LAYERS];
+    let mut down = [Down::CLOSED; MAX_LAYERS];
     let mut prev: [[Option<(f64, f64)>; 2]; MAX_LAYERS] = [[None; 2]; MAX_LAYERS];
     // the bottom of a slab over the cell itself (its zenith is shut).
     let mut own: [[Option<f64>; 2]; MAX_LAYERS] = [[None; 2]; MAX_LAYERS];
@@ -1337,7 +1393,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
                     // that interval cannot be undone by a later wall step.
                     for k in 0..lay {
                         let extent = if next_wall < half_r { half_r.min(wall[k]) } else { half_r };
-                        down[k] = if active[k] { Down::start(below(hc, bld, &slab, has_slabs, y[k]), y[k], extent, &mut gacc[k], sec) } else { Down { seen: 0.0, run: 0.0, open: false, done: true } };
+                        down[k] = if active[k] { Down::start(below(hc, bld, &slab, has_slabs, y[k]), y[k], extent, &mut gacc[k], sec) } else { Down::CLOSED };
                         if !down[k].done {
                             live = live.min(k);
                         }
@@ -1367,7 +1423,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
                             }
                         }
                         let (bq, sq) = (raster.building[q], if has_slabs { raster.slabs[q] } else { [f32::NAN; 4] });
-                        if sq[0].is_nan() {
+                        if sq[0].is_nan() && hq.is_finite() {
                             // a column with no deck (the common case): its ground or roof is open.
                             for k in live..lay {
                                 let dk = &mut down[k];
@@ -1380,7 +1436,7 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
                                 }
                                 let s = (hq - y[k]) * id;
                                 if s > dk.seen {
-                                    if dk.open {
+                                    if dk.floor == FloorRun::Open {
                                         dk.seen = s;
                                     } else {
                                         dk.step(Below::Open(hq), y[k], id, &mut gacc[k], sec);
@@ -1514,6 +1570,46 @@ pub fn bake(scene: &Scene, spec: &Spec, x0: f64, z0: f64) -> Block {
 /// Relative positions in a 3 x 3 tent. The centre bit always stays clear.
 fn link_bit(di: i32, dj: i32) -> u16 {
     1 << ((dj + 1) * 3 + di + 1)
+}
+
+/// A layer follows the terrain. Adjacent probes on the same layer can have
+/// a cliff between them. Test their actual segment, so a clear upper layer
+/// or an unobstructed slope still filters normally. Each link is symmetric.
+fn terrain_links(
+    barriers: &mut [u16], ground: &dyn Ground, reference: &GroundRef,
+    spec: &Spec, origin: [f64; 2], side: usize,
+) {
+    let idx = |i: usize, j: usize, k: usize| (k * side + j) * side + i;
+    let cell = spec.cell;
+    let layers = &spec.heights[..spec.heights.len().min(MAX_LAYERS)];
+    for j in 0..side {
+        for i in 0..side {
+            let x = origin[0] + (i as f64 + 0.5) * cell;
+            let z = origin[1] + (j as f64 + 0.5) * cell;
+            let a = reference.at(x, z);
+            let floor_a = ground.ground(x, z) + MIN_ABOVE_GROUND_M;
+            for (di, dj) in [(1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let (ii, jj) = ((i as i32 + di) as usize, (j as i32 + dj) as usize);
+                if ii >= side || jj >= side { continue; }
+                let (dx, dz) = (f64::from(di) * cell, f64::from(dj) * cell);
+                let b = reference.at(x + dx, z + dz);
+                let floor_b = ground.ground(x + dx, z + dz) + MIN_ABOVE_GROUND_M;
+                // The filter spans two raster cells. Check the midpoint
+                // and both sides of the lip, including diagonal links.
+                for t in [0.25, 0.5, 0.75] {
+                    let Some(h) = ground.surface(x + t * dx, z + t * dz) else { continue };
+                    for (k, &layer) in layers.iter().enumerate() {
+                        let y = (a + layer).max(floor_a);
+                        let y2 = (b + layer).max(floor_b);
+                        if y + t * (y2 - y) < h {
+                            barriers[idx(i, j, k)] |= link_bit(di, dj);
+                            barriers[idx(ii, jj, k)] |= link_bit(-di, -dj);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The 3 x 3 tent over the cells in the open (`inside` false) of an
@@ -2044,6 +2140,78 @@ mod tests {
         let (buried,k3) = with_terrain_cuts(base,key,&[cut],2.);
         assert_eq!(buried.ground(16.,0.),18.);
         assert!(k0 != k1 && k1 != k2 && k2 != k3);
+    }
+
+    #[test]
+    fn lumen_heightfield_rim_stops_low_filter_links_but_keeps_clear_layers() {
+        let mut cut = opening();
+        cut.min = [-64., -64.];
+        cut.max = [16., 64.];
+        cut.ring = rect(-64., -64., 16., 64.);
+        let (ground, _) = with_terrain_cuts(Arc::new(FlatGround(16.)), [0; 32], &[cut], 2.);
+        let map = PlaneMap { min: [-256.; 2], w: 64, h: 64 };
+        let reference = GroundRef::sample(map, ground.as_ref(), 1);
+        let spec = Spec { cells: 8, heights: vec![1., 40.], ..Spec::volume(4.).with_ground(true) };
+        let mut barriers = [0; 128];
+        terrain_links(&mut barriers, ground.as_ref(), &reference, &spec, [0., 0.], 8);
+        // Illuminate just the bank. The tent has three neighbours beyond
+        // the lip in either direction, carrying a quarter of its weight.
+        let values: Vec<_> = (0..128).map(|i| if i % 8 < 4 { [0.; 4] } else { [1.; 4] }).collect();
+        let filtered = tent(&values, &[false; 128], &barriers, 8, 2);
+        let at = |x: usize, layer: usize| filtered[layer * 64 + 3 * 8 + x];
+        assert_eq!(at(3, 0), [0.; 4]);
+        assert_eq!(at(4, 0), [1.; 4]);
+        assert_eq!(at(3, 1), [0.25; 4]);
+        assert_eq!(at(4, 1), [0.75; 4]);
+
+        // A tile boundary through the cut must produce exactly the same
+        // sky and ground coefficients as a single bake on both banks.
+        let scene = Scene::new(vec![], vec![], ground, Arc::new(reference));
+        let full = bake(&scene, &spec, 0., 0.);
+        assert!(visibility(full.at(3, 3, 0), UP) < visibility(full.at(4, 3, 0), UP));
+        assert!(visibility(full.at(3, 3, 1), UP) > 0.99);
+        for offset in [0, 4] {
+            let half = bake(&scene, &Spec { cells: 4, ..spec.clone() }, offset as f64 * 4., 0.);
+            for k in 0..2 {
+                for x in 0..4 {
+                    assert_eq!(full.at(x + offset, 3, k), half.at(x, 3, k));
+                    assert_eq!(full.ground_at(x + offset, 3, k), half.ground_at(x, 3, k));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lumen_heightfield_opening_removes_terrain_and_preserves_actual_decks() {
+        let void = crate::scene::opening_cut(9, rect(-400., -400., 400., 400.)).unwrap();
+        let (ground, _) = with_terrain_cuts(Arc::new(FlatGround(0.)), [0; 32], &[void], 2.);
+        let map = PlaneMap { min: [-256.; 2], w: 64, h: 64 };
+        let reference = Arc::new(GroundRef::sample(map, ground.as_ref(), 1));
+        assert!(reference.h.iter().all(|y| y.is_finite()));
+        let spec = Spec { cells: 4, heights: vec![1., 40.], ..Spec::volume(4.).with_ground(true) };
+        let block = |decks| {
+            let scene = Scene::new(vec![], decks, ground.clone(), reference.clone());
+            bake(&scene, &spec, 0., 0.)
+        };
+        let empty = block(vec![]);
+        let deck = block(vec![DeckPiece {
+            a: [-300., 0.], b: [300., 0.], half: [300.; 2],
+            top: [-4.; 2], bottom: [-5.; 2],
+        }]);
+        for k in 0..2 {
+            let down = [0., -1., 0.];
+            assert!(visibility(empty.at(1, 1, k), UP) > 0.99);
+            assert_eq!(ground_share(empty.ground_at(1, 1, k), down), 0.);
+            assert!(ground_share(deck.ground_at(1, 1, k), down) > 0.99);
+        }
+
+        // A station opening can cut a ridge without fabricating terrain
+        // at the station floor. The unobstructed sky must get through.
+        let aperture = crate::scene::opening_cut(10, opening().ring).unwrap();
+        let closed = bake(&terrain(&[]), &spec, 0., 0.);
+        let open = bake(&terrain(&[aperture]), &spec, 0., 0.);
+        let east = [1., 0., 0.];
+        assert!(visibility(open.at(1, 1, 0), east) > visibility(closed.at(1, 1, 0), east) + 0.2);
     }
 
     #[test]

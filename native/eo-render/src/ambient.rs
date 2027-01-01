@@ -154,15 +154,24 @@ pub struct AmbientInputs {
 impl AmbientInputs {
     /// The loaded city's buildings on its elevation grid, with its structures' decks.
     pub fn city(city: Arc<eo_data::City>, lift: f64, elevation: Arc<eo_data::ElevationGrid>, structures: Option<Arc<eo_structures::StructureWorld>>, extra_cuts: Option<Arc<eo_structures::cut_ground::CutIndex>>, cache_dir: Option<PathBuf>, threads: usize) -> Self {
+        let mut openings = crate::scene::terrain_openings();
+        let extra_cuts = if openings.is_empty() {
+            extra_cuts
+        } else {
+            if let Some(extra) = extra_cuts {
+                openings.extend_from_slice(extra.terrain_cuts());
+            }
+            Some(Arc::new(eo_structures::cut_ground::CutIndex::new(openings)))
+        };
         Self { buildings: AmbientBuildings::City(city), lift, ground: AmbientGround::Elevation(elevation), structures, extra_cuts, decks: vec![], cache_dir, threads }
     }
 
-    // Ignore void markers without a physical floor. In particular, a station
-    // cut may remove a surface without defining a finite receiver below it.
+    // Only canopy openings remove terrain without a physical floor. Keep
+    // those masks separate from finite excavation heights in the bake.
     fn terrain_cuts(&self) -> impl Iterator<Item = &eo_structures::TerrainCut> {
         self.structures.iter().flat_map(|s| s.terrain_cuts())
             .chain(self.extra_cuts.iter().flat_map(|s| s.terrain_cuts()))
-            .filter(|cut| cut.floor.is_finite())
+            .filter(|cut| cut.floor.is_finite() || (cut.canopy && cut.floor == f64::NEG_INFINITY))
     }
 
     /// Each building's ring and height.
@@ -1315,6 +1324,18 @@ mod tests {
         assert_eq!(lighting.ground(64., 0.), 18.);
         inputs.extra_cuts = index(vec![cut]);
         assert_eq!(sample(&inputs).1, key);
+
+        let aperture = crate::scene::opening_cut(2, vec![
+            [-4., -4.], [4., -4.], [4., 4.], [-4., 4.],
+        ]).unwrap();
+        inputs.extra_cuts = index(vec![aperture]);
+        let (masked, mask_key) = sample(&inputs);
+        assert_ne!(mask_key, base);
+        assert_eq!(masked.ground(0., 0.), 18.);
+        assert_eq!(masked.surface(0., 0.), None);
+        assert_eq!(masked.surface(6., 0.), Some(18.));
+        assert!(masked.uncut([-1., -1., 1., 1.]).is_none());
+        assert!(masked.uncut([8., 8., 10., 10.]).is_some());
     }
 
     #[test]
