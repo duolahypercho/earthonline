@@ -1720,7 +1720,7 @@ impl Io<'_> {
                                 submit();
                             }
                         };
-                        let mut receivers = || {
+                        let receivers = || {
                             if let Some(a) = car_probe.filter(|_| candidate) {
                                 people_paths = a.sampled_people_paths(|| {
                                     car_slots = a.sample_car_receiver(scene);
