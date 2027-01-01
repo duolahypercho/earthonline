@@ -35,6 +35,9 @@ use wgpu::util::DeviceExt;
 pub(crate) mod lumen;
 #[path = "lumen/final_gather.rs"]
 mod final_gather;
+#[path = "lumen/restir_gather.rs"]
+mod restir_gather;
+pub use restir_gather::LUMEN_RESTIR_GATHER_SWITCHES;
 pub use final_gather::{LUMEN_LITE_SWITCHES, lumen_final_gather_status};
 
 // The composite, contact lighting and trace must agree on whether there
@@ -440,6 +443,7 @@ pub struct RtGi {
     has_radiance_cache: bool,
     native_cache: bool,
     lite: bool,
+    restir_gather: bool,
     pub screen_trace: bool,
     pub(crate) directional: bool,
     device: wgpu::Device,
@@ -600,6 +604,14 @@ impl RtGi {
             && !features.path_trace
             && lumen_screen_probes_enabled()
             && lumen_probe_visibility_enabled();
+        let restir_gather = guard && restir_gather::selected() && restir_gather::supported(&device.limits());
+        if restir_gather {
+            trace_entries.push(e(restir_gather::BINDING, wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            }));
+        }
         let history = guard.then(|| scene.history_buffers()).flatten();
         if history.is_some() {
             temporal_entries.extend([20, 21].map(|i| e(i, wgpu::BindingType::Buffer {
@@ -658,7 +670,8 @@ impl RtGi {
         let bgl_temporal = layout("rt-gi-bgl-temporal", &temporal_entries);
         let bgl_atrous = layout("rt-gi-bgl-atrous", &filter_entries);
         let source = if probes.is_some() {
-            lumen_source(false, false)
+            let source = lumen_source(false, false);
+            if restir_gather { restir_gather::specialize(source) } else { source }
         } else {
             shader_source()
         };
@@ -687,7 +700,9 @@ impl RtGi {
         let trace = pipe("rt_trace", &bgl_trace, has_radiance_cache);
         // Only the guarded isolated gather has refused receivers to move.
         let experiment = lumen::speed::Experiment::fallback_list();
-        let fallback_list = (probes.is_some() && guard && lumen::isolated::enabled() && experiment.build())
+        // A single receiver dispatch owns each proposal slot. Refused
+        // receivers still run the same isolated fallback in that dispatch.
+        let fallback_list = (!restir_gather && probes.is_some() && guard && lumen::isolated::enabled() && experiment.build())
             .then(|| {
                 lumen::fallback_list::FallbackList::new(
                     device, experiment, scene, &bgl_frame, &trace_entries,
@@ -729,6 +744,7 @@ impl RtGi {
             has_radiance_cache,
             native_cache: has_radiance_cache && crate::radiance_cache::native::active(),
             lite: has_radiance_cache && final_gather::lite(),
+            restir_gather,
             screen_trace,
             directional,
             device: device.clone(),
@@ -808,6 +824,10 @@ impl RtGi {
         self.probe_visibility && self.screen_fallback.is_some()
     }
 
+    pub fn lumen_restir_gather_active(&self) -> bool {
+        self.restir_gather
+    }
+
     pub fn lumen_lite_active(&self) -> bool {
         self.lite
     }
@@ -837,6 +857,7 @@ impl RtGi {
         self.state.lock().unwrap().targets.as_ref().map_or(0, |t| {
             t.probes.as_ref().map_or(0, |p| {
                 p.bytes + self.visibility_bytes(u64::from(t.size.0) * u64::from(t.size.1))
+                    + if self.restir_gather { restir_gather::bytes(&self.device.limits(), t.size) } else { 0 }
                     + if self.probe_visibility { 4 } else { 0 }
             })
         })
@@ -897,8 +918,12 @@ impl RtGi {
             .probes
             .as_ref()
             .map(|pass| Box::new(pass.targets(d, full)));
+        let reservoir = self.restir_gather.then(|| restir_gather::history(d, size));
         let trace_entries = [0, 1].map(|p| {
             let mut entries = vec![be(4, T(&cur)), be(5, T(&g[p]))];
+            if let Some(history) = &reservoir {
+                entries.push(be(restir_gather::BINDING, history.as_entire_binding()));
+            }
             if self.directional {
                 entries.push(be(6, T(&z)));
             }
@@ -979,7 +1004,7 @@ impl RtGi {
         // depth (+ angular when active) widens to RGBA32F. Keep the
         // corner key and full-rate ownership exact through all passes.
         let bytes = bytes + support_format.block_copy_size(None).unwrap() as u64;
-        let bytes = bytes + self.visibility_bytes(px);
+        let bytes = bytes + self.visibility_bytes(px) + reservoir.as_ref().map_or(0, wgpu::Buffer::size);
         let bytes = bytes + probes.as_ref().map_or(0, |p| p.bytes);
         Targets {
             size,

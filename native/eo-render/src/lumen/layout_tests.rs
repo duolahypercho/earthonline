@@ -197,3 +197,40 @@ fn as_r38_is_launched(aimed: bool) {
         }
     });
 }
+
+
+/// Build each opt-in receiver and both parities against the same native
+/// scene. A refused donor remains in the receiver dispatch for ReSTIR.
+#[test]
+fn lumen_final_gather_layouts_choose_one_owner_and_bind_the_native_cache() {
+    let vp = crate::camera::Camera::new(EYE, 0., 0., 1.6).view_proj_rel();
+    let lite = rt_gi::LUMEN_LITE_SWITCHES;
+    let restir = rt_gi::LUMEN_RESTIR_GATHER_SWITCHES;
+    look::with_shader_features(play_features(), || launch(|| {
+        crate::radiance_cache::with_lumen_radiance_cache(true, || rt_gi::with_lumen_surface_cache(true, || {
+            let Scene { ctx, scene, .. } = scene_of(no_card(), &[[0.; 16]], &look_uniform(vp), true, false, 0.);
+            let d = &ctx.device;
+            let cache = checked(d, "native radiance cache", || crate::radiance_cache::RadianceCache::new(d, &scene));
+            for (args, field, resample) in [
+                (vec![restir[0], lite[0]], true, false),
+                (vec![lite[0], restir[0]], false, true),
+                (vec![lite[0], restir[0], restir[1]], true, false),
+            ] {
+                rt_gi::with_process_args(&args, || crate::probe_rest::with_built(true, || {
+                    let gi = checked(d, "final gather", || RtGi::new_with_radiance_cache(
+                        d, &ctx.queue, &scene, Some(cache.sample_bind_group_layout())));
+                    assert_eq!(gi.lumen_lite_active(),field);
+                    assert_eq!(gi.lumen_restir_gather_active(),resample);
+                    assert_eq!(gi.lumen_screen_probes_active(),resample);
+                    assert!(gi.fallback_list.is_none());
+                    let targets = checked(d, "final gather parities", || gi.make_targets((32,24),(64,48)));
+                    assert_eq!(targets.probes.is_some(),resample);
+                    let status = rt_gi::lumen_final_gather_status(Some(&gi),true,true,Some(0));
+                    for key in ["lite","restir"] {
+                        assert_eq!(status[key]["active"],false);
+                    }
+                }));
+            }
+        }))
+    }));
+}

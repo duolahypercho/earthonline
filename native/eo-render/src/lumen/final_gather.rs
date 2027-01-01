@@ -5,13 +5,14 @@ use serde_json::{Value, json};
 
 pub const LUMEN_LITE_SWITCHES: [&str; 2] = ["--lumen-lite", "--no-lumen-lite"];
 
-fn requested() -> bool {
+pub(super) fn requested() -> bool {
     let [on, off] = LUMEN_LITE_SWITCHES;
     crate::facade::last_switch(process_args(), on, off)
 }
 
 pub(super) fn lite() -> bool {
     requested()
+        && !super::restir_gather::selected()
         && crate::look::shader_features().light_field
         && crate::radiance_cache::native::active()
 }
@@ -49,6 +50,8 @@ pub fn lumen_final_gather_status(
     let active = compiled && frames.is_some_and(|count| count > 0);
     let reason = if !requested() {
         Some("not requested")
+    } else if super::restir_gather::selected() {
+        Some("ReSTIR gather requested later")
     } else if gi.is_none() {
         Some("opaque RT GI unavailable")
     } else if !field {
@@ -62,10 +65,42 @@ pub fn lumen_final_gather_status(
     } else {
         None
     };
+    let restir = gi.is_some_and(RtGi::lumen_restir_gather_active);
+    let eligible = gi.is_some_and(|g| {
+        g.lumen_probe_visibility_active() && super::restir_gather::supported(&g.device.limits())
+    });
+    let submitted = restir && frames.is_some_and(|n| n > 0);
+    let history = gi.filter(|_| restir).and_then(|g| {
+        let state = g.state.lock().unwrap();
+        let size = state.targets.as_ref()?.size;
+        let bytes = super::restir_gather::bytes(&g.device.limits(), size);
+        Some(json!({"bytes":bytes,"full":bytes==u64::from(size.0)*u64::from(size.1)*16}))
+    });
+    let why = if !super::restir_gather::requested() {
+        Some("not requested")
+    } else if !super::restir_gather::selected() {
+        Some("Lite gather requested later")
+    } else if gi.is_none() {
+        Some("opaque RT GI unavailable")
+    } else if !gi.is_some_and(RtGi::lumen_probe_visibility_active) {
+        Some("requires screen probes and probe visibility")
+    } else if !eligible {
+        Some("receiver history binding unavailable")
+    } else if !restir {
+        Some("pipeline unavailable")
+    } else if !submitted {
+        Some("awaiting a submitted GI frame")
+    } else {
+        None
+    };
     json!({
+        "restir":{"requested":super::restir_gather::requested(),"supported":eligible,"specialized":restir,
+            "active":submitted,"submitted_frames":frames.map(|n|if restir {n}else{0}),"reason":why,
+            "history":history,
+            "scope":"Previous proposal and current light. Oversized views use spatial proposals only. Refused receivers trace inline, without a separate list or adaptive probe dispatch."},
         "lite":{"requested":requested(),"supported":supported,"specialized":compiled,"active":active,
             "submitted_frames":frames.map(|n|if compiled {n}else{0}),"reason":reason},
-        "owner":if gi.is_none() {"scene lighting"} else if compiled {"lumen-lite"}
+        "owner":if gi.is_none() {"scene lighting"} else if compiled {"lumen-lite"} else if restir {"lumen-restir-gather"}
             else if gi.is_some_and(RtGi::lumen_screen_probes_active) {"screen probes"} else {"receiver rays"},
         "scope":"Opaque half-rate GI. Renderer lifetime submissions include receiver fallbacks. Observe the surface cache for per-receiver decisions."
     })

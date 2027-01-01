@@ -30,6 +30,7 @@ pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
         eo_render::light_field::PHASE_SWITCHES,
         eo_render::people_hero::HERO_LIGHT_FIELD_RECEIVER_SWITCHES,
         eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
+        rt_gi::LUMEN_RESTIR_GATHER_SWITCHES,
         rt_gi::LUMEN_LITE_SWITCHES,
         rt_gi::ISOLATED_SWITCHES,
         rt_gi::PROBE_CULL_SWITCHES,
@@ -161,12 +162,17 @@ impl Request {
     // A supervised restart verifies each requested switch. A subsequent
     // member override changes the group's coverage, not its launch argument.
     pub(super) fn record_launch(self, on: &str, explicit: Option<bool>, entry: &mut Value) {
-        if on == rt_gi::LUMEN_LITE_SWITCHES[0] {
+        if on == rt_gi::LUMEN_LITE_SWITCHES[0] || on == rt_gi::LUMEN_RESTIR_GATHER_SWITCHES[0] {
             entry["unit"] = json!("boolean");
             entry["range"] = json!([false,true]);
             entry["default"] = json!(false);
             entry["restart_required"] = json!(true);
-            entry["requires"] = json!(["--light-field","--rt-gi","--radiance-cache","--lumen-radiance-cache","ray queries"]);
+            entry["requires"] = if on == rt_gi::LUMEN_LITE_SWITCHES[0] {
+                json!(["--light-field","--rt-gi","--radiance-cache","--lumen-radiance-cache","ray queries"])
+            } else {
+                json!(["--lumen-screen-probes","--lumen-probe-visibility","--rt-gi","ray queries","receiver history binding"])
+            };
+            entry["exclusive"] = json!("Last enabled Lumen Lite or ReSTIR gather wins");
         }
         if let Some(resolved) = self.requested(on) {
             entry["explicit"] = json!(explicit);
@@ -349,6 +355,7 @@ mod tests {
             eo_render::light_field::PHASE_SWITCHES,
             eo_render::people_hero::HERO_LIGHT_FIELD_RECEIVER_SWITCHES,
             eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
+            rt_gi::LUMEN_RESTIR_GATHER_SWITCHES,
             rt_gi::LUMEN_LITE_SWITCHES,
             rt_gi::ISOLATED_SWITCHES,
             rt_gi::PROBE_CULL_SWITCHES,
