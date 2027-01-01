@@ -74,6 +74,16 @@ fn lumen_glass_history_uses_current_opaque_or_counted_route() {
 #[test]
 #[ignore = "requires native Metal ray queries and R32Uint texture atomics"]
 fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
+    check_pane_writers(false);
+}
+
+#[test]
+#[ignore = "requires native Metal ray queries and R32Uint texture atomics"]
+fn lumen_glass_history_rasterized_single_overlapping_and_reversed_gpu() {
+    check_pane_writers(true);
+}
+
+fn check_pane_writers(raster: bool) {
     let ctx = rt_reflect::with_lumen_reflections(true, || {
         look::with_shader_features(features(), || {
             crate::rt_scene::test_context().expect("ray-query adapter")
@@ -132,50 +142,69 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             cache: None,
         })
     };
-    // Match the real blend pass: two independently rasterized interfaces
-    // write the image, then the resolve reads it in the same submission.
-    let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("overlapping glass faces"),
-        source: wgpu::ShaderSource::Wgsl(write.into()),
-    });
-    let format = TextureFormat::Rgba8Unorm;
-    let colour = d
-        .create_texture(&wgpu::TextureDescriptor {
+    enum Writer {
+        Compute(wgpu::ComputePipeline),
+        Fragment(wgpu::RenderPipeline, TextureView),
+    }
+    let writer = if raster {
+        // Match the real blend pass: two independently rasterized interfaces
+        // write the image, then the resolve reads it in the same submission.
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("overlapping glass faces"),
+            source: wgpu::ShaderSource::Wgsl(write.into()),
+        });
+        let format = TextureFormat::Rgba8Unorm;
+        let colour = d
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 4,
+                    height: 2,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let store = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
-            size: wgpu::Extent3d {
-                width: 4,
-                height: 2,
-                depth_or_array_layers: 1,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &[],
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-        .create_view(&Default::default());
-    let store = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: None,
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vertex"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fill"),
-            compilation_options: Default::default(),
-            targets: &[Some(format.into())],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fill"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Writer::Fragment(store, colour)
+    } else {
+        Writer::Compute(pipe(format!(
+            "@group(0) @binding(0) var {WRITE_TYPE};
+        @compute @workgroup_size(8,2) fn fill(@builtin(global_invocation_id) id:vec3u) {{
+            let x = id.x / 2u;
+            if (x == 0u || id.x == 3u) {{ return; }}
+            let b_px = vec2i(i32(x),i32(id.y));
+            let b_vd = 2. + f32(id.y);
+            let b_img = select(1.125, 14.5, ((id.x & 1u) == 1u) != (x == 3u));
+            {WRITE}
+        }}"
+        )))
+    };
     let load = pipe(read);
     let tex = counted_target(d, (4, 2));
     assert_eq!(
@@ -208,7 +237,11 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             ][..1 + usize::from(reader)],
         })
     };
-    let writer = groups(&store.get_bind_group_layout(0), false);
+    let layout = match &writer {
+        Writer::Compute(p) => p.get_bind_group_layout(0),
+        Writer::Fragment(p, _) => p.get_bind_group_layout(0),
+    };
+    let writer_group = groups(&layout, false);
     let reader = groups(&load.get_bind_group_layout(0), true);
     let mut values = [0f32; 16];
     let mut counts = [0f32; 16];
@@ -230,21 +263,31 @@ fn lumen_glass_history_absent_single_overlapping_and_reversed_gpu() {
             ..Default::default()
         }));
         if frame == 0 {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &colour,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&store);
-            pass.set_bind_group(0, &writer, &[]);
-            pass.draw(0..3, 0..2);
+            match &writer {
+                Writer::Compute(store) => {
+                    let mut pass = enc.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(store);
+                    pass.set_bind_group(0, &writer_group, &[]);
+                    pass.dispatch_workgroups(1, 1, 1);
+                }
+                Writer::Fragment(store, colour) => {
+                    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: colour,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(store);
+                    pass.set_bind_group(0, &writer_group, &[]);
+                    pass.draw(0..3, 0..2);
+                }
+            }
         }
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
