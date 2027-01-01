@@ -966,6 +966,11 @@ def motion_tap(d, tap, sources, gaps):
     require(all(len(tap[k]) == 4 and all(map(finite, tap[k])) for k in fields)
             and min(raw[:3]+result[:3]) >= 0 and (not ranks or tap["surface"][3] >= 0),
             "invalid DI texel")
+    # The shader stores a normalized surface or its explicit invalid-pixel
+    # sentinel. A copied half-float row can be finite in a float32 field.
+    x, y, z, depth = tap["surface"]
+    require((depth >= 0 and math.isclose(x*x+y*y+z*z, 1., rel_tol=1e-4))
+            or (not ranks and tap["surface"] == [0, 1, 0, -1]), "invalid DI receiver surface")
     def luma(v):
         return sum(a*b for a, b in zip(LW, v))
     sample = dict(surface=tap["surface"], cell=tap["cell"], lamps=[sources[r] for r in ranks],

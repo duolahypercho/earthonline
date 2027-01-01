@@ -665,6 +665,8 @@ class MotionLighting(unittest.TestCase):
             (1, lambda d: d["sources"]["0"].update(raw=1)),
             (5, lambda d: d["sources"]["0"].update(matches_previous=True)),
             (1, lambda d: d["taps"][0].update(cell=[0,1])),
+            (1, lambda d: d["taps"][0].update(surface=[2.1523944e-41, 0.0078125, 0, 4])),
+            (2, lambda d: d["taps"][0].update(surface=[0,1,0,-3])),
             (1, lambda d: d["taps"][0].update(kept=[1,1,2,1.5])),
             (1, lambda d: d["taps"][0].update(resolved=[0,0,0,1])),
             (2, lambda d: d["taps"][0].update(kept=[0,0,1,1])),
