@@ -7009,10 +7009,11 @@ mod window {
                 let requested = g.agents.arm_vehicle_ground(|| !remote_visible &&
                     self.live.as_ref().is_some_and(|s| s.vehicle_observation_requested()));
                 if requested && surf.is_none() && !fly_on && !photo_on
-                    && let Mode::Driving(index) = self.player.mode
                     && self.live.as_ref().is_some_and(|s| s.driver_frame_requested())
                 {
-                    g.agents.arm_player_car_proof(self.counters.presented_frames, index, true);
+                    if let Mode::Driving(index) = self.player.mode {
+                        g.agents.arm_player_car_proof(self.counters.presented_frames, index, true);
+                    }
                     usize::try_from(self.counters.presented_frames).ok()
                 } else { None }
             };
@@ -7572,18 +7573,26 @@ mod window {
                     // The live offscreen submission (and its image copy) drained
                     // above. Inspect this atlas before any further scene work.
                     if driver_atlas.is_some() && ui_event == Some(eo_ui::Event::SettingsChanged) {
-                        ground["player_car"] = serde_json::json!({
+                        ground["local_shadow_atlas"] = serde_json::json!({
                             "status":"unavailable", "reason":"settings_changed_before_readback",
-                            "presented_frame":origin.frame,
+                            "frame":origin.frame,
                         });
+                        if matches!(self.player.mode, Mode::Driving(_)) {
+                            ground["player_car"] = serde_json::json!({
+                                "status":"unavailable", "reason":"settings_changed_before_readback",
+                                "presented_frame":origin.frame,
+                            });
+                        }
                     } else if let Some(candidate) = driver_atlas {
-                        let mut atlas = candidate.read(&g.renderer, &g.ctx, origin.frame as usize)
-                            .unwrap_or_else(|e| serde_json::json!({
-                                "frame":origin.frame, "status":"read_failed", "reason":e.to_string(),
-                            }));
-                        if let Some(proof) = g.agents.player_car_proof(
-                            origin.frame, &cam, viewport, &self.cw, &self.player, Some(&mut atlas),
-                        ) {
+                        let (mut atlas, owners) = g.agents.local_shadow_observation(
+                            candidate, &g.renderer, &g.ctx, origin.frame, &cam,
+                        );
+                        ground["local_shadow_atlas"] = owners;
+                        if matches!(self.player.mode, Mode::Driving(_))
+                            && let Some(proof) = g.agents.player_car_proof(
+                                origin.frame, &cam, viewport, &self.cw, &self.player, Some(&mut atlas),
+                            )
+                        {
                             ground["player_car"] = proof;
                         }
                     }

@@ -48,6 +48,7 @@ pub(super) struct Evidence {
     upload_count: usize,
     nearby_vehicle_count: usize,
     eye: Option<Vec3>,
+    upload_camera: Option<[u32; 19]>,
     player_proof: Option<PlayerProof>,
     pub(super) starter_owner: Option<(usize, (u32, u32))>,
     starter: Option<Result<Box<StarterSample>, &'static str>>,
@@ -245,6 +246,7 @@ impl Evidence {
         self.upload_count = 0;
         self.nearby_vehicle_count = 0;
         self.eye = None;
+        self.upload_camera = None;
         self.player_proof = None;
         self.starter = None;
     }
@@ -261,6 +263,7 @@ impl Evidence {
         self.upload_count = list.len();
         self.nearby_vehicle_count = count;
         self.eye = Some(cam.eye);
+        self.upload_camera = Some(camera_stamp(cam));
     }
 
     pub(super) fn capture_player_proof(
@@ -890,6 +893,110 @@ fn mesh_material_rows(
             "opaque_index_refs":refs[0],"blend_index_refs":refs[1]}));
     }
     Ok(out)
+}
+
+impl super::AgentRuntime {
+    /// The first value stays local for the driver check. Only the second
+    /// value is a public receipt, without raw upload or instance bytes.
+    #[cfg(unix)]
+    pub(crate) fn local_shadow_observation(
+        &self, candidate: eo_render::light_shadow::LiveAtlasCandidate,
+        renderer: &eo_render::Renderer, ctx: &eo_render::GpuContext, frame: u64, cam: &Camera,
+    ) -> (Value, Value) {
+        let (atlas, casters) = match candidate.read_with_casters(renderer, ctx, frame as usize) {
+            Ok(result) => result,
+            Err(e) => {
+                let failure = json!({"frame":frame,"status":"read_failed","reason":e.to_string()});
+                return (failure.clone(), failure);
+            }
+        };
+        let evidence = self.vehicle_ground.as_ref().filter(|e| e.upload_camera == Some(camera_stamp(cam)));
+        let models = self.lib.as_ref().filter(|_| atlas["selected_vehicles"].as_u64().is_some_and(|n| n > 0))
+            .map(|l| l.models_with_rear_lamps()).unwrap_or_default();
+        let summary = local_shadow_summary(frame, &atlas, &casters, evidence, &models);
+        (atlas, summary)
+    }
+}
+
+fn shadow_vehicle(rows: &[Row], slot: u64, agent: &GpuAgent) -> Option<Value> {
+    let row = rows.iter().find(|r| r.index as u64 == slot)?;
+    let source = row.source?;
+    if row.upload_matches != 1 || row.matches != 1
+        || bytemuck::bytes_of(&row.agent) != bytemuck::bytes_of(agent)
+        || !agent.speed.is_finite() || !Vec3::from_array(agent.pos).is_finite()
+        || rows.iter().filter_map(|r| r.source).filter(|s| s.id == source.id && s.kind == source.kind).count() != 1
+    {
+        return None;
+    }
+    Some(json!({"kind":source.kind,"key":format!("{:016x}",source.id),"upload_slot":slot,
+        "model":agent.model,"position_m":agent.pos,"speed_m_s":agent.speed}))
+}
+
+fn local_shadow_summary(
+    frame: u64, atlas: &Value, casters: &[eo_render::light_shadow::AtlasCaster],
+    evidence: Option<&Evidence>, models: &[GpuModel],
+) -> Value {
+    let unavailable = |reason| json!({"frame":frame,"status":"unavailable","reason":reason});
+    if atlas["frame"].as_u64() != Some(frame) { return unavailable("atlas_frame_mismatch"); }
+    if atlas["status"] != "measured" {
+        return json!({"frame":frame,"status":atlas["status"],"reason":atlas["reason"]});
+    }
+    let Some(tiles) = atlas["tiles"].as_array() else { return unavailable("missing_tiles"); };
+    let rows = evidence.map_or(&[][..], |e| e.rows.as_slice());
+    let mut maps = Vec::new();
+    let mut linked = 0;
+    let mut owners = 0;
+    let mut matched = 0;
+    for tile in tiles {
+        let Some(id) = tile["tile"].as_u64() else { return unavailable("missing_tile_id"); };
+        let beam = tile["class"] == "headlight";
+        let selected = beam || atlas["selected_lamps"].as_array().is_some_and(|lamps|
+            lamps.iter().any(|lamp| lamp["selected_tile"].as_u64() == Some(id)));
+        let has_depth = tile["nonclear_texels"].as_u64().is_some_and(|n| n > 0);
+        let assigned = selected && has_depth && atlas["map_assignments_enabled"] == true
+            && tile["clustered_assignments"].as_u64().is_some_and(|n| n > 0);
+        if assigned { linked += 1; }
+        let mut vehicle = Value::Null;
+        let mut rejection = Value::Null;
+        if beam {
+            let winner = tile["vehicle"].as_u64().and_then(|slot| rows.iter().find(|r| r.index as u64 == slot))
+                .and_then(|row| Some((row, models.get(row.agent.model as usize)?)));
+            if let Some((row, model)) = winner {
+                // Recheck the winner's bytes, beam origins, cluster membership
+                // and positive current depth, exactly as for the driver.
+                let join = headlamp_join(row, model, frame, Some(atlas));
+                if assigned && join["status"] == "measured_selected" && join["tile"] == tile["tile"] {
+                    if let Some(identity) = shadow_vehicle(rows, row.index as u64, &row.agent) {
+                        vehicle = identity;
+                        owners += 1;
+                    } else { rejection = json!("ambiguous_vehicle_source"); }
+                } else {
+                    rejection = join.get("reason").cloned().unwrap_or_else(|| json!("unlinked_winner"));
+                }
+            } else { rejection = json!("outside_current_vehicle_sample"); }
+        }
+        let vehicles: Vec<_> = casters.iter().filter(|c| c.tile as u64 == id)
+            .filter_map(|c| shadow_vehicle(rows, c.slot.into(), &c.agent)).collect();
+        matched += vehicles.len();
+        maps.push(json!({
+            "tile":id,"class":tile["class"],"origin_m":tile["origin_m"],"selected":selected,
+            "redrawn":tile["redrawn"],"clustered_assignments":tile["clustered_assignments"],
+            "linked_with_depth":assigned,"nonclear_texels":tile["nonclear_texels"],
+            "axial_depth_m":tile["axial_depth_m"],"depth_checksum":tile["depth_checksum"],
+            "headlight_owner":vehicle,"owner_rejection":rejection,
+            "redraw_casters":tile["redraw_casters"],"vehicle_casters":vehicles,
+        }));
+    }
+    json!({
+        "frame":frame,"status":"measured","atlas_sequence":atlas["atlas_sequence"],
+        "map_assignments_enabled":atlas["map_assignments_enabled"],"map_commands":atlas["commands"],
+        "gather":atlas["gather"],"headlight_candidate_overflow":atlas["headlight_candidate_overflow"],
+        "selected_lamp_count":atlas["selected_lamp_count"],"selected_vehicles":atlas["selected_vehicles"],
+        "tiles":maps,"linked_tiles_with_depth":linked,"identified_headlights":owners,
+        "vehicle_sample_current":evidence.is_some(),"vehicle_sample_size":rows.len(),
+        "agent_draws":casters.len(),"identified_vehicle_draws":matched,
+        "scope":"Depth combines all casters. Vehicle identities require exact GPU and accepted upload matches in the bounded vehicle sample. Draw records do not prove an individual shadow pixel or receiver lookup."
+    })
 }
 
 fn headlamp_join(row: &Row, model: &GpuModel, frame: u64, atlas: Option<&Value>) -> Value {
@@ -1638,6 +1745,44 @@ mod player_car_proof_tests {
     }
 
     #[test]
+    fn local_shadow_receipt_rejects_stale_frames_uploads_and_unlinked_depth() {
+        use eo_render::light_shadow::AtlasCaster;
+        let agent = GpuAgent { pos:[3.,0.,-4.], speed:4., scale:1., ..Default::default() };
+        let mut evidence = Evidence::default();
+        evidence.rows.push(Row {
+            index:4, agent, distance2:25., datum_in_view:true, matches:1, upload_matches:1, physical_upload:None,
+            source:Some(Source {kind:"regional_traffic",id:12,reference:agent.pos}),
+        });
+        let mut atlas = json!({
+            "frame":23,"status":"measured","map_assignments_enabled":true,
+            "selected_lamps":[{"selected_tile":16,"static_tile":1}],
+            "tiles":[
+                {"tile":1,"class":"lamp","nonclear_texels":9,"clustered_assignments":0},
+                {"tile":16,"class":"moving_lamp","nonclear_texels":12,"clustered_assignments":1}
+            ]
+        });
+        let casters = [AtlasCaster { tile:16, slot:4, agent }];
+        let receipt = |a: &Value, e: &Evidence| local_shadow_summary(23, a, &casters, Some(e), &[]);
+        let good = receipt(&atlas, &evidence);
+        assert_eq!(good["linked_tiles_with_depth"], 1);
+        assert_eq!(good["tiles"][0]["selected"], false);
+        assert_eq!(good["tiles"][1]["vehicle_casters"][0]["key"], "000000000000000c");
+        assert_eq!(good["identified_vehicle_draws"], 1);
+        assert_eq!(local_shadow_summary(24, &atlas, &casters, Some(&evidence), &[])["reason"], "atlas_frame_mismatch");
+        evidence.rows[0].agent.speed = 5.;
+        assert_eq!(receipt(&atlas, &evidence)["identified_vehicle_draws"], 0);
+        evidence.rows[0].agent.speed = 4.;
+        evidence.rows[0].matches = 2;
+        assert_eq!(receipt(&atlas, &evidence)["identified_vehicle_draws"], 0);
+        atlas["tiles"][1]["nonclear_texels"] = json!(0);
+        assert_eq!(receipt(&atlas, &evidence)["linked_tiles_with_depth"], 0);
+        atlas["tiles"][1]["nonclear_texels"] = json!(12);
+        atlas["map_assignments_enabled"] = json!(false);
+        assert_eq!(receipt(&atlas, &evidence)["linked_tiles_with_depth"], 0);
+        assert_eq!(receipt(&json!({"frame":23,"status":"disabled"}), &evidence)["status"], "disabled");
+    }
+
+    #[test]
     fn car_headlamp_proof_rejects_wrong_raw_winner_and_frame() {
         let agent = GpuAgent {model:0,pos:[10.,2.,3.],rot:[0.,0.,0.,1.],scale:1.,
                               color:0xaabbcc,..Default::default()};
@@ -1667,6 +1812,16 @@ mod player_car_proof_tests {
                 "clustered_assignments":2,"nonclear_texels":40,"depth_checksum":213,
                 "redraw_casters":{"city":{"records":2,"triangles":30}},"near_far_m":[0.3,100.]}]
         });
+        let mut evidence = Evidence::default();
+        evidence.rows.push(Row { source:Some(Source {kind:"corridor",id:37,reference:agent.pos}), ..row });
+        let checked = |a: &Value| local_shadow_summary(19, a, &[], Some(&evidence), std::slice::from_ref(&model));
+        let matched = checked(&atlas);
+        assert_eq!(matched["identified_headlights"], 1);
+        assert_eq!(matched["tiles"][0]["headlight_owner"]["key"], "0000000000000025");
+        assert!(!matched.to_string().contains("agent_words"));
+        let mut old = atlas.clone();
+        old["headlamp_pairs"][0]["agent_words"][0] = json!(0);
+        assert_eq!(checked(&old)["identified_headlights"], 0);
         let result=headlamp_join(&row,&model,19,Some(&atlas));
         assert_eq!(result["status"],"measured_selected");
         assert_eq!(result["clustered_assignments"],2);
