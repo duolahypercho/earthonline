@@ -1203,7 +1203,7 @@ impl Session {
         if let Some(i) = self.drawer.page(&self.scene) {
             self.drawer.pin_selection(&self.scene);
             let page = PAGES[i].0;
-            self.diagnostics.presented(&self.stats, renderer, page == "Technology");
+            self.diagnostics.presented(&self.stats, renderer, page == "Technology", frame, self.scene.version);
             if matches!(page, "Tasks" | "Activity" | "Sessions") {
                 self.work.update(&self.dir);
             }

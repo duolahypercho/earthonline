@@ -68,6 +68,7 @@ pub(super) struct Diagnostics {
     samples: VecDeque<FrameTimes>,
     last: Option<u64>,
     last_features: Option<Instant>,
+    feature_source: Option<(u64, u64)>,
     fields: Vec<PhotoRow>,
     errors: VecDeque<PhotoRow>,
 }
@@ -120,6 +121,14 @@ fn features(v: &Value) -> Vec<PhotoRow> {
             PhotoRow::new("DI history", mode.replace('_', " "), None)
                 .note("Checks the current emitter before accepting a previous light sample"),
         );
+    }
+    let hair = &passes["lumen_hair"];
+    if hair.is_object() {
+        let mut row = state("Groom GI", &hair["active"], &hair["fallback_reason"]);
+        if hair["active"] == true {
+            row = row.note("Visible hero hair · four opacity layers on probe rays");
+        }
+        out.push(row);
     }
     let far = &v["rt_scene"]["far_tiles"];
     if let Some(available) = far["available"].as_bool() {
@@ -350,6 +359,8 @@ impl Diagnostics {
         stats: &Value,
         renderer: &eo_render::Renderer,
         inspect: bool,
+        frame: u64,
+        revision: u64,
     ) {
         self.observe(stats);
         if inspect
@@ -359,6 +370,7 @@ impl Diagnostics {
         {
             self.fields = features(&crate::flags::rendering_status(renderer));
             self.last_features = Some(Instant::now());
+            self.feature_source = Some((frame, revision));
         }
     }
 
@@ -377,8 +389,9 @@ impl Diagnostics {
             .as_u64()
             .map(|n| format!(" #{n}"))
             .unwrap_or_default();
+        let sample = stats["frame"].as_u64().map(|id| format!(" #{id}")).unwrap_or_default();
         format!(
-            "{} FPS   ·   {} ms   ·   CPU {} ms   ·   GPU {} ms{gpu_frame}   ·   r{revision}",
+            "{} FPS   ·   {} ms{sample}   ·   CPU {} ms   ·   GPU {} ms{gpu_frame}   ·   r{revision}",
             self.fps(),
             ms(&stats["wall_ms"]),
             ms(&stats["cpu_work_ms"]),
@@ -414,17 +427,31 @@ impl Diagnostics {
         self.errors.iter().cloned().collect()
     }
     pub(super) fn features(&self) -> Vec<PhotoRow> {
-        self.fields.clone()
+        let Some(((frame, revision), when)) = self.feature_source.zip(self.last_features) else {
+            return vec![PhotoRow::new("Feature sample", "Pending".into(), None)];
+        };
+        let mut rows = vec![PhotoRow::new("Feature sample", format!("#{frame} · r{revision}"), None)
+            .note(&format!("{} ms ago · post-presentation survey", when.elapsed().as_millis()))];
+        rows.extend(self.fields.iter().cloned());
+        rows
     }
 }
 
 #[test]
 fn engine_dock_distinguishes_lamp_atlas_fallback_from_active_direct_lighting() {
+    let mut samples = Diagnostics::default();
+    assert_eq!(samples.features()[0].value, "Pending");
+    samples.feature_source = Some((21, 9));
+    samples.last_features = Some(Instant::now());
+    assert_eq!(samples.features()[0].value, "#21 · r9");
     let rows = features(&json!({"gpu_passes":{
+        "lumen_hair":{"active":false,"fallback_reason":"no_screen_probe_gather"},
         "local_shadow_receivers":{"active":false, "fallback_reason":"atlas_disabled"},
         "restir_receivers":{"active":true,"history_validation":"raw_slot_payload"},
         "software_vehicles":{"active":false,"fallback":"hardware_queries_enabled"}
     }}));
+    assert!(rows.iter().any(|r| r.label == "Groom GI"
+        && r.note.as_deref() == Some("no screen probe gather")));
     assert!(rows.iter().any(|r| r.label == "Lamp shadows"
         && r.value == "Off"
         && r.note.as_deref() == Some("atlas disabled")));
