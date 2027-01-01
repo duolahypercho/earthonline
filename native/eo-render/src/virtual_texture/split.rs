@@ -37,6 +37,9 @@ fn select(cp: &ClassPipelines, bit: u8) -> &RenderPipeline {
 pub(crate) struct Pipelines {
     pub(crate) read: ClassPipelines,
     pub(crate) feedback: Option<ClassPipelines>,
+    /// The isolated SPECIAL writer was refused after Metal's retries.
+    /// Use the original shading and page votes in a single draw for it.
+    pub(crate) combined_special: bool,
 }
 
 impl Pipelines {
@@ -48,7 +51,7 @@ impl Pipelines {
     ) -> (&'a RenderPipeline, Option<&'a RenderPipeline>) {
         assert_eq!(counter % 4, 0);
         let bit = lane(counter / 4);
-        if mask & (1 << bit) == 0 {
+        if mask & (1 << bit) == 0 || (self.combined_special && bit == lane(24)) {
             (select(original, bit), None)
         } else {
             let writer = self.feedback.as_ref().expect("active VT comparison writer");
@@ -63,8 +66,9 @@ impl Pipelines {
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 const EARLY: [u64; 7] = [0, 28, 20, 30, 22, 24, 26];
 
-fn full_layout(p: &ClassPipelines) -> bool {
-    p.general_near.is_some() && p.street_near.is_some() && p.special.is_some() && p.glass.is_some()
+fn layout(p: &ClassPipelines, special: bool) -> bool {
+    p.general_near.is_some() && p.street_near.is_some()
+        && p.special.is_some() == special && p.glass.is_some()
 }
 
 fn matches_lists<T: PartialEq>(original: &[T; 7], lists: &[(&T, u64, u64)]) -> bool {
@@ -86,9 +90,9 @@ pub(crate) struct Active {
 
 impl Active {
     pub(crate) fn new(original: &ClassPipelines, pipelines: Pipelines) -> Option<Self> {
-        if !full_layout(original)
-            || !full_layout(&pipelines.read)
-            || !full_layout(pipelines.feedback.as_ref()?)
+        if !layout(original, true)
+            || !layout(&pipelines.read, true)
+            || !layout(pipelines.feedback.as_ref()?, !pipelines.combined_special)
         {
             return None;
         }
@@ -104,7 +108,7 @@ impl Active {
         matches_lists(&self.original, lists)
     }
     pub(crate) fn matches_classes(&self, cp: &ClassPipelines) -> bool {
-        full_layout(cp)
+        layout(cp, true)
             && self
                 .original
                 .iter()
@@ -125,18 +129,21 @@ impl crate::Renderer {
     /// Counts encoded feedback lists. Actual per-page weights belong to the
     /// ordinary VT cache and can be zero for a submitted list.
     pub fn vt_split_status(&self) -> serde_json::Value {
-        let counts = self
-            .vt_split
-            .as_ref()
-            .map(|v| v.submitted.each_ref().map(|n| n.load(Ordering::Relaxed)));
-        serde_json::json!({
-            "requested":crate::pbr_pipeline::vt_split_feedback(),
-            "compiled":self.vt_split.is_some(),
-            "early_counter_words":EARLY,
-            "writer_lists_encoded":counts,
-            "last_encode_writer_mask":self.vt_split.as_ref().map(|v|v.last.load(Ordering::Relaxed))
-        })
+        status(self.vt_split.as_ref())
     }
+}
+
+pub(crate) fn status(split: Option<&Active>) -> serde_json::Value {
+    let counts = split.map(|v| v.submitted.each_ref().map(|n| n.load(Ordering::Relaxed)));
+    serde_json::json!({
+        "requested":crate::pbr_pipeline::vt_split_feedback(),
+        "compiled":split.is_some(),
+        "early_counter_words":EARLY,
+        "writer_lists_encoded":counts,
+        "last_encode_writer_mask":split.map(|v|v.last.load(Ordering::Relaxed)),
+        "special_fallback":split.filter(|s| s.pipelines.combined_special)
+            .map(|_| "Metal interrupted the SPECIAL writer. Original SPECIAL shading and feedback share one draw."),
+    })
 }
 
 #[cfg(test)]

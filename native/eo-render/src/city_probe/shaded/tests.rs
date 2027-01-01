@@ -312,6 +312,7 @@ fn fs_rtg(in: VOut) -> RtgOut {
         let vt = crate::virtual_texture::split::Pipelines {
             read: classes(&read),
             feedback: Some(classes(&writer)),
+            combined_special: false,
         };
         let split = crate::virtual_texture::split::Active::new(&rt, vt).unwrap();
         let pairs = builder.finish(d, Some(view)).unwrap();
@@ -326,4 +327,49 @@ fn fs_rtg(in: VOut) -> RtgOut {
     assert!(other_pairs.covers(&other_rt, Some(&other_split)));
     assert!(!other_pairs.covers(&rt, Some(&split)));
     assert!(split.matches_classes(&rt) && !split.matches_classes(&other_rt));
+
+    // An explicit Metal fallback uses exactly the combined original once,
+    // including its material, mask, attachment and page-vote behavior. The
+    // other lanes retain their own split handles and truthful submission mask.
+    use crate::virtual_texture::split as vt;
+    assert!(vt::status(None)["special_fallback"].is_null());
+    assert!(vt::status(Some(&split))["special_fallback"].is_null());
+    let word = 24u64 * 4;
+    let (normal, vote) = split.pipelines.pair(&rt, vt::PARTIAL, word);
+    assert_eq!(normal, split.pipelines.read.special.as_ref().unwrap());
+    assert_eq!(vote, split.pipelines.feedback.as_ref().unwrap().special.as_ref());
+    assert!(vote.is_some());
+    let make = |fallback: bool, missing_glass: bool| {
+        let mut writer = classes(&split.pipelines.feedback.as_ref().unwrap().general);
+        writer.special = None;
+        if missing_glass { writer.glass = None; }
+        vt::Active::new(&rt, vt::Pipelines {
+            read: classes(&split.pipelines.read.general),
+            feedback: Some(writer),
+            combined_special: fallback,
+        })
+    };
+    assert!(make(false, false).is_none(), "unknown missing writer");
+    assert!(make(true, true).is_none(), "another writer missing");
+    let fallback = make(true, false).unwrap();
+    for counter in [0, 28, 20, 30, 22, 24, 26] {
+        let offset = counter * 4;
+        let (base, none) = fallback.pipelines.pair(&rt, 0, offset);
+        assert!(none.is_none());
+        let routed = fallback.pipelines.pair(&rt, vt::PARTIAL, offset);
+        if offset == word {
+            assert_eq!(routed, (rt.special.as_ref().unwrap(), None));
+            assert_eq!(routed.0, base);
+        } else {
+            assert_eq!(routed, split.pipelines.pair(&rt, vt::PARTIAL, offset));
+        }
+        if routed.1.is_some() { fallback.record(offset); }
+    }
+    let report = vt::status(Some(&fallback));
+    assert_eq!(report["compiled"], true);
+    assert!(report["special_fallback"].as_str().unwrap().contains("Metal"));
+    assert_eq!(report["last_encode_writer_mask"], vt::PARTIAL & !(1u8 << vt::lane(24)));
+    assert_eq!(report["writer_lists_encoded"], serde_json::json!([1, 1, 1, 0, 1, 0, 1]));
+    fallback.begin_frame();
+    assert_eq!(vt::status(Some(&fallback))["last_encode_writer_mask"], 0);
 }

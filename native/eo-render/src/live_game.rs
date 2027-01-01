@@ -159,6 +159,46 @@ fn nanite_cutout_special_reads_winners_in_forward_and_traced_camera() {
     }
 }
 
+/// On Apple, a failed worker is still in the outer startup queue unless
+/// the pipeline was built in a checked scope. Only the final interruption
+/// of this one pipeline can use its existing combined counterpart.
+const SPECIAL_WRITER: &str = "vt-feedback-draw-opaque-rt-special";
+
+fn special_writer<T>(result: anyhow::Result<T>) -> anyhow::Result<Option<T>> {
+    match result {
+        Ok(writer) => Ok(Some(writer)),
+        Err(error) => {
+            let message = error.to_string();
+            let prefix = format!("pipeline initialization failed: {SPECIAL_WRITER:?}: Linkage failed for stage ");
+            if message.starts_with(&prefix)
+                && message.contains("new_render_pipeline_state:")
+                && message.contains("XPC_ERROR_CONNECTION_INTERRUPTED")
+                && !message.contains('\n')
+            {
+                eprintln!("VT: Metal interrupted the SPECIAL writer after retries. Using combined SPECIAL shading and feedback. {message}");
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+#[test]
+fn vt_special_writer_only_recovers_an_isolated_metal_interruption() {
+    assert_eq!(special_writer(Ok(7)).unwrap(), Some(7));
+    let gone = "pipeline initialization failed: \"vt-feedback-draw-opaque-rt-special\": Linkage failed for stage ShaderStages(VERTEX | FRAGMENT): new_render_pipeline_state: NSError { code: 2, localizedDescription: \"Compilation failed due to an interrupted connection: XPC_ERROR_CONNECTION_INTERRUPTED. This error occurred after multiple retries.\" }";
+    let failure = |s: &str| special_writer::<u32>(Err(anyhow::anyhow!("{}", s)));
+    assert!(failure(gone).unwrap().is_none());
+    assert!(failure(&gone.replace(SPECIAL_WRITER, "vt-feedback-draw-opaque-rt-general")).is_err());
+    assert!(failure(&gone.replace("new_render_pipeline_state:", "MSL:")).is_err());
+    for error in ["validation error", "new_render_pipeline_state: invalid binding",
+                  "compiler reports XPC_ERROR_CONNECTION_INTERRUPTED", "out of memory"] {
+        assert!(failure(error).is_err());
+        assert!(failure(&format!("{gone}\n{error}")).is_err());
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Variant { Original, NoWrite, Feedback, BatchedFeedback }
 
@@ -457,10 +497,26 @@ impl CityRecipe {
     pub(crate) fn vt_pipelines(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial], writer: bool, shaded: Option<&crate::city_probe::shaded::Builder>) -> Option<crate::virtual_texture::split::Pipelines> {
         if !self.rt_live { return None; }
         let read = self.build_classes(d, materials, Variant::NoWrite, shaded).1?;
-        let feedback = if writer {
+        let mut combined_special = false;
+        let feedback = if writer && self.special_active && crate::pipeline_threads::deferring_here()
+            && !crate::city_probe::enabled() && shaded.is_none()
+        {
+            // Keep explicit split experiments on their requested pipelines.
+            // In normal play isolate just the Metal worker that can fail
+            // after the backend's fresh, standalone and for-size retries.
+            let other = Self { special_active: false, ..self.clone() };
+            let mut classes = other.build_classes(d, materials, Variant::Feedback, None).1?;
+            let special = crate::pipeline_threads::checked(d, || {
+                Ok(self.class(d, materials, look::CITY_SPECIAL, "draw-opaque-special",
+                    SPECIAL_WRITER, false, Variant::Feedback, None).0)
+            });
+            classes.special = special_writer(special).unwrap_or_else(|e| panic!("{e}"));
+            combined_special = classes.special.is_none();
+            Some(classes)
+        } else if writer {
             Some(self.build_classes(d, materials, Variant::Feedback, shaded).1?)
         } else { None };
-        Some(crate::virtual_texture::split::Pipelines { read, feedback })
+        Some(crate::virtual_texture::split::Pipelines { read, feedback, combined_special })
     }
 
     pub(crate) fn active_vt(&self, d: &wgpu::Device, materials: &[crate::GpuMaterial],
