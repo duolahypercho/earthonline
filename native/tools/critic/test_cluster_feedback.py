@@ -173,11 +173,18 @@ class EditorPlay(unittest.TestCase):
                 pages = dict(applied=True, requested=True, nanite_lod=True,
                              runtime=dict(feedback=feedback, compressed_clusters=15,
                                           graph_partition=dict(state="active", parents=3),
-                                          fine_reads=dict(active=True, uploaded_pages=2)),
+                                          fine_reads=dict(active=True, uploaded_pages=2, completed=2,
+                                                          directory_bytes=24, frame_bytes_read=64,
+                                                          verified_bytes=128, peak_depth=2, queue_limit=2,
+                                                          upload_limit=1, peak_uploads_per_update=1)),
                              coverage=dict(active_banks=dict(kit=2), frame=dict(visible=1)))
                 n = dict(observed_frame=frame, observed_serial=frame, consumed_serial=frame - 1,
                          observed_revision="city", retired_through=0, source_shading_active=True,
                          visited=20, candidates=4, decoded=3, overflow=0, cross_page_selected=1,
+                         static_assembly=dict(supplier="physical_cache", verified_uploads_before_draw=1,
+                                              pinned_triangles=2, resident_child_triangles=7,
+                                              resident_leaf_detail_triangles=0, miss_fallback_triangles=0,
+                                              packed_resident_triangles=3),
                          visibility_input=9, shading_triangles=8, tiny_samples=6, tiny_triangles=1,
                          hardware_triangles=8, hybrid_passes=1, cutout_visible_samples=8, kit_paint_decodes=2,
                          kit_paint_samples=dict(visible=20, compute_reads=12, fragment_decodes=8, ordinary_decodes=5))
@@ -207,6 +214,73 @@ class EditorPlay(unittest.TestCase):
         self.assertEqual(row["observation"]["paint"]["compute_reads"], 12)
         self.assertEqual(row["observation"]["cutout_visible_samples"], 8)
         self.assertEqual(report["disabled"]["views"]["01-play"]["pages"], "off")
+
+    def test_resident_child_is_credited_without_a_fine_leaf(self):
+        report = self.compare()
+        row = report["enabled"]["views"]["01-play"]
+        self.assertEqual(row["observation"]["static_assembly"]["resident_triangles"], 7)
+        self.assertEqual(row["observation"]["static_assembly"]["verified_uploads_before_draw"], 1)
+        self.assertEqual(row["reads"]["uploaded_pages"], 2)
+        self.assertEqual(report["views_with_activity"]["P-N03 bounded verified page consumption"],
+                         len(play.VIEWS))
+
+    def test_pinned_decodes_and_uploads_alone_do_not_establish_consumption(self):
+        def cold(doc):
+            n = doc["earth_status"]["rendering"]["nanite_observation"]
+            n["static_assembly"].update(verified_uploads_before_draw=0, resident_child_triangles=0,
+                                        packed_resident_triangles=0, miss_fallback_triangles=2)
+        self.change(cold)
+        report = self.compare()
+        self.assertEqual(report["status"], "PARTIAL")
+        self.assertIn("P-N01 physical cache consumption", report["gaps"])
+        self.assertIn("P-N03 bounded verified page consumption", report["gaps"])
+        self.assertNotIn("P-N03 fine uploads", report["gaps"])
+
+    def test_older_receipts_cannot_borrow_assembly_from_the_previous_frame(self):
+        def old(doc):
+            assembly = doc["earth_status"]["rendering"]["nanite_observation"].pop("static_assembly")
+            for row in doc.values():
+                runtime = row["rendering"]["nanite_pages"]["runtime"]
+                runtime["static_assembly"] = assembly
+                runtime["fine_reads"].pop("upload_limit")
+                runtime["fine_reads"].pop("peak_uploads_per_update")
+        self.change(old)
+        report = self.compare()
+        self.assertEqual(report["status"], "PARTIAL")
+        self.assertIn("static camera page consumption unmeasured", report["gaps"])
+        self.assertIsNone(report["enabled"]["views"]["01-play"]["observation"]["static_assembly"])
+
+    def test_repacked_cache_can_supply_verified_indices_without_physical_directory(self):
+        def repack(doc):
+            n = doc["earth_status"]["rendering"]["nanite_observation"]
+            n["static_assembly"].update(supplier="repacked_cache", resident_child_triangles=0,
+                                        resident_leaf_detail_triangles=6)
+            for row in doc.values():
+                row["rendering"]["nanite_pages"]["runtime"]["fine_reads"].update(directory_bytes=0)
+        self.change(repack)
+        report = self.compare()
+        self.assertIn("P-N01 physical cache consumption", report["gaps"])
+        self.assertNotIn("P-N03 bounded verified page consumption", report["gaps"])
+
+    def test_impossible_upload_queue_and_assembly_are_rejected(self):
+        def invalid(doc, **counts):
+            doc["earth_status"]["rendering"]["nanite_observation"]["static_assembly"].update(counts)
+        self.change(lambda doc: invalid(doc, verified_uploads_before_draw=0))
+        with self.assertRaisesRegex(ValueError, "prior verified uploads"):
+            self.compare()
+        self.change(lambda doc: invalid(doc, verified_uploads_before_draw=1, packed_resident_triangles=8))
+        with self.assertRaisesRegex(ValueError, "assembly subsets"):
+            self.compare()
+        self.change(lambda doc: invalid(doc, packed_resident_triangles=2))
+        def outside(doc, **counts):
+            for row in doc.values():
+                row["rendering"]["nanite_pages"]["runtime"]["fine_reads"].update(counts)
+        self.change(lambda doc: outside(doc, peak_depth=3))
+        with self.assertRaisesRegex(ValueError, "exceeds queue_limit"):
+            self.compare()
+        self.change(lambda doc: outside(doc, peak_depth=2, peak_uploads_per_update=2))
+        with self.assertRaisesRegex(ValueError, "exceeds upload_limit"):
+            self.compare()
 
     def test_zero_activity_and_absent_paint_are_not_credit(self):
         def clear(doc):

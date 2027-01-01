@@ -64,7 +64,56 @@ def paired(path):
     return status, survey["rendering"]["activation"]["features"]
 
 
-def observation(renderer, runtime, revision, frame):
+def page_reads(reads):
+    for flag in ("active", "strip_roots"):
+        require(reads.get(flag) is None or type(reads[flag]) is bool, f"invalid {flag}")
+    r = numbers(reads, (
+        "depth", "peak_depth", "queue_limit", "completed", "uploaded_pages", "upload_limit",
+        "peak_uploads_per_update", "misses", "stale", "failures", "degraded_pages", "recovered",
+        "directory_bytes", "stored_root_bytes", "stored_page_bytes", "strip_pages", "raw_pages",
+        "frame_bytes_read", "verified_bytes"))
+    for count, limit in (("peak_depth", "queue_limit"), ("depth", "queue_limit"),
+                         ("peak_uploads_per_update", "upload_limit"),
+                         ("uploaded_pages", "completed")):
+        if r[count] is not None and r[limit] is not None:
+            require(r[count] <= r[limit], f"{count} exceeds {limit}")
+    return dict(r, active=reads.get("active"), strip_roots=reads.get("strip_roots"))
+
+
+def static_assembly(sample, reads):
+    """Keep the observation's producer identity. Never substitute a newer upload."""
+    raw = sample.get("static_assembly")
+    if raw is None:
+        return None
+    supplier = raw["supplier"]
+    require(supplier in ("physical_cache", "repacked_cache", "memory", "unavailable"),
+            "unknown static page supplier")
+    counts = numbers(raw, ("pinned_triangles", "resident_child_triangles",
+                           "resident_leaf_detail_triangles", "miss_fallback_triangles",
+                           "packed_resident_triangles"))
+    require(None not in counts.values(), "incomplete static assembly")
+    child = counts["resident_child_triangles"]
+    resident = child + counts["resident_leaf_detail_triangles"]
+    require(counts["packed_resident_triangles"] <= resident
+            and counts["miss_fallback_triangles"] <= child + counts["pinned_triangles"],
+            "invalid static assembly subsets")
+    before = numbers(raw, ("verified_uploads_before_draw",))["verified_uploads_before_draw"]
+    if supplier in ("physical_cache", "repacked_cache"):
+        require(reads["active"] is True and before is not None
+                and (not resident or before > 0)
+                and reads["uploaded_pages"] is not None and before <= reads["uploaded_pages"],
+                "static camera pages lack prior verified uploads")
+        if reads["directory_bytes"] is not None:
+            require((reads["directory_bytes"] > 0) == (supplier == "physical_cache"),
+                    "inconsistent static cache supplier")
+    else:
+        require(before is None and reads["active"] is not True, "unexpected verified upload")
+        require(supplier != "unavailable" or resident == 0, "unavailable pages in static camera")
+    return dict(counts, supplier=supplier, verified_uploads_before_draw=before,
+                resident_triangles=resident)
+
+
+def observation(renderer, runtime, revision, frame, reads):
     """A pending exact readback and a previously consumed copy are different samples."""
     f = runtime.get("feedback") or {}
     n = renderer.get("nanite_observation")
@@ -93,7 +142,8 @@ def observation(renderer, runtime, revision, frame):
     require(type(active) is bool, "missing shading state")
     require(active or (not any(out[k] for k in SAMPLES[6:]) and paint is None),
             "shading measurements on a bypassed view")
-    return dict(out, source=source, serial=serial, shading=active, paint=paint)
+    return dict(out, source=source, serial=serial, shading=active, paint=paint,
+                static_assembly=static_assembly(n, reads))
 
 
 def view(path, image, enabled):
@@ -118,11 +168,11 @@ def view(path, image, enabled):
                 and not survey.get("resolved"), f"disabled pages still active in {path}")
     runtime = pages.get("runtime") or {}
     coverage = pages.get("coverage") or {}
-    reads = runtime.get("fine_reads") or {}
+    reads = page_reads(runtime.get("fine_reads") or {})
     graph = runtime.get("graph_partition") or {}
     feedback = runtime.get("feedback") or {}
     previous = coverage.get("frame") or {}
-    sample = observation(r, runtime, revision, frame)
+    sample = observation(r, runtime, revision, frame, reads)
     reasons = [why for why in (survey.get("inactive_reason"), pages.get("fallback"),
                runtime.get("fallback"), reads.get("fallback"), coverage.get("camera_fallback")) if why]
     active = bool(pages.get("applied") is True and pages.get("requested") is True
@@ -133,9 +183,7 @@ def view(path, image, enabled):
                 lod=pages.get("nanite_lod"), compressed=runtime.get("compressed_clusters"),
                 graph=dict(state=graph.get("state"), **numbers(graph, (
                     "roots", "parents", "source_triangles", "root_triangles"))),
-                reads=dict(active=reads.get("active"), **numbers(reads, (
-                    "depth", "queue_limit", "completed", "uploaded_pages", "misses",
-                    "stale", "failures", "degraded_pages", "recovered"))),
+                reads=reads, layout_cache_hit=pages.get("layout_cache_hit"),
                 banks=numbers(coverage.get("active_banks") or {}, ("kit", "building", "model", "landmark")),
                 consumed=dict(state=feedback.get("state"), frame=feedback.get("source_frame"),
                     revision=feedback.get("source_revision"), serial=feedback.get("source_serial"),
@@ -182,12 +230,22 @@ def compare(on, off):
     views = list(left["views"].values())
     current = [x for x in views if x["pages"] == "applied" and x["observation"]]
     samples = [x["observation"] for x in current]
+    # Cold roots can decode before any disk upload. A hot cache can retain
+    # verified pages outside the camera. Only credit the exact emitted cut.
+    streamed = [x for x in current if (cut := x["observation"]["static_assembly"])
+                and cut["verified_uploads_before_draw"] and cut["resident_triangles"]
+                and x["reads"]["verified_bytes"] and x["reads"]["completed"]]
     # A valid frame can have no eligible geometry. Count positive observations
     # per view, never sum the same surface or a cumulative counter over edits.
     seen = {
         "P-N01 decoded": [x for x in samples if x["decoded"]],
+        "P-N01 physical cache consumption": [x for x in streamed
+                                             if x["observation"]["static_assembly"]["supplier"] == "physical_cache"
+                                             and x["reads"]["directory_bytes"] and x["reads"]["frame_bytes_read"]],
         "P-N02 cross-page selected": [x for x in samples if x["cross_page_selected"]],
         "P-N03 fine uploads": [x for x in current if x["reads"]["active"] and x["reads"]["uploaded_pages"]],
+        "P-N03 bounded verified page consumption": [x for x in streamed
+            if all(x["reads"][k] for k in ("queue_limit", "peak_depth", "upload_limit", "peak_uploads_per_update"))],
         "P-N04 LOD traversal": [x for x in current if x["lod"] and x["observation"]["visited"]
                                  and x["observation"]["candidates"]],
         "P-N05 graph parents registered": [x for x in current if x["graph"]["state"] == "active"
@@ -200,6 +258,8 @@ def compare(on, off):
                                    and x["paint"] and x["paint"]["visible"] and x["paint"]["compute_reads"]],
     }
     gaps.extend(k for k, v in seen.items() if not v)
+    if any(x["static_assembly"] is None for x in samples):
+        gaps.append("static camera page consumption unmeasured")
     if len(current) != len(views):
         gaps.append("missing exact-frame readback or page fallback")
     if any(x["reasons"] or x["reads"]["degraded_pages"] for x in views):
@@ -212,7 +272,9 @@ def compare(on, off):
         gaps.append("no winning camera triangles")
     return dict(status="PARTIAL" if gaps else "ACTIVITY_ONLY", gaps=gaps,
                 views_with_activity={k: len(v) for k, v in seen.items()},
-                scope=("Activation only. Consumed counts may predate a survey. Coverage is before ordinary "
+                scope=("Activation only. Static assembly identifies emitted indices before visibility. "
+                       "Disk codec counts describe the full cache. Upload counts are cumulative. "
+                       "Consumed counts may predate a survey. Coverage is before ordinary "
                        "city depth. Paint counts exclude textures and lighting. No inference about parity, "
                        "single evaluation, travel, cracks, material identity, motion or task acceptance."),
                 enabled=left, disabled=right)
