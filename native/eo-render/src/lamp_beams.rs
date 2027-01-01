@@ -123,7 +123,11 @@ impl Beams {
 /// Off, those lines stay comments. Every module that lights with a headlamp passes here
 /// (look.rs `sf_select`, lit_fog.rs, the hero people's headers).
 pub fn splice(src: String) -> String {
-    if !on() || !src.contains("// car-") {
+    splice_for(src, on())
+}
+
+pub(crate) fn splice_for(src: String, enabled: bool) -> String {
+    if !enabled || !src.contains("// car-") {
         return src;
     }
     let mut out = src.replace("// car-beam-site: ", "");

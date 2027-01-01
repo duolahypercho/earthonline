@@ -106,6 +106,8 @@ fn direct_storey_cutoff_matches_clustered_and_rejects_stale_history_gpu() {
     let functions = ["lk_di_support", "rdi_history_domain", "rdi_light_eligible",
         "rdi_eval_irradiance", "rdi_eval_p_hat"]
         .map(|name| function(&trace, name)).join("\n");
+    let beams = crate::lamp_beams::splice_for("// car-beam-fns\n".into(), true);
+    let functions = crate::lamp_beams::splice_for(functions, true);
     let (_, cut) = city.split_once("// (`--lamps-stay-on-their-storey`)\n        if (").unwrap();
     let (cut, _) = cut.split_once(") {").unwrap();
     let probe = format!(r#"
@@ -120,11 +122,29 @@ const NT_REAR_H = 1.;
 fn nt_lobe(a: vec3f, b: vec3f, v: f32, h: f32) -> f32 {{ return 0.; }}
 fn rt_headlight_shape(a: vec3f, b: vec3f, outer: f32, inner: f32, d: f32) -> f32 {{ return 0.; }}
 fn lk_luma(rgb: vec3f) -> f32 {{ return rgb.x; }}
+const TRUE_SOURCES = false;
+{beams}
 {functions}
 @group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     let i = id.x;
+    if (i >= 6u) {{
+        let high = (i & 1u) != 0u;
+        let reach = select(70., 130., high);
+        let ahead = select(15., 35., i >= 8u);
+        let wall = vec3f(0., 0.35, ahead);
+        var sides = vec2f(0.);
+        for (var s = 0u; s < 2u; s++) {{
+            let lamp = RtLocalLight(vec3f(select(0.62, -0.62, s == 1u), 0.65, 0.), CAR_BEAM_UNIT_CD,
+                vec3f(1.), reach, normalize(vec3f(0., -0.0819, 1.)), cos(0.7), cos(0.5), 1u,
+                select(0., 1., high), 0.);
+            sides[s] = rdi_eval_irradiance(wall, vec3f(0., 0., -1.), lamp).x;
+        }}
+        results[2u*i] = vec4f(sides, sides.x + sides.y, 0.);
+        results[2u*i+1u] = vec4f(0.);
+        return;
+    }}
     let y = array(-2.125, -2., -1.875, -2.125, -2.125, -2.125);
     let tag = array(-1002., -1002., -1002., -1003., 0., 3.);
     let world = vec3f(0., y[i], 0.);
@@ -140,7 +160,16 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         select(0., 1., key == rdi_history_domain(0.)), 0.);
 }}
 "#);
-    let rows = crate::metal_energy_tests::read_grid(probe, 6, 1).expect("GPU readback required");
+    let rows = crate::metal_energy_tests::read_grid(probe, 10, 1).expect("GPU readback required");
+    assert_eq!(rows.len(), 10);
+    let (rows, headlights) = rows.split_at(6);
+    let records = crate::lamp_beams::Beams::read();
+    for (i, row) in headlights.iter().enumerate() {
+        let ahead = if i < 2 { 15. } else { 35. };
+        let expected = records.lux(ahead, 0., 0.35, false, i % 2 != 0);
+        assert!(row[0] > 0. && row[1] > 0.);
+        assert!((row[2] - expected).abs() < expected * 0.005, "lamp {i}: {row:?} vs {expected}");
+    }
     assert_eq!(rows.len(), 6);
     for (i, row) in rows.iter().enumerate() {
         // Four candela at two metres, range four, window (1 - 1/16)^2.

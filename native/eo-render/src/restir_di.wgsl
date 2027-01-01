@@ -315,6 +315,8 @@ fn rdi_light_eligible(li: RtLocalLight) -> bool {
     return lk_di_support(li.kind, li.range, li.intensity, li.cos_outer);
 }
 
+// car-beam-fns
+
 // Physical local-light diffuse irradiance (lux = cd / m^2) at `(world, n)` for `li`.
 // Skips synthetic bounce/signal-streak records and back-facing / out-of-range lights.
 fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3<f32> {
@@ -363,6 +365,8 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
     } else if (li.kind == 1u) {
         // UN ECE R112 / FMVSS 108 low-beam headlight angular shaping.
         shape = rt_headlight_shape(l, li.dir, li.cos_outer, li.cos_inner, dist);
+        // Match the clustered low/high records, including its true-source low-beam override.
+        // car-beam-site: if (!TRUE_SOURCES || li.size >= 0.5) { shape = car_beam_toward(l, li.dir, li.cos_outer, li.cos_inner, li.size, dist); }
     } else if (li.kind == 2u && li.cos_outer < 0.0) {
         // Vehicle roof strobes, blinkers & reverse lamps.
         shape = smoothstep(-0.35, 0.65, ca);
