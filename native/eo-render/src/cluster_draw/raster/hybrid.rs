@@ -1,0 +1,280 @@
+//! Admission experiment. The same draw records, GPU visibility writes and
+//! material identities are used on both paths. Preprojected, unclipped
+//! static groups only. Keep runtime hardware selection until an end-to-end
+//! saving including projection, classification and compaction is demonstrated.
+use super::*;
+const SIZE: u32 = 128;
+const SLOTS: u32 = 32;
+const WORDS: u64 = (SIZE * SIZE * 8) as u64;
+
+const VS: &str = r#"
+struct VOut {
+    @builtin(position) clip: vec4f,
+    @location(4) @interpolate(flat) object: u32,
+}
+const objects = array<f32, 1>(0.);
+@vertex
+fn vs(@location(0) pos: vec3f, @builtin(instance_index) inst: u32,) -> VOut {
+    let o = objects[inst];
+    var out: VOut;
+    out.clip = vec4f(pos.x / 64. - 1., 1. - pos.y / 64., pos.z, 1.);
+    out.object = inst;
+    return out;
+}
+"#;
+
+// Triangles with both windings, exact half-pixel ties, shared edges,
+// offscreen samples, zero area and coplanar overlapping primitives.
+fn vertices(size: f32) -> Vec<[f32; 4]> {
+    let mut stream = Vec::new();
+    for face in 0u32..SLOTS * 128 {
+        let cell = (face / 2) % 1024;
+        let x = (cell % 32) as f32 * 4. + [0., 0.5, 0.25, -0.75][cell as usize % 4];
+        let y = (cell / 32) as f32 * 4. + 0.5;
+        let z = [0.25, 0.75, 0.75, 0.5][(face / 1024) as usize];
+        let p = |dx, dy| [x + dx, y + dy, z, f32::from_bits(face / 128)];
+        let mut tri = if face.is_multiple_of(2) {
+            [p(0., 0.), p(size, 0.), p(0., size)]
+        } else {
+            [p(size, size), p(size, 0.), p(0., size)]
+        };
+        if face.is_multiple_of(113) {
+            tri[1] = tri[2];
+        }
+        stream.extend(tri);
+    }
+    stream
+}
+
+#[test]
+#[ignore = "requires GPU timestamp queries and fragment storage"]
+fn nanite_hybrid_triangle_winners_gpu() {
+    let opts = crate::GpuOptions::default();
+    let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).unwrap();
+    let d = &ctx.device;
+    assert!(
+        d.features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PRIMITIVE_INDEX)
+    );
+    let wide = d.features().contains(ATOMIC64);
+    let slots = (0..SLOTS)
+        .map(|s| [0u32, s + 410, s, 0])
+        .collect::<Vec<_>>();
+    let upload = |contents: &[u8], usage| {
+        d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    let buffer = |size, usage| {
+        d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let commands = (0..SLOTS)
+        .flat_map(|i| [384u32, 1, 384 * i, 0, i])
+        .collect::<Vec<_>>();
+    let table = material_table(&slots, |_| [128, 0]).unwrap();
+    let raster = Raster {
+        commands: upload(
+            bytemuck::cast_slice(&commands),
+            Usage::STORAGE | Usage::INDIRECT,
+        ),
+        first: 0,
+        records: upload(bytemuck::cast_slice(&slots), Usage::STORAGE | Usage::VERTEX),
+        material_words: upload(bytemuck::cast_slice(&table), Usage::STORAGE),
+        streamed: None,
+        slots: slots.into(),
+        atomic64: wide,
+        gpu: OnceLock::new(),
+        frame: Mutex::new(None),
+    };
+    let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[],
+    });
+    let empty = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &layout,
+        entries: &[],
+    });
+    raster.install(
+        d,
+        &layout,
+        &layout,
+        VS,
+        &wgpu::vertex_attr_array![0 => Float32x3],
+    );
+    let gpu = raster.gpu.get().unwrap();
+    let frame = raster.create_frame(d, gpu, SIZE, SIZE).unwrap();
+    let dims = upload(bytemuck::cast_slice(&[SIZE, SIZE, 0, 0]), Usage::UNIFORM);
+    let indices = (0..SLOTS * 384).collect::<Vec<_>>();
+    let ib = upload(bytemuck::cast_slice(&indices), Usage::INDEX);
+    let mut pipelines = Vec::new();
+    for i in 0..gpu.passes.len() {
+        let write = if wide {
+            "write_visibility(hit, primitive);"
+        } else if i == 0 {
+            "write_z(hit);"
+        } else {
+            "write_id(hit, primitive);"
+        };
+        let src = raster_source(wide)
+            .replace("@group(2)", "@group(0)")
+            .replace("@fragment", "")
+            .replace("@builtin(primitive_index) ", "")
+            + &crate::wgsl!("hybrid.wgsl").replace("// WRITE_WINNER", write);
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("small triangles"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        pipelines.push(d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("tiny"),
+            compilation_options: Default::default(),
+            cache: None,
+        }));
+    }
+    let queries = d.create_query_set(&wgpu::QuerySetDescriptor {
+        label: None,
+        ty: wgpu::QueryType::Timestamp,
+        count: 8,
+    });
+    let resolved = buffer(256, Usage::QUERY_RESOLVE | Usage::COPY_SRC);
+    let stage = buffer(2 * WORDS + 64, Usage::MAP_READ | Usage::COPY_DST);
+    for size in [0.5, 1., 2., 4., 8., 15.] {
+        let positions = vertices(size);
+        let vb = positions
+            .iter()
+            .map(|v| crate::scene::Vertex {
+                pos: [v[0], v[1], v[2]],
+                normal: 0,
+                color: 0,
+            })
+            .collect::<Vec<_>>();
+        let vb = upload(bytemuck::cast_slice(&vb), Usage::VERTEX);
+        let src = upload(bytemuck::cast_slice(&positions), Usage::STORAGE);
+        let groups = pipelines
+            .iter()
+            .map(|p| {
+                d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &p.get_bind_group_layout(0),
+                    entries: &[&frame.view.pixels, &dims, &src]
+                        .map(|b| b.as_entire_binding())
+                        .into_iter()
+                        .enumerate()
+                        .map(|(binding, resource)| wgpu::BindGroupEntry {
+                            binding: binding as u32,
+                            resource,
+                        })
+                        .collect::<Vec<_>>(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut hw = Vec::new();
+        let mut sw = Vec::new();
+        for round in 0..9 {
+            let mut enc = d.create_command_encoder(&Default::default());
+            for mode in [round % 2, 1 - round % 2] {
+                enc.clear_buffer(&frame.view.pixels, 0, None);
+                for (i, pipe) in gpu.passes.iter().enumerate() {
+                    let q = mode * 4 + 2 * i as u32;
+                    if mode == 0 {
+                        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &frame.depth,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(0.),
+                                        store: wgpu::StoreOp::Discard,
+                                    }),
+                                    stencil_ops: None,
+                                },
+                            ),
+                            timestamp_writes: Some(wgpu::RenderPassTimestampWrites {
+                                query_set: &queries,
+                                beginning_of_pass_write_index: Some(q),
+                                end_of_pass_write_index: Some(q + 1),
+                            }),
+                            ..Default::default()
+                        });
+                        pass.set_pipeline(pipe);
+                        pass.set_bind_group(0, &empty, &[]);
+                        pass.set_bind_group(1, &empty, &[]);
+                        pass.set_bind_group(2, &frame.raster, &[]);
+                        pass.set_vertex_buffer(0, vb.slice(..));
+                        pass.set_vertex_buffer(1, raster.records.slice(..));
+                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.multi_draw_indexed_indirect(&raster.commands, 0, SLOTS);
+                    } else {
+                        let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: None,
+                            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                                query_set: &queries,
+                                beginning_of_pass_write_index: Some(q),
+                                end_of_pass_write_index: Some(q + 1),
+                            }),
+                        });
+                        pass.set_pipeline(&pipelines[i]);
+                        pass.set_bind_group(0, &groups[i], &[]);
+                        pass.dispatch_workgroups(SLOTS * 2, 1, 1);
+                    }
+                }
+                enc.copy_buffer_to_buffer(
+                    &frame.view.pixels,
+                    0,
+                    &stage,
+                    u64::from(mode) * WORDS,
+                    WORDS,
+                );
+            }
+            enc.resolve_query_set(&queries, 0..8, &resolved, 0);
+            enc.copy_buffer_to_buffer(&resolved, 0, &stage, 2 * WORDS, 64);
+            ctx.queue.submit([enc.finish()]);
+            let data = crate::read_mapped(&ctx, &stage).unwrap();
+            let words: Vec<u64> = bytemuck::pod_collect_to_vec(&data);
+            let (a, rest) = words.split_at(WORDS as usize / 8);
+            let (b, times) = rest.split_at(a.len());
+            let mut hits = 0;
+            for (pixel, (&expected, &got)) in a.iter().zip(b).enumerate() {
+                assert_eq!(
+                    expected, got,
+                    "{size}px, pixel {pixel}: {expected:x} vs {got:x}"
+                );
+                if expected != 0 {
+                    let s = frame.view.decode([got as u32, (got >> 32) as u32]).unwrap();
+                    assert_eq!(s.0[1], s.0[2] + 410);
+                    hits += 1;
+                }
+            }
+            assert!(hits > 0, "empty raster at {size}px");
+            let cost = |start: usize| {
+                let ticks = (0..gpu.passes.len())
+                    .map(|i| {
+                        let t = start + i * 2;
+                        times[t + 1].checked_sub(times[t]).unwrap()
+                    })
+                    .sum::<u64>();
+                ticks as f64 * ctx.queue.get_timestamp_period() as f64 / 1000.
+            };
+            if round > 1 {
+                hw.push(cost(0));
+                sw.push(cost(4));
+            }
+        }
+        hw.sort_by(f64::total_cmp);
+        sw.sort_by(f64::total_cmp);
+        assert!(hw[3] > 0. && sw[3] > 0.);
+        eprintln!(
+            "4096 triangles {size}px, 64-bit={wide}, hardware {:.3} us, compute {:.3} us",
+            hw[3], sw[3]
+        );
+    }
+}

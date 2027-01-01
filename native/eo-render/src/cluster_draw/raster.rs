@@ -17,6 +17,8 @@ mod streamed;
 use streamed::Streamed;
 pub(super) mod shading;
 #[cfg(test)]
+mod hybrid;
+#[cfg(test)]
 mod shading_tests;
 #[cfg(test)]
 mod tests;
