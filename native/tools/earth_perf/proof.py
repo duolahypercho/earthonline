@@ -285,9 +285,16 @@ def play_report(cmd, cwd, env, out, report):
                 if line.startswith(("agents: renderer failed:", "props: renderer failed:", "Earth live proof failed:")):
                     failed = True
                 if receipt is None and line.strip() == "Earth live READY":
-                    receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
-                                            stopped, int(env.get("EO_LIVE_TEST_SECONDS", 0)),
-                                            allow_clock="--no-smooth-time" not in cmd)
+                    if env.get("EO_EDITOR_CHECK") == "1":
+                        from . import editor_proof
+                        feed = Path(env["EO_EDITOR_TASK_FEED"])
+                        if feed.is_file():
+                            shutil.copyfile(feed, Path(env["EO_LIVE_DIR"]) / feed.name)
+                        receipt = reader.submit(editor_proof.inspect, Path(env["EO_LIVE_DIR"]), report)
+                    else:
+                        receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
+                                                stopped, int(env.get("EO_LIVE_TEST_SECONDS", 0)),
+                                                allow_clock="--no-smooth-time" not in cmd)
             rc = process.wait()
         finally:
             stopped.set()
@@ -300,9 +307,12 @@ def play_report(cmd, cwd, env, out, report):
         return rc
 
 
-def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False):
+def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False, editor_check=False):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     task = mode(args)
+    if editor_check and (task != "--play" or "--switch-report" in args or "--no-live-editor" in args
+                         or "--no-smooth-time" not in args):
+        raise ValueError("--editor-check requires --play --no-smooth-time without --switch-report or --no-live-editor")
     if task in (PLAYER_BENCH, NET_BENCH) and settings is not None:
         raise ValueError("This benchmark ignores saved settings. Pass explicit switches instead.")
     if not wrapper.is_file():
@@ -316,6 +326,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
     commits = {str(r): revision(r) for r in roots}
     report.mkdir(parents=True)
     inputs = dict(commits=commits, args=args, against=against)
+    if editor_check:
+        inputs["editor_check"] = True
     if task in ("--shots", "--clip"):
         args, camera, digest = capture_plan(task, args, root, report)
         inputs["camera"] = dict(path=str(camera.relative_to(report)), sha256=digest)
@@ -357,13 +369,18 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
                 if task == "--play":
                     env.update(EO_LIVE="read", EO_LIVE_DIR=live, EO_LIVE_OFFSCREEN="1",
                                EO_LIVE_TEST_SECONDS="16" if "--switch-report" in args else "8")
-                    if "--switch-report" in args:
+                    env.pop("EO_EDITOR_CHECK", None)
+                    if editor_check:
+                        env.update(EO_EDITOR_CHECK="1", EO_LIVE="edit", EO_LIVE_TEST_SECONDS="90",
+                                   EO_LIVE_WAIT_FOR_AGENTS="1", EO_LIVE_FRAME_EDGE="1920")
+                        env["EO_EDITOR_TASK_FEED"] = str(home / "editor-work.json")
+                    elif "--switch-report" in args:
                         env["EO_LIVE_WAIT_FOR_AGENTS"] = "1"
                 else:
                     cmd.extend(["--out", report])
             log = report / "result.log"
             with log.open("w") as out:
-                if task == "--play" and "--switch-report" in args:
+                if task == "--play" and (editor_check or "--switch-report" in args):
                     rc = play_report(cmd, root / "native", env, out, report)
                 else:
                     rc = subprocess.call(cmd, env=env, cwd=root / "native", stdout=out, stderr=subprocess.STDOUT)
@@ -385,6 +402,8 @@ def run(argv):
     parser.add_argument("--settings", type=Path, help="copy an existing profile into the report")
     parser.add_argument("--wait-for-worker", action="store_true",
                         help="wait for the current release to finish, without polling or stopping a game")
+    parser.add_argument("--editor-check", action="store_true",
+                        help="capture and validate local edits in a private play session")
     parser.add_argument("--against", help="base bench arguments, for example '--bench --no-fog'")
     parser.add_argument("--base-root", type=Path, help="optional clean worktree for the base")
     parser.add_argument("args", nargs=argparse.REMAINDER)
@@ -399,6 +418,6 @@ def run(argv):
                        opts.args[1:] if opts.args[:1] == ["--"] else opts.args, opts.settings,
                        shlex.split(opts.against) if opts.against else None,
                        opts.base_root.resolve() if opts.base_root else None,
-                       wait_for_worker=opts.wait_for_worker)
+                       wait_for_worker=opts.wait_for_worker, editor_check=opts.editor_check)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))
