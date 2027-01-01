@@ -39,9 +39,30 @@ class EditorMaskProofTests(unittest.TestCase):
         rev = f"game-{self.version}"
         return dict(reply, presented_frame=self.frame, presented_revision=rev, revision=rev)
 
-    def status(self):
-        return self.stamp(offscreen=True, editable=True, values={}, viewport=[1920, 1080],
-                          camera=dict(eye_m=[0, 1, 0], forward=[0, 0, 1], fov_y_deg=55))
+    def status(self, survey=False):
+        state = self.stamp(offscreen=True, editable=True, values={}, viewport=[1920, 1080],
+                           camera=dict(eye_m=[0, 1, 0], forward=[0, 0, 1], fov_y_deg=55))
+        if not survey:
+            return state
+        active = self.version == 1
+        frame = state["presented_frame"]
+        serial = frame + 100
+        fb = dict(submitted_frame=frame, submitted_revision=state["revision"], submitted_serial=serial,
+                  submitted_copy_skipped=False, consumed_serial=serial - 2, retired_through=0)
+        count = 0 if active and "zero" in self.modes else 5 + self.version
+        pairs = [[37, count], [41, 2], [90, 3]]
+        if active and "duplicate" in self.modes:
+            pairs[2][0] = 41
+        obs = dict(observed_frame=frame, observed_revision=state["revision"],
+                   observed_serial=serial - int(active and "serial" in self.modes),
+                   consumed_serial=serial - 2, retired_through=0, source_shading_active=True, overflow=0,
+                   cutout_visible_samples=count + 5 + int(active and "wrong_total" in self.modes),
+                   cutout_samples_by_scene_row=None if active and "missing" in self.modes else pairs)
+        if active and "retired" in self.modes:
+            fb["retired_through"] = obs["retired_through"] = serial
+        state["rendering"] = dict(nanite_pages=dict(applied=True, runtime=dict(feedback=fb)),
+                                  nanite_observation=None if active and "no_copy" in self.modes else obs)
+        return state
 
     def request(self, op, **options):
         self.requests.append((op, options))
@@ -128,6 +149,66 @@ class EditorMaskProofTests(unittest.TestCase):
         rows[self.sibling]["scene_rows"] = rows[self.target]["scene_rows"]
         with self.assertRaisesRegex(ValueError, "share scene rows"):
             proof.mask_targets(rows, self.status())
+
+    def test_camera_survey_attributes_target_and_sibling_separately_from_image(self):
+        self.flags.append("--cluster-view")
+        self.check()
+        result = self.result()
+        self.assertEqual(result["target_winners"], "observed")
+        for i, phase in enumerate(("before", "on", "after")):
+            row = result[phase]
+            survey = row["winner_survey"]
+            self.assertLess(row["before_image"][0]["frame"], survey["frame"])
+            self.assertLess(survey["frame"], row["frame"])
+            self.assertEqual(survey["observation"]["cutout_visible_samples"], 10 + i)
+            self.assertEqual(survey["placements"], [
+                dict(scope=self.target, scene_rows=[37, 38], samples=5 + i),
+                dict(scope=self.sibling, scene_rows=[41, 42], samples=2)])
+        self.assertEqual(result["viewport_cutout_samples"], 18)
+
+    def test_zero_samples_and_missing_survey_never_credit_the_sibling(self):
+        self.flags.append("--cluster-view")
+        root = self.report
+        for mode in ("zero", "missing", "no_copy"):
+            with self.subTest(mode=mode):
+                self.report = root / mode
+                self.report.mkdir()
+                self.version = self.writes = 0
+                self.trace = []
+                self.modes = {mode}
+                self.check()
+                result = self.result()
+                survey = result["on"]["winner_survey"]
+                self.assertEqual(survey["placements"][0]["samples"], 0 if mode == "zero" else None)
+                self.assertEqual(result["target_winners"],
+                                 "zero in one or more surveys" if mode == "zero" else "unavailable")
+
+    def test_stale_or_inconsistent_survey_rejects_evidence_and_restores_motion(self):
+        self.flags.append("--cluster-view")
+        root = self.report
+        for mode, reason in (("serial", "serial"), ("retired", "serial"),
+                             ("duplicate", "viewport"), ("wrong_total", "viewport")):
+            with self.subTest(mode=mode):
+                self.report = root / mode
+                self.report.mkdir()
+                self.version = self.writes = 0
+                self.trace = []
+                self.modes = {mode}
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.check()
+                self.assertEqual(self.version, 2)
+                self.assertEqual(self.result()["state"], "incomplete")
+
+    def test_visibility_requires_all_rows_and_guides_selection_before_distance(self):
+        rows = proof.mask_placements(self.request, "game-0")
+        state = self.status(survey=True)
+        obs = state["rendering"]["nanite_observation"]
+        obs.update(cutout_samples_by_scene_row=[[37, 0], [41, 29]], cutout_visible_samples=29)
+        targets = proof.mask_targets(rows, state, survey=True)
+        self.assertEqual(targets[0]["scope"], self.sibling)
+        broad = dict(scene_rows=[37, 39])
+        self.assertIsNone(proof.placement_samples(broad, {37: 5, 41: 6}))
+        self.assertEqual(proof.placement_samples(broad, {37: 5, 38: 4, 39: 2}), 9)
 
     def test_non_private_host_is_never_edited(self):
         original = self.status

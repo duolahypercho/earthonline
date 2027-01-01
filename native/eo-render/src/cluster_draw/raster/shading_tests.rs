@@ -8,6 +8,7 @@ const KIT: u32 = MODEL + 129 * 3;
 const HIDDEN: u32 = KIT + 3 * 3;
 const DELTA: u32 = 432;
 const WORD: usize = 29;
+const ROW_COUNTS: usize = WORD + 29;
 const LATE: usize = 2 * 4; // List 2, four objects per list.
 const UNLIMITED: [u32; 16] = [u32::MAX; 16];
 const SLOTS: [[u32; 4]; 6] = [
@@ -23,7 +24,7 @@ const SLOTS: [[u32; 4]; 6] = [
 struct Output {
     camera: [[u32; 5]; 15 * 4],
     indices: [u32; 864],
-    feedback: [u32; WORD + 29],
+    feedback: [u32; ROW_COUNTS + 3],
     counters: [u32; COUNTER_WORDS],
 }
 
@@ -32,7 +33,7 @@ impl Output {
         let mut frame = Self {
             camera: [[0; 5]; 15 * 4],
             indices: [0xdead_beef; 864],
-            feedback: [0xbaad_f00d; WORD + 29],
+            feedback: [0xbaad_f00d; ROW_COUNTS + 3],
             counters: [0; COUNTER_WORDS],
         };
         frame.camera[0] = [387, 1, MODEL, (-3i32) as u32, 3];
@@ -116,23 +117,38 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
         _ => [1, 0],
     })
     .unwrap();
-    let mut records = SLOTS;
+    let objects = [
+        ObjectKind::Building,
+        ObjectKind::Kit,
+        ObjectKind::Building,
+        ObjectKind::Model,
+    ]
+    .map(|kind| GpuObject::new(kind, [0.; 3], [1.; 3], 0, 0, 0));
+    let mut materials = [crate::authored::GpuMaterial::vertex_colour(); 72];
+    for slot in SLOTS {
+        materials[slot[1] as usize].flags = crate::authored::F_UV0_MAPS | crate::authored::F_ALPHA_MASK;
+    }
+    // Real streamed publication clears unused lanes of a full workgroup.
+    let mut records = [[0u32; 4]; 64];
+    records[..SLOTS.len()].copy_from_slice(&SLOTS);
     // Mark the two model chunks, the inactive route, disabled draw and
     // bad first instance as UV0 cutouts. The CPU offsets remain intact.
     for slot in [0, 1, 2, 4, 5] {
         records[slot][3] |= cutout::HARDWARE_ONLY;
     }
-    let raster = Raster {
+    let mut raster = Raster {
         commands: buffer(&commands),
         first,
         records: buffer(records.as_flattened()),
         material_words: buffer(&words),
-        streamed: None,
+        streamed: Some(Streamed::from_slots(&SLOTS, words.len(), &objects, &materials)),
         slots: Arc::from(SLOTS),
         atomic64: false,
         gpu: OnceLock::new(),
         frame: Mutex::new(None),
     };
+    assert_eq!(raster.reserve_cutout_bytes(12), 12);
+    assert_eq!(raster.dynamic().unwrap().cutout_rows, [1, 2, 3]);
     let texture = |format| {
         d.create_texture(&wgpu::TextureDescriptor {
             label: None,
@@ -160,13 +176,6 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
         command_offset: first,
         atomic64: false,
     };
-    let objects = [
-        ObjectKind::Building,
-        ObjectKind::Kit,
-        ObjectKind::Building,
-        ObjectKind::Model,
-    ]
-    .map(|kind| GpuObject::new(kind, [0.; 3], [1.; 3], 0, 0, 0));
     let routes = buffer(&[0, 1, 3, 2, 0, KIT, HIDDEN, MODEL]);
     let initial = Output::assembled();
     let outputs = initial.words().map(buffer);
@@ -242,7 +251,7 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
         hit(3, 2), // Outside these commands.
         hit(4, 0),
         hit(5, 0),
-        hit(6, 0), // Disabled, wrong owner, no slot.
+        hit(64, 0), // Disabled, wrong owner, no slot.
         hit(2, 0), // Inactive route. This bit must not survive into late.
     ];
     let mut bound = UNLIMITED;
@@ -254,7 +263,12 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
     // Eight faces win nine pixels. The invalid, stale and inactive
     // records all have the mask bit but must not increase the count.
     expected.feedback[WORD + 12..WORD + 14].copy_from_slice(&[1, 9]);
+    expected.feedback[ROW_COUNTS..].copy_from_slice(&[0, 0, 9]);
     check("early", &early, bound, &expected, true);
+
+    // Returning a streamed bank republishes the eligibility keys for
+    // every resident slot. The late winner must keep its own scene row.
+    raster.publish(&ctx.queue, &shading, 5, 0, std::iter::empty());
 
     // Simulate only the late cull's new writes. No reseeding of the
     // previous commands, feedback or index ranges between the two passes.
@@ -292,6 +306,7 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
     // pixels count. The real kit counter is independent of the mask.
     expected.feedback[WORD + 8] = 2;
     expected.feedback[WORD + 13] += 2;
+    expected.feedback[ROW_COUNTS..].copy_from_slice(&[2, 0, 9]);
     check("late", &late, UNLIMITED, &expected, true);
 
     // A new frame can show just the second slot or no triangles at all.
@@ -362,7 +377,7 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
             expected.expect_early(&[0, count - 1]);
         }
         expected.feedback[WORD + 12] = u32::from(diagnostics);
-        expected.feedback[WORD + 27..].copy_from_slice(&[total, shortened]);
+        expected.feedback[WORD + 27..ROW_COUNTS].copy_from_slice(&[total, shortened]);
         check("adaptive winners", &hits, UNLIMITED, &expected, diagnostics);
     }
 }

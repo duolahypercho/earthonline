@@ -155,6 +155,11 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
                 }
                 if ((record.w & 0x80000000u) != 0u) {
                     atomicAdd(&feedback[info.scene.z + 6u], 1u);
+                    // A compact static row can own several slots and faces.
+                    // Only this camera diagnostic sees the optional suffix.
+                    if (owner.w != 0u) {
+                        atomicAdd(&feedback[arrayLength(&feedback) - owner.w], 1u);
+                    }
                 } else if ((info.scene.w & 1u) != 0u && tiny_winner(hit.x, hit.y, cmd)) {
                     atomicAdd(&feedback[info.scene.z + 8u], 1u);
                 }

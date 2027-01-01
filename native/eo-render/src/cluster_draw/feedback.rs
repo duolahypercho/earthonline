@@ -156,6 +156,20 @@ impl Feedback {
     }
 }
 
+// The static row table and sampled cluster pairs share one diagnostic
+// copy. A short map is an ordinary demand readback, never a row of zeros.
+fn cutout_owners(
+    words: &[u32], start: usize, ids: &[u32], expected: u32,
+) -> Option<Vec<[u32; 2]>> {
+    let counts = words.get(start..)?;
+    if ids.is_empty() || ids.len() != counts.len()
+        || counts.iter().try_fold(0u32, |sum, &n| sum.checked_add(n))? != expected
+    {
+        return None;
+    }
+    Some(ids.iter().zip(counts).map(|(&id, &n)| [id, n]).collect())
+}
+
 impl super::ClusterDraw {
     /// Observe only the presented camera counters already mapped. Keep
     /// the slot mapped for the next update, which still owns page demand.
@@ -163,7 +177,7 @@ impl super::ClusterDraw {
         use super::{HEADER_WORDS, READY, traversal::FEEDBACK};
         use std::sync::atomic::Ordering;
 
-        let (serial, consumed, retired, slot, source, counts, winners) = {
+        let (serial, consumed, retired, slot, source, n, winners, cutouts) = {
             let stream = self.stream.lock().unwrap();
             if stream.parked || self.counter_words != FEEDBACK {
                 return None;
@@ -180,12 +194,21 @@ impl super::ClusterDraw {
             let bytes = view.get(start..start + FEEDBACK * 4)?;
             let mut counts = [0u32; FEEDBACK];
             bytemuck::cast_slice_mut(&mut counts).copy_from_slice(bytes);
-            let (_, winners) = self.split_comparison(bytemuck::cast_slice(&view));
-            (serial, stream.stats.consumed_serial, stream.stats.retired_through, slot, r.origin, counts, winners)
+            let mut n = super::NaniteStats::default();
+            n.read(&counts);
+            let (words, winners) = self.split_comparison(bytemuck::cast_slice(&view));
+            let full_copy = (self.feedback.size() + self.camera_bytes()) / 4;
+            let cutouts = if r.origin.shading_active && n.cutout_measured != 0 && n.overflow == 0
+                && words.len() as u64 == full_copy
+            {
+                let end = (self.feedback.size() / 4) as usize;
+                let first = HEADER_WORDS + self.page_count + FEEDBACK + 2 * stream.samples.len();
+                self.raster.as_ref().and_then(|r| r.dynamic()).and_then(|camera| {
+                    cutout_owners(words.get(..end)?, first, &camera.cutout_rows, n.cutout_samples)
+                })
+            } else { None };
+            (serial, stream.stats.consumed_serial, stream.stats.retired_through, slot, r.origin, n, winners, cutouts)
         };
-
-        let mut n = super::NaniteStats::default();
-        n.read(&counts);
         let adaptive_winners = self.adaptive_charts && source.shading_active && n.cutout_measured != 0;
         Some(json!({
             "observed_serial": serial,
@@ -207,6 +230,7 @@ impl super::ClusterDraw {
             "kit_paint_decodes": source.shading_active.then_some(n.kit_paint_decodes),
             "kit_paint_samples": source.shading_active.then(|| n.kit_paint_samples()).flatten(),
             "cutout_visible_samples": (source.shading_active && n.cutout_measured != 0).then_some(n.cutout_samples),
+            "cutout_samples_by_scene_row": cutouts,
             "tessellated_visible_samples": adaptive_winners.then_some(n.tessellated_visible_samples),
             "shortened_visible_samples": adaptive_winners.then_some(n.shortened_visible_samples),
             "tessellated_patches": self.adaptive_charts.then_some(n.tessellated_patches),
@@ -442,6 +466,19 @@ mod tests {
         assert!(s.nanite_runtime()["static_assembly"].is_null());
         assert!(s.accept_feedback(2, 1, frame(10)));
         assert!(s.nanite_runtime()["static_assembly"].is_null());
+    }
+
+    #[test]
+    fn nanite_cutout_owner_feedback_distinguishes_zero_from_missing_or_incomplete() {
+        let ids = [19, 384, 990];
+        let mut words = [0xdead_beef, 0xdead_beef, 2, 0, 4];
+        assert_eq!(cutout_owners(&words, 2, &ids, 6), Some(vec![[19, 2], [384, 0], [990, 4]]));
+        assert!(cutout_owners(&words[..2], 2, &ids, 0).is_none());
+        assert!(cutout_owners(&words[..4], 2, &ids, 2).is_none());
+        assert!(cutout_owners(&words, 2, &ids, 7).is_none());
+        words[2..].fill(0);
+        assert_eq!(cutout_owners(&words, 2, &ids, 0), Some(vec![[19, 0], [384, 0], [990, 0]]));
+        assert!(cutout_owners(&words, 5, &[], 0).is_none());
     }
 
     #[test]

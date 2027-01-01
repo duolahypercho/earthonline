@@ -21,6 +21,8 @@ pub(in crate::cluster_draw) struct Streamed {
     palette: usize,
     categories: Vec<u32>,
     opaque: Vec<bool>,
+    // Static cutouts keep their scene rows when opaque stream banks move.
+    pub(in crate::cluster_draw) cutout_rows: Vec<u32>,
 }
 
 fn category(kind: u32) -> u32 {
@@ -34,16 +36,48 @@ fn category(kind: u32) -> u32 {
 }
 
 impl Streamed {
+    // Never publish a partial table. An unsupported scene still has the
+    // viewport counter and all of its ordinary and clustered draws.
+    fn index_cutouts(rows: impl Iterator<Item = u32>) -> Vec<u32> {
+        let mut unique = BTreeSet::new();
+        for row in rows {
+            unique.insert(row);
+            if unique.len() > crate::cluster_draw::MAX_SAMPLES {
+                return Vec::new();
+            }
+        }
+        unique.into_iter().collect()
+    }
+
+    // One-based distance from the end of the diagnostic feedback buffer.
+    // Zero keeps ordinary objects and unassigned slots out of the table.
+    pub(super) fn cutout_offset(&self, row: u32) -> u32 {
+        self.cutout_rows.binary_search(&row)
+            .map_or(0, |i| (self.cutout_rows.len() - i) as u32)
+    }
+
     pub(super) fn new(slots: &[[u32; 4]], palette: usize, init: &RendererInit<'_>) -> Self {
+        Self::from_slots(slots, palette, init.objects, init.materials)
+    }
+
+    pub(super) fn from_slots(
+        slots: &[[u32; 4]],
+        palette: usize,
+        objects: &[crate::scene::GpuObject],
+        materials: &[crate::authored::GpuMaterial],
+    ) -> Self {
         Self {
             slots: Mutex::new(slots.into()),
+            cutout_rows: Self::index_cutouts(slots.iter().filter_map(|s| {
+                materials[s[1] as usize].uses_uv0_cutout().then_some(s[0])
+            })),
             palette,
             categories: slots
                 .iter()
-                .map(|s| category(init.objects[s[0] as usize].object_kind()))
+                .map(|s| category(objects[s[0] as usize].object_kind()))
                 .collect(),
-            opaque: (0..init.materials.len())
-                .map(|id| opaque_material(init.materials, id).unwrap_or(false))
+            opaque: (0..materials.len())
+                .map(|id| opaque_material(materials, id).unwrap_or(false))
                 .collect(),
         }
     }
@@ -62,6 +96,16 @@ impl Streamed {
                 .all(|&m| self.opaque.get(m as usize) == Some(&true))
             && mesh.camera_slots() <= PER_BANK
     }
+}
+
+#[cfg(test)]
+#[test]
+fn nanite_cutout_owners_share_offsets_and_refuse_a_partial_index() {
+    use crate::cluster_draw::MAX_SAMPLES;
+    let ids = [73, 73, 12, 18, 73, 18];
+    assert_eq!(Streamed::index_cutouts(ids.into_iter()), [12, 18, 73]);
+    assert_eq!(Streamed::index_cutouts(0..MAX_SAMPLES as u32).len(), MAX_SAMPLES);
+    assert!(Streamed::index_cutouts(0..=MAX_SAMPLES as u32).is_empty());
 }
 
 impl crate::cluster_geometry::Cooked {
@@ -83,6 +127,16 @@ fn blocks(c: &super::Cluster) -> usize {
 }
 
 impl Raster {
+    pub(in crate::cluster_draw) fn reserve_cutout_bytes(&mut self, available: u64) -> u64 {
+        let Some(streamed) = &mut self.streamed else { return 0 };
+        let bytes = 4 * streamed.cutout_rows.len() as u64;
+        if bytes > available {
+            streamed.cutout_rows.clear();
+            return 0;
+        }
+        bytes
+    }
+
     pub(in crate::cluster_draw) fn disable_streamed(&mut self) {
         self.streamed = None;
     }
@@ -159,7 +213,7 @@ impl Raster {
             .zip(kinds)
             .map(|(slot, kind)| {
                 let id = slot[0];
-                [id, kind | (u32::from(seen.insert(id)) << 8), ranges[&id], 0]
+                [id, kind | (u32::from(seen.insert(id)) << 8), ranges[&id], streamed.cutout_offset(id)]
             })
             .collect::<Vec<_>>();
         // The final start_ranges workgroup can cover the preceding

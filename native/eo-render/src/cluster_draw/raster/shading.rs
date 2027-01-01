@@ -122,7 +122,7 @@ impl Shading {
                     s[0],
                     category | (u32::from(seen.insert(s[0])) << 8),
                     ranges[&s[0]],
-                    0,
+                    raster.dynamic().map_or(0, |stream| stream.cutout_offset(s[0])),
                 ]
             })
             .collect::<Vec<_>>();

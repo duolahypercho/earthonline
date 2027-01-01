@@ -455,8 +455,52 @@ def mask_placements(request, revision):
         offset = page["next"]
 
 
-def mask_targets(rows, state):
-    """Prefer a nearby projected root, then the closest registered placement."""
+def mask_survey(state, rev):
+    """Read the exact pending camera copy. The regular status counters may be older."""
+    presented(state, rev)
+    frame = state["presented_frame"]
+    rendering = state["rendering"]
+    pages = rendering.get("nanite_pages") or {}
+    feedback = (pages.get("runtime") or {}).get("feedback") or {}
+    obs = rendering.get("nanite_observation")
+    proof = dict(frame=frame, revision=rev, camera=state["camera"], viewport=state["viewport"],
+                 observation=obs, feedback=feedback)
+    if obs is None:
+        return dict(proof, state="unavailable", reason="No mapped camera observation"), {}
+    serial = obs.get("observed_serial")
+    if (type(serial) is not int or serial < 1 or feedback.get("submitted_copy_skipped") is not False
+            or (obs.get("observed_frame"), obs.get("observed_revision")) != (frame, rev)
+            or type(feedback.get("submitted_serial")) is not int
+            or (feedback.get("submitted_frame"), feedback.get("submitted_revision"),
+                feedback.get("submitted_serial")) != (frame, rev, serial)
+            or any(type(obs.get(k)) is not int or not 0 <= obs[k] < serial or obs[k] != feedback.get(k)
+                   for k in ("consumed_serial", "retired_through"))):
+        raise ValueError("Cutout survey frame, revision or serial mismatch")
+    if pages.get("applied") is not True or obs.get("source_shading_active") is not True or obs.get("overflow") != 0:
+        raise ValueError("Masked camera survey inactive or overflowed")
+    pairs = obs.get("cutout_samples_by_scene_row")
+    total = obs.get("cutout_visible_samples")
+    if pairs is None:
+        return dict(proof, state="unavailable", reason="No cutout owner table"), {}
+    if (type(total) is not int or not isinstance(pairs, list) or not pairs
+            or any(not isinstance(pair, list) or len(pair) != 2
+                   or any(type(n) is not int or n < 0 for n in pair) for pair in pairs)):
+        raise ValueError("Invalid cutout owner counts")
+    counts = dict(pairs)
+    if len(counts) != len(pairs) or sum(counts.values()) != total:
+        raise ValueError("Cutout owner counts do not match the viewport")
+    return dict(proof, state="recorded"), counts
+
+
+def placement_samples(row, counts):
+    lo, hi = row["scene_rows"]
+    if hi - lo > len(counts) or any(i not in counts for i in range(lo, hi)):
+        return None
+    return sum(counts[i] for i in range(lo, hi))
+
+
+def mask_targets(rows, state, survey=False):
+    """Prefer measured winners, then a projected root, then the closest exact placement."""
     camera = state["camera"]
     eye = camera["eye_m"]
     fx, fy, fz = camera["forward"]
@@ -471,13 +515,15 @@ def mask_targets(rows, state):
         up = abs(y * horizontal ** 2 - fy * (x * fx + z * fz))
         half = depth * reach * horizontal
         projected = half > 0 and side < half * width / height and up < half
-        return not projected, math.hypot(x, y, z), row["scope"]
+        observed = bool(counts and placement_samples(row, counts))
+        return not observed, not projected, math.hypot(x, y, z), row["scope"]
 
     idle = [p for p in rows.values()
             if p["motion"] == "sheltered" and "at." + p["scope"] not in state["values"]]
     exact = [p for p in idle if p["startup_exact_cutout_rows"] == p["scene_rows"][1] - p["scene_rows"][0]]
     if not exact:
         return []
+    counts = mask_survey(state, state["revision"])[1] if survey else {}
     target = min(exact, key=priority)
     other = [p for p in idle if p["scope"] != target["scope"]]
     if not other:
@@ -499,18 +545,22 @@ def inspect_mask(report, request, status, change, trace):
 
     if inputs.get("editor_check") is not True or not all(active(k) for k in ("park-aaa-assets", "park-conservatory")):
         return
-    initial = status()
+    diagnostics = bool(active("cluster-view"))
+    initial = status(survey=True) if diagnostics else status()
     revision = presented(initial)
     if not initial.get("offscreen") or not initial.get("editable"):
         raise ValueError("Plant check requires a private editable session")
-    targets = mask_targets(mask_placements(request, revision), initial)
+    targets = mask_targets(mask_placements(request, revision), initial, survey=diagnostics)
     if not targets:
         return
     target = targets[0]["scope"]
     field = "at." + target
     scopes = [p["scope"] for p in targets] + [targets[0]["asset_scope"]]
     receipt = dict(state="incomplete", target=target, setting=MASK_SETTING,
-                   scope="Exact rows at startup and subsequent vertex uploads. Viewport samples do not identify individual plants.")
+                   scope="Exact rows at startup and subsequent vertex uploads. The viewport total alone cannot identify a plant.")
+    if diagnostics:
+        receipt["winner_scope"] = ("Camera cutout winners by scene row before ordinary city depth is applied. "
+                                   "Surveys and PNGs are distinct presentations of each revision.")
     folder = report / "mask-motion"
     folder.mkdir()
     start = len(trace)
@@ -538,6 +588,10 @@ def inspect_mask(report, request, status, change, trace):
                 raise ValueError("Incorrect imported plant setting readback")
             readings.append(r)
         before = sample(rev)
+        if diagnostics:
+            survey, counts = mask_survey(status(survey=True), rev)
+            survey["placements"] = [dict(scope=p["scope"], scene_rows=p["scene_rows"],
+                                         samples=placement_samples(p, counts)) for p in before]
         image = request("frame", revision=rev, native_frame=initial["viewport"] == [1920, 1080])
         presented(image, rev)
         check_panel(image.get("editor_panel"), None)
@@ -558,6 +612,10 @@ def inspect_mask(report, request, status, change, trace):
                              camera=image["camera"], viewport=image["viewport"], readings=readings,
                              before_image=before, after_image=after, observation=observation,
                              pages_applied=(rendering.get("nanite_pages") or {}).get("applied"))
+        if diagnostics:
+            if not max(p["frame"] for p in before) < survey["frame"] < frame:
+                raise ValueError("Plant survey does not precede the image within its observations")
+            receipt[name]["winner_survey"] = survey
         if name == "on":
             if receipt[name]["pages_applied"] is not True:
                 raise ValueError("Exact cutout rows were selected but Nanite pages are inactive")
@@ -598,6 +656,10 @@ def inspect_mask(report, request, status, change, trace):
             raise ValueError("Plant proof needs distinct ordered presentations and a clean undo")
         events = check_events(edits, request("events", after=0))
         receipt["events"] = [e for e in events if e["id"] in (changed, edits[1]["change"])]
+        if diagnostics:
+            totals = [receipt[k]["winner_survey"]["placements"][0]["samples"] for k in ("before", "on", "after")]
+            receipt["target_winners"] = ("unavailable" if None in totals else
+                                         "observed" if all(totals) else "zero in one or more surveys")
         receipt["state"] = "verified"
     except Exception as error:
         receipt["reason"] = str(error)

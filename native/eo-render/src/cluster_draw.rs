@@ -515,7 +515,7 @@ impl ClusterDraw {
             && cooked.stream_kit.as_ref().is_some_and(|k| k.camera)
             && object_count * 8 + bitmap_bytes <= d.limits().max_buffer_size
                 .min(d.limits().max_storage_buffer_binding_size as u64);
-        let raster = scene.filter(|s| (prepared.hierarchy.is_some() || camera && static_clusters == 0)
+        let mut raster = scene.filter(|s| (prepared.hierarchy.is_some() || camera && static_clusters == 0)
                 && (s.debug_ids || shade))
             .and_then(|init| raster::Raster::new(ctx, init, &cooked.clusters,
                 cluster_count as usize, camera));
@@ -562,8 +562,14 @@ impl ClusterDraw {
                 error_px: 0.0,
             })
             .collect();
-        let feedback_bytes = ((HEADER_WORDS + page_count + counter_words + samples.len() * 2) * 4) as u64;
+        let mut feedback_bytes = ((HEADER_WORDS + page_count + counter_words + samples.len() * 2) * 4) as u64;
         let storage_limit = d.limits().max_storage_buffer_binding_size as u64;
+        // The optional suffix follows the sampled cluster pairs. The fixed
+        // count/demand prefix copied during normal play stays unchanged.
+        if camera && let Some(r) = raster.as_mut() {
+            let limit = storage_limit.min(d.limits().max_buffer_size.saturating_sub(bitmap_bytes));
+            feedback_bytes += r.reserve_cutout_bytes(limit.saturating_sub(feedback_bytes));
+        }
         ensure!(
             command_bytes.max(feedback_bytes) <= storage_limit
                 && u64::from(index_count) * 4 <= d.limits().max_buffer_size
@@ -1025,7 +1031,7 @@ impl ClusterDraw {
         }
         stream.snapshot.clear();
         stream.rejected.clear();
-        for (index, entry) in samples.chunks_exact(2).enumerate() {
+        for (index, entry) in samples.chunks_exact(2).take(stream.samples.len()).enumerate() {
             let sample = stream.samples[index];
             if let Some(offset) = (sample.cluster_id as usize).checked_sub(self.static_clusters) {
                 if !stream.kit.current(offset / self.bank_clusters, serial) {
