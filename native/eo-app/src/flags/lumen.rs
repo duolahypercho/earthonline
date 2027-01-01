@@ -30,6 +30,7 @@ pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
         eo_render::light_field::PHASE_SWITCHES,
         eo_render::people_hero::HERO_LIGHT_FIELD_RECEIVER_SWITCHES,
         eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
+        rt_gi::LUMEN_LITE_SWITCHES,
         rt_gi::ISOLATED_SWITCHES,
         rt_gi::PROBE_CULL_SWITCHES,
         rt_gi::FALLBACK_LIST_SWITCHES,
@@ -160,6 +161,13 @@ impl Request {
     // A supervised restart verifies each requested switch. A subsequent
     // member override changes the group's coverage, not its launch argument.
     pub(super) fn record_launch(self, on: &str, explicit: Option<bool>, entry: &mut Value) {
+        if on == rt_gi::LUMEN_LITE_SWITCHES[0] {
+            entry["unit"] = json!("boolean");
+            entry["range"] = json!([false,true]);
+            entry["default"] = json!(false);
+            entry["restart_required"] = json!(true);
+            entry["requires"] = json!(["--light-field","--rt-gi","--radiance-cache","--lumen-radiance-cache","ray queries"]);
+        }
         if let Some(resolved) = self.requested(on) {
             entry["explicit"] = json!(explicit);
             if on == GROUP[0] {
@@ -292,6 +300,8 @@ pub(super) fn state(r: &Renderer) -> Value {
     });
     json!({
         "history": r.lumen_history_report(),
+        "final_gather":rt_gi::lumen_final_gather_status(gi,cache.is_some_and(|c| c.lumen_radiance_cache_active()),
+            compiled.light_field,gi.map(|g|g.stats().traced_frames)),
         "radiance_coverage": cache.filter(|c| c.lumen_radiance_cache_active()
             && count("radiance_cache",Some(c.lumen_radiance_cache_frames())).is_some_and(|n| n > 0))
             .map(|c| c.lumen_radiance_cache_report()),
@@ -302,8 +312,9 @@ pub(super) fn state(r: &Renderer) -> Value {
             "tlas_live":scene.is_some_and(|s| s.live()),
             "requested_model_ranges":eo_render::rt_scene::traced_model_ranges().len()
         },
-        "screen_probes":status(rt_gi::lumen_screen_probes_enabled(),gi.is_some(),probes,
-            count("screen_probes",gi.map(|g|g.stats().screen_probe_frames)),"opaque RT GI unavailable"),
+        "screen_probes":status(rt_gi::lumen_screen_probes_requested(),gi.is_some() && !gi.is_some_and(|g|g.lumen_lite_active()),probes,
+            count("screen_probes",gi.map(|g|g.stats().screen_probe_frames)),
+            if gi.is_some_and(|g|g.lumen_lite_active()) {"Lumen Lite owns diffuse GI"} else {"opaque RT GI unavailable"}),
         "probe_visibility":status(rt_gi::lumen_probe_visibility_enabled(),probes,
             gi.is_some_and(|g|g.lumen_probe_visibility_active()),count("probe_visibility",gi.map(|g|g.stats().probe_visibility_frames)),
             "screen-probe gather unavailable"),
@@ -338,6 +349,7 @@ mod tests {
             eo_render::light_field::PHASE_SWITCHES,
             eo_render::people_hero::HERO_LIGHT_FIELD_RECEIVER_SWITCHES,
             eo_render::radiance_cache::MOTION_REFRESH_SWITCHES,
+            rt_gi::LUMEN_LITE_SWITCHES,
             rt_gi::ISOLATED_SWITCHES,
             rt_gi::PROBE_CULL_SWITCHES,
             rt_gi::FALLBACK_LIST_SWITCHES,

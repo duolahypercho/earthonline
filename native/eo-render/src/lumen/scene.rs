@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 const BINDING: u32 = 21;
-pub(crate) const COUNTER_BYTES: u64 = 112 * 4;
+pub(crate) const COUNTER_BYTES: u64 = 116 * 4;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
@@ -871,6 +871,10 @@ impl SurfaceCache {
                     "became_empty":change[5],"became_occupied":change[6],"static_depth_change":change[7]},
                 "reject":{"unsupported":w[8],"near":w[9],"unavailable":w[10],"projection":w[11],
                     "visibility_class":w[12],"blocked":w[13],"outside":w[14],"stale_motion":support[0],"moving_owner":support[1]}})
+        });
+        value["final_gather"] = bytes.filter(|b| b.len() == COUNTER_BYTES as usize).map_or(Value::Null, |raw| {
+            let g:[u32;4] = bytemuck::pod_read_unaligned(&raw[448..464]);
+            json!({"lite_receivers":g[0],"lite_fallback":g[1],"restir_receivers":g[2],"restir_fallback":g[3]})
         });
         value["counters"] = json!(counts);
         value

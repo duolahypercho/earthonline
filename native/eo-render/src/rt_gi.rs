@@ -33,6 +33,15 @@ use wgpu::util::DeviceExt;
 
 #[path = "lumen/mod.rs"]
 pub(crate) mod lumen;
+#[path = "lumen/final_gather.rs"]
+mod final_gather;
+pub use final_gather::{LUMEN_LITE_SWITCHES, lumen_final_gather_status};
+
+// The composite, contact lighting and trace must agree on whether there
+// is a screen-probe atlas and a donor mask in this pipeline.
+pub fn lumen_screen_probes_enabled() -> bool {
+    lumen::lumen_screen_probes_enabled() && !final_gather::lite()
+}
 pub use lumen::scene::radiosity::{
     lumen_radiosity_enabled, set_lumen_radiosity, with_lumen_radiosity,
 };
@@ -52,7 +61,7 @@ pub use lumen::speed::{hit_cache_in, FALLBACK_LIST_SWITCHES, HIT_CACHE_SWITCHES,
     PROBE_SHARE_SWITCHES};
 pub use lumen::{
     LUMEN_PROBE_VISIBILITY_SWITCHES, LUMEN_SCREEN_PROBE_SWITCHES, LUMEN_SCREEN_TRACE_SWITCHES,
-    lumen_probe_visibility_enabled, lumen_screen_probes_enabled, lumen_screen_trace_enabled,
+    lumen_probe_visibility_enabled, lumen_screen_probes_enabled as lumen_screen_probes_requested, lumen_screen_trace_enabled,
     set_lumen_probe_visibility, set_lumen_screen_probes, set_lumen_screen_trace,
     with_lumen_probe_visibility, with_lumen_screen_probes, with_lumen_screen_trace,
 };
@@ -430,6 +439,7 @@ pub struct RtGi {
     pub config: RtGiConfig,
     has_radiance_cache: bool,
     native_cache: bool,
+    lite: bool,
     pub screen_trace: bool,
     pub(crate) directional: bool,
     device: wgpu::Device,
@@ -460,7 +470,11 @@ pub struct RtGi {
 
 /// The trace's shader source (compiled with ray queries).
 pub fn shader_source() -> String {
-    assemble(crate::wgsl!("rt_gi.wgsl"), true, None)
+    let raw = crate::wgsl!("rt_gi.wgsl");
+    if final_gather::lite() {
+        return assemble(&final_gather::specialize(raw), true, None);
+    }
+    assemble(raw, true, None)
 }
 
 pub(crate) fn lumen_source(trace: bool, inspect: bool) -> String {
@@ -714,6 +728,7 @@ impl RtGi {
             config,
             has_radiance_cache,
             native_cache: has_radiance_cache && crate::radiance_cache::native::active(),
+            lite: has_radiance_cache && final_gather::lite(),
             screen_trace,
             directional,
             device: device.clone(),
@@ -791,6 +806,10 @@ impl RtGi {
 
     pub(crate) fn uses_prior_opaque(&self) -> bool {
         self.probe_visibility && self.screen_fallback.is_some()
+    }
+
+    pub fn lumen_lite_active(&self) -> bool {
+        self.lite
     }
 
     pub fn lumen_isolated_gather_active(&self) -> bool {
@@ -1026,7 +1045,9 @@ impl RtGi {
         let dt = depth.texture();
         let alloc_full = (dt.width(), dt.height());
         let usable = dt.sample_count() == 1 && dt.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && dt.format() == crate::DEPTH_FORMAT && gb_n.texture().width() == alloc_full.0 && gb_n.texture().height() == alloc_full.1;
-        let cam = look.current_camera().filter(|_| usable && scene.live());
+        // Missing this frame's atlas binding cannot safely execute a
+        // cache-specialized pipeline. Leave the ordinary rig in place.
+        let cam = look.current_camera().filter(|_| usable && scene.live() && (!self.lite || rc_bg.is_some()));
         let Some((vp, eye, fwd, _)) = cam else {
             st.made = None;
             lighting::empty_span(enc, ts, lighting::Q_RT_GI, "rt-gi (idle)");
