@@ -1988,9 +1988,27 @@ impl PrevAgentTracker {
         dx * dx + dy * dy + dz * dz
     }
 
-    fn compatible(cur: &GpuAgent, prev: &GpuAgent) -> Option<f32> {
-        if cur.model != prev.model || cur.color != prev.color {
+    fn compatible(cur: &GpuAgent, prev: &GpuAgent, models: &[(bool, bool)]) -> Option<f32> {
+        if cur.model != prev.model {
             return None;
+        }
+        // The driver's bore tag belongs to illumination, not painted identity.
+        // Other vehicles and the player's fading body retain exact alpha checks.
+        if cur.color != prev.color {
+            if !models.get(cur.model as usize).is_some_and(|m| m.0)
+                || cur.flags & prev.flags & eo_agents::AGENT_PLAYER == 0 {
+                return None;
+            }
+            let paint = |a: &GpuAgent| {
+                if a.flags & eo_agents::AGENT_IN_BORE != 0
+                    && eo_agents::feed::vehicle_lamp_flags(a.flags, a.color) & crate::lamp_beams::DRIVEN != 0
+                {
+                    a.color | 0xff00_0000
+                } else {
+                    a.color
+                }
+            };
+            if paint(cur) != paint(prev) { return None; }
         }
         if (cur.scale - prev.scale).abs() > 0.15 * cur.scale.max(0.1) {
             return None;
@@ -2000,7 +2018,12 @@ impl PrevAgentTracker {
         (d2 <= max_step * max_step).then_some(d2)
     }
 
+    #[cfg(test)]
     fn update(&mut self, cur: &[GpuAgent]) -> &mut [AgPrevAgent] {
+        self.update_with_models(cur, &[])
+    }
+
+    fn update_with_models(&mut self, cur: &[GpuAgent], models: &[(bool, bool)]) -> &mut [AgPrevAgent] {
         let n = cur.len();
         self.out.clear();
         self.out.resize(n, AgPrevAgent::default());
@@ -2018,7 +2041,7 @@ impl PrevAgentTracker {
         let mut any_miss = false;
         for (i, a) in cur.iter().enumerate() {
             if let Some(p) = self.prev.get(i) {
-                if !self.claimed[i] && Self::compatible(a, p).is_some() {
+                if !self.claimed[i] && Self::compatible(a, p, models).is_some() {
                     self.claimed[i] = true;
                     self.out[i] = AgPrevAgent::from_agent(p);
                     continue;
@@ -2050,7 +2073,7 @@ impl PrevAgentTracker {
                             if self.claimed[pi] {
                                 continue;
                             }
-                            if let Some(d2) = Self::compatible(a, &self.prev[pi]) {
+                            if let Some(d2) = Self::compatible(a, &self.prev[pi], models) {
                                 if best.is_none_or(|(bd, _)| d2 < bd) {
                                     best = Some((d2, pi));
                                 }
@@ -4799,7 +4822,7 @@ impl AgentsGpu {
         if let Some(prev_buf) = &self.vel_prev_buf {
             let hero_valid = self.live_palette_hist.lock().unwrap().hero_valid;
             let mut tracker = self.prev_tracker.lock().unwrap();
-            let prev_poses = tracker.update(&agents[..n]);
+            let prev_poses = tracker.update_with_models(&agents[..n], &self.rt_lamp_models);
             for (i, a) in agents[..n].iter().enumerate() {
                 if prev_poses[i].valid != 0 {
                     if self.hero_player_model == Some(a.model) && hero_valid {
@@ -7700,6 +7723,38 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
                 }
             }
             tracker.frame_drawn();
+        }
+    }
+
+    #[test]
+    fn prev_agent_tracker_keeps_controlled_car_velocity_through_the_portal() {
+        use crate::lamp_beams::{BROKEN_SHIFT, DRIVEN, HIGH, SIDE};
+        let mut tracker = super::PrevAgentTracker::default();
+        let models = [(true, true), (false, false)];
+        let car = super::GpuAgent {
+            flags: eo_agents::AGENT_PLAYER | DRIVEN | SIDE | HIGH, scale: 1., color: 0xff132034,
+            ..Default::default()
+        };
+        let mut prior = car;
+        tracker.update_with_models(&[car], &models);
+        tracker.frame_drawn();
+        for (depth, damage) in [(Some(0.25), 0), (Some(30.), 3), (None, 3)] {
+            let mut next = car;
+            next.flags |= damage << BROKEN_SHIFT;
+            next.pos[0] = prior.pos[0] + 0.5;
+            eo_agents::feed::vehicle_bore(&mut next, depth);
+            let p = tracker.update_with_models(&[next], &models)[0];
+            assert_eq!((p.valid, p.pos), (1, prior.pos));
+            assert!(super::PrevAgentTracker::compatible(
+                &super::GpuAgent { color: next.color ^ 1, ..next }, &prior, &models
+            ).is_none());
+            if prior.color != next.color {
+                assert!(super::PrevAgentTracker::compatible(
+                    &super::GpuAgent { model: 1, ..next }, &super::GpuAgent { model: 1, ..prior }, &models
+                ).is_none());
+            }
+            tracker.frame_drawn();
+            prior = next;
         }
     }
 
