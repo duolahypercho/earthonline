@@ -370,10 +370,18 @@ impl Package {
                         let key = site.family.strip_prefix("kit:").context("kit family")?;
                         let Generated { model, collision } = kit(key, revision)?;
                         let actual = generated_revision(&model);
+                        let hex = |pin: [u8; 32]| crate::interiors::hex_lower(&pin);
                         ensure!(
                             actual == revision,
-                            "stale generated geometry for {key}, cooked {}",
-                            crate::glb::sha256_hex(&cache::encode(&model))
+                            "stale generated geometry for {key}, cooked {}, expected {}, \
+                             producer {:?}, expected {:?}, {} vertices, {} triangles, materials {:?}",
+                            hex(actual),
+                            hex(revision),
+                            collision.as_ref().map(|c| hex(c.producer_revision)),
+                            site.producer.map(hex),
+                            model.positions.len(),
+                            model.indices.len() / 3,
+                            model.materials.iter().map(|m| &m.name).collect::<Vec<_>>(),
                         );
                         (Arc::new(model), collision)
                     }
