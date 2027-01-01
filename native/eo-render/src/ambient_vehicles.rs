@@ -8,6 +8,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use wgpu::util::DeviceExt;
 
+#[path = "ambient/vehicle_grid.rs"]
+mod grid;
+
 const SIDE: u32 = 64;
 const MASK_BYTES: u64 = (SIDE * SIDE * 4) as u64;
 
@@ -17,8 +20,11 @@ pub(super) fn requested(ctx: &GpuContext, look: &LookGpu) -> bool {
 
 // Use the actual opaque index range. Decorative rigid entities and rail
 // stock are not road vehicles. A broken span never falls back to a guessed
-// body size. The flag in center.w distinguishes an absent model.
-fn bounds(lib: &Library, model: &eo_agents::GpuModel) -> Option<[f32; 8]> {
+// body size. The registered draw model and position indices are shared.
+fn opaque<'a>(
+    lib: &'a Library,
+    model: &eo_agents::GpuModel,
+) -> Option<(&'a eo_agents::GpuMesh, &'a [u32])> {
     if !model.is_road_vehicle() {
         return None;
     }
@@ -31,6 +37,11 @@ fn bounds(lib: &Library, model: &eo_agents::GpuModel) -> Option<[f32; 8]> {
     let indices = lib
         .indices
         .get(first..first.checked_add(mesh.index_count as usize)?)?;
+    Some((mesh, indices))
+}
+
+fn bounds(lib: &Library, model: &eo_agents::GpuModel) -> Option<[f32; 8]> {
+    let (mesh, indices) = opaque(lib, model)?;
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
     for &i in indices {
@@ -66,22 +77,21 @@ pub(super) struct Vehicles {
     pass: OnceLock<Pass>,
     pending: AtomicU32,
     pub(super) registered: u32,
+    pub(super) mesh_models: u32,
 }
 
 impl Vehicles {
     pub(super) fn new(d: &wgpu::Device, actors: &wgpu::Buffer, lib: &Library) -> Option<Self> {
-        let boxes: Vec<_> = lib
-            .models
-            .iter()
-            .map(|m| bounds(lib, m).unwrap_or_default())
-            .collect();
-        let registered = boxes.iter().filter(|b| b[3] != 0.).count() as u32;
-        if registered == 0 {
-            return None;
-        }
+        let limits = d.limits();
+        let table = grid::table(
+            lib,
+            limits
+                .max_buffer_size
+                .min(u64::from(limits.max_storage_buffer_binding_size)),
+        )?;
         let bodies = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ambient road vehicle bounds"),
-            contents: bytemuck::cast_slice(&boxes),
+            label: Some("ambient road vehicle bounds and surface masks"),
+            contents: bytemuck::cast_slice(&table.rows),
             usage: wgpu::BufferUsages::STORAGE,
         });
         Some(Self {
@@ -89,7 +99,8 @@ impl Vehicles {
             bodies,
             pass: OnceLock::new(),
             pending: AtomicU32::new(0),
-            registered,
+            registered: table.registered,
+            mesh_models: table.mesh_models,
         })
     }
 
@@ -162,8 +173,9 @@ impl Pass {
         let agent = &types[types.find("struct AgAgent {").unwrap()..];
         let agent = &agent[..agent.find("};").unwrap() + 2];
         format!(
-            "{agent}\nconst CELL:f32={:.1};\n{}",
+            "{agent}\nconst CELL:f32={:.1};\nconst GRID:u32={}u;\n{}",
             super::bake::PLANE_CELL_M,
+            grid::SIDE,
             include_str!("ambient_vehicles.wgsl")
         )
     }
@@ -287,6 +299,7 @@ pub(super) struct Status {
     pub(super) agents: Option<u32>,
     pub(super) compatible: bool,
     pub(super) pending: bool,
+    pub(super) mesh_models: u32,
     pub(super) stats: super::AmbientStats,
 }
 
@@ -333,11 +346,14 @@ impl Status {
             "requested":self.requested,"available":unavailable.is_none(),"active":fallback.is_none(),
             "fallback":fallback,"hardware_queries":self.hardware,
             "registered_models":s.vehicle_models,"agent_instances":self.agents.unwrap_or(0),
+            "mesh_models":self.mesh_models,
+            "box_fallback_models":s.vehicle_models.saturating_sub(self.mesh_models),
+            "grid_side":grid::SIDE,"grid_bytes":self.mesh_models as usize * grid::SIDE.pow(3) / 8,
             "frames":s.vehicle_frames,"overlay_bytes":s.vehicle_overlay_bytes,"buffer_bytes":s.vehicle_buffer_bytes,
             "volume":{"level":self.level,"attached":self.allocated>0,"allocated_levels":self.allocated,
                 "plane_ready":s.plane_ready,"resident_tiles":s.tiles_resident,
                 "volume_bytes":s.volume_bytes,"plane_bytes":s.plane_bytes},
-            "scope":"Road vehicle box proxies in the city ambient sky pass. Active means encoded. Agent instances include all input classes. Volume bytes include the overlay."
+            "scope":"Road vehicle opaque mesh grids in the city ambient sky pass. Incomplete bodies use measured boxes. Active means encoded. Agent instances include all input classes. Volume bytes include the overlay."
         })
     }
 }
@@ -376,6 +392,55 @@ mod tests {
         lib
     }
 
+    // An opening between two thin opaque sides. The top is glazing, so its
+    // triangles are present in the same draw mesh but absent from sky masks.
+    fn open_body() -> Library {
+        let mut lib = fixture();
+        lib.vertices.truncate(1);
+        for x in [-2.5, 2.5] {
+            for (y, z) in [(0., -2.5), (2., -2.5), (2., 2.5), (0., 2.5)] {
+                lib.vertices.push(AgentVertex {
+                    pos: [x, y, z],
+                    ..Default::default()
+                });
+            }
+        }
+        lib.indices = vec![99, 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 1, 5, 6, 1, 6, 2];
+        lib.meshes[0].index_count = 12;
+        lib.meshes[0].glass_first = 13;
+        lib.meshes[0].glass_count = 6;
+        lib
+    }
+
+    #[test]
+    fn lumen_software_vehicle_surface_keeps_open_glazing_and_respects_binding_limits() {
+        let mut lib = open_body();
+        let full = grid::table(&lib, 64 + 512).unwrap();
+        assert_eq!((full.registered, full.mesh_models), (1, 1));
+        assert_eq!(full.rows[0][3], 2);
+        assert_eq!(full.rows[0][7], 2);
+        assert_eq!(full.rows.len(), 2 + 16);
+        let occupied = |rows: &[[u32; 8]]| {
+            rows[2..]
+                .iter()
+                .flatten()
+                .map(|w| w.count_ones())
+                .sum::<u32>()
+        };
+        assert_eq!(occupied(&full.rows), 2 * 16 * 16);
+        let limited = grid::table(&lib, 64 + 511).unwrap();
+        assert_eq!((limited.registered, limited.mesh_models), (1, 0));
+        assert_eq!(limited.rows[0][7], 0);
+        assert_eq!(limited.rows.len(), 2);
+        assert!(grid::table(&lib, 63).is_none());
+        lib.meshes[0].index_count += 6;
+        lib.meshes[0].glass_count = 0;
+        let roofed = grid::table(&lib, 64 + 512).unwrap();
+        assert_eq!(occupied(&roofed.rows), 2 * 16 * 16 + 14 * 16);
+        lib.indices[1] = 90;
+        assert!(grid::table(&lib, 64 + 512).is_none());
+    }
+
     #[test]
     fn lumen_software_vehicle_status_requires_available_volume_and_current_dispatch() {
         let mut status = Status::default();
@@ -391,6 +456,10 @@ mod tests {
         status.agents = Some(0);
         assert_eq!(status.json()["fallback"], "no_road_vehicle_models");
         status.stats.vehicle_models = 4;
+        status.mesh_models = 3;
+        assert_eq!(status.json()["mesh_models"], 3);
+        assert_eq!(status.json()["box_fallback_models"], 1);
+        assert_eq!(status.json()["grid_bytes"], 3 * 512);
         assert_eq!(status.json()["fallback"], "agent_library_changed");
         status.compatible = true;
         assert_eq!(status.json()["available"], true);
@@ -502,9 +571,10 @@ mod tests {
         });
         let vehicles = Vehicles::new(d, &actors, &fixture()).unwrap();
         assert_eq!(vehicles.registered, 1);
-        let pass = vehicles
+        vehicles
             .pass
             .get_or_init(|| Pass::new(d, &actors, &vehicles.bodies, &plane));
+        assert_eq!(vehicles.mesh_models, 0);
         assert_eq!(vehicles.bytes(), MASK_BYTES + 16 + 64);
         let ambient = include_str!("ambient.wgsl");
         let func = &ambient[ambient.find("fn amb_vehicle_share(").unwrap()..];
@@ -574,35 +644,41 @@ fn sample_receivers() {
                 },
             ],
         });
-        let run = |x: f32, yaw: f32, n: u32, model: u32, eye: Vec3| -> [f32; 5] {
-            let a = GpuAgent {
-                model,
-                pos: [x, 0., 0.5],
-                scale: 1.,
-                rot: glam::Quat::from_rotation_y(yaw).to_array(),
-                ..Default::default()
+        let sample =
+            |vehicles: &Vehicles, x: f32, yaw: f32, n: u32, model: u32, eye: Vec3| -> [f32; 5] {
+                let pass = vehicles
+                    .pass
+                    .get_or_init(|| Pass::new(d, &actors, &vehicles.bodies, &plane));
+                let a = GpuAgent {
+                    model,
+                    pos: [x, 0., 0.5],
+                    scale: 1.,
+                    rot: glam::Quat::from_rotation_y(yaw).to_array(),
+                    ..Default::default()
+                };
+                q.write_buffer(&actors, 0, bytemuck::cast_slice(&[a, a]));
+                let (origin, tag) = window(eye).unwrap();
+                pass.position(q, origin, [-64.; 2]);
+                let tag = if n == 0 { 8. } else { tag };
+                q.write_buffer(&saved, 0, bytemuck::bytes_of(&tag));
+                let mut enc = d.create_command_encoder(&Default::default());
+                vehicles.pending.store(n, Ordering::Relaxed);
+                assert_eq!(vehicles.encode(&mut enc, &volume), n > 0);
+                assert!(!vehicles.pending());
+                {
+                    let mut compute = enc.begin_compute_pass(&Default::default());
+                    compute.set_pipeline(&reader);
+                    compute.set_bind_group(0, &group, &[]);
+                    compute.dispatch_workgroups(1, 1, 1);
+                }
+                enc.copy_buffer_to_buffer(&saved, 0, &readback, 0, 20);
+                q.submit([enc.finish()]);
+                let out =
+                    bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
+                eprintln!("software vehicle x={x} yaw={yaw} n={n} model={model} sky={out:?}");
+                out
             };
-            q.write_buffer(&actors, 0, bytemuck::cast_slice(&[a, a]));
-            let (origin, tag) = window(eye).unwrap();
-            pass.position(q, origin, [-64.; 2]);
-            let tag = if n == 0 { 8. } else { tag };
-            q.write_buffer(&saved, 0, bytemuck::bytes_of(&tag));
-            let mut enc = d.create_command_encoder(&Default::default());
-            vehicles.pending.store(n, Ordering::Relaxed);
-            assert_eq!(vehicles.encode(&mut enc, &volume), n > 0);
-            assert!(!vehicles.pending());
-            {
-                let mut compute = enc.begin_compute_pass(&Default::default());
-                compute.set_pipeline(&reader);
-                compute.set_bind_group(0, &group, &[]);
-                compute.dispatch_workgroups(1, 1, 1);
-            }
-            enc.copy_buffer_to_buffer(&saved, 0, &readback, 0, 20);
-            q.submit([enc.finish()]);
-            let out = bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &readback).unwrap());
-            eprintln!("software vehicle x={x} yaw={yaw} n={n} model={model} sky={out:?}");
-            out
-        };
+        let run = |x, yaw, n, model, eye| sample(&vehicles, x, yaw, n, model, eye);
         let first = run(0.5, 0., 1, 0, Vec3::ZERO);
         assert_eq!(first, [0., 1., 1., 1., 1.]);
         assert_eq!(run(0.5, 0., 2, 0, -Vec3::X), first);
@@ -615,5 +691,29 @@ fn sample_receivers() {
         assert_eq!(run(6.5, 0., 0, 0, Vec3::ZERO), [1.; 5]);
         assert_eq!(run(0.5, 0., 1, 1, Vec3::ZERO), [1.; 5]);
         assert_eq!(run(64.5, 0., 1, 0, Vec3::ZERO), [1.; 5]);
+
+        let mut lib = open_body();
+        let open = Vehicles::new(d, &actors, &lib).unwrap();
+        assert_eq!(open.mesh_models, 1);
+        let through = sample(&open, 0.5, 0., 1, 0, Vec3::ZERO);
+        assert_eq!(through[0], 1., "the center sees through the glazed roof");
+        assert!(
+            through[3] > 0. && through[3] < 1.,
+            "only the rays towards the panel hit"
+        );
+        assert_eq!(open.bytes(), MASK_BYTES + 16 + 64 + 512);
+        assert_eq!(
+            sample(&open, 0.5, std::f32::consts::FRAC_PI_2, 1, 0, Vec3::ZERO)[3],
+            1.
+        );
+        assert_eq!(sample(&open, 0.5, 0., 2, 0, Vec3::ZERO), through);
+        // A model ID must never index the appended surface rows.
+        assert_eq!(sample(&open, 0.5, 0., 1, 2, Vec3::ZERO), [1.; 5]);
+        lib.meshes[0].index_count += 6;
+        lib.meshes[0].glass_count = 0;
+        let roofed = Vehicles::new(d, &actors, &lib).unwrap();
+        assert_eq!(sample(&roofed, 0.5, 0., 1, 0, Vec3::ZERO)[0], 0.);
+        assert_eq!(&sample(&roofed, 6.5, 0., 1, 0, Vec3::ZERO)[..2], &[1., 0.]);
+        assert_eq!(sample(&roofed, 6.5, 0., 0, 0, Vec3::ZERO), [1.; 5]);
     }
 }
