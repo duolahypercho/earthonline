@@ -42,6 +42,18 @@ fn lc_lighting(h: RtHit, origin: vec3f, ray: vec3f, sky: f32) -> vec3f {
     return rt_hit_light(h, origin, ray, sky, reach, 1.);
 // sf:end
 }
+// sf:SURFACE_LIGHTING&!PHOTOREAL&!TRACE_CUTOUTS+
+// A coarse hit only vetoes reuse. Retrace with the original acceptance
+// rules, including alpha gaps and a ray starting inside a stand-in. Test
+// the entire segment so a moving blocker can also invalidate a cached miss.
+fn lc_moving(o: vec3f, d: vec3f, limit: f32) -> bool {
+    var query: ray_query;
+    let flags = RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_OPAQUE;
+    rayQueryInitialize(&query, rt_acc, RayDesc(flags, LC_MOVING, 0., limit, o, d));
+    while (rayQueryProceed(&query)) {}
+    return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
+}
+// sf:end
 @compute @workgroup_size(8,8,1)
 fn lc_capture(@builtin(global_invocation_id) id: vec3u) {
     let page = lc.pages[id.z];
@@ -60,21 +72,39 @@ fn lc_capture(@builtin(global_invocation_id) id: vec3u) {
     // water, finish, light and shadows independently from the current scene.
     let limit = 2. * (extent.z + near);
     var h: RtHit;
-    if (lc.settings.z == 0u) {
+    let mode = lc.settings.z & 3u;
+    if (mode == 0u || m.owner.z != 0u) {
         h = rt_hit(o, d, 0., limit);
+        lc_observe(73u);
     } else {
+        var occupied = false;
+        if ((lc.settings.z & 4u) != 0u) {
+            lc_observe(74u);
+            occupied = lc_moving(o, d, limit);
+        }
+        let retained = mode == 2u || (page.slot_face & 256u) != 0u;
         var hit: RayIntersection;
-        if (lc.settings.z == 2u || (page.slot_face & 256u) != 0u) {
+        if (occupied) {
+            // Keep any known static record underneath a passing mover. A
+            // newly allocated page must forget its previous physical owner.
+            if (!retained) { lc.intersections[dst].hit.x = RT_REC_NONE; }
+            hit = rt_hit_trace(o, d, 0., limit);
+            lc_observe(73u);
+            lc_observe(75u);
+        } else if (retained && (lc.intersections[dst].hit.x & 255u) == RT_REC_TRACED) {
             var unused: RtHitMatrix;
             hit = rt_hit_stored(lc.intersections[dst], unused);
+            lc_observe(72u);
         } else {
             hit = rt_hit_trace(o, d, 0., limit);
             lc.intersections[dst] = rt_hit_store(hit);
+            lc_observe(73u);
         }
         h = rt_hit_shade(hit, o, d, 0., limit, false, 0.);
     }
 // sf:SURFACE_LIGHTING&!PHOTOREAL&!TRACE_CUTOUTS-
     let h = rt_hit(o, d, 0., 2. * (extent.z + near));
+    lc_observe(73u);
 // sf:end
     var value: LcTexel;
     value.lit_depth.w = -1.;

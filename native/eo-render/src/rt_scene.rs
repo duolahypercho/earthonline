@@ -2512,7 +2512,8 @@ impl RtScene {
             material_buf: init.material_buf.clone(),
             look_buf: init.look_buf.clone(),
             regional,
-            split_masks: crate::rt_gi::lumen::speed::Experiment::motion_guard().build(),
+            split_masks: crate::rt_gi::lumen::speed::Experiment::motion_guard().build()
+                || surface_cache.as_ref().is_some_and(|cache| cache.stores_visibility()),
             statics_dirty: std::sync::atomic::AtomicBool::new(true),
             history_bound: false,
             geo_buf,
@@ -3973,6 +3974,11 @@ impl RtScene {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn observe_lumen_surface_cache(&self, enc: &mut wgpu::CommandEncoder) {
+        self.surface_cache.as_ref().unwrap().encode(enc, &self.queue, &self.bg, true, None);
+    }
+
     /// (bench settling, no frame drawn) Build what the camera of the last
     /// look `update` wants, several frames' budget at a time; true when nothing
     /// wanted is left unbuilt, so a capture starts on the whole traced scene.
@@ -4850,7 +4856,12 @@ impl RtScene {
                         owner: Owner::Rigid { kind: p.model_key.0, model: p.model_key.1 },
                     }
                 });
-                cache.sync(&self.queue, eye, total_inst, skin_n + fig.groups + grove_n, twins.len(), static_meshes.chain(rigid));
+                // Only the sorted static prefix may own persistent intersections.
+                // Rigid, skinned, posed and grove instances all carry MOVING.
+                // Leaf twins and far boxes are outside the capture's scene mask.
+                let moving = placed.len() + skin_n + fig.groups + grove_n;
+                cache.sync(&self.queue, eye, total_inst, skin_n + fig.groups + grove_n, twins.len(),
+                    inst.len(), moving, static_meshes.chain(rigid));
             }
             st.far_city.shown = far_inst;
             st.instances = inst;

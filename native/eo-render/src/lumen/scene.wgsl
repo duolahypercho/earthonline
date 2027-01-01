@@ -3,7 +3,7 @@
 // Unreal Engine 5.9.0, 3eff67728f3af055923319b71972e86b39cc77bd.
 // LumenSurfaceCacheSampling.ush 99–181, 229–320, 436–524, 572–586.
 // Earth chains independently captured local pages per signed direction.
-// No virtual texture residency or cross-primitive lighting taps.
+// Keep matching static intersections resident. Never reuse light across frames.
 
 struct LcMesh {
     center: vec4f,
@@ -22,7 +22,7 @@ struct LcTexel {
     face: vec4u, // oct normal, material ID, primitive and material flags
 };
 struct LcAtlas {
-    counts: array<atomic<u32>, 72>,
+    counts: array<atomic<u32>, 76>,
     settings: vec4u, // mesh count, observing, visibility reuse mode, reach
     mesh_for_instance: array<u32, 8192>,
     meshes: array<LcMesh, 50>,

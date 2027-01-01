@@ -24,6 +24,8 @@ pub(super) struct History {
     slots: BTreeMap<Projection, u32>,
     filled: bool,
     retained: u32,
+    pub(super) persistent: u32,
+    pub(super) fallback: Option<&'static str>,
     pub(super) reused: u32,
     pub(super) captured: u32,
     pub(super) total_reused: u64,
@@ -40,23 +42,37 @@ impl History {
         self.slots.clear();
         self.filled = false;
         self.retained = 0;
+        self.persistent = 0;
+        self.fallback = Some("awaiting a new static set");
         self.synced = false;
         self.reused = 0;
         self.captured = 0;
     }
 
     pub(super) fn sync(&mut self, objects: &[Instance], submitted: usize, supported: bool) {
-        // A rotating rigid body can have identical bounds, and skinned or
-        // leaf occluders need not have cards. Unknown ownership means retrace.
-        if !supported
-            || objects.len() != submitted
-            || objects.iter().any(|m| !matches!(m.owner, Owner::Static(_)))
+        // These are the complete static prefix, including off-atlas blockers.
+        // A rigid object with unchanged bounds can still rotate in place.
+        let fallback = if !supported {
+            Some("visibility storage unavailable or static transforms can change in place")
+        } else if objects.len() != submitted
+            || objects
+                .iter()
+                .enumerate()
+                .any(|(i, m)| m.slot as usize != i || !matches!(m.owner, Owner::Static(_)))
         {
+            Some("incomplete static ownership")
+        } else if objects.is_empty() {
+            Some("no submitted static geometry")
+        } else {
+            None
+        };
+        if fallback.is_some() || self.scene != objects {
             self.invalidate();
-        } else if self.scene != objects {
-            self.invalidate();
-            self.scene.extend_from_slice(objects);
+            if fallback.is_none() {
+                self.scene.extend_from_slice(objects);
+            }
         }
+        self.fallback = fallback;
         self.synced = true;
     }
 
@@ -77,11 +93,18 @@ impl History {
         let mut occupied = [false; PAGES as usize];
         let mut keys = Vec::with_capacity(count);
         self.retained = 0;
+        self.persistent = 0;
         for (i, page) in records.iter_mut().enumerate() {
+            let owner = &meshes[(page[3] & 0xffff) as usize];
+            if matches!(owner.owner, Owner::Rigid { .. }) {
+                keys.push(None);
+                continue;
+            }
+            self.persistent += 1;
             let mut key = *page;
-            key[7] = meshes[(page[3] & 0xffff) as usize].slot;
+            key[7] = owner.slot;
             key[3] >>= 16;
-            keys.push(key);
+            keys.push(Some(key));
             if self.filled
                 && let Some(&slot) = self.slots.get(&key)
                 && slot < pages
@@ -100,7 +123,9 @@ impl History {
             if *slot == 0 {
                 *slot = free.next().unwrap() + 1;
             }
-            self.slots.insert(key, *slot - 1);
+            if let Some(key) = key {
+                self.slots.insert(key, *slot - 1);
+            }
         }
         for head in &mut words[heads..atlas] {
             *head = remap[*head as usize];
@@ -115,9 +140,13 @@ impl History {
         self.filled = false;
     }
 
-    /// 0 always traces, 1 retains marked pages, 2 retains every page.
+    /// 0 always traces, 1 retains marked pages, 2 retains every static page.
     pub(super) fn capture(&mut self, pages: u32) -> u32 {
-        self.reused = if self.filled { pages } else { self.retained };
+        self.reused = if self.filled {
+            self.persistent
+        } else {
+            self.retained
+        };
         self.captured = pages - self.reused;
         if self.synced {
             self.retained_after_sync += u64::from(self.reused);
@@ -252,13 +281,18 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
-    exercise_capture(false);
+    exercise_capture(false, false);
 }
 
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_tracks_moving_offscreen_lamps() {
-    exercise_capture(true);
+    exercise_capture(true, false);
+}
+
+#[test]
+fn lumen_surface_cache_gpu_reuses_static_pages_around_moving_vehicles() {
+    exercise_capture(false, true);
 }
 
 #[test]
@@ -305,7 +339,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 }
 
 #[cfg(test)]
-fn exercise_capture(lamps: bool) {
+fn exercise_capture(lamps: bool, traffic: bool) {
     use crate::look::{self, ShaderFeatures};
     use crate::rt_gi::lumen::speed::gpu::waves::read_buffer;
     use crate::rt_scene::{RtGeom, RtKey, RtScene, RtSceneInit};
@@ -487,6 +521,91 @@ fn read_cards(@builtin(global_invocation_id) id: vec3u) {
                         resource: buffer.as_entire_binding(),
                     }],
                 });
+                if traffic {
+                    use crate::rt_scene::{
+                        RT_DYN_PART_OPAQUE, RtAgentInstance, RtDynLibrary, RtDynModel,
+                    };
+                    register(3);
+                    scene.set_dyn_tlas_min_gap(1);
+                    scene.set_agent_library(RtDynLibrary {
+                        models: vec![RtDynModel {
+                            model_id: 1,
+                            vertices: vertices[..3]
+                                .iter()
+                                .copied()
+                                .map(|mut v| {
+                                    v.pos[2] = 0.;
+                                    v
+                                })
+                                .collect(),
+                            parts: vec![(vec![0, 1, 2], RT_DYN_PART_OPAQUE)],
+                            radius: 3.,
+                        }],
+                    });
+                    let counts = d.create_buffer(&wgpu::BufferDescriptor {
+                        label: None,
+                        size: super::COUNTER_BYTES,
+                        usage: B::COPY_SRC | B::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    let frame = |x: Option<f32>, warm: bool| {
+                        let eye = Vec3::X * 0.2;
+                        let agents = x.map(|x| RtAgentInstance {
+                            pos: [x, 0., -2.5],
+                            rot: [0., 0., 0., 1.],
+                            model: 1,
+                            scale: 0.75,
+                            color: 0xffffff,
+                            flags: 0,
+                        });
+                        scene.sync_agents(eye, agents.as_slice());
+                        let mut enc = d.create_command_encoder(&Default::default());
+                        scene.update(&mut enc, eye);
+                        scene.observe_lumen_surface_cache(&mut enc);
+                        assert!(scene.lumen_surface_cache_counters(&mut enc, &counts, 0));
+                        {
+                            let mut pass = enc.begin_compute_pass(&Default::default());
+                            pass.set_pipeline(&pipe);
+                            pass.set_bind_group(0, scene.bind_group(), &[]);
+                            pass.set_bind_group(1, &bg, &[]);
+                            // Slot zero holds the static receiver, with the vehicle after it.
+                            pass.dispatch_workgroups(texels / 64, 1, 1);
+                        }
+                        q.submit([enc.finish()]);
+                        let report =
+                            scene.lumen_surface_cache_report(Some(&read_buffer(&ctx, &counts)));
+                        let pages = &report["lifecycle"]["visibility"];
+                        let trace = &report["counters"]["visibility"];
+                        let n = u32::from(agents.is_some());
+                        let retained = u32::from(warm) * super::SIDES;
+                        assert_eq!(pages["moving_instances"], n);
+                        assert_eq!(pages["moving_checks"], n == 1);
+                        assert_eq!(pages["reused_pages"], retained);
+                        assert_eq!(pages["recaptured_pages"], (1 + n) * super::SIDES - retained);
+                        assert_eq!(trace["moving_queries"], n * texels);
+                        let used = trace["reused_texels"].as_u64().unwrap();
+                        let fresh = trace["retraced_texels"].as_u64().unwrap();
+                        let overlaps = trace["moving_overlaps"].as_u64().unwrap();
+                        assert_eq!(used + fresh, u64::from((1 + n) * texels));
+                        assert_eq!(used > 0, warm);
+                        assert_eq!(overlaps > 0, x == Some(0.));
+                        eprintln!(
+                            "card traffic x={x:?} warm={warm} reused={used} traced={fresh} overlaps={overlaps}"
+                        );
+                        bytemuck::pod_collect_to_vec::<u8, [u32; 16]>(&read_buffer(&ctx, &buffer))
+                    };
+                    let clear = frame(None, false);
+                    assert!(clear.iter().any(|t| f32::from_bits(t[3]) >= 0.));
+                    // Include a cold capture while the mover covers the static
+                    // owner. Its departure must fill the previously hidden hits.
+                    for x in [Some(6.), Some(0.), Some(6.), Some(0.), None] {
+                        let now = frame(x, true);
+                        assert_eq!(now != clear, x == Some(0.));
+                        scene.invalidate_lumen_surface_cache();
+                        assert_eq!(now, frame(x, false), "stale card texel at x={x:?}");
+                    }
+                    return;
+                }
                 let run = |eye, reused, original: bool| {
                     let mut enc = d.create_command_encoder(&Default::default());
                     scene.update(&mut enc, eye);

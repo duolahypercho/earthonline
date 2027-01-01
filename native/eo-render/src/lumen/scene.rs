@@ -52,7 +52,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 const BINDING: u32 = 21;
-pub(crate) const COUNTER_BYTES: u64 = 72 * 4;
+pub(crate) const COUNTER_BYTES: u64 = 76 * 4;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
@@ -218,6 +218,7 @@ struct Resident {
     omitted: u32,
     eye: Vec3,
     submitted: u32,
+    moving: u32,
     skin: u32,
     leaves: u32,
     meshes: u32,
@@ -294,6 +295,7 @@ impl Resident {
         self.visibility.invalidate();
         self.candidates.clear();
         self.submitted = 0;
+        self.moving = 0;
         self.meshes = 0;
         self.pages = 0;
         self.clustered = 0;
@@ -571,6 +573,9 @@ impl SurfaceCache {
     pub(crate) fn bytes(&self) -> u64 {
         self.buffer.size()
     }
+    pub(crate) fn stores_visibility(&self) -> bool {
+        self.pipelines.visibility
+    }
     pub(crate) fn sync(
         &self,
         queue: &wgpu::Queue,
@@ -578,6 +583,8 @@ impl SurfaceCache {
         submitted: usize,
         skin: usize,
         leaves: usize,
+        statics: usize,
+        moving: usize,
         objects: impl Iterator<Item = Instance>,
     ) {
         let mut s = self.state.lock().unwrap();
@@ -590,8 +597,12 @@ impl SurfaceCache {
             candidates,
             ..
         } = &mut *s;
-        visibility.sync(candidates, submitted, stable);
+        // Selection reorders the directory. Check the original TLAS prefix
+        // first, so even a single missing static blocker disables reuse.
+        let prefix = candidates.partition_point(|i| matches!(i.owner, Owner::Static(_)));
+        visibility.sync(&candidates[..prefix], statics, stable);
         s.submitted = submitted as u32;
+        s.moving = moving as u32;
         s.pending = false;
         s.skin = skin as u32;
         s.leaves = leaves as u32;
@@ -642,7 +653,10 @@ impl SurfaceCache {
             return;
         }
         let pages = s.pages;
-        let visibility = s.visibility.capture(pages);
+        let mut visibility = s.visibility.capture(pages);
+        if visibility != 0 && s.moving != 0 {
+            visibility |= 4;
+        }
         queue.write_buffer(
             &self.buffer,
             COUNTER_BYTES,
@@ -710,7 +724,10 @@ impl SurfaceCache {
         let mut value = self.stats();
         let counts = bytes.filter(|b| b.len() == COUNTER_BYTES as usize).map(|data| {
             let words: [u32; 32] = bytemuck::pod_read_unaligned(&data[..128]);
+            let visibility: [u32; 4] = bytemuck::pod_read_unaligned(&data[288..]);
             json!({
+                "visibility":{"reused_texels":visibility[0],"retraced_texels":visibility[1],
+                    "moving_queries":visibility[2],"moving_overlaps":visibility[3]},
                 "valid_texels": words[0], "invalid_texels": words[1], "outside_depth": words[2],
                 "emissive_texels": words[3], "lookups": words[4], "unsupported": words[5],
                 "unregistered": words[6], "outside_bounds": words[7], "matched": words[8],
@@ -757,7 +774,7 @@ impl SurfaceCache {
         value["radiance_cache"] = bytes.filter(|b| self.pipelines.native_cache && b.len() == COUNTER_BYTES as usize).map_or(Value::Null, |raw| {
             let w: [u32; 16] = bytemuck::pod_read_unaligned(&raw[128..192]);
             let change: [u32; 8] = bytemuck::pod_read_unaligned(&raw[192..224]);
-            let support: [u32; 16] = bytemuck::pod_read_unaligned(&raw[224..]);
+            let support: [u32; 16] = bytemuck::pod_read_unaligned(&raw[224..288]);
             let weights = directional_weights(w[7], support);
             json!({"rays":w[0],"misses":w[1],"matched_cards":w[2],"relocated":w[3],"backfaces":w[4],"valid_probes":w[5],
                 "attempted":w[6],"accepted":w[7],"accepted_geometry":w[15],"weights":weights,
@@ -774,6 +791,15 @@ impl SurfaceCache {
     pub(crate) fn stats(&self) -> Value {
         let s = self.state.lock().unwrap();
         let candidates = s.candidates.len() as u32;
+        let fallback = if !self.pipelines.visibility {
+            Some("shader requires a fresh visibility query")
+        } else if !s.ready {
+            Some("awaiting capture")
+        } else if s.visibility.persistent == 0 {
+            s.visibility.fallback.or(Some("no static pages selected"))
+        } else {
+            None
+        };
         json!({"bound":true,"frames":s.frames,"generation":s.generation,"ready":s.ready,
         "shared_pipelines":self.regional,
         "registered_sources":s.plans.values().filter(|p| !p.cards.is_empty()).count(),
@@ -790,13 +816,15 @@ impl SurfaceCache {
         "lifecycle":{"identity":"RtKey or native rigid kind/model, TLAS slot and custom data per generation",
             "reuse_across_builds":s.visibility.retained_after_sync > 0,"invalidations":s.invalidations,"awaiting_sync":s.pending,
             "visibility":{"supported":self.pipelines.visibility,"reused_after_sync":s.visibility.retained_after_sync,
+                "active":fallback.is_none(),"fallback":fallback,"static_pages":s.visibility.persistent,
+                "moving_instances":s.moving,"moving_checks":fallback.is_none() && s.moving != 0,
                 "reused_pages":s.visibility.reused,"recaptured_pages":s.visibility.captured,
                 "total_reused_pages":s.visibility.total_reused,"total_recaptured_pages":s.visibility.total_captured,
                 "evicted_pages":s.visibility.evicted,
                 "bytes":if self.pipelines.visibility {residency::BYTES} else {0}},
             "planetary_changeset":false,"tile_seams":false,
             "rebase_transform":false,"nanite_page_events":false},
-        "scope":"Submitted opaque static and rigid TLAS instances. Only unchanged static visibility is reusable. Material and lighting update every GI frame. Skeletal, leaf, unsupported and unrepresented hits use the original shading path."})
+        "scope":"Submitted opaque static and rigid TLAS instances. Page reuse retains static intersections only. Moving overlaps retrace in full. Material and lighting update every GI frame. Skeletal, leaf, unsupported and unrepresented hits use the original shading path."})
     }
 }
 
@@ -917,6 +945,10 @@ fn capture_source_with_sharing(share: bool) -> String {
             "intersections: array<RtHitRecord,76800>,",
         );
         src = crate::rt_waves::split_query(src);
+        src.push_str(&format!(
+            "\nconst LC_MOVING: u32 = {}u;\n",
+            super::motion_guard::MOVING
+        ));
     }
     src
 }
