@@ -221,6 +221,7 @@ impl crate::Renderer {
             "multiple_panes":if layered { "two_ordered_depths_dominant_reflection" } else { "ordinary_taa" },
             "layered_target":layered,
             "refraction":if layered { "authored_slab_offsets_live_backdrop" } else { "material_fallback" },
+            "rear_interface":if layered { "front_exit_projected_at_rear_depth" } else { "material_fallback" },
             "layer_fallback":"ordinary_for_missing_backing_equal_depth_or_more_than_two",
             "front_depth_capture": hit.as_ref().is_some_and(|g| g.front.is_some()),
         })

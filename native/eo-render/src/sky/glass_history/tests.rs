@@ -257,7 +257,7 @@ fn lumen_glass_history_layered_refraction_depth_energy_and_rejection_gpu() {
         fn pane(id: vec3u, step: u32) {{
             let rear = (id.y == 0u) != (step == 0u);
             let x = id.x;
-            if (x == 0u || (x == 1u && rear) || (step == 2u && x != 8u)) {{ return; }}
+            if (x == 0u || ((x == 1u || x == 12u) && rear) || (step == 2u && x != 8u)) {{ return; }}
             let b_px = vec2i(id.xy);
             let b_vd = select(2., 4., rear && x != 6u);
             let b_img = select(8., 40., rear);
@@ -266,6 +266,11 @@ fn lumen_glass_history_layered_refraction_depth_energy_and_rejection_gpu() {
             if (x == 7u && rear) {{ lr_pane_hit = vec2f(0.); }}
             let thickness = select(select(0.25, 0.5, rear), 0., x == 5u);
             lr_slab_path = pbr_slab(normalize(vec3f(1.,0.,1.)), vec3f(0.,0.,1.), thickness, 1.5).xyz;
+            // At 11 the front path crosses 10 at the rear plane. At 14
+            // it would reach backing 13, but crosses the missing rear at 12.
+            if (x == 10u && rear) {{ lr_slab_path = vec3f(-0.25, 0., 0.); }}
+            if (x == 11u) {{ lr_slab_path = vec3f(select(-0.5, 0., rear), 0., 0.); }}
+            if (x == 14u) {{ lr_slab_path = vec3f(select(-1., 0., rear), 0., 0.); }}
             lr_pane_record(b_px, select(.25, .5, rear));
         }}
         @compute @workgroup_size(16) fn first(@builtin(global_invocation_id) id:vec3u) {{ pane(id, 0u); }}
@@ -414,7 +419,11 @@ fn lumen_glass_history_layered_refraction_depth_energy_and_rejection_gpu() {
         assert!((row[4][4] - (1. - delta)).abs() < 0.0005);
         assert!((row[4][5] - (0.625 + delta)).abs() < 0.0005);
         assert_eq!(row[4][6], 1., "constant radiance must remain constant");
-        for i in [0, 1, 6, 7, 8] {
+        // The displaced ray uses the rear offset at 10 (-0.25), not the
+        // undeviated pixel at 11 (0). Total offset -0.75, throughput 0.375.
+        assert_eq!(&row[11][4..7], &[0.90625, 0.71875, 1.]);
+        assert_eq!(&row[14][4..7], &[1., 0.625, 1.], "missing rear crossing");
+        for i in [0, 1, 6, 7, 8, 12] {
             assert_eq!(&row[i][..4], &[0.; 4], "invalid pair at {i}");
         }
         for i in [0, 1, 2, 5, 6, 7, 8, 9] {

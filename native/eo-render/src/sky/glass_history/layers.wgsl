@@ -21,7 +21,7 @@ fn lr_pane_store(p: vec2i, size: vec2i, hit: vec2f, shift: vec2f, through: f32, 
 }
 
 // In clip space a parallel shift d changes x/w by (dx - x/w * dw)/w
-// when evaluated on the original backing plane. The two shifts add.
+// on the original backing plane. Keep both paths for the rear crossing.
 // inv_w comes from the actual opaque depth, including jitter and DRS.
 fn lr_pane_shift(clip_delta: vec4f, ndc: vec2f, inv_w: f32, dims: vec2f) -> vec2f {
     return (clip_delta.xy - ndc * clip_delta.w) * inv_w * dims * vec2f(0.5, -0.5);
