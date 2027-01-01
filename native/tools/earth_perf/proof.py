@@ -296,7 +296,53 @@ def inspect_play(live, report, stopped, duration, allow_clock=False):
         release.save_json(report / f"{name}.json", row)
 
 
-def regional_draw(reply):
+def regional_package(reply, gpu, cut, args):
+    """Separate an explicitly terrain-only flight from a missing package."""
+    planet = reply.get("planet", {})
+    requested = gpu.get("package_requested")
+    revision = gpu["package_revision"]
+    if "package_requested" not in gpu and args is None and isinstance(revision, str) and revision:
+        # Archived packaged v2 reports predate the request bit.
+        return
+    if (type(requested) is not bool or planet.get("package_requested") is not requested
+            or gpu["planet"].get("package_requested") is not requested
+            or (args is not None and requested != ("--planet-package" in args and "--no-planet-package" not in args))
+            or planet.get("cell") != gpu["cell"] or not isinstance(gpu["cell"], str)
+            or not re.fullmatch(r"[a-fA-F0-9]{16}", gpu["cell"])
+            or "package_revision" not in planet or planet["package_revision"] != revision):
+        raise ValueError("Regional package request, cell or revision mismatch")
+    if requested:
+        if (not isinstance(revision, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", revision)
+                or type(planet.get("objects")) is not int or planet["objects"] <= 0):
+            raise ValueError("Missing requested regional package")
+        return
+    terrain, kit = cut["terrain"], cut["kit"]
+    indices = terrain["stitched_indices"]
+    if (revision is not None or planet["view"] != "flight" or gpu["planet"]["view"] != "flight"
+            or planet["objects"] != 0 or planet["kit_groups"] != 0
+            or terrain["preview_pieces"] != 0 or cut["routed_objects"] != 0
+            or kit["active"] is not False or kit["attached"] is not False
+            or type(indices) is not int or indices <= 0 or indices % 3):
+        raise ValueError("Unverified terrain-only region")
+    active = cut["active"]
+    expected = "--planet-clusters" if active else "--no-planet-clusters"
+    if args is not None and {"--planet-clusters", "--no-planet-clusters"}.intersection(args) != {expected}:
+        raise ValueError("Terrain camera route differs from the requested mode")
+    if (type(active) is not bool or cut["requested"] is not active or cut["attached"] is not active or terrain["active"] is not active
+            or terrain["attached"] is not active or terrain["submissions"] != cut["submissions"]
+            or cut["leaves"] != terrain["leaves"] or cut["evidence_owner"] != ("terrain" if active else None)
+            or terrain["indices"] != (indices if active else 0)
+            or terrain["direct_indices"] != (0 if active else indices)):
+        raise ValueError("Inconsistent terrain-only draw owner")
+    if active:
+        if not (terrain["leaves"] > 0 and terrain["submissions"] > 0
+                and 0 < gpu["selected_triangles"] * 3 <= indices and gpu["submitted_draws"] > 0):
+            raise ValueError("No visible terrain-only draw")
+    elif terrain["leaves"] or terrain["submissions"]:
+        raise ValueError("Inactive terrain retained an indirect submission")
+
+
+def regional_draw(reply, args=None):
     """Check identity and both indirect arrays, including the disabled path."""
     rendering = reply["rendering"]
     gpu = rendering["regional_clusters_gpu"]
@@ -307,9 +353,10 @@ def regional_draw(reply):
     if (gpu["schema"] != "regional-selector-readback-v2" or not gpu["same_encoder"] or not gpu["submitted"]
             or not gpu["copy_attempted"] or gpu["cluster_status"] != cut
             or not revision or revision != reply["revision"] or revision != gpu["presented_revision"]
-            or frame != gpu["presented_frame"] or not gpu["cell"] or not gpu["package_revision"]
+            or frame != gpu["presented_frame"] or not gpu["cell"]
             or gpu["planet"]["cell"] != gpu["cell"] or gpu["planet"]["package_revision"] != gpu["package_revision"]):
         raise ValueError("Regional draw belongs to a different camera or package")
+    regional_package(reply, gpu, cut, args)
     owner = cut.get("evidence_owner")
     terrain = cut.get("terrain", {})
     primary = cut[owner]["active"] if owner in ("kit", "terrain") else cut["active"]
@@ -408,7 +455,7 @@ def inspect_region(live, report, travel=False):
         png = base64.b64decode(frame.pop("image")["data"], validate=True)
         release.save_json(report / f"{name}.json", frame)
         (report / f"{name}.png").write_bytes(png)
-        return regional_draw(frame)
+        return regional_draw(frame, release.load_json(report / "inputs.json", {})["args"])
 
     try:
         if travel:

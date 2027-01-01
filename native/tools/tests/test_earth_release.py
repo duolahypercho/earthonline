@@ -438,6 +438,57 @@ class Release(unittest.TestCase):
                  readback_sha256=hashlib.sha256(bytes(112)).hexdigest())
         self.assertFalse(proof.regional_draw(reply)["copied"])
 
+    def test_terrain_requires_an_explicit_package_free_flight_and_one_stitched_owner(self):
+        import struct
+        header = [0] * 28
+        header[15] = header[18] = header[27] = 1
+        commands = struct.pack("<5I", 3, 1, 0, 0, 0)
+        planet = dict(view="flight", cell="72aaaaa2b0000000", objects=0, kit_groups=0,
+                      package_requested=False, package_revision=None)
+        terrain = dict(stitched_indices=6, preview_pieces=0, active=True, attached=True, indices=6,
+                       leaves=1, submissions=9, direct_indices=0)
+        cut = dict(requested=True, active=True, attached=True, leaves=1, submissions=9, routed_objects=0, evidence_owner="terrain",
+                   kit=dict(active=False, attached=False), terrain=terrain)
+        gpu = dict(status="recorded", same_encoder=True, copy_attempted=True, submitted=True, cluster_status=cut,
+                   schema="regional-selector-readback-v2", presented_frame=13, presented_revision="host-3",
+                   copied=True, header=header, selected_leaves=1, submitted_draws=1, selected_triangles=1,
+                   command_words_le_hex=commands.hex(), submitted_words_le_hex=commands.hex(), command_slots=1,
+                   buffer_bytes=152, planet=planet.copy(), **planet)
+        reply = dict(presented_frame=13, revision="host-3", presented_revision="host-3", planet=planet,
+                     rendering=dict(planet=dict(clusters=cut), regional_clusters_gpu=gpu))
+        gpu["readback_sha256"] = hashlib.sha256(struct.pack("<28I", *header) + commands * 2).hexdigest()
+        args = ["--play", "--planet", "--planet-clusters"]
+        self.assertEqual(proof.regional_draw(reply, args)["submitted_draws"], 1)
+        with self.assertRaisesRegex(ValueError, "package"):
+            proof.regional_draw(reply, args + ["--planet-package", "missing.region"])
+        for obj, field, bad in ((gpu, "package_requested", None), (planet, "cell", "stale"),
+                                (planet, "objects", 1), (cut["kit"], "attached", True),
+                                (terrain, "stitched_indices", 0), (terrain, "submissions", 8),
+                                (terrain, "direct_indices", 6), (gpu, "selected_triangles", 0)):
+            ok = obj[field]
+            obj[field] = bad
+            with self.assertRaises(ValueError, msg=field):
+                proof.regional_draw(reply, args)
+            obj[field] = ok
+        for obj in (planet, gpu, gpu["planet"]):
+            obj["package_requested"] = True
+        with self.assertRaisesRegex(ValueError, "Missing requested"):
+            proof.regional_draw(reply, args + ["--planet-package", "missing.region"])
+        for obj in (planet, gpu, gpu["planet"]):
+            obj.update(package_revision="b" * 64, objects=1)
+        self.assertTrue(proof.regional_draw(reply, args + ["--planet-package", "known.region"])["copied"])
+        for obj in (planet, gpu, gpu["planet"]):
+            obj.update(package_requested=False, package_revision=None, objects=0)
+        cut.update(requested=False, active=False, attached=False, leaves=0, submissions=0, evidence_owner=None)
+        terrain.update(active=False, attached=False, indices=0, direct_indices=6, leaves=0, submissions=0)
+        gpu.update(copied=False, header=[], selected_leaves=0, selected_triangles=0, submitted_draws=0,
+                   command_slots=0, submitted_words_le_hex="", command_words_le_hex="", buffer_bytes=112,
+                   readback_sha256=hashlib.sha256(bytes(112)).hexdigest())
+        self.assertFalse(proof.regional_draw(reply, ["--play", "--planet", "--no-planet-clusters"])["copied"])
+        terrain["direct_indices"] = 0
+        with self.assertRaisesRegex(ValueError, "owner"):
+            proof.regional_draw(reply)
+
     def test_lights_out_applies_only_to_the_explicit_still_control(self):
         self.make_repo()
         self.git("restore", "native/input")
