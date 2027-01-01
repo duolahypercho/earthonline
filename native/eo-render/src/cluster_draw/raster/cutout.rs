@@ -15,6 +15,12 @@ pub(super) fn source(city: &str, raster: &str) -> Option<String> {
     } else {
         return None;
     };
+    // The city shader has already selected its resident or virtual table.
+    // Reuse that lookup so visibility cannot bind a different material path.
+    let lookup = city
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("let uv4k = ") && line.ends_with("[in.material * 4u];"))?;
     let raster = raster
         .strip_prefix("enable primitive_index;\n")?
         .replace(
@@ -38,7 +44,7 @@ fn nanite_covered(in: RasterVertex) -> bool {{
     let dy = dpdy(in.ft) * {scale};
     let m = materials[in.material];
     if (m.flags != (F_UV0_MAPS | F_ALPHA_MASK)) {{ return true; }}
-    let uv4k = cc0_mats[in.material * 4u];
+    {lookup}
     if (cc0_on(CC0_RUN_ON) && uv4k.w > 0.5 && uv4k.x >= 0.0) {{
         return cc0_sample_albedo(in.ft, i32(uv4k.x + 0.5), dx, dy).a >= m.base.a;
     }}

@@ -12,6 +12,21 @@ fn nanite_cutout_city_visibility_validates_in_both_atomic_modes() {
     m.layer = 0;
     let mut features = crate::look::shader_features();
     features.park_aaa = true;
+    use crate::{pbr_pipeline as p, virtual_texture as vt};
+    for mask in [
+        0,
+        p::BIT_VIRTUAL_TEXTURES | p::BIT_VT_CITY | p::BIT_TAG_MATERIALS,
+    ] {
+        p::with_mask(mask, || {
+            vt::with_shared_city_test(|| {
+                assert_eq!(vt::enabled(), mask != 0);
+                validate_city_cutout(features, m);
+            })
+        });
+    }
+}
+
+fn validate_city_cutout(features: crate::look::ShaderFeatures, m: GpuMaterial) {
     let city = crate::look::with_shader_features(features, || {
         vertex_source(&crate::look::city_material_source(&[m], 0, false))
     });
@@ -59,8 +74,9 @@ fn vs(@location(0) pos: vec3f, @builtin(instance_index) inst: u32,) -> VOut {
     out.ft = pos.xy * vec2f(.5, -.5) + .5;
     return out;
 }
-fn ordinary_mask(scan_dx: vec2f, m: Material, alb: vec4f) -> bool {
+fn ordinary_mask(in: VOut, scan_dx: vec2f, m: Material, alb: vec4f) -> bool {
     let uv0_dx = scan_dx;
+    let uv4k = cc0_mats[in.material * 4u];
     let park_aaa_discard = alb.a < m.base.a;
     return park_aaa_discard;
 }
