@@ -260,7 +260,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         "light_by_cause":eo_render::light_by_cause::status(),
         "light_field_link_history":renderer.light_field_link_history(),
         "nanite_pages":renderer.cluster_draw.as_ref().filter(|_| renderer.planet_scene().is_none())
-            .map(|draw| crate::cluster_scene::page_status(&draw.stats()))
+            .map(|draw| crate::cluster_scene::gameplay_pages(draw))
     });
     // (the macro above is as long as it can be)
     status["gpu_passes"]["restir_receivers"] = renderer.restir_receiver_report();
