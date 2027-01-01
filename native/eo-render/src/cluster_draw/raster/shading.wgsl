@@ -122,6 +122,16 @@ fn mark_faces(@builtin(global_invocation_id) id: vec3u) {
             // before ordinary city depth, never registered slots or replays.
             let record = records[hit.x];
             if (record.x == owner.x) {
+                // draw_material validated both this header and the issued
+                // primitive. Count only winners from a tessellated slot.
+                // A shorter slot may also contain some fully split patches.
+                let header = material_words[4u * hit.x + 3u];
+                if ((header & 0x80000000u) != 0u) {
+                    atomicAdd(&feedback[info.count_word + 27u], 1u);
+                    if (slots[cmd] / 3u < (header & 0x7fffffffu)) {
+                        atomicAdd(&feedback[info.count_word + 28u], 1u);
+                    }
+                }
                 if ((record.w & 0x80000000u) != 0u) {
                     atomicAdd(&feedback[info.scene.z + 6u], 1u);
                 } else if ((info.scene.w & 1u) != 0u && tiny_winner(hit.x, hit.y, cmd)) {

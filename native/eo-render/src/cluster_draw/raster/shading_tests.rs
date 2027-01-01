@@ -23,7 +23,7 @@ const SLOTS: [[u32; 4]; 6] = [
 struct Output {
     camera: [[u32; 5]; 15 * 4],
     indices: [u32; 864],
-    feedback: [u32; WORD + 16],
+    feedback: [u32; WORD + 29],
     counters: [u32; COUNTER_WORDS],
 }
 
@@ -32,7 +32,7 @@ impl Output {
         let mut frame = Self {
             camera: [[0; 5]; 15 * 4],
             indices: [0xdead_beef; 864],
-            feedback: [0xbaad_f00d; WORD + 16],
+            feedback: [0xbaad_f00d; WORD + 29],
             counters: [0; COUNTER_WORDS],
         };
         frame.camera[0] = [387, 1, MODEL, (-3i32) as u32, 3];
@@ -330,8 +330,40 @@ fn nanite_shading_preserves_early_draws_and_rejects_stale_hits_on_gpu() {
         let mut expected = initial.clone();
         expected.expect_early(&[0, 31, 32, 63, 64, 95, 96, 127]);
         expected.feedback[WORD + 12] = marker;
-        expected.feedback[WORD + 14..].copy_from_slice(&[marker, hits]);
+        expected.feedback[WORD + 14..WORD + 16].copy_from_slice(&[marker, hits]);
         check_gpu("tiny winners", &early, UNLIMITED, &expected, diagnostics, Some(&hardware));
+    }
+
+    // Reuse the 128-face slot as 32 adaptive patches. Report winning pixels,
+    // including two hits on one face. Reject a stale ID at the cut boundary
+    // and the entire draw below the minimum of one triangle per patch.
+    let mut tagged = words.clone();
+    tagged[1] = materials::single(words[1] & 63, 128).unwrap();
+    tagged[2] = u32::MAX;
+    tagged[3] = 0x8000_0080;
+    write(&raster.material_words, &tagged);
+    for (count, diagnostics, total, shortened) in [
+        (31, true, 0, 0),
+        (32, true, 3, 3),
+        (67, true, 3, 3),
+        (67, false, 0, 0),
+        (128, true, 3, 0),
+    ] {
+        for (dst, words) in outputs.iter().zip(initial.words()) {
+            write(dst, words);
+        }
+        commands[5] = count * 3;
+        write(&raster.commands, &commands);
+        let hits = [hit(0, 0), hit(0, count - 1), hit(0, count - 1), hit(0, count)];
+        let mut expected = initial.clone();
+        if count < 32 {
+            expected.expect_early(&[]);
+        } else {
+            expected.expect_early(&[0, count - 1]);
+        }
+        expected.feedback[WORD + 12] = u32::from(diagnostics);
+        expected.feedback[WORD + 27..].copy_from_slice(&[total, shortened]);
+        check("adaptive winners", &hits, UNLIMITED, &expected, diagnostics);
     }
 }
 

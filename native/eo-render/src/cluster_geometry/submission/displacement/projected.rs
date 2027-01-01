@@ -342,14 +342,33 @@ mod tests {
         .unwrap();
         assert_eq!(mesh.object_ids.len(), ids.len());
         let mut all = Vec::new();
-        let _ = views::collect(&mesh, &scene.objects, true, |_, o, leaves| {
+        let mut rays = crate::rt_scene::nanite::Sources::default();
+        let mut seen = Vec::new();
+        let secondary = views::collect(&mesh, &scene.objects, true, |id, o, leaves| {
+            rays.add(id, o, leaves, &scene.indices, &[], &mut seen)
+                .expect("displaced chart must export the full ray source");
             for (_, faces) in leaves {
                 let views::Faces::Offsets(offsets) = *faces else {
                     panic!("expected source offsets")
                 };
                 all.extend(offsets.iter().map(|i| o.first_index + *i));
             }
-        });
+        })
+        .expect("multi-leaf shadow and probe ranges");
+        for (id, o) in scene.objects.iter().enumerate() {
+            let [begin, count, first, len] = secondary[id + 1];
+            if count == 0 {
+                assert!(o.index_count <= 128 * 3);
+                continue;
+            }
+            assert_eq!((first, len), (o.first_index, o.index_count));
+            let mut offset = 0;
+            for span in secondary[begin as usize..][..2 * count as usize].chunks_exact(2) {
+                assert_eq!(span[0][3], offset);
+                offset = span[1][3];
+            }
+            assert_eq!(offset, len);
+        }
         all.sort_unstable();
         assert!(
             all.into_iter()
@@ -363,6 +382,54 @@ mod tests {
             &materials.gpu,
         );
         assert_eq!(mesh.displacement.adaptive_charts, ids.len() as u32);
+
+        // Walk the installed camera packets, including shared edges split
+        // across leaf draws. At one pixel tolerance both sides must use
+        // the same midpoint and transition threshold for every projection.
+        let mut paired_leaves = 0usize;
+        let mut near = 0usize;
+        let mut far = 0usize;
+        for (id, o) in scene.objects.iter().enumerate() {
+            let source = &scene.indices[o.first_index as usize..][..o.index_count as usize];
+            let mut edges = HashMap::new();
+            for c in mesh.clusters.iter().filter(|c| c.object_id as usize == id) {
+                let base = c.coarse_first as usize;
+                let records = &mesh.coarse_indices[base..][..c.coarse_count as usize / 3];
+                for record in records.chunks_exact(4) {
+                    let f = &source[record[0] as usize..][..12];
+                    near += 1;
+                    far += 1;
+                    for (k, (u, v, mid)) in
+                        [(f[0], f[4], f[1]), (f[4], f[8], f[5]), (f[8], f[0], f[2])]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        let bits = record[1 + k];
+                        let error = f32::from_bits(bits);
+                        assert!(error.is_finite());
+                        near += usize::from(error < 0. || error * (720. / 4.) >= 1.);
+                        far += usize::from(error < 0. || error * (720. / 700.) >= 1.);
+                        if let Some((other, threshold, leaf)) = edges.remove(&(v, u)) {
+                            assert_eq!((mid, bits), (other, threshold));
+                            assert!(error > 0.);
+                            paired_leaves += usize::from(leaf != base);
+                        } else {
+                            assert!(edges.insert((u, v), (mid, bits, base)).is_none());
+                        }
+                    }
+                }
+            }
+            assert!(
+                edges
+                    .values()
+                    .all(|&(_, bits, _)| f32::from_bits(bits) < 0.)
+            );
+        }
+        assert!(paired_leaves > 0 && near > far);
+        assert!(near <= scene.indices.len() / 3);
+        eprintln!(
+            "adaptive cuts at 180 and 1.03 pixels/metre: {near} and {far}, {paired_leaves} shared edges across draws"
+        );
         eprintln!(
             "verified cobble scan: {} charts, {} adaptive patches, {moved} displaced vertices, {borders} border vertices, {steep} steep or downward vertices",
             report.projected_charts, mesh.displacement.adaptive_patches

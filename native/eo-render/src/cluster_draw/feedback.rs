@@ -127,6 +127,7 @@ impl super::ClusterDraw {
 
         let mut n = super::NaniteStats::default();
         n.read(&counts);
+        let adaptive_winners = self.adaptive_charts && source.shading_active && n.cutout_measured != 0;
         Some(json!({
             "observed_serial": serial,
             "observed_slot": slot,
@@ -145,6 +146,8 @@ impl super::ClusterDraw {
             "kit_paint_decodes": source.shading_active.then_some(n.kit_paint_decodes),
             "kit_paint_samples": source.shading_active.then(|| n.kit_paint_samples()).flatten(),
             "cutout_visible_samples": (source.shading_active && n.cutout_measured != 0).then_some(n.cutout_samples),
+            "tessellated_visible_samples": adaptive_winners.then_some(n.tessellated_visible_samples),
+            "shortened_visible_samples": adaptive_winners.then_some(n.shortened_visible_samples),
             "tessellated_patches": self.adaptive_charts.then_some(n.tessellated_patches),
             "tessellated_triangles": self.adaptive_charts.then_some(n.tessellated_triangles),
             "visited": source.traversal.then_some(n.visited),
@@ -232,6 +235,10 @@ impl ClusterStats {
         let skipped = f.skipped && sample.is_none_or(|s| s.serial != self.submitted_serial);
         let measured = sample.filter(|_| !skipped).map(|s| s.origin).unwrap_or_default();
         let adaptive = self.displacement.adaptive_charts != 0 && sample.is_some() && !skipped;
+        if !adaptive || !measured.shading_active {
+            runtime["tessellated_visible_samples"] = Value::Null;
+            runtime["shortened_visible_samples"] = Value::Null;
+        }
         if !adaptive {
             runtime["tessellated_patches"] = Value::Null;
             runtime["tessellated_triangles"] = Value::Null;
@@ -388,6 +395,35 @@ mod tests {
         s.submit_feedback(frame(10), true);
         assert!(s.nanite_runtime()["tessellated_patches"].is_null());
         assert!(s.nanite_runtime()["tessellated_triangles"].is_null());
+    }
+
+    #[test]
+    fn nanite_feedback_patch_winners_require_current_diagnostics_and_a_chart() {
+        let mut s = stats();
+        let mut counts = [0; super::super::traversal::FEEDBACK];
+        for (i, (charts, marker, shading, samples, measured)) in [
+            (0, 1, true, [7, 5], false),
+            (1, 0, true, [7, 5], false),
+            (1, 1, false, [7, 5], false),
+            (1, 1, true, [0, 0], true),
+            (1, 1, true, [7, 5], true),
+        ].into_iter().enumerate() {
+            let n = i as u64 + 1;
+            s.displacement.adaptive_charts = charts;
+            let source = Source { shading_active: shading, ..frame(n) };
+            s.submit_feedback(source, false);
+            assert!(s.accept_feedback(n, i % 3, source));
+            counts[12] = marker;
+            counts[27..29].copy_from_slice(&samples);
+            s.nanite.read(&counts);
+            let observation = s.nanite_runtime();
+            assert_eq!(observation["tessellated_visible_samples"], json!(measured.then_some(samples[0])));
+            assert_eq!(observation["shortened_visible_samples"], json!(measured.then_some(samples[1])));
+        }
+        s.submit_feedback(frame(6), true);
+        let stale = s.nanite_runtime();
+        assert!(stale["tessellated_visible_samples"].is_null());
+        assert!(stale["shortened_visible_samples"].is_null());
     }
 
     #[test]

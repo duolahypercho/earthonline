@@ -175,10 +175,11 @@ fn nanite_pool_split_residency_distinguishes_reinstallation_in_the_same_slot() {
 
 // Two material counts, four hybrid raster counts, one slot decode count,
 // five optional kit paint diagnostics, two UV0 cutout and two tiny winner diagnostics,
-// eleven camera material counters, five static assembly counts,
+// eleven camera material counters, two adaptive visibility counts,
+// five static assembly counts,
 // two tessellation counts, two split-group
 // counts and four traversal counts. The last thirteen are end-relative.
-pub(super) const FEEDBACK: usize = 40;
+pub(super) const FEEDBACK: usize = 42;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NaniteStats {
@@ -209,6 +210,7 @@ pub struct NaniteStats {
     pub kit_compute_reads: u32,
     pub kit_fragment_decodes: u32,
     pub kit_ordinary_decodes: u32,
+    /// Set by start_ranges for a valid camera diagnostic dispatch, even with no winners.
     pub cutout_measured: u32,
     pub cutout_samples: u32,
     pub tiny_measured: u32,
@@ -224,6 +226,8 @@ pub struct NaniteStats {
     pub kit_mismatches: u32,
     pub kit_wrong_owner: u32,
     pub kit_duplicate_returns: u32,
+    pub tessellated_visible_samples: u32,
+    pub shortened_visible_samples: u32,
     pub static_pinned_triangles: u32,
     pub static_child_triangles: u32,
     pub static_fine_triangles: u32,
@@ -309,6 +313,8 @@ impl NaniteStats {
             "kit_paint_samples":self.kit_paint_samples(),
             "cutout_visible_samples":(self.cutout_measured != 0).then_some(self.cutout_samples),
             "tiny_visible_samples":(self.tiny_measured != 0).then_some(self.tiny_visible_samples),
+            "tessellated_visible_samples":(self.cutout_measured != 0).then_some(self.tessellated_visible_samples),
+            "shortened_visible_samples":(self.cutout_measured != 0).then_some(self.shortened_visible_samples),
             "tessellated_patches":self.tessellated_patches,
             "tessellated_triangles":self.tessellated_triangles,
             "cross_page_groups":self.cross_page_groups,
@@ -326,6 +332,7 @@ impl NaniteStats {
             self.kit_audit_measured, self.kit_entered, self.kit_completed, self.kit_duplicate_entries,
             self.kit_replaced_before, self.kit_replaced_after, self.kit_no_paint,
             self.kit_compared, self.kit_mismatches, self.kit_wrong_owner, self.kit_duplicate_returns,
+            self.tessellated_visible_samples, self.shortened_visible_samples,
             self.static_pinned_triangles, self.static_child_triangles, self.static_fine_triangles,
             self.static_fallback_triangles, self.static_packed_resident_triangles,
             self.tessellated_patches, self.tessellated_triangles,
