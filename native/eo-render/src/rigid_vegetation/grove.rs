@@ -12,6 +12,9 @@ mod assembly;
 mod owners;
 mod pack;
 mod runtime;
+mod voxels;
+pub(crate) use assembly::PITCH_M as VOXEL_PITCH_M;
+pub(crate) use voxels::TAG as VOXEL_TAG;
 pub(crate) use owners::{Site, Sources};
 pub use runtime::Worker;
 pub(crate) use runtime::{Arena, Consumer, MAX_SLOTS, Runtime};
@@ -32,7 +35,7 @@ pub fn set_voxels(on: bool) {
     VOXELS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-pub(crate) fn voxels_requested() -> bool {
+pub fn voxels_requested() -> bool {
     VOXELS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -147,6 +150,10 @@ impl Job {
             packed.assembly = Some(
                 library
                     .cook(self.ticket.source, &self.source, packed)
+                    .map(|mut source| {
+                        source.packet = Some(voxels::Packet::pack(self.ticket, &source, packed));
+                        source
+                    })
                     .map_err(|e| format!("{e:#}")),
             );
         }

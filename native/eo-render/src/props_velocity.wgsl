@@ -335,13 +335,15 @@ fn prop_vel_vs(
     @location(4) src_material: u32,
     @location(5) src_sway: f32,
     @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> PrVelOut {
     if (skyu.taa.y < 0.5 || pr_prev.clock.w < 0.5) {
         return pr_vel_dead();
     }
     // Resolved hits carry the two poses of the same surface point.
     // Their motion is independent of the generic wind clock and weights.
-    let resolved = pr_brick_point_tag(src_sway);
+    let grove = pr_grove_marker(ii);
+    let resolved = !grove && pr_brick_point_tag(src_sway);
     let cur_t = pr.lens.z;
     let prev_t = pr_prev.clock.x;
     let cur_wd = pr.wind.xy;
@@ -363,8 +365,14 @@ fn prop_vel_vs(
         return pr_vel_dead();
     }
 
-    var visible = pr_fig_visible(ii, src_sway);
-    if (resolved) { visible = arrayLength(&pr_visible) - 2u; }
+    var visible = ii;
+    if (grove) {
+        visible = pr_visible[pr_grove_record(ii)];
+    } else if (resolved) {
+        visible = arrayLength(&pr_visible) - 2u;
+    } else {
+        visible = pr_fig_visible(ii, src_sway);
+    }
     let word = pr_visible[visible];
     let idx = word & PR_INDEX_MASK;
     let inst = pr_instances[idx];
@@ -374,7 +382,13 @@ fn prop_vel_vs(
     let source = PrPageVertex(src_pos, src_normal, src_uv, vec4f(0.), src_material, src_sway);
     var blade = source;
     var at = 0u;
-    if (resolved) {
+    if (grove) {
+        let record = pr_grove_record(ii);
+        let start = record + pr_visible[record + 2u];
+        let shade = vec4u(pr_visible[record + 4u], pr_visible[record + 5u], pr_visible[record + 6u], pr_visible[record + 7u]);
+        let brick = vec4u(pr_visible[start], pr_visible[start + 1u], pr_visible[start + 2u], pr_visible[start + 3u]);
+        blade = pr_grove_vertex(vi, pr_visible[record + 1u], pr_visible[record + 3u], shade, brick);
+    } else if (resolved) {
         at = pr_brick_point_at(ii, false);
         blade = pr_brick_point_vertex(at).surface;
     } else if (pr_fig_tag(src_sway)) {
@@ -402,7 +416,7 @@ fn prop_vel_vs(
     var prev_world = cur_world;
     if (resolved) {
         prev_world = pr_world_leaf(inst, pr_fig_vec(at + 9u), uv, 0., is_leaf);
-    } else if (pr_fig_tag(src_sway)) {
+    } else if (!grove && pr_fig_tag(src_sway)) {
         let old = pr_fig_vertex(source, ii, true).surface;
         prev_world = pr_world_leaf(inst, old.pos, old.uv, 0., is_leaf);
     } else if (is_hummingbird) {

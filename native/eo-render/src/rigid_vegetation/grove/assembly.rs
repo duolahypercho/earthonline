@@ -19,7 +19,7 @@ use std::{
     sync::{Mutex, Weak},
 };
 
-pub(super) const PITCH_M: f32 = 0.125;
+pub(crate) const PITCH_M: f32 = 0.125;
 const SAMPLING: Sampling = Sampling {
     pitch_m: PITCH_M,
     rays: 16,
@@ -36,6 +36,7 @@ pub(super) struct Library {
 pub(super) struct Source {
     pub assembly: Assembly,
     pub samples: usize,
+    pub packet: Option<Result<super::voxels::Packet, &'static str>>,
 }
 
 impl Library {
@@ -146,7 +147,11 @@ impl Library {
             present == [true, true],
             "incomplete grove wood and blade coverage"
         );
-        Ok(Source { assembly, samples })
+        Ok(Source {
+            assembly,
+            samples,
+            packet: None,
+        })
     }
 }
 

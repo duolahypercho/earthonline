@@ -1777,6 +1777,7 @@ fn opaque_material_flags(lib: &PropLibrary) -> Option<(u32, bool)> {
 pub(crate) struct PrTypesFacts {
     opaque_flags: u32,
     grove_rows: [u32; 2],
+    grove_voxels: bool,
     park_leaf: bool,
     sign_atlas: bool,
     birds: bool,
@@ -1814,7 +1815,7 @@ fn pr_types_facts(library: Option<&PropLibrary>) -> PrTypesFacts {
     // the chain-link fabric (props_lib2.rs `CHAIN_LINK_BASE`, `--underpass-dressing`): sheared along its length by its grade.
     // and switchback terrace botanicals (`SWITCHBACK_PLANT_BASE`, `--switchback-streets`): sheared to exact terrace slope via `pr_veg_grad`.
     let fig = library.is_some_and(|lib| lib.fig.is_some());
-    PrTypesFacts { opaque_flags, grove_rows: [u32::MAX; 2], park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population: crate::rigid_vegetation::foliage_enabled(), loose: loose_props() }
+    PrTypesFacts { opaque_flags, grove_voxels: false, grove_rows: [u32::MAX; 2], park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population: crate::rigid_vegetation::foliage_enabled(), loose: loose_props() }
 }
 
 fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
@@ -1822,7 +1823,7 @@ fn pr_types_src_with(library: Option<&PropLibrary>) -> String {
 }
 
 fn pr_types_src_from(f: PrTypesFacts) -> String {
-    let PrTypesFacts { opaque_flags, grove_rows: [understory, tea], park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population, loose } = f;
+    let PrTypesFacts { opaque_flags, grove_voxels, grove_rows: [understory, tea], park_leaf, sign_atlas, birds, bank_flowers, verge_life, mats, fig, population, loose } = f;
     let (ferry_nw, ferry_u, ferry_n, _) = eo_props::embarcadero_props::ferry_frame();
     let emb_scale = eo_data::groundscale::scale() as f32;
     let chain = format!(
@@ -1892,6 +1893,9 @@ fn pr_types_src_from(f: PrTypesFacts) -> String {
         + crate::wgsl!("rigid_vegetation/assembly/skin.wgsl")
         + crate::wgsl!("rigid_vegetation/draw.wgsl")
         + crate::wgsl!("cluster_draw/brick/point.wgsl")
+        + &format!("\nconst PR_GROVE_VOXELS: bool = {grove_voxels};\nconst PR_GROVE_TAG: u32 = {}u;\nconst PR_GROVE_PITCH: f32 = {};\n",
+            grove::VOXEL_TAG, grove::VOXEL_PITCH_M)
+        + crate::wgsl!("rigid_vegetation/grove/voxels.wgsl")
 }
 
 // ---- (`--signal-light`, eo-app `--no-signal-light`) the signal lenses as lights ----
@@ -3443,6 +3447,7 @@ impl PropsGpu {
         let capacity = offsets_capacity(mesh_count, eo_props::survey_models::natural_leaves(), d.limits().max_compute_workgroup_storage_size);
         let (offsets, offsets_groups) = if capacity.is_some() { ("offsets", PROP_CULL_VIEWS) } else { ("offsets_large", 1) };
         let mut pr_facts = pr_types_facts(Some(lib));
+        pr_facts.grove_voxels = grove_arena.as_ref().is_some_and(grove::Arena::voxels);
         // Specialize only the two admitted blade rows. Identical tags on
         // the supporting wood and other tree materials must not opt in.
         if let Some(arena) = &grove_arena
@@ -5829,6 +5834,22 @@ mod velocity_tests {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = info;
+    }
+
+    #[test]
+    fn grove_voxels_validate_camera_velocity_sun_with_and_without_fig() {
+        use crate::look::{NATURE_ALL, ShaderFeatures, with_shader_features};
+        let features = ShaderFeatures { foliage_velocity: true, nature: NATURE_ALL, ..ShaderFeatures::ALL };
+        with_shader_features(features, || {
+            for fig in [false, true] {
+                let types = pr_types_src_from(PrTypesFacts {
+                    population: true, fig, grove_voxels: true, grove_rows: [1, 3], ..pr_types_facts(None)
+                });
+                validate_wgsl_and_msl("grove camera", &prop_opaque_source_with(&types));
+                validate_wgsl_and_msl("grove motion", &prop_velocity_source_with(&types, true, true));
+                validate_wgsl_and_msl("grove sun", &format!("{types}\n{}", crate::wgsl!("props_shadow.wgsl")));
+            }
+        });
     }
 
     #[test]

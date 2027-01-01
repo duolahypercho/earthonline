@@ -118,7 +118,16 @@ fn prop_vs(
     @location(4) material: u32,
     @location(5) sway: f32,
     @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> PrOut {
+    if (pr_grove_marker(ii)) {
+        let at = pr_grove_record(ii);
+        let start = at + pr_visible[at + 2u];
+        let shade = vec4u(pr_visible[at + 4u], pr_visible[at + 5u], pr_visible[at + 6u], pr_visible[at + 7u]);
+        let brick = vec4u(pr_visible[start], pr_visible[start + 1u], pr_visible[start + 2u], pr_visible[start + 3u]);
+        let v = pr_grove_vertex(vi, pr_visible[at + 1u], pr_visible[at + 3u], shade, brick);
+        return pr_vs_core(v.pos, v.normal, v.uv, v.color, v.material, v.sway, pr_visible[at]);
+    }
 // fig:on+
     if (pr_brick_point_tag(sway)) {
         let at = pr_brick_point_at(ii, false);

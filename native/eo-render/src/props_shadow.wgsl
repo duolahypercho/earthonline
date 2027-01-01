@@ -53,18 +53,29 @@ fn prop_shadow_vs(
     @location(4) src_material: u32,
     @location(5) src_sway: f32,
     @builtin(instance_index) ii: u32,
+    @builtin(vertex_index) vi: u32,
 ) -> PrShadowOut {
-    if (pr_brick_point_tag(src_sway)) {
+    var visible = ii;
+    var blade = PrPageVertex(src_pos, vec4f(0.), src_uv, vec4f(0.), src_material, src_sway);
+    if (pr_grove_marker(ii)) {
+        let at = pr_grove_record(ii);
+        let start = at + pr_visible[at + 2u];
+        let shade = vec4u(pr_visible[at + 4u], pr_visible[at + 5u], pr_visible[at + 6u], pr_visible[at + 7u]);
+        let brick = vec4u(pr_visible[start], pr_visible[start + 1u], pr_visible[start + 2u], pr_visible[start + 3u]);
+        blade = pr_grove_vertex(vi, pr_visible[at + 1u], pr_visible[at + 3u], shade, brick);
+        visible = pr_visible[at];
+    } else if (pr_brick_point_tag(src_sway)) {
         // C0 resolved the occluder in its own projection and depth range.
         let at = pr_brick_point_at(ii, true);
         let hit = pr_brick_point_vertex(at).surface;
         let slot = pr_visible[arrayLength(&pr_visible) - 1u] & PR_INDEX_MASK;
         let clip = pr_brick_point_clip(at, pr_brick_point_delta(src_sway, true));
         return PrShadowOut(clip, hit.uv, hit.material, hit.pos * pr_instances[slot].scale);
+    } else if (pr_fig_tag(src_sway)) {
+        visible = pr_fig_visible(ii, src_sway);
+        blade = pr_fig_vertex(blade, ii, false).surface;
     }
-    let inst = pr_instances[pr_visible[pr_fig_visible(ii, src_sway)] & PR_INDEX_MASK];
-    var blade = PrPageVertex(src_pos, vec4f(0.), src_uv, vec4f(0.), src_material, src_sway);
-    if (pr_fig_tag(src_sway)) { blade = pr_fig_vertex(blade, ii, false).surface; }
+    let inst = pr_instances[pr_visible[visible] & PR_INDEX_MASK];
     let pos = blade.pos;
     let uv = blade.uv;
     let material = blade.material;

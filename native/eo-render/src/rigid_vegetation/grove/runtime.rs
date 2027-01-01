@@ -2,6 +2,7 @@
 //! slot draws through the same color, receiver, velocity and caster pipelines.
 //! Scalar owner edits and all tail fills are ordered ahead of both culls.
 use super::owners::{Sources, View};
+use super::voxels;
 use super::{
     Completion, CopySpan, Demand, INDICES, Job, Materials, Pair, SLOT_BYTES, Stream, VERTEX_BYTES,
     VERTICES,
@@ -55,6 +56,7 @@ pub(crate) struct Arena {
     sources: Sources,
     stream: Stream,
     pub materials: Vec<PropMaterial>,
+    voxel_tail: Option<usize>,
     vertices: usize,
     indices: usize,
 }
@@ -102,6 +104,9 @@ impl Arena {
         );
         Some(Self {
             sources: sources.clone(),
+            voxel_tail: super::voxels_requested().then(|| voxels::tail_words(
+                stream.sources.len(), stream.slots.len(), limit,
+            )).flatten(),
             stream,
             vertices,
             indices,
@@ -112,7 +117,7 @@ impl Arena {
     /// Reserve the grove's producer IDs before subsequent prop assemblies
     /// bind. Reservation failure leaves the original paired arena available.
     pub(crate) fn reserve_assemblies(&mut self, first: u32) -> u32 {
-        if !super::voxels_requested() {
+        if self.voxel_tail.is_none() {
             return first;
         }
         self.stream.prepare_assemblies(first, self.materials.len()).unwrap_or(first)
@@ -149,8 +154,12 @@ impl Arena {
         Some(buffer)
     }
 
+    pub(crate) fn voxels(&self) -> bool {
+        self.stream.library.is_some()
+    }
+
     pub(crate) fn bind(
-        self,
+        mut self,
         d: &Device,
         bind: impl FnOnce(&Buffer, &Buffer) -> wgpu::BindGroup,
         types: &str,
@@ -184,7 +193,13 @@ impl Arena {
             })
         };
         let positions = storage("grove placements", bytemuck::cast_slice(&instances));
-        let visible = storage("grove source ids", bytemuck::cast_slice(&ids));
+        let visible = self.voxel_tail.filter(|_| self.voxels()).and_then(|tail| {
+            Self::buffer(d, "grove source ids and voxel packets", bytemuck::cast_slice(&ids),
+                tail * 4, wgpu::BufferUsages::STORAGE)
+        }).unwrap_or_else(|| {
+            self.stream.library = None;
+            storage("grove source ids", bytemuck::cast_slice(&ids))
+        });
         let trace = self.sources.trace.as_ref().map(|bank| {
             traced::Gpu::new(d, types, bank.clone(), self.stream.epoch,
                 [params, &positions, vertices, indices], materials, atlas, sampler)
@@ -202,6 +217,7 @@ impl Arena {
             trace_bounds,
             trace,
             data: bind(&positions, &visible),
+            visible,
             bytes,
             completed: Arc::default(),
             worker: Mutex::new(Some(Worker {
@@ -255,6 +271,7 @@ pub(crate) struct Runtime {
     pub(crate) trace: Option<traced::Gpu>,
     trace_bounds: Vec<super::owners::Bounds>,
     data: wgpu::BindGroup,
+    visible: Buffer,
     pub bytes: u64,
     completed: Arc<AtomicU64>,
     worker: Mutex<Option<Worker>>,
@@ -281,7 +298,7 @@ struct State {
     offered: usize,
     submit: SyncSender<Job>,
     receive: Receiver<Completion>,
-    previous: Vec<Option<Pair>>,
+    previous: Vec<Option<(Pair, bool, bool)>>,
     selected: Vec<bool>,
     demand: Vec<Demand>,
     draws: Vec<Draw>,
@@ -303,6 +320,7 @@ struct Draw {
     camera: bool,
     c0: bool,
     history: bool,
+    voxel: Result<voxels::Span, &'static str>,
     /// An owner can be submitted many times across virtual pages. Remember
     /// each consumer once, only after its page test and actual draw.
     submitted: u8,
@@ -326,6 +344,53 @@ struct Coverage {
     sun: Vec<u32>,
     pages: Vec<u32>,
     velocity: Vec<u32>,
+    voxels: VoxelCoverage,
+}
+
+#[derive(Default)]
+struct VoxelCoverage {
+    pairs: Vec<serde_json::Value>,
+    camera_sources: Vec<u32>,
+    c0_sources: Vec<u32>,
+    virtual_page_sources: Vec<u32>,
+    velocity_sources: Vec<u32>,
+    original_fallback_sources: Vec<u32>,
+    triangle_fallback_sources: Vec<u32>,
+    stale_rejections: Vec<u32>,
+    reasons: BTreeMap<&'static str, usize>,
+}
+
+impl VoxelCoverage {
+    fn report(&self) -> serde_json::Value {
+        serde_json::json!({
+            "pairs": self.pairs, "camera_sources": self.camera_sources, "c0_sources": self.c0_sources,
+            "virtual_page_sources": self.virtual_page_sources, "velocity_sources": self.velocity_sources,
+            "original_fallback_sources": self.original_fallback_sources,
+            "triangle_fallback_sources": self.triangle_fallback_sources,
+            "stale_rejections": self.stale_rejections, "reasons": self.reasons,
+        })
+    }
+
+    fn record(&mut self, d: &Draw) {
+        match d.voxel {
+            Ok(v) => {
+                self.pairs.push(serde_json::json!({
+                    "source": d.source, "slot": d.pair.slot, "generation": d.pair.generation,
+                    "camera": d.camera, "c0": d.c0, "history": d.history,
+                    "pages": v.pages, "samples": v.samples,
+                }));
+                if d.issued(Consumer::Camera) { self.camera_sources.push(d.source); }
+                if d.issued(Consumer::Sun) { self.c0_sources.push(d.source); }
+                if d.issued(Consumer::Page) { self.virtual_page_sources.push(d.source); }
+                if d.issued(Consumer::Velocity) { self.velocity_sources.push(d.source); }
+            }
+            Err(reason) => {
+                self.triangle_fallback_sources.push(d.source);
+                *self.reasons.entry(reason).or_default() += 1;
+                if reason == voxels::STALE { self.stale_rejections.push(d.source); }
+            }
+        }
+    }
 }
 
 impl Coverage {
@@ -357,8 +422,10 @@ fn coverage<'a>(
         let group = by_species.entry(species).or_insert_with(Coverage::default);
         group.requested += 1;
         let Some(d) = active.next_if(|d| d.source as usize == id) else {
+            group.voxels.original_fallback_sources.push(id as u32);
             continue;
         };
+        group.voxels.record(d);
         group.owners.push(serde_json::json!({
             "source": d.source, "slot": d.pair.slot, "generation": d.pair.generation,
             "camera": d.camera, "c0": d.c0, "history": d.history,
@@ -491,10 +558,6 @@ impl Runtime {
             trace.admit(snapshot, demand, &mut frame.pairs, serial);
         }
         if let Some(n) = offered { state.offered = n; }
-        let written = available_bytes - bytes;
-        state.traffic.payload_bytes = written;
-        state.traffic.payload_writes = available_writes - writes;
-        state.copies += written as u64;
         if let Some(job) = frame.job.take() {
             match state.submit.try_send(job) {
                 Err(std::sync::mpsc::TrySendError::Full(j)) => {
@@ -521,6 +584,7 @@ impl Runtime {
         selected.fill(false);
         let mut camera_on = false;
         let mut c0_on = false;
+        let mut changed = false;
         for (i, d) in demand.iter().enumerate() {
             let Some((_, pair)) = stream.replacement(&frame, i, ready, paired) else {
                 previous[i] = None;
@@ -528,6 +592,16 @@ impl Runtime {
             };
             let camera = d.camera != 0;
             let sun = d.c0 != 0;
+            let voxel = stream.upload_voxels(i, pair, &mut bytes, &mut writes, |offset, data| {
+                if (offset + data.len()) as u64 > self.visible.size() { return false; }
+                queue.write_buffer(&self.visible, offset as u64, data);
+                true
+            });
+            let owner = (pair, voxel.is_ok(), camera);
+            // Refresh cached virtual pages when a complete packet replaces a
+            // paired triangle owner, even if both landmark masks stay down.
+            changed |= previous[i].is_some_and(|(p, was_voxel, _)|
+                (p, was_voxel) != (pair, voxel.is_ok()));
             selected[i] = true;
             camera_on |= camera;
             c0_on |= sun;
@@ -539,13 +613,15 @@ impl Runtime {
                 count: pair.indices,
                 camera,
                 c0: sun,
-                history: previous[i] == Some(pair),
+                history: previous[i] == Some((pair, voxel.is_ok(), true)),
+                voxel,
                 submitted: 0,
             });
-            previous[i] = camera.then_some(pair);
+            previous[i] = Some(owner);
         }
+        traffic.payload_bytes = available_bytes - bytes;
+        traffic.payload_writes = available_writes - writes;
         let mut start = 0;
-        let mut changed = false;
         let masks = &sources.objects;
         for site in &mut sources.sites {
             changed |= site.publish(&selected[start..], |index, rows| {
@@ -558,6 +634,7 @@ impl Runtime {
         }
         debug_assert!(traffic.owner_bytes <= 2 * selected.len() * size_of::<GpuObject>());
         debug_assert!(traffic.owner_writes <= 2 * sources.sites.len());
+        state.copies += (available_bytes - bytes) as u64;
         if changed {
             state.changes += 1;
             if let Some(maps) = &look.virtual_maps {
@@ -653,7 +730,7 @@ impl Runtime {
             }
             // (`--posed-page-cull`) no vertex of this plant can lie on the page
             if let Some(test) = page
-                && !test.meets(draw.pair.reach, stream.sources[draw.source as usize].tree.at.map(|x| x as f32))
+                && !test.meets(draw.voxel.map_or(draw.pair.reach, |v| v.reach), stream.sources[draw.source as usize].tree.at.map(|x| x as f32))
             {
                 left_out += 1;
                 continue;
@@ -661,11 +738,15 @@ impl Runtime {
             if issued == 0 {
                 pass.set_bind_group(2, &self.data, &[]);
             }
-            pass.draw_indexed(
-                draw.first..draw.first + draw.count,
-                draw.base,
-                draw.source..draw.source + 1,
-            );
+            if let Ok(voxel) = draw.voxel {
+                pass.draw(0..6, voxel.first..voxel.first + voxel.samples);
+            } else {
+                pass.draw_indexed(
+                    draw.first..draw.first + draw.count,
+                    draw.base,
+                    draw.source..draw.source + 1,
+                );
+            }
             draw.record(consumer);
             issued += 1;
         }
@@ -752,6 +833,9 @@ impl Runtime {
             .filter(|_| state.sources.ovate_blades)
             .unwrap_or(&empty);
         let reports: BTreeMap<_, _> = species.iter().map(|(&name, c)| (name, c.report())).collect();
+        let voxel_species: BTreeMap<_, _> = species.iter().map(|(&name, c)| (name, c.voxels.report())).collect();
+        let count = |list: fn(&VoxelCoverage) -> &Vec<u32>| species.values()
+            .map(|v| list(&v.voxels).len()).sum::<usize>();
         let mut prepared = 0usize;
         let mut samples = 0usize;
         let mut rejection = None;
@@ -761,6 +845,7 @@ impl Runtime {
                     Ok(source) => {
                         prepared += 1;
                         samples += source.samples;
+                        if let Err(reason) = d.voxel { rejection = Some(reason); }
                     }
                     Err(reason) => rejection = Some(reason),
                 }
@@ -773,17 +858,24 @@ impl Runtime {
         } else if stream.library.is_none() {
             Some("grove identity range unavailable")
         } else {
-            state.blocker.or(rejection).or(Some(if prepared == 0 {
-                "no complete grove assembly in this view"
-            } else {
-                "voxel draw unavailable, paired geometry retained"
-            }))
+            state.blocker.or(rejection).or_else(|| {
+                if prepared == 0 { Some("no complete grove assembly in this view") }
+                else if requested > state.draws.len() { Some("original grove ranges still active") }
+                else { None }
+            })
         };
         serde_json::json!({
             "species": reports,
             "voxels": {
                 "requested": super::voxels_requested(), "prepared": prepared, "samples": samples,
-                "camera_draws": 0, "c0_draws": 0, "velocity_draws": 0, "fallback": fallback,
+                "camera_draws": count(|v| &v.camera_sources),
+                "c0_draws": count(|v| &v.c0_sources),
+                "virtual_page_draws": count(|v| &v.virtual_page_sources),
+                "velocity_draws": count(|v| &v.velocity_sources),
+                "triangle_fallback": count(|v| &v.triangle_fallback_sources),
+                "original_fallback": count(|v| &v.original_fallback_sources),
+                "stale_rejections": count(|v| &v.stale_rejections),
+                "species": voxel_species, "fallback": fallback,
             },
             "handoff_blocker": if state.parked { Some("city parked") } else { state.blocker },
             "ovate_blades": state.sources.ovate_blades,
@@ -842,6 +934,7 @@ fn nanite_foliage_grove_species_track_actual_replays_and_generation() {
         camera: true,
         c0: true,
         history: source == 2,
+        voxel: Err("fixture triangles"),
         submitted: 0,
     });
     let names = [TEA_TREE.name, TEA_TREE.name, UNDERSTORY.name];
@@ -868,4 +961,19 @@ fn nanite_foliage_grove_species_track_actual_replays_and_generation() {
     let cold = read(&[], false);
     assert_eq!(cold[TEA_TREE.name].report()["original_fallback"], 2);
     assert!(cold[UNDERSTORY.name].camera.is_empty());
+
+    draws[0].voxel = Err(voxels::STALE);
+    draws[1].voxel = Ok(voxels::Span { first: voxels::TAG, samples: 124, pages: 1, reach: None });
+    let mixed = read(&draws, false);
+    let tea = &mixed[TEA_TREE.name].voxels;
+    assert_eq!(tea.stale_rejections, [1]);
+    assert_eq!(tea.original_fallback_sources, [0]);
+    assert_eq!(tea.triangle_fallback_sources, [1]);
+    assert!(tea.camera_sources.is_empty() && tea.virtual_page_sources.is_empty());
+    let shrub = &mixed[UNDERSTORY.name].voxels;
+    assert_eq!(shrub.camera_sources, [2]);
+    assert_eq!(shrub.c0_sources, [2]);
+    assert_eq!(shrub.velocity_sources, [2]);
+    assert_eq!(shrub.report()["pairs"][0]["samples"], 124);
+    assert!(shrub.triangle_fallback_sources.is_empty());
 }

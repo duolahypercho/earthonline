@@ -411,3 +411,98 @@ fn grove_voxels_retire_old_species_and_preserve_ordinary_fallback() {
     }
     assert!(fallback.assembly(1, parent.unwrap()).is_err());
 }
+
+#[test]
+fn grove_voxels_commit_complete_pages_and_keep_shadow_only_turns() {
+    use crate::rigid_vegetation::assembly::voxel::Brick;
+    let mut stream = stream(44, true);
+    stream.prepare_assemblies(60, 4).unwrap();
+    let mut cook = GroveCook::with_ovate_blades(true);
+    let mut serial = 0;
+    let mut previous = None;
+    for index in [0, 1, 2] {
+        let mut demand = [OFF; 3];
+        demand[index] = if index == 1 { SUN } else { EYE };
+        let mut ready = None;
+        for _ in 0..8 {
+            serial += 1;
+            let mut frame = step(&mut stream, serial, demand);
+            if let Some(job) = frame.job.take() {
+                assert!(stream.accept(job.cook(&mut cook)));
+            }
+            if let Some((_, pair)) = stream.replacement(&frame, index, true, true) {
+                ready = Some(pair);
+                break;
+            }
+        }
+        let pair = ready.unwrap();
+        if let Some((old, old_pair)) = previous {
+            assert_eq!(
+                stream.upload_voxels(old, old_pair, &mut 1024, &mut 1, |_, _| panic!()),
+                Err(voxels::STALE)
+            );
+        }
+        previous = Some((index, pair));
+        let prefix = stream.sources.len();
+        let limit = voxels::tail_words(prefix, 3, usize::MAX).unwrap() + prefix;
+        assert!(voxels::tail_words(prefix, 3, limit * 4 - 1).is_none());
+        let mut buffer = vec![u32::MAX; limit];
+        let mut copy = |at: usize, data: &[u8]| {
+            bytemuck::cast_slice_mut::<_, u8>(&mut buffer)[at..at + data.len()]
+                .copy_from_slice(data);
+            true
+        };
+        let mut bytes = 12;
+        let mut writes = 1;
+        assert_eq!(
+            stream.upload_voxels(index, pair, &mut bytes, &mut writes, &mut copy),
+            Err("grove voxel upload pending")
+        );
+        assert_eq!((bytes, writes), (0, 0));
+        let mut allowance = MAX_COPY;
+        assert_eq!(
+            stream.upload_voxels(index, pair, &mut allowance, &mut 1, |_, _| false),
+            Err("grove voxel upload refused")
+        );
+        assert_eq!(allowance, MAX_COPY);
+        let span = stream
+            .upload_voxels(index, pair, &mut allowance, &mut 1, copy)
+            .unwrap();
+        assert!(span.pages > 0 && span.reach.is_some());
+        assert!(buffer[..prefix].iter().all(|&w| w == u32::MAX));
+        let mut offset = (span.first - voxels::TAG) as usize * 8;
+        let source = stream.assembly(index, pair).unwrap();
+        assert_eq!(span.samples as usize, source.samples);
+        let end = offset + source.samples * 8;
+        for binding in source.assembly.bindings() {
+            for sample in binding.samples() {
+                assert_eq!(buffer[offset], index as u32);
+                assert_eq!(
+                    buffer[offset + 1],
+                    binding.cluster.primitive.resolved_material
+                );
+                let address = offset + buffer[offset + 2] as usize;
+                assert!(address >= end);
+                let brick =
+                    Brick::unpack(buffer[address..address + 5].try_into().unwrap()).unwrap();
+                let bit = buffer[offset + 3];
+                assert_ne!(brick.occupied & (1u64 << bit), 0);
+                let cell = std::array::from_fn(|k| brick.origin[k] + ((bit >> (2 * k)) & 3) as i32);
+                assert_eq!(cell, sample.cell.position);
+                assert_eq!(brick.bone, sample.cell.bone);
+                assert!(buffer[offset + 4] >> 24 > 0);
+                assert!((0.0..=1.0).contains(&f32::from_bits(buffer[offset + 7])));
+                offset += 8;
+            }
+        }
+        assert_eq!(offset, end);
+        serial += 1;
+        demand[index] = EYE;
+        let frame = step(&mut stream, serial, demand);
+        assert_eq!(frame.pairs[index], Some(pair));
+        assert_eq!(
+            stream.upload_voxels(index, pair, &mut 0, &mut 0, |_, _| panic!()),
+            Ok(span)
+        );
+    }
+}
