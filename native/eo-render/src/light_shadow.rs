@@ -368,10 +368,17 @@ fn compute_source_for(records: RecordLayout) -> String {
 }
 
 fn compute_source_for_beams(records: RecordLayout, car_beams: bool) -> String {
-    use crate::lamp_beams::{AUTO, BROKEN_SHIFT, DRIVEN, HIGH, LOW};
+    use crate::lamp_beams::{AUTO, BROKEN_SHIFT, DRIVEN, HIGH, HIGH_REACH_M, LOW, LOW_REACH_M};
     let mode = DRIVEN | LOW | HIGH | AUTO;
-    let both_broken = 3u32 << BROKEN_SHIFT;
-    let beams = format!("const LS_CAR_BEAMS: bool = {car_beams};\nconst LS_HEAD_MODE: u32 = {mode}u;\nconst LS_DRIVEN: u32 = {DRIVEN}u;\nconst LS_FRONT_BROKEN: u32 = {both_broken}u;");
+    let beams = format!(r#"
+const LS_CAR_BEAMS: bool = {car_beams};
+const LS_HEAD_MODE: u32 = {mode}u;
+const LS_DRIVEN: u32 = {DRIVEN}u;
+const LS_HIGH: u32 = {HIGH}u;
+const LS_BROKEN_SHIFT: u32 = {BROKEN_SHIFT}u;
+const LS_LOW_REACH: f32 = {LOW_REACH_M:?};
+const LS_HIGH_REACH: f32 = {HIGH_REACH_M:?};
+"#);
     format!("{}\n{}\n{}\n{}\n{}\n{}", crate::wgsl!("sky_common.wgsl"), crate::sky::sea_wgsl(), constants_wgsl(records), crate::shop_lights::wgsl() + &crate::sky::lamp_bounce_wgsl() + &crate::sky::night_kinds_wgsl(), beams, crate::wgsl!("light_shadow.wgsl"))
 }
 
@@ -2435,14 +2442,27 @@ mod tests {
             DRIVEN | LOW | (1 << BROKEN_SHIFT), DRIVEN | HIGH, DRIVEN | AUTO, 0,
             eo_agents::CAR_EMPTY,
         ];
-        let cars = std::array::from_fn::<_, 8, _>(|i| eo_agents::GpuAgent {
+        let mut cars: Vec<_> = flags.iter().enumerate().map(|(i, &flags)| eo_agents::GpuAgent {
             pos: [0., 0., -(i as f32 + 1.)], scale: 1., rot: [0., 0., 0., 1.],
-            flags: flags[i], ..Default::default()
-        });
+            flags, ..Default::default()
+        }).collect();
+        // A lateral slice of the cluster test admits |x| <= 0.9 * range.
+        // At 63 m only the left low beam is visible (the lenses are ±0.62 m).
+        for (x, flags) in [(50., LOW), (63., LOW | (1 << BROKEN_SHIFT)), (63., LOW | (2 << BROKEN_SHIFT)),
+                           (64.5, LOW), (64.5, HIGH)] {
+            cars.push(eo_agents::GpuAgent {
+                pos: [x, 0., 0.], scale: 1., rot: [0., 0., 0., 1.], flags: DRIVEN | flags, ..Default::default()
+            });
+        }
         let n = cars.len() as u32;
         let make = |usage, contents: &[u8]| d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, usage, contents });
-        // Zero camera axes place all candidates at the centre of the cluster test.
-        let sky = make(U::UNIFORM, bytemuck::bytes_of(&crate::sky::SkyUniform::zeroed()));
+        let module = validate("candidate uniforms", &compute_source());
+        let (_, sky) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Sky")).unwrap();
+        let naga::TypeInner::Struct { members, .. } = &sky.inner else { unreachable!() };
+        let right = members.iter().find(|m| m.name.as_deref() == Some("cam_right")).unwrap();
+        let mut uniform = crate::sky::SkyUniform::zeroed();
+        bytemuck::cast_slice_mut::<_, f32>(std::slice::from_mut(&mut uniform))[right.offset as usize / 4] = 1.;
+        let sky = make(U::UNIFORM, bytemuck::bytes_of(&uniform));
         let mut gather = [0u32; 32];
         gather[1] = n;
         gather[3] = 1;
@@ -2485,7 +2505,10 @@ mod tests {
             let words: Vec<u32> = bytemuck::pod_collect_to_vec(&crate::read_mapped(&ctx, &read).unwrap());
             let mut owners: Vec<_> = words[1..].chunks_exact(2).take(words[0] as usize).map(|p| p[1]).collect();
             owners.sort_unstable();
+            let edge = owners.split_off(owners.partition_point(|&i| i < flags.len() as u32));
             assert_eq!(owners, if enabled { vec![3, 4, 5, 6] } else { vec![0, 1, 2, 3, 4, 5, 6] });
+            assert_eq!(edge, if enabled { vec![8, 10, 12] } else { vec![] });
+            eprintln!("car beams enabled={enabled}, centre candidates {owners:?}, edge candidates {edge:?}");
         }
     }
 
