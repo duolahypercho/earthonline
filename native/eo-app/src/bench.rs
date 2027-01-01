@@ -638,6 +638,13 @@ fn percentile(v: &[f64], p: f64) -> f64 {
     s[rank.min(s.len() - 1)]
 }
 
+// Keep throughput separate from the non-overlapping CPU + GPU budget.
+fn wall_intervals(ms: &[f64]) -> serde_json::Value {
+    let mut result = summary(ms);
+    result["elapsed_ms"] = json!(ms.iter().sum::<f64>());
+    result
+}
+
 fn summary(v: &[f64]) -> serde_json::Value {
     json!({ "median": percentile(v, 50.0), "p95": percentile(v, 95.0), "p99": percentile(v, 99.0), "min": percentile(v, 0.0), "max": percentile(v, 100.0), "n": v.len() })
 }
@@ -2223,7 +2230,7 @@ pub fn run(args: &Args, process_start: Instant) -> Result<()> {
             "cpu_streaming_pump_ms": summary(pump_m),
             "upload_bytes_per_frame": summary(pump_b),
             "upload_budget_bytes": args.upload_budget,
-            "wall_interval_ms_two_frames_in_flight": summary(&interval_ms),
+            "wall_interval_ms_two_frames_in_flight": wall_intervals(&interval_ms),
             "gpu": gpu,
             "objects_drawn_per_frame": summary(&drawn_objects),
             "transparent_objects_drawn_per_frame": summary(&drawn_blend),
@@ -3421,6 +3428,14 @@ mod budget_tests {
         let args = parse("9.5").unwrap();
         assert!(args.play_globals.is_some());
         assert_eq!(args.budget_ms, Some(9.5));
+    }
+
+    #[test]
+    fn wall_intervals_include_hitches_in_elapsed_time() {
+        let times = super::wall_intervals(&[5., 5., 50.]);
+        assert_eq!(times["n"], 3);
+        assert_eq!(times["elapsed_ms"], 60.);
+        assert_eq!(times["median"], 5.);
     }
 
     #[test]
