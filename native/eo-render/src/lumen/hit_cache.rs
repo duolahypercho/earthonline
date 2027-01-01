@@ -501,6 +501,8 @@ pub fn lumen_world_cache_status(gi: Option<&super::super::RtGi>, current_view: b
     serde_json::json!({
         "requested":requested, "compiled":cells.is_some(), "active":written, "reason":reason,
         "static_generation":state.as_ref().and_then(|w| w.owner),
+        "observation_epoch":state.as_ref().filter(|_| written).map(|w| w.current.generation),
+        "observation_frame":state.as_ref().filter(|_| written).map(|w| w.current.frame),
         "reset":state.as_ref().filter(|_| written).and_then(|w| w.reset),
         "cold_frames":state.as_ref().map(|w| w.cold),
         "warm_frames":state.as_ref().map(|w| w.warm),
@@ -509,7 +511,7 @@ pub fn lumen_world_cache_status(gi: Option<&super::super::RtGi>, current_view: b
             "probes":w.reads[0].map(CellReads::json), "listed":w.reads[1].map(CellReads::json),
             "scope":"Recent GI frame for each set, with Lumen GPU evidence enabled. Writers consumed their own update. Shared reads took another ray's update in that frame. Retained reads used older light. Null means no recent sample."
         })),
-        "scope":"Uniform hit-cell dispatches over the pass lifetime. Warm means retained table. Recent full lighting counts are [hits, misses] for probes then listed receivers."
+        "scope":"Uniform hit-cell dispatches over the pass lifetime. The epoch changes on a table reset. Observation and answer frames use the GI frame at hit-cache dispatch. Presentation uses a separate counter. Warm means retained table. Recent full lighting counts are [hits, misses] for probes then listed receivers."
     })
 }
 
@@ -965,6 +967,15 @@ fn lumen_world_cache_checks_full_source_age_and_wrapped_shader_stamp() {
     world.begin(wrap + 4, wrap + 5, None);
     assert_eq!(world.observe(0, after, retained), None);
     assert!(world.reads[0].is_none());
+}
+
+#[test]
+fn lumen_world_cache_absent_pass_has_no_observation_clock() {
+    let report = lumen_world_cache_status(None, false);
+    assert_eq!(report["active"], false);
+    for key in ["observation_epoch", "observation_frame", "cell_answers"] {
+        assert_eq!(report.get(key), Some(&serde_json::Value::Null));
+    }
 }
 
 #[test]
