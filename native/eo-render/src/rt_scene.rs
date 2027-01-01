@@ -3467,7 +3467,7 @@ impl RtScene {
             return;
         }
         let Some(inp) = agents.rt_skin_inputs() else { return };
-        let Some(skin) = crate::rt_match::RtSkinGpu::new(&self.device, &self.dyn_buf, &inp) else {
+        let Some(skin) = crate::rt_match::RtSkinGpu::new_for_scene(&self.device, &self.dyn_buf, &inp, self.surface_cache.is_some()) else {
             eprintln!("rt-scene-match: no posed body fits a skin slot; the traced people keep their quantized poses");
             return;
         };
