@@ -146,7 +146,7 @@ fn compare(ctx: &GpuContext, wide: bool, perspective: bool) {
     };
     let vb = upload(
         bytemuck::cast_slice(&vertices),
-        Usage::VERTEX | Usage::STORAGE,
+        Usage::VERTEX | Usage::STORAGE | Usage::COPY_DST,
     );
     let ib = upload(
         bytemuck::cast_slice(&indices),
@@ -305,6 +305,38 @@ fn vs(@location(0) pos: vec3f, @builtin(instance_index) inst: u32,) -> VOut {
         assert!(got[words + 4] > 0);
         assert_eq!(got[words + 5], 1);
         assert_eq!(&got[words + 6..], commands);
+    }
+    // Reuse the exact same camera, backing buffers and slot after changing
+    // its source. A rigid landmark may emit samples. One animated vertex
+    // forces the triangle back onto hardware, as does the no-shadow variant.
+    let words = (2 * PLANE / 4) as usize;
+    let corner = if perspective { 5 } else { 2 };
+    let step = crate::escalators::ESC_TAG_BYTE as u8;
+    for (kind, tag, admitted) in [
+        (ObjectKind::Landmark, 0, true),
+        (ObjectKind::Landmark, step, false),
+        (ObjectKind::LandmarkNoShadow, 0, false),
+        (ObjectKind::Model, 26, false),
+        (ObjectKind::Model, 0, true),
+    ] {
+        objects[0].kind = kind as u32;
+        vertices[corner].normal = u32::from(tag) << 24;
+        ctx.queue.write_buffer(&ob, 0, bytemuck::bytes_of(&objects[0]));
+        ctx.queue.write_buffer(&vb, 0, bytemuck::cast_slice(&vertices));
+        let reference = render(false);
+        let got = render(true);
+        assert_eq!(&got[..words], &reference[..words], "kind {}, tag {tag}", objects[0].kind);
+        assert_eq!(&got[words + 6..], commands);
+        let expected: [u32; 2] = match (perspective, admitted) {
+            (false, true) => [1, 3],
+            (false, false) => [0, 4],
+            (true, true) => [3, 4],
+            (true, false) if tag != 0 => [2, 5], // both sloped misses still qualify
+            (true, false) => [1, 6], // no-shadow keeps the entire first slot
+        };
+        assert_eq!(&got[words + 2..words + 4], &expected);
+        assert_eq!(got[words + 4] > 0, admitted);
+        assert_eq!(got[words + 5], 1);
     }
     if perspective { return; }
 

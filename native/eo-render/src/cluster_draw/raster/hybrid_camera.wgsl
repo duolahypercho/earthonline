@@ -19,7 +19,12 @@ fn tiny_project(o: Object, address: u32, slot: u32) -> vec4f {
     if ((o.base_vertex < 0 && vertex > raw) || (o.base_vertex >= 0 && vertex < raw) ||
         vertex >= arrayLength(&vertices) / 5u) { return vec4f(-1.); }
     let i = vertex * 5u;
-    if (o.kind == 4u && (vertices[i + 3u] >> 24u) == 26u) { return vec4f(-1.); }
+    // Match both esc_move branches in the city vertex shader, including
+    // a single animated corner in an otherwise rigid draw.
+    let tag = vertices[i + 3u] >> 24u;
+    if ((o.kind == 4u && tag == 26u) || (o.kind == 9u && tag == LANDMARK_STEP_TAG)) {
+        return vec4f(-1.);
+    }
     let pos = bitcast<vec3f>(vec3u(vertices[i], vertices[i+1u], vertices[i+2u]));
     let origin = round((o.min + o.max) * 50.);
     if (!all(abs(origin) < vec3f(2147483648.))) { return vec4f(-1.); }
@@ -27,7 +32,8 @@ fn tiny_project(o: Object, address: u32, slot: u32) -> vec4f {
     let h = zstab_hash(bitcast<u32>(center.x), bitcast<u32>(center.y), bitcast<u32>(center.z),
                        (o.material << 8u) ^ o.kind);
     // The default rank/slot in the city vertex shader belongs to opaque
-    // buildings, rigid models and kit. Other kinds are hardware-only.
+    // buildings, rigid models, kit and rigid shadow-casting landmarks.
+    // Kind 10 has different stabilization and can drift in the vertex shader.
     let clip = zstab_project(pos, frame.view_proj, look.view_proj_rel,
         frame.cam_pos.xyz, frame.copy_step.z > .5, 5u, 1u + h % 31u);
     if (!(clip.w > 0. && clip.z > 0. && clip.z < clip.w && all(abs(clip.xy) < vec2f(clip.w)))) {
@@ -98,7 +104,7 @@ fn hybrid_slot(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_in
             let owner = owners[slot];
             if ((owner.w & 0x80000000u) == 0u && owner.x < arrayLength(&objects)) {
                 let o = objects[owner.x];
-                if (o.copy == 0u && (o.kind == 0u || o.kind == 4u || o.kind == 5u) &&
+                if (o.copy == 0u && (o.kind == 0u || o.kind == 4u || o.kind == 5u || o.kind == 9u) &&
                     draws[offset + 3u] == bitcast<u32>(o.base_vertex)) {
                     let at = first + lane*3u;
                     a = tiny_project(o, at, slot);

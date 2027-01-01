@@ -46,12 +46,14 @@ fn source(wide: bool, first: bool, stabilized: bool) -> String {
             "// WRITE_WINNER",
             &format!("if (FIRST_PASS) {{ atomicAdd(&feedback[vis_size.w + 2u], 1u); }} {write}"),
         );
+    let step_tag = crate::escalators::ESC_TAG_BYTE as u8;
     let mut code = raster_source(wide)
         .replace("@group(2)", "@group(0)")
         .replace("@fragment", "")
         .replace("@builtin(primitive_index) ", "");
     code.push_str(&format!(
         "\nconst SF_Z_STABILIZE: bool = {stabilized};\nconst FIRST_PASS: bool = {first};\n\
+         const LANDMARK_STEP_TAG: u32 = {step_tag}u;\n\
          {structs}\n{prefix}\n}}\n{projection}\n{coverage}\n"
     ));
     code.push_str(crate::wgsl!("hybrid_camera.wgsl"));
