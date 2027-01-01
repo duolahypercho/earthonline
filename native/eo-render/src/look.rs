@@ -88,6 +88,53 @@ fn regional_rows(lx: &mut [[f32; 4]; LX_LEN]) {
     lx[28][0] = 0.;
 }
 
+/// A software GI request still needs the local emitter list. Only the
+/// compiled traced gather can take over its bounce. Keep glass transmission.
+fn frame_pbr_rows(
+    lx: &mut [[f32; 4]; LX_LEN],
+    sources: &crate::pbr_lighting::Sources,
+    eye: glam::Vec3,
+    sun: glam::Vec3,
+    compiled: &ShaderFeatures,
+    gi_requested: bool,
+) {
+    sources.write(eye, sun, lx);
+    if compiled.rt_gi && gi_requested && crate::rt_scene::rt_emissive_bounce() {
+        lx[28][0] = 0.;
+    }
+}
+
+#[test]
+fn lumen_software_emitter_survives_a_denied_gather() {
+    use crate::authored::{F_BLEND, F_GLASS, GpuMaterial};
+    use crate::scene::{GpuObject, ObjectKind, Vertex};
+    use glam::Vec3;
+    let mut sources = crate::pbr_lighting::Sources::default();
+    sources.register(&[GpuMaterial {
+        base: [1., 1., 1., 0.5],
+        flags: F_GLASS | F_BLEND,
+        emissive: [3., 2., 1., 0.],
+        ..GpuMaterial::vertex_colour()
+    }]);
+    let pane = GpuObject::new(ObjectKind::Model, [0.; 3], [1.; 3], 0, 3, 0);
+    let vertices = [Vec3::ZERO, Vec3::X, Vec3::Z].map(|p| Vertex { pos: p.into(), normal: 0, color: 0 });
+    sources.ingest(&[pane], &vertices, &[0, 1, 2], 0, 0);
+    let mut rows = [[0.; 4]; LX_LEN];
+    for (compiled, requested, bounce, emitters) in [
+        (true, true, true, 0.),
+        (false, true, true, 1.),
+        (true, false, true, 1.),
+        (true, true, false, 1.),
+    ] {
+        let features = ShaderFeatures { rt_gi: compiled, ..ShaderFeatures::NONE };
+        crate::rt_scene::with_rt_emissive_bounce(bounce, || {
+            frame_pbr_rows(&mut rows, &sources, Vec3::Y, Vec3::Y, &features, requested);
+        });
+        assert_eq!(rows[28], [emitters, 1., 0., 0.], "compiled {compiled}, requested {requested}, bounce {bounce}");
+        assert_eq!(rows[46], [3., 2., 1., 0.]);
+    }
+}
+
 /// The frame's rows from `LX_VSM` on: the sun pages' (empty until their pass writes them), the
 /// glass types and the window openings, each in its own rows. No GPU, so a test can fill them.
 pub(crate) fn frame_tail_rows(lx: &mut [[f32; 4]; LX_LEN], regional: bool, real_windows: bool, openings: Option<crate::window_openings::Rows>) {
@@ -9556,10 +9603,10 @@ impl LookGpu {
             std::sync::atomic::Ordering::Relaxed,
         );
         if !regional && self.options.pbr.has(crate::brdf::PbrFeatures::LIGHTING) {
-            self.pbr_sources.lock().unwrap().write(cam.eye, glam::Vec3::from_slice(&u.key_dir), &mut u.lx);
-            if self.options.lighting.rt_gi && crate::rt_scene::rt_emissive_bounce() {
-                u.lx[28][0] = 0.;
-            }
+            frame_pbr_rows(
+                &mut u.lx, &self.pbr_sources.lock().unwrap(), cam.eye, glam::Vec3::from_slice(&u.key_dir),
+                &self.compiled, self.options.lighting.rt_gi,
+            );
         }
         // Compute ray passes share Look but do not bind the raster sky uniform.
         let sky = self.sky.options();
