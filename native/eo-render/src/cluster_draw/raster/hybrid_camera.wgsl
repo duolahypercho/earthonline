@@ -75,7 +75,9 @@ fn hybrid_slot(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_in
     if (valid && lane < count / 3u) {
         let owner = owners[slot].x;
         let o = objects[owner];
-        if (owner >= arrayLength(&objects) || o.copy != 0u ||
+        // Cutouts need the hardware fragment's texture derivatives.
+        if ((owners[slot].w & 0x80000000u) != 0u ||
+            owner >= arrayLength(&objects) || o.copy != 0u ||
             !(o.kind == 0u || o.kind == 4u || o.kind == 5u) ||
             draws[offset + 3u] != bitcast<u32>(o.base_vertex)) {
             atomicOr(&rejected, 1u);

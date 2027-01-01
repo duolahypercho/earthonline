@@ -72,9 +72,13 @@ fn loader_rigid(
         || landmarks.is_some_and(|l| l.rigid_row(id))
 }
 
+fn camera_cutout(o: &scene::GpuObject, rows: &[eo_render::authored::GpuMaterial]) -> bool {
+    cluster_geometry::submission::camera_cutout(o, rows) && eo_render::look::shader_features().park_aaa
+}
+
 // Diagnostics stop before inspecting vertex data.
 fn city_candidate(world: &World, id: usize, o: &scene::GpuObject) -> bool {
-    opaque_candidate(o, &world.authored.materials.gpu)
+    (opaque_candidate(o, &world.authored.materials.gpu) || camera_cutout(o, &world.authored.materials.gpu))
         && loader_rigid(world.landmarks.as_deref(), id, o)
 }
 
@@ -91,9 +95,12 @@ fn static_candidates(
     rank_checked(
         &s.objects, eye, city_limit.unwrap_or(MAX_INDICES),
         if city_limit.is_some() { MAX_PARENTS * CITY_RESERVE } else { MAX_PARENTS },
-        |id, o| opaque.is_none_or(|rows| opaque_candidate(o, rows))
-            && loader_rigid(landmarks, id, o),
-        |o| cluster_geometry::rigid_source_excluding(&s.vertices, &s.indices, o, moving),
+        |id, o| opaque.is_none_or(|rows| {
+            opaque_candidate(o, rows) || (city_limit.is_some() && camera_cutout(o, rows))
+        }) && loader_rigid(landmarks, id, o),
+        |o| cluster_geometry::rigid_source_excluding(&s.vertices, &s.indices, o, moving)
+            && (opaque.is_none_or(|rows| !camera_cutout(o, rows))
+                || cluster_geometry::submission::exact_cutout_source(o, &s.vertices, &s.indices)),
     )
 }
 
@@ -268,6 +275,7 @@ pub(crate) fn prepare(
             .filter(|&id| {
                 let material = s.objects[id as usize].material as usize;
                 opaque_uv0(materials, material)
+                    || (city && camera_cutout(&s.objects[id as usize], &materials.gpu))
             })
             .collect();
         cluster_geometry::cook_camera_pages(
@@ -715,6 +723,58 @@ mod tests {
             &vertices, &indices, &entries, &selected, None, &[],
         ).unwrap();
         assert_eq!(cooked.object_ids, selected);
+    }
+
+    #[test]
+    fn nanite_cutout_camera_only_preserves_open_quads_and_rejects_motion() {
+        use eo_render::authored::{F_ALPHA_MASK, F_BLEND, F_UV0_MAPS, GpuMaterial, pack_uv0_f16};
+        let mut s = scene::Scene {
+            vertices: Vec::new(), indices: Vec::new(), objects: Vec::new(),
+            stats: Default::default(), world_min: [128.; 3], world_max: [132.; 3],
+        };
+        for z in [128., 130.] {
+            let first = s.vertices.len() as u32;
+            for [u, v] in [[0.,0.], [1.,0.], [1.,1.], [0.,1.]] {
+                s.vertices.push(scene::Vertex {
+                    pos: [128. + u, 128. + v, z], normal: 0, color: pack_uv0_f16([u,v]),
+                });
+            }
+            s.indices.extend([0,1,2,0,2,3].map(|i| first + i));
+        }
+        s.objects.push(GpuObject::new(ObjectKind::Model, [128.; 3], [132.; 3], 0, 12, 0));
+        let mut m = GpuMaterial::vertex_colour();
+        m.flags = F_UV0_MAPS | F_ALPHA_MASK;
+        m.base[3] = 0.5;
+        m.layer = 0;
+        let select = |s: &scene::Scene, material, enabled, limit, moving: &[std::ops::Range<u32>]| {
+            let mut features = eo_render::look::shader_features();
+            features.park_aaa = enabled;
+            eo_render::look::with_shader_features(features, || {
+                static_candidates(s, [128.; 2], limit, Some(&[material]), None, moving)
+            })
+        };
+        let selected = select(&s, m, true, Some(12), &[]);
+        assert_eq!(selected, [0]);
+        let cook = cluster_geometry::cook_camera_pages(
+            &s.vertices, &s.indices, &s.objects, &selected, None, &selected, true,
+        ).unwrap();
+        assert_eq!(cook.clusters.len(), 1);
+        assert!(cook.pages.is_empty());
+        let replayed: Vec<u32> = cook.coarse_indices.iter()
+            .flat_map(|&at| s.indices[at as usize..][..3].iter().copied()).collect();
+        assert_eq!(replayed, s.indices);
+        assert!(select(&s, m, false, Some(12), &[]).is_empty());
+        assert!(select(&s, m, true, None, &[]).is_empty());
+        assert!(select(&s, m, true, Some(12), &[4..5]).is_empty());
+        let blend = GpuMaterial { flags: m.flags | F_BLEND, ..m };
+        assert!(select(&s, blend, true, Some(12), &[]).is_empty());
+        s.vertices[4].normal = 26 << 24;
+        assert!(select(&s, m, true, Some(12), &[]).is_empty());
+        s.vertices[4].normal = 0;
+        s.vertices[4].color = 0x7c00; // non-finite UV
+        assert!(select(&s, m, true, Some(12), &[]).is_empty());
+        s.vertices[4] = s.vertices[0]; // weld across the two cards
+        assert!(select(&s, m, true, Some(12), &[]).is_empty());
     }
 
     #[test]

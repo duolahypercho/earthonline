@@ -16,6 +16,7 @@ mod streamed;
 use streamed::Streamed;
 pub(super) mod shading;
 mod hybrid_camera;
+mod cutout;
 #[cfg(test)]
 mod hybrid;
 #[cfg(test)]
@@ -120,7 +121,7 @@ fn material_source() -> String {
     )
 }
 
-fn material(init: &RendererInit<'_>, object_id: u32) -> Option<u32> {
+fn material(init: &RendererInit<'_>, object_id: u32, allow_cutout: bool) -> Option<u32> {
     let o = init.objects.get(object_id as usize)?;
     let kind = o.object_kind();
     if o.kind != kind
@@ -158,6 +159,12 @@ fn material(init: &RendererInit<'_>, object_id: u32) -> Option<u32> {
         }
         id = id.checked_add(first)?;
     }
+    if allow_cutout && crate::cluster_geometry::submission::camera_cutout(o, init.materials)
+        && (init.materials[id as usize].layer as u32) < init.kit_layers
+        && crate::cluster_geometry::submission::exact_cutout_source(o, init.vertices, init.indices)
+    {
+        return Some(id);
+    }
     crate::cluster_geometry::submission::opaque_material(init.materials, id as usize)
         .ok()?
         .then_some(id)
@@ -188,10 +195,11 @@ impl Raster {
         let mut slots = Vec::new();
         let mut table = Vec::<u32>::with_capacity(clusters.len());
         let mut materials = std::collections::BTreeMap::new();
+        let allow_cutout = camera && crate::look::shader_features().park_aaa;
         for (id, c) in clusters.iter().enumerate() {
             let m = materials
                 .entry(c.object_id)
-                .or_insert_with(|| material(init, c.object_id));
+                .or_insert_with(|| material(init, c.object_id, allow_cutout));
             let Some(m) = *m else {
                 table.push(u32::MAX);
                 continue;
@@ -266,8 +274,22 @@ impl Raster {
             mapped_at_creation: false,
         });
         if !slots.is_empty() {
-            ctx.queue
-                .write_buffer(&records, 0, bytemuck::cast_slice(&slots));
+            // The CPU slot table retains its original triangle offsets.
+            // Only the GPU raster records carry the hardware-only marker.
+            if allow_cutout {
+                let mut cutouts = 0;
+                for s in &mut slots {
+                    if init.materials[s[1] as usize].uses_uv0_cutout() {
+                        s[3] |= cutout::HARDWARE_ONLY;
+                        cutouts += 1;
+                    }
+                }
+                eprintln!("Nanite camera: {cutouts} rigid UV0 cutout slots registered for hardware visibility");
+            }
+            ctx.queue.write_buffer(&records, 0, bytemuck::cast_slice(&slots));
+            if allow_cutout {
+                for s in &mut slots { s[3] &= !cutout::HARDWARE_ONLY; }
+            }
         }
         Some(Self {
             commands,
@@ -322,8 +344,18 @@ impl Raster {
                 source: wgpu::ShaderSource::Wgsl(text.into()),
             })
         };
-        let vertex = shader("Nanite city projection", &vertex_src);
-        let fragment = shader("Nanite opaque visibility", fragment_src);
+        let (vertex, fragment) = if let Some(text) = cutout::source(&vertex_src, fragment_src) {
+            let shader = shader("Nanite city projection and cutout visibility", &text);
+            (shader.clone(), shader)
+        } else {
+            if self.streamed.is_some() && crate::look::shader_features().park_aaa {
+                // A missing cutout specialization must never turn a hole
+                // into an opaque occluder. Leave the assembled draws intact.
+                eprintln!("Nanite visibility unavailable: missing UV0 cutout specialization");
+                return;
+            }
+            (shader("Nanite city projection", &vertex_src), shader("Nanite opaque visibility", fragment_src))
+        };
         let resolve = shader("Nanite material ID export", &resolve_src);
         let binding = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,

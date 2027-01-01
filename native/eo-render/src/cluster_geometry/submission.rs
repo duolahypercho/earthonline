@@ -100,6 +100,38 @@ pub fn opaque_material(
         .all(|d| d.emissive[3] != 14. || d.rough_flatten == -2.))
 }
 
+/// Static UV0 cutouts the city can sample before writing visibility. Other
+/// alpha modes, layered glTF maps and material overrides retain ordinary draws.
+pub fn camera_cutout(o: &GpuObject, rows: &[crate::authored::GpuMaterial]) -> bool {
+    o.kind == ObjectKind::Model as u32
+        && o.copy == 0
+        && o.index_count as usize <= 3 * super::CLUSTER_TRIANGLES
+        && rows.get(o.material as usize).is_some_and(|m| {
+            m.flags == (F_UV0_MAPS | F_ALPHA_MASK)
+                && m.layer >= 0 && m.emissive[3] >= 0.
+                && m.base[3] > 0. && m.base[3] <= 1.
+        })
+}
+
+/// The cutout's texture is its silhouette. Only admit one leaf of open
+/// triangles or quads whose packed vertices cannot form a collapsible ring.
+/// The cook welds exact five-word vertices, not just shared index addresses.
+pub fn exact_cutout_source(o: &GpuObject, vertices: &[Vertex], indices: &[u32]) -> bool {
+    let Some(end) = o.first_index.checked_add(o.index_count) else { return false };
+    let Some(source) = indices.get(o.first_index as usize..end as usize) else { return false };
+    if source.is_empty() || source.len() % 3 != 0 || source.len() > 3 * super::CLUSTER_TRIANGLES {
+        return false;
+    }
+    let mut incidence = HashMap::<[u32; 5], u8>::new();
+    source.iter().all(|&i| {
+        let Some(at) = i.checked_add_signed(o.base_vertex) else { return false };
+        let Some(&v) = vertices.get(at as usize) else { return false };
+        let n = incidence.entry(bytemuck::cast(v)).or_default();
+        *n += 1;
+        *n <= 2 && super::uv_lanes(v.color).iter().all(|f| f.is_finite())
+    })
+}
+
 /// Moving escalator vertices are reposed by draw.wgsl after the static
 /// hierarchy was built. Their authored bounds cannot cull that motion.
 pub(crate) fn moves_in_shader(kind: u32, v: &Vertex) -> bool {
