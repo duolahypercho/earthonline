@@ -277,6 +277,7 @@ impl Pass {
 mod tests {
     use super::*;
     use eo_agents::{AgentVertex, GpuAgent, GpuMesh, GpuModel};
+    use wgpu::naga;
 
     fn fixture() -> Library {
         let mut lib = Library::default();
