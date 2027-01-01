@@ -897,6 +897,36 @@ fn pt_ggx_vndf(n: vec3<f32>, v: vec3<f32>, rough: f32, u: vec2<f32>) -> vec3<f32
     return reflect(-v, h_w);
 }
 
+// sf:PT_SPECULAR&PT_REFERENCE+
+// The composite already applies the integrated material response. Sample
+// incoming light conditional on a direction above the surface. Replacing
+// rejected samples with perfect reflections puts a spike in every rough lobe.
+fn pt_reference_direction(n: vec3f, v: vec3f, rough: f32, u: vec2f) -> vec3f {
+    var xi = u;
+    for (var i = 0u; i < 16u; i++) {
+        let direction = pt_ggx_vndf(n, v, rough, xi);
+        if (dot(direction, n) > 0.) { return direction; }
+        xi = rt_rand2(bitcast<vec2u>(u), 0u, i);
+    }
+    // Bound the rejection loop with a diffuse direction, never a mirror.
+    return rt_cosine(n, xi);
+}
+
+// As on the terminal diffuse bounce, a covered hit cannot import the
+// outdoor rig. Reuse the sample available on a cache miss at either hit.
+fn pt_reference_environment(hit: RtHit, p: vec3f, reach: f32, xi: vec2f) -> vec3f {
+    if (TRUE_SOURCES) { return vec3f(0.); }
+    let direction = rt_cosine(hit.n, xi);
+    let visibility = rt_sun_visible(p, direction, reach);
+    var sky = rt_rig_irradiance(hit.n) / LK_PI;
+// sf:PT_SPECULAR&PT_REFERENCE&ENCLOSED_LIGHT+
+    let escape = rt_escape(p);
+    sky = escape.rgb + sky * escape.a;
+// sf:PT_SPECULAR&PT_REFERENCE+
+    return hit.albedo * sky * visibility;
+}
+
+// sf:PT_SPECULAR+
 fn pt_spec_shade_hit(hit: RtHit, hp_w: vec3<f32>, v_dir: vec3<f32>, shadow_reach: f32, u_sh: vec2<f32>) -> vec3<f32> {
     var rad = rt_emitted(hit) + select(rt_hit_emissive(hit, false), vec3f(0.), TRUE_SOURCES);
     let sun_dir = look.key_dir.xyz;
@@ -922,9 +952,13 @@ fn pt_spec_shade_hit(hit: RtHit, hp_w: vec3<f32>, v_dir: vec3<f32>, shadow_reach
     if (cached.a > 0.05) {
         rad += (hit.albedo / LK_PI) * cached.rgb;
     } else {
+// sf:PT_SPECULAR&PT_REFERENCE+
+        rad += pt_reference_environment(hit, hp_w, shadow_reach, u_sh);
+// sf:PT_SPECULAR&SHARC&!PT_REFERENCE+
         rad += (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * f32(!TRUE_SOURCES) * 0.60;
+// sf:PT_SPECULAR&SHARC+
     }
-// sf:PT_SPECULAR&!SHARC+
+// sf:PT_SPECULAR&!SHARC&!PT_REFERENCE+
     rad += (hit.albedo / LK_PI) * rt_rig_irradiance(hit.n) * f32(!TRUE_SOURCES) * 0.65;
 // sf:PT_SPECULAR+
     return rad;
@@ -966,10 +1000,14 @@ fn pt_spec_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let world0 = c.xyz + pt.cam.xyz;
     let frame = u32(pt.cam.w);
     let u0 = pt_blue_rand2(gid.xy + vec2<u32>(53u, 97u), frame);
+// sf:PT_SPECULAR&PT_REFERENCE+
+    let ray_d = pt_reference_direction(n0, v0, rough0, u0);
+// sf:PT_SPECULAR&!PT_REFERENCE+
     var ray_d = pt_ggx_vndf(n0, v0, rough0, u0);
     if (dot(ray_d, n0) <= 1e-4) {
         ray_d = reflect(-v0, n0);
     }
+// sf:PT_SPECULAR+
 
     let reach = max(pt.fwd.w * 2.4, 340.0);
     let shadow_reach = pt.fwd.w * 1.4;
@@ -1005,10 +1043,14 @@ fn pt_spec_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let base1 = pt_spec_shade_hit(hit1, hp1, v1, shadow_reach, u_sh1);
             let r2_eff = max(hit1_rough, rough0 * 0.75);
             let u2 = rt_rand2(gid.xy, frame, 0x27d4eb2du);
+// sf:PT_SPECULAR&PT_REFERENCE+
+            let d2 = pt_reference_direction(hit1.n, v1, r2_eff, u2);
+// sf:PT_SPECULAR&!PT_REFERENCE+
             var d2 = pt_ggx_vndf(hit1.n, v1, r2_eff, u2);
             if (dot(d2, hit1.n) <= 1e-4) {
                 d2 = reflect(-v1, hit1.n);
             }
+// sf:PT_SPECULAR+
             let hit2 = rt_hit(hp1, d2, 0.015, reach * 0.75);
             var bounce2 = vec3<f32>(0.0);
             if (!hit2.hit) {
