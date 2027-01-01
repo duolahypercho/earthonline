@@ -4158,7 +4158,7 @@ impl Renderer {
     pub fn attach_agents_with(&self, ctx: &GpuContext, lib: &eo_agents::library::Library, car_detail: u8) -> Result<()> {
         if self.agents.get().is_none() {
             let a = agents::AgentsGpu::new(ctx, &self.look, lib, self.sample_count, self.debug_ids, &self.occlusion.late_bgl, car_detail)?; // + the pyramid's layout
-            self.ambient.register_vehicles(ctx, &self.look, lib, &a);
+            self.ambient.register_vehicles(&a.software_vehicles);
             if let Some(s) = &self.rt_scene {
                 if let Some(al) = a.rt_library() {
                     s.set_agent_library(al);
@@ -4200,6 +4200,7 @@ impl Renderer {
     pub fn swap_agents(&mut self, set: &mut agents::AgentsGpu) -> bool {
         let Some(a) = self.agents.get_mut() else { return false };
         std::mem::swap(a, set);
+        self.ambient.replace_vehicles(&a.software_vehicles);
         // the light gather's bind group holds the other set's buffers
         self.look.sky.bind_agents(None);
         true

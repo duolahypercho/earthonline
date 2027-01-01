@@ -2163,6 +2163,7 @@ pub struct PortraitRegistration {
 }
 
 pub struct AgentsGpu {
+    pub(crate) software_vehicles: crate::ambient::VehicleFeed,
     pub(crate) preview_variant: (bool, bool),
     enabled: AtomicBool,
     active: AtomicBool,
@@ -4262,6 +4263,7 @@ impl AgentsGpu {
             }).collect()
         };
         Ok(Self {
+            software_vehicles: crate::ambient::VehicleFeed::new(ctx, look, &agents, lib),
             page_cull,
             camera_spans,
             enabled: AtomicBool::new(true),

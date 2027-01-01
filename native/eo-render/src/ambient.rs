@@ -509,7 +509,27 @@ struct Res {
 
 pub struct AmbientGpu {
     res: OnceLock<Res>,
-    vehicles: OnceLock<vehicles::Vehicles>,
+    vehicles: OnceLock<Arc<vehicles::Vehicles>>,
+}
+
+/// Keep the model table and its GPU instance buffer together across live
+/// library replacements. An inactive set can be restored without rebuilding
+/// either. Only the selected set is bound to the ambient volume.
+pub(crate) struct VehicleFeed(Option<Arc<vehicles::Vehicles>>);
+
+impl VehicleFeed {
+    pub(crate) fn new(ctx: &crate::GpuContext, look: &LookGpu, actors: &wgpu::Buffer,
+        lib: &eo_agents::library::Library,
+    ) -> Self {
+        if !vehicles::requested(ctx, look) { return Self(None); }
+        let feed = vehicles::Vehicles::new(&ctx.device, actors, lib);
+        if let Some(v) = &feed {
+            eprintln!("ambient: registered {} road vehicles ({} mesh grids) for non-query sky visibility", v.registered, v.mesh_models);
+        } else {
+            eprintln!("ambient: no eligible road vehicles, using static sky visibility");
+        }
+        Self(feed.map(Arc::new))
+    }
 }
 
 const DRAWN_CELLS: usize = crate::drawn_ground::CELLS * crate::drawn_ground::CELLS;
@@ -569,15 +589,21 @@ impl AmbientGpu {
         Self { res: OnceLock::new(), vehicles: OnceLock::new() }
     }
 
-    pub(crate) fn register_vehicles(&self, ctx: &crate::GpuContext, look: &LookGpu,
-        lib: &eo_agents::library::Library, agents: &crate::agents::AgentsGpu,
-    ) {
-        if !vehicles::requested(ctx, look) { return; }
-        if let Some(v) = vehicles::Vehicles::new(&ctx.device, agents.sky_buffers().0, lib) {
-            eprintln!("ambient: registered {} road vehicles ({} mesh grids) for non-query sky visibility", v.registered, v.mesh_models);
-            let _ = self.vehicles.set(v);
-        } else {
-            eprintln!("ambient: no eligible road vehicles, using static sky visibility");
+    pub(crate) fn register_vehicles(&self, feed: &VehicleFeed) {
+        if let Some(v) = &feed.0 {
+            let _ = self.vehicles.set(Arc::clone(v));
+        }
+    }
+
+    pub(crate) fn replace_vehicles(&mut self, feed: &VehicleFeed) {
+        let old = self.vehicles.take();
+        if old.is_none() && feed.0.is_none() { return; }
+        if let Some(v) = old { v.cancel(); }
+        self.register_vehicles(feed);
+        if let Some(r) = self.res.get_mut() {
+            let stats = &mut r.state.get_mut().unwrap().stats;
+            stats.vehicle_active = false;
+            stats.vehicle_window_valid = None;
         }
     }
 
@@ -595,7 +621,7 @@ impl AmbientGpu {
             allocated: self.res.get().map_or(0, |r| r.levels.len()),
             agents: agents.map(|(_, _, n)| n),
             compatible: agents.zip(feed).is_some_and(|((actors, _, _), v)| v.matches(actors)),
-            pending: feed.is_some_and(vehicles::Vehicles::pending),
+            pending: feed.is_some_and(|v| v.pending()),
             mesh_models: feed.map_or(0, |v| v.mesh_models),
             stats: self.stats(),
         }.json()
@@ -608,7 +634,7 @@ impl AmbientGpu {
 
     /// GPU bytes of the volume, the plane and the staging buffer (0 unattached).
     pub fn bytes(&self) -> u64 {
-        self.res.get().map(|r| r.bytes).unwrap_or(0) + self.vehicles.get().map_or(0, vehicles::Vehicles::bytes)
+        self.res.get().map(|r| r.bytes).unwrap_or(0) + self.vehicles.get().map_or(0, |v| v.bytes())
     }
 
     /// Bakes and uploads so far.
@@ -883,7 +909,8 @@ impl AmbientGpu {
         };
         if st.frozen {
             // A frozen static bake never pins a retired actor in the lighting.
-            if self.vehicles.get().is_some() { publish(&mut st); }
+            // Also remove the old window when a replacement has no road vehicles.
+            if st.stats.vehicle_overlay_bytes > 0 { publish(&mut st); }
             return;
         }
         crate::hitch::try_set(&r.shared.cam, eye);

@@ -521,6 +521,55 @@ mod tests {
 
     #[test]
     #[ignore = "requires a real GPU device without ray queries enabled"]
+    fn lumen_software_vehicle_gpu_follows_live_library_swaps() {
+        let opts = crate::GpuOptions::default();
+        let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).unwrap();
+        assert_ne!(ctx.info.backend, wgpu::Backend::Noop);
+        assert!(!ctx.ray_query);
+        let mut renderer = crate::pipeline_threads::defer(|| {
+            crate::Renderer::from_parts(&ctx, &[], &[], &[], wgpu::TextureFormat::Rgba8UnormSrgb, 1)
+        }).unwrap();
+        let mut options = renderer.look.options;
+        options.lighting.rt_gi = true;
+        options.lighting.ambient_volume = 1;
+        renderer.look.set_options(&ctx.device, options);
+
+        let car = |height, radius| {
+            let mut lib = crate::agents_swap_test::library(height);
+            lib.models[0].wheel_radius = radius;
+            lib.vertices[2].pos[2] = 1.;
+            lib
+        };
+        let current = |r: &crate::Renderer| {
+            let v = r.ambient.vehicles.get().unwrap().clone();
+            assert!(v.matches(r.agents.get().unwrap().sky_buffers().0));
+            assert!(!v.pending());
+            v
+        };
+        crate::pipeline_threads::defer(|| renderer.attach_agents(&ctx, &car(1., 0.3))).unwrap();
+        let first = current(&renderer);
+        assert_eq!(first.mesh_models, 1);
+        let mut imported = crate::pipeline_threads::defer(|| renderer.agents_set(&ctx, &car(2., 0.4), 0)).unwrap();
+        // Preparing a replacement must not affect the still-displayed model.
+        assert_eq!(current(&renderer).bodies, first.bodies);
+        first.pending.store(1, Ordering::Relaxed);
+        assert!(renderer.swap_agents(&mut imported));
+        let replacement = current(&renderer);
+        assert_ne!(replacement.bodies, first.bodies);
+        assert!(!first.pending());
+        assert!(renderer.swap_agents(&mut imported));
+        assert_eq!(current(&renderer).bodies, first.bodies);
+
+        let mut decoration = crate::pipeline_threads::defer(|| renderer.agents_set(&ctx, &car(1., 0.), 0)).unwrap();
+        assert!(renderer.swap_agents(&mut decoration));
+        assert!(renderer.ambient.vehicles.get().is_none());
+        assert_eq!(renderer.ambient.stats().vehicle_models, 0);
+        assert!(renderer.swap_agents(&mut decoration));
+        assert_eq!(current(&renderer).bodies, first.bodies);
+    }
+
+    #[test]
+    #[ignore = "requires a real GPU device without ray queries enabled"]
     fn lumen_software_vehicle_gpu_replaces_moved_rotated_and_retired_proxies() {
         use wgpu::BufferUsages as B;
         let opts = crate::GpuOptions::default();

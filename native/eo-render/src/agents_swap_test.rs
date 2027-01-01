@@ -9,7 +9,7 @@ const W: u32 = 128;
 const H: u32 = 72;
 
 /// One painted vehicle: a quad `height` metres tall.
-fn library(height: f32) -> eo_agents::library::Library {
+pub(crate) fn library(height: f32) -> eo_agents::library::Library {
     let mut lib = eo_agents::library::Library::default();
     let mut atlas = eo_agents::people::Atlas { res: 4, ..Default::default() };
     for k in 0..3 {
