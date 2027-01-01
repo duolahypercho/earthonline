@@ -18,7 +18,7 @@ import engine_production
 from earth_perf import discovery, store, tasks, work
 
 
-def definitions():
+def definitions(*, original=False):
     reg = inspector.REG
     board = inspector.board((inspector.ROOT / "Docs/ENGINE-INFRASTRUCTURE-BLUEPRINT.md").read_text())
     items = inspector.read(reg / "migrations.json")["items"]
@@ -34,9 +34,38 @@ def definitions():
                            goal=r.get("verify", r.get("outcome")), needs=r["needs"], state=state,
                            detail=r.get("current", ""), control=r.get("control", ""),
                            proof=" ".join(proof) if isinstance(proof, list) else proof.strip("—")))
-    result.extend(engine_production.definitions([row for row in result if row["area"] in groups.values() and row["id"][0] in groups]))
+    result.extend(engine_production.definitions([row for row in result if row["area"] in groups.values() and row["id"][0] in groups], original=original))
     inspector.unique(result, "id")
     return result
+
+
+def separate_timing(db, repo, actor):
+    """Migrate only unreviewed, unmodified production goals on explicit request."""
+    actor = tasks.text(actor, "actor", 96)
+    old = {r["id"]: r for r in definitions(original=True)}
+    revisions = {r["id"]: r for r in definitions() if r["goal"] != old[r["id"]]["goal"]}
+    changed = []
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = tasks.latest(db, repo)
+        for key, new in revisions.items():
+            row = rows.get(key)
+            if not row or row["goal"] == new["goal"]:
+                continue
+            first = tasks.history(db, repo, key)[0]
+            # The initial shared batch predates seeding. Only its original
+            # author can migrate manually created, otherwise identical goals.
+            owned = first["action"] == "add" and first["actor"] == actor
+            if (row["state"] not in ("open", "active", "blocked")
+                    or any(row[f] != old[key][f] for f in ("title", "area", "goal"))
+                    or sorted(row["needs"]) != sorted(old[key]["needs"])
+                    or not (first["action"] == "seed" or owned)):
+                raise ValueError(f"Cannot migrate a customized or reviewed task {key}")
+            row["goal"] = new["goal"]
+            tasks.write(db, repo, row, actor, "schedule",
+                        "Phase 1 checks functional integration. Phase 4 retains the full performance requirements.")
+            changed.append(key)
+    return changed
 
 
 def context(root=inspector.ROOT):
@@ -122,7 +151,8 @@ def parser():
         "EO_PERF_HOME", Path.home() / ".cache/earth-online/performance")))
     p.add_argument("--worktree", type=Path, default=inspector.ROOT, help="Registered worker checkout")
     cmds = p.add_subparsers(dest="op", required=True)
-    cmds.add_parser("init", help="Import missing blueprint and renderer tasks")
+    init = cmds.add_parser("init", help="Import missing blueprint and renderer tasks")
+    init.add_argument("--separate-timing", metavar="ACTOR", help="Move existing production timing requirements to Phase 4")
     ls = cmds.add_parser("list")
     for arg in ("state", "actor", "area"):
         ls.add_argument("--" + arg, default="")
@@ -170,6 +200,8 @@ def main():
         repo = ctx["repo"]
         if args.op == "init":
             result = dict(imported=tasks.seed(db, ctx, definitions()))
+            if args.separate_timing:
+                result["rescheduled"] = separate_timing(db, repo, args.separate_timing)
         elif args.op == "list":
             result = listing(db, repo, args.state, args.actor, args.area)
             if not args.json:
