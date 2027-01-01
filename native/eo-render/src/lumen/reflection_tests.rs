@@ -264,7 +264,7 @@ const lr_rays = 3u;
 const rr_gb_c = 4u;
 const rr_gb_n = 5u;
 const rr_out_a = 6u;
-fn lk_regional_view() -> bool { return (lane >= 4u && lane <= 9u && lane != 7u) || lane >= 18u; }
+fn lk_regional_view() -> bool { return (lane >= 4u && lane <= 9u && lane != 7u) || lane == 18u || lane == 19u; }
 fn shoreline() -> bool { return lk_regional_view() && lane != 6u; }
 fn bank_normal() -> vec3f { return normalize(vec3f(-.04,1.,0.)); }
 fn rt_rand2(p: vec2u, f: u32, salt: u32) -> vec2f { return vec2f(.5); }
@@ -292,7 +292,13 @@ fn fixture_load(slot: u32, p: vec2i, level: i32) -> vec4f {
         let rough = select(select(.3,.05,lane == 10u), -.3, lane == 13u);
         return vec4f(0.,0.,0.,rough);
     }
-    if (slot == rr_gb_n) { return vec4f(encoded_n, .67); }
+    if (slot == rr_gb_n) {
+        // Same depth, tangent, roughness and horizon. Only the even-pixel
+        // receiver class differs, in each direction across a silhouette.
+        let primary = all(p == vec2i(64));
+        let person = (lane == 20u && primary) || (lane == 21u && !primary) || lane == 22u;
+        return vec4f(encoded_n, select(2./3., 1./3., person));
+    }
     if (center) { return vec4f(reflect(normalize(origin), normal), select(1.,0.,lane == 11u)); }
     if (lane == 3u) { return vec4f(0.,0.,1.,1.); }
     // The fallback itself points up, but the contact coincides with the center.
@@ -360,7 +366,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 
 #[test]
 fn lumen_reflections_gpu_hemisphere_rejects_color_and_nearest_together() {
-    let Some(rows) = crate::metal_energy_tests::read_grid(hemisphere_grid(), 20, 1) else { return };
+    let Some(rows) = crate::metal_energy_tests::read_grid(hemisphere_grid(), 23, 1) else { return };
     for (i, row) in rows.iter().enumerate() {
         assert!(row.iter().all(|x| x.is_finite()), "{i}: {row:?}");
         let (before, after) = row.split_at(4);
@@ -370,9 +376,15 @@ fn lumen_reflections_gpu_hemisphere_rejects_color_and_nearest_together() {
                 assert_eq!(before, &[1.,0.,0.,8.]);
                 assert_eq!(after, before);
             }
+            20 | 21 => {
+                assert!((before[0] - 1.).abs() < 1e-5, "{i}: lost center {row:?}");
+                assert_eq!(&before[1..], &[0.,0.,8.], "{i}: mixed receiver classes {row:?}");
+                assert_eq!(after, before, "{i}: class rejection depends on the horizon switch");
+            }
             // Above oriented solid or true local water horizon, including
-            // the inverted solid, tilted wave and negative-X curvature.
-            0 | 2 | 5 | 9 | 16 | 19 => {
+            // the inverted solid, tilted wave, negative-X curvature and
+            // matching opaque people on both ends of the gather.
+            0 | 2 | 5 | 9 | 16 | 19 | 22 => {
                 assert!(before[1] > 0. && before[3] == 2., "{i}: {row:?}");
                 assert_eq!(after, before, "{i}: valid neighbor changed");
             }

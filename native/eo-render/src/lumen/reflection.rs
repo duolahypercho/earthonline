@@ -47,21 +47,25 @@ pub(super) fn hemisphere_active() -> bool {
         && (!crate::lab::enabled() || crate::lab::toggle_bool("lr_hemisphere", true))
 }
 
-// Keep the licensed resolve unchanged on disk. Insert the Earth receiver
-// test after parallax correction and before either color or distance changes.
+// Keep the licensed resolve unchanged on disk. Apply the shared receiver
+// class before gathering, then the optional horizon after parallax correction.
 fn resolve_shader(hemisphere: bool) -> String {
     let mut body = String::new();
     body.push_str(crate::wgsl!("reflection.wgsl"));
-    if !hemisphere { return body; }
     let mut before = |anchor: &str, guard: &str| {
         assert_eq!(body.matches(anchor).count(), 1, "missing or ambiguous resolve anchor {anchor}");
         body.insert_str(body.find(anchor).unwrap(), guard);
     };
+    // The direction samples are half resolution. A crossing person's rays
+    // must stay on that class even when both materials share a tangent plane.
+    before("    let seed = vec2u(", "    let raw = textureLoad(rr_gb_n, px, 0);\n");
+    before("        let s = textureLoad(rr_in_a, neighbor", r#"        if (textureLoad(rr_gb_n, neighbor * 2, 0).a != raw.a) { continue; }
+"#);
+    if !hemisphere { return body; }
     before("    let seed = vec2u(", r#"    // The sea uses its geometric horizon independently of wave slope.
     var horizon = g.xyz;
     if (lk_regional_view()) {
         // (a pane's length holds bits of its direction, look_common.wgsl `lk_pane_pack`)
-        let raw = textureLoad(rr_gb_n, px, 0);
         if (raw.a < 0.85 && rr_is_sea(raw.xyz * 2. - 1.)) {
             horizon = rr_sea_up((origin + rr.cam.xyz).xz);
         }
