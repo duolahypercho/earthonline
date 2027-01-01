@@ -142,6 +142,7 @@ pub(crate) fn street_material_enabled(args: &Args) -> bool {
 
 pub struct Bases {
     pub models: ArenaBase,
+    camera_model_pages: bool,
     pub kit: KitArena,
     pub street: eo_render::street::StreetArena,
     /// Some when the Blender models share an arena of these
@@ -2095,7 +2096,8 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
         world.supermarket.as_ref().map_or(0u32, |sm| supermarket_shop_lights(sm).len() as u32)
     });
     let shop_lights = ShopLightRegistration::new(features.source_lighting, initial_interior_lights);
-    Ok((r, Bases { models, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights, coverage, items: item_base, house_volumes }))
+    let camera_model_pages = r.cluster_draw.as_ref().is_some_and(|d| d.model_pages_enabled());
+    Ok((r, Bases { models, camera_model_pages, kit, street, model_arena, kit_near, far_layer, structures, structures_placement, stucco_house_light_base, shop_lights, coverage, items: item_base, house_volumes }))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2419,7 +2421,7 @@ impl ModelRuntime {
 
     fn authored_streamer(world: &World, args: &Args, bases: &Bases, camera: Vec3) -> Option<Streamer> {
         (!world.authored.buildings.is_empty()).then(|| {
-            Streamer::start_with(
+            Streamer::start_with_camera(
                 world.authored.clone(),
                 world.paths.repo_root.clone(),
                 cache_dir(args),
@@ -2428,6 +2430,7 @@ impl ModelRuntime {
                 args.stream_radius,
                 args.stream_threads,
                 args.perf.view_detail.enabled,
+                bases.camera_model_pages,
             )
         })
     }
@@ -2815,7 +2818,9 @@ impl ModelRuntime {
                         let base_v = self.bases.models.vertex + av;
                         let base_i = self.bases.models.index + ai;
                         let base_o = self.bases.models.object + b.slot.object_offset;
-                        if let Some(draw) = &renderer.cluster_draw { draw.queue_model(base_o, &up.objects, &up.vertices, &up.indices, base_i); }
+                        if let Some(draw) = &renderer.cluster_draw {
+                            draw.queue_model_upload(base_o, &mut up, base_i);
+                        }
                         let vs = std::mem::size_of::<Vertex>() as u64;
                         let os = std::mem::size_of::<GpuObject>() as u64;
                         let job = Job::new(

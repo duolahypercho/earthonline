@@ -899,6 +899,8 @@ pub struct ArenaBase {
 
 /// A model ready to be written into its reserved slot.
 pub struct ModelUpload {
+    // Owned by this upload until the final arena addresses are assigned.
+    pub(crate) camera_pages: Option<crate::cluster_draw::kit::ModelPages>,
     pub building: usize,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -1046,6 +1048,7 @@ pub fn model_upload(
     }
     debug_assert!(objects.iter().all(|o| o.lod_group != NO_GROUP));
     Ok(ModelUpload {
+        camera_pages: None,
         building,
         vertices,
         indices: model.indices.clone(),
@@ -1105,6 +1108,24 @@ impl Streamer {
         threads: usize,
         gated: bool,
     ) -> Self {
+        Self::start_with_camera(set, repo_root, cache_dir, base, camera, radius_m, threads, gated, false)
+    }
+
+    /// Only the active shared camera asks workers for a reduced parent.
+    /// Other loaders retain the original exact model upload.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_camera(
+        set: Arc<AuthoredSet>,
+        repo_root: PathBuf,
+        cache_dir: Option<PathBuf>,
+        base: ArenaBase,
+        camera: Vec3,
+        radius_m: f32,
+        threads: usize,
+        gated: bool,
+        camera_pages: bool,
+    ) -> Self {
+        let page_budget = camera_pages.then(|| Arc::new(AtomicUsize::new(0)));
         let (tx, rx): (Sender<_>, Receiver<_>) = std::sync::mpsc::channel();
         let pending = Arc::new(Mutex::new(if gated { vec![] } else { (0..set.buildings.len()).collect::<Vec<_>>() }));
         let cam = Arc::new(Mutex::new(camera));
@@ -1115,6 +1136,7 @@ impl Streamer {
         let mut handles = vec![];
         for _ in 0..threads.max(1) {
             let view = view.clone();
+            let page_budget = page_budget.clone();
             let (set, repo, cache, tx, pending, cam, in_flight, stop, materials) = (
                 set.clone(),
                 repo_root.clone(),
@@ -1165,6 +1187,11 @@ impl Streamer {
                         .and_then(|(model, src)| {
                             let mut up = model_upload(&set, i, &model, base, &materials)?;
                             up.source = src;
+                            if let Some(budget) = &page_budget {
+                                up.camera_pages = crate::cluster_draw::kit::ModelPages::cook(
+                                    &up, base.index + building.slot.index_offset, &set.materials, budget,
+                                );
+                            }
                             Ok(up)
                         })
                         .map(|mut up| {

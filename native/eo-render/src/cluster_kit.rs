@@ -15,7 +15,7 @@ use std::sync::Arc;
 #[path = "cluster_kit/replay.rs"]
 mod replay;
 use replay::Catalog;
-pub(crate) use replay::Upload;
+pub(crate) use replay::{ModelPages, Upload};
 
 pub(crate) const BANKS: usize = 16;
 pub(super) const CLUSTERS: usize = 128;
@@ -696,11 +696,15 @@ impl ClusterDraw {
                 "bank": bank, "source": format!("{:?}", parent.kind), "tile": tile, "object": id, "first_serial": r.born[bank],
                 "clusters": mesh.clusters.len(), "pages": mesh.pages.len(), "cache": mesh.cache_id,
                 "kit_cook": r.catalog.kit_cook(id, *tile, parent),
+                "model_cook": r.catalog.cook_status(id, *tile, parent, ObjectKind::Model),
+                "resident_pages": stream.residency.slots()[self.static_pages + bank * self.bank_pages..]
+                    .iter().take(mesh.pages.len()).filter(|&&s| s != MISSING).count(),
             }))
         }).collect();
         json!({
             "camera": r.catalog.enabled(), "resident_sources": r.catalog.len(),
             "camera_feedback_bytes": self.camera_bytes(),
+            "model_pages_enabled": self.model_pages_enabled(),
             "kit_returns": r.catalog.return_stats(),
             "camera_fallback": self.camera_fallback,
             "static_objects": self.static_objects, "static_clusters": self.static_clusters,
