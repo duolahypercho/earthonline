@@ -10,6 +10,9 @@ mod hot;
 mod materials;
 mod paint;
 mod panel;
+mod diagnostics;
+mod properties;
+mod work;
 mod record;
 mod region_clusters;
 mod settings;
@@ -198,6 +201,9 @@ pub(super) struct Session {
     pending: Vec<Pending>,
     actors: BTreeMap<String, Instant>,
     drawer: panel::Drawer,
+    diagnostics: diagnostics::Diagnostics,
+    properties: properties::Properties,
+    work: work::Work,
     imports: import::Imports,
     frame: u64,
     stats: Value,
@@ -412,6 +418,9 @@ impl Session {
             launch_ns,
             pending: vec![],
             actors: BTreeMap::new(),
+            diagnostics: Default::default(),
+            properties: Default::default(),
+            work: Default::default(),
             drawer: panel::Drawer {
                 distance: 9,
                 ..Default::default()
@@ -879,6 +888,9 @@ impl Session {
                     .navigate(key, &mut renderer.look, position)
                     .err()
                     .map(|e| e.to_string());
+                if let Some(reason) = &self.drawer.message {
+                    self.diagnostics.rejection("player", self.frame, reason);
+                }
             }
             if !frozen {
                 self.pointer_actions(&mut renderer.look, position);
@@ -902,6 +914,9 @@ impl Session {
                 });
                 match self.execute(&request.command, renderer, frozen, position, cam, view) {
                     Err(e) => {
+                        if let Command::Edit { actor, .. } = &request.command {
+                            self.diagnostics.rejection(actor, self.frame, &e.to_string());
+                        }
                         let _ = request.reply.send(Err(e));
                     }
                     Ok(mut data) => {
@@ -1140,6 +1155,17 @@ impl Session {
         if !self.pending.is_empty() || self.drawer.page(&self.scene).is_some() {
             self.stats = perf.live_sample();
         }
+        self.scene.presented(frame);
+        if let Some(i) = self.drawer.page(&self.scene) {
+            let page = PAGES[i].0;
+            self.diagnostics.presented(&self.stats, renderer, page == "Technology");
+            if matches!(page, "Tasks" | "Activity") {
+                self.work.update(&self.dir);
+            }
+            if page == "Properties" {
+                self.properties.refresh(&self.scene);
+            }
+        }
         let camera = || json!({
             "eye_m": cam.eye.to_array(), "forward": cam.forward().to_array(), "fov_y_deg": cam.fov_y_deg
         });
@@ -1309,8 +1335,9 @@ impl Session {
         }
         // Keep streaming and presenting while the private proof waits for
         // both feeds. Use one startup deadline and keep the RPC timeout.
-        if self.started.is_none() && self.test_seconds.is_some() && offscreen && !self.enabled
+        if self.started.is_none() && self.test_seconds.is_some() && offscreen
             && let Some(start) = self.test_agents_from
+            && (!self.enabled || std::env::var("EO_EDITOR_CHECK").as_deref() == Ok("1"))
         {
             let elapsed = start.elapsed().as_secs();
             let ready = Self::test_ready(agents.ready(), agents.startup_failed(), elapsed).and_then(|agents_ready| {

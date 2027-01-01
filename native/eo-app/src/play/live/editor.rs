@@ -609,9 +609,12 @@ pub(super) struct Scene {
     pub light_limit: usize,
     pub lights_dirty: bool,
     pub version: u64,
+    pub(super) settings_revision: u64,
     pub launch: String,
     pub catalog: Catalog,
     pub events: VecDeque<Value>,
+    /// Visible user changes outlive automatic clock events in the RPC journal.
+    pub(super) recent: VecDeque<Value>,
     versions: BTreeMap<String, u64>,
     history: VecDeque<Change>,
     floor: u64,
@@ -665,10 +668,63 @@ impl Scene {
         }
     }
 
+    /// Associate accepted edits with the first presented frame that used their
+    /// scene state. A second writer may replace some fields before this point.
+    pub(super) fn presented(&mut self, frame: u64) {
+        let mut count = 0;
+        for event in self.events.iter_mut().rev() {
+            if event.get("presented_frame").is_some() { break; }
+            let id = event["id"].as_u64();
+            let replaced: Vec<String> = event["fields"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str)
+                .filter(|k| self.versions.get(*k).copied() != id)
+                .map(str::to_owned).collect();
+            if replaced.len() < event["fields"].as_array().map_or(0, Vec::len) {
+                event["presented_frame"] = json!(frame);
+            } else {
+                event["presented_frame"] = Value::Null;
+            }
+            if !replaced.is_empty() { event["superseded"] = json!(replaced); }
+            count += 1;
+        }
+        for event in self.events.iter().rev().take(count).rev() {
+            if event["fields"].as_array().is_some_and(|fields| fields.len() == 1 &&
+                (fields[0] == "panel" || (event["kind"] == "external" && fields[0] == "hour"))) {
+                continue;
+            }
+            self.recent.push_front(event.clone());
+            self.recent.truncate(64);
+        }
+    }
+
     fn record(&mut self, actor: &str, patch: &Patch, kind: &str) {
+        let mut changes = Vec::new();
+        for (key, next) in patch.iter().take(4) {
+            let previous = self.values.get(key).unwrap_or(&Value::Null);
+            let compact = |v: &Value| match v {
+                Value::Object(_) | Value::Array(_) => "record".into(),
+                Value::Null => "inherit".into(),
+                _ => v.to_string().chars().take(48).collect::<String>(),
+            };
+            if let Some(fields) = next.as_object() {
+                for (name, value) in fields.iter().filter(|(k, v)| previous.get(*k) != Some(*v)).take(3) {
+                    changes.push(format!("{key} / {name}  {} → {}", compact(&previous[name]), compact(value)));
+                }
+                if let Some(before) = previous.as_object() {
+                    for name in before.keys().filter(|k| !fields.contains_key(*k)).take(3) {
+                        changes.push(format!("{key} / {name}  → inherit"));
+                    }
+                }
+            } else {
+                changes.push(format!("{key}  {} → {}", compact(previous), compact(next)));
+            }
+        }
         self.version += 1;
         for (k, v) in patch {
             self.versions.insert(k.clone(), self.version);
+            if k.starts_with(settings::KEY) || k.starts_with(materials::KEY) {
+                self.settings_revision = self.version;
+            }
             if k.starts_with("light.") {
                 self.lights_dirty = true;
                 if v.is_null() {
@@ -697,7 +753,7 @@ impl Scene {
             }
             self.values.insert(k.clone(), v.clone());
         }
-        self.events.push_back(json!({"id":self.version,"actor":actor,"kind":kind,"fields":patch.keys().collect::<Vec<_>>() }));
+        self.events.push_back(json!({"id":self.version,"actor":actor,"kind":kind,"changes":changes,"fields":patch.keys().collect::<Vec<_>>() }));
         if self.events.len() > HISTORY {
             self.floor = self.events.pop_front().unwrap()["id"].as_u64().unwrap();
             self.versions.retain(|_, v| *v > self.floor);

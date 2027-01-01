@@ -184,13 +184,22 @@ fn read(s: &Store, name: &str, text: &str) -> Result<Value> {
     Ok(v)
 }
 
+pub(super) fn descriptors() -> Result<Vec<Value>> {
+    let s = store()?;
+    Ok(list(&s))
+}
+
+fn list(s: &Store) -> Vec<Value> {
+    s.settings().map(|(n, r, p)| describe(s, &n, &r.id, p)).collect()
+}
+
 /// What `earth_features` says: every setting, how to set and read one, and what waits for a restart.
 pub(super) fn features() -> Value {
     let s = match store() {
         Ok(s) => s,
         Err(e) => return json!({"unavailable": format!("{e:#}")}),
     };
-    let list: Vec<Value> = s.settings().map(|(n, r, p)| describe(&s, &n, &r.id, p)).collect();
+    let list = list(&s);
     json!({
         "list": list,
         "at.<scope>": "object of settings, e.g. at.building/<id> {\"wall/weather.wear\":0.9}. A null setting, or null for the scope, clears it: the next wider scope's value shows.",

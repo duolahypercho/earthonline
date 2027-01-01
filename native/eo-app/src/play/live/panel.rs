@@ -111,12 +111,18 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("Sessions", &[]),
     ("History", &["Undo", "Redo"]),
     ("Logs", &[]),
+    ("Technology", &[]),
+    ("Properties", &["Scope", "Record", "Property", "Channel", "Value", "Inherit"]),
+    ("Tasks", &[]),
+    ("Activity", &[]),
+    ("Errors", &[]),
 ];
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum PointerAction {
     Row { index: usize, side: i8 },
     Nav(i8),
+    Tab(usize),
     Wheel(i8),
 }
 
@@ -238,6 +244,7 @@ fn is_button(target: &str) -> bool {
             | "Make drivable"
             | "Undo"
             | "Redo"
+            | "Inherit"
             | "Reset lens"
             | "Play clip"
             | "Turn all on"
@@ -293,7 +300,10 @@ impl Session {
                 self.drawer.pointer.push_back(PointerAction::Nav(d));
                 true
             }
-            Some(eo_ui::photo::PanelHit::Tab(_)) => true,
+            Some(eo_ui::photo::PanelHit::Tab(i)) => {
+                self.drawer.pointer.push_back(PointerAction::Tab(i));
+                true
+            }
             Some(eo_ui::photo::PanelHit::Blank) => true,
         }
     }
@@ -322,7 +332,14 @@ impl Session {
 
     pub(super) fn pointer_actions(&mut self, look: &mut LookGpu, position: [f32; 3]) {
         while let Some(action) = self.drawer.pointer.pop_front() {
+            self.drawer.message = None;
             let res = match action {
+                PointerAction::Tab(i) => {
+                    if i >= PAGES.len() || self.drawer.page(&self.scene) == Some(i) { continue; }
+                    let patch = Patch::from([("panel".into(), json!(PAGES[i].0))]);
+                    self.scene.apply("player.ui", &self.scene.revision(), &patch)
+                        .map(|_| self.drawer.row = 0)
+                }
                 PointerAction::Nav(d) => self.navigate(
                     if d < 0 { KeyCode::PageUp } else { KeyCode::PageDown },
                     look,
@@ -340,8 +357,9 @@ impl Session {
                     res
                 }
                 PointerAction::Row { index, side } => {
-                    let page = self.drawer.page(&self.scene).unwrap_or(0);
+                    let Some(page) = self.drawer.page(&self.scene) else { continue };
                     if index >= self.page_len(page) {
+                        if index < self.rows(page).len() { self.drawer.row = index; }
                         continue;
                     }
                     self.drawer.row = index;
@@ -357,6 +375,7 @@ impl Session {
                 }
             };
             if let Err(e) = res {
+                self.diagnostics.rejection("player", self.frame, &e.to_string());
                 self.drawer.message = Some(e.to_string());
             }
         }
@@ -417,6 +436,7 @@ impl Session {
                 self.drawer.row = cycle(self.drawer.row, count, diff);
                 return Ok(());
             }
+            _ if !self.enabled => bail!("Read-only session. Editing is unavailable."),
             _ if key == Backspace || target == "Undo" || target == "Redo" => {
                 let patch = self.scene.revert(
                     "player",
@@ -426,6 +446,10 @@ impl Session {
                 )?;
                 editor::send(look, &patch);
                 return Ok(());
+            }
+            _ if PAGES[idx].0 == "Properties" => {
+                let Some(edit) = self.properties.edit(s, target, diff)? else { return Ok(()) };
+                edit
             }
             _ => match target {
                 part if part.starts_with(PART) => {
@@ -644,7 +668,8 @@ impl Session {
             self.drawer.row = 0;
         }
         let patch = Patch::from([(field.clone(), v)]);
-        self.scene.apply("player", &rev, &patch)?;
+        let actor = if field == "panel" { "player.ui" } else { "player" };
+        let patch = self.scene.apply(actor, &rev, &patch)?;
         if target == "Place light"
             && let Some(i) = self.scene.lights.keys().position(|k| *k == field)
         {
@@ -668,7 +693,14 @@ impl Session {
                 .map(|f| format!("{f:.2}"))
                 .unwrap_or_else(|| "—".into())
         };
-        let mut rows = Vec::new();
+        let mut rows = match PAGES[idx].0 {
+            "Technology" => self.diagnostics.features(),
+            "Tasks" => self.work.rows(false),
+            "Activity" => self.work.rows(true),
+            "Errors" => self.diagnostics.errors(),
+            "Properties" => return self.properties.rows(),
+            _ => Vec::new(),
+        };
         for r in 0..self.page_len(idx) {
             let field = self.field_at(idx, r).unwrap_or_default();
             let f = field.as_str();
@@ -766,6 +798,7 @@ impl Session {
             rows.push(PhotoRow::new(&f.replace('_', " "), value, None));
         }
         match PAGES[idx].0 {
+            "Performance" => rows.extend(self.diagnostics.timing()),
             "GPU passes" => {
                 if let Some(map) = stat["gpu"]["passes_ms"].as_object() {
                     for (name, val) in map {
@@ -774,17 +807,21 @@ impl Session {
                 }
             }
             "History" => {
-                for e in s.events.iter().rev().take(30) {
+                for e in &s.recent {
+                    let mut state = match e.get("presented_frame") {
+                        Some(Value::Null) => "Superseded".into(),
+                        Some(n) => format!("Frame {n}"),
+                        None => "Pending".into(),
+                    };
+                    if e["presented_frame"].is_number() && e["superseded"].is_array() {
+                        state.push_str(" · partial");
+                    }
+                    let changes = e["changes"].as_array().into_iter().flatten()
+                        .filter_map(Value::as_str).collect::<Vec<_>>().join(" · ");
                     rows.push(PhotoRow::new(
-                        &format!("#{} {}", e["id"], e["kind"].as_str().unwrap_or("")),
-                        e["fields"][0]
-                            .as_str()
-                            .unwrap_or("")
-                            .chars()
-                            .take(17)
-                            .collect(),
-                        None,
-                    ));
+                        &format!("r{}  {}  {}", e["id"], e["actor"].as_str().unwrap_or(""), e["kind"].as_str().unwrap_or("")),
+                        state, None,
+                    ).note(&changes));
                 }
             }
             "Sessions" => {
@@ -800,7 +837,7 @@ impl Session {
                 for e in eo_render::devlog::recent(30).1.iter().rev() {
                     rows.push(
                         PhotoRow::new(e.level.as_str(), e.tag.to_string(), None)
-                            .note(&e.message.chars().take(42).collect::<String>()),
+                            .note(&e.message.chars().take(240).collect::<String>()),
                     );
                 }
             }
@@ -816,28 +853,11 @@ impl Session {
         let idx = self.drawer.page(&self.scene)?;
         let rows = self.rows(idx);
         let d = &self.drawer;
-        Some(PhotoPanel {
-            title: Some(format!("Earth  /  {}", PAGES[idx].0)),
-            summary: format!(
-                "{} / {}     {} objects     r{}",
-                idx + 1,
-                PAGES.len(),
-                self.scene.objects.len(),
-                self.scene.version
-            ),
-            visible: true,
-            alpha: 1.,
-            dock_left: true,
-            nav: true,
-            selected: d.row.min(rows.len() - 1),
-            rows,
-            hints: vec![
-                ("Tab / Wheel".into(), "Panel".into()),
-                ("← →".into(), "Edit".into()),
-                ("F2".into(), "Play".into()),
-            ],
-            toast: d.message.clone(),
-            ..Default::default()
-        })
+        PhotoPanel::editor(
+            PAGES.iter().map(|(title, _)| *title),
+            idx, rows, d.row,
+            self.diagnostics.summary(&self.stats, self.scene.version),
+            d.message.clone(),
+        )
     }
 }

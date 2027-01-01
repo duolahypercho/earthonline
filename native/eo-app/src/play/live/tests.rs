@@ -781,6 +781,29 @@ fn simultaneous_sessions_may_place_independent_assets() {
 }
 
 #[test]
+fn engine_dock_history_distinguishes_replaced_and_presented_edits() {
+    let mut s = scene();
+    s.apply("first", &s.revision(), &set("hour", json!(11))).unwrap();
+    s.apply("second", &s.revision(), &set("hour", json!(12))).unwrap();
+    assert!(s.events[0].get("presented_frame").is_none());
+    s.presented(31);
+    s.presented(33);
+    assert!(s.events[0]["presented_frame"].is_null());
+    assert_eq!(s.events[0]["superseded"], json!(["hour"]));
+    assert_eq!(s.events[1]["actor"], "second");
+    assert_eq!(s.events[1]["presented_frame"], 31);
+    assert!(s.events[1]["changes"][0].as_str().unwrap().contains("11 → 12"));
+    assert!(s.apply("third", "bad", &set("hour", json!(13))).is_err());
+    assert_eq!(s.events.len(), 2);
+    for i in 0..144 {
+        s.sync_fields(set("hour", json!(i % 24)));
+        s.presented(35 + i);
+    }
+    assert_eq!(s.recent.len(), 2);
+    assert_eq!(s.recent[0]["actor"], "second");
+}
+
+#[test]
 fn stale_edit_and_undo_never_overwrite_a_newer_value() {
     let mut s = scene();
     let rev = s.revision();
