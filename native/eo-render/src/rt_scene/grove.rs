@@ -350,6 +350,10 @@ struct Item {
 }
 
 impl Item {
+    fn custom(&self) -> u32 {
+        RT_DYN_BIT | (self.job[6] / DYN_INST_WORDS as u32)
+    }
+
     /// The raster pair's generation covers what its index range holds.
     fn mesh(&self) -> super::refit::Mesh {
         let p = self.owner.pair;
@@ -617,9 +621,38 @@ impl Plan<'_> {
         st.encoded = Some((self.serial, self.build_triangles(), publish));
     }
 
+    /// Only the scene BLASes published by place() can own a moving card.
+    /// The original pair supplies projection bounds, never hit geometry.
+    /// Outlying wind poses use ordinary hit lighting outside this envelope.
+    pub(super) fn card_instances<'a>(
+        &'a self,
+        first: usize,
+        entries: &'a std::collections::HashMap<RtKey, super::Entry>,
+    ) -> impl Iterator<Item = crate::rt_gi::lumen::scene::Instance> + 'a {
+        use crate::rt_gi::lumen::scene::{Instance, Owner as CardOwner};
+        self.items.iter().enumerate().filter_map(move |(i, item)| {
+            let Owner { rows, pair, .. } = item.owner;
+            let [a, b] = rows;
+            let source = |row| entries.get(&RtKey::Grove(row)).filter(|e| {
+                e.ready() && e.min.is_finite() && e.max.is_finite() && e.min.cmple(e.max).all()
+            });
+            if pair.wood_vertices >= pair.vertices || a == b {
+                return None;
+            }
+            let (a, b) = (source(a)?, source(b)?);
+            Some(Instance {
+                slot: (first + i) as u32,
+                custom: item.custom(),
+                min: a.min.min(b.min),
+                max: a.max.max(b.max),
+                owner: CardOwner::Blades { rows, generation: pair.generation },
+            })
+        })
+    }
+
     pub(super) fn place(&self, tlas: &mut wgpu::Tlas, first: usize) {
         for (i, item) in self.items.iter().enumerate() {
-            let custom = RT_DYN_BIT | (item.job[6] / DYN_INST_WORDS as u32);
+            let custom = item.custom();
             debug_assert_eq!(custom & RT_LEAF_BIT, 0);
             tlas[first + i] = Some(wgpu::TlasInstance::new(
                 &item.blas, super::local::moved(item.origin), custom, crate::reflected_city::detailed(RT_MASK_SCENE as u8),

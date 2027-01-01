@@ -4665,7 +4665,8 @@ impl RtScene {
                 has_cards[i] = true;
             }
         }
-        let near_inst = inst.len() + placed.len() + skin_n + fig.groups + grove_n + twins.len();
+        let grove_first = inst.len() + placed.len() + skin_n + fig.groups;
+        let near_inst = grove_first + grove_n + twins.len();
         st.stats.far_tiles.eligible = far_inst.len();
         far_inst.truncate((MAX_INSTANCES as usize).saturating_sub(near_inst));
         st.stats.far_tiles.over_capacity = st.stats.far_tiles.eligible - far_inst.len();
@@ -4833,7 +4834,7 @@ impl RtScene {
                 }
                 self.queue.write_buffer(&self.dyn_buf, 0, bytemuck::cast_slice(&gpu_insts));
             }
-            groves.place(&mut tlas, inst.len() + placed.len() + skin_n + fig.groups);
+            groves.place(&mut tlas, grove_first);
             if let Some(leaf) = &st.leaf {
                 for (ti, &(id, source, _)) in twins.iter().enumerate() {
                     let custom = RT_DYN_BIT | RT_LEAF_BIT | leaf.models[&id].geo_base;
@@ -5000,8 +5001,9 @@ impl RtScene {
                 // Rigid, skinned, posed and grove instances all carry RT_DYN_BIT.
                 // Leaf twins and far boxes are outside the capture's scene mask.
                 let moving = placed.len() + skin_n + fig.groups + grove_n;
+                let blades = groves.card_instances(grove_first, &st.entries);
                 cache.sync(&self.queue, eye, total_inst, skin_n + fig.groups + grove_n, twins.len(),
-                    inst.len(), moving, static_meshes, rigid.chain(skinned));
+                    inst.len(), moving, static_meshes, rigid.chain(skinned).chain(blades));
             }
             st.far_city.shown = far_inst;
             st.instances = inst;

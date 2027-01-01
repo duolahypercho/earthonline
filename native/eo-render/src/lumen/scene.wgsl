@@ -33,6 +33,7 @@ struct LcAtlas {
 };
 @group(0) @binding(21) var<storage,read_write> lc: LcAtlas;
 const LC_WIDTH = 16u;
+const LC_GROVE_BLADES = 0xffffffffu;
 // LumenHardwareRayTracingCommon.cpp 164–168, centimetres to metres.
 const LC_BIAS = .10;
 fn lc_observe(i: u32) {
@@ -61,8 +62,29 @@ fn lc_finish(hit: RtHit) -> vec2f {
     return hit.card_finish;
 // sf:end
 }
+// Read exactly the first vertex tag that rt_hit used for this primitive.
+fn lc_prop_blade(h: RtHit, geometry_base: u32) -> bool {
+    let gb = RT_DYN_GEO_BASE_W + (geometry_base + h.card.z) * RT_DYN_GEO_WORDS;
+    let at = RT_DYN_IDX_BASE_W + rt_dyn[gb+1u] + h.card.w*3u;
+    let v = rt_dyn[gb] + rt_dyn[at];
+    return (rt_dyn[RT_DYN_VERT_BASE_W + v*5u + 4u] >> 24u) == RT_DYN_VTAG_BLADE;
+}
 fn lc_selectable(hit: RtHit) -> bool {
     if (!hit.hit || hit.card.x == 0u || hit.card.x > 8192u) { return false; }
+    // The dedicated moving directory entry is the paired scene BLAS.
+    // Neither closed canopies nor shadow-only twins can qualify as blades.
+    if ((hit.card.y & RT_DYN_BIT) != 0u) {
+        if ((hit.card.y & RT_LEAF_BIT) != 0u) { return false; }
+        let slot = lc.mesh_for_instance[hit.card.x - 1u];
+        if (slot != 0u && slot <= lc.settings.x) {
+            let owner = lc.meshes[slot - 1u].owner;
+            if (owner.z == LC_GROVE_BLADES) {
+                let ib = (hit.card.y & 0x7fffffu) * RT_DYN_INST_WORDS;
+                if (any(owner.xy != hit.card.xy) || rt_dyn[ib+5u] != RT_DYN_KIND_PROP ||
+                    !lc_prop_blade(hit, rt_dyn[ib+4u])) { return false; }
+            }
+        }
+    }
     if ((hit.flags & RT_HF_PERSON) != 0u) {
         let slot = lc.mesh_for_instance[hit.card.x - 1u];
         if (slot == 0u || slot > lc.settings.x) { return false; }
@@ -77,6 +99,7 @@ fn lc_selectable(hit: RtHit) -> bool {
 fn lc_receiver(h: RtHit) -> u32 {
     if (!h.hit || h.card.x == 0u) { return 5u; }
     if ((h.card.y & RT_DYN_BIT) == 0u) { return 0u; }
+    if ((h.card.y & RT_LEAF_BIT) != 0u) { return 5u; }
     if ((h.flags & RT_HF_FOLIAGE) != 0u) { return 3u; }
     let ib = (h.card.y & 0x7fffffu) * RT_DYN_INST_WORDS;
     let base = rt_dyn[ib + 4u];
@@ -84,11 +107,7 @@ fn lc_receiver(h: RtHit) -> u32 {
     if (kind == RT_DYN_KIND_PERSON) { return select(4u,2u,base >= LC_SKIN_FIRST); }
     let gb = RT_DYN_GEO_BASE_W + (base + h.card.z) * RT_DYN_GEO_WORDS;
     if (rt_is_fig_blade(kind, rt_dyn[gb+2u])) { return 3u; }
-    if (kind == RT_DYN_KIND_PROP) {
-        let at = RT_DYN_IDX_BASE_W + rt_dyn[gb+1u] + h.card.w*3u;
-        let v = rt_dyn[gb] + rt_dyn[at];
-        if ((rt_dyn[RT_DYN_VERT_BASE_W + v*5u + 4u] >> 24u) == RT_DYN_VTAG_BLADE) { return 3u; }
-    }
+    if (kind == RT_DYN_KIND_PROP && lc_prop_blade(h, base)) { return 3u; }
     return 1u;
 }
 fn lc_coverage(h: RtHit, column: u32) {
@@ -174,7 +193,9 @@ fn lc_surface(h: RtHit, pos: vec3f, sky: f32, reach: f32) -> vec4f {
         // lr:accepted
         lc_observe(8u);
         lc_coverage(h, 2u);
-        if (m.owner.z != 0u && m.owner.z != RT_DYN_KIND_PERSON) { lc_observe(9u); }
+        if (m.owner.z != 0u && m.owner.z != RT_DYN_KIND_PERSON && m.owner.z != LC_GROVE_BLADES) {
+            lc_observe(9u);
+        }
         return vec4f(sum.xyz / sum.w, sum.w);
     }
     lc_observe(10u);

@@ -173,6 +173,7 @@ pub(crate) enum Owner {
     Static(crate::rt_scene::RtKey),
     Rigid { kind: u32, model: u32 },
     Skinned { model: u32, actor: u32 },
+    Blades { rows: [u32; 2], generation: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -192,6 +193,9 @@ impl Instance {
             && self.max.is_finite()
             && self.min.cmple(self.max).all()
             && (self.max - self.min).max_element() > 0.
+            && !matches!(self.owner, Owner::Blades { rows, .. }
+                if rows[0] == rows[1] || self.custom & (crate::rt_scene::RT_DYN_BIT | crate::rt_scene::RT_LEAF_BIT)
+                    != crate::rt_scene::RT_DYN_BIT)
             && !matches!(
                 self.owner,
                 Owner::Rigid {
@@ -206,6 +210,7 @@ impl Instance {
             Owner::Static(key) => json!({"rt_key":format!("{key:?}")}),
             Owner::Rigid { kind, model } => json!({"rigid_kind":kind,"model":model}),
             Owner::Skinned { model, actor } => json!({"skinned_actor":actor,"model":model}),
+            Owner::Blades { rows, generation } => json!({"grove_rows":rows,"source_generation":generation}),
         };
         json!({"slot":self.slot,"custom":self.custom,"source":source,
             "bounds_m":[self.min.to_array(),self.max.to_array()]})
@@ -236,6 +241,8 @@ struct Resident {
     skinned: u32,
     skinned_candidates: u32,
     skinned_submitted: u32,
+    blade_candidates: u32,
+    blades: u32,
     posed_people: u32,
     generation: u32,
     invalidations: u64,
@@ -268,11 +275,14 @@ impl Resident {
         self.skinned_submitted = 0;
         self.skinned = 0;
         self.posed_people = 0;
+        self.blade_candidates = 0;
+        self.blades = 0;
         for instance in objects {
             let skin = u32::from(matches!(instance.owner, Owner::Skinned { .. }));
             self.skinned_submitted += skin;
             if instance.supported() {
                 self.skinned_candidates += skin;
+                self.blade_candidates += u32::from(matches!(instance.owner, Owner::Blades { .. }));
                 self.rigid_candidates += u32::from(matches!(instance.owner, Owner::Rigid { .. }));
                 self.candidates.push(instance);
             } else if matches!(
@@ -294,16 +304,17 @@ impl Resident {
         let eligible = self.candidates.len() as u32;
         let other = self.submitted
             - eligible
-            - (self.skin - self.skinned_candidates)
+            - (self.skin - self.skinned_candidates - self.blade_candidates)
             - self.leaves
             - self.posed_people;
         json!({
-            "static":class(eligible - self.rigid_candidates - self.skinned_candidates, self.meshes - self.rigid - self.skinned),
+            "static":class(eligible - self.rigid_candidates - self.skinned_candidates - self.blade_candidates,
+                self.meshes - self.rigid - self.skinned - self.blades),
             "skinned":class(self.skinned_submitted, self.skinned),
             "rigid":class(self.rigid_candidates, self.rigid),
             "posed_people":class(self.posed_people, 0),
-            "skinned_figures_and_groves":class(self.skin - self.skinned_submitted, 0),
-            "leaf":class(self.leaves, 0),
+            "skinned_figures_and_groves":class(self.skin - self.skinned_submitted - self.blade_candidates, 0),
+            "leaf":class(self.leaves + self.blade_candidates, self.blades),
             "other_or_invalid":class(other, 0),
         })
     }
@@ -334,6 +345,8 @@ impl Resident {
         self.posed_people = 0;
         self.skin = 0;
         self.leaves = 0;
+        self.blade_candidates = 0;
+        self.blades = 0;
         self.observed = false;
         self.ready = false;
         true
@@ -346,6 +359,10 @@ impl Resident {
         self.skinned = meshes
             .iter()
             .filter(|o| matches!(o.owner, Owner::Skinned { .. }))
+            .count() as u32;
+        self.blades = meshes
+            .iter()
+            .filter(|o| matches!(o.owner, Owner::Blades { .. }))
             .count() as u32;
         self.rigid = meshes
             .iter()
@@ -402,6 +419,9 @@ fn directory(meshes: &[Instance], generation: u32) -> Vec<u32> {
             Owner::Static(_) => (0, 0),
             Owner::Rigid { kind, model } => (kind, model),
             Owner::Skinned { model, .. } => (crate::rt_scene::RT_DYN_KIND_PERSON, model),
+            // LC_GROVE_BLADES is moving and restricted to tagged blades, even
+            // when the same scene BLAS also contains the trunk.
+            Owner::Blades { rows, .. } => (u32::MAX, rows[1]),
         };
         data[at + 8..at + 12].copy_from_slice(&[m.slot + 1, m.custom, kind, model]);
     }
@@ -857,6 +877,7 @@ impl SurfaceCache {
                     Owner::Static(key) => json!([x.slot, format!("{key:?}")]),
                     Owner::Rigid { kind, model } => json!([x.slot, kind, model]),
                     Owner::Skinned { model, actor } => json!([x.slot, "skinned", model, actor]),
+                    Owner::Blades { rows, generation } => json!([x.slot, "blades", rows, generation]),
                 })
                 .collect();
             value["selected"] = json!(admitted);
@@ -932,9 +953,10 @@ impl SurfaceCache {
             "registrations":self.budget.describe(),"selected_sources":s.focus.describe()},"side_texels":RES,"bytes":self.bytes(),"observed":s.observed,
         "registration_by_class":s.registration(),
         "population":{"submitted":s.submitted,"capacity":MESHES,"over_capacity":candidates-s.meshes,
-            "unavailable":s.submitted-candidates,"leaf_instances":s.leaves,"skinned_instances":s.skinned_submitted,
-            "skinned_admitted":s.skinned,"posed_figures_and_groves":s.skin-s.skinned_submitted,
-            "invalid_bounds_or_unsupported":s.submitted-candidates-s.leaves-(s.skin-s.skinned_candidates)},
+            "unavailable":s.submitted-candidates,"leaf_instances":s.leaves+s.blade_candidates,"skinned_instances":s.skinned_submitted,
+            "shadow_leaf_twins":s.leaves,"geometric_blades":s.blade_candidates,"admitted_blades":s.blades,
+            "skinned_admitted":s.skinned,"posed_figures_and_groves":s.skin-s.skinned_submitted-s.blade_candidates,
+            "invalid_bounds_or_unsupported":s.submitted-candidates-s.leaves-(s.skin-s.skinned_candidates-s.blade_candidates)},
         "lifecycle":{"identity":"RtKey or native rigid kind/model, TLAS slot and custom data per generation",
             "reuse_across_builds":s.visibility.retained_after_sync > 0,"invalidations":s.invalidations,"awaiting_sync":s.pending,
             "visibility":{"supported":self.pipelines.visibility,"reused_after_sync":s.visibility.retained_after_sync,
@@ -948,7 +970,7 @@ impl SurfaceCache {
                 "bytes":if self.pipelines.visibility {residency::BYTES} else {0}},
             "planetary_changeset":false,"tile_seams":false,
             "rebase_transform":false,"nanite_page_events":false},
-        "scope":"Submitted opaque static, rigid and live skinned TLAS instances. Page reuse retains static intersections only. Moving overlaps retrace in full. Material and lighting update every GI frame. Skin recaptures each pose. Pose proxies, unregistered blades and canopy hits use hit lighting. Shadow-only leaf twins have no GI lookups."})
+        "scope":"Submitted opaque static, rigid and live skinned TLAS instances. Page reuse retains static intersections only. Moving overlaps retrace in full. Material and lighting update every GI frame. Live skin and registered geometric grove blades recapture each pose. Pose proxies, unregistered blades and canopy hits use hit lighting. Shadow-only leaf twins have no GI lookups."})
     }
 }
 
@@ -1179,6 +1201,42 @@ mod tests {
         let mut stale = tile(2, 0.);
         stale.slot = SLOTS;
         assert!(!stale.supported());
+    }
+
+    #[test]
+    fn lumen_surface_cache_grove_owners_exclude_shadow_twins_and_retire() {
+        use crate::rt_scene::{RT_DYN_BIT, RT_LEAF_BIT};
+        let blades = |generation| Instance {
+            custom: RT_DYN_BIT | 7,
+            owner: Owner::Blades { rows: [10, 11], generation },
+            ..tile(1, 2.)
+        };
+        let mut invalid = blades(1);
+        invalid.custom |= RT_LEAF_BIT;
+        assert!(!invalid.supported());
+        invalid.custom = 7;
+        assert!(!invalid.supported());
+        let mut r = Resident {
+            submitted: 3,
+            skin: 1, // one posed pair
+            leaves: 1, // one shadow-only twin
+            ..Default::default()
+        };
+        for generation in [1, 2] {
+            r.register_candidates([tile(0, 0.), blades(generation)].into_iter());
+            let words = r.directory(Vec3::ZERO);
+            let at = 4 + SLOTS as usize + (words[5] - 1) as usize * 12;
+            assert_eq!(&words[at + 8..at + 12], &[2, RT_DYN_BIT | 7, u32::MAX, 11]);
+            let classes = r.registration();
+            assert_eq!(classes["static"]["admitted"], 1);
+            assert_eq!(classes["leaf"], json!({"submitted":2,"admitted":1,"fallback":1}));
+            assert_eq!(classes["skinned_figures_and_groves"]["submitted"], 0);
+            assert_eq!(classes["other_or_invalid"]["submitted"], 0);
+            let blade = &r.candidates[(words[5] - 1) as usize];
+            assert_eq!(blade.identity()["source"]["source_generation"], generation);
+        }
+        assert!(r.invalidate());
+        assert_eq!(r.registration()["leaf"]["submitted"], 0);
     }
 
     #[test]

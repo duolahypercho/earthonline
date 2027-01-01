@@ -342,9 +342,21 @@ fn grove_rt_gpu_local_structures_trace_the_same_blades() {
 
 #[test]
 fn grove_rt_gpu_swaps_both_originals_and_traces_physical_blades() {
+    trace_grove(false);
+}
+
+#[test]
+fn lumen_surface_cache_gpu_grove_blades_follow_pose_generation_and_removal() {
+    crate::rt_gi::with_lumen_surface_cache(true, || {
+        crate::rt_gi::with_lumen_radiosity(false, || trace_grove(true))
+    });
+}
+
+fn trace_grove(cards: bool) {
+    use crate::rt_gi::lumen::scene as cache;
     let Some(ctx) = test_context() else { return };
     let features = ShaderFeatures {
-        rt_shadows: true, rt_leaf_shadows: true, rt_reflect: true,
+        rt_gi: cards, rt_shadows: true, rt_leaf_shadows: true, rt_reflect: true,
         source_lighting: true, surface_lighting: true, photoreal: true,
         park_aaa: true, trace_authored: true, ..ShaderFeatures::NONE
     };
@@ -369,7 +381,16 @@ fn grove_rt_gpu_swaps_both_originals_and_traces_physical_blades() {
             vertex_buf: &vb, index_buf: &ib, material_buf: &material, look_buf: &look,
             kit_albedo_view: None, kit_orm_view: None, kit_normal_view: None, kit_layers: 1,
         }, None, true);
-        let objects = [0,1,2,3].map(original);
+        let mut objects = [0,1,2,3].map(original);
+        if cards {
+            // Include each pair's rest triangles and displaced detailed pose
+            // in its own local projection, as the live grove source does.
+            for (row, o) in objects.iter_mut().enumerate() {
+                let z = 8. * (row / 2) as f32;
+                o.min = [3., -1., z - 1.];
+                o.max = [6., 1., z + 7.];
+            }
+        }
         for (key, g, lo, hi) in static_cells(&objects, &indices, 12, 0..0) {
             scene.add(key, g, lo, hi);
         }
@@ -466,8 +487,22 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
 }
 "#;
         let probe = format!("{}\n{probe}", &contact[from..end]);
+        let source = if cards {
+            // Resolve the two real hits on this BLAS through the production
+            // lookup. A trunk hit must not become a blade contribution.
+            cache::capture_source() + &probe.replace("    let shadow =", r#"
+    if (blade.hit) {
+        let resolved = lc_surface(blade, o + d * blade.t, 1., bitcast<f32>(lc.settings.w));
+    }
+    if (wood.hit) {
+        let resolved = lc_surface(wood, vec3f(0.,0.,z+2.) + d * wood.t, 1., bitcast<f32>(lc.settings.w));
+    }
+    let shadow ="#)
+        } else {
+            module_source(&probe)
+        };
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None, source: wgpu::ShaderSource::Wgsl(module_source(&probe).into()),
+            label: None, source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None, entries: &[wgpu::BindGroupLayoutEntry {
@@ -489,6 +524,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                 binding: 0, resource: output.as_entire_binding(),
             }],
         });
+        let survey = cards.then(|| alloc(cache::COUNTER_BYTES, U::MAP_READ | U::COPY_DST));
         let submit = |serial, demand: [Demand;2], time: f32, generation, active: [bool;2], expected_builds| {
             let readback = alloc(144, U::MAP_READ | U::COPY_DST);
             q.write_buffer(&params, 0, &wind_probe_params(time, 2));
@@ -541,6 +577,9 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                     }
                 }
             }
+            if cards {
+                scene.observe_lumen_surface_cache(&mut enc);
+            }
             {
                 let mut pass = enc.begin_compute_pass(&Default::default());
                 pass.set_pipeline(&pipeline);
@@ -549,7 +588,25 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
                 pass.dispatch_workgroups(2, 1, 1);
             }
             enc.copy_buffer_to_buffer(&output, 0, &readback, 0, 144);
+            if let Some(counts) = &survey {
+                assert!(scene.lumen_surface_cache_counters(&mut enc, counts, 0));
+            }
             q.submit([enc.finish()]);
+            if let Some(counts) = &survey {
+                let raw = crate::read_mapped(&ctx, counts).unwrap();
+                let report = scene.lumen_surface_cache_report(Some(&raw));
+                let expected = active.iter().filter(|&&on| on).count() as u32;
+                let registered = &report["registration_by_class"];
+                let coverage = &report["counters"]["coverage_by_class"];
+                let leaf = &coverage["leaf"];
+                assert_eq!(registered["leaf"]["admitted"], expected, "frame {serial}: {registered}");
+                assert_eq!(leaf["lookups"], expected, "frame {serial}: {coverage}");
+                assert_eq!(leaf["matched"], expected, "frame {serial}: {coverage}");
+                assert_eq!(leaf["captured_texels"].as_u64().unwrap() > 0, expected > 0);
+                assert_eq!(coverage["rigid"]["lookups"], expected);
+                assert_eq!(coverage["rigid"]["matched"], 0, "frame {serial}: {coverage}");
+                assert_eq!(coverage["rigid"]["captured_texels"], 0);
+            }
             (serial, generation, active, readback)
         };
         let verify = |(serial, generation, active, readback): (u64, u64, [bool; 2], Buffer)| {
@@ -611,6 +668,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
         step(12, [camera,sun], 3., 11, [true;2], 1);
         assert_eq!(gpu.report(12)["allocated_blas_slots"], 2);
 
+        if cards { return; } // The independent burst test below must never map survey counters.
         // No map or CPU fence between submissions. Every readback must
         // retain the shape and pose that belonged to its own TLAS.
         let burst = [
