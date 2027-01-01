@@ -145,6 +145,19 @@ impl Coverage {
             )
             .note("Nonzero counts invalidate the draw and are reported as an error"),
         );
+        let final_gather = &s["final_gather"];
+        for (label, accepted, fallback) in [
+            ("Lite gather", "lite_receivers", "lite_fallback"),
+            ("ReSTIR gather", "restir_receivers", "restir_fallback"),
+        ] {
+            if let Some((hit, miss)) = final_gather[accepted]
+                .as_u64()
+                .zip(final_gather[fallback].as_u64())
+            {
+                rows.push(pair(label, &json!(hit), &json!(hit + miss),
+                    "Accepted / all tested half-rate diffuse receivers. Unaccepted samples use the original path."));
+            }
+        }
         if let Some(classes) = c["coverage_by_class"].as_object() {
             for (label, class) in classes {
                 rows.push(pair(

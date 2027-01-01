@@ -180,6 +180,21 @@ fn features(v: &Value) -> Vec<PhotoRow> {
     if let Some(msg) = v["agents"]["fallback_reason"].as_str() {
         out.push(PhotoRow::new("Agents", "Fallback".into(), None).note(msg));
     }
+    let gather = &v["lumen"]["final_gather"];
+    if let Some(owner) = gather["owner"].as_str() {
+        out.push(
+            PhotoRow::new("Opaque diffuse", owner.into(), None)
+                .note("See Lumen coverage for sampled fallback counts."),
+        );
+        for (label, info) in [
+            ("Lite gather", &gather["lite"]),
+            ("ReSTIR gather", &gather["restir"]),
+        ] {
+            if info["active"].is_boolean() {
+                out.push(state(label, &info["active"], &info["reason"]));
+            }
+        }
+    }
     if let Some(groups) = v["lumen"].as_object() {
         for (name, info) in groups {
             if info["active"].is_boolean() {
