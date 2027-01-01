@@ -110,6 +110,7 @@ fn nanite_unculled_clip_recovers_spatial_rejections_preserves_lod_and_names_miss
         &pipeline(d, &module(d, owners), "reference_owners"),
         &inputs,
         None,
+        None,
         [1, 1],
     );
     let projection = make(
@@ -149,18 +150,22 @@ fn nanite_unculled_clip_recovers_spatial_rejections_preserves_lod_and_names_miss
             (17, &requested),
         ],
         None,
+        Some((12, 5)),
         [7, 1],
     );
 
     // Live draw 4 is retained. Draw 0 is absent in the live camera.
     // Compare a real replay command table at known ordinary opaque depth.
     table[27..32].copy_from_slice(&[3, 1, 12, 0, 4]);
+    // Slot 6 has stale but otherwise coherent records past this frame's
+    // published five slots. Its previous owner must not enter either set.
+    table[37..42].copy_from_slice(&[3, 1, 18, 0, 6]);
     let live = data(&table);
     let z = 0.5f32.to_bits();
     let clear = [0, 0];
     let a = [5 << 8, z];
     let b = [1 << 8, z];
-    let actual = [a, clear, clear, clear, a, a, [2 << 8, z]]; // final hit has no submitted slot
+    let actual = [a, clear, clear, clear, a, a, [2 << 8, z], [7 << 8, z]];
     let expected = [
         a,
         [b[0], 0.75f32.to_bits()],
@@ -169,11 +174,12 @@ fn nanite_unculled_clip_recovers_spatial_rejections_preserves_lod_and_names_miss
         b,
         clear,
         clear,
+        clear,
     ];
     let depth = d.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
-            width: 7,
+            width: 8,
             height: 1,
             depth_or_array_layers: 1,
         },
@@ -213,6 +219,7 @@ fn nanite_unculled_clip_recovers_spatial_rejections_preserves_lod_and_names_miss
             (8, &checks),
         ],
         Some(&view),
+        Some((2, 5)),
         [1, 1],
     );
     dispatch(
@@ -220,6 +227,7 @@ fn nanite_unculled_clip_recovers_spatial_rejections_preserves_lod_and_names_miss
         &mut enc,
         &pipeline(d, &decisions, "reference_sets"),
         &[(5, &flags), (6, &result)],
+        None,
         None,
         [1, 1],
     );
@@ -254,8 +262,8 @@ fn nanite_unculled_clip_recovers_spatial_rejections_preserves_lod_and_names_miss
             _ => assert_eq!(draw, &[0; 5]),
         }
     }
-    // Invalid output address, stale bank owner, then an invalid live hit.
-    assert_eq!(&w[..7], &[7, 1, 6, 4, 2, 1, 3]);
+    // Invalid output address, stale bank owner, unissued hit, retired slot.
+    assert_eq!(&w[..7], &[8, 1, 6, 4, 2, 1, 4]);
     assert_eq!(&w[7..19], &[3, 5, 1, 0, 1, 0, 1, 1, 1, 3, 1, 5]);
     assert_eq!(&w[19..25], &[1, 2, 0, 1, 0, 1]);
     assert!([2, 4, 5, 6].contains(&w[25]));

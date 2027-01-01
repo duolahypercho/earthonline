@@ -53,13 +53,24 @@ fn dispatch(
     pipe: &ComputePipeline,
     buffers: &[(u32, &Buffer)],
     depth: Option<&wgpu::TextureView>,
+    slots: Option<(u32, usize)>,
     groups: [u32; 2],
 ) {
     let mut entries: Vec<_> = buffers
         .iter()
         .map(|&(binding, b)| wgpu::BindGroupEntry {
             binding,
-            resource: b.as_entire_binding(),
+            // A streamed bank can shrink. Capacity beyond this frame's
+            // published prefix may still contain valid-looking old owners.
+            resource: if let Some((_, len)) = slots.filter(|&(id, _)| id == binding) {
+                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: b,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(len as u64 * 16),
+                })
+            } else {
+                b.as_entire_binding()
+            },
         })
         .collect();
     if let Some(view) = depth {
@@ -178,7 +189,7 @@ impl Replay {
         if let Some(lods) = &renderer.model_lods {
             inputs.push((crate::model_lods::CULL_BINDING, &lods.buf));
         }
-        dispatch(d, enc, &self.choose, &inputs, None, objects);
+        dispatch(d, enc, &self.choose, &inputs, None, None, objects);
         dispatch(
             d,
             enc,
@@ -200,6 +211,7 @@ impl Replay {
                 (17, &self.draws),
             ],
             None,
+            Some((12, p.live.view.slots.len())),
             [c.cluster_count, 1],
         );
         p.hardware(enc, full, &self.output, &self.draws);
@@ -218,6 +230,7 @@ impl Replay {
                 (8, &self.checks),
             ],
             Some(p.depth),
+            Some((2, p.live.view.slots.len())),
             [
                 p.live.view.width.div_ceil(8),
                 p.live.view.height.div_ceil(8),
@@ -228,6 +241,7 @@ impl Replay {
             enc,
             &self.reduce,
             &[(5, &self.flags), (6, &self.result)],
+            None,
             None,
             objects,
         );
