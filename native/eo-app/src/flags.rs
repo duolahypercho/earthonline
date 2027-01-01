@@ -283,7 +283,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["gpu_passes"]["glass_history"] = renderer.glass_history_status();
     status["gpu_passes"]["lumen_denoiser"] = renderer.reflection_filter_status();
     // the traced copies' room: a model left out of a full pool is missing from every ray
-    status["rt_scene"] = serde_json::json!(renderer.rt_scene().map(|s| s.stats().room()));
+    status["rt_scene"] = serde_json::json!(renderer.view_rt_scene().filter(|s| view_trace && s.live()).map(|s| s.stats().room()));
     if renderer.view_rt_scene().is_some() {
         status["indoor_lamp_table"] = eo_render::rt_scene::lamp_table::status();
     }
