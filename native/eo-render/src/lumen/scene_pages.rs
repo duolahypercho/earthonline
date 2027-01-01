@@ -281,18 +281,23 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_relights_reused_texels_and_retraces_edits() {
-    exercise_capture(false, false);
+    exercise_capture(false, false, false);
 }
 
 #[cfg(test)]
 #[test]
 fn lumen_surface_cache_gpu_tracks_moving_offscreen_lamps() {
-    exercise_capture(true, false);
+    exercise_capture(true, false, false);
+}
+
+#[test]
+fn lumen_surface_cache_gpu_shares_card_tile_lists_and_falls_back_across_grid_edges() {
+    exercise_capture(true, false, true);
 }
 
 #[test]
 fn lumen_surface_cache_gpu_reuses_static_pages_around_moving_vehicles() {
-    exercise_capture(false, true);
+    exercise_capture(false, true, false);
 }
 
 #[test]
@@ -339,7 +344,7 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {
 }
 
 #[cfg(test)]
-fn exercise_capture(lamps: bool, traffic: bool) {
+fn exercise_capture(lamps: bool, traffic: bool, binned: bool) {
     use crate::look::{self, ShaderFeatures};
     use crate::rt_gi::lumen::speed::gpu::waves::read_buffer;
     use crate::rt_scene::{RtGeom, RtKey, RtScene, RtSceneInit};
@@ -431,9 +436,17 @@ fn exercise_capture(lamps: bool, traffic: bool) {
                         0.,
                     ]
                 };
-                let lights = upload(bytemuck::cast_slice(&lamp(-1.)), B::STORAGE | B::COPY_DST);
+                let mut far = lamp(640.);
+                far[2] = 640.;
+                let sources = vec![far; if binned { 65 } else { 1 }];
+                let lights = upload(bytemuck::cast_slice(&sources), B::STORAGE | B::COPY_DST);
                 let count = upload(bytemuck::cast_slice(&[0u32; 4]), B::STORAGE | B::COPY_DST);
-                if lamps {
+                // Exercise the same GPU-built grid as the merged gameplay list.
+                let grid = binned
+                    .then(|| crate::rt_dynamic_lights::RtDynamicLightsGpu::new(d, &lights, &count));
+                if let Some(grid) = &grid {
+                    scene.bind_local_lights(&grid.merged_lights, &grid.merged_count, true);
+                } else if lamps {
                     scene.bind_local_lights(&lights, &count, true);
                 }
                 let register = |base_vertex| {
@@ -447,7 +460,9 @@ fn exercise_capture(lamps: bool, traffic: bool) {
                             material: 0,
                             kind: ObjectKind::Terrain as u32,
                         }],
-                        Vec3::new(-2., -2., -3.),
+                        // Shift the tile boundary so a single tile has valid
+                        // hits in both bins adjacent to X=0.
+                        Vec3::new(if binned { -3. } else { -2. }, -2., -3.),
                         Vec3::new(2., 2., -2.),
                     );
                 };
@@ -641,10 +656,45 @@ fn read_cards(@builtin(global_invocation_id) id: vec3u) {
                 assert_eq!(cold, capture(moved, super::SIDES));
                 if lamps {
                     let mut previous = cold.clone();
-                    for (x, n) in [(-1., 1u32), (1., 1), (18., 1), (0., 1), (0., 0)] {
+                    let counts = d.create_buffer(&wgpu::BufferDescriptor {
+                        label: None,
+                        size: super::COUNTER_BYTES,
+                        usage: B::COPY_SRC | B::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    for (x, n) in [(-1., 1u32), (1., 1), (18., 1), (64., 1), (0., 1), (0., 0)] {
                         q.write_buffer(&lights, 0, bytemuck::cast_slice(&lamp(x)));
+                        let n = n * sources.len() as u32;
                         q.write_buffer(&count, 0, bytemuck::bytes_of(&n));
+                        if let Some(grid) = &grid {
+                            let mut enc = d.create_command_encoder(&Default::default());
+                            grid.encode(q, &mut enc, &[], None);
+                            q.submit([enc.finish()]);
+                        }
                         let now = capture(moved, super::SIDES);
+                        // Compare the unobserved frame to the point reference
+                        // below so even a diagnostic recovery cannot mask drift.
+                        let mut enc = d.create_command_encoder(&Default::default());
+                        scene.observe_lumen_surface_cache(&mut enc);
+                        assert!(scene.lumen_surface_cache_counters(&mut enc, &counts, 0));
+                        q.submit([enc.finish()]);
+                        let report =
+                            scene.lumen_surface_cache_report(Some(&read_buffer(&ctx, &counts)));
+                        let tiles = &report["counters"]["direct_lighting"];
+                        eprintln!("lamp x={x} n={n} card tiles={tiles}");
+                        let active = binned && n > 0;
+                        let total = 4 * super::SIDES;
+                        assert_eq!(tiles["binned_tiles"], if active { total } else { 0 });
+                        assert_eq!(tiles["unbinned_tiles"], if active { 0 } else { total });
+                        assert_eq!(tiles["stale_words"], 0);
+                        if active && x.abs() <= 1. {
+                            assert!(tiles["shared_word_reads"].as_u64().unwrap() > 0);
+                            assert!(tiles["point_word_reads"].as_u64().unwrap() > 0);
+                            assert!(tiles["prepared_words"].as_u64().unwrap() > 0);
+                        } else if !active || x == 64. {
+                            assert_eq!(tiles["prepared_words"], 0);
+                            assert_eq!(tiles["shared_word_reads"], 0);
+                        }
                         scene.invalidate_lumen_surface_cache();
                         let baseline = run(moved, 0, true);
                         let stale = now

@@ -54,7 +54,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 const BINDING: u32 = 21;
-pub(crate) const COUNTER_BYTES: u64 = 100 * 4;
+pub(crate) const COUNTER_BYTES: u64 = 104 * 4;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
@@ -787,6 +787,7 @@ impl SurfaceCache {
             let words: [u32; 32] = bytemuck::pod_read_unaligned(&data[..128]);
             let visibility: [u32; 4] = bytemuck::pod_read_unaligned(&data[288..304]);
             let raster: [u32; 4] = bytemuck::pod_read_unaligned(&data[304..320]);
+            let tiles: [u32; 6] = bytemuck::pod_read_unaligned(&data[392..416]);
             let mut coverage = json!({});
             for (name, row) in ["static","rigid","skinned","leaf","posed_person","other"].into_iter().zip(data[320..392].chunks_exact(12)) {
                 let [valid, lookups, matched]: [u32; 3] = bytemuck::pod_read_unaligned(row);
@@ -794,6 +795,9 @@ impl SurfaceCache {
             }
             json!({
                 "coverage_by_class":coverage,
+                "direct_lighting":{"binned_tiles":tiles[0],"unbinned_tiles":tiles[1],
+                    "shared_word_reads":tiles[2],"point_word_reads":tiles[3],
+                    "prepared_words":tiles[4],"stale_words":tiles[5]},
                 "multiview":{"covered_texels":raster[0],"raster_hits":raster[1],"confirmed_hits":raster[2],"ray_fallbacks":raster[3]},
                 "visibility":{"reused_texels":visibility[0],"retraced_texels":visibility[1],
                     "moving_queries":visibility[2],"moving_overlaps":visibility[3]},
@@ -992,6 +996,20 @@ fn capture_source_with_sharing(share: bool) -> String {
     } else {
         crate::rt_scene::module_source(shader)
     };
+    // Only the capture writer runs in card tiles. Keep the native grid
+    // traversal, fixture handling and per-point shadow tests intact.
+    if share {
+        crate::rt_waves::swap(
+            &mut src,
+            "// lc:prepare-lights",
+            "lc_tile_prepare(id.xy, page.center, extent.xy, axis);",
+        );
+        crate::rt_waves::swap(
+            &mut src,
+            "rt_local_count[(*c).x + 1u + word] & rt_local_count[(*c).z + 1u + word]",
+            "lc_tile_word((*c).x, (*c).z, word)",
+        );
+    }
     // Radiosity already evaluates direct light only once. For the two
     // sky endpoints on ordinary cards, share just the sky-independent
     // queries. Keep every other lookup and the finish in the native path.

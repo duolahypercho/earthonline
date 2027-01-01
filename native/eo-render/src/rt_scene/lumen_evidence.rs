@@ -153,6 +153,9 @@ fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result
     ensure!(at(0) + at(1) + at(5) == u64::from(pages)*16*16 && at(3) <= at(2),
         "Unbalanced page visibility");
     ensure!(at(4) == at(5)+at(6)+at(7), "Unbalanced multiview coverage");
+    ensure!(at(26)+at(27) == u64::from(pages)*4 && at(30) <= at(26)*32,
+        "Unbalanced card light tiles");
+    ensure!(at(31) == 0, "Stale card light mask");
     let mut totals = [0u64; 3];
     for class in 0..6 {
         let start = 8 + 3*class;
@@ -308,7 +311,8 @@ mod tests {
         words[0] = 7;
         words[4] = 4;
         words[8] = 3;
-        let mut extra = [0u32;28];
+        let mut extra = [0u32;32];
+        extra[26..].copy_from_slice(&[3,1,12,4,2,0]);
         extra[0] = 90;
         extra[1] = 160;
         extra[4..8].copy_from_slice(&[9,6,1,2]);
@@ -316,6 +320,12 @@ mod tests {
         extra[18] = 1;
         let valid = |e: &[u32]| validate_card_coverage(&words, bytemuck::cast_slice(e), 1).is_ok();
         assert!(valid(&extra));
+        extra[31] = 1;
+        assert!(!valid(&extra));
+        extra[31] = 0;
+        extra[26] -= 1;
+        assert!(!valid(&extra));
+        extra[26] += 1;
         extra[16] = 1;
         extra[19] = 2;
         assert!(!valid(&extra));

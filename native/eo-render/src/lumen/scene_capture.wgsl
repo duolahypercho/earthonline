@@ -61,6 +61,51 @@ fn lc_moving(o: vec3f, d: vec3f, limit: f32) -> bool {
     return rayQueryGetCommittedIntersection(&query).kind != RAY_QUERY_INTERSECTION_NONE;
 }
 // sf:end
+// Each 8x8 capture tile shares the ordered light mask of its centre
+// cell. Build it from this dispatch's merged grid, even on a resident
+// page. A different X or Z bin, including a slanted or deep surface,
+// falls back to the original point lookup. Short lists and unbinned
+// interior fixtures still use the native sequential cursor.
+var<workgroup> lc_tile_bins: vec2u;
+var<workgroup> lc_tile_lights: array<u32,32>;
+fn lc_tile_prepare(id: vec2u, center: vec3f, extent: vec2f, axis: u32) {
+    let lane = (id.y & 7u)*8u + (id.x & 7u);
+    if (lane == 0u) {
+        let uv = vec2f((id / 8u) * 8u + 4u) * (2. / f32(LC_WIDTH)) - 1.;
+        let p = center + lc_world(vec3f(uv * extent,0.),axis);
+        let cap = min(u32(rt_water.lights.z + .5),1024u);
+        let count = select(0u,min(cap,rt_local_count[0]),rt_water.lights.x > 0. && look.sources.x <= .5);
+        let c = rt_candidates(p,count);
+        lc_tile_bins = vec2u(c.x,c.z);
+        lc_observe(select(99u,98u,c.x != 0u));
+        var words = c.words;
+        while (words != 0u) {
+            let word = firstTrailingBit(words);
+            words &= words - 1u;
+            lc_tile_lights[word] = rt_local_count[c.x+1u+word] & rt_local_count[c.z+1u+word];
+            lc_observe(102u);
+        }
+    }
+    workgroupBarrier();
+}
+fn lc_tile_word(x: u32, z: u32, word: u32) -> u32 {
+    if (any(lc_tile_bins != vec2u(x,z))) {
+        lc_observe(101u);
+        return rt_local_count[x+1u+word] & rt_local_count[z+1u+word];
+    }
+    let mask = lc_tile_lights[word];
+    // An observed frame checks every consumed word against the grid.
+    // Keep this second read out of the ordinary capture.
+    if (lc.settings.y != 0u) {
+        lc_observe(100u);
+        let live = rt_local_count[x+1u+word] & rt_local_count[z+1u+word];
+        if (live != mask) {
+            lc_observe(103u);
+            return live;
+        }
+    }
+    return mask;
+}
 @compute @workgroup_size(8,8,1)
 fn lc_capture(@builtin(global_invocation_id) id: vec3u) {
     let page = lc.pages[id.z];
@@ -69,6 +114,7 @@ fn lc_capture(@builtin(global_invocation_id) id: vec3u) {
     let axis = orientation / 2u;
     let side = select(-1., 1., (orientation & 1u) != 0u);
     let extent = lc_axis(page.extent, axis);
+    // lc:prepare-lights
     let xy = (vec2f(id.xy) + .5) * (2. / f32(LC_WIDTH)) - 1.;
     let near = .01;
     let o = page.center + lc_world(vec3f(xy * extent.xy, side * (extent.z + near)), axis);
