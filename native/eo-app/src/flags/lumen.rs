@@ -24,6 +24,7 @@ pub(super) fn pairs() -> impl Iterator<Item = [&'static str; 2]> {
         GROUP,
         TRACE,
         CACHE,
+        eo_render::rt_scene::query_device::SWITCHES,
         eo_render::light_field::RECEIVER_SWITCHES,
         eo_render::light_field::POSED_SWITCHES,
         eo_render::light_field::COVERAGE_SWITCHES,
@@ -162,6 +163,13 @@ impl Request {
     // A supervised restart verifies each requested switch. A subsequent
     // member override changes the group's coverage, not its launch argument.
     pub(super) fn record_launch(self, on: &str, explicit: Option<bool>, entry: &mut Value) {
+        if on == eo_render::rt_scene::query_device::SWITCHES[0] {
+            entry["unit"] = json!("boolean");
+            entry["range"] = json!([false, true]);
+            entry["default"] = json!(false);
+            entry["restart_required"] = json!(true);
+            entry["requires"] = json!(["experimental Vulkan or DX12 hardware query support", "requested traced pass"]);
+        }
         if on == rt_gi::LUMEN_LITE_SWITCHES[0] || on == rt_gi::LUMEN_RESTIR_GATHER_SWITCHES[0] {
             entry["unit"] = json!("boolean");
             entry["range"] = json!([false,true]);
@@ -408,6 +416,19 @@ mod tests {
                 assert_eq!(request.requested(flag), None);
             }
         }
+    }
+
+    #[test]
+    fn lumen_query_preview_is_independent_of_quality_and_light_selection() {
+        let [on, off] = eo_render::rt_scene::query_device::SWITCHES;
+        assert!(recognizes(on) && recognizes(off));
+        let launch = Request::parse(&[on.into()]);
+        assert_eq!(launch, Request::default());
+        let mut entry = json!({});
+        launch.record_launch(on, Some(true), &mut entry);
+        assert_eq!(entry["restart_required"], true);
+        assert_eq!(entry["default"], false);
+        assert_eq!(entry["range"], json!([false, true]));
     }
 
     #[test]

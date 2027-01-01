@@ -447,7 +447,11 @@ impl Diagnostics {
         let mut rows = vec![PhotoRow::new("Feature sample", format!("#{frame} · r{revision}"), None)
             .note(&format!("{} ms ago · post-presentation survey", when.elapsed().as_millis()))];
         if let Some(backend) = self.query_device["backend"].as_str() {
-            let status = if self.query_device["enabled"] == true { "Enabled" } else { "Off" };
+            let status = match (self.query_device["enabled"] == true, self.query_device["preview"] == true) {
+                (true, true) => "Preview",
+                (true, false) => "Enabled",
+                _ => "Off",
+            };
             let note = self.query_device["fallback_reason"].as_str()
                 .or_else(|| self.query_device["name"].as_str()).unwrap_or_default();
             rows.push(PhotoRow::new("Inline ray queries", format!("{backend} · {status}"), None).note(note));

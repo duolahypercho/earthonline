@@ -93,6 +93,7 @@ const PAIRS: &[[&str; 2]] = &[
     eo_render::rt_gi::PROBE_SPATIAL_FILTER_SWITCHES,
     eo_render::rt_reflect::HEMISPHERE_SWITCHES,
     eo_render::rt_scene::lamp_table::SWITCHES,
+    eo_render::rt_scene::query_device::SWITCHES,
     eo_render::rt_scene::local::SWITCHES,
     eo_render::rt_scene::moved::SWITCHES,
     eo_render::rt_scene::room::SWITCHES,
@@ -177,6 +178,7 @@ mod tests {
             assert_eq!(row[&on[2..]], order == "on", "{on} {order}");
         }
         for (key, actual) in [
+            ("ray-query-preview", eo_render::rt_scene::query_device::preview()),
             ("fast-ray-structures", eo_render::pipeline_threads::fast_ray_structures()),
             ("trusted-loops", eo_render::pipeline_threads::trusted_loops()),
             ("rest-far-last", eo_render::rest_order::on()),

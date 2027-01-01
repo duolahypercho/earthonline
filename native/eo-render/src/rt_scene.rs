@@ -38,11 +38,12 @@
 //! before the first pass that traces.
 //!
 //! The device: `set_wanted` (eo-app, before any `GpuContext`) asks for the
-//! experimental ray-query feature, which `GpuContext::new` requests only on
-//! Metal (the one backend tested) where the adapter has it; without it no
-//! tracing pass exists and eo-app says so in one line.
+//! experimental ray-query feature. Metal is the verified backend. Native
+//! Vulkan and DX12 require explicit device validation and adapter support.
+//! When denied, the renderer uses its non-query lighting paths.
 
 pub mod lumen_evidence;
+pub mod query_device;
 pub(crate) mod posed;
 mod dented; // (`--dented-car-rays`)
 pub(crate) mod wind;
@@ -72,7 +73,7 @@ use wgpu::util::DeviceExt;
 static WANTED: AtomicBool = AtomicBool::new(false);
 
 /// Ask for the ray-query device feature (eo-app, before any `GpuContext`):
-/// `GpuContext::new` requests it where the adapter has it on Metal.
+/// The query_device policy also checks backend and adapter eligibility.
 pub fn set_wanted(on: bool) {
     WANTED.store(on, Ordering::Relaxed);
 }

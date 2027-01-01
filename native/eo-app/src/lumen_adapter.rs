@@ -116,6 +116,46 @@ fn lumen_native_adapter_receipt() {
     assert!(exercised >= 2, "no native hardware backend submitted work");
 }
 
+/// This probe is intentionally separate from the default-policy receipt.
+/// A CPU adapter or a successful raster fallback cannot certify a driver.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "requires native hardware and an explicit --ray-query-preview after --"]
+fn lumen_preview_native_submission() {
+    assert!(rt_scene::query_device::preview(), "supply -- --ray-query-preview after the test flags");
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) { rt_scene::set_wanted(self.0); }
+    }
+    let _restore = Restore(rt_scene::wanted());
+    for (mask, backend) in [
+        #[cfg(target_os = "windows")]
+        (wgpu::Backends::DX12, wgpu::Backend::Dx12),
+        (wgpu::Backends::VULKAN, wgpu::Backend::Vulkan),
+    ] {
+        for request in [false, true] {
+            rt_scene::set_wanted(request);
+            let options = GpuOptions { backends: mask, ..Default::default() };
+            let ctx = GpuContext::new(GpuContext::create_instance(&options), None, options)
+                .unwrap_or_else(|e| panic!("opening {backend:?}, requested {request}: {e:#}"));
+            assert_eq!(ctx.info.backend, backend);
+            assert!(matches!(ctx.info.device_type, wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu));
+            let enabled = ctx.device.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+            assert_eq!(enabled, ctx.ray_query);
+            let tested = ShaderFeatures { rt_gi: enabled, ..ShaderFeatures::NONE };
+            let sample = look::with_shader_features(tested, || {
+                rt_gi::with_lumen_screen_probes(enabled, || submit(&ctx))
+            });
+            eprintln!("{}", json!({
+                "probe":"lumen_native_preview", "backend":format!("{backend:?}"), "adapter":ctx.info.name,
+                "driver":ctx.info.driver_info, "requested":request, "enabled":enabled,
+                "refused":ctx.query_preview_denied, "readback":sample,
+            }));
+            assert_eq!(enabled, request, "native query submission was not verified on {backend:?}");
+        }
+    }
+}
+
 fn submit(ctx: &GpuContext) -> f32 {
     let (d, q) = (&ctx.device, &ctx.queue);
     let mut enc = d.create_command_encoder(&Default::default());

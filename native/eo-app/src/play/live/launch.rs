@@ -8,6 +8,7 @@ pub(super) const PAGE: &[&str] = &["Apply and restart", "Discard staged"];
 // Only renderer controls belong here. Level, process and diagnostic switches
 // must never become restart actions just because they are paired CLI flags.
 const GROUPS: &[(&str, &[&str])] = &[
+    ("Device", &["ray-query-preview"]),
     (
         "Geometry",
         &[

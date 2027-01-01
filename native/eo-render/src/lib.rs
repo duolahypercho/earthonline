@@ -684,9 +684,10 @@ pub struct GpuContext {
     pub options: GpuOptions,
     /// BC block compression (the CC0 sets are BC7 / BC5).
     pub bc: bool,
-    /// (`--rt-gi`, rt_gi.rs) inline ray queries: asked for only when
-    /// `rt_gi::wanted()`, on Metal (the one backend tested) where the adapter
-    /// has `EXPERIMENTAL_RAY_QUERY`.
+    /// The driver refused the optional non-Metal query device and the
+    /// original adapter was opened again without tracing features.
+    pub query_preview_denied: bool,
+    /// Inline ray queries available to all eligible passes.
     pub ray_query: bool,
     /// Declared last so `device`/`queue` finish dropping before any shared GPU lease releases.
     _gpu_lease: Option<gpu_turn::SharedLease>,
@@ -711,13 +712,14 @@ impl GpuContext {
         let _gpu_lease = gpu_turn::on_open()?; // EO_GPU_GATE / EO_GPU_LOCK_FILE: wait for this process's turn on the GPU
         pipeline_threads::observe_builds(); // each pipeline's build under the `shader` perf tag
         icb_draws::device_made(); // (`--icb-draws`) before the first pipeline and sampler
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let select = || pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: surface,
             apply_limit_buckets: false,
         }))
-        .map_err(|e| anyhow!("no GPU adapter: {e}"))?;
+        .map_err(|e| anyhow!("no GPU adapter: {e}"));
+        let mut adapter = select()?;
         let info = adapter.get_info();
         let adapter_features = adapter.features();
         let down = adapter.get_downlevel_capabilities();
@@ -781,11 +783,11 @@ impl GpuContext {
             wanted |= cluster_draw::raster::ATOMIC64;
         }
         crate::car_wear::set_supported(adapter_features.contains(crate::car_wear::FEATURES));
-        // (`--rt-gi`) inline ray queries, asked for only with the option, on
-        // Metal only (no other backend has been tested); without them the
-        // option is off and the frame is as before.
-        // (tests) the no-op device makes every layout and pipeline without a card (lumen/layout_tests.rs)
-        let ray_query = rt_scene::wanted() && (info.backend == wgpu::Backend::Metal || cfg!(test) && info.backend == wgpu::Backend::Noop) && adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let ordinary = wanted;
+        let mut ray_query = rt_scene::query_device::eligible(
+            info.backend, info.device_type, adapter_features, rt_scene::wanted(), rt_scene::query_device::preview(),
+        );
+        let mut query_preview_denied = false;
         if ray_query {
             wanted |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
             if (rt_scene::lumen_evidence::enabled() || rt_reflect::lumen_reflections_enabled()
@@ -797,15 +799,38 @@ impl GpuContext {
             }
         }
         let limits = adapter.limits();
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("eo-device"),
-            required_features: wanted,
-            required_limits: limits,
-            // SAFETY: the experimental ray-query API is opted into only with `--rt-gi` on Metal (rt_scene.rs).
-            experimental_features: if ray_query { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() },
-            ..Default::default()
-        }))
-        .context("request_device")?;
+        let open = |adapter: &wgpu::Adapter, features: wgpu::Features| {
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("eo-device"),
+                required_features: features,
+                required_limits: limits.clone(),
+                // SAFETY: the only experimental feature here is explicitly
+                // requested on an eligible adapter that advertises it.
+                experimental_features: if features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) {
+                    unsafe { wgpu::ExperimentalFeatures::enabled() }
+                } else {
+                    wgpu::ExperimentalFeatures::disabled()
+                },
+                ..Default::default()
+            }))
+        };
+        let (device, queue) = match open(&adapter, wanted) {
+            Ok(pair) => pair,
+            Err(err) if ray_query && matches!(info.backend, wgpu::Backend::Dx12 | wgpu::Backend::Vulkan) => {
+                // An adapter handle can be used for one device request. Only
+                // retry on a fresh handle for the same physical adapter.
+                eprintln!("gpu: native query preview refused ({err}), retrying without queries");
+                adapter = select()?;
+                if adapter.get_info() != info || adapter.features() != adapter_features || adapter.limits() != limits {
+                    return Err(anyhow!("GPU selection changed while recovering from query refusal: {err}"));
+                }
+                query_preview_denied = true;
+                ray_query = false;
+                wanted = ordinary;
+                open(&adapter, wanted).context("request_device without queries")?
+            }
+            Err(err) => return Err(err).context("request_device"),
+        };
         virtual_texture::set_device_limits(&device.limits());
         let _ = props::SURVEY_LIMITS.set(device.limits());
         // wgpu reports a lost device only through this callback (its errors
@@ -837,6 +862,7 @@ impl GpuContext {
             options,
             bc, // cc0
             ray_query,
+            query_preview_denied,
             _gpu_lease,
         };
         if devlog::channel_on(devlog::Channel::Gpu) {

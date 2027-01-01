@@ -906,13 +906,25 @@ fn query_fallback(backend: wgpu::Backend, adapter: wgpu::Features, enabled: bool
 
 #[cfg(unix)]
 pub(crate) fn query_device(ctx: &GpuContext) -> serde_json::Value {
+    let preview = eo_render::rt_scene::query_device::preview();
+    let experimental = matches!(ctx.info.backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12);
+    let reason = if ctx.query_preview_denied {
+        Some("driver refused the preview device, using raster and software lighting")
+    } else if experimental && preview && !matches!(ctx.info.device_type, wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu) {
+        Some("query preview requires a discrete or integrated GPU")
+    } else if experimental && preview && !eo_render::rt_scene::wanted() {
+        Some("no traced pass requested")
+    } else {
+        query_fallback(ctx.info.backend, ctx.adapter_features, ctx.ray_query).map(QueryFallback::reason)
+    };
     serde_json::json!({
         "backend": format!("{:?}", ctx.info.backend),
+        "preview": preview && experimental,
+        "preview_denied": ctx.query_preview_denied,
         "name": ctx.info.name,
         "advertised": ctx.adapter_features.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
         "enabled": ctx.ray_query,
-        "fallback_reason": query_fallback(ctx.info.backend, ctx.adapter_features, ctx.ray_query)
-            .map(QueryFallback::reason)
+        "fallback_reason": reason
     })
 }
 
