@@ -3875,6 +3875,13 @@ impl SkyGpu {
     /// cluster's list (its count, then its slots): tests and the capture
     /// cards' census (blocks; diagnostics only).
     pub fn lights_readback(&self, ctx: &crate::GpuContext) -> anyhow::Result<(Vec<GpuLight>, Vec<Vec<u32>>)> {
+        let (lights, clusters, _) = self.lights_readback_with_count(ctx)?;
+        Ok((lights, clusters))
+    }
+
+    /// Include the attempted append count before the frame-list cap. This
+    /// reuses the same three still-probe copies, including the counter.
+    pub fn lights_readback_with_count(&self, ctx: &crate::GpuContext) -> anyhow::Result<(Vec<GpuLight>, Vec<Vec<u32>>, u32)> {
         let copy = |b: &wgpu::Buffer| -> anyhow::Result<Vec<u8>> {
             let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("sky-lights-readback"), size: b.size(), usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
             let mut enc = ctx.device.create_command_encoder(&Default::default());
@@ -3889,7 +3896,7 @@ impl SkyGpu {
         let ncl = (CLUSTERS[0] * CLUSTERS[1] * CLUSTERS[2]) as usize;
         let cap = CLUSTER_CAP as usize;
         let clusters = (0..ncl).map(|c| words[ncl + c * cap..ncl + c * cap + (words[c] as usize).min(cap)].to_vec()).collect();
-        Ok((lights[..n].to_vec(), clusters))
+        Ok((lights[..n].to_vec(), clusters, count[0]))
     }
 
     /// This frame's sub-pixel jitter (NDC), zero without TAA or MetalFX.

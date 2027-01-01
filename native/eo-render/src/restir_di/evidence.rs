@@ -93,6 +93,7 @@ pub(super) struct Recorder {
     size: [u32; 4],
     uv: Vec<[f32; 2]>,
     error: Option<&'static str>,
+    interior: bool,
 }
 
 impl Recorder {
@@ -205,6 +206,7 @@ impl<'a> Shot<'a> {
         locked.pass.recorder = Some(Box::new(Recorder {
             dst, source: None, order, before, seed, frames, next: 0,
             views: Vec::with_capacity(frames), size: [0; 4], uv, error: None,
+            interior: renderer.look.compiled_features().rt_interior_emitters_active(),
         }));
         Ok(Some(Self(state)))
     }
@@ -221,6 +223,13 @@ impl<'a> Shot<'a> {
         let mut data = crate::read_mapped(ctx, &r.dst)?;
         ensure!(r.order.as_ref() == locked.pass.ordered_indices(), "DI rank owner");
         let ordered = r.order.is_some();
+        // This is the actual DI input, including an optional dynamic merge.
+        // Read it before compact_views overwrites the staging layout.
+        let base = (saved - 1) * stride(ordered);
+        let final_count = bytemuck::pod_read_unaligned::<u32>(&data[base + PREFIX - 4..base + PREFIX]);
+        let used = (final_count as usize).min(LIMIT) * ROW;
+        let rows = bytemuck::pod_collect_to_vec::<_, GpuLight>(&data[base + TABLE..base + TABLE + used]);
+        let final_list = source_census(&rows, final_count, r.interior, None)?;
         let summary = compact_views(&mut data, saved, r.seed, r.size, r.uv.len(), ordered, &r.views)?;
         let xy: Vec<_> = r.uv.iter().map(|u| half_pixel(*u, r.size)).collect();
         let mut meta = json!({
@@ -233,6 +242,7 @@ impl<'a> Shot<'a> {
             "records":"LE RestirUniform[192 bytes], RtWaterParams.lights[16 bytes], raw_count u32, min(raw_count,1024) GpuLight[64 bytes]. Trailing sampled frames then UV order: initial + temporal DiReservoir[32 bytes each].",
             "scope":"Encoded inputs and temporal outputs. No stable emitter ID, spatial winner or visibility result."
         });
+        meta["final_list"] = final_list;
         meta["ordered_proposals"] = json!(ordered);
         meta["split_direct"] = json!(locked.pass.split_direct);
         if ordered {
@@ -294,6 +304,100 @@ fn compact_order(data: &mut Vec<u8>, frames: usize, seed: u32, size: [u32; 4], n
     compact_views(data, frames, seed, size, n, ordered, &fixture_views(frames, size, ordered))
 }
 
+// Mirror lk_di_support for the exact bounded list copied by an existing
+// capture. No ordering inference: each bit names a raw slot in this list.
+fn source_census(lights: &[GpuLight], attempted: u32, interior: bool, linked: Option<&[bool]>) -> Result<Value> {
+    ensure!(lights.len() == (attempted as usize).min(LIMIT), "light list count does not match prefix");
+    ensure!(linked.is_none_or(|v| v.len() == lights.len()), "incomplete cluster membership");
+    let mut support = vec![0u32; lights.len().div_ceil(32)];
+    let mut linked_support = 0;
+    let mut raster_only = 0;
+    let mut tagged = 0;
+    let mut shadowed = 0;
+    let mut by_kind = std::collections::BTreeMap::<u32, usize>::new();
+    for (i, l) in lights.iter().enumerate() {
+        let clustered = linked.is_some_and(|v| v[i]);
+        let short = interior && matches!(l.kind, 4 | 11) && l.cos_outer < 0.;
+        let allowed = !matches!(l.kind, 5 | 6 | 10) && l.intensity > 0.
+            && l.range > if short { 0. } else { 0.1 };
+        if !allowed {
+            if clustered && l.intensity > 0. && l.range > 0. { raster_only += 1; }
+            continue;
+        }
+        support[i / 32] |= 1 << (i % 32);
+        *by_kind.entry(l.kind).or_default() += 1;
+        linked_support += usize::from(clustered);
+        tagged += usize::from(l.pad < -500.);
+        shadowed += usize::from(l.pad >= 1.);
+    }
+    let eligible: usize = by_kind.values().sum();
+    Ok(json!({
+        "attempted":attempted, "capacity":LIMIT, "kept":lights.len(),
+        "overflow":attempted as usize - lights.len(),
+        "eligible":eligible, "eligible_by_kind":by_kind, "eligible_words":support,
+        "with_floor":tagged, "with_atlas_slot":shadowed,
+        "clustered_eligible":linked.map(|_| linked_support),
+        "unclustered_eligible":linked.map(|_| eligible - linked_support),
+        "clustered_outside_support":linked.map(|_| raster_only),
+        "scope":"Raw slots in this capture, 32 per word, low bit first. Eligibility precedes receiver range, floor, occlusion and intensity at the eye."
+    }))
+}
+
+fn probe_masks(samples: &Value) -> Result<Value> {
+    let uv = samples["uv"].as_array().ok_or_else(|| anyhow!("missing light probes"))?;
+    ensure!(uv.len() <= 32, "too many light probes");
+    let layers = &samples["layers"];
+    let mask = |layer: &str, accept: fn([f64; 4]) -> bool| -> Result<Option<u32>> {
+        let Some(patches) = layers[layer]["patches"].as_array() else { return Ok(None) };
+        ensure!(patches.len() == uv.len(), "incomplete {layer} probes");
+        let mut bits = 0;
+        for (i, p) in patches.iter().enumerate() {
+            let rgba = serde_json::from_value::<[f64; 4]>(p["rgba"].clone())?;
+            if accept(rgba) { bits |= 1u32 << i; }
+        }
+        Ok(Some(bits))
+    };
+    let positive = |v: [f64; 4]| v[..3].iter().any(|x| *x > 0.);
+    let opaque = mask("normal", |v| (0.25..0.85).contains(&v[3]))?;
+    let response = mask("diffuse_factor", positive)?;
+    Ok(json!({
+        "frame":samples["frame"], "count":uv.len(),
+        "opaque":opaque, "glass":mask("normal", |v| v[3] >= 0.85)?,
+        "no_primary":mask("normal", |v| v[3] < 0.25)?,
+        "opaque_with_response":opaque.zip(response).map(|(n,b)| n & b),
+        "nonzero_di_texel":mask("restir_diffuse", positive)?,
+        "scope":"Bit i is light_samples.uv[i]. Null means the layer was unavailable. The DI texel is sampled at half resolution before composite filtering."
+    }))
+}
+
+impl Renderer {
+    /// Only for an explicit still probe. Reuse its light list, cluster
+    /// membership and image patches without submitting another GPU copy.
+    pub fn captured_direct_lighting(&self, lights: &[GpuLight], attempted: u32,
+        linked: &[bool], samples: &Value) -> Result<Value> {
+        let routes = self.restir_receiver_report();
+        let pages = self.virtual_shadow_stats();
+        let atlas = self.local_shadow_receiver_report();
+        let supplied = self.planet_scene().is_none();
+        let sky = if supplied {
+            source_census(lights, attempted, self.look.compiled_features().rt_interior_emitters_active(), Some(linked))?
+        } else { Value::Null };
+        let status = if !supplied { "regional_view" }
+            else if routes["sources_suppressed"] == true { "sources_suppressed" }
+            else if routes["active"] != true { "standalone_inactive" }
+            else if routes["source_list"] == "merged_dynamic" { "merged_list_requires_restir_inputs" }
+            else if routes["source_list"] != "sky_frame" { "unknown_list" }
+            else if sky["eligible"] == 0 { "empty_support" }
+            else { "sky_frame" };
+        Ok(json!({
+            "routes":routes, "source_status":status, "sky_frame":sky,
+            "receiver_probes":probe_masks(samples)?,
+            "vsm":{"active":pages["active"],"fallback_reason":pages["fallback_reason"],"mapped":pages["mapped"]},
+            "local_atlas":{"active":atlas["active"],"fallback_reason":atlas["fallback_reason"]}
+        }))
+    }
+}
+
 // Strip padding and inactive GPU allocation tails in place before any bytes leave the renderer.
 fn compact_views(data: &mut Vec<u8>, frames: usize, seed: u32, size: [u32; 4], n: usize,
                  ordered: bool, views: &[View]) -> Result<Vec<u32>> {
@@ -347,6 +451,59 @@ fn compact_views(data: &mut Vec<u8>, frames: usize, seed: u32, size: [u32; 4], n
 mod tests {
     use super::*;
     const SIZE: [u32; 4] = [960, 540, 1920, 1080];
+
+    #[test]
+    fn direct_capture_accounts_for_slot_owners_and_overflow() {
+        let base = GpuLight { kind: 0, intensity: 1., range: 2., color: [1.; 3], ..Default::default() };
+        let mut lights = vec![GpuLight::default(); LIMIT];
+        lights[0] = base;
+        lights[1] = GpuLight { kind: 6, ..base };
+        lights[31] = GpuLight { kind: 11, cos_outer: -0.2, range: 0.1, pad: -1002., ..base };
+        lights[32] = GpuLight { kind: 4, cos_outer: 0.2, range: 0.05, ..base };
+        lights[33] = GpuLight { kind: 4, cos_outer: -0.2, range: 0.05, ..base };
+        lights[LIMIT - 1] = GpuLight { pad: 12., ..base };
+        let mut linked = vec![false; LIMIT];
+        for i in [0, 1, 31, 32, LIMIT - 1] { linked[i] = true; }
+        let record = source_census(&lights, FRAME_LIGHT_CAP + 7, true, Some(&linked)).unwrap();
+        assert_eq!(record["eligible"], 4);
+        assert_eq!(record["eligible_words"][0], 0x8000_0001u32);
+        assert_eq!(record["eligible_words"][1], 2);
+        assert_eq!(record["eligible_words"][31], 0x8000_0000u32);
+        assert_eq!(record["with_floor"], 1);
+        assert_eq!(record["with_atlas_slot"], 1);
+        assert_eq!(record["clustered_eligible"], 3);
+        assert_eq!(record["unclustered_eligible"], 1);
+        assert_eq!(record["clustered_outside_support"], 2);
+        assert_eq!(record["overflow"], 7);
+        let merged = source_census(&lights, FRAME_LIGHT_CAP, false, None).unwrap();
+        assert_eq!(merged["eligible"], 2);
+        assert_eq!(merged["overflow"], 0);
+        assert!(merged["clustered_eligible"].is_null());
+        assert!(source_census(&lights, 3, true, None).is_err());
+        assert!(source_census(&lights, FRAME_LIGHT_CAP, true, Some(&linked[..1])).is_err());
+        assert_eq!(source_census(&[], 0, true, None).unwrap()["eligible"], 0);
+    }
+
+    #[test]
+    fn direct_capture_separates_missing_taps_glass_and_zero_response() {
+        let patches = |rows: &[[f64; 4]]| -> Value {
+            json!({"patches":rows.iter().map(|rgba| json!({"rgba":rgba})).collect::<Vec<_>>()})
+        };
+        let mut capture = json!({"uv":[[0,0],[1,0],[0,1],[1,1]], "frame":9, "layers":{}});
+        let none = probe_masks(&capture).unwrap();
+        assert!(none["opaque"].is_null() && none["nonzero_di_texel"].is_null());
+        capture["layers"]["normal"] = patches(&[[0.; 4], [0.,0.,0.,0.33], [0.,0.,0.,0.67], [0.,0.,0.,1.]]);
+        capture["layers"]["diffuse_factor"] = patches(&[[1.;4], [1.;4], [0.,0.,0.,1.], [1.;4]]);
+        capture["layers"]["restir_diffuse"] = patches(&[[0.;4], [0.,0.,0.,1.], [0.,0.01,0.,0.], [0.;4]]);
+        let masks = probe_masks(&capture).unwrap();
+        assert_eq!(masks["opaque"], 6);
+        assert_eq!(masks["no_primary"], 1);
+        assert_eq!(masks["glass"], 8);
+        assert_eq!(masks["opaque_with_response"], 2);
+        assert_eq!(masks["nonzero_di_texel"], 4);
+        capture["layers"]["normal"] = patches(&[[0.;4]]);
+        assert!(probe_masks(&capture).is_err());
+    }
 
     fn two_frames() -> Vec<u8> {
         let mut data = vec![0xa5; 2 * STRIDE + TWIN];

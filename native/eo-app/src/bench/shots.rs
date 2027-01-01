@@ -3658,13 +3658,13 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
     }
     m.insert("rt".into(), rt_shot_json(io, rt_before)); // whether the traced passes ran in this shot's frames
     if let Some(samples) = io.renderer.light_samples.get() {
-        m.insert("light_samples".into(), samples.read(io.ctx)?);
+        let light_samples = samples.read(io.ctx)?;
         m.insert("lighting_state".into(), io.renderer.look.sky.lighting_state());
         m.insert("light_sources".into(), super::light_sources(&io.renderer.look));
         // A gathered light can be off camera, out of range, or in shadow.
         // Keep the lists separate from per-pixel energy. Read them only for still probes.
         let sky = &io.renderer.look.sky;
-        let (lights, clusters) = sky.lights_readback(io.ctx)?;
+        let (lights, clusters, attempted) = sky.lights_readback_with_count(io.ctx)?;
         let mut gathered = std::collections::BTreeMap::<u32, usize>::new();
         let mut clustered = std::collections::BTreeMap::<u32, usize>::new();
         let mut inactive = 0;
@@ -3675,6 +3675,9 @@ fn shoot_held(io: &mut Io, common: &Map<String, Value>, shot: &Shot, dir: &Path,
             anyhow::ensure!((index as usize) < linked.len(), "cluster refers to absent light {index}");
             linked[index as usize] = true;
         }
+        let direct = io.renderer.captured_direct_lighting(&lights, attempted, &linked, &light_samples)?;
+        m.insert("direct_lighting".into(), direct);
+        m.insert("light_samples".into(), light_samples);
         for (light, linked) in lights.iter().zip(linked) {
             *gathered.entry(light.kind).or_default() += 1;
             if linked {
