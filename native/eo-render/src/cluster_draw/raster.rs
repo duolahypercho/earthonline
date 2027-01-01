@@ -300,8 +300,19 @@ impl Raster {
         src: &str,
         attrs: &[wgpu::VertexAttribute],
     ) {
+        self.install_shaders(d, draw, lighting, src, attrs, &raster_source(self.atomic64));
+    }
+
+    fn install_shaders(
+        &self,
+        d: &wgpu::Device,
+        draw: &wgpu::BindGroupLayout,
+        lighting: &wgpu::BindGroupLayout,
+        src: &str,
+        attrs: &[wgpu::VertexAttribute],
+        fragment_src: &str,
+    ) {
         let vertex_src = vertex_source(src);
-        let fragment_src = raster_source(self.atomic64);
         let resolve_src = resolve_source();
         let shader = |label, text: &str| {
             d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -310,7 +321,7 @@ impl Raster {
             })
         };
         let vertex = shader("Nanite city projection", &vertex_src);
-        let fragment = shader("Nanite opaque visibility", &fragment_src);
+        let fragment = shader("Nanite opaque visibility", fragment_src);
         let resolve = shader("Nanite material ID export", &resolve_src);
         let binding = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,

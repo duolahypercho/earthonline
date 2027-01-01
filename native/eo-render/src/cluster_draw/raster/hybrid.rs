@@ -49,6 +49,19 @@ fn vertices(size: f32) -> Vec<[f32; 4]> {
 #[test]
 #[ignore = "requires GPU timestamp queries and fragment storage"]
 fn nanite_hybrid_triangle_winners_gpu() {
+    compare(false);
+}
+
+#[test]
+#[ignore = "requires GPU timestamp queries and fragment storage"]
+fn nanite_programmable_window_motion_gpu() {
+    compare(true);
+}
+
+// The front layer moves two pixels each way. Its depth encodes the
+// animation phase on this orthographic test card. Behind the cutouts
+// there is static opaque geometry that must still win depth.
+fn compare(masked: bool) {
     let opts = crate::GpuOptions::default();
     let ctx = GpuContext::new(GpuContext::create_instance(&opts), None, opts).unwrap();
     let d = &ctx.device;
@@ -102,12 +115,30 @@ fn nanite_hybrid_triangle_winners_gpu() {
         layout: &layout,
         entries: &[],
     });
-    raster.install(
+    let mut fragment = raster_source(wide);
+    let mut vs = VS.to_string();
+    if masked {
+        vs = vs.replace(
+            "pos.x /",
+            "(pos.x + select(0., (pos.z - .75) * 32., pos.z > .5)) /",
+        );
+        fragment = fragment.replace(
+            "let pixel = nanite_visibility_pixel",
+            r#"
+            if (in.clip.z > .5) {
+                let uv = vec2u(in.clip.xy + vec2f(8.0 - (in.clip.z - .75)*32., 0.)) % 8u;
+                if (all(uv >= vec2u(1u)) && all(uv < vec2u(7u))) { discard; }
+            }
+            let pixel = nanite_visibility_pixel"#,
+        );
+    }
+    raster.install_shaders(
         d,
         &layout,
         &layout,
-        VS,
+        &vs,
         &wgpu::vertex_attr_array![0 => Float32x3],
+        &fragment,
     );
     let gpu = raster.gpu.get().unwrap();
     let frame = raster.create_frame(d, gpu, SIZE, SIZE).unwrap();
@@ -127,7 +158,16 @@ fn nanite_hybrid_triangle_winners_gpu() {
             .replace("@group(2)", "@group(0)")
             .replace("@fragment", "")
             .replace("@builtin(primitive_index) ", "")
-            + &crate::wgsl!("hybrid.wgsl").replace("// WRITE_WINNER", write);
+            + &crate::wgsl!("hybrid.wgsl")
+                .replace("// WRITE_WINNER", write)
+                .replace(
+                    "const WINDOW = false;",
+                    if masked {
+                        "const WINDOW = true;"
+                    } else {
+                        "const WINDOW = false;"
+                    },
+                );
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("small triangles"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -148,8 +188,24 @@ fn nanite_hybrid_triangle_winners_gpu() {
     });
     let resolved = buffer(256, Usage::QUERY_RESOLVE | Usage::COPY_SRC);
     let stage = buffer(2 * WORDS + 64, Usage::MAP_READ | Usage::COPY_DST);
-    for size in [0.5, 1., 2., 4., 8., 15.] {
-        let positions = vertices(size);
+    let mut previous: Option<Vec<u64>> = None;
+    for (phase, size) in (if masked {
+        vec![4.; 3]
+    } else {
+        vec![0.5, 1., 2., 4., 8., 15.]
+    })
+    .into_iter()
+    .enumerate()
+    {
+        let mut positions = vertices(size);
+        let dx = (phase as f32 - 1.) * 2.;
+        if masked {
+            for p in &mut positions {
+                if p[2] > 0.5 {
+                    p[2] = 0.75 + dx / 32.;
+                }
+            }
+        }
         let vb = positions
             .iter()
             .map(|v| crate::scene::Vertex {
@@ -159,6 +215,15 @@ fn nanite_hybrid_triangle_winners_gpu() {
             })
             .collect::<Vec<_>>();
         let vb = upload(bytemuck::cast_slice(&vb), Usage::VERTEX);
+        if masked {
+            for p in &mut positions {
+                if p[2] > 0.5 {
+                    let x = p[0];
+                    p[0] += dx;
+                    assert!((x - 2. ..=x + 2.).contains(&p[0]));
+                }
+            }
+        }
         let src = upload(bytemuck::cast_slice(&positions), Usage::STORAGE);
         let groups = pipelines
             .iter()
@@ -255,6 +320,31 @@ fn nanite_hybrid_triangle_winners_gpu() {
                 }
             }
             assert!(hits > 0, "empty raster at {size}px");
+            if masked && round == 0 {
+                let mut front = 0;
+                let mut back = 0;
+                for (i, &v) in b.iter().enumerate() {
+                    if v == 0 {
+                        continue;
+                    }
+                    let x = ((i as i32 % SIZE as i32) - dx as i32).rem_euclid(8);
+                    let y = (i / SIZE as usize) % 8;
+                    let hole = (1..7).contains(&x) && (1..7).contains(&y);
+                    if f32::from_bits((v >> 32) as u32) > 0.5 {
+                        assert!(!hole, "opaque winner inside opening");
+                        front += 1;
+                    } else if hole {
+                        back += 1;
+                    }
+                }
+                assert!(front > 4000 && back > 4000);
+                if let Some(ref last) = previous {
+                    let changed = last.iter().zip(b).filter(|(a, b)| a != b).count();
+                    assert!(changed > 2000, "stale coverage under motion");
+                }
+                previous = Some(b.to_vec());
+                eprintln!("window shift {dx}, frame {front}, through {back}, {hits} covered");
+            }
             let cost = |start: usize| {
                 let ticks = (0..gpu.passes.len())
                     .map(|i| {
