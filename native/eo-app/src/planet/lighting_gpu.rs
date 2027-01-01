@@ -702,6 +702,10 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: Option<&Path>, test: Check<
         // back. A parked TLAS must never qualify for either of these.
         renderer.set_planet(ctx, Some(scene), true);
         assert!(renderer.view_rt_scene().is_none());
+        let orbit = renderer.planet_lighting_status().unwrap();
+        assert_eq!(orbit["card_history"]["ready"], false);
+        assert_eq!(orbit["card_history"]["fallback"], "orbital view");
+        assert!(orbit["card_history"]["atlas"].is_null());
         let since_shadow_pair = renderer.rt_gi().unwrap().stats().screen_probe_frames;
         opt.lumen = false;
         let mut forward = Cook::new(&opt, None)?;
@@ -710,6 +714,10 @@ fn exercise(ctx: &GpuContext, campus: &Path, berlin: Option<&Path>, test: Check<
         assert_eq!(off.scene.triangles(), scene.triangles());
         renderer.set_planet(ctx, Some(&off.scene), false);
         assert!(renderer.view_rt_scene().is_none());
+        let disabled = renderer.planet_lighting_status().unwrap();
+        assert_eq!(disabled["card_history"]["ready"], false);
+        assert!(disabled["card_history"]["atlas"].is_null());
+        assert_eq!(disabled["card_history"]["fallback"], disabled["fallback_reason"]);
         let original = draw(
             ctx,
             &mut renderer,
@@ -780,6 +788,7 @@ fn fly_route(
     let mut flight = Flight::start_cooked(cook, &opt, GeoFrame::new(sf, 1., 1.), &mut fly, grid)?;
     assert!(flight.active.is_none());
     let initial = renderer.rt_scene().context("city trace")?.stats().updates;
+    let mut atlases = Vec::new();
     for (key, name, way) in [
         ("Digit6", "campus-a", 37526820),
         ("Digit7", "berlin", 1571120657),
@@ -796,7 +805,7 @@ fn fly_route(
             .view(&fly, width as f32 / height as f32)
             .context("regional view after travel")?;
         assert!(!space);
-        renderer.set_planet(ctx, Some(scene), space);
+        assert!(renderer.set_planet(ctx, Some(scene), space));
         if let Some((old_scene, old_ground)) = retired {
             assert!(old_scene.upgrade().is_none() && old_ground.upgrade().is_none());
         }
@@ -804,6 +813,15 @@ fn fly_route(
             .planet_lighting_status()
             .context("new trace scene")?;
         assert_eq!(fresh["attached"], true, "{fresh}");
+        let cut = &fresh["card_history"];
+        let atlas = cut["atlas"].as_u64().context("regional atlas")?;
+        assert!(!atlases.contains(&atlas), "retired atlas revived: {fresh}");
+        assert_eq!(cut["previous_atlas"].as_u64(), atlases.last().copied());
+        let reason = if atlases.is_empty() { "entered region" } else { "tangent frame changed" };
+        assert_eq!(cut["cut"], reason);
+        assert!(cut["first_capture"].is_null() && cut["last_capture"].is_null());
+        assert_eq!(cut["ready"], false);
+        atlases.push(atlas);
         let submitted = &fresh["submissions_since_attach"];
         assert_eq!(submitted.as_object().unwrap().len(), 7);
         assert!(
@@ -829,8 +847,15 @@ fn fly_route(
             3,
             &format!("travel-{name}"),
         )?;
+        assert!(!renderer.set_planet(ctx, Some(scene), space));
         let live = crate::flags::rendering_status(renderer);
         let lit = &live["planet"]["lighting"];
+        let history = &lit["card_history"];
+        assert_eq!(history["atlas"], atlas);
+        assert_eq!(history["first_capture"]["reused_pages"], 0);
+        assert!(history["first_capture"]["recaptured_pages"].as_u64().unwrap() > 0);
+        assert!(history["last_capture"]["reused_pages"].as_u64().unwrap() > 0, "{history}");
+        eprintln!("travel {name} card ownership {history}");
         let surface = &live["planet"]["surface"];
         assert_eq!(lit["live"], true, "{lit}");
         assert_eq!(
@@ -879,6 +904,12 @@ fn fly_route(
             let paused = &gap["planet"]["lighting"];
             assert_eq!(paused["in_range"], false);
             assert_eq!(paused["live"], false);
+            assert_eq!(paused["card_history"]["atlas"], atlas);
+            assert_eq!(paused["card_history"]["ready"], false);
+            assert!(paused["card_history"]["last_capture"].is_null());
+            assert!(paused["card_history"]["first_capture"].is_null());
+            assert!(paused["card_history"]["invalidations"].as_u64().unwrap()
+                > history["invalidations"].as_u64().unwrap());
             assert_eq!(paused["submissions_since_attach"], *counts);
             assert_eq!(gap["gpu_passes"]["rt_gi"], false);
             assert!(gap["lumen"]["radiance_coverage"].is_null());
@@ -892,6 +923,12 @@ fn fly_route(
             draw(ctx, renderer, &cam, width, height, 2, "travel-reenter")?;
             let resumed = renderer.planet_lighting_status().unwrap();
             assert_eq!(resumed["live"], true);
+            let reentry = &resumed["card_history"];
+            assert_eq!(reentry["atlas"], atlas);
+            assert_eq!(reentry["first_capture"]["reused_pages"], 0);
+            assert!(reentry["first_capture"]["recaptured_pages"].as_u64().unwrap() > 0);
+            assert!(reentry["first_capture"]["frame"].as_u64().unwrap()
+                > history["last_capture"]["frame"].as_u64().unwrap());
             for (pass, before) in counts.as_object().unwrap() {
                 assert!(
                     resumed["submissions_since_attach"][pass].as_u64().unwrap()
