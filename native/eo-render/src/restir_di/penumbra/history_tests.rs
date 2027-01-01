@@ -39,6 +39,16 @@ fn fixture() -> String {
 #[test]
 #[ignore = "requires a native inline ray-query GPU"]
 fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
+    check_support(true);
+}
+
+#[test]
+#[ignore = "requires a native inline ray-query GPU"]
+fn lamp_fresh_bilateral_keeps_range_edges_and_blocked_support_gpu() {
+    check_support(false);
+}
+
+fn check_support(with_history: bool) {
     let ctx = crate::rt_scene::test_context().expect("a ray-query GPU adapter is required");
     let d = &ctx.device;
     let init = |contents: &[u8], usage| {
@@ -75,8 +85,8 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
     let passes = [
         "restir_order",
         "restir_initial",
-        "restir_shade_ratio",
-        "restir_history_carry",
+        if with_history { "restir_shade_ratio" } else { "restir_shade" },
+        if with_history { "restir_history_carry" } else { "restir_bilateral" },
         "restir_history_blend",
         "restir_history_resolve",
         "di_source_probe",
@@ -135,6 +145,21 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
         ("secondary replaced", &changed[..], [0.; 2], 1, [1.; 2]),
         ("secondary removed", &overlaps[..1], [0.; 2], 0, [1.; 2]),
     ]);
+    if !with_history {
+        // In the fresh control use the same lamp, surface depth and normals.
+        // At z=5 the point is outside its 6 m reach. At z=3 the ray passes
+        // beyond the triangle. Both points at z=0 have physical support.
+        rows = vec![
+            ("lit", &both[..1], [0.; 2], 0, [1.; 2]),
+            ("range edge", &both[..1], [0., 5.], 0, [1., 0.]),
+            ("reversed edge", &both[..1], [5., 0.], 0, [0., 1.]),
+            ("outside", &both[..1], [5.; 2], 0, [0.; 2]),
+            ("blocked", &both[..1], [0.; 2], 1, [1.; 2]),
+            ("shadow edge", &both[..1], [0., 3.], 1, [1.; 2]),
+            ("removed", &[], [0.; 2], 0, [0.; 2]),
+            ("restored", &both[..1], [0.; 2], 0, [1.; 2]),
+        ];
+    }
     let taps = [[0, 0], [1, 0]];
     let source_start = rows.len() as u64 * ROW * 3;
     let step = observed::bytes(taps.len()) as u64;
@@ -181,7 +206,7 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
                 }
             }
             let mut frame = vec![be(0, u.as_entire_binding())];
-            if stage <= 3 {
+            if stage < 3 || (stage == 3 && with_history) {
                 frame.push(be(5, order.as_entire_binding()));
             }
             if stage == 6 {
@@ -203,20 +228,25 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
         run(0, &[]);
         run(1, &[be(2, picks.as_entire_binding()), be(5, T(&surf[cur]))]);
         run(2, &[be(1, picks.as_entire_binding()), be(7, T(&raw))]);
-        run(
-            3,
-            &[
-                be(1, picks.as_entire_binding()),
-                be(3, T(&surf[cur])),
-                be(4, T(&surf[prev])),
-                be(8, T(&kept[prev])),
-                be(9, T(&carried)),
-            ],
-        );
-        run(4, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(8, T(&carried)), be(9, T(&kept[cur]))]);
-        run(5, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered)), be(8, T(&kept[cur]))]);
+        if with_history {
+            run(
+                3,
+                &[
+                    be(1, picks.as_entire_binding()),
+                    be(3, T(&surf[cur])),
+                    be(4, T(&surf[prev])),
+                    be(8, T(&kept[prev])),
+                    be(9, T(&carried)),
+                ],
+            );
+            run(4, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(8, T(&carried)), be(9, T(&kept[cur]))]);
+            run(5, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered)), be(8, T(&kept[cur]))]);
+        } else {
+            run(3, &[be(3, T(&surf[cur])), be(6, T(&raw)), be(7, T(&filtered))]);
+        }
         run(6, &[]);
         for (k, image) in [&raw, &kept[cur], &filtered].into_iter().enumerate() {
+            if !with_history && k == 1 { continue; }
             enc.copy_texture_to_buffer(
                 image.texture().as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -236,12 +266,41 @@ fn lamp_shadow_history_missing_supported_and_replaced_sources_gpu() {
     for (i, &(name, list, z, scene, expected)) in rows.iter().enumerate() {
         let solid_blocker = matches!(scene, 1 | 2);
         let at = source_start as usize + i * step as usize;
-        let audit = observed::report(&data[at..at+step as usize], i as u64, &taps, list, true).unwrap();
+        let audit = observed::report(&data[at..at+step as usize], i as u64, &taps, list, with_history).unwrap();
         for x in 0..WH.0 as usize {
             let [free, history, resolved] = [0, 1, 2].map(|stage| {
                 let start = (3 * i + stage) * ROW as usize + x * 8;
                 bytemuck::pod_read_unaligned::<[u16; 4]>(&data[start..start + 8]).map(crate::scene_light::f16_to_f32)
             });
+            if !with_history {
+                let source = &audit["samples"][x % 2];
+                let lamps = source["sources"].as_array().unwrap();
+                let supported = expected[x % 2] != 0.;
+                assert_eq!(lamps.len(), usize::from(supported), "{name} support x={x}");
+                let blocked = solid_blocker && z[x % 2] == 0.;
+                if supported {
+                    assert_eq!(lamps[0]["centre_visible"], !blocked, "{name} centre ray");
+                }
+                let reference = source["centre_visible_rgb"][0].as_f64().unwrap();
+                assert!((f64::from(free[0]) - reference).abs() <= 0.0011 * reference, "{name} raw {free:?}");
+                if x < 2 {
+                    eprintln!("{name} x={x} supported={supported} raw={free:?} filtered={resolved:?}");
+                }
+                assert_eq!(resolved[3], 1., "{name} coverage");
+                assert_eq!(&resolved[1..3], &[0., 0.], "{name} colour");
+                if name == "shadow edge" {
+                    // Both valid samples participate, including the black
+                    // one. Dropping all black samples fails this check.
+                    let bright = audit["samples"][1]["centre_visible_rgb"][0].as_f64().unwrap();
+                    assert!(resolved[0] > 0. && f64::from(resolved[0]) < bright, "{name} {resolved:?}");
+                } else {
+                    // Outside the range the result is exactly zero. Inside,
+                    // only equally lit or equally blocked neighbours contribute.
+                    assert!((f64::from(resolved[0]) - reference).abs() <= 0.0011 * reference,
+                        "{name} x={x} expected={reference} filtered={resolved:?}");
+                }
+                continue;
+            }
             let age = expected[x % 2];
             if x < taps.len() {
                 let tap = &audit["samples"][x];
