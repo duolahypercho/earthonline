@@ -154,7 +154,18 @@ mod tests {
     #[test]
     #[ignore = "requires a ray-query adapter and full native lighting pipelines"]
     fn lumen_evidence_saved_draw_maps_actual_receivers_gpu() {
+        replay_camera(false);
+    }
+
+    #[test]
+    #[ignore = "requires ray queries, native glass and R32Uint image atomics"]
+    fn lumen_front_receiver_dry_camera_gpu() {
+        replay_camera(true);
+    }
+
+    fn replay_camera(glass: bool) {
         use super::super::{Candidate, TEST_OBSERVE};
+        use crate::authored::{GpuMaterial, F_BLEND, F_GLASS, F_TEXTURED, F_THIN_GLASS};
         use crate::city_bins::gpu_tests::{City, SIZE, read as pixels};
         use crate::look::{LightingOptions, LookOptions, ShaderFeatures};
         use crate::{Targets, camera::Camera, look, rt_gi, rt_reflect, scene::ObjectKind};
@@ -165,19 +176,46 @@ mod tests {
             fn drop(&mut self) { TEST_OBSERVE.set(self.0); }
         }
         let _reset = Reset(TEST_OBSERVE.replace(true));
-        let ctx = crate::rt_scene::test_context().expect("receiver proof requires hardware ray queries");
         let mut city = City::default();
         city.add(ObjectKind::Terrain, 0, &[([2., -1., 2.], [46., 0., 54.], 0xff80_8080)]);
         city.add(ObjectKind::Building, 0, &[([12., 0., 13.], [23., 8., 17.], 0xffc0_c0c0)]);
+        let blend_first_object = city.objects.len() as u32;
+        if glass {
+            // Two overlapping registered sheets in front of the wall.
+            for z in [26., 22.] {
+                city.add(ObjectKind::Kit, 1, &[([22., 0.6, z - 0.01], [28., 2.6, z], 0xffff_ffff)])
+                    .kind |= crate::scene::BLEND_BIT;
+            }
+        }
         let (w, h) = SIZE;
-        let cam = Camera::new(Vec3::new(25., 1.6, 32.), 0., -0.17, w as f32 / h as f32);
+        let pitch = if glass { 0. } else { -0.17 };
+        let cam = Camera::new(Vec3::new(25., 1.6, 32.), 0., pitch, w as f32 / h as f32);
         let lighting = LightingOptions { rt_gi: true, rt_reflect: true, ..LightingOptions::OFF };
-        let options = LookOptions { ao: false, lighting, ..LookOptions::default() };
-        let features = ShaderFeatures::of(&options, false, false, false);
+        let options = LookOptions { ao: false, lighting, glass_rt: glass, ..LookOptions::default() };
+        let features = ShaderFeatures { glass_reproject: glass, ..ShaderFeatures::of(&options, false, false, false) };
+        let ctx = look::with_shader_features(features, crate::rt_scene::test_context)
+            .expect("receiver proof requires hardware ray queries");
         let replay = || {
             let d = &ctx.device;
             let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-            let mut r = Renderer::from_parts(&ctx, &city.vertices, &city.indices, &city.objects, format, 1).unwrap();
+            let mut r = if glass {
+                let pane = GpuMaterial {
+                    flags: F_TEXTURED | F_BLEND | F_GLASS | F_THIN_GLASS, layer: 0,
+                    params: [0.09, 0., -1.5, 1.], thin_absorption: 0.25, ..GpuMaterial::vertex_colour()
+                };
+                let r = Renderer::from_init(&ctx, &crate::RendererInit {
+                    vertices: &city.vertices, indices: &city.indices, objects: &city.objects, extra_vertices: 0, extra_indices: 0,
+                    materials: &[GpuMaterial::vertex_colour(), pane], groups: &[], hlod_enter_m: 0., hlod_exit_m: 0.,
+                    kit_layers: 1, kit_res: 1, color_format: format, sample_count: 1, multiplier: 1, debug_ids: false,
+                    blend_first_object,
+                }).unwrap();
+                r.upload_kit(&ctx.queue, &crate::KitUpload {
+                    res: 1, layers: vec![[vec![vec![180,210,230,255]], vec![vec![128,128,255,255]], vec![vec![255,23,0,255]]]],
+                }).unwrap();
+                r
+            } else {
+                Renderer::from_parts(&ctx, &city.vertices, &city.indices, &city.objects, format, 1).unwrap()
+            };
             r.look.set_options(d, options);
             r.look.set_time_of_day(15.);
             let out = d.create_texture(&wgpu::TextureDescriptor {
@@ -201,6 +239,18 @@ mod tests {
             assert_eq!(frame["status"], "recorded", "{frame}");
             let map = &frame["receivers"];
             assert_eq!(map["shot_frame"], 4);
+            if glass {
+                let pane = &map["thin_sheet_front"];
+                assert_eq!(pane["size"], json!([w,h]), "{map}");
+                assert!(pane["valid"].as_u64().unwrap() > 0 && pane["no_result"].as_u64().unwrap() > 0, "{pane}");
+                let q = cam.view_proj() * Vec3::new(25., 1.6, 26.).extend(1.);
+                let actual = pane["nearest_reversed_depth"].as_f64().unwrap();
+                let expected = f64::from(q.z / q.w);
+                assert!((actual - expected).abs() < expected * 0.003, "{actual} vs {expected}");
+                eprintln!("dry camera front depth {actual}, projected {expected}");
+            } else {
+                assert!(map["thin_sheet_front"].is_null());
+            }
             assert_eq!(map["trace_submissions"]["ray_reflections"], "submitted");
             assert!(map["card_generation"].as_u64().unwrap() > 0);
             assert!(map["unsupported_card_hits"].is_u64());

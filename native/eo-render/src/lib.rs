@@ -5841,13 +5841,14 @@ impl Renderer {
                 (CityPart::Opaque, _, _) => &[(opaque_city, 0, 0)],
                 (CityPart::Rest, _, _) => &[(active_blend, blend_offset, 4)],
             };
-            // The backdrop copy splits one city pass in two. Keep its original
-            // query pair and write the end only when the glass has finished.
-            let glass_backdrop = backdrop.as_ref().filter(|_| {
-                !water_on && self.planet.is_none() && replay.is_none() && control.is_none()
-                    && base_lists.iter().any(|&(pipeline, _, _)| std::ptr::eq(pipeline, active_blend))
-            });
-            let mut glass_end = glass_backdrop.and_then(|_| {
+            // Without the water pass, glass that samples opaque depth needs a
+            // read-only continuation. Share the existing backdrop boundary,
+            // draw every list just once and keep the original timing pair.
+            let read_glass_depth = use_blend_rt && glass_hit.is_some();
+            let split_glass = !water_on && self.planet.is_none() && replay.is_none()
+                && (read_glass_depth || (backdrop.is_some() && control.is_none()))
+                && base_lists.iter().any(|&(pipeline, _, _)| std::ptr::eq(pipeline, active_blend));
+            let mut glass_end = split_glass.then_some(()).and_then(|_| {
                 let (query_set, _) = tsw?;
                 let writes = tw.as_mut()?;
                 if !std::ptr::eq(writes.query_set, query_set) {
@@ -5872,7 +5873,7 @@ impl Renderer {
                         load: if late { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(0.0) },
                         // (kept for the pyramid, the AO pass, or a debug-ids renderer's tests)
                         // Both the water pass and the glass continuation reload this depth.
-                        store: if last && !keep_depth && !self.debug_ids && !water_on && glass_backdrop.is_none() {
+                        store: if last && !keep_depth && !self.debug_ids && !water_on && !split_glass {
                             wgpu::StoreOp::Discard
                         } else {
                             wgpu::StoreOp::Store
@@ -6168,14 +6169,16 @@ impl Renderer {
                         }
                     }
                 }
-                if std::ptr::eq(pipeline, active_blend) && let Some(target) = glass_backdrop {
+                if std::ptr::eq(pipeline, active_blend) && split_glass {
                     drop(pass);
-                    capture_backdrop(enc, target);
+                    if let Some(target) = backdrop.as_ref().filter(|_| control.is_none()) {
+                        capture_backdrop(enc, target);
+                    }
                     for attachment in attachments.iter_mut().flatten() { attachment.ops.load = wgpu::LoadOp::Load; }
                     pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("glass over opaque background"), color_attachments: &attachments,
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: active_depth, depth_ops: Some(wgpu::Operations {
+                            view: active_depth, depth_ops: (!read_glass_depth).then_some(wgpu::Operations {
                                 load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store,
                             }), stencil_ops: None,
                         }),
@@ -6196,6 +6199,9 @@ impl Renderer {
                     }
                     if let Some(scene) = &self.rt_scene {
                         pass.set_bind_group(2, scene.city_blend_bind_group(), &[]);
+                    }
+                    if let Some(g) = &glass_hit {
+                        pass.set_bind_group(3, &g.bg, &[]);
                     }
                 }
                 if let Some(visibility) = &ownership && !std::ptr::eq(pipeline, active_blend) {
