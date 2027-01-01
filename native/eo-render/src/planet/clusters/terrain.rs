@@ -12,15 +12,46 @@ use crate::{
 };
 use wgpu::util::DeviceExt;
 
+pub(in crate::planet) struct Strip {
+    pub(in crate::planet) indices: std::ops::Range<u32>,
+    pub(in crate::planet) control: u16,
+    pub(in crate::planet) bend: bool,
+}
+
+struct Tag {
+    slot: usize,
+    control: u16,
+    bend: bool,
+}
+
 pub(in crate::planet) struct Terrain {
     object: GpuObject,
     pub(super) previews: usize,
+    strips: Vec<Tag>,
+    path_status: &'static str,
     pub(in crate::planet) leaves: Vec<Cluster>,
 }
 
 impl Terrain {
     pub(super) fn plan(scene: &Scene) -> Option<Self> {
-        let mut plan = Self::exact(&scene.vertices, &scene.indices, scene.terrain_indices)?;
+        let mut plan = if scene.surveyed_paths().is_empty() {
+            Self::exact(&scene.vertices, &scene.indices, scene.terrain_indices)?
+        } else if let Some(plan) = scene.surveyed_strips(NATIVE_CAP).and_then(|strips| {
+            Self::partition(
+                &scene.vertices,
+                &scene.indices,
+                scene.terrain_indices,
+                &strips,
+            )
+        }) {
+            plan
+        } else {
+            // Partial partitions are unusable. Leave the ordinary terrain
+            // owner and the exact projected material in place on overflow.
+            let mut ordinary = Self::exact(&scene.vertices, &scene.indices, scene.terrain_indices)?;
+            ordinary.path_status = "unavailable support or leaf cap exceeded";
+            ordinary
+        };
         // The registered Kit buffer has its own object IDs and draw owner.
         // Only Scene::new's pretransformed previews live in this index stream.
         for (_, range) in scene.objects.iter().take(scene.fixed_previews) {
@@ -33,6 +64,15 @@ impl Terrain {
     }
 
     fn exact(vertices: &[Vertex], indices: &[u32], end: usize) -> Option<Self> {
+        Self::partition(vertices, indices, end, &[])
+    }
+
+    fn partition(
+        vertices: &[Vertex],
+        indices: &[u32],
+        end: usize,
+        strips: &[Strip],
+    ) -> Option<Self> {
         let count = end.div_ceil(3 * CLUSTER_TRIANGLES);
         if !(2..=NATIVE_CAP).contains(&count) {
             return None;
@@ -48,9 +88,102 @@ impl Terrain {
             ),
             leaves: Vec::with_capacity(count),
             previews: 0,
+            strips: Vec::new(),
+            path_status: "no eligible surveyed support",
         };
-        plan.append(vertices, indices, 0..end.try_into().ok()?)
-            .then_some(plan)
+        let end = u32::try_from(end).ok()?;
+        for strip in strips {
+            if strip.indices.end > end || strip.indices.start < plan.count() {
+                return None;
+            }
+            if strip.indices.start > plan.count()
+                && !plan.append(vertices, indices, plan.count()..strip.indices.start)
+            {
+                return None;
+            }
+            let first = plan.leaves.len();
+            if !plan.append(vertices, indices, strip.indices.clone()) {
+                return None;
+            }
+            plan.strips
+                .extend((first..plan.leaves.len()).map(|slot| Tag {
+                    slot,
+                    control: strip.control,
+                    bend: strip.bend,
+                }));
+        }
+        if end > plan.count() && !plan.append(vertices, indices, plan.count()..end) {
+            return None;
+        }
+        if !plan.strips.is_empty() {
+            plan.path_status = "surveyed terrain support";
+        }
+        Some(plan)
+    }
+
+    pub(super) fn path_bytes(&self) -> usize {
+        self.strips.capacity() * size_of::<Tag>()
+    }
+
+    pub(super) fn path_status(&self, active: bool) -> serde_json::Value {
+        serde_json::json!({
+            "route":self.path_status, "encoded":active && !self.strips.is_empty(),
+            "leaves":self.strips.len(), "bend_leaves":self.strips.iter().filter(|tag| tag.bend).count(),
+            "scope":"On-grade surveyed path footprint on the stitched terrain mesh. No elevated spline or moving fracture geometry."
+        })
+    }
+
+    pub(super) fn support_receipt(
+        &self,
+        scene: &Scene,
+        selected: &[u8],
+    ) -> anyhow::Result<serde_json::Value> {
+        use anyhow::{Context, ensure};
+        use serde_json::{Value, json};
+        ensure!(
+            selected.len() == self.leaves.len() * 20,
+            "terrain command slot mismatch"
+        );
+        let mut tags = self.strips.iter().peekable();
+        let (mut count, mut bends, mut triangles) = (0usize, 0usize, 0u32);
+        let mut sample = Value::Null;
+        for (slot, (leaf, cmd)) in self
+            .leaves
+            .iter()
+            .zip(selected.chunks_exact(20))
+            .enumerate()
+        {
+            let tag = tags.next_if(|tag| tag.slot == slot);
+            if cmd.iter().all(|&b| b == 0) {
+                continue;
+            }
+            let words: [u32; 5] = std::array::from_fn(|i| {
+                u32::from_le_bytes(cmd[4 * i..4 * i + 4].try_into().unwrap())
+            });
+            ensure!(
+                words == [leaf.coarse_count, 1, leaf.coarse_first, 0, 0],
+                "terrain command differs from resident leaf"
+            );
+            let Some(tag) = tag else { continue };
+            count += 1;
+            triangles += leaf.coarse_count / 3;
+            if sample.is_null() || (tag.bend && bends == 0) {
+                sample = scene
+                    .strip_source(tag.control, tag.bend)
+                    .context("path control changed")?;
+                sample["slot"] = json!(slot);
+                sample["first_index"] = json!(leaf.coarse_first);
+                sample["index_count"] = json!(leaf.coarse_count);
+                sample["min"] = json!(leaf.min);
+                sample["max"] = json!(leaf.max);
+            }
+            bends += usize::from(tag.bend);
+        }
+        ensure!(tags.next().is_none(), "path tag escaped resident terrain");
+        Ok(json!({
+            "selected_leaves":count,"selected_bend_leaves":bends,"selected_triangles":triangles,
+            "sample":sample, "scope":"Selected stitched triangles touching the metric ribbons. Does not imply a winning textured pixel."
+        }))
     }
 
     /// Admission is atomic per placement. Never leave a partially covered
@@ -265,6 +398,52 @@ mod tests {
             } else {
                 assert!(submitted.is_empty());
             }
+        }
+
+        // A support crossing the old 128-triangle boundary must have its
+        // own camera bounds. Read the second selector at a nonzero offset,
+        // exactly as in a paired regional Kit plus terrain submission.
+        let split = Terrain::partition(
+            &vertices,
+            &indices,
+            end,
+            &[Strip {
+                indices: 378..390,
+                control: 0,
+                bend: true,
+            }],
+        )
+        .unwrap();
+        assert_eq!(split.strips[0].slot, 1);
+        let draw = split.attach(&ctx, Some(&primary.gpu)).unwrap();
+        let offset = primary.gpu.evidence_bytes(true);
+        let size = draw.gpu.evidence_bytes(true);
+        let pair = d.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: offset + size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        for x in [-15., 3., -15.] {
+            let mut planes = [[0., 0., 0., 1.]; 6];
+            primary.gpu.update(&ctx.queue, planes, [0.; 3]);
+            planes[0] = [1., 0., 0., -x];
+            draw.gpu.update(&ctx.queue, planes, [0.; 3]);
+            let mut enc = d.create_command_encoder(&Default::default());
+            assert!(primary.gpu.encode_pair(&mut enc, None, Some(&draw.gpu)));
+            assert!(primary.gpu.copy_evidence(&mut enc, &pair, 0, true));
+            assert!(draw.gpu.copy_evidence(&mut enc, &pair, offset, true));
+            ctx.queue.submit([enc.finish()]);
+            let bytes = crate::read_mapped(&ctx, &pair).unwrap();
+            let words: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);
+            let start = offset as usize / 4;
+            assert_eq!((words[15], words[18]), (2, 256));
+            assert_eq!(
+                &words[start + 33..start + 38],
+                if x < 0. { &[12, 1, 378, 0, 0] } else { &[0; 5] }
+            );
+            assert_eq!(words[start + 15], if x < 0. { 3 } else { 1 });
+            assert_eq!(words[start + 18], if x < 0. { 256 } else { 126 });
         }
 
         // A detached preview crosses the camera edge independently of the

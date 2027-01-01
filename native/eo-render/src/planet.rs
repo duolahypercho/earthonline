@@ -248,6 +248,71 @@ fn planet_stitched_positions_and_normals_survive_cell_changes() -> anyhow::Resul
 }
 
 #[test]
+fn nanite_surveyed_bend_keeps_source_and_support_across_cell_changes() -> anyhow::Result<()> {
+    let relief = Relief::load(&eo_data::DataPaths::discover()?)?;
+    let terrain = Terrain::new(relief, 0.)?.with_sea_surface();
+    let mut stream = Stream::globe(TileStore::new(terrain, None))?;
+    let survey = LocalFrame::at(GeoPos::new(-35.278, 149.1186, 0.).unwrap());
+    let points = [[-36.,0.],[0.,0.],[0.,38.],[27.,38.]];
+    let mut previous = None;
+    let mut cells = Vec::new();
+    for lon in [149.1186, 149.1216, 149.1186] {
+        let eye = GeoPos::new(-35.278, lon, 806.).unwrap();
+        let focus = CellId::at(eye, DETAIL_LEVEL).unwrap();
+        cells.push(focus);
+        assert!(stream.pump(eye, focus, 1280)?.settled);
+        let frame = LocalFrame::at(eye);
+        let scene = Scene::new(&stream,frame,previous,&[],None)?.with_surface_detail(&stream);
+        previous = Some(frame);
+        let scene = scene.with_surveyed_paths(survey, vec![SurveyedPath {
+            key:73, points:&points, width_m:1.5, finish:PathFinish::Concrete,
+        }]);
+        assert_eq!(scene.surveyed_paths(), &[73]);
+        let triangles = scene.triangles();
+        let scene = scene.with_regional_clusters(None);
+        let plan = scene.terrain_plan.as_ref().expect("terrain budget");
+        assert_eq!(plan.count() as usize, scene.terrain_indices);
+        let mut first = 0;
+        let mut commands = Vec::new();
+        for leaf in &plan.leaves {
+            assert_eq!(leaf.coarse_first,first);
+            first += leaf.coarse_count;
+            for &index in &scene.indices[leaf.coarse_first as usize..first as usize] {
+                let p = scene.vertices[index as usize].pos;
+                assert!((0..3).all(|k| (leaf.min[k]..=leaf.max[k]).contains(&p[k])));
+            }
+            commands.extend([leaf.coarse_count,1,leaf.coarse_first,0,0]);
+        }
+        assert_eq!(first,plan.count());
+        let proof = scene.terrain_path_receipt(bytemuck::cast_slice(&commands))?;
+        assert!(proof["selected_bend_leaves"].as_u64().unwrap() > 0, "{proof}");
+        assert_eq!(proof["sample"]["way"],73);
+        assert_eq!(proof["sample"]["width_m"],1.5);
+        assert!(scene.surveyed_strips(0).is_none());
+        let slot = proof["sample"]["slot"].as_u64().unwrap() as usize;
+        commands[slot*5+2] += 3;
+        assert!(scene.terrain_path_receipt(bytemuck::cast_slice(&commands)).is_err());
+        commands.fill(0);
+        let empty = scene.terrain_path_receipt(bytemuck::cast_slice(&commands))?;
+        assert_eq!(empty["selected_bend_leaves"],0);
+        assert!(empty["sample"].is_null());
+        // A replacement without usable widths must retire every old tag.
+        let scene = scene.with_surveyed_paths(survey,vec![SurveyedPath {
+            key:73,points:&points,width_m:0.,finish:PathFinish::Concrete,
+        }]);
+        assert!(scene.surveyed_paths().is_empty());
+        let fallback = scene.terrain_plan.as_ref().unwrap();
+        assert_eq!(fallback.leaves.len(), scene.terrain_indices.div_ceil(3*crate::cluster_geometry::CLUSTER_TRIANGLES));
+        let direct = scene.without_regional_clusters();
+        assert!(direct.terrain_plan.is_none());
+        assert_eq!(triangles,direct.triangles());
+    }
+    assert_ne!(cells[0],cells[1]);
+    assert_eq!(cells[0],cells[2]);
+    Ok(())
+}
+
+#[test]
 fn planet_glass_never_decodes_paint_as_room_dimensions() {
     use crate::facade::{RUN_AGE, RUN_FACADE_GLASS, RUN_ROOMS};
     let ordinary = RUN_AGE | RUN_FACADE_GLASS;

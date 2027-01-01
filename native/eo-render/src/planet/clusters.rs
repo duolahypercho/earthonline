@@ -15,6 +15,12 @@ impl Scene {
         self
     }
 
+    pub(in crate::planet) fn refresh_path_clusters(&mut self) {
+        if self.cluster_request.is_some() {
+            self.terrain_plan = terrain::Terrain::plan(self);
+        }
+    }
+
     fn plan_clusters(&self, materials: Option<&MaterialTable>) -> Result<Plan, &'static str> {
         let b = &self.buildings;
         if b.objects.is_empty() {
@@ -45,9 +51,15 @@ impl Scene {
         self
     }
 
+    /// Validate selected command slots against this exact resident cut.
+    pub fn terrain_path_receipt(&self, selected: &[u8]) -> anyhow::Result<serde_json::Value> {
+        self.terrain_plan.as_ref().ok_or_else(|| anyhow::anyhow!("terrain cut unavailable"))?
+            .support_receipt(self, selected)
+    }
+
     pub(super) fn cluster_bytes(&self) -> usize {
         let terrain = self.terrain_plan.as_ref().map_or(0, |p|
-            p.leaves.capacity() * size_of::<crate::cluster_geometry::Cluster>());
+            p.leaves.capacity() * size_of::<crate::cluster_geometry::Cluster>() + p.path_bytes());
         terrain + self.cluster_plan().map_or(0, |plan| {
             plan.routes.capacity() * size_of::<u32>()
                 + plan.leaves.capacity() * size_of::<crate::cluster_geometry::Cluster>()
@@ -172,9 +184,28 @@ impl Renderer {
                 "indices":covered, "stitched_indices":scene.terrain_indices,
                 "preview_pieces":scene.fixed_previews,
                 "planned_preview_pieces":terrain.map_or(0, |p| p.previews),
+                "paths":terrain.map(|p| p.path_status(terrain_active)),
+                "projected_ways":scene.surveyed_paths().len(),
                 "direct_indices":scene.indices.len() - if terrain_active { covered } else { 0 },
             },
         }))
+    }
+
+    /// The v2 primary receipt belongs to Kit whenever that route exists.
+    /// Only add terrain to the same mapping if the primary is a different draw.
+    pub fn planet_secondary_terrain_bytes(&self) -> Option<u64> {
+        let draw = self.planet.as_ref()?;
+        draw.selection()?;
+        Some(draw.terrain_selection.as_ref()?.gpu.evidence_bytes(true))
+    }
+
+    pub fn copy_planet_secondary_terrain(
+        &self, enc: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, offset: u64,
+    ) -> bool {
+        self.planet.as_ref().filter(|d| d.selection().is_some())
+            .and_then(|d| d.terrain_selection.as_ref()).is_some_and(|s| {
+                s.active.load(Ordering::Acquire) && s.gpu.copy_evidence(enc, dst, offset, true)
+            })
     }
 
     /// With commands, the 28-word header is followed by two arrays of

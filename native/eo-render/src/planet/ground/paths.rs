@@ -7,6 +7,7 @@ use eo_data::planet::LocalFrame;
 use glam::Vec2;
 use wgpu::util::DeviceExt;
 
+mod strips;
 mod trace;
 pub(in crate::planet) use trace::{TraceFinishTail, TraceFinishUpload, published_means};
 pub(crate) use trace::trace_query_shader;
@@ -324,6 +325,9 @@ fn regional_blades_root_shader_validates_both_species_inputs() {
 pub(super) struct Paths {
     bytes: Vec<u8>,
     ways: Vec<u64>,
+    // One reference per accepted linear segment into the existing grid.
+    // Keep source order through cell duplication and exclude area masks.
+    controls: Vec<strips::Control>,
     asphalt: Vec<u64>,
     parking: Vec<u64>,
     inferred: Vec<u64>,
@@ -557,6 +561,7 @@ impl Paths {
         let mut hi = Vec2::splat(f32::NEG_INFINITY);
         let mut strokes = Vec::new();
         let mut ways = Vec::new();
+        let mut controls = Vec::new();
         let mut finishes = 0;
         for path in paths {
             if !(0.1..=32.).contains(&path.width_m)
@@ -567,7 +572,7 @@ impl Paths {
                 return None;
             }
             let before = strokes.len();
-            for pair in path.points.windows(2) {
+            for (segment, pair) in path.points.windows(2).enumerate() {
                 let a = Vec2::from_array(pair[0].map(|v| v as f32));
                 let b = Vec2::from_array(pair[1].map(|v| v as f32));
                 if !a.is_finite() || !b.is_finite() || a.abs().max(b.abs()).max_element() > 4096. {
@@ -578,6 +583,9 @@ impl Paths {
                 if l2 < 0.0001 {
                     continue;
                 }
+                controls.push(strips::Control {
+                    way: ways.len() as u16, segment: segment as u16, cell: 0, row: 0,
+                });
                 let radius = path.width_m as f32 * 0.5;
                 let pad = Vec2::splat(radius + 1.);
                 let min = a.min(b) - pad;
@@ -845,8 +853,13 @@ impl Paths {
         };
         let mut lists = vec![Vec::new(); SIDE * SIDE];
         let mut total = 0;
-        for &(min, max, stroke) in &strokes {
+        for (i, &(min, max, stroke)) in strokes.iter().enumerate() {
             let mut a = cell(min);
+            if let Some(control) = controls.get_mut(i) {
+                let k = a.y as usize * SIDE + a.x as usize;
+                control.cell = k as u16;
+                control.row = lists[k].len() as u16;
+            }
             // Any cell to the west may cross this edge on its ray to +X.
             if stroke.data[3] != 0. {
                 a.x = 0;
@@ -878,6 +891,7 @@ impl Paths {
         Some(Self {
             bytes,
             ways,
+            controls,
             segments,
             asphalt,
             parking: lots,
@@ -895,6 +909,7 @@ impl Paths {
     pub(super) fn bytes(&self) -> usize {
         self.bytes.len()
             + size_of_val(&self.ways[..])
+            + size_of_val(&self.controls[..])
             + size_of_val(&self.asphalt[..])
             + size_of_val(&self.parking[..])
             + size_of_val(&self.inferred[..])
@@ -1144,6 +1159,7 @@ impl Scene {
                 self.frame, survey, &paths, &areas, &masks, &parking,
             );
         }
+        self.refresh_path_clusters();
         self
     }
 
@@ -1169,6 +1185,7 @@ impl Scene {
         if let Some(paths) = self.surface.as_mut().and_then(|s| s.paths.as_mut()).filter(|p| p.has_turf()) {
             paths.blade_bounds = Some(turf_bounds(&turf));
         }
+        self.refresh_path_clusters();
         self
     }
 
