@@ -593,6 +593,7 @@ struct Change {
     id: u64,
     actor: String,
     before: Patch,
+    previous_writers: BTreeMap<String, u64>,
     after: Patch,
     undone: bool,
 }
@@ -616,6 +617,8 @@ pub(super) struct Scene {
     /// Visible user changes outlive automatic clock events in the RPC journal.
     pub(super) recent: VecDeque<Value>,
     versions: BTreeMap<String, u64>,
+    // Versions advance on every write. Undo restores the previous field owner.
+    writers: BTreeMap<String, u64>,
     history: VecDeque<Change>,
     floor: u64,
 }
@@ -722,6 +725,7 @@ impl Scene {
         self.version += 1;
         for (k, v) in patch {
             self.versions.insert(k.clone(), self.version);
+            self.writers.insert(k.clone(), self.version);
             if k.starts_with(settings::KEY) || k.starts_with(materials::KEY) {
                 self.settings_revision = self.version;
             }
@@ -757,6 +761,7 @@ impl Scene {
         if self.events.len() > HISTORY {
             self.floor = self.events.pop_front().unwrap()["id"].as_u64().unwrap();
             self.versions.retain(|_, v| *v > self.floor);
+            self.writers.retain(|key, _| self.versions.contains_key(key));
             self.history.retain(|h| h.id > self.floor);
         }
     }
@@ -1070,11 +1075,15 @@ impl Scene {
             .keys()
             .map(|k| (k.clone(), self.values.get(k).cloned().unwrap_or_default()))
             .collect();
+        let previous_writers = patch.keys().map(|k| {
+            (k.clone(), self.writers.get(k).copied().unwrap_or_default())
+        }).collect();
         self.record(actor, &patch, "edit");
         self.history.push_back(Change {
             id: self.version,
             actor: actor.to_owned(),
             before,
+            previous_writers,
             after: patch.clone(),
             undone: false,
         });
@@ -1104,14 +1113,20 @@ impl Scene {
         };
         self.check(revision, patch)?;
         for (k, v) in expected {
+            let owner = if redo { change.previous_writers[k] } else { id };
             ensure!(
-                self.values.get(k).unwrap_or(&Value::Null) == v,
+                self.writers.get(k).copied().unwrap_or_default() == owner
+                    && self.values.get(k).unwrap_or(&Value::Null) == v,
                 "conflict on {k}, value has since changed"
             );
         }
+        let owners = change.previous_writers.clone();
         let patch = patch.clone();
         self.history.iter_mut().find(|h| h.id == id).unwrap().undone = !redo;
         self.record(actor, &patch, if redo { "redo" } else { "undo" });
+        for (key, previous) in owners {
+            self.writers.insert(key, if redo { id } else { previous });
+        }
         Ok(patch)
     }
 }

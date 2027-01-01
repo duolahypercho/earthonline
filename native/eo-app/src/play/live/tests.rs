@@ -804,6 +804,28 @@ fn engine_dock_history_distinguishes_replaced_and_presented_edits() {
 }
 
 #[test]
+fn same_value_from_a_second_writer_is_not_ours_to_undo_or_redo() {
+    let mut s = scene();
+    for (who, fov) in [("a", 50), ("a", 60), ("b", 70), ("b", 60)] {
+        s.apply(who, &s.revision(), &set("fov", json!(fov))).unwrap();
+    }
+    let revision = s.revision();
+    assert!(s.revert("a", &revision, false, None).is_err());
+    assert_eq!(s.revision(), revision);
+    assert_eq!(s.values["fov"], 60);
+    for who in ["b", "b", "a"] {
+        s.revert(who, &s.revision(), false, None).unwrap();
+    }
+    assert_eq!(s.values["fov"], 50);
+    s.revert("a", &s.revision(), true, None).unwrap();
+    assert_eq!(s.values["fov"], 60);
+    s.revert("a", &s.revision(), false, None).unwrap();
+    s.apply("b", &s.revision(), &set("fov", json!(50))).unwrap();
+    assert!(s.revert("a", &s.revision(), true, None).is_err());
+    assert_eq!(s.values["fov"], 50);
+}
+
+#[test]
 fn stale_edit_and_undo_never_overwrite_a_newer_value() {
     let mut s = scene();
     let rev = s.revision();
