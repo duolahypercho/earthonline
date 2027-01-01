@@ -181,6 +181,80 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     }
 }
 
+// The direct target and final RGB must conserve the window's submitted
+// luminance times its area, including an oblique walk and the back plane.
+#[test]
+#[ignore = "requires a native GPU"]
+fn direct_window_irradiance_matches_the_source_disc_gpu() {
+    let flags = ShaderFeatures {
+        source_lighting: true,
+        restir_di: true,
+        ..ShaderFeatures::NONE
+    };
+    let trace = with_shader_features(flags, super::shader_source);
+    let functions = [
+        "lk_di_support", "sky_bay_factor", "sky_bay_response", "rdi_light_eligible",
+        "rdi_eval_irradiance", "rdi_eval_p_hat",
+    ].map(|name| function(&trace, name)).join("\n");
+    let beams = crate::lamp_beams::splice("// car-beam-fns\n".into());
+    let probe = format!(r#"
+struct RtLocalLight {{
+    pos: vec3f, intensity: f32, color: vec3f, range: f32, dir: vec3f, cos_outer: f32,
+    cos_inner: f32, kind: u32, size: f32, pad: f32,
+}}
+const RT_NEON_LIGHT_KIND = 9u;
+const NT_REAR_KIND = 7u;
+const NT_REAR_V = 1.;
+const NT_REAR_H = 1.;
+const LK_PI = 3.141592653589793;
+const TRUE_SOURCES = false;
+var<private> rated: bool;
+fn transport_enabled(bit: u32) -> bool {{ return bit == 2048u && rated; }}
+fn nt_lobe(a: vec3f, b: vec3f, v: f32, h: f32) -> f32 {{ return 0.; }}
+fn rt_headlight_shape(a: vec3f, b: vec3f, outer: f32, inner: f32, d: f32) -> f32 {{ return 0.; }}
+fn lk_luma(rgb: vec3f) -> f32 {{ return rgb.x; }}
+{beams}
+{functions}
+@group(0) @binding(0) var<storage,read_write> results: array<vec4f>;
+@compute @workgroup_size(1)
+fn furnace(@builtin(global_invocation_id) id: vec3u) {{
+    let i = id.x;
+    let depth = array(0.1, 2., 2., -1., 20., 1., 2., 200.);
+    let d = vec3f(depth[i], select(0., 1.5, i == 2u), 0.);
+    let normal = select(vec3f(1., 0., 0.), vec3f(0., 1., 0.), i == 2u);
+    let n = select(normal, -normal, i == 5u);
+    rated = i >= 6u;
+    let reach = select(20., 400., rated);
+    let li = RtLocalLight(d, 66., vec3f(1., .5, .25), reach, vec3f(-1., 0., 0.), 0., 1., 4u, 6.6, 0.);
+    let rgb = rdi_eval_irradiance(vec3f(0.), n, li);
+    let y = rdi_eval_p_hat(vec3f(0.), n, .5, li);
+    results[2u*i] = vec4f(rgb, y);
+    results[2u*i+1u] = vec4f(0.);
+}}
+"#);
+    let rows = crate::metal_energy_tests::read_grid(probe, 8, 1).expect("GPU readback required");
+    assert_eq!(rows.len(), 8);
+    for (i, row) in rows.iter().enumerate() {
+        let d: f64 = [0.1, 2., 2.5, 1., 20., 1., 2., 200.][i];
+        let facing = match i {
+            3..=5 => 0.,
+            2 => 0.8 * 0.6,
+            _ => 1.,
+        };
+        let r2 = 6.6 / std::f64::consts::PI;
+        let reach = if i >= 6 { 400. } else { 20. };
+        let win = (1. - (d / reach).powi(4)).powi(2);
+        let min_d2 = if i >= 6 { 0. } else { 0.04 };
+        let lux = 66. * facing * win / (r2 + (d*d).max(min_d2));
+        for (channel, ratio) in [1., 0.5, 0.25, 0.5].into_iter().enumerate() {
+            let expected = lux * ratio;
+            let actual = f64::from(row[channel]);
+            assert!((actual - expected).abs() <= expected * 0.0001,
+                "bay {i} channel {channel}: {actual} vs {expected}");
+        }
+    }
+}
+
 // Supply the G-buffer and light textures deterministically. Keep the live
 // reconstruction, nearest fallback and composite arithmetic in the kernel.
 #[test]

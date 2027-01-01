@@ -344,11 +344,13 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
         let sin_a = clamp(0.5 * sqrt(area) / max(dist, 0.25), 0.0, 0.85);
         nl = clamp((nl_raw + 0.35 * sin_a) / (1.0 + 0.35 * sin_a), 0.0, 1.0);
         d2_eff = d2c + 0.35 * area;
+// sf:SOURCE_LIGHTING-
     } else if (is_shop) {
         let s_area = max(li.size, 0.5);
         let sin_s = clamp(0.40 * sqrt(s_area) / max(dist, 0.35), 0.0, 0.70);
         nl = clamp((nl_raw + 0.22 * sin_s) / (1.0 + 0.22 * sin_s), 0.0, 1.0);
         d2_eff = d2c + 2.40 * s_area + 4.80;
+// sf:end
     }
     if (nl <= 0.0) {
         return vec3<f32>(0.0);
@@ -371,8 +373,15 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
         // Vehicle roof strobes, blinkers & reverse lamps.
         shape = smoothstep(-0.35, 0.65, ca);
     } else if (is_shop) {
+// sf:SOURCE_LIGHTING+
+        let bay = sky_bay_response(dv, li.dir, n, li.size, ca, nl, max(d2, 0.04), transport_enabled(2048u));
+        shape = bay.x;
+        d2_eff = bay.y;
+        nl = bay.z;
+// sf:SOURCE_LIGHTING-
         let transom = 1.0 - 0.72 * smoothstep(0.14, 0.65, max(-l.y, 0.0));
         shape = smoothstep(-0.12, 0.72, ca) * transom * 0.62;
+// sf:end
     }
 // sf:RT_INTERIOR_EMITTERS+
     let interior_diffuser = (li.kind == 4u || li.kind == 11u) && li.cos_outer < 0.;
@@ -389,7 +398,12 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
 // sf:RT_INTERIOR_EMITTERS-
     let min_shape = 0.001;
 // sf:end
+// sf:SOURCE_LIGHTING+
+    // A large distant bay can have a small projected angle but high radiance.
+    if (shape <= select(min_shape, 0., is_shop)) {
+// sf:SOURCE_LIGHTING-
     if (shape <= min_shape) {
+// sf:end
         return vec3<f32>(0.0);
     }
     let u = dist / rng;

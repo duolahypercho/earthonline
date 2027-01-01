@@ -778,6 +778,7 @@ var<private> sky_restir_direct_scale: f32 = 1.0;
 // the body as a white sheet.
 var<private> sky_silvered: bool;
 
+// shared bay begin
 // --night-irradiance. A lit bay is a one-sided Lambertian disc of the
 // window's area. Integrate the vector irradiance over the disc, divided
 // by pi times its luminance. The normal and radial components follow
@@ -798,6 +799,25 @@ fn sky_bay_factor(d: vec3f, axis: vec3f, n: vec3f, radius_sq: f32) -> f32 {
     let vector = radial * (d + h * axis) - axial * axis;
     return clamp(dot(n, vector), 0.0, 1.0);
 }
+
+// sf:SOURCE_LIGHTING+
+// Source lighting uses the same area, facing and near field for a raster
+// receiver and the ray that takes over its diffuse term. Keep the three
+// factors separate for the raster specular and visibility paths.
+fn sky_bay_response(d: vec3f, axis: vec3f, n: vec3f, size: f32,
+                    ca: f32, nl: f32, d2: f32, rated: bool) -> vec3f {
+    if (rated || TRUE_SOURCES) {
+        // The disc projection includes both cosines and the inverse square.
+        let radius_sq = max(size, 1e-4) / LK_PI;
+        return vec3f(sky_bay_factor(d, axis, n, radius_sq), radius_sq, 1.0);
+    }
+    let area = max(size, 0.5);
+    let shape = max(ca, 0.0);
+    let d2_eff = d2 + area / LK_PI;
+    return vec3f(shape, d2_eff, nl);
+}
+// sf:end
+// shared bay end
 
 // The cluster radius is a culling bound. Preserve the lamp's candela
 // through the useful part of the beam and feather the outer quarter.
@@ -1116,6 +1136,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             // upward cutoff, finite-area recess denominator, and glazing transmittance so
             // wide retail windows cast gentle sidewalk spill (~25-55 lux) without blowing
             // out sidewalks, canopy soffits, or adjacent awnings.
+// sf:!SOURCE_LIGHTING+
             let area = max(li.size, 0.5);
 // sf:!SOURCE_LIGHTING&!PHOTOREAL+
             let transom = 1.0 - 0.88 * smoothstep(0.08, 0.55, max(-l.y, 0.0));
@@ -1137,9 +1158,11 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
             // (d^2 + A / pi): exact on the axis, the inverse square far off, finite
             // at the glass). No receiver is exempt: the walk in front of a lit shop
             // takes its window's light.
-            shape = max(ca, 0.0);
-            d2_eff = d2 + area / LK_PI;
-// sf:end
+            let bay = sky_bay_response(d, li.dir, n, li.size, ca, nl, d2, rated);
+            shape = bay.x;
+            d2_eff = bay.y;
+            nl = bay.z;
+// sf:SOURCE_LIGHTING-
             if (rated || TRUE_SOURCES) {
                 // Candela = luminance times area. The projected factor
                 // already includes both cosines and the inverse square.
@@ -1147,6 +1170,7 @@ fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: ve
                 shape = sky_bay_factor(d, li.dir, n, d2_eff);
                 nl = 1.0;
             }
+// sf:end
         }
 // sf:SUPERMARKET|INTERIOR_VOLUMES+
         // (`--supermarket`, `--interior-volumes`, `--gas-station`) interior practical: kind 4 or 11 (shadow-casting
