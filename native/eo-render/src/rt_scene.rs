@@ -1642,6 +1642,8 @@ pub struct RtScene {
     sky_count_buf: wgpu::Buffer,
     /// (`--rt-dynamic-lights`) GPU merge pass and dynamic vehicle emitter buffers (None when off).
     dyn_lights_gpu: Option<crate::rt_dynamic_lights::RtDynamicLightsGpu>,
+    /// Daytime bore and explicitly lit vehicles can have no corresponding sky beam.
+    di_dynamic_only: AtomicBool,
     /// (`--rt-dynamic-lights`) Pre-allocated zero-allocation per-frame vehicle emitter extractor.
     dyn_lights_extractor: Mutex<crate::rt_dynamic_lights::RtDynamicLightsExtractor>,
     /// (`--interior-pbr`) rt_scene.wgsl bindings 7 and 8 (made only with its code compiled in).
@@ -2563,6 +2565,7 @@ impl RtScene {
             local_lights_buf,
             local_count_buf,
             dyn_lights_gpu: None,
+            di_dynamic_only: AtomicBool::new(false),
             dyn_lights_extractor: Mutex::new(crate::rt_dynamic_lights::RtDynamicLightsExtractor::new()),
             interior_bufs,
             compiled_features: features,
@@ -2837,10 +2840,25 @@ impl RtScene {
         self.rebuild_bg();
     }
 
-    /// Actual group-zero buffers used by DI, including the optional dynamic merge.
+    // Primary lighting owns the exact beams removed from the clustered gather.
+    // The merged list substitutes one approximate moving pair, intended for
+    // secondary rays. Retain it when daytime emitters have no sky equivalent.
+    fn di_roster(&self) -> (&wgpu::BindGroup, &wgpu::Buffer, &wgpu::Buffer, bool) {
+        if let Some(group) = &self.car_fragment_bg && !self.di_dynamic_only.load(Ordering::Relaxed) {
+            return (group, &self.sky_lights_buf, &self.sky_count_buf, false);
+        }
+        (&self.bg, &self.local_lights_buf, &self.local_count_buf, self.dyn_lights_gpu.is_some())
+    }
+
+    pub(crate) fn di_bind_group(&self) -> &wgpu::BindGroup {
+        self.di_roster().0
+    }
+
+    /// The evidence reader must sample the same group-zero list as DI.
     pub(crate) fn di_inputs(&self) -> (&wgpu::Buffer, &wgpu::Buffer, &wgpu::Buffer, bool) {
         const _: () = assert!(std::mem::offset_of!(RtWaterParams, lights) == 32);
-        (&self.water_buf, &self.local_lights_buf, &self.local_count_buf, self.dyn_lights_gpu.is_some())
+        let (_, lights, count, merged) = self.di_roster();
+        (&self.water_buf, lights, count, merged)
     }
 
     /// Bind `SkyGpu`'s read-only frame light list (`lights_buffer`) and active count
@@ -2856,6 +2874,7 @@ impl RtScene {
     pub fn bind_local_lights_with_dynamic(&mut self, lights: &wgpu::Buffer, count: &wgpu::Buffer, enabled: bool, dynamic_enabled: bool) {
         self.sky_lights_buf = lights.clone();
         self.sky_count_buf = count.clone();
+        self.di_dynamic_only.store(false, Ordering::Relaxed);
         if enabled && dynamic_enabled {
             let gpu = crate::rt_dynamic_lights::RtDynamicLightsGpu::new(&self.device, lights, count);
             self.local_lights_buf = gpu.merged_lights.clone();
@@ -2903,6 +2922,7 @@ impl RtScene {
     ) {
         let Some(gpu) = &self.dyn_lights_gpu else { return };
         if !look.options.rt_local_lights {
+            self.di_dynamic_only.store(false, Ordering::Relaxed);
             self.set_local_lights_mode(0.0);
             return;
         }
@@ -2917,6 +2937,7 @@ impl RtScene {
             ext.extract(eye, &[], ctx).len()
         };
         gpu.encode(&self.queue, enc, &ext.emitters()[..emitters_len], ts);
+        self.di_dynamic_only.store(emitters_len != 0 && ctx.vehicle_lamps <= 0., Ordering::Relaxed);
         drop(ext);
         // `2.0` signals active dynamic vehicle emitters so daytime tunnels also evaluate `rt_eval_local_lights`.
         self.set_local_lights_mode(if emitters_len > 0 { 2.0 } else { 1.0 });
@@ -5220,9 +5241,14 @@ const RT_PASS_GI: bool = false;
             };
             // A near light is last in the sky array. Its moving replacement leads the merged
             // list. Then keep both, and finally rebind a short list with merging disabled.
-            for (count, kind, energy, merge) in [(16u32, 1, 7u32, true), (17, 0, 13, true), (2, 1, 19, false)] {
+            for (count, kind, energy, merge) in [(16u32, 1, 7u32, true), (17, 0, 13, true), (18, 1, 23, true), (2, 1, 19, false)] {
                 let mut sky = [RtDynamicLight { pos: [512., 2., 512.], ..moving }; 18];
                 sky[count as usize - 1] = RtDynamicLight { intensity: energy as f32, kind, ..moving };
+                if count == 18 {
+                    // Both lenses fall inside the same dynamic pair's replacement radius.
+                    sky[16] = RtDynamicLight { intensity: 29., pos: [0.62, 2., 0.], ..moving };
+                    sky[17].pos[0] = -0.62;
+                }
                 let lights = upload(bytemuck::cast_slice(&sky), U::STORAGE);
                 // Exercise both sky counter sizes (the longer one carries lamp ownership).
                 let words = (crate::sky::light_counter_bytes(count == 17) / 4) as u32;
@@ -5254,19 +5280,26 @@ const RT_PASS_GI: bool = false;
                     q.submit([enc.finish()]);
                     bytemuck::pod_read_unaligned(&crate::read_mapped(&ctx, &read).unwrap())
                 };
-                let raw = [count, 1, energy, words];
+                let raw = if count == 18 { [18, 2, energy + 29, words] } else { [count, 1, energy, words] };
+                assert_eq!(sample(&mapped, scene.di_bind_group()), raw);
+                let (_, selected, counter, merged) = scene.di_inputs();
+                assert!(selected == &lights && counter == &n && !merged);
                 assert_eq!(sample(&direct, scene.car_fragment_bind_group()), raw);
                 assert_eq!(sample(&mapped, scene.car_fragment_bind_group()), raw);
                 let expected = match (merge, kind) {
+                    (true, 1) if count == 18 => [17, 1, 911, 8452],
                     (true, 1) => [count, 1, 911, 8452],
                     (true, _) => [count + 1, 2, 911 + energy, 8452],
                     _ => raw,
                 };
                 assert_eq!(sample(&mapped, scene.bind_group()), expected);
+                scene.di_dynamic_only.store(true, Ordering::Relaxed);
+                assert_eq!(sample(&mapped, scene.di_bind_group()), expected);
+                assert_eq!(scene.di_inputs().3, merge);
                 if merge && kind == 1 {
                     // Replay the former mismatch. The only near bin refers to sky slot 0,
                     // which is far, even though the two counts agree.
-                    assert_eq!(sample(&direct, scene.bind_group()), [count, 0, 0, 8452]);
+                    assert_eq!(sample(&direct, scene.bind_group()), [expected[0], 0, 0, 8452]);
                 }
             }
         });

@@ -808,7 +808,7 @@ impl RestirDi {
                 label: Some("restir-di"),
                 timestamp_writes: crate::lighting::compute_writes(ts, crate::lighting::Q_RESTIR_DI),
             });
-            pass.set_bind_group(0, rt.bind_group(), &[]);
+            pass.set_bind_group(0, rt.di_bind_group(), &[]);
             pass.set_bind_group(1, frame_bg, &[]);
 
             // Same timestamp scope and live RT bindings. Dispatch boundaries
