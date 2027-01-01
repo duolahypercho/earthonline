@@ -139,6 +139,72 @@ fn live_point_light_changes_a_frame_and_removal_restores_the_city() {
 }
 
 #[test]
+fn live_point_light_uses_daylight_units_without_turning_city_lamps_on() {
+    let ctx = ctx();
+    let (v, i, o) = scene();
+    let r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+    let opts = SkyOptions {
+        lights: true, cinematic: false, taa: false, clouds: false, fog: false,
+        shafts: false, bloom: false, adaptation: false, ..SkyOptions::default()
+    };
+    r.look.set_time_of_day(15.0);
+    r.look.set_sky_options(opts);
+    let cam = Camera::new(Vec3::new(0.0, 6.0, 4.0), 0.0, -0.45, W as f32 / H as f32);
+    let lamp = eo_sky::lights::LampLight {
+        pos: [0.0, 1.5, -8.0], candela: 20000.0, color: [1.0; 3], range: 12.0,
+        dir: [0.0, -1.0, 0.0], kind: eo_sky::lights::LampKind::Point, ..Default::default()
+    };
+    let fixed = eo_sky::lights::LampLight { pos: [-4.0, 4.0, -8.0], ..lamp };
+    let sky = &r.look.sky;
+    sky.set_lamps_with_registered_prefix(&ctx.queue, &[fixed], 1);
+    let frame = || {
+        let px = render(&ctx, &r, &cam, 1);
+        let (lights, cells) = sky.lights_readback(&ctx).unwrap();
+        (mean(&px, H / 3..H)[1], lights, cells)
+    };
+    let (base, before, _) = frame();
+    assert!(before.is_empty());
+    sky.set_editor_lights(&ctx.queue, 1, &[lamp]);
+    let (lit, lights, cells) = frame();
+    let terms = sky.terms().unwrap();
+    assert_eq!(terms.lamps_on, 0.0);
+    assert_eq!(lights.len(), 1, "only the editor point should be live");
+    assert_eq!(lights[0].pos, lamp.pos.map(|x| x as f32));
+    assert_eq!(lights[0].kind, 2);
+    let k = eo_sky::night_photometry::emitter_units_per_lux(terms.lamp_units_per_lux, terms.lamps_on);
+    let expected = (lamp.candela * k) as f32;
+    assert!((lights[0].intensity - expected).abs() < 1e-5 * expected);
+    assert!(cells.iter().any(|cell| cell.contains(&0)));
+    assert!(lit > base, "daytime point did not light the ground: {base} -> {lit}");
+    r.look.set_sky_options(SkyOptions { lights: false, ..opts });
+    let (_, disabled, cells) = frame();
+    assert!(disabled.is_empty() && cells.iter().all(Vec::is_empty));
+    r.look.set_sky_options(opts);
+    assert_eq!(frame().1.len(), 1);
+    sky.set_editor_lights(&ctx.queue, 1, &[]);
+    let (restored, removed, cells) = frame();
+    assert!(removed.is_empty() && cells.iter().all(Vec::is_empty));
+    assert!((restored - base).abs() < 1.0);
+    assert_eq!(sky.lamp_count(), 1);
+    // Replacing the city list must revoke any previous editor range too.
+    sky.set_editor_lights(&ctx.queue, 1, &[lamp]);
+    sky.set_lamps(&ctx.queue, &[fixed, lamp]);
+    assert!(frame().1.is_empty());
+
+    // An intentional deletion is not the one-frame dropout normally held
+    // after a populated list. Exercise the active nighttime gather as well.
+    r.look.set_time_of_day(22.0);
+    sky.set_lamps(&ctx.queue, &[]);
+    sky.set_editor_lights(&ctx.queue, 0, &[lamp; 17]);
+    let (_, many, cells) = frame();
+    assert_eq!(many.len(), 17);
+    assert!(cells.iter().any(|cell| !cell.is_empty()));
+    sky.set_editor_lights(&ctx.queue, 0, &[]);
+    let (_, removed, cells) = frame();
+    assert!(removed.is_empty() && cells.iter().all(Vec::is_empty), "stale cluster after deletion");
+}
+
+#[test]
 fn a_street_lamp_lights_the_ground_at_night_only() {
     let ctx = ctx();
     let (v, i, o) = scene();

@@ -74,6 +74,10 @@ struct LtParams {
     // many, y units per candela (the lamps' scale times the rooms' dusk; 0 by
     // day or without them), z the drawn hour, w the eye distance they are gathered within.
     shops: vec4<f32>,
+    // Half-open editor suffix before the signal lenses, and current units per candela.
+    editor_slots: vec2<u32>,
+    editor_scale: f32,
+    editor_pad: u32,
 // sf:SUPERMARKET|INTERIOR_VOLUMES_ALL+
     // (`--supermarket`, `--interior-volumes`) interior practicals (open day and night): x units per
     // candela (0 without them), y the eye distance they are gathered within.
@@ -649,9 +653,21 @@ fn lt_bounce(head: vec3<f32>, h: f32, i_nadir: f32, color: vec3<f32>) {
 @compute @workgroup_size(64)
 fn lights_lamps(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
-    if (i >= lt.counts.x || lt.scale.x <= 0.0) {
+    if (i >= lt.counts.x) { return; }
+    // These point lights follow the editor switch in every shader variant.
+    // Keep the authored, street and signal branches on their existing schedule.
+    if (i >= lt.editor_slots.x && i < lt.editor_slots.y) {
+        if (lt.editor_scale > 0.0) {
+            var point_light = lt_lamps[i];
+            point_light.pad = 0.0;
+            point_light.intensity *= lt.editor_scale;
+            if (point_light.intensity > 0.0) {
+                lt_emit(point_light, point_light.pos, false, false, false);
+            }
+        }
         return;
     }
+    if (lt.scale.x <= 0.0) { return; }
     var l = lt_lamps[i];
     if (SG_ON && l.pad == SG_MARK) {
         // (`--signal-spill`, sky.rs `set_signal_lights`) a signal's lit lens: a spot of its

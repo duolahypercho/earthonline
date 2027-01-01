@@ -39,6 +39,9 @@ struct LsLt {
     led: vec4<f32>,
     led_key: vec4<f32>,
     shops: vec4<f32>,
+    editor_slots: vec2<u32>,
+    editor_scale: f32,
+    editor_pad: u32,
 };
 
 struct LsGrove {

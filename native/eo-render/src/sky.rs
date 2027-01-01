@@ -1517,6 +1517,10 @@ struct LtParams {
     /// (the lamps' scale times the rooms' dusk; 0 without them), the drawn
     /// hour, the eye distance they are gathered within (sky_lights.wgsl `lights_shops`).
     shops: [f32; 4],
+    /// Editor sources occupy [city, lamp_count), before any signal lenses.
+    editor_slots: [u32; 2],
+    editor_scale: f32,
+    editor_pad: u32,
     /// (`--supermarket`) the walkable market's practicals, open day and night: x units per
     /// candela (0 without them), y the eye distance they are gathered within
     /// (sky_lights.wgsl `lt_interior_shop`). Written only with the market's shader code
@@ -1953,6 +1957,7 @@ pub struct SkyGpu {
     lamp_map: wgpu::Texture,
     pub(crate) lamp_map_view: wgpu::TextureView,
     lamp_count: AtomicU32,
+    editor_count: AtomicU32,
     /// Of the static lamps, the registered sources at the front of the list
     /// (`set_lamps_with_registered_prefix`): the gather draws them as given, not as cut-off street heads.
     registered_count: AtomicU32,
@@ -2821,6 +2826,7 @@ impl SkyGpu {
             lamp_map,
             lamp_map_view,
             lamp_count: AtomicU32::new(0),
+            editor_count: AtomicU32::new(0),
             registered_count: AtomicU32::new(0),
             far_lamp_count: AtomicU32::new(0),
             signal_count: AtomicU32::new(0),
@@ -3573,6 +3579,10 @@ impl SkyGpu {
             queue.write_buffer(&self.lamps, 0, bytemuck::cast_slice(&gpu));
         }
         self.lamp_count.store(n as u32, Ordering::Relaxed);
+        if self.editor_count.swap(0, Ordering::Relaxed) != 0 {
+            self.signal_count.store(0, Ordering::Relaxed);
+            self.clear_editor_hold(queue);
+        }
         if crate::look::shader_features().night_sky {
             // (`--night-sky`) the glow the street lamps give the sky: their centre, spread and flux
             // (the fallback placement is the whole city's inventory, placed once at load: models.rs)
@@ -3617,7 +3627,15 @@ impl SkyGpu {
             queue.write_buffer(&self.lamps, u64::from(city) * std::mem::size_of::<GpuLight>() as u64, bytemuck::cast_slice(&gpu));
         }
         self.lamp_count.store(city + n, Ordering::Relaxed);
+        self.editor_count.store(n, Ordering::Relaxed);
         self.signal_count.store(0, Ordering::Relaxed);
+        self.clear_editor_hold(queue);
+    }
+
+    fn clear_editor_hold(&self, queue: &wgpu::Queue) {
+        // Word 3 lets lights_rank retain a populous list for one empty frame.
+        // A deliberate edit is never a dropout, even when every source goes away.
+        queue.write_buffer(&self.counter, 3 * 4, &0u32.to_ne_bytes());
     }
 
     /// (`--signal-spill`) This frame's lit signal lenses near the eye, after the
@@ -4578,8 +4596,17 @@ impl SkyGpu {
         let bore_units = if s.tunnel_lamps && o.lights && crate::structures::bore_lamps_enabled() { crate::structures::bore_interior_units(f, terms) } else { 0.0 };
         s.light_probe = [terms.exposure_target, bore_open_loop.map_or(1., |(_, zone, _, _)| zone), bore_units];
         s.cpu_meter_read = meter_had_reading;
+        let lamp_end = self.lamp_count.load(Ordering::Relaxed);
+        let editor_count = self.editor_count.load(Ordering::Relaxed);
+        // The editor owns its on/off state. Convert candela for the current sky
+        // even when the streets are dark or use the legacy night calibration.
+        let editor_scale = if o.lights && editor_count > 0 {
+            eo_sky::night_photometry::emitter_units_per_lux(terms.lamp_units_per_lux, terms.lamps_on) as f32
+        } else {
+            0.0
+        };
         // (lighting, `--lit-fog`) any local light lit this frame.
-        s.lights_live = lamps_on > 0.0 || veh > 0.0 || bore_units > 0.0 || (o.neon_lights && shop_k > 0.0);
+        s.lights_live = lamps_on > 0.0 || editor_scale > 0.0 || veh > 0.0 || bore_units > 0.0 || (o.neon_lights && shop_k > 0.0);
         s.sprites_live = lamps_on > 0.0 || bore_units > 0.0;
         s.shops_live = shop_k > 0.0 || interior_k > 0.0 || (shop_n > 0 && s.has_garage_lights);
         let interiors_only = !s.lights_live && shop_n > 0;
@@ -4922,7 +4949,10 @@ impl SkyGpu {
             0.0
         };
         let mut p = LtParams {
-            counts: [self.lamp_count.load(Ordering::Relaxed) + self.signal_count.load(Ordering::Relaxed), agents, FRAME_LIGHT_CAP, s.agents_bg.count.is_some() as u32],
+            counts: [lamp_end + self.signal_count.load(Ordering::Relaxed), agents, FRAME_LIGHT_CAP, s.agents_bg.count.is_some() as u32],
+            editor_slots: [lamp_end.checked_sub(editor_count).unwrap_or(lamp_end), lamp_end],
+            editor_scale,
+            editor_pad: 0,
             // (z: `--lamp-streaks`, the cars' rear lamps' units per candela; under `--photoreal`
             // also active in daytime rain/drizzle via calibrated `day_k` so wet asphalt reflects
             // moving traffic's crimson brake/tail lamps)
@@ -6450,6 +6480,11 @@ mod night_lights_core_tests {
             crate::look::ShaderFeatures::NONE,
             crate::look::ShaderFeatures::ALL,
             crate::look::ShaderFeatures {
+                source_lighting: true,
+                lamp_ownership: true,
+                ..crate::look::ShaderFeatures::ALL
+            },
+            crate::look::ShaderFeatures {
                 cinematic: true,
                 lamp_streaks: true,
                 rear_lamps: true,
@@ -6476,6 +6511,9 @@ mod night_lights_core_tests {
                 let naga::TypeInner::Struct { span, .. } = ty.inner else { panic!("{name} not struct") };
                 span as usize
             };
+            let lt_bytes = if f.supermarket || f.interior_volumes_active() { std::mem::size_of::<LtParams>() } else { std::mem::offset_of!(LtParams, interior) };
+            assert_eq!(span_of("LtParams"), lt_bytes, "gather must see the same editor and optional interior rows as the upload");
+            assert!(m.entry_points.iter().any(|e| e.name == "lights_lamps"));
             assert_eq!(span_of("LtModel"), std::mem::size_of::<eo_agents::GpuModel>(), "LtModel byte stride must match GpuModel (144 B)");
             assert_eq!(span_of("LtAgent"), std::mem::size_of::<eo_agents::GpuAgent>(), "LtAgent byte stride must match GpuAgent (64 B)");
             assert_eq!(span_of("SkyLight"), std::mem::size_of::<GpuLight>(), "SkyLight byte stride must match GpuLight (64 B)");
