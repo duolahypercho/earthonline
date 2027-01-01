@@ -60,7 +60,8 @@ fn nanite_cold_travel_compares_pinned_and_hlod_silhouettes() {
     ));
     let hlod: Vec<_> = roof.into_iter().map(|r| r.0).collect();
     // Refine every HLOD triangle into the exact same continuous surface.
-    // The simplifier has interior vertices to collapse and six open seams.
+    // Coincident vertices have no explicit normal or material split. The
+    // reducer must detect the hard ridge while reducing both slopes.
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     const N: u32 = 16;
@@ -119,6 +120,11 @@ fn nanite_cold_travel_compares_pinned_and_hlod_silhouettes() {
         }
     }
     assert!(!pinned.is_empty() && pinned.len() < indices.len() / 3);
+    let full: Vec<_> = indices.chunks_exact(3).map(triangle).collect();
+    eprintln!(
+        "Cold root cut retains {:.1}% of detailed faces",
+        100. * pinned.len() as f64 / full.len() as f64
+    );
     let mut samples = 0;
     for (i, distance) in [
         320., 380., 470., 507.6, 600., 1350., 1450., 2048., 1350., 600., 380.,
@@ -128,6 +134,10 @@ fn nanite_cold_travel_compares_pinned_and_hlod_silhouettes() {
     {
         let angle = i as f64 * 0.41;
         let expected = silhouette(&hlod, distance, angle);
+        assert!(
+            expected == silhouette(&full, distance, angle),
+            "fixture {distance} m, {angle} rad"
+        );
         let cold = silhouette(&pinned, distance, angle);
         let area = expected.iter().filter(|&&v| v).count();
         assert!(area > 0, "empty reference at {distance} m");

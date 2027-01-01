@@ -312,6 +312,26 @@ fn ring(arcs: &[(usize, usize)], ordered: &mut Vec<usize>) -> bool {
     next == ordered[0]
 }
 
+// When an importer omits normals, equal position and material can weld
+// both sides of a hard edge. Treat a turn of at least 45 degrees between
+// neighboring faces as a boundary. The oriented ring closes at link[0].
+fn sharp_fold(sites: &[Site], center: DVec3, link: &[usize]) -> bool {
+    let edge = |i: usize| sites[i].pos - center;
+    let mut a = edge(link[0]);
+    let mut previous = edge(link[link.len() - 1]).cross(a);
+    for &i in link[1..].iter().chain(&link[..1]) {
+        let b = edge(i);
+        let next = a.cross(b);
+        let dot = previous.dot(next);
+        if dot <= 0. || 2. * dot * dot <= previous.length_squared() * next.length_squared() {
+            return true;
+        }
+        previous = next;
+        a = b;
+    }
+    false
+}
+
 fn uv_lanes(word: u32) -> [f32; 2] {
     [word as u16, (word >> 16) as u16].map(|bits| eo_farshore::half::f16::from_bits(bits).to_f32())
 }
@@ -530,6 +550,9 @@ fn reduce_to<const SLOTS: usize>(
             // New parent cuts can share unmoved neighbors. The center is
             // never adjacent to an earlier center, so no face moves twice.
             || link.iter().any(|&j| i == j || (target == 0 && taken[j]))
+            || (extras.is_none()
+                && site.key[3] & 0x00ff_ffff == 0
+                && sharp_fold(&sites, site.pos, &link))
         {
             continue;
         }
