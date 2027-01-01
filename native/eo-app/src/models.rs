@@ -930,10 +930,63 @@ fn lumen_backend_fallback_distinguishes_capability_from_verification() {
     assert_eq!(query_fallback(Metal, queries, true), None);
 }
 
+#[test]
+fn lumen_backend_fallback_restores_raster_shading_on_denied_queries() {
+    use eo_render::look::ShaderFeatures;
+    let mut args = crate::parse_args_from(&["--play-look".into()]).unwrap();
+    args.look.lighting.rt_gi = true;
+    args.look.rt_shadows = true;
+    args.look.rt_leaf_shadows = true;
+    args.look.rt_wind_leaf_shadows = true;
+    args.look.rt_refine = true;
+    args.look.rt_contact = true;
+    args.look.glass_rt = true;
+    args.look.sky.screen_reflect = true;
+    for explicit in [false, true] {
+        args.look.unified_reflect = explicit;
+        args.look.window_sunlight = explicit;
+        args.look.hybrid_rooms = false;
+        let mut f = ShaderFeatures::of(&args.look, false, false, false);
+        assert!(f.rt_shadows && f.rt_leaf_shadows && f.rt_wind_leaf_shadows && f.glass_rt);
+        assert!(f.unified_reflect && f.window_sunlight);
+        f.car_rt = true;
+        f.glass_detail = true;
+        f.adaptive_glass = true;
+        f.glass_reproject = true;
+        f.traced_windows = true;
+        resolve_ray_features(&args, &mut f, false);
+        assert!(!f.rt_gi && !f.rt_reflect && !f.rt_shadows && !f.rt_map_hold);
+        assert!(!f.rt_leaf_shadows && !f.rt_wind_leaf_shadows && !f.rt_refine && !f.rt_contact);
+        assert!(!f.glass_rt && !f.glass_detail && !f.glass_reproject && !f.adaptive_glass);
+        assert!(!f.traced_windows && !f.car_rt && !f.contact_visibility);
+        assert_eq!((f.unified_reflect, f.window_sunlight), (explicit, explicit));
+        assert!(f.screen_reflect && args.look.lighting.rt_gi && args.look.glass_rt);
+    }
+}
+
 /// Resolve hardware-dependent passes before profiling uploaded materials.
 fn resolve_ray_features(args: &Args, features: &mut eo_render::look::ShaderFeatures, ray_query: bool) {
     if !ray_query && eo_render::room_base::asked() {
         eprintln!("{}", eo_render::room_base::no_rays());
+    }
+    // ShaderFeatures::of starts from the requested look. An unbuilt
+    // traced shadow pass must not suppress the cascades. Retain explicit
+    // screen and room choices, and the original look for software GI.
+    if !ray_query {
+        features.rt_shadows = false;
+        features.rt_leaf_shadows = false;
+        features.rt_wind_leaf_shadows = false;
+        features.rt_refine = false;
+        features.rt_contact = false;
+        features.rt_interior_emitters = false;
+        features.glass_rt = false;
+        features.glass_detail = false;
+        features.adaptive_glass = false;
+        features.glass_reproject = false;
+        features.traced_windows = false;
+        features.car_rt = false;
+        features.unified_reflect = args.look.unified_reflect;
+        features.window_sunlight = args.look.window_sunlight || args.look.hybrid_rooms;
     }
     features.rt_gi = args.look.lighting.rt_gi && ray_query;
     features.rt_reflect = args.look.lighting.rt_reflect && ray_query;
@@ -1287,6 +1340,10 @@ fn build_renderer(ctx: &GpuContext, world: &World, args: &Args, format: wgpu::Te
             || args.look.lighting.pt_specular
             || args.look.lighting.pt_reference
             || args.look.radiance_cache
+            || args.look.rt_shadows
+            || args.look.glass_rt
+            || args.look.rt_contact
+            || (eo_render::agents::car_rt() && args.look.car_materials > 0)
             || args.look.restir_di)
     {
         eprintln!(
