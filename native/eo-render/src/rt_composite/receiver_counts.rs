@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use wgpu::{Buffer, BufferUsages as U};
 
 pub(super) const BINDING: u32 = 21;
-pub(crate) const BYTES: u64 = (4 + 4 * 10 + 2) * 4;
+const SUMS: usize = 4 + 4 * 10 + 2;
+const SCALE: f64 = (1u32 << 24) as f64;
+pub(crate) const BYTES: u64 = (SUMS + 4 * 2) as u64 * 4;
 
 // K carries traced direct sun. These secondary receivers shade the sun
 // forward, leaving K zero. The only shading read clamps K.a to [0,1] and
@@ -111,10 +113,19 @@ pub(crate) fn report(
     let pixels = u64::from(size[0]) * u64::from(size[1]);
     let mut classified = u64::from(words[3]);
     let mut classes = json!({});
-    for (name, r) in ["opaque", "props", "vehicles", "people"]
+    let cd_per_unit = crate::scene_light::SceneLight::cd_per_unit();
+    ensure!(words[45] == 0, "nonfinite or overflowing DI light sum, mask {}", words[45]);
+    let mut total = 0.;
+    for (index, (name, r)) in ["opaque", "props", "vehicles", "people"]
         .into_iter()
-        .zip(words[4..].chunks_exact(10))
+        .zip(words[4..44].chunks_exact(10))
+        .enumerate()
     {
+        let at = SUMS + 2 * index;
+        let fixed = (u64::from(words[at + 1]) << 32) | u64::from(words[at]);
+        ensure!(r[4] != 0 || fixed == 0, "DI sum without positive pixels for {name}");
+        let sum = fixed as f64 / SCALE;
+        total += sum;
         let observed = r[..5].iter().copied().map(u64::from).sum::<u64>();
         classified += observed;
         let route = &routes[name];
@@ -171,7 +182,10 @@ pub(crate) fn report(
         classes[key] = json!({
             "state":state, "pixels":observed, "no_response":r[0], "dark_footprint":r[1],
             "rejected_taps":r[2], "accepted_dark":r[3], "positive":r[4], "nearest_accepted":r[9],
-            "sample":sample
+            "sample":sample,
+            "linear_y_sum":sum,
+            "frame_mean_y_cd_m2":sum * cd_per_unit / pixels as f64,
+            "positive_mean_y_cd_m2":(r[4] > 0).then(|| sum * cd_per_unit / f64::from(r[4])),
         });
     }
     ensure!(
@@ -182,7 +196,9 @@ pub(crate) fn report(
         "state":"measured", "scene_frame":frame, "size":size, "eligible_lights":eligible,
         "vehicle_slots":routes["vehicle_slots"], "tagged":tagged, "classes":classes,
         "glass_excluded":words[3], "no_primary":words[44],
-        "scope":"Final composite diffuse input before blending and display. Nearest is a subset of accepted pixels. Glass is excluded. Does not establish per-light visibility, motion, hair, fog or reflection energy."
+        "frame_mean_y_cd_m2":total * cd_per_unit / pixels as f64,
+        "cd_per_unit":cd_per_unit, "linear_y_step":1. / SCALE,
+        "scope":"Final DI diffuse addend before blending and display. Frame mean uses all pixels at the scene PFM scale, including the night lamp multiplier. Nearest is a subset of accepted pixels. Glass is excluded. Does not establish per-light visibility, motion, hair, fog or reflection energy."
     }))
 }
 
@@ -224,9 +240,27 @@ mod tests {
         words[24] = 0;
         words[44] -= 1;
         words[8..12].copy_from_slice(&[1, 18, 0, 0.5f32.to_bits()]);
+        words[SUMS] = (0.5 * 0.7152 * SCALE).round() as u32;
         assert!(inspect(&words, 0).is_err(), "energy without a source");
         let v = inspect(&words, 1).unwrap();
         assert_eq!(v["classes"]["opaque"]["sample"]["pixel"], json!([2, 2]));
+        let measured = &v["classes"]["opaque"];
+        let y = measured["linear_y_sum"].as_f64().unwrap();
+        assert!((y - 0.5 * 0.7152).abs() <= 0.5 / SCALE);
+        assert_eq!(v["frame_mean_y_cd_m2"], measured["frame_mean_y_cd_m2"]);
+        let per_lit = measured["positive_mean_y_cd_m2"].as_f64().unwrap();
+        assert_eq!(per_lit, 64. * v["frame_mean_y_cd_m2"].as_f64().unwrap());
+        assert!(v["classes"]["props"]["positive_mean_y_cd_m2"].is_null());
+        words[SUMS+1] = 3;
+        let high = inspect(&words, 1).unwrap();
+        assert_eq!(high["classes"]["opaque"]["linear_y_sum"], y + 3. * 256.);
+        words[SUMS+1] = 0;
+        words[45] = 1;
+        assert!(inspect(&words, 1).is_err(), "overflow or non-finite contribution");
+        words[45] = 0;
+        words[SUMS+2] = 1;
+        assert!(inspect(&words, 1).is_err(), "sum on an empty receiver");
+        words[SUMS+2] = 0;
         words[1] = 71;
         assert!(inspect(&words, 1).is_err(), "stale composite");
     }
@@ -318,6 +352,13 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     // di:proof results[1] = vec4f(f32(atomicLoad(&rc_counts.rows[4])), f32(atomicLoad(&rc_counts.rows[14])), f32(atomicLoad(&rc_counts.rows[24])), f32(atomicLoad(&rc_counts.rows[34])));
     // di:proof results[3] = vec4f(f32(atomicLoad(&rc_counts.rows[11])), f32(atomicLoad(&rc_counts.rows[22])), f32(atomicLoad(&rc_counts.rows[20])), f32(atomicLoad(&rc_counts.rows[23])));
     // di:proof results[5] = vec4f(f32(atomicLoad(&rc_counts.glass)), f32(atomicLoad(&rc_counts.rows[29])), f32(atomicLoad(&rc_counts.rows[25])), bitcast<f32>(atomicLoad(&rc_counts.rows[28])));
+    // di:proof results[7] = vec4f(f32(atomicLoad(&rc_counts.light[0])), f32(atomicLoad(&rc_counts.light[2])), f32(atomicLoad(&rc_counts.light[4])), f32(atomicLoad(&rc_counts.light[6]))) / 16777216.;
+    // di:proof rc_add_light(0u, vec3f(255.));
+    // di:proof rc_add_light(0u, vec3f(512.));
+    // di:proof results[9] = vec4f(f32(atomicLoad(&rc_counts.light[0])) / 16777216., f32(atomicLoad(&rc_counts.light[1])), f32(atomicLoad(&rc_counts.invalid_sum)), 0.);
+    // di:proof atomicStore(&rc_counts.light[1], 0xffffffffu);
+    // di:proof rc_add_light(0u, vec3f(512.));
+    // di:proof results[9].w = f32(atomicLoad(&rc_counts.invalid_sum));
 }}
 "#,
             props = pack(true),
@@ -367,5 +408,11 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
             &[1., 1., 2., 1.5],
             "excluded glass, nearest, car pixel and blue channel"
         );
+        let y = 0.5 * 0.2126 + 0.7152 + 1.5 * 0.0722;
+        for (actual, expected) in marked[3][4..].iter().zip([2.*y, y, y, y]) {
+            assert!((*actual - expected).abs() < 1e-6, "class Y {actual} vs {expected}");
+        }
+        assert!((marked[4][4] - (2.*y - 1.)).abs() < 0.0001);
+        assert_eq!(&marked[4][5..], &[3., 0., 1.], "carry and overflow flag");
     }
 }

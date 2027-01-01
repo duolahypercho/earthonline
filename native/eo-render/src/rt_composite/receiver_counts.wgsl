@@ -6,7 +6,9 @@ struct RcCounters {
     glass: atomic<u32>,
     rows: array<atomic<u32>, 40>,
     no_primary: atomic<u32>,
-    reserved: u32,
+    invalid_sum: atomic<u32>,
+    // Low/high words of the four class luminance sums, in units of 2^-24.
+    light: array<atomic<u32>, 8>,
 }
 @group(0) @binding(21) var<storage, read_write> rc_counts: RcCounters;
 var<private> rc_positive_tap: bool;
@@ -19,10 +21,32 @@ fn rc_primary_class(alpha: f32, key: vec4f) -> u32 {
     return 0u;
 }
 
+// Accumulate the positive addend, before blend or temporal resolve.
+// Split Q40.24 across portable u32 atomics. Every wrapping addition
+// contributes exactly one carry, independent of invocation order.
+fn rc_add_light(index: u32, rgb: vec3f) {
+    let y = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
+    if (!(y >= 0. && y < 4294967296.)) {
+        atomicOr(&rc_counts.invalid_sum, 1u << index);
+        return;
+    }
+    let high = u32(y / 256.);
+    let low = u32(round((y - f32(high) * 256.) * 16777216.));
+    let before = atomicAdd(&rc_counts.light[2u * index], low);
+    let increment = high + select(0u, 1u, before > 0xffffffffu - low);
+    if (increment != 0u) {
+        let prev = atomicAdd(&rc_counts.light[2u * index + 1u], increment);
+        if (prev > 0xffffffffu - increment) {
+            atomicOr(&rc_counts.invalid_sum, 1u << index);
+        }
+    }
+}
+
 fn rc_count_di(p: vec2i, alpha: f32, response: vec3f, accepted: bool, contribution: vec3f) {
     var key = vec4f(0.);
     if (rc_counts.mode == 2u) { key = textureLoad(rc_gb_k, p, 0); }
-    let base = 10u * rc_primary_class(alpha, key);
+    let index = rc_primary_class(alpha, key);
+    let base = 10u * index;
     var bucket = 0u;
     if (any(response > vec3f(0.))) {
         if (!accepted) {
@@ -32,6 +56,7 @@ fn rc_count_di(p: vec2i, alpha: f32, response: vec3f, accepted: bool, contributi
             if (rc_nearest_di) { atomicAdd(&rc_counts.rows[base + 9u], 1u); }
         }
     }
+    if (bucket == 4u) { rc_add_light(index, contribution); }
     let prior = atomicAdd(&rc_counts.rows[base + bucket], 1u);
     // A single invocation owns this positive sample. Read only after pass completion.
     if (bucket == 4u && prior == 0u) {
