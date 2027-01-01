@@ -405,3 +405,6 @@ fn the_read_only_rays_build_and_are_absent_when_off() {
         })
     });
 }
+
+#[path = "layer_tests.rs"]
+mod layers;
