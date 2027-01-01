@@ -243,11 +243,26 @@ impl Reader {
         self.missed = true;
         self.stats.misses += 1;
         let job = (self.generation, page);
-        if self.pending.len() + self.ready.len() < self.capacity
-            && !self.failed.contains(&page)
-            && !self.pending.contains(&job)
-            && self.jobs.try_send(job).is_ok()
-        {
+        if self.failed.contains(&page) || self.pending.contains(&job) {
+            return false;
+        }
+        if self.pending.len() + self.ready.len() == self.capacity {
+            // Full upload batches retain unvisited completions. A stale
+            // completion must not block this higher-ranked read forever.
+            // Earlier selections still need their data until take().
+            let Some(id) = self
+                .ready
+                .keys()
+                .copied()
+                .filter(|id| !self.wanted.contains(id))
+                .max()
+            else {
+                return false;
+            };
+            self.ready.remove(&id);
+            self.stats.stale += 1;
+        }
+        if self.jobs.try_send(job).is_ok() {
             self.pending.insert(job);
         }
         false
@@ -291,10 +306,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn nanite_async_flight_bounds_queue_rejects_stale_and_reinstalls_parents() {
+    fn fixture(name: &str) -> (PathBuf, Index, Vec<Cluster>, Vec<Vec<u32>>) {
         let path =
-            std::env::temp_dir().join(format!("eo-nanite-flight-{}.tmp", std::process::id()));
+            std::env::temp_dir().join(format!("eo-nanite-{name}-{}.tmp", std::process::id()));
         let mut index = Index {
             path: Some(path.clone()),
             ..Index::default()
@@ -314,9 +328,70 @@ mod tests {
                 ..Cluster::zeroed()
             });
         }
+        std::fs::write(&path, bytes).unwrap();
+        (path, index, nodes, pages)
+    }
+
+    #[test]
+    fn nanite_async_priority_recovers_one_slot_and_keeps_ties_stable() {
+        let (path, index, nodes, pages) = fixture("priority");
+        let mut reader = Reader::start(index, &nodes, &nodes, &pages, 1, 1).unwrap();
+        let manager = Streaming::new(5, []).unwrap();
+        let mut table = Residency::new(6, 1);
+        let mut frame = |reader: &mut Reader, static_id: u32, static_rank: u32, kit_rank: u32| {
+            let start = Instant::now();
+            reader.begin();
+            let mut priority = [0; 6];
+            priority[static_id as usize] = static_rank;
+            priority[5] = kit_rank;
+            let uploads =
+                manager.update_available(&mut table, &[5, static_id], &priority, 1, |p| {
+                    reader.available(p)
+                });
+            assert!(uploads.len() <= 1);
+            let uploaded = uploads.first().map(|u| u.page);
+            let mut count = 0;
+            if let Some(page) = uploaded
+                && page < 5
+            {
+                assert_eq!(reader.take(page).unwrap(), pages[page as usize]);
+                count = 1;
+            }
+            assert!(reader.finish(start, count, uploaded.is_some()).depth <= 1);
+            (
+                uploaded,
+                table.slots().iter().position(|&slot| slot == 0).unwrap(),
+            )
+        };
+        // The memory-backed kit immediately uses the one free slot. Both
+        // requests remain visible when the higher-priority read completes.
+        assert_eq!(frame(&mut reader, 0, 9, 1), (Some(5), 5));
+        drain(&mut reader);
+        assert_eq!(frame(&mut reader, 0, 9, 1), (Some(0), 0));
+        for _ in 0..8 {
+            assert_eq!(frame(&mut reader, 0, 9, 1), (None, 0));
+            assert_eq!(frame(&mut reader, 0, 9, 9), (None, 0));
+        }
+        // Start another read, then change direction before it can publish.
+        // A full kit upload leaves that obsolete completion in the queue.
+        assert_eq!(frame(&mut reader, 1, 7, 6), (Some(5), 5));
+        drain(&mut reader);
+        assert_eq!(frame(&mut reader, 2, 7, 6), (None, 5));
+        assert_eq!(reader.pending.len(), 1);
+        drain(&mut reader);
+        assert_eq!(frame(&mut reader, 2, 7, 6), (Some(2), 2));
+        assert_eq!(reader.stats.stale, 1);
+        assert_eq!(reader.stats.completed, 3);
+        assert_eq!(reader.stats.depth, 0);
+        drop(reader);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn nanite_async_flight_bounds_queue_rejects_stale_and_reinstalls_parents() {
+        let (path, mut index, nodes, pages) = fixture("flight");
         // A valid but incorrect frame must also fail the physical-page digest.
         index.ranges[4] = index.ranges[0].clone();
-        std::fs::write(&path, bytes).unwrap();
         let mut reader = Reader::start(index, &nodes, &nodes, &pages, 2, 1).unwrap();
         let manager = Streaming::new(5, [(1, 0)]).unwrap();
         let mut table = Residency::new(5, 2);

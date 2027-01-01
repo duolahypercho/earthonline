@@ -83,7 +83,7 @@ impl Streaming {
         priority: &[u32],
         max_uploads: usize,
     ) -> Vec<Upload> {
-        self.update_available(table, requests, priority, max_uploads, |_| true)
+        self.schedule(table, requests, priority, max_uploads, false, |_| true)
     }
 
     pub(crate) fn update_available(
@@ -92,6 +92,18 @@ impl Streaming {
         requests: &[u32],
         priority: &[u32],
         max_uploads: usize,
+        available: impl FnMut(u32) -> bool,
+    ) -> Vec<Upload> {
+        self.schedule(table, requests, priority, max_uploads, true, available)
+    }
+
+    fn schedule(
+        &self,
+        table: &mut Residency,
+        requests: &[u32],
+        priority: &[u32],
+        max_uploads: usize,
+        deferred_reads: bool,
         mut available: impl FnMut(u32) -> bool,
     ) -> Vec<Upload> {
         if requests.is_empty() || table.owners.is_empty() || table.slots.len() < self.parents.len()
@@ -121,7 +133,7 @@ impl Streaming {
             }
         }
         let mut missing = BinaryHeap::new();
-        for (page, p) in demand.into_iter().enumerate() {
+        for (page, &p) in demand.iter().enumerate() {
             if p == 0 {
                 continue;
             }
@@ -144,15 +156,28 @@ impl Streaming {
                 refs[parent as usize] += 1;
             }
         }
-        let mut victims: Vec<_> = (0..table.owners.len())
-            .filter(|&s| table.touched[s] != table.frame)
+        // Deferred reads can arrive after lower-priority pages filled the
+        // pool. Keep hits on ties, but allow a strictly better ready page to
+        // replace an independent leaf. The synchronous path protects all hits.
+        let ceiling = if deferred_reads {
+            missing.peek().unwrap().0
+        } else {
+            1
+        };
+        let mut victims: Vec<_> = table
+            .owners
+            .iter()
+            .enumerate()
+            .filter_map(|(s, &owner)| {
+                let rank = demand.get(owner as usize).copied().unwrap_or(0);
+                (rank < ceiling).then_some((rank, table.touched[s], s))
+            })
             .collect();
-        victims.sort_unstable_by_key(|&s| (table.touched[s], s));
-        let mut victims = victims.into_iter();
+        victims.sort_unstable_by_key(|&v| Reverse(v));
         let mut uploads =
             Vec::with_capacity(max_uploads.min(missing.len()).min(table.owners.len()));
         while uploads.len() < max_uploads {
-            let Some((_, Reverse(page))) = missing.pop() else {
+            let Some((rank, Reverse(page))) = missing.pop() else {
                 break;
             };
             // Parents must already be installed or earlier in this upload
@@ -161,15 +186,28 @@ impl Streaming {
                 .dependencies(page)
                 .iter()
                 .any(|&p| table.slots[p as usize] == MISSING)
-                || !available(page)
             {
                 continue;
             }
-            let Some(slot) =
-                victims.find(|&s| refs.get(table.owners[s] as usize).copied().unwrap_or(0) == 0)
-            else {
+            while let Some(&(_, _, slot)) = victims.last()
+                && refs
+                    .get(table.owners[slot] as usize)
+                    .is_some_and(|&n| n != 0)
+            {
+                victims.pop();
+            }
+            let Some(&(resident_rank, _, slot)) = victims.last() else {
                 break;
             };
+            if resident_rank >= rank {
+                break;
+            }
+            // Leave this slot available for another candidate until the
+            // read completes. Do not schedule reads that cannot win a slot.
+            if !available(page) {
+                continue;
+            }
+            victims.pop();
             let old = table.owners[slot];
             if old != MISSING {
                 for &parent in self.dependencies(old) {
@@ -262,6 +300,31 @@ mod tests {
             [4]
         );
         assert_eq!(table.slots()[0], MISSING);
+    }
+
+    #[test]
+    fn async_priority_never_orphans_a_child_or_its_replacement() {
+        let stream = Streaming::new(4, [(1, 0), (2, 0)]).unwrap();
+        let mut table = Residency::new(4, 2);
+        let weights = [0, 1, 5, 10];
+        let mut frame = |requests: &[u32]| {
+            let uploads = stream.update_available(&mut table, requests, &weights, 2, |_| true);
+            assert_ne!(table.slots()[0], MISSING);
+            pages(&uploads)
+        };
+        assert_eq!(frame(&[1]), [0, 1]);
+        // With both pages equally cold, the parent is first in LRU order.
+        // Only the child may be evicted while that reference exists.
+        assert_eq!(frame(&[3]), [3]);
+        assert_eq!(frame(&[1]), [1]);
+        // The independent page can evict the child but never its parent.
+        // The new child must wait, since neither remaining slot is eligible.
+        assert_eq!(frame(&[1, 2, 3]), [3]);
+        assert!(frame(&[1, 2, 3]).is_empty());
+        assert_eq!(frame(&[1, 2]), [2]);
+        assert!(frame(&[1, 2]).is_empty());
+        assert_eq!(table.slots()[1], MISSING);
+        assert_ne!(table.slots()[2], MISSING);
     }
 
     #[test]
