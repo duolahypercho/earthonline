@@ -1,3 +1,5 @@
+mod motion;
+
 use super::super::*;
 use crate::{
     authored::{F_ALPHA_MASK, F_UV0_MAPS, GpuMaterial},
@@ -388,5 +390,8 @@ fn check(ctx: &GpuContext, wide: bool, quad: bool) {
             assert_eq!(&words[ids..ids + 2], &[id, id], "IDs {i}");
             assert_eq!(words[depth], z.to_bits(), "depth {i}");
         }
+    }
+    if quad {
+        motion::check(ctx, wide, &layout, &lighting, &draw, &empty, &stage);
     }
 }
