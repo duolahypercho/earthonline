@@ -305,3 +305,96 @@ fn virtual_shadow_maps_reject_overflow_before_readback() {
         assert_eq!(st["static_redraws"], st["mapped"], "{st}");
     });
 }
+
+/// The roof fills the initial view, voting only for fine cell (-1, 0).
+/// Lowering the eye beneath it exposes the ground on both sides of x=0
+/// in light space without a camera cut. A slanted beam casts over the seam.
+#[test]
+fn virtual_shadow_maps_disocclusion_across_a_page_seam() {
+    use eo_render::look::{ShaderFeatures, with_shader_features};
+    let ctx = ctx();
+    let opts = LookOptions { virtual_shadow_maps: true, ao: false, shadow_map: 2048, ..Default::default() };
+    with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
+        let (mut v, mut i, mut o) = (vec![], vec![], vec![]);
+        quad_box(Vec3::new(-60., -1., -60.), Vec3::new(60., 0., 60.), ObjectKind::Terrain, &mut v, &mut i, &mut o);
+        // Local x runs along the page boundary's normal. Keep conservative
+        // bounds for both rotated boxes while fitting them to the actual sun.
+        quad_box(Vec3::new(-1.55, 3.70, -1.85), Vec3::new(-0.15, 3.75, -0.65), ObjectKind::Building, &mut v, &mut i, &mut o);
+        quad_box(Vec3::new(-3., 6., -0.18), Vec3::new(3., 6.08, 0.18), ObjectKind::Building, &mut v, &mut i, &mut o);
+        for obj in &mut o[1..] {
+            obj.min = [-20.; 3];
+            obj.max = [20.; 3];
+        }
+        let mut r = Renderer::from_parts(&ctx, &v, &i, &o, wgpu::TextureFormat::Rgba8UnormSrgb, 1).unwrap();
+        let on = LookOptions { sky: r.look.options.sky, ..opts };
+        let off = LookOptions { virtual_shadow_maps: false, ..on };
+        r.look.set_options(&ctx.device, off);
+        r.look.set_time_of_day(12.);
+        let [u, axis, sun] = eo_look::shadow::light_basis(r.look.frame().key_dir)
+            .map(|a| Vec3::from_array(a.map(|n| n as f32)));
+        let z = u.cross(Vec3::Y);
+        let centre = -1.25 * z;
+        for (k, vertex) in v[8..].iter_mut().enumerate() {
+            let [x, y, d] = vertex.pos;
+            let p = if k < 8 {
+                u * x + Vec3::Y * y + z * d
+            } else {
+                centre + u * x + sun * (y / sun.y) + z * (d + 0.2 * x)
+            };
+            vertex.pos = p.to_array();
+        }
+        r.write_vertices(&ctx.queue, 8, &v[8..]);
+        let mut cam = Camera::new(centre - 0.85 * u + 3. * Vec3::Y, u.z.atan2(u.x), -1.55, W as f32 / H as f32);
+        cam.fov_y_deg = 38.;
+        let above = Camera { eye: cam.eye + 1.5 * Vec3::Y, ..cam };
+        let draw = |r: &Renderer, view| render_view(&ctx, r, 1, None, view);
+        let cascade = draw(&r, cam);
+        r.look.set_options(&ctx.device, on);
+        draw(&r, above);
+        let roof = draw(&r, above);
+        let exposed = draw(&r, cam);
+        let first = r.virtual_shadow_stats();
+        let warm = draw(&r, cam);
+        let next = r.virtual_shadow_stats();
+        let mapped = |stats: &serde_json::Value, x: i64| {
+            let table = &stats["c0_table"];
+            let origin = &table["origin"][0];
+            let cell = x - origin[0].as_i64().unwrap() - 8 * origin[1].as_i64().unwrap();
+            table["cell_slots"].as_array().unwrap().iter().any(|pair| pair[0] == cell)
+        };
+        assert_eq!(first["feedback_age"], 1, "{first}");
+        assert!(mapped(&first, -1) && !mapped(&first, 0), "{first}");
+        assert!(mapped(&next, -1) && mapped(&next, 0), "{next}");
+        let samples = &next["depth_samples"];
+        let hits = samples["mapped"].as_u64().unwrap();
+        assert!(hits > 0 && hits < samples["candidates"].as_u64().unwrap(), "{next}");
+        // Outside the normal bias footprint the resident side must already
+        // match warm shading, the missing side the ordinary cascade exactly.
+        let mut changed = [0; 2];
+        let scale = (cam.fov_y_deg.to_radians() * 0.5).tan() / H as f32;
+        for y in 0..H {
+            for x in 0..W {
+                let ray = cam.forward() + cam.right() * ((2 * x + 1) as f32 - W as f32) * scale
+                    + cam.up() * (H as f32 - (2 * y + 1) as f32) * scale;
+                let ground = cam.eye - ray * (cam.eye.y / ray.y);
+                let across = ground.dot(u);
+                if !(0.04..0.5).contains(&across.abs()) || !(0.1..5.9).contains(&ground.dot(axis)) {
+                    continue;
+                }
+                let p = ((y * W + x) * 8) as usize;
+                let pixel = p..p + 8;
+                let miss = across > 0.;
+                let reference = if miss { &cascade } else { &warm };
+                assert_eq!(exposed[pixel.clone()], reference[pixel.clone()], "seam at {x},{y}");
+                if cascade[pixel.clone()] != warm[pixel.clone()] && roof[pixel.clone()] != exposed[pixel] {
+                    changed[usize::from(miss)] += 1;
+                }
+            }
+        }
+        assert!(changed.iter().all(|&n| n > 0), "no visible page transition on both sides: {changed:?}");
+        eprintln!("sun page seam, distinct resident and newly mapped HDR pixels {changed:?}");
+        assert!(draw(&r, cam) == warm, "stationary seam drifted");
+        r.look.set_options(&ctx.device, off);
+        assert!(draw(&r, cam) == cascade, "rollback changed the exposed ground");
+    });
+}
