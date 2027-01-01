@@ -156,6 +156,11 @@ def revision_failure(live, actor, message, revisions):
 def paired_sample(live, actor):
     """Read the survey and status from one submission, separate from the probe."""
     reply = game.request(live, actor, "earth_status", {"include_features": True})
+    return paired_reply(reply)
+
+
+def paired_reply(reply):
+    """Verify the features and renderer came from the same submitted frame."""
     revision = reply.get("revision")
     frame = reply.get("presented_frame")
     if (not isinstance(revision, str) or not revision or revision != reply.get("presented_revision")

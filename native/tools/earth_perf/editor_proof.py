@@ -15,6 +15,14 @@ def presented(reply, expected=None):
     return rev
 
 
+def check_replay(original, replay):
+    presented(original)
+    presented(replay, original["revision"])
+    if replay.get("replayed") is not True or any(replay.get(k) != original.get(k) for k in
+            ("actor", "applied", "change", "presented_frame", "presentation", "superseded")):
+        raise ValueError("Replay did not preserve the original receipt")
+
+
 def validate_scope(first, second, expected):
     """Both values and their source scopes must agree with the presented edit."""
     actual = [(v.get("from"), v.get("value")) for v in (first, second)]
@@ -39,7 +47,7 @@ def check_events(trace, history):
 
 
 def inspect(live, report):
-    from .proof import paired_sample
+    from .proof import paired_sample, paired_reply
     actor = uuid.uuid4().hex
     survey = paired_sample(live, actor)
     for name, row in survey.items():
@@ -49,8 +57,8 @@ def inspect(live, report):
     def request(op, who=actor, **args):
         return game.request(live, who, "earth_" + op, args, timeout=25)
 
-    def status():
-        state = request("status")
+    def status(survey=False):
+        state = request("status", include_features=survey)
         presented(state)
         if not state.get("offscreen") or not state.get("editable"):
             raise ValueError("Editor proof needs an isolated editable play session")
@@ -63,7 +71,7 @@ def inspect(live, report):
         raise ValueError("Editor proof needs an unused staging area")
     native = initial["viewport"] == [1920, 1080]
 
-    def change(patch=None, undo=None, who=actor, expected=None):
+    def change(patch=None, undo=None, who=actor, expected=None, retry=False):
         nonlocal rev
         args = dict(revision=rev, request=uuid.uuid4().hex)
         if undo is None:
@@ -71,6 +79,12 @@ def inspect(live, report):
         else:
             reply = request("undo", who=who, id=undo, **args)
         rev = presented(reply)
+        if retry:
+            if undo is not None:
+                raise ValueError("Retry proof requires an apply")
+            repeated = request("apply", who=who, changes=patch, **args)
+            check_replay(reply, repeated)
+            release.save_json(report / "editor-replay.json", [reply, repeated])
         if reply.get("actor") != who:
             raise ValueError("Wrong editor session")
         if patch is not None and reply.get("applied") != (expected if expected is not None else patch):
@@ -79,8 +93,13 @@ def inspect(live, report):
         return reply["change"]
 
     def capture(name, page):
-        state = status()
+        # The survey and image represent the same edit, on separate presentations.
+        # Retain both frame numbers. Never label a later image as the measured frame.
+        survey = name in {"01-play", "04-light", "05-object", "10a-coverage", "11-restored"}
+        state = status(survey)
         presented(state, rev)
+        if survey:
+            release.save_json(report / (name + ".renderer.json"), paired_reply(state))
         if state["values"].get("panel") != page:
             raise ValueError(f"Expected editor panel {page}")
         frame = request("frame", revision=rev, native_frame=native)
@@ -99,9 +118,25 @@ def inspect(live, report):
     capture("02-technology", "Technology")
     change({"panel": "Camera"})
     lens = 48 if abs(angle - 48) > 2 else 65
-    lens_id = change({"fov": lens})
+    lens_id = change({"fov": lens}, retry=True)
     if not math.isclose(capture("03-camera", "Camera"), lens, abs_tol=0.01):
         raise ValueError("Editor lens did not reach the rendered camera")
+    # Another writer may return to the same number. Latest revision plus
+    # equal value must not authorize undoing a different session's change.
+    partner = uuid.uuid4().hex
+    shifted = change({"fov": lens + 5}, who=partner)
+    returned = change({"fov": lens}, who=partner)
+    try:
+        request("undo", revision=rev, request=uuid.uuid4().hex, id=lens_id)
+    except ValueError as exc:
+        if "conflict on fov" not in str(exc):
+            raise
+        trace.append(dict(rejected_undo=lens_id, revision=rev, reason=str(exc)))
+    else:
+        raise ValueError("Same-value write failed to protect the other session")
+    presented(status(), rev)
+    change(undo=returned, who=partner)
+    change(undo=shifted, who=partner)
     x, y, z = initial["placement_m"]
     change({"panel": "Point lights"})
     light_id = change({"light.inspection": {"position": [x, y + 2, z], "kelvin": 3200,

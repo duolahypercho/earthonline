@@ -18,6 +18,16 @@ class EditorProofTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             editor_proof.presented(row, "play-2")
 
+    def test_retry_must_retain_the_session_change_and_first_frame(self):
+        row = dict(revision="play-5", presented_revision="play-5", presented_frame=15,
+                   actor="owner", applied={"fov": 50}, change=5, presentation="presented")
+        replay = dict(row, replayed=True)
+        editor_proof.check_replay(row, replay)
+        for bad in (dict(actor="another"), dict(presented_frame=16), dict(change=6),
+                    dict(replayed=False), dict(superseded=["fov"]), dict(applied={"fov": 65})):
+            with self.assertRaisesRegex(ValueError, "Replay"):
+                editor_proof.check_replay(row, dict(replay, **bad))
+
     def test_session_and_field_must_match_the_presented_change(self):
         trace = [dict(change=1, actor="one", presented_frame=10, applied={"at.asset/a": 2}),
                  dict(change=2, actor="two", presented_frame=11, applied={"at.asset/b": 3})]
