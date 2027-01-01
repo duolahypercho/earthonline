@@ -328,3 +328,71 @@ fn realtime_pt_and_reference_run_on_gpu() {
         assert!(sheltered >= 0.0 && sheltered < exposed, "sheltered {sheltered} < exposed {exposed}");
     }
 }
+
+/// Compare existing estimators before considering another path sampler. Use
+/// stationary diffuse paths only, holding material, geometry and sky fixed.
+/// Timings include draw submission, synchronization and the final HDR copy.
+#[test]
+#[ignore = "requires hardware ray queries and two stationary 128-frame renders"]
+fn path_reference_convergence_and_cost_gpu() {
+    let options = GpuOptions::default();
+    let ctx = {
+        let _lock = RT_WANTED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = eo_render::rt_scene::wanted();
+        eo_render::rt_scene::set_wanted(true);
+        let result = GpuContext::new(GpuContext::create_instance(&options), None, options);
+        eo_render::rt_scene::set_wanted(saved);
+        result.expect("a GPU adapter is required")
+    };
+    assert!(ctx.ray_query, "reference comparison requires hardware ray queries");
+    // Relative L2 error over RGB on the lower half of the frame. Exclude
+    // sky and alpha so unchanged bright background cannot hide ground noise.
+    let relative = |a: &[u8], b: &[u8]| {
+        assert_eq!(a.len(), (W * H * 8) as usize);
+        assert_eq!(a.len(), b.len());
+        let (mut delta, mut energy) = (0., 0.);
+        for (x, y) in a.chunks_exact(8).zip(b.chunks_exact(8)).skip((W * H / 2) as usize) {
+            for c in [0, 2, 4] {
+                let (x, y) = (f64::from(f16(&x[c..])), f64::from(f16(&y[c..])));
+                delta += (x - y).powi(2);
+                energy += y * y;
+            }
+        }
+        assert!(energy > 0. && energy.is_finite() && delta.is_finite());
+        (delta / energy).sqrt()
+    };
+    let pair = [false, true].map(|reference| {
+        let lighting = eo_render::look::LightingOptions {
+            path_trace: true, pt_reference: reference, ..eo_render::look::LightingOptions::OFF
+        };
+        let options = LookOptions { ao: false, lighting, ..LookOptions::default() };
+        let sf = ShaderFeatures::of(&options, false, false, false);
+        eo_render::look::with_shader_features(sf, || {
+            let r = scene(&ctx);
+            let pt = r.rt_path_trace().expect("active multi-bounce pass");
+            assert_eq!(pt.config.pt_reference, reference);
+            assert!(!pt.config.sharc && !pt.config.restir_gi && !pt.config.pt_specular);
+            assert!(pt.config.max_bounces >= if reference { 4 } else { 2 });
+            render(&ctx, &r, 4);
+            let timer = std::time::Instant::now();
+            let a = render(&ctx, &r, 28);
+            let b = render(&ctx, &r, 32);
+            let c = render(&ctx, &r, 64);
+            let ms = timer.elapsed().as_secs_f64() * 1000. / 124.;
+            let stats = pt.stats();
+            assert!(stats.traced_frames >= 127 && stats.stationary_frames >= 126, "{stats:?}");
+            let early = relative(&a, &b);
+            let late = relative(&b, &c);
+            let shade = sample_luma(&c, Vec3::new(25., 0., 9.));
+            let open = sample_luma(&c, Vec3::new(25., 0., -40.));
+            eprintln!("reference={reference} bounces={} {ms:.4} ms/frame including readback. RGB relative steps 32-64 {early:.6}, 64-128 {late:.6}. Canopy {shade:.6}, open {open:.6}", pt.config.max_bounces);
+            assert!(shade >= 0. && shade < open && open.is_finite());
+            assert!(late < 0.05, "64 to 128 frame estimates have not settled: {late}");
+            (c, ms)
+        })
+    });
+    let [(short, time), (reference, cost)] = pair;
+    let error = relative(&short, &reference);
+    eprintln!("128-frame two-bounce relative RGB error {error:.6} vs reference, reference wall cost {:.3}x", cost / time);
+    assert!(error > 0., "both configurations yielded identical receiver pixels");
+}
