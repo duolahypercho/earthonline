@@ -11,7 +11,9 @@ fn grid(bytes: &[u8], stride: usize, pitch: usize, w: usize, h: usize, front: bo
     let mut nearest = 0f32;
     for (y, row) in bytes.chunks_exact(pitch).enumerate() {
         for (x, pixel) in row.chunks_exact(stride).take(w).enumerate() {
-            // RG32F directional GI stores an angular ratio in lane one.
+            // Both result_views return receiver depth in x, negative for no
+            // result. Directional GI adds a ratio in y. Probe visibility adds
+            // local support and ownership in zw. Neither changes depth validity.
             let z = f32::from_le_bytes(pixel[..4].try_into().unwrap());
             ensure!(z.is_finite(), "non-finite receiver depth at {x}, {y}");
             let (valid, samples) = &mut tiles[y * ny / h * nx + x * nx / w];
@@ -45,6 +47,7 @@ pub(super) fn read(ctx: &GpuContext, depth: &wgpu::Texture, active: Option<(u32,
     let stride = match depth.format() {
         wgpu::TextureFormat::R32Float | wgpu::TextureFormat::R32Uint => 4,
         wgpu::TextureFormat::Rg32Float => 8,
+        wgpu::TextureFormat::Rgba32Float => 16,
         format => anyhow::bail!("unexpected receiver format {format:?}"),
     };
     let mut size = depth.size();
@@ -100,7 +103,7 @@ pub(super) fn report(ctx: &GpuContext, renderer: &Renderer, frame: &Value) -> Re
         "coverage_rejections":counts["no_coverage_reason"],
         "stale_motion_rejections":directional["reject"]["stale_motion"],
         "expired_probes":directional["revalidation"]["expired_probes"],
-        "scope":"GI and reflection depth support is half resolution. Thin sheet front is full-resolution nearest eligible depth, null without observed inline glass. Card and probe diagnostics are frame totals."
+        "scope":"GI and reflection depth support uses only the half-resolution depth lane, excluding direction and probe metadata. Thin sheet front is full-resolution nearest eligible depth, null without observed inline glass. Card and probe diagnostics are frame totals."
     }))
 }
 
@@ -128,11 +131,17 @@ mod tests {
             eprintln!("no GPU adapter for Lumen receiver maps");
             return;
         };
-        for format in [wgpu::TextureFormat::R32Float, wgpu::TextureFormat::Rg32Float] {
+        for (format, lanes) in [
+            (wgpu::TextureFormat::R32Float, 1),
+            (wgpu::TextureFormat::Rg32Float, 2),
+            (wgpu::TextureFormat::Rgba32Float, 4),
+        ] {
             let mut data = vec![];
             for z in [1f32, -1., 0., 5., -1., 3., -1., 7., 9., 9., 9., 9.] {
-                data.push(z);
-                if format == wgpu::TextureFormat::Rg32Float { data.push(1.); }
+                // Positive diagnostics on misses and absent support on
+                // receivers must neither fill a hole nor erase a receiver.
+                let support = if z < 0. { 1. } else { 0. };
+                data.extend_from_slice(&[z, 0.75, support, support * 3.][..lanes]);
             }
             let depth = ctx.device.create_texture_with_data(&ctx.queue, &wgpu::TextureDescriptor {
                 label: None, size: wgpu::Extent3d { width: 4, height: 3, depth_or_array_layers: 1 },
@@ -140,6 +149,7 @@ mod tests {
                 usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
             }, TextureDataOrder::LayerMajor, bytemuck::cast_slice(&data));
             let before = read(&ctx, &depth, None).unwrap();
+            assert_eq!(before["rows"], json!(["#.##", ".#.#", "####"]));
             let map = read(&ctx, &depth, Some((7, 5))).unwrap();
             assert_eq!(map["rows"], json!(["#.#", ".#."]));
             assert_eq!(map["valid"], 3);
