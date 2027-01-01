@@ -1,0 +1,333 @@
+"""Private --play check of real registered props. Compare two worker reports with
+python3 -B -m tools.earth_perf.breakaway_proof ACTIVE_REPORT INACTIVE_REPORT
+
+The sign and sedan are ordinary city assets. Position the player only while
+staging the run. From boarding to braking every action goes through earth_play.
+"""
+import base64
+import json
+import math
+from pathlib import Path
+import uuid
+
+from . import game, release
+from .editor_proof import presented
+
+
+# Geary frontage. FillmoreFrame.to_world(-62, -15.5) points at the tow-away
+# plate at (-36.5, -21.4) in eo-props/src/fillmore_geary_props.rs. Never
+# assume it survived clearance. Pick by the actual resident plate in both modes.
+START = (-1254.7027, -710.1084)
+AIM = (-1230.4245, -719.8874)
+OBJECT = "object.breakaway_sedan"
+ON, OFF = "--breakaway-props", "--no-breakaway-props"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def plan(args, editor_check, atlas_check):
+    toggles = [a for a in args if a in (ON, OFF)]
+    require(editor_check is True and not atlas_check and len(toggles) == 1
+            and {"--play", "--no-smooth-time", "--fillmore-geary-detail"} <= set(args)
+            and not {"--no-fillmore-geary-detail", "--no-props", "--no-prop-colliders",
+                     "--no-streets", "--no-agents", "--no-live-editor", "--switch-report",
+                     "--bench", "--clip", "--connect", "--record-physics", "--replay-physics",
+                     "--planet", "--smooth-time", "--ground-scale", "--tap-script"}.intersection(args),
+            "--breakaway-check needs private --editor-check -- --play --no-smooth-time "
+            "--fillmore-geary-detail and exactly one breakaway-props switch")
+    return toggles[0] == ON
+
+
+def xz(point):
+    require(isinstance(point, list) and len(point) == 3 and
+            all(type(v) in (int, float) and math.isfinite(v) for v in point),
+            "Missing finite world position")
+    return point[0], point[2]
+
+
+def identity(sign):
+    return sign["tile"], sign["part"], sign["at"]
+
+
+def target(signs):
+    # Registration is deliberately not a ranking criterion: disabling
+    # breakaways removes it while leaving the same physical sign standing.
+    options = [(math.dist(xz(s["at"]), AIM), identity(s), s) for s in signs]
+    if not options:
+        return None
+    distance, _, sign = min(options, key=lambda q: q[:2])
+    return sign if distance <= 5 else None
+
+
+def sample(reply, enabled):
+    presented(reply)
+    city = reply.get("rendering", {}).get("city_stream", {})
+    props = city.get("props", {})
+    loose = props.get("breakaway", {})
+    require(city.get("presented_frame") == reply["presented_frame"]
+            and props.get("gpu_enabled") is True and props.get("enabled") is True
+            and loose.get("enabled") is enabled and isinstance(loose.get("signs"), list),
+            "Current city prop ownership unavailable or wrong breakaway mode")
+    for key in ("bodies", "resident_bodies", "resident_parts", "unbound_bodies"):
+        n = loose.get(key)
+        require(type(n) is int and n >= 0, "Missing body or part count")
+    rows = loose.get("sample")
+    require(isinstance(rows, list) and len(rows) == min(8, loose["resident_parts"])
+            and loose["bodies"] == loose["resident_bodies"] + loose["unbound_bodies"]
+            and loose["resident_bodies"] <= loose["resident_parts"]
+            and len(set(r["slot"] for r in rows)) == len(rows),
+            "Invalid or duplicate resident body slots")
+    if not enabled:
+        require(not rows and not loose["bodies"] and
+                all(s["post"] is None and s["detached"] is False for s in loose["signs"]),
+                "Inactive run registered or moved a prop")
+    return loose
+
+
+def same_plate(loose, plate):
+    matches = [s for s in loose["signs"] if identity(s) == identity(plate)]
+    require(len(matches) == 1 and matches[0]["slot"] == plate["slot"]
+            and matches[0]["post"] == plate["post"], "Lost or replaced the registered plate")
+    return matches[0]
+
+
+def body(loose, plate):
+    """Require a single rigid owner for both actual source parts."""
+    if not same_plate(loose, plate)["detached"]:
+        return None
+    post = plate["post"]
+    rows = [r for r in loose["sample"]
+            if r["tile"] == plate["tile"] and r["source"] == post["source"]]
+    def part(expected, model):
+        match = [r for r in rows if r["part"] == expected["part"]
+                 and r["slot"] == expected["slot"] and r["model"] == model]
+        require(len(match) == 1, "Detached prop lost a part or reused an unrelated slot")
+        return match[0]
+    stem = part(post, post["model"])
+    face = part(plate, post["plate_model"])
+    require(stem["body"] == face["body"] and face["variant"] == post["plate_variant"]
+            and stem["body_position"] == face["body_position"] and stem["slot"] != face["slot"],
+            "Post and plate have different owners or materials")
+    xz(stem["body_position"])
+    return stem
+
+
+def check(rows, enabled):
+    """Recheck the source and drive from the saved presentations, not a verdict bit."""
+    require(len(rows) >= 4 and rows[0]["phase"] == "start" and rows[-1]["phase"] == "brake",
+            "Incomplete drive")
+    plate = target(rows[0]["loose"]["signs"])
+    require(plate and plate["detached"] is False and ((plate["post"] is not None) == enabled),
+            "No matching standing plate at the start")
+    if enabled:
+        require(plate["post"]["model"] == 4
+                and math.dist(xz(plate["at"]), xz(plate["post"]["home"])) <= 0.251,
+                "Plate has no registered sign post")
+    start = xz(rows[0]["car"])
+    require(math.dist(start, START) <= 1.0, "Wrong starting car")
+    previous = 0
+    hit = None
+    closest = math.inf
+    throttle = False
+    for row in rows:
+        require(row["revision"] == rows[0]["revision"] and row["frame"] > previous
+                and row["loose"]["enabled"] is enabled and row["vehicle"] == "vehicle.sedan",
+                "Stale presentation, changed vehicle or lost mode")
+        previous = row["frame"]
+        here = xz(row["car"])
+        gap = math.dist(here, xz(plate["at"]))
+        closest = min(closest, gap)
+        throttle |= row["phase"] == "drive" and row["throttle"] > 0
+        loose = row["loose"]
+        current = same_plate(loose, plate)
+        if not enabled:
+            require(not loose["sample"] and loose["bodies"] == 0
+                    and not loose["resident_parts"] and current["detached"] is False,
+                    "Inactive run moved a prop")
+        else:
+            owner = body(loose, plate)
+            if owner and hit is None:
+                # Status samples the player's pose before the live draw pumps
+                # the loose parts. Allow the bumper and one presentation step.
+                require(closest <= 5, "Detachment before the car reached the sign")
+                hit = owner
+            if hit:
+                require(owner and owner["body"] == hit["body"], "Detached plate lost its owner")
+    require(throttle and closest <= 3.75, "No measured throttle and close sedan approach")
+    if enabled:
+        require(hit and math.dist(owner["body_position"], plate["post"]["home"]) > 0.05,
+                "No registered post displacement on the driven route")
+    return {"plate": plate, "start": rows[0]["car"], "closest_m": closest,
+            "body": hit, "final": rows[-1]["loose"]["sample"]}
+
+
+def inspect(live, report):
+    meta = release.load_json(report / "inputs.json", {})
+    enabled = plan(meta["args"], meta.get("editor_check"), meta.get("atlas_check"))
+    require(meta.get("breakaway_check") is True, "Missing private drive request")
+    actor = uuid.uuid4().hex
+
+    def request(op, **data):
+        return game.request(live, actor, "earth_" + op, data, timeout=25)
+
+    def status():
+        state = request("status", include_features=False)
+        presented(state)
+        require(state.get("offscreen") is True and state.get("editable") is True
+                and state["values"]["paused"] is False and state["values"].get("panel") is None,
+                "Breakaway check requires isolated editable city play")
+        return state
+
+    def edit(state, op, **args):
+        reply = request(op, revision=state["revision"], request=uuid.uuid4().hex, **args)
+        presented(reply)
+        return reply
+
+    def frame(name, state):
+        reply = request("frame", revision=state["revision"], native_frame=state["viewport"] == [1920, 1080])
+        presented(reply, state["revision"])
+        require(reply["presented_frame"] > state["presented_frame"], "Stale image")
+        image = base64.b64decode(reply["image"]["data"], validate=True)
+        require(image.startswith(b"\x89PNG\r\n\x1a\n"), "Missing game PNG")
+        (report / f"{name}.png").write_bytes(image)
+        record = {k: reply[k] for k in ("camera", "viewport", "revision", "presented_revision", "presented_frame")}
+        record["rendering"] = {"city_stream": reply["rendering"]["city_stream"]}
+        release.save_json(report / f"{name}.json", record)
+        return sample(record, enabled)
+
+    state = status()
+    require(not state["values"].get(OBJECT) and not state["player"]["activated"],
+            "Drive staging area in use")
+    # Locate the actual street surface and an existing sign before activating
+    # the car. An empty, loading or disabled prop registry cannot prove off.
+    edit(state, "apply", changes={"player.place": [*START, 90]})
+    plate = None
+    for _ in range(90):
+        state = status()
+        props = state.get("rendering", {}).get("city_stream", {}).get("props", {})
+        if not props.get("gpu_enabled") or math.dist(xz(state["player"]["feet"]), START) > 1:
+            continue
+        loose = sample(state, enabled)
+        chosen = target(loose["signs"])
+        if chosen and plate == chosen and (not enabled or chosen["post"]):
+            break
+        plate = chosen
+    else:
+        release.save_json(report / "missing-sign.json", state["rendering"].get("city_stream"))
+        raise ValueError("No stable, registered street sign near the route")
+    require(plate["detached"] is False and not loose["bodies"], "Already broken at staging")
+    x, z = START
+    px, pz = xz(plate["at"])
+    yaw = math.atan2(px-x, pz-z)
+    position = [x, state["player"]["feet"][1] + 0.5, z]
+    # The ordinary focus resolver requires the player to be beside the driver
+    # door, looking at the vehicle, before the vehicle key can board it.
+    beside = [x + 1.95*math.cos(yaw), z - 1.95*math.sin(yaw), math.degrees(yaw) - 90.]
+    placed = edit(state, "apply", changes={"player.place": beside})
+    obj = {"asset": "vehicle/sedan", "position": position, "yaw": math.degrees(yaw)}
+    staged = edit(placed, "apply", changes={OBJECT: obj})
+    edit(staged, "activate", object=OBJECT)
+    state = status()
+    require(state["player"]["activated"] == 1 and state["player"]["mode"] == "OnFoot",
+            "Sedan could not be activated")
+    frame("00-standing", state)
+    edit(state, "play", input={"vehicle": True, "duration_ms": 1000})
+    for _ in range(48):
+        state = status()
+        if state["player"]["mode"].startswith("Driving("):
+            break
+    else:
+        release.save_json(report / "boarding.json", state["player"])
+        raise ValueError("The native focus interaction did not board the sedan")
+
+    rows = []
+    def observe(state, phase):
+        player = state["player"]
+        require(player["mode"].startswith("Driving(") and player["driving"]
+                and player["driving"]["car"] == "vehicle.sedan", "Lost the stock sedan")
+        loose = sample(state, enabled)
+        sign = same_plate(loose, plate)
+        rows.append(dict(phase=phase, frame=state["presented_frame"], revision=state["revision"],
+                         car=player["feet"], vehicle=player["driving"]["car"],
+                         throttle=player["driving"]["throttle"],
+                         loose={**loose, "signs": [sign]}))
+        return sign, math.dist(xz(player["feet"]), xz(plate["at"]))
+
+    try:
+        observe(state, "start")
+        for _ in range(96):
+            edit(state, "play", input={"forward": 1, "duration_ms": 1000})
+            state = status()
+            current, gap = observe(state, "drive")
+            if current["detached"] or (not enabled and gap <= 3.0):
+                break
+            if math.dist(xz(state["player"]["feet"]), START) > math.dist(START, (px, pz)) + 5:
+                break
+        for _ in range(4):
+            edit(state, "play", input={"handbrake": True, "duration_ms": 1000})
+            state = status()
+            observe(state, "brake")
+        final = frame("01-after", state)
+    finally:
+        release.save_json(report / "drive.json", rows)
+    outcome = check(rows, enabled)
+    require(same_plate(final, plate)["detached"] is enabled,
+            "Final image has different sign ownership")
+    release.save_json(report / "breakaway.json", outcome)
+
+
+def compare(active, inactive):
+    """Pair only matching launches and actual physical anchors across modes."""
+    from .proof import renderer_error
+    results, launches = [], []
+    for directory, enabled in ((Path(active), True), (Path(inactive), False)):
+        meta = release.load_json(directory / "inputs.json", {})
+        args = meta["args"]
+        require(meta.get("breakaway_check") is True
+                and plan(args, meta.get("editor_check"), meta.get("atlas_check")) is enabled,
+                "Wrong requested mode")
+        commits = list(meta["commits"].values())
+        require(len(commits) == 1 and commits[0], "Missing game revision")
+        launches.append((commits, [a for a in args if a not in (ON, OFF)]))
+        with (directory / "result.log").open(errors="replace") as log:
+            ready = False
+            for line in log:
+                require(not renderer_error(line), "Renderer failed during drive")
+                ready |= line.strip() == "Earth live READY"
+        require(ready, "No playable game")
+        rows = release.load_json(directory / "drive.json", [])
+        result = check(rows, enabled)
+        for name, moved in (("00-standing", False), ("01-after", enabled)):
+            image = release.load_json(directory / f"{name}.json", {})
+            loose = sample(image, enabled)
+            sign = same_plate(loose, result["plate"])
+            before = name == "00-standing"
+            require(sign["detached"] is moved and image["revision"] == rows[0]["revision"]
+                    and (image["presented_frame"] < rows[0]["frame"] if before
+                         else image["presented_frame"] > rows[-1]["frame"]),
+                    "Images do not bracket driving or show the expected ownership")
+            if moved:
+                require(body(loose, result["plate"])["body"] == result["body"]["body"],
+                        "Different detached body in the final image")
+            require((directory / f"{name}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"),
+                    "Missing game PNG")
+        results.append(result)
+    require(launches[0] == launches[1], "Different arguments or commits")
+    a, b = results
+    require(identity(a["plate"]) == identity(b["plate"]) and math.dist(a["start"], b["start"]) <= 0.5,
+            "Different approach or physical plate across modes")
+    return dict(commit=launches[0][0][0], active=a, inactive=b,
+                scope="Native local driving and CPU bindings to resident rigid pieces. "
+                      "Inspect the matching PNGs for visibility. No GPU pixel or ray hit inferred.")
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("active", type=Path)
+    parser.add_argument("inactive", type=Path)
+    options = parser.parse_args()
+    print(json.dumps(compare(options.active, options.inactive), indent=2, allow_nan=False))
