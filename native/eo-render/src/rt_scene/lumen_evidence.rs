@@ -163,6 +163,7 @@ fn validate_card_coverage(words: &[u32; 72], extra: &[u8], pages: u32) -> Result
         "Radiance refinement decisions do not cover all traced directions");
     ensure!(at(40) + at(41) == 0 || at(42) + at(43) == 0,
         "Two opaque final gathers in the same draw");
+    crate::gi_contact::evidence::validate(&extra[44 * 4..], [at(42), at(43)])?;
     let mut totals = [0u64; 3];
     for class in 0..6 {
         let start = 8 + 3*class;
@@ -325,7 +326,7 @@ mod tests {
         words[8] = 3;
         words[11] = 48;
         words[32] = 64;
-        let mut extra = [0u32;44];
+        let mut extra = [0u32; COUNTER_BYTES as usize / 4 - 72];
         extra[26..32].copy_from_slice(&[3,1,12,4,2,0]);
         extra[32..36].copy_from_slice(&[1,1,1,0]);
         extra[36..40].copy_from_slice(&[16,32,12,4]);
@@ -401,7 +402,13 @@ mod tests {
             look::with_shader_features(features, || rt_gi::with_lumen_surface_cache(cards, || {
                 rt_gi::with_lumen_radiosity(cards && light_field, || {
                     radiance_cache::with_lumen_radiance_cache(true, || {
+                        let contact = rt_gi::with_process_args(&["--gi-contact","--probe-spatial-filter"], || {
+                            rt_gi::with_lumen_screen_probes(true, || rt_gi::with_lumen_probe_visibility(true, || {
+                                rt_gi::lumen_source(false, false)
+                            }))
+                        });
                         for (entry, source) in [
+                            ("rt_trace", contact),
                             ("lrc_revalidate", radiance_cache::shader_source()),
                             ("rt_trace", rt_gi::shader_source()),
                             ("rt_trace", rt_gi::lumen_source(true, false)),

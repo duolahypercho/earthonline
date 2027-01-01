@@ -55,7 +55,8 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 const BINDING: u32 = 21;
-pub(crate) const COUNTER_BYTES: u64 = 116 * 4;
+// The original 116 counters retain their offsets. Contact observations are appended.
+pub(crate) const COUNTER_BYTES: u64 = (116 + crate::gi_contact::evidence::WORDS as u64) * 4;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
@@ -805,6 +806,7 @@ impl SurfaceCache {
             }
             json!({
                 "coverage_by_class":coverage,
+                "gi_contact":crate::gi_contact::evidence::report(&data[464..]),
                 "direct_lighting":{"binned_tiles":tiles[0],"unbinned_tiles":tiles[1],
                     "shared_word_reads":tiles[2],"point_word_reads":tiles[3],
                     "prepared_words":tiles[4],"stale_words":tiles[5]},

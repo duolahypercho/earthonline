@@ -4,6 +4,8 @@
 use crate::rt_gi::{self, lumen::probe_filter};
 use crate::rt_waves::swap;
 
+pub(crate) mod evidence;
+
 pub const SWITCHES: [&str; 2] = ["--gi-contact", "--no-gi-contact"];
 
 pub fn requested() -> bool {
@@ -123,10 +125,28 @@ pub(crate) fn gather(mut s: String) -> String {
     } else {
         ""
     };
-    s.replace_range(
-        begin..end,
-        &format!(
-            "    gc_bins = vec4f(0.);
+    let observe = crate::rt_scene::lumen_evidence::enabled() && s.contains("fn lc_observe(");
+    s.replace_range(begin..end, &correction(&integral, opaque, observe));
+    s.push_str(&math());
+    s.push_str(crate::wgsl!("gi_contact.wgsl"));
+    if observe {
+        evidence::instrument(&mut s);
+    }
+    s
+}
+
+fn correction(integral: &str, opaque: &str, observe: bool) -> String {
+    let (corrected, unchanged, fallback) = if observe {
+        (
+            "\n            gc_corrected(pixel, n, local.xyz, residual, before, result.irradiance);",
+            " else { lc_observe(select(119u, 120u, local.w > 0.)); }",
+            " else { lc_observe(118u); }",
+        )
+    } else {
+        ("", "", "")
+    };
+    format!(
+        "    gc_bins = vec4f(0.);
     gc_weight = 0.;
     gc_light = vec4f(0.);
     gc_basis = vec3f(0.);
@@ -141,14 +161,10 @@ pub(crate) fn gather(mut s: String) -> String {
             let near = gc_return(before, gc_bins, gc_weight);
             result.irradiance = mix(before, near, replace);
             result.open *= 1. - residual;
-            result.angular *= lk_luma(result.irradiance) / max(lk_luma(before), 1e-8);
-        }}
-    }}"
-        ),
-    );
-    s.push_str(&math());
-    s.push_str(crate::wgsl!("gi_contact.wgsl"));
-    s
+            result.angular *= lk_luma(result.irradiance) / max(lk_luma(before), 1e-8);{corrected}
+        }}{unchanged}
+    }}{fallback}"
+    )
 }
 
 #[cfg(test)]
