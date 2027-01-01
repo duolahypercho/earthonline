@@ -2200,6 +2200,12 @@ pub fn common_json(io: &Io, mode: &str) -> Map<String, Value> {
 // The batch header is written before the first camera settles. Only read draw
 // counters after the captured frame has finished and its feedback has arrived.
 fn capture_stats(io: &Io, m: &mut Map<String, Value>) {
+    // Query the same installed paths as the live inspector, after this
+    // camera has drawn. These describe residency, not per-pixel coverage.
+    let r = io.renderer;
+    m.insert("terrain_visibility".into(), r.ambient.terrain_status(r));
+    m.insert("software_vehicles".into(), r.ambient.software_status(r));
+    m.insert("lumen_denoiser".into(), r.reflection_filter_status());
     if let Some(c) = &io.renderer.cluster_draw {
         c.capture_feedback(io.ctx);
     }
