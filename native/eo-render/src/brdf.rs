@@ -48,6 +48,14 @@ impl PbrFeatures {
         let mut lobes = 0;
         let mut volume = false;
         for (index, m) in table.iter().enumerate() {
+            // A native slab can be the only refractor in the scene. It needs
+            // the dielectric math but no glTF volume record or extension map.
+            if self.has(Self::TRANSMISSION)
+                && m.flags == (crate::authored::F_VERTEX_COLOUR | crate::authored::F_GLASS | crate::authored::F_BLEND)
+                && m.rough_flatten.is_finite() && m.rough_flatten > 0.
+            {
+                lobes |= Self::TRANSMISSION;
+            }
             let link = -m.emissive[3];
             if !(link >= 1. && link < index as f32 && link.fract() == 0.) { continue; }
             let i = link as usize;

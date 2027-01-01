@@ -631,6 +631,16 @@ fn camera_words(ctx: &crate::GpuContext, renderer: &crate::Renderer, p: [u32; 2]
 #[test]
 #[ignore = "requires hardware ray queries and R32Uint image atomics"]
 fn lumen_glass_history_native_overlapping_slabs_gpu() {
+    check_native_slabs(false);
+}
+
+#[test]
+#[ignore = "requires hardware ray queries and R32Uint image atomics"]
+fn lumen_glass_history_native_registered_panel_refracts_only_on_entry_gpu() {
+    check_native_slabs(true);
+}
+
+fn check_native_slabs(registered: bool) {
     use crate::authored::{GpuMaterial, MaterialTable};
     use crate::brdf::PbrFeatures;
     use crate::camera::Camera;
@@ -663,45 +673,75 @@ fn lumen_glass_history_native_overlapping_slabs_gpu() {
         );
     }
     let blend_first_object = city.objects.len() as u32;
-    let [front, rear, thin] = [0.65, 1.25, 0.].map(|thickness| {
-        let m = eo_assets::CookedMaterial {
-            name: format!("slab-{thickness}"),
-            base_color: [1., 1., 1., 0.1],
-            metallic: 0.,
-            roughness: 0.06,
-            emissive: [0.; 3],
-            emissive_strength: 1.,
-            alpha_mode: eo_assets::glb::AlphaMode::Blend,
-            alpha_cutoff: 0.5,
-            double_sided: false,
-            extension_maps: vec![],
-            extensions: eo_assets::material_extensions::MaterialExtensions {
-                optics: [1.5, 0.9, thickness, 0.],
-                ..Default::default()
-            },
-        };
-        materials.gltf(
-            &m.name,
-            GpuMaterial {
-                flags: 0,
-                base: m.base_color,
-                params: [m.roughness, 0., 0., 0.],
-                ..GpuMaterial::vertex_colour()
-            },
-            &m,
-        )
-    });
-    for (z, material) in [(22., rear), (26., front)] {
-        let pane = city.add(
-            ObjectKind::Model,
-            material,
-            &[([21., 0., z - 0.01], [34., 4., z], 0xffff_ffff)],
+    let thin = if registered {
+        // No glTF asset in this branch. All optical data comes from
+        // the registered provider and its two marked faces.
+        let mut glass = eo_landmarks::set::plain_material(0.05, 0., "facade-glass");
+        glass.draw = Some(crate::landmarks::DRAW_GLASS_PANE.into());
+        glass.surface_options = Some(serde_json::json!({"opacity": 0.46}));
+        let sheet = materials.named(
+            "pane-sheet",
+            crate::landmarks::material(&glass, [0.; 2], false),
         );
-        // Only the +Z face. The authored volume supplies the exit interface.
-        pane.first_index += 30;
-        pane.index_count = 6;
+        glass.surface_options.as_mut().unwrap()["slabThicknessM"] = serde_json::json!(0.022);
+        let solid = materials.named(
+            "pane-solid",
+            crate::landmarks::material(&glass, [0.; 2], false),
+        );
+        let first = city.vertices.len();
+        let pane = city.add(
+            ObjectKind::LandmarkNoShadow,
+            solid,
+            &[([21., 0., 25.978], [34., 4., 26.], 0xff90_8060)],
+        );
         pane.kind |= BLEND_BIT;
-    }
+        for v in &mut city.vertices[first + 16..first + 24] {
+            v.normal |= 127 << 24;
+        }
+        sheet
+    } else {
+        let gltf_slab = |thickness| {
+            let m = eo_assets::CookedMaterial {
+                name: format!("slab-{thickness}"),
+                base_color: [1., 1., 1., 0.1],
+                metallic: 0.,
+                roughness: 0.06,
+                emissive: [0.; 3],
+                emissive_strength: 1.,
+                alpha_mode: eo_assets::glb::AlphaMode::Blend,
+                alpha_cutoff: 0.5,
+                double_sided: false,
+                extension_maps: vec![],
+                extensions: eo_assets::material_extensions::MaterialExtensions {
+                    optics: [1.5, 0.9, thickness, 0.],
+                    ..Default::default()
+                },
+            };
+            materials.gltf(
+                &m.name,
+                GpuMaterial {
+                    flags: 0,
+                    base: m.base_color,
+                    params: [m.roughness, 0., 0., 0.],
+                    ..GpuMaterial::vertex_colour()
+                },
+                &m,
+            )
+        };
+        let [front, rear, thin] = [0.65, 1.25, 0.].map(gltf_slab);
+        for (z, material) in [(22., rear), (26., front)] {
+            let pane = city.add(
+                ObjectKind::Model,
+                material,
+                &[([21., 0., z - 0.01], [34., 4., z], 0xffff_ffff)],
+            );
+            // Only the +Z face. The authored volume supplies the exit interface.
+            pane.first_index += 30;
+            pane.index_count = 6;
+            pane.kind |= BLEND_BIT;
+        }
+        thin
+    };
     let (w, h) = SIZE;
     let cam = Camera::new(
         Vec3::new(25., 1.6, 32.),
@@ -781,7 +821,12 @@ fn lumen_glass_history_native_overlapping_slabs_gpu() {
                 assert_ne!(words[3][0], u32::MAX, "invalid opaque backing");
                 let depth = [words[0][1] ^ 0xffff0000, words[0][2], words[3][0]]
                     .map(|v| f16_to_f32((v >> 16) as u16));
-                for (distance, dz) in depth.into_iter().zip([6., 10., 15.]) {
+                let crossings = if registered {
+                    [6., 6.022, 15.]
+                } else {
+                    [6., 10., 15.]
+                };
+                for (distance, dz) in depth.into_iter().zip(crossings) {
                     let expected = dz / -cam.forward().z;
                     assert!((distance - expected).abs() < 0.01 * expected, "{depth:?}");
                 }
@@ -811,14 +856,23 @@ fn lumen_glass_history_native_overlapping_slabs_gpu() {
                     > 0.
             );
             eprintln!("layered glass coverage {observed}");
-            assert!(shifts[1] < shifts[0] && shifts[0] < 0., "{shifts:?}");
-            assert!(raw[1] > raw[0], "original ray should see green");
-            assert!(
-                resolved[0] > raw[0] && resolved[1] < raw[1],
-                "displaced ray should see red"
-            );
+            if registered {
+                assert!(
+                    shifts[0] < 0.,
+                    "entering face should offset the ray {shifts:?}"
+                );
+                assert_eq!(shifts[1], 0., "a single slab cannot displace the ray twice");
+            } else {
+                assert!(shifts[1] < shifts[0] && shifts[0] < 0., "{shifts:?}");
+                assert!(raw[1] > raw[0], "original ray should see green");
+                assert!(
+                    resolved[0] > raw[0] && resolved[1] < raw[1],
+                    "displaced ray should see red"
+                );
+            }
             // Keep both visible surfaces but remove the physical travel distance.
-            for id in blend_first_object..blend_first_object + 2 {
+            let count = if registered { 1 } else { 2 };
+            for id in blend_first_object..blend_first_object + count {
                 r.debug_set_object_material(&ctx.queue, id, thin);
             }
             let (raw, resolved, shifts) = capture();

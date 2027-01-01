@@ -726,8 +726,45 @@ pub fn material(m: &eo_landmarks::data::Material, anchor: [f64; 2], landmark: bo
         // Fresnel), its vertex colour the pane's tint.
         g.flags = F_VERTEX_COLOUR | F_GLASS | F_BLEND;
         g.base[3] = o.and_then(|o| o["opacity"].as_f64()).unwrap_or(0.12) as f32;
+        // The kit roughness word is unused on vertex-colour glass. A
+        // registered pair of broad faces also carries +1 in normal.w.
+        // No thickness is inferred from opacity, colour or bounds.
+        g.rough_flatten = o
+            .and_then(|o| o.get("slabThicknessM")?.as_f64())
+            .map(|x| x as f32)
+            .filter(|x| x.is_finite() && *x > 0. && m.metalness == 0.)
+            .unwrap_or(0.);
     }
     g
+}
+
+#[test]
+fn lumen_glass_history_slab_registration_requires_a_dimensioned_dielectric() {
+    let mut m = eo_landmarks::set::plain_material(0.06, 0., "facade-glass");
+    m.draw = Some(DRAW_GLASS_PANE.into());
+    let gpu = |m: &eo_landmarks::data::Material| material(m, [0.; 2], false);
+    let sheet = gpu(&m);
+    assert_eq!(sheet.rough_flatten, 0.);
+    for width in [serde_json::json!(0.), serde_json::json!(-0.01), serde_json::json!("unknown"), serde_json::json!(1e120)] {
+        m.surface_options = Some(serde_json::json!({"slabThicknessM": width}));
+        assert_eq!(gpu(&m).rough_flatten, 0.);
+    }
+    m.surface_options = Some(serde_json::json!({"slabThicknessM": 0.022}));
+    let slab = gpu(&m);
+    assert_eq!(slab.rough_flatten, 0.022);
+    assert_eq!(slab.flags, sheet.flags);
+    assert_eq!(slab.params, sheet.params);
+    assert_eq!(slab.base, sheet.base);
+    use crate::brdf::PbrFeatures as Pbr;
+    let request = Pbr(Pbr::TRANSMISSION);
+    assert!(request.for_table(&[slab]).has(Pbr::TRANSMISSION));
+    assert!(!request.for_table(&[sheet]).has(Pbr::TRANSMISSION));
+    assert!(!Pbr(Pbr::SPECULAR).for_table(&[slab]).has(Pbr::TRANSMISSION));
+    m.metalness = 1.;
+    assert_eq!(gpu(&m).rough_flatten, 0.);
+    m.metalness = 0.;
+    m.draw = None;
+    assert_eq!(gpu(&m).rough_flatten, 0.);
 }
 
 /// WGSL of the authored facade styles (eo-landmarks skyline.rs

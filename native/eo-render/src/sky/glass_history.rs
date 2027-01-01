@@ -83,10 +83,28 @@ impl Mode {
         const PATH: &str = "let path = pbr_path(n, v, pbr_volume);";
         const SHADE: &str = "fn shade(in: VOut) -> vec4<f32> {";
         assert_eq!(source.matches(SHADE).count(), 1);
+        // A provider can register two faces of a single dielectric. Leave
+        // their existing alpha and mirror depths alone. Only its entering
+        // face displaces the background, using the same Fresnel reflectance
+        // as the draw. This is separate from authored glTF volume optics.
+        let registered = if source.contains(PATH) {
+            r#"
+            if (PBR_TRANSMISSION && m.flags == (F_VERTEX_COLOUR | F_GLASS | F_BLEND) &&
+                m.rough_flatten > 0. && dot(lr_face, v) > 0. &&
+                f0.x > 0. && f0.x < 1. && all(f0 == vec3f(f0.x))) {
+                let r = sqrt(f0.x);
+                let eta = (1. + r) / (1. - r);
+                lr_slab_path = pbr_slab(normalize(lr_face), v, m.rough_flatten, eta).xyz;
+            }"#
+        } else {
+            ""
+        };
         let mut source = source
             .replace(
                 STORE,
-                &format!("{WRITE}\n            lr_pane_hit = vec2f(b_vd, b_vd + b_img);"),
+                &format!(
+                    "{WRITE}\n            lr_pane_hit = vec2f(b_vd, b_vd + b_img);{registered}"
+                ),
             )
             .replace(
                 PATH,
@@ -97,7 +115,9 @@ impl Mode {
         // Keep the depth-tested fragment entry shared with the front
         // receiver. Use the final opacity, after coatings and absorption.
         source.push_str(
-            "\nfn shade(in: VOut) -> vec4<f32> {
+            "\nvar<private> lr_face: vec3f;
+fn shade(in: VOut) -> vec4<f32> {
+    if (in.aux.y > 0.999) { lr_face = in.normal; }
     let pane = lr_shade_pane(in);
     lr_pane_record(vec2i(floor(in.clip.xy)), pane.a);
     return pane;
