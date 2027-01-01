@@ -6,6 +6,7 @@
 //! While a panel is set the HUD is hidden (photo mode replaces the HUD).
 
 mod engine;
+pub use engine::host::EditorProject;
 use crate::draw::{Painter, Rect};
 use crate::icons;
 use crate::text::{Stack, TextStyle};

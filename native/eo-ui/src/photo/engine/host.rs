@@ -2,6 +2,27 @@
 //! It consumes PanelHit on the same viewport as the game.
 use super::*;
 
+/// A project's contribution to the shared game viewport. Route input through
+/// the exact panel used on the last draw, even if project data has since changed.
+pub trait EditorProject {
+    fn editor_panel(&mut self) -> Option<PhotoPanel>;
+    fn editor_event(&mut self, page: usize, hit: PanelHit, wheel: Option<f64>);
+
+    fn editor_pointer(
+        &mut self,
+        displayed: &PhotoPanel,
+        viewport: [u32; 2],
+        pos: [f32; 2],
+        wheel: Option<f64>,
+    ) -> bool {
+        if displayed.title.is_none() { return false; }
+        let vp = Viewport { w: viewport[0] as f32, h: viewport[1] as f32 };
+        let Some(hit) = hit_test(displayed, vp, pos) else { return false };
+        self.editor_event(displayed.tab, hit, wheel);
+        true
+    }
+}
+
 impl PhotoPanel {
     pub fn editor(
         pages: impl IntoIterator<Item = impl Into<String>>,
@@ -33,19 +54,27 @@ impl PhotoPanel {
 #[test]
 fn engine_dock_accepts_an_unrelated_project_in_the_shared_ui() {
     use crate::{Input, Screen, Ui};
-    let pages = ["Workspace", "Rig", "Lens"];
-    let make = |value: &str| {
-        PhotoPanel::editor(
-            pages,
-            1,
-            vec![PhotoRow::new("Aperture", value.to_owned(), None)],
-            12,
-            "Studio".into(),
-            None,
-        )
-        .unwrap()
-    };
-    let panel = make("f/8");
+    const PAGES: [&str; 3] = ["Workspace", "Rig", "Lens"];
+    struct Studio { aperture: u8 }
+    impl EditorProject for Studio {
+        fn editor_panel(&mut self) -> Option<PhotoPanel> {
+            PhotoPanel::editor(
+                PAGES,
+                1,
+                vec![PhotoRow::new("Aperture", format!("f/{}", self.aperture), None)],
+                12,
+                "Studio".into(),
+                None,
+            )
+        }
+        fn editor_event(&mut self, page: usize, hit: PanelHit, wheel: Option<f64>) {
+            if let (1, PanelHit::Row { index: 0, side: 1 }, None) = (page, hit, wheel) {
+                self.aperture = (self.aperture / 2).max(1);
+            }
+        }
+    }
+    let mut studio = Studio { aperture: 8 };
+    let panel = studio.editor_panel().unwrap();
     assert_eq!(panel.selected, 0);
     assert_eq!(panel.title.as_deref(), Some("Rig"));
     let vp = Viewport { w: 1280., h: 720. };
@@ -55,7 +84,12 @@ fn engine_dock_accepts_an_unrelated_project_in_the_shared_ui() {
         Some(PanelHit::Row { index: 0, side: 1 })
     );
     assert_eq!(hit_test(&panel, vp, [560., 310.]), None);
-    assert!(PhotoPanel::editor(pages, 3, vec![], 0, String::new(), None).is_none());
+    assert!(PhotoPanel::editor(PAGES, 3, vec![], 0, String::new(), None).is_none());
+    assert!(!studio.editor_pointer(&panel, [1280, 720], [560., 310.], None));
+    assert_eq!(studio.aperture, 8);
+    assert!(studio.editor_pointer(&panel, [1280, 720], [1240., 104.], None));
+    let changed = studio.editor_panel().unwrap();
+    assert_eq!(changed.rows[0].value, "f/4");
     let Some((device, queue)) = crate::tests::test_device() else {
         eprintln!("Skipping GPU presentation, no adapter");
         return;
@@ -84,7 +118,8 @@ fn engine_dock_accepts_an_unrelated_project_in_the_shared_ui() {
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    for (index, p) in [panel, make("f/4")].into_iter().enumerate() {
+    let mut prior = None;
+    for (index, p) in [panel, changed].into_iter().enumerate() {
         ui.photo = Some(p);
         let mut enc = device.create_command_encoder(&Default::default());
         ui.prepare(&device, &queue, &mut enc, 1280, 720, &Input::default());
@@ -111,6 +146,12 @@ fn engine_dock_accepts_an_unrelated_project_in_the_shared_ui() {
             let a = |x: usize, y: usize| pixels[(1280 * y + x) * 4 + 3];
             assert!(a(14, 80) > 220 && a(1260, 440) > 220);
             assert_eq!(a(640, 360), 0, "the play view must stay uncovered");
+            let edited_row: Vec<_> = (86..132)
+                .flat_map(|y| pixels[((1280 * y + 950) * 4)..((1280 * y + 1270) * 4)].iter().copied())
+                .collect();
+            if let Some(first) = prior.replace(edited_row) {
+                assert!(first != *prior.as_ref().unwrap(), "the edited value must change pixels");
+            }
             eprintln!("neutral editor frame {index} confirmed");
         }
         buffer.unmap();

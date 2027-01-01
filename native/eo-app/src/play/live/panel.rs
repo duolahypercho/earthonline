@@ -148,6 +148,7 @@ pub(super) struct Drawer {
     pub message: Option<String>,
     pub keys: VecDeque<KeyCode>,
     pointer: VecDeque<PointerAction>,
+    displayed: Option<RowIntent>,
     /// The `.glb` chosen for "Import car".
     pub car_file: Option<std::path::PathBuf>,
 }
@@ -362,53 +363,6 @@ impl Session {
             return Some(format!("{PART}{slot}"));
         }
         None
-    }
-
-    pub(in crate::play) fn pointer_click(&mut self, pos: [f32; 2], vp: [u32; 2]) -> bool {
-        let Some(panel) = self.panel() else { return false };
-        let viewport = eo_ui::theme::Viewport {
-            w: vp[0] as f32,
-            h: vp[1] as f32,
-        };
-        match eo_ui::photo::hit_test(&panel, viewport, pos) {
-            None => false,
-            Some(eo_ui::photo::PanelHit::Row { index, side }) => {
-                let intent = self.drawer.intent(&self.scene, &self.properties, panel.tab);
-                self.drawer.pointer.push_back(PointerAction::Row { page: panel.tab, index, side, intent });
-                true
-            }
-            Some(eo_ui::photo::PanelHit::Nav(d)) => {
-                self.drawer.pointer.push_back(PointerAction::Nav(d));
-                true
-            }
-            Some(eo_ui::photo::PanelHit::Tab(i)) => {
-                self.drawer.pointer.push_back(PointerAction::Tab(i));
-                true
-            }
-            Some(eo_ui::photo::PanelHit::Blank) => true,
-        }
-    }
-
-    pub(in crate::play) fn pointer_wheel(&mut self, pos: [f32; 2], vp: [u32; 2], steps: f64) -> bool {
-        let Some(panel) = self.panel() else { return false };
-        let viewport = eo_ui::theme::Viewport {
-            w: vp[0] as f32,
-            h: vp[1] as f32,
-        };
-        if eo_ui::photo::hit_test(&panel, viewport, pos).is_none() {
-            return false;
-        }
-        let dir = if steps < 0.0 {
-            1
-        } else if steps > 0.0 {
-            -1
-        } else {
-            0
-        };
-        if dir != 0 {
-            self.drawer.pointer.push_back(PointerAction::Wheel(dir));
-        }
-        true
     }
 
     pub(super) fn pointer_actions(&mut self, look: &mut LookGpu, position: [f32; 3]) {
@@ -925,8 +879,35 @@ impl Session {
         rows
     }
 
-    pub(in crate::play) fn panel(&self) -> Option<PhotoPanel> {
+}
+
+impl eo_ui::photo::EditorProject for Session {
+    fn editor_event(&mut self, page: usize, hit: eo_ui::photo::PanelHit, wheel: Option<f64>) {
+        use eo_ui::photo::PanelHit;
+        if self.drawer.page(&self.scene) != Some(page) || self.drawer.pointer.len() >= 16 {
+            return;
+        }
+        let action = if let Some(steps) = wheel {
+            if !steps.is_finite() || steps == 0.0 { return; }
+            PointerAction::Wheel(if steps < 0.0 { 1 } else { -1 })
+        } else {
+            match hit {
+                PanelHit::Row { index, side } => {
+                    let Some(intent) = self.drawer.displayed.clone() else { return };
+                    PointerAction::Row { page, index, side, intent }
+                }
+                PanelHit::Nav(d) => PointerAction::Nav(d),
+                PanelHit::Tab(i) => PointerAction::Tab(i),
+                PanelHit::Blank => return,
+            }
+        };
+        self.drawer.pointer.push_back(action);
+    }
+
+    fn editor_panel(&mut self) -> Option<PhotoPanel> {
+        self.drawer.displayed = None;
         let idx = self.drawer.page(&self.scene)?;
+        self.drawer.displayed = Some(self.drawer.intent(&self.scene, &self.properties, idx));
         let rows = self.rows(idx);
         let d = &self.drawer;
         PhotoPanel::editor(

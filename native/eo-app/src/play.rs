@@ -5978,16 +5978,21 @@ mod window {
         }
 
         #[cfg(unix)]
-        fn editor_pointer_click(&mut self) -> bool {
-            if self.photo.as_ref().is_some_and(|p| p.on) {
+        fn editor_pointer(&mut self, wheel: Option<f64>) -> bool {
+            use eo_ui::photo::EditorProject;
+            if self.paused || self.clipper_kiosk_open || self.photo.as_ref().is_some_and(|p| p.on) {
                 return false;
             }
-            let cursor = self.cursor;
-            let vp = self.gfx.as_ref().map(|g| [g.config.width, g.config.height]);
-            let (Some(live), Some(vp)) = (self.live.as_mut(), vp) else {
+            let (Some(live), Some(g)) = (self.live.as_mut(), self.gfx.as_ref()) else {
                 return false;
             };
-            live.pointer_click(cursor, vp)
+            let Some(panel) = g.ui.as_ref().and_then(|ui| ui.photo.as_ref()) else { return false };
+            live.editor_pointer(panel, [g.config.width, g.config.height], self.cursor, wheel)
+        }
+
+        #[cfg(unix)]
+        fn editor_pointer_click(&mut self) -> bool {
+            self.editor_pointer(None)
         }
 
         #[cfg(not(unix))]
@@ -5997,16 +6002,11 @@ mod window {
 
         #[cfg(unix)]
         fn editor_pointer_wheel(&mut self, delta: winit::event::MouseScrollDelta) -> bool {
-            let cursor = self.cursor;
-            let vp = self.gfx.as_ref().map(|g| [g.config.width, g.config.height]);
-            let (Some(live), Some(vp)) = (self.live.as_mut(), vp) else {
-                return false;
-            };
             let steps = match delta {
                 winit::event::MouseScrollDelta::LineDelta(_, y) => y as f64,
                 winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
             };
-            live.pointer_wheel(cursor, vp, steps)
+            self.editor_pointer(Some(steps))
         }
 
         #[cfg(not(unix))]
@@ -6872,7 +6872,7 @@ mod window {
                 live.sync_plants(&mut g.props, &self.cw);
             }
             #[cfg(unix)]
-            let editor_panel = self.live.as_ref().and_then(live::Session::panel);
+            let editor_panel = self.live.as_mut().and_then(eo_ui::photo::EditorProject::editor_panel);
             #[cfg(not(unix))]
             let editor_panel: Option<eo_ui::photo::PhotoPanel> = None;
             let tv = frame_texture.create_view(&Default::default());

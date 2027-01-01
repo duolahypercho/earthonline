@@ -2,7 +2,7 @@
 //! hit testing share a layout so a hidden or scrolled row cannot take input.
 use super::*;
 use theme::Color;
-mod host;
+pub(super) mod host;
 
 const PAPER: Color = rgba(15, 21, 28, 0.97);
 const MUTED: Color = rgba(160, 177, 193, 1.);
