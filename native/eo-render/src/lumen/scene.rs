@@ -4,6 +4,8 @@
 mod mesh_cards;
 #[path = "scene_radiosity.rs"]
 pub(crate) mod radiosity;
+#[path = "scene_pages.rs"]
+mod residency;
 #[path = "scene_source.rs"]
 pub(crate) mod source;
 
@@ -54,7 +56,7 @@ pub(crate) const COUNTER_BYTES: u64 = 72 * 4;
 const SIDES: u32 = 6;
 // UE 5.9 LumenSceneRendering.cpp:108 uses 300 captures per update.
 // Reserve one page per signed direction and assign the remaining pages
-// to the highest-coverage interior clusters. All expire together.
+// to the highest-coverage interior clusters. Static projections retain their first intersections.
 const PAGES: u32 = 300;
 const MESHES: u32 = PAGES / SIDES;
 const RES: u32 = 16;
@@ -161,13 +163,13 @@ pub(crate) fn requested(features: crate::look::ShaderFeatures) -> bool {
     features.rt_gi && !features.path_trace && lumen_surface_cache_enabled()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Owner {
     Static(crate::rt_scene::RtKey),
     Rigid { kind: u32, model: u32 },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Instance {
     /// Index in this exact TLAS build, never persisted across builds.
     pub slot: u32,
@@ -209,6 +211,7 @@ struct Resident {
     /// nearest MESHES are a slot-ordered prefix, including when the camera
     /// moves without any TLAS rebuild.
     candidates: Vec<Instance>,
+    visibility: residency::History,
     plans: std::collections::BTreeMap<crate::rt_scene::RtKey, Arc<source::Plan>>,
     pages: u32,
     clustered: u32,
@@ -250,6 +253,7 @@ impl Resident {
         self.pending = true;
         self.invalidations += 1;
         crate::cache_log::note("surface_cache", "invalidated", self.pages as u64);
+        self.visibility.invalidate();
         self.candidates.clear();
         self.submitted = 0;
         self.meshes = 0;
@@ -278,6 +282,7 @@ impl Resident {
         // until a complete capture is ordered before the consuming pass.
         let mut words = directory(meshes, self.generation);
         (self.pages, self.clustered, self.omitted) = pages(meshes, &self.plans, &mut words);
+        self.visibility.place(meshes, self.pages, &mut words);
         words[0] = 0;
         words
     }
@@ -383,6 +388,7 @@ fn pages(
 struct Pipelines {
     capture: wgpu::ComputePipeline,
     native_cache: bool,
+    visibility: bool,
     radiosity: Option<radiosity::Pipelines>,
 }
 
@@ -433,6 +439,7 @@ impl SurfaceCache {
         let pipelines = Arc::new(Pipelines {
             capture,
             native_cache: crate::radiance_cache::native::active(),
+            visibility: residency::supported(),
             radiosity: radiosity::lumen_radiosity_enabled()
                 .then(|| radiosity::Pipelines::new(d, &pipeline_layout)),
         });
@@ -451,6 +458,11 @@ impl SurfaceCache {
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Lumen card pages"),
             size: BYTES
+                + if pipelines.visibility {
+                    residency::BYTES
+                } else {
+                    0
+                }
                 + if pipelines.radiosity.is_some() {
                     radiosity::EXTRA_BYTES
                 } else {
@@ -531,6 +543,15 @@ impl SurfaceCache {
         let mut s = self.state.lock().unwrap();
         s.candidates.clear();
         s.candidates.extend(objects.filter(Instance::supported));
+        let stable = self.pipelines.visibility
+            && !(crate::lab::enabled() && crate::rt_scene::local::on())
+            && !crate::rt_scene::moved::on();
+        let Resident {
+            visibility,
+            candidates,
+            ..
+        } = &mut *s;
+        visibility.sync(candidates, submitted, stable);
         s.submitted = submitted as u32;
         s.pending = false;
         s.skin = skin as u32;
@@ -581,10 +602,12 @@ impl SurfaceCache {
         if !s.ready {
             return;
         }
+        let pages = s.pages;
+        let visibility = s.visibility.capture(pages);
         queue.write_buffer(
             &self.buffer,
             COUNTER_BYTES,
-            bytemuck::cast_slice(&[s.meshes, u32::from(s.observed)]),
+            bytemuck::cast_slice(&[s.meshes, u32::from(s.observed), visibility]),
         );
         if self.radiosity_active() {
             let bank = s.frames as u32 & 1;
@@ -725,10 +748,15 @@ impl SurfaceCache {
             "unavailable":s.submitted-candidates,"leaf_instances":s.leaves,"skinned_instances":s.skin,
             "invalid_bounds_or_unsupported":s.submitted-candidates-s.leaves-s.skin},
         "lifecycle":{"identity":"RtKey or native rigid kind/model, TLAS slot and custom data per generation",
-            "reuse_across_builds":false,"invalidations":s.invalidations,"awaiting_sync":s.pending,
+            "reuse_across_builds":s.visibility.retained_after_sync > 0,"invalidations":s.invalidations,"awaiting_sync":s.pending,
+            "visibility":{"supported":self.pipelines.visibility,"reused_after_sync":s.visibility.retained_after_sync,
+                "reused_pages":s.visibility.reused,"recaptured_pages":s.visibility.captured,
+                "total_reused_pages":s.visibility.total_reused,"total_recaptured_pages":s.visibility.total_captured,
+                "evicted_pages":s.visibility.evicted,
+                "bytes":if self.pipelines.visibility {residency::BYTES} else {0}},
             "planetary_changeset":false,"tile_seams":false,
             "rebase_transform":false,"nanite_page_events":false},
-        "scope":"Submitted opaque static and rigid TLAS instances. Full refresh per GI frame. No persistence across slot reuse. Skeletal, leaf, unsupported and unrepresented hits use the original shading path."})
+        "scope":"Submitted opaque static and rigid TLAS instances. Only unchanged static visibility is reusable. Material and lighting update every GI frame. Skeletal, leaf, unsupported and unrepresented hits use the original shading path."})
     }
 }
 
@@ -738,7 +766,11 @@ impl SurfaceCache {
 /// for the light response and use identical limits for probe validation.
 pub(crate) fn regional_queries(pass: &mut String) {
     fn redirect(pass: &mut String, call: &str, args: &str) {
-        assert_eq!(pass.matches(call).count(), 1, "unexpected Lumen ray binding for {call}");
+        assert_eq!(
+            pass.matches(call).count(),
+            1,
+            "unexpected Lumen ray binding for {call}"
+        );
         *pass = pass.replacen(call, &format!("rt_secondary_hit_ex({args})"), 1);
     }
 
@@ -805,11 +837,30 @@ pub(crate) fn shader(earth: String, pass: &str) -> String {
 
 pub(crate) fn capture_source() -> String {
     let shader = crate::wgsl!("scene_capture.wgsl");
-    if radiosity::lumen_radiosity_enabled() {
+    let radio = radiosity::lumen_radiosity_enabled();
+    let mut src = if radio {
         crate::rt_scene::module_source(&radiosity::capture(shader))
     } else {
         crate::rt_scene::module_source(shader)
+    };
+    if residency::supported() {
+        // Only this writer needs the hit records. Append them after the
+        // existing atlas so all readers retain the same bindings and offsets.
+        if !radio {
+            crate::rt_waves::swap(
+                &mut src,
+                "texels: array<LcTexel>,",
+                "texels: array<LcTexel,76800>,",
+            );
+        }
+        crate::rt_waves::swap(
+            &mut src,
+            "// lc:records",
+            "intersections: array<RtHitRecord,76800>,",
+        );
+        src = crate::rt_waves::split_query(src);
     }
+    src
 }
 
 #[cfg(test)]

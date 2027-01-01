@@ -23,12 +23,13 @@ struct LcTexel {
 };
 struct LcAtlas {
     counts: array<atomic<u32>, 72>,
-    settings: vec4u, // mesh count, observing, TLAS generation, reach
+    settings: vec4u, // mesh count, observing, visibility reuse mode, reach
     mesh_for_instance: array<u32, 8192>,
     meshes: array<LcMesh, 50>,
     heads: array<u32, 300>,
     pages: array<LcPage, 300>,
     texels: array<LcTexel>,
+    // lc:records
 };
 @group(0) @binding(21) var<storage,read_write> lc: LcAtlas;
 const LC_WIDTH = 16u;

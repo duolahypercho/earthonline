@@ -25,7 +25,7 @@ fn lc_lighting(h: RtHit, origin: vec3f, ray: vec3f, sky: f32) -> vec3f {
 @compute @workgroup_size(8,8,1)
 fn lc_capture(@builtin(global_invocation_id) id: vec3u) {
     let page = lc.pages[id.z];
-    let m = lc.meshes[page.slot_face & 65535u];
+    let m = lc.meshes[page.slot_face & 255u];
     let orientation = page.slot_face >> 16u;
     let axis = orientation / 2u;
     let side = select(-1., 1., (orientation & 1u) != 0u);
@@ -35,7 +35,27 @@ fn lc_capture(@builtin(global_invocation_id) id: vec3u) {
     let o = page.center + lc_world(vec3f(xy * extent.xy, side * (extent.z + near)), axis);
     let d = lc_world(vec3f(0., 0., -side), axis);
     let dst = lc_texel(id.z, id.xy);
+// sf:SURFACE_LIGHTING&!PHOTOREAL&!TRACE_CUTOUTS+
+    // Only the primary orthographic intersection can persist. Reevaluate
+    // water, finish, light and shadows independently from the current scene.
+    let limit = 2. * (extent.z + near);
+    var h: RtHit;
+    if (lc.settings.z == 0u) {
+        h = rt_hit(o, d, 0., limit);
+    } else {
+        var hit: RayIntersection;
+        if (lc.settings.z == 2u || (page.slot_face & 256u) != 0u) {
+            var unused: RtHitMatrix;
+            hit = rt_hit_stored(lc.intersections[dst], unused);
+        } else {
+            hit = rt_hit_trace(o, d, 0., limit);
+            lc.intersections[dst] = rt_hit_store(hit);
+        }
+        h = rt_hit_shade(hit, o, d, 0., limit, false, 0.);
+    }
+// sf:SURFACE_LIGHTING&!PHOTOREAL&!TRACE_CUTOUTS-
     let h = rt_hit(o, d, 0., 2. * (extent.z + near));
+// sf:end
     var value: LcTexel;
     value.lit_depth.w = -1.;
     if (!lc_selectable(h) || any(h.card.xy != m.owner.xy) || dot(h.n,-d) <= 0.) {
