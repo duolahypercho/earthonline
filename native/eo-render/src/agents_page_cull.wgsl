@@ -158,6 +158,10 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     if ((pa.pages & (1u << page)) == 0u) {
         return;
     }
+    // One byte of the VSM receipt marks every evaluated slot, including
+    // those with no C0 commands. Words 0..9 belong to camera and skin
+    // requests, word 15 precedes the page counts in 16..31.
+    if (n % m == 0u) { atomicOr(&pa_counts[15], 1u << (16u + page)); }
     // cascade 0's commands are list 2
     let row = (2u * m + n % m) * 5u;
     let instances = pa_cmds[row + 1u];
@@ -175,6 +179,7 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     var begin = count;
     var end = 0u;
     var out = 0u;
+    var sources = 0u;
     var fallback = false;
     for (var j = 0u; j < instances; j++) {
         let entry = pa_visible[first + j];
@@ -186,6 +191,7 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             let ball = pa_ball(a, bitcast<vec2f>(pa_balls[a.model]));
             if (ball.w > 0.0) {
                 bounded = true;
+                sources |= 0x01000000u; // C0 supplied a bounded person
                 keep = pa_meets(ball.xyz, ball.w, row_x, row_y);
                 if (keep && pa.headers != 0u && (begin != 0u || end != count)) {
                     span = pa_span(a, n % m, first_index, count, vertex_base, ball, row_x, row_y);
@@ -194,12 +200,18 @@ fn pa_cull(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
         if (keep) {
+            // Only a supported person has a positive model sphere. A
+            // vehicle or unsupported pose still casts via the full span.
+            sources |= select(0x100u, 1u, bounded);
             fallback = fallback || !bounded;
             begin = min(begin, span.x);
             end = max(end, span.y);
             pa_visible[base + out] = entry;
             out++;
         }
+    }
+    if (count != 0u && sources != 0u) {
+        atomicOr(&pa_counts[15], sources << page);
     }
     atomicAdd(&pa_counts[16u + page * 2u], out);
     atomicAdd(&pa_counts[16u + page * 2u + 1u], instances - out);

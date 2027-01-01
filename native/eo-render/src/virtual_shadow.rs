@@ -16,7 +16,10 @@ use std::sync::{
 };
 
 const COMMANDS: u32 = 512;
-const BIN_BYTES: u64 = 48;
+// Slot counts, overflow, terrain and LOD, then the two posed-list receipts.
+const PROP_CLASSES: u64 = (SLOTS as u64 + 3) * 4;
+const AGENT_CLASSES: u64 = PROP_CLASSES + 4;
+const BIN_BYTES: u64 = AGENT_CLASSES + 4;
 // Receiver histogram indexed by fine, coarse, static depth, posed depth,
 // and overflow bits. The same 8x8 sample can qualify at both levels.
 const SAMPLE_BINS: usize = 32;
@@ -129,7 +132,7 @@ struct Receipt {
     clip_reads: [u32; 2],
     commands: [u32; SLOTS],
     terrain: u32,
-    source_classes: [u32; 2],
+    source_classes: [u32; 3],
 }
 
 impl Receipt {
@@ -342,7 +345,7 @@ impl State {
             clip_reads: words[CLIP_COUNTS..REQUEST_WORDS].try_into().unwrap(),
             commands: words[REQUEST_WORDS..REQUEST_WORDS + SLOTS].try_into().unwrap(),
             terrain: words[REQUEST_WORDS + SLOTS + 1] & 0xff,
-            source_classes: [words[REQUEST_WORDS + SLOTS + 2], words[REQUEST_WORDS + SLOTS + 3]],
+            source_classes: words[REQUEST_WORDS + SLOTS + 2..REQUEST_WORDS + SLOTS + 5].try_into().unwrap(),
         });
     }
 
@@ -520,7 +523,7 @@ impl Maps {
         self.draws.size()
             + REQUEST_BYTES
             + BIN_BYTES
-            + (REQUEST_BYTES + BIN_BYTES + 16) * bounds::FEEDBACK_SLOTS as u64
+            + (REQUEST_BYTES + BIN_BYTES + 16).next_multiple_of(wgpu::MAP_ALIGNMENT) * bounds::FEEDBACK_SLOTS as u64
             + 16
     }
 
@@ -609,12 +612,11 @@ impl Renderer {
         }
         // These are the bins for one completed submission, never the
         // current page table. Kept static pages do not submit new commands.
-        stats["caster_feedback"] = pages.hints().filter(|_| reported).map(|r| serde_json::json!({
-            "owner":maps.owner, "serial":r.ticket.frame, "redraw_commands":r.commands,
-            "terrain_candidates":r.terrain, "terrain_accepted":r.terrain & !pages.overflow,
-            "source_classes":r.caster_classes(pages.overflow),
-            "cascade_fallback":pages.overflow,
-        })).unwrap_or(serde_json::Value::Null);
+        stats["caster_feedback"] = if reported {
+            pages.caster_feedback(maps.owner).unwrap_or(serde_json::Value::Null)
+        } else {
+            serde_json::Value::Null
+        };
         stats["overflow_receipt"] = pages.overflow_receipt(maps.owner).filter(|_| reported)
             .unwrap_or(serde_json::Value::Null);
         drop(state);
@@ -876,10 +878,13 @@ impl Renderer {
         let pages = plan.pages.iter().fold(0u32, |m, p| m | 1 << p.slot);
         let own_lists = self.props.get().is_some_and(|p| p.encode_page_cull(self.gpu_device(), &self.queue, enc, self.look.shadow_view_buffer(), &views, pages));
         if own_lists && let Some(cull) = self.props.get().and_then(|p| p.page_cull()) {
-            cull.copy_caster_classes(enc, &maps.bins, BIN_BYTES - 4);
+            cull.copy_caster_classes(enc, &maps.bins, PROP_CLASSES);
         }
         let own_grass = self.groundcover.encode_page_cull(self.gpu_device(), &self.queue, enc, &self.look, pages);
         let own_people = self.agents.get().is_some_and(|a| a.encode_page_cull(&self.queue, enc, pages));
+        if own_people && let Some(cull) = self.agents.get().and_then(|a| a.page_cull()) {
+            cull.copy_caster_classes(enc, &maps.bins, AGENT_CLASSES);
+        }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("virtual sun pages"),
             color_attachments: &[],
@@ -1869,7 +1874,7 @@ mod tests {
             clip_reads: [0; 2],
             commands: [0; SLOTS],
             terrain: 0,
-            source_classes: [0; 2],
+            source_classes: [0; 3],
         };
         let stats = receipt.depth_samples();
         assert_eq!(stats["candidates"], 15);

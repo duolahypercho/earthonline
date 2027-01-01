@@ -423,6 +423,9 @@ fn nanite_skinned_live_pose_moves_camera_and_sun_page_commands_together_gpu() {
     views[3][0] = 2.;
     views[3][12] = -2.;
     views[3][5] = 1.;
+    // Slot 7 misses the bounded pose. The unbounded fallback still draws it.
+    views[10] = views[3];
+    views[10][12] = -100.;
     let pages = buffer(bytemuck::cast_slice(views.as_flattened()), U::UNIFORM);
     let full = [2*LEAF,1,3,u32::MAX,0];
     let original = [full,[0;5],full];
@@ -437,7 +440,7 @@ fn nanite_skinned_live_pose_moves_camera_and_sun_page_commands_together_gpu() {
         ctx.queue.write_buffer(&cmds, 0, bytemuck::cast_slice(&original));
         ctx.queue.write_buffer(&stats, 0, bytemuck::cast_slice(&totals));
         let stage = d.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: 52, usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false,
+            label: None, size: 60, usage: U::MAP_READ | U::COPY_DST, mapped_at_creation: false,
         });
         let mut enc = d.create_command_encoder(&Default::default());
         camera.begin(&mut enc);
@@ -445,7 +448,9 @@ fn nanite_skinned_live_pose_moves_camera_and_sun_page_commands_together_gpu() {
             let mut pass = enc.begin_compute_pass(&Default::default());
             camera.encode(&mut pass, 1);
         }
-        sun.encode(&ctx.queue, &mut enc, 1);
+        sun.encode(&ctx.queue, &mut enc, 0x81);
+        sun.copy_caster_classes(&mut enc, &stage, 52);
+        enc.copy_buffer_to_buffer(&sun.cmds, 7 * crate::DRAW_ARGS_BYTES + 4, &stage, 56, 4);
         enc.copy_buffer_to_buffer(&cmds, 0, &stage, 0, 20);
         enc.copy_buffer_to_buffer(&sun.cmds, 0, &stage, 20, 20);
         enc.copy_buffer_to_buffer(&camera.counts, 16, &stage, 40, 12);
@@ -455,7 +460,10 @@ fn nanite_skinned_live_pose_moves_camera_and_sun_page_commands_together_gpu() {
         let mut shadow = expected;
         shadow[4] = 1;
         assert_eq!(&words[5..10], &shadow);
-        assert_eq!(&words[10..], &[1, (full[0] - expected[0]) / 3, u32::from(fallback)]);
+        assert_eq!(&words[10..13], &[1, (full[0] - expected[0]) / 3, u32::from(fallback)]);
+        let classes: [u8; 4] = if fallback { [0, 0x81, 0x81, 0] } else { [1, 0, 0x81, 0x81] };
+        assert_eq!(words[13].to_le_bytes(), classes);
+        assert_eq!(words[14], u32::from(fallback), "slot 7 issued instances");
     };
     let cloth = [LEAF, 1, 3+LEAF, u32::MAX, 0];
     read(&rest, cloth, false);

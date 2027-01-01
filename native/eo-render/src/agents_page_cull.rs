@@ -475,6 +475,14 @@ struct Status {
 }
 
 const COUNT_BYTES: u64 = 64;
+// The last unused word before the per-slot kept and omitted counts.
+const CASTER_CLASSES: u64 = COUNT_BYTES - 4;
+
+impl super::AgentsGpu {
+    pub(crate) fn page_cull(&self) -> Option<&PeopleCull> {
+        self.page_cull.as_ref()
+    }
+}
 
 /// The size of `agent-visible` in words: the cull's lists, and with the switch
 /// the pages' after them.
@@ -507,7 +515,7 @@ impl PeopleCull {
     pub fn encode(&self, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, pages: u32) {
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&[pages, self.meshes, self.words, self.headers]));
         enc.clear_buffer(&self.cmds, 0, None);
-        enc.clear_buffer(&self.counts, COUNT_BYTES, Some(COUNT_BYTES));
+        enc.clear_buffer(&self.counts, CASTER_CLASSES, Some(2 * COUNT_BYTES - CASTER_CLASSES));
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("people page cull"), timestamp_writes: crate::pass_stamps::stamp("people page cull").compute() });
             pass.set_pipeline(&self.pipeline);
@@ -524,6 +532,12 @@ impl PeopleCull {
         *frame += 1;
         feedback.stamp(queue, *frame);
         feedback.record_ranges(enc, *frame, &[(&self.counts, COUNT_BYTES, COUNT_BYTES, 0)], *frame);
+    }
+
+    /// Join this submission's VSM receipt before a later cull can replace
+    /// the counts. The separate list readback may refer to different slots.
+    pub(crate) fn copy_caster_classes(&self, enc: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer, at: u64) {
+        enc.copy_buffer_to_buffer(&self.counts, CASTER_CLASSES, dst, at, 4);
     }
 
     /// The page's draws of its own lists; the caster's pipeline, groups and
