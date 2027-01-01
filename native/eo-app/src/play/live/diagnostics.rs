@@ -208,6 +208,33 @@ fn features(v: &Value) -> Vec<PhotoRow> {
         }
         out.push(row);
     }
+    let relief = &n["displacement"];
+    if let Some(route) = relief["state"].as_str() {
+        let rt = &n["runtime"];
+        let feedback = &rt["feedback"];
+        let measured = feedback["state"] == "measured"
+            && feedback["source_revision"].as_str().is_some()
+            && feedback["source_revision"] == feedback["submitted_revision"];
+        let counts = rt["tessellated_patches"].as_u64()
+            .zip(rt["tessellated_triangles"].as_u64())
+            .zip(feedback["source_frame"].as_u64())
+            .filter(|_| measured && route == "adaptive_patches");
+        let (value, detail) = if let Some(((patches, triangles), frame)) = counts {
+            (format!("{triangles} triangles"), format!(
+                "Frame {frame} · {patches} camera patches · {} projected charts · {} missing scans",
+                relief["projected_charts"], relief["projected_missing"]))
+        } else {
+            let reason = if feedback["state"] == "measured" && !measured {
+                "different revision"
+            } else {
+                feedback["state"].as_str().unwrap_or("unavailable")
+            };
+            (route.replace('_', " "), format!(
+                "Camera counters {reason} · {} tagged assets · {} projected charts · {} missing scans",
+                relief["tagged_assets"], relief["projected_charts"], relief["projected_missing"]))
+        };
+        out.push(PhotoRow::new("Geometric relief", value, None).note(&detail));
+    }
     let reads = &n["runtime"]["fine_reads"];
     if reads.is_object() {
         let mut row = state("Fine-page streaming", &reads["active"], &reads["fallback"]);
@@ -459,6 +486,24 @@ impl Diagnostics {
         rows.extend(self.fields.iter().cloned());
         rows
     }
+}
+
+#[test]
+fn engine_dock_displacement_requires_matching_camera_feedback() {
+    let mut state = json!({"nanite_pages":{
+        "displacement":{"state":"adaptive_patches","tagged_assets":2,"projected_charts":1,"projected_missing":1},
+        "runtime":{"tessellated_triangles":37, "tessellated_patches":12,
+            "feedback":{"state":"measured","source_revision":"a-3","submitted_revision":"a-3","source_frame":22}}
+    }});
+    let relief = |s: &Value| features(s).into_iter().find(|r| r.label == "Geometric relief").unwrap();
+    assert_eq!(relief(&state).value, "37 triangles");
+    assert!(relief(&state).note.unwrap().contains("Frame 22"));
+    state["nanite_pages"]["runtime"]["feedback"]["submitted_revision"] = json!("a-4");
+    assert!(relief(&state).note.unwrap().contains("different revision"));
+    state["nanite_pages"]["runtime"]["feedback"]["state"] = json!("skipped");
+    assert_eq!(relief(&state).value, "adaptive patches");
+    state["nanite_pages"]["displacement"]["state"] = json!("height_scan_unavailable");
+    assert_eq!(relief(&state).value, "height scan unavailable");
 }
 
 #[test]
