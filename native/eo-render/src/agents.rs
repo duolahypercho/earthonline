@@ -3636,6 +3636,12 @@ impl AgentsGpu {
         let fs = if debug_ids { "agent_fs_ids" } else { "agent_fs" };
         let people = lib.models.iter().any(|m| m.class == eo_agents::CLASS_PERSON);
         let atlas_side = has_atlas_side(lib);
+        // With the optional cast absent, even the shared forward module
+        // can drop the people atlas and skin branches before Metal lowers
+        // the vehicle material and virtual shadow code. The mixed module
+        // still selects the rail, film, wear and contact features as usual.
+        let vehicles_only = !people && !atlas_side && lib.atlases.is_empty()
+            && lib.models.iter().all(|m| m.class == eo_agents::CLASS_VEHICLE);
         let workshop = lib.meta.workshop_id.is_some();
         let cars = if split_pipes && (split.is_some() || !atlas_side) { 1u32 } else { 0u32 };
         // what the builder reads of the library: the people's features from their first mesh
@@ -3697,7 +3703,14 @@ impl AgentsGpu {
             move |compact: bool, scoped: bool| -> Result<LabAgentDraws> {
                 crate::look::with_shader_features(sf, || {
                     let d = &d;
-                    let draw_source_for_pass = || mixed_draw_source(draw_features, people, has_rail, contact_on, dents_on);
+                    let draw_source_for_pass = || {
+                        let src = mixed_draw_source(draw_features, people, has_rail, contact_on, dents_on);
+                        if vehicles_only && cars == 0 {
+                            src.replacen("const AG_PIPE: u32 = 0u;", "const AG_PIPE: u32 = 1u;", 1)
+                        } else {
+                            src
+                        }
+                    };
                     let draw_src = draw_source_for_pass();
                     let film_module = film_depth_source(draw_source_for_pass)
                         .map(|src| crate::pipeline_threads::module(d, Some(draw_module_label()), &src));
