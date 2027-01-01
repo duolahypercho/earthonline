@@ -1824,7 +1824,18 @@ pub(crate) mod tests {
     /// cooked model digest and the independent planner/collision revision.
     pub(crate) fn check_startup_package(options: &Options) -> Result<()> {
         let mut cook = Cook::new(options, None)?;
+        let live_width = |cook: &Cook| cook.osm.as_ref().and_then(osm::Catalog::live_door_width);
+        let width = live_width(&cook).context("expected a surveyed door leaf")?;
         let cut = cook.build(options.start.context("missing survey position")?, None)?;
+        assert_eq!(live_width(&cook), Some(width), "regional cook changed the city door");
+        // This probe runs in its own test process. Prove this source exercises
+        // the 1 cm gap on each side, with the interactive city still enabled.
+        assert!(eo_kit::archetypes::stucco_row::open_bay_windows());
+        eo_render::kit::set_enterable_houses(false);
+        let offline = live_width(&cook);
+        eo_render::kit::set_enterable_houses(true);
+        ensure!((width - offline.context("expected a static entry")? - 0.02).abs() < 1e-6);
+        assert_eq!(live_width(&cook), Some(width));
         ensure!(cut.scene.objects.len() == 4 && cook.models.len() == 4);
         ensure!(cook.models.iter().all(|m| m.collision.is_some()));
         Ok(())

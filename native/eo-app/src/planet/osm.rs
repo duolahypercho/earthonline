@@ -350,6 +350,16 @@ impl Catalog {
         self.city.records.iter().map(|r| r.key.as_str())
     }
 
+    /// Plan the same survey through the live city rules outside the package scope.
+    #[cfg(test)]
+    pub(super) fn live_door_width(&self) -> Option<f64> {
+        self.city.records.iter().enumerate().find_map(|(i, record)| {
+            let live = eo_kit::pipeline::plan_building(record, &self.city.world, i as u32, 0.)?;
+            let door = live.plan.parts.iter().find(|p| p.kind == "door-leaf")?;
+            Some(door.s1 - door.s0)
+        })
+    }
+
     pub(super) fn build(&self, key: &str) -> Result<Generated> {
         let i = self
             .keys()

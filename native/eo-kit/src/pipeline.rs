@@ -1002,7 +1002,7 @@ pub fn drawn_materials(planned: &Planned, rung: u32) -> DrawnMaterials {
         }
     }
     // The host city's roof survey and its fallback colours are not regional inputs.
-    if !fg_authored && !crate::pcg::package::active() {
+    if !fg_authored && !crate::pcg::package::external() {
         if let Some(m) = crate::roof_measured::measure_of(plan.id.strip_prefix("sf-building-").unwrap_or(&plan.id)) {
             crate::roof_measured::apply(&mut materials, &mut tints, &m, !skip && finish.is_some());
         }

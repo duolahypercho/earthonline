@@ -1490,7 +1490,9 @@ fn emit_opening(plan: &mut Plan, ctx: &Ctx, edge: &Edge, op: &Opening, storey: &
             let leaf_width = (clear1 - clear0) / leaves as f64;
             // (a walk-in house) a shut leaf fills its frame: slots of 1 to 3 cm beside and over
             // it showed the hall's plaster to the street and let the street's light in
-            let walk_in = crate::archetypes::stucco_row::open_bay_windows();
+            // Digest-pinned exteriors retain the offline door clearance even
+            // while the host city opens its houses for play.
+            let walk_in = !crate::pcg::package::active() && crate::archetypes::stucco_row::open_bay_windows();
             let gap = if walk_in { 0.0 } else { 0.01 };
             let transom = op.y1 - door_top > fw + 0.15;
             let leaf_top = if !walk_in { door_top - 0.01 } else if transom { door_top } else { op.y1 - fw };
@@ -1535,7 +1537,7 @@ fn emit_opening(plan: &mut Plan, ctx: &Ctx, edge: &Edge, op: &Opening, storey: &
             // Skip on openable stair-porch entries (`open_bay_windows`) where a hanging mouth lantern
             // sits inside the player's stair headroom envelope.
             if detail
-                && !crate::archetypes::stucco_row::open_bay_windows()
+                && !walk_in
                 && storey.index == 0
                 && recess >= 0.28
                 && (op.s1 - op.s0) >= 0.85
