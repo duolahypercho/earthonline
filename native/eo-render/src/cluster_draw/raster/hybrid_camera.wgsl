@@ -11,12 +11,19 @@
 @group(0) @binding(10) var<storage, read_write> feedback: array<atomic<u32>>;
 
 fn tiny_project(o: Object, address: u32, slot: u32) -> vec4f {
-    let vertex = indices[address] + bitcast<u32>(o.base_vertex);
-    if (vertex >= arrayLength(&vertices) / 5u) { return vec4f(-1.); }
+    if (address >= arrayLength(&indices)) { return vec4f(-1.); }
+    let raw = indices[address];
+    let vertex = raw + bitcast<u32>(o.base_vertex);
+    // Reject signed relocation underflow and positive wrap before the
+    // five-word address calculation. A wrapped result can look in range.
+    if ((o.base_vertex < 0 && vertex > raw) || (o.base_vertex >= 0 && vertex < raw) ||
+        vertex >= arrayLength(&vertices) / 5u) { return vec4f(-1.); }
     let i = vertex * 5u;
     if (o.kind == 4u && (vertices[i + 3u] >> 24u) == 26u) { return vec4f(-1.); }
     let pos = bitcast<vec3f>(vec3u(vertices[i], vertices[i+1u], vertices[i+2u]));
-    let center = vec3i(round((o.min + o.max) * 50.));
+    let origin = round((o.min + o.max) * 50.);
+    if (!all(abs(origin) < vec3f(2147483648.))) { return vec4f(-1.); }
+    let center = vec3i(origin);
     let h = zstab_hash(bitcast<u32>(center.x), bitcast<u32>(center.y), bitcast<u32>(center.z),
                        (o.material << 8u) ^ o.kind);
     // The default rank/slot in the city vertex shader belongs to opaque
@@ -54,9 +61,12 @@ fn tiny_safe(a: vec4f, b: vec4f, c: vec4f) -> bool {
             for (var k = 0u; k < 3u; k++) {
                 let p = pp[k];
                 let q = pp[(k+1u)%3u];
-                let span = abs(q-p) + abs(sample-p);
+                // Write the edge as cross(p-s,q-s). Independent rounding
+                // of both endpoints by up to eight grid units contributes
+                // two linear terms and a cross term bounded by 2*8*8.
+                let span = abs(sample-p) + abs(sample-q);
                 let e = edge(p,q,sample);
-                if (abs(e) <= 8*(span.x + span.y + 8)) { return false; }
+                if (abs(e) <= 8*(span.x + span.y + 16)) { return false; }
                 outside = outside || ((e > 0) != (area > 0));
             }
             if (!flat_depth && !outside) { return false; }
@@ -82,21 +92,23 @@ fn hybrid_slot(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_in
     var b = a;
     var c = a;
     if (valid && lane < count / 3u) {
-        let owner = owners[slot].x;
-        let o = objects[owner];
         // Cutouts need the hardware fragment's texture derivatives.
-        if ((owners[slot].w & 0x80000000u) != 0u ||
-            owner >= arrayLength(&objects) || o.copy != 0u ||
-            !(o.kind == 0u || o.kind == 4u || o.kind == 5u) ||
-            draws[offset + 3u] != bitcast<u32>(o.base_vertex)) {
-            atomicMax(&hardware_prefix, lane + 1u);
-        } else {
-            let at = first + lane*3u;
-            a = tiny_project(o, at, slot);
-            b = tiny_project(o, at+1u, slot);
-            c = tiny_project(o, at+2u, slot);
-            if (!tiny_safe(a,b,c)) { atomicMax(&hardware_prefix, lane + 1u); }
+        // Check the owner before loading the scene record it names.
+        if (slot < arrayLength(&owners)) {
+            let owner = owners[slot];
+            if ((owner.w & 0x80000000u) == 0u && owner.x < arrayLength(&objects)) {
+                let o = objects[owner.x];
+                if (o.copy == 0u && (o.kind == 0u || o.kind == 4u || o.kind == 5u) &&
+                    draws[offset + 3u] == bitcast<u32>(o.base_vertex)) {
+                    let at = first + lane*3u;
+                    a = tiny_project(o, at, slot);
+                    b = tiny_project(o, at+1u, slot);
+                    c = tiny_project(o, at+2u, slot);
+                }
+            }
         }
+        // A failed guard leaves a zero depth, which is never tiny-safe.
+        if (!tiny_safe(a,b,c)) { atomicMax(&hardware_prefix, lane + 1u); }
     }
     workgroupBarrier();
     let retained = select(count, 3u * atomicLoad(&hardware_prefix), valid);

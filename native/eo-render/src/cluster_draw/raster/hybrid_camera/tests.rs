@@ -125,10 +125,13 @@ fn compare(ctx: &GpuContext, wide: bool, perspective: bool) {
     let raster = Raster {
         commands: upload(
             bytemuck::cast_slice(&commands),
-            Usage::STORAGE | Usage::INDIRECT | Usage::COPY_SRC,
+            Usage::STORAGE | Usage::INDIRECT | Usage::COPY_SRC | Usage::COPY_DST,
         ),
         first: 16,
-        records: upload(bytemuck::cast_slice(&slots), Usage::STORAGE | Usage::VERTEX),
+        records: upload(
+            bytemuck::cast_slice(&slots),
+            Usage::STORAGE | Usage::VERTEX | Usage::COPY_DST,
+        ),
         material_words: upload(
             bytemuck::cast_slice(&material_table(&slots, |id| {
                 [objects[id as usize].index_count / 3, 0]
@@ -147,9 +150,9 @@ fn compare(ctx: &GpuContext, wide: bool, perspective: bool) {
     );
     let ib = upload(
         bytemuck::cast_slice(&indices),
-        Usage::INDEX | Usage::STORAGE,
+        Usage::INDEX | Usage::STORAGE | Usage::COPY_DST,
     );
-    let ob = upload(bytemuck::cast_slice(&objects), Usage::STORAGE);
+    let ob = upload(bytemuck::cast_slice(&objects), Usage::STORAGE | Usage::COPY_DST);
     let mut frame = crate::FrameUniform::zeroed();
     let uniform = upload(bytemuck::bytes_of(&frame), Usage::UNIFORM | Usage::COPY_DST);
     let look = upload(&[0u8; crate::look::LOOK_UNIFORM_BYTES], Usage::UNIFORM);
@@ -302,5 +305,32 @@ fn vs(@location(0) pos: vec3f, @builtin(instance_index) inst: u32,) -> VOut {
         assert!(got[words + 4] > 0);
         assert_eq!(got[words + 5], 1);
         assert_eq!(&got[words + 6..], commands);
+    }
+    if perspective { return; }
+
+    // Only run the admission stage on malformed records. The ordinary draw
+    // must remain intact, and no invalid command is submitted for drawing.
+    let current = raster.frame.lock().unwrap();
+    let hybrid = current.as_ref().unwrap().hybrid.get().unwrap().as_ref().unwrap();
+    for (owner, first, base, raw, retained) in [
+        (u32::MAX, 0, 0, [0u32, 1, 2], 3),
+        (0, u32::MAX, 0, [0, 1, 2], 3),
+        (0, 0, 1, [u32::MAX, 0, 1], 3), // wrapping addition would admit this
+        (0, 0, -1, [0, 2, 3], 3),
+        (0, 0, -1, [1, 2, 3], 0), // valid relocation back to vertex zero
+        (0, 0, 0, [0, 1, 2], 0),
+    ] {
+        objects[0].base_vertex = base;
+        let command = [3, 1, first, base as u32, 0];
+        ctx.queue.write_buffer(&ob, 0, bytemuck::bytes_of(&objects[0]));
+        ctx.queue.write_buffer(&raster.records, 0, bytemuck::bytes_of(&owner));
+        ctx.queue.write_buffer(&raster.commands, raster.first, bytemuck::cast_slice(&command));
+        ctx.queue.write_buffer(&ib, 0, bytemuck::cast_slice(&raw));
+        let mut enc = d.create_command_encoder(&Default::default());
+        hybrid.encode(&mut enc, 0, 1);
+        enc.copy_buffer_to_buffer(&hybrid.indirect, 0, &stage, 0, 20);
+        ctx.queue.submit([enc.finish()]);
+        let got = bytemuck::pod_collect_to_vec::<u8, u32>(&crate::read_mapped(ctx, &stage).unwrap());
+        assert_eq!(&got[..5], &[retained, 1, first, base as u32, 0]);
     }
 }
