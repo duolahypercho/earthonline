@@ -224,6 +224,7 @@ struct State {
     frame: u32,
     made: Option<Cam>,
     glass_ready: bool,
+    previous_camera_available: bool,
     targets: Option<Targets>,
     /// Group 1 cache: up to 2 slots, one per sky-history parity, so the ping-ponging previous
     /// HDR+Hi-Z pyramid (binding 9) never churns bind groups (uniform, depth, G-buffer n/c/d,
@@ -418,6 +419,30 @@ fn dummy_tex(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat) ->
         .create_view(&Default::default())
 }
 
+impl crate::Renderer {
+    /// Dispatch receipt, not a per-pixel acceptance count. Individual
+    /// histories still need matching depth, normal and roughness class.
+    pub fn reflection_filter_status(&self) -> serde_json::Value {
+        let Some(filter) = self.rt_reflect() else {
+            return serde_json::json!({"active": false, "fallback_reason": "no_reflection_pass"});
+        };
+        let st = filter.state.lock().unwrap();
+        let active = st.made.is_some() && filter.lumen.is_some();
+        let reason = if filter.lumen.is_none() { Some("native_reflection_resolve") }
+            else if !active { Some("no_current_gbuffer_or_trace") }
+            else { None };
+        serde_json::json!({
+            "active": active,
+            "fallback_reason": reason,
+            "measurement": "opaque_lumen_resolve_and_filter_dispatch",
+            "previous_camera_available": active && st.previous_camera_available,
+            "spatial_steps": if active { filter.config.atrous } else { 0 },
+            "max_frames": filter.config.max_frames,
+            "lumen_frames": st.stats.lumen_reflection_frames,
+        })
+    }
+}
+
 impl State {
     /// Drop camera-dependent data only. Light-change counters and allocations
     /// survive a cut, but no old hit, glass or temporal sample may be reused.
@@ -580,7 +605,7 @@ impl RtReflect {
             any_hit,
             temporal,
             atrous,
-            state: Mutex::new(State { frame: 0, made: None, glass_ready: false, targets: None, frame_bgs: Vec::new(), hybrid_ssr: None, active_size: None, stats: RtReflectStats::default() }),
+            state: Mutex::new(State { frame: 0, made: None, glass_ready: false, previous_camera_available: false, targets: None, frame_bgs: Vec::new(), hybrid_ssr: None, active_size: None, stats: RtReflectStats::default() }),
         }
     }
 
@@ -973,6 +998,7 @@ impl RtReflect {
         if let Some((mirror, _)) = mirror { mirror.observe(enc); }
         st.stats.waves = waves.and_then(|(_, held)| held.observe(enc));
         st.stats.hits_lit = waves.filter(|_| cells.is_some()).and_then(|(waves, held)| waves.observe_lit(enc, held));
+        st.previous_camera_available = prev.is_some();
         st.made = Some(Cam { vp, eye, fwd, prev_half: st.active_size.map(|_| size) });
         st.glass_ready = t.glass_view.is_some();
         st.stats.traced_frames += 1;

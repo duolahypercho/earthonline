@@ -277,6 +277,7 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
     status["gpu_passes"]["terrain_visibility"] = renderer.ambient.terrain_status(renderer);
     status["gpu_passes"]["lumen_hair"] = renderer.lumen_hair_status();
     status["gpu_passes"]["glass_history"] = renderer.glass_history_status();
+    status["gpu_passes"]["lumen_denoiser"] = renderer.reflection_filter_status();
     // the traced copies' room: a model left out of a full pool is missing from every ray
     status["rt_scene"] = serde_json::json!(renderer.rt_scene().map(|s| s.stats().room()));
     if renderer.view_rt_scene().is_some() {

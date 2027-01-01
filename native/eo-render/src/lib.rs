@@ -6626,14 +6626,17 @@ impl Renderer {
             let reflection_inputs = self.rt_reflect.as_ref()
                 .filter(|_| !pt_spec_ran && !lab::leaves_out(lab::part::REFLECTIONS))
                 .and_then(|r| Some((r, normal.as_ref()?, environment.as_ref()?, gb(rt_composite::GSlot::D)?)));
+            // The denoiser also owns temporal history when the optional
+            // screen hierarchy is absent. A skipped frame breaks both.
+            if reflection_inputs.is_none() && let Some(r) = self.rt_reflect.as_ref()
+                .filter(|r| r.lumen_reflections_active() || r.lumen_screen_trace_active()) {
+                r.invalidate_lumen_history();
+            }
             let lumen_screen = self.lumen_depths.as_ref().and_then(|depths| {
                 // A skipped reader's last camera no longer matches the shared
                 // depth, even when the other reader keeps that depth current.
                 if gi_inputs.is_none() && let Some(g) = self.rt_gi.as_ref().filter(|g| g.lumen_screen_trace_active()) {
                     g.invalidate_lumen_history();
-                }
-                if reflection_inputs.is_none() && let Some(r) = self.rt_reflect.as_ref().filter(|r| r.lumen_screen_trace_active()) {
-                    r.invalidate_lumen_history();
                 }
                 let depths = depths.for_receivers(
                     gi_inputs.is_some_and(|(g, _)| g.lumen_screen_trace_active()),

@@ -1777,8 +1777,12 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                     continue;
                 }
                 let bw = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
+                let old_moments = textureLoad(rr_in_e, q, 0);
+                // Identical normal and depth can hide a mirror-to-rough
+                // material replacement. Never average a former single ray.
+                // lr:opaque if (old_moments.w < 0.) { continue; }
                 hist = hist + textureLoad(rr_in_d, q, 0) * bw;
-                mom = mom + textureLoad(rr_in_e, q, 0) * bw;
+                mom = mom + old_moments * bw;
                 wsum = wsum + bw;
             }
             if (wsum > 0.05) {
@@ -1906,6 +1910,9 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
     let y = lk_luma(cur.rgb);
     textureStore(rr_out_a, hp, mix(hist, cur, 1.0 / n));
+    // Reuse the temporal eligibility predicate. Real empty streaks are
+    // nonnegative and only the temporal pass consumes this channel.
+    // lr:opaque if (most <= 1.5) { empty_frames = -1.; }
     textureStore(rr_out_b, hp, vec4<f32>(n, mix(mom.yz, vec2<f32>(y, y * y), 1.0 / n), empty_frames));
 }
 
