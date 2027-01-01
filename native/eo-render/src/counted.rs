@@ -66,6 +66,11 @@
 //! count it read back over the memory, at most `MEMORY_CAP` commands over its
 //! window bound (a stale spike cannot bloat a turn's lists).
 //!
+//! Nanite camera visibility can suppress an ordinary draw based on a
+//! different opaque winner. During a fast turn these city lists take a
+//! current, unoccluded count through the same recovery as a cut. A direction
+//! outside the memory can require more draws than any prior count.
+//!
 //! Overflow window (`OverflowWindow`, on unless `--no-overflow-window`). An
 //! overflow in a frame of the window's view (no cut since) recovers from the
 //! window: the overflowing read-back's counts are the frame's true counts, they
@@ -487,6 +492,8 @@ struct Entry {
     margin: u32,
     zero_cmds: bool,
     recover_sync: bool,
+    /// The camera's visibility owners require every opaque command to be issued.
+    guard_camera_turns: bool,
     min_window: usize,
     recover_seed: Option<u32>,
     floor_peak: bool,
@@ -723,6 +730,7 @@ impl Counts {
             margin: opts.margin,
             zero_cmds: opts.zero_cmds,
             recover_sync: opts.recover_sync,
+            guard_camera_turns: false,
             min_window: opts.min_window.max(1),
             recover_seed: opts.recover_seed,
             floor_peak: opts.floor_peak,
@@ -885,6 +893,15 @@ impl Counts {
                     _ => {}
                 }
             }
+            // The memory covers a return to a dense view, but has no upper
+            // bound for a *new* direction. Request a conservative city count
+            // for each fast step, even inside the previous step's recovery.
+            // Install capacity first so a failed read cannot truncate a draw.
+            if e.guard_camera_turns && e.active && step.is_some_and(|s| s.turn > FAST_TURN) {
+                e.full_left = e.full_left.max(FULL_FRAMES);
+                e.recovered_bounds = None;
+                e.recovered_added = 0;
+            }
             let full = use_full_bounds(e.history.len(), e.full_left, e.recovered_bounds.is_some(), e.stale, e.min_window);
             if !full {
                 e.recovered_bounds = None;
@@ -972,23 +989,27 @@ impl Counts {
     /// bound from the GPU before encoding full-capacity Metal command lists.
     /// Ordinary frames use asynchronous history. A failed read retains the
     /// full-capacity fallback selected by begin_frame.
-    pub(crate) fn prepare_recovery(&self, queue: &wgpu::Queue, cull: impl FnOnce(&mut wgpu::CommandEncoder)) {
+    pub(crate) fn prepare_recovery(&self, queue: &wgpu::Queue, cull: impl FnOnce(&mut wgpu::CommandEncoder, bool)) {
         // Polling can run arbitrary completion callbacks. Keep the registry
         // unlocked throughout the submission, mapping and wait.
-        let sources: Vec<_> = {
+        let (sources, camera_only) = {
             let state = self.state.lock().unwrap();
-            let needs = |e: &Entry| e.active && e.recover_sync && (e.history.is_empty() || (e.full_left != 0 && e.recovered_bounds.is_none()));
-            if !state.entries.iter().any(needs) {
+            let sources: Vec<_> = state.entries.iter().enumerate()
+                .filter(|(_, e)| e.active && e.recover_sync && (e.history.is_empty() || (e.full_left != 0 && e.recovered_bounds.is_none())))
+                .map(|(id, e)| (id, e.counts.clone(), e.copy_bytes))
+                .collect();
+            if sources.is_empty() {
                 return;
             }
-            state.entries.iter().enumerate().filter(|(_, e)| e.active && e.recover_sync).map(|(id, e)| (id, e.counts.clone(), e.copy_bytes)).collect()
+            let camera_only = sources.len() == 1 && state.entries[sources[0].0].guard_camera_turns;
+            (sources, camera_only)
         };
         let size: u64 = sources.iter().map(|(_, _, bytes)| bytes).sum();
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("count recovery"), size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
         });
         let mut enc = self.device.create_command_encoder(&Default::default());
-        cull(&mut enc);
+        cull(&mut enc, camera_only);
         let mut offset = 0;
         for (_, source, bytes) in &sources {
             enc.copy_buffer_to_buffer(source, 0, &buf, offset, *bytes);
@@ -1175,6 +1196,15 @@ impl Counts {
 }
 
 impl CountedLists {
+    /// This is the city command list consumed by Nanite camera visibility.
+    /// Cold recovery already measures it with depth rejection disabled.
+    pub(crate) fn guard_camera_turns(&self) {
+        let mut state = self.counts.state.lock().unwrap();
+        let e = &mut state.entries[self.id];
+        debug_assert!(e.recover_sync && e.recover_seed.is_none());
+        e.guard_camera_turns = e.lists.iter().any(|l| l.max > e.margin);
+    }
+
     /// Mark whether this entry is active on the coming frame. Inactive entries
     /// skip `encode_zero`, `encode_copies`, and `prepare_recovery` so idle passes
     /// (such as un-redrawn far-shadow rings) do zero work and preserve history.
@@ -1404,6 +1434,66 @@ mod tests {
         assert_eq!(log.len(), OVERFLOW_LOG, "the oldest records leave");
         assert_eq!(log.back().unwrap().serial, serial);
         assert!(log.back().unwrap().to_string().ends_with("since_cut=none"));
+    }
+
+    #[test]
+    fn nanite_city_recounts_consecutive_sub_cut_turns_before_issuing_draws_gpu() {
+        use crate::{GpuContext, GpuOptions, camera::Camera};
+        let opts = GpuOptions::default();
+        let ctx = match GpuContext::new(GpuContext::create_instance(&opts), None, opts) {
+            Ok(ctx) => ctx,
+            Err(e) if e.to_string().contains("no GPU adapter") => {
+                eprintln!("SKIP Nanite city draw counts: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let buffer = |size| ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let draws = buffer(u64::from(CAP) * 20 * 3);
+        let list = |word, slot: u64, floor| List {
+            word, draws: draws.clone(), stride: 20, max: CAP, floor,
+            offset: slot * u64::from(CAP) * 20,
+        };
+        let counts = Counts::new(&ctx.device);
+        let city = buffer(11 * 4);
+        let camera = counts.register("city", &city, vec![list(0, 0, None), list(1, 1, None), list(10, 2, Some(0))]);
+        camera.guard_camera_turns();
+        let other = counts.register("shadow", &buffer(4), vec![list(0, 0, None)]);
+        let write = |count: u32| ctx.queue.write_buffer(&city, 0, bytemuck::bytes_of(&count));
+        counts.begin_frame(None);
+        counts.prepare_recovery(&ctx.queue, |_, only| {
+            assert!(!only);
+            write(1_319);
+        });
+        let original = other.bound(0);
+        // A 2,234-command prediction missed 111 draws on a real turn. A
+        // second turn can outrun even the first refreshed count.
+        let eye = |yaw| Camera::new(glam::Vec3::ZERO, yaw, 0.0, 16.0 / 9.0);
+        for (from, to, current) in [(0.75, 0.42, 2_345), (0.42, 0.10, 4_500)] {
+            let turn = crate::view_turn(&eye(from), &eye(to));
+            assert!(turn < std::f32::consts::FRAC_PI_2);
+            assert!(camera.bound(0) < current);
+            counts.begin_frame(Some(ViewStep { turn, quiet: true, ..Default::default() }));
+            // Until recovery succeeds even a failed mapping must be safe.
+            assert_eq!(camera.bound(0), CAP);
+            counts.prepare_recovery(&ctx.queue, |_, only| {
+                assert!(only);
+                write(current);
+            });
+            for i in [0, 2] {
+                assert!((current..CAP).contains(&camera.bound(i)));
+            }
+            assert_eq!(other.bound(0), original);
+        }
+        counts.begin_frame(Some(ViewStep { quiet: true, ..Default::default() }));
+        counts.prepare_recovery(&ctx.queue, |_, _| panic!("steady frame remeasured the same view"));
+        assert!(camera.bound(0) >= 4_500);
+        assert_eq!(counts.stats()[1].recovery_syncs, 1);
     }
 
     #[test]

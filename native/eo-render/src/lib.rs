@@ -2130,6 +2130,9 @@ impl Renderer {
                 cluster_draw::ClusterDraw::new(ctx, c, &object_buf, &cull_params_buf, &counter_buf, slots, 4, 1.0, counts.as_ref(), arena, Some(init))
             })
             .transpose()?;
+        if let Some(lists) = &main_lists && cluster_draw.as_ref().is_some_and(|c| c.raster.is_some()) {
+            lists.guard_camera_turns();
+        }
         if let (Some(draw), Some(views)) = (&cluster_draw, &cluster_views) {
             draw.attach_secondary_views(views);
         }
@@ -5126,12 +5129,23 @@ impl Renderer {
             self.probe.set_counted_active(self.probe_grid.draws_this_frame());
         }
         if city_view && let Some(counts) = &self.counts {
-            counts.prepare_recovery(queue, |enc| {
+            counts.prepare_recovery(queue, |enc, camera_only| {
                 // Without the depth test the city's opaque count bounds both
                 // partitions, even if all visibility changes in this frame.
                 let mut conservative = params;
                 conservative.occ[0] = 0;
                 queue.write_buffer(&self.cull_params_buf, 0, bytemuck::bytes_of(&conservative));
+                if camera_only {
+                    // The object cull appends city commands before Nanite
+                    // assembles their geometry. Only the counters are needed.
+                    enc.clear_buffer(&self.counter_buf, 0, None);
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("city draw count recovery"),
+                        timestamp_writes: None,
+                    });
+                    self.cull_city_objects(&mut pass);
+                    return;
+                }
                 self.encode_cull(enc, false, None);
                 // every cascade, not only the ones this frame refreshes (look::RecoveryCascades,
                 // `--no-recovery-cascades`); with the sun's shadows off or held off deep
@@ -5305,6 +5319,16 @@ impl Renderer {
         }
     }
 
+    fn cull_city_objects(&self, pass: &mut wgpu::ComputePass<'_>) {
+        pass.set_bind_group(0, &self.cull_bg, &[]);
+        if self.group_count > 0 {
+            pass.set_pipeline(&self.lod_pipeline);
+            pass.dispatch_workgroups(self.group_count.div_ceil(64), 1, 1);
+        }
+        pass.set_pipeline(&self.cull_pipeline);
+        pass.dispatch_workgroups(self.object_count.div_ceil(64), 1, 1);
+    }
+
     // True only when this camera just encoded the regional opaque selector.
     fn encode_cull(&self, enc: &mut wgpu::CommandEncoder, occlusion: bool, ts: Option<(&wgpu::QuerySet, u32)>) -> bool {
         enc.clear_buffer(&self.counter_buf, 0, None);
@@ -5337,13 +5361,7 @@ impl Renderer {
             end_of_pass_write_index: Some(base + 1),
         });
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("lod+cull"), timestamp_writes: tw });
-        pass.set_bind_group(0, &self.cull_bg, &[]);
-        if self.group_count > 0 {
-            pass.set_pipeline(&self.lod_pipeline);
-            pass.dispatch_workgroups(self.group_count.div_ceil(64), 1, 1);
-        }
-        pass.set_pipeline(&self.cull_pipeline);
-        pass.dispatch_workgroups(self.object_count.div_ceil(64), 1, 1);
+        self.cull_city_objects(&mut pass);
         if let Some(c) = &self.cluster_draw { c.encode(&mut pass); }
         // without occlusion the far layer is culled here (after the LOD
         // pass wrote the state); with it, after the pyramid (encode_with_ids).
