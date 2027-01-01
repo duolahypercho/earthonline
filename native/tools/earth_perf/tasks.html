@@ -15,6 +15,10 @@ main{display:grid;grid-template-columns:minmax(535px,1fr) minmax(360px,34%);heig
 section,aside{min-width:0;overflow:auto;padding:22px 24px}
 aside{background:#161b20;border-left:1px solid var(--line);overflow-wrap:anywhere}
 small,.muted,time,#health{font-size:12px;color:var(--light)}#health{color:var(--accent);margin-left:10px}
+#batch{padding:10px 0 0;gap:10px;flex-wrap:wrap}
+#batch progress{flex:1;accent-color:var(--accent);min-width:65px;height:8px}
+#batch button{font-size:12px;padding:4px 9px}
+#batch #missing{color:#ff9b86}
 #counts{display:flex;flex-wrap:wrap;gap:6px;padding:15px 0}
 #counts button{border:0;padding:6px 9px;background:transparent;color:var(--light);font-size:13px}
 #counts .selected{background:#293039;color:white}
@@ -48,6 +52,7 @@ dialog label{display:block;margin-top:12px}dialog input,dialog textarea,dialog s
 <button id="new" class="primary">+ New task</button></header>
 <main><section>
 <div class="row"><h1>Work queue</h1><small class="right" id="total"></small></div>
+<div id="batch" class="row"><strong id="reviewed"></strong><progress id="meter" aria-label="Accepted tasks"></progress><small id="missing"></small><button id="pin">Track shown tasks</button><button id="reset" hidden>All tasks</button></div>
 <nav id="counts" aria-label="Status"></nav>
 <div class="row" id="filters"><input id="query" type="search" placeholder="Find a task, feature or file" aria-label="Search"><select id="area" aria-label="Area"></select><select id="owner" aria-label="Worker"></select></div>
 <table><thead><tr><th>ID</th><th>Task</th><th>State</th><th>Worker</th></tr></thead><tbody id="rows"></tbody></table><p id="empty" hidden>No matching tasks</p>
@@ -58,6 +63,17 @@ dialog label{display:block;margin-top:12px}dialog input,dialog textarea,dialog s
 const $=id=>document.getElementById(id)
 const order=['active','review','blocked','expired','ready','waiting','deferred','available','accepted']
 const names={add:'New task',assign:'Assign',claim:'Claim',progress:'Log progress',block:'Block',submit:'Send for review',release:'Release',accept:'Accept',reject:'Return for changes',reopen:'Reopen'}
+let batch=new Set((new URLSearchParams(location.search).get('batch')||'').split(',').filter(Boolean))
+function track(ids){
+ batch=new Set(ids)
+ const url=new URL(location.href)
+ if(batch.size)url.searchParams.set('batch',[...batch].join(','))
+ else url.searchParams.delete('batch')
+ history.replaceState(null,'',url)
+ clearFilters()
+ render()
+}
+$('reset').onclick=()=>track([])
 let all=[],filter='',current=location.hash.slice(1),version='',formData,historyID='',loading=false
 $('actor').value=localStorage.getItem('actor')||''
 $('actor').onchange=()=>{localStorage.setItem('actor',$('actor').value.trim());render()}
@@ -88,10 +104,19 @@ async function sync(force=false){
  }}catch(err){$('health').textContent='Disconnected · retrying';version=''}finally{loading=false}
 }
 function clearFilters(){filter='';$('area').value='';$('owner').value='';$('query').value=''}
-function select(id,reset=false){current=id;if(reset)clearFilters();history.replaceState(null,'','#'+id);render()}
+function select(id,reset=false){
+ if(batch.size&&!batch.has(id)){window.open('/#'+encodeURIComponent(id),'_blank','noopener');return}
+ current=id;if(reset)clearFilters();history.replaceState(null,'','#'+id);render()}
 function render(){
  const q=$('query').value.trim().toLowerCase()
- let pool=all.filter(r=>(!$('area').value||r.area===$('area').value)&&(!$('owner').value||r.assignee===$('owner').value)&&
+ const group=batch.size?all.filter(r=>batch.has(r.id)):all
+ const size=batch.size||all.length,accepted=group.filter(r=>r.state==='accepted').length
+ $('reviewed').textContent=accepted+' of '+size+' accepted'
+ $('meter').max=Math.max(1,size)
+ $('meter').value=accepted
+ $('missing').textContent=size>group.length?(size-group.length)+' missing':''
+ $('reset').hidden=!batch.size
+ let pool=group.filter(r=>(!$('area').value||r.area===$('area').value)&&(!$('owner').value||r.assignee===$('owner').value)&&
  [r.id,r.title,r.goal,r.area,r.control,r.assignee,r.note,JSON.stringify(r.leases)].join(' ').toLowerCase().includes(q))
  const counts=$('counts');counts.replaceChildren()
  for(let state of ['',...order]){
@@ -101,7 +126,9 @@ function render(){
  b.append(element('b',n));counts.append(b)
  }
  let shown=pool.filter(r=>!filter||r.state===filter)
- $('total').textContent=shown.length+' of '+all.length+' tasks'
+ $('total').textContent=shown.length+' of '+size+' tasks'
+ $('pin').disabled=!shown.length||shown.length===size
+ $('pin').onclick=()=>track(shown.map(r=>r.id))
  $('empty').hidden=shown.length!==0
  let row=shown.find(x=>x.id===current)||shown[0]
  current=row?.id||''
@@ -129,7 +156,8 @@ function details(t){
  for(let lease of t.leases)for(let [scope,key] of lease.writes)d.append(element('code',scope==='file'?key:scope+' / '+key))
  }
  if(t.candidate)info('Submitted commit',t.candidate.slice(0,12))
- info(t.state==='blocked'?'Blocker':'Latest update',t.note)
+ if(t.evidence&&t.evidence!==t.note)info('Submitted evidence',t.evidence)
+ info(t.state==='blocked'?'Blocker':t.state==='accepted'?'Reviewed by '+t.by:'Latest update',t.note)
  let actions=({ready:['claim','assign'],expired:['claim','assign'],active:['progress','submit','block','release'],review:['accept','reject'],waiting:['assign'],blocked:['reopen'],deferred:['reopen'],available:['reopen'],accepted:['reopen']})[t.state]||[]
  for(let [i,key] of actions.entries())ops.append(button(names[key],()=>openForm(key,t),i===0?'primary':''))
  let serial=t.id+'-'+t.seq
@@ -179,6 +207,7 @@ $('edit').onsubmit=async e=>{
  const res=await api('/tasks',data)
  $('actor').value=data.actor;localStorage.setItem('actor',data.actor)
  $('modal').close();clearFilters();current=res.id;version='';await sync(true)
+ if(batch.size&&!batch.has(res.id))select(res.id)
  }catch(err){$('error').textContent=err.message}finally{$('apply').disabled=false}
 }
 $('query').oninput=render;$('area').onchange=render;$('owner').onchange=render
