@@ -819,6 +819,7 @@ fn sky_bay_response(d: vec3f, axis: vec3f, n: vec3f, size: f32,
 // sf:end
 // shared bay end
 
+// shared lamp window begin
 // The cluster radius is a culling bound. Preserve the lamp's candela
 // through the useful part of the beam and feather the outer quarter.
 // Here the path is source to surface. Surface to camera is in the volume.
@@ -834,6 +835,8 @@ fn sky_lamp_window(r2: f32, dist: f32, y: f32, height: f32) -> f32 {
                        sky_on(skyu.flags.x, SKY_FOG));
     return sky_lamp_transmission(r2, dist, sigma);
 }
+
+// shared lamp window end
 
 fn sky_local_lights_ao(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pigment: vec3<f32>, f0: vec3<f32>, rough: f32, ao: f32) -> vec3<f32> {
     if (lk_regional_view() || !sky_on(skyu.flags.x, SKY_LIGHTS) || skyu.lights.x == 0u || frame.copy_step.z > 0.5 || sky_silvered) {

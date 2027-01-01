@@ -39,10 +39,10 @@ impl crate::Renderer {
     /// feature selection, source availability and secondary lighting.
     pub fn restir_receiver_report(&self) -> Value {
         let f = self.look.compiled_features();
-        let (submission, validation, extent) = self.restir_di.as_ref().map_or((None, "unavailable", None), |s| {
+        let (submission, validation, extent, sky) = self.restir_di.as_ref().map_or((None, "unavailable", None, false), |s| {
             let locked = s.lock().unwrap();
             let pass = &locked.pass;
-            (pass.receivers, pass.history_validation(), pass.history_view.active.map(|active| (active, pass.targets.full_size)))
+            (pass.receivers, pass.history_validation(), pass.history_view.active.map(|active| (active, pass.targets.full_size)), pass.sky.is_some())
         });
         let supported = self.trace_camera_supported();
         let live = supported && self.view_rt_scene().is_some_and(|s| s.live());
@@ -77,6 +77,7 @@ impl crate::Renderer {
         let mut report = routes(submission, reason, composite);
         report["history_validation"] = if reason.is_none() { validation } else { "unavailable" }.into();
         report["sky_lights_enabled"] = self.look.sky.options().lights.into();
+        report["lamp_window_sky_bound"] = (reason.is_none() && sky).into();
         report["sources_suppressed"] = crate::true_sources::lights_out().into();
         if report["active"] == true {
             if let Some((active, allocation)) = extent {

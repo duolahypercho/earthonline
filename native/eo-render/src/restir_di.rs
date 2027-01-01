@@ -190,6 +190,16 @@ fn order_supported(limits: &wgpu::Limits) -> bool {
         && limits.max_compute_workgroup_storage_size >= 3 * 1024
 }
 
+const SKY_BINDING: u32 = 6;
+
+fn sky_supported(limits: &wgpu::Limits, bytes: u64) -> bool {
+    // Look, interior (if present), water, DI and the existing sky.
+    limits.max_bindings_per_bind_group > SKY_BINDING
+        && limits.max_uniform_buffers_per_shader_stage >= 5
+        && bytes >= std::mem::size_of::<crate::sky::SkyUniform>() as u64
+        && bytes <= u64::from(limits.max_uniform_buffer_binding_size)
+}
+
 // The allocation can outlive the traced view, and a DRS subrect can
 // change without a resize. Only an uninterrupted pair may reuse history.
 #[derive(Default)]
@@ -342,6 +352,21 @@ fn rdi_rank_history_matches(i: u32) -> bool {{ return false; }}
     ))
 }
 
+// Only the native renderer supplies the sky. Standalone callers keep
+// their existing layout and range taper. Main and penumbra modules share
+// the same bind group and the clustered light-to-surface extinction.
+fn sky_window(mut src: String, bound: bool) -> String {
+    if bound {
+        let shared = crate::wgsl!("sky_light.wgsl")
+            .split_once("// shared lamp window begin").unwrap().1
+            .split_once("// shared lamp window end").unwrap().0;
+        assert_eq!(src.matches("// rdi:sky-window ").count(), 1);
+        src = src.replacen("// rdi:sky-window ", "", 1);
+        src.push_str(&format!("\n@group(1) @binding({SKY_BINDING}) var<uniform> skyu: Sky;\n{shared}"));
+    }
+    src
+}
+
 type FrameBgKey = (wgpu::Texture, wgpu::Texture, wgpu::Texture, wgpu::Texture);
 
 struct Targets {
@@ -404,6 +429,7 @@ pub struct RestirDi {
     shadow_history_input: bool,
     recorder: Option<Box<evidence::Recorder>>,
     uniform_buf: wgpu::Buffer,
+    sky: Option<wgpu::Buffer>,
     bgl_frame: wgpu::BindGroupLayout,
     bgl_initial: wgpu::BindGroupLayout,
     bgl_temporal: wgpu::BindGroupLayout,
@@ -439,6 +465,18 @@ impl RestirDi {
         rt: &RtScene,
         _look_bgl: &wgpu::BindGroupLayout,
     ) -> Self {
+        Self::new_with_sky(device, width, height, rt, None)
+    }
+
+    pub(crate) fn new_with_sky(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        rt: &RtScene,
+        sky: Option<&wgpu::Buffer>,
+    ) -> Self {
+        let sky = sky.filter(|b| b.usage().contains(wgpu::BufferUsages::UNIFORM)
+            && sky_supported(&device.limits(), b.size()));
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("restir-di-uniform"),
             size: std::mem::size_of::<RestirUniform>() as u64,
@@ -496,8 +534,10 @@ impl RestirDi {
         if requested && !ordered {
             eprintln!("--restir-ordered-proposals unavailable at these device limits, retaining the raw light list");
         }
-        let frame_entries = [e(0, ubuf), e(1, depth_tex), e(2, tex), e(3, tex), e(4, tex), e(5, sbuf_rw)];
-        let bgl_frame = bgl("restir-di-bgl-frame", &frame_entries[..5 + usize::from(validate)]);
+        let mut frame_entries = vec![e(0, ubuf), e(1, depth_tex), e(2, tex), e(3, tex), e(4, tex)];
+        if validate { frame_entries.push(e(5, sbuf_rw)); }
+        if sky.is_some() { frame_entries.push(e(SKY_BINDING, ubuf)); }
+        let bgl_frame = bgl("restir-di-bgl-frame", &frame_entries);
         let bgl_initial = bgl(
             "restir-di-bgl-initial",
             &[e(2, sbuf_rw), e(5, store(SURF_FORMAT))],
@@ -520,7 +560,7 @@ impl RestirDi {
             &[e(3, tex), e(6, tex), e(7, store(Self::FORMAT))],
         );
 
-        let src = identity_source(final_visibility, ordered, split_direct, validate, "");
+        let src = sky_window(identity_source(final_visibility, ordered, split_direct, validate, ""), sky.is_some());
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("restir_di.wgsl"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -558,7 +598,7 @@ impl RestirDi {
         let pipe_bilateral = make_pipe("restir_bilateral", &bgl_bilateral);
 
         let penumbra = (split_direct && penumbra::built())
-            .then(|| Box::new(penumbra::Penumbra::new(device, rt, &bgl_frame, &bgl_initial, &bgl_temporal, &bgl_spatial)));
+            .then(|| Box::new(penumbra::Penumbra::new(device, rt, &bgl_frame, &bgl_initial, &bgl_temporal, &bgl_spatial, sky.is_some())));
 
         let no_history = penumbra.is_some()
             && penumbra::no_reservoir_history(penumbra::fresh_launched(), crate::lab::enabled(), evidence::enabled());
@@ -583,6 +623,7 @@ impl RestirDi {
             shadow_history_input: false,
             recorder: None,
             uniform_buf,
+            sky: sky.cloned(),
             bgl_frame,
             bgl_initial,
             bgl_temporal,
@@ -769,25 +810,23 @@ impl RestirDi {
             gb_n.texture().clone(),
         );
         if self.frame_bg.as_ref().is_none_or(|(k, _)| *k != key) {
-            let frame = [
+            let mut entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(gb_a) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(gb_b) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(gb_n) },
             ];
-            let with_order;
-            let entries = if let Some(order) = &self.light_identity {
-                let extra = wgpu::BindGroupEntry { binding: 5, resource: order.indices.as_entire_binding() };
-                with_order = [frame.as_slice(), std::slice::from_ref(&extra)].concat();
-                with_order.as_slice()
-            } else {
-                frame.as_slice()
-            };
+            if let Some(order) = &self.light_identity {
+                entries.push(wgpu::BindGroupEntry { binding: 5, resource: order.indices.as_entire_binding() });
+            }
+            if let Some(sky) = &self.sky {
+                entries.push(wgpu::BindGroupEntry { binding: SKY_BINDING, resource: sky.as_entire_binding() });
+            }
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("restir-di-bg-frame"),
                 layout: &self.bgl_frame,
-                entries,
+                entries: &entries,
             });
             self.frame_bg = Some((key, bg));
         }

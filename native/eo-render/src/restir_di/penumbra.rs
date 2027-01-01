@@ -164,7 +164,7 @@ impl Penumbra {
 
     pub(super) fn new(
         device: &wgpu::Device, rt: &RtScene, bgl_frame: &wgpu::BindGroupLayout, bgl_initial: &wgpu::BindGroupLayout,
-        bgl_temporal: &wgpu::BindGroupLayout, bgl_spatial: &wgpu::BindGroupLayout,
+        bgl_temporal: &wgpu::BindGroupLayout, bgl_spatial: &wgpu::BindGroupLayout, sky: bool,
     ) -> Self {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
         let read = |binding| entry(binding, wgpu::BindingType::Texture {
@@ -189,7 +189,7 @@ impl Penumbra {
         let module = |mode: Mode| {
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("restir_di/penumbra.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(source(mode).into()),
+                source: wgpu::ShaderSource::Wgsl(super::sky_window(source(mode), sky).into()),
             })
         };
         let pipe = |module: &wgpu::ShaderModule, entry_point: &str, stage: &wgpu::BindGroupLayout| {

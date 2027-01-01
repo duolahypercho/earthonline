@@ -181,17 +181,93 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     }
 }
 
+#[test]
+fn direct_sky_window_binding_matches_all_reservoir_layouts() {
+    use super::{SKY_BINDING, identity_source, penumbra, sky_supported, sky_window};
+    use wgpu::naga;
+    let bytes = std::mem::size_of::<crate::sky::SkyUniform>() as u64;
+    let mut limits = wgpu::Limits::default();
+    assert!(sky_supported(&limits, bytes));
+    assert!(!sky_supported(&limits, bytes - 1));
+    limits.max_bindings_per_bind_group = SKY_BINDING;
+    assert!(!sky_supported(&limits, bytes));
+    limits.max_bindings_per_bind_group += 1;
+    limits.max_uniform_buffers_per_shader_stage = 4;
+    assert!(!sky_supported(&limits, bytes));
+    limits.max_uniform_buffers_per_shader_stage = 5;
+    limits.max_uniform_buffer_binding_size = (bytes - 1) as _;
+    assert!(!sky_supported(&limits, bytes));
+
+    for features in [ShaderFeatures::NONE, ShaderFeatures::ALL] {
+        with_shader_features(features, || {
+            let variants = [
+                (false, identity_source(false, false, false, false, "")),
+                (true, identity_source(true, false, false, true, "")),
+                (true, identity_source(true, true, true, true, "")),
+                (true, penumbra::source(penumbra::Mode { fresh: true, history: true, tube: true, top: true })),
+            ];
+            for (validated, src) in variants {
+                for bound in [false, true] {
+                    let code = sky_window(src.clone(), bound);
+                    let module = naga::front::wgsl::parse_str(&code)
+                        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+                    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                        .validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
+                    let mut slots = Vec::new();
+                    for (h, var) in module.global_variables.iter() {
+                        let Some(b) = var.binding.as_ref().filter(|b| b.group == 1) else { continue };
+                        // Shared fragment-only optics may also be declared.
+                        // No compute entry may read an unbound resource.
+                        if b.binding > SKY_BINDING {
+                            assert!((0..module.entry_points.len()).all(|i| info.get_entry_point(i)[h].is_empty()));
+                            continue;
+                        }
+                        slots.push(b.binding);
+                        if b.binding == SKY_BINDING {
+                            assert_eq!(var.space, naga::AddressSpace::Uniform);
+                            let naga::TypeInner::Struct { span, .. } = module.types[var.ty].inner else {
+                                panic!("missing Sky struct");
+                            };
+                            assert!(u64::from(span) <= bytes);
+                        }
+                    }
+                    slots.sort_unstable();
+                    let mut expected = vec![0, 1, 2, 3, 4];
+                    if validated { expected.push(5); }
+                    if bound { expected.push(SKY_BINDING); }
+                    assert_eq!(slots, expected);
+                }
+            }
+        });
+    }
+}
+
 // The direct target and final RGB must conserve the window's submitted
 // luminance times its area, including an oblique walk and the back plane.
 #[test]
 #[ignore = "requires a native GPU"]
 fn direct_window_irradiance_matches_the_source_disc_gpu() {
+    direct_window_grid(false);
+}
+
+#[test]
+#[ignore = "requires a native GPU"]
+fn direct_window_irradiance_follows_rated_sky_extinction_gpu() {
+    direct_window_grid(true);
+}
+
+fn direct_window_grid(sky: bool) {
     let flags = ShaderFeatures {
         source_lighting: true,
         restir_di: true,
         ..ShaderFeatures::NONE
     };
-    let trace = with_shader_features(flags, super::shader_source);
+    let trace = super::sky_window(with_shader_features(flags, super::shader_source), sky);
+    let sky_functions = if sky {
+        ["sky_lamp_transmission", "sky_lamp_window"].map(|name| function(&trace, name)).join("\n")
+    } else {
+        String::new()
+    };
     let functions = [
         "lk_di_support", "sky_bay_factor", "sky_bay_response", "rdi_light_eligible",
         "rdi_eval_irradiance", "rdi_eval_p_hat",
@@ -208,6 +284,12 @@ const NT_REAR_V = 1.;
 const NT_REAR_H = 1.;
 const LK_PI = 3.141592653589793;
 const TRUE_SOURCES = false;
+struct Sky {{ cloud3: vec4f, flags: vec4u }}
+var<private> skyu: Sky;
+const SKY_FOG = 4u;
+fn sky_on(bits: u32, flag: u32) -> bool {{ return (bits & flag) != 0u; }}
+fn transport_fast() -> bool {{ return false; }}
+{sky_functions}
 var<private> rated: bool;
 fn transport_enabled(bit: u32) -> bool {{ return bit == 2048u && rated; }}
 fn nt_lobe(a: vec3f, b: vec3f, v: f32, h: f32) -> f32 {{ return 0.; }}
@@ -219,6 +301,9 @@ fn lk_luma(rgb: vec3f) -> f32 {{ return rgb.x; }}
 @compute @workgroup_size(1)
 fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     let i = id.x;
+    let slot = 8u * id.y + i;
+    skyu.cloud3 = vec4f(.02, 1., 1., 0.);
+    skyu.flags.x = select(0u, SKY_FOG, id.y != 0u);
     let depth = array(0.1, 2., 2., -1., 20., 1., 2., 200.);
     let d = vec3f(depth[i], select(0., 1.5, i == 2u), 0.);
     let normal = select(vec3f(1., 0., 0.), vec3f(0., 1., 0.), i == 2u);
@@ -228,13 +313,14 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
     let li = RtLocalLight(d, 66., vec3f(1., .5, .25), reach, vec3f(-1., 0., 0.), 0., 1., 4u, 6.6, 0.);
     let rgb = rdi_eval_irradiance(vec3f(0.), n, li);
     let y = rdi_eval_p_hat(vec3f(0.), n, .5, li);
-    results[2u*i] = vec4f(rgb, y);
-    results[2u*i+1u] = vec4f(0.);
+    results[2u*slot] = vec4f(rgb, y);
+    results[2u*slot+1u] = vec4f(0.);
 }}
 "#);
-    let rows = crate::metal_energy_tests::read_grid(probe, 8, 1).expect("GPU readback required");
-    assert_eq!(rows.len(), 8);
-    for (i, row) in rows.iter().enumerate() {
+    let rows = crate::metal_energy_tests::read_grid(probe, 8, 2).expect("GPU readback required");
+    assert_eq!(rows.len(), 16);
+    for (slot, row) in rows.iter().enumerate() {
+        let i = slot % 8;
         let d: f64 = [0.1, 2., 2.5, 1., 20., 1., 2., 200.][i];
         let facing = match i {
             3..=5 => 0.,
@@ -243,14 +329,19 @@ fn furnace(@builtin(global_invocation_id) id: vec3u) {{
         };
         let r2 = 6.6 / std::f64::consts::PI;
         let reach = if i >= 6 { 400. } else { 20. };
-        let win = (1. - (d / reach).powi(4)).powi(2);
+        // The rated lamps in this grid lie fully inside the outer taper.
+        let win = if sky && i >= 6 {
+            if slot >= 8 { (-0.02 * d).exp() } else { 1. }
+        } else {
+            (1. - (d / reach).powi(4)).powi(2)
+        };
         let min_d2 = if i >= 6 { 0. } else { 0.04 };
         let lux = 66. * facing * win / (r2 + (d*d).max(min_d2));
         for (channel, ratio) in [1., 0.5, 0.25, 0.5].into_iter().enumerate() {
             let expected = lux * ratio;
             let actual = f64::from(row[channel]);
             assert!((actual - expected).abs() <= expected * 0.0001,
-                "bay {i} channel {channel}: {actual} vs {expected}");
+                "bay {i} sky {sky} fog {} channel {channel}: {actual} vs {expected}", slot >= 8);
         }
     }
 }

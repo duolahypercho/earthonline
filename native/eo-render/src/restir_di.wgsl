@@ -409,7 +409,9 @@ fn rdi_eval_irradiance(world: vec3<f32>, n: vec3<f32>, li: RtLocalLight) -> vec3
     let u = dist / rng;
     let u2 = u * u;
     let win = clamp(1.0 - u2 * u2, 0.0, 1.0);
-    let atten = li.intensity * shape * win * win / d2_eff * nl;
+    var power = li.intensity * shape * win * win;
+    // rdi:sky-window if (transport_enabled(2048u) && (li.kind == 0u || li.kind == 3u || is_shop || is_neon)) { power = li.intensity * shape * sky_lamp_window(u2, dist, world.y, li.pos.y); }
+    let atten = power / d2_eff * nl;
     return li.color * atten;
 }
 

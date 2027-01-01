@@ -90,6 +90,7 @@ fn restir_drs_play_view_reconstructs_active_pixels_and_restarts_history_gpu() {
             let uniform = bytemuck::pod_read_unaligned::<RestirUniform>(&crate::read_mapped(&ctx, &read).unwrap());
             let report = r.restir_receiver_report();
             assert_eq!(report["dispatch"], frame, "{report}");
+            assert_eq!(report["lamp_window_sky_bound"], sky_supported(&d.limits(), r.look.sky.uniform.size()));
             assert_eq!(report["allocation_size"], serde_json::json!([160, 128]));
             assert_eq!(report["active_size"], serde_json::json!(active));
             assert_eq!(uniform.params[0], frame);

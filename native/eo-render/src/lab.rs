@@ -429,7 +429,7 @@ impl crate::Renderer {
         }
         self.rc_frame.store(0, std::sync::atomic::Ordering::Relaxed);
         if had[1] {
-            let pass = crate::restir_di::RestirDi::new(&d, 1, 1, scene, self.look.main_bind_group_layout());
+            let pass = crate::restir_di::RestirDi::new_with_sky(&d, 1, 1, scene, Some(&self.look.sky.uniform));
             self.restir_di = Some(std::sync::Mutex::new(crate::RestirState { pass, device: d.clone(), prev_vp: glam::Mat4::IDENTITY.to_cols_array_2d(), frame_idx: 0 }));
             rebuilt.push("restir_di");
             step(&rebuilt);
