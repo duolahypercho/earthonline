@@ -1253,7 +1253,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
         Ok(done)
     };
     let read = |scope: &str| {
-        let v = settings::page(&format!("setting.{wear}@{scope}"), 0).unwrap();
+        let v = settings::page(&format!("setting.{wear}@{scope}"), 0, None).unwrap();
         (v["value"].clone(), v["from"].as_str().unwrap().to_owned())
     };
     let own = (Value::Null, "each thing's own".to_owned());
@@ -1266,7 +1266,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     assert_eq!(read("area/yard"), (json!(0.2), "area/yard".into()));
     assert_eq!(read("city/sf"), (json!(0.5), "world".into()));
     assert_eq!(read("object/b1/sofa"), (json!(0.5), "world".into()));
-    let sofa = settings::page(&format!("setting.{wear}@object/b1/sofa"), 0).unwrap();
+    let sofa = settings::page(&format!("setting.{wear}@object/b1/sofa"), 0, None).unwrap();
     assert!(sofa["note"].as_str().unwrap().contains("place are not known here"), "its building's 0.9 is not hidden: {sofa}");
     edit(&mut s, &set("at.building/b1", json!({"wall/weather.paint_fade": 0.1}))).unwrap();
     assert_eq!(s.values["at.building/b1"], json!({wear: 0.9, "wall/weather.paint_fade": 0.1}), "merged by value");
@@ -1302,7 +1302,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     let f = settings::features();
     let one = f["list"].as_array().unwrap().iter().find(|v| v["name"] == wear).unwrap();
     assert_eq!((&one["range"], &one["unit"], &one["scopes"], &one["apply"], &one["default"]), (&json!([0.0, 1.0]), &json!("share"), &json!(["place", "world"]), &json!("live"), &Value::Null));
-    assert_eq!(settings::page("setting.", 0).unwrap()["total"], f["list"].as_array().unwrap().len());
+    assert_eq!(settings::page("setting.", 0, None).unwrap()["total"], f["list"].as_array().unwrap().len());
 
     let tint = "npc/portrait.actor_lip_tint";
     let lip = f["list"].as_array().unwrap().iter().find(|v| v["name"] == tint).unwrap();
@@ -1321,7 +1321,7 @@ fn scoped_settings_edit_undo_read_and_refuse_like_other_fields() {
     let refused = edit(&mut s, &set("at.world", json!({(tint):1.1}))).unwrap_err();
     assert!(format!("{refused:#}").contains("outside its bounds"));
     edit(&mut s, &set("at.city/sf", json!({(tint):0.5}))).unwrap();
-    let tint_value = || settings::page(&format!("setting.{tint}@city/sf"), 0).unwrap()["value"].clone();
+    let tint_value = || settings::page(&format!("setting.{tint}@city/sf"), 0, None).unwrap()["value"].clone();
     assert_eq!(tint_value(), json!(0.5));
     edit(&mut s, &set("at.city/sf", json!({(tint):null}))).unwrap();
     assert_eq!(tint_value(), json!(1.0));
@@ -1595,6 +1595,18 @@ fn a_plant_setting_at_one_tree_changes_only_that_tree_and_clearing_restores_the_
     let both = settings(json!({"asset/plant/street-oak": {"plant/placed.height_scale": 2.0}, "object/b": {"plant/placed.height_scale": 1.0}}));
     let got = s.placements_under(Some(&both), |_| false);
     assert_eq!((got[0].scale, got[1].scale), (1.0, 0.5));
+
+    let lookup = |id: &str| settings::page_under(
+        &both, &format!("setting.plant/placed.height_scale@object/{id}"), 0, Some(&s)
+    ).unwrap();
+    let a = lookup("a");
+    assert_eq!(a["from"], "asset/plant/street-oak");
+    assert_eq!(a["value"], 2.0);
+    assert!(a.get("note").is_none());
+    let b = lookup("b");
+    assert_eq!(b["from"], "object/b");
+    assert_eq!(b["value"], 1.0);
+    assert!(lookup("missing")["note"].is_string());
 }
 
 #[test]

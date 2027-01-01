@@ -622,7 +622,7 @@ impl Session {
                     return breakaway::page(prefix, offset.unwrap_or_default());
                 }
                 if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(settings::READ)) {
-                    return settings::page(prefix, offset.unwrap_or_default());
+                    return settings::page(prefix, offset.unwrap_or_default(), Some(&self.scene));
                 }
                 if let Some(prefix) = prefix.as_deref().filter(|p| p.starts_with(live_surfaces::READ)) {
                     return live_surfaces::page(prefix, offset.unwrap_or_default());

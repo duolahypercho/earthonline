@@ -135,20 +135,30 @@ fn describe(s: &LiveRecords, name: &str, record: &str, p: &Param) -> Value {
 
 /// `setting.<prefix>`: the settings under it, a page of them. `setting.<name>@<scope>`: its value
 /// there, and the scope that gave it.
-pub(super) fn page(prefix: &str, offset: usize) -> Result<Value> {
-    let s = store()?;
+pub(super) fn page(prefix: &str, offset: usize, scene: Option<&Scene>) -> Result<Value> {
+    let records = store()?;
+    page_under(&records, prefix, offset, scene)
+}
+
+pub(super) fn page_under(s: &LiveRecords, prefix: &str, offset: usize, scene: Option<&Scene>) -> Result<Value> {
     let what = prefix.strip_prefix(READ).unwrap_or(prefix);
     if let Some((name, scope)) = what.split_once('@') {
-        return read(&s, name, scope, None);
+        // Use the same object context as the dock for placed plants. Other
+        // providers still support a scope-only lookup with an explicit note.
+        let known = scope.strip_prefix("object/").and_then(|id| {
+            scene.filter(|view| view.objects.get(&format!("object.{id}"))
+                .is_some_and(|o| o.asset.starts_with("plant/") && view.catalog.plants.contains_key(&o.asset)))
+        });
+        return read(s, name, scope, known);
     }
-    let all: Vec<Value> = s.settings().filter(|(n, ..)| n.starts_with(what)).map(|(n, r, p)| describe(&s, &n, &r.id, p)).collect();
+    let all: Vec<Value> = s.settings().filter(|(n, ..)| n.starts_with(what)).map(|(n, r, p)| describe(s, &n, &r.id, p)).collect();
     let start = offset.min(all.len());
     let end = (start + PAGE).min(all.len());
     Ok(json!({"settings": &all[start..end], "total": all.len(), "next": (end < all.len()).then_some(end)}))
 }
 
-/// The dock also knows the selected plant and its exact world position.
-/// A scope-only read has no object catalog and must keep the unknown-target note.
+/// The dock and live API share the selected plant's resolved world position.
+/// Retain the unknown-target note when there is no registered scene object.
 pub(super) fn read(s: &LiveRecords, name: &str, text: &str, scene: Option<&Scene>) -> Result<Value> {
     use eo_render::veg_family::catalog::plant_settings::{PLACED_MOVES, PLACED_SCALE};
 
