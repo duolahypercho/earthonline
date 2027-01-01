@@ -1689,10 +1689,11 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     var cur = textureLoad(rr_in_a, hp, 0);
     var empty_frames = 0.;
     let px = min(hp * 2, vec2<i32>(rr.size.zw) - 1);
+    let signed_finish = textureLoad(rr_gb_c, px, 0).a;
 // sf:LAKE_REFLECTIONS-
-    let rough = textureLoad(rr_gb_c, px, 0).a;
+    let rough = signed_finish;
 // sf:LAKE_REFLECTIONS+
-    let rough = abs(textureLoad(rr_gb_c, px, 0).a);
+    let rough = abs(signed_finish);
 // sf:end
 // sf:INTERIOR_PBR|INTERIOR_VOLUMES_ALL+
     // Only a floor with a nonzero polish weight needs the interior search.
@@ -1721,6 +1722,8 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:SURFACE_LIGHTING+
     var history_cap = most;
 // sf:end
+    // Preserve the lake sign and the polish used to choose the history cap.
+    // lr:opaque let finish = select(eff_rough, -eff_rough, signed_finish < 0.);
     var hist = vec4<f32>(0.0);
     var mom = vec4<f32>(0.0);
     if (rr.prev_cam.w > 0.5 && most > 1.5) {
@@ -1777,10 +1780,15 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                     continue;
                 }
                 let bw = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
-                let old_moments = textureLoad(rr_in_e, q, 0);
-                // Identical normal and depth can hide a mirror-to-rough
-                // material replacement. Never average a former single ray.
-                // lr:opaque if (old_moments.w < 0.) { continue; }
+                var old_moments = textureLoad(rr_in_e, q, 0);
+                // A coplanar replacement can leave normal and depth intact.
+                // Check each tap against the same roughness tolerance as the
+                // spatial clamp, before blending the decoded empty streaks.
+                // lr:opaque if (old_moments.w < 4.) { continue; }
+                // lr:opaque let streak_id = floor(old_moments.w * 0.25);
+                // lr:opaque let old_finish = old_moments.w - streak_id * 4. - 1.;
+                // lr:opaque if (abs(old_finish - finish) > 0.08 || (old_finish < 0.) != (finish < 0.)) { continue; }
+                // lr:opaque old_moments.w = streak_id - 1.;
                 hist = hist + textureLoad(rr_in_d, q, 0) * bw;
                 mom = mom + old_moments * bw;
                 wsum = wsum + bw;
@@ -1910,9 +1918,10 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 // sf:end
     let y = lk_luma(cur.rgb);
     textureStore(rr_out_a, hp, mix(hist, cur, 1.0 / n));
-    // Reuse the temporal eligibility predicate. Real empty streaks are
-    // nonnegative and only the temporal pass consumes this channel.
-    // lr:opaque if (most <= 1.5) { empty_frames = -1.; }
+    // The 32-bit channel holds 0..16 empty frames in blocks of four.
+    // The remainder encodes signed finish [-1, 1]. Reserve zero for
+    // cleared texels and a negative value for single-ray mirrors.
+    // lr:opaque empty_frames = select((empty_frames + 1.) * 4. + 1. + finish, -1., most <= 1.5);
     textureStore(rr_out_b, hp, vec4<f32>(n, mix(mom.yz, vec2<f32>(y, y * y), 1.0 / n), empty_frames));
 }
 
