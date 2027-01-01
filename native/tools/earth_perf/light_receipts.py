@@ -233,6 +233,63 @@ def inputs(path, di, routes, size, uv, frame, check):
     return final
 
 
+def receiver_contributions(di, routes, actual, frame, size):
+    """Saved-frame DI observations are separate from the earlier pre-filter probes."""
+    if not routes["active"]:
+        return dict(state="unavailable", reason=routes["fallback_reason"])
+    if "receiver_contributions" not in di:
+        return dict(state="unavailable", reason="not_recorded")
+    record = di["receiver_contributions"]
+    if record["state"] == "unavailable":
+        require(record.get("reason") and "classes" not in record, "missing receiver fallback")
+        return record
+    require(record["state"] == "measured" and type(record["tagged"]) is bool
+            and record["scene_frame"] == frame and record["size"] == size
+            and record["eligible_lights"] == actual["eligible"] and count(record["vehicle_slots"])
+            and record["vehicle_slots"] == routes["vehicle_slots"], "stale DI receiver frame or support")
+    require(count(record["glass_excluded"]) and count(record["no_primary"]), "invalid excluded pixels")
+    total = record["glass_excluded"] + record["no_primary"]
+    classes = record["classes"]
+    opaque = "opaque" if record["tagged"] else "unclassified_opaque"
+    require(set(classes) == {opaque, "props", "vehicles", "people"}, "unknown DI receiver class")
+    bins = ("no_response", "dark_footprint", "rejected_taps", "accepted_dark", "positive")
+    for index, key in enumerate((opaque, "props", "vehicles", "people")):
+        row = classes[key]
+        if not record["tagged"] and key in ("props", "vehicles"):
+            require(row["state"] == "unavailable" and row["reason"] == "no_class_channel"
+                    and "pixels" not in row, "unsupported receiver class counted")
+            continue
+        routed = bool(routes["eligible_diffuse_routes"]["stochastic"] & (1 << index))
+        n = row["pixels"]
+        require(count(n) and (routed or n == 0) and all(count(row[k]) for k in bins)
+                and n == sum(row[k] for k in bins) and count(row["nearest_accepted"])
+                and row["nearest_accepted"] <= row["accepted_dark"] + row["positive"],
+                f"invalid receiver counts for {key}")
+        total += n
+        sample = row["sample"]
+        if row["positive"]:
+            require(actual["eligible"] and (key != "vehicles" or record["vehicle_slots"])
+                    and isinstance(sample, dict) and len(sample["pixel"]) == 2
+                    and all(count(p) and p < d for p, d in zip(sample["pixel"], size))
+                    and xyz(sample["linear_rgb"]) and min(sample["linear_rgb"]) >= 0
+                    and max(sample["linear_rgb"]) > 0, f"invalid positive DI sample for {key}")
+        else:
+            require(sample is None, f"unexpected DI sample for {key}")
+        if not routed:
+            state = "no_vehicle_slots" if key == "vehicles" and not record["vehicle_slots"] else "no_receiver_list"
+        elif not n:
+            state = "no_pixels"
+        elif n == row["no_response"]:
+            state = "no_diffuse_response"
+        elif not actual["eligible"]:
+            state = "no_eligible_lights"
+        else:
+            state = next(k for k in reversed(bins) if row[k])
+        require(row["state"] == state, f"wrong DI receiver state for {key}")
+    require(total == size[0]*size[1], "incomplete DI composite coverage")
+    return record
+
+
 def lighting(folder, name, shot, frame, size, check, reference):
     direct = shot["direct_lighting"]
     routes = direct["routes"]
@@ -280,7 +337,8 @@ def lighting(folder, name, shot, frame, size, check, reference):
     return dict(requested=not reference, active=active, fallback=reason, path=routes["path"],
                 diffuse_classes={"clustered": a, "stochastic": b, "path_trace": c},
                 source_status=direct["source_status"], sky=gathered, submitted_di=actual,
-                local_atlas=direct["local_atlas"], receiver_masks=probes_seen)
+                local_atlas=direct["local_atlas"], receiver_masks=probes_seen,
+                receiver_contributions=receiver_contributions(di, routes, actual, frame, size))
 
 
 def plan(folder):
@@ -385,6 +443,7 @@ def verify(folder, against=None):
     return dict(commit=runs[0]["commit"], poses=results, scope=[
         "Fixed submitted views only. VSM depth feedback accepted during convergence can lag its draw.",
         "Light eligibility is before range and visibility. Probe masks describe four samples before filtering.",
+        "Receiver contributions count the saved diffuse addition before blending when instrumented.",
         "Linear differences cover the whole image. Stills cannot prove isolated lamp energy, motion or temporal noise.",
     ])
 

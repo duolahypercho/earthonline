@@ -127,6 +127,37 @@ class LightingReceipts(unittest.TestCase):
         self.assertEqual(shop["shot"]["vsm"]["fallback"], "projected_c0_overlap")
         self.assertFalse(shop["against"]["lights"]["active"])
 
+    def test_checked_receiver_classes_distinguish_lit_dark_missing_and_legacy(self):
+        empty = dict(state="no_pixels", pixels=0, no_response=0, dark_footprint=0,
+                     rejected_taps=0, accepted_dark=0, positive=0, nearest_accepted=0, sample=None)
+        classes = dict(opaque=dict(empty, state="positive", pixels=10, positive=2, no_response=8,
+                                   sample=dict(pixel=[4, 2], linear_rgb=[0., 0.03, 0.])),
+                       people=dict(empty, state="accepted_dark", pixels=5, accepted_dark=5, nearest_accepted=2),
+                       props=empty, vehicles=dict(empty, state="no_vehicle_slots"))
+        receipt = dict(state="measured", scene_frame=144, size=[10, 10], tagged=True, classes=classes,
+                       vehicle_slots=0, eligible_lights=1, glass_excluded=4, no_primary=81)
+
+        def attach(r):
+            route = r["direct_lighting"]["routes"]
+            route.update(vehicle_slots=0)
+            route["eligible_diffuse_routes"].update(stochastic=11, clustered=4)
+            r["taa"]["restir_inputs"].update(receiver_contributions=receipt)
+
+        replace(self.path, attach)
+        a, b = check.verify(self.on, self.off)["poses"]
+        self.assertEqual(a["shot"]["lights"]["receiver_contributions"]["reason"], "not_recorded")
+        self.assertEqual(b["against"]["lights"]["receiver_contributions"]["reason"], "disabled")
+        self.assertEqual(b["shot"]["lights"]["receiver_contributions"], receipt)
+        for mutate in (lambda v: v.update(scene_frame=143), lambda v: v.update(no_primary=82),
+                       lambda v: v["classes"]["people"].update(nearest_accepted=6),
+                       lambda v: v["classes"]["vehicles"].update(state="positive"),
+                       lambda v: v["classes"]["opaque"]["sample"].update(linear_rgb=[0, 0, 0]),
+                       lambda v: v["classes"]["opaque"]["sample"].update(pixel=[10, 0])):
+            replace(self.path, attach)
+            replace(self.path, lambda r: mutate(r["taa"]["restir_inputs"]["receiver_contributions"]))
+            with self.assertRaises(ValueError):
+                check.verify(self.on, self.off)
+
     def test_unavailable_vsm_does_not_claim_zero_misses(self):
         def edit(row):
             fallback = dict(active=False, fallback_reason="atlas_too_small")
