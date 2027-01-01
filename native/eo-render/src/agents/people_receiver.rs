@@ -46,11 +46,11 @@ pub(super) fn enabled() -> bool {
     requested(crate::rt_gi::process_args())
 }
 
-// A specular path tracer also removes C and D from an otherwise
-// ordinary GI view. Keep the forward shader if either lobe is absent.
+// Standalone DI consumes A/B/N. Only the traced-reflection path
+// transfers C/D out of the material. Path tracers keep their own layout.
 pub(super) fn supports(f: &crate::look::ShaderFeatures) -> bool {
-    f.physical_materials && f.rt_gi && f.rt_reflect && !f.pt_specular
-        && !f.path_trace && !f.pt_restir_di
+    f.physical_materials && (f.restir_di || (f.rt_gi && f.rt_reflect))
+        && !f.pt_specular && !f.path_trace && !f.pt_restir_di
 }
 
 pub(super) struct Receiver {
@@ -250,6 +250,22 @@ mod tests {
             ShaderFeatures { pt_specular: true, ..both },
             ShaderFeatures { pt_restir_di: true, ..both },
         ] { assert!(!supports(&unsupported)); }
+    }
+
+    #[test]
+    fn standalone_direct_supports_people_without_reflection_targets() {
+        use crate::look::ShaderFeatures;
+        let direct = ShaderFeatures { physical_materials: true, restir_di: true, ..ShaderFeatures::NONE };
+        for gi in [false, true] {
+            for reflection in [false, true] {
+                let f = ShaderFeatures { rt_gi: gi, rt_reflect: reflection, ..direct };
+                assert!(supports(&f));
+                assert!(!supports(&ShaderFeatures { physical_materials: false, ..f }));
+                assert!(!supports(&ShaderFeatures { pt_specular: true, ..f }));
+                assert!(!supports(&ShaderFeatures { pt_restir_di: true, ..f }));
+                assert!(!supports(&ShaderFeatures { path_trace: true, ..f }));
+            }
+        }
     }
 
     #[test]

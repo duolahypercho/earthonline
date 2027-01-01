@@ -889,7 +889,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     status["launch_switches"]["rt-interior-emitters"]["specialized"] =
         json!(compiled.rt_interior_emitters_active());
     status["launch_switches"]["rt-people-receivers"]["requires"] =
-        json!("full split agent library with eligible person meshes, physical materials, opaque ray GI and reflections, single sample, no debug IDs or path tracing");
+        json!("full split agent library with eligible person meshes, physical materials, standalone MegaLights or both opaque ray GI and reflections, single sample, no debug IDs or path tracing");
     status["launch_switches"]["rt-people-receivers"]["specialized"] =
         json!(renderer.agents.get().is_some_and(|a| a.people_receiver_ready()));
     status["launch_switches"]["restir-final-visibility"]["requires"] =

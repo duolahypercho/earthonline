@@ -1030,6 +1030,16 @@ fn agent_people_receiver_gpu_pictures_for_a_compiler_rule() {
 #[test]
 #[ignore = "requires a GPU with ray queries"]
 fn standalone_direct_vehicle_receivers_follow_motion_and_exit_trace_range_gpu() {
+    standalone_direct_receiver(false);
+}
+
+#[test]
+#[ignore = "requires a GPU with ray queries"]
+fn standalone_direct_hair_card_receiver_follows_skin_and_exit_trace_range_gpu() {
+    standalone_direct_receiver(true);
+}
+
+fn standalone_direct_receiver(hair: bool) {
     let ctx = crate::rt_scene::test_context().expect("a GPU with ray queries");
     let opts = LookOptions {
         physical_materials: true, lighting: crate::look::LightingOptions::OFF,
@@ -1038,13 +1048,15 @@ fn standalone_direct_vehicle_receivers_follow_motion_and_exit_trace_range_gpu() 
     with_shader_features(ShaderFeatures::of(&opts, false, false, false), || {
         with_hero_features(HeroPeopleFeatures::NONE, || {
             rt_match::with_enabled(true, || crate::rt_scene::with_test_ray_queries(|| {
-                standalone_direct_vehicle(&ctx, opts);
+                rt_match::player::with_player("--no-rt-player-lod", || {
+                    crate::agents::people_receiver::with_setting(hair, || standalone_direct_frame(&ctx, opts, hair))
+                });
             }));
         });
     });
 }
 
-fn standalone_direct_vehicle(ctx: &GpuContext, opts: LookOptions) {
+fn standalone_direct_frame(ctx: &GpuContext, opts: LookOptions, hair: bool) {
     use crate::rt_composite::GSlot;
     use wgpu::TextureUsages as U;
     let d = &ctx.device;
@@ -1054,12 +1066,19 @@ fn standalone_direct_vehicle(ctx: &GpuContext, opts: LookOptions) {
     let ground = GpuObject::new(ObjectKind::Terrain, [-12., -0.01, -12.], [12., 0., 12.], 0, 6, 0);
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let mut r = Renderer::from_parts(ctx, &verts, &[0, 1, 2, 2, 3, 0], &[ground], format, 1).unwrap();
-    let lib = people_receiver_library();
+    let mut lib = people_receiver_library();
+    if hair {
+        lib.materials[1].flags = M_ATLAS | (eo_agents::M_ROLE_HAIR << eo_agents::M_PERSON_ROLE_SHIFT);
+        for v in &mut lib.vertices[3..] {
+            v.tag = eo_agents::tag_with_role(1, 0, eo_agents::M_ROLE_HAIR);
+        }
+    }
     r.attach_agents(ctx, &lib).unwrap();
     r.look.set_options(d, LookOptions { sky: r.look.options.sky, ..opts });
     let gpu = r.agents.get().unwrap();
     let comp = r.rt_composite.as_ref().unwrap();
     assert!(gpu.car_receiver_ready() && !comp.gi && !comp.refl && comp.compact_ab);
+    assert_eq!(gpu.people_receiver_ready(), hair);
     let size = wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 };
     let view = |format, usage| d.create_texture(&wgpu::TextureDescriptor {
         label: None, size, mip_level_count: 1, sample_count: 1,
@@ -1084,10 +1103,15 @@ fn standalone_direct_vehicle(ctx: &GpuContext, opts: LookOptions) {
             model: 0, scale: 1., rot: [0., 0., 0., 1.], pos: [x, 0.5, -0.2],
             color: u32::MAX, ..Default::default()
         };
-        assert_eq!(gpu.upload(q, &[car]), 1);
+        let actor = if hair {
+            GpuAgent { model: 1, flags: AGENT_PLAYER, pos: [x, 0., -0.2], ..car }
+        } else { car };
+        assert_eq!(gpu.upload(q, &[actor]), 1);
+        if hair { assert_eq!(gpu.upload_hero_player(q, &lib.bones[3..]), 96); }
         let status = draw(1.);
         assert_eq!(status["vehicles"]["owner"], "megalights", "{status}");
-        assert_eq!(status["people"]["owner"], "raster", "{status}");
+        assert_eq!(status["people"]["owner"], if hair { "megalights" } else { "raster" }, "{status}");
+        assert_eq!(status["hair"]["owner"], "material");
         let n = comp.view(GSlot::N).unwrap();
         assert!(comp.view(GSlot::C).is_none() && comp.view(GSlot::D).is_none());
         let mut enc = d.create_command_encoder(&Default::default());
@@ -1097,15 +1121,16 @@ fn standalone_direct_vehicle(ctx: &GpuContext, opts: LookOptions) {
             },
         }, size);
         q.submit([enc.finish()]);
-        // Only the car faces along Z. Ground faces up, sky has no normal.
+        // Only the actor faces along Z. Ground faces up, sky has no normal.
         let normals: Vec<u32> = bytemuck::pod_collect_to_vec(&read_mapped(ctx, &read).unwrap());
         let mut count = [0u32; 2];
         for (i, normal) in normals.iter().copied().enumerate() {
             if normal >> 30 != 0 && ((normal >> 20) & 1023).abs_diff(512) > 320 {
+                if hair { assert_eq!(normal >> 30, 1, "moving material class"); }
                 count[(i % 64) / 32] += 1;
             }
         }
-        eprintln!("standalone direct x={x} normals={count:?} {status}");
+        eprintln!("standalone direct hair={hair} x={x} normals={count:?} {status}");
         assert!(count[usize::from(x > 0.)] > 0);
         assert_eq!(count[usize::from(x < 0.)], 0);
     }
