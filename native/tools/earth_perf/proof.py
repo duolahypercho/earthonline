@@ -295,6 +295,65 @@ def inspect_play(live, report, stopped, duration, allow_clock=False):
         release.save_json(report / f"{name}.json", row)
 
 
+def regional_draw(reply):
+    """Check identity and both indirect arrays, including the disabled path."""
+    import struct
+    rendering = reply["rendering"]
+    gpu = rendering["regional_clusters_gpu"]
+    if gpu.get("status") != "recorded":
+        raise ValueError(f"Regional camera evidence unavailable: {gpu.get('reason')}")
+    cut = rendering["planet"]["clusters"]
+    frame, revision = reply["presented_frame"], reply["presented_revision"]
+    if (gpu["schema"] != "regional-selector-readback-v2" or not gpu["same_encoder"] or not gpu["submitted"]
+            or not gpu["copy_attempted"] or gpu["cluster_status"] != cut
+            or not revision or revision != reply["revision"] or revision != gpu["presented_revision"]
+            or frame != gpu["presented_frame"] or not gpu["cell"] or not gpu["package_revision"]
+            or gpu["planet"]["cell"] != gpu["cell"] or gpu["planet"]["package_revision"] != gpu["package_revision"]):
+        raise ValueError("Regional draw belongs to a different camera or package")
+    count = gpu["command_slots"]
+    n = gpu["buffer_bytes"]
+    if type(count) is not int or not 0 <= count <= 32_768 or n != 112 + 40*count:
+        raise ValueError("Invalid regional buffer length")
+    selected = bytes.fromhex(gpu["command_words_le_hex"])
+    issued = bytes.fromhex(gpu["submitted_words_le_hex"])
+    if gpu["copied"]:
+        if (not cut["active"] or count != cut["leaves"] or len(selected) != len(issued)
+                or len(selected) != 20*count or len(gpu["header"]) != 28):
+            raise ValueError("Incomplete regional submission")
+        expected = [0] * 28
+        expected[15] = gpu["selected_leaves"]
+        expected[18] = expected[27] = gpu["selected_triangles"]
+        if gpu["header"] != expected:
+            raise ValueError("Invalid regional header")
+        data = struct.pack("<28I", *gpu["header"]) + selected + issued
+        for commands, key in ((selected, "selected_leaves"), (issued, "submitted_draws")):
+            records = [row for row in struct.iter_unpack("<5I", commands) if any(row)]
+            if (len(records) != gpu[key] or any(r[1] != 1 or not r[0] or r[0] % 3 for r in records)
+                    or sum(r[0] for r in records) != 3*gpu["selected_triangles"]):
+                raise ValueError("Regional indirect triangles disagree")
+    else:
+        if (cut["active"] or selected or issued or gpu["header"] or gpu["submitted_draws"]
+                or gpu["selected_leaves"] or gpu["selected_triangles"]):
+            raise ValueError("Disabled regional camera retained a draw")
+        data = bytes(n)
+    if gpu["readback_sha256"] != hashlib.sha256(data).hexdigest():
+        raise ValueError("Regional draw data changed")
+    return gpu
+
+
+def inspect_region(live, report):
+    import base64
+    actor = uuid.uuid4().hex
+    sample = paired_sample(live, actor)
+    for name, row in sample.items():
+        release.save_json(report / f"{name}.json", row)
+    frame = game.request(live, actor, "earth_frame", {"native_frame": True}, timeout=30)
+    png = base64.b64decode(frame.pop("image")["data"], validate=True)
+    release.save_json(report / "region.json", frame)
+    (report / "region.png").write_bytes(png)
+    regional_draw(frame)
+
+
 def renderer_error(line):
     return line.lstrip().startswith(("agents: renderer failed:", "props: renderer failed:",
                                       "Earth live proof failed:", "gpu: uncaptured error:",
@@ -331,6 +390,8 @@ def play_report(cmd, cwd, env, out, report):
                         # Follow atomic task publications, including reconnects.
                         (Path(env["EO_LIVE_DIR"]) / feed.name).symlink_to(feed.absolute())
                         receipt = reader.submit(inspect_editor, Path(env["EO_LIVE_DIR"]), report)
+                    elif env.get("EO_PLANET_CLUSTER_EVIDENCE") == "1":
+                        receipt = reader.submit(inspect_region, Path(env["EO_LIVE_DIR"]), report)
                     else:
                         receipt = reader.submit(inspect_play, Path(env["EO_LIVE_DIR"]), report,
                                                 stopped, int(env.get("EO_LIVE_TEST_SECONDS", 0)),
@@ -484,6 +545,10 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
         inputs["editor_check"] = True
         if atlas_check:
             inputs["atlas_check"] = True
+    if (task == "--play" and not editor_check and {"--planet", "--devlogs", "--switch-report"} <= set(args)
+            and not {"--no-planet", "--no-devlogs"}.intersection(args)
+            and {"--planet-clusters", "--no-planet-clusters"}.intersection(args)):
+        inputs["regional_camera"] = True
     if pt:
         inputs["path_trace"] = pt
     if task in ("--shots", "--clip"):
@@ -569,6 +634,8 @@ def _execute(lifetime, home, wrapper, root, report, args, settings, against, bas
                         if "--devlogs" in args and "--no-devlogs" not in args:
                             # Capture-only counters must stay out of timing and regular play.
                             env["EO_LUMEN_EVIDENCE"] = "1"
+                    elif inputs.get("regional_camera"):
+                        env.update(EO_PLANET_CLUSTER_EVIDENCE="1", EO_LIVE_FRAME_EDGE="1920")
                     elif "--switch-report" in args:
                         env["EO_LIVE_WAIT_FOR_AGENTS"] = "1"
                 else:

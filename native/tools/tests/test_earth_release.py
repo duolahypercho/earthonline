@@ -348,6 +348,38 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "single release check"):
                 proof.mode(args + extra)
 
+    def test_region_draw_checks_submitted_geometry_and_disabled_fallback(self):
+        import struct
+        header = [0] * 28
+        header[15] = header[18] = header[27] = 2
+        leaves = struct.pack("<10I", 3, 1, 12, 0, 0, 3, 1, 15, 0, 0)
+        runs = struct.pack("<10I", 6, 1, 12, 0, 0, 0, 0, 0, 0, 0)
+        cut = dict(active=True, leaves=2)
+        planet = dict(cell="a", package_revision="current")
+        r = dict(status="recorded", same_encoder=True, copy_attempted=True, submitted=True, cluster_status=cut,
+                 schema="regional-selector-readback-v2", presented_frame=10, presented_revision="host-1",
+                 copied=True, header=header, selected_leaves=2, submitted_draws=1, selected_triangles=2,
+                 command_words_le_hex=leaves.hex(), submitted_words_le_hex=runs.hex(), command_slots=2,
+                 buffer_bytes=192, planet=planet, **planet)
+        reply = dict(presented_frame=10, revision="host-1", presented_revision="host-1",
+                     rendering=dict(planet=dict(clusters=cut), regional_clusters_gpu=r))
+        r["readback_sha256"] = hashlib.sha256(struct.pack("<28I", *header) + leaves + runs).hexdigest()
+        self.assertEqual(proof.regional_draw(reply)["selected_triangles"], 2)
+        r["presented_frame"] = 9
+        with self.assertRaisesRegex(ValueError, "different camera"):
+            proof.regional_draw(reply)
+        r.update(presented_frame=10, submitted_words_le_hex=leaves.hex())
+        with self.assertRaisesRegex(ValueError, "triangles disagree"):
+            proof.regional_draw(reply)
+        r.update(copied=False)
+        with self.assertRaisesRegex(ValueError, "retained a draw"):
+            proof.regional_draw(reply)
+        cut.update(active=False, leaves=0)
+        r.update(header=[], selected_leaves=0, selected_triangles=0, submitted_draws=0,
+                 command_slots=0, submitted_words_le_hex="", command_words_le_hex="", buffer_bytes=112,
+                 readback_sha256=hashlib.sha256(bytes(112)).hexdigest())
+        self.assertFalse(proof.regional_draw(reply)["copied"])
+
     def test_lumen_clip_diagnostics_require_explicit_scene_capture(self):
         self.make_repo()
         self.git("restore", "native/input")
