@@ -5752,7 +5752,7 @@ impl Renderer {
             let eye = *self.last_eye.lock().unwrap();
             // (`--sealed-rooms`) the volumes the frame's shaders read, none on the planet's frames
             let rooms = if sealed_rooms::wanted() && self.planet.is_none() { self.look.sealing_rooms() } else { Default::default() };
-            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye, tube_lamps, rooms)?))
+            Some((g, g.begin(&self.queue, self.blend_rt_pipeline.as_ref(), &planes, eye, tube_lamps, rooms, self.planet.is_none() && self.cluster_draw.is_some())?))
         });
         let backdrop = self.look.glass_backdrop(active_size, hdr.texture().format(), |target| {
             self.water.get()?.retain_scene(hdr.texture(), target, water_on && drs_active_size.is_none())
@@ -7205,6 +7205,9 @@ impl Renderer {
         self.look.set_post_hdr_override(None);
         if let Some(m) = samples { m.capture(enc, "display", output); }
         if city_view && let Some(c) = &self.city_counts { c.record(enc, &self.counter_buf); }
+        if city_view && let Some(g) = &self.glass_runs {
+            g.record_coverage(enc, glass_runs.as_ref().map(|(_, frame)| frame), self.cluster_draw.is_some());
+        }
         if city_view && let Some(m) = &self.model_lods { m.record(enc); }
         if city_view && let Some(c) = &self.counts {
             let mut bounds = city_bounds;
