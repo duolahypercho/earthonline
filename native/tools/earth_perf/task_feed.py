@@ -1,5 +1,5 @@
 """A bounded, read-only projection of the task journal for the native play window."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -48,7 +48,28 @@ def publish(home, payload):
         Path(tmp).unlink(missing_ok=True)
 
 
+@contextmanager
+def writer(home):
+    """Only one dashboard or supervisor publishes to this performance home."""
+    import fcntl
+    with (Path(home) / ".editor-work.lock").open("a") as handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
 def serve(home, repo, stopped):
+    while not stopped.is_set():
+        with writer(home) as acquired:
+            if acquired:
+                return run(home, repo, stopped)
+        stopped.wait(2)
+
+
+def run(home, repo, stopped):
     # This runs off the game thread. Data-version observes commits from other
     # Codex and Claude processes. Refresh expiry and liveness on quiet boards.
     with closing(store.connect(home)) as db:
@@ -62,6 +83,16 @@ def serve(home, repo, stopped):
             except (OSError, sqlite3.Error, ValueError):
                 version = None
             stopped.wait(1)
+
+
+@contextmanager
+def active(home, repo):
+    stop, thread = start(home, repo)
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=2)
 
 
 def start(home, repo):

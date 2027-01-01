@@ -114,10 +114,17 @@ or use Enter for an action. The center of the game stays playable.
 - Technology shows observed activation and available fallback reasons.
   Performance includes wall intervals and GPU passes retain their sample's
   frame number. Missing readings appear as a dash.
-- Run `tools/one_engine.sh tasks serve` for Tasks and Activity. The server
-  publishes an atomic snapshot under `EO_PERF_HOME`. The game reads this
-  file asynchronously when the page is open. It marks stale data after
-  15 seconds. Logs, Errors and Sessions remain available without the board.
+- Tasks, Activity and Sessions share one snapshot under `EO_PERF_HOME`.
+  The supervisor and dashboard coordinate a single writer. A standalone
+  live game without a supervisor can use `tools/one_engine.sh tasks serve`.
+  The game reads the file asynchronously. Data older than 15 seconds
+  is marked stale. Sessions matches active MCP task claims by full actor
+  identity. History and Errors use the same short session label.
+- For a clean release check, run
+  `tools/one_engine.sh bench proof --report target/editor-proof --editor-check -- --play --no-smooth-time`.
+  This private session records the play viewport, validates scene revisions,
+  changes and restores the camera, light and placed model, and verifies a
+  rejected request. Inspect the resulting PNGs alongside `editor.json`.
 
 ## Shared task manager
 

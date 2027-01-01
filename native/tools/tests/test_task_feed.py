@@ -11,6 +11,17 @@ from earth_perf import store, tasks, task_feed
 
 
 class Feed(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "native game supervisor uses Unix sockets")
+    def test_dashboard_and_supervisor_share_one_publisher_and_hand_off(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with task_feed.writer(temp) as first:
+                self.assertTrue(first)
+                with task_feed.writer(temp) as second:
+                    self.assertFalse(second)
+            with task_feed.writer(temp) as replacement:
+                self.assertTrue(replacement)
+
+
     def test_snapshot_preserves_actor_files_and_rejection_without_other_projects(self):
         with tempfile.TemporaryDirectory() as temp, closing(store.connect(Path(temp))) as db:
             ctx = dict(repo="one", root="checkout", branch="dev", head="e" * 40)

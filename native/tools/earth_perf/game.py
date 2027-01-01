@@ -195,7 +195,18 @@ def play(home, args, read_only, compact, allow_record_step=False, offscreen=Fals
         script = Path(__file__).resolve().parents[1] / "earth_perf_mcp.py"
         os.execvpe(wrapper[0], wrapper + [sys.executable, "-I", str(script), *sys.argv[1:]],
                    dict(os.environ, EO_LIVE_SLOT_HELD="1"))
-    return Supervisor(Path(home), binary, [str(binary), "--play"] + args, env, rebuild_on_change).run()
+    # The supervisor survives live restarts. It owns the work feed when
+    # there is no dashboard. An exported build may have no Git checkout.
+    from . import task_feed, work
+    from contextlib import nullcontext
+    try:
+        repo = work.repository(native.parent)
+    except (OSError, ValueError, subprocess.CalledProcessError, RuntimeError):
+        feed = nullcontext()
+    else:
+        feed = task_feed.active(home, repo)
+    with feed:
+        return Supervisor(Path(home), binary, [str(binary), "--play"] + args, env, rebuild_on_change).run()
 
 
 def launch_id(home):

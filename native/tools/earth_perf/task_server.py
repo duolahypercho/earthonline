@@ -76,9 +76,5 @@ def server(home, port, context, execute):
 def serve(home, port, context, execute):
     with server(home, port, context, execute) as http:
         print(f"Engine tasks at http://127.0.0.1:{http.server_port}/", flush=True)
-        stop, thread = task_feed.start(home, context()["repo"])
-        try:
+        with task_feed.active(home, context()["repo"]):
             http.serve_forever()
-        finally:
-            stop.set()
-            thread.join(timeout=2)
