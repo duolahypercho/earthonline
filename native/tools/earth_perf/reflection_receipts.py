@@ -52,7 +52,14 @@ def _tap(samples, full, i, p, history, bound):
     output = _layer(samples, "ray_radiance", half, "Rgba16Float", i, hp)
     env = _layer(samples, "environment", full, "Rgba16Float", i, receiver)
     normal = _layer(samples, "normal", full, "Rgb10a2Unorm", i, receiver)
+    if "receiver_normal" in p:
+        exact = p["receiver_normal"]
+        require(_vector(exact, 4) and all(0 <= v <= 1 for v in exact)
+                and (normal is None or exact == normal), "Wrong reflection receiver normal")
+        normal = exact
     rough, lake, n = p["roughness"], p["lake"], p["frames"]
+    reveal = p.get("disoccluded")
+    require(reveal is None or type(reveal) is bool, "Invalid reflection disocclusion flag")
     require(finite(rough) and 0 <= rough <= 1 and type(lake) is bool
             and (env is None or (rough == abs(env[3]) and lake == (env[3] < 0))),
             "Wrong receiver finish")
@@ -61,6 +68,9 @@ def _tap(samples, full, i, p, history, bound):
     mean, second = p["moments"]
     require(mean >= 0 and second >= 0 and mean**2 <= second*1.0001 + 1e-10,
             "Impossible luminance moments")
+    if reveal:
+        require(z > 0 and rough > .06 and history is not False and n == 1
+                and p["temporal"] == p["input"], "Stale or impossible reflection disocclusion")
     if z < 0:
         require(z == -1 and n == mean == second == 0 and not any(p["temporal"] + output),
                 "Stale reflection on an untraced receiver")
@@ -79,7 +89,7 @@ def _tap(samples, full, i, p, history, bound):
 
     def y(v):
         return sum(c*w for c, w in zip(v, LW))
-    return dict(pixel=receiver, normal=normal, depth=z, roughness=rough, frames=n,
+    return dict(pixel=receiver, normal=normal, depth=z, roughness=rough, frames=n, disoccluded=reveal,
                 band="mirror" if rough < .06 else "glossy" if rough < .4 else "rough",
                 input=y(p["input"]), temporal=y(p["temporal"]), output=y(output),
                 history_variance=max(0., second - mean**2))
@@ -116,8 +126,10 @@ def attach(out, row, requested):
     reused = sum(t["frames"] > 1 for t in opaque)
     out["tasks"]["P-L19"] = dict(
         state=("measured" if reused else "unmeasured") if enabled else "fallback",
-        scope="Opaque receiver taps. Effective history above one indicates reuse. No donor identity.",
+        scope="Opaque receiver taps. Reuse means history above one. A reveal requires four nearer reprojected depths.",
         counters=dict(opaque=len(opaque), reused=reused, single=len(opaque)-reused,
+                      tagged=sum(t["disoccluded"] is not None for t in opaque),
+                      disoccluded=sum(t["disoccluded"] is True for t in opaque),
                       rejected=dict(Counter(t["reason"] for t in taps if "reason" in t))))
 
 
@@ -168,7 +180,7 @@ def compare(series, reference, switch):
     runs = {k: [] for k in rows}
     rejected = Counter()
     current = {}
-    resets, transitions, gaps = [], [], []
+    resets, transitions, gaps, reveals = [], [], [], []
     previous = previous_pair = None
     order = None
     for a, b in zip(series, reference):
@@ -207,6 +219,13 @@ def compare(series, reference, switch):
             band = x["band"]
             pair = x, y
             rows[band].append(pair)
+            if x.get("disoccluded") or y.get("disoccluded"):
+                # Even a static camera can reveal a moving foreground.
+                # No variance or lag pair should span that boundary.
+                current.pop(i, None)
+                if x.get("disoccluded") and y.get("disoccluded"):
+                    reveals.append(dict(frame=frame, tap=i, band=band, roughness=x["roughness"],
+                                        lumen=_response(x), native=_response(y)))
             if i in current:
                 old = current[i][-1][0]
                 same_pose = _pose(a) == _pose(previous)
@@ -234,15 +253,22 @@ def compare(series, reference, switch):
     bands = {}
     for band, pairs in rows.items():
         stable = [g for g in runs[band] if len(g) >= 3]
+        tagged = [(x, y) for x, y in pairs if x.get("disoccluded") is not None and y.get("disoccluded") is not None]
+        events = sum(x["disoccluded"] and y["disoccluded"] for x, y in tagged)
         bands[band] = dict(paired=len(pairs), stationary_runs=len(stable),
+                           reprojection=dict(tagged=len(tagged), both_disoccluded=events,
+                                             disagreement=sum(x["disoccluded"] != y["disoccluded"] for x, y in tagged)),
                            stationary_taps=sum(map(len, stable)),
                            lumen=_metrics(pairs, stable, 0, step), native=_metrics(pairs, stable, 1, step))
     total = sum(map(len, rows.values()))
     return dict(
         state="observed" if total else "unmeasured", paired=total, rejected=dict(rejected),
         stride=step, camera_resets=resets, dispatch_gaps=gaps, transitions=transitions, bands=bands,
+        disocclusions=reveals,
         scope="Linear luminance at paired opaque reflection texels. Repeated pose, normal, finish "
               "and depth within 0.1% are surface proxies. Variance includes motion and changing light. "
               "Lag compares to each mode's own input on adjacent draws only. The switch also "
-              "changes input resolve. Resets include cold starts. Depth changes are candidate "
-              "reveals without donor identity. Neither control nor instantaneous input is truth.")
+              "changes input resolve. Resets include cold starts. Transitions are screen-space "
+              "candidates only. Disocclusions require four valid nearer depths rejected in both "
+              "reprojections. This omits partial edges and untraced donors. Neither control nor "
+              "instantaneous input is truth.")

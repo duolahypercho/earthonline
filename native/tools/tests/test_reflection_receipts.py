@@ -99,6 +99,52 @@ class ReflectionReceipts(unittest.TestCase):
         self.assertEqual(attach(row)["tasks"]["P-L19"]["state"], "measured")
         self.assertEqual(attach(sample(False))["tasks"]["P-L19"]["state"], "fallback")
 
+    def test_exact_normal_without_wall_grid_and_reject_mismatch(self):
+        row = sample()
+        samples = row["light_samples"]
+        samples["uv"] = [[7/16]*2]
+        for k in ("normal", "environment"):
+            samples["layers"][k]["patches"][0]["pixel"] = [7]*2
+        p = samples["reflection_filter"]["patches"][0]
+        p["receiver_normal"] = [0., 0., 1., 2/3]
+        tap, = attach(row)["reflection_filter"]["taps"]
+        self.assertEqual(tap["normal"], p["receiver_normal"])
+        samples["layers"]["normal"]["patches"][0]["wall_grid"] = dict(
+            rows=[dict(pixel=[8]*2, rgba=[1., 0., 0., 2/3])])
+        with self.assertRaisesRegex(ValueError, "normal"):
+            attach(row)
+
+    def test_confirmed_reveal_needs_both_donor_tests_and_breaks_lag(self):
+        a, b = clip(True), clip(False)
+        for enabled, side in [(True, a), (False, b)]:
+            row = sample(enabled, 2, frames=1., temporal=1.)
+            row["light_samples"]["reflection_filter"]["patches"][0]["disoccluded"] = True
+            side[2] = attach(row)
+        report = check.compare(a, b, SWITCH)
+        event, = report["disocclusions"]
+        self.assertEqual((event["frame"], event["tap"], event["band"]), (2, 0, "glossy"))
+        self.assertEqual(event["native"]["temporal_minus_input"], 0.)
+        band = report["bands"]["glossy"]
+        self.assertEqual(band["reprojection"], dict(tagged=1, both_disoccluded=1, disagreement=0))
+        self.assertEqual(band["stationary_runs"], 0)
+        self.assertIsNone(band["lumen"]["lag_mae"])
+        b[2]["reflection_filter"]["taps"][0]["disoccluded"] = False
+        report = check.compare(a, b, SWITCH)
+        self.assertEqual(report["disocclusions"], [])
+        self.assertEqual(report["bands"]["glossy"]["reprojection"]["disagreement"], 1)
+
+    def test_invalid_disocclusion_cannot_count_as_a_reveal(self):
+        for opts in [dict(camera=False), dict(frames=2.), dict(temporal=.25),
+                     dict(rough=.03), dict(depth=-1.)]:
+            row = sample(**{"frames": 1., "temporal": 1., **opts})
+            row["light_samples"]["reflection_filter"]["patches"][0]["disoccluded"] = True
+            with self.subTest(opts=opts), self.assertRaisesRegex(ValueError, "disocclusion"):
+                attach(row)
+        row = sample()
+        row["light_samples"]["reflection_filter"]["patches"][0]["disoccluded"] = 1
+        with self.assertRaisesRegex(ValueError, "disocclusion"):
+            attach(row)
+
     def test_paired_noise_and_lag_reverse_control(self):
         a, b = clip(True), clip(False)
         report = check.compare(a, b, SWITCH)
@@ -162,6 +208,8 @@ class ReflectionReceipts(unittest.TestCase):
         self.assertEqual(report["rejected"], {"lake": 1})
         self.assertEqual(report["bands"]["glossy"]["stationary_runs"], 0)
         self.assertEqual(report["bands"]["rough"]["lumen"]["single"], 1)
+        self.assertEqual(report["disocclusions"], [])
+        self.assertEqual(report["bands"]["rough"]["reprojection"]["tagged"], 0)
         change, = report["transitions"]
         self.assertTrue(change["farther"] and change["same_pose"])
         self.assertEqual((change["before"], change["after"]), ("glossy", "rough"))

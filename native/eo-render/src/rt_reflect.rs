@@ -378,6 +378,15 @@ pub fn shader_source() -> String {
     source_with_hemisphere(reflection::hemisphere_active())
 }
 
+pub(crate) fn capture_reprojection() -> bool {
+    crate::scene_light::enabled()
+        && crate::facade::last_switch(crate::rt_gi::process_args(), "--light-samples", "--no-light-samples")
+}
+
+fn with_reprojection_tags(body: String, capture: bool) -> String {
+    if capture { body.replace("// rr:reveal ", "") } else { body }
+}
+
 fn source_with_hemisphere(hemisphere: bool) -> String {
     composed(hemisphere, "")
 }
@@ -386,6 +395,7 @@ fn source_with_hemisphere(hemisphere: bool) -> String {
 pub(crate) fn composed(hemisphere: bool, own: &str) -> String {
     let features = crate::look::shader_features();
     let mut body = mirror::guard(reflection::shader(crate::rooms_reflect_rooms::reflection(crate::reflected_city::shader(String::from(crate::wgsl!("rt_reflect.wgsl")))), hemisphere));
+    body = with_reprojection_tags(body, capture_reprojection());
     body.push_str(&crate::lamp_glow::mirrors_wgsl()); // rt_scene.wgsl `rt_own_light`: a mirror shows a lamp's face
     body.push_str(own);
     body = crate::pane_mirror::opaque(body); // (`--pane-hit-light`) a mirrored leaf's light

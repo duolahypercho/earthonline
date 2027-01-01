@@ -45,26 +45,33 @@ fn rt_has_lit_neighbor(p: vec2i, g: vec4f, a: texture_2d<f32>, b: texture_2d<f32
 
 #[test]
 fn reflection_denoiser_noise_lag_and_disocclusion_by_roughness_gpu() {
-    measure(false, false);
+    measure(false, false, false);
 }
 
 #[test]
 fn lumen_reflection_denoiser_noise_lag_and_disocclusion_by_roughness_gpu() {
-    measure(false, true);
+    measure(false, true, false);
 }
 
 #[test]
 fn lumen_denoiser_rejects_mirror_to_rough_at_unchanged_depth_gpu() {
-    measure(true, false);
-    measure(true, true);
+    measure(true, false, false);
+    measure(true, true, false);
 }
 
-fn measure(replacement: bool, guarded: bool) {
+#[test]
+fn reflection_disocclusion_tags_only_complete_reveals_gpu() {
+    measure(false, false, true);
+    measure(false, true, true);
+}
+
+fn measure(replacement: bool, guarded: bool, capture: bool) {
     let source = if guarded {
         kernels().replace("// lr:opaque ", "")
     } else {
         kernels()
     };
+    let source = super::with_reprojection_tags(source, capture);
     crate::cache_visibility_test::validate(&source);
     let options = crate::GpuOptions::default();
     let Ok(ctx) = crate::GpuContext::new(crate::GpuContext::create_instance(&options), None, options) else {
@@ -121,7 +128,10 @@ fn measure(replacement: bool, guarded: bool) {
         label: None, usage: B::UNIFORM, contents: bytemuck::bytes_of(&s),
     }));
     let bytes = u64::from(W * H * 8);
-    let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes * u64::from(FRAMES) * 2,
+    let images = bytes * u64::from(FRAMES) * 2;
+    let tag_frames = [0, 16, 17];
+    let extra = if capture { tag_frames.len() as u64 * 2 * bytes } else { 0 };
+    let read = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: images + extra,
         usage: B::COPY_DST | B::MAP_READ, mapped_at_creation: false });
     let mut enc = d.create_command_encoder(&Default::default());
     for frame in 0..if replacement { 3 } else { FRAMES } {
@@ -156,15 +166,19 @@ fn measure(replacement: bool, guarded: bool) {
         for (i, (src, dst)) in [(&history[now], &tmp), (&tmp, &out)].into_iter().enumerate() {
             pass(&spatial, &[(0, src), (1, g), (2, &moments[now]), (4, dst), (6, &depth), (9, finish)], Some(&steps[i]));
         }
-        if replacement {
-            // Read the accepted frame count, independent of variance clipping.
+        let moment_offset = if replacement {
+            Some(u64::from(frame) * 2 * bytes)
+        } else if capture {
+            tag_frames.iter().position(|&n| frame == n).map(|i| images + i as u64 * 2 * bytes)
+        } else { None };
+        if let Some(offset) = moment_offset {
             enc.copy_texture_to_buffer(moments[now].texture().as_image_copy(), wgpu::TexelCopyBufferInfo {
                 buffer: &read, layout: wgpu::TexelCopyBufferLayout {
-                    offset: u64::from(frame) * 2 * bytes, bytes_per_row: Some(W * 16), rows_per_image: None,
+                    offset, bytes_per_row: Some(W * 16), rows_per_image: None,
                 },
             }, moments[now].texture().size());
-            continue;
         }
+        if replacement { continue; }
         for (stage, t) in [&history[now], &out].into_iter().enumerate() {
             enc.copy_texture_to_buffer(t.texture().as_image_copy(), wgpu::TexelCopyBufferInfo {
                 buffer: &read, layout: wgpu::TexelCopyBufferLayout {
@@ -174,7 +188,24 @@ fn measure(replacement: bool, guarded: bool) {
         }
     }
     ctx.queue.submit([enc.finish()]);
-    let data = crate::read_mapped(&ctx, &read).unwrap();
+    let mapped = crate::read_mapped(&ctx, &read).unwrap();
+    let (data, moments) = mapped.split_at(images as usize);
+    for (frame, plane) in tag_frames.into_iter().zip(moments.chunks_exact((bytes * 2) as usize)) {
+        for (i, pixel) in plane.chunks_exact(16).enumerate() {
+            let [n, _, _, tag] = bytemuck::pod_read_unaligned::<[f32; 4]>(pixel);
+            let (x, y) = (i as u32 % W, i as u32 / W);
+            // Missing prior geometry, mirrors and clipped footprints have
+            // no complete donor set. The next frame must see decoded history.
+            let complete = x >= 16 && x + 1 < W && y + 1 < H;
+            assert_eq!(tag <= -2., frame == 16 && complete, "frame {frame}, pixel {x},{y}");
+            if frame == 16 && complete {
+                assert_eq!(n, 1.);
+                assert_eq!(tag, if guarded { -5. - ROUGH[(x / 16) as usize] } else { -2. });
+            } else if frame == 17 && complete {
+                assert_eq!(n, 2., "tag survived into the next history lookup at {x},{y}");
+            }
+        }
+    }
     if replacement {
         let second = &data[(2*bytes) as usize..(4*bytes) as usize];
         for (i, pixel) in second.chunks_exact(16).enumerate() {

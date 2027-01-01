@@ -1688,6 +1688,7 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var cur = textureLoad(rr_in_a, hp, 0);
     var empty_frames = 0.;
+    // rr:reveal var foreground = 0u;
     let px = min(hp * 2, vec2<i32>(rr.size.zw) - 1);
     let signed_finish = textureLoad(rr_gb_c, px, 0).a;
 // sf:LAKE_REFLECTIONS-
@@ -1757,6 +1758,8 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             let base = vec2<i32>(floor(f));
             let fr = f - floor(f);
             let expect = dot(prev_relative, rr.prev_fwd.xyz);
+// sf:RT_REFINE-
+            let z_tol = 0.03 * expect + 0.1;
 // sf:RT_REFINE+
             let z_tol = 0.03 * expect + min(0.10, 0.02 * expect + 0.008); // (`--rt-refine`) tighter up close
 // sf:end
@@ -1772,15 +1775,17 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                     continue;
                 }
                 let pg = textureLoad(rr_in_c, q, 0);
-// sf:RT_REFINE-
-                if (pg.w < 0.0 || abs(pg.w - expect) > 0.03 * expect + 0.1 || dot(pg.xyz, g.xyz) < 0.9) {
-// sf:RT_REFINE+
-                if (pg.w < 0.0 || abs(pg.w - expect) > z_tol || dot(pg.xyz, g.xyz) < 0.9) {
-// sf:end
+                let delta_z = pg.w - expect;
+                if (pg.w < 0.0 || abs(delta_z) > z_tol || dot(pg.xyz, g.xyz) < 0.9) {
+                    // Only count valid depths occluding this reprojection.
+                    // Out-of-bounds, untraced and normal-only rejects do not qualify.
+                    // rr:reveal if (pg.w > 0. && delta_z < -z_tol) { foreground += 1u; }
                     continue;
                 }
                 let bw = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
                 var old_moments = textureLoad(rr_in_e, q, 0);
+                // Restore the capture tag before either denoiser consumes history.
+                // rr:reveal if (old_moments.w <= -2.) { old_moments.w = select(-old_moments.w, 0., old_moments.w == -2.); }
                 // A coplanar replacement can leave normal and depth intact.
                 // Check each tap against the same roughness tolerance as the
                 // spatial clamp, before blending the decoded empty streaks.
@@ -1922,6 +1927,9 @@ fn rr_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     // The remainder encodes signed finish [-1, 1]. Reserve zero for
     // cleared texels and a negative value for single-ray mirrors.
     // lr:opaque empty_frames = select((empty_frames + 1.) * 4. + 1. + finish, -1., most <= 1.5);
+    // At a four-donor reveal the native streak is zero and Lumen's
+    // packed finish is >= 4. Tag those values reversibly, preserving -1 mirrors.
+    // rr:reveal if (foreground == 4u) { empty_frames = select(-empty_frames, -2., empty_frames == 0.); }
     textureStore(rr_out_b, hp, vec4<f32>(n, mix(mom.yz, vec2<f32>(y, y * y), 1.0 / n), empty_frames));
 }
 
