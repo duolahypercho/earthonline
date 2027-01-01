@@ -71,6 +71,23 @@ class EditorProofTests(unittest.TestCase):
                     proof.editor_launch(wrapper, folder / "eo-app", folder, report, args)
                 admit.assert_not_called()
 
+    def test_fixed_tracer_capture_never_silently_clamps_or_loses_its_evidence(self):
+        flags = ["--pt-reference", "--scene-light-capture"]
+        plan = proof.path_trace_plan
+        self.assertEqual(plan("--shots", flags, 1024, False), {"requested_frames": 1024, "reference": True})
+        self.assertEqual(plan("--shots", ["--path-trace", flags[1]], 72, False),
+                         {"requested_frames": 72, "reference": False})
+        for frames in (0, 64, 73, 1023, 1032, 1024.0, True):
+            with self.assertRaises(ValueError):
+                plan("--shots", flags, frames, False)
+        for args in (flags[:1], flags[1:], flags + ["--no-pt-reference"],
+                     flags + ["--no-path-trace"], flags + ["--no-scene-light-capture"]):
+            with self.assertRaises(ValueError):
+                plan("--shots", args, 1024, False)
+        for mode, fixed in (("--play", False), ("--clip", False), ("--shots", True)):
+            with self.assertRaises(ValueError):
+                plan(mode, flags, 1024, fixed)
+
     def test_light_check_requires_the_selected_pass_and_fixed_shots(self):
         import tempfile
         with tempfile.TemporaryDirectory() as root:

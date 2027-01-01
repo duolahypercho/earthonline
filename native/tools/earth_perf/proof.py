@@ -412,10 +412,27 @@ def verify_light_shots(report, names, *, reference=False):
     release.save_json(report / "light-check.json", checked)
 
 
+def path_trace_plan(task, args, frames, fixed_lighting):
+    """Only an explicit tracer capture may extend the native still sequence."""
+    if task != "--shots" or fixed_lighting:
+        raise ValueError("--pt-frames requires --shots without fixed lighting checks")
+    if not any(flag in args for flag in ("--path-trace", "--pt-reference")) or "--no-path-trace" in args:
+        raise ValueError("--pt-frames needs an explicit path tracer")
+    if "--pt-reference" in args and "--no-pt-reference" in args:
+        raise ValueError("Conflicting reference mode flags")
+    if "--scene-light-capture" not in args or "--no-scene-light-capture" in args:
+        raise ValueError("--pt-frames needs --scene-light-capture to check accumulation")
+    # Native stills first compare at 72 and advance eight frames at a time.
+    if type(frames) is not int or not 72 <= frames <= 1024 or frames % 8:
+        raise ValueError("--pt-frames must be a multiple of 8 from 72 to 1024")
+    return dict(requested_frames=frames, reference="--pt-reference" in args)
+
+
 def execute(home, wrapper, root, report, args, settings=None, against=None, base=None, *, wait_for_worker=False,
-            editor_check=False, light_check=False, light_reference=False):
+            editor_check=False, light_check=False, light_reference=False, pt_frames=None):
     """Build before reserving the GPU. Keep both halves of an A/B in one window."""
     task = mode(args)
+    pt = path_trace_plan(task, args, pt_frames, light_check or light_reference) if pt_frames is not None else None
     if editor_check and (task != "--play" or "--switch-report" in args or "--no-live-editor" in args
                          or "--no-smooth-time" not in args):
         raise ValueError("--editor-check requires --play --no-smooth-time without --switch-report or --no-live-editor")
@@ -434,6 +451,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
     inputs = dict(commits=commits, args=args, against=against)
     if editor_check:
         inputs["editor_check"] = True
+    if pt:
+        inputs["path_trace"] = pt
     if task in ("--shots", "--clip"):
         args, camera, digest = capture_plan(task, args, root, report)
         inputs["camera"] = dict(path=str(camera.relative_to(report)), sha256=digest)
@@ -470,6 +489,8 @@ def execute(home, wrapper, root, report, args, settings=None, against=None, base
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
             env = release.release_env(home, root)
             env["EO_UI_SETTINGS"] = str(report / "settings.json")
+            if pt:
+                env["EO_SHOT_FRAMES"] = str(pt["requested_frames"])
             if light_check or light_reference:
                 env.pop("EO_LIGHT_SAMPLES", None)
                 env.update(EO_RESTIR_EVIDENCE="1" if light_check else "0", EO_SHOT_FRAMES=str(LIGHT_FRAMES))
@@ -540,6 +561,8 @@ def run(argv):
     parser.add_argument("--editor-check", action="store_true",
                         help="capture and validate local edits in a private play session")
     lighting = parser.add_mutually_exclusive_group()
+    lighting.add_argument("--pt-frames", type=int,
+                          help="explicit path-traced still frames, 72 to 1024 in steps of 8")
     lighting.add_argument("--light-reference", action="store_true",
                           help="capture the same fixed frame count with --no-restir-di and linear scene light")
     lighting.add_argument("--light-check", action="store_true",
@@ -559,6 +582,6 @@ def run(argv):
                        shlex.split(opts.against) if opts.against else None,
                        opts.base_root.resolve() if opts.base_root else None,
                        wait_for_worker=opts.wait_for_worker, editor_check=opts.editor_check,
-                       light_check=opts.light_check, light_reference=opts.light_reference)
+                       light_check=opts.light_check, light_reference=opts.light_reference, pt_frames=opts.pt_frames)
     except (ValueError, OSError, subprocess.CalledProcessError, release.BotError) as e:
         parser.error(str(e))
