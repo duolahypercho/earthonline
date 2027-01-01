@@ -87,6 +87,7 @@ impl Readback {
         let report = cache.shot_report(&bytes);
         let mut sample = self.sample.clone();
         sample["counters"] = report["counters"].clone();
+        sample["final_gather"] = report["final_gather"].clone();
         sample["radiosity"] = report["radiosity"]["counts"].clone();
         sample["radiance"] = report["radiance_cache"].clone();
         sample["gi_card_matches"] = (words[8] - words[34]).into();
