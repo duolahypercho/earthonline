@@ -1140,7 +1140,7 @@ impl Flags {
                 | "--grove-trees" | "--no-grove-trees"
                 | "--nanite-groves" | "--no-nanite-groves"
                 | "--grove-transmission" | "--no-grove-transmission"
-                | "--grove-ovate" | "--no-grove-ovate"
+                | "--grove-ovate" | "--no-grove-ovate" | "--grove-voxels" | "--no-grove-voxels"
                 | "--nanite-city" | "--no-nanite-city" => {}
                 "--signals" | "--no-signals" => args.set_signals(s == "--signals"),
                 s if args.props2.parse_flag(s) => {}

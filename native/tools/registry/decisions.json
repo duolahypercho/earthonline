@@ -4677,6 +4677,17 @@
   },
   {
     "features": [
+      "grove-voxels",
+      "nanite-groves"
+    ],
+    "owner": "eo-render",
+    "decision": "conditional",
+    "condition": "Requires an active grove and both resident wood and blade geometry.",
+    "reason": "The grove owns the voxel assembly and keeps triangle geometry when either source is unavailable.",
+    "test": "native/eo-app/src/cluster_scene.rs#grove_voxels_require_the_grove_owner_and_preserve_defaults"
+  },
+  {
+    "features": [
       "grove-ovate",
       "nanite-groves"
     ],

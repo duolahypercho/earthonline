@@ -597,6 +597,27 @@ mod tests {
     }
 
     #[test]
+    fn grove_voxels_require_the_grove_owner_and_preserve_defaults() {
+        let mut flags = vec!["--play-look", "--nanite-pages", "--nanite-lod",
+            "--nanite-foliage", "--grove-trees", "--nanite-groves"];
+        let active = |flags: &[&str]| {
+            let raw: Vec<_> = flags.iter().map(|s| s.to_string()).collect();
+            crate::grove_voxels_requested(&crate::parse_args_from(&raw).unwrap(), &raw)
+        };
+        assert!(!active(&flags));
+        flags.push("--grove-voxels");
+        assert!(active(&flags));
+        for off in ["--no-grove-voxels", "--no-nanite-groves", "--no-grove-trees",
+            "--no-nanite-foliage", "--no-nanite-pages", "--no-nanite-lod"] {
+            flags.push(off);
+            assert!(!active(&flags), "{off}");
+            flags.pop();
+        }
+        flags.extend(["--no-grove-voxels", "--grove-voxels", "--no-fig-assembly"]);
+        assert!(active(&flags));
+    }
+
+    #[test]
     fn grove_ovate_requires_native_owners_and_last_switch_wins() {
         let mut flags = vec!["--bench", "--nanite-pages", "--nanite-lod",
             "--nanite-foliage", "--grove-trees", "--nanite-groves"];
@@ -677,6 +698,8 @@ mod tests {
             "--no-grove-transmission",
             "--grove-ovate",
             "--no-grove-ovate",
+            "--grove-voxels",
+            "--no-grove-voxels",
         ] {
             crate::parse_args_from(&["--bench".into(), flag.into()]).unwrap();
             crate::parse_args_from(&["--play-look".into(), flag.into()]).unwrap();

@@ -951,7 +951,7 @@ fn parse(raw: &[String]) -> Result<(Args, NetOpts)> {
             | "--grove-trees" | "--no-grove-trees"
             | "--nanite-groves" | "--no-nanite-groves"
             | "--grove-transmission" | "--no-grove-transmission"
-            | "--grove-ovate" | "--no-grove-ovate"
+            | "--grove-ovate" | "--no-grove-ovate" | "--grove-voxels" | "--no-grove-voxels"
             | "--nanite-city" | "--no-nanite-city" => {}
             "--light-field" | "--no-light-field" => {} // render-only (quality.rs `apply_light_field`)
             "--one-lawn" | "--no-one-lawn" => {}

@@ -143,6 +143,26 @@ fn features(v: &Value) -> Vec<PhotoRow> {
             &local["fallback_reason"],
         ),
     ];
+    let voxels = &v["nanite_foliage"]["groves"]["voxels"];
+    if voxels.is_object() {
+        let count = |name: &str| voxels[name].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+        let camera = voxels["camera_draws"].as_u64();
+        let shown = match (voxels["requested"].as_bool(), camera) {
+            (Some(false), _) => "Off".into(),
+            (Some(true), Some(0)) => "No camera draws".into(),
+            (Some(true), Some(n)) => format!("{n} camera draws"),
+            _ => "Unknown".into(),
+        };
+        let mut note = format!(
+            "{} prepared · {} near sun · {} velocity",
+            count("prepared"), count("c0_draws"), count("velocity_draws"),
+        );
+        if let Some(reason) = voxels["fallback"].as_str().filter(|s| !s.is_empty()) {
+            note.push_str(" · ");
+            note.push_str(&reason.replace('_', " "));
+        }
+        out.push(PhotoRow::new("Grove voxels", shown, None).note(&note));
+    }
     if let Some(mode) = local["history_validation"].as_str() {
         out.push(
             PhotoRow::new("DI history", mode.replace('_', " "), None)
@@ -557,6 +577,28 @@ fn engine_dock_displacement_requires_matching_camera_feedback() {
     assert_eq!(relief(&state).value, "adaptive patches");
     state["nanite_pages"]["displacement"]["state"] = json!("height_scan_unavailable");
     assert_eq!(relief(&state).value, "height scan unavailable");
+}
+
+#[test]
+fn engine_dock_distinguishes_prepared_grove_sources_from_submitted_draws() {
+    let row = |v: &Value| features(v).into_iter().find(|r| r.label == "Grove voxels");
+    assert!(row(&json!({})).is_none());
+    let mut data = json!({"nanite_foliage":{"groves":{"voxels":{
+        "requested":true, "prepared":7, "camera_draws":0, "c0_draws":3, "velocity_draws":0,
+        "fallback":"paired_geometry_retained",
+    }}}});
+    let parked = row(&data).unwrap();
+    assert_eq!(parked.value, "No camera draws");
+    let note = parked.note.unwrap();
+    assert!(note.contains("3 near sun") && note.contains("paired geometry retained"));
+    data["nanite_foliage"]["groves"]["voxels"]["camera_draws"] = json!(4);
+    data["nanite_foliage"]["groves"]["voxels"]["velocity_draws"] = json!(2);
+    data["nanite_foliage"]["groves"]["voxels"]["fallback"] = Value::Null;
+    let drawn = row(&data).unwrap();
+    assert_eq!(drawn.value, "4 camera draws");
+    assert!(drawn.note.unwrap().contains("2 velocity"));
+    data["nanite_foliage"]["groves"]["voxels"] = json!({"requested":false});
+    assert_eq!(row(&data).unwrap().value, "Off");
 }
 
 #[test]

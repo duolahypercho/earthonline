@@ -2080,7 +2080,7 @@ fn parse_args_from(raw: &[String]) -> Result<Args> {
             | "--nanite-foliage" | "--no-nanite-foliage"
             | "--nanite-groves" | "--no-nanite-groves"
             | "--grove-transmission" | "--no-grove-transmission"
-            | "--grove-ovate" | "--no-grove-ovate"
+            | "--grove-ovate" | "--no-grove-ovate" | "--grove-voxels" | "--no-grove-voxels"
             | "--nanite-city" | "--no-nanite-city" => {}
             "--light-field" | "--no-light-field" => {} // quality.rs `apply_light_field`
             "--cluster-cache" | "--no-cluster-cache" | "--cluster-view" | "--no-cluster-view" => {}
@@ -2473,6 +2473,7 @@ Canonical feature groups (each has --<group> and --no-<group> kill switches):\n\
     --nanite-pages       Repack shared static geometry at launch. Use --no-nanite-pages for the original layout\n\
     --nanite-city        Admit visible kit, streamed models, city buildings and rigid landmarks with --nanite-pages --nanite-lod (default --no-nanite-city)\n\
     --nanite-groves      Stream low grove plants with --nanite-foliage and --grove-trees (default --no-nanite-groves)\n\
+    --grove-voxels       Request voxel assemblies with --nanite-groves (default --no-grove-voxels)\n\
     --grove-ovate         Use folded ovate understory blades with --nanite-groves (default --no-grove-ovate)\n\
     --grove-transmission  Transmit light through modeled blades with --nanite-groves and --foliage-light (default --no-grove-transmission)\n\
     --nanite-foliage     Page native plant models and lawn topology with --nanite-pages --nanite-lod (default --no-nanite-foliage)\n\
@@ -3473,6 +3474,10 @@ fn grove_ovate_requested(args: &Args, raw: &[String]) -> bool {
     last_switch_in(raw, "grove-ovate") == Some(true) && groves_requested(args, raw)
 }
 
+fn grove_voxels_requested(args: &Args, raw: &[String]) -> bool {
+    last_switch_in(raw, "grove-voxels") == Some(true) && groves_requested(args, raw)
+}
+
 fn grove_transmission_requested(args: &Args, raw: &[String]) -> bool {
     last_switch_in(raw, "grove-transmission") == Some(true)
         && args.look.nature & eo_render::look::NATURE_FOLIAGE != 0
@@ -3513,6 +3518,7 @@ fn load_world_with_footways(args: &Args, keep_footways: bool, play_solids: bool)
     let launch = std::env::args().skip(1).collect::<Vec<_>>();
     eo_render::rigid_vegetation::set_foliage_enabled(cluster_scene::foliage_requested(args, &launch));
     eo_render::rigid_vegetation::grove::set_enabled(groves_requested(args, &launch));
+    eo_render::rigid_vegetation::grove::set_voxels(last_switch_in(&launch, "grove-voxels") == Some(true));
     eo_render::rigid_vegetation::grove::set_transmission(grove_transmission_requested(args, &launch));
     let palm_leaflets = args.palm_leaflets;
     // (`--palm-leaf-albedo`, opt-in) the corridor palms' leaflets at their measured reflectance.

@@ -269,6 +269,23 @@ pub fn rendering_status(renderer: &eo_render::Renderer) -> Value {
         status["nanite_foliage"] = json!(props.foliage_diagnostics());
         status["fig_assembly"] = props.fig_diagnostics();
     }
+    if eo_render::rigid_vegetation::grove::voxels_requested()
+        && status["nanite_foliage"]["groves"]["voxels"].is_null()
+    {
+        let foliage = &status["nanite_foliage"];
+        let reason = if renderer.planet_scene().is_some() {
+            "City groves are parked during regional flight"
+        } else {
+            foliage["groves"]["fallback"].as_str()
+                .or_else(|| foliage["fallback"].as_str())
+                .unwrap_or("Requires an active grove with resident wood and blade geometry")
+        };
+        let fallback = json!({
+            "requested": true, "prepared": 0, "camera_draws": 0, "c0_draws": 0,
+            "velocity_draws": 0, "fallback": reason
+        });
+        status["nanite_foliage"]["groves"]["voxels"] = fallback;
+    }
     status["frame_order"] = eo_render::frame_order::status();
     status["settled_bins"] = json!(settled_rows(eo_render::settled_uniforms::bins()));
     status["settled_waiting"] = json!(settled_rows(eo_render::settled_uniforms::waiting()));
@@ -416,6 +433,7 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
     registered.insert(("--tree-volume".into(), "--no-tree-volume".into()));
     registered.insert(("--street-asphalt-detail".into(), "--no-street-asphalt-detail".into()));
     registered.insert(("--clear-starter-parking".into(), "--no-clear-starter-parking".into()));
+    registered.insert(("--grove-voxels".into(), "--no-grove-voxels".into()));
     registered.insert(("--grove-ovate".into(), "--no-grove-ovate".into()));
     registered.insert(("--grove-transmission".into(), "--no-grove-transmission".into()));
     registered.insert(("--nanite-city".into(), "--no-nanite-city".into()));
@@ -959,6 +977,8 @@ pub fn rendering(renderer: &eo_render::Renderer, catalog: &std::collections::BTr
         json!(["--lumen-radiance-cache", "--radiance-cache", "--rt-gi", "ray queries", "motion revalidation", "1024-probe budget"]);
     status["launch_switches"]["lumen-motion-refresh"]["configured"] =
         json!(renderer.radiance_cache().is_some_and(|cache| cache.lumen_motion_refresh_configured()));
+    status["launch_switches"]["grove-voxels"]["requires"] =
+        json!(["--nanite-groves", "resident wood and blade pair"]);
     status["launch_switches"]["grove-ovate"]["requires"] =
         json!(["--nanite-groves", "resident understory"]);
     status["launch_switches"]["grove-transmission"]["requires"] =

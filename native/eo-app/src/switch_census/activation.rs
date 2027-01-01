@@ -637,6 +637,7 @@ pub(super) fn profiles() -> Result<Value> {
     needs.insert("tree-forms", &["natural-leaves"]);
     needs.insert("full-crowns", &["tree-forms", "measured-leaves"]);
     needs.insert("nanite-groves", &["nanite-foliage", "grove-trees"]);
+    needs.insert("grove-voxels", &["nanite-groves"]);
     needs.insert("grove-ovate", &["nanite-groves"]);
     needs.insert("grove-transmission", &["nanite-groves", "foliage-light"]);
     needs.insert("botanical-box", &["leaf-geometry"]);
