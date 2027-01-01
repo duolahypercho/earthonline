@@ -36,6 +36,7 @@ fn source() -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Case {
     Sequence,
+    Dense,
     Distribution,
     Seed,
     ControlSeed,
@@ -160,6 +161,25 @@ fn frames() -> Vec<Frame> {
     let beacon = GpuLight { cos_outer: -0.35, ..red };
     frames.push(cut("authored signal cone", vec![red], 0.5, false));
     frames.push(cut("broad roof beacon", vec![beacon], 0.5, false));
+
+    // Every cone reaches every receiver. Identical distance and power
+    // put the whole set in one brightness bin, forcing the roster path.
+    // Keep green dominant even at capacity. A truncated prefix cannot
+    // account for all the red and blue energy, in either upload order.
+    for n in [65, 129, 1023] {
+        let mut lamps = vec![GpuLight { intensity: red.intensity, ..green }];
+        for j in 1..n {
+            let mut side = if j % 2 == 0 { red } else { blue };
+            side.color = side.color.map(|c| c / 512.);
+            lamps.push(side);
+        }
+        lamps.push(short);
+        for _ in 0..2 {
+            frames.push(Frame { case: Case::Dense, name: "all contributing", lamps: lamps.clone(),
+                eye_z: 0., blocker: false, tied: false });
+            lamps.reverse();
+        }
+    }
     frames
 }
 
@@ -245,6 +265,7 @@ fn verify(frames: &[Frame], data: &[u8]) {
             assert!([r,g,b,a].iter().all(|v| v.is_finite() && *v >= 0.) && a <= 1.,
                 "{name} pixel {p}: invalid RGBA {:?}", [r,g,b,a]);
             let (positive, truth) = expected(frame, p % WH.0 as usize);
+            if frame.case == Case::Dense { assert_eq!(positive, admitted); }
             if frame.tied {
                 assert_eq!(positive, 2);
                 for (pass, bank) in reservoirs.chunks_exact(BANK as usize).enumerate() {
@@ -312,7 +333,7 @@ fn verify(frames: &[Frame], data: &[u8]) {
                     assert_eq!(fresh.p_hat, temporal.p_hat);
                     if frame.case == Case::Reset { assert_eq!(fresh, temporal); }
                 }
-                Case::Seed | Case::ControlSeed => assert_eq!(fresh, temporal),
+                Case::Seed | Case::ControlSeed | Case::Dense => assert_eq!(fresh, temporal),
                 Case::Sequence => {}
             }
             if i == 0 {
@@ -439,7 +460,7 @@ fn split_direct_spatial_rgb_and_current_support_gpu() {
         let vp = glam::Mat4::IDENTITY.to_cols_array_2d();
         let (seed, history) = match frame.case {
             Case::Sequence => (i as u32, i > 0),
-            Case::Distribution => (1000 + i as u32, false),
+            Case::Distribution | Case::Dense => (1000 + i as u32, false),
             Case::Seed | Case::ControlSeed => (2000, false),
             Case::Reset => (2001, false),
             Case::Stable | Case::ChangeRed | Case::ChangeBlue | Case::Swap => (2001, true),
