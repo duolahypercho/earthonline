@@ -26,7 +26,7 @@ const AFTER: u32 = 43;
 const SLOTS: u32 = 44;
 const COUNTS: u32 = 45;
 const PLAN_WORDS: u64 = 128;
-const GUIDE_WORDS: u64 = 68;
+const GUIDE_WORDS: u64 = 9 + 64;
 const COUNT_BYTES: u64 = 24;
 const NAMES: [&str; 6] = ["rays", "even_rays", "shared_blocks", "cells_with_more_rays", "probes", "probes_without_last_frame"];
 
@@ -125,7 +125,8 @@ pub(crate) fn pass_source(trace: &str) -> String {
     let mut s = super::jitter::appended(s);
     s.push_str(waves::probe_declarations());
     let (shared, _, passes) = sections();
-    let part = offsets(trace, &format!("{shared}{passes}"));
+    let part = offsets(trace, &format!("{shared}{passes}"))
+        .replace("PA_GUIDE_WORDS", &format!("{GUIDE_WORDS}u"));
     s.push_str(&part);
     s
 }

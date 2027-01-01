@@ -264,3 +264,23 @@ fn the_plan_maps_a_cell_as_the_trace_does_and_the_modules_are_sound() {
         assert!(trace.contains(line) && aim.contains(line), "{line}");
     }
 }
+
+#[test]
+fn lumen_probe_aim_guide_and_filter_compile_together() {
+    use crate::look::{ShaderFeatures, with_shader_features};
+    use crate::rt_gi;
+    use wgpu::naga;
+
+    let features = ShaderFeatures { rt_gi: true, surface_lighting: true, ..ShaderFeatures::NONE };
+    for filter in [false, true] {
+        with_shader_features(features, || rt_gi::with_lumen_screen_probes(true, || {
+            super::super::probe_filter::with(filter, || {
+                let source = super::pass_source(&rt_gi::lumen_source(true, false));
+                let module = naga::front::wgsl::parse_str(&source)
+                    .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module).unwrap_or_else(|e| panic!("{e:?}"));
+            });
+        }));
+    }
+}

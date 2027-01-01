@@ -68,3 +68,72 @@ fn lumen_probe_aim_keeps_the_mean_and_the_ray_count_gpu() {
         assert!(was > 0. && (now / was - 1.).abs() < 0.03, "{now} {was}");
     }));
 }
+
+/// Run the real planning and filtering passes over a flat receiver. Keep all
+/// 64 directions per probe eligible, including after a viewport change.
+#[test]
+fn lumen_probe_aim_rejects_stale_guides_at_fixed_budget_gpu() {
+    lumen::aim::with(true, || lumen::probe_filter::with(true, || play(false, 0., |p| {
+        let gi = p.gather(None);
+        let probes = gi.probes.as_ref().unwrap();
+        let aim = probes.aim.as_ref().unwrap();
+        let filter = probes.filter.as_ref().unwrap();
+        let mut wall = inputs(Surface::Flat, SIZE, 1, p.vp);
+        wall.depth.fill(p.vp.project_point3(Vec3::new(0., 0., -0.3)).z);
+        wall.normals.fill(encode_normal(Vec3::Z, 2));
+        let view = p.view(&gi, &wall, 1);
+        let d = &p.ctx.device;
+        let grid = Sets::grid(&view);
+        let target = aim.targets(d, &view.probes.atlas, grid).unwrap();
+        let (filtered, group) = view.probes.filtered.as_ref().unwrap();
+        let c = gi.config;
+        let world = (p.vp * Mat4::from_translation(-EYE)).to_cols_array_2d();
+        let submit = |number: u32, size: (u32, u32), history: bool, expect_cold: bool| {
+            let trace = RtTrace {
+                cam: EYE.extend(number as f32).to_array(), fwd: [0., 0., -1., c.reach_m],
+                cur_vp: world, prev_vp: world,
+                prev_cam: EYE.extend(if history { 1. } else { 0. }).to_array(), prev_fwd: [0., 0., -1., 0.],
+                params: [c.origin_m, c.origin_per_m, c.hit_sky, c.max_frames],
+                fade: [c.fade_start_m, c.fade_end_m, c.normal_power, c.plane_m],
+                size: [size.0 / 2, size.1 / 2, size.0, size.1],
+                jitter: [4.5, 0.5, 0., 0.],
+            };
+            p.ctx.queue.write_buffer(&gi.trace_buf, 0, bytemuck::bytes_of(&trace));
+            let mut enc = d.create_command_encoder(&Default::default());
+            aim.reset(&mut enc, &target);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, view.bg, &[]);
+                pass.set_bind_group(1, &view.frame, &[]);
+                pass.set_bind_group(3, p.cache.sample_bind_group(), &[]);
+                aim.dispatch(&mut pass, &target, false, grid, u64::from(number));
+            }
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, view.bg, &[]);
+                pass.set_bind_group(1, &view.frame, &[]);
+                filter.encode(&mut pass, group, grid);
+            }
+            p.ctx.queue.submit([enc.finish()]);
+            let counts: [u32; 6] = bytemuck::pod_read_unaligned(&read_buffer(&p.ctx, target.counts()));
+            let [rays, budget, _, _, live, cold] = counts;
+            assert_eq!(live, grid.0 * grid.1);
+            assert_eq!(budget, 64 * live);
+            assert!(rays <= budget);
+            assert_eq!(cold == live, expect_cold, "frame {number}: {counts:?}");
+            if expect_cold { assert_eq!(rays, budget); }
+            assert!(halves(&read_texture(&p.ctx, filtered)).map(half_to_f32).all(f32::is_finite));
+        };
+        submit(1, SIZE, true, true);
+        submit(2, SIZE, true, false);
+        wall.normals.fill(encode_normal(-Vec3::Z, 2));
+        write_texture(&p.ctx.queue, &view.gn, bytemuck::cast_slice(&wall.normals));
+        submit(3, SIZE, true, true); // reverse face at the same world point
+        submit(4, SIZE, true, false);
+        let smaller = (SIZE.0 - 1, SIZE.1 - 1);
+        submit(5, smaller, true, true); // same allocated grid
+        submit(6, smaller, true, false);
+        submit(7, smaller, false, true); // camera cut
+        submit(9, smaller, true, true); // missed submission
+    })));
+}

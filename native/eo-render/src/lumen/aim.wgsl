@@ -44,9 +44,10 @@ fn pa_direction(word: u32) -> vec3f {
     return pa_direction_in(word & 63u, offset);
 }
 // pa:passes
-// Per probe: its world position and the frame that wrote it, then what each
-// cell carried (luminance, the last frames' held at 0.7 a frame).
-const PA_GUIDE: u32 = 68u;
+// World position, frame, normal and active viewport, then the 64 cells.
+// The host supplies the stride used for both sets of guide buffers.
+const PA_GUIDE: u32 = PA_GUIDE_WORDS;
+const PA_LIGHT: u32 = PA_GUIDE - 64u;
 @group(2) @binding(42) var<storage, read_write> pa_before: array<f32>;
 @group(2) @binding(43) var<storage, read_write> pa_after: array<f32>;
 @group(2) @binding(44) var pa_slots: texture_2d<f32>;
@@ -60,7 +61,7 @@ const PA_FLOOR: f32 = .01; // a shared ray's chance of a cell below the probe's 
 // The probe of the last frame that stood where this one stands, or PA_NONE.
 fn pa_held(world: vec3f, n: vec3f, vd: f32) -> u32 {
     let frame = u32(rt.cam.w);
-    if (!(rt.prev_cam.w > .5) || frame == 0u) { return PA_NONE; }
+    if (!(rt.prev_cam.w > .5) || frame <= 1u) { return PA_NONE; }
     let clip = rt.prev_vp * vec4f(world, 1.);
     if (!(clip.w > 1e-4)) { return PA_NONE; }
     let uv = vec2f(clip.x / clip.w * .5 + .5, .5 - clip.y / clip.w * .5);
@@ -74,8 +75,15 @@ fn pa_held(world: vec3f, n: vec3f, vd: f32) -> u32 {
         let t = clamp(base + vec2i(k & 1, k >> 1u), vec2i(0), last);
         let at = pa_probe(vec2u(t)) * PA_GUIDE;
         if (pa_before[at + 3u] != f32(frame - 1u)) { continue; }
+        // The previous grid may have a different stride even inside the same
+        // allocation. A matching world position can also be the reverse face.
+        let size = vec2f(pa_before[at + 7u], pa_before[at + 8u]);
+        if (any(size != vec2f(rt.size.zw))) { continue; }
+        let prior_n = vec3f(pa_before[at + 4u], pa_before[at + 5u], pa_before[at + 6u]);
+        if (!(dot(prior_n, n) > 0.)) { continue; }
         let d = vec3f(pa_before[at], pa_before[at + 1u], pa_before[at + 2u]) - world;
-        if (abs(dot(d, n)) < max(.02 * vd, .1) && length(d) < near) {
+        let separation = max(abs(dot(d, n)), abs(dot(d, prior_n)));
+        if (separation < max(.02 * vd, .1) && length(d) < near) {
             near = length(d);
             best = at;
         }
@@ -113,6 +121,11 @@ fn pa_make(tile: vec2u, mask: vec2u) {
     pa_after[guide + 1u] = world.y;
     pa_after[guide + 2u] = world.z;
     pa_after[guide + 3u] = f32(frame);
+    pa_after[guide + 4u] = n.x;
+    pa_after[guide + 5u] = n.y;
+    pa_after[guide + 6u] = n.z;
+    pa_after[guide + 7u] = f32(rt.size.z);
+    pa_after[guide + 8u] = f32(rt.size.w);
     PA_SET_CLASS
     var read: array<bool, 64>;
     var weight: array<f32, 64>;
@@ -121,8 +134,8 @@ fn pa_make(tile: vec2u, mask: vec2u) {
     var total = 0.;
     for (var i = 0u; i < 64u; i++) {
         var before = 0.;
-        if (held != PA_NONE) { before = pa_before[held + 4u + i]; }
-        pa_after[guide + 4u + i] = .7 * before;
+        if (held != PA_NONE) { before = pa_before[held + PA_LIGHT + i]; }
+        pa_after[guide + PA_LIGHT + i] = .7 * before;
         read[i] = (mask[i / 32u] & (1u << (i % 32u))) != 0u;
         cosine[i] = dot(n, pa_direction_in(i, PA_OFFSET));
         weight[i] = select(0., before * max(cosine[i], PA_LEAST), read[i]);
@@ -270,6 +283,6 @@ fn pa_resolve(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     var alpha = open / f32(count);
     if (noted && alpha <= 0. && hits > 0.) { alpha = far / hits; }
     textureStore(rt_out_a, hp, vec4f(colour, alpha));
-    let at = probe * PA_GUIDE + 4u + lane;
+    let at = probe * PA_GUIDE + PA_LIGHT + lane;
     pa_after[at] = max(pa_after[at], lk_luma(colour));
 }
