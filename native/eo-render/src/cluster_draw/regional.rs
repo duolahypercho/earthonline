@@ -32,14 +32,16 @@ fn complete(source: &[GpuObject], leaves: &[Cluster], routes: &[u32]) -> bool {
     }
     let mut pending = leaves.iter();
     for (id, object) in source.iter().enumerate() {
-        if object.kind != ObjectKind::Kit as u32 || object.lod_role != LOD_ALWAYS
+        let terrain = source.len() == 1 && object.kind == ObjectKind::Terrain as u32
+            && object.first_index == 0 && object.base_vertex == 0;
+        if (!terrain && object.kind != ObjectKind::Kit as u32) || object.lod_role != LOD_ALWAYS
             || object.copy != 0
             || !(0..3).all(|a| object.min[a].is_finite() && object.max[a].is_finite()
                 && object.min[a] <= object.max[a])
         {
             return false;
         }
-        let glass = is_glass_part(object);
+        let glass = !terrain && is_glass_part(object);
         let expected = if glass { 0 } else { 2 };
         if routes[id] != expected {
             return false;
@@ -288,25 +290,37 @@ impl Gpu {
 
     /// False leaves the caller's empty timing span and direct draw intact.
     pub(crate) fn encode(&self, enc: &mut wgpu::CommandEncoder, ts: crate::lighting::Ts<'_>) -> bool {
+        self.encode_pair(enc, ts, None)
+    }
+
+    /// Share one timed compute pass for the building and terrain selectors.
+    /// Both have independent bind groups, feedback and stale-camera guards.
+    pub(crate) fn encode_pair(&self, enc: &mut wgpu::CommandEncoder, ts: crate::lighting::Ts<'_>, other: Option<&Self>) -> bool {
         // Consume one camera update. A repeated encode cannot resurrect
         // either a previous command buffer or its diagnostic readback.
         if self.state.swap(DIRECT, Ordering::AcqRel) != READY {
-            return false;
+            return other.is_some_and(|gpu| gpu.encode(enc, ts));
         }
-        enc.clear_buffer(&self.feedback, 0, None);
-        enc.clear_buffer(&self.scratch, 0, None);
+        let other = other.filter(|gpu| gpu.state.swap(DIRECT, Ordering::AcqRel) == READY);
+        for gpu in std::iter::once(self).chain(other) {
+            enc.clear_buffer(&gpu.feedback, 0, None);
+            enc.clear_buffer(&gpu.scratch, 0, None);
+        }
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("regional cluster selection"),
             timestamp_writes: crate::lighting::compute_writes(ts, 0),
         });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.group, &[]);
-        pass.dispatch_workgroups(self.count.div_ceil(64), 1, 1);
-        // Dispatch boundary makes every selection slot visible, including
-        // rejected slots. Keep both dispatches in the same timed span.
-        self.runs.encode(&mut pass, self.count);
+        for gpu in std::iter::once(self).chain(other) {
+            pass.set_pipeline(&gpu.pipeline);
+            pass.set_bind_group(0, &gpu.group, &[]);
+            pass.dispatch_workgroups(gpu.count.div_ceil(64), 1, 1);
+            // Dispatch boundaries make every selection slot visible, including rejected slots.
+            gpu.runs.encode(&mut pass, gpu.count);
+        }
         drop(pass);
-        self.state.store(ENCODED, Ordering::Release);
+        for gpu in std::iter::once(self).chain(other) {
+            gpu.state.store(ENCODED, Ordering::Release);
+        }
         true
     }
 

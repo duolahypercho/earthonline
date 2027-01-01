@@ -37,6 +37,7 @@ pub struct Scene {
     lighting: Option<lighting::Lighting>,
     lighting_requested: bool,
     cluster_request: Option<Result<buildings::spans::Plan, &'static str>>,
+    terrain_plan: Option<clusters::terrain::Terrain>,
     surface: Option<ground::Surface>,
     /// (`--planet-trees`) empty without it.
     plants: Vec<Plant>,
@@ -64,6 +65,7 @@ impl Scene {
             lighting: None,
             lighting_requested: false,
             cluster_request: None,
+            terrain_plan: None,
             surface: None,
             plants: Vec::new(),
             plant_report: None,
@@ -256,6 +258,7 @@ pub(crate) struct Draw {
     trace_start: lighting::Submissions,
     surface: Option<ground::Draw>,
     buildings: Option<BuildingDraw>,
+    terrain_selection: Option<clusters::Selection>,
     pipeline: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -325,7 +328,18 @@ impl Draw {
         }
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.count, 0, 0..1);
+        // Only the stitched terrain prefix is immutable for this cut.
+        // Preserve direct submission for previews and moving pieces.
+        let mut first = 0;
+        if clusters_encoded
+            && let (Some(plan), Some(selection)) = (&self._scene.terrain_plan, &self.terrain_selection)
+            && selection.draw(pass)
+        {
+            first = plan.count();
+        }
+        if first < self.count {
+            pass.draw_indexed(first..self.count, 0, 0..1);
+        }
         let Some(draw) = &self.buildings else { return };
         let bindings = draw.bindings.lock().unwrap();
         pass.set_bind_group(0, &bindings[renderer.probe.front().0], &[]);
@@ -554,7 +568,13 @@ impl Renderer {
                 bindings,
             }
         });
+        let terrain_selection = scene.terrain_plan.as_ref().filter(|_| !space).and_then(|plan| {
+            let reusable = buildings.as_ref().and_then(|draw| draw.selection.as_ref())
+                .or_else(|| self.planet.as_ref()?.terrain_selection.as_ref());
+            plan.attach(ctx, reusable.map(|s| &s.gpu))
+        });
         self.planet = Some(Draw {
+            terrain_selection,
             trace,
             trace_pipeline,
             trace_frames: std::sync::atomic::AtomicU64::new(0),

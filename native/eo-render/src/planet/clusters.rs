@@ -4,11 +4,14 @@ use super::{Draw, Renderer, Scene, buildings::spans::Plan};
 use crate::{authored::MaterialTable, cluster_draw::regional::Gpu, cluster_geometry::submission};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+pub(super) mod terrain;
+
 impl Scene {
     /// Run on the streaming worker after optional lighting has admitted its
     /// final prefix. A failed admission leaves the entire direct path intact.
     pub fn with_regional_clusters(mut self, materials: Option<&MaterialTable>) -> Self {
         self.cluster_request = Some(self.plan_clusters(materials));
+        self.terrain_plan = terrain::Terrain::plan(&self);
         self
     }
 
@@ -38,11 +41,14 @@ impl Scene {
     /// Keep the identical admitted geometry, lighting and material bindings.
     pub fn without_regional_clusters(mut self) -> Self {
         self.cluster_request = None;
+        self.terrain_plan = None;
         self
     }
 
     pub(super) fn cluster_bytes(&self) -> usize {
-        self.cluster_plan().map_or(0, |plan| {
+        let terrain = self.terrain_plan.as_ref().map_or(0, |p|
+            p.leaves.capacity() * size_of::<crate::cluster_geometry::Cluster>());
+        terrain + self.cluster_plan().map_or(0, |plan| {
             plan.routes.capacity() * size_of::<u32>()
                 + plan.leaves.capacity() * size_of::<crate::cluster_geometry::Cluster>()
         })
@@ -76,24 +82,26 @@ impl Draw {
     }
 
     pub(super) fn invalidate_clusters(&self) {
-        if let Some(s) = self.selection() {
+        for s in self.selection().into_iter().chain(&self.terrain_selection) {
             s.active.store(false, Ordering::Release);
             s.gpu.invalidate_camera();
         }
     }
 
     pub(crate) fn update_clusters(&self, queue: &wgpu::Queue, planes: [[f32; 4]; 6], eye: [f32; 3]) {
-        if let Some(s) = self.selection() {
+        for s in self.selection().into_iter().chain(&self.terrain_selection) {
             s.active.store(false, Ordering::Release);
             s.gpu.update(queue, planes, eye);
         }
     }
 
     pub(crate) fn encode_clusters(&self, enc: &mut wgpu::CommandEncoder, ts: crate::lighting::Ts<'_>) -> bool {
-        self.selection().is_some_and(|s| {
-            s.active.store(false, Ordering::Release);
-            s.gpu.encode(enc, ts)
-        })
+        let mut cuts = self.selection().into_iter().chain(&self.terrain_selection);
+        let Some(first) = cuts.next() else { return false };
+        let second = cuts.next();
+        first.active.store(false, Ordering::Release);
+        if let Some(s) = second { s.active.store(false, Ordering::Release); }
+        first.gpu.encode_pair(enc, ts, second.map(|s| &s.gpu))
     }
 }
 
@@ -127,7 +135,14 @@ impl Renderer {
             "routed_objects":plan.map_or(0, |p| p.routes.iter().filter(|&&r| r == 2).count()),
             "glass_objects":scene.buildings.objects.iter().filter(|o| crate::kit::is_glass_part(o)).count(),
             "cpu_bytes":scene.cluster_bytes(),
-            "gpu_bytes":selected.map_or(0, |s| s.gpu.bytes()),
+            "gpu_bytes":selected.map_or(0, |s| s.gpu.bytes())
+                + draw.terrain_selection.as_ref().map_or(0, |s| s.gpu.bytes() + size_of::<crate::scene::GpuObject>() as u64),
+            "terrain":{
+                "attached":draw.terrain_selection.is_some(),
+                "active":draw.terrain_selection.as_ref().is_some_and(|s| s.active.load(Ordering::Acquire)),
+                "leaves":scene.terrain_plan.as_ref().map_or(0, |p|p.leaves.len()),
+                "indices":scene.terrain_plan.as_ref().map_or(0, |p|p.count()),
+            },
         }))
     }
 
